@@ -30,7 +30,7 @@
     },
     "apps/app": {
       "name": "@bloommd/web-app",
-      "version": "0.8.0-develop.2",
+      "version": "0.8.0-develop.58",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -83,7 +83,7 @@
     },
     "apps/marketing": {
       "name": "@bloommd/marketing",
-      "version": "0.8.0-develop.2",
+      "version": "0.8.0-develop.58",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -164,7 +164,7 @@
     },
     "packages/desktop": {
       "name": "@bloommd/desktop",
-      "version": "0.8.0-develop.1",
+      "version": "0.8.0-develop.58",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -473,7 +473,7 @@
     },
     "packages/sync": {
       "name": "@bloommd/sync",
-      "version": "0.8.0-develop.2",
+      "version": "0.8.0-develop.58",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "hono": "^4.13.12",
@@ -497,6 +497,9 @@
         "html-to-image": "^1.11.13",
         "lib0": "^0.2.117",
         "mermaid": "^12.3.0",
+        "remark-gfm": "^4.0.1",
+        "remark-parse": "^11.0.0",
+        "unified": "^11.0.5",
         "y-protocols": "^1.0.7",
         "yjs": "^13.6.32",
       },
@@ -504,6 +507,7 @@
         "@mdxeditor/editor": "^4.2.5",
         "@types/bun": "1.4.4",
         "@types/dagre": "^0.7.54",
+        "@types/mdast": "^4.0.4",
         "@types/react": "^19.2.18",
         "@types/react-dom": "^19.2.4",
         "@xyflow/react": "^12.11.2",
@@ -523,7 +527,7 @@
     },
     "packages/wiki-cli": {
       "name": "@bloommd/wiki-cli",
-      "version": "0.8.0-develop.1",
+      "version": "0.8.0-develop.44",
       "bin": {
         "bloommd-wiki": "./src/cli.ts",
       },

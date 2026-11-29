@@ -73,6 +73,11 @@ export interface SyncServerConfig {
   destroyDelayMs: number;
   apiKey?: string;
   syncSecret?: string;
+  /**
+   * Credential of the internal restore call (#505) for the folder setup, which has no `syncSecret`.
+   * Without either, that call is refused for everyone.
+   */
+  internalKey?: string;
   databaseUrl?: string;
   allowedOrigins?: string[];
   maxRooms?: number;

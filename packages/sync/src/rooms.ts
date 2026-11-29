@@ -106,6 +106,13 @@ export interface RoomManager {
   addClient(room: SyncRoom, ws: ServerWebSocket<WebSocketData>): void;
   removeClient(room: SyncRoom, ws: ServerWebSocket<WebSocketData>): void;
   writeDocumentSnapshot(descriptor: RoomDescriptor, document: MindMapDocument, expectedVersion?: number, correlationId?: string): Promise<MindMapDocument>;
+  /**
+   * Puts a live room on a document that was restored from the version history (#505). Unlike a
+   * snapshot it takes an occupied room: the new state reaches every connected client as an
+   * ordinary update, and the room persists it, so its old state can no longer overwrite the
+   * restored file. A room that is not open needs nothing, it loads the file when it is needed.
+   */
+  replaceRoomDocument(key: string, document: MindMapDocument, correlationId?: string): Promise<{ replaced: boolean; clients: number }>;
   applyNodeContent(descriptor: RoomDescriptor, mutation: NodeContentMutation, correlationId?: string): Promise<MindMapDocument>;
   /** Agent node operations, merged into the live room even while people are editing it. */
   applyKnowledgeNodes(descriptor: RoomDescriptor, nodes: KnowledgeNodeInput[], correlationId?: string): Promise<{ document: MindMapDocument; ids: Record<string, string>; created: string[]; updated: string[] }>;
@@ -365,6 +372,37 @@ export function createRoomManager(
       } finally {
         mutatingKeys.delete(descriptor.key);
       }
+    });
+  }
+
+  async function replaceRoomDocument(key: string, document: MindMapDocument, correlationId?: string): Promise<{ replaced: boolean; clients: number }> {
+    assertAcceptingWork();
+    return withKeyLock(key, async () => {
+      const room = rooms.get(key);
+      if (!room) return { replaced: false, clients: 0 };
+      room.correlationId = correlationId;
+      // A save of the old state that is already running must finish first, or it would land after
+      // the restored file.
+      const running = persistencePromises.get(room);
+      if (running) await running.catch(() => undefined);
+      if (room.persistTimer) {
+        clock.clearTimeout(room.persistTimer);
+        room.persistTimer = null;
+      }
+      if (room.destroyTimer) {
+        clock.clearTimeout(room.destroyTimer);
+        room.destroyTimer = null;
+      }
+      const next: MindMapDocument = { ...document, storage: yDocToDocument(room.yDoc).storage };
+      documentToYDoc(next, room.yDoc);
+      // The update above scheduled a save by the debounce; the restored state is written now.
+      if (room.persistTimer) {
+        clock.clearTimeout(room.persistTimer);
+        room.persistTimer = null;
+      }
+      await persistRoom(room);
+      if (room.clients.size === 0) scheduleDestroy(room);
+      return { replaced: true, clients: room.clients.size };
     });
   }
 
@@ -730,6 +768,7 @@ export function createRoomManager(
     addClient,
     removeClient,
     writeDocumentSnapshot,
+    replaceRoomDocument,
     applyNodeContent,
     applyKnowledgeNodes,
     createDocument,

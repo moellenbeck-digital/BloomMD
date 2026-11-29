@@ -268,7 +268,7 @@ export async function processSyncClientMessage(
   return finish("processed");
 }
 
-export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServerConfig, "apiKey" | "syncSecret" | "allowedOrigins" | "maxClientsPerRoom" | "maxMessageBytes" | "shutdownTimeoutMs"> = {}) {
+export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServerConfig, "apiKey" | "syncSecret" | "internalKey" | "allowedOrigins" | "maxClientsPerRoom" | "maxMessageBytes" | "shutdownTimeoutMs"> = {}) {
   const app = new Hono();
   const { upgradeWebSocket, websocket } = createBunWebSocket();
   const telemetry = roomManager.getTelemetry?.() ?? createSyncTelemetry({ write: () => undefined });
@@ -403,6 +403,34 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
     } catch (error) {
       const response = mutationErrorResponse(error);
       telemetry.event({ operation: "document.snapshot", outcome: "error", durationMs: Date.now() - startedAt, roomKey: descriptor.key, correlationId, error });
+      return c.json(response.body, response.status);
+    }
+  });
+
+  // A version restored from the history (#505): the open room takes the restored document, connected
+  // clients receive it as an update and the room no longer holds the state the restore replaced.
+  app.post("/internal/rooms/:roomId/restore", async (c) => {
+    // Unlike the other internal calls this one is never open: without a configured credential nobody passes.
+    const internalCredential = config.syncSecret ?? config.internalKey;
+    if (!internalCredential || !isSyncTokenAuthorized(internalCredential, bearerToken(c.req.header("authorization")))) {
+      return c.json({ error: "Unauthorized" }, 401);
+    }
+    if (draining) return c.json(drainingResponse(), 503);
+    const roomId = decodeURIComponent(c.req.param("roomId") ?? "");
+    const correlationId = telemetry.correlationId();
+    const startedAt = Date.now();
+    const body = await c.req.json<{ filename?: unknown; markdown?: unknown }>().catch(() => null);
+    if (!roomId || !body || !isNonEmptyString(body.filename) || !isNonEmptyString(body.markdown)) {
+      return c.json({ error: "filename and markdown are required." }, 400);
+    }
+    try {
+      const document = parseFile(sanitizeMarkdownFilename(body.filename), body.markdown);
+      const result = await roomManager.replaceRoomDocument(roomId, document, correlationId);
+      telemetry.event({ operation: "document.restore", outcome: "success", durationMs: Date.now() - startedAt, roomKey: roomId, correlationId });
+      return c.json(result);
+    } catch (error) {
+      const response = mutationErrorResponse(error);
+      telemetry.event({ operation: "document.restore", outcome: "error", durationMs: Date.now() - startedAt, roomKey: roomId, correlationId, error });
       return c.json(response.body, response.status);
     }
   });

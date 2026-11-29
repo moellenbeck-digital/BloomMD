@@ -4,7 +4,7 @@ import { isAgentTokenIdentity } from "../../../../../lib/agent-gate";
 import { getMindmapStorage } from "../../../../../lib/mindmap-storage";
 import { assertSameOriginForIdentity, readJsonBody } from "../../../../../lib/request-security";
 import { isQuotaMutationError, quotaExceededResponse } from "../../../../../lib/account-quota";
-import { SyncMutationError, writeThroughSyncServer } from "../../../../../lib/sync-room-status";
+import { restoreRoomThroughSyncServer, SyncMutationError, writeThroughSyncServer } from "../../../../../lib/sync-room-status";
 import { workspaceErrorResponse } from "../../../../../lib/workspace-api";
 
 interface RouteParams {
@@ -91,11 +91,26 @@ export async function POST(request: Request, { params }: RouteParams) {
       }
     }
 
+    const markdown = await store.readRevision(filename, revisionId);
     try {
       await store.restoreRevision(filename, revisionId);
     } catch (error) {
       if (error instanceof Error && error.message === "BACKUP_NOT_FOUND") return NextResponse.json({ error: "Version not found." }, { status: 404 });
       throw error;
+    }
+    if (markdown !== null) {
+      try {
+        // A session that is still open holds the replaced state and would write it over the restored
+        // file again: the room takes the restored version, and with it every client connected to it.
+        await restoreRoomThroughSyncServer(filename, { filename, markdown });
+      } catch (error) {
+        // A sync server that does not answer holds no room that could overwrite the file.
+        if (error instanceof SyncMutationError) {
+          console.warn("[BloomMD] The open session did not take the restored version:", error.code);
+          return NextResponse.json({ error: "The open session could not take the restored version.", code: error.code }, { status: 503 });
+        }
+        console.warn("[BloomMD] Sync server unreachable after a local restore:", error instanceof Error ? error.name : "unknown");
+      }
     }
     const restored = await store.read(filename);
     return NextResponse.json({ filePath: restored.filePath, frontmatter: restored.frontmatter, storage: restored.storage });

@@ -17,6 +17,7 @@ const config: SyncServerConfig = {
   destroyDelayMs: parseInt(process.env.SYNC_DESTROY_DELAY || "30000", 10),
   apiKey: process.env.SYNC_API_KEY || undefined,
   syncSecret: process.env.BLOOMMD_SYNC_SECRET || undefined,
+  internalKey: process.env.SYNC_INTERNAL_KEY || undefined,
   databaseUrl: process.env.SYNC_DATABASE_URL || process.env.DATABASE_URL || undefined,
   allowedOrigins: process.env.SYNC_ALLOWED_ORIGINS?.split(",").map((origin) => origin.trim()).filter(Boolean),
   maxRooms: parseInt(process.env.SYNC_MAX_ROOMS || "500", 10),

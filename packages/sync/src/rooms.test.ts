@@ -570,6 +570,56 @@ describe("createRoomManager", () => {
     expect(room.persistTimer).toBeNull();
   });
 
+  test("keeps the path of the room when it takes a restored version, so the save passes the folder check (#505)", async () => {
+    const roomPath = "/data/notes/test.md";
+    const savedPaths: string[] = [];
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async () => parseFile(roomPath, "# Alpha-X\n"),
+      // Like the folder store: a path that is not inside the folder is refused.
+      save: async (_descriptor, document) => {
+        if (!document.filePath.startsWith("/data/notes/")) throw new Error("File path escapes base directory");
+        savedPaths.push(document.filePath);
+        return document;
+      },
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    manager.addClient(room, createMockWs("test.md"));
+
+    // The restored document comes from the history route as parsed text with the bare file name.
+    await expect(manager.replaceRoomDocument("test.md", parseFile("test.md", "# Alpha\n"))).resolves.toEqual({ replaced: true, clients: 1 });
+
+    expect(savedPaths).toEqual([roomPath]);
+    expect(yDocToDocument(room.yDoc).filePath).toBe(roomPath);
+  });
+
+  test("a restored version that cannot be saved leaves the room on its old state and reports the error (#505)", async () => {
+    let failing = true;
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => parseFile(descriptor.filename, "# Alpha-X\n"),
+      save: async (_descriptor, document) => {
+        if (failing) throw new Error("disk full");
+        return document;
+      },
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    manager.addClient(room, createMockWs("test.md"));
+    const title = () => yDocToDocument(room.yDoc).nodes.get(yDocToDocument(room.yDoc).rootId)?.title;
+
+    await expect(manager.replaceRoomDocument("test.md", parseFile("test.md", "# Alpha\n"))).rejects.toThrow("disk full");
+    expect(title()).toBe("Alpha-X");
+    expect(room.persistTimer).toBeNull();
+
+    failing = false;
+    await expect(manager.replaceRoomDocument("test.md", parseFile("test.md", "# Alpha\n"))).resolves.toEqual({ replaced: true, clients: 1 });
+    expect(title()).toBe("Alpha");
+  });
+
   test("a room that is not open needs no replacement (#505)", async () => {
     const persistence: DocumentPersistence = {
       authorize: async () => "write",

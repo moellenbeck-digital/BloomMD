@@ -393,14 +393,29 @@ export function createRoomManager(
         clock.clearTimeout(room.destroyTimer);
         room.destroyTimer = null;
       }
-      const next: MindMapDocument = { ...document, storage: yDocToDocument(room.yDoc).storage };
+      // The restored document comes from the history as parsed text: the room keeps the path and the
+      // storage metadata it was opened with, or its save would write to a path outside the folder.
+      const previous = yDocToDocument(room.yDoc);
+      const next: MindMapDocument = { ...document, filePath: previous.filePath, storage: previous.storage };
       documentToYDoc(next, room.yDoc);
       // The update above scheduled a save by the debounce; the restored state is written now.
       if (room.persistTimer) {
         clock.clearTimeout(room.persistTimer);
         room.persistTimer = null;
       }
-      await persistRoom(room);
+      try {
+        await persistRoom(room);
+      } catch (error) {
+        // Nothing half taken over: the room, and with it every client, goes back to the state it had,
+        // and the caller learns that the restore did not happen.
+        documentToYDoc(previous, room.yDoc);
+        if (room.persistTimer) {
+          clock.clearTimeout(room.persistTimer);
+          room.persistTimer = null;
+        }
+        if (room.clients.size === 0) scheduleDestroy(room);
+        throw error;
+      }
       if (room.clients.size === 0) scheduleDestroy(room);
       return { replaced: true, clients: room.clients.size };
     });

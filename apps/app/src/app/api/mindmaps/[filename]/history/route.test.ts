@@ -226,6 +226,9 @@ describe("note history route", () => {
     roomFailure = new SyncMutationError("SYNC_MUTATION_UNAVAILABLE", 401, "Unauthorized");
     const refused = await POST(restoreRequest({ revisionId: "r-1" }), params);
     expect(refused.status).toBe(503);
+    // No half restore: the file goes back to the version the restore replaced (the newest history entry).
+    expect(restored).toEqual([{ filename: "synced.md", revisionId: "r-1" }, { filename: "synced.md", revisionId: String(revisions[0]!.id) }]);
+    restored = [];
 
     roomFailure = new TypeError("fetch failed");
     expect((await POST(restoreRequest({ revisionId: "r-1" }), params)).status).toBe(200);

@@ -10,7 +10,7 @@
 .tools { display: none; flex-shrink: 0; align-items: center; gap: 0.75rem; }
 .lang { display: flex; align-items: center; font-size: 0.9375rem; color: var(--bmd-ink-3); }
 .lang span, .lang a { display: inline-flex; min-height: 2.5rem; min-width: 2.25rem; align-items: center; justify-content: center; }
-.lang span { color: var(--bmd-ink); font-weight: 700; border-bottom: 2px solid var(--bmd-bloom); }
+.lang span { color: var(--bmd-ink); font-weight: 700; border-bottom: 2px solid var(--bmd-ink); }
 
 .toggle { display: inline-flex; height: 2.75rem; width: 2.75rem; flex-shrink: 0; align-items: center; justify-content: center; color: var(--bmd-ink); transition: transform 100ms ease-out; }
 .toggle:active { transform: scale(0.96); }

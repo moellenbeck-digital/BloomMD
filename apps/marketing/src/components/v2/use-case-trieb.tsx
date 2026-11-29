@@ -90,7 +90,7 @@ export function UseCaseTrieb({ items, kicker, title }: { items: UseCase[]; kicke
         <div className={styles.board}>
           <div className={styles.tabs} data-grow={choice === null ? state : "end"}>
             <svg className={styles.wideSvg} viewBox={`0 0 ${WIDE.w} ${WIDE.h}`} aria-hidden="true" focusable="false">
-              <Branch id="use-trunk" shape={fork.trunk} timing={{ delay: 0, duration: 460 }} lit />
+              <Branch id="use-trunk" shape={fork.trunk} timing={{ delay: 0, duration: 460 }} />
               {items.map((item, i) => <Branch key={item.id} id={`use-w-${item.id}`} shape={fork.wide(i)} timing={{ delay: 240 + i * 70, duration: 420 }} />)}
               {/* Painted last, so the chosen branch is never covered at the fork. */}
               <Branch id="use-w-lit" shape={fork.wide(selected)} timing={{ delay: 240 + selected * 70, duration: 420 }} lit />

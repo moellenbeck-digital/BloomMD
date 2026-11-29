@@ -25,7 +25,7 @@
 .question { font-family: var(--bmd-display); font-style: italic; font-size: 1.1875rem; line-height: 1.4; color: var(--bmd-ink); }
 .detail { margin-top: 0.125rem; font-size: 0.9375rem; line-height: 1.45; color: var(--bmd-ink-3); }
 .issues { display: flex; gap: 1.5rem; }
-.issues a { display: inline-flex; min-width: 2.75rem; min-height: 2.75rem; align-items: center; font-family: var(--bmd-mono); font-size: 0.875rem; color: var(--bmd-bloom-hi); text-decoration: underline; text-decoration-color: var(--bmd-bark); text-decoration-thickness: 1px; text-underline-offset: 4px; transition: text-decoration-color 150ms ease; }
+.issues a { display: inline-flex; min-width: 2.75rem; min-height: 2.75rem; align-items: center; font-family: var(--bmd-mono); font-size: 0.875rem; color: var(--bmd-ink-3); text-decoration: underline; text-decoration-color: var(--bmd-bark); text-decoration-thickness: 1px; text-underline-offset: 4px; transition: text-decoration-color 150ms ease; }
 
 /* The roots: what everything above stands on. */
 .narrowRoots { display: block; width: 100%; max-width: 20rem; height: auto; margin-top: -0.5rem; overflow: visible; }

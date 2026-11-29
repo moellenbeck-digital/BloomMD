@@ -2,7 +2,7 @@
 .shoot[data-lit] { fill: var(--bmd-bloom); }
 .petal { fill: var(--bmd-bloom); }
 .heart { fill: var(--bmd-on-bloom); }
-.budBody { fill: var(--bmd-bloom-hi); }
+.budBody { fill: var(--bmd-bark); }
 .sepal { fill: var(--bmd-bark-hi); }
 
 .grow { stroke-dasharray: 1 1; stroke-dashoffset: 0; }

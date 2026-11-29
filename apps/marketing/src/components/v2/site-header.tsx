@@ -45,6 +45,8 @@ export function SiteHeader({ navItems, secondaryItems, loginUrl, signupUrl, copy
     observer.observe(hero);
     return () => observer.disconnect();
   }, []);
+  /* At rest the signup is the secondary button; it turns primary once the hero has left. */
+  const signupClass = `${heroVisible ? t.secondary : t.primary} ${headerStyles.signup}`;
   const current = <span aria-current="page">{german ? "DE" : "EN"}</span>;
   const language = (onClick?: () => void) => {
     const other = (
@@ -63,7 +65,7 @@ export function SiteHeader({ navItems, secondaryItems, loginUrl, signupUrl, copy
   return (
     <header className={`${t.ground} ${bmdFonts} ${headerStyles.header}`} data-hero-visible={heroVisible || undefined}>
       <div className={headerStyles.bar}>
-        <Link href={copy.homeHref} className="flex min-w-0 shrink-0 items-center gap-3" aria-label={copy.homeLabel}>
+        <Link href={copy.homeHref} className={headerStyles.brand} aria-label={copy.homeLabel}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <span className="block h-8 w-[144px]">
             <img src="/logo.svg" alt="BloomMD" className="bloommd-logo-light h-8 w-auto" />
@@ -83,7 +85,7 @@ export function SiteHeader({ navItems, secondaryItems, loginUrl, signupUrl, copy
           <a href={loginUrl} onClick={() => trackPlausibleEvent("login_click")} className={headerStyles.link}>
             Login
           </a>
-          <a href={signupUrl} className={`${t.primary} ${headerStyles.signup}`}>
+          <a href={signupUrl} className={signupClass}>
             {copy.signup}
             <ArrowRight size={16} aria-hidden="true" />
           </a>
@@ -124,7 +126,7 @@ export function SiteHeader({ navItems, secondaryItems, loginUrl, signupUrl, copy
               <a href={loginUrl} onClick={() => trackPlausibleEvent("login_click")} className={headerStyles.link}>
                 Login
               </a>
-              <a href={signupUrl} className={`${t.primary} ${headerStyles.signup}`}>
+              <a href={signupUrl} className={signupClass}>
                 {copy.signup}
                 <ArrowRight size={16} aria-hidden="true" />
               </a>

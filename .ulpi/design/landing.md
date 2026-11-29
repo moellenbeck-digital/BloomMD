@@ -60,6 +60,15 @@
 | Reihenfolge | DOM = Lesefolge: Titel, Intro, Roadmap, heute, Pilot, in Prüfung, 4 Felder, Voraussetzungen |
 | Links | Issue-Links ≥ 44 px, Name `Titel: Issue N` |
 
+### `SiteHeader` (v4)
+
+| Punkt | Regel |
+|---|---|
+| Maße | Höhe 72 px, Abstände aus der Skala, mobil `--bmd-gutter` |
+| Registrieren | Ruhe (Hero sichtbar, auch ohne JavaScript): geteilter Sekundärknopf. Danach geteilter Primärknopf. Breit feste Spur 23rem, damit der Schriftwechsel nichts schiebt |
+| Claim „Markdown Maps“ | meta, kursive Serif. Unter 768 px aus (kein Platz), ab 768 px neben dem Logo, ab 73.75rem unter der Wortmarke |
+| Menü | Haupteinträge `subheading` 500, Gruppen 24 px getrennt |
+
 ## Accessibility
 
 | Punkt | Regel |

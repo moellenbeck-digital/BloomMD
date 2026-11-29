@@ -36,7 +36,7 @@ Ein spitz zulaufender, warmer Ast wächst aus dem `#` einer Markdown-Zeile, trä
 | Offene Spitze | feinste Ranke ohne Abschluss. Nur für „in Prüfung“ |
 | Hängendes `#` | links vor der H1, Farbe `bloom`; ab 73.75rem groß, darunter klein (1,5rem) |
 | Kleine Ableger | Listenzeichen und Unterstreichung des Aktions-Links sind kurze Triebe (Variante Zweig) |
-| Zierstämme | Ein Trieb steht nur, wo er zwei Dinge verbindet. Kein Zulauf von der Abschnittskante. Anwendungsfälle: die Gabel beginnt bei den Reitern. Vision: der Stamm beginnt bei „Heute nutzbar“. Registrieren: kurzer Rinden-Ansatz am Knopf |
+| Zierstämme | Ein Trieb steht nur, wo er zwei Dinge verbindet. Kein Zulauf von der Abschnittskante. Anwendungsfälle: die Gabel beginnt bei den Reitern. Vision: der Stamm beginnt bei „Heute nutzbar“. Registrieren: kurzer Rinden-Ansatz am Knopf. Hero → Demo (breit): der unterste Zweig der Hero-Map läuft in die Aufnahme |
 
 Geteilte Klassen in `tokens.module.css`: `primary`, `secondary`, `action` (Aktions-Link), `wedge` (der eine Keil, Position per `--bmd-wedge-*`), `leaf` (Blatt). Abschnitte setzen sie per `composes` ein und bauen keine Kopien.
 

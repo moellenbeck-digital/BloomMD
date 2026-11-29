@@ -19,7 +19,8 @@
 .file pre { margin-top: 0.5rem; font: inherit; white-space: pre-wrap; overflow-wrap: break-word; }
 .file [data-heading] { color: var(--bmd-ink); }
 
-.recording { min-width: 0; margin-top: 2.5rem; }
+/* Above the hero (z-index 1): its handover twig ends under the top edge of the recording. */
+.recording { position: relative; z-index: 2; min-width: 0; margin-top: 2.5rem; }
 /* Light theme: the light recording needs an edge against the light ground. */
 :global(html:not(.dark)) .video { border: 1px solid var(--bmd-soil); }
 .video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--bmd-radius); background: var(--bmd-deep); }

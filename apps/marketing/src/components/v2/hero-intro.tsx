@@ -46,7 +46,7 @@ export function HeroIntro({ onDemo, locale = "de" }: { onDemo: () => void; local
             {c.demo}
             <ArrowRight size={18} aria-hidden="true" />
           </Link>
-          <Link href={c.downloadHref} className={t.action}>{c.download}</Link>
+          <Link href={c.downloadHref} className={t.secondary}>{c.download}</Link>
         </div>
         <p className={styles.meta}>{c.meta}</p>
       </div>

@@ -39,7 +39,13 @@
 | Fokus und Wachstum | Kommt der Tastaturfokus in einen Abschnitt, steht dort sofort das Endbild. Kein fokussiertes Element ist unsichtbar |
 | ARIA | Map `role="group"`, SVG `aria-hidden`. Inspector `aside` |
 | Responsive | Datei vollständig sichtbar, nie abgeschnitten. Unter 640 px steht die Map vor der Datei (erster Ast im ersten Bildschirm 390×844). Inspector auf jeder Breite |
-| LCP | H1 (breit), Absatz (Handy). Beide animieren nicht |
+| LCP | wie Basis: Demo-H2 (de, 1440×900), H1 (en, 1440×900), Logo (Handy). Keines animiert |
+| Aktionen | Primär „Demo ohne Konto testen“, daneben Sekundärknopf „Desktop herunterladen“, Abstand 16 px. Breit nimmt die H1 ihre eigene Breite, die Aktionsspalte den Rest (max. 31rem). Reicht der Rest nicht (ca. 1180–1250 px), steht der zweite Knopf darunter |
+| Kopf → Map | `--bmd-head-gap` (48 px, breit 64 px). Unter 640 px 24 px, damit der erste Ast im ersten Bildschirm bleibt |
+| Quell-Blatt | Dateiname, Quelltext, darunter Dateipfad und Tastenhinweise. Rolle `source` 13/1.6 |
+| Inspector | breit 13/1.5, Titel 17, 33 % der Map-Breite, endet über „Lokaler Editor“ (geprüft 1180–1440); schmal `meta` |
+| Äste | Stamm 15→6, Ast 8→3, Zweig 4,5→1 auf beiden Map-Layouts |
+| Übergabe-Ast | nur ab 73.75rem: der unterste Zweig der Map läuft weiter (2→1, Rinde) in die Oberkante der Aufnahme (`hero-handover.tsx`). Er ist länger als der Weg; die Aufnahme liegt darüber und verdeckt den Rest. Wächst mit dem Hero, `aria-hidden` |
 
 ### `UseCaseTrieb`
 

@@ -4,6 +4,7 @@ import { useState, type CSSProperties, type ReactNode } from "react";
 import { Bloom, Branch, type Timing } from "./branch";
 import motion from "./branch.module.css";
 import { bmdFonts } from "./fonts";
+import { Handover } from "./hero-handover";
 import { branchOf, headingTree, type TreeNode } from "./markdown-tree";
 import t from "./tokens.module.css";
 import type { Point, TriebShape } from "./trieb";
@@ -44,12 +45,13 @@ const wide: Layout = {
   w: 968,
   h: 466,
   shapes: [
-    { from: [-114, 96], at: [22, 250], length: 256, w: [15, 9, 6] },
+    { from: [-94, 69], at: [22, 250], length: 256, w: [15, 9, 6] },
     { from: [278, 250], at: [346, 112], length: 214, w: [8, 5, 3] },
     { from: [278, 250], at: [346, 372], length: 188, w: [8, 5, 3] },
     { from: [534, 372], at: [624, 302], length: 214, w: [4.5, 2.6, 1] },
     { from: [534, 372], at: [624, 377], length: 226, w: [4.5, 2.6, 1] },
-    { from: [534, 372], at: [624, 452], length: 238, w: [4.5, 2.6, 1] },
+    /* This branch goes on into the recording (Handover): both share the taper, 2 where they meet. */
+    { from: [534, 372], at: [624, 452], length: 238, w: [4.5, 3.2, 2] },
   ],
 };
 
@@ -57,12 +59,12 @@ const narrow: Layout = {
   w: 350,
   h: 482,
   shapes: [
-    { from: [8, -4], at: [18, 52], length: 262, w: [10, 7, 4], bend: "v" },
-    { from: [26, 52], at: [58, 120], length: 206, w: [7, 4, 2], bend: "v" },
-    { from: [26, 52], at: [58, 264], length: 172, w: [7, 4, 2], bend: "v" },
-    { from: [68, 264], at: [104, 332], length: 196, w: [4, 2.4, 1], bend: "v" },
-    { from: [68, 264], at: [104, 396], length: 210, w: [4, 2.4, 1], bend: "v" },
-    { from: [68, 264], at: [104, 460], length: 222, w: [4, 2.4, 1], bend: "v" },
+    { from: [8, -4], at: [18, 52], length: 262, w: [15, 9, 6], bend: "v" },
+    { from: [26, 52], at: [58, 120], length: 206, w: [8, 5, 3], bend: "v" },
+    { from: [26, 52], at: [58, 264], length: 172, w: [8, 5, 3], bend: "v" },
+    { from: [68, 264], at: [104, 332], length: 196, w: [4.5, 2.6, 1], bend: "v" },
+    { from: [68, 264], at: [104, 396], length: 210, w: [4.5, 2.6, 1], bend: "v" },
+    { from: [68, 264], at: [104, 460], length: 222, w: [4.5, 2.6, 1], bend: "v" },
   ],
 };
 
@@ -114,6 +116,7 @@ function TriebMap({ nodes, branch, pinned, onActive, onPin, children, locale }: 
             </svg>
           );
         })}
+        <Handover from={wide.shapes[wide.shapes.length - 1]!} map={wide} delay={1000} />
         {nodes.map((node, i) => {
           if (!wide.shapes[i] || !narrow.shapes[i]) return null;
           const [xw, yw] = pos(wide, wide.shapes[i].at);
@@ -180,8 +183,7 @@ export function HeroTrieb({ markdown, intro, locale = "de" }: { markdown: string
       <div className={t.wrap}>
         {intro}
         <div id={c.anchor} className={styles.stage} data-grow={grown ? "end" : "play"} onFocus={() => setGrown(true)} data-testid="hero-trieb">
-          <div className={styles.file}>
-            <p className={styles.workspace}>BloomMD Workspace <span>/ files / strategy.md</span></p>
+          <div className={`${t.leaf} ${styles.file}`}>
             <p className={styles.filename}><strong>strategy.md</strong> <span>{c.source}</span></p>
             <pre>
               {lines.map((line, i) => (
@@ -192,7 +194,10 @@ export function HeroTrieb({ markdown, intro, locale = "de" }: { markdown: string
                 </span>
               ))}
             </pre>
-            <p className={styles.status}>{c.keys.map((key) => <kbd key={key}>{key}</kbd>)} <span>{c.saved}</span></p>
+            <div className={styles.origin}>
+              <p>BloomMD Workspace <span>/ files / strategy.md</span></p>
+              <p className={styles.status}>{c.keys.map((key) => <kbd key={key}>{key}</kbd>)} <span>{c.saved}</span></p>
+            </div>
           </div>
           <TriebMap {...map}>{inspector}</TriebMap>
         </div>

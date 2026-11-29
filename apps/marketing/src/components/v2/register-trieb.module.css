@@ -1,14 +1,12 @@
 .section { padding-block: var(--bmd-section); overflow: clip; scroll-margin-top: 6rem; }
-/* A short shoot in bark: it starts beside the last words and bends into the action. */
-.body { position: relative; padding-left: 2.5rem; }
-.body::before { content: ""; position: absolute; left: 0; bottom: calc(1.5rem + 35px); width: 12px; height: 3rem; background: var(--bmd-bark); clip-path: polygon(0 0, 100% 0, calc(50% + 5.5px) 100%, calc(50% - 3.5px) 100%); }
-/* The same shoot bends towards the action (shape from trieb.ts). */
-.body::after { content: ""; position: absolute; left: 0; bottom: calc(1.5rem - 4px); width: 44px; height: 40px; background: var(--bmd-bark); clip-path: path("M2.5 0.1 C3.2 13.2 4.3 22.7 8.4 29.4 C12.5 36.1 19.7 39 30 39 L42 36.5 L42 35.5 L30 33 C20.7 33 16.7 30.9 14.3 26.1 C11.9 21.3 11.2 12.7 11.5 -0.1 Z"); }
-.title { margin-top: 0.25rem; }
-.text { max-width: 40rem; margin-top: 1rem; }
-.action { margin-top: 2.5rem; }
+/* A short shoot in bark (Ast 8 → 3): it starts in the gutter beside the last words and bends into the action,
+   so title, text and button keep the one content edge. Outlines from trieb.ts. */
+.body { position: relative; }
+.body::after { content: ""; position: absolute; right: 100%; bottom: calc(1.5rem - 2px); width: 16px; height: 48px; background: var(--bmd-bark); clip-path: path("M1 0 C1.6 16.6 2.3 28.2 3.9 35.9 C5.5 43.6 8.8 48.5 14 48.5 L16 47.5 L16 44.5 L14 43.5 C11.6 43.5 10.5 41.9 9.5 34.9 C8.6 27.9 8.6 16.5 9 0 Z"); }
+.title { margin-top: var(--bmd-space-1); }
+.text { max-width: var(--bmd-measure); margin-top: var(--bmd-space-4); }
+.action { margin-top: var(--bmd-space-6); }
 
 @media (min-width: 73.75rem) {
-  .body { padding-left: 4rem; }
-  .body::after { width: 60px; clip-path: path("M2.5 0.1 C3.3 13.3 4.6 22.9 9.7 29.7 C14.8 36.4 23.3 39 36 39 L56 36.5 L56 35.5 L36 33 C24.1 33 18.3 30.5 15.2 25.8 C12.1 21 11.3 12.7 11.5 -0.1 Z"); }
+  .body::after { width: 56px; clip-path: path("M0 0.1 C1.1 16.8 3 29 9.6 36.9 C16.1 44.9 26.7 48 44 48 L56 47.5 L56 44.5 L44 44 C27.3 44 18.3 40.6 13.5 33.9 C8.8 27.2 7.7 16.3 8 -0.1 Z"); }
 }

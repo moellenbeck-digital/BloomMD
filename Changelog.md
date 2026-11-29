@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Keine Änderungen für Anwender: Dokumentation zum Wissenslebenszyklus über Learnings hinaus mit Bewertung je Aspekt (übertragbar, nur Learnings, offen), Regeln, Ausnahmen, Beispielen und den Review-Pfaden automatischer Änderungen (Ticket 265).
+- No user-facing changes: documentation on the knowledge lifecycle beyond learnings, rating each aspect (transferable, learnings only, open), with rules, exceptions, examples, and the review paths of automatic changes (ticket 265).
+
 ## [Web-App 0.7.0-develop.16, Marketing 0.7.0-develop.16, Sync 0.7.0-develop.16] - 2026-11-29
 
 - Versionshistorie (Ticket 505): Das Wiederherstellen bei geöffneter, verbundener Datei scheiterte noch an einem Pfadfehler im Sync-Raum und meldete einen Fehler, obwohl die Datei schon zurückgesetzt war. Jetzt greift es: Meldet der Dialog Erfolg, zeigen Editor, zweites Gerät und Serverdatei die Fassung; meldet er einen Fehler, bleibt die Datei auf dem alten Stand.

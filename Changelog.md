@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.17, Marketing 0.7.0-develop.17, Sync 0.7.0-develop.17] - 2026-11-29
+
 - Keine Änderungen für Anwender: Dokumentation zum Wissenslebenszyklus über Learnings hinaus mit Bewertung je Aspekt (übertragbar, nur Learnings, offen), Regeln, Ausnahmen, Beispielen und den Review-Pfaden automatischer Änderungen (Ticket 265).
 - No user-facing changes: documentation on the knowledge lifecycle beyond learnings, rating each aspect (transferable, learnings only, open), with rules, exceptions, examples, and the review paths of automatic changes (ticket 265).
 

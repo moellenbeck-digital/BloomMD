@@ -168,7 +168,7 @@ export function HeroTrieb({ markdown, intro, locale = "de" }: { markdown: string
       <p className={styles.inspectorTitle}>North Star</p>
       <p>{c.note}</p>
       <ul>
-        {c.facts.map((item) => <li key={item}>{item}</li>)}
+        {c.facts.map((item) => <li key={item} className={styles.fact}>{item}</li>)}
       </ul>
     </aside>
   );

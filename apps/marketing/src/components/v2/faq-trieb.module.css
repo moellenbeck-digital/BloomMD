@@ -1,4 +1,4 @@
-.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); scroll-margin-top: 6rem; }
+.section { padding-block: var(--bmd-section); overflow: clip; scroll-margin-top: 6rem; }
 .layout { display: grid; gap: 2rem; }
 .title { margin-top: 0.25rem; }
 

@@ -1,4 +1,4 @@
-.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); }
+.section { padding-block: var(--bmd-section); overflow: clip; }
 
 .title {
   margin-top: 0.25rem;

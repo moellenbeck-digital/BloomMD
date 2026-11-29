@@ -10,7 +10,7 @@ export function AvailabilityTrieb({ locale }: { locale: MarketingLocale }) {
     <AvailabilityOverview
       locale={locale}
       skin={{
-        section: `${t.ground} ${bmdFonts} ${styles.section}`,
+        section: `${t.ground} ${t.deep} ${bmdFonts} ${styles.section}`,
         wrap: t.wrap!,
         kicker: t.kicker!,
         title: `${t.title} ${styles.title}`,

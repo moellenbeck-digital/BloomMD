@@ -4,7 +4,7 @@ import t from "./tokens.module.css";
 import styles from "./register-trieb.module.css";
 
 /* Registration replaced the waitlist; the #beta anchor stays so old links and CTAs keep working. */
-export function RegisterTrieb({ kicker, title, text, action, href, onSignup }: {
+export function RegisterTrieb({ kicker, title, text, action, href, onSignup, deep = true }: {
   kicker?: string;
   title: string;
   /* One entry per paragraph. */
@@ -12,9 +12,11 @@ export function RegisterTrieb({ kicker, title, text, action, href, onSignup }: {
   action: string;
   href: string;
   onSignup: () => void;
+  /* Surface in the ground/deep rhythm of the page; the order of sections differs by language. */
+  deep?: boolean;
 }) {
   return (
-    <section id="beta" className={`${t.ground} ${bmdFonts} ${styles.section}`} aria-labelledby="beta-title">
+    <section id="beta" className={`${t.ground} ${deep ? t.deep : ""} ${bmdFonts} ${styles.section}`} aria-labelledby="beta-title">
       <div className={t.wrap}>
         <div className={styles.body}>
           {kicker && <p className={t.kicker}>{kicker}</p>}

@@ -1,4 +1,4 @@
-.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); }
+.section { padding-block: var(--bmd-section); overflow: clip; }
 
 .forkWrap { position: relative; }
 .branches { display: none; }
@@ -17,8 +17,7 @@
 .link:active { transform: scale(0.98); }
 .title { font-family: var(--bmd-display); font-weight: 500; font-size: 1.75rem; line-height: 1.15; letter-spacing: -0.008em; text-wrap: balance; transition: color 150ms ease; }
 .text { margin-top: 0.5rem; max-width: 34rem; font-size: 1.0625rem; line-height: 1.6; color: var(--bmd-ink-2); text-wrap: pretty; }
-.cta { position: relative; display: inline-flex; align-items: center; gap: 0.5rem; margin-top: auto; min-height: 2.75rem; padding-top: 0.5rem; font-size: 1.0625rem; font-weight: 700; color: var(--bmd-ink); transition: color 150ms ease; }
-.cta::after { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 4px; background: var(--bmd-bark-hi); clip-path: polygon(0 0, 100% 40%, 100% 60%, 0 100%); transition: background-color 150ms ease; }
+.cta { composes: wedge from "./tokens.module.css"; --bmd-wedge-bottom: 0px; display: inline-flex; align-items: center; gap: 0.5rem; margin-top: auto; min-height: 2.75rem; padding-top: 0.5rem; font-size: 1.0625rem; font-weight: 700; color: var(--bmd-ink); transition: color 150ms ease; }
 
 @media (hover: hover) and (pointer: fine) {
   .link:hover .title, .link:hover .cta { color: var(--bmd-bloom-hi); }

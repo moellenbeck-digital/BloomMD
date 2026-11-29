@@ -42,13 +42,13 @@ export function TemplatesTrieb({ items, locale = "de" }: { items: TemplateShoot[
   const [view, grow] = useGrowOnView<HTMLUListElement>();
 
   return (
-    <section id="templates" className={`${t.ground} ${t.deep} ${bmdFonts} ${styles.section}`} aria-labelledby="templates-title">
+    <section id="templates" className={`${t.ground} ${bmdFonts} ${styles.section}`} aria-labelledby="templates-title">
       <div className={`${t.wrap} ${styles.layout}`}>
         <div className={styles.head}>
           <p className={t.kicker}>{c.kicker}</p>
           <h2 id="templates-title" className={t.title}>{c.title}</h2>
           <p className={`${t.lede} ${styles.lede}`}>{c.lede}</p>
-          <Link href={c.allHref} className={`${t.twig} ${styles.all}`}>
+          <Link href={c.allHref} className={`${t.action} ${styles.all}`}>
             {c.all}
             <ArrowRight size={16} aria-hidden="true" />
           </Link>

@@ -521,6 +521,7 @@ export function EnglishLandingPage() {
       <TemplatesTrieb locale="en" items={templateHighlights.map((item) => ({ ...item, href: `/templates/${item.slug}` }))} />
       <AvailabilityTrieb locale="en" />
       <RegisterTrieb
+        deep={false}
         kicker="Free trial account"
         title="Register now"
         text={[
@@ -531,7 +532,7 @@ export function EnglishLandingPage() {
         href={appSignupUrl}
         onSignup={() => trackPlausibleEvent("signup_click")}
       />
-      <FaqTrieb items={faqItems} kicker="FAQ" title="Short answers about files, sync and your trial account." />
+      <FaqTrieb deep items={faqItems} kicker="FAQ" title="Short answers about files, sync and your trial account." />
 
       <FooterTrieb
         claim="Markdown files. Visual maps."

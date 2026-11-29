@@ -1,4 +1,4 @@
-.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); scroll-margin-top: 6rem; }
+.section { padding-block: var(--bmd-section); overflow: clip; scroll-margin-top: 6rem; }
 /* A short shoot in bark: it starts beside the last words and bends into the action. */
 .body { position: relative; padding-left: 2.5rem; }
 .body::before { content: ""; position: absolute; left: 0; bottom: calc(1.5rem + 35px); width: 12px; height: 3rem; background: var(--bmd-bark); clip-path: polygon(0 0, 100% 0, calc(50% + 5.5px) 100%, calc(50% - 3.5px) 100%); }

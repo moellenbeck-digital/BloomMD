@@ -13,8 +13,7 @@
 .provider { font-weight: 700; color: var(--bmd-ink-2); text-decoration: underline; text-underline-offset: 3px; }
 
 .columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem 1.5rem; }
-.heading { position: relative; padding-bottom: 0.875rem; font-family: var(--bmd-display); font-weight: 600; font-size: 1.25rem; line-height: 1.2; color: var(--bmd-ink); }
-.heading::after { content: ""; position: absolute; left: 0; bottom: 0.25rem; width: 4rem; height: 5px; background: var(--bmd-bark-hi); clip-path: polygon(0 0, 100% 40%, 100% 60%, 0 100%); }
+.heading { composes: wedge from "./tokens.module.css"; --bmd-wedge-bottom: var(--bmd-space-1); --bmd-wedge-width: var(--bmd-space-8); padding-bottom: 0.875rem; font-family: var(--bmd-display); font-weight: 600; font-size: 1.25rem; line-height: 1.2; color: var(--bmd-ink); }
 .columns ul { list-style: none; }
 .link { display: inline-flex; align-items: center; min-height: 2.75rem; font-size: 1.0625rem; color: var(--bmd-ink-2); transition: color 150ms ease; }
 .note { margin-top: 0.75rem; font-size: 0.8125rem; line-height: 1.45; color: var(--bmd-ink-3); }

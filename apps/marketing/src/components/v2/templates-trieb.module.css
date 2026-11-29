@@ -1,4 +1,4 @@
-.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); scroll-margin-top: 6rem; }
+.section { padding-block: var(--bmd-section); overflow: clip; scroll-margin-top: 6rem; }
 
 .layout { display: grid; gap: 3rem; }
 .head { min-width: 0; }
@@ -23,8 +23,7 @@
 .category { font-family: var(--bmd-display); font-style: italic; font-size: 1.0625rem; line-height: 1.3; color: var(--bmd-ink-3); }
 .title { margin-top: 0.125rem; font-family: var(--bmd-display); font-weight: 500; font-size: 1.75rem; line-height: 1.15; letter-spacing: -0.008em; text-wrap: balance; }
 .text { max-width: 34rem; margin-top: 0.5rem; font-size: 1.0625rem; line-height: 1.6; color: var(--bmd-ink-2); text-wrap: pretty; }
-.open { position: relative; display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin-top: 0.5rem; font-size: 1.0625rem; font-weight: 700; color: var(--bmd-ink); transition: color 150ms ease, transform 100ms ease-out; }
-.open::after { content: ""; position: absolute; inset-inline: 0; bottom: 0.25rem; height: 4px; background: var(--bmd-bark-hi); clip-path: polygon(0 0, 100% 40%, 100% 60%, 0 100%); transition: background-color 150ms ease; }
+.open { composes: wedge from "./tokens.module.css"; --bmd-wedge-bottom: var(--bmd-space-1); display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin-top: 0.5rem; font-size: 1.0625rem; font-weight: 700; color: var(--bmd-ink); transition: color 150ms ease, transform 100ms ease-out; }
 .open:active { transform: scale(0.96); }
 
 @media (hover: hover) and (pointer: fine) {

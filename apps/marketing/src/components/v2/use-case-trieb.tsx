@@ -80,7 +80,7 @@ export function UseCaseTrieb({ items, kicker, title }: { items: UseCase[]; kicke
   }
 
   return (
-    <section ref={view} className={`${t.ground} ${bmdFonts} ${styles.section}`} aria-labelledby="usecase-title" data-testid="usecase-trieb">
+    <section ref={view} className={`${t.ground} ${t.deep} ${bmdFonts} ${styles.section}`} aria-labelledby="usecase-title" data-testid="usecase-trieb">
       <div className={t.wrap}>
         <header className={styles.head}>
           <p className={t.kicker}>{kicker}</p>

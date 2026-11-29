@@ -7,7 +7,9 @@ import "./fonts-faces.css";
    Italic and bold are declared in ./fonts-faces.css and load when the CSS asks for them, so they do
    not compete with the stylesheets and the header logo on a slow line. They share the family name, and
    so the metric-matched fallback, of their preloaded sibling. */
-const display = localFont({
+/* The constant names equal the family names on purpose: `next dev --turbopack` names a family after the
+   constant and ignores `declarations`, so the faces of ./fonts-faces.css would not join otherwise. */
+const bmdDisplay = localFont({
   src: "./fonts/alegreya-subset-wght-normal.woff2",
   weight: "400 700",
   style: "normal",
@@ -18,7 +20,7 @@ const display = localFont({
   adjustFontFallback: "Times New Roman",
 });
 
-const text = localFont({
+const bmdText = localFont({
   src: "./fonts/alegreya-sans-subset-400-normal.woff2",
   weight: "400",
   style: "normal",
@@ -29,4 +31,4 @@ const text = localFont({
   adjustFontFallback: "Arial",
 });
 
-export const bmdFonts = `${display.variable} ${text.variable}`;
+export const bmdFonts = `${bmdDisplay.variable} ${bmdText.variable}`;

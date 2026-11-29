@@ -38,6 +38,8 @@ Ein spitz zulaufender, warmer Ast wächst aus dem `#` einer Markdown-Zeile, trä
 | Kleine Ableger | Listenzeichen und Unterstreichung des Aktions-Links sind kurze Triebe (Variante Zweig) |
 | Zierstämme | Ein Trieb steht nur, wo er zwei Dinge verbindet. Kein Zulauf von der Abschnittskante. Anwendungsfälle: die Gabel beginnt bei den Reitern. Vision: der Stamm beginnt bei „Heute nutzbar“. Registrieren: kurzer Rinden-Ansatz am Knopf |
 
+Geteilte Klassen in `tokens.module.css`: `primary`, `secondary`, `action` (Aktions-Link), `wedge` (der eine Keil, Position per `--bmd-wedge-*`), `leaf` (Blatt). Abschnitte setzen sie per `composes` ein und bauen keine Kopien.
+
 Code: `apps/marketing/src/components/v2/trieb.ts` (Geometrie), `branch.tsx` (Trieb, Blüte, Knospe).
 
 Formen in CSS (`clip-path: path()`) stammen aus `trieb.ts`. Gerade Keile sind nur noch für den Unterstrich des Aktions-Links und für lange senkrechte Stämme erlaubt.
@@ -105,7 +107,7 @@ Genau eine Kartenform. Sie umschließt nur ein **Artefakt** oder **aufgeklappten
 | Einsatz | Markdown-Quelldatei, Aufnahme (ohne Innenabstand, Inhalt am Radius beschnitten), Aufklapp-Details |
 | Nacht-Blatt | die Quelldatei darf in beiden Themen dunkel sein (`.night`). Form bleibt gleich |
 | Verboten | Karten-Raster, Karte in Karte, Karte als Gliederung, Hover-Anheben |
-| Abschnittsfläche | zwei: `ground` und `deep`, im Wechsel. Getrennt durch Raum und Fläche, nicht durch 1-px-Linien |
+| Abschnittsfläche | zwei: `ground` und `deep`, im Wechsel. Getrennt durch Raum und Fläche, nicht durch 1-px-Linien. Hero, Demo und Agenten-Hülle teilen `ground` (ein Erzählschritt), danach Wechsel: Vision (Nacht) · Pfade `ground` · Fälle `deep` · Vorlagen `ground` · Verfügbarkeit `deep` · FAQ `ground` · Registrieren `deep`; der Footer trennt sich mit der Boden-Linie. `/en` tauscht Registrieren und FAQ samt Fläche |
 
 ## Radien und Schatten (v4)
 
@@ -216,7 +218,7 @@ Serif (Alegreya) für Display, Titel, Zwischentitel und Map. Sans (Alegreya Sans
 | Anzahl | 8 Größen (note teilt die Größe mit lede), 5 Zeilenhöhen (1.0 · 1.1 · 1.25 · 1.5 · 1.6), 3 Gewichte (400 · 500 · 700), 3 Laufweiten (−0.022 · −0.012 · 0) |
 | Ein H2 | jeder Abschnitt nutzt `title`, auch Demo. Footer- und Spaltentitel nutzen subheading bzw. heading |
 | Map-Wörter | Ausnahme, weil sie mit der Map skalieren: Ebene 1 · 2 · 3 = 35 · 30 · 24 Einheiten, Zeile 1.1, Gewicht 500. Gleiche Werte in Hero, Anwendungsfällen und Vision |
-| Familien | drei. Lokal: `components/v2/fonts/*.woff2` (OFL, Subset Deutsch/Englisch, unter 40 KB, `fonts/subset.py`), `next/font/local`, `display: swap` |
+| Familien | drei. Lokal: `components/v2/fonts/*.woff2` (OFL, Subset Deutsch/Englisch, unter 40 KB, `fonts/subset.py`), `next/font/local`, `display: swap`. Die Konstanten in `fonts.ts` heißen wie die Familien (`bmdDisplay`, `bmdText`), sonst lädt `next dev --turbopack` Alegreya nicht |
 | Umbruch | Titel `text-wrap: balance`, Absätze `pretty`. Zeilenlänge ≤ `--bmd-measure` 36rem |
 | Untergrenze | 13 px. Keine Versalien-Eyebrows. Der Abschnittsname ist eine kursive Randnotiz |
 

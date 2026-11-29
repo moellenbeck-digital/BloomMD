@@ -82,7 +82,7 @@ export function VisionTrieb({ copy, roadmapHref }: { copy: VisionCopy; roadmapHr
           </div>
           <div className={styles.aside}>
             <p className={t.lede}>{copy.intro}</p>
-            <Link href={roadmapHref} className={`${t.twig} ${styles.roadmap}`}>
+            <Link href={roadmapHref} className={`${t.action} ${styles.roadmap}`}>
               {copy.roadmap}<ArrowRight size={18} aria-hidden="true" />
             </Link>
           </div>

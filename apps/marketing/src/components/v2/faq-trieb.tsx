@@ -12,11 +12,11 @@ export interface FaqItem {
 }
 
 /* One trunk, one node per question; the open one sends out the lit shoot. */
-export function FaqTrieb({ items, kicker, title }: { items: readonly FaqItem[]; kicker: string; title: string }) {
+export function FaqTrieb({ items, kicker, title, deep = false }: { items: readonly FaqItem[]; kicker: string; title: string; deep?: boolean }) {
   const [openIndex, setOpenIndex] = useState(0);
 
   return (
-    <section id="faq" className={`${t.ground} ${t.deep} ${bmdFonts} ${styles.section}`} aria-labelledby="faq-title">
+    <section id="faq" className={`${t.ground} ${deep ? t.deep : ""} ${bmdFonts} ${styles.section}`} aria-labelledby="faq-title">
       <div className={`${t.wrap} ${styles.layout}`}>
         <div>
           <p className={t.kicker}>{kicker}</p>

@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.14, Marketing 0.7.0-develop.14, Sync 0.7.0-develop.14] - 2026-11-29
+
 - Keine Änderungen für Anwender: Dokumentation zum Such- und Agentic-RAG-Pilot mit Rechte- und Zeitfilter, Zitaten, Referenzfragen und Fehlerschwellen (Ticket 260).
 - No user-facing changes: documentation on the search and agentic RAG pilot with rights and time filters, citations, reference questions, and error thresholds (ticket 260).
 

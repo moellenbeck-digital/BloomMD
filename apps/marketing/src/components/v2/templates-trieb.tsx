@@ -1,9 +1,6 @@
-"use client";
-
 import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { bmdFonts } from "./fonts";
-import { useGrowOnView } from "./use-grow-on-view";
 import t from "./tokens.module.css";
 import styles from "./templates-trieb.module.css";
 import type { MarketingLocale } from "@/lib/locale";
@@ -39,7 +36,6 @@ export interface TemplateShoot {
 /* One trunk, one offshoot per template. The shoots are CSS only and add nothing to the server HTML. */
 export function TemplatesTrieb({ items, locale = "de" }: { items: TemplateShoot[]; locale?: MarketingLocale }) {
   const c = copy[locale];
-  const [view, grow] = useGrowOnView<HTMLUListElement>();
 
   return (
     <section id="templates" className={`${t.ground} ${bmdFonts} ${styles.section}`} aria-labelledby="templates-title">
@@ -53,7 +49,7 @@ export function TemplatesTrieb({ items, locale = "de" }: { items: TemplateShoot[
             <ArrowRight size={16} aria-hidden="true" />
           </Link>
         </div>
-        <ul ref={view} className={styles.shoots} data-grow={grow}>
+        <ul className={styles.shoots}>
           {items.map((item) => (
             <li key={item.href} className={styles.shoot}>
               <article className={styles.body}>

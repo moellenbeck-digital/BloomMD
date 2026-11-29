@@ -275,7 +275,8 @@ Verboten: Karten-Raster, Karten außerhalb von [Blatt](#karte-v4-das-blatt), ges
 | Überlappung | Kind startet bei 55 % der Elterndauer, Geschwister +70 ms |
 | Wort | Deckkraft 0 → 1 und 8 px in Wuchsrichtung |
 | Blüte | `scale(.9)` + `rotate(-14deg)` + Deckkraft. Nie `scale(0)` |
-| Auslöser | Hero beim Laden. Darunter beim ersten Sichtkontakt, einmal |
+| Wo | Wachstum nur in Hero, Vision und Anwendungsfälle. Ornamente in allen anderen Abschnitten stehen still |
+| Auslöser | Hero beim Laden. Vision und Anwendungsfälle beim ersten Sichtkontakt, einmal |
 | Reiterwechsel | Klick/Tap: neuer Teilbaum wächst in ≤ 700 ms. **Tastatur: sofort, ohne Wachstum** |
 | Hover/Fokus | nur Farbe, 150 ms. Hover nur bei `(hover: hover) and (pointer: fine)` |
 | Druck | `scale(.96)`, 100 ms |

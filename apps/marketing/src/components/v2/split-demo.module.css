@@ -45,7 +45,7 @@
 .proofs { position: relative; margin-top: 1rem; }
 .shoot { display: none; }
 .proof { position: relative; display: grid; gap: 1rem; padding-left: 2.25rem; list-style: none; }
-.proof::before { --a: 7px; --b: 2px; content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 22px; translate: -50% 0; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + 3px + (var(--a) * 3 + var(--b)) / 8) 25%, calc(50% + 4px + (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px + (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%, calc(50% + 3px - (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + 4px - (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px - (var(--a) * 3 + var(--b)) / 8) 25%); transform-origin: top; }
+.proof::before { --a: 7px; --b: 2px; content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 22px; translate: -50% 0; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + 3px + (var(--a) * 3 + var(--b)) / 8) 25%, calc(50% + 4px + (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px + (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%, calc(50% + 3px - (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + 4px - (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px - (var(--a) * 3 + var(--b)) / 8) 25%); }
 .proof li { position: relative; font-family: var(--bmd-display); font-weight: var(--bmd-weight-title); font-size: var(--bmd-size-subheading); line-height: var(--bmd-leading-subheading); color: var(--bmd-ink); }
 .proof li::before { content: ""; position: absolute; left: -2.25rem; top: calc(0.6em - 22px); width: 32px; height: 28px; background: var(--bmd-bark); clip-path: path("M3.5 2.1 C4.2 9.5 5.1 15.2 7.9 18.9 C10.7 22.6 15.2 23.6 22 23.6 L31 22.3 L31 21.7 L22 21.4 C15.9 21.3 12.6 20.1 11 17.5 C9.4 14.9 8.6 9.4 8.5 1.9 Z"); }
 
@@ -72,18 +72,6 @@
   .control:hover { color: var(--bmd-bloom-hi); }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .proofs:global([data-grow="ready"]) .proof::before { transform: scale(0); }
-  .proofs:global([data-grow="ready"]) li { opacity: 0; }
-  .proofs:global([data-grow="play"]) .proof::before { animation: shoot 560ms var(--bmd-grow) both; }
-  .proofs:global([data-grow="play"]) li { animation: arrive 320ms var(--bmd-grow) 300ms both; }
-  .proofs:global([data-grow="play"]) li:nth-child(2) { animation-delay: 370ms; }
-  .proofs:global([data-grow="play"]) li:nth-child(3) { animation-delay: 440ms; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .control:active { transform: none; }
 }
-
-@keyframes shoot { from { transform: scale(0); } to { transform: scale(1); } }
-@keyframes arrive { from { opacity: 0; translate: -8px 0; } to { opacity: 1; translate: 0 0; } }

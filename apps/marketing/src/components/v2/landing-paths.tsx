@@ -1,10 +1,7 @@
-"use client";
-
 import { ArrowRight } from "lucide-react";
 import Link from "next/link";
 import { Branch } from "./branch";
 import { bmdFonts } from "./fonts";
-import { useGrowOnView } from "./use-grow-on-view";
 import t from "./tokens.module.css";
 import type { TriebShape } from "./trieb";
 import styles from "./landing-paths.module.css";
@@ -24,17 +21,19 @@ const forkShapes: TriebShape[] = [
   { from: [0, 4], at: [844, 52], length: 250, w: [8, 4, 0.6] },
 ];
 
+/* Ornament outside hero, vision and use cases: it stands still (no growth state around it). */
+const still = { delay: 0, duration: 0 };
+
 /* Three ways in, one origin. Narrow: the shoot runs down the left edge (CSS) and thins with each way. */
 export function LandingPaths({ items, testId = "landing-paths" }: { items: readonly LandingPath[]; testId?: string }) {
-  const [view, grow] = useGrowOnView<HTMLDivElement>();
 
   return (
     <section className={`${t.ground} ${bmdFonts} ${styles.section}`} data-testid={testId}>
       <div className={t.wrap}>
-        <div ref={view} className={styles.forkWrap} data-grow={grow}>
+        <div className={styles.forkWrap}>
           <svg className={styles.branches} viewBox="0 0 1200 180" preserveAspectRatio="none" aria-hidden="true" focusable="false">
             {/* Painted from the last way to the first, so the accent branch lies on top at the fork. */}
-            {forkShapes.map((shape, i) => <Branch key={i} id={`${testId}-fork-${i}`} shape={shape} timing={{ delay: i * 200, duration: 480 }} lit={i === 0} />).reverse()}
+            {forkShapes.map((shape, i) => <Branch key={i} id={`${testId}-fork-${i}`} shape={shape} timing={still} lit={i === 0} />).reverse()}
           </svg>
           <ul className={styles.fork}>
             {items.map((item) => (

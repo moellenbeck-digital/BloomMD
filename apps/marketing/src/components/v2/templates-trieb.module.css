@@ -35,21 +35,6 @@
   .layout { grid-template-columns: minmax(0, 38rem) minmax(0, 1fr); gap: 5rem; align-items: start; }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .shoots:global([data-grow="ready"]) .shoot::before, .shoots:global([data-grow="ready"]) .shoot::after { transform: scale(0); }
-  .shoots:global([data-grow="ready"]) .body { opacity: 0; }
-  .shoots:global([data-grow="play"]) .shoot { --d: 0ms; }
-  .shoots:global([data-grow="play"]) .shoot:nth-child(2) { --d: 200ms; }
-  .shoots:global([data-grow="play"]) .shoot:nth-child(3) { --d: 400ms; }
-  .shoots:global([data-grow="play"]) .shoot::before { animation: trunk 370ms var(--bmd-grow) var(--d) both; }
-  .shoots:global([data-grow="play"]) .shoot::after { animation: offshoot 370ms var(--bmd-grow) calc(var(--d) + 100ms) both; }
-  .shoots:global([data-grow="play"]) .body { animation: arrive 320ms var(--bmd-grow) calc(var(--d) + 270ms) backwards; }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .open:active { transform: none; }
 }
-
-@keyframes trunk { from { transform: scaleY(0); } to { transform: scaleY(1); } }
-@keyframes offshoot { from { transform: scale(0); } to { transform: scale(1); } }
-@keyframes arrive { from { opacity: 0; translate: -8px 0; } to { opacity: 1; translate: 0 0; } }

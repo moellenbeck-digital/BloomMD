@@ -8,5 +8,5 @@
 | Titel | `h2` je Weg, Alegreya 1,75 rem. Der erste Weg trägt den Akzent im Ansatz (Primärweg) |
 | Link | der ganze Weg ist ein Link (wie bisher). Aktionswort in `ink` auf kurzem Trieb; Hover: Titel `bloom-hi`, Trieb `bloom` |
 | Hover/Fokus | nur Farbe, 150 ms; Fokusring 2 px `bloom-hi` |
-| Motion | beim ersten Sichtkontakt: Trieb wächst Abschnitt für Abschnitt (nur `transform`), Inhalt folgt. Reduced motion: Endbild |
+| Motion | keine: Trieb und Inhalt stehen still (Wachstum nur in Hero, Vision, Anwendungsfälle) |
 | Texte | unverändert |

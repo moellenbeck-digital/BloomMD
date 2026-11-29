@@ -6,7 +6,6 @@ import { useEffect, useRef, useState } from "react";
 import type { MarketingLocale } from "@/lib/locale";
 import { Branch } from "./branch";
 import { bmdFonts } from "./fonts";
-import { useGrowOnView } from "./use-grow-on-view";
 import t from "./tokens.module.css";
 import type { TriebShape } from "./trieb";
 import styles from "./split-demo.module.css";
@@ -65,6 +64,9 @@ const proofShoots: TriebShape[] = [
   { from: [352, 34], at: [436, 10], length: 190, w: [4, 2, 0.6] },
   { from: [752, 34], at: [836, 10], length: 160, w: [3, 1.6, 0.5] },
 ];
+
+/* Ornament outside hero, vision and use cases: it stands still (no growth state around it). */
+const still = { delay: 0, duration: 0 };
 
 /* The recording loops, so it needs a pause control. Reduced motion: it stands on its last frame.
    Without JavaScript the control could do nothing: the browser's own controls take over, and
@@ -135,8 +137,6 @@ function DemoVideo({ c }: { c: (typeof copy)[MarketingLocale] }) {
 
 export function SplitDemo({ locale = "de" }: { locale?: MarketingLocale }) {
   const c = copy[locale];
-  const [view, grow] = useGrowOnView<HTMLDivElement>();
-
   return (
     <section className={`${t.ground} ${bmdFonts} ${styles.section}`} aria-labelledby="demo-title" data-testid="demo-trieb">
       <div className={t.wrap}>
@@ -144,12 +144,12 @@ export function SplitDemo({ locale = "de" }: { locale?: MarketingLocale }) {
         <h2 id="demo-title" className={styles.title}>{c.title}</h2>
         <p className={`${t.lede} ${styles.lede}`}>{c.lede}</p>
         <DemoVideo c={c} />
-        <div ref={view} className={styles.proofs} data-grow={grow}>
+        <div className={styles.proofs}>
           <ul className={styles.proof}>
             {c.proof.map((item) => <li key={item}>{item}</li>)}
           </ul>
           <svg className={styles.shoot} viewBox="0 0 1200 44" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-            {proofShoots.map((shape, i) => <Branch key={i} id={`demo-proof-${i}`} shape={shape} timing={{ delay: i * 120, duration: 560 }} />)}
+            {proofShoots.map((shape, i) => <Branch key={i} id={`demo-proof-${i}`} shape={shape} timing={still} />)}
           </svg>
         </div>
         {c.sourceFile && (

@@ -11,6 +11,6 @@
 | Titel je Vorlage | `h3`, Alegreya 1,75 rem. Kategorie als kursive Randnotiz darüber |
 | Link | „In der Demo öffnen“ auf kurzem Trieb, ≥ 44 px. „Alle Templates“ als Zweitaktion (`twig`) im Kopf |
 | Hover/Fokus | nur Farbe, 150 ms; Fokusring 2 px `bloom-hi` |
-| Motion | beim ersten Sichtkontakt: Stamm, dann Ableger (nur `transform`), Inhalt folgt (Deckkraft + 8 px) |
-| Reduced motion / ohne JavaScript | Endbild |
+| Motion | keine: Stamm, Ableger und Inhalt stehen still (Wachstum nur in Hero, Vision, Anwendungsfälle) |
+| Reduced motion / ohne JavaScript | gleiches Bild |
 | Texte | unverändert; weiterhin drei `article` |

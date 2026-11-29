@@ -13,8 +13,8 @@
 | Pause | Textknopf ≥ 44 px unter der Aufnahme: „Aufnahme anhalten“ / „Aufnahme abspielen“ |
 | Trieb | spitz zulaufend (7 → 1), Rinde, kein Akzent. Ab 640 px waagerecht mit zwei Ablegern zu den Belegen, darunter gebogener Stamm links mit Ansätzen |
 | Akzent | keiner in Ruhe; nur Fokusring und Hover des Pause-Knopfs |
-| Motion | beim ersten Sichtkontakt: Trieb wächst (nur `transform`, 560 ms), Wörter folgen (Deckkraft + 8 px) |
-| Reduced motion | Aufnahme startet nicht und steht auf dem letzten Bild; Trieb sofort fertig |
-| Ohne JavaScript | Aufnahme mit Browser-Bedienelementen (kein `autoPlay`), kein eigener Knopf; Trieb fertig |
+| Motion | keine: der Trieb und die Wörter stehen still (Wachstum nur in Hero, Vision, Anwendungsfälle) |
+| Reduced motion | Aufnahme startet nicht und steht auf dem letzten Bild |
+| Ohne JavaScript | Aufnahme mit Browser-Bedienelementen, kein eigener Knopf |
 | Texte | unverändert |
 | Abstände | Titel ↔ Satz 16 px, Satz → Aufnahme `--bmd-head-gap`, Belege → Datei 48 px |

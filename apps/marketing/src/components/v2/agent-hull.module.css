@@ -4,3 +4,9 @@
 :global(html.dark) .hull { --hull-ground: #1e150f; }
 .hull > section { background-color: var(--hull-ground) !important; }
 :global(html.dark) .hull > section { background-color: var(--hull-ground) !important; }
+/* The outer joints only: the section's own container gets the system step (64 px, wide 96 px) above and
+   below. The utilities of the section lie in a cascade layer, so no !important is needed. */
+.hull > section > div { padding-block: 4rem; }
+@media (min-width: 73.75rem) {
+  .hull > section > div { padding-block: 6rem; }
+}

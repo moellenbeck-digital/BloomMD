@@ -1,4 +1,4 @@
-.section { padding-block: 3.5rem 4rem; overflow: clip; border-top: 1px solid var(--bmd-soil); }
+.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); }
 .title { margin-top: 0.25rem; }
 .intro { max-width: 40rem; margin-top: 1rem; }
 .grid { display: grid; margin-top: 2.5rem; }
@@ -30,7 +30,6 @@
 }
 
 @media (min-width: 73.75rem) {
-  .section { padding-block: 5.5rem; }
   .way { display: grid; grid-template-columns: 28rem minmax(0, 40rem); column-gap: 3rem; align-content: start; padding-left: 4rem; }
   .heading { grid-column: 1; grid-row: 1 / span 2; align-self: start; padding-bottom: 1.5rem; }
   .heading::after { left: -4rem; top: auto; bottom: 0; width: 432px; height: 58px; clip-path: var(--wide); }

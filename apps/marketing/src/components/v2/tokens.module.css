@@ -21,6 +21,8 @@
 
   --bmd-radius: 4px;
   --bmd-grow: cubic-bezier(0.23, 1, 0.32, 1);
+  /* Space above and below a section: two fixed steps (phone/tablet, wide layout). */
+  --bmd-section: 4rem;
 
   position: relative;
   background-color: var(--bmd-ground);
@@ -120,6 +122,7 @@
 }
 
 @media (min-width: 73.75rem) {
+  .ground { --bmd-section: 5.5rem; }
   .wrap { padding-inline: 1.5rem; padding-inline-start: 5rem; }
 }
 

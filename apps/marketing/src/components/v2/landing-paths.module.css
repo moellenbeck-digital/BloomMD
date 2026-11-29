@@ -1,4 +1,4 @@
-.section { padding-block: 3.5rem; overflow: clip; border-top: 1px solid var(--bmd-soil); }
+.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); }
 
 .forkWrap { position: relative; }
 .branches { display: none; }

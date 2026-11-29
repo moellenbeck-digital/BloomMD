@@ -1,4 +1,4 @@
-.section { padding-block: 4rem; overflow: clip; border-top: 1px solid var(--bmd-soil); }
+.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); }
 .head { max-width: 52rem; }
 .title { margin-top: 0.5rem; }
 
@@ -51,7 +51,6 @@
 }
 
 @media (min-width: 73.75rem) {
-  .section { padding-block: 4.5rem; }
   .board { display: block; margin-top: 1.5rem; }
   .tabs { max-width: none; aspect-ratio: 1224 / 430; }
   .wideSvg { display: block; }

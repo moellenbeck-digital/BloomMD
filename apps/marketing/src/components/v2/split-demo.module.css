@@ -1,4 +1,4 @@
-.section { padding-block: 2.5rem 4rem; overflow: clip; border-top: 1px solid var(--bmd-soil); }
+.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); }
 
 .title {
   margin-top: 0.25rem;
@@ -63,7 +63,7 @@
 
 @media (min-width: 73.75rem) {
   /* The title stays inside a 900 px high first screen, below the hero. */
-  .section { padding-block: 0.75rem 4.5rem; }
+  .section { padding-block: 0.75rem var(--bmd-section); }
   .title { white-space: nowrap; }
   .board { grid-template-columns: 22rem minmax(0, 1fr); gap: 3rem; }
   .board[data-solo] { grid-template-columns: minmax(0, 60rem); }

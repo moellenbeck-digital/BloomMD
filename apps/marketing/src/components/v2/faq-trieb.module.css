@@ -1,4 +1,4 @@
-.section { padding-block: 3.5rem 4rem; overflow: clip; border-top: 1px solid var(--bmd-soil); scroll-margin-top: 6rem; }
+.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); scroll-margin-top: 6rem; }
 .layout { display: grid; gap: 2rem; }
 .title { margin-top: 0.25rem; }
 
@@ -22,7 +22,6 @@
 }
 
 @media (min-width: 73.75rem) {
-  .section { padding-block: 5.5rem; }
   .layout { grid-template-columns: minmax(0, 30rem) minmax(0, 1fr); gap: 5rem; align-items: start; }
 }
 

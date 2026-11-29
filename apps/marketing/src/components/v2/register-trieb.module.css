@@ -1,4 +1,4 @@
-.section { padding-block: 3.5rem 4rem; overflow: clip; border-top: 1px solid var(--bmd-soil); scroll-margin-top: 6rem; }
+.section { padding-block: var(--bmd-section); overflow: clip; border-top: 1px solid var(--bmd-soil); scroll-margin-top: 6rem; }
 /* The shoot runs down beside the words and ends at the action. */
 .body { position: relative; padding-left: 2.5rem; }
 .body::before { content: ""; position: absolute; left: 0; top: 0; bottom: calc(1.5rem + 35px); width: 14px; background: var(--bmd-bloom); clip-path: polygon(0 0, 100% 0, calc(50% + 4.5px) 100%, calc(50% - 4.5px) 100%); }
@@ -9,7 +9,6 @@
 .action { margin-top: 1.75rem; }
 
 @media (min-width: 73.75rem) {
-  .section { padding-block: 5.5rem; }
   .body { padding-left: 4rem; }
   .body::after { width: 60px; clip-path: path("M2.5 0.1 C3.3 13.3 4.6 22.9 9.7 29.7 C14.8 36.4 23.3 39 36 39 L56 36.5 L56 35.5 L36 33 C24.1 33 18.3 30.5 15.2 25.8 C12.1 21 11.3 12.7 11.5 -0.1 Z"); }
 }

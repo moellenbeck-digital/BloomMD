@@ -136,6 +136,7 @@ Dazu in beiden Themen: `--bmd-veil` (Header, Fläche mit 0,9 Deckkraft), `--bmd-
 |---|---|
 | spacing | 4-px-Raster: 4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 80 |
 | radius | **4 px**, einzig für die Primäraktion und den Fokusring. Sonst keine Flächen |
+| Abschnittsabstand | oben und unten `--bmd-section`: **4rem**, ab 73.75rem **5.5rem**. Ausnahme ab 73.75rem: Hero (0.75/0.5rem) und Demo oben (0.75rem), damit die Demo-Überschrift im ersten Bildschirm 1440×900 bleibt. Hero oben 1.75rem darunter |
 | shadow | keine |
 | breakpoint | eine Layout-Schwelle: **73.75rem** (1180 px bei 16 px Browser-Schrift, 1475 px bei 20 px) (breite Map ↔ Gliederungs-Map). 640 px: Datei neben Map |
 | container | 83rem, links 5rem Rinne für `#` und Stamm (ab 1180 px) |

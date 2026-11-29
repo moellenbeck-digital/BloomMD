@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Keine Änderungen für Anwender: Dokumentation zum begrenzten Agenten-Workflow (Ablaufprüfung) mit Freigabe, Dry Run, Budget, Eskalation, Audit und Rücknahme sowie Negativfällen und Testaufbau (Ticket 266).
+- No user-facing changes: documentation on the bounded agent workflow (expiry check) with approval, dry run, budget, escalation, audit, and undo, plus negative cases and test setup (ticket 266).
+
 ## [Web-App 0.7.0-develop.14, Marketing 0.7.0-develop.14, Sync 0.7.0-develop.14] - 2026-11-29
 
 - Keine Änderungen für Anwender: Dokumentation zum Such- und Agentic-RAG-Pilot mit Rechte- und Zeitfilter, Zitaten, Referenzfragen und Fehlerschwellen (Ticket 260).

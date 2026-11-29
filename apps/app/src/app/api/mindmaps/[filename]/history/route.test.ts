@@ -227,7 +227,7 @@ describe("note history route", () => {
     const refused = await POST(restoreRequest({ revisionId: "r-1" }), params);
     expect(refused.status).toBe(503);
     // No half restore: the file goes back to the version the restore replaced (the newest history entry).
-    expect(restored).toEqual([{ filename: "synced.md", revisionId: "r-1" }, { filename: "synced.md", revisionId: revisions[0]!.id }]);
+    expect(restored).toEqual([{ filename: "synced.md", revisionId: "r-1" }, { filename: "synced.md", revisionId: String(revisions[0]!.id) }]);
     restored = [];
 
     roomFailure = new TypeError("fetch failed");

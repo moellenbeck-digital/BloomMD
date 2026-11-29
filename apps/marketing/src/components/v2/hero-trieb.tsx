@@ -176,7 +176,7 @@ export function HeroTrieb({ markdown, intro, locale = "de" }: { markdown: string
   return (
     // Same entrance as the hero before v2. Content that starts at opacity 0 is no LCP candidate, so the
     // elements measured as LCP stay the same: header logo (narrow), demo section heading (wide).
-    <section className={`${t.ground} ${bmdFonts} ${styles.hero} motion-safe:animate-[sectionIn_.45s_ease-out_both]`}>
+    <section data-hero="" className={`${t.ground} ${bmdFonts} ${styles.hero} motion-safe:animate-[sectionIn_.45s_ease-out_both]`}>
       <div className={t.wrap}>
         {intro}
         <div id={c.anchor} className={styles.stage} data-grow={grown ? "end" : "play"} onFocus={() => setGrown(true)} data-testid="hero-trieb">

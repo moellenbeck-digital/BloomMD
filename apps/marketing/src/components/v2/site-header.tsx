@@ -2,7 +2,7 @@
 
 import { ArrowRight, Menu, X } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { trackPlausibleEvent } from "../../lib/plausible";
 import { bmdFonts } from "./fonts";
 import headerStyles from "./header.module.css";
@@ -32,6 +32,19 @@ export function SiteHeader({ navItems, secondaryItems, loginUrl, signupUrl, copy
 }) {
   const [open, setOpen] = useState(false);
   const german = copy.locale === "de";
+  /* One accent per view: the signup action stays quiet while the hero is under the header. */
+  const [heroVisible, setHeroVisible] = useState(true);
+  useEffect(() => {
+    const hero = document.querySelector("[data-hero]");
+    if (!hero || !("IntersectionObserver" in window)) {
+      setHeroVisible(false);
+      return;
+    }
+    // The root starts under the 72 px header. No scroll handler, no layout reads.
+    const observer = new IntersectionObserver((entries) => setHeroVisible(entries[entries.length - 1]!.isIntersecting), { rootMargin: "-72px 0px 0px 0px" });
+    observer.observe(hero);
+    return () => observer.disconnect();
+  }, []);
   const current = <span aria-current="page">{german ? "DE" : "EN"}</span>;
   const language = (onClick?: () => void) => {
     const other = (
@@ -48,7 +61,7 @@ export function SiteHeader({ navItems, secondaryItems, loginUrl, signupUrl, copy
   };
 
   return (
-    <header className={`${t.ground} ${bmdFonts} ${headerStyles.header}`}>
+    <header className={`${t.ground} ${bmdFonts} ${headerStyles.header}`} data-hero-visible={heroVisible || undefined}>
       <div className={headerStyles.bar}>
         <Link href={copy.homeHref} className="flex min-w-0 shrink-0 items-center gap-3" aria-label={copy.homeLabel}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -70,7 +83,7 @@ export function SiteHeader({ navItems, secondaryItems, loginUrl, signupUrl, copy
           <a href={loginUrl} onClick={() => trackPlausibleEvent("login_click")} className={headerStyles.link}>
             Login
           </a>
-          <a href={signupUrl} className={t.primary}>
+          <a href={signupUrl} className={`${t.primary} ${headerStyles.signup}`}>
             {copy.signup}
             <ArrowRight size={16} aria-hidden="true" />
           </a>
@@ -111,7 +124,7 @@ export function SiteHeader({ navItems, secondaryItems, loginUrl, signupUrl, copy
               <a href={loginUrl} onClick={() => trackPlausibleEvent("login_click")} className={headerStyles.link}>
                 Login
               </a>
-              <a href={signupUrl} className={t.primary}>
+              <a href={signupUrl} className={`${t.primary} ${headerStyles.signup}`}>
                 {copy.signup}
                 <ArrowRight size={16} aria-hidden="true" />
               </a>

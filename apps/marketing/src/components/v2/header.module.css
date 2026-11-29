@@ -12,6 +12,11 @@
 .lang span, .lang a { display: inline-flex; min-height: 2.5rem; min-width: 2.25rem; align-items: center; justify-content: center; }
 .lang span { color: var(--bmd-ink); font-weight: 700; border-bottom: 2px solid var(--bmd-ink); }
 
+/* While the hero is on screen its button carries the accent; this one steps back to an outline in bark. */
+.signup { border: 1px solid transparent; }
+.header .signup { transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 100ms ease-out; }
+.header[data-hero-visible] .signup { background: transparent; border-color: var(--bmd-bark); color: var(--bmd-ink); }
+
 .toggle { display: inline-flex; height: 2.75rem; width: 2.75rem; flex-shrink: 0; align-items: center; justify-content: center; color: var(--bmd-ink); transition: transform 100ms ease-out; }
 .toggle:active { transform: scale(0.96); }
 
@@ -26,6 +31,12 @@
 
 @media (hover: hover) and (pointer: fine) {
   .link:hover, .lang a:hover { color: var(--bmd-bloom-hi); }
+  .header[data-hero-visible] .signup:hover { background: transparent; border-color: var(--bmd-bloom-hi); color: var(--bmd-bloom-hi); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header .signup { transition: none; }
+  .header .signup:active { transform: none; }
 }
 
 @media (min-width: 73.75rem) {

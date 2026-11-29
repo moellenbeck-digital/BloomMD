@@ -274,6 +274,34 @@ test.describe("marketing release contracts", () => {
     expect(await feed.text()).toContain("<rss version=\"2.0\">");
   });
 
+  for (const path of ["/", "/en"]) {
+    test(`keeps the header signup quiet while the hero is visible on ${path}`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(path);
+      const header = page.locator("header").first();
+      const signup = header.locator('a[href*="/signup"]').first();
+      const background = () => signup.evaluate((element) => getComputedStyle(element).backgroundColor);
+      await expect(header).toHaveAttribute("data-hero-visible", "true");
+      await expect.poll(background).toBe("rgba(0, 0, 0, 0)");
+      await page.locator("#beta").scrollIntoViewIfNeeded();
+      await expect(header).not.toHaveAttribute("data-hero-visible");
+      await expect.poll(background).not.toBe("rgba(0, 0, 0, 0)");
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      await expect(header).toHaveAttribute("data-hero-visible", "true");
+    });
+
+    test(`shows the demo recording over the content width, title in the first screen, on ${path}`, async ({ page }) => {
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto(path);
+      const title = (await page.locator("#demo-title").boundingBox())!;
+      const video = (await page.locator('[data-testid="demo-trieb"] video').boundingBox())!;
+      expect(title.y + title.height).toBeLessThanOrEqual(900);
+      expect(video.width).toBeGreaterThan(1150);
+      expect(Math.abs(video.height - (video.width * 9) / 16)).toBeLessThan(2);
+      expect(video.y).toBeGreaterThanOrEqual(900);
+    });
+  }
+
   test("keeps the landing page header usable without desktop overflow", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.goto("/");

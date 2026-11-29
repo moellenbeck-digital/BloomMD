@@ -30,7 +30,7 @@ const H = 712;
 
 /* One trunk, three stages. Thickness is maturity: shipped is heavy, the pilot lighter, exploring a tendril. */
 /* The trunk starts at the first stage: nothing runs in from outside the map. */
-const today: TriebShape = { from: [20, 322], at: [200, 322], length: 164, w: [22, 18, 15] };
+const today: TriebShape = { from: [20, 322], at: [200, 322], length: 164, w: [18, 15, 12] };
 const pilot: TriebShape = { from: [362, 322], at: [436, 152], length: 232, w: [11, 7, 5] };
 const exploring: TriebShape = { from: [362, 322], at: [436, 466], length: 204, w: [9, 5.5, 4] };
 const fieldY = [66, 238, 410, 582];

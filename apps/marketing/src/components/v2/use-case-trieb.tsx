@@ -25,10 +25,9 @@ const NARROW = { w: 350, tabs: 250, map: 336 };
 /* The four use cases are four branches of one fork. */
 const tabY = { wide: [76, 172, 268, 364], narrow: [44, 106, 168, 230] };
 const fork = {
-  /* Enters through the top edge of the section: the section is a branch of the page. */
-  trunk: { from: [-52, -360], at: [18, 215], length: 0, w: [15, 11, 11], bend: "v" } satisfies TriebShape,
+  /* The fork starts at the choices themselves: it connects the four, nothing runs in from outside. */
   wide: (i: number): TriebShape => ({ from: [18, 215], at: [86, tabY.wide[i]!], length: 262, w: [10, 5, 2.5] }),
-  narrow: (i: number): TriebShape => ({ from: [8, -8], at: [40, tabY.narrow[i]!], length: 236, w: [9, 5, 2], bend: "v" }),
+  narrow: (i: number): TriebShape => ({ from: [8, 4], at: [40, tabY.narrow[i]!], length: 236, w: [9, 5, 2], bend: "v" }),
 };
 
 /* Every example file has the same shape: "#", two "##", two "###" under the second. */
@@ -59,7 +58,7 @@ export function UseCaseTrieb({ items, kicker, title }: { items: UseCase[]; kicke
   const active = items[selected]!;
   const nodes = headingTree(active.markdown);
   const subState = choice === null ? state : choice === "pointer" ? "play" : "end";
-  const base = choice === null ? 560 : 0;
+  const base = choice === null ? 360 : 0;
   /* A new choice finishes growing within 700 ms. */
   const subTime: Timing[] = [
     { delay: base, duration: 300 },
@@ -90,10 +89,9 @@ export function UseCaseTrieb({ items, kicker, title }: { items: UseCase[]; kicke
         <div className={styles.board}>
           <div className={styles.tabs} data-grow={choice === null ? state : "end"}>
             <svg className={styles.wideSvg} viewBox={`0 0 ${WIDE.w} ${WIDE.h}`} aria-hidden="true" focusable="false">
-              <Branch id="use-trunk" shape={fork.trunk} timing={{ delay: 0, duration: 460 }} />
-              {items.map((item, i) => <Branch key={item.id} id={`use-w-${item.id}`} shape={fork.wide(i)} timing={{ delay: 240 + i * 70, duration: 420 }} />)}
+              {items.map((item, i) => <Branch key={item.id} id={`use-w-${item.id}`} shape={fork.wide(i)} timing={{ delay: i * 70, duration: 420 }} />)}
               {/* Painted last, so the chosen branch is never covered at the fork. */}
-              <Branch id="use-w-lit" shape={fork.wide(selected)} timing={{ delay: 240 + selected * 70, duration: 420 }} lit />
+              <Branch id="use-w-lit" shape={fork.wide(selected)} timing={{ delay: selected * 70, duration: 420 }} lit />
             </svg>
             <svg className={styles.narrowSvg} viewBox={`0 0 ${NARROW.w} ${NARROW.tabs}`} aria-hidden="true" focusable="false">
               {items.map((item, i) => <Branch key={item.id} id={`use-n-${item.id}`} shape={fork.narrow(i)} timing={{ delay: i * 70, duration: 460 }} />)}
@@ -101,7 +99,7 @@ export function UseCaseTrieb({ items, kicker, title }: { items: UseCase[]; kicke
             </svg>
             <div role="tablist" aria-label={kicker} aria-orientation="vertical">
               {items.map((item, i) => (
-                <div key={item.id} className={`${styles.node} ${motion.arrive}`} style={at(fork.wide(i), fork.narrow(i), 420 + i * 70)}>
+                <div key={item.id} className={`${styles.node} ${motion.arrive}`} style={at(fork.wide(i), fork.narrow(i), 240 + i * 70)}>
                   <button
                     id={`usecase-tab-${item.id}`}
                     type="button"

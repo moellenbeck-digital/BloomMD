@@ -48,6 +48,10 @@ PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 bunx playwrig
 
 Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci.yml`).
 
+## Sync-Persistenz am Testsystem (#46)
+
+`sync-persistence-t46.spec.ts` (`@t46`) läuft mit der Testsystem-Config (`--grep @t46`) gegen ein System mit Sync-Server (`/api/config` nennt `syncUrl`). Vier Fälle: Reload bei zwei Clients samt Weiterbearbeiten, Wiederverbindung nach getrennter WebSocket, Raumabbau nach Weggang aller Clients (`/health` des Sync-Servers: `rooms` 0, `persistenceFailures` 0), Tab-Schluss im Debounce-Fenster. Der Knoten „Overloads“ wird je Fall auf ein eindeutiges `T46 …` umbenannt und am Ende zurückgesetzt. Die Konten `e2e-t46-…@bloommd.local` bleiben (Löschen liefert dort 401). Ohne Sync-Server und Datei: `collaboration.spec.ts` mit `playwright.collaboration.config.ts`.
+
 ## Testkonto: Testzeitraum und Hinweis-Mails (#274)
 
 `trial-reminders-t274.spec.ts` (`@t274`) belegt die sichtbaren Kriterien des Testkontos (30 Tage ab Bestätigung, Hinweis-Mails nach 15 und 23 Tagen): echte Registrierung, echte Mails, der echte Job `db:trial-reminders`. Tag 15 und Tag 23 werden nicht abgewartet: Die Spec startet den Job als Kindprozess mit `--jetzt <Bestätigung + n Tage>` und `--konto <id>`; so wird nur das Konto der Spec angesehen, beansprucht und angeschrieben, nie ein anderes Konto einer geteilten Datenbank. Der Job bekommt eine eigene, kleine Umgebung (kein `.env`, `BLOOMMD_TRIAL_REMINDERS_EXISTING` aus, lokal kein Mailanbieter).

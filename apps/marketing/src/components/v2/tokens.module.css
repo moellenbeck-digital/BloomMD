@@ -171,12 +171,16 @@
   transition: color 150ms ease, transform 100ms ease-out;
 }
 
+/* Text link inside a sentence: 1 px underline in bark, 4 px below the baseline. */
+.textlink { color: var(--bmd-ink); text-decoration: underline; text-decoration-color: var(--bmd-bark); text-decoration-thickness: 1px; text-underline-offset: var(--bmd-space-1); transition: color 150ms ease, text-decoration-color 150ms ease; }
+
 .primary:active, .secondary:active, .action:active { transform: scale(0.96); }
 
 @media (hover: hover) and (pointer: fine) {
   .primary:hover { background: var(--bmd-bloom-hi); }
   .secondary:hover { border-color: var(--bmd-bloom-hi); color: var(--bmd-bloom-hi); }
   .action:hover { --bmd-wedge-color: var(--bmd-bloom); color: var(--bmd-bloom-hi); }
+  .textlink:hover { color: var(--bmd-bloom-hi); text-decoration-color: var(--bmd-bloom-hi); }
 }
 
 @media (min-width: 640px) {

@@ -1,41 +1,34 @@
 .section { padding-block: var(--bmd-section); overflow: clip; }
-.title { margin-top: 0.25rem; }
-.intro { max-width: 40rem; margin-top: 1rem; }
-.grid { display: grid; margin-top: 2.5rem; }
+.title { margin-top: var(--bmd-space-1); }
+.intro { max-width: var(--bmd-measure); margin-top: var(--bmd-space-4); }
+.grid { display: grid; margin-top: var(--bmd-head-gap); }
 
-/* One trunk, one branch per state. The branch leaves the trunk and carries the heading; its thickness
-   says how far the way is open. --a to --b: width of the trunk along this state. */
-.way { --a: 16px; --b: 11px; position: relative; min-width: 0; padding: 0 0 4rem 2.5rem; }
-.way::before { content: ""; position: absolute; left: 0; top: 0; bottom: -1px; width: 16px; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%); }
-.heading { position: relative; font-family: var(--bmd-display); font-weight: 500; font-size: 1.75rem; line-height: 1.15; letter-spacing: -0.008em; text-wrap: balance; }
-/* Offshoot shapes from trieb.ts. */
-.heading::after { content: ""; position: absolute; left: -2.5rem; top: -10px; width: 40px; height: 36px; background: var(--c); clip-path: var(--narrow); }
-.now { --c: var(--bmd-bloom); --narrow: path("M1.5 0.2 C2.9 9.8 4.6 17.4 9.5 22.5 C14.4 27.5 21.4 29 32 29 L38 26.5 L38 25.5 L32 23 C22.2 23 17.4 20.8 15.5 17.6 C13.6 14.3 13.6 8.9 14.5 -0.2 Z"); --wide: path("M0.5 0.3 C2.5 19.6 6.9 34.9 20.2 44 C33.5 53 53.7 56 88 56 L428 53 L428 51 L88 48 C54.3 48 35.3 43.7 26 36.1 C16.7 28.5 15.1 17.8 15.5 -0.3 Z"); }
-.trial { --a: 11px; --b: 7px; --c: var(--bmd-bark); --narrow: path("M3.5 0.1 C4.5 9.7 5.9 16.9 10.3 21.8 C14.8 26.6 21.5 28.2 32 28.3 L38 26.4 L38 25.6 L32 23.8 C22.1 23.7 17.1 21.7 14.7 18.2 C12.4 14.8 12 9 12.5 -0.1 Z"); --wide: path("M3 0.2 C4.7 19.3 8.7 33.8 21.2 42.6 C33.8 51.3 53.8 54.5 88 54.5 L388 52.7 L388 51.3 L88 49.5 C54.2 49.5 35 45.4 25 37.5 C14.9 29.6 12.9 18.1 13 -0.2 Z"); }
-/* Open tip: the finest branch, and the trunk ends with it. */
-.later { --a: 7px; --b: 2px; --c: var(--bmd-bark); --narrow: path("M5.5 0.1 C6.1 9.5 7.3 16.5 11.3 21 C15.3 25.6 21.6 27.3 32 27.3 L38 26.2 L38 25.8 L32 24.7 C22 24.7 16.6 22.8 13.8 19 C11 15.2 10.3 9.2 10.5 -0.1 Z"); --wide: path("M5 0.1 C6.3 19.1 9.9 33 22 41.5 C34.1 50.1 53.9 53.5 88 53.5 L338 52.1 L338 51.9 L88 50.5 C54.1 50.5 34.7 46.6 24.2 38.5 C13.7 30.5 11.3 18.4 11 -0.1 Z"); }
+/* One shoot in the gutter, one offshoot per state. Trunk and offshoot step down the three branch variants
+   (Stamm, Ast, Zweig): the less is open, the thinner. --a to --b: width of the trunk along this state. */
+.way { --a: var(--bmd-branch-1); --b: var(--bmd-branch-2); position: relative; min-width: 0; padding-bottom: var(--bmd-space-8); }
+.way::before { content: ""; position: absolute; left: -0.75rem; top: 0; bottom: -1px; width: var(--bmd-branch-1); translate: -50% 0; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%); }
+.heading { position: relative; padding-bottom: var(--bmd-space-3); font-family: var(--bmd-display); font-weight: var(--bmd-weight-title); font-size: var(--bmd-size-heading); line-height: var(--bmd-leading-title); letter-spacing: var(--bmd-track-title); text-wrap: balance; }
+/* Offshoot outlines from trieb.ts: one bend out of the shoot, under the title. */
+.heading::after { content: ""; position: absolute; left: -1.25rem; top: calc(100% - 24px); width: var(--nw); height: 28px; background: var(--c); clip-path: var(--narrow); }
+.now { --c: var(--bmd-bloom); --nw: 132px; --ww: 420px; --narrow: path("M0.5 0.3 C1.8 8.7 3.8 16.2 9.8 20.9 C15.8 25.5 23.7 26.5 36 26.5 L132 25 L132 19 L36 17.5 C24.5 17.5 18.7 15.4 16.8 13 C14.8 10.6 14.8 7.2 15.5 -0.3 Z"); --wide: path("M0.5 0.3 C2.3 19.6 6.6 35.1 20 44.3 C33.3 53.5 53.7 56.5 88 56.5 L420 55 L420 49 L88 47.5 C54.3 47.5 35.5 43.2 26.2 35.8 C17 28.4 15.3 17.8 15.5 -0.3 Z"); }
+.trial { --a: var(--bmd-branch-2); --b: var(--bmd-branch-3); --c: var(--bmd-bark); --nw: 116px; --ww: 380px; --narrow: path("M4 0.1 C4.8 8.3 6.3 14.9 11.4 19.1 C16.4 23.2 23.9 24.5 36 24.5 L116 23.5 L116 20.5 L36 19.5 C24.3 19.5 18.1 17.7 15.2 14.8 C12.3 11.9 11.8 7.5 12 -0.1 Z"); --wide: path("M4 0.2 C5.3 19.2 9 33.5 21.4 42.4 C33.8 51.2 53.8 54.5 88 54.5 L380 53.5 L380 50.5 L88 49.5 C54.2 49.5 35 45.5 24.8 37.7 C14.6 29.9 12.3 18.2 12 -0.2 Z"); }
+/* Open tip: the finest branch, and the shoot ends with it. */
+.later { --a: var(--bmd-branch-3); --b: var(--bmd-branch-3-tip); --c: var(--bmd-bark); padding-bottom: 0; --nw: 100px; --ww: 330px; --narrow: path("M5.8 0.1 C6.5 8.1 7.9 14.2 12.4 17.9 C16.9 21.7 24 23 36 23 L100 22.5 L100 21.5 L36 21 C24.2 21 17.6 19.3 14.2 16 C10.8 12.7 10.1 7.7 10.2 -0.1 Z"); --wide: path("M5.8 0.1 C7 19 10.5 32.6 22.3 41.1 C34.2 49.6 53.9 53 88 53 L330 52.5 L330 51.5 L88 51 C54.1 51 34.6 47.1 23.9 39 C13.1 30.8 10.6 18.4 10.2 -0.1 Z"); }
 .later::before { bottom: auto; height: 3.5rem; }
-.later { padding-bottom: 0; }
 .later .heading { color: var(--bmd-ink-2); }
 
-.list { display: grid; gap: 1rem; margin-top: 1rem; list-style: none; font-size: 1.0625rem; line-height: 1.6; color: var(--bmd-ink-2); }
-.text { max-width: 34rem; margin-top: 1rem; font-size: 1.0625rem; line-height: 1.6; color: var(--bmd-ink-2); text-wrap: pretty; }
-.link { font-weight: 700; color: var(--bmd-ink); text-decoration: underline; text-underline-offset: 3px; transition: color 150ms ease; }
-.action { composes: wedge from "./tokens.module.css"; display: inline-flex; align-items: center; min-height: 3rem; margin-top: 0.75rem; font-size: 1.0625rem; font-weight: 700; color: var(--bmd-ink); transition: color 150ms ease, transform 100ms ease-out; }
-.action:active { transform: scale(0.96); }
-
-@media (hover: hover) and (pointer: fine) {
-  .link:hover, .action:hover { color: var(--bmd-bloom-hi); }
-  .action:hover::after { background: var(--bmd-bloom); }
-}
+.list, .text { max-width: var(--bmd-measure); margin-top: var(--bmd-space-4); font-size: var(--bmd-size-body); line-height: var(--bmd-leading-body); color: var(--bmd-ink-2); }
+.list { display: grid; gap: var(--bmd-space-5); list-style: none; }
+.text { text-wrap: pretty; }
+.link { composes: textlink from "./tokens.module.css"; }
+.action { composes: secondary from "./tokens.module.css"; margin-top: var(--bmd-space-5); }
 
 @media (min-width: 73.75rem) {
-  .way { display: grid; grid-template-columns: 28rem minmax(0, 40rem); column-gap: 3rem; align-content: start; padding-left: 4rem; }
-  .heading { grid-column: 1; grid-row: 1 / span 2; align-self: start; padding-bottom: 1.5rem; }
-  .heading::after { left: -4rem; top: auto; bottom: 0; width: 432px; height: 58px; clip-path: var(--wide); }
-  .way > :not(.heading) { grid-column: 2; justify-self: start; margin-top: 0; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .action:active { transform: none; }
+  .way { display: grid; grid-template-columns: 28rem minmax(0, var(--bmd-measure)); column-gap: var(--bmd-space-7); align-content: start; padding-bottom: var(--bmd-space-9); }
+  .way.later { padding-bottom: 0; }
+  .way::before { left: -3rem; }
+  .heading { grid-column: 1; grid-row: 1 / span 2; align-self: start; padding-bottom: var(--bmd-space-5); }
+  .heading::after { left: -3.5rem; top: auto; bottom: 0; width: var(--ww); height: 58px; clip-path: var(--wide); }
+  .way > :not(.heading) { grid-column: 2; justify-self: start; }
+  .way > .list, .way > .text { margin-top: 0; }
 }

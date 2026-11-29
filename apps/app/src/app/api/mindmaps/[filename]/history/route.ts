@@ -107,6 +107,14 @@ export async function POST(request: Request, { params }: RouteParams) {
         // A sync server that does not answer holds no room that could overwrite the file.
         if (error instanceof SyncMutationError) {
           console.warn("[BloomMD] The open session did not take the restored version:", error.code);
+          // No half restore: the file goes back to the version the restore replaced, which is the newest
+          // entry of the history now.
+          try {
+            const [replaced] = await store.history(filename);
+            if (replaced) await store.restoreRevision(filename, replaced.id);
+          } catch (rollbackError) {
+            console.error("[BloomMD] The restore could not be rolled back:", rollbackError instanceof Error ? rollbackError.name : "unknown");
+          }
           return NextResponse.json({ error: "The open session could not take the restored version.", code: error.code }, { status: 503 });
         }
         console.warn("[BloomMD] Sync server unreachable after a local restore:", error instanceof Error ? error.name : "unknown");

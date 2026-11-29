@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+- Versionshistorie (Ticket 505): Das Wiederherstellen bei geöffneter, verbundener Datei scheiterte noch an einem Pfadfehler im Sync-Raum und meldete einen Fehler, obwohl die Datei schon zurückgesetzt war. Jetzt greift es: Meldet der Dialog Erfolg, zeigen Editor, zweites Gerät und Serverdatei die Fassung; meldet er einen Fehler, bleibt die Datei auf dem alten Stand.
+- Version history (ticket 505): Restoring while the file is open and connected still failed on a path error in the sync room and reported an error although the file was already reset. Now it takes effect: when the dialog reports success, the editor, a second device and the server file show the version; when it reports an error, the file stays on its old state.
 - Versionshistorie (Ticket 505): Wiederherstellen einer älteren Fassung bei geöffneter, verbundener Datei wird jetzt übernommen. Der laufende Sync-Raum und alle verbundenen Geräte zeigen die wiederhergestellte Fassung, die Serverdatei behält sie auch nach dem Neuladen. Im Ordner-Setup braucht der Sync-Server dafür `SYNC_INTERNAL_KEY` (gleicher Wert wie in der App); ohne ihn erreicht das Wiederherstellen eine offene Sitzung nicht (wie bisher), und der Sync-Server lehnt den internen Aufruf für jeden ab.
 - Version history (ticket 505): Restoring an older version while the file is open and connected now takes effect. The running sync room and all connected devices show the restored version, and the server file keeps it after a reload. In the folder setup the sync server needs `SYNC_INTERNAL_KEY` for this (same value as in the app); without it a restore does not reach an open session (as before), and the sync server refuses the internal call for everyone.
 

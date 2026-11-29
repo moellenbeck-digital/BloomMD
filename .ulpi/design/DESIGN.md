@@ -216,7 +216,7 @@ Serif (Alegreya) für Display, Titel, Zwischentitel und Map. Sans (Alegreya Sans
 | Regel | Wert |
 |---|---|
 | Anzahl | 8 Größen (note teilt die Größe mit lede), 5 Zeilenhöhen (1.0 · 1.1 · 1.25 · 1.5 · 1.6), 3 Gewichte (400 · 500 · 700), 3 Laufweiten (−0.022 · −0.012 · 0) |
-| Ein H2 | jeder Abschnitt nutzt `title`, auch Demo. Footer- und Spaltentitel nutzen subheading bzw. heading |
+| Ein H2 | jeder Abschnitt nutzt `title`. Ausnahme Demo ab 73.75rem: `heading`, solange die Überschrift im ersten Bildschirm 1440×900 bleiben muss ([demo.md](demo.md)). Footer- und Spaltentitel nutzen subheading bzw. heading |
 | Map-Wörter | Ausnahme, weil sie mit der Map skalieren: Ebene 1 · 2 · 3 = 35 · 30 · 24 Einheiten, Zeile 1.1, Gewicht 500. Gleiche Werte in Hero, Anwendungsfällen und Vision |
 | Familien | drei. Lokal: `components/v2/fonts/*.woff2` (OFL, Subset Deutsch/Englisch, unter 40 KB, `fonts/subset.py`), `next/font/local`, `display: swap`. Die Konstanten in `fonts.ts` heißen wie die Familien (`bmdDisplay`, `bmdText`), sonst lädt `next dev --turbopack` Alegreya nicht |
 | Umbruch | Titel `text-wrap: balance`, Absätze `pretty`. Zeilenlänge ≤ `--bmd-measure` 36rem |

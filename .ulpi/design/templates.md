@@ -7,6 +7,7 @@
 | Verboten hier | Karten, Karten-Raster, Kategorie-Pillen, Zier-Icons, Schatten |
 | Fläche | `--bmd-deep` (Rhythmus zwischen den Abschnitten) |
 | Ableger | spitz zulaufend, eine Biegung vom Stamm unter den Titel. Der erste trägt den Akzent. Nur CSS (kein zusätzliches HTML) |
+| Abstand | 4rem zwischen den Vorlagen |
 | Titel je Vorlage | `h3`, Alegreya 1,75 rem. Kategorie als kursive Randnotiz darüber |
 | Link | „In der Demo öffnen“ auf kurzem Trieb, ≥ 44 px. „Alle Templates“ als Zweitaktion (`twig`) im Kopf |
 | Hover/Fokus | nur Farbe, 150 ms; Fokusring 2 px `bloom-hi` |

@@ -49,7 +49,7 @@ Formen in CSS (`clip-path: path()`) stammen aus `trieb.ts`. Gerade Keile sind nu
 | H1 | beide Zeilen in `ink`; die zweite unterscheidet sich nur durch Kursive 400. Das hängende `#` bleibt `bloom` (Signatur) |
 | Header-Aktion | solange der Hero unter dem Header sichtbar ist: Umriss in Rinde, Text `ink`. Danach gefüllt. Ohne JavaScript bleibt sie ruhig |
 | Header-Auslöser | `IntersectionObserver` auf `[data-hero]` (keine Scroll-Handler, keine Layout-Reads). Übergang nur Farbe, 150 ms; reduced motion ohne Übergang |
-| Hover | Farbe darf auf `bloom-hi` wechseln |
+| Hover | Textlinks mit Keil-Unterstrich: Wort `bloom-hi`, Keil `bloom`, in allen Abschnitten gleich |
 
 ## Color (locked)
 

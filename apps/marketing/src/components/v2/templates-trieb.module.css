@@ -9,7 +9,7 @@
 .shoots { display: grid; list-style: none; }
 
 /* --a to --b: width of the trunk along this shoot. */
-.shoot { --a: 15px; --b: 11px; --c: var(--bmd-bloom); position: relative; isolation: isolate; padding: 0 0 2.75rem 4.5rem; }
+.shoot { --a: 15px; --b: 11px; --c: var(--bmd-bloom); position: relative; isolation: isolate; padding: 0 0 4rem 4.5rem; }
 .shoot:nth-child(2) { --a: 11px; --b: 7px; --c: var(--bmd-bark); }
 .shoot:nth-child(3) { --a: 7px; --b: 3px; --c: var(--bmd-bark); padding-bottom: 0; }
 

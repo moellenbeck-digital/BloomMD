@@ -21,7 +21,7 @@
 .cta::after { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 4px; background: var(--bmd-bark-hi); clip-path: polygon(0 0, 100% 40%, 100% 60%, 0 100%); transition: background-color 150ms ease; }
 
 @media (hover: hover) and (pointer: fine) {
-  .link:hover .title { color: var(--bmd-bloom-hi); }
+  .link:hover .title, .link:hover .cta { color: var(--bmd-bloom-hi); }
   .link:hover .cta::after { background: var(--bmd-bloom); }
 }
 

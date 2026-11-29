@@ -5,7 +5,7 @@
 
 /* One trunk, one branch per state. The branch leaves the trunk and carries the heading; its thickness
    says how far the way is open. --a to --b: width of the trunk along this state. */
-.way { --a: 16px; --b: 11px; position: relative; min-width: 0; padding: 0 0 2.5rem 2.5rem; }
+.way { --a: 16px; --b: 11px; position: relative; min-width: 0; padding: 0 0 4rem 2.5rem; }
 .way::before { content: ""; position: absolute; left: 0; top: 0; bottom: -1px; width: 16px; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%); }
 .heading { position: relative; font-family: var(--bmd-display); font-weight: 500; font-size: 1.75rem; line-height: 1.15; letter-spacing: -0.008em; text-wrap: balance; }
 /* Offshoot shapes from trieb.ts. */
@@ -22,11 +22,12 @@
 .text { max-width: 34rem; margin-top: 1rem; font-size: 1.0625rem; line-height: 1.6; color: var(--bmd-ink-2); text-wrap: pretty; }
 .link { font-weight: 700; color: var(--bmd-ink); text-decoration: underline; text-underline-offset: 3px; transition: color 150ms ease; }
 .action { position: relative; display: inline-flex; align-items: center; min-height: 3rem; margin-top: 0.75rem; font-size: 1.0625rem; font-weight: 700; color: var(--bmd-ink); transition: color 150ms ease, transform 100ms ease-out; }
-.action::after { content: ""; position: absolute; inset-inline: 0; bottom: 0.5rem; height: 4px; background: var(--bmd-bark-hi); clip-path: polygon(0 0, 100% 40%, 100% 60%, 0 100%); }
+.action::after { content: ""; position: absolute; inset-inline: 0; bottom: 0.5rem; height: 4px; background: var(--bmd-bark-hi); clip-path: polygon(0 0, 100% 40%, 100% 60%, 0 100%); transition: background-color 150ms ease; }
 .action:active { transform: scale(0.96); }
 
 @media (hover: hover) and (pointer: fine) {
   .link:hover, .action:hover { color: var(--bmd-bloom-hi); }
+  .action:hover::after { background: var(--bmd-bloom); }
 }
 
 @media (min-width: 73.75rem) {

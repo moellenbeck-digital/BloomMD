@@ -17,6 +17,8 @@ const SYNC_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_T346_SYNC_PORT ?? 4613);
 // The helpers of @t261 read the health endpoint of the sync server through this variable.
 process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT = String(SYNC_PORT);
 const baseURL = `http://localhost:${WEB_PORT}`;
+// Credential of the internal restore call between app and sync server (#505); a test value, not a secret.
+const INTERNAL_KEY = "offline-e2e-internal-key";
 const syncURL = `ws://localhost:${SYNC_PORT}`;
 const workspaceDir = "../../.qa/playwright-offline-workspace";
 
@@ -50,6 +52,7 @@ export default defineConfig({
         SYNC_PORT: String(SYNC_PORT),
         SYNC_PERSIST_DEBOUNCE: "250",
         SYNC_DESTROY_DELAY: "1000",
+        SYNC_INTERNAL_KEY: INTERNAL_KEY,
       },
     },
     {
@@ -63,6 +66,7 @@ export default defineConfig({
         BLOOMMD_REQUIRE_AUTH: "1",
         BLOOMMD_E2E_AUTH_BYPASS: "1",
         BLOOMMD_DIR: workspaceDir,
+        SYNC_INTERNAL_KEY: INTERNAL_KEY,
       },
     },
   ],

@@ -535,3 +535,53 @@ describe("quota refusal of the document mutation API (#380)", () => {
     }
   });
 });
+
+describe("internal room restore (#505)", () => {
+  const secret = "sync-secret-with-enough-variety-123";
+  const body = JSON.stringify({ filename: "a.md", markdown: "# Alpha\n" });
+  const request = (headers: Record<string, string> = {}) => ({ method: "POST", headers: { "Content-Type": "application/json", ...headers }, body });
+
+  test("refuses a call without valid access", async () => {
+    const replaced: string[] = [];
+    const roomManager = { getRooms: () => new Map(), replaceRoomDocument: async (key: string) => { replaced.push(key); return { replaced: true, clients: 0 }; } };
+    const { app } = createSyncServer(roomManager as never, { syncSecret: secret });
+
+    expect((await app.request("/internal/rooms/a.md/restore", request())).status).toBe(401);
+    expect((await app.request("/internal/rooms/a.md/restore", request({ Authorization: "Bearer wrong" }))).status).toBe(401);
+    expect((await app.request("/internal/rooms/a.md/restore", request({ Authorization: `Bearer ${secret}x` }))).status).toBe(401);
+    expect(replaced).toEqual([]);
+  });
+
+  test("is closed when no credential is configured, also for a caller that sends none", async () => {
+    const replaced: string[] = [];
+    const roomManager = { getRooms: () => new Map(), replaceRoomDocument: async (key: string) => { replaced.push(key); return { replaced: true, clients: 0 }; } };
+    const { app } = createSyncServer(roomManager as never, {});
+
+    expect((await app.request("/internal/rooms/a.md/restore", request())).status).toBe(401);
+    expect((await app.request("/internal/rooms/a.md/restore", request({ Authorization: "Bearer " }))).status).toBe(401);
+    expect(replaced).toEqual([]);
+  });
+
+  test("the folder setup passes with its internal key, the secret also passes", async () => {
+    const replaced: string[] = [];
+    const roomManager = { getRooms: () => new Map(), replaceRoomDocument: async (key: string) => { replaced.push(key); return { replaced: true, clients: 2 }; } };
+    const folder = createSyncServer(roomManager as never, { internalKey: "internal-key-of-the-folder-setup" });
+    const cloud = createSyncServer(roomManager as never, { syncSecret: secret, internalKey: "ignored-when-a-secret-exists" });
+
+    expect((await folder.app.request("/internal/rooms/a.md/restore", request({ Authorization: "Bearer wrong" }))).status).toBe(401);
+    const accepted = await folder.app.request("/internal/rooms/a.md/restore", request({ Authorization: "Bearer internal-key-of-the-folder-setup" }));
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ replaced: true, clients: 2 });
+    expect((await cloud.app.request("/internal/rooms/b.md/restore", request({ Authorization: "Bearer ignored-when-a-secret-exists" }))).status).toBe(401);
+    expect((await cloud.app.request("/internal/rooms/b.md/restore", request({ Authorization: `Bearer ${secret}` }))).status).toBe(200);
+    expect(replaced).toEqual(["a.md", "b.md"]);
+  });
+
+  test("needs filename and markdown", async () => {
+    const roomManager = { getRooms: () => new Map(), replaceRoomDocument: async () => ({ replaced: true, clients: 0 }) };
+    const { app } = createSyncServer(roomManager as never, { syncSecret: secret });
+    const response = await app.request("/internal/rooms/a.md/restore", { method: "POST", headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" }, body: JSON.stringify({ filename: "a.md" }) });
+
+    expect(response.status).toBe(400);
+  });
+});

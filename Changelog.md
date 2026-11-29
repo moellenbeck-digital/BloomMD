@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Versionshistorie (Ticket 505): Wiederherstellen einer älteren Fassung bei geöffneter, verbundener Datei wird jetzt übernommen. Der laufende Sync-Raum und alle verbundenen Geräte zeigen die wiederhergestellte Fassung, die Serverdatei behält sie auch nach dem Neuladen. Im Ordner-Setup braucht der Sync-Server dafür `SYNC_INTERNAL_KEY` (gleicher Wert wie in der App); ohne ihn erreicht das Wiederherstellen eine offene Sitzung nicht (wie bisher), und der Sync-Server lehnt den internen Aufruf für jeden ab.
+- Version history (ticket 505): Restoring an older version while the file is open and connected now takes effect. The running sync room and all connected devices show the restored version, and the server file keeps it after a reload. In the folder setup the sync server needs `SYNC_INTERNAL_KEY` for this (same value as in the app); without it a restore does not reach an open session (as before), and the sync server refuses the internal call for everyone.
+
 ## [Web-App 0.7.0-develop.15, Marketing 0.7.0-develop.15, Sync 0.7.0-develop.15] - 2026-11-29
 
 - Keine Änderungen für Anwender: Dokumentation zum begrenzten Agenten-Workflow (Ablaufprüfung) mit Freigabe, Dry Run, Budget, Eskalation, Audit und Rücknahme sowie Negativfällen und Testaufbau (Ticket 266).

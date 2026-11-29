@@ -17,6 +17,8 @@ let syncWrites: Array<Record<string, unknown>> = [];
 let syncFailure: Error | null = null;
 let restored: Array<{ filename: string; revisionId: string }> = [];
 let restoreFailure: Error | null = null;
+let roomFailure: Error | null = null;
+let roomRestores: Array<Record<string, unknown>> = [];
 const readRevisionCalls: Array<{ filename: string; revisionId: string }> = [];
 
 mock.module("../../../../../lib/auth", () => ({
@@ -66,6 +68,11 @@ mock.module("../../../../../lib/sync-room-status", () => ({
     syncWrites.push({ documentId, ...input });
     return { filePath: "synced.md", frontmatter: { title: "Synced" }, storage: { mode: "database", documentId, workspaceId: WORKSPACE_ID, version: 8 }, version: 8 };
   },
+  restoreRoomThroughSyncServer: async (roomId: string, input: Record<string, unknown>) => {
+    if (roomFailure) throw roomFailure;
+    roomRestores.push({ roomId, ...input });
+    return { replaced: true, clients: 1 };
+  },
   renameThroughSyncServer: async () => { throw new Error("not used"); },
   deleteThroughSyncServer: async () => { throw new Error("not used"); },
   createThroughSyncServer: async () => { throw new Error("not used"); },
@@ -100,6 +107,8 @@ describe("note history route", () => {
     syncFailure = null;
     restored = [];
     restoreFailure = null;
+    roomFailure = null;
+    roomRestores = [];
     readRevisionCalls.length = 0;
     console.warn = () => undefined;
     console.error = () => undefined;
@@ -200,6 +209,26 @@ describe("note history route", () => {
     expect(response.status).toBe(200);
     expect(restored).toEqual([{ filename: "synced.md", revisionId: "synced.md.2026-11-03T09-00-00-000Z.bak" }]);
     expect(syncWrites).toEqual([]);
+  });
+
+  test("a restored local version also goes to the open sync room (#505)", async () => {
+    mode = "filesystem";
+    revisionMarkdown = "# Alpha\n";
+
+    const response = await POST(restoreRequest({ revisionId: "synced.md.2026-11-03T09-00-00-000Z.bak" }), params);
+
+    expect(response.status).toBe(200);
+    expect(roomRestores).toEqual([{ roomId: "synced.md", filename: "synced.md", markdown: "# Alpha\n" }]);
+  });
+
+  test("a sync server that refuses the restored version fails the restore, an unreachable one does not (#505)", async () => {
+    mode = "filesystem";
+    roomFailure = new SyncMutationError("SYNC_MUTATION_UNAVAILABLE", 401, "Unauthorized");
+    const refused = await POST(restoreRequest({ revisionId: "r-1" }), params);
+    expect(refused.status).toBe(503);
+
+    roomFailure = new TypeError("fetch failed");
+    expect((await POST(restoreRequest({ revisionId: "r-1" }), params)).status).toBe(200);
   });
 
   test("an unknown local version is not found", async () => {

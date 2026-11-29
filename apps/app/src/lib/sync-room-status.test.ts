@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isQuotaMutationError } from "./account-quota";
-import { buildSyncRoomStatusUrl, createThroughSyncServer, deleteThroughSyncServer, fetchSyncRoomStatus, isSyncRoomActive, renameThroughSyncServer, SyncMutationError, writeThroughSyncServer } from "./sync-room-status";
+import { buildSyncRoomStatusUrl, createThroughSyncServer, deleteThroughSyncServer, fetchSyncRoomStatus, isSyncRoomActive, renameThroughSyncServer, restoreRoomThroughSyncServer, SyncMutationError, writeThroughSyncServer } from "./sync-room-status";
 
 describe("sync room status", () => {
   test("builds an internal HTTP status URL from the public websocket URL", () => {
@@ -138,5 +138,31 @@ describe("sync room status", () => {
     expect((error as SyncMutationError).details).toEqual({ usedBytes: 1234, limitBytes: 5678 });
     expect(isQuotaMutationError(new SyncMutationError("VERSION_CONFLICT", 409, "x"))).toBe(false);
     expect(isQuotaMutationError(new SyncMutationError("QUOTA_EXCEEDED", 413, "no numbers"))).toBe(false);
+  });
+
+  test("tells the sync server about a restored note with its credential, and does nothing without one (#505)", async () => {
+    const calls: Array<{ url: string; auth: string | null; body: string }> = [];
+    const fetcher = (async (input: string, init?: RequestInit) => {
+      calls.push({ url: input, auth: new Headers(init?.headers).get("authorization"), body: String(init?.body) });
+      return Response.json({ replaced: true, clients: 1 });
+    }) as typeof fetch;
+
+    await expect(restoreRoomThroughSyncServer("a b.md", { filename: "a b.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "folder-key" }, fetcher)).resolves.toEqual({ replaced: true, clients: 1 });
+    await restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { BLOOMMD_SYNC_INTERNAL_URL: "ws://sync:4100", BLOOMMD_SYNC_SECRET: "cloud-secret", SYNC_INTERNAL_KEY: "folder-key" }, fetcher);
+    expect(calls.map((call) => [call.url, call.auth])).toEqual([
+      ["http://localhost:4613/internal/rooms/a%20b.md/restore", "Bearer folder-key"],
+      ["http://sync:4100/internal/rooms/a.md/restore", "Bearer cloud-secret"],
+    ]);
+
+    calls.length = 0;
+    await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613" }, fetcher)).resolves.toBeNull();
+    await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { SYNC_INTERNAL_KEY: "folder-key" }, fetcher)).resolves.toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  test("a refusal of the sync server stays an error with its code (#505)", async () => {
+    const fetcher = (async () => Response.json({ error: "Unauthorized" }, { status: 401 })) as unknown as typeof fetch;
+
+    await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "wrong" }, fetcher)).rejects.toBeInstanceOf(SyncMutationError);
   });
 });

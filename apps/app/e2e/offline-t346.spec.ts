@@ -263,13 +263,11 @@ test("@t346 offline conflict end to end: conflict, resolution, export, restore, 
 
 });
 
-// Finding (product defect, not fixed in this ticket): restoring a version through the history dialog while the tab stays open.
-// The dialog reports success, but the stored file keeps the old state and the open node does not show the restored version
-// (the live sync room still holds, and later persists, the old state). The main test above restores with the room empty and
-// opens the file anew; this test takes the way a user takes and is marked `test.fail()`: it stays green while the defect exists
-// and turns red ("expected to fail, but passed") once it is fixed, so the marker has to be removed together with the fix.
-// Description, observed behaviour and evidence: docs/nachweise/t346.md, section "Abweichungen".
-test("@t346 @t346-befund restore from the history dialog with the tab open (known defect)", async ({ browser }, testInfo) => {
+// Restoring a version through the history dialog while the tab stays open (#505, found by #346): the open sync room takes the
+// restored version, so neither the stored file nor a second connected device falls back to the replaced state. The main test above
+// restores with the room empty; this test takes the way a user takes.
+// Description and former evidence of the defect: docs/nachweise/t346.md, section "Abweichungen".
+test("@t346 @t346-befund @t505 restore from the history dialog with the tab open", async ({ browser }, testInfo) => {
   let run: Run | undefined;
   try {
     const started = await startRun(browser, testInfo, { viewport: STAGE_CLIENT_VIEWPORT });
@@ -290,12 +288,11 @@ test("@t346 @t346-befund restore from the history dialog with the tab open (know
     const original = [run.rootTitle, "Alpha", "Beta", "Gamma"].sort();
     const a = await openClient(browser, run, "A", STAGE_CLIENT_VIEWPORT);
     await openDocument(a.page, run, { requireSync: true, titles: ["Alpha-X", "Beta", "Gamma"] });
+    // A second device with the same file stays connected during the restore (#505).
+    const b = await openClient(browser, run, "B", STAGE_CLIENT_VIEWPORT);
+    await openDocument(b.page, run, { requireSync: true, titles: ["Alpha-X", "Beta", "Gamma"] });
 
-    // From here the known defect counts: `test.fail()` keeps the test green while it exists and turns it red
-    // ("expected to fail, but passed") once it is fixed; the marker is to be removed together with the fix.
-    test.fail(true, "Known defect: the restore through the open tab is not persisted (docs/nachweise/t346.md, Abweichungen)");
-
-    // Steps of the defect: open the history in the open tab, restore the oldest entry (the original) through the dialog.
+    // Steps: open the history in the open tab, restore the oldest entry (the original) through the dialog.
     const apiCalls: Array<{ method: string; path: string; status: number; body: string }> = [];
     const consoleMessages: string[] = [];
     a.page.on("console", (message) => { if (["error", "warning"].includes(message.type())) consoleMessages.push(`${message.type()}: ${message.text().slice(0, 200)}`); });
@@ -313,6 +310,7 @@ test("@t346 @t346-befund restore from the history dialog with the tab open (know
     // Observation (attached as evidence): what the dialog said, what the node shows, what the stored file contains.
     await new Promise((done) => setTimeout(done, 8_000));
     const observed = {
+      secondDevice: await labels(b.page),
       expected: original,
       dialogMessage,
       apiCallsDuringRestore: apiCalls,
@@ -325,9 +323,14 @@ test("@t346 @t346-befund restore from the history dialog with the tab open (know
     console.log(`T346-BEFUND ${JSON.stringify(observed)}`);
     await testInfo.attach("befund-wiederherstellen-offener-tab.json", { body: JSON.stringify(observed, null, 2), contentType: "application/json" });
 
-    // Expected behaviour (fails today): the stored file and the open node show the restored original.
+    // Expected behaviour: the stored file, the open node and the second device show the restored original, also after a reload.
     expect(observed.storedFile, "stored file after the restore").toEqual(original);
     expect(observed.nodeLabels, "open node after the restore").toEqual(original);
+    expect(observed.secondDevice, "second device after the restore").toEqual(original);
+    await a.page.reload();
+    await openDocument(a.page, run, { requireSync: true, titles: ["Alpha", "Beta", "Gamma"] });
+    expect(await labels(a.page), "open node after the reload").toEqual(original);
+    expect(unique(await serverTitles(run)), "stored file after the reload").toEqual(original);
   } finally {
     await finish(run, testInfo);
   }

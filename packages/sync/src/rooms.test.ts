@@ -543,6 +543,45 @@ describe("createRoomManager", () => {
     await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Unsafe"))).rejects.toBeInstanceOf(SyncRoomBusyError);
   });
 
+  test("replaces the state of an occupied room with a restored version and persists it (#505)", async () => {
+    const saved: string[] = [];
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => parseFile(descriptor.filename, "# Alpha-X\n"),
+      save: async (_descriptor, document) => {
+        saved.push(document.nodes.get(document.rootId)?.title ?? "");
+        return document;
+      },
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const updates: Uint8Array[] = [];
+    room.yDoc.on("update", (update: Uint8Array) => updates.push(update));
+
+    const result = await manager.replaceRoomDocument("test.md", parseFile("test.md", "# Alpha\n"));
+
+    expect(result).toEqual({ replaced: true, clients: 1 });
+    expect(yDocToDocument(room.yDoc).nodes.get(yDocToDocument(room.yDoc).rootId)?.title).toBe("Alpha");
+    expect(saved).toEqual(["Alpha"]);
+    expect(updates.length).toBeGreaterThan(0);
+    expect(room.persistTimer).toBeNull();
+  });
+
+  test("a room that is not open needs no replacement (#505)", async () => {
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => parseFile(descriptor.filename, SAMPLE_MD),
+      save: async (_descriptor, document) => document,
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+
+    await expect(manager.replaceRoomDocument("absent.md", parseFile("absent.md", "# Alpha\n"))).resolves.toEqual({ replaced: false, clients: 0 });
+  });
+
   test("applies a checked node-content mutation while a client is connected", async () => {
     let savedContent = "";
     const persistence: DocumentPersistence = {

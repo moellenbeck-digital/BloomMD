@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type CSSProperties, type KeyboardEvent } from "react";
-import { Bloom, Branch, type Timing } from "./branch";
+import { Branch, type Timing } from "./branch";
 import motion from "./branch.module.css";
 import { bmdFonts } from "./fonts";
 import { headingTree } from "./markdown-tree";
@@ -22,29 +22,35 @@ export interface UseCase {
 const WIDE = { w: 1224, h: 430 };
 const NARROW = { w: 350, tabs: 250, map: 336 };
 
-/* The four use cases are four branches of one fork. */
+/* The four use cases are four branches of one fork. Three branch levels (DESIGN.md): the fork and the way to
+   the chosen file's "#" share one trunk (15 → 6), "##" are branches (8 → 3), "###" twigs (4.5 → 1). */
 const tabY = { wide: [76, 172, 268, 364], narrow: [44, 106, 168, 230] };
+/* A choice that rests ends at its word (full taper). The chosen wide branch carries on into the map, so it
+   keeps the upper half of the trunk. */
+const rest = [15, 9, 6] as const;
+const onwards = [15, 12, 10] as const;
 const fork = {
   /* The fork starts at the choices themselves: it connects the four, nothing runs in from outside. */
-  wide: (i: number): TriebShape => ({ from: [18, 215], at: [86, tabY.wide[i]!], length: 262, w: [10, 5, 2.5] }),
-  narrow: (i: number): TriebShape => ({ from: [8, 4], at: [40, tabY.narrow[i]!], length: 236, w: [9, 5, 2], bend: "v" }),
+  wide: (i: number, w: TriebShape["w"] = rest): TriebShape => ({ from: [18, 215], at: [86, tabY.wide[i]!], length: 262, w }),
+  narrow: (i: number): TriebShape => ({ from: [8, 4], at: [40, tabY.narrow[i]!], length: 236, w: rest, bend: "v" }),
 };
 
 /* Every example file has the same shape: "#", two "##", two "###" under the second. */
+/* Wide: each level ends where the longest word of either language ends ("Software Architecture" is 317 units). */
 const subWide = (selected: number): TriebShape[] => [
-  { from: [348, tabY.wide[selected]!], at: [432, 215], length: 246, w: [8, 5.5, 4] },
-  { from: [678, 215], at: [748, 108], length: 206, w: [5, 3, 1.4] },
-  { from: [678, 215], at: [748, 322], length: 206, w: [5, 3, 1.4] },
-  { from: [954, 322], at: [1006, 264], length: 196, w: [3, 1.8, 0.8] },
-  { from: [954, 322], at: [1006, 382], length: 196, w: [3, 1.8, 0.8] },
+  { from: [348, tabY.wide[selected]!], at: [426, 215], length: 340, w: [10, 8, 6] },
+  { from: [766, 215], at: [824, 108], length: 208, w: [8, 5, 3] },
+  { from: [766, 215], at: [824, 322], length: 208, w: [8, 5, 3] },
+  { from: [1032, 322], at: [1060, 264], length: 164, w: [4.5, 2.5, 1] },
+  { from: [1032, 322], at: [1060, 382], length: 164, w: [4.5, 2.5, 1] },
 ];
 
 const subNarrow: TriebShape[] = [
-  { from: [8, -8], at: [22, 46], length: 244, w: [9, 6, 4], bend: "v" },
-  { from: [32, 46], at: [62, 112], length: 196, w: [5, 3, 1.4], bend: "v" },
-  { from: [32, 46], at: [62, 178], length: 214, w: [5, 3, 1.4], bend: "v" },
-  { from: [72, 178], at: [108, 242], length: 206, w: [3, 1.8, 0.8], bend: "v" },
-  { from: [72, 178], at: [108, 306], length: 206, w: [3, 1.8, 0.8], bend: "v" },
+  { from: [8, -8], at: [22, 46], length: 304, w: [10, 8, 6], bend: "v" },
+  { from: [32, 46], at: [62, 112], length: 230, w: [8, 5, 3], bend: "v" },
+  { from: [32, 46], at: [62, 178], length: 230, w: [8, 5, 3], bend: "v" },
+  { from: [72, 178], at: [108, 242], length: 206, w: [4.5, 2.5, 1], bend: "v" },
+  { from: [72, 178], at: [108, 306], length: 206, w: [4.5, 2.5, 1], bend: "v" },
 ];
 
 const at = (wide: TriebShape, narrow: TriebShape, delay: number) =>
@@ -91,7 +97,7 @@ export function UseCaseTrieb({ items, kicker, title }: { items: UseCase[]; kicke
             <svg className={styles.wideSvg} viewBox={`0 0 ${WIDE.w} ${WIDE.h}`} aria-hidden="true" focusable="false">
               {items.map((item, i) => <Branch key={item.id} id={`use-w-${item.id}`} shape={fork.wide(i)} timing={{ delay: i * 70, duration: 420 }} />)}
               {/* Painted last, so the chosen branch is never covered at the fork. */}
-              <Branch id="use-w-lit" shape={fork.wide(selected)} timing={{ delay: selected * 70, duration: 420 }} lit />
+              <Branch id="use-w-lit" shape={fork.wide(selected, onwards)} timing={{ delay: selected * 70, duration: 420 }} lit />
             </svg>
             <svg className={styles.narrowSvg} viewBox={`0 0 ${NARROW.w} ${NARROW.tabs}`} aria-hidden="true" focusable="false">
               {items.map((item, i) => <Branch key={item.id} id={`use-n-${item.id}`} shape={fork.narrow(i)} timing={{ delay: i * 70, duration: 460 }} />)}
@@ -125,11 +131,9 @@ export function UseCaseTrieb({ items, kicker, title }: { items: UseCase[]; kicke
             <div key={active.id} className={styles.sub} data-grow={subState} role="img" aria-label={`${active.label} Markdown mind map preview`}>
               <svg className={styles.wideSvg} viewBox={`0 0 ${WIDE.w} ${WIDE.h}`} aria-hidden="true" focusable="false">
                 {subWide(selected).map((shape, i) => <Branch key={i} id={`sub-w-${active.id}-${i}`} shape={shape} timing={subTime[i]!} lit={i === 0} />)}
-                <Bloom at={[352, tabY.wide[selected]!]} size={15} timing={{ delay: base, duration: 420 }} />
               </svg>
               <svg className={styles.narrowSvg} viewBox={`0 0 ${NARROW.w} ${NARROW.map}`} aria-hidden="true" focusable="false">
                 {subNarrow.map((shape, i) => <Branch key={i} id={`sub-n-${active.id}-${i}`} shape={shape} timing={subTime[i]!} lit={i === 0} />)}
-                <Bloom at={[subNarrow[0]!.at[0] + subNarrow[0]!.length + 4, subNarrow[0]!.at[1]]} size={15} timing={{ delay: base + 180, duration: 420 }} />
               </svg>
               {nodes.map((node, i) => (
                 <div key={node.line} className={`${styles.node} ${motion.arrive}`} style={at(subWide(selected)[i]!, subNarrow[i]!, subTime[i]!.delay + 60)} aria-hidden="true">
@@ -141,7 +145,7 @@ export function UseCaseTrieb({ items, kicker, title }: { items: UseCase[]; kicke
               <h3>{active.heading}</h3>
               <p>{active.text}</p>
             </div>
-            <div className={styles.file}>
+            <div className={`${t.leaf} ${styles.file}`}>
               <p>{active.file}</p>
               <pre>{active.markdown}</pre>
             </div>

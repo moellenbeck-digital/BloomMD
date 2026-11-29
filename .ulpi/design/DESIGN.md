@@ -217,7 +217,7 @@ Serif (Alegreya) für Display, Titel, Zwischentitel und Map. Sans (Alegreya Sans
 |---|---|
 | Anzahl | 8 Größen (note teilt die Größe mit lede), 5 Zeilenhöhen (1.0 · 1.1 · 1.25 · 1.5 · 1.6), 3 Gewichte (400 · 500 · 700), 3 Laufweiten (−0.022 · −0.012 · 0) |
 | Ein H2 | jeder Abschnitt nutzt `title`. Ausnahme Demo ab 73.75rem: `heading`, solange die Überschrift im ersten Bildschirm 1440×900 bleiben muss ([demo.md](demo.md)). Footer- und Spaltentitel nutzen subheading bzw. heading |
-| Map-Wörter | Ausnahme, weil sie mit der Map skalieren: Ebene 1 · 2 · 3 = 35 · 30 · 24 Einheiten, Zeile 1.1, Gewicht 500. Gleiche Werte in Hero, Anwendungsfällen und Vision |
+| Map-Wörter | Ausnahme, weil sie mit der Map skalieren: Ebene 1 · 2 · 3 = 35 · 30 · 24 Einheiten, Zeile 1.1, Gewicht 500. Gleiche Werte in Hero, Anwendungsfällen (Reiter 24) und Vision |
 | Familien | drei. Lokal: `components/v2/fonts/*.woff2` (OFL, Subset Deutsch/Englisch, unter 40 KB, `fonts/subset.py`), `next/font/local`, `display: swap`. Die Konstanten in `fonts.ts` heißen wie die Familien (`bmdDisplay`, `bmdText`), sonst lädt `next dev --turbopack` Alegreya nicht |
 | Umbruch | Titel `text-wrap: balance`, Absätze `pretty`. Zeilenlänge ≤ `--bmd-measure` 36rem |
 | Untergrenze | 13 px. Keine Versalien-Eyebrows. Der Abschnittsname ist eine kursive Randnotiz |
@@ -254,7 +254,7 @@ Serif (Alegreya) für Display, Titel, Zwischentitel und Map. Sans (Alegreya Sans
 | Layout-Familie | Abschnitt | Aufbau |
 |---|---|---|
 | Krone | Hero | H1 und Aktionen oben, darunter Datei links, Map wächst nach rechts |
-| Gabel | Anwendungsfälle | Die vier Reiter sind vier Äste. Der gewählte wächst weiter zur Map seiner Datei |
+| Gabel | Anwendungsfälle | Die vier Reiter sind vier Äste. Der gewählte wächst ohne Blüte weiter zur Map seiner Datei; die Datei liegt als Blatt darunter |
 | Trieb | Vision | Ein Stamm von links nach rechts: heute → Pilot und in Prüfung → senkrechter Feld-Stamm mit vier offenen Ästen. Wurzeln = Voraussetzungen (Trieb, Kragen 20 Einheiten, Boden-Linie Trieb 2 px, auch am Handy) |
 | Beleg | Demo | Aufnahme über die volle Inhaltsbreite, darunter die drei Belege auf einem dünnen Rinden-Trieb, darunter die Datei ([demo.md](demo.md)) |
 | Weggabel | Pfade | Ein Trieb mit drei Ansätzen, je Weg ein Link ([pfade.md](pfade.md)) |

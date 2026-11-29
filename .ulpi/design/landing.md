@@ -24,7 +24,7 @@
 | Laden | Server-Render, Schrift-Fallback metrisch angepasst | gleich | gleich |
 | Leer / Fehler | nicht möglich (statische Daten) | nicht möglich | nicht möglich |
 | Ruhe | Fokuspfad „Produktstrategie → Leitbild“ leuchtet | erster Reiter gewählt | statisch |
-| Aktiv | Pfad des Knotens leuchtet, angeheftet bei Klick | gewählter Ast mit Blüte | Link-Hover |
+| Aktiv | Pfad des Knotens leuchtet, angeheftet bei Klick | gewählter Ast im Akzent, 1,3-fach | Link-Hover |
 
 ## Komponenten
 
@@ -54,6 +54,9 @@
 | Daten | 4 Fälle: `label, file, heading, text, markdown` |
 | Muster | `tablist` vertikal, Roving `tabindex`, Pfeile hoch/runter/links/rechts, Home, End |
 | Panel | `tabpanel` mit Überschrift, Text, Datei, Teilbaum (`role="img"`) |
+| Äste | Ruhende Reiter-Äste sind ganze Stämme (15→6). Breit teilen sich gewählter Ast und Weg zum `#` den Stamm (15→12→10 · 10→8→6). `##` Ast 8→3, `###` Zweig 4,5→1. Keine Blüte: den Fokus tragen Akzent, 1,3-fache Dicke und Wortfarbe |
+| Map-Wörter | Reiter 24, `#` 35, `##` 30, `###` 24 Einheiten, Gewicht 500, Zeile 1.1 |
+| Quelldatei | Blatt unter der Map (Rolle `source`). Breit links neben dem Text (20rem), Blatt-Text unter den Reiter-Wörtern. Kopf → Inhalt `--bmd-head-gap` |
 | Höhe | feste Mindesthöhe, Wechsel verschiebt nichts darunter |
 | Touch | Reiter ≥ 44 px hoch |
 

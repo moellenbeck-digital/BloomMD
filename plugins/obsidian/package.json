@@ -1,12 +1,12 @@
 {
   "name": "bloommd-obsidian",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "license": "MIT",
   "private": true,
   "description": "BloomMD companion plugin for Obsidian",
   "main": "main.js",
   "scripts": {
-    "build": "esbuild src/main.ts src/shared-runtime.ts src/styles.css --bundle --minify --external:obsidian --external:@codemirror/state --external:@codemirror/view --external:./shared-runtime --alias:react=preact/compat --alias:react-dom=preact/compat --format=cjs --target=es2018 --outdir=. --entry-names=[name]",
+    "build": "esbuild src/main.ts src/styles.css --bundle --minify --external:obsidian --external:@codemirror/state --external:@codemirror/view --alias:react=preact/compat --alias:react-dom=preact/compat --format=cjs --target=es2018 --outdir=. --entry-names=[name]",
     "release:verify": "node scripts/release.mjs --verify",
     "release:package": "bun run build && node scripts/release.mjs --package",
     "typecheck": "tsc --noEmit",

@@ -58,7 +58,7 @@ if (manifest.isDesktopOnly !== true) {
   }
 }
 
-for (const file of ["main.js", "shared-runtime.js", "manifest.json", "styles.css", "icon.png", "README.md", "LICENSE", "PRIVACY.md", "CHANGELOG.md"]) {
+for (const file of ["main.js", "manifest.json", "styles.css", "icon.png", "README.md", "LICENSE", "PRIVACY.md", "CHANGELOG.md"]) {
   try {
     const info = await stat(join(root, file));
     if (!info.isFile() || info.size === 0) errors.push(`${file} is empty`);
@@ -72,9 +72,30 @@ if (!licenseText.startsWith("MIT License")) errors.push("LICENSE must contain th
 
 try {
   const bundle = await stat(join(root, "main.js"));
-  if (bundle.size > 600 * 1024) errors.push(`main.js is ${bundle.size} bytes and exceeds the 600 KiB release budget`);
+  if (bundle.size > 850 * 1024) errors.push(`main.js is ${bundle.size} bytes and exceeds the 850 KiB complete-plugin release budget`);
 } catch {
   // The required-file check above reports the missing bundle.
+}
+
+// Community installation supports only these assets. All other runtime modules must be bundled.
+const hostModules = new Set(["obsidian", "@codemirror/state", "@codemirror/view"]);
+const mainSource = await readFile(join(root, "main.js"), "utf8").catch(() => "");
+for (const match of mainSource.matchAll(/\b(?:require|import)\(["']([^"']+)["']\)/g)) {
+  if (!hostModules.has(match[1])) errors.push(`main.js requires unsupported external module ${match[1]}`);
+}
+for (const sourcePath of await walk(join(root, "src"))) {
+  if (!/\.tsx?$/.test(sourcePath) || /\.test\.tsx?$/.test(sourcePath)) continue;
+  const source = await readFile(sourcePath, "utf8");
+  for (const line of source.split("\n")) {
+    if (/eslint-disable/.test(line) && !/ -- \S/.test(line)) {
+      errors.push(`${relative(root, sourcePath)} contains an ESLint directive without a reason`);
+    }
+  }
+}
+const releaseWorkflow = await readFile(join(root, ".github/workflows/release.yml"), "utf8");
+const assets = releaseWorkflow.match(/          files: \|\n((?:            .+\n)+)/)?.[1].trim().split(/\s+/).sort();
+if (JSON.stringify(assets) !== JSON.stringify(["main.js", "manifest.json", "styles.css"])) {
+  errors.push("Community releases must attach exactly main.js, manifest.json and styles.css");
 }
 
 const dependencies = Object.keys(packageJson.dependencies ?? {});
@@ -166,7 +187,7 @@ if (process.argv.includes("--package")) {
   const output = join(root, "release", manifest.version);
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
-  const packageFiles = ["main.js", "shared-runtime.js", "manifest.json", "styles.css", "icon.png", "README.md", "LICENSE", "PRIVACY.md", "CHANGELOG.md"];
+  const packageFiles = ["main.js", "manifest.json", "styles.css", "icon.png", "README.md", "LICENSE", "PRIVACY.md", "CHANGELOG.md"];
   try {
     await stat(join(root, "MIRROR.json"));
     packageFiles.push("MIRROR.json");

@@ -50,7 +50,7 @@ export function noteNameProblem(name: string): string | null {
   const segments = trimmed.split("/");
   if (segments.some((segment) => segment.trim() === "")) return "The name must not contain empty folder names.";
   if (segments.some((segment) => segment === "." || segment === "..")) return "The name must stay inside the folder.";
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- Reject control characters in file paths before accessing the vault.
   if (/[\\:*?"<>|#^[\]\u0000-\u001f]/.test(trimmed)) return 'These characters are not allowed in a note name: \\ : * ? " < > | # ^ [ ]';
   return null;
 }

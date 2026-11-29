@@ -637,8 +637,8 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
   const isRoot = heading.parentId === null;
   const updateNodeInternals = useUpdateNodeInternals();
   useLayoutEffect(() => {
-    const frame = requestAnimationFrame(() => updateNodeInternals(id));
-    return () => cancelAnimationFrame(frame);
+    const frame = window.requestAnimationFrame(() => updateNodeInternals(id));
+    return () => window.cancelAnimationFrame(frame);
   }, [id, heading.kind, heading.previewState, heading.children.length, updateNodeInternals]);
   const editable = isEditableHeading(heading);
 
@@ -2400,13 +2400,13 @@ function CanvasInner(props: CanvasProps) {
     const rendered = reactFlow.getNodes();
     if (rendered.length !== visibleIds.size || rendered.some((node) => !visibleIds.has(node.id) || !node.measured?.width || !node.measured?.height)) return;
     let cancelled = false;
-    const frame = requestAnimationFrame(() => {
+    const frame = window.requestAnimationFrame(() => {
       const move = props.layout.viewport
         ? reactFlow.setViewport(props.layout.viewport, { duration: 0 })
         : reactFlow.fitView({ padding: 0.25, duration: 0 });
       void move.then((applied) => { if (applied && !cancelled) fitPending.current = false; });
     });
-    return () => { cancelled = true; cancelAnimationFrame(frame); };
+    return () => { cancelled = true; window.cancelAnimationFrame(frame); };
   }, [props.filePath, props.layout.viewport, flowSized, nodesInitialized, nodes, reactFlow, visibleIds]);
 
   useEffect(() => {
@@ -3187,18 +3187,18 @@ class CanvasErrorBoundary extends Component<CanvasErrorBoundaryProps, CanvasErro
  */
 export function renderMountFailure(container: HTMLElement, message: string, onBack: () => void): void {
   container.replaceChildren();
-  const panel = document.createElement("div");
+  const panel = createEl("div");
   panel.className = "bloommd-render-error";
   panel.setAttribute("role", "alert");
-  const title = document.createElement("h3");
+  const title = createEl("h3");
   title.textContent = "BloomMD could not open this map";
-  const hint = document.createElement("p");
+  const hint = createEl("p");
   hint.textContent = "The note is still safe in Markdown. Return to the note.";
-  const detail = document.createElement("code");
+  const detail = createEl("code");
   detail.textContent = message || "Unknown error";
-  const actions = document.createElement("div");
+  const actions = createEl("div");
   actions.className = "bloommd-render-error-actions";
-  const back = document.createElement("button");
+  const back = createEl("button");
   back.type = "button";
   back.textContent = "Back to Markdown";
   back.addEventListener("click", onBack);

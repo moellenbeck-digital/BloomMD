@@ -79,3 +79,13 @@ Tested package SHA-256:
 - manifest.json: 116e16f360a3d4cd92540d993e77fd0a3b0823747b21c4f7fe4f023245662983
 
 Verified plugin version: 0.8.0
+
+## 0.8.1 Community packaging candidate
+
+On 2026-11-29, the canonical 0.8.1 candidate passed all 59 automated clean-vault steps in real
+Obsidian, including mobile emulation, search, touch and Pencil input. The clean vault installs
+only `manifest.json`, `main.js` and `styles.css`, matching Community installation.
+
+The real-iPad matrix for 0.8.1 is pending. The owner's completed 0.8.0 matrix is historical
+evidence, not a claim that the new artifact has been tested. Do not add a verified-version
+line or publish mobile support until the exact 0.8.1 device test passes.

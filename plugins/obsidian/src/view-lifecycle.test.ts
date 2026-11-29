@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test }
 import { readFileSync } from "node:fs";
 import { act } from "preact/test-utils";
 import * as client from "preact/compat/client";
-import { installCanvasDom, resetPane } from "./canvas-test-env";
+import { installCanvasDom, resetPane } from "../scripts/canvas-test-env";
 
 /**
  * Drives the real BloomMDView and the plugin's open path (`Visualize current note`) against a small

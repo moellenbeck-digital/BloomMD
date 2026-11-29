@@ -523,7 +523,10 @@ export function EnglishLandingPage() {
       <RegisterTrieb
         kicker="Free trial account"
         title="Register now"
-        text="For BloomMD Web, cloud workspaces, sync and collaboration you create a free trial account, with no invitation and no waitlist. It is valid for 30 days from email confirmation; after that your account stays readable and export remains possible, nothing is lost. The demo, local desktop builds and Obsidian plugin need no account."
+        text={[
+          "For BloomMD Web, cloud workspaces, sync and collaboration you create a free trial account, with no invitation and no waitlist. It is valid for 30 days from email confirmation; after that your account stays readable and export remains possible, nothing is lost.",
+          "The demo, local desktop builds and Obsidian plugin need no account.",
+        ]}
         action="Register now"
         href={appSignupUrl}
         onSignup={() => trackPlausibleEvent("signup_click")}

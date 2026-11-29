@@ -7,7 +7,8 @@ import styles from "./register-trieb.module.css";
 export function RegisterTrieb({ kicker, title, text, action, href, onSignup }: {
   kicker?: string;
   title: string;
-  text: string;
+  /* One entry per paragraph. */
+  text: readonly string[];
   action: string;
   href: string;
   onSignup: () => void;
@@ -18,7 +19,7 @@ export function RegisterTrieb({ kicker, title, text, action, href, onSignup }: {
         <div className={styles.body}>
           {kicker && <p className={t.kicker}>{kicker}</p>}
           <h2 id="beta-title" className={`${t.title} ${styles.title}`}>{title}</h2>
-          <p className={`${t.lede} ${styles.text}`}>{text}</p>
+          {text.map((paragraph) => <p key={paragraph} className={`${t.lede} ${styles.text}`}>{paragraph}</p>)}
           <a href={href} data-testid="signup-cta" onClick={onSignup} className={`${t.primary} ${styles.action}`}>
             {action}
             <ArrowRight size={18} aria-hidden="true" />

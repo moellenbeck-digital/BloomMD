@@ -740,7 +740,10 @@ export default function LandingPage() {
       {/* Registration replaced the waitlist; the #beta anchor stays so old links and CTAs keep working. */}
       <RegisterTrieb
         title="Jetzt registrieren"
-        text="Für BloomMD Web, Cloud-Workspaces, Sync und Zusammenarbeit legst du dir einen kostenlosen Testaccount an, ohne Einladung und ohne Warteliste. Er gilt 30 Tage ab E-Mail-Bestätigung; nach Ablauf bleibt dein Konto lesbar und der Export möglich, nichts geht verloren. Demo, lokale Desktop-Builds und das Obsidian-Plugin brauchen kein Konto."
+        text={[
+          "Für BloomMD Web, Cloud-Workspaces, Sync und Zusammenarbeit legst du dir einen kostenlosen Testaccount an, ohne Einladung und ohne Warteliste. Er gilt 30 Tage ab E-Mail-Bestätigung; nach Ablauf bleibt dein Konto lesbar und der Export möglich, nichts geht verloren.",
+          "Demo, lokale Desktop-Builds und das Obsidian-Plugin brauchen kein Konto.",
+        ]}
         action="Jetzt registrieren"
         href={appSignupUrl}
         onSignup={() => trackPlausibleEvent("signup_click")}

@@ -6,7 +6,7 @@
 .body::after { content: ""; position: absolute; left: 0; bottom: calc(1.5rem - 4px); width: 44px; height: 40px; background: var(--bmd-bloom); clip-path: path("M2.5 0.1 C3.2 13.2 4.3 22.7 8.4 29.4 C12.5 36.1 19.7 39 30 39 L42 36.5 L42 35.5 L30 33 C20.7 33 16.7 30.9 14.3 26.1 C11.9 21.3 11.2 12.7 11.5 -0.1 Z"); }
 .title { margin-top: 0.25rem; }
 .text { max-width: 40rem; margin-top: 1rem; }
-.action { margin-top: 1.75rem; }
+.action { margin-top: 2.5rem; }
 
 @media (min-width: 73.75rem) {
   .body { padding-left: 4rem; }

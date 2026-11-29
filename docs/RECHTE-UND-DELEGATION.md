@@ -12,7 +12,7 @@ genannten Dateien und Routen). Roadmap-Einordnung: Thema 4 in
 [WISSENSPLATTFORM-ROADMAP.md](WISSENSPLATTFORM-ROADMAP.md). Grundlagen:
 [#34](https://github.com/moellenbeck-digital/BloomMD/issues/34) (Agent-Tokens),
 [#111](https://github.com/moellenbeck-digital/BloomMD/issues/111) (Agent-Rechte),
-[#260](https://github.com/moellenbeck-digital/BloomMD/issues/260) (Suche).
+[#260](https://github.com/moellenbeck-digital/BloomMD/issues/260) (Suche; Pilot: [SUCHE-UND-RAG-PILOT.md](SUCHE-UND-RAG-PILOT.md)).
 Diese Tickets bleiben unverändert.
 
 ## Inhalt

@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Keine Änderungen für Anwender: Dokumentation zum Such- und Agentic-RAG-Pilot mit Rechte- und Zeitfilter, Zitaten, Referenzfragen und Fehlerschwellen (Ticket 260).
+- No user-facing changes: documentation on the search and agentic RAG pilot with rights and time filters, citations, reference questions, and error thresholds (ticket 260).
+
 ## [Web-App 0.7.0-develop.13, Marketing 0.7.0-develop.13, Sync 0.7.0-develop.13] - 2026-11-29
 
 - Cloud-API (Ticket 446): Ein Dateiname mit `/` beim Anlegen (`POST /api/mindmaps`) und Umbenennen wird auf die Bereichs-Schreibweise `Bereich › Unterbereich – Titel` abgebildet, statt still zu `-` zu werden. `Team/ops/Übersicht.md` liegt damit im Bereich `Team/ops`, und Bereichsrechte von Agenten gelten auch für solche Namen. Namen ohne `/` und bestehende Karten bleiben unverändert; die Schreibweise steht in `docs/RECHTE-UND-DELEGATION.md`.

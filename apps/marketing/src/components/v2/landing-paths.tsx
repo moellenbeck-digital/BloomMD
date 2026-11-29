@@ -13,12 +13,16 @@ export interface LandingPath {
   cta: string;
 }
 
-/* Wide: one fork. All three branches leave the same point; each ends at its own height, so the columns
-   step up from the first way to the last. The farther branches stay above the nearer titles. */
-const forkShapes: TriebShape[] = [
-  { from: [0, 4], at: [44, 148], length: 290, w: [16, 9, 1.5], bend: "v" },
-  { from: [0, 4], at: [444, 100], length: 270, w: [11, 6, 1] },
-  { from: [0, 4], at: [844, 52], length: 250, w: [8, 4, 0.6] },
+/* Wide: one flat fork. All three ways leave the same point and end at the same height, so the columns stand
+   level. The first is the thick, lit one (Stamm 15 → 6), the others are branches (8 → 3). The third way is two
+   segments: it stays high over the second column and bends down only above its own. */
+const forkShapes: TriebShape[][] = [
+  [{ from: [0, 4], at: [44, 76], length: 190, w: [15, 10, 6], bend: "v" }],
+  [{ from: [0, 4], at: [444, 76], length: 190, w: [8, 5, 3] }],
+  [
+    { from: [0, 4], at: [540, 14], length: 0, w: [8, 6, 6] },
+    { from: [540, 14], at: [844, 76], length: 190, w: [6, 4.5, 3] },
+  ],
 ];
 
 /* Ornament outside hero, vision and use cases: it stands still (no growth state around it). */
@@ -31,9 +35,9 @@ export function LandingPaths({ items, testId = "landing-paths" }: { items: reado
     <section className={`${t.ground} ${bmdFonts} ${styles.section}`} data-testid={testId}>
       <div className={t.wrap}>
         <div className={styles.forkWrap}>
-          <svg className={styles.branches} viewBox="0 0 1200 180" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+          <svg className={styles.branches} viewBox="0 0 1200 96" preserveAspectRatio="none" aria-hidden="true" focusable="false">
             {/* Painted from the last way to the first, so the accent branch lies on top at the fork. */}
-            {forkShapes.map((shape, i) => <Branch key={i} id={`${testId}-fork-${i}`} shape={shape} timing={still} lit={i === 0} />).reverse()}
+            {forkShapes.flatMap((way, i) => way.map((shape, j) => <Branch key={`${i}-${j}`} id={`${testId}-fork-${i}-${j}`} shape={shape} timing={still} lit={i === 0} />)).reverse()}
           </svg>
           <ul className={styles.fork}>
             {items.map((item) => (
@@ -43,7 +47,7 @@ export function LandingPaths({ items, testId = "landing-paths" }: { items: reado
                   <p className={styles.text}>{item.text}</p>
                   <span className={styles.cta}>
                     {item.cta}
-                    <ArrowRight size={16} aria-hidden="true" />
+                    <ArrowRight size={18} aria-hidden="true" />
                   </span>
                 </Link>
               </li>

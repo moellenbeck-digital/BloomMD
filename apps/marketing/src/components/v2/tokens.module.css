@@ -192,7 +192,7 @@
     --bmd-section: var(--bmd-space-9);
     --bmd-section-break: var(--bmd-space-10);
     --bmd-head-gap: var(--bmd-space-8);
-    --bmd-size-display: clamp(4.25rem, min(6.4vw, 9.4svh), 5.75rem);
+    --bmd-size-display: clamp(4.25rem, min(5.9vw, 9.4svh), 5.75rem);
   }
   .wrap { padding-inline: 1.5rem; padding-inline-start: 5rem; }
 }

@@ -203,7 +203,7 @@ Serif (Alegreya) für Display, Titel, Zwischentitel und Map. Sans (Alegreya Sans
 
 | Rolle | Familie | Größe (Token `--bmd-size-*`) | Zeile | Tracking | Gewicht |
 |---|---|---|---|---|---|
-| display (H1) | Serif | `clamp(2.25rem, 10.8vw, 3.5rem)`, ab 73.75rem `clamp(4.25rem, min(6.4vw, 9.4svh), 5.75rem)` | 1.0 | −0.022em | 500, Zeile 2 kursiv 400 |
+| display (H1) | Serif | `clamp(2.25rem, 10.8vw, 3.5rem)`, ab 73.75rem `clamp(4.25rem, min(5.9vw, 9.4svh), 5.75rem)` | 1.0 | −0.022em | 500, Zeile 2 kursiv 400 |
 | title (H2) | Serif | `clamp(2.25rem, 1.25rem + 3.4vw, 4.25rem)` | 1.1 | −0.012em | 500 |
 | heading (H3) | Serif | 1.75rem | 1.1 | −0.012em | 500 |
 | subheading | Serif | 1.375rem | 1.25 | 0 | 500 |

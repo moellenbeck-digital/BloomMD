@@ -80,7 +80,7 @@
 | Gedankenstrich im sichtbaren Text | 1 (Bestand, Hero-Absatz; darf nicht geändert werden) |
 | Counterfactual: dieser Look passt nur zu einem Markdown-Map-Produkt | ja |
 | Layout-Familien ≥ 3 | Krone, Gabel, Trieb |
-| Eine Primäraktion pro Ansicht | ja im Inhalt. Header zeigt zusätzlich „Jetzt registrieren“ (Bestand) |
+| Eine Primäraktion pro Ansicht | ja. Header-Aktion bleibt ruhig, solange der Hero sichtbar ist |
 | Hauptnavigation ≤ 5 | **nein** (7, Bestand; Kürzen wäre Inhaltsänderung) |
 
 | Selbstkritik (0–4) | Punkte |

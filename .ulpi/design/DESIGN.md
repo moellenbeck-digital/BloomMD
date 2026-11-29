@@ -34,10 +34,22 @@ Ein spitz zulaufender, warmer Ast wächst aus dem `#` einer Markdown-Zeile, trä
 | Offene Spitze | feinste Ranke ohne Abschluss. Nur für „in Prüfung“ |
 | Hängendes `#` | links vor der H1, Farbe `bloom`; ab 73.75rem groß, darunter klein (1,5rem) |
 | Kleine Ableger | Listenzeichen und Unterstreichung der Zweitaktion sind kurze Triebe |
+| Zierstämme | Ein Trieb steht nur, wo er zwei Dinge verbindet. Kein Zulauf von der Abschnittskante. Anwendungsfälle: die Gabel beginnt bei den Reitern. Vision: der Stamm beginnt bei „Heute nutzbar“. Registrieren: kurzer Rinden-Ansatz am Knopf |
 
 Code: `apps/marketing/src/components/v2/trieb.ts` (Geometrie), `branch.tsx` (Trieb, Blüte, Knospe).
 
 Formen in CSS (`clip-path: path()`) stammen aus `trieb.ts`. Gerade Keile sind nur noch für kurze Unterstriche unter Aktionen und für lange senkrechte Stämme erlaubt.
+
+## Ein Akzent je Abschnitt (locked)
+
+| Regel | Wert |
+|---|---|
+| Orange (`bloom`, `bloom-hi`) | nur für Fokus, Primäraktion und **einen** Akzent je Abschnitt (ein Pfad: Ast, Blüte, Wort bzw. Quellzeile) |
+| Randnotiz | `ink-3`, nie Akzent |
+| H1 | beide Zeilen in `ink`; die zweite unterscheidet sich nur durch Kursive 400. Das hängende `#` bleibt `bloom` (Signatur) |
+| Header-Aktion | solange der Hero unter dem Header sichtbar ist: Umriss in Rinde, Text `ink`. Danach gefüllt. Ohne JavaScript bleibt sie ruhig |
+| Header-Auslöser | `IntersectionObserver` auf `[data-hero]` (keine Scroll-Handler, keine Layout-Reads). Übergang nur Farbe, 150 ms; reduced motion ohne Übergang |
+| Hover | Farbe darf auf `bloom-hi` wechseln |
 
 ## Color (locked)
 
@@ -148,11 +160,11 @@ Dazu in beiden Themen: `--bmd-veil` (Header, Fläche mit 0,9 Deckkraft), `--bmd-
 | Krone | Hero | H1 und Aktionen oben, darunter Datei links, Map wächst nach rechts |
 | Gabel | Anwendungsfälle | Die vier Reiter sind vier Äste. Der gewählte wächst weiter zur Map seiner Datei |
 | Trieb | Vision | Ein Stamm von links nach rechts: heute → Pilot → vier Ranken. Wurzeln = Voraussetzungen (Trieb hell, Kragen 20 Einheiten, Boden-Linie Trieb 2 px, auch am Handy) |
-| Beleg | Demo | Datei links, Aufnahme rechts, ein Trieb trägt die drei Belege ([demo.md](demo.md)) |
+| Beleg | Demo | Aufnahme über die volle Inhaltsbreite, darunter die drei Belege auf einem dünnen Rinden-Trieb, darunter die Datei ([demo.md](demo.md)) |
 | Weggabel | Pfade | Ein Trieb mit drei Ansätzen, je Weg ein Link ([pfade.md](pfade.md)) |
 | Äste je Stand | Verfügbarkeit | Drei Äste, dünner je weniger verfügbar ([verfuegbarkeit.md](verfuegbarkeit.md)) |
 | Knoten am Stamm | FAQ | Kopf links, Fragen am Stamm ([faq.md](faq.md)) |
-| Auslauf | Registrieren | Ein Trieb endet am Knopf ([registrieren.md](registrieren.md)) |
+| Auslauf | Registrieren | Ein kurzer Rinden-Trieb endet am Knopf ([registrieren.md](registrieren.md)) |
 | Wurzelschicht | Footer | Boden-Linie, Wurzelkragen, vier Spalten ([footer.md](footer.md)) |
 
 Verboten: Karten, Karten-Raster, gestrichelte Rahmen, Pill-Badges, nachgebaute App-Fenster, Schatten, zentrierte Textwände.

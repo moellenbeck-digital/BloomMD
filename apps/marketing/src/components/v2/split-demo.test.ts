@@ -10,6 +10,11 @@ describe("v2 demo section", () => {
     }
   });
 
+  test("the recording comes first over the full width, the source file follows", () => {
+    expect(component.indexOf("<DemoVideo c={c} />")).toBeLessThan(component.indexOf("styles.file"));
+    expect(component).not.toContain("lit={");
+  });
+
   test("the looping recording can be paused and does not autoplay under reduced motion", () => {
     // No autoplay attribute at all: visitors without JavaScript get native controls and start it themselves.
     expect(component).not.toContain("autoPlay");

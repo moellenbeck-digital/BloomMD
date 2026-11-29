@@ -38,7 +38,7 @@ const copy = {
     testId: "branch-drag-demo-video",
     pause: "Aufnahme anhalten",
     play: "Aufnahme abspielen",
-    /* The source file beside the recording; the earlier /en page showed the recording alone. */
+    /* The source file under the recording; the earlier /en page showed the recording alone. */
     sourceFile: true,
     actions: [] as readonly { label: string; href: string }[],
   },
@@ -59,11 +59,11 @@ const copy = {
   },
 } as const;
 
-/* Wide: one shoot under the three proofs, with a twig rising to the second and third. */
+/* Wide: one thin shoot in bark under the three proofs, with a twig rising to the second and third. */
 const proofShoots: TriebShape[] = [
-  { from: [4, -4], at: [70, 34], length: 1080, w: [14, 8, 1.5], bend: "v" },
-  { from: [352, 34], at: [436, 10], length: 190, w: [7, 3, 0.8] },
-  { from: [752, 34], at: [836, 10], length: 160, w: [5, 2.4, 0.6] },
+  { from: [4, -4], at: [70, 34], length: 1080, w: [7, 4, 1], bend: "v" },
+  { from: [352, 34], at: [436, 10], length: 190, w: [4, 2, 0.6] },
+  { from: [752, 34], at: [836, 10], length: 160, w: [3, 1.6, 0.5] },
 ];
 
 /* The recording loops, so it needs a pause control. Reduced motion: it stands on its last frame.
@@ -143,27 +143,25 @@ export function SplitDemo({ locale = "de" }: { locale?: MarketingLocale }) {
         <p className={t.kicker}>{c.kicker}</p>
         <h2 id="demo-title" className={styles.title}>{c.title}</h2>
         <p className={`${t.lede} ${styles.lede}`}>{c.lede}</p>
-        <div className={styles.board} data-solo={!c.sourceFile || undefined}>
-          {c.sourceFile && (
-            <div className={`${t.night} ${styles.file}`}>
-              <p className={styles.filename}>research-plan.md <span>Markdown</span></p>
-              <pre>
-                {source.split("\n").map((line, index) => (
-                  <span key={index} data-heading={line.startsWith("#") || undefined}>{`${line}\n`}</span>
-                ))}
-              </pre>
-            </div>
-          )}
-          <DemoVideo c={c} />
-        </div>
+        <DemoVideo c={c} />
         <div ref={view} className={styles.proofs} data-grow={grow}>
           <ul className={styles.proof}>
             {c.proof.map((item) => <li key={item}>{item}</li>)}
           </ul>
           <svg className={styles.shoot} viewBox="0 0 1200 44" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-            {proofShoots.map((shape, i) => <Branch key={i} id={`demo-proof-${i}`} shape={shape} timing={{ delay: i * 120, duration: 560 }} lit={i === 0} />)}
+            {proofShoots.map((shape, i) => <Branch key={i} id={`demo-proof-${i}`} shape={shape} timing={{ delay: i * 120, duration: 560 }} />)}
           </svg>
         </div>
+        {c.sourceFile && (
+          <div className={`${t.night} ${styles.file}`}>
+            <p className={styles.filename}>research-plan.md <span>Markdown</span></p>
+            <pre>
+              {source.split("\n").map((line, index) => (
+                <span key={index} data-heading={line.startsWith("#") || undefined}>{`${line}\n`}</span>
+              ))}
+            </pre>
+          </div>
+        )}
         {c.actions.length > 0 && (
           <div className={styles.actions}>
             {c.actions.map((action) => <Link key={action.href} href={action.href} className={t.twig}>{action.label}</Link>)}

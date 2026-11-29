@@ -12,16 +12,14 @@
 
 .lede { max-width: 40rem; margin-top: 0.75rem; }
 
-.board { display: grid; gap: 2rem; margin-top: 2.5rem; align-items: start; }
-
-/* The source file: a typeset column like in the hero, on a dark leaf in both themes. */
-.file { min-width: 0; padding: 1.25rem; border-radius: var(--bmd-radius); background: var(--bmd-deep); font-family: var(--bmd-mono); font-size: 0.8125rem; line-height: 1.7; color: var(--bmd-ink-3); }
+/* The source file under the recording: a typeset column like in the hero, on a dark leaf in both themes. */
+.file { min-width: 0; max-width: 40rem; margin-top: 2.5rem; padding: 1.25rem; border-radius: var(--bmd-radius); background: var(--bmd-deep); font-family: var(--bmd-mono); font-size: 0.8125rem; line-height: 1.7; color: var(--bmd-ink-3); }
 .filename { display: flex; align-items: baseline; gap: 0.75rem; font-weight: 700; color: var(--bmd-ink); }
 .filename span { font-family: var(--bmd-display); font-style: italic; font-weight: 400; font-size: 1rem; color: var(--bmd-ink-3); }
 .file pre { margin-top: 0.5rem; font: inherit; white-space: pre-wrap; overflow-wrap: break-word; }
 .file [data-heading] { color: var(--bmd-ink); }
 
-.recording { min-width: 0; }
+.recording { min-width: 0; margin-top: 2.5rem; }
 /* Light theme: the light recording needs an edge against the light ground. */
 :global(html:not(.dark)) .video { border: 1px solid var(--bmd-soil); }
 .video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--bmd-radius); background: var(--bmd-deep); }
@@ -42,18 +40,19 @@
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; margin-top: 1.5rem; }
 
 /* Three proofs on one shoot (shapes from trieb.ts). Narrow: it runs down the left edge. */
-.proofs { position: relative; margin-top: 2rem; }
+.proofs { position: relative; margin-top: 1rem; }
 .shoot { display: none; }
 .proof { position: relative; display: grid; gap: 1rem; padding-left: 2.25rem; list-style: none; }
-.proof::before { --a: 12px; --b: 3px; content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 22px; translate: -50% 0; background: var(--bmd-bloom); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + 3px + (var(--a) * 3 + var(--b)) / 8) 25%, calc(50% + 4px + (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px + (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%, calc(50% + 3px - (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + 4px - (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px - (var(--a) * 3 + var(--b)) / 8) 25%); transform-origin: top; }
+.proof::before { --a: 7px; --b: 2px; content: ""; position: absolute; left: 6px; top: 0; bottom: 0; width: 22px; translate: -50% 0; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + 3px + (var(--a) * 3 + var(--b)) / 8) 25%, calc(50% + 4px + (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px + (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%, calc(50% + 3px - (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + 4px - (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px - (var(--a) * 3 + var(--b)) / 8) 25%); transform-origin: top; }
 .proof li { position: relative; font-family: var(--bmd-display); font-weight: 500; font-size: 1.375rem; line-height: 1.2; color: var(--bmd-ink); }
-.proof li::before { content: ""; position: absolute; left: -2.25rem; top: calc(0.6em - 22px); width: 32px; height: 28px; background: var(--bmd-bark-hi); clip-path: path("M1.5 2.1 C2.5 9.5 3.7 15.1 6.9 18.9 C10.1 22.7 14.9 24 22 24 L31 22.4 L31 21.6 L22 20 C15.5 20 12.5 18.5 11.2 15.9 C9.9 13.3 9.8 8.9 10.5 1.9 Z"); }
+.proof li::before { content: ""; position: absolute; left: -2.25rem; top: calc(0.6em - 22px); width: 32px; height: 28px; background: var(--bmd-bark); clip-path: path("M3.5 2.1 C4.2 9.5 5.1 15.2 7.9 18.9 C10.7 22.6 15.2 23.6 22 23.6 L31 22.3 L31 21.7 L22 21.4 C15.9 21.3 12.6 20.1 11 17.5 C9.4 14.9 8.6 9.4 8.5 1.9 Z"); }
 
 /* The twigs follow the bow of the stem. */
 .proof li:nth-child(2)::before { translate: 4px 0; }
 .proof li:nth-child(3)::before { translate: 2px 0; }
 
 @media (min-width: 640px) {
+  .file { padding: 2rem; }
   .proofs { padding-bottom: 2.75rem; }
   .shoot { display: block; position: absolute; left: 0; bottom: 0; width: 100%; height: 2.75rem; overflow: visible; }
   .proof { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; padding: 0; }
@@ -65,8 +64,6 @@
   /* The title stays inside a 900 px high first screen, below the hero. */
   .section { padding-block: 0.75rem var(--bmd-section); }
   .title { white-space: nowrap; }
-  .board { grid-template-columns: 22rem minmax(0, 1fr); gap: 3rem; }
-  .board[data-solo] { grid-template-columns: minmax(0, 60rem); }
 }
 
 @media (hover: hover) and (pointer: fine) {

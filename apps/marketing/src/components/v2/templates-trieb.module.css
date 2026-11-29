@@ -1,40 +1,30 @@
 .section { padding-block: var(--bmd-section); overflow: clip; scroll-margin-top: 6rem; }
 
-.layout { display: grid; gap: 3rem; }
+.layout { display: grid; gap: var(--bmd-head-gap); }
 .head { min-width: 0; }
-.head h2 { margin-top: 0.25rem; }
-.lede { max-width: 34rem; margin-top: 1rem; }
-.all { margin-top: 1.5rem; }
+.head h2 { margin-top: var(--bmd-space-2); }
+.lede { max-width: var(--bmd-measure); margin-top: var(--bmd-space-4); }
+.all { composes: secondary from "./tokens.module.css"; margin-top: var(--bmd-space-5); }
 
 .shoots { display: grid; list-style: none; }
 
-/* --a to --b: width of the trunk along this shoot. */
-.shoot { --a: 15px; --b: 11px; --c: var(--bmd-bloom); position: relative; isolation: isolate; padding: 0 0 4rem 4.5rem; }
-.shoot:nth-child(2) { --a: 11px; --b: 7px; --c: var(--bmd-bark); }
-.shoot:nth-child(3) { --a: 7px; --b: 3px; --c: var(--bmd-bark); padding-bottom: 0; }
+/* --a to --b: width of the trunk (Stamm 15 → 6, shared by the three templates) along this shoot. */
+.shoot { --a: var(--bmd-branch-1); --b: 12px; position: relative; isolation: isolate; padding: 0 0 var(--bmd-space-8) var(--bmd-space-8); }
+.shoot:nth-child(2) { --a: 12px; --b: 9px; }
+.shoot:nth-child(3) { --a: 9px; --b: var(--bmd-branch-1-tip); padding-bottom: 0; }
 
 /* Trunk piece down to the next offshoot. */
-.shoot::before { content: ""; position: absolute; left: 0; top: 0; bottom: -1px; z-index: -1; width: 15px; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%); transform-origin: top; }
+.shoot::before { content: ""; position: absolute; left: 0; top: 0; bottom: -1px; z-index: -1; width: var(--bmd-branch-1); background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%); transform-origin: top; }
 .shoot:last-child::before { bottom: auto; height: 3.25rem; clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, 55% 100%, 45% 100%); }
-/* The offshoot: one bend out of the trunk, thinning towards the category and title. */
-.shoot::after { content: ""; position: absolute; left: 7px; top: 0; z-index: -2; width: 3.5rem; height: 3.25rem; background: var(--c); clip-path: path("M-4 0 C-1 31 17 45 56 46.5 L56 49 C13 51 -5 33 -5 4 Z"); transform-origin: left top; }
+/* The offshoot (Ast 8 → 3, outline from trieb.ts): one bend out of the trunk towards category and title. */
+.shoot::after { content: ""; position: absolute; left: 3.5px; top: 0; z-index: -2; width: 56px; height: 48px; background: var(--bmd-bark); clip-path: path("M0 0.1 C1.1 16.8 3 29 9.6 36.9 C16.1 44.9 26.7 48 44 48 L56 47.5 L56 44.5 L44 44 C27.3 44 18.3 40.6 13.5 33.9 C8.8 27.2 7.7 16.3 8 -0.1 Z"); transform-origin: left top; }
 
-.body { padding-top: 2rem; }
-.category { font-family: var(--bmd-display); font-style: italic; font-size: 1.0625rem; line-height: 1.3; color: var(--bmd-ink-3); }
-.title { margin-top: 0.125rem; font-family: var(--bmd-display); font-weight: 500; font-size: 1.75rem; line-height: 1.15; letter-spacing: -0.008em; text-wrap: balance; }
-.text { max-width: 34rem; margin-top: 0.5rem; font-size: 1.0625rem; line-height: 1.6; color: var(--bmd-ink-2); text-wrap: pretty; }
-.open { composes: wedge from "./tokens.module.css"; --bmd-wedge-bottom: var(--bmd-space-1); display: inline-flex; align-items: center; gap: 0.5rem; min-height: 2.75rem; margin-top: 0.5rem; font-size: 1.0625rem; font-weight: 700; color: var(--bmd-ink); transition: color 150ms ease, transform 100ms ease-out; }
-.open:active { transform: scale(0.96); }
-
-@media (hover: hover) and (pointer: fine) {
-  .open:hover { color: var(--bmd-bloom-hi); }
-  .open:hover::after { background: var(--bmd-bloom); }
-}
+.body { padding-top: var(--bmd-space-6); }
+.category { font-family: var(--bmd-display); font-style: italic; font-size: var(--bmd-size-lede); line-height: var(--bmd-leading-text); color: var(--bmd-ink-3); }
+.title { margin-top: var(--bmd-space-1); font-family: var(--bmd-display); font-weight: var(--bmd-weight-title); font-size: var(--bmd-size-heading); line-height: var(--bmd-leading-title); letter-spacing: var(--bmd-track-title); text-wrap: balance; }
+.text { max-width: var(--bmd-measure); margin-top: var(--bmd-space-2); font-size: var(--bmd-size-body); line-height: var(--bmd-leading-body); color: var(--bmd-ink-2); text-wrap: pretty; }
+.open { composes: action from "./tokens.module.css"; margin-top: var(--bmd-space-2); }
 
 @media (min-width: 73.75rem) {
-  .layout { grid-template-columns: minmax(0, 38rem) minmax(0, 1fr); gap: 5rem; align-items: start; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .open:active { transform: none; }
+  .layout { grid-template-columns: minmax(0, 38rem) minmax(0, 1fr); gap: var(--bmd-space-8); align-items: start; }
 }

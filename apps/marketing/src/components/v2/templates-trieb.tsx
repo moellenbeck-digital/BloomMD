@@ -44,9 +44,9 @@ export function TemplatesTrieb({ items, locale = "de" }: { items: TemplateShoot[
           <p className={t.kicker}>{c.kicker}</p>
           <h2 id="templates-title" className={t.title}>{c.title}</h2>
           <p className={`${t.lede} ${styles.lede}`}>{c.lede}</p>
-          <Link href={c.allHref} className={`${t.action} ${styles.all}`}>
+          <Link href={c.allHref} className={styles.all}>
             {c.all}
-            <ArrowRight size={16} aria-hidden="true" />
+            <ArrowRight size={18} aria-hidden="true" />
           </Link>
         </div>
         <ul className={styles.shoots}>
@@ -58,7 +58,7 @@ export function TemplatesTrieb({ items, locale = "de" }: { items: TemplateShoot[
                 <p className={styles.text}>{item.text}</p>
                 <Link href={`/demo?template=${item.href.split("/").pop()}${c.query}`} className={styles.open}>
                   {c.open}
-                  <ArrowRight size={16} aria-hidden="true" />
+                  <ArrowRight size={18} aria-hidden="true" />
                 </Link>
               </article>
             </li>

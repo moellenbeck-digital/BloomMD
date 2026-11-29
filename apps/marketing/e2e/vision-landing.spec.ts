@@ -59,3 +59,32 @@ for (const javaScriptEnabled of [true, false]) {
     }
   });
 }
+
+for (const width of [1180, 1280, 1440, 1920]) {
+  for (const path of ["/", "/en"]) {
+    test(`${path} at ${width}px opens every field without covering other content`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(path);
+      const fields = page.locator("#vision details");
+      for (let index = 0; index < 4; index += 1) {
+        await fields.nth(index).locator("summary").click();
+        await expect(fields.nth(index)).toHaveAttribute("open", "");
+        /* The opened leaf against every other text of the section. */
+        const covered = await page.locator("#vision").evaluate((vision) => {
+          const leaf = vision.querySelector("details[open] > div")!;
+          const box = leaf.getBoundingClientRect();
+          return [...vision.querySelectorAll("h2, h3, p, a, summary span")]
+            .filter((element) => !leaf.contains(element) && element.checkVisibility())
+            .filter((element) => {
+              const range = document.createRange();
+              range.selectNodeContents(element);
+              return [...range.getClientRects()].some((r) => r.left < box.right - 1 && box.left < r.right - 1 && r.top < box.bottom - 1 && box.top < r.bottom - 1);
+            })
+            .map((element) => element.textContent);
+        });
+        expect(covered).toEqual([]);
+        await fields.nth(index).locator("summary").click();
+      }
+    });
+  }
+}

@@ -32,9 +32,12 @@ const H = 712;
 /* The trunk starts at the first stage: nothing runs in from outside the map. */
 const today: TriebShape = { from: [20, 322], at: [200, 322], length: 164, w: [18, 15, 12] };
 const pilot: TriebShape = { from: [362, 322], at: [436, 152], length: 232, w: [11, 7, 5] };
-const exploring: TriebShape = { from: [362, 322], at: [436, 466], length: 204, w: [9, 5.5, 4] };
-const fieldY = [66, 238, 410, 582];
-const tendrils: TriebShape[] = fieldY.map((y) => ({ from: [638, 466], at: [786, y], length: 420, w: [4, 1.6, 0.3] }));
+/* Wide: the exploring branch ends in the stem of the four fields (x = 760, see `.fields`). The fields are in
+   flow, so an opened one pushes the later ones down and the stem stretches with them. */
+const exploring: TriebShape = { from: [362, 322], at: [436, 466], length: 324, w: [9, 5.5, 4] };
+/* One twig from the stem into each field title, ending in an open tip. The last one leaves from above:
+   it is where the stem ends. Origin x = stem, y = 32 is the line under the title. */
+const fieldTwig = (last: boolean): TriebShape => ({ from: [4, last ? 6 : 58], at: [40, 32], length: 380, w: [4.5, 1.6, 0.3], bend: "v" });
 /* Roots: one thick collar at the soil line, a tap root and laterals that fork, same taper rule as above. */
 const roots: TriebShape[] = [
   { from: [60, 496], at: [78, 622], length: 22, w: [20, 5, 0.8], bend: "v" },
@@ -56,7 +59,8 @@ const narrowRoots: TriebShape[] = [
 /* Narrow screens: a twig from the vertical trunk to each heading. */
 const twig: TriebShape = { from: [7, 0], at: [30, 22], length: 10, w: [6, 2.6, 1], bend: "v" };
 
-const place = (x: number, y: number, delay: number) => ({ "--x": x, "--y": y, "--d": `${delay}ms` }) as CSSProperties;
+const delayed = (delay: number) => ({ "--d": `${delay}ms` }) as CSSProperties;
+const place = (x: number, y: number, delay: number) => ({ "--x": x, "--y": y, ...delayed(delay) }) as CSSProperties;
 const stem = (from: number, to: number) => ({ "--a": `${from}px`, "--b": `${to}px` }) as CSSProperties;
 
 function Twig({ id, delay, mark }: { id: string; delay: number; mark?: "bloom" | "bud" }) {
@@ -93,7 +97,6 @@ export function VisionTrieb({ copy, roadmapHref }: { copy: VisionCopy; roadmapHr
             <Branch id="vision-today" shape={today} timing={{ delay: 0, duration: 620 }} lit />
             <Branch id="vision-pilot" shape={pilot} timing={{ delay: 400, duration: 480 }} />
             <Branch id="vision-exploring" shape={exploring} timing={{ delay: 460, duration: 440 }} />
-            {tendrils.map((shape, i) => <Branch key={i} id={`vision-field-${i}`} shape={shape} timing={{ delay: 760 + i * 90, duration: 460 }} />)}
             <Bloom at={[372, 322]} size={30} timing={{ delay: 560, duration: 460 }} />
             <Bud at={[666, 152]} size={38} timing={{ delay: 820, duration: 420 }} />
             <line x1="0" y1="520" x2="400" y2="520" className={styles.soil} />
@@ -119,9 +122,12 @@ export function VisionTrieb({ copy, roadmapHref }: { copy: VisionCopy; roadmapHr
           </div>
           <ul className={styles.fields}>
             {copy.fields.map((field, i) => (
-              <li key={field.number} className={`${styles.stageItem} ${styles.field} ${motion.arrive}`} style={place(786, fieldY[i]!, 1020 + i * 90)}>
+              <li key={field.number} className={`${styles.stageItem} ${styles.field} ${motion.arrive}`} style={delayed(1020 + i * 90)}>
                 <span className={styles.stem} style={stem(5 - i * 0.8, 4.2 - i * 0.8)} aria-hidden="true" />
                 <Twig id={`vision-n-field-${i}`} delay={300 + i * 80} />
+                <svg className={styles.fieldTwig} viewBox="0 0 424 64" aria-hidden="true" focusable="false">
+                  <Branch id={`vision-field-${i}`} shape={fieldTwig(i === copy.fields.length - 1)} timing={{ delay: 760 + i * 90, duration: 460 }} />
+                </svg>
                 {/* Native disclosure: closed shows title and question, all text stays in the document. */}
                 <details className={styles.disclosure}>
                   <summary className={styles.summary}>

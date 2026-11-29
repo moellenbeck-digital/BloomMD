@@ -255,7 +255,7 @@ Serif (Alegreya) für Display, Titel, Zwischentitel und Map. Sans (Alegreya Sans
 |---|---|---|
 | Krone | Hero | H1 und Aktionen oben, darunter Datei links, Map wächst nach rechts |
 | Gabel | Anwendungsfälle | Die vier Reiter sind vier Äste. Der gewählte wächst weiter zur Map seiner Datei |
-| Trieb | Vision | Ein Stamm von links nach rechts: heute → Pilot → vier Ranken. Wurzeln = Voraussetzungen (Trieb, Kragen 20 Einheiten, Boden-Linie Trieb 2 px, auch am Handy) |
+| Trieb | Vision | Ein Stamm von links nach rechts: heute → Pilot und in Prüfung → senkrechter Feld-Stamm mit vier offenen Ästen. Wurzeln = Voraussetzungen (Trieb, Kragen 20 Einheiten, Boden-Linie Trieb 2 px, auch am Handy) |
 | Beleg | Demo | Aufnahme über die volle Inhaltsbreite, darunter die drei Belege auf einem dünnen Rinden-Trieb, darunter die Datei ([demo.md](demo.md)) |
 | Weggabel | Pfade | Ein Trieb mit drei Ansätzen, je Weg ein Link ([pfade.md](pfade.md)) |
 | Äste je Stand | Verfügbarkeit | Drei Äste, dünner je weniger verfügbar ([verfuegbarkeit.md](verfuegbarkeit.md)) |

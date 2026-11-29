@@ -7,7 +7,7 @@
 
 /* Narrow: the trunk runs down the left edge and thins with each stage. */
 .stage { margin-top: var(--bmd-head-gap); }
-.stage > svg.wideSvg { display: none; }
+.stage > svg.wideSvg, .stage .fieldTwig { display: none; }
 .stageItem { position: relative; padding: 0.5rem 0 1.5rem 3.25rem; }
 .stem { position: absolute; left: 7px; top: 0; bottom: 0; width: calc(var(--a) + 10px); translate: -50% 0; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + 3px + (var(--a) * 3 + var(--b)) / 8) 25%, calc(50% + 4px + (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px + (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%, calc(50% + 3px - (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + 4px - (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px - (var(--a) * 3 + var(--b)) / 8) 25%); }
 .today .stem { top: 0.5rem; background: var(--bmd-bloom); }
@@ -51,11 +51,14 @@
 
 @media (min-width: 73.75rem) {
   .head { grid-template-columns: minmax(0, 1fr) 31rem; gap: var(--bmd-space-8); align-items: end; }
+  /* The map keeps its 1224 × 712 field. The field column is in flow, so the stage grows downwards when a
+     leaf opens; everything else is placed in map units from the top and stays where it is. */
   .stage { position: relative; container-type: inline-size; aspect-ratio: 1224 / 712; }
-  .stage > svg.wideSvg { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+  .stage > svg.wideSvg { display: block; position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1224 / 712; overflow: visible; }
   .stem, .twig, .stage > svg.narrowRoots { display: none; }
 
-  .stageItem { --u: calc(100cqw / 1224); position: absolute; width: 0; height: 0; padding: 0; left: calc(var(--x) / 1224 * 100%); top: calc(var(--y) / 712 * 100%); }
+  .stageItem, .fields { --u: calc(100cqw / 1224); }
+  .today, .pilot, .exploring { position: absolute; width: 0; height: 0; padding: 0; left: calc(var(--x) * var(--u)); top: calc(var(--y) * var(--u)); }
   .stageItem > .name { position: absolute; left: 0; bottom: calc(var(--u) * 13); width: max-content; }
   .stageItem > .body { position: absolute; left: 0; top: calc(var(--u) * 14); margin: 0; }
   .today > .name { font-size: calc(var(--u) * 35); }
@@ -65,13 +68,28 @@
   .exploring > .name { font-size: calc(var(--u) * 30); bottom: calc(var(--u) * 7); }
   .exploring { padding: 0; }
 
-  /* The branch runs between title and question: the switch starts one title line above it. */
-  .field { --title: calc(var(--u) * 24 * 1.1); }
-  .summary { position: absolute; left: 0; top: calc(var(--title) * -1 - var(--u) * 5); width: calc(var(--u) * 430); }
+  /* --line: the branch under a title, measured from the top of its field (title line + 5 units).
+     Closed fields stand 172 units apart, the first branch at 66. */
+  .fields { --line: calc(var(--u) * 31.4); margin-left: calc(var(--u) * 760); padding-top: calc(var(--u) * 66 - var(--line)); }
+  .field { padding: 0 0 0 calc(var(--u) * 40); min-height: calc(var(--u) * 172); }
+  .field:last-child { min-height: 0; }
+  /* The stem runs from branch to branch; it is thickest where the exploring branch joins it. */
+  .field:not(:last-child)::before { content: ""; position: absolute; left: 0; top: var(--line); width: calc(var(--u) * 4.5); height: 100%; translate: -50% 0; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--u) * var(--sa) / 2) 0, calc(50% + var(--u) * var(--sa) / 2) 0, calc(50% + var(--u) * var(--sb) / 2) 100%, calc(50% - var(--u) * var(--sb) / 2) 100%); }
+  .field:nth-child(1) { --sa: 2.4; --sb: 3.2; }
+  .field:nth-child(2) { --sa: 3.2; --sb: 4.5; }
+  .field:nth-child(3) { --sa: 4.5; --sb: 4.5; }
+  /* No stub beyond the outer bends: the stem begins and ends where the first and last twig leave it. */
+  .field:first-child::before { top: calc(var(--line) + var(--u) * 22); height: calc(100% - var(--u) * 22); }
+  .field:nth-last-child(2)::before { height: calc(100% - var(--u) * 20); }
+  .stage .fieldTwig { display: block; position: absolute; left: calc(var(--u) * -4); top: calc(var(--line) - var(--u) * 32); width: calc(var(--u) * 424); height: calc(var(--u) * 64); overflow: visible; pointer-events: none; }
   .field h3 { font-size: calc(var(--u) * 24); }
-  .question { margin-top: calc(var(--u) * 12); }
-  /* Opened, the leaf stands left of its field: the other fields and their branches stay where they are. */
-  .sheet { position: absolute; z-index: 1; right: var(--bmd-space-5); top: calc(var(--title) * -1 - var(--u) * 5); width: 22rem; margin: 0; }
+  /* The branch runs between title and question. */
+  .question { margin-top: calc(var(--u) * 16); }
+  .summary { position: relative; }
+  /* Opened, the leaf lies in the flow under its question and pushes the later fields down. */
+  .sheet { margin-top: var(--bmd-space-3); }
+  /* Padding, not margin: the space belongs to the field, so the stem runs through it. */
+  .disclosure[open] { padding-bottom: var(--bmd-space-6); }
 
-  .foundation { position: absolute; left: 0; top: calc(648 / 712 * 100%); margin: 0; width: calc(100cqw / 1224 * 480); }
+  .foundation { position: absolute; left: 0; top: calc(100cqw / 1224 * 648); margin: 0; width: calc(100cqw / 1224 * 480); }
 }

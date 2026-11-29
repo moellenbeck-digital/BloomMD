@@ -66,7 +66,8 @@
 | Reihenfolge | DOM = Lesefolge: Titel, Intro, Roadmap, heute, Pilot, in Prüfung, 4 Felder, Voraussetzungen |
 | Feld | natives `<details>`. Geschlossen: Titel + Frage (`summary`), Zeichen Plus. Offen: Blatt mit `detail`, Nummer und Issue-Links. Kein Feld startet offen. Ohne JavaScript und mit Tastatur bedienbar |
 | Offen | Titel und Zeichen `bloom-hi`, Zeichen um 45° gedreht |
-| Blatt-Lage | schmal im Fluss unter der Frage. Ab 73.75rem links neben dem Feld (22rem): Felder und Äste bleiben stehen. Es verdeckt dort solange Text der Map; Schließen am selben Titel |
+| Blatt-Lage | auf jeder Breite im Fluss direkt unter der Frage, in der Breite des Felds. Aufgeklappter Inhalt liegt nie über anderem Inhalt. Spätere Felder und alle folgenden Abschnitte rücken nur nach unten |
+| Feld-Stamm | ab 73.75rem endet der Ast „in Prüfung“ in einem senkrechten Stamm (x = 760 Einheiten). Je Feld zweigt ein Ast (4,5 → 0,3, offene Spitze) unter den Titel ab. Der Stamm läuft von Ast zu Ast und dehnt sich mit offenen Blättern. Geschlossen stehen die Äste 172 Einheiten auseinander, der erste bei 66. Nur CSS und Server-SVG, ohne Messung im Browser |
 | Maße | Map-Wörter 35 · 30 · 24 Einheiten (schmal 1 Einheit = 1 px), Gewicht 500, Zeile 1.1. Frage Rolle `note` 19 px, übriger Fließtext fest 17 px / 1.6 |
 | Zäsur | oben = unten 4rem, ab 73.75rem 8rem |
 | Äste | `bark` und `bloom`; Wurzeln in `bark` |

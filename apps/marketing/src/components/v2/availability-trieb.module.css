@@ -10,6 +10,8 @@
 .heading { position: relative; padding-bottom: var(--bmd-space-3); font-family: var(--bmd-display); font-weight: var(--bmd-weight-title); font-size: var(--bmd-size-heading); line-height: var(--bmd-leading-title); letter-spacing: var(--bmd-track-title); text-wrap: balance; }
 /* Offshoot outlines from trieb.ts: one bend out of the shoot, under the title. */
 .heading::after { content: ""; position: absolute; left: -1.25rem; top: calc(100% - 24px); width: var(--nw); height: 28px; background: var(--c); clip-path: var(--narrow); }
+/* The shoot starts where the first offshoot leaves it, not above. */
+.now::before { top: 1.25rem; }
 .now { --c: var(--bmd-bloom); --nw: 132px; --ww: 420px; --narrow: path("M0.5 0.3 C1.8 8.7 3.8 16.2 9.8 20.9 C15.8 25.5 23.7 26.5 36 26.5 L132 25 L132 19 L36 17.5 C24.5 17.5 18.7 15.4 16.8 13 C14.8 10.6 14.8 7.2 15.5 -0.3 Z"); --wide: path("M0.5 0.3 C2.3 19.6 6.6 35.1 20 44.3 C33.3 53.5 53.7 56.5 88 56.5 L420 55 L420 49 L88 47.5 C54.3 47.5 35.5 43.2 26.2 35.8 C17 28.4 15.3 17.8 15.5 -0.3 Z"); }
 .trial { --a: var(--bmd-branch-2); --b: var(--bmd-branch-3); --c: var(--bmd-bark); --nw: 116px; --ww: 380px; --narrow: path("M4 0.1 C4.8 8.3 6.3 14.9 11.4 19.1 C16.4 23.2 23.9 24.5 36 24.5 L116 23.5 L116 20.5 L36 19.5 C24.3 19.5 18.1 17.7 15.2 14.8 C12.3 11.9 11.8 7.5 12 -0.1 Z"); --wide: path("M4 0.2 C5.3 19.2 9 33.5 21.4 42.4 C33.8 51.2 53.8 54.5 88 54.5 L380 53.5 L380 50.5 L88 49.5 C54.2 49.5 35 45.5 24.8 37.7 C14.6 29.9 12.3 18.2 12 -0.2 Z"); }
 /* Open tip: the finest branch, and the shoot ends with it. */
@@ -27,6 +29,7 @@
   .way { display: grid; grid-template-columns: 28rem minmax(0, var(--bmd-measure)); column-gap: var(--bmd-space-7); align-content: start; padding-bottom: var(--bmd-space-9); }
   .way.later { padding-bottom: 0; }
   .way::before { left: -3rem; }
+  .now::before { top: 0; }
   .heading { grid-column: 1; grid-row: 1 / span 2; align-self: start; padding-bottom: var(--bmd-space-5); }
   .heading::after { left: -3.5rem; top: auto; bottom: 0; width: var(--ww); height: 58px; clip-path: var(--wide); }
   .way > :not(.heading) { grid-column: 2; justify-self: start; }

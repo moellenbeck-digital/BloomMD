@@ -1,63 +1,77 @@
-.section { scroll-margin-top: 6rem; padding-block: var(--bmd-section); overflow: clip; }
+/* The one pause of the page: the night surface gets the break step above and below (128 px wide). */
+.section { scroll-margin-top: 6rem; padding-block: var(--bmd-section-break); overflow: clip; }
 .head { display: grid; gap: 1.5rem; }
 .title { margin-top: 0.5rem; max-width: 15ch; }
 .aside { max-width: 38rem; }
 .roadmap { margin-top: 1rem; }
 
 /* Narrow: the trunk runs down the left edge and thins with each stage. */
-.stage { margin-top: 2.5rem; }
+.stage { margin-top: var(--bmd-head-gap); }
 .stage > svg.wideSvg { display: none; }
-.stageItem { position: relative; padding: 0.5rem 0 1.75rem 3.25rem; }
+.stageItem { position: relative; padding: 0.5rem 0 1.5rem 3.25rem; }
 .stem { position: absolute; left: 7px; top: 0; bottom: 0; width: calc(var(--a) + 10px); translate: -50% 0; background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + 3px + (var(--a) * 3 + var(--b)) / 8) 25%, calc(50% + 4px + (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px + (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%, calc(50% + 3px - (var(--a) + var(--b) * 3) / 8) 75%, calc(50% + 4px - (var(--a) + var(--b)) / 4) 50%, calc(50% + 3px - (var(--a) * 3 + var(--b)) / 8) 25%); }
 .today .stem { top: 0.5rem; background: var(--bmd-bloom); }
 .twig { position: absolute; left: 0; top: 0.5rem; width: 44px; height: 36px; overflow: visible; }
 .fields { list-style: none; }
 
-.name { font-family: var(--bmd-display); font-weight: 500; line-height: 1.12; color: var(--bmd-ink); text-wrap: balance; }
-.today .name { font-size: 2.25rem; font-weight: 700; color: var(--bmd-bloom-hi); letter-spacing: -0.012em; }
-.pilot .name { font-size: 1.75rem; }
-.exploring .name { font-size: 1.5rem; font-style: italic; font-weight: 400; }
+/* Three map levels, the same values as in the hero and the use cases (units; narrow: 1 unit = 1 px). */
+.name { font-family: var(--bmd-display); font-weight: var(--bmd-weight-title); line-height: var(--bmd-leading-title); color: var(--bmd-ink); text-wrap: balance; }
+.today .name { font-size: 35px; color: var(--bmd-bloom-hi); letter-spacing: var(--bmd-track-title); }
+.pilot .name, .exploring .name { font-size: 30px; }
+.exploring .name { font-style: italic; }
 .exploring { padding-bottom: 1rem; }
-.number { font-family: var(--bmd-mono); font-size: 0.8125rem; font-weight: 400; color: var(--bmd-ink-3); }
-.name h3 { margin-top: 0.25rem; font-size: 1.5rem; font-weight: 500; }
 
-.body { margin-top: 0.5rem; font-size: 1.0625rem; line-height: 1.6; color: var(--bmd-ink-2); text-wrap: pretty; }
-.question { font-family: var(--bmd-display); font-style: italic; font-size: 1.1875rem; line-height: 1.4; color: var(--bmd-ink); }
-.detail { margin-top: 0.125rem; font-size: 0.9375rem; line-height: 1.45; color: var(--bmd-ink-3); }
-.issues { display: flex; gap: 1.5rem; }
-.issues a { display: inline-flex; min-width: 2.75rem; min-height: 2.75rem; align-items: center; font-family: var(--bmd-mono); font-size: 0.875rem; color: var(--bmd-ink-3); text-decoration: underline; text-decoration-color: var(--bmd-bark); text-decoration-thickness: 1px; text-underline-offset: 4px; transition: text-decoration-color 150ms ease; }
+.body { margin-top: var(--bmd-space-2); font-size: var(--bmd-size-body); line-height: var(--bmd-leading-body); color: var(--bmd-ink-2); text-wrap: pretty; }
+
+/* A field: title and question are the switch, the rest lies on a leaf. */
+.summary { display: block; min-height: var(--bmd-hit); list-style: none; cursor: pointer; }
+.summary::-webkit-details-marker { display: none; }
+.summary:focus-visible { outline: 2px solid var(--bmd-bloom-hi); outline-offset: 3px; border-radius: var(--bmd-radius); }
+.summary .name { display: flex; align-items: center; gap: var(--bmd-space-3); }
+.name h3 { font-size: 24px; font-weight: var(--bmd-weight-title); transition: color 150ms ease; }
+.mark { flex: none; color: var(--bmd-ink-3); }
+.question { display: block; font-family: var(--bmd-display); font-style: italic; font-size: var(--bmd-size-lede); line-height: var(--bmd-leading-text); color: var(--bmd-ink); }
+.disclosure[open] h3, .disclosure[open] .mark { color: var(--bmd-bloom-hi); }
+.disclosure[open] .mark { rotate: 45deg; }
+.sheet { margin-top: var(--bmd-space-2); font-size: var(--bmd-size-body); line-height: var(--bmd-leading-body); color: var(--bmd-ink-2); }
+.meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 var(--bmd-space-5); }
+.number { font-family: var(--bmd-mono); font-size: var(--bmd-size-source); color: var(--bmd-ink-3); }
+.issues { display: flex; gap: var(--bmd-space-5); }
+.issues a { display: inline-flex; min-width: 2.75rem; min-height: 2.75rem; align-items: center; font-family: var(--bmd-mono); font-size: var(--bmd-size-source); color: var(--bmd-ink-3); text-decoration: underline; text-decoration-color: var(--bmd-bark); text-decoration-thickness: 1px; text-underline-offset: 4px; transition: text-decoration-color 150ms ease; }
 
 /* The roots: what everything above stands on. */
 .narrowRoots { display: block; width: 100%; max-width: 20rem; height: auto; margin-top: -0.5rem; overflow: visible; }
-.foundation { position: relative; margin-top: 0.75rem; font-size: 1.0625rem; line-height: 1.6; color: var(--bmd-ink-2); max-width: 34rem; text-wrap: pretty; }
+.foundation { position: relative; margin-top: var(--bmd-space-3); font-size: var(--bmd-size-body); line-height: var(--bmd-leading-body); color: var(--bmd-ink-2); max-width: 34rem; text-wrap: pretty; }
 .soil { stroke: var(--bmd-bark); stroke-width: 2; }
-.root > path { fill: var(--bmd-bark-hi); }
 
 @media (hover: hover) and (pointer: fine) {
   .issues a:hover { text-decoration-color: var(--bmd-bloom); }
+  .summary:hover h3, .summary:hover .mark { color: var(--bmd-bloom-hi); }
 }
 
 @media (min-width: 73.75rem) {
-  .head { grid-template-columns: minmax(0, 1fr) 31rem; gap: 4rem; align-items: end; }
-  .stage { position: relative; container-type: inline-size; aspect-ratio: 1224 / 712; margin-top: 2rem; }
+  .head { grid-template-columns: minmax(0, 1fr) 31rem; gap: var(--bmd-space-8); align-items: end; }
+  .stage { position: relative; container-type: inline-size; aspect-ratio: 1224 / 712; }
   .stage > svg.wideSvg { display: block; position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
   .stem, .twig, .stage > svg.narrowRoots { display: none; }
 
   .stageItem { --u: calc(100cqw / 1224); position: absolute; width: 0; height: 0; padding: 0; left: calc(var(--x) / 1224 * 100%); top: calc(var(--y) / 712 * 100%); }
   .stageItem > .name { position: absolute; left: 0; bottom: calc(var(--u) * 13); width: max-content; }
   .stageItem > .body { position: absolute; left: 0; top: calc(var(--u) * 14); margin: 0; }
-  .today > .name { font-size: calc(var(--u) * 46); }
-  .today > .body { width: calc(var(--u) * 320); font-size: calc(var(--u) * 18); }
-  .pilot > .name { font-size: calc(var(--u) * 28); bottom: calc(var(--u) * 8); }
-  .pilot > .body { width: calc(var(--u) * 212); font-size: max(0.9375rem, calc(var(--u) * 16)); line-height: 1.5; }
-  .exploring > .name { font-size: calc(var(--u) * 28); bottom: calc(var(--u) * 7); }
+  .today > .name { font-size: calc(var(--u) * 35); }
+  .today > .body { width: calc(var(--u) * 320); }
+  .pilot > .name { font-size: calc(var(--u) * 30); bottom: calc(var(--u) * 8); }
+  .pilot > .body { width: calc(var(--u) * 212); }
+  .exploring > .name { font-size: calc(var(--u) * 30); bottom: calc(var(--u) * 7); }
   .exploring { padding: 0; }
-  .field > .name { display: flex; align-items: baseline; gap: calc(var(--u) * 12); bottom: calc(var(--u) * 5); }
-  .field .number { order: 2; }
-  .field h3 { margin: 0; font-size: calc(var(--u) * 27); }
-  .field > .body { width: calc(var(--u) * 430); top: calc(var(--u) * 7); }
-  .question { font-size: max(1rem, calc(var(--u) * 18)); }
-  .detail { font-size: max(0.875rem, calc(var(--u) * 15)); }
 
-  .foundation { position: absolute; left: 0; top: calc(648 / 712 * 100%); margin: 0; width: calc(100cqw / 1224 * 480); font-size: max(1rem, calc(100cqw / 1224 * 18)); line-height: 1.5; }
+  /* The branch runs between title and question: the switch starts one title line above it. */
+  .field { --title: calc(var(--u) * 24 * 1.1); }
+  .summary { position: absolute; left: 0; top: calc(var(--title) * -1 - var(--u) * 5); width: calc(var(--u) * 430); }
+  .field h3 { font-size: calc(var(--u) * 24); }
+  .question { margin-top: calc(var(--u) * 12); }
+  /* Opened, the leaf stands left of its field: the other fields and their branches stay where they are. */
+  .sheet { position: absolute; z-index: 1; right: var(--bmd-space-5); top: calc(var(--title) * -1 - var(--u) * 5); width: 22rem; margin: 0; }
+
+  .foundation { position: absolute; left: 0; top: calc(648 / 712 * 100%); margin: 0; width: calc(100cqw / 1224 * 480); }
 }

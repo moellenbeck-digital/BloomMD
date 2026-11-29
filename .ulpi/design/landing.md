@@ -64,6 +64,12 @@
 | Daten | Texte aus `knowledge-vision-section.tsx` (de, en), unverändert |
 | Status | Wort + Dicke + Blüte/Knospe/offene Spitze |
 | Reihenfolge | DOM = Lesefolge: Titel, Intro, Roadmap, heute, Pilot, in Prüfung, 4 Felder, Voraussetzungen |
+| Feld | natives `<details>`. Geschlossen: Titel + Frage (`summary`), Zeichen Plus. Offen: Blatt mit `detail`, Nummer und Issue-Links. Kein Feld startet offen. Ohne JavaScript und mit Tastatur bedienbar |
+| Offen | Titel und Zeichen `bloom-hi`, Zeichen um 45° gedreht |
+| Blatt-Lage | schmal im Fluss unter der Frage. Ab 73.75rem links neben dem Feld (22rem): Felder und Äste bleiben stehen. Es verdeckt dort solange Text der Map; Schließen am selben Titel |
+| Maße | Map-Wörter 35 · 30 · 24 Einheiten (schmal 1 Einheit = 1 px), Gewicht 500, Zeile 1.1. Frage Rolle `note` 19 px, übriger Fließtext fest 17 px / 1.6 |
+| Zäsur | oben = unten 4rem, ab 73.75rem 8rem |
+| Äste | `bark` und `bloom`; Wurzeln in `bark` |
 | Links | Issue-Links ≥ 44 px, Name `Titel: Issue N` |
 
 ### `SiteHeader` (v4)

@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Plus } from "lucide-react";
 import Link from "next/link";
 import type { CSSProperties } from "react";
 import { Bloom, Branch, Bud } from "./branch";
@@ -97,7 +97,7 @@ export function VisionTrieb({ copy, roadmapHref }: { copy: VisionCopy; roadmapHr
             <Bloom at={[372, 322]} size={30} timing={{ delay: 560, duration: 460 }} />
             <Bud at={[666, 152]} size={38} timing={{ delay: 820, duration: 420 }} />
             <line x1="0" y1="520" x2="400" y2="520" className={styles.soil} />
-            {roots.map((shape, i) => <Branch key={i} id={`vision-root-${i}`} shape={shape} timing={{ delay: 300 + i * 70, duration: 420 }} className={styles.root} />)}
+            {roots.map((shape, i) => <Branch key={i} id={`vision-root-${i}`} shape={shape} timing={{ delay: 300 + i * 70, duration: 420 }} />)}
           </svg>
 
           <div className={`${styles.stageItem} ${styles.today} ${motion.arrive}`} style={place(20, 322, 380)}>
@@ -122,27 +122,35 @@ export function VisionTrieb({ copy, roadmapHref }: { copy: VisionCopy; roadmapHr
               <li key={field.number} className={`${styles.stageItem} ${styles.field} ${motion.arrive}`} style={place(786, fieldY[i]!, 1020 + i * 90)}>
                 <span className={styles.stem} style={stem(5 - i * 0.8, 4.2 - i * 0.8)} aria-hidden="true" />
                 <Twig id={`vision-n-field-${i}`} delay={300 + i * 80} />
-                <div className={styles.name}>
-                  <p className={styles.number}>{field.number}</p>
-                  <h3>{field.title}</h3>
-                </div>
-                <div className={styles.body}>
-                  <p className={styles.question}>{field.question}</p>
-                  <p className={styles.detail}>{field.detail}</p>
-                  <p className={styles.issues}>
-                    {field.issues.map((issue) => (
-                      <a key={issue} href={`https://github.com/moellenbeck-digital/BloomMD/issues/${issue}`} aria-label={`${field.title}: Issue ${issue}`}>
-                        #{issue}
-                      </a>
-                    ))}
-                  </p>
-                </div>
+                {/* Native disclosure: closed shows title and question, all text stays in the document. */}
+                <details className={styles.disclosure}>
+                  <summary className={styles.summary}>
+                    <span className={styles.name}>
+                      <h3>{field.title}</h3>
+                      <Plus className={styles.mark} size={18} aria-hidden="true" />
+                    </span>
+                    <span className={`${styles.body} ${styles.question}`}>{field.question}</span>
+                  </summary>
+                  <div className={`${t.leaf} ${styles.sheet}`}>
+                    <p>{field.detail}</p>
+                    <div className={styles.meta}>
+                      <p className={styles.number}>{field.number}</p>
+                      <p className={styles.issues}>
+                        {field.issues.map((issue) => (
+                          <a key={issue} href={`https://github.com/moellenbeck-digital/BloomMD/issues/${issue}`} aria-label={`${field.title}: Issue ${issue}`}>
+                            #{issue}
+                          </a>
+                        ))}
+                      </p>
+                    </div>
+                  </div>
+                </details>
               </li>
             ))}
           </ul>
           <svg className={styles.narrowRoots} viewBox="0 0 220 76" aria-hidden="true" focusable="false">
             <line x1="0" y1="10" x2="220" y2="10" className={styles.soil} />
-            {narrowRoots.map((shape, i) => <Branch key={i} id={`vision-root-narrow-${i}`} shape={shape} timing={{ delay: 360 + i * 70, duration: 420 }} className={styles.root} />)}
+            {narrowRoots.map((shape, i) => <Branch key={i} id={`vision-root-narrow-${i}`} shape={shape} timing={{ delay: 360 + i * 70, duration: 420 }} />)}
           </svg>
           <p className={styles.foundation}>{copy.foundation}</p>
         </div>

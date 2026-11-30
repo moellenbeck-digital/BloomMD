@@ -2,6 +2,11 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.19, Marketing 0.7.0-develop.19, Sync 0.7.0-develop.19] - 2026-11-30
+
+- Keine Änderungen für Anwender: Flake im Oberflächentest `@t6` (Toolbar, Cmd+E und Escape schließen das Exportmenü) behoben (Ticket 525).
+- No user-facing changes: flake in UI test `@t6` (toolbar, Cmd+E and Escape close the export menu) fixed (ticket 525).
+
 ## [Web-App 0.7.0-develop.18, Marketing 0.7.0-develop.18, Sync 0.7.0-develop.18, Wiki-CLI 0.7.0-develop.18] - 2026-11-30
 
 - Keine Änderungen für Anwender: Oberflächentest `@t529` für den ersten Abgleich nach Offline-Änderungen (Ticket 529).

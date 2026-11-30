@@ -125,6 +125,20 @@ Schreibend, nach den Rechten des Agenten: `bloommd_create_map`, `bloommd_ingest`
 
 Alle vier gelten für `target` `vault` und `cloud` und ändern nie etwas.
 
+### Aufgaben und Entscheidungen abfragen
+
+- `bloommd_decisions {area?, decision?}` liefert `{ "decisions": [...] }`. Jede Entscheidung hat `path`,
+  `mapTitle`, `nodeId`, `title`, `decision` und `context`, dazu `assignee` und `citation`, wenn der Knoten
+  sie hat. `decision` (`proposed`, `accepted`, `rejected`) lässt nur diesen Zustand übrig; eine
+  Entscheidung ohne gespeicherten Zustand zählt als `proposed`. „Was ist offen, und woher stammt es?“
+  beantwortet `{ "decision": "proposed" }` in einem Aufruf.
+- `bloommd_tasks` nennt je Aufgabe ebenfalls `citation`, wenn der Knoten eine hat. Eine Checkbox erbt sie
+  nicht. Filter und Felder stehen unter [Routinen](#routinen).
+- Beide Werkzeuge lehnen einen unbekannten Parameter (etwa `state`, `limit` oder `reason`), einen falschen
+  Typ (etwa `includeDone: "true"`) und einen ungültigen Wert für `decision` oder `target` mit einem Fehler
+  ab, statt ihn zu übergehen. Die Fehlermeldung zu einem unbekannten Parameter nennt die erlaubten. Die
+  übrigen Werkzeuge und die Befehle der CLI verhalten sich wie bisher.
+
 ## Benutzen
 
 - „Leg das Teammeeting in BloomMD ab“ und die Mitschrift einfügen.
@@ -323,9 +337,9 @@ Für Auswertungen gibt `bloommd-wiki agent tasks <vault> [--owner <name>] [--fae
 (auch `--vault <ordner>` oder `--cloud <url>`) alle offenen Aufgaben als JSON aus, genau wie das
 MCP-Werkzeug `bloommd_tasks`: `{ "tasks": [...] }`, nach Fälligkeit sortiert (ohne Datum zuletzt, dann
 Pfad und Reihenfolge im Dokument). Jede Aufgabe hat `path`, `mapTitle`, `nodeId`, `title`, `status`,
-`due`, `owner`, `overdue` (Fälligkeit liegt vor heute) und `context`. Aufgaben sind Knoten mit
-`kind: task` (nicht erledigt) und offene `- [ ]`-Zeilen im Inhalt eines Knotens (ohne Codeblöcke); eine
-Checkbox erbt weder Fälligkeit noch Verantwortliche des Knotens. `owner` ist der Name für das
+`due`, `owner`, `overdue` (Fälligkeit liegt vor heute), `citation` (Quelle, nur wenn der Knoten eine hat)
+und `context`. Aufgaben sind Knoten mit `kind: task` (nicht erledigt) und offene `- [ ]`-Zeilen im Inhalt eines Knotens (ohne Codeblöcke); eine
+Checkbox erbt weder Fälligkeit noch Verantwortliche noch Quelle des Knotens. `owner` ist der Name für das
 gespeicherte Feld `assignee`; `--faellig-bis` nimmt auch Überfällige mit. Ohne Treffer ist `tasks` leer
 (`[]`), der Exitcode ist 0.
 

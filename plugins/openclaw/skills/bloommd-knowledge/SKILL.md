@@ -50,6 +50,10 @@ apps (cloud) right away and are meant to be read, presented and explained by peo
 - "Was steht an?" → `bloommd_tasks` (optionally `dueBefore`, `assignee`), answer as a short list
   with map names. `assignee` takes one name and also finds shared tasks ("Ida + Tom"). `dueBefore` leaves out tasks without a due date: if `undatedHidden` is above 0, say
   so or ask again with `includeUndated: true`.
+- "Which decisions are open?" → `bloommd_decisions {decision: "proposed"}` (or `accepted`,
+  `rejected`; optionally `area`). Name the source from `citation` when an entry has one (tasks carry it
+  too). `bloommd_tasks` and `bloommd_decisions` refuse unknown parameters (no `reason`, `source` or
+  `limit`) and wrong types: pass only what their schema lists.
 - Before a meeting → `bloommd_search` + `bloommd_get_map` for the topic; summarise open tasks,
   decisions and questions.
 - Learning → read the `Lernfragen` of a lesson map and quiz the user one question at a time.

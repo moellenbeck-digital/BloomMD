@@ -216,7 +216,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_tasks",
     title: "Aufgaben",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Open tasks across maps, soonest due first (no due date last, then path and document order): nodes of kind task that are not done, plus open '- [ ]' checkbox lines in node content (a checkbox inherits neither due nor owner). Each task has path, mapTitle, nodeId, title, status, due, owner (also as assignee), overdue (due before today) and context. Filters: owner (alias assignee; whole name, case-insensitive: also one name of a shared value split at +, comma or & such as \"Ida + Tom\", or the whole stored value) and dueBefore (due on or before that day, overdue included, tasks without due left out unless includeUndated is true, which adds the open ones at the end). With dueBefore and without includeUndated the result has undatedHidden: the number of open tasks without due left out, counted after the other filters. area narrows to one area, includeDone adds done task nodes. Use for reminders, planning and preparing meetings.",
+    description: "Open tasks across maps, soonest due first (no due date last, then path and document order): nodes of kind task that are not done, plus open '- [ ]' checkbox lines in node content (a checkbox inherits neither due, owner nor citation). Each task has path, mapTitle, nodeId, title, status, due, owner (also as assignee), overdue (due before today), citation (source, if its node has one) and context. Filters: owner (alias assignee; whole name, case-insensitive: also one name of a shared value split at +, comma or & such as \"Ida + Tom\", or the whole stored value) and dueBefore (due on or before that day, overdue included, tasks without due left out unless includeUndated is true, which adds the open ones at the end). With dueBefore and without includeUndated the result has undatedHidden: the number of open tasks without due left out, counted after the other filters. area narrows to one area, includeDone adds done task nodes. A parameter not listed here or of the wrong type is refused. Use for reminders, planning and preparing meetings.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -235,8 +235,16 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_decisions",
     title: "Entscheidungen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Decisions across maps with their state (proposed, accepted, rejected).",
-    inputSchema: { type: "object", additionalProperties: false, properties: { area: { type: "string" }, ...targetProperty } },
+    description: "Decisions across maps with their state (proposed, accepted, rejected). Each has path, mapTitle, nodeId, title, decision, assignee, citation (source; assignee and citation only if the node has them) and context. decision keeps only that state (a decision without a stored state counts as proposed), area narrows to one area. A parameter not listed here or of the wrong type is refused.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        area: { type: "string" },
+        decision: { type: "string", enum: ["proposed", "accepted", "rejected"], description: "Only decisions in this state." },
+        ...targetProperty,
+      },
+    },
   },
   {
     name: "bloommd_share_link",
@@ -314,6 +322,21 @@ function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeIn
   return parseKnowledgeNodeInputs(args.nodes, { minItems });
 }
 
+/** Query tools that refuse what their inputSchema does not allow: an ignored filter makes the result look filtered. */
+const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions"]);
+
+/** Checks names, types (string, boolean) and enums of the arguments against the tool's inputSchema. */
+function checkArguments(name: string, args: Record<string, unknown>): void {
+  const { properties } = KNOWLEDGE_TOOLS.find((tool) => tool.name === name)!.inputSchema as { properties: Record<string, { type: string; enum?: string[] }> };
+  for (const [key, value] of Object.entries(args)) {
+    const property = Object.hasOwn(properties, key) ? properties[key] : undefined;
+    if (!property) throw new Error(`Unknown parameter "${key}" for ${name}. Allowed: ${Object.keys(properties).join(", ")}.`);
+    if (value === undefined) continue;
+    if (typeof value !== property.type) throw new Error(`"${key}" must be a ${property.type}.`);
+    if (property.enum && !property.enum.includes(value as string)) throw new Error(`"${key}" must be one of ${property.enum.join(", ")}.`);
+  }
+}
+
 export function knowledgeServerOptions(targets: KnowledgeTargets, version: string): McpServerOptions {
   const pick = (args: Record<string, unknown>): KnowledgeService => {
     const requested = string(args, "target") as "vault" | "cloud" | undefined;
@@ -327,6 +350,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
     instructions: KNOWLEDGE_INSTRUCTIONS,
     tools: KNOWLEDGE_TOOLS,
     async call(name, args) {
+      if (STRICT_TOOLS.has(name)) checkArguments(name, args);
       const service = pick(args);
       const meta = { reason: string(args, "reason"), source: string(args, "source") };
       switch (name) {
@@ -396,7 +420,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           dueBefore: string(args, "dueBefore"),
           includeUndated: args.includeUndated === true,
         });
-        case "bloommd_decisions": return service.decisions(string(args, "area"));
+        case "bloommd_decisions": return service.decisions(string(args, "area"), string(args, "decision") as "proposed" | "accepted" | "rejected" | undefined);
         case "bloommd_share_link": return service.shareLink(string(args, "path", true)!, typeof args.expiresInDays === "number" ? args.expiresInDays : 30);
         case "bloommd_changes": return service.changes(typeof args.limit === "number" ? args.limit : 20, string(args, "since"));
         case "bloommd_undo": return service.undo(string(args, "changeId", true)!, { asOwner: false });

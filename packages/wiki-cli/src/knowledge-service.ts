@@ -11,6 +11,7 @@ import {
   KnowledgeInputError,
   knowledgeDaysBetween,
   knowledgeDecisions,
+  type KnowledgeDecision,
   knowledgeLifecycle,
   knowledgeNodeAtLine,
   knowledgeNodeDetail,
@@ -555,12 +556,15 @@ export class KnowledgeService {
     return { tasks, ...(options.dueBefore && !options.includeUndated ? { undatedHidden } : {}) };
   }
 
-  async decisions(area?: string) {
+  /** Decisions across maps; `state` keeps only those (a decision without a stored state is `proposed`). */
+  async decisions(area?: string, state?: KnowledgeDecision["decision"]) {
     const result = [];
     for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (area === undefined || inArea(entry.area, area)))) {
       const document = await this.store.read(map.path).catch(() => null);
       if (!document) continue;
-      for (const decision of knowledgeDecisions(document.markdown)) result.push({ path: map.path, mapTitle: map.title, ...decision });
+      for (const decision of knowledgeDecisions(document.markdown)) {
+        if (!state || decision.decision === state) result.push({ path: map.path, mapTitle: map.title, ...decision });
+      }
     }
     return { decisions: result };
   }

@@ -1047,6 +1047,12 @@ export function App() {
   // Own templates are the .md files in the workspace folder `Vorlagen`; a remote workspace has none.
   const loadCustomTemplates = useCallback(async () => (await listTemplates()).templates, []);
 
+  // A pending selection of a just-created file must not outlive this component (it would hit the next document).
+  const createSelectionTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (createSelectionTimer.current !== null) window.clearTimeout(createSelectionTimer.current);
+  }, []);
+
   // Create new mindmap
   const handleCreateNew = useCallback(async () => {
     if (!assertRemoteWriteAccess()) return;
@@ -1065,7 +1071,9 @@ export function App() {
     }
     await refreshFileList();
 
-    setTimeout(() => {
+    if (createSelectionTimer.current !== null) window.clearTimeout(createSelectionTimer.current);
+    createSelectionTimer.current = window.setTimeout(() => {
+      createSelectionTimer.current = null;
       if (currentFileRef.current !== filename) return;
       const store = useMindMapStore.getState();
       store.setSelectedNodeId(doc.rootId);

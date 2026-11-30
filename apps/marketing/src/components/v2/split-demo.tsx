@@ -164,7 +164,7 @@ export function SplitDemo({ locale = "de" }: { locale?: MarketingLocale }) {
         )}
         {c.actions.length > 0 && (
           <div className={styles.actions}>
-            {c.actions.map((action) => <Link key={action.href} href={action.href} className={t.action}>{action.label}</Link>)}
+            {c.actions.map((action) => <Link key={action.href} href={action.href} className={t.secondary}>{action.label}</Link>)}
           </div>
         )}
       </div>

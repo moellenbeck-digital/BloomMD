@@ -39,7 +39,7 @@
 }
 .control:active { transform: scale(0.96); }
 
-.actions { display: flex; flex-wrap: wrap; gap: 0.5rem 2rem; margin-top: 1.5rem; }
+.actions { display: flex; flex-wrap: wrap; gap: var(--bmd-space-4); margin-top: var(--bmd-space-5); }
 
 /* Three proofs on one shoot (shapes from trieb.ts). Narrow: it runs down the left edge. */
 .proofs { position: relative; margin-top: 1rem; }

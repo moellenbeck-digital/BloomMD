@@ -408,6 +408,8 @@ export interface KnowledgeTask {
   assignee?: string;
   /** True when `due` lies before today and the task is not done. */
   overdue: boolean;
+  /** Where the task comes from, as stored on its node. */
+  citation?: string;
   /** Titles from the root down to the parent, for context. For a checkbox: down to its node. */
   context: string[];
 }
@@ -441,7 +443,7 @@ function openCheckboxes(content: string): string[] {
 /**
  * Open tasks of a map, soonest due first (no due date last, then document order): nodes of kind
  * task that are not done, plus every open `- [ ]` line in a node's content (titled by the
- * checkbox text, belonging to the enclosing heading; it inherits neither due nor owner).
+ * checkbox text, belonging to the enclosing heading; it inherits neither due, owner nor citation).
  * `now` decides what is overdue.
  */
 export function knowledgeTasks(markdown: string, includeDone = false, now = new Date()): KnowledgeTask[] {
@@ -460,6 +462,7 @@ export function knowledgeTasks(markdown: string, includeDone = false, now = new 
           ...(meta.due ? { due: meta.due } : {}),
           ...(meta.assignee ? { owner: meta.assignee, assignee: meta.assignee } : {}),
           overdue: status !== "done" && !!meta.due && meta.due < today,
+          ...(meta.citation ? { citation: meta.citation } : {}),
           context: trail,
         });
       }
@@ -498,12 +501,14 @@ export interface KnowledgeDecision {
   title: string;
   decision: "proposed" | "accepted" | "rejected";
   assignee?: string;
+  /** Where the decision comes from, as stored on its node. */
+  citation?: string;
   context: string[];
 }
 
 export function knowledgeDecisions(markdown: string): KnowledgeDecision[] {
   return flattenWithTrail(parseHeadingTree(markdown)).flatMap(({ node, trail }) => node.metadata?.kind === "decision"
-    ? [{ nodeId: node.id, title: node.title, decision: node.metadata.decision ?? "proposed", ...(node.metadata.assignee ? { assignee: node.metadata.assignee } : {}), context: trail }]
+    ? [{ nodeId: node.id, title: node.title, decision: node.metadata.decision ?? "proposed", ...(node.metadata.assignee ? { assignee: node.metadata.assignee } : {}), ...(node.metadata.citation ? { citation: node.metadata.citation } : {}), context: trail }]
     : []);
 }
 

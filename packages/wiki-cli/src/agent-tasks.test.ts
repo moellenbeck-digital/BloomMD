@@ -295,3 +295,77 @@ describe("bloommd_tasks and the owner alias over MCP", () => {
     expect(tasks.tasks).toEqual([expect.objectContaining({ title: "Aufgabe", overdue: false })]);
   });
 });
+
+describe("bloommd_tasks and bloommd_decisions: filter, citation and parameter check over MCP", () => {
+  async function withDecisions() {
+    const { root, service } = await vault();
+    await writeFile(join(root, "Arbeit", "Beschluesse.md"), [
+      "# Beschlüsse <!-- bloommd:id=b1 -->",
+      "",
+      `## A <!-- bloommd:id=b2 --> ${meta('{"kind":"decision","decision":"proposed","citation":"Besprechung 01.10."}')}`,
+      "",
+      `## B <!-- bloommd:id=b3 --> ${meta('{"kind":"decision","decision":"accepted"}')}`,
+      "",
+      `## C <!-- bloommd:id=b4 --> ${meta('{"kind":"decision","decision":"rejected"}')}`,
+      "",
+      `## D ohne Zustand <!-- bloommd:id=b5 --> ${meta('{"kind":"decision"}')}`,
+      "",
+      `## Beleg sichern <!-- bloommd:id=b6 --> ${meta('{"kind":"task","due":"2026-10-04","citation":"Protokoll 02.10."}')}`,
+      "",
+    ].join("\n"), "utf8");
+    return { service, call: knowledgeServerOptions({ vault: service }, "test").call };
+  }
+  type Decisions = { decisions: Array<{ title: string; citation?: string }> };
+
+  test("decision filters by state; a missing state counts as proposed; area still narrows", async () => {
+    const { call } = await withDecisions();
+    const titles = async (args: Record<string, unknown>) => (await call("bloommd_decisions", args) as Decisions).decisions.map((entry) => entry.title);
+    expect(await titles({})).toEqual(["A", "B", "C", "D ohne Zustand"]);
+    expect(await titles({ decision: "proposed" })).toEqual(["A", "D ohne Zustand"]);
+    expect(await titles({ decision: "accepted" })).toEqual(["B"]);
+    expect(await titles({ decision: "rejected", area: "Arbeit", target: "vault" })).toEqual(["C"]);
+    expect(await titles({ decision: "proposed", area: "Schule" })).toEqual([]);
+  });
+
+  test("an invalid decision value is refused", async () => {
+    const { call } = await withDecisions();
+    for (const bad of ["offen", "Proposed", "", 1, null, ["proposed"]]) {
+      await expect(call("bloommd_decisions", { decision: bad })).rejects.toThrow(/"decision"/);
+    }
+  });
+
+  test("both lists carry citation for the nodes that have one", async () => {
+    const { call } = await withDecisions();
+    const { decisions } = await call("bloommd_decisions", { decision: "proposed" }) as Decisions;
+    expect(decisions[0]).toMatchObject({ title: "A", citation: "Besprechung 01.10.", path: "Arbeit/Beschluesse.md" });
+    expect(decisions[1]).not.toHaveProperty("citation");
+    const { tasks } = await call("bloommd_tasks", {}) as { tasks: Array<{ title: string; citation?: string }> };
+    expect(tasks.find((task) => task.title === "Beleg sichern")?.citation).toBe("Protokoll 02.10.");
+    expect(tasks.filter((task) => "citation" in task)).toHaveLength(1);
+  });
+
+  test("an unknown parameter is refused and the error names the allowed ones", async () => {
+    const { call } = await withDecisions();
+    await expect(call("bloommd_decisions", { state: "proposed" })).rejects.toThrow('Unknown parameter "state" for bloommd_decisions. Allowed: area, decision, target.');
+    await expect(call("bloommd_decisions", { includeDone: true })).rejects.toThrow(/Unknown parameter "includeDone"/);
+    for (const key of ["status", "limit", "reason", "source", "toString"]) {
+      await expect(call("bloommd_tasks", { [key]: "x" })).rejects.toThrow(`Unknown parameter "${key}" for bloommd_tasks.`);
+    }
+  });
+
+  test("a wrong type is refused instead of ignored", async () => {
+    const { call } = await withDecisions();
+    await expect(call("bloommd_tasks", { includeDone: "true" })).rejects.toThrow('"includeDone" must be a boolean.');
+    await expect(call("bloommd_tasks", { dueBefore: "2026-10-05", includeUndated: "true" })).rejects.toThrow('"includeUndated" must be a boolean.');
+    await expect(call("bloommd_tasks", { area: 5 })).rejects.toThrow('"area" must be a string.');
+    await expect(call("bloommd_decisions", { area: null })).rejects.toThrow('"area" must be a string.');
+    await expect(call("bloommd_decisions", { target: "disk" })).rejects.toThrow(/"target" must be one of vault, cloud/);
+  });
+
+  test("every parameter of the two schemas is accepted, and only these two tools are strict", async () => {
+    const { call } = await withDecisions();
+    await call("bloommd_tasks", { area: "Arbeit", includeDone: false, owner: "Max", assignee: "max", dueBefore: "2026-10-05", includeUndated: false, target: "vault" });
+    await call("bloommd_decisions", { area: "Arbeit", decision: "accepted", target: "vault" });
+    await call("bloommd_overview", { unbekannt: true });
+  });
+});

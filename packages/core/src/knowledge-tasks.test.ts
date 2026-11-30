@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyKnowledgeNodes, knowledgeAssigneeMatches, knowledgeTasks, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, KnowledgeInputError, localIsoDay } from "./knowledge";
+import { applyKnowledgeNodes, knowledgeAssigneeMatches, knowledgeDecisions, knowledgeTasks, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, KnowledgeInputError, localIsoDay } from "./knowledge";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { flattenHeadings, parseHeadingTree, updateHeadingMetadata } from "./obsidian-markdown";
 import { parseFile, serializeToMarkdown } from "./parser";
@@ -121,6 +121,36 @@ describe("owner as an alias of assignee when writing", () => {
     const before = Y.encodeStateAsUpdate(doc);
     expect(() => applyKnowledgeNodesToYDoc(doc, [{ id: change.ids.t!, owner: "Lea", assignee: "Tom" }])).toThrow(KnowledgeInputError);
     expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  });
+});
+
+describe("citation in task and decision lists", () => {
+  const cited = [
+    "# Projekt <!-- bloommd:id=root01 -->",
+    "",
+    `## Belegt <!-- bloommd:id=cite01 --> ${meta('{"kind":"task","citation":"Besprechung 01.10."}')}`,
+    "",
+    "- [ ] Checkbox ohne Quelle",
+    "",
+    `## Ohne Quelle <!-- bloommd:id=cite02 --> ${meta('{"kind":"task"}')}`,
+    "",
+    `## Frage <!-- bloommd:id=dec001 --> ${meta('{"kind":"decision","citation":"Besprechung 01.10."}')}`,
+    "",
+    `## Antwort <!-- bloommd:id=dec002 --> ${meta('{"kind":"decision","decision":"accepted"}')}`,
+    "",
+  ].join("\n");
+
+  test("a node with a citation reports it; others and checkboxes carry none", () => {
+    const tasks = knowledgeTasks(cited, false, NOW);
+    expect(tasks.map((task) => [task.title, task.citation])).toEqual([
+      ["Belegt", "Besprechung 01.10."],
+      ["Checkbox ohne Quelle", undefined],
+      ["Ohne Quelle", undefined],
+    ]);
+    expect(tasks.filter((task) => "citation" in task)).toHaveLength(1);
+    const decisions = knowledgeDecisions(cited);
+    expect(decisions.map((decision) => [decision.title, decision.citation])).toEqual([["Frage", "Besprechung 01.10."], ["Antwort", undefined]]);
+    expect(decisions[1]).not.toHaveProperty("citation");
   });
 });
 

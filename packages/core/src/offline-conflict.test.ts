@@ -348,3 +348,67 @@ describe("updatedAt travels with the text (#518)", () => {
     }
   });
 });
+
+describe("a node the client did not change keeps the room's text (#529)", () => {
+  const SERVER_DAY = "2026-11-22";
+  const markdown = MARKDOWN.replace("<!-- bloommd:id=beta -->", `<!-- bloommd:id=beta --> <!-- bloommd:meta={"kind":"topic","updatedAt":"2026-01-15"} -->`);
+
+  /**
+   * First sync of a client that built its document itself from a slightly different Markdown (here: another
+   * `updated` day): a new document is seeded from its content, so its Yjs entries are independent of the
+   * room's. The client edits `alpha` offline, the room's side edits `beta`. Which entry wins the plain CRDT
+   * merge depends on the client ids, so every case is repeated (the loop only covers new random ids for
+   * edits made after the seed; the seed itself is covered by the different variants below).
+   */
+  function firstSync(edit: (client: Y.Doc, server: Y.Doc) => void, variant = 0) {
+    const clientSeed = documentToYDoc(parseFile("offline.md", markdown.replace("updated: 2026-11-20", `updated: 2026-11-${21 + (variant % 8)}`)));
+    const base = Y.encodeStateAsUpdate(clientSeed);
+    const client = replica(clientSeed);
+    const server = documentToYDoc(parseFile("offline.md", markdown));
+    yRenameNode(server, "beta", "Beta-Server");
+    yUpdateContentDiff(server, "beta", "", "Text von der anderen Seite");
+    yUpdateNodeMetadata(server, "beta", { kind: "topic", updatedAt: SERVER_DAY });
+    edit(client, server);
+    const plan = planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(client), device: "Gerät A", at: AT_A });
+    plan.commit();
+    return { server, plan, doc: yDocToDocument(server) };
+  }
+
+  test("client changes only alpha, the other side changes beta: beta shows the other side, no copy", () => {
+    for (let run = 0; run < 60; run++) {
+      const { doc, plan } = firstSync((client) => yUpdateContentDiff(client, "alpha", "", "Offline-Text"), run);
+      expect(plan.conflicts).toEqual([]);
+      expect(doc.nodes.get("alpha")!.content).toBe("Offline-Text");
+      const beta = doc.nodes.get("beta")!;
+      expect(beta.title).toBe("Beta-Server");
+      expect(beta.content).toBe("Text von der anderen Seite");
+      expect(beta.metadata?.updatedAt).toBe(SERVER_DAY);
+      expect(listConflictCopies(doc)).toHaveLength(0);
+    }
+  });
+
+  test("a node nobody changed stays as it is", () => {
+    for (let run = 0; run < 60; run++) {
+      const { doc } = firstSync((client) => yUpdateContentDiff(client, "alpha", "", "Offline-Text"), run);
+      const gamma = doc.nodes.get("gamma")!;
+      expect(gamma.title).toBe("Gamma");
+      expect(gamma.content).toBe("");
+      expect(listConflictCopies(doc)).toHaveLength(0);
+    }
+  });
+
+  test("both sides changed beta: there is still a conflict copy that names the device (#261)", () => {
+    for (let run = 0; run < 60; run++) {
+      const { doc, plan } = firstSync((client) => {
+        yRenameNode(client, "beta", "Beta-Client");
+        yUpdateContentDiff(client, "beta", "", "Text vom Client");
+      }, run);
+      expect(plan.conflicts.map((conflict) => conflict.nodeId)).toEqual(["beta"]);
+      expect(doc.nodes.get("beta")!.title).toBe("Beta-Client");
+      const copies = listConflictCopies(doc);
+      expect(copies).toHaveLength(1);
+      expect(copies[0]!.title).toBe("Beta-Server");
+      expect(copies[0]!.content).toBe("Text von der anderen Seite");
+    }
+  });
+});

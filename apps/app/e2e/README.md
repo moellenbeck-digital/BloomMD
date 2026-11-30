@@ -54,6 +54,8 @@ Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci
 
 ## Testkonto: Testzeitraum und Hinweis-Mails (#274)
 
+`offline-first-sync-t529.spec.ts` (`@t529`) belegt den ersten Abgleich eines Geräts, das offline vor dem ersten Sync geändert hat (Fix #539): Gerät 1 öffnet die Datei ohne Verbindung zum Sync-Server und ändert Knoten A, Gerät 2 ändert Knoten B; nach dem ersten Sync zeigt B den Stand von Gerät 2 ohne Konfliktkopie (dreimal, der Fehler trat vorher in etwa jedem zweiten Lauf auf), und haben beide denselben Knoten geändert, bleibt die Konfliktkopie mit Gerätenamen (#261). Lokal mit `bun run --cwd apps/app test:e2e:offline` (Config `playwright.offline.config.ts`), am Testsystem mit `playwright.testsystem.config.ts --grep @t529`; die Standard-Config schließt sie aus.
+
 `trial-reminders-t274.spec.ts` (`@t274`) belegt die sichtbaren Kriterien des Testkontos (30 Tage ab Bestätigung, Hinweis-Mails nach 15 und 23 Tagen): echte Registrierung, echte Mails, der echte Job `db:trial-reminders`. Tag 15 und Tag 23 werden nicht abgewartet: Die Spec startet den Job als Kindprozess mit `--jetzt <Bestätigung + n Tage>` und `--konto <id>`; so wird nur das Konto der Spec angesehen, beansprucht und angeschrieben, nie ein anderes Konto einer geteilten Datenbank. Der Job bekommt eine eigene, kleine Umgebung (kein `.env`, `BLOOMMD_TRIAL_REMINDERS_EXISTING` aus, lokal kein Mailanbieter).
 
 | K | Fall | Wie geprüft |

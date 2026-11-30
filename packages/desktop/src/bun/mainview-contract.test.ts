@@ -205,7 +205,7 @@ describe("desktop mainview contract", () => {
     expect(renderer).toContain("useMindMapStore.getState().disconnectSync();");
     expect(renderer).toContain("const refreshUrl = async () => (await getSyncTicket(filename)).websocketUrl;");
     expect(renderer).toContain("if (currentFileRef.current !== filename) return;");
-    expect(renderer).toContain("if (previousFilename !== filename) useMindMapStore.getState().disconnectSync();");
+    expect(renderer).toContain("if (previousFilename !== filename) await useMindMapStore.getState().disconnectSync();");
     expect(renderer).toContain("useMindMapStore.getState().connectSyncUrl(ticket.websocketUrl, refreshUrl, ticket.identity);");
     expect(renderer).not.toContain("useMindMapStore.getState().connectSyncUrl(ticket.websocketUrl, undefined, ticket.identity);");
     expect(renderer).toContain("const nextFilename = previousFilename && result.files.some((file) => file.filename === previousFilename)");

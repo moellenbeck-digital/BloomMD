@@ -1,8 +1,8 @@
 import * as Y from "yjs";
 import { yDocToDocument } from "./yjs-bridge";
-import { yAddNode, yDeleteNode, yRenameNode } from "./yjs-operations";
+import { yAddNode, yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { yUpdateContentDiff } from "./yjs-content-sync";
-import type { MindMapDocument } from "./types";
+import type { MindMapDocument, MindMapNode, MindMapNodeMetadata } from "./types";
 
 /**
  * Conflict rule A for documents that were edited on a client while it was offline (#261).
@@ -12,6 +12,8 @@ import type { MindMapDocument } from "./types";
  *   common state (`base`) and the two results differ. It is detected when the client reconnects.
  * - Within the node the state that reached the server last wins. The other state stays as a sibling
  *   node "Konflikt: …" that names the device and the time. Nothing is dropped silently.
+ * - `updatedAt` travels with the text: whoever's title and content a node takes over, it gets that
+ *   version's value or none, so it never looks fresher than it is (#518).
  * - Changes that do not overlap are merged by the CRDT without any notice.
  * - The user resolves a conflict by adopting one version or by deleting the copy.
  *
@@ -29,12 +31,33 @@ export interface ConflictAuthor {
   at: number;
 }
 
+/** The text of a node together with the `updatedAt` that belongs to it. */
+export interface NodeText {
+  title: string;
+  content: string;
+  updatedAt?: string;
+}
+
 export interface NodeConflict {
   nodeId: string;
   /** The state the client brought (it arrived last and stays in the node). */
-  local: { title: string; content: string };
+  local: NodeText;
   /** The state the server had before the merge (becomes the copy). */
-  server: { title: string; content: string };
+  server: NodeText;
+}
+
+function nodeText({ title, content, metadata }: MindMapNode): NodeText {
+  return { title, content, ...(metadata?.updatedAt ? { updatedAt: metadata.updatedAt } : {}) };
+}
+
+/** Gives a node the `updatedAt` of the text it now shows, or removes it; other metadata stays. */
+function ySetUpdatedAt(yDoc: Y.Doc, nodeId: string, updatedAt: string | undefined): void {
+  const current = yDoc.getMap<Y.Map<unknown>>("nodes").get(nodeId)?.get("metadata") as MindMapNodeMetadata | null | undefined;
+  if (current?.updatedAt === updatedAt) return;
+  const { updatedAt: _previous, ...rest } = current ?? ({ kind: "topic" } satisfies MindMapNodeMetadata);
+  const next: MindMapNodeMetadata = updatedAt ? { ...rest, updatedAt } : rest;
+  // A topic with nothing but its kind needs no metadata at all.
+  yUpdateNodeMetadata(yDoc, nodeId, next.kind === "topic" && Object.keys(next).length === 1 ? undefined : next);
 }
 
 export interface ConflictCopyInfo {
@@ -115,7 +138,7 @@ export function yCreateConflictCopy(
       conflictCopyTitle(conflict.server.title, author.device, formatConflictTime(author.at)),
       conflict.server.content,
       position,
-      { kind: "topic", relations: [{ target: conflict.nodeId, label: CONFLICT_RELATION_LABEL }] },
+      { kind: "topic", relations: [{ target: conflict.nodeId, label: CONFLICT_RELATION_LABEL }], ...(conflict.server.updatedAt ? { updatedAt: conflict.server.updatedAt } : {}) },
     );
   }, origin);
   return copyId;
@@ -127,14 +150,17 @@ export function yCreateConflictCopy(
  * are the same CRDT operations on every client, so A and B end up with the same result.
  */
 export function yResolveConflict(yDoc: Y.Doc, copyId: string, resolution: "adopt" | "discard"): boolean {
-  const copy = listConflictCopies(yDocToDocument(yDoc)).find((entry) => entry.id === copyId);
+  const document = yDocToDocument(yDoc);
+  const copy = listConflictCopies(document).find((entry) => entry.id === copyId);
   if (!copy) return false;
+  const updatedAt = document.nodes.get(copyId)?.metadata?.updatedAt;
   yDoc.transact(() => {
     const original = yDoc.getMap<Y.Map<unknown>>("nodes").get(copy.originalId);
     if (resolution === "adopt" && original) {
       const currentContent = yDoc.getMap<Y.Text>("nodeContents").get(copy.originalId)?.toString() ?? "";
       yRenameNode(yDoc, copy.originalId, copy.title);
       yUpdateContentDiff(yDoc, copy.originalId, currentContent, copy.content);
+      ySetUpdatedAt(yDoc, copy.originalId, updatedAt);
     }
     yDeleteNode(yDoc, copyId);
   });
@@ -193,7 +219,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
 
   const localChanged = new Set<string>();
   /** Existing nodes whose text the client changed; after the merge the room must show that text. */
-  const localEdits = new Map<string, { title: string; content: string }>();
+  const localEdits = new Map<string, NodeText>();
   const conflicts: NodeConflict[] = [];
   if (baseDocument) {
     for (const id of localDocument.nodes.keys()) if (!baseDocument.nodes.has(id)) localChanged.add(id);
@@ -201,15 +227,11 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       const local = localDocument.nodes.get(id);
       if (!local || (local.title === base.title && local.content === base.content)) continue;
       localChanged.add(id);
-      localEdits.set(id, { title: local.title, content: local.content });
+      localEdits.set(id, nodeText(local));
       const current = serverDocument.nodes.get(id);
       if (!current || (current.title === base.title && current.content === base.content)) continue;
       if (current.title === local.title && current.content === local.content) continue;
-      conflicts.push({
-        nodeId: id,
-        local: { title: local.title, content: local.content },
-        server: { title: current.title, content: current.content },
-      });
+      conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
     }
   }
 
@@ -232,6 +254,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           if (!current) return; // removed on the way: the delete wins, the copy is not needed
           if (current.title !== conflict.local.title) yRenameNode(server, conflict.nodeId, conflict.local.title);
           yUpdateContentDiff(server, conflict.nodeId, current.content, conflict.local.content);
+          ySetUpdatedAt(server, conflict.nodeId, conflict.local.updatedAt);
           conflictCopyIds.push(
             yCreateConflictCopy(server, conflict, previousAuthors.get(conflict.nodeId)!),
           );
@@ -246,9 +269,12 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
         if (conflictIds.has(id)) continue;
         const current = mergedNodes?.get(id);
         if (!current) continue;
+        const previous = serverDocument.nodes.get(id);
         server.transact(() => {
           if (current.title !== edit.title) yRenameNode(server, id, edit.title);
           yUpdateContentDiff(server, id, current.content, edit.content);
+          // The client's text replaced another one: the merged value may describe the replaced text.
+          if (previous && (previous.title !== edit.title || previous.content !== edit.content)) ySetUpdatedAt(server, id, edit.updatedAt);
         }, origin);
       }
       for (const id of localChanged) input.authors?.set(id, { device: input.device, at: input.at });

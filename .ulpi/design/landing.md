@@ -45,7 +45,7 @@
 | Quell-Blatt | Dateiname, Quelltext, darunter Dateipfad und Tastenhinweise. Rolle `source` 13/1.6 |
 | Inspector | breit 13/1.5, Titel 17, 33 % der Map-Breite, endet über „Lokaler Editor“ (geprüft 1180–1440); schmal `meta` |
 | Äste | Stamm 15→6, Ast 8→3, Zweig 4,5→1 auf beiden Map-Layouts |
-| Übergabe-Ast | nur ab 73.75rem: der unterste Zweig der Map läuft weiter (2→1, Rinde) in die Oberkante der Aufnahme (`hero-handover.tsx`). Er ist länger als der Weg; die Aufnahme liegt darüber und verdeckt den Rest. Wächst mit dem Hero, `aria-hidden` |
+| Übergabe-Ast | nur ab 73.75rem: der unterste Zweig der Map läuft weiter (Rinde: 3 px am Ansatz, 2 px an der Aufnahme, Spitze 1 px darunter) in die Oberkante der Aufnahme (`hero-handover.tsx`). Er ist länger als der Weg; die Aufnahme liegt darüber und verdeckt den Rest. Wächst mit dem Hero, `aria-hidden` |
 
 ### `UseCaseTrieb`
 

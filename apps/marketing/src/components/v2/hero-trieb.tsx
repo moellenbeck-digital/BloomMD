@@ -50,8 +50,8 @@ const wide: Layout = {
     { from: [278, 250], at: [346, 372], length: 188, w: [8, 5, 3] },
     { from: [534, 372], at: [624, 302], length: 214, w: [4.5, 2.6, 1] },
     { from: [534, 372], at: [624, 377], length: 226, w: [4.5, 2.6, 1] },
-    /* This branch goes on into the recording (Handover): both share the taper, 2 where they meet. */
-    { from: [534, 372], at: [624, 452], length: 238, w: [4.5, 3.2, 2] },
+    /* This branch goes on into the recording (Handover): both share the taper, 3 where they meet. */
+    { from: [534, 372], at: [624, 452], length: 238, w: [4.5, 3.8, 3] },
   ],
 };
 

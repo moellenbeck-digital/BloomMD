@@ -6,7 +6,8 @@ import type { TriebShape } from "./trieb";
 /* Drawn in CSS px: it leaves to the right, turns down once and runs straight on. Far longer than the
    way to the recording, which lies on top and hides the rest, so no height has to be known. */
 const LENGTH = 460;
-const AREA = `M-2 -0.9 C46 -0.9 72.5 30 72.5 96 L72.5 ${LENGTH} L71.5 ${LENGTH} L71.5 96 C70.5 38 44 0.9 -2 0.9 Z`;
+/* 3 px at the map tip, still 2 px where it meets the recording (about 240 px further down). */
+const AREA = `M-2 -1.4 C46 -1.4 73.2 30 73.2 96 L73 240 L72.5 ${LENGTH} L71.5 ${LENGTH} L71 240 L70.8 96 C70.8 36 44 1.4 -2 1.4 Z`;
 const MIDDLE = `M-2 0 C45 0 72 34 72 96 L72 ${LENGTH}`;
 
 /* The twig from the hero map into the top edge of the demo recording (wide layout only): it ties the

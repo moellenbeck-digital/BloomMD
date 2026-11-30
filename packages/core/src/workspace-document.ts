@@ -1,5 +1,5 @@
 import { parseFile } from "./parser";
-import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMapReference } from "./types";
+import { isUpdatedAtOnlyMetadata, MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMapReference } from "./types";
 import {
   FILE_NODE_PREFIX,
   buildWorkspaceGraph,
@@ -368,7 +368,7 @@ export function buildWorkspaceMindMap(
     const file = nodes.get(fileNodeId(path));
     const roots = [...parsed.nodes.values()].filter((node) => node.parentId === null);
     const sourceRoot = roots[0];
-    if (!file || roots.length !== 1 || !sourceRoot || sourceRoot.level !== 1 || sourceRoot.metadata) continue;
+    if (!file || roots.length !== 1 || !sourceRoot || sourceRoot.level !== 1 || (sourceRoot.metadata && !isUpdatedAtOnlyMetadata(sourceRoot.metadata))) continue;
     if (file.title.trim().normalize("NFC") !== sourceRoot.title.trim().normalize("NFC")) continue;
     const heading = nodes.get(file.children[0] ?? "");
     if (file.children.length !== 1 || !heading) continue;

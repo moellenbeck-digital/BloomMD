@@ -13,7 +13,7 @@ export interface RelationEdge {
   label?: string;
 }
 
-/** A plain topic without links carries no metadata comment at all. */
+/** A plain topic without links carries no metadata comment at all, apart from a stored `updatedAt`. */
 function normalize(metadata: MarkdownNodeMetadata): MarkdownNodeMetadata | undefined {
   const { note, relations, ...rest } = metadata;
   const next: MarkdownNodeMetadata = {
@@ -21,7 +21,8 @@ function normalize(metadata: MarkdownNodeMetadata): MarkdownNodeMetadata | undef
     ...(note?.trim() ? { note: note.trim() } : {}),
     ...(relations && relations.length > 0 ? { relations } : {}),
   };
-  return next.kind === "topic" && !next.note && !next.relations ? undefined : next;
+  if (next.kind !== "topic" || next.note || next.relations) return next;
+  return next.updatedAt ? { kind: "topic", updatedAt: next.updatedAt } : undefined;
 }
 
 export function withLinkedNote(metadata: MarkdownNodeMetadata | undefined, note: string | null): MarkdownNodeMetadata | undefined {
@@ -42,10 +43,11 @@ export function withRelations(metadata: MarkdownNodeMetadata | undefined, relati
 
 /**
  * Changing a node's type keeps what makes it part of the concept map: its linked note and its
- * relations survive a switch to or from "topic".
+ * relations survive a switch to or from "topic", and `updatedAt` stays as it is.
  */
 export function withKind(metadata: MarkdownNodeMetadata | undefined, kind: MarkdownNodeMetadata["kind"]): MarkdownNodeMetadata | undefined {
   const conceptMap = {
+    ...(metadata?.updatedAt ? { updatedAt: metadata.updatedAt } : {}),
     ...(metadata?.note ? { note: metadata.note } : {}),
     ...(metadata?.relations?.length ? { relations: metadata.relations } : {}),
   };

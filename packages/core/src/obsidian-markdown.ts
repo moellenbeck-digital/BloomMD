@@ -1,5 +1,7 @@
 import { clipText, metadataCommentJson, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
 
+export { isUpdatedAtOnlyMetadata } from "./types";
+
 export type MarkdownNodeKind = Exclude<MindMapNodeKind, "workspace" | "folder">;
 export type MarkdownNodeMetadata = Omit<MindMapNodeMetadata, "kind"> & { kind: MarkdownNodeKind };
 
@@ -123,6 +125,7 @@ function parseNodeMetadata(title: string): MarkdownNodeMetadata | undefined {
       ...(record.decision === "proposed" || record.decision === "accepted" || record.decision === "rejected" ? { decision: record.decision } : {}),
       ...(typeof record.note === "string" && record.note.trim() ? { note: record.note } : {}),
       ...(typeof record.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.due) ? { due: record.due } : {}),
+      ...(typeof record.updatedAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.updatedAt) ? { updatedAt: record.updatedAt } : {}),
       ...parseAssignee(record),
       ...parseRelations(record.relations),
     };
@@ -394,8 +397,11 @@ export function updateHeadingContent(markdown: string, id: string, content: stri
 
 export function updateHeadingMetadata(markdown: string, id: string, metadata: MarkdownNodeMetadata | undefined): string {
   const node = requireHeading(markdown, id);
-  // A plain topic needs no comment; a topic that links a note or other nodes keeps its metadata.
-  if (metadata?.kind === "topic" && !metadata.note && !metadata.relations?.length) metadata = undefined;
+  // A plain topic needs no comment; a topic that links a note or other nodes keeps its metadata,
+  // and of any other topic only `updatedAt` stays.
+  if (metadata?.kind === "topic" && !metadata.note && !metadata.relations?.length) {
+    metadata = metadata.updatedAt ? { kind: "topic", updatedAt: metadata.updatedAt } : undefined;
+  }
   const { lines, eol } = splitMarkdown(markdown);
   const source = lines[node.startLine] ?? "";
   const withoutMetadata = source.replace(/\s*<!--\s*bloommd:meta=[\s\S]*?-->/gi, "").trimEnd();

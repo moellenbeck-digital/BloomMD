@@ -22,3 +22,8 @@ test("previewing existing heading ids keeps them and nested hierarchy intact", (
   expect(result[1]?.parentId).toBe(result[0]?.id);
   expect(result[0]?.children).toEqual([result[1]!.id]);
 });
+
+test("a root that only carries updatedAt folds like a plain title", () => {
+  const stamped = "# Plan <!-- bloommd:meta={\"kind\":\"topic\",\"updatedAt\":\"2026-01-15\"} -->\n\n## Kind\n";
+  expect(folderFilePreview("Plan.md", "Plan", stamped).map((node) => node.title)).toEqual(["Kind"]);
+});

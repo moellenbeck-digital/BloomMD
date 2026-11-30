@@ -75,17 +75,19 @@ export function shouldShowPrimaryMarkdownEditor(kind: MindMapNodeKind): boolean 
 /**
  * Metadata after switching a node to another kind. Kind-specific fields are dropped, but the
  * concept-map fields (linked note, relations) survive so a type change never unlinks a node.
+ * `updatedAt` survives unchanged: an edit by a person never makes it newer.
  */
 export function metadataForKindChange(
   metadata: MindMapNodeMetadata | undefined,
   nextKind: MindMapNodeKind,
 ): MindMapNodeMetadata | undefined {
-  const conceptMap: Pick<MindMapNodeMetadata, "note" | "relations"> = {
+  const kept: Pick<MindMapNodeMetadata, "note" | "relations" | "updatedAt"> = {
+    ...(metadata?.updatedAt ? { updatedAt: metadata.updatedAt } : {}),
     ...(metadata?.note ? { note: metadata.note } : {}),
     ...(metadata?.relations?.length ? { relations: metadata.relations } : {}),
   };
-  if (nextKind === "topic" && !conceptMap.note && !conceptMap.relations) return undefined;
-  return { kind: nextKind, ...conceptMap };
+  if (nextKind === "topic" && Object.keys(kept).length === 0) return undefined;
+  return { kind: nextKind, ...kept };
 }
 
 export function countChildKinds(childNodes: MindMapNode[]): ChildKindCounts {

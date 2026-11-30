@@ -231,7 +231,7 @@ describe("PATCH /api/mindmaps/:filename/nodes/:nodeId", () => {
     expect(body.updated).toEqual(["aufg01"]);
     expect(body.created).toEqual([body.ids.k]);
     const doc = written!;
-    expect(doc.nodes.get("aufg01")?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-01", assignee: "Tom", note: "Notiz" });
+    expect(doc.nodes.get("aufg01")?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-01", assignee: "Tom", note: "Notiz", updatedAt: expect.any(String) });
     expect(doc.nodes.get("aufg01")?.content).toBe("Erste Zeile.");
     expect(doc.nodes.get("aufg01")!.children.map((id) => doc.nodes.get(id)!.title)).toEqual(["Alt", "Kind"]);
     expect(serializeToMarkdown(doc)).toContain("## Ideen");

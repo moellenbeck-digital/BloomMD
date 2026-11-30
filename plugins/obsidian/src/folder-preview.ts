@@ -1,4 +1,4 @@
-import { parseHeadingTree } from "./markdown-document";
+import { isUpdatedAtOnlyMetadata, parseHeadingTree } from "./markdown-document";
 import { assignHeadingIds } from "./heading-ids";
 import type { CanvasHeading } from "./canvas";
 
@@ -13,7 +13,7 @@ export function folderFilePreview(path: string, title: string, markdown: string)
       filePath: path, sourceHeadingId: node.id, ...(node.metadata ? { metadata: node.metadata } : {}) });
     node.children.forEach((child) => walk(child, `${prefix}${node.id}`));
   };
-  const shown = roots.length === 1 && roots[0]!.level === 1 && roots[0]!.title.trim() === title.trim() && !roots[0]!.metadata
+  const shown = roots.length === 1 && roots[0]!.level === 1 && roots[0]!.title.trim() === title.trim() && (!roots[0]!.metadata || isUpdatedAtOnlyMetadata(roots[0]!.metadata))
     ? roots[0]!.children : roots;
   shown.forEach((node) => walk(node, `file:${path}`));
   return result;

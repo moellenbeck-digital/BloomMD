@@ -15,6 +15,7 @@ import {
   knowledgeVersion,
   matchesKnowledgeFilter,
   newKnowledgeMap,
+  localIsoDay,
   outlineMarkdown,
   parseKnowledgeFrontmatterInput,
   parseKnowledgeNodeInputs,
@@ -35,7 +36,7 @@ describe("newKnowledgeMap", () => {
     expect(markdown).toContain('title: "Teammeeting 30.09."');
     expect(markdown).toContain('tags: ["bereich/arbeit"]');
     expect(markdown).toContain("created: 2026-09-30");
-    expect(markdown).toMatch(/^# Teammeeting 30\.09\. <!-- bloommd:id=[A-Za-z0-9_-]+ -->$/m);
+    expect(markdown).toMatch(/^# Teammeeting 30\.09\. <!-- bloommd:id=[A-Za-z0-9_-]+ --> <!-- bloommd:meta=\{"kind":"topic","updatedAt":"\d{4}-\d{2}-\d{2}"\} -->$/m);
   });
 
   test("adds template frontmatter after the standard fields and refuses to override them", () => {
@@ -85,7 +86,7 @@ describe("applyKnowledgeNodes", () => {
     // The full BloomMD parser (desktop, web) reads the same structure and metadata.
     const doc = parseFile("meeting.md", change.markdown);
     const task = [...doc.nodes.values()].find((node) => node.title === "iPad-Test durchführen");
-    expect(task?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-03", assignee: "Max" });
+    expect(task?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-03", assignee: "Max", updatedAt: localIsoDay() });
   });
 
   test("updates existing nodes by id: appends content, keeps metadata, renames", () => {
@@ -331,7 +332,7 @@ describe("parseKnowledgeNodePatch", () => {
   test("leaves everything it does not name as it is and appends children after the existing ones", () => {
     const change = applyKnowledgeNodes(map, parseKnowledgeNodePatch({ assignee: "Anna", children: [{ ref: "k", title: "Neu" }] }, "aufg01"));
     const doc = parseFile("plan.md", change.markdown);
-    expect(doc.nodes.get("aufg01")?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-01", assignee: "Anna" });
+    expect(doc.nodes.get("aufg01")?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-01", assignee: "Anna", updatedAt: localIsoDay() });
     expect(doc.nodes.get("aufg01")?.content.trim()).toBe("Erste Zeile.");
     expect(doc.nodes.get("aufg01")?.title).toBe("Aufgaben");
     expect(doc.nodes.get("aufg01")!.children.map((id) => doc.nodes.get(id)!.title)).toEqual(["Alt", "Neu"]);

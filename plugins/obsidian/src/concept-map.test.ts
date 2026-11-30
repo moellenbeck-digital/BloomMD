@@ -24,6 +24,20 @@ describe("withRelations", () => {
   });
 });
 
+describe("updatedAt in the plugin", () => {
+  const updatedAt = "2026-01-15";
+
+  test("survives type changes, links and connections unchanged", () => {
+    const stamped = { kind: "topic" as const, updatedAt };
+    expect(withKind(stamped, "task")).toEqual({ kind: "task", updatedAt });
+    expect(withKind({ kind: "task", status: "done", updatedAt }, "topic")).toEqual(stamped);
+    expect(withKind({ kind: "task", status: "done", updatedAt }, "decision")).toMatchObject({ kind: "decision", updatedAt });
+    expect(withLinkedNote({ kind: "topic", note: "Arbeit", updatedAt }, null)).toEqual(stamped);
+    expect(withRelations({ kind: "topic", relations: [{ target: "x" }], updatedAt }, [])).toEqual(stamped);
+    expect(withRelations(stamped, [{ target: "x" }])).toEqual({ ...stamped, relations: [{ target: "x" }] });
+  });
+});
+
 describe("withKind", () => {
   test("keeps the linked note and relations across type changes", () => {
     const linked = { kind: "topic" as const, note: "Arbeit", relations: [{ target: "x" }] };

@@ -4,7 +4,7 @@
  * people are editing the same map; Yjs merges both.
  */
 import type * as Y from "yjs";
-import { assertBlockedBy, assertKnowledgeNodeInput, KNOWLEDGE_MAX_NODES_PER_CALL, KnowledgeInputError, KnowledgeNodeNotFoundError, knowledgeMetadata, type KnowledgeChange, type KnowledgeNodeInput } from "./knowledge";
+import { assertBlockedBy, assertKnowledgeNodeInput, KNOWLEDGE_MAX_NODES_PER_CALL, KnowledgeInputError, KnowledgeNodeNotFoundError, knowledgeMetadata, knowledgeNodeFingerprint, localIsoDay, type KnowledgeChange, type KnowledgeNodeInput } from "./knowledge";
 import type { MarkdownNodeMetadata } from "./obsidian-markdown";
 import { MAX_HEADING_LEVEL, type MindMapNodeMetadata } from "./types";
 import { yUpdateContentDiff } from "./yjs-content-sync";
@@ -15,9 +15,9 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 /**
  * Validates every input against the current document first (Yjs changes cannot be rolled back),
  * then applies all of them in one transaction. Returns the same shape as `applyKnowledgeNodes`,
- * without Markdown.
+ * without Markdown, and sets `updatedAt` by the same rule.
  */
-export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInput[]): Omit<KnowledgeChange, "markdown"> {
+export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInput[], today = localIsoDay()): Omit<KnowledgeChange, "markdown"> {
   if (inputs.length > KNOWLEDGE_MAX_NODES_PER_CALL) throw new KnowledgeInputError(`At most ${KNOWLEDGE_MAX_NODES_PER_CALL} nodes per call.`);
   inputs.forEach(assertKnowledgeNodeInput);
   const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
@@ -65,13 +65,17 @@ export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInpu
   const inputIds: string[] = [];
   const resolve = (handle: string) => ids[handle] ?? handle;
 
+  const metadataOf = (id: string) => (yNodes.get(id)?.get("metadata") ?? undefined) as MarkdownNodeMetadata | undefined;
+  const fingerprint = (id: string) => knowledgeNodeFingerprint(yNodes.get(id)!.get("title") as string, yContents.get(id)?.toString() ?? "", metadataOf(id));
+  const before = new Map(inputs.flatMap((input) => (input.id ? [[input.id, fingerprint(input.id)] as const] : [])));
+
   yDoc.transact(() => {
     for (const input of inputs) {
       let id: string;
       if (input.id) {
         id = input.id;
         const title = input.title?.trim();
-        if (title) yRenameNode(yDoc, id, title);
+        if (title && title !== yNodes.get(id)!.get("title")) yRenameNode(yDoc, id, title);
         updated.push(id);
       } else {
         id = yAddNode(yDoc, resolve(input.parent ?? rootId), input.title!.trim());
@@ -84,15 +88,19 @@ export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInpu
         const current = (yContents.get(id)?.toString() ?? "").trim();
         const mode = input.contentMode ?? (input.id ? "append" : "replace");
         const next = mode === "append" && current ? `${current}\n\n${input.content.trim()}` : input.content.trim();
-        yUpdateContentDiff(yDoc, id, yContents.get(id)?.toString() ?? "", next);
+        if (next.replace(/\r\n?/g, "\n").trim() !== current.replace(/\r\n?/g, "\n")) yUpdateContentDiff(yDoc, id, yContents.get(id)?.toString() ?? "", next);
       }
     }
     inputs.forEach((input, index) => {
       const id = inputIds[index]!;
-      const current = (yNodes.get(id)?.get("metadata") ?? undefined) as MarkdownNodeMetadata | undefined;
-      const next = knowledgeMetadata(input, current ?? undefined, resolve, ids);
-      if (JSON.stringify(next ?? null) !== JSON.stringify(current ?? null)) yUpdateNodeMetadata(yDoc, id, next as MindMapNodeMetadata | undefined);
+      const current = metadataOf(id);
+      const next = knowledgeMetadata(input, current, resolve, ids);
+      if (knowledgeNodeFingerprint("", "", next) !== knowledgeNodeFingerprint("", "", current)) yUpdateNodeMetadata(yDoc, id, next as MindMapNodeMetadata | undefined);
     });
+    for (const id of new Set(inputIds)) {
+      if (before.get(id) === fingerprint(id)) continue;
+      yUpdateNodeMetadata(yDoc, id, { ...(metadataOf(id) ?? { kind: "topic" }), updatedAt: today });
+    }
   });
   return { ids, created, updated };
 }

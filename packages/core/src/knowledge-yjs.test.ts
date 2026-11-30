@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyKnowledgeNodes, KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "./knowledge";
+import { applyKnowledgeNodes, localIsoDay, KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "./knowledge";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
@@ -25,9 +25,9 @@ describe("applyKnowledgeNodesToYDoc", () => {
     const result = yDocToDocument(doc);
     const task = result.nodes.get(change.ids.t!)!;
     expect(task.parentId).toBe("aufg01");
-    expect(task.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-20", assignee: "Lea" });
+    expect(task.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-20", assignee: "Lea", updatedAt: localIsoDay() });
     expect(result.nodes.get("ziel01")?.content.trim()).toBe("Launch.\n\nIm Oktober.");
-    expect(result.nodes.get(change.ids.d!)?.metadata).toEqual({ kind: "decision", decision: "accepted", relations: [{ target: change.ids.t!, label: "für" }] });
+    expect(result.nodes.get(change.ids.d!)?.metadata).toEqual({ kind: "decision", decision: "accepted", relations: [{ target: change.ids.t!, label: "für" }], updatedAt: localIsoDay() });
     // The live document serializes to Markdown every BloomMD app reads.
     const markdown = serializeToMarkdown(result);
     expect(parseFile("projekt.md", markdown).nodes.get(change.ids.t!)?.metadata?.due).toBe("2026-10-20");
@@ -76,7 +76,7 @@ describe("a partial node change (parseKnowledgeNodePatch) on the live document",
     const change = applyKnowledgeNodesToYDoc(doc, inputs);
     expect(change.updated).toEqual(["aufg01"]);
     const live = yDocToDocument(doc);
-    expect(live.nodes.get("aufg01")?.metadata).toEqual({ kind: "task", status: "done" });
+    expect(live.nodes.get("aufg01")?.metadata).toEqual({ kind: "task", status: "done", updatedAt: localIsoDay() });
     expect(live.nodes.get("aufg01")?.title).toBe("Aufgaben");
     const [child, grandchild] = change.created;
     expect(live.nodes.get("aufg01")?.children).toEqual([child!]);

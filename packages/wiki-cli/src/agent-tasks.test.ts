@@ -233,6 +233,17 @@ describe("bloommd-wiki agent tasks", () => {
     await expect(runAgentCli(["tasks", "--vault", root, "--cloud", "https://app.example"], "test")).rejects.toThrow(AgentUsageError);
   });
 
+  test("the = spelling and unknown switches are a usage error instead of an unfiltered list", async () => {
+    const { root } = await vault();
+    for (const bad of ["--status=blocked", "--faellig-bis=2026-10-05", "--owner=max", "--auch-ohne-frist=1", "--stauts"]) {
+      await expect(runAgentCli(["tasks", root, bad], "test")).rejects.toThrow(AgentUsageError);
+      await expect(runAgentCli(["tasks", root, bad], "test")).rejects.toThrow(`Unbekannter Schalter "${bad}"`);
+    }
+    const { code, out } = await cli(["tasks", root, "--status", "in_progress"]);
+    expect(code).toBe(0);
+    expect((JSON.parse(out) as { tasks: Array<{ title: string }> }).tasks.map((task) => task.title)).toEqual(["Newsletter"]);
+  });
+
   test("the command is part of AGENT_USAGE", () => {
     expect(AGENT_USAGE).toContain("agent tasks");
     expect(AGENT_USAGE).toContain("--faellig-bis");

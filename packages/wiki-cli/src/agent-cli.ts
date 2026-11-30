@@ -95,6 +95,8 @@ function isIsoDate(value: string): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+const TASKS_FLAGS = new Set(["--vault", "--cloud", "--workspace", "--owner", "--faellig-bis", "--auch-ohne-frist", "--status"]);
+
 function flags(args: string[], name: string): string[] {
   return args.flatMap((value, index) => (args[index - 1] === name ? [value] : []));
 }
@@ -259,6 +261,9 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       return 0;
     }
     case "tasks": {
+      // An unread switch (e.g. `--status=blocked`) would list every task as if it were filtered.
+      const unknown = rest.find((arg) => arg.startsWith("--") && !TASKS_FLAGS.has(arg));
+      if (unknown) throw new AgentUsageError(`Unbekannter Schalter "${unknown}" für agent tasks. Möglich: ${[...TASKS_FLAGS].join(", ")}; Werte stehen nach einem Leerzeichen (--status blocked).`);
       const owner = flagValue(rest, "--owner");
       const until = flagValue(rest, "--faellig-bis");
       if (until !== undefined && !isIsoDate(until)) throw new AgentUsageError(`--faellig-bis erwartet ein Datum im Format YYYY-MM-DD, nicht "${until}".`);

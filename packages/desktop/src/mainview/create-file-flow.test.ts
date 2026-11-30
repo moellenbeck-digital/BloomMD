@@ -366,6 +366,7 @@ test("returning to the overview saves edits without renaming the file and restor
   // A late watcher refresh preserves both selection and forward navigation.
   fileChanged("Source Notes.md");
   await new Promise((resolve) => setTimeout(resolve, 50));
+  { const st = ui.useMindMapStore.getState(); console.error("DEBUG548", JSON.stringify({ sel: st.selectedNodeId, root: st.document?.rootId, ws: isWorkspaceMindMap(st.document), has: st.document?.nodes.has(file.id), keys: st.document ? [...st.document.nodes.keys()].slice(0, 8) : [] })); }
   expect(ui.useMindMapStore.getState().selectedNodeId).toBe(file.id);
   expect(byId<HTMLButtonElement>("forward-to-file")?.disabled).toBe(false);
 });

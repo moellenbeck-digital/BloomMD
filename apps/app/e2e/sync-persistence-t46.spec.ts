@@ -1,0 +1,257 @@
+import { expect, test, type Browser, type BrowserContext, type Page, type WebSocketRoute } from "@playwright/test";
+
+/**
+ * @t46 — WebSocket changes must be persisted by the sync server (reload, reconnect, room teardown, tab close),
+ * verified against a running test system (`playwright.testsystem.config.ts`, sync server reachable via /api/config).
+ * Counterpart of the four `@t46` cases in `collaboration.spec.ts`, which need their own sync server and a local file.
+ *
+ * Only the UI and the sync server's /health are used. Test data: one throwaway account per client
+ * (`e2e-t46-…@bloommd.local`; the test system answers POST /api/account/delete with 401, so they stay, deletion is
+ * attempted anyway) and one node that is renamed to a unique `T46 …` label and renamed back afterwards (reset).
+ * Not checkable here: the persisted file/database content itself and the error path of a failing save (unit-tested in
+ * packages/sync).
+ */
+
+const PASSWORD = "Testpass12345";
+const ORIGINAL_LABEL = "Overloads";
+
+type Client = { context: BrowserContext; page: Page; email: string; closeSyncConnection: () => Promise<void> };
+
+function uniqueEmail(label: string) {
+  return `e2e-t46-${label}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@bloommd.local`;
+}
+
+function t46Label(tag: string) {
+  return `T46 ${tag} ${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function nodeByLabel(page: Page, label: string) {
+  return page.locator(`[data-node-label="${label}"]`).first();
+}
+
+async function signUpAndOpenApp(browser: Browser, label: string): Promise<Client> {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  let syncRoute: WebSocketRoute | null = null;
+  await page.routeWebSocket(/\/ws\/|:\d+\/?$/, (route) => {
+    syncRoute = route;
+    route.connectToServer();
+    route.onClose(() => {
+      if (syncRoute === route) syncRoute = null;
+    });
+  });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("bloommd-theme", "light");
+    window.localStorage.setItem("bloommd_onboarding_seen", "1");
+  });
+  const email = uniqueEmail(label);
+  await page.goto("/signup?next=%2Fapp%3Flang%3Den&lang=en");
+  await page.getByLabel("Name").fill(`T46 ${label}`);
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByTestId("signup-consent").check();
+  await page.getByRole("button", { name: "Create account" }).click();
+  await expect(page).toHaveURL((url) => url.pathname === "/app");
+  await expect(page.getByTestId("mindmap-canvas")).toBeVisible();
+  await expect(page.getByTestId("sync-status")).toContainText("Synced");
+  return {
+    context,
+    page,
+    email,
+    closeSyncConnection: async () => {
+      if (!syncRoute) throw new Error("No active sync WebSocket route found.");
+      await syncRoute.close({ code: 1000, reason: "test interruption" });
+    },
+  };
+}
+
+/** Closes the client and tries to delete its throwaway account (best effort, see file header). */
+async function dispose(browser: Browser, client: Client) {
+  const origin = new URL(client.page.url() === "about:blank" ? "http://localhost" : client.page.url()).origin;
+  const response = await client.context.request
+    .post("/api/account/delete", {
+      headers: { Origin: origin },
+      form: { confirmation: client.email, password: PASSWORD },
+      maxRedirects: 0,
+    })
+    .catch(() => null);
+  void browser;
+  await client.context.close().catch(() => undefined);
+  return response?.status();
+}
+
+async function renameNode(page: Page, from: string, to: string) {
+  const node = nodeByLabel(page, from);
+  await node.click();
+  await node.press("r");
+  const renameInput = page.getByTestId("node-rename-input");
+  await expect(renameInput).toBeVisible();
+  await renameInput.fill(to);
+  await renameInput.press("Enter");
+  await expect(nodeByLabel(page, to)).toBeVisible();
+}
+
+async function reloadSynced(page: Page) {
+  await page.reload();
+  await expect(page.getByTestId("mindmap-canvas")).toBeVisible();
+  await expect(page.getByTestId("sync-status")).toContainText("Synced");
+}
+
+async function syncHealth(browser: Browser) {
+  const context = await browser.newContext();
+  try {
+    const config = (await (await context.request.get("/api/config")).json()) as { syncUrl: string };
+    const url = new URL(config.syncUrl);
+    url.protocol = url.protocol === "wss:" ? "https:" : "http:";
+    url.pathname = "/health";
+    const response = await context.request.get(url.toString());
+    return (await response.json()) as { status: string; rooms: number; clients: number; persistenceFailures: number; pendingPersistenceRooms: number };
+  } finally {
+    await context.close();
+  }
+}
+
+async function expectRoomsTornDown(browser: Browser) {
+  await expect.poll(async () => (await syncHealth(browser)).rooms, { timeout: 60_000, intervals: [1000] }).toBe(0);
+}
+
+/** Reset: whatever `T46 …` label is left in the shared workspace goes back to the original title and stays there. */
+async function resetNode(browser: Browser, leftover: string[]) {
+  const client = await signUpAndOpenApp(browser, "reset");
+  try {
+    for (const label of leftover) {
+      if ((await nodeByLabel(client.page, label).count()) > 0) await renameNode(client.page, label, ORIGINAL_LABEL);
+    }
+    await reloadSynced(client.page);
+    await expect(nodeByLabel(client.page, ORIGINAL_LABEL)).toBeVisible();
+  } finally {
+    await dispose(browser, client);
+  }
+}
+
+test.describe.configure({ mode: "serial" });
+test.setTimeout(150_000);
+
+test("@t46 rename at client A is persisted: reload at A and B shows it, editing continues afterwards", async ({ browser }) => {
+  const clientA = await signUpAndOpenApp(browser, "reload-a");
+  const clientB = await signUpAndOpenApp(browser, "reload-b");
+  const first = t46Label("reload-1");
+  const second = t46Label("reload-2");
+  let current = ORIGINAL_LABEL;
+  try {
+    await expect(nodeByLabel(clientA.page, ORIGINAL_LABEL)).toBeVisible();
+    await renameNode(clientA.page, ORIGINAL_LABEL, first);
+    current = first;
+    await expect(nodeByLabel(clientB.page, first)).toBeVisible();
+
+    await reloadSynced(clientA.page);
+    await expect(nodeByLabel(clientA.page, first)).toBeVisible();
+    await reloadSynced(clientB.page);
+    await expect(nodeByLabel(clientB.page, first)).toBeVisible();
+
+    await renameNode(clientA.page, first, second);
+    current = second;
+    await expect(nodeByLabel(clientB.page, second)).toBeVisible();
+    await expect(clientA.page.getByTestId("sync-status")).not.toContainText(/fail|conflict|error|offline/i);
+    await reloadSynced(clientA.page);
+    await expect(nodeByLabel(clientA.page, second)).toBeVisible();
+    await expect(nodeByLabel(clientA.page, first)).toHaveCount(0);
+    await reloadSynced(clientB.page);
+    await expect(nodeByLabel(clientB.page, second)).toBeVisible();
+
+    await renameNode(clientA.page, second, ORIGINAL_LABEL);
+    current = ORIGINAL_LABEL;
+  } finally {
+    await dispose(browser, clientA);
+    await dispose(browser, clientB);
+    if (current !== ORIGINAL_LABEL) await resetNode(browser, [current]);
+  }
+});
+
+test("@t46 change survives a dropped sync connection: reconnect keeps it, reload shows it", async ({ browser }) => {
+  const clientA = await signUpAndOpenApp(browser, "reconnect-a");
+  const clientB = await signUpAndOpenApp(browser, "reconnect-b");
+  const label = t46Label("reconnect");
+  let current = ORIGINAL_LABEL;
+  try {
+    await renameNode(clientA.page, ORIGINAL_LABEL, label);
+    current = label;
+    await expect(nodeByLabel(clientB.page, label)).toBeVisible();
+
+    await clientB.closeSyncConnection();
+    await expect(clientB.page.getByTestId("sync-status")).toContainText("Reconnecting...", { timeout: 12_000 });
+    await expect(clientB.page.getByTestId("sync-status")).toContainText("Synced", { timeout: 20_000 });
+    await expect(nodeByLabel(clientB.page, label)).toBeVisible();
+
+    await reloadSynced(clientB.page);
+    await expect(nodeByLabel(clientB.page, label)).toBeVisible();
+    await reloadSynced(clientA.page);
+    await expect(nodeByLabel(clientA.page, label)).toBeVisible();
+
+    await renameNode(clientA.page, label, ORIGINAL_LABEL);
+    current = ORIGINAL_LABEL;
+  } finally {
+    await dispose(browser, clientA);
+    await dispose(browser, clientB);
+    if (current !== ORIGINAL_LABEL) await resetNode(browser, [current]);
+  }
+});
+
+test("@t46 state survives room teardown after all clients left", async ({ browser }) => {
+  const clientA = await signUpAndOpenApp(browser, "teardown-a");
+  const clientB = await signUpAndOpenApp(browser, "teardown-b");
+  const label = t46Label("teardown");
+  let current = ORIGINAL_LABEL;
+  try {
+    await renameNode(clientA.page, ORIGINAL_LABEL, label);
+    current = label;
+    await expect(nodeByLabel(clientB.page, label)).toBeVisible();
+  } finally {
+    await dispose(browser, clientA);
+    await dispose(browser, clientB);
+  }
+
+  await expectRoomsTornDown(browser);
+  expect((await syncHealth(browser)).persistenceFailures).toBe(0);
+
+  const clientC = await signUpAndOpenApp(browser, "teardown-c");
+  try {
+    await expect(nodeByLabel(clientC.page, label)).toBeVisible();
+    await renameNode(clientC.page, label, ORIGINAL_LABEL);
+    current = ORIGINAL_LABEL;
+    await reloadSynced(clientC.page);
+    await expect(nodeByLabel(clientC.page, ORIGINAL_LABEL)).toBeVisible();
+  } finally {
+    await dispose(browser, clientC);
+    if (current !== ORIGINAL_LABEL) await resetNode(browser, [current]);
+  }
+});
+
+test("@t46 change right before closing the tab is persisted", async ({ browser }) => {
+  const clientA = await signUpAndOpenApp(browser, "close-a");
+  const label = t46Label("close");
+  let current = ORIGINAL_LABEL;
+  try {
+    await renameNode(clientA.page, ORIGINAL_LABEL, label);
+    current = label;
+    // No wait for sync: the tab closes inside the persist debounce window.
+    await clientA.page.close();
+  } finally {
+    await dispose(browser, clientA);
+  }
+
+  await expectRoomsTornDown(browser);
+  expect((await syncHealth(browser)).persistenceFailures).toBe(0);
+
+  const clientD = await signUpAndOpenApp(browser, "close-d");
+  try {
+    await expect(nodeByLabel(clientD.page, label)).toBeVisible();
+    await renameNode(clientD.page, label, ORIGINAL_LABEL);
+    current = ORIGINAL_LABEL;
+    await reloadSynced(clientD.page);
+    await expect(nodeByLabel(clientD.page, ORIGINAL_LABEL)).toBeVisible();
+  } finally {
+    await dispose(browser, clientD);
+    if (current !== ORIGINAL_LABEL) await resetNode(browser, [current]);
+  }
+});

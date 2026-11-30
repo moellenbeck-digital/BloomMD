@@ -317,8 +317,15 @@ For reports, `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <
 Each task has `path`, `mapTitle`, `nodeId`, `title`, `status`, `due`, `owner`, `overdue` (due before
 today) and `context`. Tasks are nodes of `kind: task` (not done) and open `- [ ]` lines in a node's
 content (code blocks are skipped); a checkbox inherits neither due date nor owner from its node.
-`owner` is the name of the stored field `assignee`; `--owner` ignores case, and `--faellig-bis`
-includes overdue tasks. Without a match `tasks` is empty (`[]`) and the exit code is 0.
+`owner` is the name of the stored field `assignee`, and `--faellig-bis` includes overdue tasks. Without
+a match `tasks` is empty (`[]`) and the exit code is 0.
+
+`--owner` (MCP: `owner` or `assignee`) compares whole names, ignoring case. When several people share a
+task, separate the names with `+`, `,` or `&`: a task with `Ida + Tom` is found under `Ida` and under
+`Tom`, but "Tom" does not match "Tomke". The whole value exactly as stored (`Ida + Tom`) stays a valid
+filter; other combinations or another order do not match. The comma also splits "Last, First":
+`Muster, Erika` is found under `Muster`, under `Erika` and under `Muster, Erika`, not under
+`Erika Muster`. The output shows the field unchanged, and nothing changes in your maps.
 
 `--faellig-bis` (MCP: `dueBefore`) leaves out tasks without a due date. The result then names their
 number as `undatedHidden` (also `0`), counted after all other filters: `{ "tasks": [], "undatedHidden": 3 }`

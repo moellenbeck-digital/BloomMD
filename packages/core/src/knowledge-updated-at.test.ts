@@ -1,12 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyKnowledgeNodes, knowledgeNodeDetail, localIsoDay, newKnowledgeMap, outlineMarkdown, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, type KnowledgeNodeInput } from "./knowledge";
+import { applyKnowledgeNodes, KnowledgeInputError, knowledgeNodeDetail, localIsoDay, newKnowledgeMap, outlineMarkdown, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, type KnowledgeNodeInput } from "./knowledge";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { flattenHeadings, parseHeadingTree, updateHeadingMetadata } from "./obsidian-markdown";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { isUpdatedAtOnlyMetadata } from "./types";
 import { buildWorkspaceMindMap } from "./workspace-document";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
+import { yUpdateNodeMetadata } from "./yjs-operations";
 
 const OLD = "2026-01-15";
 const DAY = "2026-10-10";
@@ -164,5 +165,80 @@ describe("a stamped topic is shown like a plain one", () => {
   test("the workspace map still folds a file and its identical sole H1", () => {
     const build = (markdown: string) => [...buildWorkspaceMindMap([{ path: "Plan.md", markdown }]).nodes.values()].map((node) => node.title);
     expect(build(`# Plan ${meta(`{"kind":"topic","updatedAt":"${DAY}"}`)}\n\n## A\n`)).toEqual(build("# Plan\n\n## A\n"));
+  });
+});
+
+/** Metadata a stamp must not lose or change: unread fields, unread values and fields a plain topic may not keep. */
+const KEPT = [
+  ["a topic with citation, url, due, assignee and status", `{"kind":"topic","citation":"Protokoll","url":"https://example.org","due":"2026-12-01","assignee":"Tom","status":"open"}`],
+  ["a task with an unreadable due date and unknown fields", `{"kind":"task","status":"open","due":"01.12.2026","priority":"hoch"}`],
+  ["an unknown status with its blockedBy", `{"kind":"task","status":"waiting","blockedBy":"Freigabe"}`],
+  ["unknown fields in relations", `{"kind":"topic","relations":[{"target":"ziel01","weight":3,"updatedAt":"alt"},{"ziel":"x"}]}`],
+  ["an unknown kind", `{"kind":"milestone","at":"Q1"}`],
+  ["unusual spacing and escapes", `{ "kind": "task", "citation": "a --\\u003e b", "extra": {"updatedAt": 1, "list": [1.50, null]} }`],
+  ["an old stamp between other fields", `{"kind":"task","updatedAt":"2026-01-15","priority":1}`],
+] as const;
+const BROKEN = [`{"kind":"task",}`, `{"kind":"task","citation":"offen}`] as const;
+
+const note = (json: string) => `# Plan <!-- bloommd:id=root01 -->\r\n\r\n## Punkt <!-- bloommd:id=punkt1 --> ${meta(json)}\r\n\r\nAlt.\r\n`;
+/** The JSON with only `updatedAt` set: replaced where it is, else added at the end. */
+const stamped = (json: string) => json.includes('"updatedAt":"2026-01-15"')
+  ? json.replace('"updatedAt":"2026-01-15"', `"updatedAt":"${DAY}"`)
+  : `${json.slice(0, -1).trimEnd()},"updatedAt":"${DAY}"${json.slice(0, -1).slice(json.slice(0, -1).trimEnd().length)}}`;
+const APPEND_OR_RENAME: Array<[string, KnowledgeNodeInput[]]> = [
+  ["appending content", [{ id: "punkt1", content: "Nachtrag." }]],
+  ["renaming", [{ id: "punkt1", title: "Neuer Punkt" }]],
+  ["update_node", parseKnowledgeNodePatch({ title: "Neuer Punkt", content: "Nachtrag." }, "punkt1")],
+];
+
+describe.each(APPEND_OR_RENAME)("%s loses no metadata", (_what, inputs) => {
+  test.each(KEPT)("Markdown: %s", (_name, json) => {
+    const written = applyKnowledgeNodes(note(json), inputs, DAY).markdown;
+    expect(written.split("\r\n").find((line) => line.startsWith("## "))!.endsWith(` <!-- bloommd:id=punkt1 --> ${meta(stamped(json))}`)).toBe(true);
+  });
+
+  test.each(BROKEN)("Markdown: broken JSON %s stays untouched, without a stamp", (json) => {
+    const written = applyKnowledgeNodes(note(json), inputs, DAY).markdown;
+    expect(written).toContain(` <!-- bloommd:id=punkt1 --> ${meta(json)}\r\n`);
+    expect(written).not.toContain("updatedAt");
+    expect(written).not.toBe(note(json));
+  });
+
+  test.each(KEPT)("Yjs: %s", (_name, json) => {
+    const doc = new Y.Doc();
+    documentToYDoc(parseFile("plan.md", note(json)), doc);
+    // A live document may hold more than this version's parser reads; it must keep all of it.
+    const stored = JSON.parse(json) as Parameters<typeof yUpdateNodeMetadata>[2];
+    yUpdateNodeMetadata(doc, "punkt1", stored);
+    applyKnowledgeNodesToYDoc(doc, inputs, DAY);
+    expect(yDocToDocument(doc).nodes.get("punkt1")!.metadata).toEqual({ ...stored!, updatedAt: DAY });
+  });
+});
+
+describe("a call that changes metadata fields", () => {
+  test("leaves an unread comment alone when it asks for what is already there", () => {
+    const markdown = note(BROKEN[0]);
+    expect(applyKnowledgeNodes(markdown, [{ id: "punkt1", kind: "topic" }], DAY).markdown).toBe(markdown);
+  });
+
+  test("keeps every field the parser reads on a task", () => {
+    const written = applyKnowledgeNodes(note(`{"kind":"task","status":"open","citation":"Protokoll","url":"https://example.org"}`), [{ id: "punkt1", status: "done" }], DAY).markdown;
+    expect(parseFile("plan.md", written).nodes.get("punkt1")!.metadata).toEqual({ kind: "task", status: "done", citation: "Protokoll", url: "https://example.org", updatedAt: DAY });
+  });
+});
+
+describe("titles with a Unicode line separator", () => {
+  test.each([" ", " "])("are refused like a line break (%#)", (separator) => {
+    const title = `Zwei${separator}Zeilen`;
+    for (const call of [
+      () => applyKnowledgeNodes(base, [{ id: "aufg01", title }], DAY),
+      () => applyKnowledgeNodes(base, [{ title }], DAY),
+      () => applyKnowledgeNodesToYDoc(documentToYDoc(parseFile("plan.md", base)), [{ id: "aufg01", title }], DAY),
+      () => parseKnowledgeNodePatch({ title }, "aufg01"),
+      () => newKnowledgeMap({ title }),
+    ]) {
+      expect(call).toThrow(KnowledgeInputError);
+      expect(call).toThrow("A title must be a single line.");
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { parseFile, serializeToMarkdown, type MindMapDocument } from "@bloommd/core";
+import { localIsoDay } from "@bloommd/core/knowledge";
 
 const USER = "11111111-1111-4111-8111-111111111111";
 const MARKDOWN = [
@@ -27,6 +28,7 @@ let syncCalls: Array<{ documentId: string; input: Record<string, unknown> }> = [
 let syncFailure: SyncMutationError | null = null;
 let audits: unknown[] = [];
 let filename = "plan.md";
+let source = MARKDOWN;
 let rights: { access: "read" | "propose" | "write"; areas: Record<string, "read" | "propose" | "write"> } = { access: "write", areas: {} };
 let proposals: Array<Record<string, unknown>> = [];
 let changes: Array<Record<string, unknown>> = [];
@@ -54,7 +56,7 @@ mock.module("../../../../../../lib/mindmap-storage", () => ({
   getMindmapStorage: async () => ({
     mode,
     read: async () => ({
-      ...parseFile(filename, MARKDOWN),
+      ...parseFile(filename, source),
       storage: mode === "database"
         ? { mode: "database", documentId: "22222222-2222-4222-8222-222222222222", workspaceId: "33333333-3333-4333-8333-333333333333", version: 5, permission }
         : undefined,
@@ -96,9 +98,18 @@ describe("PATCH /api/mindmaps/:filename/nodes/:nodeId", () => {
     syncFailure = null;
     audits = [];
     filename = "plan.md";
+    source = MARKDOWN;
     rights = { access: "write", areas: {} };
     proposals = [];
     changes = [];
+  });
+
+  test.each([[{ title: "Einfälle" }], [{ content: "Nachtrag." }]])("renaming or appending in a file keeps the metadata of a topic (%o)", async (patch) => {
+    mode = "filesystem";
+    who = "session";
+    source = MARKDOWN.replace("<!-- bloommd:id=idee01 -->", '<!-- bloommd:id=idee01 --> <!-- bloommd:meta={"kind":"topic","citation":"Protokoll","url":"https://example.org","due":"2026-12-01","assignee":"Tom","status":"open"} -->');
+    expect((await call(patch, "idee01")).status).toBe(200);
+    expect(written!.nodes.get("idee01")!.metadata).toEqual({ kind: "topic", citation: "Protokoll", url: "https://example.org", due: "2026-12-01", assignee: "Tom", status: "open", updatedAt: localIsoDay() });
   });
 
   test("an agent with the right to write changes only the given fields, and the change is logged with agent and source", async () => {

@@ -31,7 +31,8 @@ const H = 712;
 /* One trunk, three stages. Thickness is maturity: shipped is heavy, the pilot lighter, exploring a tendril. */
 /* The trunk starts at the first stage: nothing runs in from outside the map. */
 const today: TriebShape = { from: [20, 322], at: [200, 322], length: 164, w: [18, 15, 12] };
-const pilot: TriebShape = { from: [362, 322], at: [436, 152], length: 232, w: [11, 7, 5] };
+/* The branch is long enough to keep its bud clear of the end of the title. */
+const pilot: TriebShape = { from: [362, 322], at: [436, 152], length: 252, w: [11, 7, 5] };
 /* Wide: the exploring branch ends in the stem of the four fields (x = 760, see `.fields`). The fields are in
    flow, so an opened one pushes the later ones down and the stem stretches with them. */
 const exploring: TriebShape = { from: [362, 322], at: [436, 466], length: 324, w: [9, 5.5, 4] };
@@ -98,7 +99,7 @@ export function VisionTrieb({ copy, roadmapHref }: { copy: VisionCopy; roadmapHr
             <Branch id="vision-pilot" shape={pilot} timing={{ delay: 400, duration: 480 }} />
             <Branch id="vision-exploring" shape={exploring} timing={{ delay: 460, duration: 440 }} />
             <Bloom at={[372, 322]} size={30} timing={{ delay: 560, duration: 460 }} />
-            <Bud at={[666, 152]} size={38} timing={{ delay: 820, duration: 420 }} />
+            <Bud at={[686, 152]} size={38} timing={{ delay: 820, duration: 420 }} />
             <line x1="0" y1="520" x2="400" y2="520" className={styles.soil} />
             {roots.map((shape, i) => <Branch key={i} id={`vision-root-${i}`} shape={shape} timing={{ delay: 300 + i * 70, duration: 420 }} />)}
           </svg>

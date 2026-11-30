@@ -220,12 +220,18 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
   const localChanged = new Set<string>();
   /** Existing nodes whose text the client changed; after the merge the room must show that text. */
   const localEdits = new Map<string, NodeText>();
+  /** Nodes the client holds unchanged against the base; after the merge the room must still show its own text (#529). */
+  const localUnchanged = new Set<string>();
   const conflicts: NodeConflict[] = [];
   if (baseDocument) {
     for (const id of localDocument.nodes.keys()) if (!baseDocument.nodes.has(id)) localChanged.add(id);
     for (const [id, base] of baseDocument.nodes) {
       const local = localDocument.nodes.get(id);
-      if (!local || (local.title === base.title && local.content === base.content)) continue;
+      if (!local) continue;
+      if (local.title === base.title && local.content === base.content) {
+        localUnchanged.add(id);
+        continue;
+      }
       localChanged.add(id);
       localEdits.set(id, nodeText(local));
       const current = serverDocument.nodes.get(id);
@@ -264,7 +270,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       // entry independently. A node the client changed and the room did not is not a conflict, so
       // the room has to show the client's text; write it if the merge did not.
       const conflictIds = new Set(conflicts.map((conflict) => conflict.nodeId));
-      const mergedNodes = localEdits.size > 0 ? yDocToDocument(server).nodes : null;
+      const mergedNodes = localEdits.size > 0 || localUnchanged.size > 0 ? yDocToDocument(server).nodes : null;
       for (const [id, edit] of localEdits) {
         if (conflictIds.has(id)) continue;
         const current = mergedNodes?.get(id);
@@ -275,6 +281,21 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           yUpdateContentDiff(server, id, current.content, edit.content);
           // The client's text replaced another one: the merged value may describe the replaced text.
           if (previous && (previous.title !== edit.title || previous.content !== edit.content)) ySetUpdatedAt(server, id, edit.updatedAt);
+        }, origin);
+      }
+      // The same hole the other way round (#529): a node the client did not change is not a conflict
+      // and not an edit, yet the client's independently built entry for it can win the CRDT merge and
+      // put the client's old text over what the room had. The client brought nothing for this node,
+      // so the room keeps its own text, with the `updatedAt` that belongs to it.
+      for (const id of localUnchanged) {
+        const current = mergedNodes?.get(id);
+        const previous = serverDocument.nodes.get(id);
+        if (!current || !previous) continue; // removed on either side: not this rule's concern
+        if (current.title === previous.title && current.content === previous.content) continue;
+        server.transact(() => {
+          if (current.title !== previous.title) yRenameNode(server, id, previous.title);
+          yUpdateContentDiff(server, id, current.content, previous.content);
+          ySetUpdatedAt(server, id, previous.metadata?.updatedAt);
         }, origin);
       }
       for (const id of localChanged) input.authors?.set(id, { device: input.device, at: input.at });

@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.18, Marketing 0.7.0-develop.18, Sync 0.7.0-develop.18, Wiki-CLI 0.7.0-develop.18] - 2026-11-30
+
 - Keine Änderungen für Anwender: Oberflächentest `@t529` für den ersten Abgleich nach Offline-Änderungen (Ticket 529).
 - No user-facing changes: UI test `@t529` for the first sync after offline edits (ticket 529).
 - Offline-Abgleich (Ticket 529): Ein Knoten, den ein Gerät offline nicht geändert hat, fiel beim ersten Abgleich mit dem Sync-Server in etwa jedem zweiten Fall ohne Hinweis auf den älteren Stand dieses Geräts zurück, wenn die andere Seite ihn inzwischen geändert hatte. Jetzt zeigt ein vom Gerät nicht geänderter Knoten nach dem Abgleich immer den Stand der anderen Seite (Titel, Inhalt, Änderungsstand `updatedAt`). Haben beide Seiten denselben Knoten geändert, entsteht wie bisher eine Konfliktkopie mit Gerätenamen.

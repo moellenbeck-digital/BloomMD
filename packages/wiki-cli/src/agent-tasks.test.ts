@@ -103,6 +103,50 @@ describe("KnowledgeService.tasks", () => {
     await expect(service.tasks({ dueBefore: "20.10.2026" })).rejects.toThrow(/YYYY-MM-DD/);
   });
 
+  test("without includeUndated, dueBefore keeps its list and counts the open tasks it hid, after the other filters", async () => {
+    const { service } = await vault();
+    const result = await service.tasks({ dueBefore: "2026-10-03", now: NOW });
+    expect(result.tasks.map((task) => task.title)).toEqual(["iPad-Test", "Referat"]);
+    // One task node and one checkbox without a due date; the ticked checkbox does not count.
+    expect(result.undatedHidden).toBe(2);
+    expect((await service.tasks({ dueBefore: "2026-10-03", owner: "max", now: NOW })).undatedHidden).toBe(1);
+    expect((await service.tasks({ dueBefore: "2026-10-03", area: "Schule", now: NOW })).undatedHidden).toBe(0);
+    expect(await service.tasks({ dueBefore: "2026-10-03", includeUndated: false, now: NOW })).toEqual(result);
+  });
+
+  test("includeUndated adds the open tasks without due at the end, checkboxes included, and drops the count", async () => {
+    const { service } = await vault();
+    const result = await service.tasks({ dueBefore: "2026-10-03", includeUndated: true, now: NOW });
+    expect(result.tasks.map((task) => task.title)).toEqual(["iPad-Test", "Referat", "Ohne Datum", "Screenshots prüfen"]);
+    expect(result).not.toHaveProperty("undatedHidden");
+    const byOwner = await service.tasks({ dueBefore: "2026-10-03", includeUndated: true, owner: "max", now: NOW });
+    expect(byOwner.tasks.map((task) => task.title)).toEqual(["iPad-Test", "Ohne Datum"]);
+  });
+
+  test("without dueBefore nothing is hidden: no count, and includeUndated changes nothing", async () => {
+    const { service } = await vault();
+    const all = await service.tasks({ now: NOW });
+    expect(all).not.toHaveProperty("undatedHidden");
+    expect(await service.tasks({ includeUndated: true, now: NOW })).toEqual(all);
+  });
+
+  test("a done task without due is neither added by includeUndated nor counted, even with includeDone", async () => {
+    const { root, service } = await vault();
+    await writeFile(join(root, "Schule", "Archiv.md"), [
+      "# Archiv <!-- bloommd:id=a1 -->",
+      "",
+      `## Abgegeben <!-- bloommd:id=a2 --> ${meta('{"kind":"task","status":"done"}')}`,
+      "",
+    ].join("\n"), "utf8");
+    const options = { area: "Schule", includeDone: true, dueBefore: "2026-10-03", now: NOW };
+    const hidden = await service.tasks(options);
+    expect(hidden.tasks.map((task) => task.title)).toEqual(["Referat"]);
+    expect(hidden.undatedHidden).toBe(0);
+    expect((await service.tasks({ ...options, includeUndated: true })).tasks).toEqual(hidden.tasks);
+    // Without dueBefore, includeDone lists it as before.
+    expect((await service.tasks({ area: "Schule", includeDone: true, now: NOW })).tasks.map((task) => task.title)).toEqual(["Referat", "Abgegeben"]);
+  });
+
   test("done task nodes only with includeDone, and they are not overdue; the area still narrows", async () => {
     const { service } = await vault();
     const withDone = (await service.tasks({ includeDone: true, now: NOW })).tasks;
@@ -138,6 +182,19 @@ describe("bloommd-wiki agent tasks", () => {
     expect((JSON.parse(out) as { tasks: Array<{ title: string; owner: string }> }).tasks.map((task) => [task.title, task.owner])).toEqual([["iPad-Test", "Max"]]);
   });
 
+  test("--auch-ohne-frist adds the tasks without due; without it undatedHidden names their number", async () => {
+    const { root } = await vault();
+    const hidden = JSON.parse((await cli(["tasks", root, "--faellig-bis", "2026-10-05"])).out) as { tasks: Array<{ title: string }>; undatedHidden: number };
+    expect(hidden.tasks.map((task) => task.title)).toEqual(["iPad-Test", "Referat"]);
+    expect(hidden.undatedHidden).toBe(2);
+    // The switch takes no value, so a folder may follow it.
+    const { code, out } = await cli(["tasks", "--faellig-bis", "2026-10-05", "--auch-ohne-frist", root]);
+    expect(code).toBe(0);
+    const shown = JSON.parse(out) as { tasks: Array<{ title: string }> };
+    expect(shown.tasks.map((task) => task.title)).toEqual(["iPad-Test", "Referat", "Ohne Datum", "Screenshots prüfen"]);
+    expect(shown).not.toHaveProperty("undatedHidden");
+  });
+
   test("no hits is { \"tasks\": [] } with exit 0", async () => {
     const { root } = await vault();
     const { code, out } = await cli(["tasks", root, "--owner", "Niemand"]);
@@ -160,6 +217,7 @@ describe("bloommd-wiki agent tasks", () => {
   test("the command is part of AGENT_USAGE", () => {
     expect(AGENT_USAGE).toContain("agent tasks");
     expect(AGENT_USAGE).toContain("--faellig-bis");
+    expect(AGENT_USAGE).toContain("--auch-ohne-frist");
   });
 });
 
@@ -168,7 +226,8 @@ describe("bloommd_tasks and the owner alias over MCP", () => {
     const { service } = await vault();
     const tool = knowledgeServerOptions({ vault: service }, "test").tools.find((entry) => entry.name === "bloommd_tasks")!;
     const properties = Object.keys((tool.inputSchema as { properties: Record<string, unknown> }).properties);
-    expect(properties).toEqual(expect.arrayContaining(["area", "includeDone", "owner", "assignee", "dueBefore"]));
+    expect(properties).toEqual(expect.arrayContaining(["area", "includeDone", "owner", "assignee", "dueBefore", "includeUndated"]));
+    expect(tool.description).toContain("undatedHidden");
     expect(tool.description).toContain("owner");
     expect(tool.description).toContain("overdue");
     expect(tool.description).toContain("[ ]");
@@ -182,6 +241,17 @@ describe("bloommd_tasks and the owner alias over MCP", () => {
     expect(await call("bloommd_tasks", { assignee: "LEA" })).toEqual(result);
     await expect(call("bloommd_tasks", { owner: "Lea", assignee: "Max" })).rejects.toThrow(/alias of assignee/);
     await expect(call("bloommd_tasks", { owner: 5 })).rejects.toThrow(/owner/);
+  });
+
+  test("includeUndated reaches the service; without it the result carries undatedHidden", async () => {
+    const { service } = await vault();
+    const call = knowledgeServerOptions({ vault: service }, "test").call;
+    const hidden = await call("bloommd_tasks", { assignee: "max", dueBefore: "2026-10-05" }) as { tasks: Array<{ title: string }>; undatedHidden: number };
+    expect(hidden.tasks.map((task) => task.title)).toEqual(["iPad-Test"]);
+    expect(hidden.undatedHidden).toBe(1);
+    const shown = await call("bloommd_tasks", { assignee: "max", dueBefore: "2026-10-05", includeUndated: true }) as { tasks: Array<{ title: string }> };
+    expect(shown.tasks.map((task) => task.title)).toEqual(["iPad-Test", "Ohne Datum"]);
+    expect(shown).not.toHaveProperty("undatedHidden");
   });
 
   test("bloommd_create_map, bloommd_update_map and bloommd_update_node take owner and store assignee", async () => {

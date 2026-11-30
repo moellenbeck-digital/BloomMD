@@ -133,7 +133,7 @@ All four work for `target` `vault` and `cloud` and never change anything.
   state counts as `proposed`. "What is still open, and where does it come from?" is one call:
   `{ "decision": "proposed" }`.
 - `bloommd_tasks` also names `citation` per task if the node has one. A checkbox does not inherit it.
-  Filters and fields are described under [Routines](#routines).
+  Filters and fields are described in the section "Routines".
 - Both tools refuse an unknown parameter (such as `state`, `limit` or `reason`), a wrong type (such as
   `includeDone: "true"`) and an invalid value for `decision` or `target` with an error instead of skipping
   it. The error for an unknown parameter names the allowed ones. The other tools and the CLI commands

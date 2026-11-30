@@ -133,7 +133,7 @@ Alle vier gelten für `target` `vault` und `cloud` und ändern nie etwas.
   Entscheidung ohne gespeicherten Zustand zählt als `proposed`. „Was ist offen, und woher stammt es?“
   beantwortet `{ "decision": "proposed" }` in einem Aufruf.
 - `bloommd_tasks` nennt je Aufgabe ebenfalls `citation`, wenn der Knoten eine hat. Eine Checkbox erbt sie
-  nicht. Filter und Felder stehen unter [Routinen](#routinen).
+  nicht. Filter und Felder stehen im Abschnitt „Routinen“.
 - Beide Werkzeuge lehnen einen unbekannten Parameter (etwa `state`, `limit` oder `reason`), einen falschen
   Typ (etwa `includeDone: "true"`) und einen ungültigen Wert für `decision` oder `target` mit einem Fehler
   ab, statt ihn zu übergehen. Die Fehlermeldung zu einem unbekannten Parameter nennt die erlaubten. Die

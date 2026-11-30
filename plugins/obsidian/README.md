@@ -105,7 +105,7 @@ BRAT keeps the plugin updated as beta releases are tagged.
 
 ### Manual
 
-1. Download `manifest.json`, `main.js`, `shared-runtime.js`, `styles.css`, and `icon.png` from the [latest release](https://github.com/moellenbeck-digital/bloommd-obsidian/releases/latest).
+1. Download `manifest.json`, `main.js`, and `styles.css` from the [latest release](https://github.com/moellenbeck-digital/bloommd-obsidian/releases/latest).
 2. Copy them into `<vault>/.obsidian/plugins/bloommd/`.
 3. Enable Community Plugins, then enable BloomMD.
 

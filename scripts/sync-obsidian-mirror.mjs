@@ -148,7 +148,7 @@ async function buildSharedRuntime() {
     sourcemap: "none",
     write: false,
     // Obsidian's final esbuild pass owns the shared Yjs dependency. Leaving it external
-    // here prevents a second Yjs constructor inside `shared-runtime.js`.
+    // here prevents a second Yjs constructor inside the final `main.js`.
     external: ["yjs"],
   });
   if (!result.success) {

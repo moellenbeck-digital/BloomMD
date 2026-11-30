@@ -84,17 +84,11 @@ const NOTE_RETARGET_DELAY_MS = 300;
 
 type SharedDocumentRuntime = typeof import("./shared-runtime");
 
-/**
- * Collaboration is an opt-in feature. The runtime is a second CommonJS artifact so opening a
- * purely local vault note never has to parse Yjs and the sync protocol.
- */
-/**
- * Obsidian mobile cannot load a second plugin script, so shared mode is desktop-only for now; local
- * editing, handwriting and maps work everywhere.
- */
+/** Shared mode remains desktop-only until its mobile lifecycle has its own device validation. */
 const SHARED_MODE_UNAVAILABLE = "BloomMD: Shared mode is not available in Obsidian mobile yet. Your note stays fully editable on this device.";
 
 function loadSharedDocumentRuntime(): Promise<SharedDocumentRuntime> {
+  // esbuild embeds this lazy initializer in main.js; Obsidian never downloads extra JS assets.
   return import("./shared-runtime");
 }
 

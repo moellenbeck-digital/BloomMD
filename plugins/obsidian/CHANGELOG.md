@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.1
+
+### Community-Installation / Community installation
+
+- Die optionale Zusammenarbeit ist vollständig in `main.js` enthalten. Nach einer Installation über Obsidian fehlt keine zusätzliche Laufzeitdatei mehr.
+- Die Veröffentlichung enthält ausschließlich die drei von Obsidian unterstützten Dateien. Die blockierenden Review-Fehler zu unbegründeten Lint-Ausnahmen sind behoben.
+- Optional collaboration is bundled into `main.js`; Community installations no longer depend on an extra JavaScript file that Obsidian does not download.
+- Release assets match the three files supported by Obsidian. Unexplained lint directives reported as review errors are corrected.
+- Build and release checks now reject unsupported external runtime modules and extra release assets. Test-only DOM setup lives with the other test scripts; canvas fallback elements and animation scheduling use Obsidian-compatible APIs.
+
 ## 0.8.0
 
 ### Navigation / Navigation

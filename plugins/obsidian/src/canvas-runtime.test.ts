@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { act } from "preact/test-utils";
 import { createCanvasMount, renderMountFailure, type CanvasHeading, type CanvasMount, type CanvasProps } from "./canvas";
 import { ensureHeadingIds, parseHeadingTree, type MarkdownHeadingNode } from "./markdown-document";
-import { installCanvasDom, resizePane, resetPane, setPane } from "./canvas-test-env";
+import { installCanvasDom, resizePane, resetPane, setPane } from "../scripts/canvas-test-env";
 
 /**
  * Renders the real canvas (React Flow, error boundary) the way the Obsidian view mounts it, in

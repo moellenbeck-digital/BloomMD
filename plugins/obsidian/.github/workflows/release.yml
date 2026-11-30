@@ -38,15 +38,11 @@ jobs:
           subject-path: |
             manifest.json
             main.js
-            shared-runtime.js
             styles.css
-            LICENSE
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           files: |
             manifest.json
             main.js
-            shared-runtime.js
             styles.css
-            LICENSE
           body_path: CHANGELOG.md

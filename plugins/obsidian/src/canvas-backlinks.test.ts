@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { act } from "preact/test-utils";
 import { createCanvasMount, type CanvasHeading, type CanvasMount, type CanvasProps, type PersistedCanvasLayout } from "./canvas";
 import type { BacklinkResolver } from "./concept-map";
-import { installCanvasDom, resetPane } from "./canvas-test-env";
+import { installCanvasDom, resetPane } from "../scripts/canvas-test-env";
 
 /**
  * Backlink edges are a display mode: switching it on and off draws and removes edges and

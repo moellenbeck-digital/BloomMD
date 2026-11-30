@@ -1,6 +1,6 @@
 # Obsidian Release Process
 
-Obsidian expects `manifest.json`, `README.md`, the license, and the optional `icon.png` at the root of a public plugin repository. Release tags must exactly match the version, without a `v` prefix. GitHub releases attach the plugin runtime files: `manifest.json`, `main.js`, `shared-runtime.js`, and `styles.css`, plus `LICENSE` (MIT); `icon.png` stays at the repository root for directory branding.
+Obsidian expects `manifest.json`, `README.md`, the license, and the optional `icon.png` at the root of a public plugin repository. Release tags must exactly match the version, without a `v` prefix. GitHub releases attach the plugin runtime files: exactly `manifest.json`, `main.js`, and `styles.css`; the MIT license stays in the source repository and `icon.png` stays at the repository root for directory branding.
 
 ## Repository topology
 
@@ -19,7 +19,7 @@ mirror sync, these generated files are created from the canonical Core sources:
   exact static public release snapshot.
 
 The public package removes the monorepo-only `@bloommd/core: workspace:*` dependency. It must never
-be edited by hand. `bun.lock`, `main.js`, `shared-runtime.js`, `styles.css`, and `release/<version>/` in the public
+be edited by hand. `bun.lock`, `main.js`, `styles.css`, and `release/<version>/` in the public
 checkout are release/build artifacts; the root `bun.lock` remains authoritative for monorepo work.
 The nested plugin lockfile and generated bundles are intentionally not tracked in the monorepo.
 
@@ -72,8 +72,8 @@ not part of the development workflow and is detected by the next mirror check.
   renderer.
 - The public package has no `@bloommd/core: workspace:*` dependency. Its generated files are the
   exact Core snapshot recorded by `MIRROR.json`.
-- The plugin remains desktop-only and keeps its Obsidian-specific Vault/View/settings boundary;
-  mobile support and platform-specific behavior are not inferred from the shared Core.
+- The plugin keeps its Obsidian-specific Vault/View/settings boundary. Mobile support requires
+  the exact-version touch/device matrix; collaboration remains desktop-only.
 
 ## Release checklist
 
@@ -84,7 +84,7 @@ not part of the development workflow and is detected by the next mirror check.
 5. Run `bun install --frozen-lockfile`, `bun run typecheck`, `bun run test`, and `bun run release:package` in the public checkout.
 6. Run the clean-vault smoke test and test the generated files from `release/<version>/` in a desktop Obsidian installation.
 7. Push the dedicated repository and create an exact version tag such as `0.5.0`.
-8. Verify the GitHub release contains `manifest.json`, `main.js`, `shared-runtime.js`, and `styles.css`, and verify `icon.png` remains at the repository root.
+8. Verify the GitHub release contains `manifest.json`, `main.js`, and `styles.css`, and verify `icon.png` remains at the repository root.
 9. Verify `package.json` and the release snapshot identify the MIT license.
 10. After beta sign-off, submit the public repository through the official `obsidian-releases` process.
 
@@ -92,7 +92,7 @@ not part of the development workflow and is detected by the next mirror check.
 
 - Version is synchronized across `manifest.json`, `package.json`, `versions.json`, and `CHANGELOG.md`.
 - The release workflow runs audit, typecheck, tests, build, and the release contract before publishing assets.
-- The clean-vault preparation script installs the generated `manifest.json`, `main.js`, `shared-runtime.js`, and `styles.css` without copying private vault data.
+- The clean-vault preparation script installs the generated `manifest.json`, `main.js`, and `styles.css` without copying private vault data.
 - BRAT installation remains a manual verification step because it requires the Obsidian desktop application.
 
 ## 0.5.1 patch evidence
@@ -195,3 +195,21 @@ Creating the public repository, publishing the release, and submitting it to Obs
 - Tests explicitly keep those two IDs different for both the new-share and existing-binding flows.
 - The standalone mirror runs its shared-document tests with a small DOM preloader, matching the browser runtime it packages.
 - The exact `0.5.12` tag must be used; earlier release tags remain immutable.
+
+## 0.8.1 Community installation repair
+
+- `main.js` contains the optional collaboration runtime. Initialization remains lazy, but there
+  is no external runtime file: Community installs download only the three supported assets.
+- The 850 KiB budget now measures the complete plugin instead of a main entrypoint excluding
+  the separately required runtime (canonical build: 821.8 KiB; standalone mirror: 828.8 KiB).
+- `bundle-size.test.ts` rejects extra JavaScript outputs and external modules not supplied by
+  Obsidian. `release.mjs` verifies supported assets and explained ESLint directives.
+- All four blocking directive comments shown in the 0.8.0 Community review have explanations.
+  Canvas fallback elements use `createEl`; animation calls use `window`; the test DOM helper
+  is under `scripts/` with the existing test preloads.
+- Canonical typecheck, 386 plugin tests, 30 affected Core tests and 59 native/touch smoke steps
+  passed in the canonical source and generated mirror. On 2026-11-30 the owner confirmed the
+  exact-version physical iPad test and authorized publication; see `MOBILE-MATRIX.md` for
+  the tested asset hashes. A fresh independent Community scan is still pending.
+- Vault enumeration (note search/template lookup) and local storage (drawing toolbar placement)
+  remain informational review recommendations; this patch does not remove these features.

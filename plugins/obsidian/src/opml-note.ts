@@ -39,7 +39,7 @@ export function planOpmlNote(input: { folder: string; fileName: string; xml: str
   const imported = importOpml(input.xml);
   const fromFile = input.fileName.replace(/^.*[\\/]/, "").replace(/\.(opml|xml)$/i, "").trim();
   let name = fromFile || imported.title;
-  // eslint-disable-next-line no-control-regex
+  // eslint-disable-next-line no-control-regex -- Reject control characters in file paths before accessing the vault.
   const unsafe = /[\\/:*?"<>|#^[\]\u0000-\u001f]/g;
   name = name.replace(unsafe, "-").replace(/^\.+/, "").trim();
   if (noteNameProblem(name)) name = "Imported OPML";

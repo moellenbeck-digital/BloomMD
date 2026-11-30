@@ -61,7 +61,8 @@ apps (cloud) right away and are meant to be read, presented and explained by peo
 - How current is this? → `bloommd_get_map` / `bloommd_get_node` give `updatedAt` per node when known: the day
   an agent write last changed it (never set it yourself). People's edits do not set it, so it is a lower bound;
   a missing value means unknown, not fresh. Across maps → `bloommd_stale {nodesOlderThanDays}` or
-  `{nodesUpdatedBefore}` (optionally `area`, `tag`, `scope`): report `nodes`, say how many are of unknown age
+  `{nodesUpdatedBefore}` (optionally `area`, `tag`, `scope`; like `bloommd_tasks` it refuses unknown parameters
+  such as `olderThanDays`): report `nodes`, say how many are of unknown age
   (`nodesWithoutUpdatedAt`) and whether the list is `truncated`; never call an empty list "all current". Check
   the source before changing an old node.
 - Before a meeting → `bloommd_search` + `bloommd_get_map` for the topic; summarise open tasks,

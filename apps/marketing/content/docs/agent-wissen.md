@@ -136,8 +136,9 @@ Alle vier gelten für `target` `vault` und `cloud` und ändern nie etwas.
   nicht. Filter und Felder stehen im Abschnitt „Routinen“.
 - Beide Werkzeuge lehnen einen unbekannten Parameter (etwa `state`, `limit` oder `reason`), einen falschen
   Typ (etwa `includeDone: "true"`) und einen ungültigen Wert für `decision` oder `target` mit einem Fehler
-  ab, statt ihn zu übergehen. Die Fehlermeldung zu einem unbekannten Parameter nennt die erlaubten. Die
-  übrigen Werkzeuge und die Befehle der CLI verhalten sich wie bisher.
+  ab, statt ihn zu übergehen. Die Fehlermeldung zu einem unbekannten Parameter nennt die erlaubten.
+  Genauso streng prüft `bloommd_stale` (siehe „Änderungsstand je Knoten“). Die übrigen Werkzeuge und die
+  Befehle der CLI verhalten sich wie bisher.
 
 ### Blockierte Aufgaben
 
@@ -190,6 +191,12 @@ Servers).
 - Bei einem Vorschlag ist es der Tag des Vorschlags, auch wenn die Freigabe später kommt.
   `bloommd_undo` stellt den alten Stand samt altem Wert wieder her. Reine Frontmatter-Änderungen (etwa
   `verified`) setzen nichts.
+- Beim Setzen kommt nur `updatedAt` im Metadatum-Kommentar der Überschrift dazu; alles andere darin bleibt,
+  auch Felder, die diese Version nicht liest. Ist der Kommentar kein gültiges JSON, bleibt er unangetastet
+  und der Knoten bekommt keinen Wert. Ändert ein Aufruf Metadatenfelder, wird das Metadatum wie bisher neu
+  geschrieben.
+- Bei einem Offline-Konflikt wandert der Wert mit dem Text: Die Konfliktkopie bekommt den Wert ihres Texts,
+  der Knoten den des Texts, den er zeigt, oder keinen. Das gilt auch beim Übernehmen der Kopie.
 - Den Wert kann niemand vorgeben: `updatedAt` als Eingabe ist ein unbekanntes Feld und wird abgelehnt.
 - **Änderungen von Menschen setzen ihn nicht**, ebenso wenig Werkzeuge, die ganze Dateien schreiben. Der
   Wert ist deshalb nur eine Untergrenze: Der Knoten kann neuer sein als angegeben, wird aber nie frischer
@@ -217,13 +224,17 @@ Die Antwort enthält zusätzlich zu `stale`:
 
 Eine leere Liste `nodes` heißt also nicht „alles aktuell“. `NO_REPLY` kommt mit diesen Filtern nur, wenn keine
 Map abläuft, kein Knoten alt ist, keiner ohne Stand ist und jede Map gelesen wurde. `area`, `tag` und `scope`
-gelten auch für die Knoten. Ohne die beiden Parameter verhält sich `bloommd_stale` wie bisher. Falsche Typen,
-ein ungültiges Datum, beide Filter zugleich oder ein verschriebener `node…`-Parameter werden abgelehnt. Die
-CLI (`agent stale`) hat diesen Filter nicht.
+gelten auch für die Knoten. Ohne die beiden Parameter liefert `bloommd_stale` dasselbe wie bisher. Jeder
+unbekannte Parameter (etwa `olderThanDays` oder `limit`; die Fehlermeldung nennt die erlaubten), ein falscher
+Typ (etwa `days: "14"`), ein negatives `days`, ein ungültiges Datum und beide Filter zugleich werden mit einem
+Fehler abgelehnt, statt übergangen zu werden. Die CLI (`agent stale`) hat diesen Filter nicht.
 
-**Ältere Versionen** kennen `updatedAt` nicht. Sie lesen die Map wie bisher, verlieren den Wert aber, sobald
-sie das Metadatum des Knotens oder die ganze Map neu schreiben; danach ist der Stand unbekannt, nie falsch.
-Ein älterer Sync-Server entfernt ihn beim Speichern und setzt ihn nicht.
+**Ältere Versionen** kennen `updatedAt` nicht. Sie zeigen den Inhalt der Map, behandeln aber auch ein Metadatum,
+das nur den Wert trägt, als Metadatum. Bei einer vom Agenten neu angelegten Map trägt die Wurzel eines: Die
+ältere Workspace-Map und die ältere Ordner-Vorschau fassen Datei und gleichnamige Überschrift dann nicht
+zusammen und zeigen die Wurzel doppelt. Den Wert verlieren ältere Versionen, sobald sie das Metadatum des
+Knotens oder die ganze Map neu schreiben; danach ist der Stand unbekannt, nie falsch. Ein älterer Sync-Server
+entfernt ihn beim Speichern und setzt ihn nicht.
 
 ## Benutzen
 

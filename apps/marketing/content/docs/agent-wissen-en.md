@@ -136,8 +136,8 @@ All four work for `target` `vault` and `cloud` and never change anything.
   Filters and fields are described in the section "Routines".
 - Both tools refuse an unknown parameter (such as `state`, `limit` or `reason`), a wrong type (such as
   `includeDone: "true"`) and an invalid value for `decision` or `target` with an error instead of skipping
-  it. The error for an unknown parameter names the allowed ones. The other tools and the CLI commands
-  behave as before.
+  it. The error for an unknown parameter names the allowed ones. `bloommd_stale` checks just as strictly
+  (see "Last change per node"). The other tools and the CLI commands behave as before.
 
 ### Blocked tasks
 
@@ -186,6 +186,11 @@ calendar day (`YYYY-MM-DD`, the local day of the writing machine or server) in t
   for byte as it is.
 - For a proposal it is the day of the proposal, even if the approval comes later. `bloommd_undo` restores the
   old state including the old value. Changes to the frontmatter only (such as `verified`) set nothing.
+- Setting it only adds `updatedAt` to the heading's metadata comment; everything else in there stays, also
+  fields this version does not read. A comment that is not valid JSON stays untouched and the node gets no
+  value. A call that changes metadata fields writes the metadata anew, as before.
+- In an offline conflict the value travels with the text: the conflict copy gets the value of its text, the
+  node that of the text it shows, or none. The same applies when the copy is adopted.
 - Nobody can supply the value: `updatedAt` as input is an unknown field and is refused.
 - **Edits by people do not set it**, and neither do tools that write whole files. The value is therefore only
   a lower bound: the node may be newer than stated, but is never shown as fresher than it is. The web,
@@ -213,13 +218,16 @@ In addition to `stale` the result has:
 
 So an empty `nodes` list does not mean that everything is current. With these filters the answer is `NO_REPLY`
 only when no map expires, no node is old, none is of unknown age and every map was read. `area`, `tag` and
-`scope` apply to the nodes too. Without the two parameters `bloommd_stale` behaves as before. Wrong types, an
-invalid date, both filters at once or a misspelled `node…` parameter are refused. The CLI (`agent stale`) does
-not have this filter.
+`scope` apply to the nodes too. Without the two parameters `bloommd_stale` returns the same as before. Any
+unknown parameter (such as `olderThanDays` or `limit`; the error names the allowed ones), a wrong type (such as
+`days: "14"`), a negative `days`, an invalid date and both filters at once are refused with an error instead of
+being skipped. The CLI (`agent stale`) does not have this filter.
 
-**Older versions** do not know `updatedAt`. They read the map as before but lose the value as soon as they
-rewrite the node's metadata or the whole map; the age is then unknown, never wrong. An older sync server
-removes it when saving and does not set it.
+**Older versions** do not know `updatedAt`. They show the content of the map, but treat metadata that only
+carries the value as metadata too. A map newly created by an agent has such metadata on its root: the older
+workspace map and the older folder preview then do not fold the file and its identically named heading and show
+the root twice. Older versions lose the value as soon as they rewrite the node's metadata or the whole map; the
+age is then unknown, never wrong. An older sync server removes it when saving and does not set it.
 
 ## Use
 

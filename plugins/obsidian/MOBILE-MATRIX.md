@@ -80,12 +80,22 @@ Tested package SHA-256:
 
 Verified plugin version: 0.8.0
 
-## 0.8.1 Community packaging candidate
+## 0.8.1 Community packaging
 
 On 2026-11-29, the canonical 0.8.1 candidate passed all 59 automated clean-vault steps in real
 Obsidian, including mobile emulation, search, touch and Pencil input. The clean vault installs
 only `manifest.json`, `main.js` and `styles.css`, matching Community installation.
 
-The real-iPad matrix for 0.8.1 is pending. The owner's completed 0.8.0 matrix is historical
-evidence, not a claim that the new artifact has been tested. Do not add a verified-version
-line or publish mobile support until the exact 0.8.1 device test passes.
+On 2026-11-30 the owner confirmed the iPad test for the supplied
+`BloomMD-iPad-Test-0.8.1.zip` and explicitly authorized publication. This is the owner's
+reported device-test result; the exact iPadOS version and Pencil model were not provided.
+The standalone mirror also passed all 59 native/mobile-emulation steps. Its three installed
+assets were compared byte-for-byte with the test package, generated from source 1cb2d39a.
+Subsequent release changes only record this confirmation and do not change runtime assets.
+
+Tested package SHA-256:
+- main.js: a10a64eef79a1dd17b3d1a918c9cc6b2bc90ce5aedc9fea8e840c60eb75391fc
+- manifest.json: cfd091c54e82c576829404b8040264b5d89d8260dc292be22b6469f16ceac9f2
+- styles.css: fc7669bff60fd03fc290ca797d831b329e6960df6628d8731b8506ec4aaf7974
+
+Verified plugin version: 0.8.1

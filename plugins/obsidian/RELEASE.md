@@ -72,8 +72,8 @@ not part of the development workflow and is detected by the next mirror check.
   renderer.
 - The public package has no `@bloommd/core: workspace:*` dependency. Its generated files are the
   exact Core snapshot recorded by `MIRROR.json`.
-- The plugin remains desktop-only and keeps its Obsidian-specific Vault/View/settings boundary;
-  mobile support and platform-specific behavior are not inferred from the shared Core.
+- The plugin keeps its Obsidian-specific Vault/View/settings boundary. Mobile support requires
+  the exact-version touch/device matrix; collaboration remains desktop-only.
 
 ## Release checklist
 
@@ -196,7 +196,7 @@ Creating the public repository, publishing the release, and submitting it to Obs
 - The standalone mirror runs its shared-document tests with a small DOM preloader, matching the browser runtime it packages.
 - The exact `0.5.12` tag must be used; earlier release tags remain immutable.
 
-## 0.8.1 Community installation repair (candidate)
+## 0.8.1 Community installation repair
 
 - `main.js` contains the optional collaboration runtime. Initialization remains lazy, but there
   is no external runtime file: Community installs download only the three supported assets.
@@ -208,6 +208,8 @@ Creating the public repository, publishing the release, and submitting it to Obs
   Canvas fallback elements use `createEl`; animation calls use `window`; the test DOM helper
   is under `scripts/` with the existing test preloads.
 - Canonical typecheck, 386 plugin tests, 30 affected Core tests and 59 native/touch smoke steps
-  passed. The exact-version physical iPad test and a fresh Community scan are still pending.
+  passed in the canonical source and generated mirror. On 2026-11-30 the owner confirmed the
+  exact-version physical iPad test and authorized publication; see `MOBILE-MATRIX.md` for
+  the tested asset hashes. A fresh independent Community scan is still pending.
 - Vault enumeration (note search/template lookup) and local storage (drawing toolbar placement)
   remain informational review recommendations; this patch does not remove these features.

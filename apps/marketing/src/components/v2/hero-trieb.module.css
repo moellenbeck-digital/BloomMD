@@ -109,8 +109,9 @@
   /* The heading of the next section stays inside a 900 px high first screen. */
   .hero.hero { padding-block: var(--bmd-space-3) var(--bmd-space-2); }
   /* The headline takes its own width, the actions get the rest: both buttons stay on one line. */
-  .intro { grid-template-columns: max-content minmax(0, 1fr); gap: var(--bmd-space-6); align-items: end; }
-  .aside { justify-self: end; width: 100%; max-width: 31rem; }
+  .intro { grid-template-columns: max-content minmax(0, 1fr); gap: var(--bmd-space-6); align-items: start; }
+  /* The lede column starts level with the H1: below the kicker line and its gap. */
+  .aside { justify-self: end; width: 100%; max-width: 31rem; padding-top: calc(var(--bmd-size-lede) * var(--bmd-leading-text) + var(--bmd-space-2)); }
   /* The headline reads like its Markdown source: a hanging "#". */
   .headline::before {
     content: "#" / "";

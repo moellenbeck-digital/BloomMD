@@ -325,11 +325,14 @@ function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeIn
 }
 
 /** Query tools that refuse what their inputSchema does not allow: an ignored filter makes the result look filtered. */
-const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions"]);
+const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions", "bloommd_stale"]);
 
-/** Checks names, types (string, boolean, array of enum values) and enums of the arguments against the tool's inputSchema. */
+/**
+ * Checks names, types (string, boolean, integer, array of enum values), enums and integer minimums of
+ * the arguments against the tool's inputSchema.
+ */
 function checkArguments(name: string, args: Record<string, unknown>): void {
-  const { properties } = KNOWLEDGE_TOOLS.find((tool) => tool.name === name)!.inputSchema as { properties: Record<string, { type: string; enum?: string[]; items?: { enum: string[] } }> };
+  const { properties } = KNOWLEDGE_TOOLS.find((tool) => tool.name === name)!.inputSchema as { properties: Record<string, { type: string; enum?: string[]; items?: { enum: string[] }; minimum?: number }> };
   for (const [key, value] of Object.entries(args)) {
     const property = Object.hasOwn(properties, key) ? properties[key] : undefined;
     if (!property) throw new Error(`Unknown parameter "${key}" for ${name}. Allowed: ${Object.keys(properties).join(", ")}.`);
@@ -339,6 +342,11 @@ function checkArguments(name: string, args: Record<string, unknown>): void {
       if (!Array.isArray(value) || value.length === 0 || value.some((item) => !allowed.includes(item as string))) {
         throw new Error(`"${key}" must be a non-empty array of ${allowed.join(", ")}.`);
       }
+      continue;
+    }
+    if (property.type === "integer") {
+      const minimum = property.minimum ?? Number.NEGATIVE_INFINITY;
+      if (!Number.isInteger(value) || (value as number) < minimum) throw new Error(`"${key}" must be an integer of at least ${minimum}.`);
       continue;
     }
     if (typeof value !== property.type) throw new Error(`"${key}" must be a ${property.type}.`);
@@ -372,15 +380,12 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           includeStale: args.includeStale === true,
         });
         case "bloommd_stale": {
-          // A misspelled node filter must not read as "everything is current".
-          const misspelled = Object.keys(args).find((key) => /^node/i.test(key) && key !== "nodesUpdatedBefore" && key !== "nodesOlderThanDays");
-          if (misspelled) throw new Error(`Unknown parameter "${misspelled}" for bloommd_stale. Node filters: nodesUpdatedBefore, nodesOlderThanDays.`);
           const result = await service.stale({
             area: string(args, "area"),
             tag: string(args, "tag"),
             scope: string(args, "scope"),
-            days: typeof args.days === "number" && Number.isInteger(args.days) && args.days >= 0 ? args.days : undefined,
-            // Unchecked on purpose: the service refuses wrong types and values.
+            days: args.days as number | undefined,
+            // The service also checks the date and the range.
             nodesUpdatedBefore: args.nodesUpdatedBefore as string | undefined,
             nodesOlderThanDays: args.nodesOlderThanDays as number | undefined,
           });

@@ -190,16 +190,48 @@ describe("bloommd_stale with a node filter", () => {
   test.each<[Record<string, unknown>, RegExp]>([
     [{ nodesUpdatedBefore: "2026-02-30" }, /real date/],
     [{ nodesUpdatedBefore: "gestern" }, /real date/],
-    [{ nodesUpdatedBefore: 20260101 }, /real date/],
-    [{ nodesUpdatedBefore: null }, /real date/],
+    [{ nodesUpdatedBefore: 20260101 }, /"nodesUpdatedBefore" must be a string/],
+    [{ nodesUpdatedBefore: null }, /"nodesUpdatedBefore" must be a string/],
     [{ nodesOlderThanDays: "30" }, /integer/],
     [{ nodesOlderThanDays: -1 }, /integer/],
     [{ nodesOlderThanDays: 1.5 }, /integer/],
     [{ nodesOlderThanDays: 4000 }, /integer/],
     [{ nodesOlderThanDays: 1, nodesUpdatedBefore: "2026-01-01" }, /not both/],
     [{ nodeOlderThanDays: 30 }, /Unknown parameter/],
+    [{ olderThanDays: 30 }, /Unknown parameter "olderThanDays" for bloommd_stale\. Allowed: .*nodesOlderThanDays.*target/],
+    [{ updatedBefore: "2026-01-01" }, /Unknown parameter "updatedBefore"/],
+    [{ limit: 5 }, /Unknown parameter "limit"/],
+    [{ nodesOlderThanDays: null }, /integer/],
+    [{ days: "14" }, /"days" must be an integer/],
+    [{ days: -1 }, /"days" must be an integer of at least 0/],
+    [{ days: 1.5 }, /"days" must be an integer/],
+    [{ area: 1 }, /"area" must be a string/],
+    [{ target: "elsewhere" }, /"target" must be one of/],
   ])("refuses %j", async (args, message) => {
     const { options } = await vault();
     await expect(Promise.resolve().then(() => options.call("bloommd_stale", args))).rejects.toThrow(message);
+  });
+});
+
+describe("bloommd_stale arguments", () => {
+  test("every parameter of the schema is still accepted, target included", async () => {
+    const { options } = await vault();
+    const answer = await options.call("bloommd_stale", { area: "Arbeit", tag: "release", scope: "coder", days: 3650, nodesOlderThanDays: 0, target: "vault" });
+    expect(answer).toHaveProperty("nodes");
+    expect(await options.call("bloommd_stale", { days: 100000, target: "vault" })).toBeInstanceOf(McpTextResult);
+  });
+});
+
+describe("appending or renaming through the tools keeps unread metadata", () => {
+  const json = `{"kind":"topic","citation":"Protokoll","url":"https://example.org","priority":"hoch"}`;
+  const map = `# Plan <!-- bloommd:id=r1 -->\n\n## Punkt <!-- bloommd:id=a1 --> ${meta(json)}\n`;
+
+  test.each([
+    ["bloommd_update_map", { path: "Arbeit/Plan.md", nodes: [{ id: "a1", content: "Nachtrag." }] }],
+    ["bloommd_update_node", { path: "Arbeit/Plan.md", nodeId: "a1", title: "Neuer Punkt" }],
+  ])("%s", async (tool, args) => {
+    const { options, read } = await vault({ "Arbeit/Plan.md": map });
+    await options.call(tool, args);
+    expect(await read("Arbeit/Plan.md")).toContain(meta(`${json.slice(0, -1)},"updatedAt":"${localIsoDay()}"}`));
   });
 });

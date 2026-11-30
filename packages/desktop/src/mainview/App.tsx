@@ -502,6 +502,7 @@ export function App() {
       currentFileRef.current = filename;
       setActiveLocalFilename(filename);
       if (previousFilename !== filename) await useMindMapStore.getState().disconnectSync();
+      if (!isCurrent()) return;
       const doc: MindMapDocument = {
         ...data,
         nodes: new Map(Object.entries(data.nodes)),
@@ -703,6 +704,8 @@ export function App() {
       // Only leave the active file room after the workspace overview was loaded successfully.
       // This keeps the current document available if a remote workspace read fails.
       await useMindMapStore.getState().disconnectSync();
+      // Another navigation may have started while the sync room was closing.
+      if (!isCurrent()) return;
       currentFileRef.current = null;
       setActiveLocalFilename(null);
       const doc: MindMapDocument = {

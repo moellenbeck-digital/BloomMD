@@ -160,13 +160,19 @@ tell "I can do this now" from "waiting". The statuses are `open`, `in_progress`,
 ```
 
 In the web, desktop and mobile apps you choose **Blocked** in the node editor and enter the reason under
-**Blocked by**; the Obsidian plugin uses the same labels. Nodes, the shared view (German only) and the
-Obsidian presentation show the state as text. If `blockedBy` names a node of the map, these views show its
-title. The checkbox on the node also finishes a blocked task.
+**Blocked by**; the Obsidian plugin uses the same labels. A node shows an icon and the word, followed by the
+reason cut to one line (full text in the tooltip). The Obsidian presentation shows the state as text. The shared
+view (German only) names state and reason in words in its outline tab (**Gliederung**); its **Map** tab shows
+titles only. If `blockedBy` names a node of the map, these places show its title. The checkbox on the node also
+finishes a blocked task.
+
+Like `assignee`, the reason is **visible in public share links**. Do not put anything into it that outsiders
+should not read.
 
 **Older versions** know neither `blocked` nor `blockedBy`. They show the task as open, never as done. If an
 older app saves the map, or an older plugin or CLI changes the node's metadata, status and reason are lost.
-If several people work on the same maps, update everyone.
+Update the app and the sync server together with the CLI and the Obsidian plugin;
+if several people work on the same maps, update everyone.
 
 ## Use
 

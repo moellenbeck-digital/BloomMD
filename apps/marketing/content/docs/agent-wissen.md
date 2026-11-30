@@ -162,13 +162,19 @@ Wartet eine Aufgabe auf eine Person, eine Entscheidung oder eine andere Aufgabe,
 ```
 
 In Web, Desktop und Mobile wählst du **Blockiert** im Knoten-Editor und trägst bei **Blockiert durch** den
-Grund ein; im Obsidian-Plugin heißen die Felder **Blocked** und **Blocked by**. Knoten, Freigabe-Ansicht und
-Präsentation (Obsidian) zeigen den Zustand als Text. Nennt `blockedBy` einen Knoten der Map, zeigen diese
-Oberflächen dessen Titel. Der Haken am Knoten erledigt auch eine blockierte Aufgabe.
+Grund ein; im Obsidian-Plugin heißen die Felder **Blocked** und **Blocked by**. Der Knoten zeigt Symbol und
+Wort, dahinter den Grund auf einer Zeile gekürzt (vollständig im Tooltip). Die Präsentation (Obsidian) zeigt den
+Zustand als Text. Die Freigabe-Ansicht nennt Zustand und Grund als Wörter in der **Gliederung**; ihr Tab **Map**
+zeigt nur die Titel. Nennt `blockedBy` einen Knoten der Map, erscheint an diesen Stellen dessen Titel. Der Haken
+am Knoten erledigt auch eine blockierte Aufgabe.
+
+Der Grund ist wie `assignee` **in öffentlichen Freigabe-Links sichtbar**. Schreib nichts hinein, was Außenstehende
+nicht lesen sollen.
 
 **Ältere Versionen** kennen weder `blocked` noch `blockedBy`. Sie zeigen die Aufgabe als offen, nie als
 erledigt. Speichert eine ältere App die Map oder ändert ein älteres Plugin oder CLI die Metadaten des
-Knotens, gehen Status und Grund verloren. Arbeitet ihr zu mehreren an denselben Maps, aktualisiert alle.
+Knotens, gehen Status und Grund verloren. Aktualisiert deshalb App und Sync-Server gemeinsam mit CLI und
+Obsidian-Plugin; arbeitet ihr zu mehreren an denselben Maps, aktualisiert alle.
 
 ## Benutzen
 

@@ -514,9 +514,12 @@ export class KnowledgeService {
   /**
    * Open tasks across maps: `due` ascending (none last), then path, then document order.
    * `owner` is an alias of `assignee`; both filter exactly, ignoring case. `dueBefore` means due
-   * on or before that day (overdue ones included, tasks without due left out). `now` is "today".
+   * on or before that day (overdue ones included, tasks without due left out); `includeUndated`
+   * adds the open ones without due (last in the order). Only with `dueBefore` and without
+   * `includeUndated` the result has `undatedHidden`: how many open tasks without due, matching the
+   * other filters, were left out. Done tasks without due are never added or counted. `now` is "today".
    */
-  async tasks(options: { area?: string; includeDone?: boolean; assignee?: string; owner?: string; dueBefore?: string; now?: Date } = {}) {
+  async tasks(options: { area?: string; includeDone?: boolean; assignee?: string; owner?: string; dueBefore?: string; includeUndated?: boolean; now?: Date } = {}) {
     const assignee = options.assignee?.trim() || undefined;
     const owner = options.owner?.trim() || undefined;
     if (assignee && owner && assignee.toLowerCase() !== owner.toLowerCase()) {
@@ -527,17 +530,27 @@ export class KnowledgeService {
       throw new KnowledgeInputError(`dueBefore must be YYYY-MM-DD, got "${options.dueBefore}".`);
     }
     const result = [];
+    let undatedHidden = 0;
     for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area)))) {
       const document = await this.store.read(map.path).catch(() => null);
       if (!document) continue;
       for (const task of knowledgeTasks(document.markdown, options.includeDone, options.now)) {
         if (wanted && task.assignee?.toLowerCase() !== wanted) continue;
-        if (options.dueBefore && (!task.due || task.due > options.dueBefore)) continue;
+        if (options.dueBefore) {
+          if (!task.due) {
+            if (task.status === "done") continue;
+            if (!options.includeUndated) {
+              undatedHidden += 1;
+              continue;
+            }
+          } else if (task.due > options.dueBefore) continue;
+        }
         result.push({ path: map.path, mapTitle: map.title, ...task });
       }
     }
     // Array.prototype.sort is stable, so equal due and path keep document order.
-    return { tasks: result.sort((a, b) => compareTaskDue(a, b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) };
+    const tasks = result.sort((a, b) => compareTaskDue(a, b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return { tasks, ...(options.dueBefore && !options.includeUndated ? { undatedHidden } : {}) };
   }
 
   async decisions(area?: string) {

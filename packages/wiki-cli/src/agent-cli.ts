@@ -27,12 +27,15 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
   agent reject <ziel> <id> [--reviewer <name>] [--reason <text>]
   agent due <ziel> [--days <n>]             Fällige und überfällige Aufgaben (für Routinen;
                                             ohne Treffer: NO_REPLY)
-  agent tasks [<ordner>] [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--vault <ordner>]
+  agent tasks [<ordner>] [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--auch-ohne-frist]
+              [--vault <ordner>]
                                             Offene Aufgaben über alle Maps als JSON ({ "tasks": [...] }),
                                             nach Fälligkeit sortiert (ohne Datum zuletzt), mit overdue.
                                             --owner filtert ohne Beachtung der Groß-/Kleinschreibung,
-                                            --faellig-bis nimmt auch Überfällige mit, nicht die ohne
-                                            Datum. Ohne Treffer: { "tasks": [] }, Exitcode 0
+                                            --faellig-bis nimmt auch Überfällige mit, die ohne Datum
+                                            nur mit --auch-ohne-frist (offene, am Ende); ohne den
+                                            Schalter nennt undatedHidden ihre Zahl.
+                                            Ohne Treffer: "tasks": [], Exitcode 0
   agent stale <ziel> [--days <n>]           Maps mit abgelaufenem stale_after, mit --days auch
                                             die der nächsten n Tage (ohne Treffer: NO_REPLY)
   agent log <ziel> [--limit <n>] [--agent <name|id>]
@@ -258,7 +261,7 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       const vault = flagValue(rest, "--vault");
       if (vault !== undefined && flag(rest, "--cloud")) throw new AgentUsageError("--vault und --cloud schließen sich bei agent tasks aus.");
       const service = vault !== undefined ? vaultService(vault) : (await ownerTarget(rest, params)).service;
-      console.log(JSON.stringify(await service.tasks({ owner, dueBefore: until }), null, 2));
+      console.log(JSON.stringify(await service.tasks({ owner, dueBefore: until, includeUndated: rest.includes("--auch-ohne-frist") }), null, 2));
       return 0;
     }
     case "stale": {

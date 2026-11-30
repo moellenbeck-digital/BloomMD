@@ -48,7 +48,8 @@ apps (cloud) right away and are meant to be read, presented and explained by peo
 ## Acting on the maps
 
 - "Was steht an?" → `bloommd_tasks` (optionally `dueBefore`, `assignee`), answer as a short list
-  with map names.
+  with map names. `dueBefore` leaves out tasks without a due date: if `undatedHidden` is above 0, say
+  so or ask again with `includeUndated: true`.
 - Before a meeting → `bloommd_search` + `bloommd_get_map` for the topic; summarise open tasks,
   decisions and questions.
 - Learning → read the `Lernfragen` of a lesson map and quiz the user one question at a time.

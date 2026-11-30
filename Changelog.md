@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Agenten-Aufgaben (Ticket 514): `bloommd_tasks` nimmt mit `dueBefore` auf Wunsch auch offene Aufgaben ohne Frist mit (`includeUndated: true`, CLI `agent tasks --faellig-bis … --auch-ohne-frist`), am Ende sortiert. Ohne den Schalter bleibt die Liste wie bisher, und die Antwort nennt als `undatedHidden`, wie viele ausgeblendet sind.
+- Agent tasks (ticket 514): with `dueBefore`, `bloommd_tasks` can also return open tasks without a due date (`includeUndated: true`, CLI `agent tasks --faellig-bis … --auch-ohne-frist`), sorted last. Without the switch the list is unchanged, and the result reports how many are hidden as `undatedHidden`.
+
 ## [Web-App 0.7.0-develop.17, Marketing 0.7.0-develop.17, Sync 0.7.0-develop.17] - 2026-11-29
 
 - Keine Änderungen für Anwender: Dokumentation zum Wissenslebenszyklus über Learnings hinaus mit Bewertung je Aspekt (übertragbar, nur Learnings, offen), Regeln, Ausnahmen, Beispielen und den Review-Pfaden automatischer Änderungen (Ticket 265).

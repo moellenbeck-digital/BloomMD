@@ -319,7 +319,7 @@ openclaw cron add --name bloommd-faellige-aufgaben --cron "50 7 * * *" --tz Euro
   --announce --channel telegram --to <chat-id>
 ```
 
-Für Auswertungen gibt `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>]`
+Für Auswertungen gibt `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--auch-ohne-frist]`
 (auch `--vault <ordner>` oder `--cloud <url>`) alle offenen Aufgaben als JSON aus, genau wie das
 MCP-Werkzeug `bloommd_tasks`: `{ "tasks": [...] }`, nach Fälligkeit sortiert (ohne Datum zuletzt, dann
 Pfad und Reihenfolge im Dokument). Jede Aufgabe hat `path`, `mapTitle`, `nodeId`, `title`, `status`,
@@ -327,7 +327,14 @@ Pfad und Reihenfolge im Dokument). Jede Aufgabe hat `path`, `mapTitle`, `nodeId`
 `kind: task` (nicht erledigt) und offene `- [ ]`-Zeilen im Inhalt eines Knotens (ohne Codeblöcke); eine
 Checkbox erbt weder Fälligkeit noch Verantwortliche des Knotens. `owner` ist der Name für das
 gespeicherte Feld `assignee`; `--owner` filtert ohne Beachtung der Groß- und Kleinschreibung,
-`--faellig-bis` nimmt auch Überfällige mit. Ohne Treffer kommt `{ "tasks": [] }` mit Exitcode 0.
+`--faellig-bis` nimmt auch Überfällige mit. Ohne Treffer ist `tasks` leer (`[]`), der Exitcode ist 0.
+
+Aufgaben ohne Fälligkeit lässt `--faellig-bis` (MCP: `dueBefore`) weg. Die Antwort nennt dann ihre Zahl
+als `undatedHidden` (auch `0`), gezählt nach allen übrigen Filtern: `{ "tasks": [], "undatedHidden": 3 }`
+heißt nicht „nichts offen“. Mit `--auch-ohne-frist` (MCP: `includeUndated: true`) stehen die offenen
+Aufgaben ohne Fälligkeit zusätzlich am Ende, auch Checkboxen, und `undatedHidden` entfällt. Erledigte
+Aufgaben ohne Fälligkeit kommen dabei nie hinzu und zählen nicht mit, auch mit `includeDone`. Ohne
+`dueBefore` ändert der Schalter nichts.
 
 `--days 7` zeigt die ganze kommende Woche.
 

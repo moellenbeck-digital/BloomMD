@@ -311,14 +311,21 @@ openclaw cron add --name bloommd-due-tasks --cron "50 7 * * *" --tz Europe/Berli
   --announce --channel telegram --to <chat-id>
 ```
 
-For reports, `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>]`
+For reports, `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--auch-ohne-frist]`
 (also `--vault <folder>` or `--cloud <url>`) prints all open tasks as JSON, just like the MCP tool
 `bloommd_tasks`: `{ "tasks": [...] }`, sorted by due date (no date last, then path and document order).
 Each task has `path`, `mapTitle`, `nodeId`, `title`, `status`, `due`, `owner`, `overdue` (due before
 today) and `context`. Tasks are nodes of `kind: task` (not done) and open `- [ ]` lines in a node's
 content (code blocks are skipped); a checkbox inherits neither due date nor owner from its node.
 `owner` is the name of the stored field `assignee`; `--owner` ignores case, and `--faellig-bis`
-includes overdue tasks. Without a match the output is `{ "tasks": [] }` with exit code 0.
+includes overdue tasks. Without a match `tasks` is empty (`[]`) and the exit code is 0.
+
+`--faellig-bis` (MCP: `dueBefore`) leaves out tasks without a due date. The result then names their
+number as `undatedHidden` (also `0`), counted after all other filters: `{ "tasks": [], "undatedHidden": 3 }`
+does not mean "nothing open". With `--auch-ohne-frist` (MCP: `includeUndated: true`) the open tasks
+without a due date are listed in addition at the end, checkboxes included, and `undatedHidden` is
+omitted. Done tasks without a due date are never added or counted, even with `includeDone`. Without
+`dueBefore` the switch changes nothing.
 
 `--days 7` shows the whole coming week.
 

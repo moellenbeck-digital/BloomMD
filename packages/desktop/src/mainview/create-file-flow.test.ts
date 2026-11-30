@@ -364,8 +364,10 @@ test("returning to the overview saves edits without renaming the file and restor
   expect(ui.useMindMapStore.getState().selectedNodeId).toBe(file.id);
   expect([...ui.useMindMapStore.getState().document!.nodes.values()].some((node) => node.title === "Child")).toBe(true);
   // A late watcher refresh preserves both selection and forward navigation.
+  const unsubDebug = ui.useMindMapStore.subscribe((st, prev) => { if (st.selectedNodeId !== prev.selectedNodeId || st.document !== prev.document) console.error("DEBUG548", JSON.stringify({ sel: st.selectedNodeId, prevSel: prev.selectedNodeId, docChanged: st.document !== prev.document, root: st.document?.rootId }), (new Error().stack ?? "").split("\n").slice(2, 9).join(" | ")); });
   fileChanged("Source Notes.md");
   await new Promise((resolve) => setTimeout(resolve, 50));
+  unsubDebug();
   expect(ui.useMindMapStore.getState().selectedNodeId).toBe(file.id);
   expect(byId<HTMLButtonElement>("forward-to-file")?.disabled).toBe(false);
 });

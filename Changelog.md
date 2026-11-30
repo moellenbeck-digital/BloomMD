@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.20, Marketing 0.7.0-develop.20, Sync 0.7.0-develop.20] - 2026-11-30
+
 - Keine Änderungen für Anwender: Oberflächentest `@t525` für das Exportmenü per Tastatur (Cmd/Ctrl+E öffnet es, Escape schließt es) (Ticket 525).
 - No user-facing changes: UI test `@t525` for the export menu by keyboard (Cmd/Ctrl+E opens it, Escape closes it) (ticket 525).
 

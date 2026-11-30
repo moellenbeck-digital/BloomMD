@@ -125,6 +125,20 @@ Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`
 
 All four work for `target` `vault` and `cloud` and never change anything.
 
+### Query tasks and decisions
+
+- `bloommd_decisions {area?, decision?}` returns `{ "decisions": [...] }`. Each decision has `path`,
+  `mapTitle`, `nodeId`, `title`, `decision` and `context`, plus `assignee` and `citation` if the node has
+  them. `decision` (`proposed`, `accepted`, `rejected`) keeps only that state; a decision without a stored
+  state counts as `proposed`. "What is still open, and where does it come from?" is one call:
+  `{ "decision": "proposed" }`.
+- `bloommd_tasks` also names `citation` per task if the node has one. A checkbox does not inherit it.
+  Filters and fields are described under [Routines](#routines).
+- Both tools refuse an unknown parameter (such as `state`, `limit` or `reason`), a wrong type (such as
+  `includeDone: "true"`) and an invalid value for `decision` or `target` with an error instead of skipping
+  it. The error for an unknown parameter names the allowed ones. The other tools and the CLI commands
+  behave as before.
+
 ## Use
 
 - "File the team meeting in BloomMD" plus the notes.
@@ -315,8 +329,8 @@ For reports, `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <
 (also `--vault <folder>` or `--cloud <url>`) prints all open tasks as JSON, just like the MCP tool
 `bloommd_tasks`: `{ "tasks": [...] }`, sorted by due date (no date last, then path and document order).
 Each task has `path`, `mapTitle`, `nodeId`, `title`, `status`, `due`, `owner`, `overdue` (due before
-today) and `context`. Tasks are nodes of `kind: task` (not done) and open `- [ ]` lines in a node's
-content (code blocks are skipped); a checkbox inherits neither due date nor owner from its node.
+today), `citation` (the source, only if the node has one) and `context`. Tasks are nodes of `kind: task`
+(not done) and open `- [ ]` lines in a node's content (code blocks are skipped); a checkbox inherits neither due date, owner nor source from its node.
 `owner` is the name of the stored field `assignee`, and `--faellig-bis` includes overdue tasks. Without
 a match `tasks` is empty (`[]`) and the exit code is 0.
 

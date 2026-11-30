@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { autoLayout, claimPendingAction, contentPreview, externalLinks, externalResourceKind, mapInkStep, orderedHeadingIds, visibleHeadingIds, wikiLinks } from "./canvas";
 import type { CanvasHeading } from "./canvas";
 
@@ -252,6 +253,11 @@ describe("TaskFacts", () => {
   test("a done task is never overdue; a decision shows its state", async () => {
     expect(await render({ kind: "task", status: "done", due: "2026-10-03" })).not.toContain("is-overdue");
     expect(await render({ kind: "decision", decision: "accepted", assignee: "Lea" })).toContain("is-accepted");
+  });
+
+  test("a long reason does not squeeze the icon of the blocked marker", () => {
+    const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+    expect(css).toMatch(/\.bloommd-task-fact\.is-blocked svg \{\s*flex-shrink: 0;\s*\}/);
   });
 
   test("a blocked task says so in words, with its reason or the referenced node, and can be overdue", async () => {

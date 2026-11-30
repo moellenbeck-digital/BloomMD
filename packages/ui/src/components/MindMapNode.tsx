@@ -439,14 +439,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       )}
 
       {metadata?.decision && <div className="mt-1 font-mono text-[9px] uppercase opacity-70" data-testid="node-decision-state">{metadata.decision === "accepted" ? t.acceptedStatus : metadata.decision === "rejected" ? t.rejectedStatus : t.proposedStatus}</div>}
-      {(blocked || metadata?.due || metadata?.assignee) && (
+      {(metadata?.due || metadata?.assignee) && (
         <div className="mt-1 flex flex-wrap justify-center gap-1 text-[10px]" data-testid="node-task-facts">
-          {blocked && (
-            // Text and icon, so the state does not depend on color.
-            <span className="inline-flex max-w-56 items-center gap-1 rounded-full bg-black/5 px-1.5 py-0.5 font-semibold" title={blocker ? `${t.blockedBy}: ${blocker}` : t.blockedStatus} data-testid="node-task-blocked">
-              <SquarePause size={11} className="shrink-0" aria-hidden="true" /><span className="truncate">{blocker ? `${t.blockedStatus}: ${blocker}` : t.blockedStatus}</span>
-            </span>
-          )}
           {metadata.due && (() => {
             const overdue = metadata.status !== "done" && metadata.due < new Date().toISOString().slice(0, 10);
             return (
@@ -456,6 +450,20 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
             );
           })()}
           {metadata.assignee && <span className="inline-flex items-center gap-1 rounded-full bg-black/5 px-1.5 py-0.5 opacity-80" title={`${metadata.kind === "decision" ? t.decidedBy : t.responsible}: ${metadata.assignee}`}><UserRound size={11} aria-hidden="true" />{metadata.assignee}</span>}
+        </div>
+      )}
+
+      {blocked && (
+        // Out of the flow, on the lower border: a blocked task is exactly as high as the same open one,
+        // which the fixed-height layout relies on. Icon and word always show, only the reason is cut.
+        <div className="pointer-events-none absolute inset-x-3 -bottom-2.5 flex justify-center">
+          <span className="pointer-events-auto inline-flex max-w-[max(100%,6rem)] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-1.5 text-[10px] font-semibold leading-4 text-[var(--color-ink-muted)] shadow-sm" title={blocker ? `${t.blockedBy}: ${blocker}` : t.blockedStatus} data-testid="node-task-blocked">
+            <SquarePause size={11} className="shrink-0" aria-hidden="true" />
+            <span className="flex min-w-0">
+              <span className="shrink-0">{t.blockedStatus}</span>
+              {blocker && <span className="truncate">: {blocker}</span>}
+            </span>
+          </span>
         </div>
       )}
 
@@ -490,7 +498,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       />
 
       {usersOnThisNode.length > 0 && (
-        <div className="absolute -bottom-3 left-1/2 -translate-x-1/2 flex gap-0.5 z-10" data-testid="remote-user-presence">
+        <div className={`absolute ${blocked ? "-bottom-6" : "-bottom-3"} left-1/2 -translate-x-1/2 flex gap-0.5 z-10`} data-testid="remote-user-presence">
           {usersOnThisNode.map((user) => (
             <span
               key={user.clientID}

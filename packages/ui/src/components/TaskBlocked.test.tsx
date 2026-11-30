@@ -144,6 +144,36 @@ describe("blocked tasks in the node panel and on the node", () => {
     expect(query("node-task-blocked-by-title")!.textContent).toBe("→ Unterschrift");
   });
 
+  // No layout engine here: the height is the same when everything in the flow of the node is the same.
+  test.each([
+    ["without date and person", {}],
+    ["with date and a long name", { due: "2026-10-03", assignee: "Alexandra Beispiel-Mustermann und Team Nordwest" }],
+  ])("the marker adds nothing to the flow of the node (%s)", async (_name, facts) => {
+    const reason = "Unterschrift der Abteilungsleitung auf dem Antrag";
+    await mount();
+    const set = async (value: Record<string, string>) => {
+      await act(async () => { useMindMapStore.getState().updateNodeMetadata("antrag", { kind: "task", ...facts, ...value }); });
+      await flush();
+    };
+    const inFlow = () => [...container.querySelector("[data-testid='mindmap-node']")!.children]
+      .filter((child) => !child.classList.contains("absolute"))
+      .map((child) => `${child.tagName} ${child.getAttribute("class")} ${child.textContent}`);
+    await set({ status: "open" });
+    const open = inFlow();
+    await set({ status: "blocked", blockedBy: reason });
+    expect(inFlow()).toEqual(open);
+    const marker = query("node-task-blocked")!;
+    expect(marker.parentElement!.classList.contains("absolute")).toBe(true);
+    expect(marker.textContent).toBe(`Blockiert: ${reason}`);
+    expect(marker.getAttribute("title")).toBe(`Blockiert durch: ${reason}`);
+    // Icon and word keep their size on one line; only the reason is cut.
+    expect(marker.classList.contains("whitespace-nowrap")).toBe(true);
+    expect(marker.querySelector("svg")!.classList.contains("shrink-0")).toBe(true);
+    const [word, rest] = [...marker.querySelector(":scope > span")!.children];
+    expect([word!.textContent, word!.classList.contains("shrink-0")]).toEqual(["Blockiert", true]);
+    expect(rest!.classList.contains("truncate")).toBe(true);
+  });
+
   test("a reason is stored trimmed, can be cleared, and keeps the status", async () => {
     await mount("en");
     await enterReason("  Approval from Ida ");

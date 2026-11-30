@@ -2062,6 +2062,11 @@
   font-weight: 600;
 }
 
+/* A long reason shrinks the text only, never the icon. */
+.bloommd-task-fact.is-blocked svg {
+  flex-shrink: 0;
+}
+
 .bloommd-task-fact.is-blocked span {
   overflow: hidden;
   text-overflow: ellipsis;

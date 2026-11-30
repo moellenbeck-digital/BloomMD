@@ -1,4 +1,5 @@
 import { useDesktopAutosave } from "./use-desktop-autosave";
+import { autosaveErrorText } from "./autosave-error-text";
 import { confirmCloudSave } from "./confirm-cloud-save";
 import { WorkspaceLoadNotice } from "./WorkspaceLoadNotice";
 import type { WorkspaceLoadIssue } from "../shared/workspace-load-issue";
@@ -1908,7 +1909,7 @@ export function App() {
     <PlatformProvider adapter={platform}>
     {autosave.transitioning && <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-black/30 text-[var(--color-ink)]"><span className="rounded-xl bg-[var(--color-surface)] px-5 py-3">{locale === "de" ? "Änderungen sichern und wechseln …" : "Saving changes and switching …"}</span></div>}
     <div inert={autosave.transitioning} className="h-screen flex flex-col bg-[var(--color-surface)]" data-testid="app-shell">
-      {autosave.error && <div role="alert" data-testid="autosave-error" className="flex items-center gap-3 border-b border-amber-500/40 bg-[var(--color-surface-raised)] px-4 py-2 text-sm text-[var(--color-ink)]"><span className="flex-1">{locale === "de" ? "Nicht gespeichert. Deine Änderungen bleiben geöffnet. " : "Not saved. Your changes remain open. "}{autosave.error}</span><button type="button" onClick={() => void flushAutosave().catch((error: unknown) => console.error("[BloomMD] Save retry failed:", error))} className="underline">{locale === "de" ? "Erneut speichern" : "Retry save"}</button></div>}
+      {autosave.error && <div role="alert" data-testid="autosave-error" className="flex items-center gap-3 border-b border-amber-500/40 bg-[var(--color-surface-raised)] px-4 py-2 text-sm text-[var(--color-ink)]"><span className="flex-1">{locale === "de" ? "Nicht gespeichert. Deine Änderungen bleiben geöffnet. " : "Not saved. Your changes remain open. "}{autosaveErrorText(autosave.error, locale === "de" ? "de" : "en")}</span><button type="button" onClick={() => void flushAutosave().catch((error: unknown) => console.error("[BloomMD] Save retry failed:", error))} className="underline">{locale === "de" ? "Erneut speichern" : "Retry save"}</button></div>}
       {connectionMode === "local" && <WorkspaceLoadNotice issues={loadIssues} failed={localLoadError} locale={locale} onRetry={async () => { await refreshFileList(); if (!currentFileRef.current) await loadWorkspace("retryWorkspace"); }} />}
       {/* Header */}
       <header className="h-13 border-b border-[var(--color-border)] bg-[var(--color-surface-raised)] flex items-center px-4 shrink-0" data-testid="desktop-header">

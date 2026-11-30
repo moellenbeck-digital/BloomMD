@@ -95,25 +95,25 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_stale",
     title: "Abgelaufene Maps",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Maps whose stale_after is today or earlier (to re-check, renew or retire), most overdue first: path, title, status, stale_after, daysOverdue (negative = expires in n days) and scope. days adds maps that expire within the next n days. Filter by area, tag or scope. Nothing to check: the text is exactly NO_REPLY. Renew with bloommd_update_map (stale_after, verified) or retire with status veraltet/ersetzt/verworfen.",
+    description: "Maps whose stale_after is today or earlier (to re-check, renew or retire), most overdue first: path, title, status, stale_after, daysOverdue (negative = expires in n days) and scope. days adds maps that expire within the next n days. Filter by area, tag or scope. Nothing to check: the text is exactly NO_REPLY. Renew with bloommd_update_map (stale_after, verified) or retire with status veraltet/ersetzt/verworfen. nodesUpdatedBefore or nodesOlderThanDays (not both) additionally lists single nodes across maps whose updatedAt is older, oldest first: nodes (path, mapTitle, nodeId, title, updatedAt; at most 200, with nodeCount and truncated) and nodesWithoutUpdatedAt, the number of nodes whose age is unknown — they are neither old nor fresh, so an empty nodes list does not mean everything is current (mapsNotRead counts maps that could not be read). updatedAt is a lower bound set only by agent writes: a listed node may have been edited by a person since.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      properties: { area: { type: "string" }, tag: { type: "string" }, scope: { type: "string", description: "Only maps whose scope contains this text." }, days: { type: "integer", minimum: 0, maximum: 3650, description: "Also list maps that expire within the next n days." }, ...targetProperty },
+      properties: { area: { type: "string" }, tag: { type: "string" }, scope: { type: "string", description: "Only maps whose scope contains this text." }, days: { type: "integer", minimum: 0, maximum: 3650, description: "Also list maps that expire within the next n days." }, nodesUpdatedBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Also list nodes whose updatedAt lies before this day (YYYY-MM-DD)." }, nodesOlderThanDays: { type: "integer", minimum: 0, maximum: 3650, description: "Also list nodes whose updatedAt lies more than n days before today." }, ...targetProperty },
     },
   },
   {
     name: "bloommd_get_map",
     title: "Map lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "A map as outline: every node with id, parent, title, content and metadata, plus the version for safe updates.",
+    description: "A map as outline: every node with id, parent, title, content and metadata, plus the version for safe updates. updatedAt (YYYY-MM-DD) is the day an agent write last changed the node, present only when known; people's edits do not set it, so the node may be newer, and a missing value means unknown.",
     inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, ...targetProperty }, required: ["path"] },
   },
   {
     name: "bloommd_get_node",
     title: "Knoten lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "ONE node of a map: title, content, metadata, parent, child ids and relations, plus the map's version for safe updates (bloommd_update_node). An unknown nodeId is refused. Use bloommd_get_map for the whole outline.",
+    description: "ONE node of a map: title, content, metadata, parent, child ids and relations, plus the map's version for safe updates (bloommd_update_node), and updatedAt when known (day of the last agent change; the node may be newer). An unknown nodeId is refused. Use bloommd_get_map for the whole outline.",
     inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Node id from bloommd_get_map or bloommd_search." }, ...targetProperty }, required: ["path", "nodeId"] },
   },
   {
@@ -308,7 +308,7 @@ export const KNOWLEDGE_INSTRUCTIONS = [
   "5. Raw text (transcript, chat, note): structure it yourself, then bloommd_ingest files it as a map from a template with the original word for word as the source node; never put credentials or personal data in it.",
   "If a change comes back as 'proposed', the owner reviews it; tell them. Never try to approve proposals yourself.",
   "Reading: bloommd_get_node returns one node (parent, child ids, relations, map version); bloommd_backlinks lists the maps and nodes that link to a map or note; bloommd_workspace_index reports link health over all readable maps (broken links, stale anchors or targets, duplicate node ids) and, with path, the backlinks of one map's headings; bloommd_changes with since lists your changes from a date or time on.",
-  "Trust fields (status, stale_after, verified, scope, replaced_by) can be set with bloommd_create_map and bloommd_update_map; verified appends. bloommd_stale lists maps that are expired or about to expire, so they can be re-checked, renewed or retired.",
+  "Trust fields (status, stale_after, verified, scope, replaced_by) can be set with bloommd_create_map and bloommd_update_map; verified appends. bloommd_stale lists maps that are expired or about to expire, so they can be re-checked, renewed or retired; with nodesUpdatedBefore or nodesOlderThanDays also single nodes not changed by an agent since then (check their source before relying on them).",
   "The owner can leave requests on map nodes: check bloommd_requests regularly, read the map, and answer each with bloommd_answer_request (optionally with nodes for that map).",
 ].join("\n");
 
@@ -372,14 +372,22 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           includeStale: args.includeStale === true,
         });
         case "bloommd_stale": {
+          // A misspelled node filter must not read as "everything is current".
+          const misspelled = Object.keys(args).find((key) => /^node/i.test(key) && key !== "nodesUpdatedBefore" && key !== "nodesOlderThanDays");
+          if (misspelled) throw new Error(`Unknown parameter "${misspelled}" for bloommd_stale. Node filters: nodesUpdatedBefore, nodesOlderThanDays.`);
           const result = await service.stale({
             area: string(args, "area"),
             tag: string(args, "tag"),
             scope: string(args, "scope"),
             days: typeof args.days === "number" && Number.isInteger(args.days) && args.days >= 0 ? args.days : undefined,
+            // Unchecked on purpose: the service refuses wrong types and values.
+            nodesUpdatedBefore: args.nodesUpdatedBefore as string | undefined,
+            nodesOlderThanDays: args.nodesOlderThanDays as number | undefined,
           });
           // Like `agent stale`: nothing to check reads as exactly NO_REPLY, so a routine stays silent.
-          return result.stale.length === 0 ? new McpTextResult("NO_REPLY", result) : result;
+          // With a node filter, nodes of unknown age and unread maps are something to report too.
+          const quiet = result.stale.length === 0 && !result.nodeCount && !result.nodesWithoutUpdatedAt && !result.mapsNotRead;
+          return quiet ? new McpTextResult("NO_REPLY", result) : result;
         }
         case "bloommd_get_map": return service.getMap(string(args, "path", true)!);
         case "bloommd_get_node": return service.getNode(string(args, "path", true)!, string(args, "nodeId", true)!);
@@ -418,7 +426,8 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           path: string(args, "path", true)!,
           nodeId: string(args, "nodeId", true)!,
           version: string(args, "version"),
-          patch: Object.fromEntries(KNOWLEDGE_NODE_PATCH_FIELDS.filter((field) => args[field] !== undefined).map((field) => [field, args[field]])),
+          // updatedAt is passed on so the parser refuses it like any unknown field instead of it being dropped here.
+          patch: Object.fromEntries([...KNOWLEDGE_NODE_PATCH_FIELDS, "updatedAt"].filter((field) => args[field] !== undefined).map((field) => [field, args[field]])),
           ...meta,
         });
         case "bloommd_tasks": return service.tasks({

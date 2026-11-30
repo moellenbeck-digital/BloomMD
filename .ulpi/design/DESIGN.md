@@ -58,6 +58,7 @@ Formen in CSS (`clip-path: path()`) stammen aus `trieb.ts`. Gerade Keile sind nu
 | Farben | zwei: `bark` (Ruhe) und `bloom` (der eine Akzentpfad). `bark-hi` entfällt an Ästen |
 | Fokus | wie Signatur: Akzent, 1,3-fache Dicke, Wortfarbe |
 | Verjüngung | läuft ein Ast über mehrere Stationen, teilen sich die Stationen die Strecke Ursprung → Spitze. Keine Zwischenwerte als neue Variante |
+| Map-Ausnahme Vision | die drei Hauptäste zeigen die Reife durch Dicke und nutzen eigene Werte (Ursprung / Wortanfang / Spitze, Einheiten): heute nutzbar 18 / 15 / 12 · Pilot 11 / 7 / 5 · in Prüfung 9 / 5,5 / 4. Am Handy läuft derselbe Stamm senkrecht: 14 → 11 → 7 → 5 px. Gilt nur in der Vision-Map |
 | Formen | zwei: Biegung (ein Weg aus `trieb.ts`, je Variante genau ein CSS-`path()`) und gerader Keil. Dazu Blüte, Knospe, offene Spitze |
 | Linien | `soil` 1 px nur an Header und im Karten-Rand. Boden-Linie 2 px `bark` nur in Vision und Footer |
 

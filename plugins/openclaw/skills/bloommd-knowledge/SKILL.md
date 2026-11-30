@@ -31,7 +31,9 @@ apps (cloud) right away and are meant to be read, presented and explained by peo
 
 - Only facts from the source. Unclear → node under "Offene Fragen", never invent.
 - Short titles (≤ 8 words), details in `content`. One idea per node, at most ~4 levels deep.
-- Tasks: `status: "open"`, `assignee` and `due` (YYYY-MM-DD) only when the source names them.
+- Tasks: `status: "open"`, `assignee` and `due` (YYYY-MM-DD) only when the source names them. A task the
+  source says is waiting (for a person, a decision or another task) gets `status: "blocked"` and
+  `blockedBy` (short text, or the node id / `ref` of what it waits for). Any other status removes `blockedBy`.
 - Decisions: `decision: "accepted" | "proposed" | "rejected"`.
 - Connect related nodes with `relations` and a short label ("hängt ab von", "spricht für", "verwendet").
 - School: concepts with definition + example, formulas with every symbol explained, and
@@ -49,7 +51,9 @@ apps (cloud) right away and are meant to be read, presented and explained by peo
 
 - "Was steht an?" → `bloommd_tasks` (optionally `dueBefore`, `assignee`), answer as a short list
   with map names. `assignee` takes one name and also finds shared tasks ("Ida + Tom"). `dueBefore` leaves out tasks without a due date: if `undatedHidden` is above 0, say
-  so or ask again with `includeUndated: true`.
+  so or ask again with `includeUndated: true`. Blocked tasks count as open: for "what can be done now" pass
+  `status: ["open", "in_progress"]`, for "what is waiting" `status: ["blocked"]` and name each `blockedBy`
+  (a node id → read its title with `bloommd_get_node`).
 - "Which decisions are open?" → `bloommd_decisions {decision: "proposed"}` (or `accepted`,
   `rejected`; optionally `area`). Name the source from `citation` when an entry has one (tasks carry it
   too). `bloommd_tasks` and `bloommd_decisions` refuse unknown parameters (no `reason`, `source` or

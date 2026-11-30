@@ -3,7 +3,7 @@ import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkStringify from "remark-stringify";
 import type { Root, Heading, Content, PhrasingContent } from "mdast";
-import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
+import { clipText, MAX_HEADING_LEVEL, metadataCommentJson, type MindMapDocument, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
 import { normalizeFrontmatter, parseFrontmatter, stringifyFrontmatter } from "./frontmatter";
 
 const NODE_ID_COMMENT_RE = /^<!--\s*bloommd:id=([A-Za-z0-9_-]+)\s*-->$/;
@@ -99,10 +99,18 @@ function parseRelations(value: unknown): { relations: MindMapNodeRelation[] } | 
   return relations.length > 0 ? { relations } : {};
 }
 
+/** A known task status, and `blockedBy` only together with `blocked`. Duplicated in both Markdown parsers, see parseRelations. */
+function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick<MindMapNodeMetadata, "status" | "blockedBy"> {
+  const { status, blockedBy } = value;
+  if (status === "open" || status === "in_progress" || status === "done") return { status };
+  if (status !== "blocked") return {};
+  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: clipText(blockedBy.trim()) } : {}) };
+}
+
 /** `owner` is read as an alias of `assignee`; the stored field stays `assignee` (the explicit one wins). Duplicated in both Markdown parsers, see parseRelations. */
 function parseAssignee(value: { assignee?: unknown; owner?: unknown }): { assignee: string } | Record<string, never> {
   for (const candidate of [value.assignee, value.owner]) {
-    if (typeof candidate === "string" && candidate.trim()) return { assignee: candidate.trim().slice(0, 120) };
+    if (typeof candidate === "string" && candidate.trim()) return { assignee: clipText(candidate.trim()) };
   }
   return {};
 }
@@ -124,7 +132,7 @@ function extractNodeMetadata(node: Heading): MindMapNodeMetadata | undefined {
         ...(typeof value.file === "string" ? { file: value.file } : {}),
         ...(typeof value.targetNodeId === "string" ? { targetNodeId: value.targetNodeId } : {}),
         ...(typeof value.citation === "string" ? { citation: value.citation } : {}),
-        ...(value.status === "open" || value.status === "in_progress" || value.status === "done" ? { status: value.status } : {}),
+        ...parseTaskStatus(value),
         ...(value.decision === "proposed" || value.decision === "accepted" || value.decision === "rejected" ? { decision: value.decision } : {}),
         ...(typeof value.note === "string" && value.note.trim() ? { note: value.note } : {}),
         ...(typeof value.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.due) ? { due: value.due } : {}),
@@ -312,7 +320,7 @@ export function serializeToMarkdown(doc: MindMapDocument): string {
     // node would silently disappear on the next parse. Flattening is recoverable, deleting is not.
     const prefix = "#".repeat(Math.min(Math.max(node.level, 1), MAX_HEADING_LEVEL));
     const metadata = node.metadata
-      ? ` <!-- bloommd:meta=${JSON.stringify(node.metadata).replace(/-->/g, "--\\u003e")} -->`
+      ? ` <!-- bloommd:meta=${metadataCommentJson(node.metadata)} -->`
       : "";
     lines.push(`${prefix} ${node.title} <!-- bloommd:id=${node.id} -->${metadata}`);
 

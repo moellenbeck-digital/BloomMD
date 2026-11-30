@@ -25,10 +25,12 @@ import {
   Scale,
   Signpost,
   Square,
+  SquarePause,
   Network,
   UserRound,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { withTaskStatus } from "@bloommd/core/browser";
 import type { MindMapNodeData } from "../hooks/useMindMapLayout";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { nodeResourceIssue } from "./node-panel-model";
@@ -133,6 +135,10 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const hasLinks = (nodeData.linkCount ?? 0) > 0;
   const isSelected = selected || selectedNodeId === id;
   const metadata = nodeData.metadata;
+  const blocked = metadata?.kind === "task" && metadata.status === "blocked";
+  // `blockedBy` may name a node of this map; then its title says more than the id.
+  const blocker = blocked && metadata.blockedBy ? document?.nodes.get(metadata.blockedBy)?.title ?? metadata.blockedBy : undefined;
+  const TaskIcon = metadata?.status === "done" ? CheckSquare : blocked ? SquarePause : Square;
   const sourceFile = workspaceSourceFile(document, id);
   const workspaceKind = workspaceNodeKind(document, id);
   const isOverview = Boolean(workspaceKind);
@@ -239,7 +245,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
     e.preventDefault();
     e.stopPropagation();
     if (metadata?.kind !== "task") return;
-    updateNodeMetadata(id, { ...metadata, status: metadata.status === "done" ? "open" : "done" });
+    updateNodeMetadata(id, withTaskStatus(metadata, metadata.status === "done" ? "open" : "done"));
   }, [id, metadata, updateNodeMetadata]);
 
   const commitRename = useCallback((restoreFocus = false) => {
@@ -397,7 +403,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         <WorkspaceNodeContent kind={workspaceKind} title={nodeData.label} path={sourceFile}
           labels={workspaceNodeLabels(locale)} opening={source.opening}
           completed={metadata?.kind === "task" && metadata.status === "done"}
-          titleAdornment={metadata?.kind === "task" ? <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}>{metadata.status === "done" ? <CheckSquare size={15} /> : <Square size={15} />}</button> : undefined}
+          titleAdornment={metadata?.kind === "task" ? <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}><TaskIcon size={15} /></button> : undefined}
           onOpen={sourceFile ? () => { void source.open(id); } : undefined} />
       ) : editing ? (
         <input
@@ -426,7 +432,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       ) : (
         <div className={`flex items-center ${isOverview ? "justify-start" : "justify-center"} gap-2 ${isHeadingPreview ? "font-medium" : "font-semibold tracking-tight"} ${isRoot ? "text-base" : "text-sm"}`}>
           {metadata?.kind === "task" ? (
-            <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}>{metadata.status === "done" ? <CheckSquare size={15} /> : <Square size={15} />}</button>
+            <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}><TaskIcon size={15} /></button>
           ) : !isOverview && metadata?.kind && metadata.kind !== "topic" ? <KindIcon size={15} className="shrink-0" aria-hidden="true" /> : null}
           <span className={`truncate ${metadata?.kind === "task" && metadata.status === "done" ? "line-through opacity-70" : ""}`}>{nodeData.label}</span>
         </div>
@@ -444,6 +450,20 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
             );
           })()}
           {metadata.assignee && <span className="inline-flex items-center gap-1 rounded-full bg-black/5 px-1.5 py-0.5 opacity-80" title={`${metadata.kind === "decision" ? t.decidedBy : t.responsible}: ${metadata.assignee}`}><UserRound size={11} aria-hidden="true" />{metadata.assignee}</span>}
+        </div>
+      )}
+
+      {blocked && (
+        // Out of the flow, on the lower border: a blocked task is exactly as high as the same open one,
+        // which the fixed-height layout relies on. Icon and word always show, only the reason is cut.
+        <div className="pointer-events-none absolute inset-x-3 -bottom-2.5 flex justify-center">
+          <span className="pointer-events-auto inline-flex max-w-[max(100%,6rem)] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-1.5 text-[10px] font-semibold leading-4 text-[var(--color-ink-muted)] shadow-sm" title={blocker ? `${t.blockedBy}: ${blocker}` : t.blockedStatus} data-testid="node-task-blocked">
+            <SquarePause size={11} className="shrink-0" aria-hidden="true" />
+            <span className="flex min-w-0">
+              <span className="shrink-0">{t.blockedStatus}</span>
+              {blocker && <span className="truncate">: {blocker}</span>}
+            </span>
+          </span>
         </div>
       )}
 
@@ -478,7 +498,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       />
 
       {usersOnThisNode.length > 0 && (
-        <div className="absolute -bottom-3 left-1/2 -translate-x-1/2 flex gap-0.5 z-10" data-testid="remote-user-presence">
+        <div className={`absolute ${blocked ? "-bottom-6" : "-bottom-3"} left-1/2 -translate-x-1/2 flex gap-0.5 z-10`} data-testid="remote-user-presence">
           {usersOnThisNode.map((user) => (
             <span
               key={user.clientID}

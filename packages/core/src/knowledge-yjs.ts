@@ -4,7 +4,7 @@
  * people are editing the same map; Yjs merges both.
  */
 import type * as Y from "yjs";
-import { assertKnowledgeNodeInput, KNOWLEDGE_MAX_NODES_PER_CALL, KnowledgeInputError, KnowledgeNodeNotFoundError, knowledgeMetadata, type KnowledgeChange, type KnowledgeNodeInput } from "./knowledge";
+import { assertBlockedBy, assertKnowledgeNodeInput, KNOWLEDGE_MAX_NODES_PER_CALL, KnowledgeInputError, KnowledgeNodeNotFoundError, knowledgeMetadata, type KnowledgeChange, type KnowledgeNodeInput } from "./knowledge";
 import type { MarkdownNodeMetadata } from "./obsidian-markdown";
 import { MAX_HEADING_LEVEL, type MindMapNodeMetadata } from "./types";
 import { yUpdateContentDiff } from "./yjs-content-sync";
@@ -28,7 +28,14 @@ export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInpu
   // Dry run: levels of existing nodes and of nodes the inputs will create.
   const levels = new Map<string, number>([...yNodes.entries()].map(([id, node]) => [id, node.get("level") as number]));
   const refs = new Set<string>();
+  // Statuses set earlier in this call, so `blockedBy` is checked before anything changes.
+  const statuses = new Map<string, MarkdownNodeMetadata["status"]>();
   for (const input of inputs) {
+    const key = input.id ?? input.ref;
+    const stored = input.id ? (yNodes.get(input.id)?.get("metadata") as MarkdownNodeMetadata | null | undefined)?.status : undefined;
+    const status = input.status ?? (key ? statuses.get(key) : undefined) ?? stored;
+    if (!input.id || yNodes.has(input.id)) assertBlockedBy(input, status);
+    if (key) statuses.set(key, status);
     if (input.id && input.ref) throw new Error("A node input has either an id (update) or a ref (create), not both.");
     if (input.due && !DATE_RE.test(input.due)) throw new Error(`Due date must be YYYY-MM-DD, got "${input.due}".`);
     if (input.id) {
@@ -83,7 +90,7 @@ export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInpu
     inputs.forEach((input, index) => {
       const id = inputIds[index]!;
       const current = (yNodes.get(id)?.get("metadata") ?? undefined) as MarkdownNodeMetadata | undefined;
-      const next = knowledgeMetadata(input, current ?? undefined, resolve);
+      const next = knowledgeMetadata(input, current ?? undefined, resolve, ids);
       if (JSON.stringify(next ?? null) !== JSON.stringify(current ?? null)) yUpdateNodeMetadata(yDoc, id, next as MindMapNodeMetadata | undefined);
     });
   });

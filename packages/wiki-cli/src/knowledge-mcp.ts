@@ -2,7 +2,7 @@
  * `bloommd-wiki agent-mcp`: the MCP tools an agent (OpenClaw, Claude) uses to file notes into
  * BloomMD maps and act on them. There is deliberately no tool to approve proposals.
  */
-import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
+import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
 import { McpTextResult, type McpServerOptions, type McpTool } from "./mcp";
 import { INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, parseIngestNodes, type KnowledgeService } from "./knowledge-service";
 
@@ -27,7 +27,8 @@ const nodeSchema = {
     content: { type: "string", description: "Markdown details shown in the node. Use [[Note]] to link vault notes." },
     contentMode: { type: "string", enum: ["append", "replace"], description: "For updates: append (default) or replace existing content." },
     kind: { type: "string", enum: ["topic", "task", "decision", "source", "web", "file", "pdf", "portal"] },
-    status: { type: "string", enum: ["open", "in_progress", "done"], description: "Task status." },
+    status: { type: "string", enum: [...KNOWLEDGE_TASK_STATUSES], description: "Task status; blocked = waiting for a person, a decision or another task. Any other status removes blockedBy." },
+    blockedBy: { type: "string", description: "What a blocked task waits for: short text (at most 120 characters), or a node id of the same map or a ref from this call. Only with status blocked (given or already stored)." },
     decision: { type: "string", enum: ["proposed", "accepted", "rejected"] },
     due: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Due date YYYY-MM-DD, only if the source names it." },
     assignee: { type: "string", description: "Responsible person as named in the source." },
@@ -196,7 +197,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_update_node",
     title: "Knoten ändern",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: "Change ONE existing node partially: only the fields you pass change (title, content, kind, status, decision, due, assignee or its alias owner, note, citation, url, relations); everything else of the node and the map stays as it is. content is appended to the existing content unless contentMode is replace. children adds new nodes below this node, after its existing children (same fields as nodes of bloommd_update_map; a child may use ref and parent to build a sub-tree). Works while people edit the map. Same rights as bloommd_update_map: written directly or kept as a proposal for the owner. An unknown nodeId is refused.",
+    description: "Change ONE existing node partially: only the fields you pass change (title, content, kind, status, blockedBy, decision, due, assignee or its alias owner, note, citation, url, relations); everything else of the node and the map stays as it is. content is appended to the existing content unless contentMode is replace. children adds new nodes below this node, after its existing children (same fields as nodes of bloommd_update_map; a child may use ref and parent to build a sub-tree). Works while people edit the map. Same rights as bloommd_update_map: written directly or kept as a proposal for the owner. An unknown nodeId is refused.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -216,13 +217,14 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_tasks",
     title: "Aufgaben",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Open tasks across maps, soonest due first (no due date last, then path and document order): nodes of kind task that are not done, plus open '- [ ]' checkbox lines in node content (a checkbox inherits neither due, owner nor citation). Each task has path, mapTitle, nodeId, title, status, due, owner (also as assignee), overdue (due before today), citation (source, if its node has one) and context. Filters: owner (alias assignee; whole name, case-insensitive: also one name of a shared value split at +, comma or & such as \"Ida + Tom\", or the whole stored value) and dueBefore (due on or before that day, overdue included, tasks without due left out unless includeUndated is true, which adds the open ones at the end). With dueBefore and without includeUndated the result has undatedHidden: the number of open tasks without due left out, counted after the other filters. area narrows to one area, includeDone adds done task nodes. A parameter not listed here or of the wrong type is refused. Use for reminders, planning and preparing meetings.",
+    description: "Open tasks across maps, soonest due first (no due date last, then path and document order): nodes of kind task that are not done, plus open '- [ ]' checkbox lines in node content (a checkbox inherits neither due, owner, citation nor blockedBy). Blocked tasks (status blocked) count as open, also for overdue; check status before proposing a task as doable now. Each task has path, mapTitle, nodeId, title, status, blockedBy (what a blocked task waits for, if stored), due, owner (also as assignee), overdue (due before today), citation (source, if its node has one) and context. Filters: owner (alias assignee; whole name, case-insensitive: also one name of a shared value split at +, comma or & such as \"Ida + Tom\", or the whole stored value) and dueBefore (due on or before that day, overdue included, tasks without due left out unless includeUndated is true, which adds the open ones at the end). With dueBefore and without includeUndated the result has undatedHidden: the number of open tasks without due left out, counted after the other filters. area narrows to one area, includeDone adds done task nodes. status keeps only the listed statuses: [\"open\", \"in_progress\"] leaves blocked ones out, [\"blocked\"] returns only those; listing done returns done tasks even without includeDone, and includeDone adds done to the list. A parameter not listed here or of the wrong type is refused. Use for reminders, planning and preparing meetings.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         area: { type: "string" },
         includeDone: { type: "boolean" },
+        status: { type: "array", items: { type: "string", enum: [...KNOWLEDGE_TASK_STATUSES] }, minItems: 1, description: "Only tasks with one of these statuses (checkboxes count as open). Without it: everything not done." },
         owner: { type: "string", description: "Only tasks of this person, also when shared with others; alias of assignee." },
         assignee: { type: "string", description: "Same as owner." },
         dueBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD; due on or before this day." },
@@ -325,13 +327,20 @@ function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeIn
 /** Query tools that refuse what their inputSchema does not allow: an ignored filter makes the result look filtered. */
 const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions"]);
 
-/** Checks names, types (string, boolean) and enums of the arguments against the tool's inputSchema. */
+/** Checks names, types (string, boolean, array of enum values) and enums of the arguments against the tool's inputSchema. */
 function checkArguments(name: string, args: Record<string, unknown>): void {
-  const { properties } = KNOWLEDGE_TOOLS.find((tool) => tool.name === name)!.inputSchema as { properties: Record<string, { type: string; enum?: string[] }> };
+  const { properties } = KNOWLEDGE_TOOLS.find((tool) => tool.name === name)!.inputSchema as { properties: Record<string, { type: string; enum?: string[]; items?: { enum: string[] } }> };
   for (const [key, value] of Object.entries(args)) {
     const property = Object.hasOwn(properties, key) ? properties[key] : undefined;
     if (!property) throw new Error(`Unknown parameter "${key}" for ${name}. Allowed: ${Object.keys(properties).join(", ")}.`);
     if (value === undefined) continue;
+    if (property.type === "array") {
+      const allowed = property.items!.enum;
+      if (!Array.isArray(value) || value.length === 0 || value.some((item) => !allowed.includes(item as string))) {
+        throw new Error(`"${key}" must be a non-empty array of ${allowed.join(", ")}.`);
+      }
+      continue;
+    }
     if (typeof value !== property.type) throw new Error(`"${key}" must be a ${property.type}.`);
     if (property.enum && !property.enum.includes(value as string)) throw new Error(`"${key}" must be one of ${property.enum.join(", ")}.`);
   }
@@ -419,6 +428,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           owner: string(args, "owner"),
           dueBefore: string(args, "dueBefore"),
           includeUndated: args.includeUndated === true,
+          status: args.status as KnowledgeTaskStatus[] | undefined,
         });
         case "bloommd_decisions": return service.decisions(string(args, "area"), string(args, "decision") as "proposed" | "accepted" | "rejected" | undefined);
         case "bloommd_share_link": return service.shareLink(string(args, "path", true)!, typeof args.expiresInDays === "number" ? args.expiresInDays : 30);

@@ -17,6 +17,7 @@ import {
   knowledgeNodeDetail,
   knowledgeAssigneeMatches,
   knowledgeTasks,
+  type KnowledgeTaskStatus,
   knowledgeVersion,
   matchesKnowledgeFilter,
   newKnowledgeMap,
@@ -521,8 +522,10 @@ export class KnowledgeService {
    * adds the open ones without due (last in the order). Only with `dueBefore` and without
    * `includeUndated` the result has `undatedHidden`: how many open tasks without due, matching the
    * other filters, were left out. Done tasks without due are never added or counted. `now` is "today".
+   * `status` keeps only these statuses (blocked tasks count as open otherwise); `done` in it returns
+   * done tasks, and `includeDone` adds `done` to the list.
    */
-  async tasks(options: { area?: string; includeDone?: boolean; assignee?: string; owner?: string; dueBefore?: string; includeUndated?: boolean; now?: Date } = {}) {
+  async tasks(options: { area?: string; includeDone?: boolean; status?: readonly KnowledgeTaskStatus[]; assignee?: string; owner?: string; dueBefore?: string; includeUndated?: boolean; now?: Date } = {}) {
     const assignee = options.assignee?.trim() || undefined;
     const owner = options.owner?.trim() || undefined;
     if (assignee && owner && assignee.toLowerCase() !== owner.toLowerCase()) {
@@ -532,12 +535,15 @@ export class KnowledgeService {
     if (options.dueBefore !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(options.dueBefore)) {
       throw new KnowledgeInputError(`dueBefore must be YYYY-MM-DD, got "${options.dueBefore}".`);
     }
+    const statuses = options.status ? new Set<KnowledgeTaskStatus>([...options.status, ...(options.includeDone ? ["done" as const] : [])]) : undefined;
+    const includeDone = statuses ? statuses.has("done") : options.includeDone;
     const result = [];
     let undatedHidden = 0;
     for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area)))) {
       const document = await this.store.read(map.path).catch(() => null);
       if (!document) continue;
-      for (const task of knowledgeTasks(document.markdown, options.includeDone, options.now)) {
+      for (const task of knowledgeTasks(document.markdown, includeDone, options.now)) {
+        if (statuses && !statuses.has(task.status)) continue;
         if (wanted && !knowledgeAssigneeMatches(task.assignee, wanted)) continue;
         if (options.dueBefore) {
           if (!task.due) {

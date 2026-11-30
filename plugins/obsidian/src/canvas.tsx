@@ -51,6 +51,7 @@ import {
   Keyboard,
   ListTodo,
   CalendarDays,
+  SquarePause,
   UserRound,
   PenLine,
   Link2,
@@ -81,7 +82,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import type { MarkdownNodeKind, MarkdownNodeMetadata } from "./markdown-document";
+import { withTaskStatus, type MarkdownNodeKind, type MarkdownNodeMetadata } from "./markdown-document";
 import { toPng, toSvg } from "html-to-image";
 import { InkEditor } from "./ink-editor";
 import { composeMapSvg, dataUrlToBytes, exportBounds, exportSize, jpegToPdf, type MapExportEdge, type MapExportOverlayPath } from "./map-export";
@@ -349,6 +350,8 @@ interface BloomNodeData extends Record<string, unknown> {
   onAddChild: (id: string) => void;
   onAddSibling: (id: string) => void;
   onToggleTask: (id: string) => void;
+  /** Title of the node a blocked task waits for, when `blockedBy` names a node of this map. */
+  blockedByTitle?: string;
   onDelete: (id: string) => void;
   onOpenInspector: (id: string) => void;
   onOpenFile: (path: string, sourceId?: string) => void;
@@ -398,6 +401,7 @@ function sameCanvasNodeSync(left: BloomFlowNode[], right: BloomFlowNode[]): bool
       && metadataValue(heading.metadata) === metadataValue(nextHeading.metadata)
       && node.data.workspaceLabels === next.data.workspaceLabels
       && node.data.collapsed === next.data.collapsed
+      && node.data.blockedByTitle === next.data.blockedByTitle
       && unresolvedKey(node.data.unresolvedLinks) === unresolvedKey(next.data.unresolvedLinks)
       && node.data.showContent === next.data.showContent
       && node.data.drawingUrls.join("\u0000") === next.data.drawingUrls.join("\u0000")
@@ -593,15 +597,23 @@ function localDate(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** Due date, responsible person and decision state, so a map explains who does what by when. */
-export function TaskFacts({ metadata, today = localDate() }: { metadata?: CanvasHeading["metadata"]; today?: string }) {
+/** Blocked state, due date, responsible person and decision state, so a map explains who does what by when. */
+export function TaskFacts({ metadata, blockedByTitle, today = localDate() }: { metadata?: CanvasHeading["metadata"]; blockedByTitle?: string; today?: string }) {
   if (!metadata) return null;
   const decision = metadata.kind === "decision" ? metadata.decision ?? "proposed" : null;
-  if (!metadata.due && !metadata.assignee && !decision) return null;
+  const blocked = metadata.kind === "task" && metadata.status === "blocked";
+  if (!blocked && !metadata.due && !metadata.assignee && !decision) return null;
+  const blocker = blockedByTitle ?? metadata.blockedBy;
+  const blockedLabel = blocker ? `Blocked by ${blocker}` : "Blocked";
   const overdue = Boolean(metadata.due && metadata.due < today && metadata.status !== "done");
   const dueLabel = metadata.due ? new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }).format(new Date(`${metadata.due}T12:00:00`)) : "";
   return (
     <div className="bloommd-task-facts">
+      {blocked && (
+        <span className="bloommd-task-fact is-blocked" title={blockedLabel}>
+          <SquarePause size={12} aria-hidden="true" /><span>{blockedLabel}</span>
+        </span>
+      )}
       {decision && <span className={`bloommd-task-fact is-decision is-${decision}`}>{DECISION_LABELS[decision]}</span>}
       {metadata.due && (
         <span className={`bloommd-task-fact${overdue ? " is-overdue" : ""}`} title={overdue ? `Overdue since ${metadata.due}` : `Due ${metadata.due}`}>
@@ -807,7 +819,7 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
               aria-label={heading.metadata.status === "done" ? "Mark task open" : "Mark task done"}
               onClick={(event) => { event.stopPropagation(); data.onToggleTask(id); }}
             >
-              {heading.metadata.status === "done" ? <Check size={15} /> : <ListTodo size={15} />}
+              {heading.metadata.status === "done" ? <Check size={15} /> : heading.metadata.status === "blocked" ? <SquarePause size={15} /> : <ListTodo size={15} />}
             </button>
           ) : (
             <span className="bloommd-node-kind" title={nodeKindLabel(heading.metadata.kind)} aria-label={nodeKindLabel(heading.metadata.kind)}>
@@ -849,7 +861,7 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
           <span className="bloommd-node-label">{heading.title}</span>
         )}
       </div>}
-      <TaskFacts metadata={heading.metadata} />
+      <TaskFacts metadata={heading.metadata} blockedByTitle={data.blockedByTitle} />
 
       {data.studyHidden ? (
         <button
@@ -1204,8 +1216,8 @@ function Inspector({
     void saveMetadata(next);
   }, [metadataDraft, saveMetadata]);
 
-  const commitTaskFact = useCallback((field: "due" | "assignee", value: string) => {
-    if (!metadataDraft) return;
+  const commitTaskFact = useCallback((field: "due" | "assignee" | "blockedBy", value: string) => {
+    if (!metadataDraft || (field === "blockedBy" && metadataDraft.status !== "blocked")) return;
     const trimmed = value.trim();
     if (field === "due" && trimmed && !/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return;
     const next = { ...metadataDraft, [field]: trimmed || undefined };
@@ -1215,7 +1227,9 @@ function Inspector({
 
   const commitEnumMetadata = useCallback((field: "status" | "decision", value: string) => {
     if (!metadataDraft) return;
-    const next = { ...metadataDraft, [field]: value };
+    const next = field === "status"
+      ? withTaskStatus(metadataDraft, value as NonNullable<MarkdownNodeMetadata["status"]>)
+      : { ...metadataDraft, decision: value as NonNullable<MarkdownNodeMetadata["decision"]> };
     void saveMetadata(next);
   }, [metadataDraft, saveMetadata]);
 
@@ -1393,8 +1407,16 @@ function Inspector({
           <select value={metadataDraft.status ?? "open"} onChange={(event) => commitEnumMetadata("status", event.target.value)}>
             <option value="open">Open</option>
             <option value="in_progress">In progress</option>
+            <option value="blocked">Blocked</option>
             <option value="done">Done</option>
           </select>
+          {metadataDraft.status === "blocked" && (
+            <>
+              <label className="bloommd-editor-label" htmlFor="bloommd-task-blocked-by">Blocked by</label>
+              <input id="bloommd-task-blocked-by" key={`blocked-by-${metadataDraft.blockedBy ?? ""}`} defaultValue={metadataDraft.blockedBy ?? ""} placeholder="e.g. approval from Ida…" maxLength={120} autoComplete="off" onBlur={(event) => commitTaskFact("blockedBy", event.target.value)} />
+              {candidates.filter((candidate) => candidate.id === metadataDraft.blockedBy).map((candidate) => <small key={candidate.id} className="bloommd-task-blocker">→ {candidate.title}</small>)}
+            </>
+          )}
           <label className="bloommd-editor-label" htmlFor="bloommd-task-due">Due</label>
           <input id="bloommd-task-due" type="date" key={`due-${metadataDraft.due ?? ""}`} defaultValue={metadataDraft.due ?? ""} onBlur={(event) => commitTaskFact("due", event.target.value)} onChange={(event) => { if (!event.target.value || /^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) commitTaskFact("due", event.target.value); }} />
           <label className="bloommd-editor-label" htmlFor="bloommd-task-assignee">Responsible</label>
@@ -1672,7 +1694,9 @@ function PresentationMode({
   onOpenExternal,
   onOpenFile,
   renderMarkdown,
+  blockedByTitle,
 }: {
+  blockedByTitle?: string;
   heading: CanvasHeading | null;
   index: number;
   total: number;
@@ -1710,7 +1734,7 @@ function PresentationMode({
             <NodeKindIcon kind={fileResource.kind} /><span><strong>{fileResourcePath}</strong><small>Open from this vault</small></span><ExternalLink size={15} />
           </button>
         )}
-        {metadata?.kind === "task" && <div className="bloommd-presentation-status">Task: {metadata.status ?? "open"}</div>}
+        {metadata?.kind === "task" && <div className="bloommd-presentation-status">Task: {metadata.status ?? "open"}{metadata.blockedBy ? ` by ${blockedByTitle ?? metadata.blockedBy}` : ""}</div>}
         {metadata?.kind === "decision" && <div className="bloommd-presentation-status">Decision: {metadata.decision ?? "proposed"}</div>}
         {heading.content && <MarkdownBlock className="bloommd-presentation-markdown markdown-rendered" markdown={heading.content} render={renderMarkdown} />}
         {links.length > 0 && (
@@ -2243,6 +2267,7 @@ function CanvasInner(props: CanvasProps) {
         data: {
           workspaceLabels: workspaceNodeLabels(props.locale ?? "en"),
           heading,
+          blockedByTitle: headingsById.get(heading.metadata?.blockedBy ?? "")?.title,
           collapsed: collapsed.has(heading.id),
           externalLinkCount: externalLinks(heading.content).length,
           wikiLinkCount: wikiLinks(heading.content).length,
@@ -2268,10 +2293,7 @@ function CanvasInner(props: CanvasProps) {
           onToggleTask: (id) => {
             const heading = headingsById.get(id);
             if (heading?.metadata?.kind !== "task") return;
-            const metadata: MarkdownNodeMetadata = {
-              ...heading.metadata,
-              status: heading.metadata.status === "done" ? "open" : "done",
-            };
+            const metadata = withTaskStatus(heading.metadata, heading.metadata.status === "done" ? "open" : "done");
             void run(() => props.actions.updateMetadata(id, metadata, heading.metadata));
           },
           onDelete: (id) => deleteNode(id),
@@ -3020,6 +3042,7 @@ function CanvasInner(props: CanvasProps) {
               onOpenExternal={props.actions.openExternalLink}
               onOpenFile={props.actions.openFile}
               renderMarkdown={props.actions.renderMarkdown}
+              blockedByTitle={headingsById.get(selectedHeading?.metadata?.blockedBy ?? "")?.title}
             />
           )}
           {mapNotice && (

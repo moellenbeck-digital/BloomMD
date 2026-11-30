@@ -195,7 +195,7 @@ die Gliederung liefert der Aufrufer.
   --quelle <verweis> Pflicht: woher der Text stammt (Pfad, URL oder Ticket); eine http(s)-URL wird auch url des Knotens
   --quelle-datum <d> Datum der Quelle (YYYY-MM-DD); Verweis und Datum stehen in citation und in source der Map
   --abschnitte <datei|->  JSON-Array von Knoten im Format von bloommd_create_map nodes ({ref,parent,title,content,kind,
-                     status,decision,due,assignee,note,citation,url,relations}); parent ist ein Skelett-Ref der
+                     status,blockedBy,decision,due,assignee,note,citation,url,relations}); parent ist ein Skelett-Ref der
                      Vorlage (z. B. themen, aufgaben) oder ein ref aus der Liste; "-" liest stdin
   --bereich <b>      Bereich/Ordner (Standard: der Bereich der Vorlage, z. B. Arbeit)
 ${TARGET_HELP}

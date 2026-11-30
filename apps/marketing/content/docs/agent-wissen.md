@@ -133,11 +133,48 @@ Alle vier gelten für `target` `vault` und `cloud` und ändern nie etwas.
   Entscheidung ohne gespeicherten Zustand zählt als `proposed`. „Was ist offen, und woher stammt es?“
   beantwortet `{ "decision": "proposed" }` in einem Aufruf.
 - `bloommd_tasks` nennt je Aufgabe ebenfalls `citation`, wenn der Knoten eine hat. Eine Checkbox erbt sie
-  nicht. Filter und Felder stehen unter [Routinen](#routinen).
+  nicht. Filter und Felder stehen im Abschnitt „Routinen“.
 - Beide Werkzeuge lehnen einen unbekannten Parameter (etwa `state`, `limit` oder `reason`), einen falschen
   Typ (etwa `includeDone: "true"`) und einen ungültigen Wert für `decision` oder `target` mit einem Fehler
   ab, statt ihn zu übergehen. Die Fehlermeldung zu einem unbekannten Parameter nennt die erlaubten. Die
   übrigen Werkzeuge und die Befehle der CLI verhalten sich wie bisher.
+
+### Blockierte Aufgaben
+
+Wartet eine Aufgabe auf eine Person, eine Entscheidung oder eine andere Aufgabe, bekommt sie
+`status: "blocked"`. So unterscheidet der Agent „kann ich jetzt tun“ von „wartet“. Die Zustände sind
+`open`, `in_progress`, `blocked` und `done`.
+
+- `blockedBy` nennt den Grund: kurzer Text (höchstens 120 Zeichen) oder die ID eines Knotens derselben
+  Map. Ein `ref` aus demselben Aufruf wird zur ID des neuen Knotens. Alles andere bleibt Text; ob es den
+  Knoten gibt, wird nicht geprüft. Das Feld ist freiwillig.
+- `blockedBy` gilt nur zusammen mit `blocked`, im selben Aufruf oder schon gespeichert. Sonst gibt es einen
+  Fehler, und nichts wird geschrieben.
+- Ein Wechsel auf `open`, `in_progress` oder `done` entfernt den Grund. Ein leeres `blockedBy` ändert
+  nichts.
+- Blockierte Aufgaben zählen als offen und können überfällig sein.
+
+```json
+{ "path": "Arbeit/Antrag.md", "nodes": [
+  { "ref": "unterschrift", "title": "Unterschrift holen", "status": "open" },
+  { "title": "Antrag einreichen", "status": "blocked", "blockedBy": "unterschrift" }
+] }
+```
+
+In Web, Desktop und Mobile wählst du **Blockiert** im Knoten-Editor und trägst bei **Blockiert durch** den
+Grund ein; im Obsidian-Plugin heißen die Felder **Blocked** und **Blocked by**. Der Knoten zeigt Symbol und
+Wort, dahinter den Grund auf einer Zeile gekürzt (vollständig im Tooltip). Die Präsentation (Obsidian) zeigt den
+Zustand als Text. Die Freigabe-Ansicht nennt Zustand und Grund als Wörter in der **Gliederung**; ihr Tab **Map**
+zeigt nur die Titel. Nennt `blockedBy` einen Knoten der Map, erscheint an diesen Stellen dessen Titel. Der Haken
+am Knoten erledigt auch eine blockierte Aufgabe.
+
+Der Grund ist wie `assignee` **in öffentlichen Freigabe-Links sichtbar**. Schreib nichts hinein, was Außenstehende
+nicht lesen sollen.
+
+**Ältere Versionen** kennen weder `blocked` noch `blockedBy`. Sie zeigen die Aufgabe als offen, nie als
+erledigt. Speichert eine ältere App die Map oder ändert ein älteres Plugin oder CLI die Metadaten des
+Knotens, gehen Status und Grund verloren. Aktualisiert deshalb App und Sync-Server gemeinsam mit CLI und
+Obsidian-Plugin; arbeitet ihr zu mehreren an denselben Maps, aktualisiert alle.
 
 ## Benutzen
 
@@ -246,7 +283,7 @@ Statt `--cloud` geht ein Vault-Ordner; `--patch -` liest das JSON von stdin. Mit
 dessen Rechte, mit deinem Besitzer-Token schreibt der Befehl wie du.
 
 Felder: `title`, `content` (wird angehängt, `contentMode: "replace"` ersetzt), `kind`, `status`,
-`decision`, `due`, `assignee` (auch `owner` als Alias, gespeichert wird `assignee`), `note`, `citation`, `url`, `relations` und `children`. Neue
+`blockedBy` (nur bei `blocked`), `decision`, `due`, `assignee` (auch `owner` als Alias, gespeichert wird `assignee`), `note`, `citation`, `url`, `relations` und `children`. Neue
 `children` stehen am Ende des Knotens (Felder wie bei den `nodes` von `bloommd_update_map`; mit `ref`
 und `parent` entstehen auch Unterbäume). Metadaten lassen sich setzen, nicht leeren.
 
@@ -333,15 +370,23 @@ openclaw cron add --name bloommd-faellige-aufgaben --cron "50 7 * * *" --tz Euro
   --announce --channel telegram --to <chat-id>
 ```
 
-Für Auswertungen gibt `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--auch-ohne-frist]`
+Für Auswertungen gibt `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--auch-ohne-frist] [--status <liste>]`
 (auch `--vault <ordner>` oder `--cloud <url>`) alle offenen Aufgaben als JSON aus, genau wie das
 MCP-Werkzeug `bloommd_tasks`: `{ "tasks": [...] }`, nach Fälligkeit sortiert (ohne Datum zuletzt, dann
 Pfad und Reihenfolge im Dokument). Jede Aufgabe hat `path`, `mapTitle`, `nodeId`, `title`, `status`,
-`due`, `owner`, `overdue` (Fälligkeit liegt vor heute), `citation` (Quelle, nur wenn der Knoten eine hat)
+`blockedBy` (nur bei blockierten Aufgaben mit gespeichertem Grund), `due`, `owner`, `overdue` (Fälligkeit liegt vor heute), `citation` (Quelle, nur wenn der Knoten eine hat)
 und `context`. Aufgaben sind Knoten mit `kind: task` (nicht erledigt) und offene `- [ ]`-Zeilen im Inhalt eines Knotens (ohne Codeblöcke); eine
 Checkbox erbt weder Fälligkeit noch Verantwortliche noch Quelle des Knotens. `owner` ist der Name für das
 gespeicherte Feld `assignee`; `--faellig-bis` nimmt auch Überfällige mit. Ohne Treffer ist `tasks` leer
 (`[]`), der Exitcode ist 0.
+
+`--status` (MCP: `status`, eine Liste) lässt nur die genannten Zustände übrig: `--status blocked` zeigt
+die wartenden Aufgaben, `--status open,in_progress` (MCP: `["open","in_progress"]`) alles, was du jetzt tun
+kannst. Ohne den Filter kommen alle nicht erledigten Aufgaben, auch blockierte. Steht `done` in der Liste,
+kommen erledigte Aufgaben auch ohne `includeDone`; umgekehrt nimmt `includeDone` `done` zur Liste hinzu.
+Checkboxen zählen als `open`. Eine leere Liste oder ein unbekannter Zustand ist ein Fehler. `agent due`
+markiert blockierte Aufgaben mit `[blockiert: <Grund>]`; der Grund steht dort wie gespeichert, eine
+Knoten-Referenz also als ID.
 
 `--owner` (MCP: `owner` oder `assignee`) vergleicht ganze Namen ohne Beachtung der Groß- und
 Kleinschreibung. Teilen sich mehrere eine Aufgabe, trennst du die Namen mit `+`, `,` oder `&`: Eine

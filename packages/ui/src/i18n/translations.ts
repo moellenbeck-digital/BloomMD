@@ -124,6 +124,9 @@ export interface Translations {
   status: string;
   openStatus: string;
   inProgressStatus: string;
+  blockedStatus: string;
+  blockedBy: string;
+  blockedByPlaceholder: string;
   doneStatus: string;
   decisionStatus: string;
   proposedStatus: string;
@@ -714,6 +717,9 @@ export const translations: Record<Locale, Translations> = {
     status: "Status",
     openStatus: "Offen",
     inProgressStatus: "In Bearbeitung",
+    blockedStatus: "Blockiert",
+    blockedBy: "Blockiert durch",
+    blockedByPlaceholder: "z. B. Freigabe von Ida…",
     doneStatus: "Erledigt",
     decisionStatus: "Entscheidungsstatus",
     proposedStatus: "Vorgeschlagen",
@@ -1297,6 +1303,9 @@ export const translations: Record<Locale, Translations> = {
     status: "Status",
     openStatus: "Open",
     inProgressStatus: "In progress",
+    blockedStatus: "Blocked",
+    blockedBy: "Blocked by",
+    blockedByPlaceholder: "e.g. approval from Ida…",
     doneStatus: "Done",
     decisionStatus: "Decision status",
     proposedStatus: "Proposed",

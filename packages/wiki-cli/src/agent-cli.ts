@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import type { KnowledgeAccess } from "@bloommd/core/knowledge";
+import { KNOWLEDGE_TASK_STATUSES, type KnowledgeAccess } from "@bloommd/core/knowledge";
 import { strictAccessConfig } from "@bloommd/core/agent-ledger";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
@@ -26,9 +26,9 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
   agent approve <ziel> <id> [--reviewer <name>] [--overwrite]
   agent reject <ziel> <id> [--reviewer <name>] [--reason <text>]
   agent due <ziel> [--days <n>]             Fällige und überfällige Aufgaben (für Routinen;
-                                            ohne Treffer: NO_REPLY)
+                                            blockierte sind markiert; ohne Treffer: NO_REPLY)
   agent tasks [<ordner>] [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--auch-ohne-frist]
-              [--vault <ordner>]
+              [--status <liste>] [--vault <ordner>]
                                             Offene Aufgaben über alle Maps als JSON ({ "tasks": [...] }),
                                             nach Fälligkeit sortiert (ohne Datum zuletzt), mit overdue.
                                             --owner trifft ganze Namen ohne Beachtung der Groß-/
@@ -37,6 +37,8 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
                                             --faellig-bis nimmt auch Überfällige mit, die ohne Datum
                                             nur mit --auch-ohne-frist (offene, am Ende); ohne den
                                             Schalter nennt undatedHidden ihre Zahl.
+                                            --status open,in_progress,blocked,done zeigt nur diese
+                                            (ohne den Schalter: alle nicht erledigten, auch blockierte).
                                             Ohne Treffer: "tasks": [], Exitcode 0
   agent stale <ziel> [--days <n>]           Maps mit abgelaufenem stale_after, mit --days auch
                                             die der nächsten n Tage (ohne Treffer: NO_REPLY)
@@ -45,7 +47,7 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
   agent undo <ziel> <change-id>             Änderung zurücknehmen (auch freigegebene)
   agent update-node <ziel> <map-pfad> <knoten-id> --patch <json|-> [--version <v>] [--reason <text>] [--source <text>]
         Einen Knoten teilweise ändern: --patch ist ein JSON-Objekt mit title, content (+ contentMode),
-        kind, status, decision, due, assignee (oder owner als Alias), note, citation, url, relations und/oder children (neue
+        kind, status (open, in_progress, blocked, done), blockedBy (nur bei blocked), decision, due, assignee (oder owner als Alias), note, citation, url, relations und/oder children (neue
         Knoten, ans Ende des Knotens); nicht genannte Felder bleiben. "-" liest das JSON von stdin.
         Gleiche Rechte und gleiches Protokoll wie bloommd_update_node: Vorschlag oder direkt.
   agent migrate <ziel> --agent <name|id> [--apply | --discard]
@@ -93,12 +95,14 @@ function isIsoDate(value: string): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+const TASKS_FLAGS = new Set(["--vault", "--cloud", "--workspace", "--owner", "--faellig-bis", "--auch-ohne-frist", "--status"]);
+
 function flags(args: string[], name: string): string[] {
   return args.flatMap((value, index) => (args[index - 1] === name ? [value] : []));
 }
 
 function positional(args: string[]): string[] {
-  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis"]);
+  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis", "--status"]);
   return args.filter((value, index) => !value.startsWith("--") && !valued.has(args[index - 1] ?? ""));
 }
 
@@ -257,13 +261,21 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       return 0;
     }
     case "tasks": {
+      // An unread switch (e.g. `--status=blocked`) would list every task as if it were filtered.
+      const unknown = rest.find((arg) => arg.startsWith("--") && !TASKS_FLAGS.has(arg));
+      if (unknown) throw new AgentUsageError(`Unbekannter Schalter "${unknown}" für agent tasks. Möglich: ${[...TASKS_FLAGS].join(", ")}; Werte stehen nach einem Leerzeichen (--status blocked).`);
       const owner = flagValue(rest, "--owner");
       const until = flagValue(rest, "--faellig-bis");
       if (until !== undefined && !isIsoDate(until)) throw new AgentUsageError(`--faellig-bis erwartet ein Datum im Format YYYY-MM-DD, nicht "${until}".`);
+      const status = flagValue(rest, "--status")?.split(",").map((entry) => {
+        const known = KNOWLEDGE_TASK_STATUSES.find((value) => value === entry.trim());
+        if (!known) throw new AgentUsageError(`--status erwartet eine Liste aus ${KNOWLEDGE_TASK_STATUSES.join(", ")}, nicht "${entry}".`);
+        return known;
+      });
       const vault = flagValue(rest, "--vault");
       if (vault !== undefined && flag(rest, "--cloud")) throw new AgentUsageError("--vault und --cloud schließen sich bei agent tasks aus.");
       const service = vault !== undefined ? vaultService(vault) : (await ownerTarget(rest, params)).service;
-      console.log(JSON.stringify(await service.tasks({ owner, dueBefore: until, includeUndated: rest.includes("--auch-ohne-frist") }), null, 2));
+      console.log(JSON.stringify(await service.tasks({ owner, status, dueBefore: until, includeUndated: rest.includes("--auch-ohne-frist") }), null, 2));
       return 0;
     }
     case "stale": {
@@ -370,7 +382,8 @@ export async function dueSummary(service: KnowledgeService, days: number, now = 
   const today = isoDay(0, now);
   const { tasks } = await service.tasks({ dueBefore: isoDay(days, now), now });
   if (tasks.length === 0) return "NO_REPLY";
-  const line = (task: (typeof tasks)[number]) => `• ${task.title}${task.assignee ? ` (${task.assignee})` : ""} – ${task.mapTitle}${task.due && task.due < today ? `, seit ${task.due}` : ""}`;
+  const blocked = (task: (typeof tasks)[number]) => task.status !== "blocked" ? "" : ` [blockiert${task.blockedBy ? `: ${task.blockedBy.replace(/\s+/g, " ")}` : ""}]`;
+  const line = (task: (typeof tasks)[number]) => `• ${task.title}${task.assignee ? ` (${task.assignee})` : ""} – ${task.mapTitle}${task.due && task.due < today ? `, seit ${task.due}` : ""}${blocked(task)}`;
   const overdue = tasks.filter((task) => task.due! < today);
   const due = tasks.filter((task) => task.due! >= today);
   return [

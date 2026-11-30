@@ -2,7 +2,7 @@ import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { act } from "preact/test-utils";
 import { createCanvasMount, renderMountFailure, type CanvasHeading, type CanvasMount, type CanvasProps } from "./canvas";
-import { ensureHeadingIds, parseHeadingTree, type MarkdownHeadingNode } from "./markdown-document";
+import { ensureHeadingIds, findHeading, parseHeadingTree, updateHeadingMetadata, type MarkdownHeadingNode, type MarkdownNodeMetadata } from "./markdown-document";
 import { installCanvasDom, resizePane, resetPane, setPane } from "../scripts/canvas-test-env";
 
 /**
@@ -274,4 +274,89 @@ test("node search reveals a folded heading by file path without opening the insp
   expect(container.querySelector('[data-id="target"]')).not.toBeNull();
   expect(container.querySelector('[data-id="target"]')?.classList.contains("selected")).toBe(true);
   expect(container.querySelector(".bloommd-inspector")).toBeNull();
+});
+
+describe("canvas runtime: blocked tasks", () => {
+  const markdown = [
+    "# Plan <!-- bloommd:id=root01 -->",
+    "",
+    '## Application <!-- bloommd:id=apply1 --> <!-- bloommd:meta={"kind":"task","status":"blocked","blockedBy":"sign01","due":"2026-10-03"} -->',
+    "",
+    '## Signature <!-- bloommd:id=sign01 --> <!-- bloommd:meta={"kind":"task","status":"open"} -->',
+    "",
+  ].join("\n");
+
+  /** The canvas over a real note: metadata saves are written to the Markdown and read back. */
+  async function blockedCanvas(overrides: Partial<CanvasProps> = {}) {
+    let note = markdown;
+    const actions = new Proxy(props().actions, {
+      get: (target, key) => key !== "updateMetadata" ? Reflect.get(target, key) : (id: string, metadata: MarkdownNodeMetadata | undefined) => {
+        note = updateHeadingMetadata(note, id, metadata);
+        mount!.render(next());
+        return Promise.resolve(true);
+      },
+    });
+    const next = (): CanvasProps => {
+      const tree = parseHeadingTree(note);
+      const headings = toHeadings(tree).map((heading) => ({ ...heading, metadata: findHeading(tree, heading.id)!.metadata }));
+      return props({ headings, rootId: "root01", actions, ...overrides });
+    };
+    await show(next());
+    return { stored: (id = "apply1") => findHeading(parseHeadingTree(note), id)!.metadata };
+  }
+
+  const node = (id: string) => container.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)!;
+  const field = <T extends HTMLElement>(id: string) => container.querySelector<T>(`#${id}`);
+  const settle = () => act(() => wait(40));
+
+  test("the node names the blocker and its checkbox finishes the task without the reason", async () => {
+    const { stored } = await blockedCanvas();
+    expect(node("apply1").textContent).toContain("Blocked by Signature");
+    act(() => node("apply1").querySelector<HTMLButtonElement>('[aria-label="Mark task done"]')!.click());
+    await settle();
+    expect(stored()).toEqual({ kind: "task", status: "done", due: "2026-10-03" });
+    expect(node("apply1").textContent).not.toContain("Blocked");
+  });
+
+  test("the inspector keeps status and reason on save and drops the reason with another status", async () => {
+    const { stored } = await blockedCanvas();
+    act(() => node("apply1").click());
+    await settle();
+    act(() => container.querySelector<HTMLButtonElement>(".bloommd-open-inspector")!.click());
+    await settle();
+    const status = () => field<HTMLInputElement>("bloommd-task-blocked-by")!.closest("section")!.querySelector("select")!;
+    expect(status().value).toBe("blocked");
+    expect(field<HTMLInputElement>("bloommd-task-blocked-by")!.value).toBe("sign01");
+    expect(container.querySelector(".bloommd-task-blocker")?.textContent).toBe("→ Signature");
+
+    const reason = async (value: string) => {
+      const input = field<HTMLInputElement>("bloommd-task-blocked-by")!;
+      await act(async () => {
+        input.focus();
+        input.value = value;
+        input.blur();
+        await wait(40);
+      });
+    };
+    await reason(" Approval from Ida ");
+    expect(stored()).toEqual({ kind: "task", status: "blocked", blockedBy: "Approval from Ida", due: "2026-10-03" });
+    expect(node("apply1").textContent).toContain("Blocked by Approval from Ida");
+
+    const section = field<HTMLInputElement>("bloommd-task-blocked-by")!.closest("section")!;
+    const select = section.querySelector("select")!;
+    await act(async () => {
+      select.value = "in_progress";
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+      await wait(40);
+    });
+    expect(stored()).toEqual({ kind: "task", status: "in_progress", due: "2026-10-03" });
+    expect(field("bloommd-task-blocked-by")).toBeNull();
+  });
+
+  test("the presentation says what the task waits for", async () => {
+    await blockedCanvas({ layout: { positions: {}, collapsed: [], mode: "presentation" } });
+    // Presentation starts at the root; step to the task.
+    await act(async () => { container.querySelector<HTMLButtonElement>('[title="Next section"]')!.click(); await wait(40); });
+    expect(container.querySelector(".bloommd-presentation-status")?.textContent).toBe("Task: blocked by Signature");
+  });
 });

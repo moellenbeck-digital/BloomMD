@@ -4,7 +4,7 @@ import { chmod, mkdtemp, truncate, readdir, readFile, symlink, writeFile, mkdir 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentLedger, knowledgeVersion, vaultArea, type AgentDocuments, type AgentStateFiles } from "@bloommd/core/agent-ledger";
-import { applyKnowledgeNodes } from "@bloommd/core/knowledge";
+import { applyKnowledgeNodes, localIsoDay } from "@bloommd/core/knowledge";
 import { parseFile } from "@bloommd/core/parser";
 import { lintWikiBundle } from "@bloommd/core/wiki";
 import { createMcpParser, McpTextResult } from "./mcp";
@@ -1132,7 +1132,7 @@ describe("changing one node (bloommd_update_node)", () => {
     const changed = after.nodes.get(id)!;
     expect(changed.title).toBe("Thermodynamik");
     expect(changed.content.trim()).toBe("Wärme und Arbeit.\n\nZweiter Satz.");
-    expect(changed.metadata).toEqual({ kind: "task", status: "done" });
+    expect(changed.metadata).toEqual({ kind: "task", status: "done", updatedAt: localIsoDay() });
     expect(changed.children.map((id) => after.nodes.get(id)!.title)).toEqual(["Folgeaufgabe"]);
     expect((await service.changes()).changes[0]).toMatchObject({ event: "written", tool: "bloommd_update_node", path: "Schule/Physik.md", reason: "Stunde", source: "Mitschrift", changeId: result.changeId });
     await service.undo(result.changeId!);
@@ -1224,7 +1224,7 @@ describe("changing one node (bloommd_update_node)", () => {
       const cli = JSON.parse(out.at(-1)!) as { mode: string; updated: string[]; ids: Record<string, string> };
       expect(cli).toMatchObject({ mode: "written", updated: [cli.ids[node.id]] });
       const doc = parseFile("Physik.md", await readFile(join(root, "Schule/Physik.md"), "utf8"));
-      expect(doc.nodes.get(cli.ids[node.id]!)?.metadata).toEqual({ kind: "task", assignee: "Lea" });
+      expect(doc.nodes.get(cli.ids[node.id]!)?.metadata).toEqual({ kind: "task", assignee: "Lea", updatedAt: localIsoDay() });
       expect((await service.changes()).changes[0]).toMatchObject({ tool: "bloommd_update_node", reason: "Test" });
       await expect(runAgentCli(["update-node", root, "Schule/Physik.md", node.id], "test")).rejects.toThrow(/--patch/);
       await expect(runAgentCli(["update-node", root, "Schule/Physik.md", node.id, "--patch", "{kaputt"], "test")).rejects.toThrow(/kein gültiges JSON/);

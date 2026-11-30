@@ -8,6 +8,7 @@ import {
   applyKnowledgeNodes,
   compareTaskDue,
   isKnowledgeRetired,
+  isRealDate,
   KnowledgeInputError,
   knowledgeDaysBetween,
   knowledgeDecisions,
@@ -19,6 +20,7 @@ import {
   knowledgeTasks,
   type KnowledgeTaskStatus,
   knowledgeVersion,
+  localIsoDay,
   matchesKnowledgeFilter,
   newKnowledgeMap,
   outlineMarkdown,
@@ -74,7 +76,36 @@ export interface StaleOptions {
   scope?: string;
   /** Maps that expire within this many days are listed too (default 0: only expired ones). */
   days?: number;
+  /** Also list nodes whose `updatedAt` lies before this day (YYYY-MM-DD); not with `nodesOlderThanDays`. */
+  nodesUpdatedBefore?: string;
+  /** Also list nodes whose `updatedAt` lies more than this many days before today. */
+  nodesOlderThanDays?: number;
   now?: Date;
+}
+
+/** The most nodes `stale` lists; `nodeCount` still counts all of them. */
+export const STALE_MAX_NODES = 200;
+
+export interface StaleNode {
+  path: string;
+  mapTitle: string;
+  nodeId: string;
+  title: string;
+  updatedAt: string;
+}
+
+/** The day the node filter of `stale` compares with, or undefined without one; both are checked strictly. */
+function staleNodeCutoff({ nodesUpdatedBefore, nodesOlderThanDays, now }: StaleOptions): string | undefined {
+  if (nodesUpdatedBefore !== undefined && nodesOlderThanDays !== undefined) throw new KnowledgeInputError("Give nodesUpdatedBefore or nodesOlderThanDays, not both.");
+  if (nodesUpdatedBefore !== undefined) {
+    if (typeof nodesUpdatedBefore !== "string" || !isRealDate(nodesUpdatedBefore)) throw new KnowledgeInputError("nodesUpdatedBefore must be a real date YYYY-MM-DD.");
+    return nodesUpdatedBefore;
+  }
+  if (nodesOlderThanDays === undefined) return undefined;
+  if (!Number.isInteger(nodesOlderThanDays) || nodesOlderThanDays < 0 || nodesOlderThanDays > 3650) throw new KnowledgeInputError("nodesOlderThanDays must be an integer from 0 to 3650.");
+  const day = new Date(`${localIsoDay(now)}T00:00:00Z`);
+  day.setUTCDate(day.getUTCDate() - nodesOlderThanDays);
+  return day.toISOString().slice(0, 10);
 }
 
 export interface SearchHit {
@@ -488,30 +519,65 @@ export class KnowledgeService {
   /**
    * Maps whose `stale_after` is today or earlier (and, with `days`, those expiring within that
    * many days), most overdue first. `daysOverdue` is negative for a map that has not expired yet.
+   * With a node filter (`nodesUpdatedBefore` or `nodesOlderThanDays`) the result also has `nodes`:
+   * those whose known `updatedAt` lies before `nodesUpdatedBefore`, oldest first, at most
+   * `STALE_MAX_NODES` (`nodeCount`, `truncated`). Nodes without a known `updatedAt` are neither old
+   * nor fresh and only counted (`nodesWithoutUpdatedAt`), like maps that could not be read
+   * (`mapsNotRead`).
    */
   async stale(options: StaleOptions = {}) {
+    const cutoff = staleNodeCutoff(options);
     const day = today(options.now);
+    const nodeDay = localIsoDay(options.now);
     const horizon = new Date(`${day}T00:00:00Z`);
     horizon.setUTCDate(horizon.getUTCDate() + Math.max(0, options.days ?? 0));
     const until = horizon.toISOString().slice(0, 10);
     const filter: KnowledgeFilter = { tag: options.tag, scope: options.scope };
     const stale = [];
-    for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area)))) {
-      const document = await this.store.read(map.path).catch(() => null);
-      if (!document) continue;
+    const nodes: StaleNode[] = [];
+    let nodesWithoutUpdatedAt = 0;
+    let mapsNotRead = 0;
+    for (const map of (await this.store.list()).filter((entry) => options.area === undefined || inArea(entry.area, options.area))) {
+      const document = map.available === false ? null : await this.store.read(map.path).catch(() => null);
+      if (!document) {
+        mapsNotRead += 1;
+        continue;
+      }
       const frontmatter = readKnowledgeFrontmatter(document.markdown);
+      if (!matchesKnowledgeFilter(frontmatter, filter)) continue;
+      const title = frontmatter.title ?? map.title;
+      if (cutoff) {
+        for (const node of outlineMarkdown(document.markdown, nodeDay).nodes) {
+          if (!node.updatedAt) nodesWithoutUpdatedAt += 1;
+          else if (node.updatedAt < cutoff) nodes.push({ path: map.path, mapTitle: title, nodeId: node.id, title: node.title, updatedAt: node.updatedAt });
+        }
+      }
       const { stale_after: staleAfter } = knowledgeLifecycle(frontmatter, day);
-      if (!staleAfter || staleAfter > until || !matchesKnowledgeFilter(frontmatter, filter)) continue;
+      if (!staleAfter || staleAfter > until) continue;
       stale.push({
         path: map.path,
-        title: frontmatter.title ?? map.title,
+        title,
         ...(frontmatter.status ? { status: frontmatter.status } : {}),
         stale_after: staleAfter,
         daysOverdue: knowledgeDaysBetween(staleAfter, day),
         ...(frontmatter.scope ? { scope: frontmatter.scope } : {}),
       });
     }
-    return { stale: stale.sort((a, b) => a.stale_after.localeCompare(b.stale_after) || a.path.localeCompare(b.path)) };
+    // Stable sort: equal day and path keep document order.
+    nodes.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.path.localeCompare(b.path));
+    return {
+      stale: stale.sort((a, b) => a.stale_after.localeCompare(b.stale_after) || a.path.localeCompare(b.path)),
+      ...(cutoff
+        ? {
+            nodesUpdatedBefore: cutoff,
+            nodes: nodes.slice(0, STALE_MAX_NODES),
+            nodeCount: nodes.length,
+            truncated: nodes.length > STALE_MAX_NODES,
+            nodesWithoutUpdatedAt,
+            ...(mapsNotRead ? { mapsNotRead } : {}),
+          }
+        : {}),
+    };
   }
 
   /**

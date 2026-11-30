@@ -136,8 +136,8 @@ All four work for `target` `vault` and `cloud` and never change anything.
   Filters and fields are described in the section "Routines".
 - Both tools refuse an unknown parameter (such as `state`, `limit` or `reason`), a wrong type (such as
   `includeDone: "true"`) and an invalid value for `decision` or `target` with an error instead of skipping
-  it. The error for an unknown parameter names the allowed ones. The other tools and the CLI commands
-  behave as before.
+  it. The error for an unknown parameter names the allowed ones. `bloommd_stale` checks just as strictly
+  (see "Last change per node"). The other tools and the CLI commands behave as before.
 
 ### Blocked tasks
 
@@ -173,6 +173,61 @@ should not read.
 older app saves the map, or an older plugin or CLI changes the node's metadata, status and reason are lost.
 Update the app and the sync server together with the CLI and the Obsidian plugin;
 if several people work on the same maps, update everyone.
+
+### Last change per node
+
+An agent should be able to tell how old the knowledge in a node is. For that its writing tools store the
+calendar day (`YYYY-MM-DD`, the local day of the writing machine or server) in the node metadata `updatedAt`.
+
+- It is set when a node is **created** or its title, content or metadata **really change**:
+  `bloommd_create_map` (root and template nodes included), `bloommd_update_map`, `bloommd_update_node`,
+  `bloommd_answer_request`, `bloommd_ingest`, the learning commands, `agent update-node` and the node routes
+  of the server. A new child does not change its parent. A call without a real change leaves the file byte
+  for byte as it is.
+- For a proposal it is the day of the proposal, even if the approval comes later. `bloommd_undo` restores the
+  old state including the old value. Changes to the frontmatter only (such as `verified`) set nothing.
+- Setting it only adds `updatedAt` to the heading's metadata comment; everything else in there stays, also
+  fields this version does not read. A comment that is not valid JSON stays untouched and the node gets no
+  value. A call that changes metadata fields writes the metadata anew, as before.
+- In an offline conflict the value travels with the text: the conflict copy gets the value of its text, the
+  node that of the text it shows, or none. The same applies when the copy is adopted.
+- Nobody can supply the value: `updatedAt` as input is an unknown field and is refused.
+- **Edits by people do not set it**, and neither do tools that write whole files. The value is therefore only
+  a lower bound: the node may be newer than stated, but is never shown as fresher than it is. The web,
+  desktop, mobile and Obsidian views do not show it and keep it unchanged through edits and type changes; a
+  copied node keeps it.
+- `bloommd_get_map` and `bloommd_get_node` return `updatedAt` per node when it is known. Otherwise the field
+  is missing; that includes an invalid date and a date in the future.
+
+`bloommd_stale` finds old nodes across all maps, with exactly one of two filters:
+
+```json
+{ "nodesOlderThanDays": 90, "area": "Work" }
+{ "nodesUpdatedBefore": "2026-09-01", "tag": "release" }
+```
+
+In addition to `stale` the result has:
+
+| Field | Meaning |
+|---|---|
+| `nodesUpdatedBefore` | the day compared with; listed is what lies **before** it |
+| `nodes` | `path`, `mapTitle`, `nodeId`, `title`, `updatedAt`; oldest first, at most 200 |
+| `nodeCount`, `truncated` | number of all matches; `true` when the list is cut (then narrow the filter) |
+| `nodesWithoutUpdatedAt` | nodes **of unknown age**: neither old nor fresh |
+| `mapsNotRead` | maps that could not be read (only if there are any) |
+
+So an empty `nodes` list does not mean that everything is current. With these filters the answer is `NO_REPLY`
+only when no map expires, no node is old, none is of unknown age and every map was read. `area`, `tag` and
+`scope` apply to the nodes too. Without the two parameters `bloommd_stale` returns the same as before. Any
+unknown parameter (such as `olderThanDays` or `limit`; the error names the allowed ones), a wrong type (such as
+`days: "14"`), a negative `days`, an invalid date and both filters at once are refused with an error instead of
+being skipped. The CLI (`agent stale`) does not have this filter.
+
+**Older versions** do not know `updatedAt`. They show the content of the map, but treat metadata that only
+carries the value as metadata too. A map newly created by an agent has such metadata on its root: the older
+workspace map and the older folder preview then do not fold the file and its identically named heading and show
+the root twice. Older versions lose the value as soon as they rewrite the node's metadata or the whole map; the
+age is then unknown, never wrong. An older sync server removes it when saving and does not set it.
 
 ## Use
 
@@ -403,7 +458,8 @@ The agent can set `status` (`neu`, `bestätigt`, `veraltet`, `ersetzt`, `verworf
 `scope` and `replaced_by` when creating a map and later on; `bloommd_update_map` then changes only those
 fields. `bloommd_search` also finds tags and frontmatter values and filters by `status`, `tag` and `scope`.
 Expired maps and maps marked `veraltet`, `ersetzt` or `verworfen` are only returned with `includeStale: true` (or with a
-`status` filter). `bloommd_stale` lists the expired maps.
+`status` filter). `bloommd_stale` lists the expired maps and, on request, old nodes (see "Last change per
+node").
 
 ## Control
 

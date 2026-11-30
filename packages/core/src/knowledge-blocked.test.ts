@@ -8,6 +8,7 @@ import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
 
 const meta = (json: string) => `<!-- bloommd:meta=${json} -->`;
 const NOW = new Date(2026, 9, 10, 8, 0);
+const DAY = "2026-10-10";
 
 const map = (entries: Array<[id: string, json: string]>) => [
   "# Plan <!-- bloommd:id=root01 -->",
@@ -98,7 +99,7 @@ const base = map([
 /** The same operations against the Markdown file and against the live (Yjs) document. */
 const engines = {
   markdown: (inputs: KnowledgeNodeInput[]) => {
-    const change = applyKnowledgeNodes(base, inputs);
+    const change = applyKnowledgeNodes(base, inputs, DAY);
     return { ids: change.ids, read: (id: string) => obsidianMeta(change.markdown, id) };
   },
   yjs: (inputs: KnowledgeNodeInput[]) => {
@@ -106,7 +107,7 @@ const engines = {
     documentToYDoc(parseFile("plan.md", base), doc);
     const before = Y.encodeStateAsUpdate(doc);
     try {
-      const change = applyKnowledgeNodesToYDoc(doc, inputs);
+      const change = applyKnowledgeNodesToYDoc(doc, inputs, DAY);
       return { ids: change.ids, read: (id: string) => yDocToDocument(doc).nodes.get(id)?.metadata };
     } catch (error) {
       // A refused call must not have touched the live document.
@@ -167,20 +168,20 @@ describe.each(Object.entries(engines))("setting blocked (%s)", (_name, apply) =>
       { ref: "third", title: "Dazwischen", status: "blocked", blockedBy: "first" },
       { title: "Wort", status: "blocked", blockedBy: "constructor" },
     ]);
-    expect(change.read("free")).toEqual({ kind: "task", status: "blocked", blockedBy: "Budget" });
+    expect(change.read("free")).toEqual({ kind: "task", status: "blocked", blockedBy: "Budget", updatedAt: DAY });
     expect(change.read(change.ids.later!)?.blockedBy).toBe("wait");
     expect(change.read(change.ids.second!)?.blockedBy).toBe(change.ids.third!);
     expect(change.read(change.ids.third!)?.blockedBy).toBe(change.ids.first!);
   });
 
   test("the reason can change while the stored status stays blocked", () => {
-    expect(apply([{ id: "wait", blockedBy: "Tom" }]).read("wait")).toEqual({ kind: "task", status: "blocked", blockedBy: "Tom" });
+    expect(apply([{ id: "wait", blockedBy: "Tom" }]).read("wait")).toEqual({ kind: "task", status: "blocked", blockedBy: "Tom", updatedAt: DAY });
     expect(apply([{ id: "free", status: "blocked" }, { id: "free", blockedBy: "Tom" }]).read("free")?.blockedBy).toBe("Tom");
   });
 
   test("leaving blocked removes the reason; other changes and a blank reason keep it", () => {
     for (const status of ["open", "in_progress", "done"] as const) {
-      expect(apply([{ id: "wait", status }]).read("wait")).toEqual({ kind: "task", status });
+      expect(apply([{ id: "wait", status }]).read("wait")).toEqual({ kind: "task", status, updatedAt: DAY });
     }
     expect(apply([{ id: "wait", due: "2026-10-20" }]).read("wait")?.blockedBy).toBe("Ida");
     expect(apply([{ id: "wait", blockedBy: "  " }]).read("wait")?.blockedBy).toBe("Ida");

@@ -77,7 +77,10 @@ export async function applyNodeOperations(request: Request, filename: string, re
       }
     }
 
-    const change = applyKnowledgeNodes(serializeToMarkdown(current), nodes);
+    const before = serializeToMarkdown(current);
+    const change = applyKnowledgeNodes(before, nodes);
+    // Nothing really changed: the file is not rewritten, so it stays byte for byte as it is.
+    if (change.markdown === before) return NextResponse.json({ ids: change.ids, created: change.created, updated: change.updated, version: current.storage?.version ?? null });
     const doc = parseFile(filename, change.markdown);
     doc.storage = current.storage;
     const saved = await store.write(doc);

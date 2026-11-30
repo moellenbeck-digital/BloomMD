@@ -14,6 +14,7 @@ export {
   findHeading,
   findHeadingParent,
   flattenHeadings,
+  isUpdatedAtOnlyMetadata,
   metadataEquals,
   moveHeadingBranch,
   parseHeadingTree,

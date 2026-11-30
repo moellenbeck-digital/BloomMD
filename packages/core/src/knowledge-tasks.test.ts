@@ -90,7 +90,7 @@ describe("owner as an alias of assignee when writing", () => {
   test("applyKnowledgeNodes stores owner as assignee and infers a task", () => {
     const { markdown, ids } = applyKnowledgeNodes(base, [{ ref: "t", parent: "aufg01", title: "Folien", owner: "Max", due: "2026-10-12" }]);
     const node = parseFile("plan.md", markdown).nodes.get(ids.t!);
-    expect(node?.metadata).toEqual({ kind: "task", due: "2026-10-12", assignee: "Max" });
+    expect(node?.metadata).toEqual({ kind: "task", due: "2026-10-12", assignee: "Max", updatedAt: localIsoDay() });
     expect(markdown).not.toContain('"owner"');
   });
 
@@ -117,7 +117,7 @@ describe("owner as an alias of assignee when writing", () => {
     const doc = new Y.Doc();
     documentToYDoc(parseFile("plan.md", base), doc);
     const change = applyKnowledgeNodesToYDoc(doc, [{ ref: "t", parent: "aufg01", title: "Folien", owner: "Max" }]);
-    expect(yDocToDocument(doc).nodes.get(change.ids.t!)?.metadata).toEqual({ kind: "task", assignee: "Max" });
+    expect(yDocToDocument(doc).nodes.get(change.ids.t!)?.metadata).toEqual({ kind: "task", assignee: "Max", updatedAt: localIsoDay() });
     const before = Y.encodeStateAsUpdate(doc);
     expect(() => applyKnowledgeNodesToYDoc(doc, [{ id: change.ids.t!, owner: "Lea", assignee: "Tom" }])).toThrow(KnowledgeInputError);
     expect(Y.encodeStateAsUpdate(doc)).toEqual(before);

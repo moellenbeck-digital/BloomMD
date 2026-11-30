@@ -109,7 +109,15 @@ describe("POST /api/mindmaps/:filename/nodes", () => {
     const response = await call([{ ref: "t", parent: "aufg01", title: "Folien", due: "2026-10-09" }]);
     expect(response.status).toBe(200);
     const body = await response.json() as { ids: { t: string } };
-    expect(written?.nodes.get(body.ids.t)?.metadata).toEqual({ kind: "task", due: "2026-10-09" });
+    expect(written?.nodes.get(body.ids.t)?.metadata).toEqual({ kind: "task", due: "2026-10-09", updatedAt: expect.any(String) });
+  });
+
+  test("does not rewrite a filesystem document when nothing really changes", async () => {
+    mode = "filesystem";
+    const response = await call([{ id: "aufg01", title: "Aufgaben" }]);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ids: { aufg01: "aufg01" }, created: [], updated: ["aufg01"], version: null });
+    expect(written).toBeNull();
   });
 
   test("refuses read-only workspaces, invalid nodes and empty requests", async () => {

@@ -687,7 +687,7 @@ describe("createRoomManager", () => {
     ]);
 
     const task = result.document.nodes.get(result.ids.t!);
-    expect(task?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-10", assignee: "Tom" });
+    expect(task?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-10", assignee: "Tom", updatedAt: expect.any(String) });
     expect(result.created).toEqual([result.ids.t!]);
     expect(saved).toContain("Folien bauen");
     // Saved once: no scheduled second save that would bump the version past the one returned.

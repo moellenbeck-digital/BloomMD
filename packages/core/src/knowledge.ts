@@ -18,7 +18,7 @@ import {
   type MarkdownNodeMetadata,
 } from "./obsidian-markdown";
 import type { AgentAccess } from "./agent-ledger";
-import { clipText } from "./types";
+import { clipText, isUpdatedAtOnlyMetadata, metadataCommentJson } from "./types";
 import { parseFrontmatter } from "./frontmatter";
 
 /** What an agent may do in an area: read only, write proposals for review, or write directly. */
@@ -58,6 +58,8 @@ export interface KnowledgeNodeView {
   title: string;
   content: string;
   metadata?: MarkdownNodeMetadata;
+  /** The node's `updatedAt` metadata, only when it is known (`knownUpdatedAt`); never inside `metadata`. */
+  updatedAt?: string;
 }
 
 export interface KnowledgeOutline {
@@ -104,7 +106,8 @@ const BLOOM_COMMENT_RE = /<!--\s*bloommd:/i;
 
 /** A node or map title: one line, without BloomMD's own id/metadata comments. */
 export function assertKnowledgeTitle(title: string): void {
-  if (/[\r\n]/.test(title)) throw new KnowledgeInputError("A title must be a single line.");
+  // U+2028/U+2029 end a line for the heading parser, so such a title would break the heading.
+  if (/[\r\n\u2028\u2029]/.test(title)) throw new KnowledgeInputError("A title must be a single line.");
   if (BLOOM_COMMENT_RE.test(title)) throw new KnowledgeInputError("A title must not contain BloomMD comments (<!-- bloommd: … -->).");
 }
 
@@ -229,18 +232,27 @@ export function parseKnowledgeNodePatch(value: unknown, nodeId: string): Knowled
 /** Stable short fingerprint of a document, used as an optimistic version (shared with the agent ledger). */
 export { knowledgeVersion } from "./agent-ledger";
 
-export function outlineMarkdown(markdown: string): KnowledgeOutline {
+/** A stored `updatedAt` that is a real day not after `today`; anything else counts as unknown. */
+function knownUpdatedAt(metadata: MarkdownNodeMetadata | undefined, today: string): string | undefined {
+  const value = metadata?.updatedAt;
+  return value && isRealDate(value) && value <= today ? value : undefined;
+}
+
+export function outlineMarkdown(markdown: string, today = localIsoDay()): KnowledgeOutline {
   const roots = parseHeadingTree(markdown);
   const nodes: KnowledgeNodeView[] = [];
   const walk = (list: MarkdownHeadingNode[], parentId: string | null) => {
     for (const node of list) {
+      const { updatedAt: _stored, ...metadata } = node.metadata ?? ({ kind: "topic" } satisfies MarkdownNodeMetadata);
+      const updatedAt = knownUpdatedAt(node.metadata, today);
       nodes.push({
         id: node.id,
         parentId,
         level: node.level,
         title: node.title,
         content: node.content.trim(),
-        ...(node.metadata ? { metadata: node.metadata } : {}),
+        ...(node.metadata && !isUpdatedAtOnlyMetadata(node.metadata) ? { metadata } : {}),
+        ...(updatedAt ? { updatedAt } : {}),
       });
       walk(node.children, node.id);
     }
@@ -303,7 +315,8 @@ export function newKnowledgeMap(options: { title: string; area?: string; tags?: 
     lines.push(`${key}: ${yamlString(value)}`);
   }
   lines.push("---", "", `# ${title}`, "");
-  return ensureHeadingIds(lines.join("\n")).markdown;
+  const markdown = ensureHeadingIds(lines.join("\n")).markdown;
+  return updateHeadingMetadata(markdown, parseHeadingTree(markdown)[0]!.id, { kind: "topic", updatedAt: localIsoDay() });
 }
 
 function slugTag(value: string): string {
@@ -350,14 +363,82 @@ export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNo
 }
 
 /**
+ * Everything that makes up a node, to decide whether an agent write really changed it: title,
+ * content and metadata, without `updatedAt` itself; a bare topic equals no metadata and the order
+ * of relations does not count.
+ */
+export function knowledgeNodeFingerprint(title: string, content: string, metadata: MarkdownNodeMetadata | null | undefined): string {
+  const { updatedAt: _updatedAt, relations, ...rest } = metadata ?? ({ kind: "topic" } satisfies MarkdownNodeMetadata);
+  const bare = rest.kind === "topic" && Object.keys(rest).length === 1 && !relations?.length;
+  const sorted = [...(relations ?? [])].map((relation) => JSON.stringify([relation.target, relation.label ?? ""])).sort();
+  return JSON.stringify([title, content.replace(/\r\n?/g, "\n").trim(), bare ? null : rest, sorted]);
+}
+
+/** The JSON text of an object with `updatedAt` set to `day`; every other character stays. */
+function withRawUpdatedAt(json: string, day: string): string {
+  const value = JSON.stringify(day);
+  const tokens = [...json.matchAll(/"(?:[^"\\]|\\.)*"|[{}[\]:,]|[^"{}[\]:,\s]+/g)];
+  /** Start and end of every value of a top-level `updatedAt` key; nested ones are not ours. */
+  const spans: Array<[number, number]> = [];
+  let depth = 0;
+  tokens.forEach((token, index) => {
+    if (/^[{[]$/.test(token[0])) depth += 1;
+    else if (/^[}\]]$/.test(token[0])) depth -= 1;
+    else if (depth === 1 && token[0].startsWith('"') && tokens[index + 1]?.[0] === ":" && JSON.parse(token[0]) === "updatedAt") {
+      let end = index + 2;
+      for (let open = 0; ; end += 1) {
+        if (/^[{[]$/.test(tokens[end]![0])) open += 1;
+        else if (/^[}\]]$/.test(tokens[end]![0])) open -= 1;
+        if (open === 0) break;
+      }
+      spans.push([tokens[index + 2]!.index, tokens[end]!.index + tokens[end]![0].length]);
+    }
+  });
+  if (spans.length > 0) return spans.reduceRight((next, [start, end]) => `${next.slice(0, start)}${value}${next.slice(end)}`, json);
+  const head = json.slice(0, json.lastIndexOf("}")).trimEnd();
+  return `${head}${head.endsWith("{") ? "" : ","}"updatedAt":${value}${json.slice(head.length)}`;
+}
+
+function isJson(text: string): boolean {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch (error) {
+    console.warn("BloomMD: left malformed node metadata without updatedAt", error);
+    return false;
+  }
+}
+
+/**
+ * Sets only `updatedAt` on a heading. The metadata comment is edited as text instead of being
+ * written again from the parsed value, so no field is lost — also not those this version does not
+ * read. A comment that is not valid JSON stays untouched: no stamp is better than lost metadata.
+ */
+function stampHeading(markdown: string, id: string, day: string): string {
+  const { startLine } = findHeading(parseHeadingTree(markdown), id)!;
+  // Line breaks are captured, so line n is part 2n and every break stays as it was.
+  const parts = markdown.split(/(\r?\n)/);
+  const line = parts[startLine * 2]!;
+  parts[startLine * 2] = /bloommd:meta=/i.test(line)
+    // The same match as the heading parser's.
+    ? line.replace(/(<!--\s*bloommd:meta=)(\{.*\})(?=\s*-->)/i, (comment, open: string, json: string) => (isJson(json) ? `${open}${withRawUpdatedAt(json, day)}` : comment))
+    : `${line.trimEnd()} <!-- bloommd:meta=${metadataCommentJson({ kind: "topic", updatedAt: day })} -->`;
+  return parts.join("");
+}
+
+/**
  * Creates and updates nodes in order. New nodes are appended as the last child of their parent;
  * existing nodes are updated in place. Throws without changing anything when an input is invalid.
+ * Every node that is created or really changes gets `updatedAt` = `today`; a parent that only gains
+ * a child does not. When nothing changes, the Markdown comes back byte for byte.
  */
-export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput[]): KnowledgeChange {
+export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput[], today = localIsoDay()): KnowledgeChange {
   if (inputs.length > KNOWLEDGE_MAX_NODES_PER_CALL) throw new KnowledgeInputError(`At most ${KNOWLEDGE_MAX_NODES_PER_CALL} nodes per call.`);
   // Validate everything first, so bad content never lands half-applied.
   inputs.forEach(assertKnowledgeNodeInput);
   let next = ensureHeadingIds(markdown).markdown;
+  const fingerprints = (source: string) => new Map(flattenHeadings(parseHeadingTree(source)).map((node) => [node.id, knowledgeNodeFingerprint(node.title, node.content, node.metadata)]));
+  const before = fingerprints(next);
   const ids: Record<string, string> = {};
   // A note without stored ids is outlined with `heading-<line>` ids; they turn into stored ids now,
   // so an agent can use ids from bloommd_get_map on any note.
@@ -380,8 +461,10 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
     let id: string;
     if (input.id) {
       id = ids[input.id] ?? input.id;
-      if (!findHeading(parseHeadingTree(next), id)) throw new KnowledgeNodeNotFoundError(input.id);
-      if (input.title?.trim()) next = renameHeading(next, id, input.title);
+      const node = findHeading(parseHeadingTree(next), id);
+      if (!node) throw new KnowledgeNodeNotFoundError(input.id);
+      const title = input.title?.trim();
+      if (title && title !== node.title) next = renameHeading(next, id, title);
       updated.push(id);
     } else {
       const title = input.title?.trim();
@@ -407,7 +490,7 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
       const current = findHeading(parseHeadingTree(next), id)?.content.trim() ?? "";
       const mode = input.contentMode ?? (input.id ? "append" : "replace");
       const content = mode === "append" && current ? `${current}\n\n${input.content.trim()}` : input.content.trim();
-      next = updateHeadingContent(next, id, content);
+      if (content.replace(/\r\n?/g, "\n") !== current) next = updateHeadingContent(next, id, content);
     }
   }
 
@@ -416,8 +499,17 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
     const id = inputIds[index]!;
     const current = findHeading(parseHeadingTree(next), id)?.metadata;
     const metadata = knowledgeMetadata(input, current, resolve, ids);
-    if (JSON.stringify(metadata ?? null) !== JSON.stringify(current ?? null)) next = updateHeadingMetadata(next, id, metadata);
+    if (knowledgeNodeFingerprint("", "", metadata) !== knowledgeNodeFingerprint("", "", current)) next = updateHeadingMetadata(next, id, metadata);
   });
+
+  const after = fingerprints(next);
+  const changed = [...new Set(inputIds)].filter((id) => before.get(id) !== after.get(id));
+  if (changed.length === 0) {
+    // Nothing to write, not even new heading ids: only updates of existing nodes can end up here.
+    const given = inputs.map((input) => input.id!);
+    return { markdown, ids: Object.fromEntries(given.map((id) => [id, id])), created, updated: given };
+  }
+  for (const id of changed) next = stampHeading(next, id, today);
 
   return { markdown: next, ids, created, updated };
 }
@@ -440,7 +532,7 @@ export interface KnowledgeTask {
   context: string[];
 }
 
-/** The local calendar day of `now` as YYYY-MM-DD ("today" for due dates). */
+/** The local calendar day of `now` as YYYY-MM-DD ("today" for due dates and `updatedAt`). */
 export function localIsoDay(now = new Date()): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
@@ -626,7 +718,7 @@ export interface KnowledgeFrontmatterInput {
 }
 
 /** A real calendar day: `2026-02-30` has the right shape but does not exist. */
-function isRealDate(value: string): boolean {
+export function isRealDate(value: string): boolean {
   if (!DATE_RE.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;

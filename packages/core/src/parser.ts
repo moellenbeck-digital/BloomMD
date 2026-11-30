@@ -136,6 +136,7 @@ function extractNodeMetadata(node: Heading): MindMapNodeMetadata | undefined {
         ...(value.decision === "proposed" || value.decision === "accepted" || value.decision === "rejected" ? { decision: value.decision } : {}),
         ...(typeof value.note === "string" && value.note.trim() ? { note: value.note } : {}),
         ...(typeof value.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.due) ? { due: value.due } : {}),
+        ...(typeof value.updatedAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.updatedAt) ? { updatedAt: value.updatedAt } : {}),
         ...parseAssignee(value),
         ...parseRelations(value.relations),
       };

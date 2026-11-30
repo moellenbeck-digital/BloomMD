@@ -42,6 +42,11 @@ export interface MindMapNodeMetadata {
   /** What a blocked task waits for: short text or a node id of the same map. Only with status `blocked`. */
   blockedBy?: string;
   decision?: "proposed" | "accepted" | "rejected";
+  /**
+   * Local day (YYYY-MM-DD) an agent write last changed or created this node. Set only by the agent
+   * write path, never by people, so it is a lower bound: the node may be newer, never older.
+   */
+  updatedAt?: string;
   /** Link text of an Obsidian/vault note this node stands for; details live in that note. */
   note?: string;
   /** Due date of a task, `YYYY-MM-DD`. */
@@ -143,6 +148,11 @@ export function clipText(value: string, max = 120): string {
  */
 export function metadataCommentJson(metadata: object): string {
   return JSON.stringify(metadata).replace(/-->/g, "--\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+/** Topic metadata that only carries `updatedAt`: wherever metadata changes what is shown, it counts as none. */
+export function isUpdatedAtOnlyMetadata(metadata: MindMapNodeMetadata | undefined): boolean {
+  return metadata?.kind === "topic" && metadata.updatedAt !== undefined && Object.keys(metadata).every((key) => key === "kind" || key === "updatedAt");
 }
 
 export class HeadingDepthError extends Error {

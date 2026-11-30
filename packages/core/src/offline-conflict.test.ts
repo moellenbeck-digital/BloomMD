@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
-import { yAddNode, yRenameNode } from "./yjs-operations";
+import { yAddNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
+import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { yUpdateContentDiff } from "./yjs-content-sync";
 import {
   conflictCopyTitle,
@@ -248,6 +249,102 @@ describe("a client's edit is never hidden by the merge (#261)", () => {
       expect(beta.title).toBe("Beta-A");
       expect(beta.content).toBe("Text von A");
       expect(listConflictCopies(yDocToDocument(server))).toHaveLength(0);
+    }
+  });
+});
+
+describe("updatedAt travels with the text (#518)", () => {
+  const OLD = "2026-01-15";
+  const AGENT = "2026-11-20";
+  const STAMPED = MARKDOWN.replace("<!-- bloommd:id=alpha -->", `<!-- bloommd:id=alpha --> <!-- bloommd:meta={"kind":"task","status":"open","updatedAt":"${OLD}"} -->`);
+
+  /** The room and an offline client, both starting from `markdown`. */
+  function pair(markdown = STAMPED) {
+    const server = documentToYDoc(parseFile("offline.md", markdown));
+    return { server, base: Y.encodeStateAsUpdate(server), client: replica(server) };
+  }
+  const reconnect = ({ server, base, client }: ReturnType<typeof pair>) => planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(client), device: "Gerät A", at: AT_A }).commit();
+  const stampOf = (doc: Y.Doc, id: string) => yDocToDocument(doc).nodes.get(id)!.metadata?.updatedAt;
+
+  test("an offline edit does not get the day of the agent's text, the copy does", () => {
+    const state = pair();
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", content: "Agent." }], AGENT);
+    yUpdateContentDiff(state.client, "alpha", "", "Offline.");
+    const [copyId] = reconnect(state).conflictCopyIds;
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.content).toBe("Offline.");
+    expect(stampOf(state.server, "alpha")).toBe(OLD);
+    expect(stampOf(state.server, copyId!)).toBe(AGENT);
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.metadata).toMatchObject({ kind: "task", status: "open" });
+  });
+
+  test("without a day for the offline text the node has none; the copy's relation survives", () => {
+    const state = pair(MARKDOWN);
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", title: "Alpha-Agent" }], AGENT);
+    yRenameNode(state.client, "alpha", "Alpha-Offline");
+    const [copyId] = reconnect(state).conflictCopyIds;
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.metadata).toBeUndefined();
+    expect(stampOf(state.server, copyId!)).toBe(AGENT);
+    expect(listConflictCopies(yDocToDocument(state.server))[0]).toMatchObject({ originalId: "alpha", title: "Alpha-Agent" });
+  });
+
+  test("the offline text brings its own day, an unstamped server text makes an unstamped copy", () => {
+    const state = pair();
+    yUpdateContentDiff(state.server, "alpha", "", "Mensch.");
+    yUpdateNodeMetadata(state.server, "alpha", { kind: "task", status: "open" });
+    applyKnowledgeNodesToYDoc(state.client, [{ id: "alpha", content: "Agent offline." }], AGENT);
+    const [copyId] = reconnect(state).conflictCopyIds;
+    expect(stampOf(state.server, "alpha")).toBe(AGENT);
+    expect(stampOf(state.server, copyId!)).toBeUndefined();
+  });
+
+  test.each([["adopt", AGENT, "Agent."], ["discard", OLD, "Offline."]] as const)("%s leaves the day of the text that stays", (resolution, day, content) => {
+    const state = pair();
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", content: "Agent." }], AGENT);
+    yUpdateContentDiff(state.client, "alpha", "", "Offline.");
+    const [copyId] = reconnect(state).conflictCopyIds;
+    yResolveConflict(state.server, copyId!, resolution);
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.content).toBe(content);
+    expect(stampOf(state.server, "alpha")).toBe(day);
+  });
+
+  test("adopting a copy without a day removes the day of the replaced text", () => {
+    const state = pair();
+    yUpdateContentDiff(state.server, "alpha", "", "Mensch.");
+    yUpdateNodeMetadata(state.server, "alpha", { kind: "task", status: "open" });
+    applyKnowledgeNodesToYDoc(state.client, [{ id: "alpha", content: "Agent offline." }], AGENT);
+    const [copyId] = reconnect(state).conflictCopyIds;
+    yResolveConflict(state.server, copyId!, "adopt");
+    expect(stampOf(state.server, "alpha")).toBeUndefined();
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.metadata).toEqual({ kind: "task", status: "open" });
+  });
+
+  test("without a conflict an offline text does not take over the day of a metadata change", () => {
+    const state = pair();
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", status: "done" }], AGENT);
+    yUpdateContentDiff(state.client, "alpha", "", "Offline.");
+    expect(reconnect(state).conflictCopyIds).toEqual([]);
+    expect(stampOf(state.server, "alpha")).toBe(OLD);
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.metadata?.status).toBe("done");
+  });
+
+  test("the same text on both sides keeps a stamp of that text", () => {
+    const state = pair();
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", content: "Gleich." }], AGENT);
+    yUpdateContentDiff(state.client, "alpha", "", "Gleich.");
+    expect(reconnect(state).conflictCopyIds).toEqual([]);
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.content).toBe("Gleich.");
+    expect(stampOf(state.server, "alpha")).toBe(AGENT);
+  });
+
+  test("independently built entries: the client's text never keeps the day of the room's text", () => {
+    // Which entry wins the plain CRDT merge depends on random client ids; repeat it.
+    for (let run = 0; run < 40; run++) {
+      const seed = pair(STAMPED.replace("updated: 2026-11-20", "updated: 2026-11-21"));
+      yUpdateContentDiff(seed.client, "alpha", "", "Offline.");
+      const server = documentToYDoc(parseFile("offline.md", STAMPED.replace(OLD, AGENT)));
+      reconnect({ server, base: seed.base, client: seed.client });
+      expect(yDocToDocument(server).nodes.get("alpha")!.content).toBe("Offline.");
+      expect(stampOf(server, "alpha")).toBe(OLD);
     }
   });
 });

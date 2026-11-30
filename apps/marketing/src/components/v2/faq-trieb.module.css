@@ -1,0 +1,31 @@
+.section { padding-block: var(--bmd-section); overflow: clip; scroll-margin-top: 6rem; }
+.layout { display: grid; gap: var(--bmd-head-gap); }
+.title { margin-top: var(--bmd-space-1); }
+
+/* The trunk (Ast 8 → 3): a tapered area behind the nodes. */
+.list { position: relative; list-style: none; padding-left: var(--bmd-space-6); }
+.list::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: var(--bmd-branch-2); background: var(--bmd-bark); clip-path: polygon(0 0, 100% 0, calc(50% + var(--bmd-branch-2-tip) / 2) 100%, calc(50% - var(--bmd-branch-2-tip) / 2) 100%); }
+
+.item { position: relative; }
+/* The offshoot bends out of the trunk into the question (outlines from trieb.ts): Zweig at rest, Ast when open. */
+.item::before { content: ""; position: absolute; left: calc(-1 * var(--bmd-space-6)); top: calc(2rem - 18px); width: 26px; height: 24px; background: var(--bmd-bark); clip-path: path("M1.8 0.1 C2.4 6.7 3.3 11.6 6.4 14.7 C9.5 17.9 14.2 19 22 19 L26 18.5 L26 17.5 L22 17 C14.5 17 10.4 15.6 8.4 13 C6.4 10.4 6 6.3 6.2 -0.1 Z"); }
+.item[data-open]::before { background: var(--bmd-bloom); clip-path: path("M0 0.1 C0.7 6.8 1.7 12.1 5.2 15.8 C8.8 19.4 14.1 20.5 22 20.5 L26 19.5 L26 16.5 L22 15.5 C14.6 15.5 11.1 14.1 9.6 12 C8 9.8 7.7 6.2 8 -0.1 Z"); }
+
+.question { display: flex; align-items: center; justify-content: space-between; gap: var(--bmd-space-4); width: 100%; min-height: 4rem; padding-block: var(--bmd-space-4); text-align: left; font-family: var(--bmd-display); font-weight: var(--bmd-weight-title); font-size: var(--bmd-size-subheading); line-height: var(--bmd-leading-subheading); color: var(--bmd-ink); cursor: pointer; transition: color 150ms ease; }
+.item[data-open] .question { color: var(--bmd-bloom-hi); }
+.mark { flex-shrink: 0; color: var(--bmd-ink-3); transition: transform 150ms var(--bmd-grow); }
+.item[data-open] .mark { transform: rotate(45deg); }
+/* The opened answer is extra content: it lies on a leaf. */
+.answer { composes: leaf from "./tokens.module.css"; max-width: var(--bmd-measure); margin-bottom: var(--bmd-space-4); font-size: var(--bmd-size-body); line-height: var(--bmd-leading-body); color: var(--bmd-ink-2); text-wrap: pretty; }
+
+@media (hover: hover) and (pointer: fine) {
+  .question:hover { color: var(--bmd-bloom-hi); }
+}
+
+@media (min-width: 73.75rem) {
+  .layout { grid-template-columns: minmax(0, 30rem) minmax(0, 1fr); gap: var(--bmd-head-gap); align-items: start; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mark { transition: none; }
+}

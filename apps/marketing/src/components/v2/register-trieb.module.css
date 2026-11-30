@@ -1,0 +1,12 @@
+.section { padding-block: var(--bmd-section); overflow: clip; scroll-margin-top: 6rem; }
+/* A short shoot in bark (Ast 8 → 3): it starts in the gutter beside the last words and bends into the action,
+   so title, text and button keep the one content edge. Outlines from trieb.ts. */
+.body { position: relative; }
+.body::after { content: ""; position: absolute; right: 100%; bottom: calc(1.5rem - 2px); width: 16px; height: 48px; background: var(--bmd-bark); clip-path: path("M1 0 C1.6 16.6 2.3 28.2 3.9 35.9 C5.5 43.6 8.8 48.5 14 48.5 L16 47.5 L16 44.5 L14 43.5 C11.6 43.5 10.5 41.9 9.5 34.9 C8.6 27.9 8.6 16.5 9 0 Z"); }
+.title { margin-top: var(--bmd-space-1); }
+.text { max-width: var(--bmd-measure); margin-top: var(--bmd-space-4); }
+.action { margin-top: var(--bmd-space-6); }
+
+@media (min-width: 73.75rem) {
+  .body::after { width: 56px; clip-path: var(--bmd-path-drop); }
+}

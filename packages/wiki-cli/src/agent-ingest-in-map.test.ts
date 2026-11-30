@@ -178,6 +178,33 @@ describe("agent ingest --in-map: a second meeting supplements the map", () => {
     expect(nodes.find((node) => node.title === "Ankündigung vorbereiten")!.metadata).toMatchObject({ kind: "task", status: "open", assignee: "Entwicklung" });
   });
 
+  test("blockedBy naming a ref of an existing node is stored as its id, forward references included", async () => {
+    const root = await vault();
+    await create(root);
+    const sections = [
+      // names a ref that only comes later and matches an existing node
+      { parent: "aufgaben", title: "Antrag einreichen", status: "blocked", blockedBy: " spaeter " },
+      { ref: "spaeter", parent: "aufgaben", title: "Ankündigung vorbereiten" },
+      // existing node, named after its ref
+      { ref: "t1", parent: "themen", title: "Release-Termin" },
+      { parent: "aufgaben", title: "Hinweise schreiben", status: "blocked", blockedBy: "t1" },
+      // forward reference to a new node, and plain text
+      { parent: "aufgaben", title: "Versenden", status: "blocked", blockedBy: "neu" },
+      { ref: "neu", parent: "aufgaben", title: "Freigabe holen" },
+      { parent: "aufgaben", title: "Drucken", status: "blocked", blockedBy: "Angebot von Ida" },
+    ];
+    const run = await supplement(root, {}, sections);
+    expect(run.err).toBe("");
+    expect(run.code).toBe(EXIT.ok);
+    const nodes = nodesOf(await read(root));
+    const idOf = (title: string) => nodes.find((node) => node.title === title)!.id;
+    const blocker = (title: string) => nodes.find((node) => node.title === title)!.metadata!.blockedBy;
+    expect(blocker("Antrag einreichen")).toBe(idOf("Ankündigung vorbereiten"));
+    expect(blocker("Hinweise schreiben")).toBe(idOf("Release-Termin"));
+    expect(blocker("Versenden")).toBe(idOf("Freigabe holen"));
+    expect(blocker("Drucken")).toBe("Angebot von Ida");
+  });
+
   test("the result has no lint findings", async () => {
     const root = await vault();
     await create(root);

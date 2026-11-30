@@ -202,6 +202,9 @@ export function planIngestInMap(input: InMapPlanInput): InMapPlan {
     }
     if (relations.length > 0) node.relations = relations;
     else delete node.relations;
+    // A ref that matched an existing node is not part of the write, so its id replaces it here.
+    const blocker = node.blockedBy ? refs.get(node.blockedBy.trim()) : undefined;
+    if (blocker) node.blockedBy = handleOf(blocker);
   }
 
   // Level of an existing node is its heading level; the title (root) is level 0.

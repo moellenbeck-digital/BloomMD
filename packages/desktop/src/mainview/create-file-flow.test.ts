@@ -34,7 +34,18 @@ let workspaceReads = 0;
 let createdFilename = "";
 let createdMarkdown = "";
 let saves = 0;
+let saveFailure = false;
+let saveDelay: ReturnType<typeof deferred<void>> | null = null;
+let saveStarted = false;
+let connected = false;
+let syncEnabled = false;
+let connections = 0;
+let localSwitches = 0;
+let folderSwitches = 0;
+let saveDestinations: boolean[] = [];
+const profile = { id: "server", name: "Testserver", url: "https://bloommd.test", tokenRef: "test", createdAt: "", updatedAt: "" };
 let openedFiles = 0;
+const realConnectSyncUrl = ui.useMindMapStore.getState().connectSyncUrl;
 let root: Root | null = null;
 let container: HTMLDivElement;
 let win: Window;
@@ -68,6 +79,10 @@ mock.module("./rpc", () => ({
   },
   serializeMindmap: async (doc: ReturnType<typeof wire>) => ({ markdown: serializeToMarkdown({ ...doc, nodes: new Map(Object.entries(doc.nodes)) }) }),
   saveMindmap: async (path: string, markdown: string) => {
+    saveStarted = true;
+    saveDestinations.push(connected);
+    if (saveDelay) await saveDelay.promise;
+    if (saveFailure) return { success: false, error: "SAVE_FAILED" };
     await disk.write(parseFile(path, markdown));
     saves += 1;
     return { success: true };
@@ -78,10 +93,10 @@ mock.module("./rpc", () => ({
     return { success: true, newFilename, newFilePath: join(directory, newFilename) };
   },
   onFileChanged: (callback: typeof fileChanged) => { fileChanged = callback; },
-  chooseDirectory: async () => ({ path: directory }),
+  chooseDirectory: async () => { folderSwitches += 1; return { path: directory }; },
   consumeExternalFile: async () => ({ kind: "folder", filename: null }),
   getConnectionMode: async () => ({ type: "local" }),
-  listConnectionProfiles: async () => ({ profiles: [], active: { type: "local" } }),
+  listConnectionProfiles: async () => ({ profiles: [profile], active: connected ? { type: "remote", profileId: "server", url: profile.url } : { type: "local" } }),
   listFolders: async () => ({ folders: [] }),
   listTemplates: async () => ({ templates: await disk.readTemplates() }),
   getSharedDocument: async () => ({ sharedDocument: null }),
@@ -92,8 +107,14 @@ mock.module("./rpc", () => ({
   onConnectionModeChanged: () => {}, onExternalFileOpened: () => {}, onAboutRequested: () => {}, onUpdateStatus: () => {},
   chooseResourceFile: () => {}, importFile: () => {}, choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
   listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: () => {}, restoreNoteVersion: () => {},
-  saveConnectionProfile: () => {}, connectProfile: () => {}, useLocalConnection: () => {}, deleteConnectionProfile: () => {}, setConnectionProfileWorkspace: () => {},
-  listRemoteWorkspaces: () => {}, selectRemoteWorkspace: () => {}, getSyncTicket: () => {}, getSharedSyncTicket: () => {}, listProfileWorkspaces: () => {},
+  saveConnectionProfile: () => {},
+  connectProfile: async () => {
+    connections += 1;
+    connected = true;
+    return { success: true, profile, syncUrl: syncEnabled ? "ws://test.invalid" : "", workspace: { id: "remote", role: "owner" }, workspaces: [], files: await disk.list() };
+  },
+  useLocalConnection: async () => { localSwitches += 1; connected = false; return { success: true }; }, deleteConnectionProfile: () => {}, setConnectionProfileWorkspace: () => {},
+  listRemoteWorkspaces: () => {}, selectRemoteWorkspace: () => {}, getSyncTicket: async () => ({ websocketUrl: "ws://test.invalid" }), getSharedSyncTicket: () => {}, listProfileWorkspaces: () => {},
   shareLocalMindmap: () => {}, unshareLocalMindmap: () => {}, updateSharedDocumentBinding: () => {}, readResource: () => {}, fetchLinkPreview: () => {}, openExternalUrl: () => {},
   submitFeedback: () => {}, checkForUpdate: () => {}, downloadUpdate: () => {}, applyUpdate: () => {},
 }));
@@ -112,6 +133,7 @@ function click(id: string) {
   flushSync(() => button!.click());
 }
 beforeEach(async () => {
+  ui.useMindMapStore.setState({ connectSyncUrl: () => { if (syncEnabled) ui.useMindMapStore.setState({ syncStatus: "connected" }); } });
   directory = await mkdtemp(join(tmpdir(), "bloommd-create-flow-"));
   disk = new FileStore({ baseDir: directory, backupsEnabled: false });
   await disk.write(parseFile(join(directory, "existing.md"), "# Existing\n"));
@@ -124,6 +146,15 @@ beforeEach(async () => {
   createdFilename = "";
   createdMarkdown = "";
   saves = 0;
+  saveFailure = false;
+  saveDelay = null;
+  saveStarted = false;
+  connected = false;
+  syncEnabled = false;
+  connections = 0;
+  localSwitches = 0;
+  folderSwitches = 0;
+  saveDestinations = [];
   openedFiles = 0;
   win = new Window({ url: "https://bloommd.test/desktop" });
   globalThis.window = win as unknown as typeof window;
@@ -143,6 +174,7 @@ afterEach(async () => {
   if (root) flushSync(() => root?.unmount());
   root = null;
   ui.useMindMapStore.getState().setDocument(null);
+  ui.useMindMapStore.setState({ connectSyncUrl: realConnectSyncUrl });
   await Promise.all(pendingLists);
   await rm(directory, { recursive: true, force: true });
   await win.happyDOM.close();
@@ -336,4 +368,119 @@ test("returning to the overview saves edits without renaming the file and restor
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(ui.useMindMapStore.getState().selectedNodeId).toBe(file.id);
   expect(byId<HTMLButtonElement>("forward-to-file")?.disabled).toBe(false);
+});
+
+async function editNewFile() {
+  await createFile();
+  await waitFor(() => Boolean(createdFilename) && !isWorkspaceMindMap(ui.useMindMapStore.getState().document));
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Must survive switching"));
+}
+function selectConnection(label: string) {
+  if (!byId("file-drawer")) click("file-browser-toggle");
+  click("connection-switcher");
+  const button = [...byId("connection-switcher-menu")!.querySelectorAll("button")].find((button) => button.textContent?.includes(label));
+  expect(button).toBeDefined();
+  flushSync(() => button!.click());
+}
+
+test("autosave persists node content without a save click and clears dirty state", async () => {
+  await editNewFile();
+  await waitFor(() => saves === 1);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+  await waitFor(() => ui.useMindMapStore.getState().editRevision === ui.useMindMapStore.getState().savedRevision);
+});
+
+test("local to server saves in the old destination before connecting", async () => {
+  await editNewFile();
+  selectConnection("Testserver");
+  await waitFor(() => connections === 1);
+  expect(saves).toBe(1);
+  expect(saveDestinations).toEqual([false]);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+  await waitFor(() => !container.querySelector('[inert]'));
+});
+
+test("failed save blocks server switch and folder picker, preserves document and allows retry", async () => {
+  await editNewFile();
+  const identity = ui.useMindMapStore.getState().yDoc;
+  saveFailure = true;
+  selectConnection("Testserver");
+  await waitFor(() => Boolean(byId("autosave-error")));
+  expect(connections).toBe(0);
+  expect(ui.useMindMapStore.getState().yDoc).toBe(identity);
+  click("change-folder");
+  await waitFor(() => !container.querySelector('[inert]'));
+  expect(folderSwitches).toBe(0);
+  saveFailure = false;
+  const retry = byId("autosave-error")!.querySelector("button")!;
+  flushSync(() => retry.click());
+  await waitFor(() => saves === 1 && !byId("autosave-error"));
+});
+
+test("switch waits for an ongoing save and saves edits made during that write", async () => {
+  await editNewFile();
+  saveDelay = deferred();
+  click("toolbar-save");
+  await waitFor(() => saveStarted);
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Newer edit"));
+  selectConnection("Testserver");
+  expect(connections).toBe(0);
+  saveDelay.resolve();
+  await waitFor(() => connections === 1);
+  expect(saves).toBe(2);
+  expect(saveDestinations).toEqual([false, false]);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Newer edit");
+  await waitFor(() => !container.querySelector('[inert]'));
+});
+
+test("server REST fallback saves before switching to local and a failure blocks switching", async () => {
+  selectConnection("Testserver");
+  await waitFor(() => connected && Boolean(ui.useMindMapStore.getState().document) && !isWorkspaceMindMap(ui.useMindMapStore.getState().document) && !byId("connection-switcher-menu") && !container.querySelector('[inert]'));
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Remote edits"));
+  saveFailure = true;
+  selectConnection("Lokal");
+  await waitFor(() => Boolean(byId("autosave-error")));
+  expect(localSwitches).toBe(0);
+  expect(connected).toBe(true);
+  saveFailure = false;
+  const local = [...byId("connection-switcher-menu")!.querySelectorAll("button")].find((button) => button.textContent?.includes("Lokal"))!;
+  flushSync(() => local.click());
+  await waitFor(() => localSwitches === 1 && !container.querySelector('[inert]'));
+  expect(saveDestinations).toEqual([true, true]);
+  expect(await readFile(join(directory, "existing.md"), "utf8")).toContain("Remote edits");
+});
+
+
+test("a connected cloud room must persist before local switching; disconnect never bypasses this", async () => {
+  syncEnabled = true;
+  selectConnection("Testserver");
+  await waitFor(() => connected && Boolean(ui.useMindMapStore.getState().document) && !isWorkspaceMindMap(ui.useMindMapStore.getState().document) && !byId("connection-switcher-menu") && !container.querySelector('[inert]'));
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Waiting for server persistence"));
+  selectConnection("Lokal");
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(localSwitches).toBe(0);
+  expect(saves).toBe(0); // No competing REST overwrite of a live room.
+  flushSync(() => ui.useMindMapStore.setState({ syncStatus: "disconnected" }));
+  await waitFor(() => Boolean(byId("autosave-error")) && !container.querySelector('[inert]'));
+  expect(localSwitches).toBe(0);
+  expect(ui.useMindMapStore.getState().document!.nodes.get(ui.useMindMapStore.getState().document!.rootId)!.content).toBe("Waiting for server persistence");
+  // The sync server eventually stores the document. Only its durable readback permits switching.
+  await disk.write(ui.useMindMapStore.getState().document!);
+  flushSync(() => ui.useMindMapStore.setState({ syncStatus: "connected" }));
+  const local = [...byId("connection-switcher-menu")!.querySelectorAll("button")].find((button) => button.textContent?.includes("Lokal"))!;
+  flushSync(() => local.click());
+  await waitFor(() => localSwitches === 1 && !container.querySelector('[inert]'));
+  expect(saves).toBe(0);
+});
+
+
+test("autosave does not overwrite a conflicting external edit", async () => {
+  await editNewFile();
+  await disk.write(parseFile(join(directory, createdFilename), "# Changed externally\n"));
+  click("toolbar-save");
+  await waitFor(() => Boolean(byId("autosave-error")));
+  expect(saves).toBe(0);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Changed externally");
+  const current = ui.useMindMapStore.getState().document!;
+  expect(current.nodes.get(current.rootId)!.content).toBe("Must survive switching");
 });

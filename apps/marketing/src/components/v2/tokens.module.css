@@ -114,10 +114,10 @@
 
 .title {
   font-family: var(--bmd-display);
-  font-weight: 500;
-  font-size: clamp(2.25rem, 1.25rem + 3.4vw, 4.25rem);
-  line-height: 1.04;
-  letter-spacing: -0.018em;
+  font-weight: var(--bmd-weight-title);
+  font-size: var(--bmd-size-title);
+  line-height: var(--bmd-leading-title);
+  letter-spacing: var(--bmd-track-title);
   text-wrap: balance;
 }
 

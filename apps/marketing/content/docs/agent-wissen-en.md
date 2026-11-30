@@ -139,6 +139,35 @@ All four work for `target` `vault` and `cloud` and never change anything.
   it. The error for an unknown parameter names the allowed ones. The other tools and the CLI commands
   behave as before.
 
+### Blocked tasks
+
+A task that waits for a person, a decision or another task gets `status: "blocked"`. This lets the agent
+tell "I can do this now" from "waiting". The statuses are `open`, `in_progress`, `blocked` and `done`.
+
+- `blockedBy` names the reason: short text (at most 120 characters) or the id of a node of the same map. A
+  `ref` from the same call becomes the id of the new node. Anything else stays text; whether such a node
+  exists is not checked. The field is optional.
+- `blockedBy` is only valid together with `blocked`, given in the same call or already stored. Otherwise the
+  call fails and nothing is written.
+- Changing to `open`, `in_progress` or `done` removes the reason. An empty `blockedBy` changes nothing.
+- Blocked tasks count as open and can be overdue.
+
+```json
+{ "path": "Work/Application.md", "nodes": [
+  { "ref": "signature", "title": "Get signature", "status": "open" },
+  { "title": "Submit application", "status": "blocked", "blockedBy": "signature" }
+] }
+```
+
+In the web, desktop and mobile apps you choose **Blocked** in the node editor and enter the reason under
+**Blocked by**; the Obsidian plugin uses the same labels. Nodes, the shared view (German only) and the
+Obsidian presentation show the state as text. If `blockedBy` names a node of the map, these views show its
+title. The checkbox on the node also finishes a blocked task.
+
+**Older versions** know neither `blocked` nor `blockedBy`. They show the task as open, never as done. If an
+older app saves the map, or an older plugin or CLI changes the node's metadata, status and reason are lost.
+If several people work on the same maps, update everyone.
+
 ## Use
 
 - "File the team meeting in BloomMD" plus the notes.
@@ -243,7 +272,7 @@ Use a vault folder instead of `--cloud`; `--patch -` reads the JSON from stdin. 
 token's rights apply; with your owner token the command writes as you.
 
 Fields: `title`, `content` (appended; `contentMode: "replace"` replaces), `kind`, `status`,
-`decision`, `due`, `assignee` (also `owner` as an alias; `assignee` is what is stored), `note`, `citation`, `url`, `relations` and `children`. New
+`blockedBy` (only with `blocked`), `decision`, `due`, `assignee` (also `owner` as an alias; `assignee` is what is stored), `note`, `citation`, `url`, `relations` and `children`. New
 `children` go to the end of the node (same fields as the `nodes` of `bloommd_update_map`; with `ref`
 and `parent` they can form sub-trees). Metadata can be set, not cleared.
 
@@ -325,14 +354,23 @@ openclaw cron add --name bloommd-due-tasks --cron "50 7 * * *" --tz Europe/Berli
   --announce --channel telegram --to <chat-id>
 ```
 
-For reports, `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--auch-ohne-frist]`
+For reports, `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--auch-ohne-frist] [--status <list>]`
 (also `--vault <folder>` or `--cloud <url>`) prints all open tasks as JSON, just like the MCP tool
 `bloommd_tasks`: `{ "tasks": [...] }`, sorted by due date (no date last, then path and document order).
-Each task has `path`, `mapTitle`, `nodeId`, `title`, `status`, `due`, `owner`, `overdue` (due before
+Each task has `path`, `mapTitle`, `nodeId`, `title`, `status`, `blockedBy` (only on blocked tasks with a
+stored reason), `due`, `owner`, `overdue` (due before
 today), `citation` (the source, only if the node has one) and `context`. Tasks are nodes of `kind: task`
 (not done) and open `- [ ]` lines in a node's content (code blocks are skipped); a checkbox inherits neither due date, owner nor source from its node.
 `owner` is the name of the stored field `assignee`, and `--faellig-bis` includes overdue tasks. Without
 a match `tasks` is empty (`[]`) and the exit code is 0.
+
+`--status` (MCP: `status`, a list) keeps only the named statuses: `--status blocked` shows the waiting
+tasks, `--status open,in_progress` (MCP: `["open","in_progress"]`) everything you can do now. Without the
+filter you get every task that is not done, blocked ones included. With `done` in the list, done tasks are
+returned even without `includeDone`; the other way round, `includeDone` adds `done` to the list. Checkboxes
+count as `open`. An empty list or an unknown status is an error. `agent due` marks blocked tasks with
+`[blockiert: <reason>]` (the message is German); the reason is shown as stored, so a node reference appears
+as its id.
 
 `--owner` (MCP: `owner` or `assignee`) compares whole names, ignoring case. When several people share a
 task, separate the names with `+`, `,` or `&`: a task with `Ida + Tom` is found under `Ida` and under

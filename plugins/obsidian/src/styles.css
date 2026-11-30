@@ -2057,6 +2057,23 @@
   font-weight: 600;
 }
 
+.bloommd-task-fact.is-blocked {
+  max-width: 100%;
+  font-weight: 600;
+}
+
+.bloommd-task-fact.is-blocked span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bloommd-task-blocker {
+  display: block;
+  margin: -4px 16px 8px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .bloommd-task-fact.is-decision.is-accepted {
   background: rgba(22, 163, 74, 0.14);
   color: #15803d;

@@ -329,7 +329,7 @@ export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNo
   const status = input.status ?? current?.status;
   assertBlockedBy(input, status);
   const reason = input.blockedBy?.trim();
-  const blockedBy = reason && (Object.hasOwn(refs, reason) ? refs[reason]! : reason.slice(0, 120));
+  const blockedBy = reason && (Object.prototype.hasOwnProperty.call(refs, reason) ? refs[reason]! : reason.slice(0, 120));
   const merged: MarkdownNodeMetadata = {
     ...current,
     kind: inferredKind,

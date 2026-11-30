@@ -20,6 +20,7 @@ export {
   renameHeading,
   updateHeadingContent,
   updateHeadingMetadata,
+  withTaskStatus,
   type MarkdownHeadingNode,
   type MarkdownNodeKind,
   type MarkdownNodeMetadata,

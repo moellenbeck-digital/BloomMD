@@ -235,11 +235,11 @@ describe("tree layout", () => {
 });
 
 describe("TaskFacts", () => {
-  const render = async (metadata: CanvasHeading["metadata"]) => {
+  const render = async (metadata: CanvasHeading["metadata"], blockedByTitle?: string) => {
     const { renderToStaticMarkup } = await import("react-dom/server");
     const { createElement } = await import("react");
     const { TaskFacts } = await import("./canvas");
-    return renderToStaticMarkup(createElement(TaskFacts, { metadata, today: "2026-10-05" }));
+    return renderToStaticMarkup(createElement(TaskFacts, { metadata, blockedByTitle, today: "2026-10-05" }));
   };
 
   test("shows due date, responsible person and marks overdue open tasks", async () => {
@@ -252,6 +252,14 @@ describe("TaskFacts", () => {
   test("a done task is never overdue; a decision shows its state", async () => {
     expect(await render({ kind: "task", status: "done", due: "2026-10-03" })).not.toContain("is-overdue");
     expect(await render({ kind: "decision", decision: "accepted", assignee: "Lea" })).toContain("is-accepted");
+  });
+
+  test("a blocked task says so in words, with its reason or the referenced node, and can be overdue", async () => {
+    expect(await render({ kind: "task", status: "blocked" })).toContain("<span>Blocked</span>");
+    expect(await render({ kind: "task", status: "blocked", blockedBy: "Approval" })).toContain("<span>Blocked by Approval</span>");
+    expect(await render({ kind: "task", status: "blocked", blockedBy: "abc123", due: "2026-10-03" }, "Signature")).toContain("<span>Blocked by Signature</span>");
+    expect(await render({ kind: "task", status: "blocked", due: "2026-10-03" })).toContain("is-overdue");
+    expect(await render({ kind: "task", status: "open", assignee: "Max" })).not.toContain("Blocked");
   });
 
   test("renders nothing for plain topics", async () => {

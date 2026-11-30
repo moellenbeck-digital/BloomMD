@@ -16,7 +16,7 @@
 .link:active { transform: scale(0.98); }
 .title { position: relative; padding-bottom: var(--bmd-space-2); font-family: var(--bmd-display); font-weight: var(--bmd-weight-title); font-size: var(--bmd-size-heading); line-height: var(--bmd-leading-title); letter-spacing: var(--bmd-track-title); text-wrap: balance; transition: color 150ms ease; }
 /* The offshoot (Ast 8 → 3, outline from trieb.ts): out of the shoot, under the title. */
-.title::after { content: ""; position: absolute; left: -1rem; top: calc(100% - 24px); width: 128px; height: 28px; background: var(--bmd-bark); clip-path: path("M0 0.1 C0.8 8.3 2.3 14.9 7.4 19.1 C12.4 23.2 19.9 24.5 32 24.5 L128 23.5 L128 20.5 L32 19.5 C20.3 19.5 14.1 17.7 11.2 14.8 C8.3 11.9 7.8 7.5 8 -0.1 Z"); }
+.title::after { content: ""; position: absolute; left: -1rem; top: calc(100% - 24px); width: 128px; height: 28px; background: var(--bmd-bark); clip-path: var(--bmd-path-title); }
 .way:first-child .title::after { background: var(--bmd-bloom); clip-path: path("M-1.2 0.2 C-0.3 8.5 1.4 15.4 6.8 19.7 C12.2 24.1 19.8 25.2 32 25.3 L128 24 L128 20.1 L32 18.8 C20.4 18.7 14.3 16.8 11.8 14.1 C9.2 11.5 8.8 7.4 9.2 -0.2 Z"); }
 .text { max-width: var(--bmd-measure); margin-top: var(--bmd-space-2); margin-bottom: var(--bmd-space-4); font-size: var(--bmd-size-body); line-height: var(--bmd-leading-body); color: var(--bmd-ink-2); text-wrap: pretty; }
 .cta { composes: action from "./tokens.module.css"; margin-top: auto; }

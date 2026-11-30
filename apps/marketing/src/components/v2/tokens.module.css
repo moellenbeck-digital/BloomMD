@@ -69,6 +69,10 @@
   --bmd-branch-2-tip: 3px;
   --bmd-branch-3: 4.5px;
   --bmd-branch-3-tip: 1px;
+  /* Bends used by more than one section, generated from trieb.ts: "drop" (56 × 48, branch 2) falls to a
+     control or word, "title" (128 × 28, branch 2) runs under a title. */
+  --bmd-path-drop: path("M0 0.1 C1.1 16.8 3 29 9.6 36.9 C16.1 44.9 26.7 48 44 48 L56 47.5 L56 44.5 L44 44 C27.3 44 18.3 40.6 13.5 33.9 C8.8 27.2 7.7 16.3 8 -0.1 Z");
+  --bmd-path-title: path("M0 0.1 C0.8 8.3 2.3 14.9 7.4 19.1 C12.4 23.2 19.9 24.5 32 24.5 L128 23.5 L128 20.5 L32 19.5 C20.3 19.5 14.1 17.7 11.2 14.8 C8.3 11.9 7.8 7.5 8 -0.1 Z");
 
   position: relative;
   background-color: var(--bmd-ground);

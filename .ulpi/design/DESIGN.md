@@ -42,7 +42,7 @@ Geteilte Klassen in `tokens.module.css`: `primary`, `secondary`, `action` (Aktio
 
 Code: `apps/marketing/src/components/v2/trieb.ts` (Geometrie), `branch.tsx` (Trieb, Blüte, Knospe).
 
-Formen in CSS (`clip-path: path()`) stammen aus `trieb.ts`. Gerade Keile sind nur noch für den Unterstrich des Aktions-Links und für lange senkrechte Stämme erlaubt.
+Formen in CSS (`clip-path: path()`) stammen aus `trieb.ts`. Nutzen zwei Abschnitte denselben Weg, steht er als `--bmd-path-drop` bzw. `--bmd-path-title` in `tokens.module.css`. Gerade Keile sind nur noch für den Unterstrich des Aktions-Links und für lange senkrechte Stämme erlaubt.
 
 ## Äste (v4)
 

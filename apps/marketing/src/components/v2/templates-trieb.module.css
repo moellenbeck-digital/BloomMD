@@ -17,7 +17,7 @@
 .shoot::before { content: ""; position: absolute; left: 0; top: 0; bottom: -1px; z-index: -1; width: var(--bmd-branch-1); background: var(--bmd-bark); clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, calc(50% + var(--b) / 2) 100%, calc(50% - var(--b) / 2) 100%); transform-origin: top; }
 .shoot:last-child::before { bottom: auto; height: 3.25rem; clip-path: polygon(calc(50% - var(--a) / 2) 0, calc(50% + var(--a) / 2) 0, 55% 100%, 45% 100%); }
 /* The offshoot (Ast 8 → 3, outline from trieb.ts): one bend out of the trunk towards category and title. */
-.shoot::after { content: ""; position: absolute; left: 3.5px; top: 0; z-index: -2; width: 56px; height: 48px; background: var(--bmd-bark); clip-path: path("M0 0.1 C1.1 16.8 3 29 9.6 36.9 C16.1 44.9 26.7 48 44 48 L56 47.5 L56 44.5 L44 44 C27.3 44 18.3 40.6 13.5 33.9 C8.8 27.2 7.7 16.3 8 -0.1 Z"); transform-origin: left top; }
+.shoot::after { content: ""; position: absolute; left: 3.5px; top: 0; z-index: -2; width: 56px; height: 48px; background: var(--bmd-bark); clip-path: var(--bmd-path-drop); transform-origin: left top; }
 
 .body { padding-top: var(--bmd-space-6); }
 .category { font-family: var(--bmd-display); font-style: italic; font-size: var(--bmd-size-lede); line-height: var(--bmd-leading-text); color: var(--bmd-ink-3); }

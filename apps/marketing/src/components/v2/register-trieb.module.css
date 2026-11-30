@@ -8,5 +8,5 @@
 .action { margin-top: var(--bmd-space-6); }
 
 @media (min-width: 73.75rem) {
-  .body::after { width: 56px; clip-path: path("M0 0.1 C1.1 16.8 3 29 9.6 36.9 C16.1 44.9 26.7 48 44 48 L56 47.5 L56 44.5 L44 44 C27.3 44 18.3 40.6 13.5 33.9 C8.8 27.2 7.7 16.3 8 -0.1 Z"); }
+  .body::after { width: 56px; clip-path: var(--bmd-path-drop); }
 }

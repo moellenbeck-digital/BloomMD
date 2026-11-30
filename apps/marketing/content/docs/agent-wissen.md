@@ -326,8 +326,16 @@ Pfad und Reihenfolge im Dokument). Jede Aufgabe hat `path`, `mapTitle`, `nodeId`
 `due`, `owner`, `overdue` (Fälligkeit liegt vor heute) und `context`. Aufgaben sind Knoten mit
 `kind: task` (nicht erledigt) und offene `- [ ]`-Zeilen im Inhalt eines Knotens (ohne Codeblöcke); eine
 Checkbox erbt weder Fälligkeit noch Verantwortliche des Knotens. `owner` ist der Name für das
-gespeicherte Feld `assignee`; `--owner` filtert ohne Beachtung der Groß- und Kleinschreibung,
-`--faellig-bis` nimmt auch Überfällige mit. Ohne Treffer ist `tasks` leer (`[]`), der Exitcode ist 0.
+gespeicherte Feld `assignee`; `--faellig-bis` nimmt auch Überfällige mit. Ohne Treffer ist `tasks` leer
+(`[]`), der Exitcode ist 0.
+
+`--owner` (MCP: `owner` oder `assignee`) vergleicht ganze Namen ohne Beachtung der Groß- und
+Kleinschreibung. Teilen sich mehrere eine Aufgabe, trennst du die Namen mit `+`, `,` oder `&`: Eine
+Aufgabe mit `Ida + Tom` findest du unter `Ida` und unter `Tom`, „Tom“ trifft aber nicht „Tomke“. Der
+Gesamtwert genau wie gespeichert (`Ida + Tom`) bleibt als Filter gültig; andere Kombinationen oder eine
+andere Reihenfolge treffen nicht. Das Komma trennt auch bei „Nachname, Vorname“: `Muster, Erika` findest
+du unter `Muster`, unter `Erika` und unter `Muster, Erika`, nicht unter `Erika Muster`. Die Ausgabe zeigt
+das Feld unverändert, und an deinen Maps ändert sich nichts.
 
 Aufgaben ohne Fälligkeit lässt `--faellig-bis` (MCP: `dueBefore`) weg. Die Antwort nennt dann ihre Zahl
 als `undatedHidden` (auch `0`), gezählt nach allen übrigen Filtern: `{ "tasks": [], "undatedHidden": 3 }`

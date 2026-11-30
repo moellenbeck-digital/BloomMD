@@ -473,6 +473,18 @@ export function knowledgeTasks(markdown: string, includeDone = false, now = new 
   return tasks.sort(compareTaskDue);
 }
 
+/**
+ * Whether `wanted` names someone in a stored assignee, ignoring case and surrounding blanks: it is
+ * the whole value, or one whole name of a shared one split at `+`, `,` or `&` ("Ida + Tom"). The
+ * comma also splits "Last, First"; the whole value still matches it.
+ */
+export function knowledgeAssigneeMatches(assignee: string | undefined, wanted: string): boolean {
+  const query = wanted.trim().toLowerCase();
+  const value = assignee?.trim().toLowerCase();
+  if (!query || !value) return false;
+  return value === query || value.split(/[+,&]/).some((name) => name.trim() === query);
+}
+
 /** Due date ascending, tasks without one last; equal keys compare as 0 (a stable sort keeps document order). */
 export function compareTaskDue(a: { due?: string }, b: { due?: string }): number {
   if (a.due === b.due) return 0;

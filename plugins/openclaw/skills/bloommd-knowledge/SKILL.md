@@ -48,7 +48,7 @@ apps (cloud) right away and are meant to be read, presented and explained by peo
 ## Acting on the maps
 
 - "Was steht an?" → `bloommd_tasks` (optionally `dueBefore`, `assignee`), answer as a short list
-  with map names. `dueBefore` leaves out tasks without a due date: if `undatedHidden` is above 0, say
+  with map names. `assignee` takes one name and also finds shared tasks ("Ida + Tom"). `dueBefore` leaves out tasks without a due date: if `undatedHidden` is above 0, say
   so or ask again with `includeUndated: true`.
 - Before a meeting → `bloommd_search` + `bloommd_get_map` for the topic; summarise open tasks,
   decisions and questions.

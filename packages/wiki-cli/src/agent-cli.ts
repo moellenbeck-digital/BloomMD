@@ -31,7 +31,9 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
               [--vault <ordner>]
                                             Offene Aufgaben über alle Maps als JSON ({ "tasks": [...] }),
                                             nach Fälligkeit sortiert (ohne Datum zuletzt), mit overdue.
-                                            --owner filtert ohne Beachtung der Groß-/Kleinschreibung,
+                                            --owner trifft ganze Namen ohne Beachtung der Groß-/
+                                            Kleinschreibung, auch einen von mehreren ("Ida + Tom",
+                                            getrennt durch +, Komma oder &) oder den Gesamtwert,
                                             --faellig-bis nimmt auch Überfällige mit, die ohne Datum
                                             nur mit --auch-ohne-frist (offene, am Ende); ohne den
                                             Schalter nennt undatedHidden ihre Zahl.

@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+- Agenten-Aufgaben (Ticket 515): Der Personenfilter von `bloommd_tasks` (`owner`/`assignee`) und `agent tasks --owner` findet jetzt auch gemeinsam zugewiesene Aufgaben: `Ida + Tom` erscheint unter `Ida` und unter `Tom` (Trenner `+`, `,`, `&`; nur ganze Namen, ohne Groß-/Kleinschreibung). Der gespeicherte Gesamtwert bleibt als Filter gültig, auch bei „Nachname, Vorname“. Maps und Ausgabefelder bleiben unverändert.
+- Agent tasks (ticket 515): the person filter of `bloommd_tasks` (`owner`/`assignee`) and `agent tasks --owner` now also finds shared tasks: `Ida + Tom` shows up under `Ida` and under `Tom` (separators `+`, `,`, `&`; whole names only, ignoring case). The whole stored value stays a valid filter, also for "Last, First". Maps and output fields are unchanged.
 - Agenten-Aufgaben (Ticket 514): `bloommd_tasks` nimmt mit `dueBefore` auf Wunsch auch offene Aufgaben ohne Frist mit (`includeUndated: true`, CLI `agent tasks --faellig-bis … --auch-ohne-frist`), am Ende sortiert. Ohne den Schalter bleibt die Liste wie bisher, und die Antwort nennt als `undatedHidden`, wie viele ausgeblendet sind.
 - Agent tasks (ticket 514): with `dueBefore`, `bloommd_tasks` can also return open tasks without a due date (`includeUndated: true`, CLI `agent tasks --faellig-bis … --auch-ohne-frist`), sorted last. Without the switch the list is unchanged, and the result reports how many are hidden as `undatedHidden`.
 

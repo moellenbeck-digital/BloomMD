@@ -61,7 +61,7 @@ export const WORKSPACE_AGENT_TOOLS = [
   },
   {
     name: "workspace_open_tasks",
-    description: "List typed task nodes that are not marked done, with their Markdown path and context. Read-only.",
+    description: "List typed task nodes that are not marked done, with their Markdown path and context. Blocked tasks are included: status blocked, plus blockedBy if stored. Read-only.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -202,6 +202,7 @@ export function callWorkspaceAgentTool(
             title: node.title,
             content: node.content,
             status: node.metadata?.status ?? "open",
+            ...(node.metadata?.blockedBy ? { blockedBy: node.metadata.blockedBy } : {}),
           })),
       };
     }

@@ -99,6 +99,14 @@ function parseRelations(value: unknown): { relations: MindMapNodeRelation[] } | 
   return relations.length > 0 ? { relations } : {};
 }
 
+/** A known task status, and `blockedBy` only together with `blocked`. Duplicated in both Markdown parsers, see parseRelations. */
+function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick<MindMapNodeMetadata, "status" | "blockedBy"> {
+  const { status, blockedBy } = value;
+  if (status === "open" || status === "in_progress" || status === "done") return { status };
+  if (status !== "blocked") return {};
+  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: blockedBy.trim().slice(0, 120) } : {}) };
+}
+
 /** `owner` is read as an alias of `assignee`; the stored field stays `assignee` (the explicit one wins). Duplicated in both Markdown parsers, see parseRelations. */
 function parseAssignee(value: { assignee?: unknown; owner?: unknown }): { assignee: string } | Record<string, never> {
   for (const candidate of [value.assignee, value.owner]) {
@@ -124,7 +132,7 @@ function extractNodeMetadata(node: Heading): MindMapNodeMetadata | undefined {
         ...(typeof value.file === "string" ? { file: value.file } : {}),
         ...(typeof value.targetNodeId === "string" ? { targetNodeId: value.targetNodeId } : {}),
         ...(typeof value.citation === "string" ? { citation: value.citation } : {}),
-        ...(value.status === "open" || value.status === "in_progress" || value.status === "done" ? { status: value.status } : {}),
+        ...parseTaskStatus(value),
         ...(value.decision === "proposed" || value.decision === "accepted" || value.decision === "rejected" ? { decision: value.decision } : {}),
         ...(typeof value.note === "string" && value.note.trim() ? { note: value.note } : {}),
         ...(typeof value.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.due) ? { due: value.due } : {}),

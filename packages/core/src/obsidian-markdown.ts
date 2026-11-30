@@ -85,6 +85,14 @@ function parseRelations(value: unknown): { relations: MindMapNodeRelation[] } | 
   return relations.length > 0 ? { relations } : {};
 }
 
+/** A known task status, and `blockedBy` only together with `blocked`. Duplicated in both Markdown parsers, see parseRelations. */
+function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick<MindMapNodeMetadata, "status" | "blockedBy"> {
+  const { status, blockedBy } = value;
+  if (status === "open" || status === "in_progress" || status === "done") return { status };
+  if (status !== "blocked") return {};
+  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: blockedBy.trim().slice(0, 120) } : {}) };
+}
+
 /** `owner` is read as an alias of `assignee`; the stored field stays `assignee` (the explicit one wins). Duplicated in both Markdown parsers, see parseRelations. */
 function parseAssignee(value: { assignee?: unknown; owner?: unknown }): { assignee: string } | Record<string, never> {
   for (const candidate of [value.assignee, value.owner]) {
@@ -111,7 +119,7 @@ function parseNodeMetadata(title: string): MarkdownNodeMetadata | undefined {
       ...(typeof record.file === "string" ? { file: record.file } : {}),
       ...(typeof record.targetNodeId === "string" ? { targetNodeId: record.targetNodeId } : {}),
       ...(typeof record.citation === "string" ? { citation: record.citation } : {}),
-      ...(record.status === "open" || record.status === "in_progress" || record.status === "done" ? { status: record.status } : {}),
+      ...parseTaskStatus(record),
       ...(record.decision === "proposed" || record.decision === "accepted" || record.decision === "rejected" ? { decision: record.decision } : {}),
       ...(typeof record.note === "string" && record.note.trim() ? { note: record.note } : {}),
       ...(typeof record.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.due) ? { due: record.due } : {}),
@@ -394,6 +402,13 @@ export function updateHeadingMetadata(markdown: string, id: string, metadata: Ma
   const suffix = metadata ? ` ${serializeNodeMetadata(metadata)}` : "";
   lines[node.startLine] = `${withoutMetadata}${suffix}`;
   return lines.join(eol);
+}
+
+/** Metadata with another task status; the reason (`blockedBy`) only stays while the task is blocked. */
+export function withTaskStatus<T extends Pick<MindMapNodeMetadata, "status" | "blockedBy">>(metadata: T, status: NonNullable<MindMapNodeMetadata["status"]>): T {
+  const next: T = { ...metadata, status };
+  if (status !== "blocked") delete next.blockedBy;
+  return next;
 }
 
 export function metadataEquals(left: MarkdownNodeMetadata | undefined, right: MarkdownNodeMetadata | undefined): boolean {

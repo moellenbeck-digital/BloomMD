@@ -38,7 +38,9 @@ export interface MindMapNodeMetadata {
   file?: string;
   targetNodeId?: string;
   citation?: string;
-  status?: "open" | "in_progress" | "done";
+  status?: "open" | "in_progress" | "blocked" | "done";
+  /** What a blocked task waits for: short text or a node id of the same map. Only with status `blocked`. */
+  blockedBy?: string;
   decision?: "proposed" | "accepted" | "rejected";
   /** Link text of an Obsidian/vault note this node stands for; details live in that note. */
   note?: string;

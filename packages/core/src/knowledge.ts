@@ -35,7 +35,9 @@ export interface KnowledgeNodeInput {
   /** `append` adds below existing content (default for updates), `replace` overwrites it. */
   contentMode?: "append" | "replace";
   kind?: MarkdownNodeKind;
-  status?: "open" | "in_progress" | "done";
+  status?: "open" | "in_progress" | "blocked" | "done";
+  /** What a blocked task waits for (text, node id or `ref`); only with status `blocked`, given or stored. */
+  blockedBy?: string;
   decision?: "proposed" | "accepted" | "rejected";
   due?: string;
   assignee?: string;
@@ -127,6 +129,14 @@ export function assertKnowledgeNodeInput(input: KnowledgeNodeInput): void {
   const assignee = input.assignee?.trim();
   const owner = input.owner?.trim();
   if (assignee && owner && assignee !== owner) throw new KnowledgeInputError(`owner is an alias of assignee; got different values "${owner}" and "${assignee}".`);
+  if (input.status) assertBlockedBy(input, input.status);
+}
+
+/** `blockedBy` needs the status `blocked`; `status` is the one the node has after this input. */
+export function assertBlockedBy(input: KnowledgeNodeInput, status: KnowledgeTaskStatus | undefined): void {
+  if (input.blockedBy?.trim() && status !== "blocked") {
+    throw new KnowledgeInputError(`blockedBy is only allowed together with status blocked; the task is ${status ?? "not blocked"}. Set status blocked or leave blockedBy out.`);
+  }
 }
 
 /** The responsible person of an input: `assignee` or its alias `owner`; blank counts as not given. */
@@ -134,14 +144,17 @@ function inputAssignee(input: KnowledgeNodeInput): string | undefined {
   return input.assignee?.trim() || input.owner?.trim() || undefined;
 }
 
+export const KNOWLEDGE_TASK_STATUSES = ["open", "in_progress", "blocked", "done"] as const;
+export type KnowledgeTaskStatus = (typeof KNOWLEDGE_TASK_STATUSES)[number];
+
 const NODE_KINDS = new Set<string>(["topic", "task", "decision", "source", "web", "file", "pdf", "portal"]);
 const NODE_ENUMS: Partial<Record<keyof KnowledgeNodeInput, Set<string>>> = {
   kind: NODE_KINDS,
-  status: new Set(["open", "in_progress", "done"]),
+  status: new Set(KNOWLEDGE_TASK_STATUSES),
   decision: new Set(["proposed", "accepted", "rejected"]),
   contentMode: new Set(["append", "replace"]),
 };
-const NODE_STRING_FIELDS = ["id", "ref", "parent", "title", "content", "contentMode", "kind", "status", "decision", "due", "assignee", "owner", "note", "citation", "url"] as const;
+const NODE_STRING_FIELDS = ["id", "ref", "parent", "title", "content", "contentMode", "kind", "status", "blockedBy", "decision", "due", "assignee", "owner", "note", "citation", "url"] as const;
 const NODE_FIELDS = new Set<string>([...NODE_STRING_FIELDS, "relations"]);
 
 /**
@@ -296,9 +309,13 @@ function slugTag(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^\p{L}\p{N}/_-]/gu, "");
 }
 
-/** The node metadata after applying an input's metadata fields to the current metadata. */
-export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNodeMetadata | undefined, resolve: (handle: string) => string): MarkdownNodeMetadata | undefined {
-  const touched = input.kind ?? input.status ?? input.decision ?? input.due ?? input.assignee ?? input.owner ?? input.note ?? input.citation ?? input.url ?? input.relations;
+/**
+ * The node metadata after applying an input's metadata fields to the current metadata. `refs` maps
+ * the handles of this call to node ids: a `blockedBy` naming one becomes that id, anything else
+ * stays text.
+ */
+export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNodeMetadata | undefined, resolve: (handle: string) => string, refs: Record<string, string>): MarkdownNodeMetadata | undefined {
+  const touched = input.kind ?? input.status ?? input.blockedBy ?? input.decision ?? input.due ?? input.assignee ?? input.owner ?? input.note ?? input.citation ?? input.url ?? input.relations;
   if (touched === undefined) return current;
   if (input.due !== undefined && input.due !== "" && !DATE_RE.test(input.due)) throw new Error(`Due date must be YYYY-MM-DD, got "${input.due}".`);
   const inferredKind: MarkdownNodeKind = input.kind
@@ -309,10 +326,15 @@ export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNo
         ...input.relations.map((relation) => ({ target: resolve(relation.target), ...(relation.label?.trim() ? { label: relation.label.trim() } : {}) })),
       ]
     : current?.relations;
+  const status = input.status ?? current?.status;
+  assertBlockedBy(input, status);
+  const reason = input.blockedBy?.trim();
+  const blockedBy = reason && (Object.hasOwn(refs, reason) ? refs[reason]! : reason.slice(0, 120));
   const merged: MarkdownNodeMetadata = {
     ...current,
     kind: inferredKind,
     ...(input.status ? { status: input.status } : {}),
+    ...(blockedBy ? { blockedBy } : {}),
     ...(input.decision ? { decision: input.decision } : {}),
     ...(input.due ? { due: input.due } : {}),
     ...(inputAssignee(input) ? { assignee: inputAssignee(input)!.slice(0, 120) } : {}),
@@ -322,6 +344,7 @@ export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNo
     ...(relations?.length ? { relations } : {}),
   };
   if (!relations?.length) delete merged.relations;
+  if (status !== "blocked") delete merged.blockedBy;
   return merged;
 }
 
@@ -391,7 +414,7 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
   inputs.forEach((input, index) => {
     const id = inputIds[index]!;
     const current = findHeading(parseHeadingTree(next), id)?.metadata;
-    const metadata = knowledgeMetadata(input, current, resolve);
+    const metadata = knowledgeMetadata(input, current, resolve, ids);
     if (JSON.stringify(metadata ?? null) !== JSON.stringify(current ?? null)) next = updateHeadingMetadata(next, id, metadata);
   });
 
@@ -401,7 +424,9 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
 export interface KnowledgeTask {
   nodeId: string;
   title: string;
-  status: "open" | "in_progress" | "done";
+  status: KnowledgeTaskStatus;
+  /** What a blocked task waits for, as stored on its node. */
+  blockedBy?: string;
   due?: string;
   /** Same person as `assignee` (the stored field), under the name the tools report. */
   owner?: string;
@@ -442,7 +467,7 @@ function openCheckboxes(content: string): string[] {
 
 /**
  * Open tasks of a map, soonest due first (no due date last, then document order): nodes of kind
- * task that are not done, plus every open `- [ ]` line in a node's content (titled by the
+ * task that are not done (blocked ones included), plus every open `- [ ]` line in a node's content (titled by the
  * checkbox text, belonging to the enclosing heading; it inherits neither due, owner nor citation).
  * `now` decides what is overdue.
  */
@@ -459,6 +484,7 @@ export function knowledgeTasks(markdown: string, includeDone = false, now = new 
           nodeId: node.id,
           title: node.title,
           status,
+          ...(meta.blockedBy ? { blockedBy: meta.blockedBy } : {}),
           ...(meta.due ? { due: meta.due } : {}),
           ...(meta.assignee ? { owner: meta.assignee, assignee: meta.assignee } : {}),
           overdue: status !== "done" && !!meta.due && meta.due < today,

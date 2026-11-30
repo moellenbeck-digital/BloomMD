@@ -14,6 +14,7 @@ import {
 } from "@bloommd/core";
 import { watchWorkspace } from "./workspace-watcher";
 import { createLocalMindmap } from "./create-local-mindmap";
+import { openFolderDialog } from "./folder-dialog";
 import { saveExportFile } from "./save-export";
 import { copyFile, mkdir, readFile, rename, access, stat } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
@@ -712,12 +713,7 @@ async function runChooseDirectory() {
   }
 
   try {
-    const paths = await Utils.openFileDialog({
-      startingFolder: bloommdDir,
-      canChooseFiles: false,
-      canChooseDirectory: true,
-      allowsMultipleSelection: false,
-    });
+    const paths = await openFolderDialog(bloommdDir);
 
     const selected = firstSelectedPath(paths);
     if (!selected) {
@@ -762,12 +758,7 @@ async function runChoosePublicationFolder() {
   if (isRemote()) return { path: null };
 
   try {
-    const paths = await Utils.openFileDialog({
-      startingFolder: bloommdDir,
-      canChooseFiles: false,
-      canChooseDirectory: true,
-      allowsMultipleSelection: false,
-    });
+    const paths = await openFolderDialog(bloommdDir);
     const selected = firstSelectedPath(paths);
     if (!selected) return { path: null };
 

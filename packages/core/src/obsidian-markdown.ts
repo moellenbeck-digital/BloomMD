@@ -1,6 +1,7 @@
-import { clipText, metadataCommentJson, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
+import { clipText, isUpdatedAtOnlyMetadata, metadataCommentJson, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
 
-export { isUpdatedAtOnlyMetadata } from "./types";
+// One import and a plain export: the Obsidian mirror rewrites only one `from "./types"`.
+export { isUpdatedAtOnlyMetadata };
 
 export type MarkdownNodeKind = Exclude<MindMapNodeKind, "workspace" | "folder">;
 export type MarkdownNodeMetadata = Omit<MindMapNodeMetadata, "kind"> & { kind: MarkdownNodeKind };

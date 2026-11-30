@@ -28,7 +28,7 @@
 .summary::-webkit-details-marker { display: none; }
 .summary:focus-visible { outline: 2px solid var(--bmd-bloom-hi); outline-offset: 3px; border-radius: var(--bmd-radius); }
 .summary .name { display: flex; align-items: center; gap: var(--bmd-space-3); }
-.name h3 { font-size: 24px; font-weight: var(--bmd-weight-title); transition: color 150ms ease; }
+.summary h3 { font-size: 24px; transition: color 150ms ease; }
 .mark { flex: none; color: var(--bmd-ink-3); }
 .question { display: block; font-family: var(--bmd-display); font-style: italic; font-size: var(--bmd-size-lede); line-height: var(--bmd-leading-text); color: var(--bmd-ink); }
 .disclosure[open] h3, .disclosure[open] .mark { color: var(--bmd-bloom-hi); }

@@ -131,10 +131,10 @@ export function VisionTrieb({ copy, roadmapHref }: { copy: VisionCopy; roadmapHr
                 {/* Native disclosure: closed shows title and question, all text stays in the document. */}
                 <details className={styles.disclosure}>
                   <summary className={styles.summary}>
-                    <span className={styles.name}>
-                      <h3>{field.title}</h3>
+                    <h3 className={styles.name}>
+                      {field.title}
                       <Plus className={styles.mark} size={18} aria-hidden="true" />
-                    </span>
+                    </h3>
                     <span className={`${styles.body} ${styles.question}`}>{field.question}</span>
                   </summary>
                   <div className={`${t.leaf} ${styles.sheet}`}>

@@ -176,6 +176,55 @@ erledigt. Speichert eine ältere App die Map oder ändert ein älteres Plugin od
 Knotens, gehen Status und Grund verloren. Aktualisiert deshalb App und Sync-Server gemeinsam mit CLI und
 Obsidian-Plugin; arbeitet ihr zu mehreren an denselben Maps, aktualisiert alle.
 
+### Änderungsstand je Knoten
+
+Der Agent soll erkennen, wie alt das Wissen in einem Knoten ist. Dafür speichern seine Schreibwerkzeuge im
+Knoten-Metadatum `updatedAt` den Kalendertag (`YYYY-MM-DD`, lokaler Tag des schreibenden Rechners oder
+Servers).
+
+- Gesetzt wird der Wert, wenn ein Knoten **neu entsteht** oder sich Titel, Inhalt oder Metadaten **wirklich
+  ändern**: `bloommd_create_map` (auch Wurzel und Vorlagen-Knoten), `bloommd_update_map`,
+  `bloommd_update_node`, `bloommd_answer_request`, `bloommd_ingest`, die Learning-Befehle, `agent update-node`
+  und die Knoten-Routen des Servers. Ein neues Kind ändert den Elternknoten nicht. Ein Aufruf ohne echte
+  Änderung lässt die Datei bytegleich.
+- Bei einem Vorschlag ist es der Tag des Vorschlags, auch wenn die Freigabe später kommt.
+  `bloommd_undo` stellt den alten Stand samt altem Wert wieder her. Reine Frontmatter-Änderungen (etwa
+  `verified`) setzen nichts.
+- Den Wert kann niemand vorgeben: `updatedAt` als Eingabe ist ein unbekanntes Feld und wird abgelehnt.
+- **Änderungen von Menschen setzen ihn nicht**, ebenso wenig Werkzeuge, die ganze Dateien schreiben. Der
+  Wert ist deshalb nur eine Untergrenze: Der Knoten kann neuer sein als angegeben, wird aber nie frischer
+  dargestellt. In Web, Desktop, Mobile und Obsidian ist er nicht sichtbar und bleibt beim Bearbeiten und
+  Typwechsel unverändert; ein kopierter Knoten behält ihn.
+- `bloommd_get_map` und `bloommd_get_node` liefern `updatedAt` je Knoten, wenn er bekannt ist. Sonst fehlt
+  das Feld; das gilt auch für ein ungültiges Datum und eines in der Zukunft.
+
+`bloommd_stale` findet alte Knoten über alle Maps, mit genau einem der beiden Filter:
+
+```json
+{ "nodesOlderThanDays": 90, "area": "Arbeit" }
+{ "nodesUpdatedBefore": "2026-09-01", "tag": "release" }
+```
+
+Die Antwort enthält zusätzlich zu `stale`:
+
+| Feld | Bedeutung |
+|---|---|
+| `nodesUpdatedBefore` | der verglichene Tag; gelistet wird, was **davor** liegt |
+| `nodes` | `path`, `mapTitle`, `nodeId`, `title`, `updatedAt`; älteste zuerst, höchstens 200 |
+| `nodeCount`, `truncated` | Zahl aller Treffer; `true`, wenn die Liste gekürzt ist (dann enger filtern) |
+| `nodesWithoutUpdatedAt` | Knoten **ohne bekannten Stand**: weder alt noch frisch |
+| `mapsNotRead` | Maps, die nicht gelesen werden konnten (nur wenn es welche gibt) |
+
+Eine leere Liste `nodes` heißt also nicht „alles aktuell“. `NO_REPLY` kommt mit diesen Filtern nur, wenn keine
+Map abläuft, kein Knoten alt ist, keiner ohne Stand ist und jede Map gelesen wurde. `area`, `tag` und `scope`
+gelten auch für die Knoten. Ohne die beiden Parameter verhält sich `bloommd_stale` wie bisher. Falsche Typen,
+ein ungültiges Datum, beide Filter zugleich oder ein verschriebener `node…`-Parameter werden abgelehnt. Die
+CLI (`agent stale`) hat diesen Filter nicht.
+
+**Ältere Versionen** kennen `updatedAt` nicht. Sie lesen die Map wie bisher, verlieren den Wert aber, sobald
+sie das Metadatum des Knotens oder die ganze Map neu schreiben; danach ist der Stand unbekannt, nie falsch.
+Ein älterer Sync-Server entfernt ihn beim Speichern und setzt ihn nicht.
+
 ## Benutzen
 
 - „Leg das Teammeeting in BloomMD ab“ und die Mitschrift einfügen.
@@ -414,7 +463,8 @@ Der Agent kann `status` (`neu`, `bestätigt`, `veraltet`, `ersetzt`, `verworfen`
 `scope` und `replaced_by` beim Anlegen und später gezielt setzen; `bloommd_update_map` ändert dann nur diese
 Felder. `bloommd_search` findet zusätzlich Tags und Frontmatter-Werte und filtert nach `status`, `tag` und
 `scope`. Abgelaufene sowie als `veraltet`, `ersetzt` oder `verworfen` markierte Maps liefert die Suche nur mit
-`includeStale: true` (oder mit einem `status`-Filter). `bloommd_stale` listet die abgelaufenen Maps.
+`includeStale: true` (oder mit einem `status`-Filter). `bloommd_stale` listet die abgelaufenen Maps und auf
+Wunsch alte Knoten (siehe „Änderungsstand je Knoten“).
 
 ## Kontrolle
 

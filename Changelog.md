@@ -2,6 +2,18 @@
 
 ## In Entwicklung
 
+- Keine Änderungen für Anwender: Oberflächentest `@t525` für das Exportmenü per Tastatur (Cmd/Ctrl+E öffnet es, Escape schließt es) (Ticket 525).
+- No user-facing changes: UI test `@t525` for the export menu by keyboard (Cmd/Ctrl+E opens it, Escape closes it) (ticket 525).
+
+## [Web-App 0.7.0-develop.19, Marketing 0.7.0-develop.19, Sync 0.7.0-develop.19] - 2026-11-30
+
+- Keine Änderungen für Anwender: Flake im Oberflächentest `@t6` (Toolbar, Cmd+E und Escape schließen das Exportmenü) behoben (Ticket 525).
+- No user-facing changes: flake in UI test `@t6` (toolbar, Cmd+E and Escape close the export menu) fixed (ticket 525).
+
+## [Web-App 0.7.0-develop.18, Marketing 0.7.0-develop.18, Sync 0.7.0-develop.18, Wiki-CLI 0.7.0-develop.18] - 2026-11-30
+
+- Keine Änderungen für Anwender: Oberflächentest `@t529` für den ersten Abgleich nach Offline-Änderungen (Ticket 529).
+- No user-facing changes: UI test `@t529` for the first sync after offline edits (ticket 529).
 - Offline-Abgleich (Ticket 529): Ein Knoten, den ein Gerät offline nicht geändert hat, fiel beim ersten Abgleich mit dem Sync-Server in etwa jedem zweiten Fall ohne Hinweis auf den älteren Stand dieses Geräts zurück, wenn die andere Seite ihn inzwischen geändert hatte. Jetzt zeigt ein vom Gerät nicht geänderter Knoten nach dem Abgleich immer den Stand der anderen Seite (Titel, Inhalt, Änderungsstand `updatedAt`). Haben beide Seiten denselben Knoten geändert, entsteht wie bisher eine Konfliktkopie mit Gerätenamen.
 - Offline sync (ticket 529): A node that a device had not changed while offline fell back to that device's older state without any notice in about every second first sync with the sync server when the other side had changed it in the meantime. Now a node the device did not change always shows the other side's state after the sync (title, content, `updatedAt`). If both sides changed the same node, a conflict copy naming the device is still created as before.
 - Änderungsstand je Knoten (Ticket 518): Die Schreibwerkzeuge der Agenten speichern an neu angelegten und wirklich geänderten Knoten den Tag als Metadatum `updatedAt` (`YYYY-MM-DD`). `bloommd_get_map` und `bloommd_get_node` liefern ihn, wenn er bekannt ist (ungültige und künftige Daten zählen als unbekannt). `bloommd_stale` findet mit `nodesOlderThanDays` oder `nodesUpdatedBefore` alte Knoten über Maps hinweg (höchstens 200, mit `nodeCount` und `truncated`) und nennt die Zahl der Knoten ohne bekannten Stand. Der Wert ist eine Untergrenze: Änderungen von Menschen setzen ihn nicht, und er lässt sich nicht vorgeben. Ein Agenten-Aufruf ohne echte Änderung lässt die Datei jetzt bytegleich (auch ohne neue Überschriften-IDs). Beim Setzen kommt nur dieses Feld ins Metadatum dazu, alles andere bleibt; ein Kommentar ohne gültiges JSON bleibt unangetastet. Bei Offline-Konflikten wandert der Wert mit dem Text. Geändertes Verhalten: `bloommd_stale` lehnt unbekannte Parameter (auch `olderThanDays`), falsche Typen und ein negatives `days` jetzt mit einem Fehler ab, statt sie zu übergehen. Titel mit den Unicode-Zeilentrennern U+2028/U+2029 werden wie Zeilenumbrüche abgelehnt. Eine neue Map vom Agenten hat auch an der Wurzel ein Metadatum: Ältere Workspace-Maps und Ordner-Vorschauen zeigen ihre Wurzel deshalb doppelt. Ältere Versionen verlieren den Wert beim Neuschreiben; App und Sync-Server gemeinsam mit CLI und Obsidian-Plugin aktualisieren.

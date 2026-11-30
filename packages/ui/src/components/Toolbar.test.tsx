@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import React, { createRef } from "react";
+import React, { act, createRef } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { buildWorkspaceMindMap, parseFile } from "@bloommd/core/browser";
@@ -110,16 +110,38 @@ function mountToolbar(props: React.ComponentProps<typeof Toolbar> = {}) {
   return { win, container, ref };
 }
 
-const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+// Runs `action` inside act(): React renders and runs the effects (e.g. the Escape listener of the export menu)
+// before this resolves, so the tests need no timer to synchronise with them. `action` may return a promise to await.
+async function inAct(action: () => void | Promise<unknown>) {
+  actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+  try {
+    await act(async () => { await action(); });
+  } finally {
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+  }
+}
+
+// Resolves on the next change of the status message; subscribe before the action that causes it.
+function nextStatusMessage() {
+  return new Promise<void>((resolve) => {
+    const unsubscribe = useMindMapStore.subscribe((state, previous) => {
+      if (state.statusMessage !== previous.statusMessage) { unsubscribe(); resolve(); }
+    });
+  });
+}
+
+const exportMenu = (container: HTMLElement) => container.querySelector("[data-testid='export-menu']");
+const clickExportButton = (container: HTMLElement) => container.querySelector<HTMLButtonElement>("[data-testid='toolbar-export']")!.click();
 
 test("@t6 the export button opens a menu with all five formats in a fixed order, none locked", async () => {
   const { container } = mountToolbar();
   flushSync(() => useMindMapStore.getState().setDocument(parseFile("reise.md", "# Reise\n")));
-  expect(container.querySelector("[data-testid='export-menu']")).toBeNull();
-  container.querySelector<HTMLButtonElement>("[data-testid='toolbar-export']")!.click();
-  await settle();
-  const menu = container.querySelector("[data-testid='export-menu']")!;
-  expect(menu).not.toBeNull();
+  expect(exportMenu(container) === null).toBe(true);
+  await inAct(() => clickExportButton(container));
+  const menu = exportMenu(container)!;
+  expect(menu !== null).toBe(true);
   const items = Array.from(menu.querySelectorAll<HTMLElement>("[role='menuitem']"));
   expect(items.map((item) => item.getAttribute("data-testid"))).toEqual(["export-markdown", "export-opml", "export-pdf", "export-png", "export-svg"]);
   expect(items.map((item) => item.textContent)).toEqual(["Markdown (.md)", "OPML (.opml)", "PDF (.pdf)", "PNG (.png)", "SVG (.svg)"]);
@@ -130,27 +152,30 @@ test("@t6 the export button opens a menu with all five formats in a fixed order,
   expect(menu.textContent).not.toMatch(/\b(Pro|Abo|Upgrade|Premium)\b/i);
 });
 
-test("@t6 Cmd+E (triggerExport) toggles the export menu and Escape closes it", async () => {
+test("@t6 @t525 Cmd+E (triggerExport) toggles the export menu and Escape closes it", async () => {
   const { container, ref } = mountToolbar();
   flushSync(() => useMindMapStore.getState().setDocument(parseFile("reise.md", "# Reise\n")));
-  ref.current!.triggerExport();
-  await settle();
-  expect(container.querySelector("[data-testid='export-menu']")).not.toBeNull();
-  window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
-  await settle();
-  expect(container.querySelector("[data-testid='export-menu']")).toBeNull();
+  await inAct(() => ref.current!.triggerExport());
+  expect(exportMenu(container) !== null).toBe(true);
+  await inAct(() => { window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" })); });
+  expect(exportMenu(container) !== null).toBe(false);
 });
 
 test("@t6 Markdown and OPML entries hand <Title>.md / <Title>.opml to the platform", async () => {
   const delivered: Array<{ filename: string; mimeType: string; text: string }> = [];
-  const { container } = mountToolbar({ onDeliverExport: (file) => { delivered.push({ filename: file.filename, mimeType: file.mimeType, text: new TextDecoder().decode(file.data) }); } });
+  let onDelivered: () => void = () => {};
+  const { container } = mountToolbar({ onDeliverExport: (file) => { delivered.push({ filename: file.filename, mimeType: file.mimeType, text: new TextDecoder().decode(file.data) }); onDelivered(); } });
   flushSync(() => useMindMapStore.getState().setDocument(parseFile("reise.md", "---\ntitle: Reise\n---\n# Reise\n\n## Hotel\n")));
   for (const format of ["markdown", "opml"]) {
-    container.querySelector<HTMLButtonElement>("[data-testid='toolbar-export']")!.click();
-    await settle();
-    container.querySelector<HTMLButtonElement>(`[data-testid='export-${format}']`)!.click();
-    await settle();
-    expect(container.querySelector("[data-testid='export-menu']")).toBeNull();
+    await inAct(() => clickExportButton(container));
+    expect(exportMenu(container) !== null).toBe(true);
+    // The delivery runs asynchronously after the click; wait for the platform call itself, not for a time.
+    const handedOver = new Promise<void>((resolve) => { onDelivered = resolve; });
+    await inAct(async () => {
+      container.querySelector<HTMLButtonElement>(`[data-testid='export-${format}']`)!.click();
+      await handedOver;
+    });
+    expect(exportMenu(container) !== null).toBe(false);
   }
   expect(delivered.map((file) => file.filename)).toEqual(["Reise.md", "Reise.opml"]);
   expect(delivered[0]!.text).toContain("## Hotel");
@@ -162,9 +187,8 @@ test("@t6 the workspace map hides export and protects the keyboard entry point",
   const { container, ref } = mountToolbar({ onDeliverExport: (file) => { delivered.push(file.filename); } });
   flushSync(() => useMindMapStore.getState().setDocument(buildWorkspaceMindMap([{ path: "a.md", markdown: "# A\n" }], { source: "/vault" })));
   expect(container.querySelector("[data-testid='toolbar-export']")).toBeNull();
-  ref.current!.triggerExport();
-  await settle();
-  expect(container.querySelector("[data-testid='export-menu']")).toBeNull();
+  await inAct(() => ref.current!.triggerExport());
+  expect(exportMenu(container) === null).toBe(true);
   expect(delivered).toEqual([]);
   expect(useMindMapStore.getState().statusMessage).toBe(translations.de.derivedWorkspaceExport);
 });
@@ -173,23 +197,28 @@ test("@t6 a map export without a mounted map reports it instead of failing silen
   const delivered: string[] = [];
   const { container } = mountToolbar({ onDeliverExport: (file) => { delivered.push(file.filename); } });
   flushSync(() => useMindMapStore.getState().setDocument(parseFile("reise.md", "# Reise\n")));
-  container.querySelector<HTMLButtonElement>("[data-testid='toolbar-export']")!.click();
-  await settle();
-  container.querySelector<HTMLButtonElement>("[data-testid='export-png']")!.click();
-  await settle();
+  await inAct(() => clickExportButton(container));
+  // The failure is reported asynchronously through the store; wait for that change, not for a time.
+  const reported = nextStatusMessage();
+  await inAct(async () => {
+    container.querySelector<HTMLButtonElement>("[data-testid='export-png']")!.click();
+    await reported;
+  });
   expect(delivered).toEqual([]);
   expect(useMindMapStore.getState().statusMessage).toBe(translations.de.exportNoMap);
 });
 
 test("@t6 import accepts .opml and opens a new map titled by the file name", async () => {
   const created: string[] = [];
-  const { win, container } = mountToolbar({ onNewFile: (doc) => { created.push(doc.filePath); } });
+  let onCreated: () => void = () => {};
+  const { win, container } = mountToolbar({ onNewFile: (doc) => { created.push(doc.filePath); onCreated(); } });
   const input = container.querySelector<HTMLInputElement>("input[type='file']")!;
   expect(input.getAttribute("accept")).toContain(".opml");
   const file = new win.File([`<opml version="2.0"><head><title>Plan</title></head><body><outline text="Root"><outline text="Kind" _note="Notiz"/></outline></body></opml>`], "Wechsel.opml");
   Object.defineProperty(input, "files", { value: [file] });
+  const imported = new Promise<void>((resolve) => { onCreated = resolve; });
   input.dispatchEvent(new win.Event("change", { bubbles: true }));
-  await settle();
+  await imported;
   const doc = useMindMapStore.getState().document!;
   expect(doc.frontmatter.title).toBe("Wechsel");
   expect([...doc.nodes.values()].map((node) => node.title)).toEqual(["Root", "Kind"]);
@@ -202,8 +231,9 @@ test("@t6 a broken OPML file shows a clear message and opens nothing", async () 
   flushSync(() => useMindMapStore.getState().setDocument(parseFile("alt.md", "# Alt\n")));
   const input = container.querySelector<HTMLInputElement>("input[type='file']")!;
   Object.defineProperty(input, "files", { value: [new win.File(["<opml><body><outline text='x'>"], "kaputt.opml")] });
+  const reported = nextStatusMessage();
   input.dispatchEvent(new win.Event("change", { bubbles: true }));
-  await settle();
+  await reported;
   expect(created).toEqual([]);
   expect(useMindMapStore.getState().document!.frontmatter.title).toBe("alt");
   expect(useMindMapStore.getState().statusMessage).toContain(translations.de.importOpmlFailed);

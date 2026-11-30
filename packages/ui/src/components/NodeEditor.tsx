@@ -25,7 +25,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { MindMapDocument, MindMapListEntry, MindMapNode, MindMapNodeKind, MindMapNodeMetadata } from "@bloommd/core/browser";
+import { withTaskStatus, type MindMapDocument, type MindMapListEntry, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata } from "@bloommd/core/browser";
 import {
   MDXEditor,
   headingsPlugin,
@@ -95,6 +95,7 @@ interface MetadataDraft {
   citation: string;
   due: string;
   assignee: string;
+  blockedBy: string;
 }
 
 type ResourcePreviewState =
@@ -160,7 +161,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const [backlinks, setBacklinks] = useState<BacklinkEntry[]>([]);
   const [mapOptions, setMapOptions] = useState<MindMapListEntry[]>([]);
   const [brokenMapLinks, setBrokenMapLinks] = useState<Set<string>>(new Set());
-  const [metadataDraft, setMetadataDraft] = useState<MetadataDraft>({ url: "", file: "", targetNodeId: "", citation: "", due: "", assignee: "" });
+  const [metadataDraft, setMetadataDraft] = useState<MetadataDraft>({ url: "", file: "", targetNodeId: "", citation: "", due: "", assignee: "", blockedBy: "" });
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewEmpty, setPreviewEmpty] = useState(false);
@@ -193,8 +194,15 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
       citation: metadata?.citation ?? "",
       due: metadata?.due ?? "",
       assignee: metadata?.assignee ?? "",
+      blockedBy: metadata?.blockedBy ?? "",
     });
   }, [document?.filePath, selectedNodeId]);
+
+  // The reason disappears with the status (node checkbox, collaborators), so its draft follows.
+  const storedBlockedBy = selectedNodeId ? document?.nodes.get(selectedNodeId)?.metadata?.blockedBy : undefined;
+  useEffect(() => {
+    setMetadataDraft((draft) => ({ ...draft, blockedBy: storedBlockedBy ?? "" }));
+  }, [selectedNodeId, storedBlockedBy]);
 
   useEffect(() => {
     setPdfLinkError(null);
@@ -393,6 +401,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
 
   const metadata = selectedNode?.metadata;
   const kind = metadata?.kind ?? "topic";
+  const blockedByTitle = metadata?.blockedBy ? document?.nodes.get(metadata.blockedBy)?.title : undefined;
   const resourcePath = selectedNode ? metadataDraft.file.trim() || metadata?.file || selectedNode.content.trim() : "";
   const resourceIssue = selectedNode ? nodeResourceIssue({
     ...selectedNode,
@@ -501,14 +510,15 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const commitMetadataField = (field: keyof MetadataDraft) => {
     const value = metadataDraft[field].trim();
     // Empty optional facts are removed instead of being stored as "".
-    if ((field === "due" || field === "assignee") && !value) {
+    if (field === "blockedBy" && metadata?.status !== "blocked") return;
+    if ((field === "due" || field === "assignee" || field === "blockedBy") && !value) {
       const next = { kind, ...metadata };
       delete next[field];
       if (selectedNodeId) updateNodeMetadata(selectedNodeId, next);
       return;
     }
     if (field === "due" && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
-    updateMetadata({ [field]: field === "assignee" ? value.slice(0, 120) : metadataDraft[field] });
+    updateMetadata({ [field]: field === "assignee" || field === "blockedBy" ? value.slice(0, 120) : metadataDraft[field] });
   };
   const changeKind = (nextKind: MindMapNodeKind) => {
     if (!selectedNodeId) return;
@@ -790,7 +800,14 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         {kind === "task" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.status}
-            <select value={metadata?.status ?? "open"} onChange={(event) => updateMetadata({ status: event.target.value as NonNullable<MindMapNodeMetadata["status"]> })} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-status"><option value="open">{t.openStatus}</option><option value="in_progress">{t.inProgressStatus}</option><option value="done">{t.doneStatus}</option></select>
+            <select value={metadata?.status ?? "open"} onChange={(event) => selectedNodeId && updateNodeMetadata(selectedNodeId, withTaskStatus({ kind, ...metadata }, event.target.value as NonNullable<MindMapNodeMetadata["status"]>))} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-status"><option value="open">{t.openStatus}</option><option value="in_progress">{t.inProgressStatus}</option><option value="blocked">{t.blockedStatus}</option><option value="done">{t.doneStatus}</option></select>
+          </label>
+        )}
+        {kind === "task" && metadata?.status === "blocked" && (
+          <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
+            {t.blockedBy}
+            <input value={metadataDraft.blockedBy} maxLength={120} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, blockedBy: event.target.value }))} onBlur={() => commitMetadataField("blockedBy")} placeholder={t.blockedByPlaceholder} autoComplete="off" className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-blocked-by" />
+            {blockedByTitle && <span className="break-words font-normal" data-testid="node-task-blocked-by-title">→ {blockedByTitle}</span>}
           </label>
         )}
         {kind === "task" && (

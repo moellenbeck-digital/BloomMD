@@ -25,10 +25,12 @@ import {
   Scale,
   Signpost,
   Square,
+  SquarePause,
   Network,
   UserRound,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { withTaskStatus } from "@bloommd/core/browser";
 import type { MindMapNodeData } from "../hooks/useMindMapLayout";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { nodeResourceIssue } from "./node-panel-model";
@@ -133,6 +135,10 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const hasLinks = (nodeData.linkCount ?? 0) > 0;
   const isSelected = selected || selectedNodeId === id;
   const metadata = nodeData.metadata;
+  const blocked = metadata?.kind === "task" && metadata.status === "blocked";
+  // `blockedBy` may name a node of this map; then its title says more than the id.
+  const blocker = blocked && metadata.blockedBy ? document?.nodes.get(metadata.blockedBy)?.title ?? metadata.blockedBy : undefined;
+  const TaskIcon = metadata?.status === "done" ? CheckSquare : blocked ? SquarePause : Square;
   const sourceFile = workspaceSourceFile(document, id);
   const workspaceKind = workspaceNodeKind(document, id);
   const isOverview = Boolean(workspaceKind);
@@ -239,7 +245,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
     e.preventDefault();
     e.stopPropagation();
     if (metadata?.kind !== "task") return;
-    updateNodeMetadata(id, { ...metadata, status: metadata.status === "done" ? "open" : "done" });
+    updateNodeMetadata(id, withTaskStatus(metadata, metadata.status === "done" ? "open" : "done"));
   }, [id, metadata, updateNodeMetadata]);
 
   const commitRename = useCallback((restoreFocus = false) => {
@@ -397,7 +403,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         <WorkspaceNodeContent kind={workspaceKind} title={nodeData.label} path={sourceFile}
           labels={workspaceNodeLabels(locale)} opening={source.opening}
           completed={metadata?.kind === "task" && metadata.status === "done"}
-          titleAdornment={metadata?.kind === "task" ? <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}>{metadata.status === "done" ? <CheckSquare size={15} /> : <Square size={15} />}</button> : undefined}
+          titleAdornment={metadata?.kind === "task" ? <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}><TaskIcon size={15} /></button> : undefined}
           onOpen={sourceFile ? () => { void source.open(id); } : undefined} />
       ) : editing ? (
         <input
@@ -426,15 +432,21 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       ) : (
         <div className={`flex items-center ${isOverview ? "justify-start" : "justify-center"} gap-2 ${isHeadingPreview ? "font-medium" : "font-semibold tracking-tight"} ${isRoot ? "text-base" : "text-sm"}`}>
           {metadata?.kind === "task" ? (
-            <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}>{metadata.status === "done" ? <CheckSquare size={15} /> : <Square size={15} />}</button>
+            <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}><TaskIcon size={15} /></button>
           ) : !isOverview && metadata?.kind && metadata.kind !== "topic" ? <KindIcon size={15} className="shrink-0" aria-hidden="true" /> : null}
           <span className={`truncate ${metadata?.kind === "task" && metadata.status === "done" ? "line-through opacity-70" : ""}`}>{nodeData.label}</span>
         </div>
       )}
 
       {metadata?.decision && <div className="mt-1 font-mono text-[9px] uppercase opacity-70" data-testid="node-decision-state">{metadata.decision === "accepted" ? t.acceptedStatus : metadata.decision === "rejected" ? t.rejectedStatus : t.proposedStatus}</div>}
-      {(metadata?.due || metadata?.assignee) && (
+      {(blocked || metadata?.due || metadata?.assignee) && (
         <div className="mt-1 flex flex-wrap justify-center gap-1 text-[10px]" data-testid="node-task-facts">
+          {blocked && (
+            // Text and icon, so the state does not depend on color.
+            <span className="inline-flex max-w-56 items-center gap-1 rounded-full bg-black/5 px-1.5 py-0.5 font-semibold" title={blocker ? `${t.blockedBy}: ${blocker}` : t.blockedStatus} data-testid="node-task-blocked">
+              <SquarePause size={11} className="shrink-0" aria-hidden="true" /><span className="truncate">{blocker ? `${t.blockedStatus}: ${blocker}` : t.blockedStatus}</span>
+            </span>
+          )}
           {metadata.due && (() => {
             const overdue = metadata.status !== "done" && metadata.due < new Date().toISOString().slice(0, 10);
             return (

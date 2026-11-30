@@ -1,4 +1,4 @@
-import type { MindMapNodeKind, MindMapNodeMetadata, MindMapNodeRelation } from "./types";
+import { clipText, metadataCommentJson, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
 
 export type MarkdownNodeKind = Exclude<MindMapNodeKind, "workspace" | "folder">;
 export type MarkdownNodeMetadata = Omit<MindMapNodeMetadata, "kind"> & { kind: MarkdownNodeKind };
@@ -90,13 +90,13 @@ function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick
   const { status, blockedBy } = value;
   if (status === "open" || status === "in_progress" || status === "done") return { status };
   if (status !== "blocked") return {};
-  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: blockedBy.trim().slice(0, 120) } : {}) };
+  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: clipText(blockedBy.trim()) } : {}) };
 }
 
 /** `owner` is read as an alias of `assignee`; the stored field stays `assignee` (the explicit one wins). Duplicated in both Markdown parsers, see parseRelations. */
 function parseAssignee(value: { assignee?: unknown; owner?: unknown }): { assignee: string } | Record<string, never> {
   for (const candidate of [value.assignee, value.owner]) {
-    if (typeof candidate === "string" && candidate.trim()) return { assignee: candidate.trim().slice(0, 120) };
+    if (typeof candidate === "string" && candidate.trim()) return { assignee: clipText(candidate.trim()) };
   }
   return {};
 }
@@ -361,7 +361,7 @@ function persistedTypeMetadataSuffix(line: string): string {
 }
 
 function serializeNodeMetadata(metadata: MarkdownNodeMetadata): string {
-  return `<!-- bloommd:meta=${JSON.stringify(metadata).replace(/-->/g, "--\\u003e")} -->`;
+  return `<!-- bloommd:meta=${metadataCommentJson(metadata)} -->`;
 }
 
 function sameMetadata(left: MarkdownNodeMetadata | undefined, right: MarkdownNodeMetadata | undefined): boolean {

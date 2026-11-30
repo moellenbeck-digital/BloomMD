@@ -18,6 +18,7 @@ import {
   type MarkdownNodeMetadata,
 } from "./obsidian-markdown";
 import type { AgentAccess } from "./agent-ledger";
+import { clipText } from "./types";
 import { parseFrontmatter } from "./frontmatter";
 
 /** What an agent may do in an area: read only, write proposals for review, or write directly. */
@@ -329,7 +330,7 @@ export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNo
   const status = input.status ?? current?.status;
   assertBlockedBy(input, status);
   const reason = input.blockedBy?.trim();
-  const blockedBy = reason && (Object.prototype.hasOwnProperty.call(refs, reason) ? refs[reason]! : reason.slice(0, 120));
+  const blockedBy = reason && (Object.prototype.hasOwnProperty.call(refs, reason) ? refs[reason]! : clipText(reason));
   const merged: MarkdownNodeMetadata = {
     ...current,
     kind: inferredKind,
@@ -337,7 +338,7 @@ export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNo
     ...(blockedBy ? { blockedBy } : {}),
     ...(input.decision ? { decision: input.decision } : {}),
     ...(input.due ? { due: input.due } : {}),
-    ...(inputAssignee(input) ? { assignee: inputAssignee(input)!.slice(0, 120) } : {}),
+    ...(inputAssignee(input) ? { assignee: clipText(inputAssignee(input)!) } : {}),
     ...(input.note?.trim() ? { note: input.note.trim() } : {}),
     ...(input.citation?.trim() ? { citation: input.citation.trim() } : {}),
     ...(input.url?.trim() ? { url: input.url.trim() } : {}),

@@ -116,6 +116,47 @@ const engines = {
   },
 };
 
+describe("metadata text", () => {
+  const separators = "Warten\u2028auf\u2029Ida";
+  const metadata: MarkdownNodeMetadata = { kind: "task", status: "blocked", blockedBy: separators, assignee: separators, citation: separators };
+  const base = "# Plan <!-- bloommd:id=root01 -->\n\n## Antrag <!-- bloommd:id=a -->\n";
+
+  test.each([
+    ["web/desktop serializer", () => {
+      const document = parseFile("plan.md", base);
+      document.nodes.get("a")!.metadata = metadata;
+      return serializeToMarkdown(document);
+    }],
+    ["Obsidian serializer", () => updateHeadingMetadata(base, "a", metadata)],
+  ])("U+2028 and U+2029 stay readable through the %s, in both parsers", (_name, write) => {
+    const written = write();
+    expect(written).not.toMatch(/[\u2028\u2029]/);
+    expect(written).toContain("Warten\\u2028auf\\u2029Ida");
+    expect(webMeta(written, "a")).toEqual(metadata);
+    expect(obsidianMeta(written, "a")).toEqual(metadata);
+    expect(parseFile("plan.md", written).nodes.get("a")!.title).toBe("Antrag");
+  });
+
+  // 119 units followed by an emoji (two units): a plain cut at 120 would keep half of it.
+  const long = `${"x".repeat(119)}😀 Rest`;
+  const cut = "x".repeat(119);
+  const whole = `${"x".repeat(118)}😀`;
+
+  test.each([["web/desktop parser", webMeta], ["Obsidian parser", obsidianMeta]])("the %s never keeps half of a surrogate pair when it cuts to 120", (_name, read) => {
+    const markdown = map([
+      ["a", JSON.stringify({ kind: "task", status: "blocked", blockedBy: long, assignee: long })],
+      ["b", JSON.stringify({ kind: "task", status: "blocked", blockedBy: `${whole}y`, assignee: `${whole}y` })],
+    ]);
+    expect(read(markdown, "a")).toMatchObject({ blockedBy: cut, assignee: cut });
+    expect(read(markdown, "b")).toMatchObject({ blockedBy: whole, assignee: whole });
+  });
+
+  test.each(Object.entries(engines))("writing (%s) cuts blockedBy and assignee the same way", (_name, apply) => {
+    const result = apply([{ id: "wait", blockedBy: long, assignee: long }]);
+    expect(result.read("wait")).toMatchObject({ blockedBy: cut, assignee: cut });
+  });
+});
+
 describe.each(Object.entries(engines))("setting blocked (%s)", (_name, apply) => {
   test("status blocked with free text, a node id or a ref of the same call", () => {
     const change = apply([

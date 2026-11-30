@@ -25,7 +25,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { withTaskStatus, type MindMapDocument, type MindMapListEntry, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata } from "@bloommd/core/browser";
+import { clipText, withTaskStatus, type MindMapDocument, type MindMapListEntry, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata } from "@bloommd/core/browser";
 import {
   MDXEditor,
   headingsPlugin,
@@ -518,7 +518,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
       return;
     }
     if (field === "due" && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
-    updateMetadata({ [field]: field === "assignee" || field === "blockedBy" ? value.slice(0, 120) : metadataDraft[field] });
+    updateMetadata({ [field]: field === "assignee" || field === "blockedBy" ? clipText(value) : metadataDraft[field] });
   };
   const changeKind = (nextKind: MindMapNodeKind) => {
     if (!selectedNodeId) return;

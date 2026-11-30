@@ -3,7 +3,7 @@ import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkStringify from "remark-stringify";
 import type { Root, Heading, Content, PhrasingContent } from "mdast";
-import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
+import { clipText, MAX_HEADING_LEVEL, metadataCommentJson, type MindMapDocument, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
 import { normalizeFrontmatter, parseFrontmatter, stringifyFrontmatter } from "./frontmatter";
 
 const NODE_ID_COMMENT_RE = /^<!--\s*bloommd:id=([A-Za-z0-9_-]+)\s*-->$/;
@@ -104,13 +104,13 @@ function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick
   const { status, blockedBy } = value;
   if (status === "open" || status === "in_progress" || status === "done") return { status };
   if (status !== "blocked") return {};
-  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: blockedBy.trim().slice(0, 120) } : {}) };
+  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: clipText(blockedBy.trim()) } : {}) };
 }
 
 /** `owner` is read as an alias of `assignee`; the stored field stays `assignee` (the explicit one wins). Duplicated in both Markdown parsers, see parseRelations. */
 function parseAssignee(value: { assignee?: unknown; owner?: unknown }): { assignee: string } | Record<string, never> {
   for (const candidate of [value.assignee, value.owner]) {
-    if (typeof candidate === "string" && candidate.trim()) return { assignee: candidate.trim().slice(0, 120) };
+    if (typeof candidate === "string" && candidate.trim()) return { assignee: clipText(candidate.trim()) };
   }
   return {};
 }
@@ -320,7 +320,7 @@ export function serializeToMarkdown(doc: MindMapDocument): string {
     // node would silently disappear on the next parse. Flattening is recoverable, deleting is not.
     const prefix = "#".repeat(Math.min(Math.max(node.level, 1), MAX_HEADING_LEVEL));
     const metadata = node.metadata
-      ? ` <!-- bloommd:meta=${JSON.stringify(node.metadata).replace(/-->/g, "--\\u003e")} -->`
+      ? ` <!-- bloommd:meta=${metadataCommentJson(node.metadata)} -->`
       : "";
     lines.push(`${prefix} ${node.title} <!-- bloommd:id=${node.id} -->${metadata}`);
 

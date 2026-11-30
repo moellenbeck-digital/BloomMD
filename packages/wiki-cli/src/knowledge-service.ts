@@ -14,6 +14,7 @@ import {
   knowledgeLifecycle,
   knowledgeNodeAtLine,
   knowledgeNodeDetail,
+  knowledgeAssigneeMatches,
   knowledgeTasks,
   knowledgeVersion,
   matchesKnowledgeFilter,
@@ -513,7 +514,8 @@ export class KnowledgeService {
 
   /**
    * Open tasks across maps: `due` ascending (none last), then path, then document order.
-   * `owner` is an alias of `assignee`; both filter exactly, ignoring case. `dueBefore` means due
+   * `owner` is an alias of `assignee`; both match a whole name, also one of a shared assignee
+   * (`knowledgeAssigneeMatches`). `dueBefore` means due
    * on or before that day (overdue ones included, tasks without due left out); `includeUndated`
    * adds the open ones without due (last in the order). Only with `dueBefore` and without
    * `includeUndated` the result has `undatedHidden`: how many open tasks without due, matching the
@@ -525,7 +527,7 @@ export class KnowledgeService {
     if (assignee && owner && assignee.toLowerCase() !== owner.toLowerCase()) {
       throw new KnowledgeInputError(`owner is an alias of assignee; got different values "${owner}" and "${assignee}".`);
     }
-    const wanted = (assignee ?? owner)?.toLowerCase();
+    const wanted = assignee ?? owner;
     if (options.dueBefore !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(options.dueBefore)) {
       throw new KnowledgeInputError(`dueBefore must be YYYY-MM-DD, got "${options.dueBefore}".`);
     }
@@ -535,7 +537,7 @@ export class KnowledgeService {
       const document = await this.store.read(map.path).catch(() => null);
       if (!document) continue;
       for (const task of knowledgeTasks(document.markdown, options.includeDone, options.now)) {
-        if (wanted && task.assignee?.toLowerCase() !== wanted) continue;
+        if (wanted && !knowledgeAssigneeMatches(task.assignee, wanted)) continue;
         if (options.dueBefore) {
           if (!task.due) {
             if (task.status === "done") continue;

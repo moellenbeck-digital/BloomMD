@@ -95,6 +95,25 @@ describe("KnowledgeService.tasks", () => {
     await expect(service.tasks({ owner: "Max", assignee: "Lea" })).rejects.toThrow(/alias of assignee/);
   });
 
+  test("a shared assignee is found under each name; the output stays as stored", async () => {
+    const { root, service } = await vault();
+    await writeFile(join(root, "Schule", "Projekt.md"), [
+      "# Projekt <!-- bloommd:id=g1 -->",
+      "",
+      `## Poster <!-- bloommd:id=g2 --> ${meta('{"kind":"task","assignee":"Ida + Tom"}')}`,
+      "",
+      `## Modell <!-- bloommd:id=g3 --> ${meta('{"kind":"task","owner":"Tomke & Ida"}')}`,
+      "",
+    ].join("\n"), "utf8");
+    const titles = async (options: { owner?: string; assignee?: string }) => (await service.tasks({ area: "Schule", now: NOW, ...options })).tasks.map((task) => task.title);
+    expect(await titles({ owner: "tom" })).toEqual(["Poster"]);
+    expect(await titles({ assignee: "Ida" })).toEqual(["Poster", "Modell"]);
+    expect(await titles({ owner: "ida + tom" })).toEqual(["Poster"]);
+    expect((await service.tasks({ owner: "Tom", now: NOW })).tasks[0]).toMatchObject({ owner: "Ida + Tom", assignee: "Ida + Tom" });
+    const { out } = await cli(["tasks", root, "--owner", "Tomke"]);
+    expect((JSON.parse(out) as { tasks: Array<{ title: string }> }).tasks.map((task) => task.title)).toEqual(["Modell"]);
+  });
+
   test("dueBefore means due on or before that day: overdue ones count, tasks without due do not", async () => {
     const { service } = await vault();
     expect((await service.tasks({ dueBefore: "2026-10-03", now: NOW })).tasks.map((task) => task.title)).toEqual(["iPad-Test", "Referat"]);

@@ -216,14 +216,14 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_tasks",
     title: "Aufgaben",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Open tasks across maps, soonest due first (no due date last, then path and document order): nodes of kind task that are not done, plus open '- [ ]' checkbox lines in node content (a checkbox inherits neither due nor owner). Each task has path, mapTitle, nodeId, title, status, due, owner (also as assignee), overdue (due before today) and context. Filters: owner (alias assignee; exact, case-insensitive) and dueBefore (due on or before that day, overdue included, tasks without due left out unless includeUndated is true, which adds the open ones at the end). With dueBefore and without includeUndated the result has undatedHidden: the number of open tasks without due left out, counted after the other filters. area narrows to one area, includeDone adds done task nodes. Use for reminders, planning and preparing meetings.",
+    description: "Open tasks across maps, soonest due first (no due date last, then path and document order): nodes of kind task that are not done, plus open '- [ ]' checkbox lines in node content (a checkbox inherits neither due nor owner). Each task has path, mapTitle, nodeId, title, status, due, owner (also as assignee), overdue (due before today) and context. Filters: owner (alias assignee; whole name, case-insensitive: also one name of a shared value split at +, comma or & such as \"Ida + Tom\", or the whole stored value) and dueBefore (due on or before that day, overdue included, tasks without due left out unless includeUndated is true, which adds the open ones at the end). With dueBefore and without includeUndated the result has undatedHidden: the number of open tasks without due left out, counted after the other filters. area narrows to one area, includeDone adds done task nodes. Use for reminders, planning and preparing meetings.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         area: { type: "string" },
         includeDone: { type: "boolean" },
-        owner: { type: "string", description: "Only tasks of this person; alias of assignee." },
+        owner: { type: "string", description: "Only tasks of this person, also when shared with others; alias of assignee." },
         assignee: { type: "string", description: "Same as owner." },
         dueBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD; due on or before this day." },
         includeUndated: { type: "boolean", description: "With dueBefore: also open tasks without a due date, listed last. No effect without dueBefore." },

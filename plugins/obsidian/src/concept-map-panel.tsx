@@ -1,3 +1,4 @@
+import { referenceLabel } from "./markdown-document";
 import { useState, type PointerEvent as ReactPointerEvent } from "react";
 import { FileText, Link2, Plus, Unlink, X } from "lucide-react";
 import type { NodeRelation } from "./concept-map";
@@ -70,9 +71,9 @@ export function RelationsSection({
         <ul className="bloommd-relation-list">
           {relations.map((relation) => (
             <li key={relation.target}>
-              <span className="bloommd-relation-target">{titles.get(relation.target) ?? "Missing node"}</span>
+              <span className="bloommd-relation-target">{titles.get(relation.target) ?? `Unresolved: ${referenceLabel(relation.target)}`}</span>
               <input
-                aria-label={`Label for the connection to ${titles.get(relation.target) ?? "missing node"}`}
+                aria-label={`Label for the connection to ${titles.get(relation.target) ?? "unresolved target"}`}
                 placeholder="Label"
                 defaultValue={relation.label ?? ""}
                 onBlur={(event) => {
@@ -81,7 +82,7 @@ export function RelationsSection({
                   onChange(relations.map((entry) => (entry.target === relation.target ? { target: entry.target, ...(next ? { label: next } : {}) } : entry)));
                 }}
               />
-              <button type="button" className="bloommd-icon-control" title="Remove connection" aria-label={`Remove connection to ${titles.get(relation.target) ?? "missing node"}`} onClick={() => onChange(relations.filter((entry) => entry.target !== relation.target))}><X size={15} /></button>
+              <button type="button" className="bloommd-icon-control" title="Remove connection" aria-label={`Remove connection to ${titles.get(relation.target) ?? "unresolved target"}`} onClick={() => onChange(relations.filter((entry) => entry.target !== relation.target))}><X size={15} /></button>
             </li>
           ))}
         </ul>

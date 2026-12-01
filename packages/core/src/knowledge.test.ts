@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   applyKnowledgeFrontmatter,
-  applyKnowledgeNodes,
+  applyKnowledgeNodesForTransport as applyKnowledgeNodes,
   isKnowledgeInputError,
   isKnowledgeRetired,
   knowledgeMatchesQuery,
@@ -36,7 +36,7 @@ describe("newKnowledgeMap", () => {
     expect(markdown).toContain('title: "Teammeeting 30.09."');
     expect(markdown).toContain('tags: ["bereich/arbeit"]');
     expect(markdown).toContain("created: 2026-09-30");
-    expect(markdown).toMatch(/^# Teammeeting 30\.09\. <!-- bloommd:id=[A-Za-z0-9_-]+ --> <!-- bloommd:meta=\{"kind":"topic","updatedAt":"\d{4}-\d{2}-\d{2}"\} -->$/m);
+    expect(markdown).toMatch(/^# Teammeeting 30\.09\. <!-- bloommd:meta=\{"kind":"topic","updatedAt":"\d{4}-\d{2}-\d{2}"\} -->$/m);
   });
 
   test("adds template frontmatter after the standard fields and refuses to override them", () => {
@@ -103,11 +103,11 @@ describe("applyKnowledgeNodes", () => {
   test("accepts the outline ids of a note that has no stored ids yet", () => {
     const plain = "# Physik\n\n## Thermodynamik\n\nWärme.\n";
     const thermo = outlineMarkdown(plain).nodes.find((node) => node.title === "Thermodynamik")!;
-    expect(thermo.id).toMatch(/^heading-/);
+    expect(thermo.id).toMatch(/^text-/);
     const change = applyKnowledgeNodes(plain, [{ parent: thermo.id, title: "1. Hauptsatz" }, { id: thermo.id, content: "Und Arbeit." }]);
     const outline = outlineMarkdown(change.markdown);
     const stored = outline.nodes.find((node) => node.title === "Thermodynamik")!;
-    expect(stored.id).not.toMatch(/^heading-/);
+    expect(stored.id).toBe(change.ids[thermo.id]!);
     expect(stored.content).toBe("Wärme.\n\nUnd Arbeit.");
     expect(outline.nodes.find((node) => node.title === "1. Hauptsatz")?.parentId).toBe(stored.id);
   });

@@ -163,8 +163,10 @@ describe("PATCH /api/mindmaps/:filename/nodes/:nodeId", () => {
     expect(changes).toHaveLength(0);
     expect(proposals).toMatchObject([{ tokenId: "tok-1", agentName: "OpenClaw", baseVersion: 5, tool: "api:node", source: "Meeting" }]);
     const proposed = parseFile("plan.md", proposals[0]!.markdown as string);
-    expect(proposed.nodes.get("aufg01")?.metadata).toMatchObject({ status: "done", due: "2026-10-01", assignee: "Tom" });
-    const children = proposed.nodes.get("aufg01")!.children.map((id) => proposed.nodes.get(id)!.title);
+    const task = [...proposed.nodes.values()].find((node) => node.title === "Aufgaben")!;
+    expect(task.metadata).toMatchObject({ status: "done", due: "2026-10-01", assignee: "Tom" });
+    expect(proposals[0]!.markdown).not.toContain("bloommd:id=");
+    const children = task.children.map((id) => proposed.nodes.get(id)!.title);
     expect(children).toEqual(["Alt", "Neu"]);
   });
 

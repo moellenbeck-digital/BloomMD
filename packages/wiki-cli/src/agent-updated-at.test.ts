@@ -83,7 +83,8 @@ describe("updatedAt through the agent tools", () => {
     expect(await stamps(path)).toMatchObject({ Alt: "2026-08-01", Stichtag: localIsoDay() });
 
     const request = await service.ledger.createRequest({ path, question: "Stand?" });
-    await service.answerRequest({ id: request.id, answer: "ok", nodes: [{ id: "a1", content: "Antwort." }] });
+    const currentId = (await service.getMap(path)).nodes.find((node) => node.title === "Alt")!.id;
+    await service.answerRequest({ id: request.id, answer: "ok", nodes: [{ id: currentId, content: "Antwort." }] });
     expect(await stamps(path)).toMatchObject({ Alt: localIsoDay() });
     expect(await readFile(join(root, path), "utf8")).toContain("Antwort.");
   });

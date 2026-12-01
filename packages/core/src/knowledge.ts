@@ -7,6 +7,8 @@
 import {
   addChildHeading,
   ensureHeadingIds,
+  removeHeadingIds,
+  materializeHeadingIds,
   findHeading,
   flattenHeadings,
   parseHeadingTree,
@@ -316,7 +318,7 @@ export function newKnowledgeMap(options: { title: string; area?: string; tags?: 
   }
   lines.push("---", "", `# ${title}`, "");
   const markdown = ensureHeadingIds(lines.join("\n")).markdown;
-  return updateHeadingMetadata(markdown, parseHeadingTree(markdown)[0]!.id, { kind: "topic", updatedAt: localIsoDay() });
+  return removeHeadingIds(updateHeadingMetadata(markdown, parseHeadingTree(markdown)[0]!.id, { kind: "topic", updatedAt: localIsoDay() }));
 }
 
 function slugTag(value: string): string {
@@ -432,16 +434,29 @@ function stampHeading(markdown: string, id: string, day: string): string {
  * Every node that is created or really changes gets `updatedAt` = `today`; a parent that only gains
  * a child does not. When nothing changes, the Markdown comes back byte for byte.
  */
+/** Public writes return ordinary Markdown and handles that actually exist in that text. */
 export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput[], today = localIsoDay()): KnowledgeChange {
+  const change = applyKnowledgeNodesForTransport(markdown, inputs, today);
+  if (change.markdown === markdown) return change;
+  const clean = removeHeadingIds(change.markdown);
+  const before = flattenHeadings(parseHeadingTree(change.markdown));
+  const after = flattenHeadings(parseHeadingTree(clean));
+  // Removing comments changes no section or order: this is an exact serialization, not matching an external edit.
+  const ids = new Map(before.map((node, index) => [node.id, after[index]!.id]));
+  const mapped = (id: string) => ids.get(id) ?? id;
+  return { markdown: clean, ids: Object.fromEntries(Object.entries(change.ids).map(([key, id]) => [key, mapped(id)])), created: change.created.map(mapped), updated: change.updated.map(mapped) };
+}
+
+/** Private annotated mutation snapshot, also used to test equivalence with live Yjs operations. */
+export function applyKnowledgeNodesForTransport(markdown: string, inputs: KnowledgeNodeInput[], today = localIsoDay()): KnowledgeChange {
   if (inputs.length > KNOWLEDGE_MAX_NODES_PER_CALL) throw new KnowledgeInputError(`At most ${KNOWLEDGE_MAX_NODES_PER_CALL} nodes per call.`);
   // Validate everything first, so bad content never lands half-applied.
   inputs.forEach(assertKnowledgeNodeInput);
-  let next = ensureHeadingIds(markdown).markdown;
+  let next = materializeHeadingIds(markdown);
   const fingerprints = (source: string) => new Map(flattenHeadings(parseHeadingTree(source)).map((node) => [node.id, knowledgeNodeFingerprint(node.title, node.content, node.metadata)]));
   const before = fingerprints(next);
   const ids: Record<string, string> = {};
-  // A note without stored ids is outlined with `heading-<line>` ids; they turn into stored ids now,
-  // so an agent can use ids from bloommd_get_map on any note.
+  // Map text-derived outline handles to the temporary annotated mutation snapshot.
   const stored = new Map(flattenHeadings(parseHeadingTree(next)).map((node) => [node.startLine, node.id]));
   for (const node of flattenHeadings(parseHeadingTree(markdown))) {
     const persisted = stored.get(node.startLine);

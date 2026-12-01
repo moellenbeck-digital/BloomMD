@@ -297,7 +297,8 @@ describe("bloommd_tasks and the owner alias over MCP", () => {
     const written = await readFile(join(root, created.path), "utf8");
     expect(written).toContain('"assignee":"Tom"');
     expect(written).not.toContain('"owner"');
-    const nodeId = /^## Aufgabe <!-- bloommd:id=([^ ]+) -->/m.exec(written)![1]!;
+    expect(written).not.toContain("bloommd:id=");
+    const nodeId = (await service.getMap(created.path)).nodes.find((node) => node.title === "Aufgabe")!.id;
     await options.call("bloommd_update_node", { path: created.path, nodeId, owner: "Ida" });
     expect(await readFile(join(root, created.path), "utf8")).toContain('"assignee":"Ida"');
     await expect(options.call("bloommd_update_node", { path: created.path, nodeId, owner: "Ida", assignee: "Tom" })).rejects.toThrow(/alias of assignee/);

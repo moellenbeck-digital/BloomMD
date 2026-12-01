@@ -32,15 +32,17 @@ Markdown / browser folder / Obsidian vault
 
 ## Markdown Model
 
-Headings are structural nodes. Heading depth defines hierarchy; blocks until the next heading are node content. Files remain valid Markdown and BloomMD stores only optional HTML comments for durable identity and typed-node metadata:
+Headings are structural nodes. Heading depth defines hierarchy; blocks until the next heading are node content. Files remain valid Markdown. Node IDs are transient and are not written as heading comments. Explicit typed-node metadata remains in the Markdown:
 
 ```markdown
-# Research <!-- bloommd:id=research -->
+# Research
 
-## CommonMark <!-- bloommd:id=commonmark --> <!-- bloommd:meta={"kind":"source","url":"https://spec.commonmark.org/0.31.2/"} -->
+## CommonMark <!-- bloommd:meta={"kind":"source","url":"https://spec.commonmark.org/0.31.2/"} -->
 ```
 
-The shared parser uses `unified` and `remark-parse`, preserves frontmatter and pre-heading content, supports multiple top-level heading trees, ignores apparent headings inside code/HTML/blockquote content, and normalizes serialization to ATX headings. Regression tests cover Setext headings, fenced and indented code, reference links, nested lists, rich Markdown, stable IDs, and metadata roundtrips.
+The shared parser uses `unified` and `remark-parse`, preserves frontmatter and pre-heading content, supports multiple top-level heading trees, ignores apparent headings inside code/HTML/blockquote content, and normalizes serialization to ATX headings. Regression tests cover Setext headings, fenced and indented code, reference links, nested lists, rich Markdown, legacy ID migration, conservative text identity, and metadata roundtrips.
+
+`serializeToMarkdown` writes user files without node IDs. Legacy comments remain readable and disappear on the next save, never merely by opening a file. `serializeForTransport` retains IDs only in internal RPC/cloud snapshots so active Yjs sessions keep their identity. Explicit references use text addresses (title, parent titles and an optional body fingerprint); ambiguous targets remain unresolved. No new sidecar files are introduced. See [Markdown identity and external edits](markdown-identitaet.md) for the contract and limits.
 
 Typed node kinds are `topic`, `workspace`, `folder`, `portal`, `web`, `file`, `pdf`, `source`, `task`, and `decision`. Metadata is optional; removing it returns a node to a plain Markdown topic.
 

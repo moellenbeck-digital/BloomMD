@@ -26,6 +26,8 @@ export interface OfflineRoomState {
   now: () => number;
   /** Connections that sent an offline reconcile (also a failed one); their ordinary sync is not held back. */
   reconciled?: WeakSet<object>;
+  /** Rejected offline identities: ignore queued frames until the socket finishes closing. */
+  rejected?: WeakSet<object>;
 }
 
 export interface SyncRoom {

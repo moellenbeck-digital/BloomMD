@@ -7,7 +7,7 @@ import { appendFile, mkdir, readdir, readFile, realpath, rename, rm, stat, write
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { accessFor, AgentLedger, areaSegments, CLOUD_AREA_SEPARATOR, cloudAreaOf, foldName, vaultAreaPath, type AgentAccessConfig, type AgentStateFiles } from "@bloommd/core/agent-ledger";
 import { knowledgeVersion, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
-import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
+import { parseFile, serializeForTransport } from "@bloommd/core/parser";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
 import { CloudAgentApi, cloudRequest, type CloudOptions as CloudConnection } from "./cloud-agent";
 
@@ -283,7 +283,7 @@ export class CloudKnowledgeStore implements KnowledgeStore {
       preamble?: string;
       storage?: { version?: number };
     };
-    const markdown = serializeToMarkdown({
+    const markdown = serializeForTransport({
       filePath: body.filePath,
       frontmatter: body.frontmatter as never,
       nodes: new Map(Object.entries(body.nodes)) as never,

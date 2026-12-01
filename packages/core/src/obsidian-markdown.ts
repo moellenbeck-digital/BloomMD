@@ -1,4 +1,3 @@
-import { randomUuid } from "./ids";
 import { clipText, isUpdatedAtOnlyMetadata, metadataCommentJson, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
 
 // One import and a plain export: the Obsidian mirror rewrites only one `from "./types"`.
@@ -138,7 +137,7 @@ function parseNodeMetadata(title: string): MarkdownNodeMetadata | undefined {
 }
 
 function generateNodeId(): string {
-  return randomUuid().replace(/-/g, "").slice(0, 12);
+  return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
 }
 
 function splitMarkdown(markdown: string): MarkdownLines {

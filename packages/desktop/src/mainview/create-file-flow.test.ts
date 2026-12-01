@@ -484,3 +484,56 @@ test("autosave does not overwrite a conflicting external edit", async () => {
   const current = ui.useMindMapStore.getState().document!;
   expect(current.nodes.get(current.rootId)!.content).toBe("Must survive switching");
 });
+
+function toggleAutosave() {
+  if (!byId("toolbar-autosave")) click("toolbar-help-menu");
+  click("toolbar-autosave");
+}
+
+test("Autosave off cancels the timer, shows its state and still allows manual saving", async () => {
+  await editNewFile();
+  toggleAutosave();
+  expect(byId("toolbar-autosave")!.getAttribute("aria-checked")).toBe("false");
+  expect(byId("autosave-status")!.textContent).toContain("Autosave aus");
+  await new Promise((resolve) => setTimeout(resolve, 1150));
+  expect(saves).toBe(0);
+  expect(ui.useMindMapStore.getState().editRevision).toBeGreaterThan(ui.useMindMapStore.getState().savedRevision);
+  click("toolbar-save");
+  await waitFor(() => saves === 1);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+});
+
+test("Autosave preference survives an App remount; turning it on saves pending edits", async () => {
+  toggleAutosave();
+  flushSync(() => root!.unmount());
+  ui.useMindMapStore.getState().setDocument(null);
+  root = createRoot(container);
+  flushSync(() => root!.render(React.createElement(App)));
+  await waitFor(() => isWorkspaceMindMap(ui.useMindMapStore.getState().document) && Boolean(byId("toolbar-new")));
+  click("toolbar-help-menu");
+  expect(byId("toolbar-autosave")!.getAttribute("aria-checked")).toBe("false");
+  click("toolbar-help-menu");
+  await editNewFile();
+  toggleAutosave();
+  expect(byId("toolbar-autosave")!.getAttribute("aria-checked")).toBe("true");
+  await waitFor(() => saves === 1);
+});
+
+test("Autosave off cannot bypass the save guard when switching to a server", async () => {
+  toggleAutosave();
+  click("toolbar-help-menu");
+  await editNewFile();
+  saveFailure = true;
+  selectConnection("Testserver");
+  await waitFor(() => Boolean(byId("autosave-error")) && !container.querySelector('[inert]'));
+  expect(connections).toBe(0);
+  expect(ui.useMindMapStore.getState().document!.nodes.get(ui.useMindMapStore.getState().document!.rootId)!.content).toBe("Must survive switching");
+});
+
+test("Autosave off retains the early safety save when leaving the window", async () => {
+  toggleAutosave();
+  click("toolbar-help-menu");
+  await editNewFile();
+  window.dispatchEvent(new win.Event("blur") as unknown as Event);
+  await waitFor(() => saves === 1);
+});

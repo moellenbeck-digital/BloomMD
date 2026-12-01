@@ -2007,7 +2007,12 @@ export function App() {
               {canReturnToWorkspace && <button type="button" disabled={workspaceNavigationPending} onClick={() => void handleReturnToWorkspace()} className="mr-2 underline underline-offset-4" data-testid="workspace-breadcrumb">{t.backToWorkspace}</button>}
               <span className="font-[var(--font-display,Outfit,sans-serif)]" data-testid="document-title">{isWorkspaceMindMap(document) ? document.frontmatter.title : activeDocumentFilename ?? document.frontmatter.title}</span>
             </div>
-            {!isWorkspaceMindMap(document) && <span role="status" data-testid="autosave-status" className="text-xs text-[var(--color-ink-muted)]">{autosave.error ? (locale === "de" ? "Nicht gespeichert" : "Not saved") : autosave.saving ? (locale === "de" ? "Speichert …" : "Saving …") : autosave.dirty ? (locale === "de" ? "Änderungen ausstehend" : "Changes pending") : (locale === "de" ? "Gespeichert · Autosave an" : "Saved · Autosave on")}</span>}
+            {!isWorkspaceMindMap(document) && (
+              <span role="status" data-testid="autosave-status" className="text-xs text-[var(--color-ink-muted)]">
+                {autosave.error ? (locale === "de" ? "Nicht gespeichert" : "Not saved") : autosave.saving ? (locale === "de" ? "Speichert …" : "Saving …") : autosave.dirty ? (locale === "de" ? "Änderungen ausstehend" : "Changes pending") : t.saved}
+                {" · "}{autosave.enabled ? t.autosaveEnabled : t.autosaveDisabled}
+              </span>
+            )}
             {connectionMode === "remote" && <SyncStatus />}
             {connectionMode === "local" && activeDocumentFilename && !isWorkspaceMindMap(document) && (
               <button
@@ -2027,6 +2032,13 @@ export function App() {
         )}
         <div className="ml-auto flex items-center gap-1.5">
           <Toolbar
+            autosave={{ enabled: autosave.enabled, onChange: (enabled) => {
+              try { autosave.setEnabled(enabled); }
+              catch (error) {
+                console.error("[BloomMD] Autosave preference could not be saved:", error);
+                useMindMapStore.getState().setStatusMessage(locale === "de" ? "Die Autosave-Einstellung konnte nicht gespeichert werden." : "The autosave preference could not be saved.");
+              }
+            } }}
             ref={toolbarRef}
             onReload={reload}
             onToggleHelp={() => setHelpOpen((o) => !o)}

@@ -3,8 +3,22 @@ import { isWorkspaceMindMap, type MindMapDocument } from "@bloommd/core/browser"
 import { useMindMapStore } from "@bloommd/ui";
 import { installEarlySave } from "./early-save";
 
+export const DESKTOP_AUTOSAVE_KEY = "bloommd.desktop.autosave";
+
 /** One writer for autosave, explicit save and navigation. A failed write never permits navigation. */
 export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<void>) {
+  const [enabled, setEnabledState] = useState(() => {
+    try { return localStorage.getItem(DESKTOP_AUTOSAVE_KEY) !== "false"; }
+    catch (cause) {
+      console.error("[BloomMD] Autosave preference could not be read:", cause);
+      return true;
+    }
+  });
+  const setEnabled = useCallback((value: boolean) => {
+    // Persist first: a storage failure must not pretend the preference will survive a restart.
+    localStorage.setItem(DESKTOP_AUTOSAVE_KEY, String(value));
+    setEnabledState(value);
+  }, []);
   const persistRef = useRef(persist);
   persistRef.current = persist;
   const pending = useRef<Promise<void> | null>(null);
@@ -93,16 +107,16 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
   }, []);
 
   useEffect(() => {
-    if (revision <= savedRevision || moving.current) return;
+    if (!enabled || revision <= savedRevision || moving.current) return;
     const timer = setTimeout(() => {
       void flush().catch((cause: unknown) => console.error("[BloomMD] Autosave failed:", cause));
     }, 1000);
     return () => clearTimeout(timer);
-  }, [revision, savedRevision, yDoc, transitioning, flush]);
+  }, [enabled, revision, savedRevision, yDoc, transitioning, flush]);
 
   useEffect(() => {
     setError(null);
   }, [yDoc]);
 
-  return { flush, saveBeforeClose, transition, transitioning, saving, error, dirty: revision > savedRevision };
+  return { enabled, setEnabled, flush, saveBeforeClose, transition, transitioning, saving, error, dirty: revision > savedRevision };
 }

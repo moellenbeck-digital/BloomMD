@@ -99,3 +99,21 @@ describe("concept map metadata in Obsidian notes", () => {
     expect(parseHeadingTree(markdown)[0]?.metadata).toEqual({ kind: "topic", relations: [{ target: "a" }] });
   });
 });
+
+describe("Obsidian Markdown ohne sicheren Kontext (#563)", () => {
+  test("ensureHeadingIds vergibt 12-stellige Hex-IDs auch ohne crypto.randomUUID", () => {
+    const original = Object.getOwnPropertyDescriptor(Crypto.prototype, "randomUUID");
+    Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: undefined });
+    try {
+      const { markdown, changed } = ensureHeadingIds("# Root\n\n## A\n\n## B\n");
+      expect(changed).toBe(true);
+      const ids = [...markdown.matchAll(/bloommd:id=([^ ]+) -->/g)].map((match) => match[1]!);
+      expect(ids).toHaveLength(3);
+      for (const id of ids) expect(id).toMatch(/^[0-9a-f]{12}$/);
+      expect(new Set(ids).size).toBe(3);
+    } finally {
+      delete (globalThis.crypto as { randomUUID?: unknown }).randomUUID;
+      if (original) Object.defineProperty(Crypto.prototype, "randomUUID", original);
+    }
+  });
+});

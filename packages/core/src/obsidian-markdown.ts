@@ -136,8 +136,13 @@ function parseNodeMetadata(title: string): MarkdownNodeMetadata | undefined {
   }
 }
 
+// Bewusstes Duplikat von `randomUuid` aus ids.ts: Diese Datei wird als Einzeldatei in den öffentlichen
+// Obsidian-Mirror kopiert (Mirror-Vertrag) und darf deshalb nichts aus dem Core importieren. Über http fehlt
+// `crypto.randomUUID` (kein sicherer Kontext), `crypto.getRandomValues` gibt es überall.
 function generateNodeId(): string {
-  return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function splitMarkdown(markdown: string): MarkdownLines {

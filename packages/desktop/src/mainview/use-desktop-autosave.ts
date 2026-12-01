@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isWorkspaceMindMap, type MindMapDocument } from "@bloommd/core/browser";
 import { useMindMapStore } from "@bloommd/ui";
+import { installEarlySave } from "./early-save";
 
 /** One writer for autosave, explicit save and navigation. A failed write never permits navigation. */
 export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<void>) {
@@ -62,6 +63,24 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
     }
   }, [flush]);
 
+  // Save now, not after the 1 s debounce, when the window is about to close or quit (#552).
+  const saveBeforeClose = useCallback(async () => {
+    // Commit inline/editor blur handlers before taking the save snapshot, as `transition` does.
+    if (window.document.activeElement instanceof HTMLElement) window.document.activeElement.blur();
+    await flush();
+  }, [flush]);
+
+  // The title-bar close button cannot wait for a save: save early when the pointer leaves the view or
+  // the window loses focus. Skips clean documents (no "Saving …" flicker) and failed saves (the
+  // error banner already offers a retry, so no retry loop).
+  const errorRef = useRef<string | null>(null);
+  errorRef.current = error;
+  useEffect(() => installEarlySave({ document: window.document, window }, () => {
+    const state = useMindMapStore.getState();
+    if (moving.current || errorRef.current || !state.document || isWorkspaceMindMap(state.document) || state.editRevision <= state.savedRevision) return;
+    void flush().catch((cause: unknown) => console.error("[BloomMD] Early save failed:", cause));
+  }), [flush]);
+
   // Register before the App's keyboard shortcuts, not only after a transition has begun.
   useEffect(() => {
     const blockKeys = (event: KeyboardEvent) => {
@@ -85,5 +104,5 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
     setError(null);
   }, [yDoc]);
 
-  return { flush, transition, transitioning, saving, error, dirty: revision > savedRevision };
+  return { flush, saveBeforeClose, transition, transitioning, saving, error, dirty: revision > savedRevision };
 }

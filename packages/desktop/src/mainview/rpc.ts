@@ -10,11 +10,13 @@ type ExternalOpenCallback = (open: ExternalOpen) => void;
 type ConnectionModeChangedCallback = (data: { type: "local" | "remote"; profileId?: string; syncUrl?: string }) => void;
 type AboutRequestedCallback = () => void;
 type UpdateStatusCallback = (status: DesktopUpdateStatus) => void;
+type CloseRequestedCallback = (intent: "close" | "quit") => void;
 let onFileChangedCallback: FileChangedCallback | null = null;
 let onConnectionModeChangedCallback: ConnectionModeChangedCallback | null = null;
 let onExternalFileOpenedCallback: ExternalOpenCallback | null = null;
 let onAboutRequestedCallback: AboutRequestedCallback | null = null;
 let onUpdateStatusCallback: UpdateStatusCallback | null = null;
+let onCloseRequestedCallback: CloseRequestedCallback | null = null;
 
 // Native dialogs wait for a person and must not run into this timeout: see `nativeDialogs` below.
 const rpc = Electroview.defineRPC<BloomMDRPC>({
@@ -42,6 +44,9 @@ const rpc = Electroview.defineRPC<BloomMDRPC>({
       },
       aboutRequested: () => {
         onAboutRequestedCallback?.();
+      },
+      closeRequested: ({ intent }) => {
+        onCloseRequestedCallback?.(intent);
       },
       nativeDialogResult: (message) => {
         nativeDialogs.handleResult(message);
@@ -71,6 +76,14 @@ export function onExternalFileOpened(callback: ExternalOpenCallback) {
 
 export function onAboutRequested(callback: AboutRequestedCallback | null) {
   onAboutRequestedCallback = callback;
+}
+
+export function onCloseRequested(callback: CloseRequestedCallback | null) {
+  onCloseRequestedCallback = callback;
+}
+
+export async function answerClose(intent: "close" | "quit", proceed: boolean) {
+  return electrobun.rpc!.request.answerClose({ intent, proceed });
 }
 
 export function onUpdateStatus(callback: UpdateStatusCallback | null) {

@@ -52,6 +52,7 @@ import {
 } from "./shared-local-file";
 import { applyFolderDecision, auditFolderUnbinding, createFolderFileHasher, classifyAccessFailure, computeFolderActivity, markFolderRevoked, type FolderShareCloud } from "./folder-share";
 import { installApplicationMenu, setApplicationMenuLocale } from "./menu";
+import { createCloseGuard } from "./close-guard";
 import {
   loadSettings,
   migrateLegacyRemote,
@@ -114,6 +115,8 @@ let desktopSettings: DesktopSettings = {};
  */
 let publicationFolder: string | null = null;
 let mainWindow: BrowserWindow | null = null;
+/** Set when the native window is gone (e.g. the title-bar button): nothing is left to ask or save. */
+let mainWindowClosed = false;
 let pendingExternalFilename: string | null = null;
 let pendingExternalKind: "file" | "folder" | null = null;
 let pendingExternalNodeId: string | null = null;
@@ -1106,6 +1109,8 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
             return { success: false, error };
           }
         }
+        // E2E test aid (`--e2e-fail-save`): reach the dialog that appears when saving fails on close.
+        if (desktopArgs.e2e.enabled && desktopArgs.e2e.failSave) return { success: false };
         const fullPath = filePath.startsWith("/") ? filePath : join(bloommdDir, filePath);
         console.log("[BloomMD] saveMindmap:", fullPath);
         try {
@@ -1913,6 +1918,11 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         setApplicationMenuLocale(locale);
         return { success: true };
       },
+      answerClose: async ({ intent, proceed }) => {
+        await appendDesktopE2EEvent(desktopArgs.e2e, "closeAnswered", { intent, proceed });
+        closeGuard.answer(intent, proceed);
+        return { success: true };
+      },
     },
     messages: {},
   },
@@ -2084,10 +2094,31 @@ if (!openedExternalTarget && !hasColdStartTarget() && !desktopArgs.e2e.enabled &
 // on, links and handoffs open directly.
 await startupTargets.settle(openStartupTarget);
 
+// Closing and quitting wait for the webview to save pending edits (#552).
+const closeGuard = createCloseGuard({
+  viewReady: () => rendererReady && mainWindow !== null && !mainWindowClosed,
+  askView: (intent) => {
+    void appendDesktopE2EEvent(desktopArgs.e2e, "closeRequested", { intent });
+    mainRPC.send.closeRequested({ intent });
+  },
+  closeWindow: () => {
+    // Known gap: only Cmd+W / "Close window" pass the guard. Electrobun 1.18 emits `close` after the
+    // native window is gone (webview and RPC already torn down) and has no cancelable hook, so the
+    // title-bar close button cannot wait for a save; the webview saves early on mouseleave/blur instead.
+    mainWindow?.close();
+  },
+  quit: () => Utils.quit(),
+});
+// `before-quit` is cancelable (Cmd+Q, menu, dock): hold it back until the webview has answered.
+Electrobun.events.on("before-quit", (event) => {
+  if (closeGuard.allowsQuit()) return;
+  (event as { response?: { allow: boolean } }).response = { allow: false };
+});
+
 // Before the first window: the menu is what makes the OS deliver clipboard shortcuts at all.
 installApplicationMenu("BloomMD", () => {
   if (mainWindow) mainRPC.send.aboutRequested({});
-});
+}, () => closeGuard.requestClose());
 
 mainWindow = new BrowserWindow({
   title: "BloomMD",
@@ -2100,6 +2131,11 @@ mainWindow = new BrowserWindow({
     x: 100,
     y: 100,
   },
+});
+
+// The window-specific `close` runs before Electrobun's own quit-on-last-window, so that quit is not held back.
+mainWindow.on("close", () => {
+  mainWindowClosed = true;
 });
 
 let mainWindowShown = false;

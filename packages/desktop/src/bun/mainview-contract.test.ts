@@ -374,4 +374,21 @@ describe("desktop mainview contract", () => {
     expect(main).toContain("submitFeedback: async (input) =>");
     expect(main).not.toContain("form.set(\"markdown\"");
   });
+
+  test("holds back closing and quitting until the view has saved (#552)", async () => {
+    const bun = compact(await readFile(BUN_SOURCE, "utf8"));
+    const app = compact(await readFile(APP_SOURCE, "utf8"));
+    const hook = compact(await readFile(join(ROOT, "mainview", "use-desktop-autosave.ts"), "utf8"));
+
+    expect(bun).toContain('Electrobun.events.on("before-quit", (event) => { if (closeGuard.allowsQuit()) return;');
+    expect(bun).toContain("response = { allow: false }");
+    expect(bun).toContain("() => closeGuard.requestClose()");
+    expect(bun).toContain('mainWindow.on("close", () => { mainWindowClosed = true; });');
+    expect(bun).toContain("Known gap: only Cmd+W / \"Close window\" pass the guard.");
+    expect(bun).toContain("answerClose: async ({ intent, proceed }) =>");
+    expect(app).toContain("onCloseRequested((intent) => { void handleCloseRequest(intent, { save: saveBeforeClose, answer: answerClose,");
+    expect(app).toContain("<CloseFailureDialog");
+    expect(hook).toContain("await flush();");
+    expect(hook).toContain("installEarlySave(");
+  });
 });

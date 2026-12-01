@@ -1,5 +1,7 @@
 import { useDesktopAutosave } from "./use-desktop-autosave";
 import { autosaveErrorText } from "./autosave-error-text";
+import { CloseFailureDialog } from "./CloseFailureDialog";
+import { handleCloseRequest, type CloseIntent } from "./close-request";
 import { confirmCloudSave } from "./confirm-cloud-save";
 import { WorkspaceLoadNotice } from "./WorkspaceLoadNotice";
 import type { WorkspaceLoadIssue } from "../shared/workspace-load-issue";
@@ -52,7 +54,7 @@ import {
   renameMindmap, deleteMindmap, listNoteHistory, restoreNoteVersion,
   listConnectionProfiles, saveConnectionProfile, connectProfile, useLocalConnection, deleteConnectionProfile, setConnectionProfileWorkspace,
   listRemoteWorkspaces, selectRemoteWorkspace,
-  getConnectionMode, onConnectionModeChanged, getBuildInfo, onAboutRequested,
+  getConnectionMode, onConnectionModeChanged, getBuildInfo, onAboutRequested, onCloseRequested, answerClose,
   consumeExternalFile, onExternalFileOpened,
   getSyncTicket, getSharedDocument, getSharedSyncTicket, listProfileWorkspaces, choosePublicationFolder, selectOpenFolderForPublication, previewFolderPublication, publishFolderAsWorkspace, listFolderShares, getFolderActivity, resolveFolderActivity, disconnectFolderShare, shareLocalMindmap, unshareLocalMindmap, updateSharedDocumentBinding, readResource, openExternalUrl, recordE2EState,
   submitFeedback, getUpdateState, checkForUpdate, downloadUpdate, applyUpdate, onUpdateStatus, setApplicationLocale,
@@ -482,7 +484,26 @@ export function App() {
     }
   }, [activeRemoteWorkspace, connectionMode, locale, syncUrl, t.documentConflict, t.fileSaveFailed, t.workspaceReadOnly]);
   const autosave = useDesktopAutosave(persistDocument);
-  const { flush: flushAutosave, transition: saveBeforeTransition } = autosave;
+  const { flush: flushAutosave, saveBeforeClose, transition: saveBeforeTransition } = autosave;
+
+  // Cmd+W / Cmd+Q (#552): the desktop process waits for this save before it closes or quits.
+  const [closeFailure, setCloseFailure] = useState<{ intent: CloseIntent; message: string } | null>(null);
+  useEffect(() => {
+    onCloseRequested((intent) => {
+      void handleCloseRequest(intent, {
+        save: saveBeforeClose,
+        answer: answerClose,
+        onFailure: (message) => setCloseFailure({ intent, message }),
+      }).catch((error: unknown) => console.error("[BloomMD] Close request failed:", error));
+    });
+    return () => onCloseRequested(null);
+  }, [saveBeforeClose]);
+  const answerCloseFailure = (proceed: boolean) => {
+    const failure = closeFailure;
+    if (!failure) return;
+    setCloseFailure(null);
+    void answerClose(failure.intent, proceed).catch((error: unknown) => console.error("[BloomMD] Close answer failed:", error));
+  };
 
   const rememberOverview = useCallback(() => {
       const previous = useMindMapStore.getState();
@@ -1919,7 +1940,8 @@ export function App() {
   return (
     <PlatformProvider adapter={platform}>
     {autosave.transitioning && <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-black/30 text-[var(--color-ink)]"><span className="rounded-xl bg-[var(--color-surface)] px-5 py-3">{locale === "de" ? "Änderungen sichern und wechseln …" : "Saving changes and switching …"}</span></div>}
-    <div inert={autosave.transitioning} className="h-screen flex flex-col bg-[var(--color-surface)]" data-testid="app-shell">
+    {closeFailure && <CloseFailureDialog locale={locale === "de" ? "de" : "en"} intent={closeFailure.intent} message={autosaveErrorText(closeFailure.message, locale === "de" ? "de" : "en")} onCancel={() => answerCloseFailure(false)} onDiscard={() => answerCloseFailure(true)} />}
+    <div inert={autosave.transitioning || closeFailure !== null} className="h-screen flex flex-col bg-[var(--color-surface)]" data-testid="app-shell">
       {autosave.error && <div role="alert" data-testid="autosave-error" className="flex items-center gap-3 border-b border-amber-500/40 bg-[var(--color-surface-raised)] px-4 py-2 text-sm text-[var(--color-ink)]"><span className="flex-1">{locale === "de" ? "Nicht gespeichert. Deine Änderungen bleiben geöffnet. " : "Not saved. Your changes remain open. "}{autosaveErrorText(autosave.error, locale === "de" ? "de" : "en")}</span><button type="button" onClick={() => void flushAutosave().catch((error: unknown) => console.error("[BloomMD] Save retry failed:", error))} className="underline">{locale === "de" ? "Erneut speichern" : "Retry save"}</button></div>}
       {connectionMode === "local" && <WorkspaceLoadNotice issues={loadIssues} failed={localLoadError} locale={locale} onRetry={async () => { await refreshFileList(); if (!currentFileRef.current) await loadWorkspace("retryWorkspace"); }} />}
       {/* Header */}

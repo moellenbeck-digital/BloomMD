@@ -82,6 +82,44 @@ async function suppressOnboarding(page: Page) {
   });
 }
 
+/**
+ * Hält den Sync-Raum in einem Fall aus der Oberfläche heraus. Der Konflikt-Dialog gehört zum Speichern per PUT,
+ * das `persistDocument` nur ohne verbundenen Sync-Raum nutzt; am Testsystem ist der Sync-Server erreichbar,
+ * lokal nicht. Ohne Sync-URL in `/api/config` verhält sich die Oberfläche überall gleich.
+ */
+async function withoutSyncRoom(page: Page) {
+  await page.route("**/api/config", (route) => route.fulfill({ json: { syncUrl: "", ticketEndpoint: "" } }));
+}
+
+/** Titel und Metadaten aller Knoten, wie der Server die Karte ausliefert (nicht, was die Oberfläche zuletzt gesendet hat). */
+async function storedNodes(request: APIRequestContext, filename: string) {
+  const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
+  if (!response.ok()) return [];
+  const document = (await response.json()) as { nodes?: Record<string, { title?: string; content?: string; metadata?: { kind?: string; status?: string } }> };
+  return Object.values(document.nodes ?? {});
+}
+
+/** Ändert den Titel des Knotens „Evidence“, damit ein Speichern etwas zu speichern hat. */
+async function renameEvidenceNode(page: Page, title: string) {
+  const node = page.locator('[data-node-label="Evidence"]').first();
+  await node.click();
+  await page.keyboard.press("R");
+  await expect(node.locator("input")).toBeVisible();
+  await node.locator("input").fill(title);
+  await node.locator("input").press("Enter");
+  await expect(page.locator(`[data-node-label="${title}"]`).first()).toBeVisible();
+}
+
+/**
+ * Belegt „gespeichert“ über den tatsächlichen Speicherweg statt über einen bestimmten Request: Je nach Verbindung speichert
+ * die Oberfläche per PUT oder der Sync-Raum hält den Stand (`persistDocument` in `app/app/page.tsx`). In beiden Fällen
+ * verschwindet der Ungesichert-Marker, und der Server liefert den neuen Stand aus.
+ */
+async function expectSavedOnServer(page: Page, request: APIRequestContext, filename: string, matches: (node: Awaited<ReturnType<typeof storedNodes>>[number]) => boolean) {
+  await expect(page.getByTestId("mindmap-tab-unsaved")).toHaveCount(0);
+  await expect.poll(async () => (await storedNodes(request, filename)).some(matches), { message: "gespeicherter Stand beim Server", timeout: 20_000 }).toBe(true);
+}
+
 async function installBrowserWorkspaceMock(page: Page) {
   await page.addInitScript(() => {
     type Permission = "granted" | "denied";
@@ -402,13 +440,12 @@ test.describe("discoverable workflows", () => {
     await page.getByTestId("command-palette-item-mindmap").first().click();
     await expect(page.locator(`[data-node-label="${title}"]`).first()).toBeVisible();
 
+    const editedTitle = `Evidence palette save ${Date.now()}`;
+    await renameEvidenceNode(page, editedTitle);
     await page.keyboard.press("Control+K");
-    const saveResponse = page.waitForResponse((response) => {
-      return response.url().includes(`/api/mindmaps/${encodeURIComponent(filename)}`) && response.request().method() === "PUT";
-    });
     await page.locator('[data-command-id="action-save"]').click();
-    await expect((await saveResponse).ok()).toBe(true);
     await expect(page.getByTestId("command-palette")).toHaveCount(0);
+    await expectSavedOnServer(page, request, filename, (node) => node.title === editedTitle);
 
     await page.keyboard.press("Control+K");
     const reloadResponse = page.waitForResponse((response) => {
@@ -687,17 +724,16 @@ test.describe("discoverable workflows", () => {
     await page.locator(`[data-testid="mindmap-tab"][data-filename="${renamedFilename}"]`).click();
     await expect(page.locator(`[data-node-label="${renamedTitle}"]`).first()).toBeVisible();
 
-    const saveResponse = page.waitForResponse((response) => {
-      return response.url().includes(`/api/mindmaps/${encodeURIComponent(renamedFilename)}`) && response.request().method() === "PUT";
-    });
+    // Gespeichert heißt: kein Ungesichert-Marker, und nach dem Neuladen steht der Titel im Dokument.
     await page.getByTestId("toolbar-save").click();
-    await expect((await saveResponse).ok()).toBe(true);
+    await expect(page.getByTestId("mindmap-tab-unsaved")).toHaveCount(0);
 
     const reloadResponse = page.waitForResponse((response) => {
       return response.url().includes(`/api/mindmaps/${encodeURIComponent(renamedFilename)}`) && response.request().method() === "GET";
     });
     await page.getByTestId("toolbar-reload").click();
     await expect((await reloadResponse).ok()).toBe(true);
+    await expect(page.locator(`[data-node-label="${renamedTitle}"]`).first()).toBeVisible();
 
     const exportDownload = page.waitForEvent("download");
     await page.getByTestId("toolbar-export").click();
@@ -877,6 +913,8 @@ test.describe("discoverable workflows", () => {
   });
 
   test("covers canvas selection, sibling creation, edge modes, focus branch and editor shell", async ({ page, request }) => {
+    // Der Fall ist lang (Canvas, Editor, Speichern); schon vor dem Speichern über den Sync-Raum lag er bei rund 30 s.
+    test.setTimeout(60_000);
     const email = uniqueEmail("canvas-editor");
     const filename = `e2e-canvas-editor-${Date.now()}.md`;
     const title = `E2E Canvas Editor ${Date.now()}`;
@@ -1044,18 +1082,15 @@ test.describe("discoverable workflows", () => {
     await expect(evidenceNode).toHaveAttribute("data-node-kind", "task");
     await expect(evidenceNode.getByTestId("node-resource-issue-badge")).toHaveCount(0);
 
-    const metadataSaveResponse = page.waitForResponse((response) => {
-      return response.url().includes(`/api/mindmaps/${encodeURIComponent(filename)}`) && response.request().method() === "PUT";
-    });
     await page.evaluate(() => {
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }));
     });
-    const metadataSave = await metadataSaveResponse;
-    await expect(metadataSave.ok()).toBe(true);
-    const savedMarkdown = (metadataSave.request().postDataJSON() as { markdown?: string }).markdown ?? "";
-    expect(savedMarkdown).toContain("Edited content from Playwright.");
-    expect(savedMarkdown).toContain('"kind":"task"');
-    expect(savedMarkdown).toContain('"status":"done"');
+    await expectSavedOnServer(
+      page,
+      request,
+      filename,
+      (node) => Boolean(node.content?.includes("Edited content from Playwright.")) && node.metadata?.kind === "task" && node.metadata?.status === "done",
+    );
 
     await page.keyboard.press("Alt+Enter");
     await expect(page.getByTestId("node-editor")).toHaveCount(0);
@@ -1079,6 +1114,7 @@ test.describe("discoverable workflows", () => {
     await createAccount(request, email);
     await createMindmapFixture(request, filename, title);
     await suppressOnboarding(page);
+    await withoutSyncRoom(page);
     await login(page, email);
 
     await page.keyboard.press("Control+K");
@@ -1167,13 +1203,16 @@ test.describe("shortcut workflows", () => {
     await firstBranch.click();
     await expect(page.getByTestId("node-action-toolbar")).toBeVisible();
 
-    const saveResponse = page.waitForResponse((response) => {
-      return response.url().includes("/api/mindmaps/") && response.request().method() === "PUT";
-    });
+    const editedTitle = `Evidence cmd save ${Date.now()}`;
+    await renameEvidenceNode(page, editedTitle);
     await page.evaluate(() => {
       document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }));
     });
-    await expect((await saveResponse).ok()).toBe(true);
+    await expectSavedOnServer(page, request, filename, (node) => node.title === editedTitle);
+    // Nach dem Neuladen steht der gespeicherte Titel im Dokument (das Tab bleibt erhalten, aktiv ist zunächst ein anderes).
+    await page.reload();
+    await page.locator(`[data-testid="mindmap-tab"][data-filename="${filename}"]`).click();
+    await expect(page.locator(`[data-node-label="${editedTitle}"]`).first()).toBeVisible();
     await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
   });
 

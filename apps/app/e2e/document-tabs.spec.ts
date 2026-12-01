@@ -13,7 +13,8 @@
  * Nicht prüfbar am Dev-System: dieselbe Datei in zwei Cloud-Workspaces (K8, zweiter Satz) — das Dev-System
  * läuft im Dateimodus ohne Datenbank, `/api/workspaces` antwortet 401 „A cloud session is required.“.
  * Der lokale Ordner (K12–K14) läuft über den Ordner-Mock aus auth-shortcuts.spec.ts. Der Sync ist in
- * diesen Fällen nie verbunden; nur dann gibt es überhaupt einen Unsaved-Status (K9–K11).
+ * diesen Fällen nie verbunden (`installDocApi` meldet dem Client keine Sync-URL); nur dann gibt es überhaupt einen
+ * Unsaved-Status (K9–K11).
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
@@ -128,6 +129,9 @@ function documentFromMarkdown(filename: string, markdown: string) {
 /** Liefert die Dokumente `files` (Dateiname → Titel) aus dem Speicher des Tests; der erste Eintrag wird beim Start geöffnet. */
 async function installDocApi(page: Page, files: Record<string, string>): Promise<MockDocApi> {
   const api: MockDocApi = { saved: new Map(), puts: [], failPut: false };
+  // Ungesichert-Status und PUT-Speichern gibt es nur ohne verbundenen Sync-Raum (`persistDocument` in app/app/page.tsx).
+  // Das Testsystem hat einen erreichbaren Sync-Server, der lokale Lauf nicht; ohne Sync-URL gilt überall dasselbe.
+  await page.route("**/api/config", (route) => route.fulfill({ json: { syncUrl: "", ticketEndpoint: "" } }));
   for (const [filename, title] of Object.entries(files)) api.saved.set(filename, starterMarkdown(title));
   await page.route(
     (url) => url.pathname === "/api/mindmaps" || /^\/api\/mindmaps\/[^/]+$/.test(url.pathname),

@@ -1,5 +1,6 @@
 "use client";
 
+import { shortId } from "@bloommd/core/ids";
 import { useCallback, useEffect, useRef, useImperativeHandle, forwardRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AlertTriangle, FilePlus, History, FilePlus2, FolderPlus, Upload, Download, FileText, ListTree, FileDown, ImageDown, Shapes, Link2, Save, Check, RefreshCw, CircleHelp, Info, Sun, Moon, Palette, RotateCcw, Search, Languages, BookOpen, MessageSquare, UserCircle, Rocket, type LucideIcon } from "lucide-react";
 import { importOpml, isWorkspaceMindMap, OpmlError, parseFile, serializeToMarkdown } from "@bloommd/core/browser";
@@ -141,7 +142,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
     }
     const title = t.newMindmap;
     const slug = `mindmap-${Date.now()}`;
-    const id = crypto.randomUUID().slice(0, 8);
+    const id = shortId();
     const now = new Date().toISOString();
 
     const markdown = [

@@ -1,3 +1,4 @@
+import { shortId } from "./ids";
 import { dump, load, JSON_SCHEMA } from "js-yaml";
 import type { MindMapFrontmatter } from "./types";
 
@@ -45,7 +46,7 @@ export function normalizeFrontmatter(data: Record<string, unknown>, filePath: st
   return {
     ...custom,
     title: typeof title === "string" && title.trim() ? title : fallbackTitle,
-    id: typeof id === "string" && id.trim() ? id : crypto.randomUUID().slice(0, 8),
+    id: typeof id === "string" && id.trim() ? id : shortId(),
     created: typeof created === "string" && created ? created : now,
     updated: typeof updated === "string" && updated ? updated : now,
     ...(Array.isArray(tags) ? { tags: tags.filter((value): value is string => typeof value === "string") } : {}),

@@ -104,7 +104,7 @@ mock.module("./rpc", () => ({
   getUpdateState: async () => ({ local: { channel: "dev" }, update: {} }),
   setApplicationLocale: async () => {},
   recordE2EState: async () => {},
-  onConnectionModeChanged: () => {}, onExternalFileOpened: () => {}, onAboutRequested: () => {}, onUpdateStatus: () => {},
+  onConnectionModeChanged: () => {}, onExternalFileOpened: () => {}, onAboutRequested: () => {}, onCloseRequested: () => {}, answerClose: async () => ({ success: true }), onUpdateStatus: () => {},
   chooseResourceFile: () => {}, importFile: () => {}, choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
   listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: () => {}, restoreNoteVersion: () => {},
   saveConnectionProfile: () => {},

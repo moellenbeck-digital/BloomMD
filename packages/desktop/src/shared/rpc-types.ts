@@ -507,6 +507,14 @@ export type BloomMDRPC = {
         params: { locale: "de" | "en" };
         response: { success: true };
       };
+      /**
+       * The webview's decision on a `closeRequested`: `proceed` after saving (or after the person chose
+       * to discard), otherwise the window stays open.
+       */
+      answerClose: {
+        params: { intent: "close" | "quit"; proceed: boolean };
+        response: { success: true };
+      };
     };
     messages: {};
   }>;
@@ -525,6 +533,8 @@ export type BloomMDRPC = {
        */
       externalFileOpened: { kind: "file" | "folder"; filename: string | null; nodeId?: string | null };
       aboutRequested: Record<string, never>;
+      /** Close window (Cmd+W / menu) or quit (Cmd+Q / menu): save first, then answer with `answerClose`. */
+      closeRequested: { intent: "close" | "quit" };
       /** Outcome of a `chooseDirectory`, `chooseResourceFile` or `importFile` request started earlier. */
       nativeDialogResult: NativeDialogResultMessage;
     };

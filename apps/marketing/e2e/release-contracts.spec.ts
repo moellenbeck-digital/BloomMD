@@ -1,5 +1,19 @@
 import { expect, test } from "@playwright/test";
 
+/** Produktionshosts der Marketing-Seite: dort verlinkt /download fest die Produktions-App. */
+const PRODUCTION_MARKETING_HOSTS = new Set(["bloommd.io", "www.bloommd.io"]);
+
+/**
+ * Erwartetes Ziel des Beta-Links auf /download: auf Produktion `https://bloommd.app/beta`, sonst die konfigurierte
+ * App-URL des Systems (`PLAYWRIGHT_APP_URL`; die Standard-Config setzt sie für den eigenen Server). Ohne bekannte
+ * App-URL gibt es kein festes Ziel (`undefined`); dann prüft der Aufrufer nur die Form des Links.
+ */
+function expectedBetaUrl(baseURL: string | undefined): string | undefined {
+  if (baseURL && PRODUCTION_MARKETING_HOSTS.has(new URL(baseURL).hostname)) return "https://bloommd.app/beta";
+  const configured = process.env.PLAYWRIGHT_APP_URL?.trim().replace(/\/$/, "");
+  return configured ? `${configured}/beta` : undefined;
+}
+
 test.describe("marketing release contracts", () => {
   test("publishes crawl rules and a sitemap for public content in both languages", async ({ request }) => {
     const robots = await request.get("/robots.txt");
@@ -471,7 +485,7 @@ test.describe("marketing documentation and registration", () => {
     expect(body).toContain("GitHub ist nur unser internes Triage-Ziel");
   });
 
-  test("serves the desktop download entry point and redirects common aliases", async ({ request }) => {
+  test("serves the desktop download entry point and redirects common aliases", async ({ request, baseURL }) => {
     const response = await request.get("/download");
     expect(response.ok()).toBe(true);
     const body = (await response.text()).replace(/<!-- -->/g, "").replace(/\s+/g, " ");
@@ -483,7 +497,10 @@ test.describe("marketing documentation and registration", () => {
     expect(body).toContain('href="https://bloommd.io/_desktop-updates/stable-macos-arm64-BloomMD.dmg"');
     expect(body).toContain('href="https://bloommd.io/_desktop-updates/stable-linux-x86_64.pacman"');
     expect(body).toContain('href="https://bloommd.io/_desktop-updates/stable-linux-aarch64.pacman"');
-    expect(body).toContain('href="https://bloommd.app/beta"');
+    // Auf Produktion ist das Ziel fest https://bloommd.app/beta; an jedem anderen System ist es dessen konfigurierte App-URL.
+    const betaTarget = expectedBetaUrl(baseURL);
+    if (betaTarget) expect(body).toContain(`href="${betaTarget}"`);
+    else expect(body, "Beta-Link auf die konfigurierte App-URL (PLAYWRIGHT_APP_URL setzen, um sie genau zu prüfen)").toMatch(/href="https?:\/\/[^"\/]+\/beta"/);
     expect(body).toContain('href="/docs/desktop"');
 
     for (const path of ["/downloads", "/desktop"]) {
@@ -547,7 +564,7 @@ test.describe("marketing documentation and registration", () => {
     expect(body).not.toContain("posthog");
   });
 
-  test("serves the Plausible script and accepts events through the own origin", async ({ request }) => {
+  test("serves the Plausible script and accepts events through the own origin @plausible-stub", async ({ request }) => {
     const scriptResponse = await request.get("/_plausible/js/script.js");
     expect(scriptResponse.status()).toBe(200);
     expect(scriptResponse.headers()["content-type"]).toContain("javascript");
@@ -583,7 +600,7 @@ test.describe("marketing documentation and registration", () => {
     expect((await request.get("/_plausible/api/event")).status()).toBe(405);
   });
 
-  test("loads cookieless Plausible first-party without a consent dialog or CSP errors", async ({ page }) => {
+  test("loads cookieless Plausible first-party without a consent dialog or CSP errors @plausible-stub", async ({ page }) => {
     for (const path of ["/", "/en"]) {
       const requested: string[] = [];
       const cspErrors: string[] = [];
@@ -613,7 +630,7 @@ test.describe("marketing documentation and registration", () => {
     }
   });
 
-  test("does not load Plausible when the page is not served from the configured domain", async ({ page }) => {
+  test("does not load Plausible when the page is not served from the configured domain @plausible-stub", async ({ page }) => {
     await page.goto("/");
     const otherHost = new URL(page.url());
     otherHost.hostname = "127.0.0.1";

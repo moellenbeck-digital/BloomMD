@@ -5,11 +5,13 @@
  * - POST `Team/ops/Übersicht.md` → 201, `filePath` = `Team › ops – Übersicht.md`; `Team/Übersicht.md` → `Team – Übersicht.md`.
  * - Ein Name ohne `/` bleibt wie bisher.
  * - Die Liste zeigt die Karte unter dem umgewandelten Namen (nicht als `Team-ops-Übersicht.md`).
- * - Umbenennen auf `Team/ops/Neu.md` liefert `Team › ops – Neu.md`.
+ * - Umbenennen auf `Team/ops/Neu.md` liefert `Team › ops – Neu.md` (nur Cloud, siehe unten).
  *
- * Voraussetzung ist die Cloud (Datenbankmodus). Das Standard-Testsystem läuft im Dateimodus und lehnt Schreiben auf
- * `/api/mindmaps` mit 500 ab (siehe #380); dann gibt es nichts zu prüfen, der Fall vermerkt das und endet. Die Umwandlung
- * selbst und die Rechteprüfung auf dem umgewandelten Namen belegen die Bun-Tests (`agent-ledger.test.ts`, `mindmaps/route.test.ts`,
+ * Der Dateimodus (Standard-Testsystem, lokaler Lauf) akzeptiert Schreiben auf `/api/mindmaps`; die Fälle laufen daher immer
+ * und brechen nicht mehr ab. Die Umwandlung in `Bereich › Unterbereich – Titel` gilt aber nur im Datenbankmodus
+ * (`storageMode` = `database`, Cloud, `apps/app/src/app/api/mindmaps/route.ts`). Im Dateimodus bleibt es bei der Dateinamen-
+ * Bereinigung (`/` wird zu `-`, kein Unterordner); der Fall prüft dort genau diese Abbildung. Die Umwandlung selbst und die
+ * Rechteprüfung auf dem umgewandelten Namen belegen zusätzlich die Bun-Tests (`agent-ledger.test.ts`, `mindmaps/route.test.ts`,
  * `mindmaps/[filename]/route.test.ts`). Die Fälle legen Testkarten `e2e-t446-*` an und löschen sie wieder.
  */
 import { expect, test, type APIRequestContext } from "@playwright/test";
@@ -27,6 +29,9 @@ async function login(request: APIRequestContext) {
   expect(response.status(), "Anmeldung über den E2E-Bypass").toBe(303);
 }
 
+/** Dateiname einer Karte: im Dateimodus liefert die API den vollen Pfad, in der Cloud nur den Namen. */
+const nameOf = (filePath: string) => filePath.split(/[\\/]/).pop() ?? filePath;
+
 test.describe("Cloud-Bereich über / im Dateinamen (#446)", () => {
   test("@t446 POST und Umbenennen bilden / auf Bereich › Unterbereich – Titel ab", async ({ page }) => {
     const request = page.request;
@@ -34,41 +39,50 @@ test.describe("Cloud-Bereich über / im Dateinamen (#446)", () => {
     const created: string[] = [];
     const create = (filename: string) => request.post("/api/mindmaps", { headers: SAME_ORIGIN_HEADERS, data: { filename, markdown: `# ${filename}\n` } });
     try {
-      const nested = await create(`e2e-t446-${runId}/ops/Übersicht.md`);
-      if (!nested.ok()) {
-        test.info().annotations.push({ type: "dateimodus", description: `POST /api/mindmaps -> ${nested.status()}` });
-        return;
-      }
-      const nestedBody = (await nested.json()) as { filePath: string };
-      expect(nested.status()).toBe(201);
-      expect(nestedBody.filePath).toBe(`e2e-t446-${runId} › ops – Übersicht.md`);
-      created.push(nestedBody.filePath);
+      const modeResponse = await request.get("/api/mindmaps");
+      expect(modeResponse.ok()).toBe(true);
+      const cloud = ((await modeResponse.json()) as { storageMode?: string }).storageMode === "database";
+      // Cloud: `/` ist ein Bereich. Dateimodus: `/` wird beim Bereinigen des Dateinamens zu `-`.
+      const area = `e2e-t446-${runId}`;
+      const expected = cloud
+        ? { nested: `${area} › ops – Übersicht.md`, flat: `${area} – Übersicht.md`, wrongList: `${area}-ops-Übersicht.md` }
+        : { nested: `${area}-ops-Übersicht.md`, flat: `${area}-Übersicht.md`, wrongList: `${area} › ops – Übersicht.md` };
 
-      const flat = await create(`e2e-t446-${runId}/Übersicht.md`);
+      const nested = await create(`${area}/ops/Übersicht.md`);
+      expect(nested.status()).toBe(201);
+      const nestedBody = (await nested.json()) as { filePath: string };
+      expect(nameOf(nestedBody.filePath)).toBe(expected.nested);
+      created.push(nameOf(nestedBody.filePath));
+
+      const flat = await create(`${area}/Übersicht.md`);
       expect(flat.status()).toBe(201);
       const flatBody = (await flat.json()) as { filePath: string };
-      expect(flatBody.filePath).toBe(`e2e-t446-${runId} – Übersicht.md`);
-      created.push(flatBody.filePath);
+      expect(nameOf(flatBody.filePath)).toBe(expected.flat);
+      created.push(nameOf(flatBody.filePath));
 
-      const plain = await create(`e2e-t446-${runId}-Notiz.md`);
+      const plain = await create(`${area}-Notiz.md`);
       expect(plain.status()).toBe(201);
       const plainBody = (await plain.json()) as { filePath: string };
-      expect(plainBody.filePath).toBe(`e2e-t446-${runId}-Notiz.md`);
-      created.push(plainBody.filePath);
+      expect(nameOf(plainBody.filePath)).toBe(`${area}-Notiz.md`);
+      created.push(nameOf(plainBody.filePath));
 
       const list = await request.get("/api/mindmaps");
       const names = ((await list.json()) as { files: Array<{ filename: string }> }).files.map((file) => file.filename);
-      expect(names).toContain(nestedBody.filePath);
-      expect(names).not.toContain(`e2e-t446-${runId}-ops-Übersicht.md`);
+      expect(names).toContain(expected.nested);
+      expect(names).not.toContain(expected.wrongList);
 
-      const renamed = await request.patch(`/api/mindmaps/${encodeURIComponent(plainBody.filePath)}`, {
-        headers: SAME_ORIGIN_HEADERS,
-        data: { newFilename: `e2e-t446-${runId}/ops/Neu.md` },
-      });
-      expect(renamed.status()).toBe(200);
-      const renamedBody = (await renamed.json()) as { newFilename: string };
-      expect(renamedBody.newFilename).toBe(`e2e-t446-${runId} › ops – Neu.md`);
-      created[created.indexOf(plainBody.filePath)] = renamedBody.newFilename;
+      // Umbenennen auf einen Namen mit `/` ist nur in der Cloud ein Bereichswechsel. Im Dateimodus liefert die API dafür
+      // heute 500 (kein Unterordner); das ist Produktverhalten und hier nicht Gegenstand (Nebenbefund im Ticket #564).
+      if (cloud) {
+        const renamed = await request.patch(`/api/mindmaps/${encodeURIComponent(nameOf(plainBody.filePath))}`, {
+          headers: SAME_ORIGIN_HEADERS,
+          data: { newFilename: `${area}/ops/Neu.md` },
+        });
+        expect(renamed.status()).toBe(200);
+        const renamedBody = (await renamed.json()) as { newFilename: string };
+        expect(nameOf(renamedBody.newFilename)).toBe(`${area} › ops – Neu.md`);
+        created[created.indexOf(nameOf(plainBody.filePath))] = nameOf(renamedBody.newFilename);
+      }
     } finally {
       for (const filename of created) await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
     }

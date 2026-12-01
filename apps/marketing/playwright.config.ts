@@ -6,12 +6,20 @@ const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${PORT}`;
 // Local stand-in for the Plausible instance of Ops. The marketing server proxies /_plausible/... to it,
 // so the e2e run needs no network access and can read back which headers arrived.
 const PLAUSIBLE_STUB_PORT = Number(process.env.PLAYWRIGHT_PLAUSIBLE_STUB_PORT ?? 3291);
+// Configured app URL of the system under test. The own server runs with the production app; an external system
+// (PLAYWRIGHT_BASE_URL) has its own, which the specs only know exactly if PLAYWRIGHT_APP_URL names it.
+const externalSystem = Boolean(process.env.PLAYWRIGHT_BASE_URL?.trim());
+if (!process.env.PLAYWRIGHT_APP_URL?.trim() && !externalSystem) process.env.PLAYWRIGHT_APP_URL = "https://bloommd.app";
 
 export default defineConfig({
   testDir: "./e2e",
   // Wiki needs its own server env because the default marketing run verifies that public Wiki stays
   // disabled unless it is deliberately configured.
   testIgnore: [/wiki\.spec\.ts/, /visual-regression\.spec\.ts/],
+  // Tests tagged @plausible-stub need the own server with the local Plausible stub (webServer below) and the
+  // configured domain `localhost`. Against an external system (PLAYWRIGHT_BASE_URL, e.g. the test system) neither
+  // exists, so they stay out of that run; the default run with its own server covers them.
+  grepInvert: externalSystem ? /@plausible-stub/ : undefined,
   timeout: 30_000,
   expect: {
     timeout: 10_000,

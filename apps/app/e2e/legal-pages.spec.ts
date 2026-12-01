@@ -153,8 +153,8 @@ test.describe("Rechtsseiten @t199", () => {
   test("K6: /datenschutz „Hinweis-E-Mails zum Testzeitraum“ nennt 15/23 Tage, Zweck, Rechtsgrundlage und die Termine der Bestandskonten, auf beiden Hosts gleich @t199", async ({ page }) => {
     const heading = { de: "Hinweis-E-Mails zum Testzeitraum", en: "Reminder emails during the trial period" } as const;
     const expected = {
-      de: [/nach 15 Tagen/, /nach 23 Tagen/, /Zweck:/, /Rechtsgrundlage: Art\. 6 Abs\. 1 lit\. b DSGVO/, /15\.12\.2026/, /30\.11\.2026/, /08\.12\.2026/],
-      en: [/after 15 days/, /after 23 days/, /Purpose:/, /Legal basis: Art\. 6\(1\)\(b\) GDPR/, /December 15, 2026/, /November 30, 2026/, /December 8, 2026/],
+      de: [/nach 15 Tagen/, /nach 23 Tagen/, /Zweck:/, /Rechtsgrundlage: Art\. 6 Abs\. 1 lit\. b DSGVO/, /14\.01\.2027/, /30\.12\.2026/, /07\.01\.2027/],
+      en: [/after 15 days/, /after 23 days/, /Purpose:/, /Legal basis: Art\. 6\(1\)\(b\) GDPR/, /January 14, 2027/, /December 30, 2026/, /January 7, 2027/],
     } as const;
     for (const lang of LANGS) {
       const texts: string[] = [];

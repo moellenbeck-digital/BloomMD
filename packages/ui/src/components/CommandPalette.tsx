@@ -1,5 +1,6 @@
 "use client";
 
+import { shortId } from "@bloommd/core/ids";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Command, FileText, Search, CornerDownLeft, Plus, Save, Upload, Download, RefreshCw, LocateFixed, Link2, History, Quote, BookOpen, X } from "lucide-react";
 import { buildPdfCitationNode, parseFile, serializeToMarkdown, type MindMapListEntry } from "@bloommd/core/browser";
@@ -92,7 +93,7 @@ export function CommandPalette({
   const createTemplateMindmap = useCallback(
     async (template: "research" | "project") => {
       const now = new Date().toISOString();
-      const id = crypto.randomUUID().slice(0, 8);
+      const id = shortId();
       const title = template === "research" ? t.researchPlan : t.projectPlan;
       const filename = `${template}-${Date.now()}.md`;
       const sections = template === "research"

@@ -411,4 +411,72 @@ describe("a node the client did not change keeps the room's text (#529)", () => 
       expect(copies[0]!.content).toBe("Text von der anderen Seite");
     }
   });
+
+  describe("metadata of the room (#551)", () => {
+    const BLOCKED = { kind: "task", status: "blocked", blockedBy: "Freigabe", due: "2026-12-24", assignee: "Mia" } as const;
+    const roomBlocksAlpha = (_client: Y.Doc, server: Y.Doc) => yUpdateNodeMetadata(server, "alpha", { ...BLOCKED });
+
+    test("the room blocks alpha, the client did not touch it: alpha is blocked, no copy", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc, plan } = firstSync((client, server) => {
+          roomBlocksAlpha(client, server);
+          yUpdateContentDiff(client, "gamma", "", "Offline-Text");
+        }, run);
+        expect(plan.conflicts).toEqual([]);
+        expect(doc.nodes.get("alpha")!.metadata).toEqual(BLOCKED);
+        expect(doc.nodes.get("gamma")!.content).toBe("Offline-Text");
+        expect(listConflictCopies(doc)).toHaveLength(0);
+      }
+    });
+
+    test("the room blocks alpha, the client changes only its text: client text, room metadata, no copy", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc, plan } = firstSync((client, server) => {
+          roomBlocksAlpha(client, server);
+          yRenameNode(client, "alpha", "Alpha-Client");
+          yUpdateContentDiff(client, "alpha", "", "Text vom Client");
+        }, run);
+        expect(plan.conflicts).toEqual([]);
+        const alpha = doc.nodes.get("alpha")!;
+        expect(alpha.title).toBe("Alpha-Client");
+        expect(alpha.content).toBe("Text vom Client");
+        expect(alpha.metadata).toEqual(BLOCKED);
+        expect(listConflictCopies(doc)).toHaveLength(0);
+      }
+    });
+
+    test("the room sets a due date, the client renames the node: client title, room due date", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc } = firstSync((client, server) => {
+          yUpdateNodeMetadata(server, "alpha", { kind: "task", due: "2026-12-24" });
+          yRenameNode(client, "alpha", "Alpha-Client");
+        }, run);
+        const alpha = doc.nodes.get("alpha")!;
+        expect(alpha.title).toBe("Alpha-Client");
+        expect(alpha.metadata?.due).toBe("2026-12-24");
+        expect(listConflictCopies(doc)).toHaveLength(0);
+      }
+    });
+
+    test("counter-check: metadata only the client changed stays", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc, plan } = firstSync((client) => yUpdateNodeMetadata(client, "alpha", { kind: "task", status: "in_progress" }), run);
+        expect(plan.conflicts).toEqual([]);
+        expect(doc.nodes.get("alpha")!.metadata).toEqual({ kind: "task", status: "in_progress" });
+        expect(listConflictCopies(doc)).toHaveLength(0);
+      }
+    });
+
+    test("counter-check: client changes metadata and text of a node the room left alone", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc } = firstSync((client) => {
+          yUpdateNodeMetadata(client, "alpha", { kind: "task", status: "done" });
+          yUpdateContentDiff(client, "alpha", "", "Erledigt");
+        }, run);
+        const alpha = doc.nodes.get("alpha")!;
+        expect(alpha.metadata).toEqual({ kind: "task", status: "done" });
+        expect(alpha.content).toBe("Erledigt");
+      }
+    });
+  });
 });

@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+- Offline-Abgleich (Ticket 551): Beim ersten Abgleich eines Geräts, das offline gearbeitet hat, konnte der unabhängig gebaute Knoteneintrag des Geräts die Metadaten des Raums überschreiben (Status inkl. „Blockiert“, Grund, Frist, Zuständig …); „blockiert“ fiel je nach Geräte-ID auf „offen“ zurück. Ebenso ging eine Metadaten-Änderung nur des Geräts verloren. Jetzt gilt gegen den gemeinsamen Ausgangsstand (ohne `updatedAt`): Hat nur eine Seite die Metadaten eines Knotens geändert, zeigt der Knoten deren Stand, auch wenn die andere Seite den Text geändert hat; ohne Konfliktkopie. Haben beide Seiten die Metadaten geändert, bleibt das Verhalten wie bisher. Oberflächentest `@t551`.
+- Offline sync (ticket 551): In the first sync of a device that worked offline, the node entry the device had built independently could overwrite the room's metadata (status incl. "Blocked", reason, due date, assignee …); "blocked" fell back to "open" depending on the client id. A metadata change only the device made was lost in the same way. Now, against the common starting state (without `updatedAt`): if only one side changed a node's metadata, the node shows that side's state, even when the other side changed the text, without a conflict copy. If both sides changed the metadata, behaviour is as before. UI test `@t551`.
 - Keine Änderungen für Anwender: Oberflächentest `@t525` für das Exportmenü per Tastatur (Cmd/Ctrl+E öffnet es, Escape schließt es) (Ticket 525).
 - No user-facing changes: UI test `@t525` for the export menu by keyboard (Cmd/Ctrl+E opens it, Escape closes it) (ticket 525).
 

@@ -14,6 +14,8 @@ import type { MindMapDocument, MindMapNode, MindMapNodeMetadata } from "./types"
  *   node "Konflikt: …" that names the device and the time. Nothing is dropped silently.
  * - `updatedAt` travels with the text: whoever's title and content a node takes over, it gets that
  *   version's value or none, so it never looks fresher than it is (#518).
+ * - Metadata (status, due date, assignee …, not `updatedAt`) follows the side that changed it against the base;
+ *   if both did, the CRDT merge decides as before (#551).
  * - Changes that do not overlap are merged by the CRDT without any notice.
  * - The user resolves a conflict by adopting one version or by deleting the copy.
  *

@@ -2,8 +2,12 @@
 
 ## In Entwicklung
 
-## [Web-App 0.7.0-develop.20, Marketing 0.7.0-develop.20, Sync 0.7.0-develop.20] - 2026-11-30
+## [Web-App 0.7.0-develop.20, Marketing 0.7.0-develop.20, Sync 0.7.0-develop.20] - 2026-12-01
 
+- Desktop-App: Ordner lassen sich im nativen macOS-Dialog anlegen.
+- Desktop app: folders can be created in the native macOS dialog.
+- Desktop-App: Autosave und sicherer Wechsel zwischen Lokal und Server.
+- Desktop app: autosave and safe switching between local and server.
 - Keine Änderungen für Anwender: Oberflächentest `@t525` für das Exportmenü per Tastatur (Cmd/Ctrl+E öffnet es, Escape schließt es) (Ticket 525).
 - No user-facing changes: UI test `@t525` for the export menu by keyboard (Cmd/Ctrl+E opens it, Escape closes it) (ticket 525).
 

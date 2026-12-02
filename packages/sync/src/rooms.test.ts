@@ -12,7 +12,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import { handleSyncMessage, releaseAwarenessClients } from "./sync-handler";
 import { MSG_RECONCILE } from "./offline-merge";
-import { documentToYDoc, listConflictCopies, parseFile, serializeToMarkdown, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
+import { documentToYDoc, listConflictCopies, parseFile, serializeToMarkdown, serializeForTransport, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
 import { KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "@bloommd/core/knowledge";
 import {
   SyncDocumentVersionConflictError,
@@ -1590,7 +1590,8 @@ Offen.
         const expected = document.storage?.version;
         if (expected == null) throw new Error("Cloud document version is missing.");
         if (expected !== stored.version) throw new SyncDocumentVersionConflictError();
-        stored.markdown = serializeToMarkdown(document);
+        // Database snapshots retain session identity, like the real cloud persistence adapter.
+        stored.markdown = serializeForTransport(document);
         stored.version += 1;
         stored.saves += 1;
         return { ...document, storage: { mode: "database", documentId: "doc-562", workspaceId: "ws-1", version: stored.version } };

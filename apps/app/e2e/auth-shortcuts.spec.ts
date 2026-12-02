@@ -372,7 +372,7 @@ test.describe("discoverable workflows", () => {
     });
   });
 
-  test("switches between map, outline, presentation, and saves a local view", async ({ page, request }) => {
+  test("switches between map, outline, presentation, and saves a local view @t564", async ({ page, request }) => {
     const email = uniqueEmail("view-modes");
     await createAccount(request, email);
     await suppressOnboarding(page);
@@ -396,7 +396,7 @@ test.describe("discoverable workflows", () => {
     expect(await page.evaluate(() => Object.keys(localStorage).some((key) => key.startsWith("bloommd:views:")))).toBe(true);
   });
 
-  test("adds a child with the visible node action toolbar", async ({ page, request }) => {
+  test("adds a child with the visible node action toolbar @t564", async ({ page, request }) => {
     const email = uniqueEmail("visible-actions");
     await createAccount(request, email);
     await suppressOnboarding(page);
@@ -425,7 +425,7 @@ test.describe("discoverable workflows", () => {
     await expect(page.locator('[data-node-label="TypeScript"]').first()).toBeVisible();
   });
 
-  test("runs command palette actions through the same handlers as the toolbar", async ({ page, request }) => {
+  test("runs command palette actions through the same handlers as the toolbar @t564", async ({ page, request }) => {
     const email = uniqueEmail("command-actions");
     const filename = `e2e-command-actions-${Date.now()}.md`;
     const title = `E2E Command Actions ${Date.now()}`;
@@ -649,7 +649,7 @@ test.describe("discoverable workflows", () => {
     }
   });
 
-  test("covers toolbar actions, file drawer keyboard, context delete, tabs, theme, locale and account link", async ({ page, request }) => {
+  test("covers toolbar actions, file drawer keyboard, context delete, tabs, theme, locale and account link @t564", async ({ page, request }) => {
     const email = uniqueEmail("toolbar-files");
     const runId = Date.now();
     const alphaFilename = `toolbar-alpha-${runId}.md`;
@@ -912,7 +912,7 @@ test.describe("discoverable workflows", () => {
     await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
   });
 
-  test("covers canvas selection, sibling creation, edge modes, focus branch and editor shell", async ({ page, request }) => {
+  test("covers canvas selection, sibling creation, edge modes, focus branch and editor shell @t564", async ({ page, request }) => {
     // Der Fall ist lang (Canvas, Editor, Speichern); schon vor dem Speichern über den Sync-Raum lag er bei rund 30 s.
     test.setTimeout(60_000);
     const email = uniqueEmail("canvas-editor");
@@ -1216,7 +1216,7 @@ test.describe("shortcut workflows", () => {
     await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
   });
 
-  test("keeps pasted node content when Cmd+Return closes the editor @t394", async ({ page, request }) => {
+  test("keeps pasted node content when Cmd+Return closes the editor @t394 @t564", async ({ page, request }) => {
     const email = uniqueEmail("paste-close");
     const filename = `e2e-paste-close-${Date.now()}.md`;
     const title = `E2E Paste Close ${Date.now()}`;

@@ -11,6 +11,9 @@ import { defineConfig, devices } from "@playwright/test";
  * Env: `PLAYWRIGHT_BASE_URL` (required), `PLAYWRIGHT_ARTIFACTS_DIR` (optional, default
  * `./test-results-testsystem`; results go to `results/`, the HTML report to `report/`).
  *
+ * Over plain http the browser is started with `--unsafely-treat-insecure-origin-as-secure=<origin of PLAYWRIGHT_BASE_URL>`
+ * so the page is a secure context (see `insecureOriginArgs` below).
+ *
  * Select tests only on the command line: `--grep @t<nr>`. This config sets no `grep`.
  * See `e2e/README.md`.
  */
@@ -27,6 +30,13 @@ try {
 } catch {
   throw new Error(`PLAYWRIGHT_BASE_URL is not a valid URL: "${baseURL}". Expected e.g. http://app.bloommd-test.svc.cluster.local:3000`);
 }
+
+// Test systems are often reachable only over plain http (e.g. `http://app.bloommd-test.svc.cluster.local:3000`), which
+// is not a secure context: `crypto.randomUUID` and `navigator.clipboard` are missing there, although the app expects
+// them in production (https). Treat exactly the origin under test as secure so the specs exercise the real code paths.
+// https and unchanged local runs get no extra flag.
+const baseOrigin = new URL(baseURL).origin;
+const insecureOriginArgs = baseURL.toLowerCase().startsWith("http:") ? [`--unsafely-treat-insecure-origin-as-secure=${baseOrigin}`] : [];
 
 const artifactsDir = path.resolve(process.env.PLAYWRIGHT_ARTIFACTS_DIR?.trim() || "./test-results-testsystem");
 
@@ -46,6 +56,7 @@ export default defineConfig({
     baseURL,
     trace: "on-first-retry",
     screenshot: "only-on-failure",
+    launchOptions: { args: insecureOriginArgs },
   },
   projects: [
     {

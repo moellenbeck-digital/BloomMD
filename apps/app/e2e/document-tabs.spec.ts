@@ -543,7 +543,7 @@ test.describe("Dokument-Tabs und Navigation @t52", () => {
     await expect(page.locator('[data-testid="mindmap-node"]')).toHaveCount(3);
   });
 
-  test("K11: Schließen mit ungespeichertem Stand fragt nach (Abbrechen, Verwerfen, Speichern und schließen) @t52", async ({ page, request }) => {
+  test("K11: Schließen mit ungespeichertem Stand fragt nach (Abbrechen, Verwerfen, Speichern und schließen) @t52 @t564", async ({ page, request }) => {
     const run = Date.now();
     const { files, titles, map } = names(run, ["start", "a", "b"]);
     const email = uniqueEmail("tabs-confirm");

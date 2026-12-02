@@ -34,8 +34,10 @@ interface FakeEditorHandle {
 interface FakeBehaviour {
   reportEmptyOnMount: boolean;
   reportEmptyOnUnmount: boolean;
+  /** Markdown the editor reports on mount and on unmount, like its escaped round trip (#572). */
+  reportOnOpen: string | null;
 }
-const behaviour: FakeBehaviour = { reportEmptyOnMount: false, reportEmptyOnUnmount: false };
+const behaviour: FakeBehaviour = { reportEmptyOnMount: false, reportEmptyOnUnmount: false, reportOnOpen: null };
 let current: { type: (text: string, report: boolean) => void; clearByUser: () => void; text: () => string } | null = null;
 let regionElement: HTMLElement | null = null;
 
@@ -61,6 +63,7 @@ const FakeEditor = forwardRef<FakeEditorHandle, { markdown: string; onChange: (m
         text: () => text.current,
       };
       if (behaviour.reportEmptyOnMount) onChangeRef.current("", true);
+      if (behaviour.reportOnOpen !== null) onChangeRef.current(behaviour.reportOnOpen, true);
       return () => {
         if (behaviour.reportEmptyOnUnmount) onChangeRef.current("", false);
         current = null;
@@ -108,6 +111,7 @@ describe("node editor content survives hiding and showing the editor (#394)", ()
     actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
     behaviour.reportEmptyOnMount = false;
     behaviour.reportEmptyOnUnmount = false;
+    behaviour.reportOnOpen = null;
     container = document.createElement("div");
     document.body.appendChild(container);
     store().setDocument(parseFile("neue-mindmap.md", NEW_MAP));
@@ -173,6 +177,31 @@ describe("node editor content survives hiding and showing the editor (#394)", ()
     expect(store().canUndo()).toBe(true);
     await show();
     expect(current!.text()).toBe("Schnell getippt");
+  });
+
+  test("@t572 opening a note with a spaced image path leaves the line byte for byte as written", async () => {
+    const line = "![Fehlt](bilder/Strand am Meer.png)";
+    store().updateNodeContent(rootId(), line);
+    // What the rich-text editor reports for this line: it is no image in CommonMark, so it escapes the text.
+    behaviour.reportOnOpen = "!\\[Fehlt]\\(bilder/Strand am Meer.png)";
+
+    await show();
+    expect(stored()).toBe(line);
+    await hide();
+    expect(stored()).toBe(line);
+    expect(saved()).toContain(`${line}\n`);
+    expect(saved()).not.toContain("\\[");
+  });
+
+  test("@t572 the `<…>` and %20 spellings stay as written when the note is opened", async () => {
+    for (const line of ["![Fehlt](<bilder/Strand am Meer.png>)", "![Fehlt](bilder/Strand%20am%20Meer.png)"]) {
+      store().updateNodeContent(rootId(), line);
+      behaviour.reportOnOpen = line;
+      await show();
+      expect(stored()).toBe(line);
+      await hide();
+      expect(saved()).toContain(`${line}\n`);
+    }
   });
 
   test("@t394 hiding the editor does not write an empty state over existing content", async () => {

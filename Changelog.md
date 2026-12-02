@@ -2,6 +2,11 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.23, Marketing 0.7.0-develop.23, Sync 0.7.0-develop.23, Desktop 0.7.0-develop.23] - 2026-12-02
+
+- Keine Änderungen für Anwender: E2E-Tests an das heutige Produkt angepasst (Ticket 564).
+- No user-facing changes: E2E tests adapted to the current product (ticket 564).
+
 ## [Web-App 0.7.0-develop.22, Marketing 0.7.0-develop.22, Sync 0.7.0-develop.22, Desktop 0.7.0-develop.22] - 2026-12-02
 
 - Keine Änderungen für Anwender: Abhängigkeiten aktualisiert, Sicherheitshinweise aus `bun audit` behoben (Ticket 571).

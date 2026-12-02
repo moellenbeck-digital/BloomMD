@@ -12,7 +12,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import { handleSyncMessage, releaseAwarenessClients } from "./sync-handler";
 import { MSG_RECONCILE } from "./offline-merge";
-import { listConflictCopies, parseFile, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
+import { documentToYDoc, listConflictCopies, parseFile, serializeToMarkdown, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
 import { KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "@bloommd/core/knowledge";
 import {
   SyncDocumentVersionConflictError,
@@ -1552,5 +1552,131 @@ describe("reopened room keeps its Yjs history (#261)", () => {
     expect(yDocToDocument(reopened.yDoc).nodes.size).toBeGreaterThan(0);
     expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.content.includes("Changed outside."))).toBe(true);
     expect(Y.encodeStateVector(reopened.yDoc)).not.toEqual(before);
+  });
+});
+
+describe("a room without storage metadata still saves (#562)", () => {
+  const HIGHEST_CLIENT_ID = 0xffffffff;
+  const CLOUD_MD = `---
+title: Cloud
+id: "cloud01"
+created: "2026-04-01T00:00:00Z"
+updated: "2026-04-01T00:00:00Z"
+---
+
+# Cloud <!-- bloommd:id=root1 -->
+
+## Aufgabe <!-- bloommd:id=t1 --> <!-- bloommd:meta={"kind":"task","status":"blocked","blockedBy":"wartet auf Freigabe","updatedAt":"2026-12-01"} -->
+
+Wartet.
+
+## Entscheidung <!-- bloommd:id=d1 --> <!-- bloommd:meta={"kind":"decision","decision":"proposed","updatedAt":"2026-12-01"} -->
+
+Offen.
+`;
+  const descriptor: RoomDescriptor = { key: "doc-562", filename: "cloud.md", workspaceId: "ws-1", documentId: "doc-562", userId: "user-1", permission: "write" };
+
+  /** Stores the Markdown like the database adapter does and refuses a save without a version, as it does. */
+  function databaseLikePersistence() {
+    const stored = { markdown: CLOUD_MD, version: 3, saves: 0 };
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (d) => {
+        const document = parseFile(d.filename, stored.markdown);
+        document.storage = { mode: "database", documentId: "doc-562", workspaceId: "ws-1", version: stored.version };
+        return document;
+      },
+      save: async (_d, document) => {
+        const expected = document.storage?.version;
+        if (expected == null) throw new Error("Cloud document version is missing.");
+        if (expected !== stored.version) throw new SyncDocumentVersionConflictError();
+        stored.markdown = serializeToMarkdown(document);
+        stored.version += 1;
+        stored.saves += 1;
+        return { ...document, storage: { mode: "database", documentId: "doc-562", workspaceId: "ws-1", version: stored.version } };
+      },
+    };
+    return { stored, persistence };
+  }
+
+  function expectNewCoreFieldsSurvived(markdown: string) {
+    const nodes = [...parseFile("cloud.md", markdown).nodes.values()];
+    expect(nodes.find((node) => node.id === "t1")?.metadata).toMatchObject({ kind: "task", status: "blocked", blockedBy: "wartet auf Freigabe" });
+    expect(nodes.find((node) => node.id === "t1")?.metadata?.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(nodes.find((node) => node.id === "d1")?.metadata).toMatchObject({ kind: "decision", decision: "accepted" });
+  }
+
+  test("saves with the room's version cursor when the storage metadata is gone, and survives a restart", async () => {
+    const { stored, persistence } = databaseLikePersistence();
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom(descriptor);
+    expect(room.version).toBe(3);
+
+    // Even if the storage metadata is gone (written under the persistence origin, which the room's
+    // own guard ignores), the save uses the room's version cursor.
+    room.yDoc.transact(() => { room.yDoc.getMap("meta").set("storage", null); }, "bloommd:persistence");
+    expect(yDocToDocument(room.yDoc).storage).toBeUndefined();
+
+    await manager.applyKnowledgeNodes(descriptor, [{ id: "d1", decision: "accepted" }]);
+    await manager.persistRoom(room);
+
+    expect(room.lastPersistError).toBeNull();
+    expect(stored.saves).toBeGreaterThan(0);
+    expect(stored.version).toBe(3 + stored.saves);
+    expect(room.version).toBe(stored.version);
+    // The room's shared metadata is healed by the successful save.
+    expect(yDocToDocument(room.yDoc).storage?.version).toBe(stored.version);
+    expectNewCoreFieldsSurvived(stored.markdown);
+
+    // "Restart": a new manager reads what storage holds.
+    await manager.shutdown();
+    const restarted = createRoomManager(config, persistence, clock);
+    managers.push(restarted);
+    const reopened = await restarted.getOrCreateRoom(descriptor);
+    const nodes = yDocToDocument(reopened.yDoc).nodes;
+    expect(nodes.get("t1")?.metadata).toMatchObject({ status: "blocked", blockedBy: "wartet auf Freigabe" });
+    expect(nodes.get("d1")?.metadata).toMatchObject({ decision: "accepted" });
+    expect(reopened.version).toBe(stored.version);
+  });
+
+  test("a client seed without storage that wins the merge does not take the storage metadata from the room", async () => {
+    const { stored, persistence } = databaseLikePersistence();
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom(descriptor);
+
+    // The winner of a concurrent write to the same key is the higher client id. The room's seed id
+    // is a content hash (below 2^32), so the highest possible id forces the client's seed to win
+    // and the outcome does not depend on the hash the seeds happen to get.
+    const client = new Y.Doc();
+    client.clientID = HIGHEST_CLIENT_ID;
+    documentToYDoc(parseFile("cloud.md", CLOUD_MD), client);
+    Y.applyUpdate(room.yDoc, Y.encodeStateAsUpdate(client));
+
+    expect(yDocToDocument(room.yDoc).storage).toMatchObject({ documentId: "doc-562", workspaceId: "ws-1", version: 3 });
+
+    await manager.applyKnowledgeNodes(descriptor, [{ id: "d1", decision: "accepted" }]);
+    await manager.persistRoom(room);
+
+    expect(room.lastPersistError).toBeNull();
+    expect(stored.saves).toBeGreaterThan(0);
+    expectNewCoreFieldsSurvived(stored.markdown);
+
+    await manager.shutdown();
+    const restarted = createRoomManager(config, persistence, clock);
+    managers.push(restarted);
+    const reopened = await restarted.getOrCreateRoom(descriptor);
+    expect(yDocToDocument(reopened.yDoc).nodes.get("t1")?.metadata).toMatchObject({ status: "blocked", blockedBy: "wartet auf Freigabe" });
+    expect(yDocToDocument(reopened.yDoc).nodes.get("d1")?.metadata).toMatchObject({ decision: "accepted" });
+  });
+
+  test("a seed without storage with the higher client id is the winner without the guard, so the test above forces a real conflict", () => {
+    const server = documentToYDoc({ ...parseFile("cloud.md", CLOUD_MD), storage: { mode: "database", documentId: "doc-562", workspaceId: "ws-1", version: 3 } });
+    const client = new Y.Doc();
+    client.clientID = HIGHEST_CLIENT_ID;
+    documentToYDoc(parseFile("cloud.md", CLOUD_MD), client);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(client));
+    expect(server.getMap("meta").get("storage")).toBeNull();
   });
 });

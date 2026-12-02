@@ -277,6 +277,19 @@ export function createRoomManager(
       schedulePersist(room);
     });
 
+    // `meta.storage` belongs to the server (#562). A client that seeded its own Y.Doc from a copy
+    // without storage competes for that key, and whichever seed has the higher client id wins; a
+    // null there made every later save fail. A room with a version cursor takes the key back.
+    yDoc.on("afterTransaction", (transaction: Y.Transaction) => {
+      if (room.version == null || !room.documentId || !room.workspaceId) return;
+      if (transaction.origin === PERSISTENCE_ORIGIN || !(transaction.changed as Map<unknown, Set<string | null>>).get(yDoc.getMap("meta"))?.has("storage")) return;
+      const current = yDoc.getMap("meta").get("storage") as { documentId?: unknown } | null | undefined;
+      if (current && typeof current === "object" && typeof current.documentId === "string") return;
+      yDoc.transact(() => {
+        yDoc.getMap("meta").set("storage", { mode: "database", documentId: room.documentId, workspaceId: room.workspaceId, version: room.version });
+      }, PERSISTENCE_ORIGIN);
+    });
+
     // Attribute every presence id to the connection that announced it, so a disconnect can clear
     // exactly that client's entries. The origin is the ServerWebSocket passed to applyAwarenessUpdate.
     awareness.on("update", ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
@@ -607,15 +620,20 @@ export function createRoomManager(
       try {
         const doc = yDocToDocument(room.yDoc);
         // Storage metadata is mirrored into Y.Doc for clients, but an older client may merge a
-        // stale version back into that shared metadata while reconnecting. The room's version is
-        // the server-owned persistence cursor and must be the only version used for the write.
-        const persistenceDocument = room.version != null && doc.storage
+        // stale version back into that shared metadata while reconnecting, or, with a document it
+        // seeded without storage, replace it by null (#562). The room's version is the
+        // server-owned persistence cursor and must be the only version used for the write, so the
+        // storage block is built from the room whenever the room has a cursor.
+        const documentId = room.documentId ?? doc.storage?.documentId;
+        const workspaceId = room.workspaceId ?? doc.storage?.workspaceId;
+        const persistenceDocument = room.version != null && documentId && workspaceId
           ? {
               ...doc,
               storage: {
+                mode: "database" as const,
                 ...doc.storage,
-                documentId: room.documentId ?? doc.storage.documentId,
-                workspaceId: room.workspaceId ?? doc.storage.workspaceId,
+                documentId,
+                workspaceId,
                 version: room.version,
               },
             }

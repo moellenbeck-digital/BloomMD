@@ -43,8 +43,6 @@ async function openFileBrowser(page: Page) {
 
 async function createMindmapFixture(request: APIRequestContext, filename: string, title: string) {
   const now = new Date().toISOString();
-  const rootNodeId = "fixture-root";
-  const evidenceNodeId = "fixture-evidence";
   const markdown = [
     "---",
     `title: ${title}`,
@@ -57,16 +55,16 @@ async function createMindmapFixture(request: APIRequestContext, filename: string
     "  direction: LR",
     "---",
     "",
-    `# ${title} <!-- bloommd:id=${rootNodeId} -->`,
+    `# ${title}`,
     "",
     "Primary source: [Example](https://example.com/reference).",
-    `Related node: [[#${evidenceNodeId}|Evidence]].`,
+    "Related node: [[#Evidence]].",
     "Broken reference: [[missing-map.md#missing-node|Missing]].",
     "",
-    `## Evidence <!-- bloommd:id=${evidenceNodeId} -->`,
+    "## Evidence",
     "",
     "Plain URL: https://docs.example.com/path.",
-    `Back to root: [[#${rootNodeId}|Root]].`,
+    `Back to root: [[#${title}|Root]].`,
   ].join("\n");
 
   const response = await request.post("/api/mindmaps", {
@@ -871,7 +869,7 @@ test.describe("discoverable workflows", () => {
     await expect(page.getByTestId("node-editor")).toContainText("Evidence");
     await expect.poll(() => page.evaluate(() => {
       return (window as unknown as { __bloommdFocusedNode?: string | null }).__bloommdFocusedNode;
-    })).toBe("fixture-evidence");
+    })).toBe(await evidenceNode.getAttribute("data-node-id"));
 
     await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
   });
@@ -919,7 +917,7 @@ test.describe("discoverable workflows", () => {
     await expect(newSibling).toBeFocused();
     await newSibling.press("Backspace");
     await expect(newSibling).toHaveCount(0);
-    await expect(page.locator('[data-testid="mindmap-node"][data-node-id="fixture-root"]')).toBeFocused();
+    await expect(rootNode).toBeFocused();
     await expect(page.getByTestId("canvas-undo")).toBeEnabled();
 
     const minimap = page.locator(".react-flow__minimap").first();

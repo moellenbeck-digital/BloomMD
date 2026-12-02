@@ -5,7 +5,7 @@
  * Android) for the test runner to read.
  */
 import { BloomFolder } from "@bloommd/capacitor-folder";
-import { parseFile } from "@bloommd/core/browser";
+import { parseFile, type MindMapDocument, type MindMapNode } from "@bloommd/core/browser";
 import { Encoding, Filesystem } from "@capacitor/filesystem";
 import { parseAppLink } from "./app-links";
 import { existingFolder, folderLevel } from "./folder-levels";
@@ -18,6 +18,13 @@ interface Check {
   name: string;
   ok: boolean;
   detail?: string;
+}
+
+/** Resolve each loaded version afresh: saving deliberately removes legacy heading IDs. */
+function requiredHeading(document: MindMapDocument, title: string): MindMapNode {
+  const matches = [...document.nodes.values()].filter((node) => node.title === title);
+  if (matches.length !== 1) throw new Error(`expected one heading ${title}, found ${matches.length}`);
+  return matches[0]!;
 }
 
 export async function runSelfTest(
@@ -66,11 +73,12 @@ export async function runSelfTest(
   await check("an edit is written in place", async () => {
     const loaded = await store.read("Schule/Physik.md");
     const document = { ...loaded.document, nodes: new Map(loaded.document.nodes) };
-    const node = document.nodes.get("thermo1")!;
-    document.nodes.set("thermo1", { ...node, content: "Wärme und Arbeit." });
+    const node = requiredHeading(document, "Thermodynamik");
+    document.nodes.set(node.id, { ...node, content: "Wärme und Arbeit." });
     await store.save(loaded, document);
     const { data } = await BloomFolder.read({ path: "Schule/Physik.md" });
     if (!data.includes("Wärme und Arbeit.")) throw new Error("edit missing in file");
+    if (data.includes("bloommd:id=")) throw new Error("saved heading still contains a legacy ID");
   });
 
   await check("an edit from another device is not overwritten", async () => {
@@ -78,11 +86,16 @@ export async function runSelfTest(
     await new Promise((resolve) => setTimeout(resolve, 1100));
     await BloomFolder.write({ path: "Schule/Physik.md", data: `${physik}\nVom Mac.\n` });
     const document = { ...loaded.document, nodes: new Map(loaded.document.nodes) };
-    document.nodes.set("thermo1", { ...document.nodes.get("thermo1")!, content: "Vom iPad." });
+    const node = requiredHeading(document, "Thermodynamik");
+    document.nodes.set(node.id, { ...node, content: "Vom iPad." });
     try {
       await store.save(loaded, document);
     } catch (error) {
-      if (error instanceof StoreConflictError) return "conflict detected";
+      if (error instanceof StoreConflictError) {
+        const { data } = await BloomFolder.read({ path: "Schule/Physik.md" });
+        if (!data.includes("Vom Mac.") || data.includes("Vom iPad.")) throw new Error("note from the Mac overwritten");
+        return "conflict detected after save and reload; external edit preserved";
+      }
       throw error;
     }
     throw new Error("stale save was accepted");
@@ -96,7 +109,8 @@ export async function runSelfTest(
     const saver = new NoteSaver({ onConflict: (conflict) => { copy = conflict.copy; } }, 60_000);
     saver.open(store, loaded);
     const document = { ...loaded.document, nodes: new Map(loaded.document.nodes) };
-    document.nodes.set("thermo1", { ...document.nodes.get("thermo1")!, content: "Konflikt vom iPad." });
+    const node = requiredHeading(document, "Thermodynamik");
+    document.nodes.set(node.id, { ...node, content: "Konflikt vom iPad." });
     await saver.flush(document);
     if (copy !== `Schule/Physik (${CONFLICT_COPY_LABEL}).md`) throw new Error(`copy ${copy ?? "missing"}`);
     const kept = await BloomFolder.read({ path: copy });
@@ -306,7 +320,8 @@ export async function runSelfTest(
     if (await opened.store.save(loaded, loaded.document)) throw new Error("saved without changes");
     if ((await readExternal()) !== externalText) throw new Error("file changed on open");
     const document = { ...loaded.document, nodes: new Map(loaded.document.nodes) };
-    document.nodes.set("teil1", { ...document.nodes.get("teil1")!, content: "Bearbeitet auf dem iPad." });
+    const node = requiredHeading(document, "Teil");
+    document.nodes.set(node.id, { ...node, content: "Bearbeitet auf dem iPad." });
     const saved = await opened.store.save(loaded, document);
     if (!saved || !(await readExternal()).includes("Bearbeitet auf dem iPad.")) throw new Error("edit missing in the original file");
     if (await Filesystem.stat({ directory: APP_DIRECTORY, path: "Extern.md" }).then(() => true, () => false)) throw new Error("a copy appeared in the app folder");
@@ -314,7 +329,7 @@ export async function runSelfTest(
     await new Promise((resolve) => setTimeout(resolve, 1100));
     await Filesystem.writeFile({ directory: APP_DIRECTORY, path: external, data: `${await readExternal()}\nVom Mac.\n`, encoding: Encoding.UTF8 });
     const again = { ...document, nodes: new Map(document.nodes) };
-    again.nodes.set("teil1", { ...again.nodes.get("teil1")!, content: "Zweite Änderung." });
+    again.nodes.set(node.id, { ...node, content: "Zweite Änderung." });
     try {
       await opened.store.save(saved, again);
     } catch (error) {
@@ -335,12 +350,18 @@ export async function runSelfTest(
   });
 
   await check("deep link opens the note at its node", async () => {
-    await openNote("Schule/Physik.md", "thermo1");
+    const loaded = await store.read("Schule/Physik.md");
+    const node = requiredHeading(loaded.document, "Thermodynamik");
+    await openNote("Schule/Physik.md", node.id);
+    const { useMindMapStore } = await import("@bloommd/ui");
+    if (useMindMapStore.getState().selectedNodeId !== node.id) throw new Error("deep link did not select its target");
   });
 
   await check("handwriting: draw with the pen, Done saves an SVG and embeds it in the node", async () => {
     const { useMindMapStore } = await import("@bloommd/ui");
-    useMindMapStore.getState().setSelectedNodeId("thermo1");
+    const current = useMindMapStore.getState().document;
+    if (!current) throw new Error("deep-linked document missing");
+    useMindMapStore.getState().setSelectedNodeId(requiredHeading(current, "Thermodynamik").id);
     useMindMapStore.setState({ editorVisible: true });
     // Generous: the handwriting editor is a lazily loaded chunk, and CI emulators render in software.
     const waitFor = async <T,>(find: () => T | null | undefined, what: string, ms = 30_000): Promise<T> => {

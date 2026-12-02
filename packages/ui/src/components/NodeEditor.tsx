@@ -354,9 +354,9 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
             if (filename === currentFilename && node.id === selectedNodeId) continue;
             const links = extractMapLinksFromMarkdown(node.content);
             const linksToSelected = links.some((link) => {
-              if (link.targetNodeId !== selectedNodeId) return false;
-              if (!link.targetFile) return filename === currentFilename;
-              return link.targetFile === currentFilename;
+              if ((link.targetFile ?? filename) !== currentFilename) return false;
+              const resolved = resolveMapLinkInDocument(link, currentFilename, activeDocument.nodes.values());
+              return resolved.status === "resolved" && resolved.nodeId === selectedNodeId;
             });
             if (linksToSelected) {
               nextBacklinks.push({

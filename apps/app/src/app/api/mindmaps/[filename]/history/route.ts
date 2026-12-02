@@ -92,8 +92,9 @@ export async function POST(request: Request, { params }: RouteParams) {
     }
 
     const markdown = await store.readRevision(filename, revisionId);
+    let restore: Awaited<ReturnType<typeof store.restoreRevision>>;
     try {
-      await store.restoreRevision(filename, revisionId);
+      restore = await store.restoreRevision(filename, revisionId);
     } catch (error) {
       if (error instanceof Error && error.message === "BACKUP_NOT_FOUND") return NextResponse.json({ error: "Version not found." }, { status: 404 });
       throw error;
@@ -102,16 +103,17 @@ export async function POST(request: Request, { params }: RouteParams) {
       try {
         // A session that is still open holds the replaced state and would write it over the restored
         // file again: the room takes the restored version, and with it every client connected to it.
+        // Without an open room there is nothing to tell and the restore stands.
         await restoreRoomThroughSyncServer(filename, { filename, markdown });
       } catch (error) {
         // A sync server that does not answer holds no room that could overwrite the file.
         if (error instanceof SyncMutationError) {
-          console.warn("[BloomMD] The open session did not take the restored version:", error.code);
-          // No half restore: the file goes back to the version the restore replaced, which is the newest
-          // entry of the history now.
+          // Code, HTTP status and the sync server's own message (a fixed text, never note content).
+          console.warn("[BloomMD] The open session did not take the restored version:", error.code, `status=${error.status}`, error.message);
+          // No half restore: the file and the history go back to what they were. The version the user
+          // picked stays in the list and can be restored again; the rollback adds no entry of its own.
           try {
-            const [replaced] = await store.history(filename);
-            if (replaced) await store.restoreRevision(filename, replaced.id);
+            await restore?.undo();
           } catch (rollbackError) {
             console.error("[BloomMD] The restore could not be rolled back:", rollbackError instanceof Error ? rollbackError.name : "unknown");
           }
@@ -120,6 +122,7 @@ export async function POST(request: Request, { params }: RouteParams) {
         console.warn("[BloomMD] Sync server unreachable after a local restore:", error instanceof Error ? error.name : "unknown");
       }
     }
+    await restore?.commit();
     const restored = await store.read(filename);
     return NextResponse.json({ filePath: restored.filePath, frontmatter: restored.frontmatter, storage: restored.storage });
   } catch (err) {

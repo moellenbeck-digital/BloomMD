@@ -144,12 +144,12 @@ describe("sync room status", () => {
     const calls: Array<{ url: string; auth: string | null; body: string }> = [];
     const fetcher = (async (input: string, init?: RequestInit) => {
       calls.push({ url: input, auth: new Headers(init?.headers).get("authorization"), body: String(init?.body) });
-      return Response.json({ replaced: true, clients: 1 });
+      return init?.method === "POST" ? Response.json({ replaced: true, clients: 1 }) : Response.json({ active: true, clients: 1 });
     }) as typeof fetch;
 
     await expect(restoreRoomThroughSyncServer("a b.md", { filename: "a b.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "folder-key" }, fetcher)).resolves.toEqual({ replaced: true, clients: 1 });
     await restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { BLOOMMD_SYNC_INTERNAL_URL: "ws://sync:4100", BLOOMMD_SYNC_SECRET: "cloud-secret", SYNC_INTERNAL_KEY: "folder-key" }, fetcher);
-    expect(calls.map((call) => [call.url, call.auth])).toEqual([
+    expect(calls.filter((call) => call.url.endsWith("/restore")).map((call) => [call.url, call.auth])).toEqual([
       ["http://localhost:4613/internal/rooms/a%20b.md/restore", "Bearer folder-key"],
       ["http://sync:4100/internal/rooms/a.md/restore", "Bearer cloud-secret"],
     ]);
@@ -160,9 +160,41 @@ describe("sync room status", () => {
     expect(calls).toEqual([]);
   });
 
+  test("a restore without an open room succeeds whatever the restore call would answer (#562)", async () => {
+    const calls: string[] = [];
+    // The sync server reports no room; its restore route would refuse (401) or fail without a code.
+    const fetcher = (async (input: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${new URL(input).pathname}`);
+      return init?.method === "POST" ? new Response("Not Found", { status: 404 }) : Response.json({ active: false, clients: 0 });
+    }) as typeof fetch;
+
+    await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "key" }, fetcher)).resolves.toEqual({ replaced: false, clients: 0 });
+    expect(calls).toEqual(["GET /internal/rooms/a.md"]);
+  });
+
+  test("an open room, or a room status that cannot be read, still goes through the restore call (#562)", async () => {
+    const env = { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "key" };
+    const statusAnswers: Array<() => Response | Promise<Response>> = [
+      () => Response.json({ active: true, clients: 2 }),
+      () => Response.json({ error: "Unauthorized" }, { status: 401 }),
+      () => { throw new TypeError("fetch failed"); },
+    ];
+    for (const answer of statusAnswers) {
+      const posts: string[] = [];
+      const fetcher = (async (input: string, init?: RequestInit) => {
+        if (init?.method === "POST") { posts.push(input); return Response.json({ replaced: true, clients: 2 }); }
+        return answer();
+      }) as typeof fetch;
+      await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, env, fetcher)).resolves.toEqual({ replaced: true, clients: 2 });
+      expect(posts).toHaveLength(1);
+    }
+  });
+
   test("a refusal of the sync server stays an error with its code (#505)", async () => {
     const fetcher = (async () => Response.json({ error: "Unauthorized" }, { status: 401 })) as unknown as typeof fetch;
 
-    await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "wrong" }, fetcher)).rejects.toBeInstanceOf(SyncMutationError);
+    const error = await restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "wrong" }, fetcher).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SyncMutationError);
+    expect(error).toMatchObject({ code: "SYNC_MUTATION_UNAVAILABLE", status: 401, message: "Unauthorized" });
   });
 });

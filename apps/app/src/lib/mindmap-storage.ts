@@ -22,6 +22,11 @@ import {
   type WorkspaceRecord,
 } from "./db";
 
+export interface RestoreHandle {
+  undo(): Promise<void>;
+  commit(): Promise<void>;
+}
+
 export interface MindmapStorage {
   mode: "filesystem" | "database";
   workspace?: WorkspaceRecord;
@@ -36,9 +41,11 @@ export interface MindmapStorage {
   readRevision(filename: string, revisionId: string): Promise<string | null>;
   /**
    * Makes a version the note's current one, keeping the replaced one in the history. Folders only:
-   * a cloud note is restored like any other write, through the sync server.
+   * a cloud note is restored like any other write, through the sync server. The handle lets the
+   * caller take the restore back (`undo`: file and history as before, the version stays listed) or
+   * finish it (`commit`: the history limit applies); a store without one has no way back.
    */
-  restoreRevision(filename: string, revisionId: string): Promise<void>;
+  restoreRevision(filename: string, revisionId: string): Promise<RestoreHandle | void>;
 }
 
 function workspaceIdFromRequest(request: Request) {
@@ -100,7 +107,8 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
     history: (filename) => store.listBackups(filename),
     readRevision: (filename, revisionId) => store.readBackup(filename, revisionId),
     async restoreRevision(filename, revisionId) {
-      await store.restoreBackup(filename, revisionId);
+      const { undo, commit } = await store.beginRestore(filename, revisionId);
+      return { undo, commit };
     },
   };
 }

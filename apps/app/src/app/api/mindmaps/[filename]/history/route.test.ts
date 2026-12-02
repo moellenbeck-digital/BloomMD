@@ -16,6 +16,8 @@ let revisionMarkdown: string | null = "# Old\n";
 let syncWrites: Array<Record<string, unknown>> = [];
 let syncFailure: Error | null = null;
 let restored: Array<{ filename: string; revisionId: string }> = [];
+let restoreUndos = 0;
+let restoreCommits = 0;
 let restoreFailure: Error | null = null;
 let roomFailure: Error | null = null;
 let roomRestores: Array<Record<string, unknown>> = [];
@@ -47,6 +49,7 @@ mock.module("../../../../../lib/mindmap-storage", () => ({
     restoreRevision: async (filename: string, revisionId: string) => {
       if (restoreFailure) throw restoreFailure;
       restored.push({ filename, revisionId });
+      return { undo: async () => { restoreUndos += 1; }, commit: async () => { restoreCommits += 1; } };
     },
     list: async () => [],
     write: async (document: MindMapDocument) => document,
@@ -106,6 +109,8 @@ describe("note history route", () => {
     syncWrites = [];
     syncFailure = null;
     restored = [];
+    restoreUndos = 0;
+    restoreCommits = 0;
     restoreFailure = null;
     roomFailure = null;
     roomRestores = [];
@@ -221,14 +226,37 @@ describe("note history route", () => {
     expect(roomRestores).toEqual([{ roomId: "synced.md", filename: "synced.md", markdown: "# Alpha\n" }]);
   });
 
-  test("a sync server that refuses the restored version fails the restore, an unreachable one does not (#505)", async () => {
+  test("a local restore without an open room succeeds and stands (#562)", async () => {
     mode = "filesystem";
+    revisionMarkdown = "# Alpha\n";
+
+    const response = await POST(restoreRequest({ revisionId: "r-1" }), params);
+
+    expect(response.status).toBe(200);
+    expect(restored).toEqual([{ filename: "synced.md", revisionId: "r-1" }]);
+    expect(restoreUndos).toBe(0);
+    expect(restoreCommits).toBe(1);
+  });
+
+  test("a sync server that refuses the restored version fails the restore and takes it back, an unreachable one does not (#505, #562)", async () => {
+    mode = "filesystem";
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => { warnings.push(args); };
     roomFailure = new SyncMutationError("SYNC_MUTATION_UNAVAILABLE", 401, "Unauthorized");
     const refused = await POST(restoreRequest({ revisionId: "r-1" }), params);
     expect(refused.status).toBe(503);
-    // No half restore: the file goes back to the version the restore replaced (the newest history entry).
-    expect(restored).toEqual([{ filename: "synced.md", revisionId: "r-1" }, { filename: "synced.md", revisionId: String(revisions[0]!.id) }]);
-    restored = [];
+    // No half restore: file and history go back as they were. The rollback is no restore of its own,
+    // so the history gets no entry and the version the user picked stays listed.
+    expect(restored).toEqual([{ filename: "synced.md", revisionId: "r-1" }]);
+    expect(restoreUndos).toBe(1);
+    expect(restoreCommits).toBe(0);
+    // The log carries the sync server's code, status and text, nothing of the note.
+    expect(warnings.flat()).toEqual(expect.arrayContaining(["SYNC_MUTATION_UNAVAILABLE", "status=401", "Unauthorized"]));
+
+    // The same version restores on the next try.
+    roomFailure = null;
+    expect((await POST(restoreRequest({ revisionId: "r-1" }), params)).status).toBe(200);
+    expect(restoreCommits).toBe(1);
 
     roomFailure = new TypeError("fetch failed");
     expect((await POST(restoreRequest({ revisionId: "r-1" }), params)).status).toBe(200);

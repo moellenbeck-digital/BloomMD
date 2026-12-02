@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Versionshistorie (Ticket 562): Das Wiederherstellen einer älteren Fassung einer Datei im lokalen Ordner scheitert nicht mehr, wenn keine Sitzung für die Datei offen ist. Scheitert die Übernahme durch eine offene Sitzung, bleibt die Datei unverändert, der Verlauf bekommt keinen zusätzlichen Eintrag, und dieselbe Fassung lässt sich beim nächsten Versuch wiederherstellen.
+- Version history (ticket 562): Restoring an older version of a file in the local folder no longer fails when no session is open for the file. If an open session cannot take the restored version, the file stays unchanged, the history gets no extra entry, and the same version can be restored on the next try.
+
 ## [Web-App 0.7.0-develop.26, Marketing 0.7.0-develop.26, Sync 0.7.0-develop.26, Desktop 0.7.0-develop.26] - 2026-12-02
 - Keine Änderungen für Anwender: Testabdeckung der Verlaufswiederherstellung im Cloud-Verlauf (Ticket 562, DB-Test für die Verlaufsgrenze).
 - No user-facing changes: test coverage for restoring versions in the cloud history (ticket 562, DB test for the history boundary).

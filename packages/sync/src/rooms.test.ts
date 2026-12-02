@@ -12,7 +12,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import { handleSyncMessage, releaseAwarenessClients } from "./sync-handler";
 import { MSG_RECONCILE } from "./offline-merge";
-import { documentToYDoc, listConflictCopies, parseFile, serializeToMarkdown, serializeForTransport, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
+import { documentToYDoc, listConflictCopies, parseFile, serializeForTransport, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
 import { KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "@bloommd/core/knowledge";
 import {
   SyncDocumentVersionConflictError,

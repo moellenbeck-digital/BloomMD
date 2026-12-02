@@ -82,6 +82,13 @@ async function dispose(browser: Browser, client: Client) {
 
 async function renameNode(page: Page, from: string, to: string) {
   const node = nodeByLabel(page, from);
+  await expect(node).toBeVisible();
+  // On a freshly opened canvas the viewport is sometimes not fitted yet (empty canvas, node outside of it, #562):
+  // fit the view first, then wait until the node is really inside the viewport.
+  if (!(await node.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth; }))) {
+    await page.locator(".react-flow__controls-fitview").click();
+    await expect(node).toBeInViewport();
+  }
   await node.click();
   await node.press("r");
   const renameInput = page.getByTestId("node-rename-input");

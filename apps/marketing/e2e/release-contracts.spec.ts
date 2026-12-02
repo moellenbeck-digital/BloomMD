@@ -288,7 +288,7 @@ test.describe("marketing release contracts", () => {
     expect(await feed.text()).toContain("<rss version=\"2.0\">");
   });
 
-  test("keeps the landing page header usable without desktop overflow", async ({ page }) => {
+  test("keeps the landing page header usable without desktop overflow @t564", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.goto("/");
     await expect(page.getByRole("button", { name: "Navigation öffnen" })).toBeVisible();
@@ -485,7 +485,7 @@ test.describe("marketing documentation and registration", () => {
     expect(body).toContain("GitHub ist nur unser internes Triage-Ziel");
   });
 
-  test("serves the desktop download entry point and redirects common aliases", async ({ request, baseURL }) => {
+  test("serves the desktop download entry point and redirects common aliases @t564", async ({ request, baseURL }) => {
     const response = await request.get("/download");
     expect(response.ok()).toBe(true);
     const body = (await response.text()).replace(/<!-- -->/g, "").replace(/\s+/g, " ");

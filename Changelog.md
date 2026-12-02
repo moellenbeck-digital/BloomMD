@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Sync (Ticket 562): Ein Raum konnte dauerhaft nicht mehr gespeichert werden, wenn ein Gerät sein Dokument ohne Speicherstand neu aufgebaut und beim Abgleich die Speicherversion des Raums überschrieben hatte (Fehler „Cloud document version is missing“, ohne Erholung). Der Sync-Server nutzt jetzt immer seine eigene Version und behält den Speicherstand; Persistenzfehler stehen mit Klasse, Code und bereinigtem Text im Log.
+- Sync (ticket 562): A room could stay unsavable for good when a device had rebuilt its document without storage state and overwritten the room's storage version during the sync ("Cloud document version is missing", no recovery). The sync server now always uses its own version and keeps the storage state; persistence errors are logged with class, code and a sanitized message.
+
 ## [Web-App 0.7.0-develop.24, Marketing 0.7.0-develop.24, Sync 0.7.0-develop.24, Desktop 0.7.0-develop.24] - 2026-12-02
 
 - Keine Änderungen für Anwender: E2E-Tests an das heutige Produkt angepasst, Testsystem-Kontext und Test-Tags für Ticket 564 (Nachtrag).

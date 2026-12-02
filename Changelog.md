@@ -2,6 +2,10 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.26, Marketing 0.7.0-develop.26, Sync 0.7.0-develop.26, Desktop 0.7.0-develop.26] - 2026-12-02
+- Keine Änderungen für Anwender: Testabdeckung der Verlaufswiederherstellung im Cloud-Verlauf (Ticket 562, DB-Test für die Verlaufsgrenze).
+- No user-facing changes: test coverage for restoring versions in the cloud history (ticket 562, DB test for the history boundary).
+
 ## [Web-App 0.7.0-develop.25, Marketing 0.7.0-develop.25, Sync 0.7.0-develop.25, Desktop 0.7.0-develop.25] - 2026-12-02
 
 - Sync (Ticket 562): Ein Raum konnte dauerhaft nicht mehr gespeichert werden, wenn ein Gerät sein Dokument ohne Speicherstand neu aufgebaut und beim Abgleich die Speicherversion des Raums überschrieben hatte (Fehler „Cloud document version is missing“, ohne Erholung). Der Sync-Server nutzt jetzt immer seine eigene Version und behält den Speicherstand; Persistenzfehler stehen mit Klasse, Code und bereinigtem Text im Log.

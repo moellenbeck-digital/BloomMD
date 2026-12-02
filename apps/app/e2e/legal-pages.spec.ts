@@ -150,7 +150,7 @@ test.describe("Rechtsseiten @t199", () => {
     }
   });
 
-  test("K6: /datenschutz „Hinweis-E-Mails zum Testzeitraum“ nennt 15/23 Tage, Zweck, Rechtsgrundlage und die Termine der Bestandskonten, auf beiden Hosts gleich @t199", async ({ page }) => {
+  test("K6: /datenschutz „Hinweis-E-Mails zum Testzeitraum“ nennt 15/23 Tage, Zweck, Rechtsgrundlage und die Termine der Bestandskonten, auf beiden Hosts gleich @t199 @t564", async ({ page }) => {
     const heading = { de: "Hinweis-E-Mails zum Testzeitraum", en: "Reminder emails during the trial period" } as const;
     const expected = {
       de: [/nach 15 Tagen/, /nach 23 Tagen/, /Zweck:/, /Rechtsgrundlage: Art\. 6 Abs\. 1 lit\. b DSGVO/, /14\.01\.2027/, /30\.12\.2026/, /07\.01\.2027/],

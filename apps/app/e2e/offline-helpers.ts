@@ -387,13 +387,19 @@ export async function waitForEmptyRoom(run: Run) {
 /**
  * Restores every stored version of the file one after the other (version history API) and returns the
  * node titles each of them yields. Needs the room to be empty, so the clients are closed first.
+ *
+ * The list is read once. In the cloud it is walked from the oldest to the newest entry (#562): a restore
+ * is a save, it stores the version it replaces and, with a full history (`NOTE_HISTORY_LIMIT`, 20), pushes
+ * the oldest entry out. Newest first, the entries at the end of the list would be gone before their turn
+ * (404 "Version not found."); oldest first, a restore only ever removes the entry that was just restored.
+ * A folder keeps its order (newest first): the spec relies on which state the last restore replaced.
  */
 export async function restoreAllVersions(run: Run, filename: string): Promise<string[][]> {
-  const { revisions, canRestore } = await readHistory(run, filename);
+  const { revisions, canRestore, source } = await readHistory(run, filename);
   expect(canRestore).toBe(true);
   expect(revisions.length).toBeGreaterThanOrEqual(2);
   const results: string[][] = [];
-  for (const revision of revisions) results.push(await restoreVersion(run, filename, revision.id));
+  for (const revision of source === "cloud" ? [...revisions].reverse() : revisions) results.push(await restoreVersion(run, filename, revision.id));
   return results;
 }
 

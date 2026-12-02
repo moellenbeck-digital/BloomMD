@@ -2,6 +2,35 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.26, Marketing 0.7.0-develop.26, Sync 0.7.0-develop.26, Desktop 0.7.0-develop.26] - 2026-12-02
+- Keine Änderungen für Anwender: Testabdeckung der Verlaufswiederherstellung im Cloud-Verlauf (Ticket 562, DB-Test für die Verlaufsgrenze).
+- No user-facing changes: test coverage for restoring versions in the cloud history (ticket 562, DB test for the history boundary).
+
+## [Web-App 0.7.0-develop.25, Marketing 0.7.0-develop.25, Sync 0.7.0-develop.25, Desktop 0.7.0-develop.25] - 2026-12-02
+
+- Sync (Ticket 562): Ein Raum konnte dauerhaft nicht mehr gespeichert werden, wenn ein Gerät sein Dokument ohne Speicherstand neu aufgebaut und beim Abgleich die Speicherversion des Raums überschrieben hatte (Fehler „Cloud document version is missing“, ohne Erholung). Der Sync-Server nutzt jetzt immer seine eigene Version und behält den Speicherstand; Persistenzfehler stehen mit Klasse, Code und bereinigtem Text im Log.
+- Sync (ticket 562): A room could stay unsavable for good when a device had rebuilt its document without storage state and overwritten the room's storage version during the sync ("Cloud document version is missing", no recovery). The sync server now always uses its own version and keeps the storage state; persistence errors are logged with class, code and a sanitized message.
+
+## [Web-App 0.7.0-develop.24, Marketing 0.7.0-develop.24, Sync 0.7.0-develop.24, Desktop 0.7.0-develop.24] - 2026-12-02
+
+- Keine Änderungen für Anwender: E2E-Tests an das heutige Produkt angepasst, Testsystem-Kontext und Test-Tags für Ticket 564 (Nachtrag).
+- No user-facing changes: E2E tests adapted to the current product, test system context and test tags for ticket 564 (follow-up).
+
+## [Web-App 0.7.0-develop.23, Marketing 0.7.0-develop.23, Sync 0.7.0-develop.23, Desktop 0.7.0-develop.23] - 2026-12-02
+
+- Keine Änderungen für Anwender: E2E-Tests an das heutige Produkt angepasst (Ticket 564).
+- No user-facing changes: E2E tests adapted to the current product (ticket 564).
+
+## [Web-App 0.7.0-develop.22, Marketing 0.7.0-develop.22, Sync 0.7.0-develop.22, Desktop 0.7.0-develop.22] - 2026-12-02
+
+- Keine Änderungen für Anwender: Abhängigkeiten aktualisiert, Sicherheitshinweise aus `bun audit` behoben (Ticket 571).
+- No user-facing changes: dependencies updated, security advisories from `bun audit` fixed (ticket 571).
+
+## [Web-App 0.7.0-develop.21, Marketing 0.7.0-develop.21, Sync 0.7.0-develop.21, Desktop 0.7.0-develop.21] - 2026-12-01
+
+- Keine Änderungen für Anwender: E2E-Tests an das heutige Produkt angepasst (Ticket 564).
+- No user-facing changes: E2E tests updated to match the current product (ticket 564).
+
 ## [Web-App 0.7.0-develop.20, Marketing 0.7.0-develop.20, Sync 0.7.0-develop.20, Desktop 0.7.0-develop.20] - 2026-12-01
 
 - Desktop (Ticket 552): Beim Beenden (Cmd+Q, Menü) und beim Schließen per Menü „Fenster schließen“ oder Cmd+W speichert BloomMD ausstehende Änderungen zuerst und schließt erst danach; ohne offene Änderungen ohne Dialog. Schlägt das Speichern fehl, bleibt das Fenster offen und ein Dialog nennt den Fehler: „Abbrechen“ (Änderungen bleiben, „Nicht gespeichert“ steht) oder „Ohne Speichern schließen/beenden“. Bekannte Lücke: Der Schließknopf in der Titelleiste lässt sich nicht abfangen; dafür speichert BloomMD früh, sobald der Mauszeiger die Ansicht verlässt oder das Fenster den Fokus verliert.

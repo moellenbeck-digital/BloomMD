@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { createSyncTelemetry } from "./observability";
+import { createSyncTelemetry, sanitizeErrorMessage } from "./observability";
 
 describe("sync observability", () => {
-  test("redacts room identifiers and error messages from structured events", () => {
+  test("redacts room identifiers and secrets from structured events, but keeps a sanitized message (#562)", () => {
     const lines: string[] = [];
     const telemetry = createSyncTelemetry({
       contextKey: "test-only-context-key",
@@ -31,7 +31,34 @@ describe("sync observability", () => {
       room: expect.stringMatching(/^[a-f0-9]{16}$/),
       correlationId: "a-random-correlation-id",
       errorClass: "Error",
+      errorMessage: "token=<redacted> and <redacted>",
     });
+  });
+
+  test("logs a short code and the wording of a failure without values, paths, snippets or credentials (#562)", () => {
+    const error = Object.assign(
+      new Error("ENOENT: no such file or directory, open '/data/Private Notes/medical-plan.md' via postgres://bloom:s3cret@db.internal:5432/bloom\n  1 | # Mein Tagebuch"),
+      { code: "ENOENT" },
+    );
+    const message = sanitizeErrorMessage(error) ?? "";
+
+    expect(message).toBe("ENOENT: no such file or directory, open <value> via <url>");
+    expect(message).not.toContain("Private Notes");
+    expect(message).not.toContain("s3cret");
+    expect(message).not.toContain("Tagebuch");
+
+    const lines: string[] = [];
+    createSyncTelemetry({ write: (line) => lines.push(line) }).event({ operation: "persistence", outcome: "error", error });
+    expect(JSON.parse(lines[0] ?? "{}")).toMatchObject({ errorClass: "Error", errorCode: "ENOENT", errorMessage: message });
+  });
+
+  test("masks opaque long values, quoted values and database detail, and cuts the message (#562)", () => {
+    expect(sanitizeErrorMessage(new Error('duplicate key value violates unique constraint "bloom_documents_pkey"'))).toBe("duplicate key value violates unique constraint <value>");
+    expect(sanitizeErrorMessage(new Error("Key (filename)=(geheim.md) already exists."))).toBe("Key (filename)=(<value>) already exists.");
+    expect(sanitizeErrorMessage(new Error("bad id 3c51fc287ea4530f3c51fc287ea4530f"))).toBe("bad id <redacted>");
+    expect(sanitizeErrorMessage(new Error("x ".repeat(200)))?.length).toBe(160);
+    expect(sanitizeErrorMessage(new Error(""))).toBeUndefined();
+    expect(sanitizeErrorMessage("not an error")).toBeUndefined();
   });
 
   test("exports global counters, gauges, and duration summaries without labels", () => {

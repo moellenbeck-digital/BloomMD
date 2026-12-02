@@ -2,6 +2,11 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.24, Marketing 0.7.0-develop.24, Sync 0.7.0-develop.24, Desktop 0.7.0-develop.24] - 2026-12-02
+
+- Keine Änderungen für Anwender: E2E-Tests an das heutige Produkt angepasst, Testsystem-Kontext und Test-Tags für Ticket 564 (Nachtrag).
+- No user-facing changes: E2E tests adapted to the current product, test system context and test tags for ticket 564 (follow-up).
+
 ## [Web-App 0.7.0-develop.23, Marketing 0.7.0-develop.23, Sync 0.7.0-develop.23, Desktop 0.7.0-develop.23] - 2026-12-02
 
 - Keine Änderungen für Anwender: E2E-Tests an das heutige Produkt angepasst (Ticket 564).

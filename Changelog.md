@@ -2,6 +2,11 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.21, Marketing 0.7.0-develop.21, Sync 0.7.0-develop.21, Desktop 0.7.0-develop.21] - 2026-12-01
+
+- Keine Änderungen für Anwender: E2E-Tests an das heutige Produkt angepasst (Ticket 564).
+- No user-facing changes: E2E tests updated to match the current product (ticket 564).
+
 ## [Web-App 0.7.0-develop.20, Marketing 0.7.0-develop.20, Sync 0.7.0-develop.20, Desktop 0.7.0-develop.20] - 2026-12-01
 
 - Desktop (Ticket 552): Beim Beenden (Cmd+Q, Menü) und beim Schließen per Menü „Fenster schließen“ oder Cmd+W speichert BloomMD ausstehende Änderungen zuerst und schließt erst danach; ohne offene Änderungen ohne Dialog. Schlägt das Speichern fehl, bleibt das Fenster offen und ein Dialog nennt den Fehler: „Abbrechen“ (Änderungen bleiben, „Nicht gespeichert“ steht) oder „Ohne Speichern schließen/beenden“. Bekannte Lücke: Der Schließknopf in der Titelleiste lässt sich nicht abfangen; dafür speichert BloomMD früh, sobald der Mauszeiger die Ansicht verlässt oder das Fenster den Fokus verliert.

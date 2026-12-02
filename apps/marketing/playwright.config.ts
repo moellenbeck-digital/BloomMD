@@ -36,7 +36,8 @@ export default defineConfig({
     baseURL,
     trace: "on-first-retry",
     screenshot: "only-on-failure",
-    launchOptions: { args: insecureOriginArgs },
+    // The old headless shell ignores the flag; the full Chromium (new headless mode) honours it.
+    ...(insecureOriginArgs.length > 0 ? { channel: "chromium" as const, launchOptions: { args: insecureOriginArgs } } : {}),
   },
   webServer: [
     {

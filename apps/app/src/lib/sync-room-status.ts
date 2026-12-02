@@ -164,6 +164,10 @@ export async function restoreRoomThroughSyncServer(
   const syncUrl = internalSyncUrl(env);
   const credential = env.BLOOMMD_SYNC_SECRET || env.SYNC_INTERNAL_KEY;
   if (!syncUrl || !credential) return null;
+  // No open room holds a state that could overwrite the restored file: there is nothing to tell the
+  // sync server, and what it would answer must not decide whether the restore worked (#562). Any
+  // answer but a clear "no room" goes on to the restore call below.
+  if (await isRoomClosed(syncUrl, roomId, credential, fetcher)) return { replaced: false, clients: 0 };
   const url = new URL(buildSyncMutationUrl(syncUrl, `/internal/rooms/${encodeURIComponent(roomId)}/restore`));
   const response = await fetcher(url.toString(), {
     method: "POST",
@@ -180,6 +184,21 @@ export async function restoreRoomThroughSyncServer(
     throw new SyncMutationError(payload?.code ?? "SYNC_MUTATION_UNAVAILABLE", response.status, payload?.error ?? `Sync restore failed with ${response.status}.`);
   }
   return response.json() as Promise<{ replaced: boolean; clients: number }>;
+}
+
+async function isRoomClosed(syncUrl: string, roomId: string, credential: string, fetcher: FetchLike) {
+  try {
+    const response = await fetcher(buildSyncRoomStatusUrl(syncUrl, roomId), {
+      cache: "no-store",
+      headers: { Authorization: `Bearer ${credential}` },
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!response.ok) return false;
+    const status = await response.json().catch(() => null) as { active?: unknown } | null;
+    return status?.active === false;
+  } catch {
+    return false;
+  }
 }
 
 export async function writeThroughSyncServer(

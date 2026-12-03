@@ -112,7 +112,7 @@ test("does not flag safe external media as a missing local file", async () => {
 describe("Wiki proposals", () => {
   test("requires approval and applies atomically with audit output", async () => {
     const root = await makeBundle();
-    const initial = `---\ntype: concept\nid: launch\n---\n# Launch\n\nInitial plan.\n`;
+    const initial = `---\ntype: concept\nid: launch\nsources:\n  - id: docs:launch\n---\n# Launch\n\nInitial plan.\n`;
     await writeFile(join(root, "concepts/launch.md"), initial, "utf8");
     await regenerateWikiIndex(root);
 
@@ -135,7 +135,7 @@ describe("Wiki proposals", () => {
 
   test("rejects optimistic-concurrency conflicts", async () => {
     const root = await makeBundle();
-    const initial = `---\ntype: concept\nid: conflict\n---\n# Conflict\n`;
+    const initial = `---\ntype: concept\nid: conflict\nsources:\n  - id: docs:conflict\n---\n# Conflict\n`;
     await writeFile(join(root, "concepts/conflict.md"), initial, "utf8");
     const proposal = await createWikiProposal(root, [{ path: "concepts/conflict.md", content: initial + "Proposed.\n", reason: "test" }]);
     await writeFile(join(root, "concepts/conflict.md"), initial + "Changed outside proposal.\n", "utf8");
@@ -328,6 +328,8 @@ describe("Citations from the frontmatter field `source` (#433)", () => {
 
 describe("verified is bound to the reviewed text (#532)", () => {
   const OLD_ENTRY = `verified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n`;
+  // A proposed page has to cite a source (#533); the pages in the bundle under test stay as they are.
+  const cited = (raw: string) => raw.replace("id: delta\n", "id: delta\nsources:\n  - id: docs:delta\n");
   const page = (frontmatter: string, body = "# Delta\n\nThe limit is 10.\n") => `---\ntype: concept\nid: delta\n${frontmatter}---\n${body}`;
   const bundleWith = async (raw: string) => {
     const root = await makeBundle();
@@ -391,7 +393,7 @@ describe("verified is bound to the reviewed text (#532)", () => {
     expect(await lintWikiBundle(root)).toEqual([]);
 
     const current = await readFile(join(root, "delta.md"), "utf8");
-    const proposal = await createWikiProposal(root, [{ path: "delta.md", content: current.replace("The limit is 10.", "The limit is 9999."), reason: "change limit" }]);
+    const proposal = await createWikiProposal(root, [{ path: "delta.md", content: cited(current.replace("The limit is 10.", "The limit is 9999.")), reason: "change limit" }]);
     const proposed = proposal.changes[0]!;
     // `updated` is part of the approved bytes, so the hash still matches and apply writes them unchanged.
     expect(proposed.content).toMatch(/^updated: "\d{4}-\d{2}-\d{2}T/m);
@@ -415,21 +417,21 @@ describe("verified is bound to the reviewed text (#532)", () => {
   test("propose leaves a page alone that has no verification or whose text does not change", async () => {
     const plain = page("");
     const root = await bundleWith(plain);
-    const [change] = (await createWikiProposal(root, [{ path: "delta.md", content: plain.replace("limit is 10", "limit is 11"), reason: "x" }])).changes;
+    const [change] = (await createWikiProposal(root, [{ path: "delta.md", content: cited(plain.replace("limit is 10", "limit is 11")), reason: "x" }])).changes;
     expect(change!.content).not.toContain("updated:");
 
     const verifiedRoot = await bundleWith(page(OLD_ENTRY));
     const raw = await readFile(join(verifiedRoot, "delta.md"), "utf8");
-    const [same] = (await createWikiProposal(verifiedRoot, [{ path: "delta.md", content: raw.replace("stale", "stale"), reason: "x" }])).changes;
-    expect(same!.content).toBe(raw);
-    const [tagOnly] = (await createWikiProposal(verifiedRoot, [{ path: "delta.md", content: raw.replace("id: delta", "id: delta\ntags: [a]"), reason: "x" }])).changes;
+    const [same] = (await createWikiProposal(verifiedRoot, [{ path: "delta.md", content: cited(raw.replace("stale", "stale")), reason: "x" }])).changes;
+    expect(same!.content).toBe(cited(raw));
+    const [tagOnly] = (await createWikiProposal(verifiedRoot, [{ path: "delta.md", content: cited(raw.replace("id: delta", "id: delta\ntags: [a]")), reason: "x" }])).changes;
     expect(tagOnly!.content).not.toContain("updated:");
   });
 
   test("propose replaces an existing `updated` in place", async () => {
     const root = await bundleWith(page(`${OLD_ENTRY}updated: "2026-01-02T00:00:00Z"\nscope: keep\n`));
     const raw = await readFile(join(root, "delta.md"), "utf8");
-    const [change] = (await createWikiProposal(root, [{ path: "delta.md", content: raw.replace("limit is 10", "limit is 11"), reason: "x" }])).changes;
+    const [change] = (await createWikiProposal(root, [{ path: "delta.md", content: cited(raw.replace("limit is 10", "limit is 11")), reason: "x" }])).changes;
     const frontmatter = parseWikiPage("delta.md", change!.content).frontmatter;
     expect(frontmatter.scope).toBe("keep");
     expect(String(frontmatter.updated) > "2026-12-01").toBe(true);
@@ -451,7 +453,7 @@ describe("verified is bound to the reviewed text (#532)", () => {
 describe("index.md is only partly owned by BloomMD (#530)", () => {
   const START = "<!-- bloommd:index:start -->";
   const END = "<!-- bloommd:index:end -->";
-  const page = (id: string, title: string) => `---\ntype: concept\nid: ${id}\ntitle: ${title}\n---\n# ${title}\n\nBody.\n`;
+  const page = (id: string, title: string) => `---\ntype: concept\nid: ${id}\ntitle: ${title}\nsources:\n  - id: docs:${id}\n---\n# ${title}\n\nBody.\n`;
   const bareBundle = async (index: string | null) => {
     const root = await mkdtemp(join(tmpdir(), "bloommd-t530-"));
     roots.push(root);
@@ -599,7 +601,7 @@ describe("index.md is only partly owned by BloomMD (#530)", () => {
 });
 
 describe("Wiki reviewers list (#531)", () => {
-  const initial = `---\ntype: concept\nid: launch\n---\n# Launch\n\nInitial plan.\n`;
+  const initial = `---\ntype: concept\nid: launch\nsources:\n  - id: docs:launch\n---\n# Launch\n\nInitial plan.\n`;
 
   async function bundleWithPage(reviewers: string | null): Promise<string> {
     const root = await makeBundle();
@@ -685,5 +687,75 @@ describe("Wiki reviewers list (#531)", () => {
   test("a bundle with a reviewers list still lints clean", async () => {
     const root = await bundleWithPage("[ada]");
     expect(await lintWikiBundle(root)).toEqual([]);
+  });
+});
+
+describe("Source rule for proposals (#533)", () => {
+  const cited = "---\ntype: concept\nid: epsilon\nsources:\n  - id: docs:epsilon\n    resource: docs/epsilon.md\n---\n# Epsilon\n\nBody.\n";
+  const uncited = "---\ntype: concept\nid: epsilon\n---\n# Epsilon\n\nBody.\n";
+  const learning = "---\ntype: learning\ntitle: Epsilon\nsource: \"BloomMD, Ticket #533\"\n---\n# Epsilon\n\nBody.\n";
+
+  /** What a hand-made or forged proposal file looks like: valid hashes, no check by `createWikiProposal`. */
+  const forged = (content: string, sourceIds?: string[]) => ({
+    version: 1 as const,
+    id: "11111111-1111-4111-8111-111111111111",
+    createdAt: "2026-12-03T10:00:00.000Z",
+    changes: [{ path: "epsilon.md", content, reason: "r", ...(sourceIds ? { sourceIds } : {}), beforeHash: null, afterHash: hashWikiContent(content) }],
+  });
+
+  test("propose refuses a page without a source, names the path and returns no proposal", async () => {
+    const root = await makeBundle();
+    await expect(createWikiProposal(root, [{ path: "epsilon.md", content: uncited, reason: "r" }])).rejects.toThrow("No source cited for epsilon.md");
+    // Every page of the proposal is checked, and all findings come back at once.
+    const error = await createWikiProposal(root, [
+      { path: "epsilon.md", content: uncited, reason: "r" },
+      { path: "concepts/zeta.md", content: uncited, reason: "r" },
+    ]).catch((caught: Error) => caught);
+    expect((error as Error).message).toContain("epsilon.md");
+    expect((error as Error).message).toContain("concepts/zeta.md");
+  });
+
+  test("propose accepts a page with `sources:` and runs through propose, approve and apply", async () => {
+    const root = await makeBundle();
+    const proposal = await createWikiProposal(root, [{ path: "epsilon.md", content: cited, reason: "r" }]);
+    await applyWikiProposal(root, approveWikiProposal(proposal, "Martin"));
+    expect(await readFile(join(root, "epsilon.md"), "utf8")).toBe(cited);
+  });
+
+  test("a learning with `source:` counts as cited", async () => {
+    const root = await makeBundle();
+    const proposal = await createWikiProposal(root, [{ path: "epsilon.md", content: learning, reason: "r", sourceIds: ["BloomMD, Ticket #533"] }]);
+    await applyWikiProposal(root, approveWikiProposal(proposal, "Martin"));
+    expect(await readFile(join(root, "epsilon.md"), "utf8")).toBe(learning);
+  });
+
+  test("a sourceId is matched against `id` or `resource` of the page; an unknown one is an error with the path", async () => {
+    const root = await makeBundle();
+    await createWikiProposal(root, [{ path: "epsilon.md", content: cited, reason: "r", sourceIds: ["docs:epsilon", "docs/epsilon.md"] }]);
+    await expect(createWikiProposal(root, [{ path: "epsilon.md", content: cited, reason: "r", sourceIds: ["docs:epsilon", "x"] }]))
+      .rejects.toThrow('Unknown source id "x" cited for epsilon.md');
+    await expect(createWikiProposal(root, [{ path: "epsilon.md", content: learning, reason: "r", sourceIds: ["other"] }]))
+      .rejects.toThrow('Unknown source id "other" cited for epsilon.md');
+  });
+
+  test("apply refuses an approved proposal without a source, names the path and writes nothing", async () => {
+    const root = await makeBundle();
+    const logBefore = await readFile(join(root, "log.md"), "utf8");
+    const proposal = approveWikiProposal(forged(uncited), "Martin");
+    await expect(applyWikiProposal(root, proposal)).rejects.toThrow("No source cited for epsilon.md");
+    await expect(readFile(join(root, "epsilon.md"), "utf8")).rejects.toThrow();
+    expect(await readFile(join(root, "log.md"), "utf8")).toBe(logBefore);
+  });
+
+  test("apply refuses a sourceId that matches no source of the page and writes nothing", async () => {
+    const root = await makeBundle();
+    await expect(applyWikiProposal(root, approveWikiProposal(forged(cited, ["nope"]), "Martin"))).rejects.toThrow('Unknown source id "nope" cited for epsilon.md');
+    await expect(readFile(join(root, "epsilon.md"), "utf8")).rejects.toThrow();
+  });
+
+  test("apply accepts forged-format proposals that carry sources, a learning `source:` and no sourceIds", async () => {
+    const root = await makeBundle();
+    await applyWikiProposal(root, approveWikiProposal(forged(learning), "Martin"));
+    expect(await readFile(join(root, "epsilon.md"), "utf8")).toBe(learning);
   });
 });

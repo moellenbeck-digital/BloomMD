@@ -28,7 +28,7 @@ export const WIKI_AGENT_TOOLS = [
   },
   {
     name: "knowledge_wiki_propose",
-    description: "Create a reviewable Wiki proposal. This does not modify the bundle.",
+    description: "Create a reviewable Wiki proposal. This does not modify the bundle. Every changed or new page must cite at least one source in its own content: `sources:` in the frontmatter or, for learnings, `source:`. Without one the proposal is refused with the page path. `sourceIds` per change are optional; if given, each id must match an `id` or `resource` of a source on that page, otherwise it is an error.",
     inputSchema: { type: "object", required: ["changes"], properties: { changes: { type: "array" } } },
   },
   {
@@ -38,7 +38,7 @@ export const WIKI_AGENT_TOOLS = [
   },
   {
     name: "knowledge_wiki_apply",
-    description: "Apply an already approved proposal after deterministic hash validation.",
+    description: "Apply an already approved proposal after deterministic hash validation. The same source rule as for propose applies again: every page needs a source (`sources:` or, for learnings, `source:`) and every `sourceIds` entry must match one; otherwise nothing is written.",
     inputSchema: { type: "object", required: ["proposal"], properties: { proposal: { type: "object" } } },
   },
 ] as const;

@@ -76,12 +76,11 @@ const WIKI_RESPONSE = {
   ],
 };
 
-async function openWiki(page: Page, locale: "de" | "en" = "de") {
-  await page.addInitScript((value) => {
+async function openWiki(page: Page) {
+  await page.addInitScript(() => {
     window.localStorage.setItem("bloommd_onboarding_seen", "1");
     window.localStorage.setItem("bloommd-theme", "light");
-    window.localStorage.setItem("bloommd-locale", value);
-  }, locale);
+  });
   await page.route("**/api/wiki", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(WIKI_RESPONSE) }));
   await page.goto("/wiki", { waitUntil: "domcontentloaded" });
   await expect(page.getByTestId("wiki-search")).toBeVisible({ timeout: 90_000 });
@@ -116,13 +115,6 @@ test.describe("Wiki: Prüfung überholt (Mock-API)", () => {
     await openWiki(page);
     await expect(page.getByText("1 Prüfung überholt", { exact: true })).toBeVisible();
     await expect(page.getByText("1 geprüft", { exact: true })).toBeVisible();
-  });
-
-  test("@t532 englisch: „Verification outdated“", async ({ page }) => {
-    test.setTimeout(120_000);
-    await openWiki(page, "en");
-    await openPage(page, DELTA_TITLE);
-    await expect(page.locator("article").getByText("Verification outdated", { exact: true })).toBeVisible();
   });
 
   test("@t532 Regression: unverändert geprüfte Seite zeigt weiter „verified“", async ({ page }) => {

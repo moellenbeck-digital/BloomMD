@@ -443,3 +443,153 @@ describe("verified is bound to the reviewed text (#532)", () => {
     expect((await lintWikiBundle(root)).map((issue) => issue.code)).toEqual(["outdated-verification"]);
   });
 });
+
+describe("index.md is only partly owned by BloomMD (#530)", () => {
+  const START = "<!-- bloommd:index:start -->";
+  const END = "<!-- bloommd:index:end -->";
+  const page = (id: string, title: string) => `---\ntype: concept\nid: ${id}\ntitle: ${title}\n---\n# ${title}\n\nBody.\n`;
+  const bareBundle = async (index: string | null) => {
+    const root = await mkdtemp(join(tmpdir(), "bloommd-t530-"));
+    roots.push(root);
+    await mkdir(join(root, "concepts"), { recursive: true });
+    await writeFile(join(root, "log.md"), "---\ntype: log\n---\n# Wiki log\n", "utf8");
+    if (index !== null) await writeFile(join(root, "index.md"), index, "utf8");
+    return root;
+  };
+  const read = (root: string) => readFile(join(root, "index.md"), "utf8");
+  const withoutUpdated = (text: string) => text.replace(/^updated: .*\n/m, "");
+
+  test("creates index.md with frontmatter, heading and block when it is missing", async () => {
+    const root = await bareBundle(null);
+    await writeFile(join(root, "concepts/a.md"), page("a", "Alpha"), "utf8");
+    await regenerateWikiIndex(root);
+    const text = await read(root);
+    expect(text).toMatch(/^---\ntype: index\ntitle: BloomMD Wiki\nokf_version: '0\.2'\nupdated: .+\n---\n# BloomMD Wiki\n\n/);
+    expect(text).toContain(`${START}\n- [Alpha](./concepts/a.md)\n${END}\n`);
+    expect(await lintWikiBundle(root)).toEqual([]);
+  });
+
+  test("init writes the block with the empty-list placeholder", async () => {
+    const root = await makeBundle();
+    expect(await read(root)).toContain(`# Test Wiki\n\n${START}\n<!-- No Wiki pages yet. -->\n${END}\n`);
+  });
+
+  test("keeps hand-written text and foreign blocks, lists pages inside the block", async () => {
+    const foreign = "<!-- other-tool:start -->\nforeign list\n<!-- other-tool:end -->";
+    const index = `---\ntype: index\ntitle: Mine\nowner: x\nokf_version: '0.2'\nupdated: 2020-01-01T00:00:00.000Z\n---\n# Mine\n\nHand-written intro.\n\n${START}\nold\n${END}\n\n${foreign}\n\nTail text.\n`;
+    const root = await bareBundle(index);
+    await writeFile(join(root, "concepts/a.md"), page("a", "Alpha"), "utf8");
+    await regenerateWikiIndex(root);
+    const first = await read(root);
+    expect(first).toContain("Hand-written intro.\n\n");
+    expect(first).toContain(`${foreign}\n\nTail text.\n`);
+    expect(first).toContain(`${START}\n- [Alpha](./concepts/a.md)\n${END}`);
+    expect(first).not.toContain("\nold\n");
+    expect(first).toContain("owner: x");
+    expect(first).not.toContain("2020-01-01");
+
+    // A new page changes only the block content and `updated`.
+    await writeFile(join(root, "concepts/b.md"), page("b", "Beta"), "utf8");
+    await regenerateWikiIndex(root);
+    const second = await read(root);
+    expect(withoutUpdated(second)).toBe(withoutUpdated(first).replace(`- [Alpha](./concepts/a.md)\n`, `- [Alpha](./concepts/a.md)\n- [Beta](./concepts/b.md)\n`));
+  });
+
+  test("a second run without changes yields the same file apart from `updated`, and never doubles the block", async () => {
+    const root = await bareBundle(`# Handbook\n\nIntro.\n`);
+    await writeFile(join(root, "concepts/a.md"), page("a", "Alpha"), "utf8");
+    await regenerateWikiIndex(root);
+    const first = await read(root);
+    await regenerateWikiIndex(root);
+    const second = await read(root);
+    expect(withoutUpdated(second)).toBe(withoutUpdated(first));
+    expect(second.split(START)).toHaveLength(2);
+    expect(second.split(END)).toHaveLength(2);
+  });
+
+  test("appends the block after existing content with one blank line and leaves old lists alone", async () => {
+    for (const [tail, expectedGap] of [["Last line", "\n\n"], ["Last line\n", "\n"], ["Last line\n\n", ""], ["Last line\n\n\n", ""]] as const) {
+      const body = `# Handbook\n\n- [Old](./concepts/old.md)\n${tail}`;
+      const root = await bareBundle(body);
+      await regenerateWikiIndex(root);
+      const text = await read(root);
+      expect(text.endsWith(`${body}${expectedGap}${START}\n<!-- No Wiki pages yet. -->\n${END}\n`)).toBe(true);
+    }
+  });
+
+  test("title: frontmatter, then first `# ` heading, then default; never the file name", async () => {
+    const handbook = await bareBundle(`# Team handbook\n\nIntro.\n`);
+    await regenerateWikiIndex(handbook);
+    const text = await read(handbook);
+    expect(text).toContain("title: Team handbook\n");
+    expect(text).toContain("---\n# Team handbook\n\nIntro.\n");
+    expect(text.match(/^# /gm)).toHaveLength(1);
+
+    const fenced = await bareBundle("```\n# not a heading\n```\n\n# Real\n");
+    await regenerateWikiIndex(fenced);
+    expect(await read(fenced)).toContain("title: Real\n");
+
+    const none = await bareBundle("Just text.\n");
+    await regenerateWikiIndex(none);
+    const noneText = await read(none);
+    expect(noneText).toContain("title: BloomMD Wiki\n");
+    expect(noneText).not.toContain("title: index");
+    expect(noneText).not.toMatch(/^# /m);
+
+    const own = await bareBundle("---\ntitle: Frontmatter wins\n---\n# Heading stays\n");
+    await regenerateWikiIndex(own);
+    const ownText = await read(own);
+    expect(ownText).toContain("title: Frontmatter wins\n");
+    expect(ownText).toContain("# Heading stays\n");
+  });
+
+  test("keeps foreign frontmatter fields with their values and order, only adds what is missing", async () => {
+    const root = await bareBundle(`---\nowner: x\ntags:\n  - a\n  - b\ntype: hub\nupdated: 2020-01-01T00:00:00.000Z\n---\n# T\n`);
+    await regenerateWikiIndex(root);
+    const text = await read(root);
+    const frontmatter = text.slice(4, text.indexOf("\n---\n", 4));
+    const keys = frontmatter.split("\n").filter((line) => /^\w/.test(line)).map((line) => line.split(":")[0]);
+    expect(keys).toEqual(["owner", "tags", "type", "updated", "title", "okf_version"]);
+    expect(frontmatter).toContain("type: hub");
+    expect(frontmatter).toContain("  - a\n  - b");
+    expect(frontmatter).not.toContain("2020-01-01");
+  });
+
+  test("keeps CRLF line endings", async () => {
+    const root = await bareBundle("# T\r\n\r\nText\r\n");
+    await regenerateWikiIndex(root);
+    const text = await read(root);
+    expect(text).toContain(`Text\r\n\r\n${START}\r\n<!-- No Wiki pages yet. -->\r\n${END}\r\n`);
+    expect(text.slice(text.indexOf("# T")).replace(/\r\n/g, "")).not.toContain("\n");
+  });
+
+  test("unbalanced or duplicate markers fail with a clear message and leave the file untouched", async () => {
+    const cases: Array<[string, RegExp]> = [
+      [`# T\n\n${START}\nlist\n`, /Startmarkierung .* ohne Endmarkierung/],
+      [`# T\n\nlist\n${END}\n`, /Endmarkierung .* ohne Startmarkierung/],
+      [`# T\n${END}\n${START}\n`, /genau einmal und in dieser Reihenfolge/],
+      [`# T\n${START}\n${END}\n${START}\n${END}\n`, /genau einmal/],
+    ];
+    for (const [index, message] of cases) {
+      const root = await bareBundle(index);
+      await expect(regenerateWikiIndex(root)).rejects.toThrow(message);
+      expect(await read(root)).toBe(index);
+    }
+  });
+
+  test("apply keeps hand-written text, lists the new page and refuses before writing any page when the markers are broken", async () => {
+    const root = await bareBundle(`# Handbook\n\nHand-written.\n\n${START}\n${END}\n`);
+    const content = page("n", "New");
+    const proposal = approveWikiProposal(await createWikiProposal(root, [{ path: "concepts/n.md", content, reason: "new" }]), "Martin");
+    await applyWikiProposal(root, proposal);
+    const text = await read(root);
+    expect(text).toContain("Hand-written.\n");
+    expect(text).toContain(`${START}\n- [New](./concepts/n.md)\n${END}`);
+
+    const broken = await bareBundle(`# Handbook\n${START}\n`);
+    const brokenProposal = approveWikiProposal(await createWikiProposal(broken, [{ path: "concepts/n.md", content, reason: "new" }]), "Martin");
+    await expect(applyWikiProposal(broken, brokenProposal)).rejects.toThrow("ohne Endmarkierung");
+    expect(await read(broken)).toBe(`# Handbook\n${START}\n`);
+    await expect(readFile(join(broken, "concepts/n.md"), "utf8")).rejects.toThrow();
+  });
+});

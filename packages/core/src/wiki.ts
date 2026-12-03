@@ -418,11 +418,7 @@ export async function initWikiBundle(rootDir: string, title = "BloomMD Wiki"): P
   const indexPath = join(root, "index.md");
   const logPath = join(root, "log.md");
   // The bundle root index declares the OKF version for every consumer of this directory.
-  const index = stringifyFrontmatter(`# ${title}\n\n<!-- Wiki pages are indexed deterministically by BloomMD. -->\n`, {
-    type: "index",
-    title,
-    okf_version: WIKI_BUNDLE_VERSION,
-  });
+  const index = mergeWikiIndex(null, [], { title });
   const log = stringifyFrontmatter(`# Wiki log\n\n`, {
     type: "log",
     okf_version: WIKI_BUNDLE_VERSION,
@@ -440,17 +436,78 @@ async function fileExists(path: string): Promise<boolean> {
   }
 }
 
+export const WIKI_INDEX_BLOCK_START = "<!-- bloommd:index:start -->";
+export const WIKI_INDEX_BLOCK_END = "<!-- bloommd:index:end -->";
+const WIKI_INDEX_DEFAULT_TITLE = "BloomMD Wiki";
+const WIKI_INDEX_EMPTY = "<!-- No Wiki pages yet. -->";
+
+function occurrences(text: string, needle: string): number[] {
+  const found: number[] = [];
+  for (let at = text.indexOf(needle); at !== -1; at = text.indexOf(needle, at + needle.length)) found.push(at);
+  return found;
+}
+
+/** First level-1 ATX heading outside fenced code, or null. */
+function firstHeadingTitle(body: string): string | null {
+  let fence: string | null = null;
+  for (const line of body.split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+    if (marker) {
+      if (fence === null) fence = marker[0]!;
+      else if (marker[0] === fence) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    const heading = /^ {0,3}#[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
+    if (heading?.[1]?.trim()) return heading[1].trim();
+  }
+  return null;
+}
+
+/**
+ * Merges the generated page list into an existing `index.md`. BloomMD owns only the region between
+ * the `bloommd:index` markers; everything else (hand-written text, blocks of other tools, the order and
+ * values of frontmatter fields) is kept. Only `updated` is refreshed. Throws when the markers are
+ * unbalanced, so the caller never writes a changed file in that case.
+ */
+export function mergeWikiIndex(existing: string | null, pageLinks: string[], options: { title?: string; updated?: string } = {}): string {
+  const eol = existing?.includes("\r\n") ? "\r\n" : "\n";
+  const list = pageLinks.length > 0 ? pageLinks.join(eol) : WIKI_INDEX_EMPTY;
+  const block = `${WIKI_INDEX_BLOCK_START}${eol}${list}${eol}${WIKI_INDEX_BLOCK_END}`;
+  const parsed = existing === null ? { data: {} as Record<string, unknown>, content: "" } : parseFrontmatter(existing);
+  const data = { ...parsed.data };
+  const body = parsed.content;
+  const title = str(data.title) ?? (existing === null ? null : firstHeadingTitle(body)) ?? options.title ?? WIKI_INDEX_DEFAULT_TITLE;
+
+  const starts = occurrences(body, WIKI_INDEX_BLOCK_START);
+  const ends = occurrences(body, WIKI_INDEX_BLOCK_END);
+  let nextBody: string;
+  if (existing === null) {
+    nextBody = `# ${title}${eol}${eol}${block}${eol}`;
+  } else if (starts.length === 0 && ends.length === 0) {
+    const gap = body.length === 0 ? "" : /(?:\r?\n){2}$/.test(body) ? "" : /\r?\n$/.test(body) ? eol : `${eol}${eol}`;
+    nextBody = `${body}${gap}${block}${eol}`;
+  } else {
+    if (starts.length === 0) throw new Error(`index.md: Endmarkierung ${WIKI_INDEX_BLOCK_END} ohne Startmarkierung ${WIKI_INDEX_BLOCK_START}. Die Datei wurde nicht geändert.`);
+    if (ends.length === 0) throw new Error(`index.md: Startmarkierung ${WIKI_INDEX_BLOCK_START} ohne Endmarkierung ${WIKI_INDEX_BLOCK_END}. Die Datei wurde nicht geändert.`);
+    if (starts.length > 1 || ends.length > 1 || ends[0]! < starts[0]!) {
+      throw new Error(`index.md: Die Markierungen ${WIKI_INDEX_BLOCK_START} und ${WIKI_INDEX_BLOCK_END} müssen genau einmal und in dieser Reihenfolge vorkommen. Die Datei wurde nicht geändert.`);
+    }
+    nextBody = `${body.slice(0, starts[0]!)}${block}${body.slice(ends[0]! + WIKI_INDEX_BLOCK_END.length)}`;
+  }
+
+  if (!str(data.type)) data.type = "index";
+  if (!str(data.title)) data.title = title;
+  if (!str(data.okf_version)) data.okf_version = WIKI_BUNDLE_VERSION;
+  if (options.updated) data.updated = options.updated;
+  return stringifyFrontmatter(nextBody, data);
+}
+
 export async function regenerateWikiIndex(rootDir: string): Promise<string> {
   const bundle = await readWikiBundle(rootDir);
-  const title = bundle.index ? titleFromPath("index.md", parseFrontmatter(bundle.index).data) : "BloomMD Wiki";
-  const links = bundle.pages.map((page) => `- [${page.title}](./${page.path})`).join("\n");
-  const output = stringifyFrontmatter(`# ${title}\n\n${links || "<!-- No Wiki pages yet. -->"}\n`, {
-    type: "index",
-    title,
-    okf_version: WIKI_BUNDLE_VERSION,
-    updated: new Date().toISOString(),
-  });
-  await writeFile(join(resolve(rootDir), "index.md"), output, "utf8");
+  const links = bundle.pages.map((page) => `- [${page.title}](./${page.path})`);
+  const output = mergeWikiIndex(bundle.index, links, { updated: new Date().toISOString() });
+  await writeAtomic(join(resolve(rootDir), "index.md"), output);
   return output;
 }
 
@@ -703,6 +760,8 @@ export async function applyWikiProposal(rootDir: string, proposal: WikiProposal)
   if (!proposal.approvedBy || !proposal.approvedAt) throw new Error("Wiki proposals require explicit approval before apply.");
   const errors = await validateWikiProposal(rootDir, proposal);
   if (errors.length > 0) throw new Error(errors.join("\n"));
+  // Fail before any page is written when index.md cannot be updated (e.g. unbalanced markers).
+  mergeWikiIndex((await readWikiBundle(rootDir)).index, []);
   const diffs: WikiDiff[] = [];
   for (const change of proposal.changes) {
     const path = absoluteWikiPath(rootDir, change.path);

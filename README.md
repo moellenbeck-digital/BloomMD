@@ -134,7 +134,7 @@ bloommd-wiki approve ./proposal.json "reviewer"
 bloommd-wiki apply ./wiki ./proposal.json
 ```
 
-`apply` requires an explicit reviewer and rechecks the source hash before writing. Every approved apply regenerates `index.md` and appends an audit entry to `log.md`.
+`apply` requires an explicit reviewer and rechecks the source hash before writing. Every approved apply refreshes the page list in `index.md` and appends an audit entry to `log.md`. `index` and `apply` manage only the block between `<!-- bloommd:index:start -->` and `<!-- bloommd:index:end -->` (and `updated` in the frontmatter); hand-written text, blocks of other tools and other frontmatter fields stay as they are. A missing `index.md` is created, an existing one without the block gets it appended, and unbalanced markers abort with an error and leave the file unchanged.
 
 ## Key Features
 

@@ -81,7 +81,9 @@ ohne `content_hash` gelten, bis das Feld `updated` der Seite jünger ist als ihr
 Prüfung macht die Seite wieder zu „geprüft“; die alten Einträge bleiben als Verlauf stehen.
 
 Eine Seite mit dem Eintrag `generated` (wer, wann) gilt als KI-generiert und ungeprüft; eine Seite
-ohne Quelle gilt als ohne Angabe und taucht im Filter **Nur Seiten mit Problemen** auf. Das Beispiel
+ohne `generated` und ohne `verified` gilt als ohne Herkunftsangabe (`bloommd-wiki status` zählt sie
+so). „Ohne Quelle“ heißt dagegen: Die Seite nennt keine Quelle (`sources`); solche Seiten tauchen im
+Filter **Nur Seiten mit Problemen** auf. Das Beispiel
 oben ist ein Teil des Test-Bundles im Repository (`test-wiki/`), aus dem auch das Bild stammt.
 
 ## Vorschauen sind freiwillig

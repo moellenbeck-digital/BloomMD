@@ -490,7 +490,7 @@ describe("wiki: a verification is bound to the reviewed text (#532)", () => {
       await writeFile(join(bundle, "delta.md"), page("# Delta\n\nThe limit is 10.\n"));
       await run(["wiki", "index", bundle]);
       const before = await run(["wiki", "status", bundle]);
-      expect(before.stdout).toContain("Vertrauen: 1 geprüft · 0 Prüfung überholt · 0 ungeprüft · 0 ohne Quelle");
+      expect(before.stdout).toContain("Vertrauen: 1 geprüft · 0 Prüfung überholt · 0 ungeprüft · 0 ohne Herkunftsangabe");
       expect((await run(["wiki", "lint", bundle])).code).toBe(0);
 
       const changes = join(bundle, "..", `t532-changes-${Date.now()}.json`);
@@ -503,7 +503,7 @@ describe("wiki: a verification is bound to the reviewed text (#532)", () => {
       await rm(proposal, { force: true });
 
       const status = await run(["wiki", "status", bundle]);
-      expect(status.stdout).toContain("Vertrauen: 0 geprüft · 1 Prüfung überholt · 0 ungeprüft · 0 ohne Quelle");
+      expect(status.stdout).toContain("Vertrauen: 0 geprüft · 1 Prüfung überholt · 0 ungeprüft · 0 ohne Herkunftsangabe");
       expect(status.stdout).toContain("outdated-verification");
       const lint = await run(["wiki", "lint", bundle]);
       expect(lint.code).toBe(1);
@@ -873,5 +873,41 @@ describe("wiki: sources refresh (#534)", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("wiki: status says \"ohne Herkunftsangabe\", not \"ohne Quelle\" (#535)", () => {
+  // A cited page without `generated`/`verified` has no provenance entry but does have a source.
+  const withSource = "---\ntype: concept\nsources: https://example.com/spec\n---\n# With source\n\nCites a source.\n";
+  // The reverse: `generated`, but no source at all.
+  const noSource = "---\ntype: concept\ngenerated:\n  by: demo-agent\n  at: 2026-08-01T10:00:00Z\n---\n# No source\n\nCites nothing.\n";
+
+  async function statusOf(file: string, raw: string, extra: string[] = []): Promise<{ code: number; stdout: string }> {
+    const bundle = await mkdtemp(join(tmpdir(), "bloommd-t535-"));
+    try {
+      expect((await run(["wiki", "init", bundle, "T535"])).code).toBe(0);
+      await writeFile(join(bundle, file), raw);
+      await run(["wiki", "index", bundle]);
+      return await run(["wiki", "status", bundle, ...extra]);
+    } finally {
+      await rm(bundle, { recursive: true, force: true });
+    }
+  }
+
+  test("a page with a source and no generated/verified counts as 1 ohne Herkunftsangabe, and the line never says \"ohne Quelle\"", async () => {
+    const { stdout } = await statusOf("with-source.md", withSource);
+    expect(stdout).toContain("Vertrauen: 0 geprüft · 0 Prüfung überholt · 0 ungeprüft · 1 ohne Herkunftsangabe");
+    const line = stdout.split("\n").find((entry) => entry.startsWith("Vertrauen:"))!;
+    expect(line).not.toContain("ohne Quelle");
+  });
+
+  test("a generated page without a source counts as 1 ungeprüft and 0 ohne Herkunftsangabe", async () => {
+    const { stdout } = await statusOf("no-source.md", noSource);
+    expect(stdout).toContain("1 ungeprüft · 0 ohne Herkunftsangabe");
+  });
+
+  test("--format json keeps the trustCounts keys and the numbers", async () => {
+    const { stdout } = await statusOf("with-source.md", withSource, ["--format", "json"]);
+    expect(JSON.parse(stdout).status.trustCounts).toEqual({ verified: 0, outdated: 0, generated: 0, unattributed: 1 });
   });
 });

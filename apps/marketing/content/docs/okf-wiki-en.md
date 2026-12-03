@@ -79,8 +79,10 @@ page shows the badge "verification outdated" and `lint` reports `outdated-verifi
 without `content_hash` hold until the page's `updated` field is newer than their `at`. A new review
 makes the page verified again; the older entries stay as history.
 
-A page with a `generated` entry (who, when) counts as AI-generated and unreviewed; a page without a
-source counts as unattributed and shows up under **Only pages with problems**. The example above
+A page with a `generated` entry (who, when) counts as AI-generated and unreviewed; a page with
+neither `generated` nor `verified` counts as unattributed (`bloommd-wiki status` counts it that way).
+"No source" is a different thing: the page cites no source (`sources`), and such pages show up under
+**Only pages with problems**. The example above
 mirrors part of the test bundle in the repository (`test-wiki/`), which the picture comes from.
 
 ## Previews are opt-in

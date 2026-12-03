@@ -1,3 +1,4 @@
+import { shortId } from "@bloommd/core/ids";
 import { useDesktopAutosave } from "./use-desktop-autosave";
 import { autosaveErrorText } from "./autosave-error-text";
 import { CloseFailureDialog } from "./CloseFailureDialog";
@@ -1012,7 +1013,7 @@ export function App() {
     // A template that brings its own frontmatter keeps it; otherwise the usual BloomMD header is added.
     const markdown = /^---\r?\n/.test(body)
       ? body
-      : `---\ntitle: ${name}\nid: ${crypto.randomUUID().slice(0, 8)}\ncreated: "${now}"\nupdated: "${now}"\n---\n\n${body}`;
+      : `---\ntitle: ${name}\nid: ${shortId()}\ncreated: "${now}"\nupdated: "${now}"\n---\n\n${body}`;
     const result = await createAndOpenFile(path, markdown);
     if (!result) return;
     await refreshFileList();
@@ -1079,7 +1080,7 @@ export function App() {
     if (!assertRemoteWriteAccess()) return;
     const title = t.newMindmap;
     const slug = `mindmap-${Date.now()}`;
-    const id = crypto.randomUUID().slice(0, 8);
+    const id = shortId();
     const now = new Date().toISOString();
 
     const markdown = `---\ntitle: ${title}\nid: ${id}\ncreated: "${now}"\nupdated: "${now}"\nlayout:\n  direction: LR\n---\n\n# ${title}\n`;

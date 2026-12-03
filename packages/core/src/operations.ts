@@ -1,7 +1,8 @@
+import { shortId } from "./ids";
 import { HeadingDepthError, MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode } from "./types";
 
 function generateId(): string {
-  return crypto.randomUUID().slice(0, 8);
+  return shortId();
 }
 
 export function addNode(

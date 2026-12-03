@@ -29,6 +29,9 @@
 - Sync (Ticket 562): Ein Raum konnte dauerhaft nicht mehr gespeichert werden, wenn ein Gerät sein Dokument ohne Speicherstand neu aufgebaut und beim Abgleich die Speicherversion des Raums überschrieben hatte (Fehler „Cloud document version is missing“, ohne Erholung). Der Sync-Server nutzt jetzt immer seine eigene Version und behält den Speicherstand; Persistenzfehler stehen mit Klasse, Code und bereinigtem Text im Log.
 - Sync (ticket 562): A room could stay unsavable for good when a device had rebuilt its document without storage state and overwritten the room's storage version during the sync ("Cloud document version is missing", no recovery). The sync server now always uses its own version and keeps the storage state; persistence errors are logged with class, code and a sanitized message.
 
+- App über http (Ticket 563): Wird BloomMD über http aufgerufen (nicht localhost, also ohne sicheren Kontext, z. B. Testsystem oder Self-Hosting), lassen sich Knoten wieder anlegen und die Landingpage zeigt wieder ihren Inhalt. „Kopieren“ bei Zugriffstoken und Freigabelink nutzt einen Ersatzweg; klappt auch der nicht, erscheint eine sichtbare Meldung statt eines Absturzes. Mit https oder localhost ändert sich nichts.
+- App over http (ticket 563): When BloomMD is opened over http (not localhost, i.e. without a secure context, e.g. the test system or self-hosting), nodes can be created again and the landing page shows its content again. "Copy" for access tokens and share links uses a fallback; if that fails too, a visible message appears instead of a crash. Nothing changes with https or localhost.
+
 ## [Web-App 0.7.0-develop.24, Marketing 0.7.0-develop.24, Sync 0.7.0-develop.24, Desktop 0.7.0-develop.24] - 2026-12-02
 
 - Keine Änderungen für Anwender: E2E-Tests an das heutige Produkt angepasst, Testsystem-Kontext und Test-Tags für Ticket 564 (Nachtrag).

@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.32, Marketing 0.7.0-develop.32, Sync 0.7.0-develop.32] - 2026-12-03
+- Keine Änderung für Anwender gegenüber 0.7.0-develop.31; enthält die Tests zu Ticket 533 (Quellenpflicht für Wiki-Vorschläge, CLI- und Doku-Fälle).
+
 ## [Web-App 0.7.0-develop.31, Marketing 0.7.0-develop.31, Sync 0.7.0-develop.31, Wiki-CLI 0.7.0-develop.31] - 2026-12-03
 - Wiki (Ticket 533): Wiki-Vorschläge brauchen jetzt eine Quelle. Der vorgeschlagene Inhalt jeder geänderten oder neuen Seite muss `sources:` (bei Learnings `source:`) tragen. Sonst lehnen `bloommd-wiki propose` und `apply`, die MCP-Werkzeuge `knowledge_wiki_propose`/`knowledge_wiki_apply` und „Freigeben“ unter Wiki → Vorschläge den Vorschlag mit dem Seitenpfad ab, und es wird nichts geschrieben. Angegebene `sourceIds` müssen zu einer Quelle der Seite passen. Die App-Hilfe und die Doku sagen jetzt dasselbe wie der Code.
 - Wiki (ticket 533): Wiki proposals now need a source. The proposed content of every changed or new page must carry `sources:` (`source:` for learnings). Otherwise `bloommd-wiki propose` and `apply`, the MCP tools `knowledge_wiki_propose`/`knowledge_wiki_apply` and "Approve" under Wiki → Proposals refuse the proposal and name the page path, and nothing is written. Any `sourceIds` given must match a source of the page. The in-app help and the docs now say the same as the code.

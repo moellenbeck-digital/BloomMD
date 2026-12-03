@@ -129,6 +129,9 @@ bloommd-wiki init ./wiki "My Knowledge Wiki"
 bloommd-wiki index ./wiki
 bloommd-wiki status ./wiki ./source-hashes.json
 bloommd-wiki lint ./wiki ./source-hashes.json
+bloommd-wiki sources refresh ./wiki --sources ./sources            # preview: which contentHash would be added or changed
+bloommd-wiki sources refresh ./wiki --sources ./sources --write    # write them (only contentHash changes)
+bloommd-wiki sources refresh ./wiki --sources ./sources --hashes-out ./source-hashes.json
 bloommd-wiki propose ./wiki ./changes.json ./proposal.json
 bloommd-wiki approve ./proposal.json "reviewer"
 bloommd-wiki apply ./wiki ./proposal.json

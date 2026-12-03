@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { callWikiAgentTool } from "./wiki-agent";
@@ -13,8 +13,11 @@ import {
   createWikiSourceCache,
   liveWikiSourcesFrom,
   parseWikiSourceSnapshot,
+  planWikiSourceRefresh,
   readLiveWikiSources,
+  refreshWikiSources,
   scanWikiSources,
+  serializeWikiSourceHashes,
   serializeWikiSourceSnapshot,
   wikiSourceCheckOf,
 } from "./wiki-sources";
@@ -283,3 +286,157 @@ describe("source cache", () => {
     expect((await readLiveWikiSources(second, cited, cache)).sourceHashes["a.md"]).toBe(hashWikiContent("two"));
   });
 });
+
+describe("refresh contentHash", () => {
+  const PLACEHOLDER = "sha256:0000";
+
+  async function setup(pages: Record<string, string>, sources: Record<string, string>) {
+    const wiki = await tempDir("bloommd-wiki-");
+    const dir = await tempDir("bloommd-src-");
+    await initWikiBundle(wiki);
+    for (const [path, raw] of Object.entries(pages)) {
+      await mkdir(join(wiki, path, ".."), { recursive: true });
+      await writeFile(join(wiki, path), raw, "utf8");
+    }
+    for (const [path, text] of Object.entries(sources)) {
+      await mkdir(join(dir, path, ".."), { recursive: true });
+      await writeFile(join(dir, path), text, "utf8");
+    }
+    return { wiki, dir };
+  }
+
+  const placeholderPage = `---\ntype: concept\ntitle: Alt\nsources:\n  - id: a\n    resource: a.md\n    contentHash: ${PLACEHOLDER}\n    title: Quelle A\ntags: [x, y]\n---\n# Alt\n\nText mit **Inhalt**.\n`;
+  const barePage = `---\ntype: concept\ntitle: Neu\nsources:\n  - id: a\n    resource: a.md\n---\n# Neu\n`;
+
+  test("dry run reports added and changed and leaves every page byte-identical", async () => {
+    const { wiki, dir } = await setup({ "concepts/alt.md": placeholderPage, "concepts/neu.md": barePage }, { "a.md": "Quelle A\n" });
+    const hash = hashWikiContent("Quelle A\n");
+    const result = await refreshWikiSources(wiki, dir);
+    expect(result.plan.entries).toEqual([
+      { page: "concepts/alt.md", source: "a", resource: "a.md", action: "changed", oldHash: PLACEHOLDER, newHash: hash },
+      { page: "concepts/neu.md", source: "a", resource: "a.md", action: "added", newHash: hash },
+    ]);
+    expect(result.written).toEqual([]);
+    expect(await readFile(join(wiki, "concepts/alt.md"), "utf8")).toBe(placeholderPage);
+    expect(await readFile(join(wiki, "concepts/neu.md"), "utf8")).toBe(barePage);
+  });
+
+  test("write sets only contentHash; lint then has no missing-source-hash or stale-source", async () => {
+    const { wiki, dir } = await setup({ "concepts/alt.md": placeholderPage, "concepts/neu.md": barePage }, { "a.md": "Quelle A\n" });
+    const hash = hashWikiContent("Quelle A\n");
+    const before = await lintWikiBundle(wiki, readLiveHashes(await readLiveWikiSources(dir, (await readWikiBundle(wiki)).pages)));
+    expect(before.map((issue) => issue.code)).toContain("stale-source");
+
+    const result = await refreshWikiSources(wiki, dir, { write: true });
+    expect(result.written).toEqual(["concepts/alt.md", "concepts/neu.md"]);
+    expect(await readFile(join(wiki, "concepts/alt.md"), "utf8")).toBe(placeholderPage.replace(PLACEHOLDER, hash));
+    expect(await readFile(join(wiki, "concepts/neu.md"), "utf8")).toBe(barePage.replace("    resource: a.md\n", `    resource: a.md\n    contentHash: ${hash}\n`));
+
+    const live = await readLiveWikiSources(dir, (await readWikiBundle(wiki)).pages);
+    const codes = (await lintWikiBundle(wiki, live.sourceHashes, wikiSourceCheckOf(live))).map((issue) => issue.code);
+    expect(codes).not.toContain("missing-source-hash");
+    expect(codes).not.toContain("stale-source");
+  });
+
+  test("a second run has nothing to change and does not touch the files", async () => {
+    const { wiki, dir } = await setup({ "concepts/alt.md": placeholderPage, "concepts/neu.md": barePage }, { "a.md": "Quelle A\n" });
+    await refreshWikiSources(wiki, dir, { write: true });
+    const mtimes = await Promise.all(["concepts/alt.md", "concepts/neu.md"].map(async (path) => (await stat(join(wiki, path))).mtimeMs));
+    const texts = await Promise.all(["concepts/alt.md", "concepts/neu.md"].map((path) => readFile(join(wiki, path), "utf8")));
+    await new Promise((done) => setTimeout(done, 20));
+
+    const again = await refreshWikiSources(wiki, dir, { write: true });
+    expect(again.plan.entries).toEqual([]);
+    expect(again.plan.pages).toEqual([]);
+    expect(again.plan.unchanged).toBe(2);
+    expect(again.written).toEqual([]);
+    expect(await Promise.all(["concepts/alt.md", "concepts/neu.md"].map(async (path) => (await stat(join(wiki, path))).mtimeMs))).toEqual(mtimes);
+    expect(await Promise.all(["concepts/alt.md", "concepts/neu.md"].map((path) => readFile(join(wiki, path), "utf8")))).toEqual(texts);
+  });
+
+  test("a changed source file shows the page as changed again", async () => {
+    const { wiki, dir } = await setup({ "concepts/alt.md": placeholderPage }, { "a.md": "Quelle A\n" });
+    await refreshWikiSources(wiki, dir, { write: true });
+    await writeFile(join(dir, "a.md"), "Quelle A, neu gefasst\n", "utf8");
+    const result = await refreshWikiSources(wiki, dir);
+    expect(result.plan.entries).toEqual([
+      { page: "concepts/alt.md", source: "a", resource: "a.md", action: "changed", oldHash: hashWikiContent("Quelle A\n"), newHash: hashWikiContent("Quelle A, neu gefasst\n") },
+    ]);
+  });
+
+  test("a missing, unwatched or unsafe source is skipped with a reason; its hash is neither set nor deleted", async () => {
+    const page = `---\ntype: concept\nsources:\n  - id: gone\n    resource: gone.md\n    contentHash: sha256:keep\n  - id: web\n    resource: https://example.com/x\n    contentHash: sha256:web\n  - id: bad\n    resource: ../out.md\n  - id: ok\n    resource: ok.md\n---\n# P\n`;
+    const { wiki, dir } = await setup({ "concepts/p.md": page }, { "ok.md": "ok" });
+    const result = await refreshWikiSources(wiki, dir, { write: true });
+    expect(result.plan.entries.map((entry) => [entry.source, entry.action, entry.reason])).toEqual([
+      ["gone", "skipped", "Quelldatei fehlt im Quellordner"],
+      ["web", "skipped", "http(s)-Quelle wird nicht beobachtet"],
+      ["bad", "skipped", expect.stringContaining("nicht zulässig")],
+      ["ok", "added", undefined],
+    ]);
+    const after = await readFile(join(wiki, "concepts/p.md"), "utf8");
+    expect(after).toContain("contentHash: sha256:keep\n");
+    expect(after).toContain("contentHash: sha256:web\n");
+    expect(after).toBe(page.replace("    resource: ok.md\n", `    resource: ok.md\n    contentHash: ${hashWikiContent("ok")}\n`));
+  });
+
+  test("keeps quoting, comments, other fields, line endings and the body", async () => {
+    const page = [
+      "---",
+      "# Kopfkommentar",
+      "type: concept",
+      "title: \"Mit: Doppelpunkt\"",
+      "sources:",
+      "- id: a",
+      "  resource: a.md",
+      "  contentHash: \"sha256:0000\"   # alt",
+      "  title: A",
+      "- resource: b.md",
+      "  id: b",
+      "updated: 2026-01-01",
+      "---",
+      "# Titel",
+      "",
+      "Text.",
+      "",
+    ].join("\r\n");
+    const { wiki, dir } = await setup({ "concepts/q.md": page }, { "a.md": "A", "b.md": "B" });
+    await refreshWikiSources(wiki, dir, { write: true });
+    const expected = page
+      .replace('contentHash: "sha256:0000"   # alt', `contentHash: "${hashWikiContent("A")}"   # alt`)
+      .replace("  id: b\r\n", `  id: b\r\n  contentHash: ${hashWikiContent("B")}\r\n`);
+    expect(await readFile(join(wiki, "concepts/q.md"), "utf8")).toBe(expected);
+  });
+
+  test("a hash goes at the end of the last item even when the list ends the frontmatter", async () => {
+    const page = `---\ntype: concept\nsources:\n  - id: a\n    resource: a.md\n---\n# P\n`;
+    const { wiki, dir } = await setup({ "concepts/p.md": page }, { "a.md": "A" });
+    await refreshWikiSources(wiki, dir, { write: true });
+    expect(await readFile(join(wiki, "concepts/p.md"), "utf8")).toBe(`---\ntype: concept\nsources:\n  - id: a\n    resource: a.md\n    contentHash: ${hashWikiContent("A")}\n---\n# P\n`);
+  });
+
+  test("a list in flow style or the text field `source` cannot take a hash: skipped, page unchanged", async () => {
+    const flow = `---\ntype: concept\nsources: [{id: a, resource: a.md}]\n---\n# F\n`;
+    const learning = `---\ntype: learning\nsource: Ticket 5\n---\n# L\n`;
+    const { wiki, dir } = await setup({ "concepts/f.md": flow, "concepts/l.md": learning }, { "a.md": "A" });
+    const result = await refreshWikiSources(wiki, dir, { write: true });
+    expect(result.plan.entries.map((entry) => [entry.page, entry.action])).toEqual([["concepts/f.md", "skipped"], ["concepts/l.md", "skipped"]]);
+    expect(result.written).toEqual([]);
+    expect(await readFile(join(wiki, "concepts/f.md"), "utf8")).toBe(flow);
+    expect(await readFile(join(wiki, "concepts/l.md"), "utf8")).toBe(learning);
+  });
+
+  test("planWikiSourceRefresh is pure and counts citations that are already current", async () => {
+    const dir = await tempDir("bloommd-src-");
+    await writeFile(join(dir, "a.md"), "A");
+    const current = parseWikiPage("a.md", `---\nsources:\n  - id: a\n    resource: a.md\n    contentHash: ${hashWikiContent("A")}\n---\n# A\n`);
+    const live = await readLiveWikiSources(dir, [current]);
+    expect(planWikiSourceRefresh([current], live)).toEqual({ entries: [], unchanged: 1, pages: [] });
+  });
+
+  test("serializeWikiSourceHashes sorts the keys", () => {
+    expect(serializeWikiSourceHashes({ "b.md": "sha256:2", "a.md": "sha256:1" })).toBe('{\n  "a.md": "sha256:1",\n  "b.md": "sha256:2"\n}\n');
+  });
+});
+
+const readLiveHashes = (live: { sourceHashes: Record<string, string> }) => live.sourceHashes;

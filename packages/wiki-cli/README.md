@@ -6,7 +6,7 @@ OKF/LLM Wiki bundles. It does not need a BloomMD server, an LLM, or an OpenClaw 
 ## Commands
 
 The current release is `cli-v0.4.4`. Commands marked "not yet released" are on `main` and ship
-with the next version after 0.4.4: `export`, `--sources`, `watch`, the `agent …` learning commands and
+with the next version after 0.4.4: `export`, `--sources`, `watch`, `sources refresh`, the `agent …` learning commands and
 `workspace index`, and the reviewers list (`reviewers` in `index.md`, `approve --wiki`).
 
 ```bash
@@ -27,6 +27,11 @@ bloommd-wiki lint ./wiki --sources ./sources
 bloommd-wiki watch ./wiki --sources ./sources --state ./wiki-sources.state.json
 bloommd-wiki watch ./wiki --sources ./sources --state ./wiki-sources.state.json --once --format json
 bloommd-wiki mcp ./wiki --sources ./sources
+
+# Write the hashes: preview first, then apply (not yet released)
+bloommd-wiki sources refresh ./wiki --sources ./sources
+bloommd-wiki sources refresh ./wiki --sources ./sources --write
+bloommd-wiki sources refresh ./wiki --sources ./sources --hashes-out ./source-hashes.json
 
 # Markdown workspace checks
 bloommd-wiki workspace lint ./docs --format github --strict
@@ -87,6 +92,32 @@ time are unchanged is not read again. `--once` makes one pass and exits. The sta
 inside the source folder or the bundle. `watch` uses `fs.watch` (recursive) instead of chokidar: it
 needs no dependency in the compiled binary, and its events are only a trigger — the report always
 comes from comparing the current sources with the previous state.
+
+## Creating and refreshing `contentHash` (`sources refresh`)
+
+Not yet released: ships with the next version after 0.4.4.
+
+`bloommd-wiki sources refresh <wiki> --sources <folder> [--write] [--hashes-out <file>]` sets
+`sources[].contentHash` from the source folder, using the same live hash as `status` and `lint --sources`.
+Refreshing is a visible step: without `--write` the command only shows what would change and writes
+nothing. For every affected page and source it prints one line:
+
+| Line | Meaning |
+| --- | --- |
+| `hinzugefügt` | the citation had no `contentHash`; the current hash would be set |
+| `geändert` | the citation had another hash (`old → new`); it would be replaced |
+| `übersprungen` | the source is missing, is `http(s)` (not watched), has an unsafe path, or sits where no hash can go (`source:` text field, flow-style list); the reason is printed, the hash is neither set nor deleted |
+
+The summary counts the lines (plus citations that were already current) and says "mit --write
+übernehmen". With `--write` the same list is printed, marked "(geschrieben)", and only
+`contentHash` is written: other frontmatter fields, their order, comments, quoting, line endings and
+the page text stay byte for byte, and a page without a change is not touched. A second run says
+"Nichts zu ändern." `--format json` prints the entries and counters as one JSON document.
+
+`--hashes-out <file>` writes the current hash of every cited local source as a `source-hashes.json`
+(`{"<resource>": "sha256:…"}`), which `status <wiki> <file>` and `lint <wiki> <file>` read without
+`--sources`. It is written with or without `--write`; the file must not lie inside the bundle or the
+source folder.
 
 With `mcp --sources <folder>` the tool `knowledge_wiki_status` computes live. The folder is chosen
 when a person starts the server; it is never a tool argument, and hashes an agent passes in are

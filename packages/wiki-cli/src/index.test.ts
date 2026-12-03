@@ -351,7 +351,7 @@ describe("wiki commands", () => {
     const proposal = join(wiki, "proposal.json");
     await writeFile(changes, JSON.stringify([{
       path: "concepts/cli.md",
-      content: "---\ntype: concept\nsources: []\n---\n# CLI\n\nWorks through the product command.\n",
+      content: "---\ntype: concept\nsources:\n  - id: docs:cli\n---\n# CLI\n\nWorks through the product command.\n",
       reason: "test",
     }]));
 
@@ -477,6 +477,8 @@ describe("PDF links in a workspace", () => {
 
 describe("wiki: a verification is bound to the reviewed text (#532)", () => {
   const page = (body: string) => `---\ntype: concept\nid: delta\nverified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n---\n${body}`;
+  // A proposed page has to cite a source (#533); the page already in the bundle stays as it is.
+  const cited = (raw: string) => raw.replace("id: delta\n", "id: delta\nsources:\n  - id: docs:delta\n");
 
   test("propose, approve and apply on a verified page: status and lint say 'Prüfung überholt', the old entry stays", async () => {
     const bundle = await mkdtemp(join(tmpdir(), "bloommd-t532-"));
@@ -490,7 +492,7 @@ describe("wiki: a verification is bound to the reviewed text (#532)", () => {
 
       const changes = join(bundle, "..", `t532-changes-${Date.now()}.json`);
       const proposal = join(bundle, "..", `t532-proposal-${Date.now()}.json`);
-      await writeFile(changes, JSON.stringify([{ path: "delta.md", content: page("# Delta\n\nThe limit is 9999.\n"), reason: "limit" }]));
+      await writeFile(changes, JSON.stringify([{ path: "delta.md", content: cited(page("# Delta\n\nThe limit is 9999.\n")), reason: "limit" }]));
       expect((await run(["wiki", "propose", bundle, changes, proposal])).code).toBe(0);
       expect((await run(["wiki", "approve", proposal, "martin"])).code).toBe(0);
       expect((await run(["wiki", "apply", bundle, proposal])).code).toBe(0);
@@ -546,7 +548,7 @@ describe("wiki: index and apply only manage their own block (#530)", () => {
 });
 
 describe("wiki: reviewers list in index.md (#531)", () => {
-  const PAGE = "---\ntype: concept\nsources: []\n---\n# Review\n\nChecked by a listed reviewer.\n";
+  const PAGE = "---\ntype: concept\nsources:\n  - id: docs:review\n---\n# Review\n\nChecked by a listed reviewer.\n";
 
   /** A bundle with a pending proposal; `reviewers` is the raw YAML value for index.md or null for no list. */
   async function setup(reviewers: string | null): Promise<{ dir: string; wiki: string; proposal: string }> {

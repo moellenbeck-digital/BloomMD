@@ -119,6 +119,7 @@ async function canonicalManifest() {
     path: "packages/core/src/obsidian-markdown.ts",
     bytes: await readBytes(coreParserSource),
   });
+  entries.push({ path: "packages/core/src/node-identity.ts", bytes: await readBytes(join(root, "packages/core/src/node-identity.ts")) });
   entries.push({ path: "packages/core/src/types.ts", bytes: await readBytes(coreTypesSource) });
   entries.push({ path: "packages/core/src/learning.ts", bytes: await readBytes(learningSource) });
   entries.push({ path: "packages/core/src/note-templates.ts", bytes: await readBytes(noteTemplatesSource) });
@@ -150,6 +151,15 @@ async function buildSharedRuntime() {
     // Obsidian's final esbuild pass owns the shared Yjs dependency. Leaving it external
     // here prevents a second Yjs constructor inside the final `main.js`.
     external: ["yjs"],
+    // The standalone plugin already carries these canonical snapshots. Let its final esbuild
+    // pass share them with the runtime instead of embedding a second parser/identity matcher.
+    plugins: [{
+      name: "shared-markdown-snapshots",
+      setup(build) {
+        build.onResolve({ filter: /(?:^|\/)obsidian-markdown(?:\.ts)?$/ }, () => ({ path: "./markdown-document", external: true }));
+        build.onResolve({ filter: /(?:^|\/)node-identity(?:\.ts)?$/ }, () => ({ path: "./node-identity", external: true }));
+      },
+    }],
   });
   if (!result.success) {
     const messages = result.logs.map((log) => log.message).join("\n");
@@ -161,7 +171,7 @@ async function buildSharedRuntime() {
 }
 
 function sharedRuntimeTypes() {
-  return `/**\n * GENERATED FILE — DO NOT EDIT.\n * Type contract for the standalone shared-document browser runtime.\n */\nimport type * as Y from "yjs";\nimport type { MindMapDocument } from "./core-types";\n\nexport type SharedDocumentConnectionState = "connected" | "offline" | "conflict" | "revoked";\n\nexport interface SharedDocumentBinding {\n  schemaVersion: 1;\n  workspaceId: string;\n  documentId: string;\n  cloudFilename: string;\n  lastAcknowledgedMarkdownHash: string;\n  lastKnownCloudVersion: number;\n  connectionState: SharedDocumentConnectionState;\n}\n\nexport interface SharedDocumentMirrorFileAdapter {\n  readMarkdown(): Promise<string>;\n  writeMarkdown(markdown: string): Promise<void>;\n}\n\nexport type SharedDocumentMirrorPublishResult =\n  | { kind: "acknowledged"; cloudVersion: number; markdownHash?: string }\n  | { kind: "conflict" }\n  | { kind: "revoked" };\n\nexport interface SharedDocumentMirrorOptions {\n  binding: SharedDocumentBinding;\n  file: SharedDocumentMirrorFileAdapter;\n  hashMarkdown(markdown: string): string;\n  publishLocalMarkdown(markdown: string, expectedCloudVersion: number): Promise<SharedDocumentMirrorPublishResult>;\n  onBindingChange?(binding: SharedDocumentBinding): void;\n  classifyPublishError?(error: unknown): "offline" | "revoked";\n}\n\nexport declare class SharedDocumentMirror {\n  constructor(options: SharedDocumentMirrorOptions);\n  getBinding(): SharedDocumentBinding;\n  handleLocalMarkdown(markdown: string): Promise<unknown>;\n  applyRemoteMarkdown(markdown: string, cloudVersion: number): Promise<unknown>;\n  markConnectionRestored(): Promise<SharedDocumentBinding>;\n  markConnectionLost(): Promise<SharedDocumentBinding>;\n  markAccessRevoked(): Promise<SharedDocumentBinding>;\n}\n\nexport interface WorkspaceSyncClientConfig {\n  baseUrl: string;\n  accessToken: string;\n  fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;\n}\n\nexport interface WorkspaceSyncWorkspace {\n  id: string;\n  name: string;\n  slug: string;\n  kind: "personal" | "team";\n  role: "owner" | "editor" | "viewer";\n}\n\nexport interface WorkspaceSyncContext {\n  workspace: WorkspaceSyncWorkspace | null;\n  workspaces: WorkspaceSyncWorkspace[];\n}\n\nexport declare class WorkspaceSyncClient {\n  constructor(config: WorkspaceSyncClientConfig);\n  listWorkspaces(): Promise<WorkspaceSyncContext>;\n  selectWorkspace(workspaceId: string): Promise<WorkspaceSyncContext>;\n  createDocument(filename: string, markdown: string): Promise<{ documentId: string; cloudVersion: number }>;\n  fetchSyncTicket(filename: string): Promise<{ websocketUrl: string; expiresAt: string; permission: "read" | "write" }>;\n  recordSharedDocumentBinding(action: "bound" | "unbound", documentId: string): Promise<void>;\n}\n\nexport type SyncStatus = "disconnected" | "connecting" | "reconnecting" | "connected" | "failed";\n\nexport interface SyncProviderOptions {\n  url: string;\n  doc: Y.Doc;\n  refreshUrl?: () => Promise<string>;\n  onStatusChange?: (status: SyncStatus) => void;\n  onAccessRevoked?: () => void;\n}\n\nexport declare class SyncProvider {\n  constructor(options: SyncProviderOptions);\n  getStatus(): SyncStatus;\n  setConnectionUrl(url: string, refreshUrl?: () => Promise<string>): void;\n  connect(): void;\n  disconnect(): void;\n}\n\nexport declare function createLocalSharedDocumentState(localMarkdownHash: string): { kind: "local"; localMarkdownHash: string };\nexport declare function transitionSharedDocumentState(state: unknown, event: unknown): unknown;\nexport declare function hashSharedDocumentMarkdown(markdown: string): string;\nexport declare function parseFile(filePath: string, raw: string): MindMapDocument;\nexport declare function serializeToMarkdown(document: MindMapDocument): string;\nexport declare function documentToYDoc(document: MindMapDocument, existingDoc?: Y.Doc, origin?: unknown): Y.Doc;\nexport declare function yDocToDocument(document: Y.Doc): MindMapDocument;\n`;
+  return `/**\n * GENERATED FILE — DO NOT EDIT.\n * Type contract for the standalone shared-document browser runtime.\n */\nimport type * as Y from "yjs";\nimport type { MindMapDocument } from "./core-types";\n\nexport type SharedDocumentConnectionState = "connected" | "offline" | "conflict" | "revoked";\n\nexport interface SharedDocumentBinding {\n  schemaVersion: 1;\n  workspaceId: string;\n  documentId: string;\n  cloudFilename: string;\n  lastAcknowledgedMarkdownHash: string;\n  lastKnownCloudVersion: number;\n  connectionState: SharedDocumentConnectionState;\n}\n\nexport interface SharedDocumentMirrorFileAdapter {\n  readMarkdown(): Promise<string>;\n  writeMarkdown(markdown: string): Promise<void>;\n}\n\nexport type SharedDocumentMirrorPublishResult =\n  | { kind: "acknowledged"; cloudVersion: number; markdownHash?: string }\n  | { kind: "conflict" }\n  | { kind: "revoked" };\n\nexport interface SharedDocumentMirrorOptions {\n  binding: SharedDocumentBinding;\n  file: SharedDocumentMirrorFileAdapter;\n  hashMarkdown(markdown: string): string;\n  publishLocalMarkdown(markdown: string, expectedCloudVersion: number): Promise<SharedDocumentMirrorPublishResult>;\n  onBindingChange?(binding: SharedDocumentBinding): void;\n  classifyPublishError?(error: unknown): "offline" | "revoked";\n}\n\nexport declare class SharedDocumentMirror {\n  constructor(options: SharedDocumentMirrorOptions);\n  getBinding(): SharedDocumentBinding;\n  handleLocalMarkdown(markdown: string): Promise<unknown>;\n  applyRemoteMarkdown(markdown: string, cloudVersion: number): Promise<unknown>;\n  markConnectionRestored(): Promise<SharedDocumentBinding>;\n  markConnectionLost(): Promise<SharedDocumentBinding>;\n  markAccessRevoked(): Promise<SharedDocumentBinding>;\n}\n\nexport interface WorkspaceSyncClientConfig {\n  baseUrl: string;\n  accessToken: string;\n  fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;\n}\n\nexport interface WorkspaceSyncWorkspace {\n  id: string;\n  name: string;\n  slug: string;\n  kind: "personal" | "team";\n  role: "owner" | "editor" | "viewer";\n}\n\nexport interface WorkspaceSyncContext {\n  workspace: WorkspaceSyncWorkspace | null;\n  workspaces: WorkspaceSyncWorkspace[];\n}\n\nexport declare class WorkspaceSyncClient {\n  constructor(config: WorkspaceSyncClientConfig);\n  listWorkspaces(): Promise<WorkspaceSyncContext>;\n  selectWorkspace(workspaceId: string): Promise<WorkspaceSyncContext>;\n  createDocument(filename: string, markdown: string): Promise<{ documentId: string; cloudVersion: number }>;\n  fetchSyncTicket(filename: string): Promise<{ websocketUrl: string; expiresAt: string; permission: "read" | "write" }>;\n  recordSharedDocumentBinding(action: "bound" | "unbound", documentId: string): Promise<void>;\n}\n\nexport type SyncStatus = "disconnected" | "connecting" | "reconnecting" | "connected" | "failed";\n\nexport interface SyncProviderOptions {\n  url: string;\n  doc: Y.Doc;\n  refreshUrl?: () => Promise<string>;\n  onStatusChange?: (status: SyncStatus) => void;\n  onAccessRevoked?: () => void;\n}\n\nexport declare class SyncProvider {\n  constructor(options: SyncProviderOptions);\n  getStatus(): SyncStatus;\n  setConnectionUrl(url: string, refreshUrl?: () => Promise<string>): void;\n  connect(): void;\n  disconnect(): void;\n}\n\nexport declare function createLocalSharedDocumentState(localMarkdownHash: string): { kind: "local"; localMarkdownHash: string };\nexport declare function transitionSharedDocumentState(state: unknown, event: unknown): unknown;\nexport declare function hashSharedDocumentMarkdown(markdown: string): string;\nexport declare function parseFile(filePath: string, raw: string): MindMapDocument;\nexport declare function serializeToMarkdown(document: MindMapDocument): string;\nexport declare function serializeForTransport(document: MindMapDocument): string;\nexport declare function documentToYDoc(document: MindMapDocument, existingDoc?: Y.Doc, origin?: unknown): Y.Doc;\nexport declare function yDocToDocument(document: Y.Doc): MindMapDocument;\n`;
 }
 
 async function expectedFiles() {
@@ -252,7 +262,7 @@ async function expectedFiles() {
     " * GENERATED FILE — DO NOT EDIT.",
     " * Standalone facade for the embedded browser-safe shared-document runtime.",
     " */",
-    "export { SharedDocumentMirror, WorkspaceSyncClient, createLocalSharedDocumentState, documentToYDoc, hashSharedDocumentMarkdown, parseFile, serializeToMarkdown, transitionSharedDocumentState, yDocToDocument, SyncProvider } from \"./shared-dependencies-runtime.js\";",
+    "export { SharedDocumentMirror, WorkspaceSyncClient, createLocalSharedDocumentState, documentToYDoc, hashSharedDocumentMarkdown, parseFile, serializeToMarkdown, serializeForTransport, transitionSharedDocumentState, yDocToDocument, SyncProvider } from \"./shared-dependencies-runtime.js\";",
     "export type { SharedDocumentBinding, SharedDocumentConnectionState } from \"./shared-dependencies-runtime.js\";",
     "",
   ].join("\n");
@@ -310,6 +320,7 @@ async function expectedFiles() {
     "--",
     "plugins/obsidian",
     "packages/core/src/obsidian-markdown.ts",
+    "packages/core/src/node-identity.ts",
     "packages/core/src/types.ts",
     "packages/core/src/learning.ts",
     "packages/core/src/note-templates.ts",
@@ -325,6 +336,7 @@ async function expectedFiles() {
   ]);
   const generated = new Map([
     [generatedParserPath, Buffer.from(generatedParser)],
+    ["src/node-identity.ts", await readBytes(join(root, "packages/core/src/node-identity.ts"))],
     [generatedTypesPath, Buffer.from(generatedTypes)],
     [generatedLearningPath, Buffer.from(generatedLearning)],
     [generatedNoteTemplatesPath, Buffer.from(generatedNoteTemplates)],

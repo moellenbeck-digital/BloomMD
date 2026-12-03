@@ -13,6 +13,7 @@ export {
   hashSharedDocumentMarkdown,
   parseFile,
   serializeToMarkdown,
+  serializeForTransport,
   transitionSharedDocumentState,
   yDocToDocument,
   type SharedDocumentBinding,

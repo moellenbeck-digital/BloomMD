@@ -11,7 +11,7 @@ export type {
 } from "./types";
 
 export { HeadingDepthError, MAX_HEADING_LEVEL } from "./types";
-export { parseFile, serializeToMarkdown, stripBloomMdComments } from "./parser";
+export { parseFile, serializeToMarkdown, serializeForTransport, stripBloomMdComments } from "./parser";
 export { exportOpml, exportOpmlOutline, importOpml, OpmlError, type OpmlErrorCode, type OpmlImportResult, type OpmlOutlineNode } from "./opml";
 export {
   CONFLICT_COPY_LABELS,
@@ -208,6 +208,8 @@ export {
   CONFLICT_RELATION_LABEL,
   CONFLICT_TITLE_PREFIX,
   UNKNOWN_DEVICE,
+  OfflineIdentityConflictError,
+  OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE,
   conflictCopyTitle,
   formatConflictTime,
   listConflictCopies,
@@ -221,3 +223,7 @@ export {
   type OfflineMergePlan,
   type ConflictCopyInfo as OfflineConflictCopy,
 } from "./offline-conflict";
+
+export { matchTextNodes, derivedNodeIds, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, textAnchor } from "./node-identity";
+
+export { reconcileDocumentIds } from "./reconcile-document";

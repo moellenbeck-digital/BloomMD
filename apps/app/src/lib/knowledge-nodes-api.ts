@@ -1,5 +1,5 @@
-import { applyKnowledgeNodes, isKnowledgeInputError, KnowledgeInputError, KnowledgeNodeNotFoundError, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
-import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
+import { applyKnowledgeNodes, applyKnowledgeNodesForTransport, isKnowledgeInputError, KnowledgeInputError, KnowledgeNodeNotFoundError, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
+import { parseFile, serializeToMarkdown, serializeForTransport } from "@bloommd/core/parser";
 import { NextResponse } from "next/server";
 import { agentProposalResponse, logAgentChange } from "./agent-access";
 import { auditAgentWrite } from "./agent-audit";
@@ -50,7 +50,7 @@ export async function applyNodeOperations(request: Request, filename: string, re
       const meta = readAgentMeta(body.agentMeta);
       if (gate?.access === "read") return agentReadOnlyResponse(gate);
       if (gate?.access === "propose") {
-        const change = applyKnowledgeNodes(serializeToMarkdown(current), nodes);
+        const change = applyKnowledgeNodes(serializeForTransport(current), nodes);
         return agentProposalResponse(gate, { markdown: change.markdown, baseVersion: current.storage.version, defaultSummary: `${change.created.length} node(s) created, ${change.updated.length} updated`, meta, defaultTool: options.tool });
       }
       try {
@@ -77,8 +77,8 @@ export async function applyNodeOperations(request: Request, filename: string, re
       }
     }
 
-    const before = serializeToMarkdown(current);
-    const change = applyKnowledgeNodes(before, nodes);
+    const before = serializeForTransport(current);
+    const change = applyKnowledgeNodesForTransport(before, nodes);
     // Nothing really changed: the file is not rewritten, so it stays byte for byte as it is.
     if (change.markdown === before) return NextResponse.json({ ids: change.ids, created: change.created, updated: change.updated, version: current.storage?.version ?? null });
     const doc = parseFile(filename, change.markdown);

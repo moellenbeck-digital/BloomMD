@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyKnowledgeNodes, knowledgeTasks, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, KnowledgeInputError, type KnowledgeNodeInput } from "./knowledge";
+import { applyKnowledgeNodesForTransport as applyKnowledgeNodes, knowledgeTasks, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, KnowledgeInputError, type KnowledgeNodeInput } from "./knowledge";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { flattenHeadings, parseHeadingTree, updateHeadingMetadata, withTaskStatus, type MarkdownNodeMetadata } from "./obsidian-markdown";
 import { parseFile, serializeToMarkdown } from "./parser";
@@ -62,9 +62,10 @@ describe("roundtrip", () => {
     for (const body of [old, blocked]) {
       // A fixed `updated` keeps the frontmatter stable, so the whole file can be compared.
       const document = parseFile("plan.md", `---\ntitle: Plan\nid: plan01\ncreated: 2026-10-01\nupdated: 2026-10-01\n---\n${body}`);
-      const save = (next: typeof document) => serializeToMarkdown({ ...next, frontmatter: document.frontmatter }).replace(/^updated: .*$/m, "updated");
+      const save = (next: typeof document) => serializeToMarkdown({ ...next, frontmatter: document.frontmatter }).replace(/^updated: .*$/m, "updated: fixed");
       const saved = save(document);
-      expect(saved.endsWith(body)).toBe(true);
+      expect(saved).not.toContain("bloommd:id=");
+      expect([...parseFile("plan.md", saved).nodes.values()].map((node) => [node.title, node.metadata?.status])).toEqual([...document.nodes.values()].map((node) => [node.title, node.metadata?.status]));
       expect(save(parseFile("plan.md", serializeToMarkdown(document)))).toBe(saved);
       const doc = new Y.Doc();
       documentToYDoc(document, doc);
@@ -133,9 +134,10 @@ describe("metadata text", () => {
     const written = write();
     expect(written).not.toMatch(/[\u2028\u2029]/);
     expect(written).toContain("Warten\\u2028auf\\u2029Ida");
-    expect(webMeta(written, "a")).toEqual(metadata);
-    expect(obsidianMeta(written, "a")).toEqual(metadata);
-    expect(parseFile("plan.md", written).nodes.get("a")!.title).toBe("Antrag");
+    const id = [...parseFile("plan.md", written).nodes.values()].find((node) => node.title === "Antrag")!.id;
+    expect(webMeta(written, id)).toEqual(metadata);
+    expect(obsidianMeta(written, id)).toEqual(metadata);
+    expect(parseFile("plan.md", written).nodes.get(id)!.title).toBe("Antrag");
   });
 
   // 119 units followed by an emoji (two units): a plain cut at 120 would keep half of it.

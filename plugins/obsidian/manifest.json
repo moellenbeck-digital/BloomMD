@@ -1,7 +1,7 @@
 {
   "id": "bloommd",
   "name": "BloomMD",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "minAppVersion": "1.13.0",
   "description": "Visualize your Markdown notes as interactive mind maps while keeping Markdown as the source of truth.",
   "author": "BloomMD",

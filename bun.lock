@@ -30,7 +30,7 @@
     },
     "apps/app": {
       "name": "@bloommd/web-app",
-      "version": "0.7.0-develop.30",
+      "version": "0.7.0-develop.34",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -83,7 +83,7 @@
     },
     "apps/marketing": {
       "name": "@bloommd/marketing",
-      "version": "0.7.0-develop.30",
+      "version": "0.7.0-develop.34",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -473,7 +473,7 @@
     },
     "packages/sync": {
       "name": "@bloommd/sync",
-      "version": "0.7.0-develop.30",
+      "version": "0.7.0-develop.34",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "hono": "^4.13.12",
@@ -523,7 +523,7 @@
     },
     "packages/wiki-cli": {
       "name": "@bloommd/wiki-cli",
-      "version": "0.7.0-develop.18",
+      "version": "0.7.0-develop.34",
       "bin": {
         "bloommd-wiki": "./src/cli.ts",
       },
@@ -537,7 +537,7 @@
     },
     "plugins/obsidian": {
       "name": "bloommd-obsidian",
-      "version": "0.8.1",
+      "version": "0.8.2",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ink": "workspace:*",
@@ -578,7 +578,7 @@
     "brace-expansion": "5.0.12",
     "browserslist": "4.28.9",
     "bun-types": "1.4.4",
-    "dompurify": "3.4.17",
+    "dompurify": "3.4.18",
     "esbuild": "0.28.2",
     "fast-uri": "3.1.9",
     "glob": "14.0.6",
@@ -1877,7 +1877,7 @@
 
     "dom-helpers": ["dom-helpers@5.2.1", "", { "dependencies": { "@babel/runtime": "^7.8.7", "csstype": "^3.0.2" } }, "sha512-nRCa7CK3VTrM2NmGkIy4cbK7IZlgBE/PYMn55rrXefr5xXDP0LdtfPnblFDoVdcAfslJ7or6iqAUnx0CCGIWQA=="],
 
-    "dompurify": ["dompurify@3.4.17", "", { "optionalDependencies": { "@types/trusted-types": "^2.0.7" } }, "sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w=="],
+    "dompurify": ["dompurify@3.4.18", "", { "optionalDependencies": { "@types/trusted-types": "^2.0.7" } }, "sha512-ofe3wI/uNm68HInABYFJYqQxRw1EaKAjNdrFVKqjUY+UZurvNd2L/HuQe097s/4RivWiZyP6tT7aoT8atjfhwg=="],
 
     "dotenv": ["dotenv@16.6.1", "", {}, "sha512-uBq4egWHTcTt33a72vpSG0z3HnPuIl6NqYcTrKEg2azoEyl2hpW0zqlxysq2pK9HlDIHyHyakeYaYnSAwd8bow=="],
 

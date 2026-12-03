@@ -95,8 +95,11 @@ An agent may **propose** changes but cannot write directly. Every proposal needs
 and content hashes are checked again before applying it. A changed page causes the proposal to be
 rejected instead of overwriting someone else's work. Locally, `bloommd-wiki` does this in three
 steps: `bloommd-wiki propose` creates the proposal, `bloommd-wiki approve` records a named approval,
-and `bloommd-wiki apply` writes it only after the hash check. These commands do not require a
-source.
+and `bloommd-wiki apply` writes it only after the hash check. Every proposed page must carry at
+least one source: `sources:` in the frontmatter or, for learnings, `source:`. Without one, `propose`
+and `apply` refuse with the page path and nothing is written. If a proposal also gives `sourceIds`,
+each id must match a source of the page (`id` or `resource`). There is no exception; whether the
+source file exists and its hash matches is checked by `lint`.
 
 **Who may approve:** A bundle can set this in its `index.md`, in the frontmatter:
 `reviewers: [ada, grace]` (a single name is also allowed). Names are trimmed and compared exactly.

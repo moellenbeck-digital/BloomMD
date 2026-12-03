@@ -13,7 +13,7 @@ import path from "node:path";
 import { WIKI_CLI } from "./learnings-w0-paths";
 
 const REPO_ROOT = path.resolve(path.dirname(WIKI_CLI), "../../..");
-const PAGE = "---\ntype: concept\nsources: []\n---\n# Pruefung\n\nGeprueft durch eine gelistete Person.\n";
+const PAGE = "---\ntype: concept\nsources:\n  - id: docs:pruefung\n---\n# Pruefung\n\nGeprueft durch eine gelistete Person.\n";
 
 function cli(args: string[]): { code: number; stdout: string; stderr: string } {
   const result = spawnSync("bun", [WIKI_CLI, ...args], { encoding: "utf8", env: process.env, timeout: 60_000 });

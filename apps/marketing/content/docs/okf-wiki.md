@@ -101,7 +101,11 @@ Vorschlag geändert, wird er abgelehnt statt fremde Arbeit zu überschreiben.
 
 Lokal läuft das mit `bloommd-wiki` in drei Schritten: `bloommd-wiki propose` erstellt den Vorschlag,
 `bloommd-wiki approve` gibt ihn namentlich frei und `bloommd-wiki apply` schreibt ihn erst nach der
-Hash-Prüfung. Eine Quellenangabe erzwingen diese Befehle nicht.
+Hash-Prüfung. Jede vorgeschlagene Seite muss mindestens eine Quelle tragen: `sources:` im Kopf der
+Seite oder, bei Learnings, `source:`. Fehlt sie, lehnen `propose` und `apply` mit dem Seitenpfad ab,
+und es wird nichts geschrieben. Gibt ein Vorschlag zusätzlich `sourceIds` an, muss jede id zu einer
+Quelle der Seite passen (`id` oder `resource`). Eine Ausnahme gibt es nicht; ob die Quelldatei existiert
+und ihr Hash stimmt, prüft `lint`.
 
 **Wer freigeben darf:** Ein Bundle kann das in der `index.md` festlegen, im Kopf der Datei:
 `reviewers: [ada, grace]` (ein einzelner Name ist auch erlaubt). Die Namen werden getrimmt und exakt

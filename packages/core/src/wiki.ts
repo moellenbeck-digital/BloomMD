@@ -709,9 +709,28 @@ function lineDiff(before: string, after: string): string {
   ].join("\n");
 }
 
+/**
+ * Source rule for a proposed page (#533): the content of every changed or new page must cite at least
+ * one source, read like `parseWikiPage` does (`sources:`, or `source:` for learnings). `sourceIds` on
+ * the change stay optional; when present, each id has to match a source of the page by `id` or
+ * `resource`. There is no switch to turn this off. Whether the source file exists or its hash matches
+ * is `lint`'s job, not checked here.
+ */
+export function wikiProposalSourceErrors(change: Pick<WikiChange, "path" | "content" | "sourceIds">): string[] {
+  const sources = parseWikiPage(change.path, change.content).sources;
+  if (sources.length === 0) {
+    return [`No source cited for ${change.path}. The proposed page needs at least one entry under \`sources:\` (learnings: \`source:\`).`];
+  }
+  const known = new Set(sources.flatMap((source) => [source.id, source.resource]));
+  return (change.sourceIds ?? [])
+    .filter((id) => !known.has(id))
+    .map((id) => `Unknown source id "${id}" cited for ${change.path}. It matches no \`id\` or \`resource\` under the sources of the proposed page.`);
+}
+
 export async function createWikiProposal(rootDir: string, changes: WikiChange[]): Promise<WikiProposal> {
   const unique = new Set<string>();
   const proposalChanges: WikiProposalChange[] = [];
+  const sourceErrors: string[] = [];
   for (const change of changes) {
     const path = assertSafeMarkdownPath(change.path);
     if (unique.has(path)) throw new Error(`Proposal contains duplicate path: ${path}`);
@@ -723,8 +742,10 @@ export async function createWikiProposal(rootDir: string, changes: WikiChange[])
     const content = before !== null && parseVerified(parseFrontmatter(before).data.verified).length > 0 && parseFrontmatter(before).content !== parseFrontmatter(change.content).content
       ? setWikiUpdated(change.content, new Date().toISOString())
       : change.content;
+    sourceErrors.push(...wikiProposalSourceErrors({ path, content, ...(change.sourceIds ? { sourceIds: change.sourceIds } : {}) }));
     proposalChanges.push({ ...change, content, path, beforeHash: before === null ? null : hashWikiContent(before), afterHash: hashWikiContent(content) });
   }
+  if (sourceErrors.length > 0) throw new Error(sourceErrors.join("\n"));
   return { version: 1, id: randomUUID(), createdAt: new Date().toISOString(), changes: proposalChanges };
 }
 
@@ -789,6 +810,7 @@ export async function validateWikiProposal(rootDir: string, proposal: WikiPropos
     if (change.content.includes("\u0000")) errors.push(`Proposal contains a NUL byte: ${change.path}`);
     const parsed = parseFrontmatter(change.content);
     if (typeof parsed.data.type !== "string" || !parsed.data.type.trim()) errors.push(`Proposal page is missing frontmatter.type: ${change.path}`);
+    errors.push(...wikiProposalSourceErrors(change));
   }
   return errors;
 }

@@ -6,6 +6,7 @@ import { readWorkspace } from "./workspace";
 import { formatFindings, formatGithub, plural } from "./report";
 import { WIKI_VERSION, runWikiCli } from "./index";
 import type { LintResult } from "@bloommd/core";
+import { hashWikiContent } from "@bloommd/core/wiki";
 
 const CLI = new URL("./cli.ts", import.meta.url).pathname;
 
@@ -351,7 +352,7 @@ describe("wiki commands", () => {
     const proposal = join(wiki, "proposal.json");
     await writeFile(changes, JSON.stringify([{
       path: "concepts/cli.md",
-      content: "---\ntype: concept\nsources: []\n---\n# CLI\n\nWorks through the product command.\n",
+      content: "---\ntype: concept\nsources:\n  - id: docs:cli\n---\n# CLI\n\nWorks through the product command.\n",
       reason: "test",
     }]));
 
@@ -477,6 +478,8 @@ describe("PDF links in a workspace", () => {
 
 describe("wiki: a verification is bound to the reviewed text (#532)", () => {
   const page = (body: string) => `---\ntype: concept\nid: delta\nverified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n---\n${body}`;
+  // A proposed page has to cite a source (#533); the page already in the bundle stays as it is.
+  const cited = (raw: string) => raw.replace("id: delta\n", "id: delta\nsources:\n  - id: docs:delta\n");
 
   test("propose, approve and apply on a verified page: status and lint say 'Prüfung überholt', the old entry stays", async () => {
     const bundle = await mkdtemp(join(tmpdir(), "bloommd-t532-"));
@@ -490,7 +493,7 @@ describe("wiki: a verification is bound to the reviewed text (#532)", () => {
 
       const changes = join(bundle, "..", `t532-changes-${Date.now()}.json`);
       const proposal = join(bundle, "..", `t532-proposal-${Date.now()}.json`);
-      await writeFile(changes, JSON.stringify([{ path: "delta.md", content: page("# Delta\n\nThe limit is 9999.\n"), reason: "limit" }]));
+      await writeFile(changes, JSON.stringify([{ path: "delta.md", content: cited(page("# Delta\n\nThe limit is 9999.\n")), reason: "limit" }]));
       expect((await run(["wiki", "propose", bundle, changes, proposal])).code).toBe(0);
       expect((await run(["wiki", "approve", proposal, "martin"])).code).toBe(0);
       expect((await run(["wiki", "apply", bundle, proposal])).code).toBe(0);
@@ -546,7 +549,7 @@ describe("wiki: index and apply only manage their own block (#530)", () => {
 });
 
 describe("wiki: reviewers list in index.md (#531)", () => {
-  const PAGE = "---\ntype: concept\nsources: []\n---\n# Review\n\nChecked by a listed reviewer.\n";
+  const PAGE = "---\ntype: concept\nsources:\n  - id: docs:review\n---\n# Review\n\nChecked by a listed reviewer.\n";
 
   /** A bundle with a pending proposal; `reviewers` is the raw YAML value for index.md or null for no list. */
   async function setup(reviewers: string | null): Promise<{ dir: string; wiki: string; proposal: string }> {
@@ -648,5 +651,79 @@ describe("wiki: reviewers list in index.md (#531)", () => {
     expect(help.stdout).toContain("approve <proposal.json> <reviewer> [--wiki <pfad>]");
     expect(help.stdout).toContain("reviewers");
     expect(help.stdout).toContain("nicht geprüft");
+  });
+});
+
+describe("wiki: source rule for proposals (#533)", () => {
+  const withSources = "---\ntype: concept\nid: epsilon\nsources:\n  - id: docs:epsilon\n    resource: docs/epsilon.md\n---\n# Epsilon\n\nBody.\n";
+  const without = "---\ntype: concept\nid: epsilon\n---\n# Epsilon\n\nBody.\n";
+  const learning = "---\ntype: learning\nsource: \"BloomMD, Ticket #533\"\n---\n# Learning\n";
+
+  async function setup(): Promise<{ dir: string; wiki: string; changes: string; proposal: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "bloommd-t533-"));
+    const wiki = join(dir, "wiki");
+    expect((await run(["init", wiki, "T533"])).code).toBe(0);
+    return { dir, wiki, changes: join(dir, "changes.json"), proposal: join(dir, "proposal.json") };
+  }
+
+  test("propose without a source: exit non-zero, message names the page path, no proposal.json", async () => {
+    const { dir, wiki, changes, proposal } = await setup();
+    try {
+      await writeFile(changes, JSON.stringify([{ path: "epsilon.md", content: without, reason: "r" }]));
+      const result = await run(["propose", wiki, changes, proposal]);
+      expect(result.code).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("No source cited for epsilon.md");
+      await expect(readFile(proposal, "utf8")).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("propose with `sources:` runs through propose, approve and apply; a learning with `source:` counts as cited", async () => {
+    const { dir, wiki, changes, proposal } = await setup();
+    try {
+      await writeFile(changes, JSON.stringify([
+        { path: "epsilon.md", content: withSources, reason: "r", sourceIds: ["docs:epsilon"] },
+        { path: "learnings/l.md", content: learning, reason: "r", sourceIds: ["BloomMD, Ticket #533"] },
+      ]));
+      expect((await run(["propose", wiki, changes, proposal])).code).toBe(0);
+      expect((await run(["approve", proposal, "max"])).code).toBe(0);
+      expect((await run(["apply", wiki, proposal])).code).toBe(0);
+      expect(await readFile(join(wiki, "epsilon.md"), "utf8")).toBe(withSources);
+      expect(await readFile(join(wiki, "learnings/l.md"), "utf8")).toBe(learning);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("propose with a sourceId that is not a source of the page: exit non-zero with the path, no proposal.json", async () => {
+    const { dir, wiki, changes, proposal } = await setup();
+    try {
+      await writeFile(changes, JSON.stringify([{ path: "epsilon.md", content: withSources, reason: "r", sourceIds: ["nope"] }]));
+      const result = await run(["propose", wiki, changes, proposal]);
+      expect(result.code).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain('Unknown source id "nope" cited for epsilon.md');
+      await expect(readFile(proposal, "utf8")).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("apply of an approved proposal without a source (made by hand): refused with the path, page not written", async () => {
+    const { dir, wiki, proposal } = await setup();
+    try {
+      const forged = {
+        version: 1, id: "11111111-1111-4111-8111-111111111111", createdAt: "2026-12-03T10:00:00.000Z",
+        changes: [{ path: "epsilon.md", content: without, reason: "r", beforeHash: null, afterHash: hashWikiContent(without) }],
+      };
+      await writeFile(proposal, JSON.stringify(forged));
+      expect((await run(["approve", proposal, "max"])).code).toBe(0);
+      const result = await run(["apply", wiki, proposal]);
+      expect(result.code).not.toBe(0);
+      expect(result.stdout + result.stderr).toContain("No source cited for epsilon.md");
+      await expect(readFile(join(wiki, "epsilon.md"), "utf8")).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

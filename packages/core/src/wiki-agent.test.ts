@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { callWikiAgentTool } from "./wiki-agent";
-import { initWikiBundle, regenerateWikiIndex } from "./wiki";
+import { callWikiAgentTool, WIKI_AGENT_TOOLS } from "./wiki-agent";
+import { hashWikiContent, initWikiBundle, regenerateWikiIndex } from "./wiki";
 
 const roots: string[] = [];
 
@@ -15,7 +15,7 @@ test("Wiki agent tools preserve the propose, approve, apply boundary", async () 
   const root = await mkdtemp(join(tmpdir(), "bloommd-agent-"));
   roots.push(root);
   await initWikiBundle(root, "Agent Wiki");
-  const initial = "---\ntype: concept\nid: launch\n---\n# Launch\n\nInitial.\n";
+  const initial = "---\ntype: concept\nid: launch\nsources:\n  - id: docs:launch\n---\n# Launch\n\nInitial.\n";
   await writeFile(join(root, "concepts/launch.md"), initial, "utf8");
   await regenerateWikiIndex(root);
 
@@ -40,7 +40,7 @@ describe("knowledge_wiki_approve and the reviewers list (#531)", () => {
     const root = await mkdtemp(join(tmpdir(), "bloommd-wiki-agent-531-"));
     roots.push(root);
     await initWikiBundle(root, "Agent Wiki");
-    const initial = "---\ntype: concept\nid: launch\n---\n# Launch\n\nInitial.\n";
+    const initial = "---\ntype: concept\nid: launch\nsources:\n  - id: docs:launch\n---\n# Launch\n\nInitial.\n";
     await writeFile(join(root, "concepts/launch.md"), initial, "utf8");
     await regenerateWikiIndex(root);
     if (reviewers !== null) {
@@ -78,5 +78,59 @@ describe("knowledge_wiki_approve and the reviewers list (#531)", () => {
     const forged = { ...(proposal as object), approvedBy: "nobody", approvedAt: new Date().toISOString() };
     await expect(callWikiAgentTool(root, "knowledge_wiki_apply", { proposal: forged })).rejects.toThrow("index.md");
     expect(await readFile(join(root, "concepts/launch.md"), "utf8")).toContain("Initial.");
+  });
+});
+
+describe("source rule for knowledge_wiki_propose and knowledge_wiki_apply (#533)", () => {
+  async function bundle(): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), "bloommd-wiki-agent-533-"));
+    roots.push(root);
+    await initWikiBundle(root, "Agent Wiki");
+    return root;
+  }
+  const page = (frontmatter: string) => `---\ntype: concept\nid: epsilon\n${frontmatter}---\n# Epsilon\n\nBody.\n`;
+
+  test("the tool descriptions name the source rule", () => {
+    for (const name of ["knowledge_wiki_propose", "knowledge_wiki_apply"]) {
+      const description = WIKI_AGENT_TOOLS.find((tool) => tool.name === name)?.description ?? "";
+      expect(description).toContain("sources:");
+      expect(description).toContain("source:");
+    }
+  });
+
+  test("propose without a source fails with the path and creates nothing", async () => {
+    const root = await bundle();
+    await expect(callWikiAgentTool(root, "knowledge_wiki_propose", { changes: [{ path: "epsilon.md", content: page(""), reason: "r" }] }))
+      .rejects.toThrow("No source cited for epsilon.md");
+  });
+
+  test("propose rejects a sourceId that is not a source of the page", async () => {
+    const root = await bundle();
+    await expect(callWikiAgentTool(root, "knowledge_wiki_propose", {
+      changes: [{ path: "epsilon.md", content: page("sources:\n  - id: docs:epsilon\n"), reason: "r", sourceIds: ["x"] }],
+    })).rejects.toThrow('Unknown source id "x" cited for epsilon.md');
+  });
+
+  test("propose with `sources:` works and a learning with `source:` counts as cited", async () => {
+    const root = await bundle();
+    const proposed = await callWikiAgentTool(root, "knowledge_wiki_propose", {
+      changes: [
+        { path: "epsilon.md", content: page("sources:\n  - id: docs:epsilon\n"), reason: "r", sourceIds: ["docs:epsilon"] },
+        { path: "learnings/l.md", content: "---\ntype: learning\nsource: Ticket #533\n---\n# L\n", reason: "r" },
+      ],
+    });
+    expect((proposed.value as { changes: unknown[] }).changes).toHaveLength(2);
+  });
+
+  test("apply refuses an approved proposal without a source (made by hand) and writes nothing", async () => {
+    const root = await bundle();
+    const content = page("");
+    const proposal = {
+      version: 1, id: "11111111-1111-4111-8111-111111111111", createdAt: "2026-12-03T10:00:00.000Z",
+      changes: [{ path: "epsilon.md", content, reason: "r", beforeHash: null, afterHash: hashWikiContent(content) }],
+      approvedBy: "test", approvedAt: "2026-12-03T10:05:00.000Z",
+    };
+    await expect(callWikiAgentTool(root, "knowledge_wiki_apply", { proposal })).rejects.toThrow("No source cited for epsilon.md");
+    await expect(readFile(join(root, "epsilon.md"), "utf8")).rejects.toThrow();
   });
 });

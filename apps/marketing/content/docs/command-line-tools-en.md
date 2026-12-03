@@ -61,7 +61,7 @@ bloommd-wiki apply ./wiki ./proposal.json
 Arguments of `propose <path> <changes.json> <proposal.json>`, all three required:
 
 - **`<path>`**: the Wiki directory. `propose` reads the current state of every affected page there.
-- **`<changes.json>`**: a JSON array. Each entry has `path` (page relative to the Wiki directory, ending in `.md`), `content` (the complete new page content), and optionally `reason` and `sourceIds`.
+- **`<changes.json>`**: a JSON array. Each entry has `path` (page relative to the Wiki directory, ending in `.md`), `content` (the complete new page content), and optionally `reason` and `sourceIds`. The `content` of every page must carry at least one source (`sources:` in the frontmatter, `source:` for learnings); `sourceIds` are optional, but each id given must match a source of the page (`id` or `resource`).
 - **`<proposal.json>`**: the target file for the proposal. An existing file is overwritten.
 
 ```json
@@ -79,7 +79,7 @@ The proposal file contains `version: 1`, an `id`, `createdAt` and the changes. E
 
 On success `propose` prints JSON, for example `{ "ok": true, "command": "wiki propose", "proposalId": "…", "outputPath": "…" }`, and exits 0.
 
-`propose` exits 2 and writes no file when an argument is missing, a `path` is absolute, contains `..` or does not end in `.md`, a `path` appears twice, or a `content` is larger than 2,000,000 bytes. `propose` does not enforce a source: `sourceIds` is optional. Only `apply` checks for a `type` in the frontmatter: without it, `apply` exits 2.
+`propose` exits 2 and writes no file when an argument is missing, a `path` is absolute, contains `..` or does not end in `.md`, a `path` appears twice, or a `content` is larger than 2,000,000 bytes. `propose` also exits 2 and writes no file when a page carries no source (`No source cited for <path>`) or a `sourceIds` id matches no source of the page (`Unknown source id "<id>" cited for <path>`). `apply` checks this again and writes nothing on an error, including for a hand-made proposal file. Only `apply` checks for a `type` in the frontmatter: without it, `apply` exits 2.
 
 ## Use the agent runtime only for automation
 

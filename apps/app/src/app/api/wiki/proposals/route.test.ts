@@ -34,6 +34,16 @@ async function seed(content: string, path = "concepts/launch.md", extra: Record<
   return proposal.id;
 }
 
+/** A proposal file without a source cannot come from `createWikiProposal` any more (#533); this is what a hand-made one looks like. */
+async function seedWithoutSource(): Promise<string> {
+  const content = "---\ntype: concept\n---\n# Bare\n";
+  const id = "22222222-2222-4222-8222-222222222222";
+  const proposal = { version: 1, id, createdAt: "2026-12-03T10:00:00.000Z", status: "open", changes: [{ path: "concepts/bare.md", content, reason: "r", beforeHash: null, afterHash: hashWikiContent(content) }] };
+  await writeFile(join(proposalsDir, `${id}.json`), JSON.stringify(proposal), "utf8");
+  return id;
+}
+
+
 const post = (handler: { POST: (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response> }, id: string, body?: unknown, headers: Record<string, string> = { Origin: ORIGIN }) =>
   handler.POST(
     new Request(`${ORIGIN}/api/wiki/proposals/${id}/x`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }),
@@ -157,12 +167,15 @@ describe("GET /api/wiki/proposals", () => {
     expect(result.proposals[0].changes[0].before).toBeNull();
   });
 
-  test("a proposal without any source is recognisable", async () => {
-    const content = "---\ntype: concept\n---\n# Bare\n";
-    const proposal = await createWikiProposal(wikiDir, [{ path: "concepts/bare.md", content, reason: "r" }]);
-    await writeFile(join(proposalsDir, `${proposal.id}.json`), JSON.stringify(proposal), "utf8");
+  test("a proposal without any source shows the error with the page path and cannot be approved (#533)", async () => {
+    await seedWithoutSource();
     const body = await (await list.GET()).json() as Record<string, any>;
-    expect(body.proposals[0]).toMatchObject({ hasSources: false, sources: [] });
+    expect(body.proposals[0]).toMatchObject({ hasSources: false, sources: [], canApprove: false });
+    expect(body.proposals[0].validationErrors.join(" ")).toContain("No source cited for concepts/bare.md");
+  });
+
+  test("createWikiProposal no longer produces a proposal without a source (#533)", async () => {
+    await expect(createWikiProposal(wikiDir, [{ path: "concepts/bare.md", content: "---\ntype: concept\n---\n# Bare\n", reason: "r" }])).rejects.toThrow("No source cited for concepts/bare.md");
   });
 
   test("flags a proposal whose page changed since creation and blocks approval", async () => {
@@ -195,6 +208,17 @@ describe("GET /api/wiki/proposals", () => {
 });
 
 describe("POST approve", () => {
+  test("a proposal without a source is refused with the page path and writes nothing (#533)", async () => {
+    const id = await seedWithoutSource();
+    const response = await post(approve, id);
+    expect(response.status).toBe(422);
+    const body = await response.json() as Record<string, any>;
+    expect(body.code).toBe("proposal-invalid");
+    expect(body.error).toContain("No source cited for concepts/bare.md");
+    await expect(readFile(join(wikiDir, "concepts/bare.md"), "utf8")).rejects.toThrow();
+    expect(JSON.parse(await readFile(join(proposalsDir, `${id}.json`), "utf8")).status).toBe("open");
+  });
+
   test("applies the proposal under the session name, marks it applied and logs the name", async () => {
     const id = await seed(proposedPage("Freigegeben."));
     const response = await post(approve, id, { reviewer: "Mallory" });

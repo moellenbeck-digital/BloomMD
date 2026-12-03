@@ -333,6 +333,12 @@ describe("verified is bound to the reviewed text (#532)", () => {
   };
   const tierOf = (raw: string) => parseWikiPage("delta.md", raw).trustTier;
 
+  test("hashWikiBody is the sha256 of the text without frontmatter, same as hashWikiContent (also for non-ASCII and long text)", () => {
+    for (const body of ["", "a", "# Delta\n\nThe limit is 10.\n", "Größe € 𝄞 日本語\n".repeat(50), "x".repeat(55), "x".repeat(56), "x".repeat(64), "y".repeat(10_000)]) {
+      expect(hashWikiBody(page("", body))).toBe(hashWikiContent(body));
+    }
+  });
+
   test("hash way: the entry holds for the reviewed text and breaks when the text changes", () => {
     const body = "# Delta\n\nThe limit is 10.\n";
     const entry = (hash: string) => `verified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n    content_hash: "${hash}"\n`;

@@ -89,6 +89,36 @@ test("classifies safe media, web and wiki references", () => {
   expect(isSafeWikiResourceTarget("../../secret.txt")).toBe(false);
 });
 
+describe("extractWikiResources ignores code and multi-line brackets (#537)", () => {
+  const wikiTargets = (md: string) => extractWikiResources(md).filter((r) => r.kind === "wiki");
+
+  test("ignores [[ in inline code and still finds the real link behind it", () => {
+    const resources = wikiTargets("Quote `` `[[` `` in YAML.\n\nSee [[Iota]].\n");
+    expect(resources).toEqual([expect.objectContaining({ kind: "wiki", target: "Iota", safe: true })]);
+  });
+
+  test("ignores [[ ... ]] spanning lines in a fenced code block", () => {
+    const md = "```sh\nif [[ -n \"$a\" &&\n  -n \"$b\" ]]; then\n  echo hi\nfi\n```\n\nSee [[Iota]].\n";
+    const resources = extractWikiResources(md);
+    expect(resources.filter((r) => !r.safe)).toEqual([]);
+    expect(wikiTargets(md).map((r) => r.target)).toEqual(["Iota"]);
+  });
+
+  test("[[a newline b]] outside code is no wikilink", () => {
+    expect(extractWikiResources("[[a\nb]]\n")).toEqual([]);
+    expect(extractWikiResources("[[a|x\ny]]\n")).toEqual([]);
+  });
+
+  test("keeps inline code in link labels", () => {
+    expect(extractWikiResources("[`foo`](docs/foo.md)")).toEqual([expect.objectContaining({ label: "`foo`", target: "docs/foo.md" })]);
+  });
+
+  test("still flags a real unsafe resource outside code", () => {
+    const resources = extractWikiResources("```\n[[x]]\n```\n\n[bad](javascript:void) and [[../../secret]]\n");
+    expect(resources.filter((r) => !r.safe).map((r) => r.target)).toEqual(["javascript:void", "../../secret"]);
+  });
+});
+
 test("checks local media relative to the Wiki page", async () => {
   const root = await makeBundle();
   await mkdir(join(root, "concepts/assets"), { recursive: true });

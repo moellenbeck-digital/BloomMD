@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir, mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { maskCode } from "./code-mask";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter";
 import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
 
@@ -560,23 +561,29 @@ export function extractWikiResources(markdown: string): WikiResourceReference[] 
       resources.push(resource);
     }
   };
+  // Code is masked (same length, so offsets stay valid) before any pattern runs: `[[` in a code span
+  // or block is an example, not a reference, and must not swallow a real link behind it.
+  const masked = maskCode(markdown.split("\n")).join("\n");
+  // Match on the masked text, but read groups from the original so labels keep their inline code.
+  const matches = (re: RegExp): RegExpMatchArray[] =>
+    [...masked.matchAll(re)].map((m) => markdown.slice(m.index, m.index + m[0].length).match(new RegExp(re.source, re.flags.replace("g", ""))) ?? m);
   const imageRe = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+["']([^"']+)["'])?\)/g;
-  for (const match of markdown.matchAll(imageRe)) {
+  for (const match of matches(imageRe)) {
     const target = match[2] ?? "";
     add({ kind: resourceKind(target, true), target, label: match[1]?.trim() || target, ...(match[1] ? { alt: match[1].trim() } : {}), ...(match[3] ? { title: match[3] } : {}), safe: isSafeWikiResourceTarget(target) });
   }
   const linkRe = /(?<!!)\[([^\]]+)\]\(([^)\s]+)(?:\s+["']([^"']+)["'])?\)/g;
-  for (const match of markdown.matchAll(linkRe)) {
+  for (const match of matches(linkRe)) {
     const target = match[2] ?? "";
     add({ kind: resourceKind(target), target, label: match[1]?.trim() || target, ...(match[3] ? { title: match[3] } : {}), safe: isSafeWikiResourceTarget(target) });
   }
-  const wikiRe = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
-  for (const match of markdown.matchAll(wikiRe)) {
+  const wikiRe = /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g;
+  for (const match of matches(wikiRe)) {
     const target = (match[1] ?? "").trim();
     add({ kind: "wiki", target, label: (match[2] ?? target).trim(), safe: isSafeWikiResourceTarget(target) });
   }
   const htmlMediaRe = /<(?:video|audio|source|img)\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi;
-  for (const match of markdown.matchAll(htmlMediaRe)) {
+  for (const match of matches(htmlMediaRe)) {
     const target = match[1] ?? "";
     add({ kind: resourceKind(target), target, label: target, safe: isSafeWikiResourceTarget(target) });
   }

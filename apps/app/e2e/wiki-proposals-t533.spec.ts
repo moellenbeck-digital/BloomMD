@@ -9,23 +9,16 @@
  * K1 Vorschlag ohne Quelle zeigt „No source cited for concepts/bare.md“.
  * K2 „Freigeben“ ist deaktiviert, auch die API lehnt ab, `concepts/bare.md` wird nicht geschrieben.
  * K3 Vorschlag mit `sources:` zeigt keinen Fehler und lässt sich freigeben (Seite geschrieben).
- * K4 Hilfe „OKF und LLM-Wiki“ (App-Hilfe `apps/app/content/docs/okf-wiki.md`, Marketing-Doku de/en), Abschnitt „KI-Vorschläge“:
- *    Vorschläge ohne Quelle werden abgelehnt; kein Satz sagt, die Quelle werde nicht erzwungen.
- * K5 CLI `bloommd-wiki propose` mit der Seite ohne Quelle: Exit ≠ 0, Meldung nennt den Pfad, keine proposal.json.
  *
- * Nicht geprüft: die gerenderte Hilfe-Seite (sie wird von der Marketing-App unter /docs ausgeliefert, diese Config startet nur
- * die App); K4 prüft deshalb die Markdown-Quellen, aus denen sie gerendert wird.
+ * K4–K7 (Doku, CLI `propose`/`apply`, Durchlauf mit `sources:`) laufen ohne Server in `wiki-proposals-t533-cli.spec.ts`
+ * und damit auch auf dem Testsystem (`playwright.testsystem.config.ts`).
  */
 import { expect, test, type Page } from "@playwright/test";
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { WIKI_CLI } from "./learnings-w0-paths";
 import { prepareT533, removeT533, T533_PROPOSALS_DIR, T533_WIKI_DIR } from "./wiki-proposals-t533-paths";
 
-const REPO_ROOT = path.resolve(path.dirname(WIKI_CLI), "../../..");
 const BARE = "---\ntype: concept\n---\n# Bare\n";
 const SOURCED = "---\ntype: concept\nsources:\n  - id: docs:t533\n---\n# Sourced\n\nMit Quelle.\n";
 const NO_SOURCE_ERROR = "No source cited for concepts/bare.md";
@@ -68,22 +61,7 @@ async function openProposals(page: Page, id: string) {
   await expect(page.locator(`[data-testid="wiki-proposal-detail"][data-proposal-id="${id}"]`)).toBeVisible();
 }
 
-function cli(args: string[]): { code: number; stdout: string; stderr: string } {
-  const result = spawnSync("bun", [WIKI_CLI, ...args], { encoding: "utf8", env: process.env, timeout: 60_000 });
-  if (result.error) throw result.error;
-  return { code: result.status ?? -1, stdout: result.stdout, stderr: result.stderr };
-}
-
 const read = (file: string): string => readFileSync(file, "utf8");
-
-/** Text des Abschnitts „## KI-Vorschläge“ / „## AI proposals“ bis zur nächsten Überschrift gleicher Ebene. */
-function section(markdown: string, heading: RegExp): string {
-  const lines = markdown.split("\n");
-  const start = lines.findIndex((line) => /^##\s/.test(line) && heading.test(line));
-  expect(start, `Abschnitt ${heading} fehlt`).toBeGreaterThanOrEqual(0);
-  const end = lines.findIndex((line, index) => index > start && /^##\s/.test(line));
-  return lines.slice(start + 1, end === -1 ? undefined : end).join("\n");
-}
 
 test.describe("@t533 Quellenpflicht für Wiki-Vorschläge", () => {
   test.beforeEach(() => prepareT533());
@@ -120,54 +98,5 @@ test.describe("@t533 Quellenpflicht für Wiki-Vorschläge", () => {
 
     await expect(page.getByTestId("wiki-proposal-result")).toContainText(/Freigegeben und angewendet|Approved and applied/);
     expect(read(path.join(T533_WIKI_DIR, "concepts", "sourced.md"))).toContain("Mit Quelle.");
-  });
-
-  test("@t533 K4 Hilfe „OKF und LLM-Wiki“, Abschnitt KI-Vorschläge: Ablehnung ohne Quelle, nirgends „nicht erzwungen“", () => {
-    const appHelp = read(path.join(REPO_ROOT, "apps/app/content/docs/okf-wiki.md"));
-    expect(appHelp).toMatch(/^title: OKF und LLM-Wiki$/m);
-    const proposals = section(appHelp, /KI-Vorschläge/);
-    expect(proposals).toMatch(/Quellenpflicht/);
-    expect(proposals).toMatch(/Fehlt sie, wird der Vorschlag\s+mit dem Seitenpfad abgelehnt/);
-    expect(proposals).toContain("„Freigeben“ ist nicht möglich");
-
-    const docs = path.join(REPO_ROOT, "apps/marketing/content/docs");
-    const marketingDe = read(path.join(docs, "okf-wiki.md"));
-    expect(marketingDe).toMatch(/lehnen `propose` und `apply` mit dem Seitenpfad ab/);
-    const marketingEn = read(path.join(docs, "okf-wiki-en.md"));
-    expect(marketingEn).toMatch(/Without one, `propose`\s+and `apply` refuse with the page path/);
-
-    // Kein Satz sagt das Gegenteil, weder in der App-Hilfe noch in der Marketing-Doku (de/en).
-    const contrary = [
-      /nicht erzwungen/i,
-      /nicht durchgesetzt/i,
-      /erzwingen diese Befehle nicht/i,
-      /nicht verlangt/i,
-      /do not require\s+a\s+source/i,
-      /does not require a source/i,
-      /not enforced/i,
-    ];
-    for (const [name, text] of [["App-Hilfe", appHelp], ["Marketing de", marketingDe], ["Marketing en", marketingEn]] as const) {
-      for (const pattern of contrary) expect(text, `${name}: ${pattern}`).not.toMatch(pattern);
-    }
-  });
-
-  test("@t533 K5 CLI propose mit Seite ohne Quelle: Exit ≠ 0, Meldung nennt den Pfad, keine proposal.json", () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "bloommd-e2e-t533-cli-"));
-    try {
-      const wiki = path.join(dir, "w");
-      const changes = path.join(dir, "changes.json");
-      const proposal = path.join(dir, "proposal.json");
-      expect(cli(["init", wiki, "T"]).code).toBe(0);
-      writeFileSync(changes, JSON.stringify([{ path: "concepts/bare.md", content: BARE, reason: "t533" }]));
-
-      const result = cli(["propose", wiki, changes, proposal]);
-      expect(result.code, result.stdout + result.stderr).not.toBe(0);
-      expect(result.stdout + result.stderr).toContain(NO_SOURCE_ERROR);
-      expect(existsSync(proposal)).toBe(false);
-      expect(readdirSync(dir).filter((name) => name.endsWith(".json")).sort()).toEqual(["changes.json"]);
-      expect(existsSync(path.join(wiki, "concepts", "bare.md"))).toBe(false);
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });

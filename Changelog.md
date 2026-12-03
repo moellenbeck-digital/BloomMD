@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.7.0-develop.34, Marketing 0.7.0-develop.34, Sync 0.7.0-develop.34, Wiki-CLI 0.7.0-develop.34] - 2026-12-03
 - Wiki (Ticket 535): „Ohne Quelle“ heißt jetzt überall: Die Seite nennt keine Quelle (`sources`). `bloommd-wiki status` nennt die Vertrauensstufe `unattributed` (weder `generated` noch `verified`) „ohne Herkunftsangabe“ statt „ohne Quelle“; die JSON-Ausgabe (`trustCounts.unattributed`) bleibt. Der Suchfilter „Nur Seiten mit Problemen“ (`onlyProblems`) zeigt eine Seite nur noch, wenn sie keine Quelle hat, nicht mehr allein wegen fehlender Herkunftsangabe. Die Doku erklärt den Unterschied.
 - Wiki (ticket 535): "No source" now means the same everywhere: the page cites no source (`sources`). `bloommd-wiki status` calls the trust tier `unattributed` (neither `generated` nor `verified`) "ohne Herkunftsangabe" (no provenance entry) instead of "ohne Quelle"; the JSON output (`trustCounts.unattributed`) is unchanged. The "Only pages with problems" search filter (`onlyProblems`) now lists a page only if it has no source, no longer merely because it lacks a provenance entry. The docs explain the difference.
 

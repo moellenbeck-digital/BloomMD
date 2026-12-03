@@ -107,6 +107,25 @@ describe("search", () => {
     expect(hits.map((hit) => hit.page.path)).toContain("notes/scratch.md");
   });
 
+  test("onlyProblems follows the sources, not the trust tier (#535)", () => {
+    const withSource = page({
+      path: "with-source.md",
+      title: "With source",
+      sources: [{ id: "s1", resource: "https://example.com/spec" }],
+      trustTier: "unattributed",
+    });
+    const noSource = page({
+      path: "no-source.md",
+      title: "No source",
+      sources: [],
+      generated: { by: "demo-agent", at: "2026-08-01T10:00:00Z" },
+      trustTier: "generated",
+    });
+    const hits = searchWikiBundle(bundleOf([withSource, noSource]), { onlyProblems: true });
+    expect(hits.map((hit) => hit.page.path)).toEqual(["no-source.md"]);
+    expect(hits[0]!.matchedOn).toContain("problem");
+  });
+
   test("an empty query returns everything", () => {
     expect(searchWikiBundle(sample, {})).toHaveLength(3);
   });

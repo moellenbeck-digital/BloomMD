@@ -174,6 +174,28 @@ describe("blocked tasks in the node panel and on the node", () => {
     expect(rest!.classList.contains("truncate")).toBe(true);
   });
 
+  // The layout counts every node as 44 px high: a facts row that wraps makes the node taller and overlaps its siblings.
+  test("date and long name stay on one line: the name is cut, the date is whole, the title has the full name", async () => {
+    const name = "Alexandra Beispiel-Mustermann und Team Nordwest";
+    await mount();
+    await act(async () => { useMindMapStore.getState().updateNodeMetadata("antrag", { kind: "task", status: "open", due: "2026-10-03", assignee: name }); });
+    await flush();
+    const facts = query("node-task-facts")!;
+    expect(facts.classList.contains("flex-nowrap")).toBe(true);
+    expect(facts.classList.contains("flex-wrap")).toBe(false);
+    const chip = query("node-task-assignee")!;
+    expect(chip.getAttribute("title")).toBe(`Verantwortlich: ${name}`);
+    expect(chip.classList.contains("min-w-0")).toBe(true);
+    expect(chip.classList.contains("whitespace-nowrap")).toBe(true);
+    const label = [...chip.children].find((child) => child.textContent === name)!;
+    expect(label.classList.contains("truncate")).toBe(true);
+    expect(chip.querySelector("svg")!.classList.contains("shrink-0")).toBe(true);
+    const due = facts.firstElementChild!;
+    expect(due.textContent).toBe("2026-10-03");
+    expect(due.classList.contains("shrink-0")).toBe(true);
+    expect(due.classList.contains("whitespace-nowrap")).toBe(true);
+  });
+
   test("a reason is stored trimmed, can be cleared, and keeps the status", async () => {
     await mount("en");
     await enterReason("  Approval from Ida ");

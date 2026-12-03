@@ -440,16 +440,18 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
 
       {metadata?.decision && <div className="mt-1 font-mono text-[9px] uppercase opacity-70" data-testid="node-decision-state">{metadata.decision === "accepted" ? t.acceptedStatus : metadata.decision === "rejected" ? t.rejectedStatus : t.proposedStatus}</div>}
       {(metadata?.due || metadata?.assignee) && (
-        <div className="mt-1 flex flex-wrap justify-center gap-1 text-[10px]" data-testid="node-task-facts">
+        // One line, always: the layout counts every node as 44 px high, so a wrapped row would overlap its siblings.
+        // The date keeps its full width; only the name is cut (the full name stays in its title).
+        <div className="mt-1 flex min-w-0 flex-nowrap justify-center gap-1 text-[10px]" data-testid="node-task-facts">
           {metadata.due && (() => {
             const overdue = metadata.status !== "done" && metadata.due < new Date().toISOString().slice(0, 10);
             return (
-              <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 ${overdue ? "bg-red-500/15 font-semibold text-red-600" : "bg-black/5 opacity-80"}`} title={overdue ? `${t.overdueSince} ${metadata.due}` : `${t.dueDate} ${metadata.due}`}>
+              <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-0.5 ${overdue ? "bg-red-500/15 font-semibold text-red-600" : "bg-black/5 opacity-80"}`} title={overdue ? `${t.overdueSince} ${metadata.due}` : `${t.dueDate} ${metadata.due}`}>
                 <CalendarDays size={11} aria-hidden="true" />{metadata.due}
               </span>
             );
           })()}
-          {metadata.assignee && <span className="inline-flex items-center gap-1 rounded-full bg-black/5 px-1.5 py-0.5 opacity-80" title={`${metadata.kind === "decision" ? t.decidedBy : t.responsible}: ${metadata.assignee}`}><UserRound size={11} aria-hidden="true" />{metadata.assignee}</span>}
+          {metadata.assignee && <span className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded-full bg-black/5 px-1.5 py-0.5 opacity-80" title={`${metadata.kind === "decision" ? t.decidedBy : t.responsible}: ${metadata.assignee}`} data-testid="node-task-assignee"><UserRound size={11} className="shrink-0" aria-hidden="true" /><span className="truncate">{metadata.assignee}</span></span>}
         </div>
       )}
 

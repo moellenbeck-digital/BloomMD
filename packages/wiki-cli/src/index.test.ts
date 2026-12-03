@@ -474,3 +474,41 @@ describe("PDF links in a workspace", () => {
     expect((JSON.parse(result.stdout) as LintResult).findings).toEqual([]);
   });
 });
+
+describe("wiki: a verification is bound to the reviewed text (#532)", () => {
+  const page = (body: string) => `---\ntype: concept\nid: delta\nverified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n---\n${body}`;
+
+  test("propose, approve and apply on a verified page: status and lint say 'Prüfung überholt', the old entry stays", async () => {
+    const bundle = await mkdtemp(join(tmpdir(), "bloommd-t532-"));
+    try {
+      expect((await run(["wiki", "init", bundle, "T532"])).code).toBe(0);
+      await writeFile(join(bundle, "delta.md"), page("# Delta\n\nThe limit is 10.\n"));
+      await run(["wiki", "index", bundle]);
+      const before = await run(["wiki", "status", bundle]);
+      expect(before.stdout).toContain("Vertrauen: 1 geprüft · 0 Prüfung überholt · 0 ungeprüft · 0 ohne Quelle");
+      expect((await run(["wiki", "lint", bundle])).code).toBe(0);
+
+      const changes = join(bundle, "..", `t532-changes-${Date.now()}.json`);
+      const proposal = join(bundle, "..", `t532-proposal-${Date.now()}.json`);
+      await writeFile(changes, JSON.stringify([{ path: "delta.md", content: page("# Delta\n\nThe limit is 9999.\n"), reason: "limit" }]));
+      expect((await run(["wiki", "propose", bundle, changes, proposal])).code).toBe(0);
+      expect((await run(["wiki", "approve", proposal, "martin"])).code).toBe(0);
+      expect((await run(["wiki", "apply", bundle, proposal])).code).toBe(0);
+      await rm(changes, { force: true });
+      await rm(proposal, { force: true });
+
+      const status = await run(["wiki", "status", bundle]);
+      expect(status.stdout).toContain("Vertrauen: 0 geprüft · 1 Prüfung überholt · 0 ungeprüft · 0 ohne Quelle");
+      expect(status.stdout).toContain("outdated-verification");
+      const lint = await run(["wiki", "lint", bundle]);
+      expect(lint.code).toBe(1);
+      expect(lint.stdout).toMatch(/outdated-verification\s+delta\.md — Prüfung überholt.*reviewer-a.*2026-01-01T10:00:00Z/);
+      const written = await readFile(join(bundle, "delta.md"), "utf8");
+      expect(written).toContain("reviewer-a");
+      expect(written).toContain("2026-01-01T10:00:00Z");
+      expect(written).toMatch(/^updated: "/m);
+    } finally {
+      await rm(bundle, { recursive: true, force: true });
+    }
+  });
+});

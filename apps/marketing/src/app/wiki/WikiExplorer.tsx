@@ -42,7 +42,7 @@ export interface WikiExplorerPage {
   previews?: WikiPreview[];
   issues?: string[];
   lifecycle?: "draft" | "stable" | "deprecated";
-  trustTier?: "verified" | "generated" | "unattributed";
+  trustTier?: "verified" | "outdated" | "generated" | "unattributed";
 }
 
 export interface KnowledgeGraphData {
@@ -61,9 +61,15 @@ export interface KnowledgeGraphData {
 
 const TRUST_STYLE: Record<string, string> = {
   verified: "border-emerald-300 bg-emerald-50 text-emerald-800",
+  outdated: "border-orange-300 bg-orange-50 text-orange-900",
   generated: "border-amber-300 bg-amber-50 text-amber-900",
   unattributed: "border-neutral-300 bg-neutral-50 text-neutral-600",
 };
+
+/** `outdated` is shown in words (the newest verification no longer matches the text); other tiers keep their key. */
+function trustLabel(tier: string, locale: MarketingLocale): string {
+  return tier === "outdated" ? (locale === "en" ? "Verification outdated" : "Prüfung überholt") : tier;
+}
 
 function Badge({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return <span className={`inline-flex items-center border px-2 py-0.5 text-xs font-medium ${className}`}>{children}</span>;
@@ -172,7 +178,7 @@ function KnowledgeMap({ graph, onSelect, locale }: { graph: KnowledgeGraphData; 
                 <Badge className={node.kind === "concept" ? "border-[#FF6B35] bg-[#FFF4EE] text-[#B84218]" : "border-neutral-300 bg-neutral-50 text-neutral-600"}>
                   {node.kind}
                 </Badge>
-                {node.status !== "deprecated" && <Badge className={TRUST_STYLE[node.trustTier] ?? ""}>{node.trustTier}</Badge>}
+                {node.status !== "deprecated" && <Badge className={TRUST_STYLE[node.trustTier] ?? ""}>{trustLabel(node.trustTier, locale)}</Badge>}
                 {node.missingProvenance && (
                   <Badge className="border-amber-300 bg-amber-50 text-amber-900">{copy.withoutSource}</Badge>
                 )}
@@ -360,7 +366,7 @@ export function WikiExplorer({ pages, graph, graphHealth, log, locale = "de" }: 
                 <p className="font-mono text-xs text-neutral-500">{selected.path}</p>
                 <h2 className="mt-2 text-3xl font-semibold">{selected.title}</h2>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
-                  {selected.trustTier && selected.lifecycle !== "deprecated" && <Badge className={TRUST_STYLE[selected.trustTier] ?? ""}>{selected.trustTier}</Badge>}
+                  {selected.trustTier && selected.lifecycle !== "deprecated" && <Badge className={TRUST_STYLE[selected.trustTier] ?? ""}>{trustLabel(selected.trustTier, locale)}</Badge>}
                   {selected.lifecycle && selected.lifecycle !== "stable" && (
                     <Badge className="border-neutral-300 bg-neutral-50 text-neutral-700">{selected.lifecycle}</Badge>
                   )}

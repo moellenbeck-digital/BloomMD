@@ -91,6 +91,12 @@ describe("search", () => {
     expect(hits.map((hit) => hit.page.path)).toEqual(["concepts/graph.md"]);
   });
 
+  test("filters by the outdated tier (#532)", () => {
+    const withOutdated = bundleOf([...sample.pages, page({ path: "concepts/delta.md", title: "Delta", trustTier: "outdated", verified: [{ by: "reviewer-a", at: "2026-01-01T10:00:00Z" }] })]);
+    expect(searchWikiBundle(withOutdated, { trustTiers: ["outdated"] }).map((hit) => hit.page.path)).toEqual(["concepts/delta.md"]);
+    expect(searchWikiBundle(withOutdated, { trustTiers: ["verified"] }).map((hit) => hit.page.path)).toEqual(["concepts/graph.md"]);
+  });
+
   test("finds pages citing a source id or its resource", () => {
     expect(searchWikiBundle(sample, { sources: ["s1"] })[0]!.page.path).toBe("concepts/graph.md");
     expect(searchWikiBundle(sample, { sources: ["https://example.com/storage"] })[0]!.page.path).toBe("concepts/storage.md");

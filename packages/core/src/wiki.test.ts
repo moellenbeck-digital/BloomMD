@@ -9,6 +9,7 @@ import {
   createWikiProposal,
   extractWikiResources,
   getWikiStatus,
+  hashWikiBody,
   hashWikiContent,
   initWikiBundle,
   isSafeWikiResourceTarget,
@@ -16,6 +17,7 @@ import {
   regenerateWikiIndex,
   renderWikiDiff,
   isWikiPageExpired,
+  latestWikiVerification,
   parseWikiPage,
   readWikiBundle,
   SUPPORTED_OKF_VERSIONS,
@@ -317,5 +319,121 @@ describe("Citations from the frontmatter field `source` (#433)", () => {
     expect(listed.sources).toEqual([{ id: "a", resource: "docs/a.md", contentHash: "sha256:abc" }]);
     const both = page("source: \"Ticket #304\"\nsources:\n  - id: a\n    resource: docs/a.md\n");
     expect(both.sources).toEqual([{ id: "a", resource: "docs/a.md" }]);
+  });
+});
+
+describe("verified is bound to the reviewed text (#532)", () => {
+  const OLD_ENTRY = `verified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n`;
+  const page = (frontmatter: string, body = "# Delta\n\nThe limit is 10.\n") => `---\ntype: concept\nid: delta\n${frontmatter}---\n${body}`;
+  const bundleWith = async (raw: string) => {
+    const root = await makeBundle();
+    await writeFile(join(root, "delta.md"), raw, "utf8");
+    await regenerateWikiIndex(root);
+    return root;
+  };
+  const tierOf = (raw: string) => parseWikiPage("delta.md", raw).trustTier;
+
+  test("hash way: the entry holds for the reviewed text and breaks when the text changes", () => {
+    const body = "# Delta\n\nThe limit is 10.\n";
+    const entry = (hash: string) => `verified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n    content_hash: "${hash}"\n`;
+    const matching = page(entry(hashWikiBody(page("", body))), body);
+    expect(parseWikiPage("delta.md", matching).verified[0]).toEqual({ by: "reviewer-a", at: "2026-01-01T10:00:00Z", contentHash: hashWikiBody(page("", body)) });
+    expect(tierOf(matching)).toBe("verified");
+    // Edited by hand, without a proposal: no `updated` needed, the hash alone catches it.
+    expect(tierOf(page(entry(hashWikiBody(page("", body))), "# Delta\n\nThe limit is 9999.\n"))).toBe("outdated");
+  });
+
+  test("hash way: only the frontmatter changing keeps the page verified", () => {
+    const hash = hashWikiBody(page(""));
+    const entry = `verified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n    content_hash: "${hash}"\n`;
+    expect(tierOf(page(`${entry}stale_after: 2099-01-01\nupdated: "2026-12-01T00:00:00Z"\ntags: [x]\n`))).toBe("verified");
+  });
+
+  test("time way: a legacy entry is outdated once `updated` is newer than `at`, and the history stays", async () => {
+    expect(tierOf(page(`${OLD_ENTRY}updated: "2026-02-01T00:00:00Z"\n`))).toBe("outdated");
+    expect(tierOf(page(`${OLD_ENTRY}updated: "2025-12-31T00:00:00Z"\n`))).toBe("verified");
+    // Equal instants still hold; a date-only `at` counts to the end of its day.
+    expect(tierOf(page(`${OLD_ENTRY}updated: "2026-01-01T10:00:00Z"\n`))).toBe("verified");
+    expect(tierOf(page(`verified:\n  - by: a\n    at: 2026-01-01\nupdated: "2026-01-01T15:00:00Z"\n`))).toBe("verified");
+    expect(tierOf(page(`verified:\n  - by: a\n    at: 2026-01-01\nupdated: "2026-01-02T00:00:00Z"\n`))).toBe("outdated");
+  });
+
+  test("a legacy entry on a page without `updated` stays verified (no mass downgrade)", () => {
+    expect(tierOf(page(OLD_ENTRY))).toBe("verified");
+    expect(tierOf(page(`${OLD_ENTRY}updated: not-a-date\n`))).toBe("verified");
+  });
+
+  test("only the newest entry counts: a new review after the change makes the page verified again", () => {
+    const body = "# Delta\n\nThe limit is 9999.\n";
+    const fresh = hashWikiBody(page("", body));
+    const raw = page(`${OLD_ENTRY}  - by: reviewer-b\n    at: "2026-03-01T10:00:00Z"\n    content_hash: "${fresh}"\nupdated: "2026-02-01T00:00:00Z"\n`, body);
+    const parsed = parseWikiPage("delta.md", raw);
+    expect(parsed.verified.map((event) => event.by)).toEqual(["reviewer-a", "reviewer-b"]);
+    expect(latestWikiVerification(parsed.verified)?.by).toBe("reviewer-b");
+    expect(parsed.trustTier).toBe("verified");
+    // The same page with an older second entry is judged by the newest one, which no longer fits.
+    expect(tierOf(page(`verified:\n  - by: b\n    at: "2026-03-01T10:00:00Z"\n    content_hash: "${fresh}"\n  - by: a\n    at: "2026-01-01T10:00:00Z"\nupdated: "2026-02-01T00:00:00Z"\n`, body))).toBe("verified");
+  });
+
+  test("propose/approve/apply on a legacy-verified page: outdated, a finding, old entry untouched", async () => {
+    const root = await bundleWith(page(OLD_ENTRY));
+    expect((await getWikiStatus(root)).trustCounts).toMatchObject({ verified: 1, outdated: 0 });
+    expect(await lintWikiBundle(root)).toEqual([]);
+
+    const current = await readFile(join(root, "delta.md"), "utf8");
+    const proposal = await createWikiProposal(root, [{ path: "delta.md", content: current.replace("The limit is 10.", "The limit is 9999."), reason: "change limit" }]);
+    const proposed = proposal.changes[0]!;
+    // `updated` is part of the approved bytes, so the hash still matches and apply writes them unchanged.
+    expect(proposed.content).toMatch(/^updated: "\d{4}-\d{2}-\d{2}T/m);
+    expect(proposed.afterHash).toBe(hashWikiContent(proposed.content));
+    await applyWikiProposal(root, approveWikiProposal(proposal, "martin"));
+    expect(await readFile(join(root, "delta.md"), "utf8")).toBe(proposed.content);
+
+    const status = await getWikiStatus(root);
+    expect(status.trustCounts).toMatchObject({ verified: 0, outdated: 1 });
+    const finding = status.issues.find((issue) => issue.code === "outdated-verification");
+    expect(finding).toMatchObject({ path: "delta.md" });
+    expect(finding?.message).toContain("Prüfung überholt");
+    expect(finding?.message).toContain("reviewer-a");
+    expect(finding?.message).toContain("2026-01-01T10:00:00Z");
+    expect(status.issues.length).toBeGreaterThan(0);
+    const after = (await readWikiBundle(root)).pages[0]!;
+    expect(after.verified).toEqual([{ by: "reviewer-a", at: "2026-01-01T10:00:00Z" }]);
+    expect(after.content).toContain("The limit is 9999.");
+  });
+
+  test("propose leaves a page alone that has no verification or whose text does not change", async () => {
+    const plain = page("");
+    const root = await bundleWith(plain);
+    const [change] = (await createWikiProposal(root, [{ path: "delta.md", content: plain.replace("limit is 10", "limit is 11"), reason: "x" }])).changes;
+    expect(change!.content).not.toContain("updated:");
+
+    const verifiedRoot = await bundleWith(page(OLD_ENTRY));
+    const raw = await readFile(join(verifiedRoot, "delta.md"), "utf8");
+    const [same] = (await createWikiProposal(verifiedRoot, [{ path: "delta.md", content: raw.replace("stale", "stale"), reason: "x" }])).changes;
+    expect(same!.content).toBe(raw);
+    const [tagOnly] = (await createWikiProposal(verifiedRoot, [{ path: "delta.md", content: raw.replace("id: delta", "id: delta\ntags: [a]"), reason: "x" }])).changes;
+    expect(tagOnly!.content).not.toContain("updated:");
+  });
+
+  test("propose replaces an existing `updated` in place", async () => {
+    const root = await bundleWith(page(`${OLD_ENTRY}updated: "2026-01-02T00:00:00Z"\nscope: keep\n`));
+    const raw = await readFile(join(root, "delta.md"), "utf8");
+    const [change] = (await createWikiProposal(root, [{ path: "delta.md", content: raw.replace("limit is 10", "limit is 11"), reason: "x" }])).changes;
+    const frontmatter = parseWikiPage("delta.md", change!.content).frontmatter;
+    expect(frontmatter.scope).toBe("keep");
+    expect(String(frontmatter.updated) > "2026-12-01").toBe(true);
+    expect(change!.content.match(/^updated:/gm)).toHaveLength(1);
+  });
+
+  test("a hand edit of a page with content_hash shows in status and lint without any proposal", async () => {
+    const hash = hashWikiBody(page(""));
+    const entry = `verified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n    content_hash: "${hash}"\n`;
+    const root = await bundleWith(page(entry));
+    expect((await getWikiStatus(root)).trustCounts.verified).toBe(1);
+    await writeFile(join(root, "delta.md"), page(entry, "# Delta\n\nThe limit is 9999.\n"), "utf8");
+    const status = await getWikiStatus(root);
+    expect(status.trustCounts).toMatchObject({ verified: 0, outdated: 1 });
+    expect((await lintWikiBundle(root)).map((issue) => issue.code)).toEqual(["outdated-verification"]);
   });
 });

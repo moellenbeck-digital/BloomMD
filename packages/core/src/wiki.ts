@@ -2,6 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir, mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter";
+import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
+
+export { hashWikiBody };
 
 export const WIKI_BUNDLE_VERSION = "0.2";
 /** Bundles written by earlier BloomMD versions stay readable. */
@@ -20,6 +23,7 @@ export type WikiIssueCode =
   | "stale-source"
   | "unindexed-page"
   | "expired-page"
+  | "outdated-verification"
   | "invalid-status"
   | "unknown-okf-version";
 
@@ -55,13 +59,18 @@ function lifecycleOf(type: string | null, rawStatus: string | null): WikiPageSta
  * How much a consumer can rely on a page.
  *
  * Derived, never stored: a human or agent signing off in `verified` outranks the `generated`
- * record, and a page that declares neither is unattributed.
+ * record, and a page that declares neither is unattributed. A sign-off only holds for the text that
+ * was reviewed: when the newest `verified` entry no longer matches the page, the tier is `outdated`.
  */
-export type WikiTrustTier = "verified" | "generated" | "unattributed";
+export type WikiTrustTier = "verified" | "outdated" | "generated" | "unattributed";
+
+export const WIKI_TRUST_TIERS: readonly WikiTrustTier[] = ["verified", "outdated", "generated", "unattributed"];
 
 export interface WikiActorEvent {
   by: string;
   at: string;
+  /** `sha256:…` of the page text without frontmatter at the time of the sign-off; absent on legacy entries. */
+  contentHash?: string;
 }
 
 export interface WikiSourceProvenance {
@@ -266,7 +275,8 @@ function parseActorEvent(value: unknown): WikiActorEvent | null {
   const event = value as Record<string, unknown>;
   const by = str(event.by);
   const at = str(event.at);
-  return by && at ? { by, at } : null;
+  const contentHash = str(event.content_hash);
+  return by && at ? { by, at, ...(contentHash ? { contentHash } : {}) } : null;
 }
 
 /** `verified` accepts a single event or a list of them. */
@@ -284,8 +294,46 @@ function parseUsageWindow(value: unknown): WikiUsageWindow | null {
   return from || to ? { ...(from ? { from } : {}), ...(to ? { to } : {}) } : null;
 }
 
-function trustTierOf(generated: WikiActorEvent | null, verified: WikiActorEvent[]): WikiTrustTier {
-  if (verified.length > 0) return "verified";
+/**
+ * A sign-off with only a date (`2026-01-01`) cannot be ordered within its day, so it counts until
+ * the end of that day; a full timestamp is taken as it is. null when `at` is not a date at all.
+ */
+function verifiedInstant(at: string): number | null {
+  const time = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(at) ? `${at}T23:59:59.999Z` : at);
+  return Number.isFinite(time) ? time : null;
+}
+
+/** The newest sign-off: the latest `at`, and among equals (or undated entries) the one written last. */
+export function latestWikiVerification(verified: WikiActorEvent[]): WikiActorEvent | null {
+  let latest: WikiActorEvent | null = null;
+  let latestTime = Number.NEGATIVE_INFINITY;
+  for (const event of verified) {
+    const time = verifiedInstant(event.at) ?? Number.NEGATIVE_INFINITY;
+    if (latest === null || time >= latestTime) {
+      latest = event;
+      latestTime = time;
+    }
+  }
+  return latest;
+}
+
+/**
+ * Does the newest sign-off still describe this page? With `content_hash` the text must be the one
+ * that was reviewed. A legacy entry without a hash holds as long as it is not older than the
+ * page's frontmatter `updated`; a page without `updated` keeps it, so nothing is downgraded en masse.
+ */
+export function isWikiVerificationCurrent(event: WikiActorEvent, content: string, updated: string | null): boolean {
+  if (event.contentHash) return event.contentHash === hashWikiBody(content);
+  if (!updated) return true;
+  const changedAt = Date.parse(updated);
+  const verifiedAt = verifiedInstant(event.at);
+  if (!Number.isFinite(changedAt) || verifiedAt === null) return true;
+  return verifiedAt >= changedAt;
+}
+
+function trustTierOf(generated: WikiActorEvent | null, verified: WikiActorEvent[], content: string, updated: string | null): WikiTrustTier {
+  const latest = latestWikiVerification(verified);
+  if (latest) return isWikiVerificationCurrent(latest, content, updated) ? "verified" : "outdated";
   return generated ? "generated" : "unattributed";
 }
 
@@ -345,7 +393,7 @@ export function parseWikiPage(path: string, raw: string): WikiPage {
     verified,
     staleAfter: str(data.stale_after),
     usageWindow: parseUsageWindow(data.usage_window),
-    trustTier: trustTierOf(generated, verified),
+    trustTier: trustTierOf(generated, verified, parsed.content, str(data.updated)),
   };
 }
 
@@ -520,6 +568,14 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
     if (isWikiPageExpired(page)) {
       issues.push({ code: "expired-page", path: page.path, message: `Page declared itself stale after ${page.staleAfter}.` });
     }
+    if (page.trustTier === "outdated") {
+      const last = latestWikiVerification(page.verified);
+      issues.push({
+        code: "outdated-verification",
+        path: page.path,
+        message: `Prüfung überholt: ${last ? `zuletzt geprüft von ${last.by} am ${last.at}` : "keine gültige Prüfung"}; der Text hat sich seitdem geändert.`,
+      });
+    }
     const id = typeof page.frontmatter.id === "string" ? page.frontmatter.id : null;
     if (id && ids.has(id)) issues.push({ code: "duplicate-id", path: page.path, relatedPath: ids.get(id), message: `Duplicate Wiki page id: ${id}.` });
     if (id) ids.set(id, page.path);
@@ -565,7 +621,7 @@ export async function getWikiStatus(rootDir: string, sourceHashes: WikiSourceHas
   const unmonitored = new Set(sourceCheck.unmonitoredSources ?? []);
   const sources = bundle.pages.flatMap((page) => page.sources);
   const statusCounts: Record<WikiPageStatus, number> = { draft: 0, stable: 0, deprecated: 0 };
-  const trustCounts: Record<WikiTrustTier, number> = { verified: 0, generated: 0, unattributed: 0 };
+  const trustCounts: Record<WikiTrustTier, number> = { verified: 0, outdated: 0, generated: 0, unattributed: 0 };
   for (const page of bundle.pages) {
     statusCounts[page.status] += 1;
     trustCounts[page.trustTier] += 1;
@@ -605,7 +661,12 @@ export async function createWikiProposal(rootDir: string, changes: WikiChange[])
     unique.add(path);
     if (Buffer.byteLength(change.content, "utf8") > MAX_PAGE_BYTES) throw new Error(`Proposal page exceeds ${MAX_PAGE_BYTES} bytes: ${path}`);
     const before = await readFile(absoluteWikiPath(rootDir, path), "utf8").catch(() => null);
-    proposalChanges.push({ ...change, path, beforeHash: before === null ? null : hashWikiContent(before), afterHash: hashWikiContent(change.content) });
+    // A reviewed page whose text changes is marked as changed in the proposal itself (`updated`), so the
+    // approved bytes already carry it; `apply` writes them as they are.
+    const content = before !== null && parseVerified(parseFrontmatter(before).data.verified).length > 0 && parseFrontmatter(before).content !== parseFrontmatter(change.content).content
+      ? setWikiUpdated(change.content, new Date().toISOString())
+      : change.content;
+    proposalChanges.push({ ...change, content, path, beforeHash: before === null ? null : hashWikiContent(before), afterHash: hashWikiContent(content) });
   }
   return { version: 1, id: randomUUID(), createdAt: new Date().toISOString(), changes: proposalChanges };
 }

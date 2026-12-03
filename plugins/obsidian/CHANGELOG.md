@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2
+
+### Status „blockiert“ / Blocked status
+
+- Der Aufgaben-Status „blockiert“ (`blocked`) samt Grund (`blockedBy`) bleibt beim Speichern über das Plugin erhalten. Bisher verwarf das Plugin beide Angaben und schrieb sie nicht zurück in die Notiz.
+- The task status “blocked” (`blocked`) including its reason (`blockedBy`) is preserved when saving through the plugin. Previously the plugin dropped both values and did not write them back to the note.
+
 ## 0.8.1
 
 ### Community-Installation / Community installation

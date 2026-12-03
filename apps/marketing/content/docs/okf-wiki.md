@@ -101,7 +101,20 @@ Vorschlag geändert, wird er abgelehnt statt fremde Arbeit zu überschreiben.
 
 Lokal läuft das mit `bloommd-wiki` in drei Schritten: `bloommd-wiki propose` erstellt den Vorschlag,
 `bloommd-wiki approve` gibt ihn namentlich frei und `bloommd-wiki apply` schreibt ihn erst nach der
-Hash-Prüfung. Eine Quellenangabe erzwingen diese Befehle nicht. Download und Einstieg stehen unter
+Hash-Prüfung. Eine Quellenangabe erzwingen diese Befehle nicht.
+
+**Wer freigeben darf:** Ein Bundle kann das in der `index.md` festlegen, im Kopf der Datei:
+`reviewers: [ada, grace]` (ein einzelner Name ist auch erlaubt). Die Namen werden getrimmt und exakt
+verglichen. `bloommd-wiki apply` lehnt dann jede Freigabe ab, deren Name nicht auf der Liste steht,
+und schreibt nichts; das gilt auch für MCP und die Web-App. Mit
+`bloommd-wiki approve <proposal.json> <name> --wiki <pfad>` wird der Name schon bei der Freigabe
+geprüft, und bei Ablehnung bleibt die Vorschlagsdatei unverändert. Die Ausgabe von `approve` sagt
+mit `reviewerChecked`, ob der Name geprüft wurde. Fehlt die Liste (oder `--wiki`), wird er **nicht**
+geprüft, und jeder Name ist erlaubt. Eine Anmeldung ist das nicht: Den Namen gibt an, wer den Befehl
+ausführt.
+
+`apply` schreibt kein `verified`. Die Freigabe eines Vorschlags ist keine Prüfung der Seite; das
+`verified` setzt, wer die Seite geprüft hat, selbst auf der Seite. Download und Einstieg stehen unter
 [Optionale Kommandozeilen-Tools](/docs/command-line-tools).
 
 ## Was OKF nicht leistet

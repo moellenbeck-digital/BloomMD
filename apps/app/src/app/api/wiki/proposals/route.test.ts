@@ -212,6 +212,32 @@ describe("POST approve", () => {
     expect(await readdir(proposalsDir)).toEqual([`${id}.json`]);
   });
 
+  async function setReviewers(value: string) {
+    const index = await readFile(join(wikiDir, "index.md"), "utf8");
+    await writeFile(join(wikiDir, "index.md"), index.replace(/^---\n/, `---\nreviewers: ${value}\n`), "utf8");
+  }
+
+  test("a signed-in user who is not on the reviewers list of index.md gets 403 and nothing changes (#531)", async () => {
+    await setReviewers("[Grace Hopper]");
+    const id = await seed(proposedPage("Freigegeben."));
+    const logBefore = await readFile(join(wikiDir, "log.md"), "utf8");
+    const response = await post(approve, id);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "reviewer-not-allowed" });
+    expect(await readFile(join(wikiDir, "concepts/launch.md"), "utf8")).toBe(PAGE);
+    expect(await readFile(join(wikiDir, "log.md"), "utf8")).toBe(logBefore);
+    const stored = JSON.parse(await readFile(join(proposalsDir, `${id}.json`), "utf8"));
+    expect(stored.status).toBeUndefined();
+    expect(stored.approvedBy).toBeUndefined();
+  });
+
+  test("a signed-in user on the reviewers list can approve (#531)", async () => {
+    await setReviewers("[Ada Lovelace]");
+    const id = await seed(proposedPage("Freigegeben."));
+    expect((await post(approve, id)).status).toBe(200);
+    expect(await readFile(join(wikiDir, "log.md"), "utf8")).toContain("actor: Ada Lovelace");
+  });
+
   test("falls back to the e-mail address when the session has no name", async () => {
     session = { provider: "local", email: "grace@bloommd.test", createdAt: Date.now() };
     const id = await seed(proposedPage("Freigegeben."));

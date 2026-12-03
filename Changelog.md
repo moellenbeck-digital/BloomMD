@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.7.0-develop.30, Marketing 0.7.0-develop.30, Sync 0.7.0-develop.30] - 2026-12-03
 - Wiki (Ticket 530): `bloommd-wiki index` und `bloommd-wiki apply` überschreiben `index.md` nicht mehr komplett. BloomMD pflegt nur noch den Block zwischen `<!-- bloommd:index:start -->` und `<!-- bloommd:index:end -->`; handgeschriebener Text, Blöcke anderer Werkzeuge und eigene Frontmatter-Felder bleiben erhalten, nur `updated` wird gesetzt. Der Titel kommt aus dem Frontmatter, sonst aus der ersten `# `-Überschrift (nicht mehr aus dem Dateinamen „index“). Fehlt der Block, wird er am Ende angehängt; fehlt `index.md`, wird sie neu angelegt. Steht nur eine der beiden Markierungen in der Datei, bricht der Befehl mit einer Fehlermeldung ab und ändert nichts.
 - Wiki (ticket 530): `bloommd-wiki index` and `bloommd-wiki apply` no longer overwrite the whole `index.md`. BloomMD now manages only the block between `<!-- bloommd:index:start -->` and `<!-- bloommd:index:end -->`; hand-written text, blocks of other tools and your own frontmatter fields are kept, only `updated` is refreshed. The title comes from the frontmatter, otherwise from the first `# ` heading (no longer from the file name "index"). If the block is missing it is appended at the end; if `index.md` is missing it is created. If only one of the two markers is present, the command aborts with an error and changes nothing.
 

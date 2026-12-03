@@ -7,6 +7,7 @@ import { formatFindings, formatGithub, plural } from "./report";
 import { WIKI_VERSION, runWikiCli } from "./index";
 import type { LintResult } from "@bloommd/core";
 import { hashWikiContent } from "@bloommd/core/wiki";
+import packageJson from "../package.json";
 
 const CLI = new URL("./cli.ts", import.meta.url).pathname;
 
@@ -52,7 +53,8 @@ async function run(
 
 describe("reading a workspace", () => {
   test("exposes a side-effect-free library API separately from the binary entry point", () => {
-    expect(WIKI_VERSION).toBe("0.4.4");
+    expect(WIKI_VERSION).toBe(packageJson.version);
+    expect(WIKI_VERSION).not.toBe("0.4.4");
     expect(typeof runWikiCli).toBe("function");
   });
 
@@ -722,6 +724,152 @@ describe("wiki: source rule for proposals (#533)", () => {
       expect(result.code).not.toBe(0);
       expect(result.stdout + result.stderr).toContain("No source cited for epsilon.md");
       await expect(readFile(join(wiki, "epsilon.md"), "utf8")).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("wiki: sources refresh (#534)", () => {
+  const PLACEHOLDER = "sha256:0000";
+  const withPlaceholder = `---\ntype: concept\ntitle: Alt\nsources:\n  - id: a\n    resource: a.md\n    contentHash: ${PLACEHOLDER}\ntags: [x]\n---\n# Alt\n\nText.\n`;
+  const withoutHash = `---\ntype: concept\ntitle: Neu\nsources:\n  - id: a\n    resource: a.md\n---\n# Neu\n`;
+
+  async function setup() {
+    const dir = await mkdtemp(join(tmpdir(), "bloommd-refresh-"));
+    const wiki = join(dir, "wiki");
+    const sources = join(dir, "sources");
+    await mkdir(join(wiki, "concepts"), { recursive: true });
+    await mkdir(sources, { recursive: true });
+    await writeFile(join(wiki, "index.md"), "---\nokf_version: \"0.2\"\n---\n# Wiki\n");
+    await writeFile(join(wiki, "concepts", "alt.md"), withPlaceholder);
+    await writeFile(join(wiki, "concepts", "neu.md"), withoutHash);
+    await writeFile(join(sources, "a.md"), "Quelle A\n");
+    return { dir, wiki, sources, hash: hashWikiContent("Quelle A\n") };
+  }
+  const pages = (wiki: string) => Promise.all(["alt", "neu"].map((name) => readFile(join(wiki, "concepts", `${name}.md`), "utf8")));
+
+  test("--help lists the command, --version shows the package version", async () => {
+    const help = await run(["--help"]);
+    expect(help.stdout).toContain("sources refresh <pfad> --sources <ordner> [--write] [--hashes-out <datei>]");
+    expect(help.stdout).toContain(`bloommd-wiki ${packageJson.version} `);
+    expect((await run(["--version"])).stdout.trim()).toBe(packageJson.version);
+  });
+
+  test("without --write: lists changed and added, writes nothing, points to --write", async () => {
+    const { dir, wiki, sources, hash } = await setup();
+    try {
+      const before = await pages(wiki);
+      const result = await run(["sources", "refresh", wiki, "--sources", sources]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(`geändert      concepts/alt.md · a (a.md): ${PLACEHOLDER} → ${hash}`);
+      expect(result.stdout).toContain(`hinzugefügt   concepts/neu.md · a (a.md): ${hash}`);
+      expect(result.stdout).toContain("1 hinzugefügt · 1 geändert · 0 übersprungen · 0 unverändert");
+      expect(result.stdout).toContain("mit --write übernehmen");
+      expect(result.stdout).not.toContain("geschrieben");
+      expect(await pages(wiki)).toEqual(before);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--write sets the hashes; lint --sources is then clean of missing-source-hash and stale-source; a second run changes nothing", async () => {
+    const { dir, wiki, sources, hash } = await setup();
+    try {
+      const lintBefore = await run(["wiki", "lint", wiki, "--sources", sources, "--format", "json"]);
+      expect(lintBefore.stdout).toContain("stale-source");
+
+      const result = await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("(geschrieben)");
+      expect(result.stdout).toContain("2 Seiten geschrieben.");
+      const [alt, neu] = await pages(wiki);
+      expect(alt).toBe(withPlaceholder.replace(PLACEHOLDER, hash));
+      expect(neu).toBe(withoutHash.replace("    resource: a.md\n", `    resource: a.md\n    contentHash: ${hash}\n`));
+
+      const lint = await run(["wiki", "lint", wiki, "--sources", sources, "--format", "json"]);
+      expect(lint.stdout).not.toContain("missing-source-hash");
+      expect(lint.stdout).not.toContain("stale-source");
+
+      const again = await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      expect(again.code).toBe(0);
+      expect(again.stdout).toContain("Nichts zu ändern.");
+      expect(again.stdout).not.toContain("geschrieben");
+      expect(await pages(wiki)).toEqual([alt!, neu!]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a changed source file shows the page as changed again", async () => {
+    const { dir, wiki, sources, hash } = await setup();
+    try {
+      await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      await writeFile(join(sources, "a.md"), "Quelle A, überarbeitet\n");
+      const result = await run(["sources", "refresh", wiki, "--sources", sources]);
+      expect(result.stdout).toContain(`geändert      concepts/alt.md · a (a.md): ${hash} → ${hashWikiContent("Quelle A, überarbeitet\n")}`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("a missing source is reported as skipped with the reason; its hash stays", async () => {
+    const { dir, wiki, sources } = await setup();
+    try {
+      await rm(join(sources, "a.md"));
+      const result = await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("übersprungen   concepts/alt.md · a (a.md): Quelldatei fehlt im Quellordner".replace("übersprungen  ", "übersprungen "));
+      expect(result.stdout).toContain("2 übersprungen");
+      expect(await pages(wiki)).toEqual([withPlaceholder, withoutHash]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--hashes-out writes a file that lint reads without --sources", async () => {
+    const { dir, wiki, sources, hash } = await setup();
+    try {
+      await run(["sources", "refresh", wiki, "--sources", sources, "--write"]);
+      const out = join(dir, "h.json");
+      const result = await run(["sources", "refresh", wiki, "--sources", sources, "--hashes-out", out]);
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(`Hashes geschrieben: ${out} (1 Quelle)`);
+      expect(JSON.parse(await readFile(out, "utf8"))).toEqual({ "a.md": hash });
+      const lint = await run(["wiki", "lint", wiki, out, "--format", "json"]);
+      expect(lint.stdout).not.toContain("missing-source-hash");
+      expect(lint.stdout).not.toContain("stale-source");
+      // Without the file the same pages do have the finding: that is what the file is for.
+      expect((await run(["wiki", "lint", wiki, "--format", "json"])).stdout).toContain("missing-source-hash");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--json output lists the entries and counters", async () => {
+    const { dir, wiki, sources } = await setup();
+    try {
+      const result = await run(["sources", "refresh", wiki, "--sources", sources, "--format", "json"]);
+      const parsed = JSON.parse(result.stdout);
+      expect(parsed.write).toBe(false);
+      expect(parsed.summary).toEqual({ added: 1, changed: 1, skipped: 0, unchanged: 0, pages: 2, written: 0 });
+      expect(parsed.entries.map((entry: { action: string }) => entry.action)).toEqual(["changed", "added"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("usage errors: no --sources, --write elsewhere, hash file inside the bundle or the source folder", async () => {
+    const { dir, wiki, sources } = await setup();
+    try {
+      const missing = await run(["sources", "refresh", wiki]);
+      expect(missing.code).toBe(2);
+      expect(missing.stderr).toContain("--sources");
+      expect((await run(["wiki", "lint", wiki, "--write"])).code).toBe(2);
+      expect((await run(["sources", "refresh", wiki, "--sources", sources, "--hashes-out", join(wiki, "h.json")])).code).toBe(2);
+      expect((await run(["sources", "refresh", wiki, "--sources", sources, "--hashes-out", join(sources, "h.json")])).code).toBe(2);
+      expect((await run(["sources", "add", wiki, "--sources", sources])).code).toBe(2);
+      expect(await pages(wiki)).toEqual([withPlaceholder, withoutHash]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

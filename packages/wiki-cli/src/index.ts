@@ -11,7 +11,8 @@
  *   bloommd-wiki status ./wiki
  */
 
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { readFile, rename, stat, writeFile } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { backlinksFor, buildWorkspaceIndex, lintWorkspace, searchWorkspace, type LintResult } from "@bloommd/core";
 import {
@@ -31,7 +32,7 @@ import {
   type WikiSourceHashes,
 } from "@bloommd/core/wiki";
 import { WIKI_AGENT_TOOLS, callWikiAgentTool } from "@bloommd/core/wiki-agent";
-import { createWikiSourceCache, readLiveWikiSources, wikiSourceCheckOf, type WikiLiveSources } from "@bloommd/core/wiki-sources";
+import { createWikiSourceCache, readLiveWikiSources, refreshWikiSources, serializeWikiSourceHashes, wikiSourceCheckOf, type WikiLiveSources, type WikiSourceRefreshEntry, type WikiSourceRefreshResult } from "@bloommd/core/wiki-sources";
 import { exportWikiBundle } from "@bloommd/core/wiki-export";
 import { readWorkspace } from "./workspace";
 import { formatFindings, formatGithub, formatIndex, formatJson, indexReport, plural } from "./report";
@@ -40,7 +41,10 @@ import { AGENT_USAGE, AgentUsageError, runAgentCli } from "./agent-cli";
 import { isLearningCommand } from "./agent-learnings";
 import { runMcpServer } from "./mcp";
 import { runWikiWatch } from "./watch";
-export const WIKI_VERSION = "0.4.4";
+import packageJson from "../package.json";
+
+/** The version of this package, so `--version` and the help cannot fall behind a release. */
+export const WIKI_VERSION: string = packageJson.version;
 
 export const WIKI_USAGE = `bloommd-wiki ${WIKI_VERSION} — lokaler Markdown- und Wiki-Workflow
 
@@ -58,6 +62,13 @@ Befehle:
                                               Quellordner beobachten und je Änderung melden, welche
                                               Seiten betroffen sind; --state merkt den Stand über Neustarts,
                                               --once macht einen Durchlauf und endet
+  sources refresh <pfad> --sources <ordner> [--write] [--hashes-out <datei>]
+                                              contentHash der zitierten Quellen aus dem Ordner anlegen und
+                                              auffrischen. Ohne --write nur Vorschau (hinzugefügt, geändert,
+                                              übersprungen), es wird nichts geschrieben; mit --write setzt
+                                              der Befehl nur contentHash im Frontmatter. --hashes-out schreibt
+                                              die aktuellen Hashes aller zitierten Quellen als
+                                              source-hashes.json (für status/lint ohne --sources)
   log <pfad> <nachricht> [autor]              Wiki-Log ergänzen
   propose <pfad> <changes.json> <proposal.json>
                                               Jede vorgeschlagene Seite braucht mindestens eine Quelle
@@ -115,6 +126,8 @@ interface Options {
   once?: boolean;
   allowAgentApproval?: boolean;
   wiki?: string;
+  write?: boolean;
+  hashesOut?: string;
 }
 
 interface Parsed {
@@ -393,6 +406,13 @@ function wikiOptions(args: string[]): { positional: string[]; options: Options }
     if (argument === "--overwrite") { options.overwrite = true; continue; }
     if (argument === "--once") { options.once = true; continue; }
     if (argument === "--allow-agent-approval") { options.allowAgentApproval = true; continue; }
+    if (argument === "--write") { options.write = true; continue; }
+    if (argument === "--hashes-out") {
+      const value = args[++index];
+      if (!value || value.startsWith("--")) throw new WikiUsageError("--hashes-out braucht eine Datei.");
+      options.hashesOut = value;
+      continue;
+    }
     if (argument === "--sources" || argument === "--state" || argument === "--wiki") {
       const value = args[++index];
       if (!value || value.startsWith("--")) throw new WikiUsageError(`${argument} braucht ${argument === "--state" ? "eine Datei" : "einen Ordner"}.`);
@@ -405,12 +425,89 @@ function wikiOptions(args: string[]): { positional: string[]; options: Options }
   return { positional, options };
 }
 
+const REFRESH_LABEL: Record<WikiSourceRefreshEntry["action"], string> = { added: "hinzugefügt", changed: "geändert", skipped: "übersprungen" };
+
+function formatRefreshEntry(entry: WikiSourceRefreshEntry, written: boolean): string {
+  const name = entry.source === entry.resource ? entry.resource : `${entry.source} (${entry.resource})`;
+  const detail = entry.action === "added"
+    ? entry.newHash
+    : entry.action === "changed"
+      ? `${entry.oldHash} → ${entry.newHash}`
+      : entry.reason;
+  return `${REFRESH_LABEL[entry.action].padEnd(13)} ${entry.page} · ${name}: ${detail}${written && entry.action !== "skipped" ? " (geschrieben)" : ""}`;
+}
+
+function printRefresh(result: WikiSourceRefreshResult, options: Options, hashesOut: { file: string; count: number } | null): void {
+  const { plan, written } = result;
+  const count = (action: WikiSourceRefreshEntry["action"]) => plan.entries.filter((entry) => entry.action === action).length;
+  const added = count("added");
+  const changed = count("changed");
+  const skipped = count("skipped");
+  const writing = options.write === true;
+  if (options.format === "json") {
+    console.log(JSON.stringify({
+      ok: true,
+      command: "sources refresh",
+      write: writing,
+      entries: plan.entries.map((entry) => ({ ...entry, ...(writing && entry.action !== "skipped" ? { written: true } : {}) })),
+      summary: { added, changed, skipped, unchanged: plan.unchanged, pages: plan.pages.length, written: written.length },
+      ...(hashesOut ? { hashesOut: { file: hashesOut.file, sources: hashesOut.count } } : {}),
+    }, null, 2));
+    return;
+  }
+  for (const entry of plan.entries) console.log(formatRefreshEntry(entry, writing));
+  if (plan.entries.length > 0) console.log("");
+  const counters = [
+    plural(added, "hinzugefügt", "hinzugefügt"),
+    plural(changed, "geändert", "geändert"),
+    plural(skipped, "übersprungen", "übersprungen"),
+    `${plan.unchanged} unverändert`,
+  ].join(" · ");
+  console.log(counters);
+  if (hashesOut) console.log(`Hashes geschrieben: ${hashesOut.file} (${plural(hashesOut.count, "Quelle", "Quellen")})`);
+  if (plan.pages.length === 0) console.log("Nichts zu ändern.");
+  else if (writing) console.log(`${plural(written.length, "Seite", "Seiten")} geschrieben.`);
+  else console.log(`${plural(plan.pages.length, "Seite", "Seiten")} würden sich ändern — mit --write übernehmen.`);
+}
+
+async function writeFileAtomic(path: string, content: string): Promise<void> {
+  const temporary = `${path}.tmp-${randomUUID()}`;
+  await writeFile(temporary, content, "utf8");
+  await rename(temporary, path);
+}
+
+/**
+ * `sources refresh`: shows which `contentHash` values would be added or replaced, and writes them
+ * only with `--write`. The hashes are the live ones that `status` and `lint --sources` compare with.
+ */
+async function runSourcesRefresh(positional: string[], options: Options): Promise<number> {
+  const root = await requireDirectory(requiredArgument(positional, 2, "Bundle-Ordner"), "Bundle-Ordner");
+  if (!options.sources) throw new WikiUsageError("sources refresh braucht --sources <ordner>.");
+  if (options.format === "github") throw new WikiUsageError("sources refresh kennt nur --format text oder json.");
+  if (positional.length > 3) throw new WikiUsageError(`Zu viele Pfade: ${positional[3]}`);
+  const sourcesDir = await requireDirectory(options.sources, "Quellordner");
+  const hashesPath = options.hashesOut ? resolve(options.hashesOut) : undefined;
+  // A hash file inside the bundle would be a foreign file in something only proposals change; inside the source folder it would be a "source" itself.
+  for (const [label, dir] of [["Quellordner", sourcesDir], ["Bundle", root]] as const) {
+    if (hashesPath && isInside(dir, hashesPath)) throw new WikiUsageError(`--hashes-out darf nicht im ${label} liegen: ${options.hashesOut}`);
+  }
+  const result = await refreshWikiSources(root, sourcesDir, { write: options.write === true });
+  let hashesOut: { file: string; count: number } | null = null;
+  if (hashesPath) {
+    await writeFileAtomic(hashesPath, serializeWikiSourceHashes(result.live.sourceHashes));
+    hashesOut = { file: options.hashesOut!, count: Object.keys(result.live.sourceHashes).length };
+  }
+  printRefresh(result, options, hashesOut);
+  return 0;
+}
+
 export async function runWikiCommand(args: string[]): Promise<number> {
   const { positional, options } = wikiOptions(args);
   const command = positional[0];
 
   if (!command) throw new WikiUsageError("Fehlender Unterbefehl. Gemeint war vermutlich: bloommd-wiki status <pfad>");
-  if (options.sources && !["status", "lint", "watch", "mcp"].includes(command)) throw new WikiUsageError(`--sources gilt nur für status, lint, watch und mcp, nicht für ${command}.`);
+  if (options.sources && !["status", "lint", "watch", "mcp", "sources"].includes(command)) throw new WikiUsageError(`--sources gilt nur für status, lint, watch und mcp sowie sources refresh, nicht für ${command}.`);
+  if ((options.write || options.hashesOut) && command !== "sources") throw new WikiUsageError(`--write und --hashes-out gelten nur für sources refresh, nicht für ${command}.`);
   if (options.wiki && command !== "approve") throw new WikiUsageError(`--wiki gilt nur für approve, nicht für ${command}.`);
   if ((options.state || options.once) && command !== "watch") throw new WikiUsageError(`--state und --once gelten nur für watch, nicht für ${command}.`);
 
@@ -489,6 +586,11 @@ export async function runWikiCommand(args: string[]): Promise<number> {
       if (statePath && isInside(dir, statePath)) throw new WikiUsageError(`--state darf nicht im ${label} liegen: ${options.state}`);
     }
     return runWikiWatch({ bundleDir: root, sourcesDir, ...(statePath ? { statePath } : {}), once: options.once === true, format: options.format });
+  }
+
+  if (command === "sources") {
+    if (positional[1] !== "refresh") throw new WikiUsageError(`Unbekannter Unterbefehl: sources ${positional[1] ?? "(keiner)"}. Gemeint war vermutlich: bloommd-wiki sources refresh <pfad> --sources <ordner>`);
+    return runSourcesRefresh(positional, options);
   }
 
   if (command === "log") {
@@ -582,7 +684,7 @@ export async function runWikiCli(argv: string[]): Promise<number> {
       throw error;
     }
   }
-  const wikiCommands = new Set(["init", "index", "export", "status", "lint", "log", "propose", "approve", "apply", "mcp", "watch"]);
+  const wikiCommands = new Set(["init", "index", "export", "status", "lint", "log", "propose", "approve", "apply", "mcp", "watch", "sources"]);
   if (wikiCommands.has(commandArgs[0] ?? "")) return runWikiCommand(commandArgs);
   if (commandArgs[0] !== "workspace") {
     throw new WikiUsageError(`Unbekannter Befehl: ${commandArgs[0] ?? "(keiner)"}. Nutze Wiki-Befehle direkt oder \`bloommd-wiki workspace <befehl> <pfad>\`.`);

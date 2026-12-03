@@ -6,6 +6,7 @@ import {
   appendWikiLog,
   applyWikiProposal,
   approveWikiProposal,
+  checkWikiReviewer,
   createWikiProposal,
   extractWikiResources,
   getWikiStatus,
@@ -19,6 +20,9 @@ import {
   isWikiPageExpired,
   latestWikiVerification,
   parseWikiPage,
+  parseWikiReviewers,
+  readWikiReviewers,
+  WikiReviewerError,
   readWikiBundle,
   SUPPORTED_OKF_VERSIONS,
   WIKI_BUNDLE_VERSION,
@@ -591,5 +595,95 @@ describe("index.md is only partly owned by BloomMD (#530)", () => {
     await expect(applyWikiProposal(broken, brokenProposal)).rejects.toThrow("ohne Endmarkierung");
     expect(await read(broken)).toBe(`# Handbook\n${START}\n`);
     await expect(readFile(join(broken, "concepts/n.md"), "utf8")).rejects.toThrow();
+  });
+});
+
+describe("Wiki reviewers list (#531)", () => {
+  const initial = `---\ntype: concept\nid: launch\n---\n# Launch\n\nInitial plan.\n`;
+
+  async function bundleWithPage(reviewers: string | null): Promise<string> {
+    const root = await makeBundle();
+    await writeFile(join(root, "concepts/launch.md"), initial, "utf8");
+    await regenerateWikiIndex(root);
+    if (reviewers !== null) {
+      const index = await readFile(join(root, "index.md"), "utf8");
+      await writeFile(join(root, "index.md"), index.replace(/^---\n/, `---\nreviewers: ${reviewers}\n`), "utf8");
+    }
+    return root;
+  }
+
+  const propose = (root: string) =>
+    createWikiProposal(root, [{ path: "concepts/launch.md", content: initial.replace("Initial plan.", "Approved plan."), reason: "update" }]);
+
+  test("parseWikiReviewers reads a list or a single string, trimmed", () => {
+    expect(parseWikiReviewers("---\nreviewers: [ada, \" grace \"]\n---\n# X\n")).toEqual(["ada", "grace"]);
+    expect(parseWikiReviewers("---\nreviewers: ada\n---\n# X\n")).toEqual(["ada"]);
+    expect(parseWikiReviewers("---\nreviewers:\n  - ada\n  - grace\n---\n# X\n")).toEqual(["ada", "grace"]);
+  });
+
+  test("parseWikiReviewers: no list, no frontmatter, no index and an empty list mean no check", () => {
+    expect(parseWikiReviewers(null)).toBeNull();
+    expect(parseWikiReviewers("# Index\n")).toBeNull();
+    expect(parseWikiReviewers("---\ntitle: X\n---\n# X\n")).toBeNull();
+    expect(parseWikiReviewers("---\nreviewers: []\n---\n# X\n")).toBeNull();
+    expect(parseWikiReviewers("---\nreviewers: \"  \"\n---\n# X\n")).toBeNull();
+  });
+
+  test("parseWikiReviewers rejects a value that is not a name or a list of names", () => {
+    expect(() => parseWikiReviewers("---\nreviewers: 5\n---\n# X\n")).toThrow("`reviewers`");
+    expect(() => parseWikiReviewers("---\nreviewers: [ada, 5]\n---\n# X\n")).toThrow("`reviewers`");
+    expect(() => parseWikiReviewers("---\nreviewers:\n  name: ada\n---\n# X\n")).toThrow("`reviewers`");
+  });
+
+  test("apply rejects a name that is not on the list, writes nothing and names the name and index.md", async () => {
+    const root = await bundleWithPage("[ada]");
+    const logBefore = await readFile(join(root, "log.md"), "utf8");
+    const approved = approveWikiProposal(await propose(root), "nobody");
+    const error = await applyWikiProposal(root, approved).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(WikiReviewerError);
+    expect((error as Error).message).toContain("nobody");
+    expect((error as Error).message).toContain("index.md");
+    expect(await readFile(join(root, "concepts/launch.md"), "utf8")).toBe(initial);
+    expect(await readFile(join(root, "log.md"), "utf8")).toBe(logBefore);
+  });
+
+  test("apply accepts a listed name exactly, logs it as actor and keeps the list in index.md", async () => {
+    const root = await bundleWithPage("[ada]");
+    await applyWikiProposal(root, approveWikiProposal(await propose(root), " ada "));
+    expect(await readFile(join(root, "concepts/launch.md"), "utf8")).toContain("Approved plan.");
+    expect(await readFile(join(root, "log.md"), "utf8")).toContain("actor: ada");
+    expect(await readWikiReviewers(root)).toEqual(["ada"]);
+  });
+
+  test("the comparison is exact: case and a hand-edited name with spaces do not match", async () => {
+    const root = await bundleWithPage("[ada]");
+    await expect(applyWikiProposal(root, approveWikiProposal(await propose(root), "Ada"))).rejects.toThrow(WikiReviewerError);
+    const edited = { ...approveWikiProposal(await propose(root), "ada"), approvedBy: " ada" };
+    await expect(applyWikiProposal(root, edited)).rejects.toThrow(WikiReviewerError);
+  });
+
+  test("a single string works like a list of one", async () => {
+    const root = await bundleWithPage("ada");
+    await expect(applyWikiProposal(root, approveWikiProposal(await propose(root), "nobody"))).rejects.toThrow(WikiReviewerError);
+    await applyWikiProposal(root, approveWikiProposal(await propose(root), "ada"));
+    expect(await readFile(join(root, "concepts/launch.md"), "utf8")).toContain("Approved plan.");
+  });
+
+  test("without a list every name is accepted as before and checkWikiReviewer reports that nothing was checked", async () => {
+    const root = await bundleWithPage(null);
+    expect(await checkWikiReviewer(root, "nobody")).toBe(false);
+    await applyWikiProposal(root, approveWikiProposal(await propose(root), "nobody"));
+    expect(await readFile(join(root, "log.md"), "utf8")).toContain("actor: nobody");
+  });
+
+  test("checkWikiReviewer: true for a listed name, throws for another one", async () => {
+    const root = await bundleWithPage("[ada, grace]");
+    expect(await checkWikiReviewer(root, "grace")).toBe(true);
+    await expect(checkWikiReviewer(root, "nobody")).rejects.toThrow("Allowed: ada, grace");
+  });
+
+  test("a bundle with a reviewers list still lints clean", async () => {
+    const root = await bundleWithPage("[ada]");
+    expect(await lintWikiBundle(root)).toEqual([]);
   });
 });

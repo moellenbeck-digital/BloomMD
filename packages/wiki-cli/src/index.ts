@@ -18,6 +18,7 @@ import {
   appendWikiLog,
   applyWikiProposal,
   approveWikiProposal,
+  checkWikiReviewer,
   createWikiProposal,
   getWikiStatus,
   initWikiBundle,
@@ -59,7 +60,11 @@ Befehle:
                                               --once macht einen Durchlauf und endet
   log <pfad> <nachricht> [autor]              Wiki-Log ergänzen
   propose <pfad> <changes.json> <proposal.json>
-  approve <proposal.json> <reviewer>
+  approve <proposal.json> <reviewer> [--wiki <pfad>]
+                                              Freigabe in die Proposal-Datei schreiben. Wer freigeben darf,
+                                              steht in index.md des Bundles (reviewers: [name, …]); apply
+                                              prüft das verbindlich, approve mit --wiki schon vorab. Ohne
+                                              Liste oder ohne --wiki wird der Name nicht geprüft
   apply <pfad> <proposal.json>
   mcp <pfad> [--sources <ordner>] [--allow-agent-approval]
                                               MCP-Transport für lokale Agent-Clients; mit --sources rechnet
@@ -104,6 +109,7 @@ interface Options {
   state?: string;
   once?: boolean;
   allowAgentApproval?: boolean;
+  wiki?: string;
 }
 
 interface Parsed {
@@ -382,10 +388,10 @@ function wikiOptions(args: string[]): { positional: string[]; options: Options }
     if (argument === "--overwrite") { options.overwrite = true; continue; }
     if (argument === "--once") { options.once = true; continue; }
     if (argument === "--allow-agent-approval") { options.allowAgentApproval = true; continue; }
-    if (argument === "--sources" || argument === "--state") {
+    if (argument === "--sources" || argument === "--state" || argument === "--wiki") {
       const value = args[++index];
-      if (!value || value.startsWith("--")) throw new WikiUsageError(`${argument} braucht ${argument === "--sources" ? "einen Ordner" : "eine Datei"}.`);
-      options[argument === "--sources" ? "sources" : "state"] = value;
+      if (!value || value.startsWith("--")) throw new WikiUsageError(`${argument} braucht ${argument === "--state" ? "eine Datei" : "einen Ordner"}.`);
+      options[argument === "--sources" ? "sources" : argument === "--state" ? "state" : "wiki"] = value;
       continue;
     }
     if (argument.startsWith("-")) throw new WikiUsageError(`Unbekannte Option: ${argument}`);
@@ -400,6 +406,7 @@ export async function runWikiCommand(args: string[]): Promise<number> {
 
   if (!command) throw new WikiUsageError("Fehlender Unterbefehl. Gemeint war vermutlich: bloommd-wiki status <pfad>");
   if (options.sources && !["status", "lint", "watch", "mcp"].includes(command)) throw new WikiUsageError(`--sources gilt nur für status, lint, watch und mcp, nicht für ${command}.`);
+  if (options.wiki && command !== "approve") throw new WikiUsageError(`--wiki gilt nur für approve, nicht für ${command}.`);
   if ((options.state || options.once) && command !== "watch") throw new WikiUsageError(`--state und --once gelten nur für watch, nicht für ${command}.`);
 
   if (command === "init") {
@@ -501,8 +508,15 @@ export async function runWikiCommand(args: string[]): Promise<number> {
     const proposalPath = requiredArgument(positional, 1, "Proposal JSON");
     const reviewer = requiredArgument(positional, 2, "Reviewer");
     const approved = approveWikiProposal(await readJson<WikiProposal>(proposalPath), reviewer);
+    // Rejects before the proposal file is touched. Without --wiki the command does not know the bundle.
+    const reviewerChecked = options.wiki ? await checkWikiReviewer(options.wiki, approved.approvedBy!) : false;
     await writeFile(proposalPath, `${JSON.stringify(approved, null, 2)}\n`, "utf8");
-    console.log(JSON.stringify({ ok: true, command: "wiki approve", proposalId: approved.id, approvedBy: approved.approvedBy }, null, 2));
+    const hinweis = reviewerChecked
+      ? undefined
+      : options.wiki
+        ? `Der Name wurde nicht geprüft: index.md in ${options.wiki} hat keine Prüferliste (reviewers). apply prüft nur, wenn eine Liste da ist.`
+        : "Der Name wurde nicht geprüft: ohne --wiki <pfad> kennt approve das Bundle nicht. apply prüft gegen die Prüferliste (reviewers in index.md), wenn es eine gibt.";
+    console.log(JSON.stringify({ ok: true, command: "wiki approve", proposalId: approved.id, approvedBy: approved.approvedBy, reviewerChecked, ...(hinweis ? { hinweis } : {}) }, null, 2));
     return 0;
   }
 

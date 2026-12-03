@@ -96,7 +96,19 @@ and content hashes are checked again before applying it. A changed page causes t
 rejected instead of overwriting someone else's work. Locally, `bloommd-wiki` does this in three
 steps: `bloommd-wiki propose` creates the proposal, `bloommd-wiki approve` records a named approval,
 and `bloommd-wiki apply` writes it only after the hash check. These commands do not require a
-source. Download
+source.
+
+**Who may approve:** A bundle can set this in its `index.md`, in the frontmatter:
+`reviewers: [ada, grace]` (a single name is also allowed). Names are trimmed and compared exactly.
+`bloommd-wiki apply` then refuses any approval whose name is not on the list and writes nothing;
+this holds for MCP and the web app too. With `bloommd-wiki approve <proposal.json> <name> --wiki <path>`
+the name is checked at approval time, and a rejected name leaves the proposal file unchanged. The
+output of `approve` says through `reviewerChecked` whether the name was checked. Without a list (or
+without `--wiki`) it is **not** checked and any name is accepted. This is not authentication: whoever
+runs the command chooses the name.
+
+`apply` does not write `verified`. Approving a proposal is not a review of the page; whoever
+reviewed the page sets `verified` on it themselves. Download
 and first steps are under [Optional command-line tools](/docs/command-line-tools?lang=en).
 
 ## What OKF does not do

@@ -2,6 +2,7 @@ import { readLiveWikiSources, wikiSourceCheckOf, type WikiSourceCache } from "./
 import {
   applyWikiProposal,
   approveWikiProposal,
+  checkWikiReviewer,
   createWikiProposal,
   getWikiStatus,
   isWikiPageExpired,
@@ -10,6 +11,9 @@ import {
   type WikiProposal,
   type WikiSourceHashes,
 } from "./wiki";
+
+/** Said whenever an approval was not checked against a `reviewers` list. */
+export const REVIEWER_UNCHECKED_NOTE = "The reviewer name was not checked: index.md has no `reviewers` list.";
 
 export const WIKI_AGENT_TOOLS = [
   {
@@ -29,7 +33,7 @@ export const WIKI_AGENT_TOOLS = [
   },
   {
     name: "knowledge_wiki_approve",
-    description: "Approve a previously created proposal for a named reviewer. This does not modify pages.",
+    description: "Approve a previously created proposal for a named reviewer. If index.md lists `reviewers`, the name must be on that list; otherwise it is not checked (reviewerChecked: false). This does not modify pages.",
     inputSchema: { type: "object", required: ["proposal", "reviewer"], properties: { proposal: { type: "object" }, reviewer: { type: "string" } } },
   },
   {
@@ -103,7 +107,10 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
 
   if (name === "knowledge_wiki_approve") {
     const reviewer = typeof args.reviewer === "string" ? args.reviewer : "";
-    return { value: approveWikiProposal(objectArgument(args, "proposal") as unknown as WikiProposal, reviewer) };
+    const approved = approveWikiProposal(objectArgument(args, "proposal") as unknown as WikiProposal, reviewer);
+    // Against `reviewers` in index.md of the bundle; rejects before anything is returned. apply checks again.
+    const reviewerChecked = await checkWikiReviewer(rootDir, approved.approvedBy!);
+    return { value: reviewerChecked ? { ...approved, reviewerChecked } : { ...approved, reviewerChecked, note: REVIEWER_UNCHECKED_NOTE } };
   }
 
   if (name === "knowledge_wiki_apply") {

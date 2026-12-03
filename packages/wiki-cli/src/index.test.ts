@@ -544,3 +544,109 @@ describe("wiki: index and apply only manage their own block (#530)", () => {
     }
   });
 });
+
+describe("wiki: reviewers list in index.md (#531)", () => {
+  const PAGE = "---\ntype: concept\nsources: []\n---\n# Review\n\nChecked by a listed reviewer.\n";
+
+  /** A bundle with a pending proposal; `reviewers` is the raw YAML value for index.md or null for no list. */
+  async function setup(reviewers: string | null): Promise<{ dir: string; wiki: string; proposal: string }> {
+    const dir = await mkdtemp(join(tmpdir(), "bloommd-t531-"));
+    const wiki = join(dir, "wiki");
+    const proposal = join(dir, "proposal.json");
+    const changes = join(dir, "changes.json");
+    expect((await run(["init", wiki, "Review Wiki"])).code).toBe(0);
+    if (reviewers !== null) {
+      const index = await readFile(join(wiki, "index.md"), "utf8");
+      await writeFile(join(wiki, "index.md"), index.replace(/^---\n/, `---\nreviewers: ${reviewers}\n`));
+    }
+    await writeFile(changes, JSON.stringify([{ path: "concepts/review.md", content: PAGE, reason: "test" }]));
+    expect((await run(["propose", wiki, changes, proposal])).code).toBe(0);
+    return { dir, wiki, proposal };
+  }
+
+  test("--wiki with a name that is not listed: exit non-zero, message, proposal file unchanged", async () => {
+    const { dir, wiki, proposal } = await setup("[ada]");
+    try {
+      const before = await readFile(proposal, "utf8");
+      const result = await run(["approve", proposal, "nobody", "--wiki", wiki]);
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain("nobody");
+      expect(result.stderr).toContain("index.md");
+      expect(await readFile(proposal, "utf8")).toBe(before);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--wiki with a listed name: ok, reviewerChecked true, apply writes the page and the log says actor: ada", async () => {
+    const { dir, wiki, proposal } = await setup("[ada]");
+    try {
+      const approved = await run(["approve", proposal, "ada", "--wiki", wiki]);
+      expect(approved.code).toBe(0);
+      expect(JSON.parse(approved.stdout)).toMatchObject({ ok: true, approvedBy: "ada", reviewerChecked: true });
+      expect(JSON.parse(approved.stdout).hinweis).toBeUndefined();
+      expect((await run(["apply", wiki, proposal])).code).toBe(0);
+      expect(await readFile(join(wiki, "concepts", "review.md"), "utf8")).toContain("Checked by a listed reviewer.");
+      expect(await readFile(join(wiki, "log.md"), "utf8")).toContain("actor: ada");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the single-string form works", async () => {
+    const { dir, wiki, proposal } = await setup("ada");
+    try {
+      expect((await run(["approve", proposal, "nobody", "--wiki", wiki])).code).not.toBe(0);
+      expect(JSON.parse((await run(["approve", proposal, "ada", "--wiki", wiki])).stdout).reviewerChecked).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("approved without --wiki as a foreign name: apply exits non-zero, no page, log unchanged", async () => {
+    const { dir, wiki, proposal } = await setup("[ada]");
+    try {
+      const approved = await run(["approve", proposal, "nobody"]);
+      expect(approved.code).toBe(0);
+      expect(JSON.parse(approved.stdout)).toMatchObject({ ok: true, reviewerChecked: false });
+      const logBefore = await readFile(join(wiki, "log.md"), "utf8");
+      const applied = await run(["apply", wiki, proposal]);
+      expect(applied.code).not.toBe(0);
+      expect(applied.stderr).toContain("nobody");
+      expect(await Bun.file(join(wiki, "concepts", "review.md")).exists()).toBe(false);
+      expect(await readFile(join(wiki, "log.md"), "utf8")).toBe(logBefore);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("no list: reviewerChecked false with a hint, with and without --wiki, and apply works as before", async () => {
+    const { dir, wiki, proposal } = await setup(null);
+    try {
+      const withWiki = JSON.parse((await run(["approve", proposal, "max", "--wiki", wiki])).stdout);
+      expect(withWiki).toMatchObject({ ok: true, reviewerChecked: false });
+      expect(withWiki.hinweis).toContain("keine Prüferliste");
+      const without = JSON.parse((await run(["approve", proposal, "max"])).stdout);
+      expect(without).toMatchObject({ ok: true, reviewerChecked: false });
+      expect(without.hinweis).toContain("--wiki");
+      expect((await run(["apply", wiki, proposal])).code).toBe(0);
+      expect(await readFile(join(wiki, "log.md"), "utf8")).toContain("actor: max");
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--wiki needs a folder and only belongs to approve; help shows it with the reviewers hint", async () => {
+    const missing = await run(["approve", "p.json", "ada", "--wiki"]);
+    expect(missing.code).not.toBe(0);
+    expect(missing.stderr).toContain("--wiki braucht einen Ordner");
+    const wrong = await run(["status", root, "--wiki", root]);
+    expect(wrong.code).not.toBe(0);
+    expect(wrong.stderr).toContain("--wiki gilt nur für approve");
+    const help = await run(["--help"]);
+    expect(help.code).toBe(0);
+    expect(help.stdout).toContain("approve <proposal.json> <reviewer> [--wiki <pfad>]");
+    expect(help.stdout).toContain("reviewers");
+    expect(help.stdout).toContain("nicht geprüft");
+  });
+});

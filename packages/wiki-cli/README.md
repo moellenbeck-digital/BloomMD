@@ -7,7 +7,7 @@ OKF/LLM Wiki bundles. It does not need a BloomMD server, an LLM, or an OpenClaw 
 
 The current release is `cli-v0.4.4`. Commands marked "not yet released" are on `main` and ship
 with the next version after 0.4.4: `export`, `--sources`, `watch`, the `agent …` learning commands and
-`workspace index`.
+`workspace index`, and the reviewers list (`reviewers` in `index.md`, `approve --wiki`).
 
 ```bash
 # Wiki lifecycle
@@ -17,6 +17,7 @@ bloommd-wiki lint ./wiki
 bloommd-wiki export ./wiki ./wiki-export --overwrite   # static, offline-readable copy (not yet released)
 bloommd-wiki propose ./wiki ./changes.json ./proposal.json
 bloommd-wiki approve ./proposal.json "reviewer"
+bloommd-wiki approve ./proposal.json "reviewer" --wiki ./wiki   # checks the name against the reviewers list (not yet released)
 bloommd-wiki apply ./wiki ./proposal.json
 bloommd-wiki mcp ./wiki
 
@@ -37,6 +38,25 @@ bloommd-wiki workspace index ./docs --format json   # backlinks per file and hea
 
 The binary writes only where the command explicitly requests it: `init`, `index`, `log`,
 `approve`, `apply`, and `export` (only into the target folder; a non-empty one needs `--overwrite` and must be an earlier export). `apply` needs a named approval and verifies source hashes before writing.
+
+## Who may approve (reviewers list, not yet released)
+
+A bundle can say who may approve a proposal. Put the names in the frontmatter of its `index.md`:
+
+```yaml
+---
+reviewers: [ada, grace]   # or a single name: reviewers: ada
+---
+```
+
+Names are trimmed and compared exactly (case matters). Then:
+
+- `apply` refuses a proposal whose `approvedBy` is not on the list, writes nothing and names the name and `index.md`. This check is binding and applies to every route to the bundle: the CLI, the MCP tool `knowledge_wiki_apply` and the web app.
+- `approve <proposal.json> <reviewer> --wiki ./wiki` checks the name up front: a name that is not listed ends with a non-zero exit code and the proposal file stays untouched. Without `--wiki` the command does not know the bundle and cannot check. The MCP tool `knowledge_wiki_approve` always checks, because it knows the bundle folder.
+- The JSON output of `approve` says whether the name was checked: `"reviewerChecked": true`, or `false` with a `hinweis`. `false` means there is no list (or no `--wiki`), so any non-empty name is accepted. An empty list counts as no list; a `reviewers` value that is not a name or a list of names is an error.
+- This is not authentication: whoever runs the command chooses the name. The list only stops a name nobody put on it.
+
+`apply` does not write `verified`. Approving a proposal is not a sign-off of the page; whoever reviewed a page sets `verified` on that page themselves.
 
 ## Live source checks (`--sources`, `watch`)
 

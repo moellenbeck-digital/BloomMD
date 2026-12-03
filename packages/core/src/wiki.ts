@@ -734,6 +734,50 @@ export function approveWikiProposal(proposal: WikiProposal, reviewer: string): W
   return { ...proposal, approvedBy: normalizedReviewer, approvedAt: new Date().toISOString() };
 }
 
+/** Thrown when a reviewer is not on the `reviewers` list of the bundle. The Wiki was not modified. */
+export class WikiReviewerError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "WikiReviewerError";
+  }
+}
+
+/**
+ * Reads `reviewers` from the frontmatter of `index.md`: a list of names or a single name, trimmed.
+ * `null` means no list: every non-empty name is accepted, as before. An empty list counts as no list.
+ * A value that is neither a string nor a list of strings is an error — silently ignoring it would
+ * switch the check off by accident.
+ */
+export function parseWikiReviewers(index: string | null): string[] | null {
+  if (index === null) return null;
+  const value = parseFrontmatter(index).data.reviewers;
+  if (value === undefined || value === null) return null;
+  const items = typeof value === "string" ? [value] : value;
+  if (!Array.isArray(items) || items.some((item) => typeof item !== "string")) {
+    throw new Error("index.md: `reviewers` must be a name or a list of names.");
+  }
+  const names = (items as string[]).map((item) => item.trim()).filter(Boolean);
+  return names.length > 0 ? names : null;
+}
+
+export async function readWikiReviewers(rootDir: string): Promise<string[] | null> {
+  return parseWikiReviewers(await readFile(join(resolve(rootDir), "index.md"), "utf8").catch(() => null));
+}
+
+/**
+ * Checks `reviewer` against the list of the bundle at `rootDir` (exact comparison). Returns `true`
+ * when a list existed and the name is on it, `false` when there is no list and the name was not
+ * checked. Throws `WikiReviewerError` when the name is not on the list.
+ */
+export async function checkWikiReviewer(rootDir: string, reviewer: string): Promise<boolean> {
+  const reviewers = await readWikiReviewers(rootDir);
+  if (reviewers === null) return false;
+  if (!reviewers.includes(reviewer)) {
+    throw new WikiReviewerError(`Reviewer "${reviewer}" is not listed under \`reviewers\` in index.md. Allowed: ${reviewers.join(", ")}.`);
+  }
+  return true;
+}
+
 export async function validateWikiProposal(rootDir: string, proposal: WikiProposal): Promise<string[]> {
   if (proposal.version !== 1) return ["Unsupported Wiki proposal version."];
   const errors: string[] = [];
@@ -758,6 +802,7 @@ async function writeAtomic(path: string, content: string): Promise<void> {
 
 export async function applyWikiProposal(rootDir: string, proposal: WikiProposal): Promise<WikiDiff[]> {
   if (!proposal.approvedBy || !proposal.approvedAt) throw new Error("Wiki proposals require explicit approval before apply.");
+  await checkWikiReviewer(rootDir, proposal.approvedBy);
   const errors = await validateWikiProposal(rootDir, proposal);
   if (errors.length > 0) throw new Error(errors.join("\n"));
   // Fail before any page is written when index.md cannot be updated (e.g. unbalanced markers).

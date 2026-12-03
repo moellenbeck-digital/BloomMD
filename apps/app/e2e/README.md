@@ -24,7 +24,7 @@ Ausgeschlossen sind (Projekt `chromium`):
 | Spec | Grund |
 | --- | --- |
 | `wiki.spec.ts`, `wiki-timelapse-demo.spec.ts` | braucht einen eigenen Server (`playwright.wiki.config.ts`) |
-| `wiki-proposals-t533.spec.ts` (#533) | braucht einen eigenen Server mit `BLOOMMD_WIKI_PROPOSALS_DIR`/`BLOOMMD_WIKI_DIR` auf Temp-Ordnern (`playwright.wiki-proposals-t533.config.ts`, `bun run test:e2e:wiki-proposals-t533`); K5 und K4 laufen ohne Server |
+| `wiki-proposals-t533.spec.ts` (#533) | braucht einen eigenen Server mit `BLOOMMD_WIKI_PROPOSALS_DIR`/`BLOOMMD_WIKI_DIR` auf Temp-Ordnern (`playwright.wiki-proposals-t533.config.ts`, `bun run test:e2e:wiki-proposals-t533`), nur K1–K3 (Review-Ansicht); K4–K7 stehen in `wiki-proposals-t533-cli.spec.ts` (ohne Server, läuft mit der Testsystem-Config, `--grep @t533`) |
 | `beta-gate.spec.ts` | braucht eigene Server-Umgebung (`playwright.beta.config.ts`) |
 | `open-signup.spec.ts` | braucht eigene Server-Umgebung (`playwright.open-signup.config.ts`) |
 | `trial-readonly-t378.spec.ts` | braucht eigene Server-Umgebung mit Postgres (`playwright.trial-readonly.config.ts`, `bun run test:e2e:trial-readonly`; `BLOOMMD_TRIAL_READONLY=1`, Testende und Tarif per SQL gesetzt); läuft nicht in der CI, da dem Job `full-e2e` die Datenbank fehlt |

@@ -512,3 +512,35 @@ describe("wiki: a verification is bound to the reviewed text (#532)", () => {
     }
   });
 });
+
+describe("wiki: index and apply only manage their own block (#530)", () => {
+  const START = "<!-- bloommd:index:start -->";
+  const END = "<!-- bloommd:index:end -->";
+
+  test("index keeps hand text and foreign blocks; broken markers exit non-zero and leave the file as is", async () => {
+    const bundle = await mkdtemp(join(tmpdir(), "bloommd-t530-"));
+    try {
+      await mkdir(join(bundle, "concepts"), { recursive: true });
+      await writeFile(join(bundle, "log.md"), "---\ntype: log\n---\n# Wiki log\n");
+      await writeFile(join(bundle, "concepts", "a.md"), "---\ntype: concept\nid: a\ntitle: Alpha\n---\n# Alpha\n");
+      const index = `---\nowner: x\n---\n# Team handbook\n\nHand-written.\n\n<!-- other-tool:start -->\nforeign\n<!-- other-tool:end -->\n`;
+      await writeFile(join(bundle, "index.md"), index);
+
+      expect((await run(["wiki", "index", bundle])).code).toBe(0);
+      const text = await readFile(join(bundle, "index.md"), "utf8");
+      expect(text).toContain("owner: x\n");
+      expect(text).toContain("title: Team handbook\n");
+      expect(text).toContain("Hand-written.\n\n<!-- other-tool:start -->\nforeign\n<!-- other-tool:end -->\n\n" + START + "\n- [Alpha](./concepts/a.md)\n" + END + "\n");
+      expect((await run(["wiki", "lint", bundle])).code).toBe(0);
+
+      const broken = `# Team handbook\n\n${START}\n- [Alpha](./concepts/a.md)\n`;
+      await writeFile(join(bundle, "index.md"), broken);
+      const failed = await run(["wiki", "index", bundle]);
+      expect(failed.code).not.toBe(0);
+      expect(failed.stdout + failed.stderr).toContain("ohne Endmarkierung");
+      expect(await readFile(join(bundle, "index.md"), "utf8")).toBe(broken);
+    } finally {
+      await rm(bundle, { recursive: true, force: true });
+    }
+  });
+});

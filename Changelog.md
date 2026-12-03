@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.7.0-develop.31, Marketing 0.7.0-develop.31, Sync 0.7.0-develop.31, Wiki-CLI 0.7.0-develop.31] - 2026-12-03
 - Wiki (Ticket 533): Wiki-Vorschläge brauchen jetzt eine Quelle. Der vorgeschlagene Inhalt jeder geänderten oder neuen Seite muss `sources:` (bei Learnings `source:`) tragen. Sonst lehnen `bloommd-wiki propose` und `apply`, die MCP-Werkzeuge `knowledge_wiki_propose`/`knowledge_wiki_apply` und „Freigeben“ unter Wiki → Vorschläge den Vorschlag mit dem Seitenpfad ab, und es wird nichts geschrieben. Angegebene `sourceIds` müssen zu einer Quelle der Seite passen. Die App-Hilfe und die Doku sagen jetzt dasselbe wie der Code.
 - Wiki (ticket 533): Wiki proposals now need a source. The proposed content of every changed or new page must carry `sources:` (`source:` for learnings). Otherwise `bloommd-wiki propose` and `apply`, the MCP tools `knowledge_wiki_propose`/`knowledge_wiki_apply` and "Approve" under Wiki → Proposals refuse the proposal and name the page path, and nothing is written. Any `sourceIds` given must match a source of the page. The in-app help and the docs now say the same as the code.
 - Wiki (Ticket 531): Ein Wiki-Bundle kann festlegen, wer Vorschläge freigeben darf: `reviewers: [ada, grace]` im Kopf der `index.md`. `bloommd-wiki apply` lehnt eine Freigabe unter einem Namen, der nicht auf der Liste steht, ab und schreibt nichts (auch über MCP und die Web-App, dort mit Fehler 403). `bloommd-wiki approve <proposal.json> <name> --wiki <pfad>` prüft den Namen schon bei der Freigabe. Die Ausgabe von `approve` enthält jetzt `reviewerChecked`; ohne Liste oder ohne `--wiki` wird der Name nicht geprüft, und die Hilfe sagt das. Die Doku erklärt außerdem, dass `apply` kein `verified` schreibt.

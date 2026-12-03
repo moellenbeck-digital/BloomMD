@@ -32,6 +32,9 @@ export type WikiIssueCode =
 export type WikiPageStatus = "draft" | "stable" | "deprecated";
 const WIKI_PAGE_STATUSES: readonly WikiPageStatus[] = ["draft", "stable", "deprecated"];
 
+/** Words other wiki tools write by default; accepted on normal pages (not on learnings) and mapped to the OKF lifecycle. */
+const WIKI_STATUS_ALIASES: Readonly<Record<string, WikiPageStatus>> = { active: "stable" };
+
 /**
  * Pages of `type: learning` (docs/LEARNINGS.md) use their own status words, each mapped to the
  * OKF lifecycle: neu and unbestätigt = draft, bestätigt = stable, veraltet, ersetzt and verworfen = deprecated.
@@ -53,7 +56,8 @@ function lifecycleOf(type: string | null, rawStatus: string | null): WikiPageSta
   if (isLearning(type)) {
     return rawStatus && Object.hasOwn(LEARNING_STATUS_LIFECYCLE, rawStatus) ? LEARNING_STATUS_LIFECYCLE[rawStatus]! : null;
   }
-  return WIKI_PAGE_STATUSES.includes(rawStatus as WikiPageStatus) ? (rawStatus as WikiPageStatus) : null;
+  if (WIKI_PAGE_STATUSES.includes(rawStatus as WikiPageStatus)) return rawStatus as WikiPageStatus;
+  return rawStatus && Object.hasOwn(WIKI_STATUS_ALIASES, rawStatus) ? WIKI_STATUS_ALIASES[rawStatus]! : null;
 }
 
 /**
@@ -622,7 +626,7 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
   for (const page of bundle.pages) {
     if (!page.type) issues.push({ code: "missing-type", path: page.path, message: "Every Wiki page needs a non-empty YAML type." });
     if (page.rawStatus && lifecycleOf(page.type, page.rawStatus) === null) {
-      const defined = isLearning(page.type) ? `Learnings use ${Object.keys(LEARNING_STATUS_LIFECYCLE).join(", ")}` : `OKF defines ${WIKI_PAGE_STATUSES.join(", ")}`;
+      const defined = isLearning(page.type) ? `Learnings use ${Object.keys(LEARNING_STATUS_LIFECYCLE).join(", ")}` : `OKF defines ${WIKI_PAGE_STATUSES.join(", ")} (${Object.entries(WIKI_STATUS_ALIASES).map(([alias, target]) => `${alias} = ${target}`).join(", ")})`;
       issues.push({
         code: "invalid-status",
         path: page.path,

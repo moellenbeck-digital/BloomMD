@@ -33,8 +33,15 @@ sind, wirkt gesünder als es ist.
 
 Ein Agent kann Seiten **vorschlagen**, nicht schreiben. Jeder Vorschlag braucht eine ausdrückliche
 Freigabe, und beim Anwenden werden die Inhalts-Hashes erneut geprüft: Hat sich die Seite seit dem
-Vorschlag geändert, wird er abgelehnt statt fremde Arbeit zu überschreiben. Vorschläge ohne
-Quellenangabe werden verworfen.
+Vorschlag geändert, wird er abgelehnt statt fremde Arbeit zu überschreiben.
+
+**Quellenpflicht:** Der vorgeschlagene Inhalt jeder geänderten oder neuen Seite muss mindestens eine
+Quelle tragen: `sources:` im Kopf der Seite oder, bei Learnings, `source:`. Fehlt sie, wird der Vorschlag
+mit dem Seitenpfad abgelehnt, beim Anlegen (`bloommd-wiki propose`, `knowledge_wiki_propose`) wie beim
+Anwenden (`apply`, `knowledge_wiki_apply`, „Freigeben“ in der App). Unter Wiki → Vorschläge steht dann
+die Fehlermeldung mit Pfad, und „Freigeben“ ist nicht möglich. Gibt ein Vorschlag zusätzlich `sourceIds`
+an, muss jede id zu einer Quelle der Seite passen (`id` oder `resource`), sonst ist das ein Fehler. Ob
+die Quelldatei existiert und ihr Hash stimmt, prüft `lint`. Eine Ausnahme gibt es nicht.
 
 Das gilt unabhängig vom Anbieter — OpenAI, Anthropic, lokale Modelle oder MCP-Clients laufen alle
 durch dieselbe Prüfung.

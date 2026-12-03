@@ -60,12 +60,17 @@ Befehle:
                                               --once macht einen Durchlauf und endet
   log <pfad> <nachricht> [autor]              Wiki-Log ergänzen
   propose <pfad> <changes.json> <proposal.json>
+                                              Jede vorgeschlagene Seite braucht mindestens eine Quelle
+                                              (sources:, bei Learnings source:); sonst Fehler mit Seitenpfad,
+                                              Exit ≠ 0 und keine proposal.json. Angegebene sourceIds müssen
+                                              zu einer Quelle der Seite passen
   approve <proposal.json> <reviewer> [--wiki <pfad>]
                                               Freigabe in die Proposal-Datei schreiben. Wer freigeben darf,
                                               steht in index.md des Bundles (reviewers: [name, …]); apply
                                               prüft das verbindlich, approve mit --wiki schon vorab. Ohne
                                               Liste oder ohne --wiki wird der Name nicht geprüft
   apply <pfad> <proposal.json>
+                                              prüft die Quellenpflicht erneut und schreibt bei einem Fehler nichts
   mcp <pfad> [--sources <ordner>] [--allow-agent-approval]
                                               MCP-Transport für lokale Agent-Clients; mit --sources rechnet
                                               knowledge_wiki_status live (der Ordner kommt nur von hier)

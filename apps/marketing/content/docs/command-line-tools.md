@@ -61,7 +61,7 @@ bloommd-wiki apply ./wiki ./proposal.json
 Argumente von `propose <pfad> <changes.json> <proposal.json>`, alle drei Pflicht:
 
 - **`<pfad>`**: der Wiki-Ordner. `propose` liest dort den aktuellen Stand jeder betroffenen Seite.
-- **`<changes.json>`**: ein JSON-Array. Jeder Eintrag hat `path` (Seite relativ zum Wiki-Ordner, Endung `.md`), `content` (der vollständige neue Seiteninhalt) sowie optional `reason` und `sourceIds`.
+- **`<changes.json>`**: ein JSON-Array. Jeder Eintrag hat `path` (Seite relativ zum Wiki-Ordner, Endung `.md`), `content` (der vollständige neue Seiteninhalt) sowie optional `reason` und `sourceIds`. Der `content` jeder Seite muss mindestens eine Quelle tragen (`sources:` im Frontmatter, bei Learnings `source:`); `sourceIds` sind optional, jede angegebene id muss aber zu einer Quelle der Seite passen (`id` oder `resource`).
 - **`<proposal.json>`**: die Zieldatei für den Vorschlag. Eine vorhandene Datei wird überschrieben.
 
 ```json
@@ -79,7 +79,7 @@ Die Vorschlagsdatei enthält `version: 1`, eine `id`, `createdAt` und die Änder
 
 Bei Erfolg gibt `propose` JSON aus, zum Beispiel `{ "ok": true, "command": "wiki propose", "proposalId": "…", "outputPath": "…" }`, und endet mit Exit-Code 0.
 
-`propose` bricht mit Exit-Code 2 ab und schreibt keine Datei, wenn ein Argument fehlt, ein `path` absolut ist, `..` enthält oder nicht auf `.md` endet, ein `path` doppelt vorkommt oder ein `content` größer als 2.000.000 Bytes ist. Eine Quellenangabe erzwingt `propose` nicht: `sourceIds` ist optional. Ein `type` im Frontmatter prüft erst `apply`: Fehlt er, bricht `apply` mit Exit-Code 2 ab.
+`propose` bricht mit Exit-Code 2 ab und schreibt keine Datei, wenn ein Argument fehlt, ein `path` absolut ist, `..` enthält oder nicht auf `.md` endet, ein `path` doppelt vorkommt oder ein `content` größer als 2.000.000 Bytes ist. Ebenso bricht `propose` mit Exit-Code 2 ab und schreibt keine Datei, wenn eine Seite keine Quelle trägt (`No source cited for <pfad>`) oder eine `sourceIds`-id zu keiner Quelle der Seite passt (`Unknown source id "<id>" cited for <pfad>`). `apply` prüft das erneut und schreibt bei einem Fehler nichts, auch bei einer von Hand erzeugten Vorschlagsdatei. Ein `type` im Frontmatter prüft erst `apply`: Fehlt er, bricht `apply` mit Exit-Code 2 ab.
 
 ## Agent-Runtime nur für Automatisierung
 

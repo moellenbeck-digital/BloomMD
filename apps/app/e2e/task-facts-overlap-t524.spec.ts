@@ -114,16 +114,23 @@ async function box(locator: Locator) {
 
 test.describe("Aufgabenzeile mit Frist und langem Namen (#524)", () => {
   test("@t524 K1 Geschwister-Aufgaben mit langem Namen überlappen sich nicht", async ({ page, request }) => {
-    await withMap(page, request, "k1", async ({ a, b }) => {
+    await withMap(page, request, "k1", async ({ a, b, short }) => {
       const boxA = await box(a);
       const boxB = await box(b);
       const separatedVertically = boxA.y + boxA.height <= boxB.y || boxB.y + boxB.height <= boxA.y;
       const separatedHorizontally = boxA.x + boxA.width <= boxB.x || boxB.x + boxB.width <= boxA.x;
       expect(separatedVertically || separatedHorizontally, `A ${JSON.stringify(boxA)} und B ${JSON.stringify(boxB)} überschneiden sich`).toBe(true);
-      // Vorher 101 px hoch (zweizeilige Zeile), jetzt ca. 63 px.
-      expect(boxA.height).toBeGreaterThan(50);
-      expect(boxA.height).toBeLessThan(75);
-      expect(boxB.height).toBeLessThan(75);
+      // Vorher 101 px hoch (zweizeilige Zeile), jetzt ca. 63 px. boundingBox() ist durch den Zoom der Karte skaliert;
+      // offsetHeight liefert die Layout-Höhe ohne Zoom.
+      const heightA = await a.evaluate((el) => (el as HTMLElement).offsetHeight);
+      const heightB = await b.evaluate((el) => (el as HTMLElement).offsetHeight);
+      const heightShort = await short.evaluate((el) => (el as HTMLElement).offsetHeight);
+      expect(heightA).toBeGreaterThan(50);
+      expect(heightA).toBeLessThan(75);
+      expect(heightB).toBeLessThan(75);
+      // Ein langer Name macht den Knoten nicht höher als ein kurzer.
+      expect(Math.abs(heightA - heightShort)).toBeLessThanOrEqual(2);
+      expect(Math.abs(heightB - heightShort)).toBeLessThanOrEqual(2);
     });
   });
 

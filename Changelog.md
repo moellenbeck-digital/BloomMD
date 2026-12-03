@@ -2,6 +2,7 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.33, Marketing 0.7.0-develop.33, Sync 0.7.0-develop.33, Wiki-CLI 0.7.0-develop.33] - 2026-12-03
 - Wiki-CLI (Ticket 534): Neuer Befehl `bloommd-wiki sources refresh <pfad> --sources <ordner> [--write] [--hashes-out <datei>]` legt `sources[].contentHash` an und frischt es auf. Ohne `--write` zeigt er nur, was sich ändern würde (`hinzugefügt`, `geändert` mit alt → neu, `übersprungen` mit Grund) und schreibt nichts; mit `--write` ändert er in den Seiten ausschließlich `contentHash`, alles andere bleibt byte-gleich, Seiten ohne Änderung werden nicht angefasst. `--hashes-out` schreibt die aktuellen Hashes aller zitierten Quellen als `source-hashes.json`. `bloommd-wiki --version` und die Hilfe zeigen jetzt die Version aus der `package.json` statt fest `0.4.4`.
 - Wiki CLI (ticket 534): New command `bloommd-wiki sources refresh <path> --sources <folder> [--write] [--hashes-out <file>]` creates and refreshes `sources[].contentHash`. Without `--write` it only shows what would change (`hinzugefügt`/added, `geändert`/changed with old → new, `übersprungen`/skipped with a reason) and writes nothing; with `--write` it changes only `contentHash` in the pages, everything else stays byte for byte, and pages without a change are not touched. `--hashes-out` writes the current hashes of all cited sources as `source-hashes.json`. `bloommd-wiki --version` and the help now show the version from `package.json` instead of a fixed `0.4.4`.
 

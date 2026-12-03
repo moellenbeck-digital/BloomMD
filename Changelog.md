@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+- Mind-Map (Ticket 524): Aufgaben mit Frist und langem Namen der verantwortlichen Person überlappen ihre Geschwisterknoten nicht mehr. Die Zeile mit Frist und Person bleibt einzeilig: Der Name wird mit „…“ gekürzt, die Frist bleibt vollständig lesbar, und der volle Name steht weiter im Tooltip.
+- Mind map (ticket 524): Tasks with a due date and a long name of the responsible person no longer overlap their sibling nodes. The row with date and person stays on one line: the name is cut with „…“, the date stays fully readable, and the full name is still in the tooltip.
 - Wiki (Ticket 537): `bloommd-wiki lint` erkennt `[[` in Inline-Code und Codeblöcken nicht mehr als Wikilink-Anfang. Bisher lief der Treffer über Zeilen bis zum nächsten `]]`, meldete fälschlich `unsafe-resource` und verschluckte einen echten Link dahinter. Ein Wikilink darf außerdem keinen Zeilenumbruch in Ziel oder Beschriftung enthalten.
 - Wiki (ticket 537): `bloommd-wiki lint` no longer treats `[[` in inline code and code blocks as the start of a wikilink. Before, the match ran across lines up to the next `]]`, wrongly reported `unsafe-resource` and swallowed a real link behind it. A wikilink also may not contain a line break in its target or label.
 

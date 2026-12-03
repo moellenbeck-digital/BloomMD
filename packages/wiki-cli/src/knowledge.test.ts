@@ -1,3 +1,4 @@
+import { hashWikiBody } from "@bloommd/core/wiki";
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import { chmod, mkdtemp, truncate, readdir, readFile, symlink, writeFile, mkdir } from "node:fs/promises";
@@ -831,7 +832,7 @@ describe("trust fields through the knowledge service", () => {
     expect(created.frontmatter).toEqual(["status", "stale_after", "scope", "verified"]);
     const markdown = await readFile(join(root, created.path), "utf8");
     const data = parseFile(created.path, markdown).frontmatter as unknown as Record<string, unknown>;
-    expect(data).toEqual(expect.objectContaining({ type: "learning", status: "bestätigt", stale_after: "2027-06-30", scope: "BloomMD, tester", verified: [{ by: "Max", at: "2026-10-27" }] }));
+    expect(data).toEqual(expect.objectContaining({ type: "learning", status: "bestätigt", stale_after: "2027-06-30", scope: "BloomMD, tester", verified: [{ by: "Max", at: "2026-10-27", content_hash: hashWikiBody(markdown) }] }));
     expect(markdown.match(/^status:/gm)).toHaveLength(1);
     expect(markdown.match(/^stale_after:/gm)).toHaveLength(1);
     // A map without a template gets exactly the fields it was given.
@@ -856,10 +857,10 @@ describe("trust fields through the knowledge service", () => {
     expect(after).toBe(before
       .replace('status: "neu"', 'status: "bestätigt"')
       .replace(staleBefore, 'stale_after: "2027-03-01"')
-      .replace(/\n---\n/, '\nverified:\n  - by: "Max"\n    at: "2026-10-27"\n---\n'));
+      .replace(/\n---\n/, `\nverified:\n  - by: "Max"\n    at: "2026-10-27"\n    content_hash: "${hashWikiBody(before)}"\n---\n`));
     // A second sign-off is appended to the list.
     const second = await service.updateMap({ path: created.path, frontmatter: { verified: { by: "Anna", at: "2026-10-28" } } });
-    expect(parseFile(created.path, await readFile(join(root, created.path), "utf8")).frontmatter).toEqual(expect.objectContaining({ verified: [{ by: "Max", at: "2026-10-27" }, { by: "Anna", at: "2026-10-28" }] }));
+    expect(parseFile(created.path, await readFile(join(root, created.path), "utf8")).frontmatter).toEqual(expect.objectContaining({ verified: [{ by: "Max", at: "2026-10-27", content_hash: hashWikiBody(before) }, { by: "Anna", at: "2026-10-28", content_hash: hashWikiBody(before) }] }));
     // Log and undo work like for node changes.
     expect((await service.changes()).changes[0]).toEqual(expect.objectContaining({ tool: "bloommd_update_map", path: created.path }));
     await service.undo(second.changeId!);

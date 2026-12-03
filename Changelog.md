@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Wiki (Ticket 532): Eine Prüfung (`verified`) gilt nur noch für den Text, der geprüft wurde. Wird der Text danach geändert, steht die Seite als „Prüfung überholt“ statt „geprüft“ da: in `bloommd-wiki status` (neue Zählung), als Befund `outdated-verification` in `lint`, als Plakette in der Wiki-Ansicht und im Export, und der Suchfilter kennt die neue Stufe. Neue Prüfungen speichern dafür einen `content_hash`; ältere Einträge bleiben im Verlauf stehen und gelten, bis die Seite jünger ist als die Prüfung. Ein Vorschlag, der den Text einer geprüften Seite ändert, setzt `updated`.
+- Wiki (ticket 532): A review (`verified`) now only holds for the text that was reviewed. If the text changes afterwards, the page shows as "verification outdated" instead of "verified": in `bloommd-wiki status` (new count), as the finding `outdated-verification` in `lint`, as a badge in the wiki view and the export, and the search filter knows the new tier. New reviews store a `content_hash`; older entries stay in the history and hold until the page is newer than the review. A proposal that changes the text of a reviewed page sets `updated`.
+
 ## [Web-App 0.7.0-develop.27, Marketing 0.7.0-develop.27, Sync 0.7.0-develop.27, Desktop 0.7.0-develop.27] - 2026-12-03
 - Versionshistorie (Ticket 562): Das Wiederherstellen einer älteren Fassung einer Datei im lokalen Ordner scheitert nicht mehr, wenn keine Sitzung für die Datei offen ist. Scheitert die Übernahme durch eine offene Sitzung, bleibt die Datei unverändert, der Verlauf bekommt keinen zusätzlichen Eintrag, und dieselbe Fassung lässt sich beim nächsten Versuch wiederherstellen.
 - Version history (ticket 562): Restoring an older version of a file in the local folder no longer fails when no session is open for the file. If an open session cannot take the restored version, the file stays unchanged, the history gets no extra entry, and the same version can be restored on the next try.

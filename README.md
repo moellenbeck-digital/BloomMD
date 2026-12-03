@@ -118,7 +118,7 @@ OKF v0.2 trust signals are parsed, linted, and surfaced in the Wiki browser and 
 | `status: draft \| stable \| deprecated` | How settled is it? |
 | `stale_after: YYYY-MM-DD` | Is it still current? |
 
-From `generated` and `verified` BloomMD derives a trust tier — `verified`, `generated`, or `unattributed` — so a consumer can decide how far to rely on a page. BloomMD's own `contentHash` per source is an optional extension that additionally enables drift detection against the raw source; a plain OKF bundle without it stays conformant. Per OKF §11 BloomMD degrades gracefully: unknown `status` values, missing optional fields, and absent index files are reported by `lint` but never reject a bundle.
+From `generated` and `verified` BloomMD derives a trust tier — `verified`, `outdated`, `generated`, or `unattributed` — so a consumer can decide how far to rely on a page. A review only holds for the text that was reviewed: a `verified` entry may carry `content_hash` (sha256 of the page text without frontmatter); when the newest entry no longer matches the page, the tier is `outdated` ("Prüfung überholt") and `lint` reports `outdated-verification`. Legacy entries without a hash hold until the page's `updated` is newer than their `at`. BloomMD's own `contentHash` per source is an optional extension that additionally enables drift detection against the raw source; a plain OKF bundle without it stays conformant. Per OKF §11 BloomMD degrades gracefully: unknown `status` values, missing optional fields, and absent index files are reported by `lint` but never reject a bundle.
 
 ### Local Wiki Workflow
 

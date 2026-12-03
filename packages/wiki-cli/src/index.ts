@@ -434,7 +434,7 @@ export async function runWikiCommand(args: string[]): Promise<number> {
     } else {
       console.log(`OKF ${status.okfVersion ?? "unbekannt"} · ${status.pageCount} Seiten · ${status.sourceCount} Quellen`);
       console.log(
-        `Vertrauen: ${status.trustCounts.verified} geprüft · ${status.trustCounts.generated} ungeprüft · ${status.trustCounts.unattributed} ohne Quelle`,
+        `Vertrauen: ${status.trustCounts.verified} geprüft · ${status.trustCounts.outdated} Prüfung überholt · ${status.trustCounts.generated} ungeprüft · ${status.trustCounts.unattributed} ohne Quelle`,
       );
       console.log(`Veraltete Quellen: ${status.staleSourceCount} · Abgelaufene Seiten: ${status.expiredPageCount}`);
       if (live) console.log(`Fehlende Quellen: ${status.missingSourceFileCount} · Nicht überwacht (http/https): ${status.unmonitoredSourceCount}`);

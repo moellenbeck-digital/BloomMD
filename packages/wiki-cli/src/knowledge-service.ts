@@ -669,8 +669,10 @@ export class KnowledgeService {
     const area = input.area.trim() || template?.area || "";
     const date = today();
     const base = newKnowledgeMap({ title: input.title, area, tags: input.tags, source: input.source, date, frontmatter: { ...templateFrontmatter(template, { date }), ...input.fixedFrontmatter } });
-    const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(base, input.frontmatter) : { markdown: base, fields: [] };
-    const change = { ...applyKnowledgeNodes(withFrontmatter.markdown, [...(template?.skeleton ?? []), ...(input.nodes ?? [])]), ...(withFrontmatter.fields.length > 0 ? { frontmatter: withFrontmatter.fields } : {}) };
+    // Nodes first, then the trust fields: a `verified` entry is bound to the text it ends up with.
+    const withNodes = applyKnowledgeNodes(base, [...(template?.skeleton ?? []), ...(input.nodes ?? [])]);
+    const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(withNodes.markdown, input.frontmatter) : { markdown: withNodes.markdown, fields: [] };
+    const change = { ...withNodes, markdown: withFrontmatter.markdown, ...(withFrontmatter.fields.length > 0 ? { frontmatter: withFrontmatter.fields } : {}) };
     // One lock per area: two maps with the same title must not both get the same free path.
     return this.withLock(`create:${area}`, async () => {
       await guard?.(area);

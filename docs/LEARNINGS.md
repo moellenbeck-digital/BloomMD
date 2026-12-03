@@ -85,7 +85,7 @@ abgebildet:
 - Auf einer Learning-Seite sind nur diese sechs Wörter gültig; `draft`, `stable` und `deprecated` meldet der Lint
   dort als `invalid-status`. Auf jeder anderen Seite meldet er `neu` & Co. als `invalid-status`.
 - `stale_after` ist ein Datum. Ist es überschritten, meldet der Lint `expired-page`, auch bei Learnings.
-- `verified` bleibt die Liste aus `by` und `at`.
+- `verified` bleibt die Liste aus `by` und `at`; neue Einträge tragen zusätzlich `content_hash` (sha256 über den Text ohne Frontmatter). Ändert sich der Text danach, zeigt die Seite „Prüfung überholt“ (Stufe `outdated`, Befund `outdated-verification`), bis neu geprüft wird (`agent append`/`agent decide` bestätigen den dann gültigen Text).
 - **Anzeige:** Der Lebenszyklus `deprecated` hat Vorrang. Eine ausgemusterte Seite (`veraltet`, `ersetzt`, `verworfen`) zeigt in der Wiki-Ansicht, in der Knotenliste und im statischen Export keinen Vertrauens-Badge (verified, generated, unattributed), nur „deprecated“. `verified` im Frontmatter und das abgeleitete `trustTier` in Daten, API und Suche bleiben unverändert; die Regel gilt nur für die Anzeige.
 
 ## Lebenszyklus

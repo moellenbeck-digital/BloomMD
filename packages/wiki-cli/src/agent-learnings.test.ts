@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { addDays } from "@bloommd/core/knowledge-templates";
 import { parseFile } from "@bloommd/core/parser";
+import { hashWikiBody, parseWikiPage } from "@bloommd/core/wiki";
 import { AGENT_USAGE, learningDeps, runAgentCli } from "./agent-cli";
 import { DUPLICATE_THRESHOLD, EXIT, learningSections, learningSimilarity, runLearningCommand, WRITE_LIMIT_PER_TICKET, type LearningDeps } from "./agent-learnings";
 import { KnowledgeService } from "./knowledge-service";
@@ -329,9 +330,20 @@ describe("agent append", () => {
     expect(read.inhalt).toMatch(/### Zweiter Vorfall am 27\.10\./);
     expect(read.inhalt).toMatch(/## Beleg[\s\S]*### Beleg zu Ticket 113\s+https:\/\/github\.com\/moellenbeck-digital\/BloomMD\/actions\/runs\/1/);
     expect(read.inhalt).toContain("Version festhalten.");
-    // A second append keeps the earlier verified entry.
+    // The new entry carries the hash of the text it was written with, so the page counts as verified.
+    const first = parseWikiPage("Lockfile.md", await readFile(join(root, "Learnings/coder/Lockfile.md"), "utf8"));
+    expect(first.verified[0]!.contentHash).toBe(hashWikiBody(await readFile(join(root, "Learnings/coder/Lockfile.md"), "utf8")));
+    expect(first.trustTier).toBe("verified");
+    // A second append keeps the earlier verified entry; the new one is bound to the newer text (verified again).
     await append(root, ["--inhalt", "Dritter Vorfall"]);
     expect((await agent(["read", "Learnings/coder/Lockfile.md", "--vault", root])).json.frontmatter.verified).toHaveLength(2);
+    const secondText = await readFile(join(root, "Learnings/coder/Lockfile.md"), "utf8");
+    const second = parseWikiPage("Lockfile.md", secondText);
+    expect(second.verified.map((event) => event.contentHash)).toEqual([first.verified[0]!.contentHash, hashWikiBody(secondText)]);
+    expect(second.verified[0]!.contentHash).not.toBe(second.verified[1]!.contentHash);
+    expect(second.trustTier).toBe("verified");
+    // A hand edit of the text afterwards makes the review outdated.
+    expect(parseWikiPage("Lockfile.md", secondText.replace("Dritter Vorfall", "Geändert")).trustTier).toBe("outdated");
   });
 
   test("--abschnitt and --titel place and name the node; longer text keeps its content", async () => {
@@ -593,6 +605,9 @@ describe("agent decide", () => {
     expect(text).toMatch(new RegExp(`stale_after: "?${addDays("2026-10-31", 90)}"?`));
     expect(text).toMatch(/verified:\s+- by: "?chief-of-staff"?\s+at: "?2026-10-31"?/);
     expect(text).toMatch(/## Entscheidung/);
+    // The sign-off is bound to the text it gave its decision for (with the node Entscheidung), and holds.
+    expect(parseWikiPage(PFAD, text).verified[0]?.contentHash).toBe(hashWikiBody(text));
+    expect(parseWikiPage(PFAD, text).trustTier).toBe("verified");
     for (const line of ["- Datum: 2026-10-31", "- Entscheid: bestätigt", "- Grund: Zweiter Vorfall belegt die Regel.", "- Quelle: https://github.com/moellenbeck-digital/BloomMD/issues/176", "- Wer: chief-of-staff"]) expect(text).toContain(line);
     // The result is found by the status filter of the preflight.
     const found = await agent(["search", "--status", "bestätigt", "--vault", root]);

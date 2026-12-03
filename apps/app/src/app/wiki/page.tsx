@@ -15,7 +15,7 @@ interface WikiPage {
   resources?: Array<{ kind: string; target: string; label: string; alt?: string; title?: string; safe: boolean }>;
   issues?: string[];
   lifecycle?: "draft" | "stable" | "deprecated";
-  trustTier?: "verified" | "generated" | "unattributed";
+  trustTier?: "verified" | "outdated" | "generated" | "unattributed";
   generated?: { by: string; at: string } | null;
   verified?: Array<{ by: string; at: string }>;
   staleAfter?: string | null;
@@ -24,12 +24,14 @@ interface WikiPage {
 
 const TRUST_LABEL: Record<string, string> = {
   verified: "verified by a human",
+  outdated: "verification outdated: the text changed after the review",
   generated: "agent-generated, unreviewed",
   unattributed: "no attribution",
 };
 
 const TRUST_STYLE: Record<string, string> = {
   verified: "border-emerald-300 bg-emerald-50 text-emerald-800",
+  outdated: "border-orange-300 bg-orange-50 text-orange-900",
   generated: "border-amber-300 bg-amber-50 text-amber-900",
   unattributed: "border-neutral-300 bg-neutral-50 text-neutral-600",
 };
@@ -101,7 +103,7 @@ export default function WikiPageRoute() {
         <p className="font-mono text-xs uppercase tracking-[0.12em] text-[#C94D20]">BloomMD · LLM Wiki</p>
         <h1 className="mt-2 text-4xl font-semibold">{en ? "A maintained knowledge map" : "Eine gepflegte Wissenskarte"}</h1>
         <p className="mt-3 max-w-2xl text-neutral-600">{en ? "Markdown remains the source of truth. Sources, pages and drift status stay inspectable and portable." : "Markdown bleibt die Quelle der Wahrheit. Quellen, Seiten und Drift-Status bleiben prüfbar und portabel."}</p>
-        {data.status && <div className="mt-5 flex flex-wrap items-center gap-3 text-sm text-neutral-600">{data.status.okfVersion && <Badge className="border-neutral-300 bg-white text-neutral-700">OKF {data.status.okfVersion}</Badge>}<span>{data.status.pageCount} {en ? "pages" : "Seiten"}</span><span>{data.status.sourceCount} {en ? "sources" : "Quellen"}</span>{data.status.trustCounts && <Badge className={TRUST_STYLE.verified!}>{data.status.trustCounts.verified ?? 0} {en ? "verified" : "geprüft"}</Badge>}{data.status.trustCounts && (data.status.trustCounts.generated ?? 0) > 0 && <Badge className={TRUST_STYLE.generated!}>{data.status.trustCounts.generated} {en ? "unreviewed" : "ungeprüft"}</Badge>}{(data.status.expiredPageCount ?? 0) > 0 && <Badge className="border-red-300 bg-red-50 text-red-800">{data.status.expiredPageCount} {en ? "expired" : "abgelaufen"}</Badge>}<span>{data.status.staleSourceCount} {en ? "stale" : "veraltet"}</span>{(data.status.missingSourceFileCount ?? 0) > 0 && <Badge className="border-red-300 bg-red-50 text-red-800">{data.status.missingSourceFileCount} {en ? "sources missing" : "Quellen fehlen"}</Badge>}<span>{data.status.issueCount} {en ? "issues" : "Probleme"}</span><span className={data.sourceVerification === "verified" ? "text-emerald-700" : "text-amber-700"}>{data.sourceVerification === "verified" ? (en ? "provenance verified" : "Herkunft geprüft") : (en ? "provenance not verified" : "Herkunft nicht geprüft")}</span></div>}
+        {data.status && <div className="mt-5 flex flex-wrap items-center gap-3 text-sm text-neutral-600">{data.status.okfVersion && <Badge className="border-neutral-300 bg-white text-neutral-700">OKF {data.status.okfVersion}</Badge>}<span>{data.status.pageCount} {en ? "pages" : "Seiten"}</span><span>{data.status.sourceCount} {en ? "sources" : "Quellen"}</span>{data.status.trustCounts && <Badge className={TRUST_STYLE.verified!}>{data.status.trustCounts.verified ?? 0} {en ? "verified" : "geprüft"}</Badge>}{data.status.trustCounts && (data.status.trustCounts.outdated ?? 0) > 0 && <Badge className={TRUST_STYLE.outdated!}>{data.status.trustCounts.outdated} {en ? "verification outdated" : "Prüfung überholt"}</Badge>}{data.status.trustCounts && (data.status.trustCounts.generated ?? 0) > 0 && <Badge className={TRUST_STYLE.generated!}>{data.status.trustCounts.generated} {en ? "unreviewed" : "ungeprüft"}</Badge>}{(data.status.expiredPageCount ?? 0) > 0 && <Badge className="border-red-300 bg-red-50 text-red-800">{data.status.expiredPageCount} {en ? "expired" : "abgelaufen"}</Badge>}<span>{data.status.staleSourceCount} {en ? "stale" : "veraltet"}</span>{(data.status.missingSourceFileCount ?? 0) > 0 && <Badge className="border-red-300 bg-red-50 text-red-800">{data.status.missingSourceFileCount} {en ? "sources missing" : "Quellen fehlen"}</Badge>}<span>{data.status.issueCount} {en ? "issues" : "Probleme"}</span><span className={data.sourceVerification === "verified" ? "text-emerald-700" : "text-amber-700"}>{data.sourceVerification === "verified" ? (en ? "provenance verified" : "Herkunft geprüft") : (en ? "provenance not verified" : "Herkunft nicht geprüft")}</span></div>}
       </header>
       <WikiExplorer
         pages={(data.pages ?? []) as unknown as WikiExplorerPage[]}

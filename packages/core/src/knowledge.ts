@@ -20,6 +20,7 @@ import {
 import type { AgentAccess } from "./agent-ledger";
 import { clipText, isUpdatedAtOnlyMetadata, metadataCommentJson } from "./types";
 import { parseFrontmatter } from "./frontmatter";
+import { hashWikiBody } from "./wiki-verification";
 
 /** What an agent may do in an area: read only, write proposals for review, or write directly. */
 export type KnowledgeAccess = AgentAccess;
@@ -801,7 +802,8 @@ function verifiedLines(entries: Array<Record<string, unknown>>): string[] {
  * Sets trust fields in the frontmatter and leaves every other line as it is: a field that exists
  * is replaced in place (with its continuation lines), a new one is added at the end of the block,
  * and a map without frontmatter gets one. Values are written through `yamlString`, so they cannot
- * add YAML of their own. `verified` keeps the existing entries and appends the new one.
+ * add YAML of their own. `verified` keeps the existing entries and appends the new one, with the
+ * `content_hash` of the text (without frontmatter) it was given for.
  * Returns the changed field names in the order written.
  */
 export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFrontmatterInput): { markdown: string; fields: string[] } {
@@ -811,7 +813,8 @@ export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFron
   if (input.scope !== undefined) edits.push({ key: "scope", lines: [`scope: ${yamlString(input.scope)}`] });
   if (input.replaced_by !== undefined) edits.push({ key: "replaced_by", lines: [`replaced_by: ${yamlString(input.replaced_by)}`] });
   if (input.verified !== undefined) {
-    edits.push({ key: "verified", lines: verifiedLines([...existingVerified(markdown), { by: input.verified.by, at: input.verified.at }]) });
+    // The sign-off is bound to the text as it is now (`markdown` already carries any node changes of the same call).
+    edits.push({ key: "verified", lines: verifiedLines([...existingVerified(markdown), { by: input.verified.by, at: input.verified.at, content_hash: hashWikiBody(markdown) }]) });
   }
   if (edits.length === 0) return { markdown, fields: [] };
 

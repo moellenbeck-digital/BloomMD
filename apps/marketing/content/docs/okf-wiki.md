@@ -15,7 +15,7 @@ committen. Alles läuft lokal, ohne Modell und ohne Netzwerk.
 Von einer KI geschriebene Dokumentation liest sich autoritativ und lässt sich meist nicht
 überprüfen. OKF hängt an jede Seite, woher sie stammt:
 
-- **Vertrauensstufe:** von einem Menschen geprüft, KI-generiert und ungeprüft, oder ohne Angabe.
+- **Vertrauensstufe:** von einem Menschen geprüft, Prüfung überholt (der Text hat sich nach der Prüfung geändert), KI-generiert und ungeprüft, oder ohne Angabe.
 - **Quellen** mit Inhalts-Hash. Ändert sich die Quelle, wird die Seite als *Quelle hat sich
   geändert* markiert — genau der Moment, in dem eine Aussage ihre Grundlage verliert.
 - **Lebenszyklus:** Entwurf, stabil, veraltet, samt Ablaufdatum.
@@ -73,6 +73,12 @@ verified:
     at: "2026-08-02T10:00:00Z"
 ---
 ```
+
+Eine Prüfung gilt nur für den Text, der geprüft wurde. Ein `verified`-Eintrag kann `content_hash`
+(sha256 über den Seitentext ohne Frontmatter) tragen; passt der neueste Eintrag nicht mehr zum Text,
+zeigt die Seite die Plakette „Prüfung überholt“, und `lint` meldet `outdated-verification`. Einträge
+ohne `content_hash` gelten, bis das Feld `updated` der Seite jünger ist als ihr `at`. Eine neue
+Prüfung macht die Seite wieder zu „geprüft“; die alten Einträge bleiben als Verlauf stehen.
 
 Eine Seite mit dem Eintrag `generated` (wer, wann) gilt als KI-generiert und ungeprüft; eine Seite
 ohne Quelle gilt als ohne Angabe und taucht im Filter **Nur Seiten mit Problemen** auf. Das Beispiel

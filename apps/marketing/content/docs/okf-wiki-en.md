@@ -15,7 +15,7 @@ Everything runs locally, without a model and without a network.
 AI-written documentation can sound authoritative while being difficult to verify. OKF records the
 origin of every page:
 
-- **Trust tier:** reviewed by a human, AI-generated and unreviewed, or unattributed.
+- **Trust tier:** reviewed by a human, verification outdated (the text changed after the review), AI-generated and unreviewed, or unattributed.
 - **Sources** with content hashes. If a source changes, the page is marked as drifted.
 - **Lifecycle:** draft, stable, or deprecated, with an optional expiry date.
 
@@ -72,6 +72,12 @@ verified:
     at: "2026-08-02T10:00:00Z"
 ---
 ```
+
+A review only holds for the text that was reviewed. A `verified` entry may carry `content_hash`
+(sha256 of the page text without frontmatter); once the newest entry no longer matches the text, the
+page shows the badge "verification outdated" and `lint` reports `outdated-verification`. Entries
+without `content_hash` hold until the page's `updated` field is newer than their `at`. A new review
+makes the page verified again; the older entries stay as history.
 
 A page with a `generated` entry (who, when) counts as AI-generated and unreviewed; a page without a
 source counts as unattributed and shows up under **Only pages with problems**. The example above

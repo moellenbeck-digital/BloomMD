@@ -6,6 +6,10 @@
 
 - Der Aufgaben-Status „blockiert“ (`blocked`) samt Grund (`blockedBy`) bleibt beim Speichern über das Plugin erhalten. Bisher verwarf das Plugin beide Angaben und schrieb sie nicht zurück in die Notiz.
 - The task status “blocked” (`blocked`) including its reason (`blockedBy`) is preserved when saving through the plugin. Previously the plugin dropped both values and did not write them back to the note.
+### Änderungsstand / Change date
+
+- Der Änderungsstand eines Knotens (`updatedAt`, Tag der letzten Änderung durch einen Agenten) bleibt beim Speichern über das Plugin erhalten und verändert weder Ordnervorschauen noch Konzeptkarten.
+- A node’s change date (`updatedAt`, the day an agent last changed it) is preserved when saving through the plugin and does not alter folder previews or concept maps.
 
 ## 0.8.1
 

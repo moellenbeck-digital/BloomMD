@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+- Wiki (Ticket 537): `bloommd-wiki lint` erkennt `[[` in Inline-Code und Codeblöcken nicht mehr als Wikilink-Anfang. Bisher lief der Treffer über Zeilen bis zum nächsten `]]`, meldete fälschlich `unsafe-resource` und verschluckte einen echten Link dahinter. Ein Wikilink darf außerdem keinen Zeilenumbruch in Ziel oder Beschriftung enthalten.
+- Wiki (ticket 537): `bloommd-wiki lint` no longer treats `[[` in inline code and code blocks as the start of a wikilink. Before, the match ran across lines up to the next `]]`, wrongly reported `unsafe-resource` and swallowed a real link behind it. A wikilink also may not contain a line break in its target or label.
 
 ## [Web-App 0.7.0-develop.34, Marketing 0.7.0-develop.34, Sync 0.7.0-develop.34, Wiki-CLI 0.7.0-develop.34] - 2026-12-03
 - Obsidian-Plugin (Ticket 574): Aufgaben unterstützen den Status „blockiert“ (`blocked`) mit optionalem Grund (`blockedBy`, Text oder Knoten-ID derselben Map) wie Web, Desktop und Mobile; Plugin-Version 0.8.2.

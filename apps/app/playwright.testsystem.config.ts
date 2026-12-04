@@ -43,6 +43,7 @@ const artifactsDir = path.resolve(process.env.PLAYWRIGHT_ARTIFACTS_DIR?.trim() |
 export default defineConfig({
   testDir: "./e2e",
   // A project-level testIgnore replaces the top-level one, so the exclusions live in the project below.
+  // offline-t346.spec.ts is not ignored here: its case @t505 (restore via the history dialog, tab open) runs against a running system (`run.local` false).
   timeout: 30_000,
   expect: {
     timeout: 10_000,
@@ -64,7 +65,7 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
       // Suites that need their own server env/ports (see their own configs), plus the mobile smoke suite.
-      testIgnore: [/mobile-(smoke|matrix)\.spec\.ts/, /wiki(?:-timelapse-demo)?\.spec\.ts/, /wiki-proposals-t533\.spec\.ts/, /learnings-w0-t(?:345|432|433|435)\.spec\.ts/, /offline-t346\.spec\.ts/, /beta-gate\.spec\.ts/, /open-signup\.spec\.ts/, /trial-readonly-t378\.spec\.ts/, /(^|\/)collaboration\.spec\.ts$/, /visual-regression\.spec\.ts/, /plausible-tracking-local\.spec\.ts/],
+      testIgnore: [/mobile-(smoke|matrix)\.spec\.ts/, /wiki(?:-timelapse-demo)?\.spec\.ts/, /wiki-proposals-t533\.spec\.ts/, /learnings-w0-t(?:345|432|433|435)\.spec\.ts/, /beta-gate\.spec\.ts/, /open-signup\.spec\.ts/, /trial-readonly-t378\.spec\.ts/, /(^|\/)collaboration\.spec\.ts$/, /visual-regression\.spec\.ts/, /plausible-tracking-local\.spec\.ts/],
     },
   ],
 });

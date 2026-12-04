@@ -40,8 +40,10 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
                                             --status open,in_progress,blocked,done zeigt nur diese
                                             (ohne den Schalter: alle nicht erledigten, auch blockierte).
                                             Ohne Treffer: "tasks": [], Exitcode 0
-  agent stale <ziel> [--days <n>]           Maps mit abgelaufenem stale_after, mit --days auch
-                                            die der nächsten n Tage (ohne Treffer: NO_REPLY)
+  agent stale <ziel> [--days <n>] [--ohne-owner]
+                                            Maps mit überschrittenem review_by (sonst stale_after), mit --days
+                                            auch die der nächsten n Tage; --ohne-owner nennt zusätzlich die
+                                            Wissens-Maps ohne owner (ohne Treffer: NO_REPLY)
   agent log <ziel> [--limit <n>] [--agent <name|id>]
                                             Änderungsprotokoll
   agent undo <ziel> <change-id>             Änderung zurücknehmen (auch freigegebene)
@@ -285,7 +287,7 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
     }
     case "stale": {
       const days = Number(flag(rest, "--days") ?? 0);
-      console.log(await staleSummary((await ownerTarget(rest, params)).service, Number.isInteger(days) && days >= 0 ? days : 0));
+      console.log(await staleSummary((await ownerTarget(rest, params)).service, Number.isInteger(days) && days >= 0 ? days : 0, new Date(), { withoutOwner: rest.includes("--ohne-owner") }));
       return 0;
     }
     case "log": {
@@ -399,18 +401,20 @@ export async function dueSummary(service: KnowledgeService, days: number, now = 
 }
 
 /**
- * Maps whose `stale_after` has passed (and, with `days`, those expiring within that many days) as
- * a short message; `NO_REPLY` when there are none, so a scheduled routine stays silent.
+ * Maps whose effective `review_by` (else `stale_after`) has passed (and, with `days`, those expiring
+ * within that many days) as a short message; with `withoutOwner` also the knowledge maps without
+ * `owner`. `NO_REPLY` when there is nothing, so a scheduled routine stays silent.
  */
-export async function staleSummary(service: KnowledgeService, days: number, now = new Date()): Promise<string> {
-  const { stale } = await service.stale({ days, now });
-  if (stale.length === 0) return "NO_REPLY";
-  const line = (entry: (typeof stale)[number]) => `• ${entry.title}${entry.scope ? ` (${entry.scope})` : ""} – ${entry.path}${entry.status ? `, ${entry.status}` : ""}, ${entry.daysOverdue > 0 ? `seit ${entry.stale_after} (${entry.daysOverdue} ${entry.daysOverdue === 1 ? "Tag" : "Tage"} überfällig)` : entry.daysOverdue === 0 ? "heute abgelaufen" : `läuft ab ${entry.stale_after}`}`;
+export async function staleSummary(service: KnowledgeService, days: number, now = new Date(), options: { withoutOwner?: boolean } = {}): Promise<string> {
+  const { stale, withoutOwner = [] } = await service.stale({ days, now, withoutOwner: options.withoutOwner });
+  if (stale.length === 0 && withoutOwner.length === 0) return "NO_REPLY";
+  const line = (entry: (typeof stale)[number]) => `• ${entry.title}${entry.scope ? ` (${entry.scope})` : ""} – ${entry.path}${entry.status ? `, ${entry.status}` : ""}, ${entry.daysOverdue > 0 ? `seit ${entry.review_by} (${entry.daysOverdue} ${entry.daysOverdue === 1 ? "Tag" : "Tage"} überfällig)` : entry.daysOverdue === 0 ? "heute abgelaufen" : `läuft ab ${entry.stale_after}`}`;
   const expired = stale.filter((entry) => entry.daysOverdue >= 0);
   const expiring = stale.filter((entry) => entry.daysOverdue < 0);
   return [
     "🗂️ BloomMD-Maps zur Prüfung",
     ...(expired.length ? ["", `Abgelaufen (${expired.length}):`, ...expired.map(line)] : []),
     ...(expiring.length ? ["", `Läuft in den nächsten ${days} ${days === 1 ? "Tag" : "Tagen"} ab (${expiring.length}):`, ...expiring.map(line)] : []),
+    ...(withoutOwner.length ? ["", `Ohne owner (${withoutOwner.length}):`, ...withoutOwner.map((entry) => `• ${entry.title} – ${entry.path} (${entry.area})`)] : []),
   ].join("\n");
 }

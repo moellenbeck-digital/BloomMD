@@ -639,12 +639,17 @@ const RETIRED_STATUSES = new Set<string>(["veraltet", "ersetzt", "verworfen"]);
 const MAX_SCOPE_LENGTH = 300;
 const MAX_REPLACED_BY_LENGTH = 300;
 const MAX_VERIFIED_BY_LENGTH = 120;
+const MAX_OWNER_LENGTH = 120;
 
 /** Trust and lifecycle fields an agent may write into a map's frontmatter. */
 export interface KnowledgeFrontmatterInput {
   status?: KnowledgeStatus;
-  /** Date `YYYY-MM-DD` from which the map is to be checked again. */
+  /** Date `YYYY-MM-DD` from which the map is to be checked again. Old name of `review_by`; not together with it. */
   stale_after?: string;
+  /** Who is responsible for the map: one non-empty line (role, agent or person). */
+  owner?: string;
+  /** Date `YYYY-MM-DD` by which the map is to be reviewed; replaces `stale_after` (which is removed from the map when this is set). */
+  review_by?: string;
   /** One sign-off; appended to the existing `verified` list, never replacing it. */
   verified?: { by: string; at: string };
   scope?: string;
@@ -674,8 +679,8 @@ function frontmatterDate(value: unknown, field: string): string {
 }
 
 /**
- * Validates the optional trust fields of a tool call (`status`, `stale_after`, `verified`, `scope`,
- * `replaced_by`). Returns undefined when none is given. Throws `KnowledgeInputError`.
+ * Validates the optional trust fields of a tool call (`status`, `stale_after`, `owner`, `review_by`,
+ * `verified`, `scope`, `replaced_by`). Returns undefined when none is given. Throws `KnowledgeInputError`.
  */
 export function parseKnowledgeFrontmatterInput(args: Record<string, unknown>): KnowledgeFrontmatterInput | undefined {
   const input: KnowledgeFrontmatterInput = {};
@@ -686,6 +691,11 @@ export function parseKnowledgeFrontmatterInput(args: Record<string, unknown>): K
     input.status = args.status as KnowledgeStatus;
   }
   if (args.stale_after !== undefined) input.stale_after = frontmatterDate(args.stale_after, "stale_after");
+  if (args.owner !== undefined) input.owner = frontmatterText(args.owner, "owner", MAX_OWNER_LENGTH);
+  if (args.review_by !== undefined) {
+    input.review_by = frontmatterDate(args.review_by, "review_by");
+    if (input.stale_after !== undefined) throw new KnowledgeInputError("Give review_by or stale_after, not both; review_by replaces stale_after.");
+  }
   if (args.verified !== undefined) {
     const verified = args.verified;
     if (!verified || typeof verified !== "object" || Array.isArray(verified)) throw new KnowledgeInputError("verified must be an object {by, at}.");
@@ -741,9 +751,15 @@ function verifiedLines(entries: Array<Record<string, unknown>>): string[] {
  * Returns the changed field names in the order written.
  */
 export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFrontmatterInput): { markdown: string; fields: string[] } {
-  const edits: Array<{ key: string; lines: string[] }> = [];
+  const edits: Array<{ key: string; lines: string[]; removeOnly?: boolean }> = [];
   if (input.status !== undefined) edits.push({ key: "status", lines: [`status: ${yamlString(input.status)}`] });
   if (input.stale_after !== undefined) edits.push({ key: "stale_after", lines: [`stale_after: ${yamlString(input.stale_after)}`] });
+  if (input.owner !== undefined) edits.push({ key: "owner", lines: [`owner: ${yamlString(input.owner)}`] });
+  if (input.review_by !== undefined) {
+    edits.push({ key: "review_by", lines: [`review_by: ${yamlString(input.review_by)}`] });
+    // review_by replaces stale_after: no map carries both (the lint would name the conflict).
+    edits.push({ key: "stale_after", lines: [], removeOnly: true });
+  }
   if (input.scope !== undefined) edits.push({ key: "scope", lines: [`scope: ${yamlString(input.scope)}`] });
   if (input.replaced_by !== undefined) edits.push({ key: "replaced_by", lines: [`replaced_by: ${yamlString(input.replaced_by)}`] });
   if (input.verified !== undefined) {
@@ -755,8 +771,13 @@ export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFron
   const match = FRONTMATTER_BLOCK_RE.exec(markdown);
   const eol = match ? (/\r\n/.test(match[1]!) ? "\r\n" : "\n") : "\n";
   const lines = match ? match[2]!.split(/\r?\n/) : [];
-  for (const { key, lines: replacement } of edits) {
+  const skipped = new Set<string>();
+  for (const { key, lines: replacement, removeOnly } of edits) {
     const start = lines.findIndex((line) => FRONTMATTER_KEY_RE.exec(line)?.[1] === key);
+    if (start < 0 && removeOnly) {
+      skipped.add(key);
+      continue;
+    }
     if (start < 0) {
       let end = lines.length;
       while (end > 0 && lines[end - 1]!.trim() === "") end -= 1;
@@ -769,7 +790,7 @@ export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFron
     while (end > start + 1 && lines[end - 1]!.trim() === "") end -= 1;
     lines.splice(start, end - start, ...replacement);
   }
-  const fields = edits.map((edit) => edit.key);
+  const fields = edits.filter((edit) => !skipped.has(edit.key)).map((edit) => edit.key);
   if (!match) return { markdown: `---${eol}${lines.join(eol)}${eol}---${eol}${markdown}`, fields };
   return { markdown: `${match[1]}${lines.join(eol)}${match[3]}${markdown.slice(match[0].length)}`, fields };
 }
@@ -780,7 +801,10 @@ export interface KnowledgeFrontmatter {
   status?: string;
   scope?: string;
   source?: string;
+  /** As written; the effective review date is `knowledgeLifecycle(...).review_by` (`review_by`, else `stale_after`). */
   stale_after?: string;
+  owner?: string;
+  review_by?: string;
   replaced_by?: string;
   created?: string;
   tags: string[];
@@ -818,6 +842,8 @@ export function readKnowledgeFrontmatter(markdown: string): KnowledgeFrontmatter
     ...field("scope", data.scope),
     ...field("source", data.source),
     ...field("stale_after", data.stale_after),
+    ...field("owner", data.owner),
+    ...field("review_by", data.review_by),
     ...field("replaced_by", data.replaced_by),
     ...field("created", data.created),
     tags,
@@ -865,8 +891,12 @@ export function matchesKnowledgeFilter(frontmatter: KnowledgeFrontmatter, filter
 
 export interface KnowledgeLifecycle {
   status?: string;
+  /** As written in the map (kept in outputs); `review_by` is the effective date. */
   stale_after?: string;
-  /** `stale_after` lies before today (like the wiki lint's `expired-page`); only with `stale_after`. */
+  /** Effective review date: `review_by`, else `stale_after`. */
+  review_by?: string;
+  owner?: string;
+  /** The effective `review_by` lies before today (like the wiki lint's `expired-page`); only with a review date. */
   expired?: boolean;
   /** Days since `created`, else since the latest `verified.at`; only when one of them is a date. */
   ageDays?: number;
@@ -882,11 +912,14 @@ export function knowledgeDaysBetween(from: string, to: string): number {
 /** Status, expiry and age of a map as of `today` (`YYYY-MM-DD`). */
 export function knowledgeLifecycle(frontmatter: KnowledgeFrontmatter, today: string): KnowledgeLifecycle {
   const staleAfter = frontmatter.stale_after?.match(DATE_PREFIX_RE)?.[0];
+  const reviewBy = (frontmatter.review_by ? frontmatter.review_by.match(DATE_PREFIX_RE)?.[0] : undefined) ?? (frontmatter.review_by ? undefined : staleAfter);
   const verifiedAt = frontmatter.verified.flatMap((entry) => entry.at.match(DATE_PREFIX_RE)?.[0] ?? []).sort().pop();
   const since = frontmatter.created?.match(DATE_PREFIX_RE)?.[0] ?? verifiedAt;
   return {
     ...(frontmatter.status ? { status: frontmatter.status } : {}),
-    ...(staleAfter ? { stale_after: staleAfter, expired: staleAfter < today } : {}),
+    ...(frontmatter.owner ? { owner: frontmatter.owner } : {}),
+    ...(staleAfter ? { stale_after: staleAfter } : {}),
+    ...(reviewBy ? { review_by: reviewBy, expired: reviewBy < today } : {}),
     ...(since ? { ageDays: Math.max(0, knowledgeDaysBetween(since, today)) } : {}),
   };
 }
@@ -894,4 +927,65 @@ export function knowledgeLifecycle(frontmatter: KnowledgeFrontmatter, today: str
 /** Default search leaves out maps that are expired or marked `veraltet`/`ersetzt`/`verworfen`. */
 export function isKnowledgeRetired(lifecycle: KnowledgeLifecycle): boolean {
   return lifecycle.expired === true || (lifecycle.status !== undefined && RETIRED_STATUSES.has(lifecycle.status.toLowerCase()));
+}
+
+/** The review date a map means: `review_by`, else `stale_after` (the old name; `review_by` wins when both are there). Date part only. */
+export function effectiveReviewBy(frontmatter: Pick<KnowledgeFrontmatter, "review_by" | "stale_after">): string | undefined {
+  const written = frontmatter.review_by ?? frontmatter.stale_after;
+  return written?.match(DATE_PREFIX_RE)?.[0];
+}
+
+/** Trust fields whose presence makes a map a knowledge map (besides `type: learning`). */
+const KNOWLEDGE_TRUST_KEYS = ["status", "stale_after", "review_by", "owner", "verified"] as const;
+
+function frontmatterData(markdown: string): Record<string, unknown> {
+  try {
+    return parseFrontmatter(markdown).data;
+  } catch {
+    return {};
+  }
+}
+
+function isPresent(value: unknown): boolean {
+  return value !== undefined && value !== null;
+}
+
+/** A knowledge map: `type: learning`, or at least one trust field (`status`, `stale_after`, `review_by`, `owner`, `verified`). */
+export function isKnowledgeMap(markdown: string): boolean {
+  const data = frontmatterData(markdown);
+  if (typeof data.type === "string" && data.type.trim().toLowerCase() === "learning") return true;
+  return KNOWLEDGE_TRUST_KEYS.some((key) => isPresent(data[key]));
+}
+
+export type KnowledgeFieldState = "ok" | "missing" | "invalid";
+
+export interface KnowledgeOwnershipCheck {
+  owner: KnowledgeFieldState;
+  reviewBy: KnowledgeFieldState;
+  /** The effective review date as written (`review_by`, else `stale_after`), when there is one. */
+  reviewByValue?: string;
+  /** Both `review_by` and `stale_after` are written and differ. */
+  conflict?: { review_by: string; stale_after: string };
+}
+
+/**
+ * Checks `owner` and the effective `review_by` of a map as written in its frontmatter (strict:
+ * `owner` is one non-empty line, the date a real `YYYY-MM-DD`). Does not decide whether the map is
+ * a knowledge map (`isKnowledgeMap`).
+ */
+export function checkKnowledgeOwnership(markdown: string): KnowledgeOwnershipCheck {
+  const data = frontmatterData(markdown);
+  const owner: KnowledgeFieldState = !isPresent(data.owner)
+    ? "missing"
+    : typeof data.owner === "string" && data.owner.trim() !== "" && !/[\r\n\u0085\u2028\u2029]/.test(data.owner.trim())
+      ? "ok"
+      : "invalid";
+  const written = isPresent(data.review_by) ? data.review_by : data.stale_after;
+  const reviewBy: KnowledgeFieldState = !isPresent(written) ? "missing" : typeof written === "string" && isRealDate(written.trim()) ? "ok" : "invalid";
+  const result: KnowledgeOwnershipCheck = { owner, reviewBy };
+  if (isPresent(written)) result.reviewByValue = typeof written === "string" ? written.trim() : JSON.stringify(written);
+  if (typeof data.review_by === "string" && typeof data.stale_after === "string" && data.review_by.trim() !== data.stale_after.trim()) {
+    result.conflict = { review_by: data.review_by.trim(), stale_after: data.stale_after.trim() };
+  }
+  return result;
 }

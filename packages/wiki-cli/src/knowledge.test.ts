@@ -1053,8 +1053,8 @@ describe("stale maps", () => {
     const { service } = await learnings();
     const { stale } = await service.stale({ now: NOW });
     expect(stale).toEqual([
-      { path: "Learnings/Alt-Learning.md", title: "Alt-Learning", status: "bestätigt", stale_after: "2026-10-01", daysOverdue: 26, scope: "BloomMD, tester" },
-      { path: "Learnings/Heute-Learning.md", title: "Heute-Learning", status: "neu", stale_after: "2026-10-27", daysOverdue: 0 },
+      { path: "Learnings/Alt-Learning.md", title: "Alt-Learning", status: "bestätigt", review_by: "2026-10-01", stale_after: "2026-10-01", daysOverdue: 26, scope: "BloomMD, tester" },
+      { path: "Learnings/Heute-Learning.md", title: "Heute-Learning", status: "neu", review_by: "2026-10-27", stale_after: "2026-10-27", daysOverdue: 0 },
     ]);
   });
 

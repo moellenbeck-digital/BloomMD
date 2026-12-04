@@ -10,6 +10,7 @@
  */
 
 import { diffLines } from "./diff";
+import { checkKnowledgeOwnership, isKnowledgeMap } from "./knowledge";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { checkPdfLinks, type PdfLinkProblem } from "./pdf-links";
 import { buildWorkspaceGraph, type WorkspaceFileInput } from "./workspace-graph";
@@ -30,7 +31,17 @@ export type LintCode =
   /** Saving this file through BloomMD would change content it should have preserved. */
   | "roundtrip-unsafe"
   /** Saving would rewrite the file without changing what it says, e.g. Setext to ATX headings. */
-  | "roundtrip-normalizes";
+  | "roundtrip-normalizes"
+  /** A knowledge map names no `owner`. */
+  | "knowledge-missing-owner"
+  /** The `owner` of a knowledge map is not one non-empty line of text. */
+  | "knowledge-invalid-owner"
+  /** A knowledge map has neither `review_by` nor `stale_after`. */
+  | "knowledge-missing-review-by"
+  /** The effective `review_by` (or `stale_after`) is not a real date YYYY-MM-DD. */
+  | "knowledge-invalid-review-by"
+  /** `review_by` and `stale_after` are both written and differ; `review_by` wins. */
+  | "knowledge-review-by-conflict";
 
 export interface LintFinding {
   code: LintCode;
@@ -72,6 +83,56 @@ export interface LintOptions {
    * existence of a PDF cannot be known, so PDF links are then not checked at all.
    */
   resources?: string[];
+  /**
+   * Workspace-relative folders (path prefixes) that count as team area. In there a knowledge map
+   * without a valid `owner` or `review_by` is an error; elsewhere it is only an info. Default: none.
+   */
+  teamBereich?: string[];
+}
+
+function normalizeFolder(folder: string): string {
+  return folder.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+}
+
+/** `path` lies in one of the folders (a folder `a/b` covers `a/b/x.md`, not `a/bc/x.md`); `""` or `.` is the whole workspace. */
+export function inTeamBereich(path: string, folders: readonly string[]): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return folders.some((raw) => {
+    const folder = normalizeFolder(raw);
+    return folder === "" || folder === "." || normalized === folder || normalized.startsWith(`${folder}/`);
+  });
+}
+
+/** Findings for `owner` and `review_by` of the knowledge maps among `files`. */
+export function knowledgeOwnershipFindings(files: WorkspaceFileInput[], teamBereich: readonly string[] = []): LintFinding[] {
+  const findings: LintFinding[] = [];
+  for (const file of files) {
+    if (!isKnowledgeMap(file.markdown)) continue;
+    const check = checkKnowledgeOwnership(file.markdown);
+    const severity: LintSeverity = inTeamBereich(file.path, teamBereich) ? "error" : "info";
+    const where = severity === "error" ? "im Team-Bereich" : "außerhalb des Team-Bereichs (nur Hinweis)";
+    if (check.owner === "missing") {
+      findings.push({ code: "knowledge-missing-owner", severity, path: file.path, line: null, message: `Wissens-Map ohne owner — ${where}.`, detail: "owner: nicht leerer, einzeiliger Text (Rolle, Agent oder Mensch)." });
+    } else if (check.owner === "invalid") {
+      findings.push({ code: "knowledge-invalid-owner", severity, path: file.path, line: null, message: `owner ist kein nicht leerer, einzeiliger Text — ${where}.`, detail: null });
+    }
+    if (check.reviewBy === "missing") {
+      findings.push({ code: "knowledge-missing-review-by", severity, path: file.path, line: null, message: `Wissens-Map ohne review_by (und ohne stale_after) — ${where}.`, detail: "review_by: Datum YYYY-MM-DD; stale_after gilt als Alias." });
+    } else if (check.reviewBy === "invalid") {
+      findings.push({ code: "knowledge-invalid-review-by", severity, path: file.path, line: null, message: `review_by ist kein echtes Datum YYYY-MM-DD: ${check.reviewByValue ?? ""} — ${where}.`, detail: null });
+    }
+    if (check.conflict) {
+      findings.push({
+        code: "knowledge-review-by-conflict",
+        severity: "warning",
+        path: file.path,
+        line: null,
+        message: `review_by (${check.conflict.review_by}) und stale_after (${check.conflict.stale_after}) weichen voneinander ab; review_by gilt.`,
+        detail: "stale_after entfernen oder angleichen.",
+      });
+    }
+  }
+  return findings;
 }
 
 /** The finding for a PDF link whose file is missing or not unique; shared with the workspace index. */
@@ -296,6 +357,8 @@ export function lintWorkspace(files: WorkspaceFileInput[], options: LintOptions 
       });
     }
   }
+
+  findings.push(...knowledgeOwnershipFindings(files, options.teamBereich));
 
   if (options.checkRoundtrip) {
     for (const file of files) {

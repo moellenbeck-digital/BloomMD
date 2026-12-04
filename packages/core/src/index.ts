@@ -156,6 +156,8 @@ export {
 } from "./bibliography";
 export {
   lintWorkspace,
+  knowledgeOwnershipFindings,
+  inTeamBereich,
   checkRoundtrip,
   type LintFinding,
   type LintResult,

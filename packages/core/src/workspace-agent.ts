@@ -50,12 +50,13 @@ export const WORKSPACE_AGENT_TOOLS = [
   {
     name: "workspace_lint",
     description:
-      "Broken links, ambiguous names, duplicate filenames and optionally orphan pages. Same checks as `bloommd lint`. Read-only.",
+      "Broken links, ambiguous names, duplicate filenames, optionally orphan pages, and owner/review_by of knowledge maps. Same checks as `bloommd lint`. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
         reportOrphans: { type: "boolean" },
         checkRoundtrip: { type: "boolean", description: "Also report files that saving would rewrite." },
+        teamBereich: { type: "array", items: { type: "string" }, description: "Workspace-relative folders that count as team area: there a knowledge map without a valid owner or review_by is an error, elsewhere only an info." },
       },
     },
   },
@@ -188,6 +189,7 @@ export function callWorkspaceAgentTool(
         value: lintWorkspace(files, {
           reportOrphans: args.reportOrphans === true,
           checkRoundtrip: args.checkRoundtrip === true,
+          teamBereich: Array.isArray(args.teamBereich) ? args.teamBereich.filter((entry): entry is string => typeof entry === "string") : [],
         }),
       };
     }

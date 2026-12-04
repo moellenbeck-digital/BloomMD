@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.7.0-develop.38, Marketing 0.7.0-develop.38, Sync 0.7.0-develop.38, Wiki-CLI 0.7.0-develop.38] - 2026-12-04
 - Wissen (Ticket 528): `updatedAt` folgt jeder echten Änderung. Ein Titel, der `bloommd:meta=` enthält, wird gestempelt und bleibt unverändert. Bei der Freigabe eines App-Vorschlags zeigen die geänderten Knoten den Tag der Freigabe; Agenten-Vorschläge behalten den Tag des Vorschlags. Ein Offline-Abgleich ohne Basis behandelt jeden abweichenden Knoten als Konflikt statt Text und Datum zu mischen. `bloommd_stale` lehnt `days` über 3650 ab. Beim Umbenennen bleibt ein Metadatum mit `-->` im Wert vollständig, und ein geändertes `citation` an einem einfachen Topic wird gespeichert.
 - Knowledge (ticket 528): `updatedAt` follows every real change. A title that contains `bloommd:meta=` is stamped and stays unchanged. When an app proposal is approved, the changed nodes show the day of the approval; agent proposals keep the day of the proposal. An offline reconcile without a base treats every differing node as a conflict instead of mixing text and date. `bloommd_stale` rejects `days` above 3650. Renaming keeps a metadata value containing `-->` intact, and a changed `citation` on a simple topic is saved.
 

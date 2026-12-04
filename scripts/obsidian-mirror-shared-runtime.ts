@@ -15,7 +15,7 @@ export { WorkspaceSyncClient } from "../packages/core/src/workspace-sync-client"
 export { documentToYDoc, yDocToDocument } from "../packages/core/src/yjs-bridge";
 export { SyncProvider } from "../packages/ui/src/sync/SyncProvider";
 import { parseHeadingTree, type MarkdownHeadingNode } from "../packages/core/src/obsidian-markdown";
-import type { MindMapDocument, MindMapFrontmatter, MindMapNode, MindMapNodeMetadata } from "../packages/core/src/types";
+import { metadataCommentJson, type MindMapDocument, type MindMapFrontmatter, type MindMapNode, type MindMapNodeMetadata } from "../packages/core/src/types";
 
 /**
  * The public mirror deliberately avoids the remark parser bundle because one of its optional DOM
@@ -105,7 +105,7 @@ function normalizeFrontmatter(value: Record<string, unknown>, filePath: string, 
 
 function appendMarkdownNode(lines: string[], document: MindMapDocument, node: MindMapNode): void {
   const metadata = node.metadata
-    ? ` <!-- bloommd:meta=${JSON.stringify(node.metadata).replace(/-->/gu, "--\\u003e")} -->`
+    ? ` <!-- bloommd:meta=${metadataCommentJson(node.metadata)} -->`
     : "";
   lines.push(`${"#".repeat(Math.min(Math.max(node.level, 1), 6))} ${node.title} <!-- bloommd:id=${node.id} -->${metadata}`);
   if (node.content) lines.push(node.content);

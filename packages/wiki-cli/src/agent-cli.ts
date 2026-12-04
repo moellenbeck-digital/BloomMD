@@ -261,9 +261,14 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       return 0;
     }
     case "tasks": {
-      // An unread switch (e.g. `--status=blocked`) would list every task as if it were filtered.
-      const unknown = rest.find((arg) => arg.startsWith("--") && !TASKS_FLAGS.has(arg));
-      if (unknown) throw new AgentUsageError(`Unbekannter Schalter "${unknown}" für agent tasks. Möglich: ${[...TASKS_FLAGS].join(", ")}; Werte stehen nach einem Leerzeichen (--status blocked).`);
+      // An unread switch (e.g. `--status=blocked` or `-status`) would list every task as if it were filtered.
+      // A value after a valued switch is not a switch (`--owner -Max`); a lone "-" is no switch either.
+      const unknown = rest.find((arg, index) => {
+        if (!arg.startsWith("-") || arg === "-" || TASKS_FLAGS.has(arg)) return false;
+        const previous = rest[index - 1];
+        return !(previous !== undefined && TASKS_FLAGS.has(previous) && previous !== "--auch-ohne-frist" && !arg.startsWith("--"));
+      });
+      if (unknown) throw new AgentUsageError(`Unbekannter Schalter "${unknown}" für agent tasks. Möglich: ${[...TASKS_FLAGS].join(", ")}; Schalter beginnen mit zwei Strichen, Werte stehen nach einem Leerzeichen (--status blocked).`);
       const owner = flagValue(rest, "--owner");
       const until = flagValue(rest, "--faellig-bis");
       if (until !== undefined && !isIsoDate(until)) throw new AgentUsageError(`--faellig-bis erwartet ein Datum im Format YYYY-MM-DD, nicht "${until}".`);

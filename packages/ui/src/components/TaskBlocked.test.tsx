@@ -80,6 +80,7 @@ describe("blocked tasks in the node panel and on the node", () => {
     document.body.appendChild(container);
     useMindMapStore.getState().setDocument(parseFile("plan.md", MAP));
     useMindMapStore.getState().setSelectedNodeId("antrag");
+    dropPosition = undefined;
   });
 
   afterEach(() => {
@@ -90,6 +91,9 @@ describe("blocked tasks in the node panel and on the node", () => {
     actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
   });
 
+  /** Set by a test to show the drop line as while dragging over the node. */
+  let dropPosition: "before" | "after" | "inside" | undefined;
+
   /** The panel and the selected node, fed from the store like on the canvas. */
   function Harness({ locale }: { locale: "de" | "en" }) {
     const node = useMindMapStore((state) => state.nodes.find((entry) => entry.id === "antrag"))!;
@@ -97,7 +101,7 @@ describe("blocked tasks in the node panel and on the node", () => {
       <LocaleProvider initialLocale={locale}>
         <PlatformProvider adapter={adapter}>
           <ReactFlowProvider>
-            <MindMapNode id="antrag" data={node.data} type="mindmap" dragging={false} draggable={false} selectable isConnectable={false} deletable={false} zIndex={0} positionAbsoluteX={0} positionAbsoluteY={0} />
+            <MindMapNode id="antrag" data={dropPosition ? { ...node.data, dropPosition } : node.data} type="mindmap" dragging={false} draggable={false} selectable isConnectable={false} deletable={false} zIndex={0} positionAbsoluteX={0} positionAbsoluteY={0} />
           </ReactFlowProvider>
           <NodeEditor />
         </PlatformProvider>
@@ -216,6 +220,26 @@ describe("blocked tasks in the node panel and on the node", () => {
     await selectStatus("blocked");
     expect(metadata()).toEqual({ kind: "task", status: "blocked" });
     expect(query<HTMLInputElement>("node-task-blocked-by")!.value).toBe("");
+  });
+
+  // No layout engine here: the classes are what the browser turns into hit testing and stacking.
+  test("on touch the marker lets taps through to the checkbox, with the mouse it keeps its tooltip", async () => {
+    await mount();
+    const marker = query("node-task-blocked")!;
+    expect(marker.classList.contains("pointer-events-auto")).toBe(true);
+    expect(marker.classList.contains("pointer-coarse:pointer-events-none")).toBe(true);
+    expect(marker.getAttribute("title")).toBe("Blockiert durch: Unterschrift");
+  });
+
+  test("the drop line below a blocked task lies over the marker and the toolbar clears it", async () => {
+    dropPosition = "after";
+    await mount();
+    const line = query("drop-after")!;
+    expect(line.classList.contains("z-10")).toBe(true);
+    expect(line.classList.contains("pointer-events-none")).toBe(true);
+    // The marker reaches 10px (-bottom-2.5) below the node; the toolbar starts 12px (mt-3) below it.
+    expect(query("node-task-blocked")!.parentElement!.classList.contains("-bottom-2.5")).toBe(true);
+    expect(query("node-action-toolbar")!.classList.contains("mt-3")).toBe(true);
   });
 
   test("the checkbox on the node finishes a blocked task and drops the reason", async () => {

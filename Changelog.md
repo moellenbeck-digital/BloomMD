@@ -1,6 +1,9 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.7.0-develop.36, Marketing 0.7.0-develop.36, Sync 0.7.0-develop.36] - 2026-12-04
+- Sicherheit (Ticket 628): Die Bereinigung von HTML-Vorlagen ist gegen eine bekannte Umgehung abgesichert (dompurify 3.5.1). / Security (ticket 628): HTML template sanitising is protected against a known bypass (dompurify 3.5.1).
 - Mind-Map (Ticket 526): Auf Touch-Geräten fängt die Blockiert-Marke keine Tipps mehr ab; ein Tipp auf die Stelle der Marke trifft den Haken oder den Knoten darunter. Mit der Maus zeigt sie den Tooltip weiter. Die orange Ablage-Linie „danach“ liegt beim Ziehen über einer blockierten Aufgabe über der Marke; die Aktionsleiste und die Presence-Punkte unter der Marke überlappen sie nicht mehr.
 - Mind map (ticket 526): On touch devices the blocked marker no longer catches taps; a tap on the marker's spot hits the checkbox or the node underneath. With the mouse it still shows the tooltip. The orange "after" drop line lies over the marker when dragging over a blocked task; the action toolbar and presence dots below the marker no longer overlap it.
 - Wiki-CLI (Ticket 526): `agent tasks` weist auch unbekannte Schalter mit einem Strich ab (z. B. `-status`) und nennt die gültigen Schalter, statt still die ungefilterte Liste zu liefern.

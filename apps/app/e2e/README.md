@@ -49,6 +49,10 @@ PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 bunx playwrig
 
 Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci.yml`).
 
+## Blockiert-Marke: Folgebefunde (#526)
+
+`blocked-followups-t526.spec.ts` (`@t526`) belegt die sichtbaren Kriterien des Tickets: K1 Touch (Pixel 5, `pointer: coarse`): Ein Tipp auf den Haken einer blockierten Aufgabe schaltet sie um, auch dort, wo die Marke liegt; K2 Maus: Die Marke fängt den Zeiger, Tooltip „Blockiert durch: …“ bzw. „Blockiert“; K3 Ablage-Linie „danach“ liegt über der Marke (z-Index und Pixelprobe); K4 Aktionsleiste überlappt die Marke nicht. Die Presence-Punkte bei blockierten Knoten sind hier nicht prüfbar (sie brauchen Sync-Server und zweiten Client); Mirror und CLI stehen in den Unit-Tests. Läuft mit der Testsystem-Config (`--grep @t526`); K1 setzt Touch selbst per `test.use`.
+
 ## Sync-Persistenz am Testsystem (#46)
 
 `sync-persistence-t46.spec.ts` (`@t46`) läuft mit der Testsystem-Config (`--grep @t46`) gegen ein System mit Sync-Server (`/api/config` nennt `syncUrl`). Vier Fälle: Reload bei zwei Clients samt Weiterbearbeiten, Wiederverbindung nach getrennter WebSocket, Raumabbau nach Weggang aller Clients (`/health` des Sync-Servers: `rooms` 0, `persistenceFailures` 0), Tab-Schluss im Debounce-Fenster. Der Knoten „Overloads“ wird je Fall auf ein eindeutiges `T46 …` umbenannt und am Ende zurückgesetzt. Die Konten `e2e-t46-…@bloommd.local` bleiben (Löschen liefert dort 401). Ohne Sync-Server und Datei: `collaboration.spec.ts` mit `playwright.collaboration.config.ts`.

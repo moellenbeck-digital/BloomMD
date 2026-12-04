@@ -2,6 +2,10 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.40, Marketing 0.7.0-develop.40, Sync 0.7.0-develop.40] - 2026-12-04
+- Editor (Ticket 572): Eine Notiz mit einem Bildpfad mit Leerzeichen ohne `<…>`, z. B. `![Fehlt](bilder/Strand am Meer.png)`, bleibt beim Öffnen und Speichern unverändert; der Editor schreibt die Zeile nicht mehr in eine escapte Form um, und der Hinweis „Bild nicht gefunden“ bleibt erhalten.
+- Editor (ticket 572): A note with an image path containing spaces without `<…>`, e.g. `![Missing](images/Beach at sea.png)`, stays unchanged when opened and saved; the editor no longer rewrites the line into an escaped form, and the "Image not found" hint is kept.
+
 ## [Web-App 0.7.0-develop.39, Marketing 0.7.0-develop.39, Sync 0.7.0-develop.39, Wiki-CLI 0.7.0-develop.39] - 2026-12-04
 - Wiki (Ticket 536): `status: active` gilt auf normalen Wiki-Seiten (alle Typen außer `learning`) als Alias für `stable`. `bloommd-wiki lint` meldet dafür kein `invalid-status` mehr, die Seite hat den Lebenszyklus `stable`. Unbekannte Status nennen den Alias in der Meldung („active = stable“); auf Seiten mit `type: learning` bleibt `active` ein `invalid-status`.
 - Wiki (ticket 536): `status: active` is accepted on normal wiki pages (all types except `learning`) as an alias for `stable`. `bloommd-wiki lint` no longer reports `invalid-status` for it, and the page has the lifecycle `stable`. Unknown statuses mention the alias in the message ("active = stable"); on pages with `type: learning`, `active` is still an `invalid-status`.
@@ -71,9 +75,6 @@
 
 - Sync (Ticket 562): Ein Raum konnte dauerhaft nicht mehr gespeichert werden, wenn ein Gerät sein Dokument ohne Speicherstand neu aufgebaut und beim Abgleich die Speicherversion des Raums überschrieben hatte (Fehler „Cloud document version is missing“, ohne Erholung). Der Sync-Server nutzt jetzt immer seine eigene Version und behält den Speicherstand; Persistenzfehler stehen mit Klasse, Code und bereinigtem Text im Log.
 - Sync (ticket 562): A room could stay unsavable for good when a device had rebuilt its document without storage state and overwritten the room's storage version during the sync ("Cloud document version is missing", no recovery). The sync server now always uses its own version and keeps the storage state; persistence errors are logged with class, code and a sanitized message.
-
-- Editor (Ticket 572): Eine Notiz mit einem Bildpfad mit Leerzeichen ohne `<…>`, z. B. `![Fehlt](bilder/Strand am Meer.png)`, bleibt beim Öffnen und Speichern unverändert; der Editor schreibt die Zeile nicht mehr in eine escapte Form um, und der Hinweis „Bild nicht gefunden“ bleibt erhalten.
-- Editor (ticket 572): A note with an image path containing spaces without `<…>`, e.g. `![Missing](images/Beach at sea.png)`, stays unchanged when opened and saved; the editor no longer rewrites the line into an escaped form, and the "Image not found" hint is kept.
 
 ## [Web-App 0.7.0-develop.24, Marketing 0.7.0-develop.24, Sync 0.7.0-develop.24, Desktop 0.7.0-develop.24] - 2026-12-02
 

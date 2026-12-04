@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/wiki-cli",
-  "version": "0.7.0-develop.38",
+  "version": "0.7.0-develop.39",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",

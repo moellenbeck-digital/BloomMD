@@ -10,6 +10,10 @@ export interface Translations {
   newMindmap: string;
   save: string;
   saved: string;
+  automaticSaving: string;
+  autosaveEnabled: string;
+  autosaveDisabled: string;
+  autosaveSafetyHint: string;
   saveFailed: string;
   reload: string;
   importMd: string;
@@ -605,6 +609,10 @@ export const translations: Record<Locale, Translations> = {
     newMindmap: "Neue Mindmap",
     save: "Speichern",
     saved: "Gespeichert",
+    automaticSaving: "Automatisch speichern",
+    autosaveEnabled: "Autosave an",
+    autosaveDisabled: "Autosave aus",
+    autosaveSafetyHint: "Speichert nach einer Schreibpause. Beim Wechseln oder Verlassen des Fensters wird weiterhin gesichert. Cloud-Sync bleibt aktiv.",
     saveFailed: "Speichern fehlgeschlagen",
     reload: "Neu laden (von Festplatte)",
     importMd: "Markdown oder OPML importieren",
@@ -1191,6 +1199,10 @@ export const translations: Record<Locale, Translations> = {
     newMindmap: "New Mindmap",
     save: "Save",
     saved: "Saved",
+    automaticSaving: "Save automatically",
+    autosaveEnabled: "Autosave on",
+    autosaveDisabled: "Autosave off",
+    autosaveSafetyHint: "Saves after a pause in typing. Switching or leaving the window still saves your changes. Cloud sync stays active.",
     saveFailed: "Save failed",
     reload: "Reload from disk",
     importMd: "Import Markdown or OPML",

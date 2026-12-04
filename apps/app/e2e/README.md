@@ -192,3 +192,7 @@ scripts/team-lauf bun run --cwd apps/app test:e2e --config playwright.wiki.timel
 ```
 
 720p-WebM: `/tmp/bloommd-e2e-timelapse/raw/`.
+
+## updatedAt: Folgebefunde (#528)
+
+`updated-at-folgebefunde-t528.spec.ts` (`@t528`) hat keine Klickoberfläche und braucht keinen Server: K1, K2, K5, K6 laufen über die Agenten-CLI/MCP (`bloommd-wiki agent …`) gegen einen Temp-Vault, K3 und K4 über `planOfflineMerge` (Core, Yjs) in einem Bun-Skript, K7 über die Markdown-Quellen der Doku `agent-wissen*.md`. Jeder Fall legt seine Daten selbst an und räumt sie weg; die Spec läuft mit der Testsystem-Config (`--grep @t528`, `PLAYWRIGHT_BASE_URL` wird nur zum Laden der Config gebraucht). Nicht geprüft: die gerenderte Doku-Seite, der Sync-Server und der Obsidian-Mirror (braucht `rsync`, CI).

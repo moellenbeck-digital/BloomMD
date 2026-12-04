@@ -2,6 +2,10 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.39, Marketing 0.7.0-develop.39, Sync 0.7.0-develop.39, Wiki-CLI 0.7.0-develop.39] - 2026-12-04
+- Wiki (Ticket 536): `status: active` gilt auf normalen Wiki-Seiten (alle Typen außer `learning`) als Alias für `stable`. `bloommd-wiki lint` meldet dafür kein `invalid-status` mehr, die Seite hat den Lebenszyklus `stable`. Unbekannte Status nennen den Alias in der Meldung („active = stable“); auf Seiten mit `type: learning` bleibt `active` ein `invalid-status`.
+- Wiki (ticket 536): `status: active` is accepted on normal wiki pages (all types except `learning`) as an alias for `stable`. `bloommd-wiki lint` no longer reports `invalid-status` for it, and the page has the lifecycle `stable`. Unknown statuses mention the alias in the message ("active = stable"); on pages with `type: learning`, `active` is still an `invalid-status`.
+
 ## [Web-App 0.7.0-develop.38, Marketing 0.7.0-develop.38, Sync 0.7.0-develop.38, Wiki-CLI 0.7.0-develop.38] - 2026-12-04
 - Wissen (Ticket 528): `updatedAt` folgt jeder echten Änderung. Ein Titel, der `bloommd:meta=` enthält, wird gestempelt und bleibt unverändert. Bei der Freigabe eines App-Vorschlags zeigen die geänderten Knoten den Tag der Freigabe; Agenten-Vorschläge behalten den Tag des Vorschlags. Ein Offline-Abgleich ohne Basis behandelt jeden abweichenden Knoten als Konflikt statt Text und Datum zu mischen. `bloommd_stale` lehnt `days` über 3650 ab. Beim Umbenennen bleibt ein Metadatum mit `-->` im Wert vollständig, und ein geändertes `citation` an einem einfachen Topic wird gespeichert.
 - Knowledge (ticket 528): `updatedAt` follows every real change. A title that contains `bloommd:meta=` is stamped and stays unchanged. When an app proposal is approved, the changed nodes show the day of the approval; agent proposals keep the day of the proposal. An offline reconcile without a base treats every differing node as a conflict instead of mixing text and date. `bloommd_stale` rejects `days` above 3650. Renaming keeps a metadata value containing `-->` intact, and a changed `citation` on a simple topic is saved.
@@ -17,8 +21,6 @@
 - Wiki CLI (ticket 526): `agent tasks` also rejects unknown one-dash switches (e.g. `-status`) and names the valid switches, instead of silently returning the unfiltered list.
 - Obsidian-Mirror (Ticket 526): Der Mirror schreibt Knoten-Metadaten mit U+2028/U+2029 wie der Core escaped; Core- und Mirror-Parser lesen sie wieder ein. Kein neues Mirror-Release.
 - Obsidian mirror (ticket 526): The mirror writes node metadata containing U+2028/U+2029 escaped like the core does; the core and mirror parsers read it back. No new mirror release.
-- Wiki (Ticket 536): `status: active` gilt auf normalen Wiki-Seiten (alle Typen außer `learning`) als Alias für `stable`. `bloommd-wiki lint` meldet dafür kein `invalid-status` mehr, die Seite hat den Lebenszyklus `stable`. Unbekannte Status nennen den Alias in der Meldung („active = stable“); auf Seiten mit `type: learning` bleibt `active` ein `invalid-status`.
-- Wiki (ticket 536): `status: active` is accepted on normal wiki pages (all types except `learning`) as an alias for `stable`. `bloommd-wiki lint` no longer reports `invalid-status` for it, and the page has the lifecycle `stable`. Unknown statuses mention the alias in the message ("active = stable"); on pages with `type: learning`, `active` is still an `invalid-status`.
 
 ## [Web-App 0.7.0-develop.35, Marketing 0.7.0-develop.35, Sync 0.7.0-develop.35] - 2026-12-03
 - Mind-Map (Ticket 524): Aufgaben mit Frist und langem Namen der verantwortlichen Person überlappen ihre Geschwisterknoten nicht mehr. Die Zeile mit Frist und Person bleibt einzeilig: Der Name wird mit „…“ gekürzt, die Frist bleibt vollständig lesbar, und der volle Name steht weiter im Tooltip.

@@ -70,7 +70,9 @@ tags: ["bereich/learnings", "coder"]
 
 `bloommd-wiki lint` (`lintWikiBundle`) kennt für Wiki-Seiten die Status `draft`, `stable` und `deprecated` und
 meldet jeden anderen Wert als `invalid-status`. Für Seiten mit `type: learning` gelten stattdessen die
-Learning-Status; alle anderen Seiten verhalten sich unverändert. Die Status werden auf den Wiki-Lebenszyklus
+Learning-Status; alle anderen Seiten verhalten sich unverändert, nur dass dort `active` als Alias für `stable` gilt
+(der Lint meldet nichts, die Seite hat den Lebenszyklus `stable`; auf `type: learning` bleibt `active` ein
+`invalid-status`). Die Status werden auf den Wiki-Lebenszyklus
 abgebildet:
 
 | Learning-Status | Wiki-Lebenszyklus |

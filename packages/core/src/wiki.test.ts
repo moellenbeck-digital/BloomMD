@@ -242,6 +242,23 @@ Body.
     await rm(root, { recursive: true, force: true });
   });
 
+  test("accepts status active on a normal page as an alias for stable", async () => {
+    const root = await bundleWith("---\ntype: concept\nstatus: active\n---\n\nBody.\n");
+    expect((await lintWikiBundle(root)).some((issue) => issue.code === "invalid-status")).toBe(false);
+    const page = (await readWikiBundle(root)).pages[0]!;
+    expect(page.status).toBe("stable");
+    expect(page.rawStatus).toBe("active");
+    await rm(root, { recursive: true, force: true });
+  });
+
+  test("status active stays invalid on type learning", async () => {
+    const root = await bundleWith("---\ntype: learning\nstatus: active\n---\n\nBody.\n");
+    const issues = await lintWikiBundle(root);
+    expect(issues.map((issue) => issue.code)).toEqual(["invalid-status"]);
+    expect(issues[0]!.message).toContain("neu, bestätigt, veraltet, ersetzt, unbestätigt, verworfen");
+    await rm(root, { recursive: true, force: true });
+  });
+
   test("accepts the learning status words on type learning and maps them to the OKF lifecycle", async () => {
     const lifecycle: Record<string, string> = { neu: "draft", "bestätigt": "stable", veraltet: "deprecated", ersetzt: "deprecated", verworfen: "deprecated", "unbestätigt": "draft" };
     for (const [word, expected] of Object.entries(lifecycle)) {
@@ -268,7 +285,7 @@ Body.
     const root = await bundleWith("---\ntype: Concept\nstatus: neu\n---\n\nBody.\n");
     const issues = await lintWikiBundle(root);
     expect(issues.map((issue) => issue.code)).toEqual(["invalid-status"]);
-    expect(issues[0]!.message).toBe('Unknown status "neu". OKF defines draft, stable, deprecated; the page is treated as stable.');
+    expect(issues[0]!.message).toBe('Unknown status "neu". OKF defines draft, stable, deprecated (active = stable); the page is treated as stable.');
     await rm(root, { recursive: true, force: true });
   });
 

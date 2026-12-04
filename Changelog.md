@@ -17,6 +17,8 @@
 - Wiki CLI (ticket 526): `agent tasks` also rejects unknown one-dash switches (e.g. `-status`) and names the valid switches, instead of silently returning the unfiltered list.
 - Obsidian-Mirror (Ticket 526): Der Mirror schreibt Knoten-Metadaten mit U+2028/U+2029 wie der Core escaped; Core- und Mirror-Parser lesen sie wieder ein. Kein neues Mirror-Release.
 - Obsidian mirror (ticket 526): The mirror writes node metadata containing U+2028/U+2029 escaped like the core does; the core and mirror parsers read it back. No new mirror release.
+- Wiki (Ticket 536): `status: active` gilt auf normalen Wiki-Seiten (alle Typen außer `learning`) als Alias für `stable`. `bloommd-wiki lint` meldet dafür kein `invalid-status` mehr, die Seite hat den Lebenszyklus `stable`. Unbekannte Status nennen den Alias in der Meldung („active = stable“); auf Seiten mit `type: learning` bleibt `active` ein `invalid-status`.
+- Wiki (ticket 536): `status: active` is accepted on normal wiki pages (all types except `learning`) as an alias for `stable`. `bloommd-wiki lint` no longer reports `invalid-status` for it, and the page has the lifecycle `stable`. Unknown statuses mention the alias in the message ("active = stable"); on pages with `type: learning`, `active` is still an `invalid-status`.
 
 ## [Web-App 0.7.0-develop.35, Marketing 0.7.0-develop.35, Sync 0.7.0-develop.35] - 2026-12-03
 - Mind-Map (Ticket 524): Aufgaben mit Frist und langem Namen der verantwortlichen Person überlappen ihre Geschwisterknoten nicht mehr. Die Zeile mit Frist und Person bleibt einzeilig: Der Name wird mit „…“ gekürzt, die Frist bleibt vollständig lesbar, und der volle Name steht weiter im Tooltip.

@@ -13,7 +13,7 @@ const pages = [
     lang: "de",
     path: "/docs/command-line-tools",
     title: "Optionale Kommandozeilen-Tools",
-    evidence: /verläng[^.]*Beleg|Beleg[^.]*verläng/,
+    evidence: /verläng[^.]*Beleg|Beleg[^.]*verläng/i,
   },
   {
     lang: "en",

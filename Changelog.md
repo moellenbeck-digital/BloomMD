@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.41, Marketing 0.7.0-develop.41, Sync 0.7.0-develop.41] - 2026-12-04
+- Keine Änderung für Anwender gegenüber 0.7.0-develop.40; enthält die Tests zu Ticket 579 (rich-preview, Sprachumstellung über das Hilfe-Menü). / No user-facing changes compared to 0.7.0-develop.40; contains the tests for ticket 579 (rich preview, language switch via the help menu).
+
 ## [Web-App 0.7.0-develop.40, Marketing 0.7.0-develop.40, Sync 0.7.0-develop.40] - 2026-12-04
 - Editor (Ticket 572): Eine Notiz mit einem Bildpfad mit Leerzeichen ohne `<…>`, z. B. `![Fehlt](bilder/Strand am Meer.png)`, bleibt beim Öffnen und Speichern unverändert; der Editor schreibt die Zeile nicht mehr in eine escapte Form um, und der Hinweis „Bild nicht gefunden“ bleibt erhalten.
 - Editor (ticket 572): A note with an image path containing spaces without `<…>`, e.g. `![Missing](images/Beach at sea.png)`, stays unchanged when opened and saved; the editor no longer rewrites the line into an escaped form, and the "Image not found" hint is kept.

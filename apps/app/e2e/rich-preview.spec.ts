@@ -234,7 +234,7 @@ test.describe("Rich Preview für Mermaid, Bilder und Diagramme @t53", () => {
     await expect(page.getByTestId("mermaid-error")).toHaveCount(0);
   });
 
-  test("K3: Großansicht mit Zoom, Verschieben und Esc, per Tastatur bedienbar und beschriftet (DE/EN) @t53", async ({ page, request }) => {
+  test("K3: Großansicht mit Zoom, Verschieben und Esc, per Tastatur bedienbar und beschriftet (DE/EN) @t53 @t579", async ({ page, request }) => {
     await setup(page, request, "zoom", ["```mermaid", VALID_DIAGRAM, "```"].join("\n"));
     await expect(block(page)).toHaveAttribute("data-mermaid-state", "ready", { timeout: 30_000 });
 
@@ -270,11 +270,13 @@ test.describe("Rich Preview für Mermaid, Bilder und Diagramme @t53", () => {
     await expect(page.getByTestId("mermaid-diagram")).toBeFocused();
     await expect(page.getByTestId("node-editor")).toBeVisible();
 
-    // Zweisprachig: dieselbe Ansicht auf Englisch.
-    await page.evaluate(() => window.localStorage.setItem("bloommd-locale", "en"));
-    await page.reload();
-    await expect(page.locator("#mindmap-canvas")).toBeVisible();
-    await openNodeEditor(page, "Ablauf");
+    // Zweisprachig: dieselbe Ansicht auf Englisch. Die App startet immer auf Deutsch (Sprache aus `?lang=`, nicht aus
+    // localStorage), und `prepare()` setzt `bloommd-locale=de` bei jeder Navigation neu. Ein Reload mit gesetztem
+    // localStorage liefert deshalb nie Englisch; umgestellt wird wie im Betrieb über das Hilfe-Menü (#579).
+    await page.getByTestId("toolbar-help-menu").click();
+    await page.getByTestId("toolbar-locale").click();
+    await expect.poll(() => page.evaluate(() => window.localStorage.getItem("bloommd-locale"))).toBe("en");
+    if (!(await page.getByTestId("node-editor").isVisible())) await openNodeEditor(page, "Ablauf");
     await expect(block(page)).toHaveAttribute("data-mermaid-state", "ready", { timeout: 30_000 });
     await page.getByTestId("mermaid-enlarge").click();
     const english = page.getByRole("dialog", { name: "Diagram viewer" });

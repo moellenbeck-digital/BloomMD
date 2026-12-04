@@ -19,6 +19,7 @@
  * Testkonto bleibt (Löschen liefert am Testsystem 401). Die Testdaten (blockiert ohne Zusatz, blockiert mit `blockedBy`,
  * offen) legt jeder Fall selbst an.
  */
+import { inflateSync } from "node:zlib";
 import { devices, expect, test, type APIRequestContext, type Locator, type Page } from "@playwright/test";
 
 const PASSWORD = "Testpass12345";
@@ -123,19 +124,21 @@ function intersection(a: Box, b: Box): Box | null {
   return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : null;
 }
 
-/** RGB of one screen pixel (CSS px), read from a page screenshot decoded in the browser. */
+/**
+ * RGB of one screen pixel (CSS px), read from a 1x1 page screenshot and decoded in Node (the page's CSP blocks `data:` fetches).
+ * Bei einem 1x1-Bild ist jede PNG-Filterart gleich dem Rohwert, die Bytes nach dem Filterbyte sind r, g, b (, a).
+ */
 async function pixelAt(page: Page, x: number, y: number): Promise<[number, number, number]> {
   const png = await page.screenshot({ clip: { x: Math.floor(x), y: Math.floor(y), width: 1, height: 1 }, scale: "css" });
-  return page.evaluate(async (base64) => {
-    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
-    const canvas = document.createElement("canvas");
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    const context = canvas.getContext("2d")!;
-    context.drawImage(bitmap, 0, 0);
-    const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
-    return [r, g, b] as [number, number, number];
-  }, png.toString("base64"));
+  const idat: Buffer[] = [];
+  for (let offset = 8; offset < png.length; ) {
+    const length = png.readUInt32BE(offset);
+    const type = png.toString("ascii", offset + 4, offset + 8);
+    if (type === "IDAT") idat.push(png.subarray(offset + 8, offset + 8 + length));
+    offset += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  return [raw[1], raw[2], raw[3]];
 }
 
 test.describe("Blockiert-Status: Folgebefunde, Touch (#526)", () => {
@@ -220,13 +223,24 @@ test.describe("Blockiert-Status: Folgebefunde, Maus (#526)", () => {
           return { line: z(el), badge: z(badgeEl) };
         });
         expect(stacking.line, `z-Index Linie ${stacking.line} > Marke ${stacking.badge}`).toBeGreaterThan(stacking.badge);
-        // … und im Bild: dort, wo sie die Marke überdeckt, ist Linienfarbe (#FF6B35) zu sehen, über die ganze Breite der Überlappung.
+        // … und im Bild: dort, wo sie die Marke überdeckt, ist die Linienfarbe zu sehen, über die ganze Breite der Überlappung.
+        // Der gezogene Knoten hängt am Zeiger und deckt beim Ablegen „danach“ genau diese Stelle ab: nur für die Messung
+        // unsichtbar schalten (`visibility` ändert weder Layout noch Ziehen), die Linie selbst bleibt unverändert.
+        await open.evaluate((el) => { el.style.visibility = "hidden"; });
         const y = overlap!.y + overlap!.height / 2;
+        // Referenz: die Linie dort, wo keine Marke unter ihr liegt (linker Rand der Linie). Gemessen wird die gerenderte Farbe
+        // (nicht ein fester Wert), denn die Anzeige kann Farben ändern; über der Marke muss exakt diese Farbe zu sehen sein.
+        expect(lineBox.x + 6, "Referenzpunkt der Linie liegt links der Marke").toBeLessThan(badgeBox.x);
+        const reference = await pixelAt(page, lineBox.x + 6, y);
+        const badgePixel = await pixelAt(page, badgeBox.x + badgeBox.width / 2, badgeBox.y + 4);
+        expect(reference, "Referenzpixel der Linie unterscheidet sich vom Marken-Hintergrund").not.toEqual(badgePixel);
         for (const x of [overlap!.x + 1, overlap!.x + overlap!.width / 2, overlap!.x + overlap!.width - 2]) {
-          const [r, g, b] = await pixelAt(page, x, y);
-          expect(Math.abs(r - 255) <= 20 && Math.abs(g - 107) <= 20 && Math.abs(b - 53) <= 20, `Pixel (${Math.round(x)}, ${Math.round(y)}) = rgb(${r}, ${g}, ${b}), erwartet Linienfarbe rgb(255, 107, 53)`).toBe(true);
+          const pixel = await pixelAt(page, x, y);
+          const same = pixel.every((value, index) => Math.abs(value - reference[index]) <= 12);
+          expect(same, `Pixel (${Math.round(x)}, ${Math.round(y)}) = rgb(${pixel.join(", ")}), erwartet Linienfarbe rgb(${reference.join(", ")})`).toBe(true);
         }
       } finally {
+        await open.evaluate((el) => { el.style.visibility = ""; }).catch(() => {});
         await page.keyboard.press("Escape");
         await page.mouse.up();
       }

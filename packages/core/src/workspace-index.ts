@@ -333,7 +333,8 @@ export function buildWorkspaceIndex(files: WorkspaceFileInput[], options: Worksp
     if (lifecycle && isKnowledgeRetired(lifecycle)) {
       const reasons: string[] = [];
       if (isKnowledgeRetired({ status: lifecycle.status })) reasons.push(`Status „${lifecycle.status}"`);
-      if (lifecycle.expired) reasons.push(`stale_after ${lifecycle.stale_after} überschritten`);
+      // The effective date is review_by; it is only called stale_after where the map still says so.
+      if (lifecycle.expired) reasons.push(`${lifecycle.review_by === lifecycle.stale_after ? "stale_after" : "review_by"} ${lifecycle.review_by} überschritten`);
       findings.push({
         code: "stale-document",
         severity: "warning",

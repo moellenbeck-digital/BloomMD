@@ -133,6 +133,21 @@ legt der Raum fest, nicht der Pilot.
 **Fehlt.** Eine raumbezogene Standardfrist: Nur die Vorlage `learning` setzt `stale_after`
 (Suche `staleAfterDays` in `packages/core/src`: `knowledge-templates.ts:21`, `:172`, `:196`).
 
+**Umgesetzt (Ticket #595): `review_by`.** Das Prüfdatum heißt jetzt `review_by` (echtes Datum `YYYY-MM-DD`);
+`stale_after` bleibt als **Alias**, es gibt keine Migration.
+
+- *Wirksames Datum:* `review_by`, fehlt es, `stale_after`. Stehen beide da, gewinnt `review_by`; sind sie verschieden,
+  meldet der Lint `knowledge-review-by-conflict` (Warnung). Vorlage `learning`, `agent append` und `agent decide` schreiben
+  weiter `stale_after`; hat eine Map schon `review_by`, erneuern `append` und `decide` dort `review_by`, damit
+  `stale_after` es nicht überdecken muss. Alle bestehenden Learnings bleiben gültig.
+- *Setzen:* CLI `agent create --review-by`, `agent set <pfad> --review-by`, MCP `bloommd_create_map`/`bloommd_update_map`
+  (`review_by`). Wer `review_by` setzt, entfernt `stale_after` aus der Map (kein Doppel).
+- *Verlängern braucht Beleg:* Liegt das neue `review_by` **später** als das bisher wirksame Datum, verlangt der Schreibweg
+  einen nicht leeren Beleg (MCP `source`, CLI `--beleg`); ohne ihn wird abgelehnt (Exit 2) und nichts geschrieben. Der
+  Beleg steht im Änderungsprotokoll (`agent log`, `bloommd_changes`). Erstes Setzen und Vorziehen brauchen keinen.
+- *Abfrage:* `agent stale` und `bloommd_stale` liefern das wirksame `review_by` („review_by überschritten“) und weiterhin
+  `stale_after`, wie es in der Map steht.
+
 ## 4. Verantwortliche
 
 **Bewertung: offen.**
@@ -155,9 +170,29 @@ keine Sperre je Rolle (`LEARNINGS-ABLAGE.md:59-61`), und `agent decide` prüft n
 entscheidet (`agent-learnings.ts:687-713`, Suche `chief` in `decide`: kein Treffer). Der Review-Pfad hängt daran
 (Abschnitt 11).
 
-**Fehlt.** Ein Frontmatter-Feld für die Verantwortlichen **der Map**. `KnowledgeFrontmatter` kennt `title`, `status`,
-`scope`, `source`, `stale_after`, `replaced_by`, `created`, `tags`, `verified` (`knowledge.ts:705-715`); Suche nach
-`owner`/`verantwortlich` ergibt nur den Knoten-`assignee` (`knowledge.ts:41-43`, `:127-133`).
+**Fehlte (zum Stand des Dokuments).** Ein Frontmatter-Feld für die Verantwortlichen **der Map**. `KnowledgeFrontmatter`
+kannte `title`, `status`, `scope`, `source`, `stale_after`, `replaced_by`, `created`, `tags`, `verified`
+(`knowledge.ts:705-715`); Suche nach `owner`/`verantwortlich` ergab nur den Knoten-`assignee` (`knowledge.ts:41-43`,
+`:127-133`).
+
+**Umgesetzt (Ticket #595): `owner` und Lint.**
+
+- *Feld:* `owner` im Frontmatter der Map: nicht leerer, einzeiliger Text (Rolle, Agent oder Mensch), höchstens 120 Zeichen
+  beim Schreiben; es wird nicht gegen eine Liste geprüft. Setzen mit CLI `agent create --owner`, `agent set <pfad> --owner`,
+  MCP `bloommd_create_map`/`bloommd_update_map` (`owner`).
+- *Wissens-Map:* eine Map mit `type: learning` oder mit mindestens einem Vertrauensfeld (`status`, `stale_after`,
+  `review_by`, `owner`, `verified`). Nur für sie gelten die Regeln unten.
+- *Lint (`bloommd lint` = `bloommd-wiki workspace lint`):* `knowledge-missing-owner`, `knowledge-invalid-owner`,
+  `knowledge-missing-review-by`, `knowledge-invalid-review-by` und `knowledge-review-by-conflict` (Warnung). Der
+  **Team-Bereich** ist ein Pfadpräfix relativ zum geprüften Ordner, per `--team-bereich <ordner>` (wiederholbar; Standard:
+  keiner). Darin sind fehlende oder ungültige Felder ein `error` (Exit 1), außerhalb nur ein `info` (Hinweis, Exit 0, auch
+  mit `--strict`). Ein Learning nur mit `stale_after` löst keinen `review_by`-Befund aus.
+- *Abfrage „ohne Verantwortliche“:* `agent stale --ohne-owner` (JSON: `{"ohne_owner":[{"pfad","titel","bereich"}]}`; mit
+  `agent stale <ordner> --ohne-owner` als Text) und MCP `bloommd_stale` mit `withoutOwner: true` (Feld `withoutOwner`).
+- *Beispiele:* [test-wiki/wissen](../test-wiki/wissen): eine Map mit gültigen Feldern, eine ohne `owner`, eine mit
+  ungültigem `review_by`; `bloommd-wiki workspace lint test-wiki --team-bereich wissen` meldet für die beiden letzten je
+  einen Fehler. (Das Test-Bundle enthält absichtlich einen defekten Link in `konzepte/ohne-quelle.md`; Exit 0 zeigt
+  `workspace lint test-wiki/wissen`.)
 
 **Beispiel Learnings.** [kubectl-networkpolicy.md](learnings-beispiel/kubectl-networkpolicy.md): `scope: "bloommd-cluster,
 chief"`, `tags: [… "chief"]`, `verified: Brand-Chief bloommd` (Zeilen 5-13): Die Rolle `chief` ist Besitzer.
@@ -390,8 +425,8 @@ Vorschlag an den Owner. Eine Entscheidung ist **nicht** getroffen, und es folgt 
 
 **Als Regel für andere Wissensräume vorschlagen (übertragbar)**
 
-1. `stale_after` als optionales Feld je Raum mit Haltbarkeit; Wirkung: Ausblenden und Meldung, nie Schreiben
-   (Abschnitte 2 und 3).
+1. `review_by` (Alias `stale_after`) als optionales Feld je Raum mit Haltbarkeit; Wirkung: Ausblenden und Meldung, nie
+   Schreiben (Abschnitte 2 und 3). Umgesetzt mit #595, ebenso `owner`.
 2. Ausmustern per Status, nie Löschen; Nachfolger über `replaced_by`; Alt bleibt als Verlauf (Abschnitte 7 und 8).
 3. Grund und Quelle bei jeder Statusänderung (Abschnitt 10, Teil „Festhalten“).
 4. Protokoll und Undo für jede Änderung (Abschnitt 9); für andere Räume gilt **zuerst `propose`**, nicht `write`
@@ -405,7 +440,7 @@ Vorschlag an den Owner. Eine Entscheidung ist **nicht** getroffen, und es folgt 
 
 **Offen (vor jeder Übertragung zu klären)**
 
-1. Verantwortliche je Map: Feld oder Konvention (Abschnitt 4).
+1. ~~Verantwortliche je Map: Feld oder Konvention (Abschnitt 4).~~ Erledigt mit #595: Feld `owner`, Lint je Team-Bereich.
 2. Erkennung von „neu“ und von Widersprüchen außerhalb von Learnings (Abschnitte 2 und 6).
 3. Status-Vokabular und Lint für Seiten ohne `type: learning` (Abschnitt 8).
 4. Reaktivieren ausgemusterter Maps (Abschnitt 9).
@@ -446,8 +481,8 @@ each cites file and line or is marked *missing* with the search terms.
 | Aspect | Rating | Note |
 | --- | --- | --- |
 | Detect new and stale content | transferable (stale) / learnings only (new) | `stale_after` works on any map; status `neu` and the weekly run are learnings-only |
-| Review and expiry date | transferable (field), open (period) | 90 days is a pilot value; only the `learning` template sets it |
-| Owners | open | roles only; no map-level owner field |
+| Review and expiry date | transferable (field), open (period) | 90 days is a pilot value; only the `learning` template sets it. Since #595 the field is `review_by`; `stale_after` stays as an alias (no migration); extending `review_by` needs evidence that lands in the change log |
+| Owners | transferable (field) | since #595 the frontmatter field `owner`; `bloommd lint --team-bereich <folder>` makes a missing or invalid `owner`/`review_by` an error inside the team area and a hint elsewhere; `agent stale --ohne-owner` / MCP `withoutOwner` list maps without owner |
 | Duplicates | learnings only | title plus shared-tag heuristic; principle "report, do not delete" transfers |
 | Contradictions | open | no detection; handled by `ersetzt`/`verworfen` with reason |
 | Consolidation | transferable (manual) | successor plus `replaced_by`; no merge tool |

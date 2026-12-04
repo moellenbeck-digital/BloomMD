@@ -6,6 +6,8 @@ import { AgentLedger, areaCovers, cloudAreaOf, vaultAreaPath, type AgentDocument
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
+  effectiveReviewBy,
+  isKnowledgeMap,
   compareTaskDue,
   isKnowledgeRetired,
   isRealDate,
@@ -76,6 +78,8 @@ export interface StaleOptions {
   scope?: string;
   /** Maps that expire within this many days are listed too (default 0: only expired ones). */
   days?: number;
+  /** Also list the knowledge maps without `owner` (`withoutOwner` in the result: path, title, area). */
+  withoutOwner?: boolean;
   /** Also list nodes whose `updatedAt` lies before this day (YYYY-MM-DD); not with `nodesOlderThanDays`. */
   nodesUpdatedBefore?: string;
   /** Also list nodes whose `updatedAt` lies more than this many days before today. */
@@ -119,6 +123,9 @@ export interface SearchHit {
   field?: string;
   status?: string;
   stale_after?: string;
+  /** Effective review date: `review_by`, else `stale_after`. */
+  review_by?: string;
+  owner?: string;
   expired?: boolean;
   ageDays?: number;
 }
@@ -307,6 +314,8 @@ function trustFields(lifecycle: ReturnType<typeof knowledgeLifecycle>) {
   return {
     ...(lifecycle.status ? { status: lifecycle.status } : {}),
     ...(lifecycle.stale_after ? { stale_after: lifecycle.stale_after } : {}),
+    ...(lifecycle.review_by ? { review_by: lifecycle.review_by } : {}),
+    ...(lifecycle.owner ? { owner: lifecycle.owner } : {}),
     ...(lifecycle.expired !== undefined ? { expired: lifecycle.expired } : {}),
     ...(lifecycle.ageDays !== undefined ? { ageDays: lifecycle.ageDays } : {}),
   };
@@ -315,6 +324,19 @@ function trustFields(lifecycle: ReturnType<typeof knowledgeLifecycle>) {
 /** The map's area is `filter` or lies below it ("Learnings" also finds "Learnings/dev-team"). */
 function inArea(area: string, filter: string): boolean {
   return areaCovers(filter, area);
+}
+
+/**
+ * Setting `review_by` later than the date that is in force (`review_by`, else `stale_after`) extends
+ * the review period and needs evidence: a non-empty `source` (CLI `--beleg`), which lands in the
+ * change log. A first setting and bringing the date forward need none.
+ */
+export function assertReviewByEvidence(markdown: string, frontmatter: KnowledgeFrontmatterInput | undefined, source: string | undefined): void {
+  if (!frontmatter?.review_by) return;
+  const current = effectiveReviewBy(readKnowledgeFrontmatter(markdown));
+  if (current && frontmatter.review_by > current && !source?.trim()) {
+    throw new KnowledgeInputError(`review_by ${frontmatter.review_by} extends the current review date ${current}: extending needs evidence — give a non-empty source (MCP: source, CLI: --beleg). Nothing was written.`);
+  }
 }
 
 export class KnowledgeService {
@@ -517,8 +539,8 @@ export class KnowledgeService {
   }
 
   /**
-   * Maps whose `stale_after` is today or earlier (and, with `days`, those expiring within that
-   * many days), most overdue first. `daysOverdue` is negative for a map that has not expired yet.
+   * Maps whose effective `review_by` (`review_by`, else `stale_after`) is today or earlier (and,
+   * with `days`, those expiring within that many days), most overdue first. `daysOverdue` is negative for a map that has not expired yet.
    * With a node filter (`nodesUpdatedBefore` or `nodesOlderThanDays`) the result also has `nodes`:
    * those whose known `updatedAt` lies before `nodesUpdatedBefore`, oldest first, at most
    * `STALE_MAX_NODES` (`nodeCount`, `truncated`). Nodes without a known `updatedAt` are neither old
@@ -535,6 +557,7 @@ export class KnowledgeService {
     const until = horizon.toISOString().slice(0, 10);
     const filter: KnowledgeFilter = { tag: options.tag, scope: options.scope };
     const stale = [];
+    const withoutOwner: Array<{ path: string; title: string; area: string }> = [];
     const nodes: StaleNode[] = [];
     let nodesWithoutUpdatedAt = 0;
     let mapsNotRead = 0;
@@ -553,21 +576,26 @@ export class KnowledgeService {
           else if (node.updatedAt < cutoff) nodes.push({ path: map.path, mapTitle: title, nodeId: node.id, title: node.title, updatedAt: node.updatedAt });
         }
       }
-      const { stale_after: staleAfter } = knowledgeLifecycle(frontmatter, day);
-      if (!staleAfter || staleAfter > until) continue;
+      if (options.withoutOwner && !frontmatter.owner && isKnowledgeMap(document.markdown)) withoutOwner.push({ path: map.path, title, area: map.area });
+      // The effective review date: review_by, else stale_after (the old name); stale_after stays in the entry as written.
+      const { review_by: reviewBy, stale_after: staleAfter, owner } = knowledgeLifecycle(frontmatter, day);
+      if (!reviewBy || reviewBy > until) continue;
       stale.push({
         path: map.path,
         title,
         ...(frontmatter.status ? { status: frontmatter.status } : {}),
-        stale_after: staleAfter,
-        daysOverdue: knowledgeDaysBetween(staleAfter, day),
+        review_by: reviewBy,
+        ...(staleAfter ? { stale_after: staleAfter } : {}),
+        ...(owner ? { owner } : {}),
+        daysOverdue: knowledgeDaysBetween(reviewBy, day),
         ...(frontmatter.scope ? { scope: frontmatter.scope } : {}),
       });
     }
     // Stable sort: equal day and path keep document order.
     nodes.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.path.localeCompare(b.path));
     return {
-      stale: stale.sort((a, b) => a.stale_after.localeCompare(b.stale_after) || a.path.localeCompare(b.path)),
+      stale: stale.sort((a, b) => a.review_by.localeCompare(b.review_by) || a.path.localeCompare(b.path)),
+      ...(options.withoutOwner ? { withoutOwner: withoutOwner.sort((a, b) => a.path.localeCompare(b.path)) } : {}),
       ...(cutoff
         ? {
             nodesUpdatedBefore: cutoff,
@@ -652,7 +680,7 @@ export class KnowledgeService {
   }
 
   /**
-   * `frontmatter` (status, stale_after, verified, scope, replaced_by) is written into the new map
+   * `frontmatter` (status, stale_after, owner, review_by, verified, scope, replaced_by) is written into the new map
    * and overrides the template's values; without it a template's defaults apply as before.
    */
   async createMap(input: { area: string; title: string; template?: string; nodes?: KnowledgeNodeInput[]; tags?: string[]; frontmatter?: KnowledgeFrontmatterInput } & ChangeMeta): Promise<CommitResult> {
@@ -822,7 +850,7 @@ export class KnowledgeService {
    * a change with frontmatter is a whole-document save (refused while the map is open).
    */
   async updateMap(input: { path: string; version?: string; nodes?: KnowledgeNodeInput[]; frontmatter?: KnowledgeFrontmatterInput } & ChangeMeta): Promise<CommitResult> {
-    if (!input.nodes?.length && !input.frontmatter) throw new KnowledgeInputError("Give nodes or at least one of status, stale_after, verified, scope, replaced_by.");
+    if (!input.nodes?.length && !input.frontmatter) throw new KnowledgeInputError("Give nodes or at least one of status, stale_after, owner, review_by, verified, scope, replaced_by.");
     return this.withLock(input.path, () => this.updateMapNow(input));
   }
 
@@ -833,6 +861,7 @@ export class KnowledgeService {
     if (input.version && input.version !== document.version) {
       throw new Error(`${input.path} changed since version ${input.version} (now ${document.version}). Read it again with bloommd_get_map.`);
     }
+    assertReviewByEvidence(document.markdown, input.frontmatter, input.source);
     const nodes = input.nodes ?? [];
     // Without nodes the map is left byte for byte as it is (applying nothing would still add heading ids).
     const nodeChange = nodes.length > 0 ? applyKnowledgeNodes(document.markdown, nodes) : { markdown: document.markdown, ids: {}, created: [], updated: [] };

@@ -86,7 +86,12 @@ Befehle:
                                               MCP-Transport für lokale Agent-Clients; mit --sources rechnet
                                               knowledge_wiki_status live (der Ordner kommt nur von hier)
   workspace open <pfad>                       Datei oder Ordner in BloomMD Desktop öffnen
-  workspace lint <pfad>                       Markdown-Verweise prüfen
+  workspace lint <pfad> [--team-bereich <ordner>]
+                                              Markdown-Verweise prüfen und owner/review_by der Wissens-Maps
+                                              (Wissens-Map = type: learning oder mit status, stale_after,
+                                              review_by, owner oder verified). --team-bereich (wiederholbar;
+                                              Ordner relativ zu <pfad>): dort ist ein fehlender oder
+                                              ungültiger owner/review_by ein Fehler, sonst nur ein Hinweis
   workspace check <pfad>                      Roundtrip prüfen
   workspace search <text> <pfad>              Markdown-Dateien durchsuchen
   workspace backlinks <datei> <pfad>          Rückverweise anzeigen
@@ -98,6 +103,8 @@ ${AGENT_USAGE}
 Optionen:
   --format <text|json|github>   Ausgabeform (Standard: text; watch: text oder json, eine Zeile je Änderung)
   --orphans                     Seiten ohne jede Verbindung mitmelden (nur lint)
+  --team-bereich <ordner>       Team-Bereich für owner/review_by (workspace lint/check; wiederholbar,
+                                Standard: keiner → nur Hinweise, Exit 0)
   --strict                      Auch Warnungen führen zu Exit-Code 1
   --quiet                       Nur die Zusammenfassung
   --in <ordner>                 Suche auf einen Unterordner begrenzen (nur search)
@@ -128,6 +135,7 @@ interface Options {
   wiki?: string;
   write?: boolean;
   hashesOut?: string;
+  teamBereich?: string[];
 }
 
 interface Parsed {
@@ -141,7 +149,7 @@ export class WikiUsageError extends Error {}
 function parseArguments(argv: string[]): Parsed {
   const command: string[] = [];
   let path: string | null = null;
-  const options: Options = { format: "text", orphans: false, strict: false, quiet: false };
+  const options: Options = { format: "text", orphans: false, strict: false, quiet: false, teamBereich: [] };
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]!;
@@ -158,6 +166,12 @@ function parseArguments(argv: string[]): Parsed {
       const value = argv[++index];
       if (!value) throw new WikiUsageError("--in braucht einen Ordner.");
       options.folder = value;
+      continue;
+    }
+    if (argument === "--team-bereich") {
+      const value = argv[++index];
+      if (!value || value.startsWith("-")) throw new WikiUsageError("--team-bereich braucht einen Ordner.");
+      options.teamBereich?.push(value);
       continue;
     }
     if (argument === "--orphans") { options.orphans = true; continue; }
@@ -269,6 +283,7 @@ async function runLint(path: string, options: Options, withRoundtrip: boolean): 
     reportOrphans: options.orphans,
     checkRoundtrip: withRoundtrip,
     resources: workspace.pdfFiles,
+    teamBereich: options.teamBereich ?? [],
   });
 
   for (const failure of workspace.unreadable) {

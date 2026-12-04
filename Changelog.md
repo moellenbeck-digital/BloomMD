@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Wissen (Ticket 595): Jede Wissens-Map nennt, wer sie verantwortet (`owner`) und bis wann sie geprüft wird (`review_by`; `stale_after` gilt als Alias, bestehende Learnings bleiben gültig). `bloommd-wiki workspace lint --team-bereich <ordner>` meldet dort fehlenden oder ungültigen `owner`/`review_by` als Fehler, sonst als Hinweis. Neu: `agent set` (owner/review_by setzen; Verlängern nur mit `--beleg`, der im Protokoll steht), `agent create --owner --review-by`, `agent stale --ohne-owner`; MCP: `owner`/`review_by` in `bloommd_create_map` und `bloommd_update_map`, `withoutOwner` in `bloommd_stale`.
+- Knowledge (ticket 595): Every knowledge map names who is responsible for it (`owner`) and by when it is reviewed (`review_by`; `stale_after` counts as an alias, existing learnings stay valid). `bloommd-wiki workspace lint --team-bereich <folder>` reports a missing or invalid `owner`/`review_by` there as an error, elsewhere as a hint. New: `agent set` (set owner/review_by; extending only with `--beleg`, which lands in the log), `agent create --owner --review-by`, `agent stale --ohne-owner`; MCP: `owner`/`review_by` in `bloommd_create_map` and `bloommd_update_map`, `withoutOwner` in `bloommd_stale`.
+
 ## [Web-App 0.7.0-develop.41, Marketing 0.7.0-develop.41, Sync 0.7.0-develop.41] - 2026-12-04
 - Keine Änderung für Anwender gegenüber 0.7.0-develop.40; enthält die Tests zu Ticket 579 (rich-preview, Sprachumstellung über das Hilfe-Menü). / No user-facing changes compared to 0.7.0-develop.40; contains the tests for ticket 579 (rich preview, language switch via the help menu).
 

@@ -115,9 +115,20 @@ bloommd-wiki agent append "Learnings/coder/Bun-Version je Repo festhalten.md" --
   --inhalt "Zweiter Vorfall" --beleg https://github.com/org/repo/actions/runs/1
 # {"ok":true,"pfad":"…","modus":"geschrieben","aenderung":"…","version":"…","verified":{"by":"tester","at":"2026-10-27"},"stale_after":"2027-01-25","ticket":"113","schreibvorgang":2,"limit":3}
 
-# Abgelaufene und bald ablaufende Learnings (gleiche Logik wie bloommd_stale)
+# Abgelaufene und bald ablaufende Learnings (gleiche Logik wie bloommd_stale); maßgeblich ist das wirksame
+# review_by (review_by, sonst stale_after); stale_after steht daneben, wie es in der Map steht
 bloommd-wiki agent stale --vault $V --days 14
-# {"stale":[{"pfad":"…","titel":"…","status":"neu","stale_after":"2026-10-20","tage_ueberfaellig":7,"abgelaufen":true,"scope":"Dockerfile, coder"}],"anzahl":1,"tage":14}
+# {"stale":[{"pfad":"…","titel":"…","status":"neu","review_by":"2026-10-20","stale_after":"2026-10-20","owner":null,"tage_ueberfaellig":7,"abgelaufen":true,"scope":"Dockerfile, coder"}],"anzahl":1,"tage":14}
+
+# Wissens-Maps ohne owner listen (Pfad, Titel, Bereich) statt der überfälligen
+bloommd-wiki agent stale --vault $V --ohne-owner
+# {"ohne_owner":[{"pfad":"Learnings/coder/….md","titel":"…","bereich":"Learnings/coder"}],"anzahl":1}
+
+# owner und review_by setzen oder ändern (mindestens eines). review_by später als das bisher wirksame Datum
+# (verlängern) braucht --beleg (Link oder Text, im Protokoll); erstes Setzen und Vorziehen nicht. Sonst Exitcode 2.
+bloommd-wiki agent set "Learnings/coder/Bun-Version je Repo festhalten.md" --vault $V --name architect \
+  --owner dev-team-coder --review-by 2027-06-30 --beleg "Review 04.12., PR 640"
+# {"ok":true,"pfad":"…","modus":"geschrieben","aenderung":"…","version":"…","owner":"dev-team-coder","review_by":"2027-06-30","beleg":"Review 04.12., PR 640"}
 
 # Nur Bestätigtes suchen (so liest der Preflight): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
 # Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem; der Suchtext darf dann fehlen.
@@ -150,6 +161,17 @@ Tag, Schwelle 0,7; `veraltet`, `ersetzt` und `verworfen` zählen nicht), wird ni
 Entscheid, Grund, Quelle, wer) angehängt. Der Schreibweg ist der von `append` (Rechte, `modus` geschrieben oder
 vorgeschlagen, Protokoll mit `agent log`, `agent undo`), aber ohne `--ticket` und ohne Schreibzähler: Das ist keine
 Ticket-Schreibung.
+
+**owner und review_by (`agent set`, `agent create --owner --review-by`):** Jedes Learning nennt, wer es verantwortet
+(`owner`: nicht leerer, einzeiliger Text, z. B. eine Rolle) und bis wann es geprüft wird (`review_by`, `YYYY-MM-DD`).
+`review_by` ersetzt `stale_after`, das als Alias weiter gilt: fehlt `review_by`, ist `stale_after` das Prüfdatum; stehen beide
+da, gewinnt `review_by`. Wer `review_by` setzt, entfernt `stale_after` aus der Map. `agent create` übernimmt `--owner` und
+`--review-by` statt des `stale_after` der Vorlage; `agent append` und `agent decide` erneuern bei einer Map mit `review_by`
+dieses Feld. Verlängern (später als das bisher wirksame Datum) geht nur mit `--beleg`; ohne wird mit Exitcode 2 abgelehnt
+und nichts geschrieben. Gleicher Schreibweg und gleiche Rechte wie `decide` (Vorschlag oder direkt, `agent log`,
+`agent undo`), ohne `--ticket`. Prüfen: `bloommd-wiki workspace lint <ordner> --team-bereich <unterordner>` meldet im
+Team-Bereich fehlenden oder ungültigen `owner`/`review_by` als Fehler (Exit 1), sonst als Hinweis; MCP: `bloommd_stale`
+mit `withoutOwner`.
 
 **Wochenlauf (`agent review`):** Text für den Chief of Staff, nur Bereich `Learnings`, ändert nichts, eine Zeile je Learning und
 keine Inhalte. (a) alle Learnings mit Status `neu`: Pfad, Titel, Alter in Tagen (ab `created`), Beleg-Link, älteste zuerst;

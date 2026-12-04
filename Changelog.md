@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.7.0-develop.37, Marketing 0.7.0-develop.37, Sync 0.7.0-develop.37] - 2026-12-04
+- Keine Änderungen für Anwender (Ticket 526: nur Tests). / No user-facing changes (ticket 526: tests only).
+
 ## [Web-App 0.7.0-develop.36, Marketing 0.7.0-develop.36, Sync 0.7.0-develop.36] - 2026-12-04
 - Sicherheit (Ticket 628): Die Bereinigung von HTML-Vorlagen ist gegen eine bekannte Umgehung abgesichert (dompurify 3.5.1). / Security (ticket 628): HTML template sanitising is protected against a known bypass (dompurify 3.5.1).
 - Mind-Map (Ticket 526): Auf Touch-Geräten fängt die Blockiert-Marke keine Tipps mehr ab; ein Tipp auf die Stelle der Marke trifft den Haken oder den Knoten darunter. Mit der Maus zeigt sie den Tooltip weiter. Die orange Ablage-Linie „danach“ liegt beim Ziehen über einer blockierten Aufgabe über der Marke; die Aktionsleiste und die Presence-Punkte unter der Marke überlappen sie nicht mehr.

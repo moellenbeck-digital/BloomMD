@@ -44,6 +44,8 @@ bloommd-wiki mcp ./wiki
 
 `workspace lint` also checks `owner` and `review_by` of knowledge maps (`type: learning` or any of `status`, `stale_after`, `review_by`, `owner`, `verified`). With `--team-bereich <folder>` (repeatable, relative to the checked folder) a missing or invalid value there is an error, elsewhere only a hint; `stale_after` counts as an alias of `review_by`.
 
+To see which knowledge maps have no `owner`, run `bloommd-wiki agent stale --vault <folder> --ohne-owner` (as text: `agent stale <folder> --ohne-owner`; in MCP `bloommd_stale` with `withoutOwner`). `review_by` is set with `agent set <path> --review-by <YYYY-MM-DD>`: a first setting or bringing the date forward goes through directly, but **extending** it (a later date than the one in force) needs evidence (`--beleg <text>`, in MCP `source`). Without it the change is refused and nothing is written; the evidence is recorded in the change log (`agent log`).
+
 **Not yet released:** `workspace index` ships with the next version after 0.4.4. The current release `cli-v0.4.4` does not include the command yet.
 
 `workspace index` shows, per file and per heading, who links to it (a link with an anchor counts for the heading, one without for the file) and reports three findings: broken or ambiguous links, stale targets (an anchor without a heading; a target file with status `veraltet`/`ersetzt` or a past `stale_after`, naming `replaced_by` as the successor) and duplicate `bloommd:id`s. Options as for `workspace lint`: `--format text|json|github`, `--strict`, `--quiet`; errors (broken links) exit 1, with `--strict` warnings do too. `workspace lint` is unchanged.

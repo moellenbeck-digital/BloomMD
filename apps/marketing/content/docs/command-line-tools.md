@@ -44,6 +44,8 @@ bloommd-wiki mcp ./wiki
 
 `workspace lint` prüft zusätzlich `owner` und `review_by` von Wissens-Maps (`type: learning` oder mit `status`, `stale_after`, `review_by`, `owner` oder `verified`). Mit `--team-bereich <ordner>` (wiederholbar, relativ zum geprüften Ordner) ist ein fehlender oder ungültiger Wert dort ein Fehler, sonst nur ein Hinweis; `stale_after` gilt als Alias für `review_by`.
 
+Welche Wissens-Maps keinen `owner` haben, zeigt `bloommd-wiki agent stale --vault <ordner> --ohne-owner` (als Text: `agent stale <ordner> --ohne-owner`; im MCP `bloommd_stale` mit `withoutOwner`). Gesetzt wird `review_by` mit `agent set <pfad> --review-by <YYYY-MM-DD>`: Das Vorziehen und das erste Setzen gehen direkt, ein **Verlängern** (späteres Datum als das bisher gültige) nur mit Beleg (`--beleg <text>`, im MCP `source`). Ohne Beleg wird es abgelehnt und nichts geschrieben; der Beleg steht im Änderungsprotokoll (`agent log`).
+
 **Noch nicht veröffentlicht:** `workspace index` ist erst in der nächsten Version nach 0.4.4 enthalten. Das aktuelle Release `cli-v0.4.4` kennt den Befehl noch nicht.
 
 `workspace index` zeigt je Datei und je Überschrift, wer darauf verweist (ein Link mit Anker zählt für die Überschrift, einer ohne Anker für die Datei), und meldet drei Befunde: defekte oder mehrdeutige Links, veraltete Ziele (Anker ohne Überschrift; Zieldatei mit Status `veraltet`/`ersetzt` oder abgelaufenem `stale_after`, mit `replaced_by` als Nachfolger) und doppelte `bloommd:id`. Optionen wie bei `workspace lint`: `--format text|json|github`, `--strict`, `--quiet`; Fehler (defekte Links) ergeben Exit-Code 1, mit `--strict` auch Warnungen. `workspace lint` bleibt unverändert.

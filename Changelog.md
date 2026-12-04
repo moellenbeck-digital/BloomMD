@@ -1,6 +1,12 @@
 # Changelog
 
 ## In Entwicklung
+- Mind-Map (Ticket 526): Auf Touch-Geräten fängt die Blockiert-Marke keine Tipps mehr ab; ein Tipp auf die Stelle der Marke trifft den Haken oder den Knoten darunter. Mit der Maus zeigt sie den Tooltip weiter. Die orange Ablage-Linie „danach“ liegt beim Ziehen über einer blockierten Aufgabe über der Marke; die Aktionsleiste und die Presence-Punkte unter der Marke überlappen sie nicht mehr.
+- Mind map (ticket 526): On touch devices the blocked marker no longer catches taps; a tap on the marker's spot hits the checkbox or the node underneath. With the mouse it still shows the tooltip. The orange "after" drop line lies over the marker when dragging over a blocked task; the action toolbar and presence dots below the marker no longer overlap it.
+- Wiki-CLI (Ticket 526): `agent tasks` weist auch unbekannte Schalter mit einem Strich ab (z. B. `-status`) und nennt die gültigen Schalter, statt still die ungefilterte Liste zu liefern.
+- Wiki CLI (ticket 526): `agent tasks` also rejects unknown one-dash switches (e.g. `-status`) and names the valid switches, instead of silently returning the unfiltered list.
+- Obsidian-Mirror (Ticket 526): Der Mirror schreibt Knoten-Metadaten mit U+2028/U+2029 wie der Core escaped; Core- und Mirror-Parser lesen sie wieder ein. Kein neues Mirror-Release.
+- Obsidian mirror (ticket 526): The mirror writes node metadata containing U+2028/U+2029 escaped like the core does; the core and mirror parsers read it back. No new mirror release.
 
 ## [Web-App 0.7.0-develop.35, Marketing 0.7.0-develop.35, Sync 0.7.0-develop.35] - 2026-12-03
 - Mind-Map (Ticket 524): Aufgaben mit Frist und langem Namen der verantwortlichen Person überlappen ihre Geschwisterknoten nicht mehr. Die Zeile mit Frist und Person bleibt einzeilig: Der Name wird mit „…“ gekürzt, die Frist bleibt vollständig lesbar, und der volle Name steht weiter im Tooltip.

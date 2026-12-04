@@ -244,6 +244,21 @@ describe("bloommd-wiki agent tasks", () => {
     expect((JSON.parse(out) as { tasks: Array<{ title: string }> }).tasks.map((task) => task.title)).toEqual(["Newsletter"]);
   });
 
+  test("a switch with one dash is a usage error that names the valid switches; a value starting with a dash is not a switch", async () => {
+    const { root } = await vault();
+    for (const bad of ["-status", "-owner", "-s"]) {
+      await expect(runAgentCli(["tasks", root, bad, "done"], "test")).rejects.toThrow(AgentUsageError);
+      await expect(runAgentCli(["tasks", root, bad, "done"], "test")).rejects.toThrow(`Unbekannter Schalter "${bad}"`);
+    }
+    await expect(runAgentCli(["tasks", root, "-status", "done"], "test")).rejects.toThrow("--status");
+    const filtered = await cli(["tasks", root, "--status", "in_progress"]);
+    expect(filtered.code).toBe(0);
+    expect((JSON.parse(filtered.out) as { tasks: Array<{ title: string }> }).tasks.map((task) => task.title)).toEqual(["Newsletter"]);
+    // `--owner -Max` carries a value, it is not an unknown switch.
+    const owner = await cli(["tasks", root, "--owner", "-Max"]);
+    expect(owner.code).toBe(0);
+  });
+
   test("the command is part of AGENT_USAGE", () => {
     expect(AGENT_USAGE).toContain("agent tasks");
     expect(AGENT_USAGE).toContain("--faellig-bis");

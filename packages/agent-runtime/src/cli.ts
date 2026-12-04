@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { AGENT_USAGE, AgentUsageError, runAgentCommand } from "./index";
 
-const VERSION = "0.4.4";
+const VERSION = "0.4.5";
 
 async function main(argv: string[]): Promise<number> {
   if (argv.includes("--version")) {

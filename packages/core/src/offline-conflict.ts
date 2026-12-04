@@ -13,7 +13,11 @@ import type { MindMapDocument, MindMapNode, MindMapNodeMetadata } from "./types"
  * - Within the node the state that reached the server last wins. The other state stays as a sibling
  *   node "Konflikt: …" that names the device and the time. Nothing is dropped silently.
  * - `updatedAt` travels with the text: whoever's title and content a node takes over, it gets that
- *   version's value or none, so it never looks fresher than it is (#518).
+ *   version's value or none, so it never looks fresher than it is (#518). It is the day of the last
+ *   agent change to the node, not of the last change: an offline edit by a person brings no new
+ *   value, so the node keeps the one that belongs to the text it shows.
+ * - A client without a base (`base: null`) has nothing to tell which side changed. Every node whose
+ *   title or content differs between client and room is a conflict then (#528); it is never mixed.
  * - Metadata (status, due date, assignee …, not `updatedAt`) follows the side that changed it against the base;
  *   if both did, the CRDT merge decides as before (#551).
  * - Changes that do not overlap are merged by the CRDT without any notice.
@@ -256,6 +260,15 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
   /** Nodes whose metadata the room changed against the base; if both sides did, the behavior stays as it was. */
   const roomMetadataChanged = new Set<string>();
   const conflicts: NodeConflict[] = [];
+  if (!baseDocument) {
+    // Without a base nobody can say which side changed a node, so a differing node is a conflict
+    // (the client's text stays, the room's becomes the copy), like any text conflict (#528).
+    for (const [id, local] of localDocument.nodes) {
+      const current = serverDocument.nodes.get(id);
+      if (!current || (current.title === local.title && current.content === local.content)) continue;
+      conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
+    }
+  }
   if (baseDocument) {
     for (const id of localDocument.nodes.keys()) if (!baseDocument.nodes.has(id)) localChanged.add(id);
     for (const [id, base] of baseDocument.nodes) {
@@ -332,6 +345,8 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           if (current.title !== edit.title) yRenameNode(server, id, edit.title);
           yUpdateContentDiff(server, id, current.content, edit.content);
           // The client's text replaced another one: the merged value may describe the replaced text.
+          // Not "the last change": `updatedAt` is the last agent change to the node, so a person's
+          // offline edit takes over the value of the client's text (or none), never today's date.
           if (previous && (previous.title !== edit.title || previous.content !== edit.content)) ySetUpdatedAt(server, id, edit.updatedAt);
         }, origin);
       }

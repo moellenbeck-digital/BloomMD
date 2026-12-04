@@ -18,6 +18,7 @@ import {
   type AgentDocuments,
   type AgentStateFiles,
 } from "./agent-ledger";
+import { localIsoDay } from "./knowledge";
 
 /** In-memory state folder and notes, the way the Obsidian plugin's vault adapter behaves. */
 function memoryTarget() {
@@ -45,6 +46,9 @@ function memoryTarget() {
 
 const MAP = "# Physik <!-- bloommd:id=root -->\n\n## Wärme <!-- bloommd:id=w -->\n\nArbeit.\n";
 const NEXT = "# Physik <!-- bloommd:id=root -->\n\n## Wärme <!-- bloommd:id=w -->\n\nArbeit und Energie.\n\n## Optik <!-- bloommd:id=o -->\n";
+/** What is written on approval: the proposal brought no `updatedAt`, so the changed and new nodes get the day of the approval (#528). */
+const stampOfToday = `<!-- bloommd:meta={"kind":"topic","updatedAt":"${localIsoDay()}"} -->`;
+const APPROVED_NEXT = `# Physik <!-- bloommd:id=root -->\n\n## Wärme <!-- bloommd:id=w --> ${stampOfToday}\n\nArbeit und Energie.\n\n## Optik <!-- bloommd:id=o --> ${stampOfToday}\n`;
 
 describe("rights", () => {
   test("without or with a broken agent.json the agent only proposes; areas fold case, strictest wins", () => {
@@ -121,10 +125,10 @@ describe("proposals", () => {
     const [proposal] = await owner.proposals();
     expect(proposal).toEqual(expect.objectContaining({ id, agent: "OpenClaw", reason: "Unterricht" }));
     const result = await owner.applyProposal(proposal!, "Max", target.documents);
-    expect(target.notes.get("Schule/Physik.md")).toBe(NEXT);
+    expect(target.notes.get("Schule/Physik.md")).toBe(APPROVED_NEXT);
     expect(await owner.proposals()).toEqual([]);
     const [entry] = await owner.history();
-    expect(entry).toEqual(expect.objectContaining({ changeId: result.changeId, origin: "approved", tool: "bloommd_update_map (approved by Max)", before: MAP, afterVersion: knowledgeVersion(NEXT) }));
+    expect(entry).toEqual(expect.objectContaining({ changeId: result.changeId, origin: "approved", tool: "bloommd_update_map (approved by Max)", before: MAP, afterVersion: knowledgeVersion(APPROVED_NEXT) }));
     expect((await owner.changes()).map((line) => [line.event, line.reviewer ?? null])).toEqual([["approved", "Max"], ["proposed", null]]);
   });
 
@@ -140,7 +144,7 @@ describe("proposals", () => {
     expect((conflict as AgentProposalConflictError).current?.markdown).toContain("Edited by hand.");
     expect(target.notes.get("Schule/Physik.md")).toContain("Edited by hand.");
     await owner.applyProposal(proposal!, "Max", target.documents, { overwrite: true });
-    expect(target.notes.get("Schule/Physik.md")).toBe(NEXT);
+    expect(target.notes.get("Schule/Physik.md")).toBe(APPROVED_NEXT);
     expect((await owner.history())[0]?.before).toContain("Edited by hand.");
   });
 

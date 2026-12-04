@@ -6,6 +6,7 @@
  * Storage-free on purpose: the wiki CLI (Node fs) and the Obsidian plugin (vault adapter, also on
  * iPad) use this same code, so approving, rejecting and undoing follow one set of rules.
  */
+import { approvedProposalMarkdown } from "./knowledge-stamp";
 import { flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
 
 /** What an agent may do in an area: read only, write proposals for review, or write directly. */
@@ -369,11 +370,15 @@ export class AgentLedger {
    * Refused when the document changed since the proposal, unless the person saw the current state
    * and decided to apply it anyway (`overwrite`); the history keeps what it replaced.
    */
+  /**
+   * The text that is written is the proposal's, except that nodes it changes without bringing an
+   * `updatedAt` get the day of the approval (`approvedProposalMarkdown`).
+   */
   async applyProposal(proposal: AgentProposal, reviewer: string, store: AgentDocuments, options: { overwrite?: boolean } = {}) {
     const current = await store.read(proposal.path);
     const changed = (proposal.baseVersion === null) !== (current === null) || (current !== null && current.version !== proposal.baseVersion);
     if (changed && !options.overwrite) throw new AgentProposalConflictError(proposal, current);
-    const written = await store.write(proposal.path, proposal.markdown, changed ? current?.version ?? null : proposal.baseVersion);
+    const written = await store.write(proposal.path, approvedProposalMarkdown(proposal, current?.markdown ?? null), changed ? current?.version ?? null : proposal.baseVersion);
     const changeId = await this.remember({ origin: "approved", tool: `${proposal.tool} (approved by ${reviewer})`, path: proposal.path, before: current?.markdown ?? null, afterVersion: written.version, reason: proposal.reason, source: proposal.source });
     await this.files.remove(`proposals/${proposal.id}.json`);
     await this.log({ event: "approved", path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });

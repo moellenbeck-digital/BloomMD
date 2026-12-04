@@ -188,7 +188,10 @@ Servers).
   `bloommd_update_node`, `bloommd_answer_request`, `bloommd_ingest`, die Learning-Befehle, `agent update-node`
   und die Knoten-Routen des Servers. Ein neues Kind ändert den Elternknoten nicht. Ein Aufruf ohne echte
   Änderung lässt die Datei bytegleich.
-- Bei einem Vorschlag ist es der Tag des Vorschlags, auch wenn die Freigabe später kommt.
+- Bei einem **Agenten-Vorschlag** ist es der Tag des Vorschlags, auch wenn die Freigabe später kommt: Der
+  Vorschlag bringt den Wert mit, und die Freigabe überschreibt ihn nicht. Bei einem **App-Vorschlag** (ein
+  Vorschlag ohne diesen Wert) zählt der Tag der Freigabe: Bei der Freigabe bekommt jeder Knoten, dessen Text
+  oder Metadaten der Vorschlag ändert, den Tag der Freigabe.
   `bloommd_undo` stellt den alten Stand samt altem Wert wieder her. Reine Frontmatter-Änderungen (etwa
   `verified`) setzen nichts.
 - Beim Setzen kommt nur `updatedAt` im Metadatum-Kommentar der Überschrift dazu; alles andere darin bleibt,

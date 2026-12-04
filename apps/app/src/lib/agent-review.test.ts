@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { localIsoDay } from "@bloommd/core/knowledge";
 import type { AgentTokenProposalRecord } from "./db";
 
 const USER = "11111111-1111-4111-8111-111111111111";
@@ -43,6 +44,8 @@ const review = await import("./agent-review");
 
 const MAP = "# Plan <!-- bloommd:id=root01 -->\n\n## Ziel <!-- bloommd:id=ziel01 -->\n";
 const NEXT = `${MAP}\n## Neu <!-- bloommd:id=neu001 -->\n`;
+const stampOf = (day: string) => `<!-- bloommd:meta={"kind":"topic","updatedAt":"${day}"} -->`;
+const TODAY = localIsoDay();
 const context = (): Promise<import("./agent-review").OwnerContext> => review.agentOwnerContext(new Request("https://app.bloommd.test/api/workspaces/x/agent-rights", { method: "POST", headers: { Origin: "https://app.bloommd.test" } }), WORKSPACE, { write: true });
 
 function makeProposal(extra: Partial<AgentTokenProposalRecord> = {}): AgentTokenProposalRecord {
@@ -91,15 +94,41 @@ describe("approving and rejecting proposals", () => {
   test("approving writes through the sync server as the owner and logs the reviewer with the old state", async () => {
     const result = await review.approveAgentTokenProposal(await context(), "p-1");
     expect(result).toEqual({ applied: "p-1", changeId: "c-approved", path: "Arbeit – Plan.md", reviewer: "Olivia Owner" });
-    expect(syncCalls).toEqual([{ kind: "write", documentId: "doc-1", input: { filename: "Arbeit – Plan.md", markdown: NEXT, workspaceId: WORKSPACE, userId: USER, expectedVersion: 4 } }]);
+    expect(syncCalls).toEqual([{ kind: "write", documentId: "doc-1", input: { filename: "Arbeit – Plan.md", markdown: `${MAP}\n## Neu <!-- bloommd:id=neu001 --> ${stampOf(TODAY)}\n`, workspaceId: WORKSPACE, userId: USER, expectedVersion: 4 } }]);
     expect(finished).toMatchObject([{ action: "approved", reviewerName: "Olivia Owner", applied: { beforeMarkdown: MAP, createdMap: false, afterVersion: 9 } }]);
+  });
+
+  describe("updatedAt of the nodes a proposal changes (#528)", () => {
+    const written = () => (syncCalls[0]!.input as { markdown: string }).markdown;
+
+    test("an app proposal without a stamp shows the day of the approval on the changed node", async () => {
+      proposal = makeProposal({ proposedMarkdown: MAP.replace("## Ziel <!-- bloommd:id=ziel01 -->", "## Ziel neu <!-- bloommd:id=ziel01 -->") });
+      await review.approveAgentTokenProposal(await context(), "p-1");
+      expect(written()).toContain(`## Ziel neu <!-- bloommd:id=ziel01 --> ${stampOf(TODAY)}`);
+      expect(written()).toContain("# Plan <!-- bloommd:id=root01 -->\n");
+    });
+
+    test("an agent proposal that already carries a stamp keeps the day of the proposal", async () => {
+      const stamped = `${MAP.replace("## Ziel <!-- bloommd:id=ziel01 -->", "## Ziel neu <!-- bloommd:id=ziel01 -->").trimEnd()} ${stampOf("2026-10-27")}\n`;
+      proposal = makeProposal({ proposedMarkdown: stamped });
+      await review.approveAgentTokenProposal(await context(), "p-1");
+      expect(written()).toBe(stamped);
+    });
+
+    test("an undo proposal restores the old state as it was", async () => {
+      const old = `${MAP.trimEnd()} ${stampOf("2026-09-01")}\n`;
+      current = { id: "doc-1", filename: "Arbeit – Plan.md", markdown: NEXT, version: 4 };
+      proposal = makeProposal({ tool: "bloommd_undo", proposedMarkdown: old.replace("## Ziel <!-- bloommd:id=ziel01 -->", "## Ziel alt <!-- bloommd:id=ziel01 -->") });
+      await review.approveAgentTokenProposal(await context(), "p-1");
+      expect(written()).toBe(proposal.proposedMarkdown);
+    });
   });
 
   test("a proposal for a new map creates it", async () => {
     proposal = makeProposal({ baseVersion: null, filename: "Arbeit – Neu.md" });
     current = null;
     await review.approveAgentTokenProposal(await context(), "p-1");
-    expect(syncCalls).toMatchObject([{ kind: "create", input: { filename: "Arbeit – Neu.md", markdown: NEXT } }]);
+    expect(syncCalls).toMatchObject([{ kind: "create", input: { filename: "Arbeit – Neu.md", markdown: expect.stringContaining(`## Neu <!-- bloommd:id=neu001 --> ${stampOf(TODAY)}`) } }]);
     expect(finished).toMatchObject([{ applied: { beforeMarkdown: null, createdMap: true } }]);
   });
 

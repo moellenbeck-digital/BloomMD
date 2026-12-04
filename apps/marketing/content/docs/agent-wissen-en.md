@@ -184,7 +184,10 @@ calendar day (`YYYY-MM-DD`, the local day of the writing machine or server) in t
   `bloommd_answer_request`, `bloommd_ingest`, the learning commands, `agent update-node` and the node routes
   of the server. A new child does not change its parent. A call without a real change leaves the file byte
   for byte as it is.
-- For a proposal it is the day of the proposal, even if the approval comes later. `bloommd_undo` restores the
+- For an **agent proposal** it is the day of the proposal, even if the approval comes later: the proposal brings
+  the value along and the approval does not overwrite it. For an **app proposal** (a proposal without that
+  value) the day of the approval counts: on approval every node whose text or metadata the proposal changes
+  gets the day of the approval. `bloommd_undo` restores the
   old state including the old value. Changes to the frontmatter only (such as `verified`) set nothing.
 - Setting it only adds `updatedAt` to the heading's metadata comment; everything else in there stays, also
   fields this version does not read. A comment that is not valid JSON stays untouched and the node gets no

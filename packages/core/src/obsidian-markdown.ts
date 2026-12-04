@@ -356,12 +356,20 @@ function requireHeading(markdown: string, id: string): MarkdownHeadingNode {
   return node;
 }
 
+/**
+ * The `bloommd:meta` comment of a heading line. The JSON runs to the last `}` before the closing `-->`
+ * (the same rule as the heading parser's), so a raw `-->` inside a value does not end the comment.
+ * A comment that is not JSON ends at the first `-->`, as before.
+ */
+const META_COMMENT_SOURCE = String.raw`<!--\s*bloommd:meta=(?:\{.*\}\s*-->|[\s\S]*?-->)`;
+const ID_COMMENT_SOURCE = String.raw`<!--\s*bloommd:id=[\s\S]*?-->`;
+
 function persistedMetadataSuffix(line: string): string {
-  return [...line.matchAll(/<!--\s*bloommd:(?:id|meta)=[\s\S]*?-->/gi)].map((match) => match[0]).join(" ");
+  return [...line.matchAll(new RegExp(`${ID_COMMENT_SOURCE}|${META_COMMENT_SOURCE}`, "gi"))].map((match) => match[0]).join(" ");
 }
 
 function persistedTypeMetadataSuffix(line: string): string {
-  return [...line.matchAll(/<!--\s*bloommd:meta=[\s\S]*?-->/gi)].map((match) => match[0]).join(" ");
+  return [...line.matchAll(new RegExp(META_COMMENT_SOURCE, "gi"))].map((match) => match[0]).join(" ");
 }
 
 function serializeNodeMetadata(metadata: MarkdownNodeMetadata): string {
@@ -398,14 +406,14 @@ export function updateHeadingContent(markdown: string, id: string, content: stri
 
 export function updateHeadingMetadata(markdown: string, id: string, metadata: MarkdownNodeMetadata | undefined): string {
   const node = requireHeading(markdown, id);
-  // A plain topic needs no comment; a topic that links a note or other nodes keeps its metadata,
-  // and of any other topic only `updatedAt` stays.
-  if (metadata?.kind === "topic" && !metadata.note && !metadata.relations?.length) {
+  // A plain topic needs no comment; a topic that links a note or other nodes, or that names a
+  // source (`citation`), keeps its metadata, and of any other topic only `updatedAt` stays.
+  if (metadata?.kind === "topic" && !metadata.note && !metadata.citation && !metadata.relations?.length) {
     metadata = metadata.updatedAt ? { kind: "topic", updatedAt: metadata.updatedAt } : undefined;
   }
   const { lines, eol } = splitMarkdown(markdown);
   const source = lines[node.startLine] ?? "";
-  const withoutMetadata = source.replace(/\s*<!--\s*bloommd:meta=[\s\S]*?-->/gi, "").trimEnd();
+  const withoutMetadata = source.replace(new RegExp(`\\s*${META_COMMENT_SOURCE}`, "gi"), "").trimEnd();
   const suffix = metadata ? ` ${serializeNodeMetadata(metadata)}` : "";
   lines[node.startLine] = `${withoutMetadata}${suffix}`;
   return lines.join(eol);

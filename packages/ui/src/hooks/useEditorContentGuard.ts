@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { isUnintendedClear, pendingEditorContent } from "../utils/node-content-guard";
-import { restoreWikiLinks } from "../utils/wiki-links-escape";
+import { restoreEditorEscapes } from "../utils/image-path-escape";
 import { useMindMapStore } from "./useMindMapStore";
 
 /** The part of the rich-text editor's imperative handle this hook needs. */
@@ -63,8 +63,8 @@ export function useEditorContentGuard(editorRef: RefObject<EditorMarkdownSource 
   const handleEditorChange = useCallback(
     (markdown: string, initialMarkdownNormalize?: boolean) => {
       if (!nodeId) return;
-      // Keep Obsidian links and handwriting embeds intact; the editor escapes `[[`.
-      const next = restoreWikiLinks(markdown);
+      // Keep Obsidian links, handwriting embeds and image paths with spaces intact; the editor escapes them.
+      const next = restoreEditorEscapes(markdown);
       const stored = useMindMapStore.getState().document?.nodes.get(nodeId)?.content ?? "";
       if (isUnintendedClear({ next, stored, fromInitialImport: initialMarkdownNormalize === true, userEdited: userEditedRef.current })) return;
       updateNodeContent(nodeId, next);

@@ -527,6 +527,7 @@ export class KnowledgeService {
    */
   async stale(options: StaleOptions = {}) {
     const cutoff = staleNodeCutoff(options);
+    if (options.days !== undefined && (!Number.isInteger(options.days) || options.days < 0 || options.days > 3650)) throw new KnowledgeInputError("days must be an integer from 0 to 3650.");
     const day = today(options.now);
     const nodeDay = localIsoDay(options.now);
     const horizon = new Date(`${day}T00:00:00Z`);

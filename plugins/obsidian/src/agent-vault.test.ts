@@ -65,6 +65,9 @@ function fakeVault() {
 
 const MAP = "# Physik <!-- bloommd:id=root -->\n";
 const NEXT = "# Physik <!-- bloommd:id=root -->\n\n## Optik <!-- bloommd:id=o -->\n";
+// A proposal brings no `updatedAt` here, so the new node gets the day of the approval (#528).
+const TODAY = new Date();
+const STAMP = `<!-- bloommd:meta={"kind":"topic","updatedAt":"${TODAY.getFullYear()}-${String(TODAY.getMonth() + 1).padStart(2, "0")}-${String(TODAY.getDate()).padStart(2, "0")}"} -->`;
 
 describe("agent state in the vault", () => {
   test("proposals from the agent are approved through the Vault API with history and log", async () => {
@@ -78,7 +81,7 @@ describe("agent state in the vault", () => {
     const documents = vaultAgentDocuments(vault.app);
     const [proposal] = await owner.proposals();
     const { changeId } = await owner.applyProposal(proposal!, "Max", documents);
-    expect(vault.files.get("Schule/Physik.md")).toBe(NEXT);
+    expect(vault.files.get("Schule/Physik.md")).toBe(NEXT.replace("## Optik <!-- bloommd:id=o -->", `## Optik <!-- bloommd:id=o --> ${STAMP}`));
     expect(await owner.proposals()).toEqual([]);
     expect((await owner.history())[0]).toEqual(expect.objectContaining({ changeId, origin: "approved", before: MAP }));
     await owner.undo(changeId, documents, { asOwner: true, areaOf: vaultArea });
@@ -106,7 +109,7 @@ describe("agent state in the vault", () => {
     const documents = vaultAgentDocuments(vault.app);
     const id = await owner.propose({ tool: "bloommd_create_map", path: "Arbeit/Q4/Budget.md", area: "Arbeit", baseVersion: null, markdown: "# Budget\n", summary: "new" });
     const { changeId } = await owner.applyProposal(await owner.proposal(id), "Max", documents);
-    expect(vault.files.get("Arbeit/Q4/Budget.md")).toBe("# Budget\n");
+    expect(vault.files.get("Arbeit/Q4/Budget.md")).toBe(`# Budget ${STAMP}\n`);
     await owner.undo(changeId, documents, { asOwner: true, areaOf: vaultArea });
     expect(vault.trashed).toEqual(["Arbeit/Q4/Budget.md"]);
   });

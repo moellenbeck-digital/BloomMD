@@ -1271,11 +1271,11 @@ describe("trust fields through the MCP tools", () => {
     expect(((await call("bloommd_search", { query: "per mcp" })) as { hits: unknown[] }).hits).toEqual([]);
     expect(((await call("bloommd_search", { query: "", tag: "coder", includeStale: true })) as { hits: Array<{ expired: boolean }> }).hits).toEqual([expect.objectContaining({ expired: true })]);
     expect(((await call("bloommd_stale", { tag: "coder" })) as { stale: Array<{ path: string; daysOverdue: number }> }).stale).toEqual([expect.objectContaining({ path: created.path })]);
-    await call("bloommd_update_map", { path: created.path, stale_after: "2099-01-01", status: "bestätigt", verified: { by: "Max", at: "2026-10-27" } });
+    await call("bloommd_update_map", { path: created.path, stale_after: "2035-01-01", status: "bestätigt", verified: { by: "Max", at: "2026-10-27" } });
     await call("bloommd_update_map", { path: created.path, status: "unbestätigt" });
     await call("bloommd_update_map", { path: created.path, status: "bestätigt" });
     expect(await call("bloommd_stale", {})).toEqual(new McpTextResult("NO_REPLY", { stale: [] }));
-    expect(((await call("bloommd_stale", { days: 100000 })) as { stale: unknown[] }).stale).toHaveLength(1);
+    expect(((await call("bloommd_stale", { days: 3650 })) as { stale: unknown[] }).stale).toHaveLength(1);
     expect(((await call("bloommd_search", { query: "per mcp" })) as { hits: unknown[] }).hits.length).toBeGreaterThan(0);
     for (const args of [{ status: "stable" }, { stale_after: "2026-02-30" }, { verified: { by: "Max" } }, { scope: "a".repeat(400) }, { replaced_by: "x.md" }, { status: "bestätigt", replaced_by: "x.md" }, {}]) {
       await expect(call("bloommd_update_map", { path: created.path, ...args })).rejects.toThrow();

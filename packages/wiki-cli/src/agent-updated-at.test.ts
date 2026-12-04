@@ -108,6 +108,31 @@ describe("updatedAt through the agent tools", () => {
     expect(await stamps("Arbeit/Release.md")).toMatchObject({ Alt: localIsoDay(), Stichtag: "2026-09-10" });
   });
 
+  describe("approving a proposal (#528)", () => {
+    const path = "Arbeit/Release.md";
+    const alt = `## Alt <!-- bloommd:id=a1 --> ${stamp("2026-08-01")}`;
+    const propose = (service: KnowledgeService, markdown: string, tool = "bloommd_update_map") =>
+      (service as unknown as { propose(input: object): Promise<string> }).propose({ tool, path, area: "Arbeit", baseVersion: KnowledgeService.version(RELEASE), markdown, summary: "Test" });
+
+    test("without a stamp (app) the changed node gets the day of the approval, the others keep theirs", async () => {
+      const { service, stamps } = await vault(undefined, "propose");
+      await service.applyProposal(await propose(service, RELEASE.replace(alt, "## Alt neu <!-- bloommd:id=a1 -->")), "Owner");
+      expect(await stamps(path)).toMatchObject({ "Alt neu": localIsoDay(), Stichtag: "2026-09-10", Frisch: "2026-10-10" });
+    });
+
+    test("with a stamp (agent) the day of the proposal stays, however late the approval comes", async () => {
+      const { service, stamps } = await vault(undefined, "propose");
+      await service.applyProposal(await propose(service, RELEASE.replace(alt, `## Alt neu <!-- bloommd:id=a1 --> ${stamp("2026-10-01")}`)), "Owner");
+      expect(await stamps(path)).toMatchObject({ "Alt neu": "2026-10-01", Stichtag: "2026-09-10" });
+    });
+
+    test("an undo proposal restores the old values", async () => {
+      const { service, stamps } = await vault(undefined, "propose");
+      await service.applyProposal(await propose(service, RELEASE.replace(alt, "## Alt zurück <!-- bloommd:id=a1 -->"), "bloommd_undo"), "Owner");
+      expect((await stamps(path))["Alt zurück"]).toBeUndefined();
+    });
+  });
+
   test("ingest stamps a new map and, with inMap, only the nodes it adds", async () => {
     const { service, stamps } = await vault();
     const material = { text: "Wortlaut", sourceRef: "Ticket 1" };
@@ -218,7 +243,15 @@ describe("bloommd_stale arguments", () => {
     const { options } = await vault();
     const answer = await options.call("bloommd_stale", { area: "Arbeit", tag: "release", scope: "coder", days: 3650, nodesOlderThanDays: 0, target: "vault" });
     expect(answer).toHaveProperty("nodes");
-    expect(await options.call("bloommd_stale", { days: 100000, target: "vault" })).toBeInstanceOf(McpTextResult);
+  });
+
+  test("days above 3650 are refused like nodesOlderThanDays, 3650 gives a result (#528)", async () => {
+    const { options, service } = await vault();
+    expect(await options.call("bloommd_stale", { days: 3650, target: "vault" })).toBeInstanceOf(McpTextResult);
+    await expect(Promise.resolve().then(() => options.call("bloommd_stale", { days: 3651, target: "vault" }))).rejects.toThrow(/days must be an integer from 0 to 3650/);
+    await expect(service.stale({ days: 3651 })).rejects.toThrow(/days must be an integer from 0 to 3650/);
+    await expect(service.stale({ days: -1 })).rejects.toThrow(/days must be an integer from 0 to 3650/);
+    await expect(service.stale({ days: 3650 })).resolves.toBeDefined();
   });
 });
 

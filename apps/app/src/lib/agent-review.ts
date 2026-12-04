@@ -1,4 +1,5 @@
 import { accessFor, outlineDiff, type OutlineChange } from "@bloommd/core/agent-ledger";
+import { approvedProposalMarkdown } from "@bloommd/core/knowledge";
 import { NextResponse } from "next/server";
 import { isAgentTokenIdentity } from "./agent-gate";
 import { getApiRequestIdentity, type ApiRequestIdentity } from "./auth";
@@ -93,10 +94,13 @@ export async function approveAgentTokenProposal(context: OwnerContext, proposalI
       changes: outlineDiff(current?.markdown ?? null, proposal.proposedMarkdown).slice(0, 60),
     });
   }
+  // A change that comes without an `updatedAt` (made in the app) shows the day of the approval; a
+  // proposal an agent stamped keeps its day, and an undo restores its old values as they were.
+  const markdown = approvedProposalMarkdown({ tool: proposal.tool, markdown: proposal.proposedMarkdown }, current?.markdown ?? null);
   // `overwrite` of a map that was removed meanwhile creates it again.
   const saved = current
-    ? await writeThroughSyncServer(current.id, { filename: current.filename, markdown: proposal.proposedMarkdown, workspaceId: context.workspace.id, userId: context.userId, expectedVersion: current.version })
-    : await createThroughSyncServer({ filename: proposal.filename, markdown: proposal.proposedMarkdown, workspaceId: context.workspace.id, userId: context.userId });
+    ? await writeThroughSyncServer(current.id, { filename: current.filename, markdown, workspaceId: context.workspace.id, userId: context.userId, expectedVersion: current.version })
+    : await createThroughSyncServer({ filename: proposal.filename, markdown, workspaceId: context.workspace.id, userId: context.userId });
   const changeId = await finishAgentTokenProposal({
     userId: context.userId,
     workspaceId: context.workspace.id,

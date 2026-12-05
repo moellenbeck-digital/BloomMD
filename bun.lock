@@ -30,7 +30,7 @@
     },
     "apps/app": {
       "name": "@bloommd/web-app",
-      "version": "0.7.0-develop.34",
+      "version": "0.7.0-develop.41",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -83,7 +83,7 @@
     },
     "apps/marketing": {
       "name": "@bloommd/marketing",
-      "version": "0.7.0-develop.34",
+      "version": "0.7.0-develop.41",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -473,7 +473,7 @@
     },
     "packages/sync": {
       "name": "@bloommd/sync",
-      "version": "0.7.0-develop.34",
+      "version": "0.7.0-develop.41",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "hono": "^4.13.12",
@@ -523,7 +523,7 @@
     },
     "packages/wiki-cli": {
       "name": "@bloommd/wiki-cli",
-      "version": "0.7.0-develop.34",
+      "version": "0.7.0-develop.39",
       "bin": {
         "bloommd-wiki": "./src/cli.ts",
       },
@@ -585,7 +585,7 @@
     "happy-dom": "21.0.4",
     "import-in-the-middle": "3.3.3",
     "ip-address": "10.7.4",
-    "minimatch": "11.0.8",
+    "minimatch": "11.0.10",
     "moment": "2.31.0",
     "nanoid": "3.3.18",
     "postcss": "8.5.23",
@@ -2331,7 +2331,7 @@
 
     "mime-db": ["mime-db@1.54.0", "", {}, "sha512-aU5EJuIN2WDemCcAp2vFBfp/m4EAhWJnUNSSw0ixs7/kXbd6Pg64EmwJkNdFhB8aWt1sH2CTXrLxo/iAGV3oPQ=="],
 
-    "minimatch": ["minimatch@11.0.8", "", { "dependencies": { "@isaacs/nonrecursive-glob-match": "^1.1.0", "brace-expansion": "^5.0.12" } }, "sha512-nFQuYSTVrGvysVBps5Ih+0BdnYFN/Cj3C816r6+p7yK+FHrVLGE4O4N9AFwykrlNlvM2HYt+Rad1Uiro6h88Ig=="],
+    "minimatch": ["minimatch@11.0.10", "", { "dependencies": { "@isaacs/nonrecursive-glob-match": "^1.1.0", "brace-expansion": "^5.0.12" } }, "sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw=="],
 
     "minimist": ["minimist@1.2.8", "", {}, "sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA=="],
 

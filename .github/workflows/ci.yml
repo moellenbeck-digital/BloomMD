@@ -265,7 +265,9 @@ jobs:
           echo "::notice title=bun --version in images::plugin-build=$(docker run --rm --entrypoint bun bloommd-openclaw-plugin-build:ci --version) app-deps=$(docker run --rm --entrypoint bun bloommd-app-deps:ci --version) runner=$(bun --version)"
 
   full-e2e:
-    runs-on: ubuntu-latest
+    # Pinned: playwright install-deps asks for fonts-freefont-ttf, which has no candidate on ubuntu-26.04 (the
+    # current ubuntu-latest). Move to ubuntu-latest again once the Playwright version in bun.lock supports it.
+    runs-on: ubuntu-24.04
     # Full E2E is an independent final gate. Running it beside verify keeps main's wall time
     # bounded by the slower gate.
     needs: changes

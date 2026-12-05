@@ -104,7 +104,7 @@ The server offers 19 tools `bloommd_*`. Reading (no changes):
 | `bloommd_changes` | the agent's change log, with `since` from a point in time |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | tasks, decisions, expiring maps, templates, requests |
 
-Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`, `bloommd_update_map`,
+Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`, `bloommd_team_init` (create a team area), `bloommd_update_map`,
 `bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo` and `bloommd_share_link`.
 
 ### Single node, backlinks, changes since

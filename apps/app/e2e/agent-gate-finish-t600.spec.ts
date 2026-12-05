@@ -10,6 +10,7 @@
  *  K5 Ohne Startvermerk für diese Aufgabe (auch mit einer anderen Task-ID): Exitcode 1 und der Befund `kein_startvermerk`.
  *  K6 Wird dem Agenten nach der Änderung das Recht im Bereich entzogen (`read`/`kein`): Exitcode 1 und der Befund `kein_recht`.
  *  K7 `agent log` zeigt für die Aufgabe den Start- und den Abschlussvermerk mit Ergebnis.
+ *  K9 Die Befehlsübersicht nennt `agent gate finish` mit Parametern; `bloommd_gate_finish` hat dieselben Parameter und urteilt wie die CLI.
  *
  * Zusätzlich: Z1 Das MCP-Werkzeug `bloommd_gate_finish` urteilt wie die CLI; Z2 Bedienfehler sind Fehler mit Exitcode ≠ 0.
  *
@@ -260,6 +261,48 @@ test.describe("agent gate finish", () => {
         expect(run.stderr).not.toBe("");
       }
       expect(log(v).changes.some((entry) => entry.event === "gate_finish")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("@t600 K9 Befehlsübersicht nennt agent gate finish mit Parametern; das MCP-Werkzeug hat dieselben Parameter und dasselbe Ergebnis wie die CLI", () => {
+    // Befehlsübersicht (`--help` und `agent --help`).
+    for (const args of [["--help"], ["agent", "--help"]]) {
+      const help = ok(cli(args)).stdout;
+      expect(help, `bloommd-wiki ${args.join(" ")}`).toMatch(/agent gate finish <ziel> --task <id> \[--nichts-neues "<grund>"\]/);
+      expect(help).toContain("bloommd_gate_finish");
+    }
+
+    const { dir, v, key } = setup();
+    try {
+      // MCP-Werkzeugliste: bloommd_gate_finish mit den Parametern task (Pflicht) und nothingNew.
+      const env: NodeJS.ProcessEnv = { ...process.env, BLOOMMD_AGENT_KEY: key };
+      const lines = [
+        { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t600", version: "1" } } },
+        { jsonrpc: "2.0", method: "notifications/initialized" },
+        { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
+      ].map((line) => JSON.stringify(line)).join("\n");
+      const listed = spawnSync("bun", [WIKI_CLI, "agent", "mcp", "--vault", v, "--name", "egal"], { encoding: "utf8", input: `${lines}\n`, timeout: 30_000, env });
+      const answer = listed.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { id?: number; result?: { tools: Array<{ name: string; inputSchema: { properties: Record<string, unknown>; required?: string[] } }> } }).find((m) => m.id === 2);
+      expect(answer, listed.stdout + listed.stderr).toBeDefined();
+      const tool = answer!.result!.tools.find((t) => t.name === "bloommd_gate_finish");
+      expect(tool, "bloommd_gate_finish in tools/list").toBeDefined();
+      expect(Object.keys(tool!.inputSchema.properties)).toEqual(expect.arrayContaining(["task", "nothingNew"]));
+      expect(tool!.inputSchema.required).toContain("task");
+
+      // Gleiche Lage, gleiches Urteil: rot ohne Wissen, grün mit Grund.
+      start(v, key, "T9");
+      const cliRed = result(finish(v, key, "T9"));
+      const mcpRed = JSON.parse(mcp(v, key, "bloommd_gate_finish", { task: "T9" }).text) as Finish;
+      expect(mcpRed.ok).toBe(cliRed.ok);
+      expect(mcpRed.ok).toBe(false);
+      expect(mcpRed.findings).toEqual(cliRed.findings);
+      expect(mcpRed.maps).toEqual(cliRed.maps);
+      const cliGreen = result(finish(v, key, "T9", "--nichts-neues", "Parität"));
+      const mcpGreen = JSON.parse(mcp(v, key, "bloommd_gate_finish", { task: "T9", nothingNew: "Parität" }).text) as Finish;
+      expect(mcpGreen.ok).toBe(true);
+      expect({ ok: mcpGreen.ok, findings: mcpGreen.findings, maps: mcpGreen.maps, nothingNew: mcpGreen.nothingNew }).toEqual({ ok: cliGreen.ok, findings: cliGreen.findings, maps: cliGreen.maps, nothingNew: cliGreen.nothingNew });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

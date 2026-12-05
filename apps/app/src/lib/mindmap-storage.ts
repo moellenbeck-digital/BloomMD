@@ -8,7 +8,7 @@ import { normalizeMarkdownFilename, normalizeMarkdownPath, resolveMarkdownPath }
 import type { MindMapDocument, MindMapListEntry } from "@bloommd/core/types";
 import type { NoteRevision } from "@bloommd/core/note-history";
 import { getApiRequestIdentity, type ApiRequestIdentity } from "./auth";
-import { isAgentTokenIdentity } from "./agent-gate";
+import { isAgentTokenIdentity, withAgentReadLimit } from "./agent-gate";
 import { isE2EAuthBypassEnabled } from "./e2e-mode";
 import { RequestSecurityError } from "./request-security";
 import { workspaceForIdentity } from "./token-workspace";
@@ -113,11 +113,11 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
   };
 }
 
-async function createDatabaseStorage(userId: string, workspaceId?: string | null): Promise<MindmapStorage> {
+async function createDatabaseStorage(userId: string, workspaceId: string | null | undefined, identity: ApiRequestIdentity): Promise<MindmapStorage> {
   const initial = await listCloudDocuments(userId, workspaceId);
   const workspace = initial.workspace;
 
-  return {
+  const storage: MindmapStorage = {
     mode: "database",
     workspace,
     async list() {
@@ -167,6 +167,8 @@ async function createDatabaseStorage(userId: string, workspaceId?: string | null
       throw new Error("CLOUD_MUTATION_REQUIRES_SYNC_SERVER");
     },
   };
+  // An agent token with `kein` for an area does not see its maps at all (#598); everyone else is not limited.
+  return withAgentReadLimit(storage, identity, workspace.id);
 }
 
 export async function getMindmapStorage(request: Request, resolvedIdentity?: ApiRequestIdentity): Promise<MindmapStorage> {
@@ -177,7 +179,7 @@ export async function getMindmapStorage(request: Request, resolvedIdentity?: Api
   const cloudDisabled = process.env.BLOOMMD_STORAGE_MODE === "filesystem";
 
   if (!cloudDisabled && isDatabaseConfigured() && normalizeUuid(userId)) {
-    return createDatabaseStorage(userId!, workspaceId);
+    return createDatabaseStorage(userId!, workspaceId, identity);
   }
 
   // Agent tokens have rights only in a cloud workspace. Outside the cloud database there is nothing

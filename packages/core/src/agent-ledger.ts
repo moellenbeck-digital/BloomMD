@@ -14,17 +14,20 @@ export type AgentAccess = "read" | "propose" | "write";
 export type AgentTarget = "vault" | "cloud";
 
 /**
- * A vault knows one more state than the cloud: `kein` = no access at all, not even to the existence,
- * the titles or the metadata of an area (ticket #597). The cloud keeps `AgentAccess` until the server
- * enforces a read limit (#598).
+ * Vault and cloud know one more state than the local `agent.json`: `kein` = no access at all, not even
+ * to the existence, the titles or the metadata of an area (tickets #597 for the vault, #598 for the cloud).
  */
 export type VaultAccess = AgentAccess | "kein";
+/** The right of a cloud agent token in an area: the same states as in a vault. */
+export type CloudAccess = VaultAccess;
 
 export interface VaultAccessConfig {
   /** Access in areas without their own rule. */
   access: VaultAccess;
   areas?: Record<string, VaultAccess>;
 }
+
+export type CloudAccessConfig = VaultAccessConfig;
 
 export interface AgentAccessConfig {
   /** Access in areas without their own rule. */
@@ -112,6 +115,7 @@ export interface AgentDocuments {
 export const AGENT_HISTORY_LIMIT = 300;
 export const AGENT_ACCESS: readonly AgentAccess[] = ["read", "propose", "write"];
 export const VAULT_ACCESS: readonly VaultAccess[] = ["kein", "read", "propose", "write"];
+export const CLOUD_ACCESS: readonly CloudAccess[] = VAULT_ACCESS;
 
 /** Content hash used as document version for optimistic writes (FNV-1a, two 32-bit halves). */
 export function knowledgeVersion(markdown: string): string {
@@ -235,15 +239,15 @@ export function accessFor<A extends string = AgentAccess>(config: { access: A; a
 /**
  * Rights from an API or CLI request: strict, unlike `parseAccessConfig` (which reads a file and
  * falls back to "propose"). Area names are stored trimmed and joined by "/"; two spellings of one
- * area keep the strictest right.
+ * area keep the strictest right. `kein` is allowed as the default and per area (cloud and vault).
  */
-export function strictAccessConfig(input: unknown, maxAreas = 100): AgentAccessConfig {
-  return strictConfig(input, maxAreas, AGENT_ACCESS, "read, propose or write") as AgentAccessConfig;
+export function strictAccessConfig(input: unknown, maxAreas = 100): CloudAccessConfig {
+  return strictConfig(input, maxAreas, CLOUD_ACCESS, "kein, read, propose or write") as CloudAccessConfig;
 }
 
-/** Like `strictAccessConfig` for a vault: `kein` is allowed as the default and per area. */
+/** The same rule for a vault. */
 export function strictVaultAccessConfig(input: unknown, maxAreas = 100): VaultAccessConfig {
-  return strictConfig(input, maxAreas, VAULT_ACCESS, "kein, read, propose or write") as VaultAccessConfig;
+  return strictAccessConfig(input, maxAreas);
 }
 
 function strictConfig(input: unknown, maxAreas: number, allowed: readonly string[], words: string): { access: string; areas: Record<string, string> } {

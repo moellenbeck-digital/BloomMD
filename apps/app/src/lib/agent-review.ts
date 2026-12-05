@@ -134,6 +134,10 @@ export async function undoAgentChange(workspaceId: string, changeId: string, act
   if (actor.kind === "agent" && (change.tokenId !== actor.tokenId || change.origin !== "agent")) {
     throw new AgentReviewError(403, "AGENT_UNDO_FORBIDDEN", `Change ${changeId} was approved or made by someone else; only the workspace owner can undo it.`);
   }
+  // A change in an area with `kein` does not exist for the agent: same answer as for an unknown id (#598).
+  if (actor.kind === "agent" && accessFor(await getAgentTokenRights(actor.tokenId, workspaceId), change.area) === "kein") {
+    throw new AgentReviewError(404, "CHANGE_NOT_FOUND", `Change ${changeId} was not found.`);
+  }
   if (change.undoneAt) throw new AgentReviewError(409, "CHANGE_UNDONE", `Change ${changeId} was undone already.`);
   if (!change.undoable || !change.filename) throw new AgentReviewError(409, "CHANGE_NOT_UNDOABLE", `Change ${changeId} cannot be undone (only the last 300 changes keep their old state).`);
   const current = await readCloudDocument(actor.userId, change.filename, workspaceId);

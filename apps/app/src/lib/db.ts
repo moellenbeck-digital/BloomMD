@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
 import { NOTE_HISTORY_LIMIT } from "@bloommd/core/note-history";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, isAccountQuotaEnforced, quotaBytes } from "@bloommd/core/account-quota";
-import { AGENT_ACCESS, areaKey, normalizeAreaPath, type AgentAccess, type AgentAccessConfig } from "@bloommd/core/agent-ledger";
+import { areaKey, CLOUD_ACCESS, normalizeAreaPath, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   hashSecret,
   isValidAuthCode,
@@ -789,7 +789,7 @@ async function createMarketSchema() {
       updated_by uuid references bloom_users(id) on delete set null,
       updated_at timestamptz not null default now(),
       primary key (access_token_id, workspace_id),
-      check (default_access in ('read', 'propose', 'write'))
+      check (default_access in ('kein', 'read', 'propose', 'write'))
     )
   `;
   await sql`
@@ -800,10 +800,27 @@ async function createMarketSchema() {
       area text not null,
       access text not null,
       primary key (access_token_id, workspace_id, area_key),
-      check (access in ('read', 'propose', 'write')),
+      check (access in ('kein', 'read', 'propose', 'write')),
       check (length(area) between 1 and 200)
     )
   `;
+  // #598: `kein` joined the allowed agent rights. Tables created before carry the old check; replace it once
+  // (the lookup keeps this a no-op on every later start, so no lock is taken).
+  const staleRightChecks = new Set(
+    (await sql`
+      select conname from pg_constraint
+      where conname in ('bloom_agent_token_rights_default_access_check', 'bloom_agent_token_area_rights_access_check')
+        and pg_get_constraintdef(oid) not like '%kein%'
+    `).map((row) => (row as { conname: string }).conname),
+  );
+  if (staleRightChecks.has("bloom_agent_token_rights_default_access_check")) {
+    await sql`alter table bloom_agent_token_rights drop constraint bloom_agent_token_rights_default_access_check`;
+    await sql`alter table bloom_agent_token_rights add constraint bloom_agent_token_rights_default_access_check check (default_access in ('kein', 'read', 'propose', 'write'))`;
+  }
+  if (staleRightChecks.has("bloom_agent_token_area_rights_access_check")) {
+    await sql`alter table bloom_agent_token_area_rights drop constraint bloom_agent_token_area_rights_access_check`;
+    await sql`alter table bloom_agent_token_area_rights add constraint bloom_agent_token_area_rights_access_check check (access in ('kein', 'read', 'propose', 'write'))`;
+  }
   await sql`
     create table if not exists bloom_agent_token_proposals (
       id uuid primary key default gen_random_uuid(),
@@ -5145,9 +5162,9 @@ export async function recordStripeSubscription(
 
 export const AGENT_TOKEN_HISTORY_LIMIT = 300;
 
-function agentAccessOrPropose(value: unknown): AgentAccess {
-  // An unknown value never grants more than a proposal.
-  return AGENT_ACCESS.includes(value as AgentAccess) ? (value as AgentAccess) : "propose";
+function agentAccessOrPropose(value: unknown): CloudAccess {
+  // An unknown value never grants more than a proposal; a stored `kein` stays `kein` (#598).
+  return CLOUD_ACCESS.includes(value as CloudAccess) ? (value as CloudAccess) : "propose";
 }
 
 async function requireWorkspaceOwner(userId: string, workspaceId: string) {
@@ -5157,7 +5174,7 @@ async function requireWorkspaceOwner(userId: string, workspaceId: string) {
 }
 
 /** The rights of an agent token in a workspace, read from the database on every call (no cache). */
-export async function getAgentTokenRights(tokenId: string, workspaceId: string): Promise<AgentAccessConfig> {
+export async function getAgentTokenRights(tokenId: string, workspaceId: string): Promise<CloudAccessConfig> {
   const token = normalizeUuid(tokenId);
   const workspace = normalizeUuid(workspaceId);
   if (!token || !workspace) return { access: "propose", areas: {} };
@@ -5183,7 +5200,7 @@ export interface AgentTokenSummary {
   allowShare: boolean;
   expiresAt: string | null;
   lastUsedAt: string | null;
-  rights: AgentAccessConfig;
+  rights: CloudAccessConfig;
   /** The owner has set rights for this token; otherwise it only proposes. */
   configured: boolean;
 }
@@ -5206,7 +5223,7 @@ export async function listAgentTokensForWorkspace(userId: string, workspaceId: s
     sql`select access_token_id, area, access from bloom_agent_token_area_rights where workspace_id = ${workspace.id} order by area_key`,
   ]);
   const defaultByToken = new Map((defaults as unknown as Array<{ access_token_id: string; default_access: string }>).map((row) => [row.access_token_id, row.default_access]));
-  const areasByToken = new Map<string, Record<string, AgentAccess>>();
+  const areasByToken = new Map<string, Record<string, CloudAccess>>();
   for (const row of areas as unknown as Array<{ access_token_id: string; area: string; access: string }>) {
     areasByToken.set(row.access_token_id, { ...(areasByToken.get(row.access_token_id) ?? {}), [row.area]: agentAccessOrPropose(row.access) });
   }
@@ -5226,7 +5243,7 @@ export async function listAgentTokensForWorkspace(userId: string, workspaceId: s
 }
 
 /** Replaces the rights of an agent token in a workspace; only its owner may. `rights` must be validated. */
-export async function setAgentTokenRights(input: { userId: string; workspaceId: string; tokenId: string; rights: AgentAccessConfig }): Promise<AgentAccessConfig> {
+export async function setAgentTokenRights(input: { userId: string; workspaceId: string; tokenId: string; rights: CloudAccessConfig }): Promise<CloudAccessConfig> {
   const workspace = await requireWorkspaceOwner(input.userId, input.workspaceId);
   const tokenId = normalizeUuid(input.tokenId);
   if (!tokenId) throw new Error("Agent token not found.");

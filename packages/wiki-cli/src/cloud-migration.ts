@@ -48,7 +48,7 @@ export async function readLegacyCloudState(stateDir: string): Promise<LegacyClou
   return { rights: parseAccessConfig(raw), proposals, hasLog };
 }
 
-export function describeRights(rights: AgentAccessConfig): string {
+export function describeRights(rights: { access: string; areas?: Record<string, string> }): string {
   const areas = Object.entries(rights.areas ?? {}).map(([area, access]) => `${area}=${access}`);
   return `Standard ${rights.access}${areas.length > 0 ? `, Bereiche: ${areas.join(", ")}` : ""}`;
 }

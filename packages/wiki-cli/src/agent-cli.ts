@@ -250,7 +250,7 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
     case "setup": {
       const { service } = await ownerTarget(rest, params);
       if (service.store.kind === "cloud") {
-        const config = parseAccessConfig(rest);
+        const config = parseAccessConfig(rest, true);
         const token = await agentToken(service, flag(rest, "--agent"));
         console.log(JSON.stringify({ ok: true, agent: token.agentName, tokenId: token.tokenId, rights: await service.cloudAgent().setRights(token.tokenId, config) }, null, 2));
         return 0;

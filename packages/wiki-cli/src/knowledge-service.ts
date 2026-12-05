@@ -2,7 +2,7 @@
  * The agent-facing knowledge operations on top of a store: access rules per area, a change log,
  * undo, and proposals that only a person can apply (never the agent itself).
  */
-import { AgentLedger, areaCovers, cloudAreaOf, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { AgentLedger, areaCovers, cloudAreaOf, newAgentId, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
@@ -40,8 +40,9 @@ import { buildWorkspaceIndex } from "@bloommd/core/workspace-index";
 import { backlinksFor } from "@bloommd/core/workspace-search";
 import { accessFor, CloudKnowledgeStore, foldName, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
 import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry } from "./vault-agents";
-import type { CloudChange } from "./cloud-agent";
+import { CloudAgentError, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
+import { findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateStartInput, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
 import { assertIngestDepth, INGEST_MAX_DEPTH, INGEST_SOURCE_REF, IngestSourceDuplicateError, normalizeKnowledgeTitle, planIngestInMap } from "./ingest-in-map";
 
 export interface ChangeMeta {
@@ -283,6 +284,8 @@ function cloudLogEntry(change: CloudChange): Record<string, unknown> {
     ...(change.source ? { source: change.source } : {}),
     ...(change.reviewerName ? { reviewer: change.reviewerName } : {}),
     undoable: change.undoable,
+    ...(change.details ? change.details : {}),
+    ...(change.event === GATE_START_EVENT ? { startId: change.id } : {}),
   };
 }
 
@@ -343,8 +346,8 @@ export function assertReviewByEvidence(markdown: string, frontmatter: KnowledgeF
 export interface KnowledgeServiceOptions {
   /** Who is calling and what that caller may do. Called on every operation, so a change by the owner takes effect at once. */
   identity?: () => Promise<{ agent: string; rights: VaultAccessConfig }>;
-  /** Logs a decision the store cannot see itself: a proposal, or a write refused by the right. */
-  audit?: (area: string, action: Extract<AccessAction, "write" | "propose">, decision: AccessDecision) => Promise<void>;
+  /** Logs a decision the store cannot see itself: a proposal, a write refused by the right, or a gate start refused for an area. */
+  audit?: (area: string, action: Extract<AccessAction, "read" | "write" | "propose">, decision: AccessDecision) => Promise<void>;
 }
 
 export class KnowledgeService {
@@ -685,6 +688,80 @@ export class KnowledgeService {
     return { decisions: result };
   }
 
+  /**
+   * The preflight before work on a task (`agent gate start`, #599): checks the agent's right for
+   * `area` (longest matching area, see `accessFor`), returns the confirmed, not yet expired maps of
+   * the area and its sub-areas (newest confirmation first, at most `limit`) and writes a start note
+   * with agent, task, area, time and the maps read (path and version) to the log, where
+   * `gate finish` finds it (`lastGateStart`).
+   *
+   * `kein` refuses with `GateAccessDeniedError`: no maps, no start note, and the refusal goes to the
+   * access log (vault) or the server log (cloud). The refusal is the same whether the area exists or not.
+   * A map without `review_by` and `stale_after` does not expire (as in `search`).
+   */
+  async gateStart(input: { task?: unknown; area?: unknown; limit?: unknown }, options: { now?: Date } = {}): Promise<GateStartResult> {
+    const { task, area, limit } = parseGateStartInput(input);
+    const now = options.now ?? new Date();
+    const at = now.toISOString();
+    const cloud = this.cloud;
+    const access = accessFor(await this.rights(), area);
+    if (access === "kein") {
+      // The server writes the refusal into the log of the token, the vault into its access log.
+      if (cloud) await cloud.agent.gateStart({ task, area, maps: [] }).catch((error: unknown) => {
+        if (!(error instanceof CloudAgentError) || error.status !== 403) throw error;
+      });
+      else await this.options.audit?.(area, "read", "denied");
+      throw new GateAccessDeniedError();
+    }
+    const found = await this.gateMaps(area, today(now));
+    const maps = found.slice(0, limit);
+    const refs = maps.map(({ path, version }) => ({ path, version }));
+    if (cloud) {
+      try {
+        const noted = await cloud.agent.gateStart({ task, area, maps: refs, limit });
+        return { gate: "start", startId: noted.startId, agent: noted.agent, task, area, access: noted.access, at: noted.at, total: found.length, maps };
+      } catch (error) {
+        // The rights changed between the two calls: the server decides.
+        if (error instanceof CloudAgentError && error.status === 403) throw new GateAccessDeniedError();
+        throw error;
+      }
+    }
+    const startId = newAgentId("g");
+    await this.log({ event: GATE_START_EVENT, at, startId, task, area, access, maps: refs });
+    return { gate: "start", startId, agent: this.agent, task, area, access, at, total: found.length, maps };
+  }
+
+  /**
+ * Confirmed, not expired maps in `area` and below that the agent may see, newest confirmation first (then by path).
+ * `version` is the one `bloommd_get_map` shows: in a vault `knowledgeVersion` of the Markdown, in the cloud the stored version.
+ */
+  private async gateMaps(area: string, day: string): Promise<GateMap[]> {
+    const found: GateMap[] = [];
+    for (const entry of await this.store.list()) {
+      if (entry.available === false || !inArea(entry.area, area) || !(await this.visible(entry.area))) continue;
+      const document = await this.store.read(entry.path).catch(() => null);
+      if (!document) continue;
+      const frontmatter = readKnowledgeFrontmatter(document.markdown);
+      if (!matchesKnowledgeFilter(frontmatter, { status: "bestätigt" })) continue;
+      const lifecycle = knowledgeLifecycle(frontmatter, day);
+      if (lifecycle.expired) continue;
+      const verifiedAt = frontmatter.verified.flatMap((verified) => verified.at.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? []).sort().pop();
+      found.push({ path: document.path, title: frontmatter.title ?? entry.title, version: document.version, review_by: lifecycle.review_by ?? null, verified_at: verifiedAt ?? null });
+    }
+    return found.sort((a, b) => (b.verified_at ?? "").localeCompare(a.verified_at ?? "") || a.path.localeCompare(b.path));
+  }
+
+  /**
+   * The newest start note of this agent for `task`, or null: the lookup for `gate finish` (W9-6).
+   * In a cloud workspace it searches the newest entries of the agent's own log; the server's
+   * `findAgentGateStart` (apps/app) is the complete lookup.
+   */
+  async lastGateStart(task: string): Promise<GateStartNote | null> {
+    const { changes } = await this.changes(this.cloud ? CLOUD_LOG_MAX : Number.MAX_SAFE_INTEGER);
+    // The log of a token holds only its own notes, and its agent name is the server's (not the label of this call).
+    return findGateStart(changes, { agent: this.cloud ? undefined : this.agent, task });
+  }
+
   templates(id?: string) {
     if (id) {
       const template = knowledgeTemplate(id);
@@ -1010,6 +1087,8 @@ export class KnowledgeService {
       if (own.length >= limit && limit !== Number.MAX_SAFE_INTEGER) break;
       if (entry.agent !== this.agent) continue;
       if (typeof entry.path === "string" && !(await this.visible(vaultAreaPath(entry.path)))) continue;
+      // A start note names its area and the maps it read: gone from view once the area has `kein`.
+      if (entry.event === GATE_START_EVENT && typeof entry.area === "string" && !(await this.visible(entry.area))) continue;
       own.push(entry);
     }
     return own;

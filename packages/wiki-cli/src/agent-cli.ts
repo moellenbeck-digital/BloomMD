@@ -11,6 +11,8 @@ import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
 import { announceLegacyCloudState, describeRights, readLegacyCloudState, readMigrationMarker, takeOverRights, writeMigrationMarker } from "./cloud-migration";
 import { knowledgeServerOptions, type KnowledgeTargets } from "./knowledge-mcp";
+import { KnowledgeInputError } from "@bloommd/core/knowledge";
+import { GateAccessDeniedError, GATE_LIMIT_DEFAULT, GATE_LIMIT_MAX, GATE_TEXT_MAX, parseGateStartInput } from "./agent-gate";
 import { KnowledgeService } from "./knowledge-service";
 import { CloudKnowledgeStore, nodeStateFiles, VaultKnowledgeStore, writeAccessConfig, type AgentAccessConfig } from "./knowledge-store";
 import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsFile, readLegacyRights, resolveVaultIdentity, setAgentRights, setWithoutKey, VaultAgentsError } from "./vault-agents";
@@ -20,6 +22,16 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
   agent mcp --vault <ordner> [--cloud <url> --workspace <id>] [--name <agent>]
         MCP-Server für OpenClaw/Claude. Cloud-Token aus BLOOMMD_TOKEN. Im Vault erkennt der Server den
         Agenten an seinem Schlüssel aus BLOOMMD_AGENT_KEY (nie als Argument), nicht an --name.
+  agent gate start <ziel> --task <id> --area <bereich> [--limit <n>]
+        Preflight vor der Arbeit an einer Aufgabe (MCP: bloommd_gate_start). Prüft das Recht des Agenten im
+        Bereich (längster passender Bereich), liefert als JSON das bestätigte, nicht abgelaufene Wissen des
+        Bereichs und seiner Unterbereiche (höchstens n Maps, Standard ${GATE_LIMIT_DEFAULT}, 1–${GATE_LIMIT_MAX}; je Map Pfad, Titel, Version,
+        review_by; neueste Bestätigung zuerst) und schreibt einen Startvermerk (Agent, Aufgabe, Bereich, Zeit,
+        gelesene Maps) ins Protokoll (agent log; mit --cloud auch im Browser unter „Agenten verwalten“).
+        <ziel> ist der Vault-Ordner (Agent über BLOOMMD_AGENT_KEY) oder --cloud <url> [--workspace <id>]
+        (Agent-Token aus BLOOMMD_TOKEN). --task und --area sind Pflicht, einzeilig, höchstens ${GATE_TEXT_MAX} Zeichen.
+        Ohne Recht im Bereich (kein): „kein Zugriff“, Exitcode 1, kein Wissen, kein Startvermerk; die
+        Ablehnung steht im Protokoll. Ohne Treffer: "maps": [], Exitcode 0, der Startvermerk entsteht trotzdem.
   agent setup <ziel> --access <kein|read|propose|write> [--area <Bereich>=<recht> …] [--agent <name|id>]
         Rechte des Agenten festlegen. Bereiche dürfen Unterbereiche sein (--area Learnings/dev-team=write);
         der längste passende Bereich gilt, ein Bereich ohne eigene Regel bekommt --access.
@@ -247,6 +259,8 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       await runMcpServer(knowledgeServerOptions(targets, version));
       return 0;
     }
+    case "gate":
+      return runGate(rest);
     case "setup": {
       const { service } = await ownerTarget(rest, params);
       if (service.store.kind === "cloud") {
@@ -358,6 +372,58 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
     }
     default:
       throw new AgentUsageError(`Unbekannter Agent-Befehl: ${command ?? "(keiner)"}\n\n${AGENT_USAGE}`);
+  }
+}
+
+const GATE_FLAGS = new Set(["--cloud", "--workspace", "--task", "--area", "--limit"]);
+
+/** `agent gate start <ziel> --task … --area … [--limit n]`: the preflight, see `KnowledgeService.gateStart`. */
+async function runGate(args: string[]): Promise<number> {
+  const [sub, ...rest] = args;
+  if (sub !== "start") throw new AgentUsageError(`Unbekannter Befehl: agent gate ${sub ?? "(keiner)"}. Möglich: agent gate start <ziel> --task <id> --area <bereich> [--limit <n>].`);
+  const values = new Map<string, string>();
+  const targets: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (!arg.startsWith("--")) {
+      targets.push(arg);
+      continue;
+    }
+    if (!GATE_FLAGS.has(arg)) throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent gate start. Möglich: ${[...GATE_FLAGS].join(", ")}.`);
+    const value = rest[index + 1];
+    if (value === undefined || value.startsWith("--")) throw new AgentUsageError(`${arg} braucht einen Wert.`);
+    if (values.has(arg)) throw new AgentUsageError(`${arg} darf nur einmal vorkommen.`);
+    values.set(arg, value);
+    index += 1;
+  }
+  let input: ReturnType<typeof parseGateStartInput>;
+  try {
+    input = parseGateStartInput({ task: values.get("--task"), area: values.get("--area"), limit: values.get("--limit") });
+  } catch (error) {
+    if (error instanceof KnowledgeInputError) throw new AgentUsageError(error.message.replace(/^(task|area|limit)\b/, "--$1"));
+    throw error;
+  }
+  const cloud = values.get("--cloud");
+  if (values.has("--workspace") && !cloud) throw new AgentUsageError("--workspace gehört zu --cloud <url>.");
+  if (targets.length > 1 || (cloud && targets.length > 0)) throw new AgentUsageError("agent gate start braucht genau ein Ziel: einen Vault-Ordner oder --cloud <url>.");
+  if (!cloud && targets.length === 0) throw new AgentUsageError("Ziel fehlt: Vault-Ordner oder --cloud <url> [--workspace <id>].");
+  let service: KnowledgeService;
+  if (cloud) {
+    const token = process.env.BLOOMMD_TOKEN?.trim();
+    if (!token) throw new AgentUsageError("--cloud braucht ein Zugriffstoken in BLOOMMD_TOKEN (nie als Argument).");
+    service = cloudService(cloud, values.get("--workspace"), token, "Agent");
+    await announceLegacy(["--cloud", cloud, ...(values.has("--workspace") ? ["--workspace", values.get("--workspace")!] : [])], service);
+  } else {
+    service = await agentVaultService(targets[0], "Agent");
+  }
+  try {
+    console.log(JSON.stringify(await accessScope("agent gate start", () => service.gateStart(input)), null, 2));
+    return 0;
+  } catch (error) {
+    if (!(error instanceof GateAccessDeniedError)) throw error;
+    // Nothing but the refusal: no map, no title, no hint whether the area exists.
+    console.error(error.message);
+    return 1;
   }
 }
 

@@ -871,6 +871,18 @@ async function createMarketSchema() {
       check (origin in ('agent', 'approved', 'owner'))
     )
   `;
+  // #599: start notes of `agent gate start` (event gate_start, refusals as gate_denied) carry task, access and maps in `details`.
+  // Tables created before have neither the column nor the wider check; see db/019_agent_gate_start.sql (the lookup keeps this a no-op later).
+  await sql`alter table bloom_agent_token_changes add column if not exists details jsonb`;
+  const staleEventCheck = await sql`
+    select conname from pg_constraint
+    where conrelid = 'bloom_agent_token_changes'::regclass and conname = 'bloom_agent_token_changes_event_check'
+      and pg_get_constraintdef(oid) not like '%gate_start%'
+  `;
+  if (staleEventCheck.length > 0) {
+    await sql`alter table bloom_agent_token_changes drop constraint bloom_agent_token_changes_event_check`;
+    await sql`alter table bloom_agent_token_changes add constraint bloom_agent_token_changes_event_check check (event in ('written', 'proposed', 'approved', 'rejected', 'undone', 'renamed', 'deleted', 'gate_start', 'gate_denied'))`;
+  }
   await sql`create index if not exists bloom_agent_token_changes_workspace_idx on bloom_agent_token_changes(workspace_id, created_at desc)`;
   await sql`create index if not exists bloom_agent_token_changes_token_idx on bloom_agent_token_changes(access_token_id, workspace_id, created_at desc)`;
 
@@ -5278,7 +5290,7 @@ export async function setAgentTokenRights(input: { userId: string; workspaceId: 
   return getAgentTokenRights(tokenId, workspace.id);
 }
 
-export type AgentTokenChangeEvent = "written" | "proposed" | "approved" | "rejected" | "undone" | "renamed" | "deleted";
+export type AgentTokenChangeEvent = "written" | "proposed" | "approved" | "rejected" | "undone" | "renamed" | "deleted" | "gate_start" | "gate_denied";
 
 export interface AgentTokenChangeInput {
   tokenId: string;
@@ -5300,17 +5312,24 @@ export interface AgentTokenChangeInput {
   /** The change created the map: undoing it removes the map. */
   createdMap?: boolean;
   afterVersion?: number | null;
+  /** Extra fields of the entry as a JSON object (a start note: task, access, maps). */
+  details?: Record<string, unknown> | null;
 }
 
 type Sql = ReturnType<typeof getSql>;
 
 async function insertAgentTokenChange(sql: Sql, input: AgentTokenChangeInput): Promise<string> {
+  return (await insertAgentTokenChangeRow(sql, input)).id;
+}
+
+async function insertAgentTokenChangeRow(sql: Sql, input: AgentTokenChangeInput): Promise<{ id: string; createdAt: string }> {
   const rows = await sql`
-    insert into bloom_agent_token_changes (access_token_id, workspace_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, reviewer_user_id, before_markdown, created_map, after_version)
-    values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.event}, ${input.origin ?? "agent"}, ${input.tool ?? null}, ${input.filename ?? null}, ${input.area ?? ""}, ${input.proposalId ?? null}, ${input.summary ?? null}, ${input.reason ?? null}, ${input.source ?? null}, ${input.reviewerName ?? null}, ${normalizeUuid(input.reviewerUserId)}, ${input.beforeMarkdown ?? null}, ${input.createdMap ?? false}, ${input.afterVersion ?? null})
-    returning id
+    insert into bloom_agent_token_changes (access_token_id, workspace_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, reviewer_user_id, before_markdown, created_map, after_version, details)
+    values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.event}, ${input.origin ?? "agent"}, ${input.tool ?? null}, ${input.filename ?? null}, ${input.area ?? ""}, ${input.proposalId ?? null}, ${input.summary ?? null}, ${input.reason ?? null}, ${input.source ?? null}, ${input.reviewerName ?? null}, ${normalizeUuid(input.reviewerUserId)}, ${input.beforeMarkdown ?? null}, ${input.createdMap ?? false}, ${input.afterVersion ?? null}, ${input.details ? jsonb(input.details) : null})
+    returning id, created_at
   `;
-  const id = (rows[0] as { id?: string } | undefined)?.id;
+  const row = rows[0] as { id?: string; created_at?: string | Date } | undefined;
+  const id = row?.id;
   if (!id) throw new Error("Agent change could not be logged.");
   if (input.beforeMarkdown != null) {
     // Only the newest changes keep their old state for undo.
@@ -5323,13 +5342,32 @@ async function insertAgentTokenChange(sql: Sql, input: AgentTokenChangeInput): P
       )
     `;
   }
-  return id;
+  return { id, createdAt: new Date(row?.created_at ?? Date.now()).toISOString() };
 }
 
 /** Writes one entry to the change log of an agent token and returns its id (the change id for undo). */
 export async function recordAgentTokenChange(input: AgentTokenChangeInput): Promise<string> {
   await ensureMarketSchema();
   return insertAgentTokenChange(getSql(), input);
+}
+
+/**
+ * Writes a gate event of an agent token (`gate_start`: the start note of `agent gate start`;
+ * `gate_denied`: a refused start) and returns its id (the start id) and creation time.
+ */
+export async function recordAgentGateEvent(input: { tokenId: string; workspaceId: string; agentName: string; event: "gate_start" | "gate_denied"; area: string; task: string; details: Record<string, unknown> }): Promise<{ id: string; createdAt: string }> {
+  await ensureMarketSchema();
+  return insertAgentTokenChangeRow(getSql(), {
+    tokenId: input.tokenId,
+    workspaceId: input.workspaceId,
+    agentName: input.agentName,
+    event: input.event,
+    origin: "agent",
+    tool: "agent gate start",
+    area: input.area,
+    summary: input.task.slice(0, 300),
+    details: { task: input.task, ...input.details },
+  });
 }
 
 export interface AgentTokenChangeRecord {
@@ -5351,6 +5389,8 @@ export interface AgentTokenChangeRecord {
   undoable: boolean;
   undoneAt: string | null;
   createdAt: string;
+  /** Extra fields of the entry (a start note: task, access, maps); null for the other events. */
+  details: Record<string, unknown> | null;
 }
 
 interface AgentTokenChangeRow {
@@ -5370,6 +5410,7 @@ interface AgentTokenChangeRow {
   after_version: string | number | null;
   undone_at: string | null;
   created_at: string;
+  details?: unknown;
   undoable?: boolean;
   before_markdown?: string | null;
   created_map?: boolean;
@@ -5394,6 +5435,7 @@ function agentTokenChangeFromRow(row: AgentTokenChangeRow): AgentTokenChangeReco
     undoable: Boolean(row.undoable),
     undoneAt: row.undone_at,
     createdAt: row.created_at,
+    details: row.details == null ? null : (readJsonb(row.details, null) as Record<string, unknown> | null),
   };
 }
 
@@ -5410,7 +5452,7 @@ export async function listAgentTokenChanges(input: { workspaceId: string; userId
   if (!workspaceId || (input.tokenId && !tokenId)) return [];
   const limit = Math.max(1, Math.min(200, Math.floor(input.limit ?? 50)));
   const rows = await getSql()`
-    select id, access_token_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, after_version, undone_at, created_at,
+    select id, access_token_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, after_version, undone_at, created_at, details,
       (undone_at is null and event in ('written', 'approved') and (before_markdown is not null or created_map)) as undoable
     from bloom_agent_token_changes
     where workspace_id = ${workspaceId} and (${tokenId}::uuid is null or access_token_id = ${tokenId})
@@ -5418,6 +5460,28 @@ export async function listAgentTokenChanges(input: { workspaceId: string; userId
     limit ${limit}
   `;
   return (rows as unknown as AgentTokenChangeRow[]).map(agentTokenChangeFromRow);
+}
+
+/**
+ * The newest start note (`gate_start`) of an agent token for a task, or null: the lookup `gate finish`
+ * (W9-6) uses, which refuses without a start note of the same agent token and task. The task must match
+ * exactly (after trimming); a refused start (`gate_denied`) is no start note.
+ */
+export async function findAgentGateStart(input: { workspaceId: string; tokenId: string; task: string }): Promise<AgentTokenChangeRecord | null> {
+  const workspaceId = normalizeUuid(input.workspaceId);
+  const tokenId = normalizeUuid(input.tokenId);
+  const task = input.task.trim();
+  if (!workspaceId || !tokenId || !task) return null;
+  await ensureMarketSchema();
+  const rows = await getSql()`
+    select id, access_token_id, agent_name, event, origin, tool, filename, area, proposal_id, summary, reason, source, reviewer_name, after_version, undone_at, created_at, details, false as undoable
+    from bloom_agent_token_changes
+    where workspace_id = ${workspaceId} and access_token_id = ${tokenId} and event = 'gate_start' and details->>'task' = ${task}
+    order by created_at desc, id
+    limit 1
+  `;
+  const row = rows[0] as unknown as AgentTokenChangeRow | undefined;
+  return row ? agentTokenChangeFromRow(row) : null;
 }
 
 /** One change with the state before it, for undo. */

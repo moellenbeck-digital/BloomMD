@@ -118,8 +118,11 @@ Kein Learning wird von allein `bestätigt`: Der Chief of Staff (CoS) entscheidet
 Bestätigtes. Er ist ein Produktbefehl: `bloommd-wiki agent gate start <ziel> --task <id> --area <bereich>` (MCP:
 `bloommd_gate_start`) prüft das Recht des Agenten im Bereich, liefert das bestätigte, nicht abgelaufene Wissen des
 Bereichs samt Unterbereichen (Pfad, Titel, Version, `review_by`) und schreibt einen Startvermerk ins Protokoll
-(Voraussetzung für `gate finish`, W9-6). `bloommd-wiki agent search --status bestätigt` bleibt die freie Suche; ohne
-diesen Filter bleibt die Suche wie sie ist.
+(Voraussetzung für `gate finish`). Nach der Arbeit ruft der Agent `bloommd-wiki agent gate finish <ziel> --task <id>`
+(MCP: `bloommd_gate_finish`) auf: Es verlangt ein neues oder geändertes Learning (Wissens-Map mit `owner`, `review_by`
+und `source`) oder ein begründetes `--nichts-neues "<Grund>"`, prüft das Recht und endet grün (Exitcode 0) oder rot
+(Exitcode 1, Befunde als JSON); der Abschlussvermerk steht im Protokoll neben dem Startvermerk.
+`bloommd-wiki agent search --status bestätigt` bleibt die freie Suche; ohne diesen Filter bleibt die Suche wie sie ist.
 
 | von | nach `bestätigt` | nach `verworfen` |
 |---|---|---|

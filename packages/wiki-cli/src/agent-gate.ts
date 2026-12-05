@@ -5,6 +5,7 @@
  */
 import { KnowledgeInputError } from "@bloommd/core/knowledge";
 import { normalizeAreaPath, type VaultAccess } from "@bloommd/core/agent-ledger";
+import type { GateFinishEvaluation } from "@bloommd/core/agent-gate-finish";
 
 export const GATE_TEXT_MAX = 200;
 export const GATE_LIMIT_DEFAULT = 5;
@@ -107,4 +108,26 @@ export function findGateStart(entries: ReadonlyArray<Record<string, unknown>>, q
     if (!found || Date.parse(entry.at) >= Date.parse(found.at)) found = entry;
   }
   return found;
+}
+
+/** The input of a gate finish: the task (as at the start) and the optional reason for "nothing new" (judged by the gate itself, an invalid reason is a finding). */
+export function parseGateFinishInput(input: { task?: unknown; nothingNew?: unknown }): { task: string; nothingNew: string | undefined } {
+  const task = line(input.task, "task");
+  if (input.nothingNew !== undefined && typeof input.nothingNew !== "string") throw new KnowledgeInputError("nothingNew muss ein Text sein.");
+  return { task, nothingNew: input.nothingNew };
+}
+
+export interface GateFinishResult extends GateFinishEvaluation {
+  gate: "finish";
+  finishId: string;
+  agent: string;
+  task: string;
+  /** The start note this finish belongs to; null without one (finding `kein_startvermerk`). */
+  startId: string | null;
+  at: string;
+}
+
+/** The comparable form of an agent name (as `findGateStart` compares). */
+export function agentKey(name: string): string {
+  return name.normalize("NFC").trim().toLowerCase();
 }

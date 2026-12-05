@@ -12,7 +12,8 @@ import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand
 import { announceLegacyCloudState, describeRights, readLegacyCloudState, readMigrationMarker, takeOverRights, writeMigrationMarker } from "./cloud-migration";
 import { knowledgeServerOptions, type KnowledgeTargets } from "./knowledge-mcp";
 import { KnowledgeInputError } from "@bloommd/core/knowledge";
-import { GateAccessDeniedError, GATE_LIMIT_DEFAULT, GATE_LIMIT_MAX, GATE_TEXT_MAX, parseGateStartInput } from "./agent-gate";
+import { GATE_NOTHING_NEW_MAX } from "@bloommd/core/agent-gate-finish";
+import { GateAccessDeniedError, GATE_LIMIT_DEFAULT, GATE_LIMIT_MAX, GATE_TEXT_MAX, parseGateFinishInput, parseGateStartInput } from "./agent-gate";
 import { KnowledgeService } from "./knowledge-service";
 import { CloudKnowledgeStore, nodeStateFiles, VaultKnowledgeStore, writeAccessConfig, type AgentAccessConfig } from "./knowledge-store";
 import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsFile, readLegacyRights, resolveVaultIdentity, setAgentRights, setWithoutKey, VaultAgentsError } from "./vault-agents";
@@ -32,6 +33,17 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         (Agent-Token aus BLOOMMD_TOKEN). --task und --area sind Pflicht, einzeilig, höchstens ${GATE_TEXT_MAX} Zeichen.
         Ohne Recht im Bereich (kein): „kein Zugriff“, Exitcode 1, kein Wissen, kein Startvermerk; die
         Ablehnung steht im Protokoll. Ohne Treffer: "maps": [], Exitcode 0, der Startvermerk entsteht trotzdem.
+  agent gate finish <ziel> --task <id> [--nichts-neues "<grund>"]
+        Gegenstück zu gate start, nach der Arbeit an der Aufgabe (MCP: bloommd_gate_finish). Findet den
+        Startvermerk desselben Agenten zur selben --task und prüft die Maps, die der Agent seitdem geschrieben
+        oder vorgeschlagen hat (laut Protokoll): mindestens eine davon muss eine Wissens-Map sein, oder
+        --nichts-neues nennt einen Grund (eine Zeile, höchstens ${GATE_NOTHING_NEW_MAX} Zeichen); jede geänderte
+        Wissens-Map braucht owner, review_by (oder stale_after) und source (bei Vorschlägen gilt der
+        vorgeschlagene Stand); das Recht im Bereich jeder geänderten Map muss jetzt mindestens propose sein.
+        Ausgabe: JSON mit ok, maps (geprüft) und findings (Befunde code kein_startvermerk, kein_wissen,
+        kein_recht, pflichtfeld mit path und field). Exitcode 0 = grün, 1 = rot (Befunde). Bei jedem Aufruf
+        entsteht ein Abschlussvermerk im Protokoll (agent log; mit --cloud auch unter „Agenten verwalten“).
+        Ziel wie bei gate start. --nichts-neues "" oder zu lang gilt als fehlender Grund (kein_wissen).
   agent setup <ziel> --access <kein|read|propose|write> [--area <Bereich>=<recht> …] [--agent <name|id>]
         Rechte des Agenten festlegen. Bereiche dürfen Unterbereiche sein (--area Learnings/dev-team=write);
         der längste passende Bereich gilt, ein Bereich ohne eigene Regel bekommt --access.
@@ -375,12 +387,16 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
   }
 }
 
-const GATE_FLAGS = new Set(["--cloud", "--workspace", "--task", "--area", "--limit"]);
+const GATE_FLAGS = {
+  start: new Set(["--cloud", "--workspace", "--task", "--area", "--limit"]),
+  finish: new Set(["--cloud", "--workspace", "--task", "--nichts-neues"]),
+};
 
-/** `agent gate start <ziel> --task … --area … [--limit n]`: the preflight, see `KnowledgeService.gateStart`. */
+/** `agent gate start|finish <ziel> …`: the gate before and after the work, see `KnowledgeService.gateStart` and `gateFinish`. */
 async function runGate(args: string[]): Promise<number> {
   const [sub, ...rest] = args;
-  if (sub !== "start") throw new AgentUsageError(`Unbekannter Befehl: agent gate ${sub ?? "(keiner)"}. Möglich: agent gate start <ziel> --task <id> --area <bereich> [--limit <n>].`);
+  if (sub !== "start" && sub !== "finish") throw new AgentUsageError(`Unbekannter Befehl: agent gate ${sub ?? "(keiner)"}. Möglich: agent gate start <ziel> --task <id> --area <bereich> [--limit <n>] oder agent gate finish <ziel> --task <id> [--nichts-neues "<grund>"].`);
+  const flags = GATE_FLAGS[sub];
   const values = new Map<string, string>();
   const targets: string[] = [];
   for (let index = 0; index < rest.length; index += 1) {
@@ -389,23 +405,25 @@ async function runGate(args: string[]): Promise<number> {
       targets.push(arg);
       continue;
     }
-    if (!GATE_FLAGS.has(arg)) throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent gate start. Möglich: ${[...GATE_FLAGS].join(", ")}.`);
+    if (!flags.has(arg)) throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent gate ${sub}. Möglich: ${[...flags].join(", ")}.`);
     const value = rest[index + 1];
-    if (value === undefined || value.startsWith("--")) throw new AgentUsageError(`${arg} braucht einen Wert.`);
+    if (value === undefined || (value.startsWith("--") && !(arg === "--nichts-neues" && value === ""))) throw new AgentUsageError(`${arg} braucht einen Wert.`);
     if (values.has(arg)) throw new AgentUsageError(`${arg} darf nur einmal vorkommen.`);
     values.set(arg, value);
     index += 1;
   }
-  let input: ReturnType<typeof parseGateStartInput>;
+  let startInput: ReturnType<typeof parseGateStartInput> | undefined;
+  let finishInput: ReturnType<typeof parseGateFinishInput> | undefined;
   try {
-    input = parseGateStartInput({ task: values.get("--task"), area: values.get("--area"), limit: values.get("--limit") });
+    if (sub === "start") startInput = parseGateStartInput({ task: values.get("--task"), area: values.get("--area"), limit: values.get("--limit") });
+    else finishInput = parseGateFinishInput({ task: values.get("--task"), nothingNew: values.get("--nichts-neues") });
   } catch (error) {
     if (error instanceof KnowledgeInputError) throw new AgentUsageError(error.message.replace(/^(task|area|limit)\b/, "--$1"));
     throw error;
   }
   const cloud = values.get("--cloud");
   if (values.has("--workspace") && !cloud) throw new AgentUsageError("--workspace gehört zu --cloud <url>.");
-  if (targets.length > 1 || (cloud && targets.length > 0)) throw new AgentUsageError("agent gate start braucht genau ein Ziel: einen Vault-Ordner oder --cloud <url>.");
+  if (targets.length > 1 || (cloud && targets.length > 0)) throw new AgentUsageError(`agent gate ${sub} braucht genau ein Ziel: einen Vault-Ordner oder --cloud <url>.`);
   if (!cloud && targets.length === 0) throw new AgentUsageError("Ziel fehlt: Vault-Ordner oder --cloud <url> [--workspace <id>].");
   let service: KnowledgeService;
   if (cloud) {
@@ -416,8 +434,14 @@ async function runGate(args: string[]): Promise<number> {
   } else {
     service = await agentVaultService(targets[0], "Agent");
   }
+  if (finishInput) {
+    // Green is exit 0, red (findings) exit 1; the JSON with the findings goes to stdout either way.
+    const result = await accessScope("agent gate finish", () => service.gateFinish(finishInput));
+    console.log(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  }
   try {
-    console.log(JSON.stringify(await accessScope("agent gate start", () => service.gateStart(input)), null, 2));
+    console.log(JSON.stringify(await accessScope("agent gate start", () => service.gateStart(startInput!)), null, 2));
     return 0;
   } catch (error) {
     if (!(error instanceof GateAccessDeniedError)) throw error;

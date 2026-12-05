@@ -3,12 +3,12 @@ import { MAIL_OUTBOX_PATH } from "./e2e/fixtures/mail-outbox";
 import { nextServerCommand } from "./playwright-server";
 
 /**
- * `agent gate start` in the cloud (#599, K6), local stage: real database, real auth (no auth bypass), a real agent token.
- * Only `agent-gate-start-cloud-t599.spec.ts` runs here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
+ * `agent gate start` and `agent gate finish` in the cloud (#599 K6, #600 K7), local stage: real database, real auth (no auth bypass), a real agent token.
+ * Only `agent-gate-start-cloud-t599.spec.ts` and `agent-gate-finish-cloud-t600.spec.ts` run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
  * sets to its own local server.
  *
  * Needs a migrated throwaway Postgres: `PLAYWRIGHT_AGENT_GATE_DATABASE_URL` (or `DATABASE_URL`), after `bun run db:migrate`
- * (migration `019_agent_gate_start.sql` included), e.g. the local stack from `deploy/local/docker-compose.yml`. The app also
+ * (migrations `019_agent_gate_start.sql` and `020_agent_gate_finish.sql` included), e.g. the local stack from `deploy/local/docker-compose.yml`. The app also
  * needs the sync server of the same database (`bun run --cwd packages/sync start`, allowed origin = this app): its port is
  * `PLAYWRIGHT_AGENT_GATE_SYNC_PORT` (default 4599), its secret `PLAYWRIGHT_AGENT_GATE_SYNC_SECRET`.
  */
@@ -28,7 +28,7 @@ process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /agent-gate-start-cloud-t599\.spec\.ts/,
+  testMatch: /agent-gate-(start-cloud-t599|finish-cloud-t600)\.spec\.ts/,
   timeout: 180_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,

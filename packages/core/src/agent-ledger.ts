@@ -273,7 +273,7 @@ function strictConfig(input: unknown, maxAreas: number, allowed: readonly string
   return { access: value.access as string, areas };
 }
 
-export function newAgentId(prefix: "p" | "c" | "r" | "g"): string {
+export function newAgentId(prefix: "p" | "c" | "r" | "g" | "f"): string {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 

@@ -42,7 +42,8 @@ import { accessFor, CloudKnowledgeStore, foldName, nodeStateFiles, safeSegment, 
 import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry } from "./vault-agents";
 import { CloudAgentError, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
-import { findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateStartInput, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
+import { agentKey, findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateFinishInput, parseGateStartInput, type GateFinishResult, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
+import { evaluateGateFinish, GATE_FINISH_EVENT, gateFinishSummary, type GateFinishChange } from "@bloommd/core/agent-gate-finish";
 import { assertIngestDepth, INGEST_MAX_DEPTH, INGEST_SOURCE_REF, IngestSourceDuplicateError, normalizeKnowledgeTitle, planIngestInMap } from "./ingest-in-map";
 
 export interface ChangeMeta {
@@ -762,6 +763,69 @@ export class KnowledgeService {
     return findGateStart(changes, { agent: this.cloud ? undefined : this.agent, task });
   }
 
+  /**
+   * The check after the work on a task (`agent gate finish`, #600). Looks up the start note of this agent
+   * for `task` (without one: finding `kein_startvermerk`), collects the maps the agent wrote or proposed
+   * since (per the log; a write that was undone does not count), and judges them with `evaluateGateFinish`:
+   * a changed knowledge map (or a reason for "nothing new"), `owner`, `review_by` and `source` on every
+   * changed knowledge map, at least `propose` in the area of every changed map (checked now, so a right
+   * taken away after the change turns it red). A proposal is checked in the proposed state.
+   * A finish note (agent, task, time, result, maps, findings or reason) goes to the log on every call.
+   * In a cloud workspace the server does all of it with the rights and the log of the token.
+   *
+   * The lookup reads the whole log of the agent, also entries in areas it may no longer see: they only
+   * count, they are never named (`kein_recht` has no path for `kein`).
+   */
+  async gateFinish(input: { task?: unknown; nothingNew?: unknown }, options: { now?: Date } = {}): Promise<GateFinishResult> {
+    const { task, nothingNew } = parseGateFinishInput(input);
+    const cloud = this.cloud;
+    if (cloud) return { gate: "finish", task, ...(await cloud.agent.gateFinish({ task, ...(nothingNew === undefined ? {} : { nothingNew }) })) };
+    const at = (options.now ?? new Date()).toISOString();
+    const entries = await this.ledger.changes(Number.MAX_SAFE_INTEGER);
+    const start = findGateStart(entries, { agent: this.agent, task });
+    const changes = start ? await this.gateChanges(entries, start) : [];
+    const evaluation = evaluateGateFinish({ started: start !== null, changes, nothingNew });
+    const finishId = newAgentId("f");
+    await this.log({
+      event: GATE_FINISH_EVENT,
+      at,
+      finishId,
+      startId: start?.startId ?? null,
+      task,
+      ...(start ? { area: start.area } : {}),
+      ok: evaluation.ok,
+      summary: gateFinishSummary(task, evaluation),
+      maps: evaluation.maps,
+      findings: evaluation.findings,
+      nothingNew: evaluation.nothingNew,
+    });
+    return { gate: "finish", finishId, agent: this.agent, task, startId: start?.startId ?? null, at, ...evaluation };
+  }
+
+  /** The maps this agent wrote or proposed after `start` (oldest first) with its right in their area now and the state to check. */
+  private async gateChanges(entries: ReadonlyArray<Record<string, unknown>>, start: GateStartNote): Promise<GateFinishChange[]> {
+    const since = Date.parse(start.at);
+    const agent = agentKey(this.agent);
+    const undone = new Set(entries.flatMap((entry) => (entry.event === "undone" && typeof entry.changeId === "string" ? [entry.changeId] : [])));
+    const found: GateFinishChange[] = [];
+    for (const entry of [...entries].reverse()) {
+      const via = entry.event === "written" ? "written" : entry.event === "proposed" ? "proposed" : null;
+      if (!via || typeof entry.path !== "string" || typeof entry.agent !== "string" || agentKey(entry.agent) !== agent || !(Date.parse(String(entry.at)) >= since)) continue;
+      if (via === "written" && typeof entry.changeId === "string" && undone.has(entry.changeId)) continue;
+      const access = await this.access(this.areaOf(entry.path));
+      if (access !== "propose" && access !== "write") {
+        found.push({ path: entry.path, via, access, markdown: null });
+        continue;
+      }
+      let markdown: string | null = null;
+      if (via === "proposed" && typeof entry.proposalId === "string") markdown = (await this.ledger.proposal(entry.proposalId).catch(() => null))?.markdown ?? null;
+      // A proposal a person has decided on is gone: what stands in the map is then what counts.
+      markdown ??= (await this.store.read(entry.path).catch(() => null))?.markdown ?? null;
+      found.push({ path: entry.path, via, access, markdown });
+    }
+    return found;
+  }
+
   templates(id?: string) {
     if (id) {
       const template = knowledgeTemplate(id);
@@ -1087,8 +1151,8 @@ export class KnowledgeService {
       if (own.length >= limit && limit !== Number.MAX_SAFE_INTEGER) break;
       if (entry.agent !== this.agent) continue;
       if (typeof entry.path === "string" && !(await this.visible(vaultAreaPath(entry.path)))) continue;
-      // A start note names its area and the maps it read: gone from view once the area has `kein`.
-      if (entry.event === GATE_START_EVENT && typeof entry.area === "string" && !(await this.visible(entry.area))) continue;
+      // A start or finish note names its area and the maps it read or checked: gone from view once the area has `kein`.
+      if ((entry.event === GATE_START_EVENT || entry.event === GATE_FINISH_EVENT) && typeof entry.area === "string" && !(await this.visible(entry.area))) continue;
       own.push(entry);
     }
     return own;

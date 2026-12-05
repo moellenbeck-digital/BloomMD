@@ -209,6 +209,22 @@ bloommd-wiki agent gate start $V --task 599 --area Learnings/dev-team
 # der Server prüft das Recht und legt den Vermerk im Protokoll des Agent-Tokens ab (auch unter „Agenten verwalten“).
 # Der Vermerk wird über Agent und Aufgabe gefunden: findGateStart (Vault, agent-gate.ts), findAgentGateStart (Server, db.ts).
 
+# Gate nach der Arbeit (#600, MCP: bloommd_gate_finish): Gegenstück zu gate start. Findet den Startvermerk desselben Agenten
+# zur selben --task und prüft die Maps, die der Agent seitdem geschrieben oder vorgeschlagen hat (laut Protokoll):
+# mindestens eine Wissens-Map (type learning oder ein Vertrauensfeld) – oder --nichts-neues mit Grund (eine Zeile, höchstens 500
+# Zeichen); je geänderter Wissens-Map owner, review_by (stale_after gilt als Alias) und source, bei Vorschlägen im vorgeschlagenen
+# Stand; das Recht des Agenten im Bereich jeder geänderten Map jetzt mindestens propose. Exitcode 0 grün, 1 rot.
+bloommd-wiki agent gate finish $V --task 600
+# {"gate":"finish","ok":true,"finishId":"f…","agent":"coder","task":"600","startId":"g…","at":"…","nothingNew":null,"maps":[{"path":"Learnings/coder/Lockfile.md","via":"written","wissen":true}],"findings":[]}
+# Rot (Exitcode 1), Befunde je mit code: kein_startvermerk (kein Startvermerk dieses Agenten für diese Aufgabe, auch bei anderer
+# Task-ID), kein_wissen (weder Wissens-Map noch Grund), pflichtfeld (path, field = owner|review_by|source, problem = fehlt|ungueltig),
+# kein_recht (path bei read; bei kein nur count, der Bereich wird nie genannt).
+bloommd-wiki agent gate finish $V --task 600 --nichts-neues "Nur eine Konfiguration geändert"
+# Der Grund steht im Abschlussvermerk. Der Vermerk (gate_finish: Agent, Aufgabe, Zeit, ok, geprüfte Maps, Befunde bzw. nothingNew)
+# entsteht bei jedem Aufruf, grün wie rot; agent log zeigt Start und Abschluss je Aufgabe. Cloud: --cloud <url> [--workspace <id>],
+# Token aus BLOOMMD_TOKEN; der Server urteilt mit Log und Rechten des Tokens (Route gate-finish, Migration 020) und zeigt den Vermerk
+# unter „Agenten verwalten“. Prüfregeln: evaluateGateFinish (packages/core/src/agent-gate-finish.ts), dieselben für Vault und Server.
+
 # Nur Bestätigtes suchen (freie Suche): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
 # Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem; der Suchtext darf dann fehlen.
 bloommd-wiki agent search "lockfile" --status bestätigt --vault $V --name coder

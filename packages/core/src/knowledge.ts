@@ -969,6 +969,17 @@ export interface KnowledgeOwnershipCheck {
 }
 
 /**
+ * Checks `source` (the evidence of a knowledge map) as written in its frontmatter: one non-empty text is
+ * `ok`, no `source` is `missing`, anything else (empty, a list, a number) is `invalid`. Does not decide
+ * whether the map is a knowledge map (`isKnowledgeMap`).
+ */
+export function checkKnowledgeSource(markdown: string): KnowledgeFieldState {
+  const source = frontmatterData(markdown).source;
+  if (!isPresent(source)) return "missing";
+  return typeof source === "string" && source.trim() !== "" ? "ok" : "invalid";
+}
+
+/**
  * Checks `owner` and the effective `review_by` of a map as written in its frontmatter (strict:
  * `owner` is one non-empty line, the date a real `YYYY-MM-DD`). Does not decide whether the map is
  * a knowledge map (`isKnowledgeMap`).

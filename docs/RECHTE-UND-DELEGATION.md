@@ -3,6 +3,9 @@
 **Status: Scope-Dokument und Vorschlag. Keine Funktionszusage, kein Termin, kein Produktivcode.**
 Die Entscheidung in Abschnitt 3 ist ein Vorschlag und wartet auf die Owner-Entscheidung. Die Abnahmefälle in
 Abschnitt 5 sind zur Übernahme in [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347) vorgesehen.
+**Ist-Stand Vault (Ticket #597, 05.12.2026):** Im lokalen Vault gelten Rechte je Agent, mit Zustand `kein`, Rückfall und
+Zugriffsprotokoll; Abschnitt 4.2 beschreibt ihn, [LEARNINGS-ABLAGE.md](LEARNINGS-ABLAGE.md) die Einrichtung. Die
+Cloud und der Server sind davon nicht berührt (Lesegrenze: [#598](https://github.com/moellenbeck-digital/BloomMD/issues/598)).
 Planung: W2/Backlog, [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) hat weiter Vorrang.
 
 Stand der Code-Aussagen: **Commit `d5bfd8a`** (`main`, 28.11.2026). Jede Aussage zum Ist-Zustand nennt Datei und
@@ -140,7 +143,7 @@ Zusage durch dieselbe Grenze laufen.
 | Agent ↔ Dokument | Agent-Gate und Ledger (`agent-gate.ts`, `agent-ledger.ts`): `read`/`propose`/`write` je Bereich, Vorschläge, Änderungsprotokoll | Schreiben und Weitergabelinks | Lesen nach Bereich |
 | Frage ↔ Treffer | Suche und Index (`packages/core/src/workspace-search.ts`, `packages/wiki-cli/src/knowledge-service.ts`) | nichts: Funktion nimmt Dateien entgegen und filtert nicht nach Rechten (`workspace-search.ts:71`) | Treffer, Titel, Auszug |
 | Agent ↔ Modell/Werkzeug | Agent-Laufzeit (`packages/agent-runtime`, Plugin, externe Agenten) | Kontext je Aufgabe (ein Dokument, `ARCHITECTURE.md`, Abschnitt „Workspace Agents“) | Erinnerungen, Modell-Caches, Kopien beim Anbieter |
-| Prozess ↔ Datei | Lokales Dateisystem mit OS- und Container-Rechten | Lokale Vaults: Rechte in `.bloommd/agent.json` setzt nur der CLI-/Plugin-Prozess durch | Ein Prozess mit Dateizugriff liest am Rechtecheck vorbei; hier schützen nur Betriebssystem und Container |
+| Prozess ↔ Datei | Lokales Dateisystem mit OS- und Container-Rechten | Lokale Vaults: Rechte je Agent in `.bloommd/agents.json` (Schlüssel-Hash) und die Altrechte in `agent.json` setzt nur der CLI-/Plugin-Prozess durch (Ist-Stand Vault: Abschnitt 4.2) | Ein Prozess mit Dateizugriff liest am Rechtecheck vorbei; hier schützen nur Betriebssystem und Container |
 
 Wichtig für die Zusage: Die Grenze **Agent ↔ Modell/Werkzeug** und **Prozess ↔ Datei** liegt außerhalb der App.
 Die Zusage gilt dort nur für eine benannte, kontrollierte Laufzeit (Abschnitt 1.2).
@@ -190,6 +193,29 @@ Die Rechteprüfung (`agentGate`) läuft auf dem umgewandelten Namen: Ein Agent m
 `Team/ops/x.md` an; `Andere/x.md` beurteilt sich nach seinem Recht für `Andere`. Vorher wurde `/` stillschweigend zu `-`
 (`Team-ops-Übersicht.md`, ohne Bereich). Bestehende Karten bleiben unverändert. Gilt nur für die Cloud-API; Desktop, Sync-Server,
 Ordner-Freigabe und Vault-Pfade behandeln `/` weiter wie bisher.
+
+### 4.2 Ist-Stand Vault (Ticket #597)
+
+Seit #597 gelten die Rechte im lokalen Vault je Agent und Bereich, so wie die Cloud sie je Agent-Token kennt. Gültig
+nur für Zugriffe über `bloommd-wiki agent …` und den MCP-Server (Prozess ↔ Datei bleibt Sache von Betriebssystem
+und Container, Abschnitt 3.4). Einrichtung, Rückfall und Migration: [LEARNINGS-ABLAGE.md](LEARNINGS-ABLAGE.md), „Rechte“.
+
+| Baustein | Ist-Stand (Vault) | Code |
+| --- | --- | --- |
+| **Identität** | Je Agent ein lokaler Schlüssel (`bmk_…`, einmal ausgegeben, nur der SHA-256-Hash in `.bloommd/agents.json`). Der MCP-Server erkennt den Agenten am Schlüssel aus `BLOOMMD_AGENT_KEY`, nicht an `--name`. | `packages/wiki-cli/src/vault-agents.ts` |
+| **Zustände** | `kein`, `read`, `propose`, `write`, je Agent als Grundrecht und je Bereich oder Unterbereich (längster Bereich gewinnt). `kein` gibt es nur im Vault; Cloud-Rechte kennen es nicht. | `packages/core/src/agent-ledger.ts` (`VaultAccess`, `accessFor`) |
+| **Durchsetzung** | Eine Grenze um den Vault-Speicher: Auflisten, Lesen, Schreiben, Anlegen und Löschen laufen über `GuardedVaultStore`. Bereiche mit `kein` fehlen in Liste, Übersicht, Suche, Aufgaben, Entscheidungen, Veraltet-Prüfung, Rückverweisen und Index; Lesen antwortet wie bei einer fehlenden Map. Abfragen des Protokolls, der Anfragen und von Undo zeigen nur Einträge des Agenten und seiner sichtbaren Bereiche. | `vault-agents.ts` (`GuardedVaultStore`), `knowledge-service.ts` |
+| **Rückfall** | Bereich ohne Regel: Grundrecht des Agenten. Unbekannter oder ungültiger Schlüssel und unlesbare `agents.json`: `kein`. Ohne Schlüssel: Altrechte der `agent.json`, ohne Datei `kein` (Vorschlag zur Bestätigung durch den Owner). | `vault-agents.ts` (`resolveVaultIdentity`) |
+| **Migration** | `agent.json` bleibt unverändert die Rechte der Aufrufe ohne Schlüssel (Obsidian-Plugin liest sie weiter); `setup` für einen weiteren Agenten überschreibt nichts, ein erneutes `setup` ändert nur dessen Rechte. | `agent-cli.ts` (`runVaultSetup`) |
+| **Audit** | `.bloommd/access-log.jsonl`: Zeit, Agent, Bereich, Aktion (`list`, `read`, `write`, `propose`), Entscheidung (`allowed`, `denied`), Werkzeug; ohne Inhalt, Titel und Dateinamen. Lesbar mit `agent log <vault> [--agent <name>]`. | `vault-agents.ts` (`AccessAudit`) |
+
+Abnahmefälle aus Abschnitt 5, soweit der Vault sie berührt: 5.10 (Agent B liest, schlägt vor oder schreibt in einem
+Bereich mit `kein`: abgelehnt, kein Vorschlag, kein Titel im Protokoll), 5.18 und 5.19 (`propose` und `write`),
+5.21 (Audit erlaubt und abgelehnt, ohne Inhalt). E2E: `apps/app/e2e/vault-rechte-je-agent-t597.spec.ts` (`@t597`).
+
+**Noch offen im Vault:** Widerrufsfrist und Abbruch laufender Aufgaben (ein geänderter Schlüssel oder ein geändertes
+Recht gilt ab dem nächsten Aufruf; ein bereits gestarteter Aufruf läuft zu Ende), Schnittmenge mit dem beauftragenden
+Menschen (Abschnitt 2.1 Regel 1), Aufbewahrung des Zugriffsprotokolls (es wächst ohne Begrenzung).
 
 ## 5. Abnahmefälle
 
@@ -243,6 +269,8 @@ vorgeschlagenen Trennung zuerst.
    aus Abschnitt 4 und der Owner-Entscheidung.
 2. **Owner-Entscheidung zu Abschnitt 3:** Workspace-/Vault-Trennung zuerst, oder Unterbereichsrechte jetzt?
 3. **Rückfall ohne Eintrag:** `propose` (Ist) oder `kein`? Betrifft bestehende Agent-Tokens und deren Migration.
+   Im **Vault** umgesetzt als Vorschlag zur Bestätigung (Abschnitt 4.2, #597): unbekannter Schlüssel `kein`, Aufruf ohne
+   Schlüssel = Altrechte der `agent.json`, ohne diese Datei `kein`. Für Cloud-Tokens offen.
 4. **Rechte für Menschen:** Genügt `owner`/`editor`/`viewer` je Workspace, oder braucht der Fall Bereichsrechte auch
    für Menschen? Heute gibt es sie nicht.
 5. **Dienstidentität:** Welche Aufgaben laufen ohne beauftragenden Menschen, und wer vergibt ihren Umfang?

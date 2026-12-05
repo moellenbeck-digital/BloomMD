@@ -157,6 +157,8 @@ export {
 export {
   lintWorkspace,
   knowledgeOwnershipFindings,
+  teamBereichFolders,
+  teamTemplateFindings,
   inTeamBereich,
   checkRoundtrip,
   type LintFinding,

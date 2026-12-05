@@ -5,7 +5,8 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { KNOWLEDGE_TASK_STATUSES, type KnowledgeAccess } from "@bloommd/core/knowledge";
+import { isKnowledgeInputError, KNOWLEDGE_TASK_STATUSES, type KnowledgeAccess } from "@bloommd/core/knowledge";
+import { isTeamName } from "@bloommd/core/knowledge-templates";
 import { strictAccessConfig } from "@bloommd/core/agent-ledger";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
@@ -52,6 +53,17 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         kind, status (open, in_progress, blocked, done), blockedBy (nur bei blocked), decision, due, assignee (oder owner als Alias), note, citation, url, relations und/oder children (neue
         Knoten, ans Ende des Knotens); nicht genannte Felder bleiben. "-" liest das JSON von stdin.
         Gleiche Rechte und gleiches Protokoll wie bloommd_update_node: Vorschlag oder direkt.
+  agent team init <ziel> <team> [--owner <name>]
+                                            Team-Bereich Team/<team>/ anlegen: Übersicht (type team-bereich, owner,
+                                            Fristen) und die Vorlagen Entscheidung, Runbook, Learning, Protokoll
+                                            unter Team/<team>/Vorlagen/. <team> nur a-z, 0-9 und - (sonst Exitcode 2,
+                                            nichts angelegt); ohne --owner ist der Owner der Teamname. Vorhandene Maps
+                                            werden nie überschrieben: Ausgabe nennt angelegt, vorgeschlagen und
+                                            uebersprungen (Exitcode 0). Rechte wie bei bloommd_create_map (propose:
+                                            Vorschläge). Maps aus den Vorlagen im Bereich (bloommd_create_map mit
+                                            template) erben owner und review_by (Entscheidung 365, Runbook 180,
+                                            Learning 90, Protokoll 365 Tage; je Bereich überschreibbar mit
+                                            review_by_tage im Frontmatter der Übersicht)
   agent migrate <ziel> --agent <name|id> [--apply | --discard]
                                             Alte lokale Cloud-Rechte (agent.json) auf den Server
                                             übernehmen (höchstens diese Rechte) oder verwerfen
@@ -253,6 +265,20 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       if (!id) throw new AgentUsageError("Vorschlags-ID fehlt.");
       const result = command === "approve" ? await service.applyProposal(id, reviewer ?? "", { overwrite: rest.includes("--overwrite") }) : await service.rejectProposal(id, reviewer ?? "", flag(rest, "--reason"));
       console.log(JSON.stringify(result, null, 2));
+      return 0;
+    }
+    case "team": {
+      if (params[0] !== "init") throw new AgentUsageError("Unbekannter Befehl: agent team. Möglich: agent team init <ziel> <team> [--owner <name>].");
+      const { service, args: [team] } = await ownerTarget(rest, params.slice(1));
+      if (!team) throw new AgentUsageError("Teamname fehlt: agent team init <ziel> <team> [--owner <name>].");
+      if (!isTeamName(team)) throw new AgentUsageError(`Teamname "${team}" ist nicht erlaubt: nur a-z, 0-9 und - (kein /, kein .., keine Leerzeichen), höchstens 64 Zeichen. Nichts angelegt.`);
+      const owner = flagValue(rest, "--owner");
+      try {
+        console.log(JSON.stringify({ ok: true, ...(await service.teamInit({ team, owner })) }, null, 2));
+      } catch (error) {
+        if (isKnowledgeInputError(error)) throw new AgentUsageError(error.message);
+        throw error;
+      }
       return 0;
     }
     case "migrate":

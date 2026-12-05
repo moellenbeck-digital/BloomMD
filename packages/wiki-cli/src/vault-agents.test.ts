@@ -154,6 +154,24 @@ describe("kein (#597)", () => {
     expect(await readFile(join(root, path), "utf8")).toContain("Ergänzung");
   });
 
+  test("filing into a hidden area (ingest, in a map or as a new map) and a direct read answer like a map that does not exist; the list has no trace (#598)", async () => {
+    const { root, keyB } = await setup();
+    const b = await agentVaultService(root, "B", keyB);
+    const path = "Learnings/team-a/Plan Alpha.md";
+    const before = await readFile(join(root, path), "utf8");
+    await expect(b.ingest({ inMap: path, text: "Rohtext", sourceRef: "https://example.test/quelle" })).rejects.toThrow("not found");
+    await expect(b.ingest({ template: "meeting", title: "Heimlich", area: "Learnings/team-a", text: "Rohtext", sourceRef: "https://example.test/quelle" })).rejects.toThrow('No access to "Learnings/team-a"');
+    const callB = await call(root, keyB);
+    const answers = JSON.stringify([
+      await callB("bloommd_overview", {}),
+      await callB("bloommd_search", { query: "Alpha" }),
+    ]);
+    expect(answers).not.toContain("Plan Alpha");
+    expect(answers).not.toContain(SECRET_WORD);
+    expect(answers).not.toContain("team-a");
+    expect(await readFile(join(root, path), "utf8")).toBe(before);
+  });
+
   test("the refusal shows in search, overview, tasks, decisions, stale and the index: no title, no hit, no area", async () => {
     const { root, keyB } = await setup();
     const callB = await call(root, keyB);
@@ -295,14 +313,13 @@ describe("fallbacks (#597)", () => {
     expect((await (await agentVaultService(root, "Label", undefined)).getMap("Arbeit/Notiz.md")).area).toBe("Arbeit");
   });
 
-  test("kein is a vault state: the cloud and the old agent.json refuse it", async () => {
+  test("kein is a state of vault and cloud: only the old agent.json refuses it (#598)", async () => {
     expect(parseAccessConfig(["--access", "propose"])).toEqual({ access: "propose", areas: {} });
     expect(() => parseAccessConfig(["--access", "kein"])).toThrow("--access braucht read, propose oder write");
     expect(parseAccessConfig(["--access", "kein", "--area", "Arbeit=kein"], true)).toEqual({ access: "kein", areas: { Arbeit: "kein" } });
     const root = await team();
     await expect(cli(["setup", root, "--access", "read", "--area", "Arbeit=kein"])).rejects.toThrow("kein je Bereich");
     await expect(cli(["setup", root, "--access", "kein", "--area", "Arbeit=write"])).rejects.toThrow("nur für alle Bereiche");
-    await expect(cli(["setup", "--cloud", "https://example.invalid", "--access", "kein", "--agent", "A"])).rejects.toThrow("--access braucht read, propose oder write");
   });
 });
 

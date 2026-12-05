@@ -15,6 +15,7 @@ import {
   parseAccessConfig,
   strictAccessConfig,
   strictVaultAccessConfig,
+  type VaultAccessConfig,
   vaultArea,
   type AgentDocuments,
   type AgentStateFiles,
@@ -263,11 +264,15 @@ describe("kein in a vault (#597)", () => {
     expect(accessFor<"kein" | "read" | "propose" | "write">({ access: "write", areas: { Arbeit: "write", arbeit: "kein" } }, "Arbeit")).toBe("kein");
   });
 
-  test("strictVaultAccessConfig takes kein, strictAccessConfig (cloud) still refuses it", () => {
-    expect(strictVaultAccessConfig({ access: "kein", areas: { " Learnings / team-a ": "kein", Arbeit: "write" } })).toEqual({ access: "kein", areas: { "Learnings/team-a": "kein", Arbeit: "write" } });
+  test("strictAccessConfig (cloud) and strictVaultAccessConfig both take kein as default and per area (#598)", () => {
+    const input: unknown = { access: "kein", areas: { " Learnings / team-a ": "kein", Arbeit: "write" } };
+    const expected: VaultAccessConfig = { access: "kein", areas: { "Learnings/team-a": "kein", Arbeit: "write" } };
+    expect(strictVaultAccessConfig(input)).toEqual(expected);
+    expect(strictAccessConfig(input)).toEqual(expected);
+    expect(strictAccessConfig({ access: "read", areas: { Arbeit: "kein", arbeit: "write" } })).toEqual({ access: "read", areas: { Arbeit: "kein" } });
     expect(() => strictVaultAccessConfig({ access: "nichts" })).toThrow("Access must be kein, read, propose or write.");
-    expect(() => strictAccessConfig({ access: "kein" })).toThrow("Access must be read, propose or write.");
-    expect(() => strictAccessConfig({ access: "read", areas: { Arbeit: "kein" } })).toThrow('The right for "Arbeit" must be read, propose or write.');
+    expect(() => strictAccessConfig({ access: "nichts" })).toThrow("Access must be kein, read, propose or write.");
+    expect(() => strictAccessConfig({ access: "read", areas: { Arbeit: "nope" } })).toThrow('The right for "Arbeit" must be kein, read, propose or write.');
   });
 
   test("a ledger with a rights source decides by it, the old agent.json does not count", async () => {

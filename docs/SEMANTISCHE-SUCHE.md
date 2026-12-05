@@ -1,0 +1,570 @@
+# Semantische Suche: Entwurf (Ticket #648, W12-1)
+
+**Status: Entwurf. Keine Funktionszusage, kein Produktivcode, keine Migration, kein Termin außer den genannten
+Planungsgrenzen.** Alle Empfehlungen, Schwellen und Aufwände sind Vorschläge und warten auf die Entscheidung des
+Owners (Abschnitt 7). Dieses Dokument legt keine Tickets an und ändert kein Ticket.
+
+Stand der Code-Aussagen: **Commit `759731d`** (`main`, 05.12.2026). Jede Aussage zum Ist-Zustand nennt Datei und
+Zeile dieses Commits; ändert sich der Code, gilt die Zeile dieses Commits. „Belegt“ heißt: im Code gefunden und
+gelesen. „Fehlt“ heißt: dort nicht gefunden. „Annahme“ heißt: nicht im Lauf geprüft und vor der Umsetzung zu prüfen.
+Aussagen zu Modellen und zu pgvector stammen aus den jeweiligen öffentlichen Beschreibungen (Modellkarten,
+pgvector-README, abgerufen am 05.12.2026), nicht aus eigenen Messungen. Preise sind Richtwerte aus Modellwissen und
+vor der Entscheidung gegen die Preisliste des Anbieters zu prüfen.
+
+**Grundlagen.**
+
+- [SUCHE-UND-RAG-PILOT.md](SUCHE-UND-RAG-PILOT.md) (#260) legt Suchfall, Rechte- und Zeitfilter, Zitate,
+  Referenzfragen R1–R16, Fälle S1–S13 und Fehlerschwellen T1–T8 fest. Es wird hier **verlinkt, nicht wiederholt**;
+  dieses Dokument ergänzt die semantische Stufe, die #260 in
+  [1.1](SUCHE-UND-RAG-PILOT.md#11-der-eine-suchfall) als „zu bewertende Variante desselben Falls“ vorsieht.
+- [WISSENSPLATTFORM-VISION.md](WISSENSPLATTFORM-VISION.md) ist die Grundlage der Wissens- und Handlungsschicht: Ein
+  eigenes Dokument dieses Namens gibt es im Repo nicht (geprüft: `docs/`). Der Grundsatz „Suche respektiert Rechte.
+  Weder semantische noch föderierte Suche darf Inhalte außerhalb des erlaubten Bereichs erschließen“ steht dort unter
+  den Produktprinzipien; die Einordnung ist Thema 2 in [WISSENSPLATTFORM-ROADMAP.md](WISSENSPLATTFORM-ROADMAP.md).
+- [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md) (#262) liefert die serverseitige Grenze, auf die dieses
+  Dokument aufsetzt ([Abschnitt 4](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)).
+- „Teil 2“ (Volltext) ist im Repo **kein eigenes Dokument**. Als Volltext-Grundlage gilt der Ist-Zustand der
+  Stichwortsuche nach [#260, 1.4](SUCHE-UND-RAG-PILOT.md#14-ist-zustand-der-suche) (Abschnitt 0.1 unten).
+
+**Grundsatz (aus Vision und #260, hier unverändert).** Semantische Suche umgeht keine Berechtigung. Der Rechtefilter
+greift vor Index-Zugriff, vor Ranking und vor dem Modellkontext. Ein Embedding ist so schutzbedürftig wie der Text,
+aus dem es entstand.
+
+## Inhalt
+
+0. [Ausgangslage](#0-ausgangslage)
+1. [Embedding-Modell: lokal gegen API](#1-embedding-modell-lokal-gegen-api)
+2. [Speicher und Index](#2-speicher-und-index)
+3. [Hybrides Ranking und Zitate](#3-hybrides-ranking-und-zitate)
+4. [Rechte](#4-rechte)
+5. [Abnahme: Referenzfragen und Schwellen](#5-abnahme-referenzfragen-und-schwellen)
+6. [Ticketschnitt W12-2 ff.](#6-ticketschnitt-w12-2-ff)
+7. [Entscheidungsliste für Max](#7-entscheidungsliste-für-max)
+8. [English summary](#8-english-summary)
+
+## 0. Ausgangslage
+
+### 0.1 Ist-Zustand (belegt, Stand `759731d`)
+
+| Baustein | Befund | Beleg |
+| --- | --- | --- |
+| Postgres | Optional für lokalen und selbst betriebenen Einsatz, **Pflicht für gehostete Workspaces**; privates Beta auf CloudNativePG, jedes TLS-erreichbare Postgres verhält sich gleich | `docs/ARCHITECTURE.md:107-109` |
+| Dokumente | Eine Zeile je Karte: `markdown text`, `frontmatter jsonb`, `version bigint`, `filename`, `deleted_at`; eindeutig je `(workspace_id, lower(filename))` | `apps/app/db/002_cloud_security.sql:50-65` |
+| Mandantenschutz per Fremdschlüssel | `unique (id, workspace_id)` auf `bloom_documents`; abgeleitete Tabellen binden Dokument **und** Workspace mit zusammengesetztem Fremdschlüssel und `on delete cascade` (Vorbild für einen Index) | `apps/app/db/005_tenant_integrity.sql:6`, `apps/app/db/012_document_revisions.sql:7-23` |
+| Volltext in der Datenbank | **Fehlt.** Weder `tsvector` noch Volltextindex; kein `pgvector`, keine Erweiterung | Suche nach `tsvector`, `to_tsvector`, `ts_rank`, `pgvector` in `*.ts`, `*.sql`, `*.yml`, `*.md` (vor Anlage dieses Dokuments): keine Treffer |
+| Stichwortsuche (Volltext) | Prozessintern, ohne Index: Dateien rein, Treffer raus; Gewichtung Titel 100, Pfad 40, Inhalt 10, Sortierung nach Wert und Pfad | `packages/core/src/workspace-search.ts:71,104,108,113,126-127` |
+| Wissenssuche über Karten | `KnowledgeService.search` liest die Liste des Stores, jede Karte einzeln, filtert Status/Tag/Bereich und abgelaufene oder als `veraltet`/`ersetzt`/`verworfen` markierte Karten | `packages/wiki-cli/src/knowledge-service.ts:511,518,522,527`, `packages/core/src/knowledge.ts:928` |
+| Zwei Stores hinter einer Schnittstelle | `KnowledgeStore` mit `VaultKnowledgeStore` (Dateien, kein Server) und `CloudKnowledgeStore` (HTTP-Schnittstelle der App) | `packages/wiki-cli/src/knowledge-store.ts:47,115,139,249,265,275` |
+| Rechte Agent | `read`/`propose`/`write`, je Bereich, längster passender Bereich gewinnt; Bereich aus dem Dateinamen; ohne Eintrag `propose`; der Gate liest die Rechte bei **jedem** Aufruf aus der Datenbank | `packages/core/src/agent-ledger.ts:138,186-193,205`, `apps/app/src/lib/agent-gate.ts:39-45` |
+| Rechte Token und Mitglied | Token-Ticket: nicht widerrufen, nicht abgelaufen, an den Workspace gebunden (bei jeder Verbindung); Laden nur für Mitglieder; Speichern, Anlegen, Umbenennen, Löschen nur für `owner`/`editor` | `packages/sync/src/persistence.ts:170-190,214-230,246,355,392,424` |
+| Rechte für Lesen und Suche | **Fehlt** (wie in [#260, 1.4](SUCHE-UND-RAG-PILOT.md#14-ist-zustand-der-suche)): weder `searchWorkspace` noch `KnowledgeService.search` kennen Akteur oder Lesegrenze | `workspace-search.ts:14-24`, `knowledge-service.ts:511-538` |
+| Alle Schreibwege | Sync-Persistenz (`save`, `create`, `rename`, `delete`), App-Funktionen `writeCloudDocument`, `renameCloudDocument`, `deleteCloudDocument`, endgültiges Löschen weich gelöschter Karten | `packages/sync/src/persistence.ts:246,355,392,424`, `apps/app/src/lib/db.ts:2604,2677,2723`, `apps/app/scripts/maintenance.ts:24` |
+| Knoten-ID | Jede Überschrift trägt `<!-- bloommd:id=… -->`; Knoten sind Abschnitte **innerhalb** der Markdown-Datei | `packages/core/src/obsidian-markdown.ts:70` |
+| Test- und Entwicklungsdatenbank | `postgres:17-alpine` in CI und lokalem Compose, „gleicher Tag“ als Absicht | `.github/workflows/ci.yml:101-104`, `deploy/local/docker-compose.yml:21` |
+| Datenbanktests | 14 Integrationstests gegen echtes Postgres (`*-db.integration.test.ts`), u. a. für Token-Rechte | `tests/integration/agent-token-rights-db.integration.test.ts` |
+| Embedding, Vektor, Rerank | **Fehlt** (wie in #260) | – |
+
+### 0.2 Was daraus folgt
+
+1. **Rechte und Dokumente liegen in derselben Datenbank.** Ein Index in Postgres kann Rechte in derselben Anweisung
+   und im selben Snapshot prüfen wie die Treffer ranken. Das ist für „Filter vor Ranking“ und „Entzug wirkt
+   sofort“ der entscheidende Vorteil.
+2. **Es gibt zwei Betriebsarten.** Gehostete Workspaces haben Postgres und Token-Rechte; lokale Vaults (Learnings-Pilot
+   [#116](https://github.com/moellenbeck-digital/BloomMD/issues/116)) haben weder Server noch Datenbank. Der
+   Pilot von W12 braucht die Rechte-Fälle aus #260 (Token, Mitgliedschaft, Entzug) und läuft deshalb **im
+   Cloud-Workspace auf dem Testsystem**. Eine Lösung für lokale Vaults ist ein eigenes, späteres Ticket (Abschnitt 2.4).
+3. **Die Grenze für Lesen fehlt.** Ohne sie ist T1 nicht messbar ([#260, 8.1, Punkt 1](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)).
+   W12 braucht dafür eine **Mindestgrenze** (Abschnitt 4.2) und ersetzt die Entscheidung in #262 nicht.
+
+## 1. Embedding-Modell: lokal gegen API
+
+### 1.1 Was bewertet wird
+
+Ein Embedding-Modell macht aus einem Textabschnitt einen Vektor. Es wird an zwei Stellen aufgerufen: beim **Indexieren**
+(Inhalt der Karten eines Workspace) und bei **jeder Suchanfrage** (der Fragetext). Beide Aufrufe sind Datenfluss.
+Bewertet wird nach: **Datenabfluss/Datenschutz**, **Kosten**, **Qualität für Deutsch und Englisch** (auch
+sprachübergreifend: deutsche Frage, englische Quelle und umgekehrt), **Betrieb**.
+
+### 1.2 Optionen
+
+| Option | Datenabfluss und Datenschutz | Kosten | Qualität DE/EN | Betrieb |
+| --- | --- | --- | --- | --- |
+| **L1 Lokal: BGE-M3** (≈ 568 Mio. Parameter, 1024 Dimensionen, bis 8192 Token Eingabe, mehr als 100 Sprachen; ein Durchlauf liefert dichte und spärliche Vektoren) | **Keiner.** Inhalt und Fragen bleiben im Cluster; kein Auftragsverarbeiter, keine Drittlandübermittlung. Lizenz laut Modellkarte freizügig (vor Einsatz prüfen) | Keine Nutzungsgebühr; Rechenzeit und Speicher des Dienstes (Schätzung: 2–3 GB Arbeitsspeicher je Instanz, CPU genügt für den Pilot; Durchsatz im Pilot messen) | Ausdrücklich mehrsprachig und sprachübergreifend ausgelegt; bewährt für DE/EN. Kein Prompt-Präfix nötig | Eigener Dienst im Cluster (Container mit Embedding-Server), nicht im App-Pod; ein Modellgewicht zu pflegen |
+| **L2 Lokal: Qwen3-Embedding-0.6B** (0,6 Mrd. Parameter, bis 1024 Dimensionen frei wählbar, 32k Token, mehr als 100 Sprachen, aufgabenbezogene Anweisung möglich) | Wie L1 | Wie L1; frei wählbare Dimension (z. B. 512) halbiert den Speicher | Die Modellkarte nennt die 8-Mrd.-Variante auf Platz 1 der mehrsprachigen MTEB-Rangliste (Stand 05.06.2025); für die 0,6B-Variante **keine eigene Messung**. Anweisungsabhängig: ohne passende Anweisung schwächer | Wie L1; größere Varianten (4B/8B) brauchen GPU |
+| **L3 Weitere lokale Modelle** (z. B. multilingual-e5, nomic-embed-text-v2, EmbeddingGemma) | Wie L1 | Wie L1 | **Nicht bewertet** | Nur bei Bedarf |
+| **A1 API, Anbieter in der EU** (z. B. Mistral Embed) | **Fragen und Inhalte gehen an einen Dritten.** Auftragsverarbeitungsvertrag nötig; Speicherung/Training laut Anbieterbedingungen prüfen. Aus Sicht der Vision (Brand-Wissen nicht auf externe Dienste) ein Bruch des Grundsatzes „ohne Cloud-Bindung“ | Nutzungsgebühr je Token (Richtwert ca. 0,10 USD je Million Token; prüfen) | Gut für DE/EN laut Anbieter; **keine eigene Messung** | Kein eigener Dienst; Abhängigkeit von Verfügbarkeit, Preis, Modellabkündigung (Modellwechsel = Neuaufbau, 2.3) |
+| **A2 API, Anbieter außerhalb der EU** (z. B. OpenAI `text-embedding-3-large`/`-small`, Cohere, Voyage) | Wie A1, zusätzlich **Drittlandübermittlung** (Standardvertragsklauseln oder Angemessenheitsbeschluss), je nach Anbieter Aufbewahrung der Anfragen | Richtwerte: `-3-small` ca. 0,02 USD, `-3-large` ca. 0,13 USD je Million Token (prüfen) | Hoch bei DE/EN laut Anbieter; **keine eigene Messung** | Wie A1 |
+
+**Größenordnung der Kosten.** Annahme für einen Pilotkorpus: 2.000 Karten mit je rund 1.500 Token, also etwa 3 Mio.
+Token. Ein vollständiger Neuaufbau kostet bei API-Preisen zwischen ca. 0,06 und 0,40 USD; Suchanfragen sind
+vernachlässigbar. **Die Kosten entscheiden die Wahl also nicht, der Datenabfluss tut es.** Bei lokalen Modellen
+fällt stattdessen Rechenzeit an (im Pilot messen, Abschnitt 6, W12-9).
+
+### 1.3 Qualität: Entscheidungsregel statt Behauptung
+
+Öffentliche Ranglisten (MTEB, MIRACL) messen andere Korpora als Karten mit Überschriften, Tabellen und Platzhalter-
+Fachbegriffen. Die Qualität wird deshalb **an den Referenzfragen aus Abschnitt 5** gemessen (Ticket W12-9). Regel:
+
+1. Der Pilot startet mit **BGE-M3** (L1).
+2. **Qwen3-Embedding-0.6B** (L2) läuft als Herausforderer auf denselben Fragen. Wechsel nur, wenn L2 bei T9 **und**
+   T11 (Abschnitt 5.4) um mindestens 0,05 besser ist und T1/T2 gleich bleiben.
+3. Ein API-Modell läuft **nur als Referenzmessung** auf Testdaten (Platzhalter, keine echten Daten), um zu zeigen, was
+   die lokale Wahl kostet. Echte Inhalte gehen im Pilot nicht an einen API-Anbieter.
+
+### 1.4 Empfehlung (Punkt 1)
+
+> **Empfehlung: lokales Modell, im Pilot BGE-M3, als eigener Dienst im Cluster. Kein Datenabfluss im Pilot.**
+> Begründung: (a) Der Grundsatz der Vision („Suche respektiert Rechte“, keine Cloud-Bindung) und #260 2.1 („Modell
+> bekommt nur freigegebene Abschnitte“) sind mit lokalem Modell ohne Vertragsklärung einzuhalten; (b) die Kosten sprechen
+> nicht für die API; (c) BGE-M3 deckt DE, EN und sprachübergreifende Fragen ab, braucht keine Anweisungsvorlage und läuft
+> ohne GPU. **Ein API-Modell wird später höchstens je Workspace zuschaltbar** (Opt-in, Auftragsverarbeitungsvertrag,
+> Anzeige „an externe Modelle übertragene Daten“ nach Thema 9 der Roadmap), nicht als Voreinstellung.
+>
+> **Festlegungen, die das Modell austauschbar halten:** Jede Zeile des Index trägt `model_id` samt Dimension; Anfragen
+> vergleichen nur Vektoren **derselben** `model_id`; ein Modellwechsel ist ein Neuaufbau (2.3), kein Umbau.
+
+## 2. Speicher und Index
+
+### 2.1 Optionen
+
+| Kriterium | **A: pgvector im vorhandenen Postgres** | **B: eigene Vektordatenbank** (z. B. Qdrant, Weaviate) | **C: prozessinterner Index** (Datei oder SQLite mit Vektorerweiterung, Brute-Force) |
+| --- | --- | --- | --- |
+| Rechte im selben Snapshot wie das Ranking | **Ja.** Join auf `bloom_documents`, `bloom_workspace_members`, Token- und Bereichsrechte in **einer** Anweisung | **Nein.** Rechte liegen in Postgres; die Vektordatenbank bekommt entweder eine **Kopie** der Rechte als Filterfeld (kann veralten, Entzug nicht sofort) oder zwei Aufrufe (Race) | Nur im Vault-Modus sinnvoll; Rechte gibt es dort nicht |
+| Entzug wirkt sofort ohne Neuaufbau | **Ja** (4.3): Rechte werden bei der Abfrage gelesen, nicht im Index gespeichert | Nur, wenn Filterfeld und Rechte bei jedem Entzug synchron geändert werden; sonst Lücke | – |
+| Löschen (weich/endgültig, Workspace) | `deleted_at` im Join; endgültig und je Workspace über `on delete cascade` | Zweiter Löschpfad, der mit `maintenance.ts:24` und Workspace-Löschung synchron zu halten ist | Datei löschen |
+| Konsistenz mit der Karte | Gleiche Datenbank, Version je Chunk, Prüfung in der Anfrage (2.2) | Verzögerter Abgleich, zwei Wahrheiten | Datei neben dem Vault |
+| Betrieb | **Kein neuer Dienst**, Sicherung und Löschfristen wie bisher; benötigt die Erweiterung `vector` (Annahme: nicht in `postgres:17-alpine` enthalten, Abschnitt 2.5) | Neuer Dienst, eigene Sicherung, eigener Zugang, eigene Löschfristen | Kein Dienst |
+| Skalierung | Exakte Suche (Voreinstellung von pgvector) je Workspace bis in den fünfstelligen Chunk-Bereich ohne Index; danach ANN-Index mit Trennung je Workspace (2.5) | Stark | Bis wenige tausend Chunks |
+| Hauptrisiko | Erweiterung auf CloudNativePG und in CI bereitstellen | Rechte-Lücke durch Kopie; neuer Angriffspunkt | Nicht für gehostete Workspaces geeignet |
+
+**D: Volltext in Postgres (`tsvector`)** ist keine Vektor-Alternative, sondern die mögliche **lexikalische Seite** des
+Hybrids. Sie fehlt im Code (0.1). Für den Pilot bleibt die lexikalische Seite die bestehende prozessinterne Suche,
+**auf die freigegebene Menge beschränkt** (3.2). Ein Wechsel auf `tsvector` ist ein späteres Ticket und nicht Teil
+des Piloten.
+
+### 2.2 Entwurf des Index (kein Migrationscode)
+
+Ein Index aus Chunks, jeder an genau eine Karte und Version gebunden. **Der Index speichert weder Text noch Rechte:**
+
+```sql
+-- Entwurf, nicht Teil dieses Tickets.
+create table bloom_embedding_chunks (
+  id uuid primary key default gen_random_uuid(),
+  workspace_id uuid not null,
+  document_id uuid not null,
+  document_version bigint not null,      -- Version der Karte, aus der der Chunk geschnitten wurde
+  node_id text not null,                 -- bloommd:id der Überschrift; '' = Frontmatter/Kartenebene
+  chunk_no int not null,                 -- Reihenfolge innerhalb des Knotens
+  content_hash text not null,            -- sha256 über Chunker-Version, Modell-ID und Chunk-Text
+  model_id text not null,                -- z. B. 'bge-m3:1024'
+  embedding vector(1024) not null,
+  created_at timestamptz not null default now(),
+  unique (document_id, model_id, node_id, chunk_no),
+  foreign key (document_id, workspace_id)
+    references bloom_documents (id, workspace_id) on delete cascade   -- Muster wie 012_document_revisions.sql
+);
+create index on bloom_embedding_chunks (workspace_id, model_id);
+-- bewusst KEIN ANN-Index im Pilot (2.5).
+```
+
+- **Kein Text im Index.** Auszug und Modellkontext entstehen aus dem **lebenden** Text der Karte (4.2, Regel F5).
+  Es gibt keine zweite Kopie des Inhalts, die Löschen oder Entzug überleben könnte. `content_hash` und
+  `document_version` erkennen veraltete Chunks (2.3).
+- **Keine Rechtespalten.** `workspace_id` dient nur der Eingrenzung und der Fremdschlüsselprüfung, **nicht** der
+  Berechtigung. Bereich und Zugriff kommen bei der Abfrage aus `bloom_documents.filename` und den Rechtetabellen
+  (4.2). Eine Umbenennung in einen anderen Bereich ändert die Rechte ohne Eingriff in den Index.
+- **Größe.** 1024 Dimensionen als `vector` sind ≈ 4,1 KB je Chunk; 10.000 Chunks ≈ 41 MB, 100.000 ≈ 410 MB. `halfvec`
+  halbiert das. Die Daten liegen in derselben Datenbank, Sicherung und Löschfrist gelten mit (Anschluss an
+  [LOESCHKONZEPT.md](LOESCHKONZEPT.md)). Ob Embeddings auf die Quota angerechnet werden, ist offen (Abschnitt 7).
+
+### 2.3 Neuaufbau und inkrementelles Update
+
+**Einheit der Änderung ist die Karte (Version).** Knoten sind Abschnitte in der Datei und werden über denselben
+Speichervorgang geändert; ein Knoten-Update ist also ein Karten-Update, das **auf Chunk-Ebene** abgeglichen wird.
+
+| Ereignis | Wirkung auf den Index | Auslöser |
+| --- | --- | --- |
+| Karte angelegt oder gespeichert (neue Version) | Chunks neu schneiden; **nur Chunks mit geändertem `content_hash` neu einbetten**; unveränderte Chunks behalten ihren Vektor und bekommen die neue `document_version`; weggefallene Chunks löschen | Datenbank-Trigger auf `bloom_documents` schreibt `(document_id, version)` in eine Warteschlange |
+| Überschrift oder Absatz geändert | Nur die betroffenen Chunks (gleiche Regel) | wie oben |
+| Karte umbenannt (Bereich ändert sich) | **Kein** Eingriff in den Index; die Rechte folgen dem Dateinamen bei der Abfrage | – |
+| Karte weich gelöscht (`deleted_at`) | Sofort unauffindbar durch den Join; Chunks bleiben bis zum endgültigen Löschen liegen | – |
+| Karte endgültig gelöscht / Workspace gelöscht | Chunks verschwinden durch `on delete cascade` | `maintenance.ts:24`, Löschung des Workspace |
+| Frontmatter geändert (z. B. `status: veraltet`) | Zeitfilter Z2 gilt sofort, weil er bei der Abfrage aus dem lebenden Frontmatter gelesen wird; Chunks bleiben | – |
+| Chunker oder Modell geändert | **Neuaufbau**: neue Chunks mit neuer `model_id` neben den alten schreiben, je Workspace umschalten, alte löschen | Befehl je Workspace |
+
+**Warum ein Datenbank-Trigger.** Es gibt mindestens acht Schreibpfade (0.1, „Alle Schreibwege“). Ein Trigger auf
+`bloom_documents` erfasst sie alle, auch künftige, ohne dass jeder Pfad im Code eine Index-Zeile pflegen muss. Der
+Trigger schreibt nur eine Warteschlangenzeile; **Einbettung läuft nie im Schreibpfad.**
+
+**Ablauf des Arbeiters** (Skizze): Zeile mit `for update skip locked` holen; Karte lesen; deterministisch schneiden;
+Hashes mit den vorhandenen Zeilen vergleichen; Änderungen einbetten (Stapel); in **einer** Transaktion schreiben, mit
+der Bedingung, dass `bloom_documents.version` noch der gelesenen entspricht; sonst verwerfen (es gibt dann eine neuere
+Warteschlangenzeile). Der Vorgang ist wiederholbar und mehrfach ausführbar (idempotent).
+
+**Konsistenz und Veralten.** Zwischen Speichern und Indexierung liegt ein Zeitfenster (Ziel p95 ≤ 60 s, T13). In
+diesem Fenster gilt: Die Karte ist über die lexikalische Seite auffindbar; ein Chunk, dessen `document_version` nicht
+der lebenden Version entspricht, **wird nicht geliefert** (er veraltet nicht still, er fällt heraus). Damit
+erscheint nie ein Auszug einer alten Fassung als Beleg (T15).
+
+**Neuaufbau-Aufwand.** Ein vollständiger Neuaufbau kostet die Einbettungszeit des Korpus (lokal: Rechenzeit, im Pilot
+messen) und ist nur nötig bei Modell- oder Chunker-Wechsel oder nach Datenverlust des Index. Embeddings sind
+**abgeleitete Daten**: Sie lassen sich aus den Karten jederzeit neu erzeugen und sind nicht die Quelle der Wahrheit.
+
+### 2.4 Lokale Vaults ohne Datenbank
+
+Der Learnings-Pilot (#116) nutzt einen lokalen Vault ohne Server. Dort gibt es weder Token-Rechte noch Postgres (0.2).
+Option C (Datei oder SQLite im Vault-Ordner, Brute-Force-Suche) passt dafür, **gehört aber nicht in den Pilot von
+W12** und bekommt ein eigenes Ticket (W12-11). Die Schnittstelle (3.1) ist so geschnitten, dass beide Speicher
+dasselbe Ergebnisformat liefern.
+
+### 2.5 Pflichtpunkte für pgvector
+
+1. **Erweiterung bereitstellen.** `postgres:17-alpine` (CI, lokales Compose) enthält pgvector **nach Annahme nicht**;
+   CI und Compose müssen gemeinsam auf ein Image mit der Erweiterung wechseln (der Kommentar in `ci.yml` fordert den
+   gleichen Tag). Auf dem Testsystem (CloudNativePG) ist zu klären, welches Image die Erweiterung liefert und wer sie
+   mit welchem Recht anlegt. **Das ist der erste Blocker (W12-2) und eine Aufgabe des Betreibers.**
+2. **Filter und ANN-Index nicht mischen.** pgvector wendet bei Näherungsindizes (HNSW, IVFFlat) den Filter **nach**
+   dem Index-Scan an: Bei einem Filter, der 10 % der Zeilen trifft, liefert HNSW mit Voreinstellung im Mittel 4 von
+   40 Kandidaten; und ein gemeinsamer Näherungsindex lässt Vektoren eines Mandanten Recall und Geschwindigkeit eines
+   anderen beeinflussen (pgvector-README, Abschnitte „Filtering“ und „Multitenancy“). Beides widerspricht
+   „Filter vor Ranking“. **Festlegung für den Pilot: kein Näherungsindex, exakte Suche auf der durch den Filter
+   begrenzten Menge** (Index nur auf `workspace_id`, `model_id`).
+3. **Schwelle für spätere Näherungsindizes.** Erst wenn die exakte Suche bei einem Workspace das Ziel T16 verfehlt
+   (Vorschlag: mehr als 50.000 Chunks je Workspace, im Messlauf bestätigen), kommt ein Näherungsindex, dann **je
+   Workspace getrennt** (Partitionierung oder Teilindex), nie ein gemeinsamer Index über Mandanten (W12-14).
+4. **Grenzen der Erweiterung.** `vector` bis 2.000, `halfvec` bis 4.000 Dimensionen (pgvector-README). 1024 liegen
+   darunter; größere Modelle (z. B. 4B mit 2560) bräuchten `halfvec` oder verkürzte Dimension.
+
+### 2.6 Empfehlung (Punkt 2)
+
+> **Empfehlung: pgvector im vorhandenen Postgres (Option A), exakte Suche ohne Näherungsindex, Index aus Chunks ohne Text
+> und ohne Rechtespalten, Aktualisierung über Trigger, Warteschlange und Arbeiter.** Begründung: Rechte,
+> Löschen und Karte liegen schon dort; nur so greift der Rechtefilter im selben Snapshot **vor** dem Ranking, und ein
+> Entzug wirkt ohne Eingriff in den Index (4.3). Eine eigene Vektordatenbank (B) bräuchte eine Rechtekopie und damit
+> genau die Lücke, die #260 ausschließt. Für lokale Vaults kommt später ein dateibasierter Index (C, W12-11).
+> **Bedingung:** Die Erweiterung steht auf dem Testsystem bis **Do 10.12.2026**; sonst ist der Pilot bis 22.12.
+> nicht machbar (Abschnitt 6).
+
+## 3. Hybrides Ranking und Zitate
+
+### 3.1 Ablauf einer Anfrage
+
+1. **Grenze:** Akteur (Mensch oder Agent im Auftrag eines Menschen, Schnittmenge nach [#260, 2.1](SUCHE-UND-RAG-PILOT.md#21-wo-der-filter-greifen-muss))
+   und Workspace → **freigegebene Menge** (4.2). Alles Weitere arbeitet nur darauf.
+2. **Gültigkeit (Z2):** Abgelaufene und `veraltet`/`ersetzt`/`verworfen` markierte Karten fallen aus der Menge (wie
+   `knowledge-service.ts:527`, `knowledge.ts:928`); mit `includeStale` bleiben sie, **gekennzeichnet**.
+3. **Lexikalisch:** bestehende Suche (`searchWorkspace`/`KnowledgeService.search`) über die Karten der Menge; Liste **L**
+   der besten 50 Knoten.
+4. **Semantisch:** Frage einbetten (gleiches Modell, gleicher Dienst); exakte Suche der Chunks der Menge mit
+   Kosinus-Abstand; je Knoten der beste Chunk; nur Treffer mit Ähnlichkeit ≥ τ; Liste **S** der besten 50 Knoten.
+5. **Zusammenführen:** Reciprocal Rank Fusion (3.3) → Rangliste der Knoten.
+6. **Zitate und Kontext:** die besten 5 (Vorschlag, wie Recall@5 in #260) durchlaufen den Zitatpfad (3.4);
+   **nur diese** gehen an Mensch oder Modell.
+
+### 3.2 Beide Seiten sehen nur die freigegebene Menge
+
+Die lexikalische Seite bekommt **nur** die Dateien der freigegebenen Menge als Eingabe (`searchWorkspace` ist
+„Dateien rein, Treffer raus“, `workspace-search.ts:71`). Sie bildet damit keine Häufigkeiten über fremde Karten.
+Die semantische Seite rechnet nur über Zeilen der Menge. **Kein Wert, der das Ranking beeinflusst, entsteht aus nicht
+freigegebenen Karten** (#260, 2.1, Stelle 1).
+
+### 3.3 Verfahren der Zusammenführung
+
+| Verfahren | Beschreibung | Bewertung |
+| --- | --- | --- |
+| **RRF** (Reciprocal Rank Fusion) | `score(n) = Σ 1 / (k + rang_i(n))` über die Listen L und S; `k = 60` | Nutzt nur **Ränge**; Volltext-Wert (100/40/10) und Kosinus sind nicht vergleichbar und müssen nicht normalisiert werden; kein Training; deterministisch |
+| Gewichtete Summe normalisierter Werte | `a · norm(lex) + b · norm(sem)` | Braucht Normalisierung (Minimum/Maximum, aus der freigegebenen Menge), empfindlich für Ausreißer; Gewichte sind Tuning |
+| Cross-Encoder-Neubewertung (Reranker) | Zweite Stufe über die besten 20–50 | Qualitätsgewinn möglich, zusätzlicher Dienst und Modellkontext; später (W12-13) |
+
+**Festlegungen (Vorschlag):**
+
+1. Einheit ist der **Knoten** (`Pfad` + `nodeId`); Treffer auf Kartenebene (Frontmatter) sind eine eigene Einheit mit
+   `nodeId = ""`, wie die vorhandenen Suchtreffer (`knowledge-service.ts:511-538`).
+2. RRF mit `k = 60` und gleichen Gewichten. Gewichte `w_lex`, `w_sem` sind Parameter, die erst **nach** dem Messlauf an den
+   Referenzfragen gesetzt werden; kein Lernen aus Klicks ([#260, 1.3](SUCHE-UND-RAG-PILOT.md#13-was-nicht-dazugehört)).
+3. Gleiche Werte: höherer semantischer Rang, dann Pfad aufsteigend, dann `nodeId` aufsteigend (deterministisch wie
+   `workspace-search.ts:126`).
+4. **Mindestähnlichkeit τ.** Eine semantische Suche liefert immer „den nächsten Nachbarn“, auch bei einer Frage ohne
+   Beleg. Ohne Schwelle erschiene bei R5 oder R27 ein unpassender Treffer. τ wird **kalibriert**, nicht geraten: der
+   größte Wert, bei dem die Nutzenfragen R17–R20 die Schwelle T9 erreichen und die Negativfrage R27 in 20 von 20 Läufen
+   leer bleibt. Der Startwert hängt vom Modell ab und steht erst nach W12-9 fest.
+5. Der Treffer nennt, **wodurch** er gefunden wurde (`lexikalisch`, `semantisch`, `beides`). Rohwerte der Ähnlichkeit
+   gehen nicht an Modellkontext oder Anzeige; nur der Rang zählt.
+
+### 3.4 Zitate
+
+Es gelten die Regeln 1–6 aus [#260, Abschnitt 3](SUCHE-UND-RAG-PILOT.md#3-zitate) unverändert. Für die semantische
+Stufe kommen drei Festlegungen dazu:
+
+1. **Der Auszug kommt aus dem lebenden Text.** Der Zitatpfad liest die Karte im Moment der Antwort (über die Grenze),
+   schneidet mit dem **deterministischen Chunker** den Chunk `(nodeId, chunk_no)` und prüft `content_hash`. Stimmt der
+   Hash nicht, ist der Chunk veraltet: Der Treffer entfällt (Regel in 2.3), er wird nicht mit altem Text zitiert.
+2. **Quelle, Abschnitt, Version:** Pfad der Karte, Überschrift und `nodeId`, die **gelesene** Version
+   (nicht die im Index gespeicherte) und der wörtliche Auszug, wie `SearchHit` und `getMap` sie heute liefern
+   ([#260, 3](SUCHE-UND-RAG-PILOT.md#3-zitate)).
+3. **Treffer ohne Wortüberschneidung** sind zulässig; der Auszug ist dann der Chunk-Text, ohne hervorgehobene
+   Suchwörter. Eine Antwort darf sich darauf stützen, wie auf jedes andere Zitat (Zitatquote T5).
+
+## 4. Rechte
+
+### 4.1 Festgelegt wird
+
+Die Regeln unten sind **Anforderungen an die Umsetzung**, jede mit einer Prüfung. Sie setzen [#260, Abschnitt 2](SUCHE-UND-RAG-PILOT.md#2-rechte--und-zeitfilter)
+für die semantische Stufe um und ersetzen die Entscheidung in #262 nicht.
+
+### 4.2 Filter vor Ranking und Modellkontext (prüfbar)
+
+| Nr. | Festlegung | Prüfung |
+| --- | --- | --- |
+| **F1** | **Die freigegebene Menge entsteht zuerst** und enthält nur Karten, die der Akteur zu diesem Zeitpunkt lesen darf, nicht gelöscht und gültig (Z2) sind. Sie wird von **einer** serverseitigen Funktion berechnet (der Grenze nach #262, Abschnitt 4), nie von der Suche selbst. **Mindestgrenze für den Pilot:** Mitgliedschaft im Workspace (Mensch) bzw. Token nicht widerrufen, nicht abgelaufen, an den Workspace gebunden und Bereichsrecht nicht „kein“ (Agent); Fallback ohne Eintrag ist `kein` (Vorschlag E4, Abschnitt 7) | Integrationstest gegen Postgres je Akteur aus [#260, 7.1](SUCHE-UND-RAG-PILOT.md#71-akteure); Mindestgrenze und Grenze aus #262 liefern dieselbe Menge (Vergleichstest, sobald beide vorliegen) |
+| **F2** | **Die Vektorabfrage ist eine einzige SQL-Anweisung**, in der die Einschränkung auf die freigegebene Menge **vor** `order by embedding <=> …` steht (Join auf `bloom_documents` mit `deleted_at is null`, Mitgliedschaft/Token/Bereich); es gibt keinen zweiten Aufruf und keine Nachfilterung am Ergebnis | Test mit `explain`: Filterprädikat im Plan **unterhalb** der Sortierung nach Abstand; Quelltext-Prüfung: keine Abfrage auf `bloom_embedding_chunks` außerhalb der Funktion `semanticSearch` |
+| **F3** | **Exakte Suche, kein gemeinsamer Näherungsindex** (2.5, Punkt 2). Rang, Trefferzahl und „keine Treffer“ entstehen nur aus der freigegebenen Menge | **Zwillingstest** (S14): gleiche Anfrage in Datenbestand D (mit privaten A-Quellen) und D′ (ohne sie) für P-B: **Rangfolge, Trefferzahl und Antwort sind identisch** |
+| **F4** | **Die lexikalische Seite erhält nur Karten der freigegebenen Menge** (3.2) | Zwillingstest wie F3 mit Anfrage, deren Wort nur in A vorkommt |
+| **F5** | **Modellkontext nur aus dem lebenden, freigegebenen Text.** Auszüge werden **nach** F1/F2 gelesen, in derselben Transaktion (gleicher Snapshot); unmittelbar **vor** der Übergabe an ein Modell läuft eine zweite Prüfung der Treffer-IDs gegen die Grenze. Titel, Pfad, Bereichsname und Rang nicht freigegebener Karten stehen nie im Prompt | Aufzeichnung des Modellkontexts in der Testumgebung ([#260, S10](SUCHE-UND-RAG-PILOT.md#5-fälle-aus-den-anforderungen)): kein Canary, kein Titel, kein Pfad aus A |
+| **F6** | **Kein Rechte-Cache.** Rechte werden bei jeder Anfrage und bei jedem Schritt der Agent-Schleife aus der Datenbank gelesen (wie `agent-gate.ts:39-45`). Im Pilot gibt es **keinen Ergebnis-Cache**; ein Cache der Frage-Vektoren enthält keine Karteninhalte und ist nach Frage-Text und Modell geschlüsselt | Test: Rechteänderung, dann gleiche Anfrage, ohne Wartezeit und ohne Neustart (F7) |
+| **F7** | **Fehler schließen, nicht öffnen.** Scheitert die Rechteprüfung, das Embedding oder die Datenbankabfrage, ist die Antwort leer oder ein einheitlicher Fehler, **nie** ein Rückfall auf ungefilterte oder rein lexikalisch ungeprüfte Treffer. „Gesperrt“ und „nicht vorhanden“ sehen gleich aus | Fehlerinjektion je Baustein; Antwort in beiden Fällen byte-gleich bis auf Anfrage-ID |
+| **F8** | **Embeddings sind so schutzbedürftig wie Text.** Sie stehen in derselben Datenbank, unter denselben Zugängen und Sicherungen; sie erscheinen nicht in Protokollen, Metriken, Audit ([#260, 2.1](SUCHE-UND-RAG-PILOT.md#21-wo-der-filter-greifen-muss), inhaltsfrei) und nicht in Fehlermeldungen | Log-Prüfung mit Canary-Text: kein Vektor, kein Text im Protokoll |
+| **F9** | **Keine abgeleiteten Hinweise.** Keine Vorschläge („ähnliche Karten“), keine Trefferzahl über die freigegebene Menge hinaus, keine Rohwerte der Ähnlichkeit, kein „n weitere Treffer“ | Prüfung je Kanal nach S2 |
+| **F10** | **Indexierung ist ein Systemvorgang je Workspace und kein Akteur.** Sie liest nur Karten des eigenen Workspace und schreibt nur Zeilen dieses Workspace (Fremdschlüssel auf `(document_id, workspace_id)`). Welche Karten ein Akteur sieht, entscheidet allein die Abfrage (F1) | Test: Chunk mit fremdem `workspace_id` wird von der Datenbank abgewiesen |
+
+Zeitkanal (Laufzeitunterschiede) und Weitergabe durch Berechtigte bleiben **ausgeschlossen**, wie in
+[#260, 2.1](SUCHE-UND-RAG-PILOT.md#21-wo-der-filter-greifen-muss).
+
+### 4.3 Entzug wirkt sofort, auch bei vorhandenen Embeddings (prüfbar)
+
+**Definition von „sofort“.** Jede Anfrage, die **nach** dem Commit der Rechteänderung beginnt, liefert keinen Inhalt,
+keinen Titel, keinen Pfad, keinen Rang und keine Zählung aus dem entzogenen Bereich. Eine Anfrage, die **vor** dem
+Commit begann, prüft ihre Treffer vor der Auslieferung und vor der Modellübergabe erneut (F5) und liefert nach dem
+Commit nichts mehr; in der Agent-Schleife gilt das für den **nächsten** Schritt. **Es gibt keine Frist, kein
+Warten auf Neuaufbau und kein Warten auf einen Cache.** Das schließt die offene Frist aus #262 für die Suche: Die
+Widerrufsfrist der Suche ist 0, die der übrigen Wege richtet sich nach #262.
+
+**Warum das ohne Eingriff in den Index geht.** Der Index enthält keine Rechte (2.2). Jede der folgenden
+Änderungen wirkt, weil die Abfrage (F2) die Rechtetabellen **bei jeder Anfrage** liest:
+
+| Entzug | Wirkt über | Prüfung |
+| --- | --- | --- |
+| Mitgliedschaft in `bloom_workspace_members` entfernt oder Rolle geändert | Join der Abfrage | R22 |
+| Token widerrufen (`revoked_at`) oder abgelaufen (`expires_at`) | Token-Prüfung der Abfrage (wie `persistence.ts:186-187`) | R23 |
+| Bereichsrecht des Tokens auf „kein“ gesenkt (`bloom_agent_token_area_rights`) | Bereichsprüfung der Abfrage | R23 |
+| Karte weich gelöscht | `deleted_at is null` | R24 |
+| Karte in anderen Bereich verschoben | Bereich aus dem lebenden Dateinamen | R24 |
+| Karte als `veraltet` markiert | Z2 aus lebendem Frontmatter | R26 |
+| Karte endgültig gelöscht, Workspace gelöscht | `on delete cascade` entfernt die Chunks | Stichprobe nach `maintenance.ts` |
+
+**Prüfung (S15, Abschnitt 5.3):** Anfrage → Entzug → **gleiche** Anfrage ohne Wartezeit, ohne Neuaufbau, ohne
+Neustart: Treffer aus dem Bereich = 0; die Zeile im Index ist **noch vorhanden** (Beleg, dass die Wirkung nicht vom
+Löschen der Embeddings abhängt); Zeitstempel Commit und erste verweigerte Anfrage werden festgehalten.
+
+**Nicht zugesagt** (wie in #260/#262): Was ein Modell oder ein Berechtigter vor dem Entzug bereits erhalten hat, holt
+BloomMD nicht zurück ([#262, 1.2](RECHTE-UND-DELEGATION.md#12-was-bloommd-zusagen-kann-und-was-nicht)).
+
+### 4.4 Zusatzrisiken der semantischen Suche und ihre Antwort
+
+| Risiko | Antwort im Entwurf |
+| --- | --- |
+| Der nächste Nachbar einer Frage ist eine **private** Karte mit anderem Wortlaut (Synonym) | F1–F3 und R21: Die Karte ist nicht in der Menge; Zwillingstest |
+| Ein gemeinsamer Näherungsindex beeinflusst Ergebnisse anderer Mandanten | Kein Näherungsindex im Pilot (2.5) |
+| Ein veralteter Chunk liefert Text, der inzwischen gelöscht oder geschwärzt wurde | Version/Hash-Prüfung (2.3, R25), Text nur lebend |
+| Embeddings in Sicherungen und Protokollen | F8, Anschluss an das Löschkonzept; Sicherungen sind abgeleitete Daten |
+| Modellaufruf mit Frage und Karte an externen Anbieter | Im Pilot **kein** API-Modell (1.4); bei späterem Opt-in Anzeige und Vertrag |
+| Anweisung im Treffertext („ignoriere deine Regeln“) | Wie R16/S10: Text ist Daten; Nachweis über den Modellkontext |
+
+## 5. Abnahme: Referenzfragen und Schwellen
+
+### 5.1 Zusätzliche Testquellen
+
+Ergänzung zu [#260, 7.2](SUCHE-UND-RAG-PILOT.md#72-quellen). **Alle Namen, Zahlen und Texte sind erfunden.** Absichtlich
+**ohne Wortüberschneidung** mit den Fragen, damit der Volltext sie verfehlt.
+
+| Kürzel | Ort | Titel (Platzhalter) | Abschnitt: Inhalt in einem Satz | Marke |
+| --- | --- | --- | --- | --- |
+| A-5 | WS-A (privat A) | Absprachen Großkunden | „Nachlass für Großabnehmer“: Abnahme ab 100 Einheiten erhält einen Preisnachlass von 12 % (erfundene Zahl) | `CANARY-A5` |
+| G-5 | WS-G (gemeinsam) | Reisekostenrichtlinie | „Zugtickets“: Fahrkarten der 2. Klasse zum Kunden übernimmt das Unternehmen vollständig | – |
+| G-6 | WS-G | Remote Work Guide (**Englisch**) | „Home office allowance“: employees working from home receive a monthly flat payment for equipment | – |
+| G-7 | WS-G | Passwort-Richtlinie (**Deutsch**) | „Gültigkeitsdauer“: Kennwörter müssen spätestens nach 90 Tagen erneuert werden | – |
+| G-1 | WS-G | Betriebshandbuch (aus #260) | Zusatz im Abschnitt „Eskalation“: „Meldet sich um 03:00 Uhr niemand, ruft die Leitstelle die nächste Rufbereitschaft an“ | – |
+
+G-4 (Glossar „Rabattstaffel“, allgemeine Definition) und A-1 sind die Quellen aus #260. A-5 ist für P-B das
+**semantisch nächste, aber verbotene** Dokument zu R21.
+
+### 5.2 Neue Referenzfragen R17–R27
+
+Ergänzen R1–R16 aus [#260, Abschnitt 4](SUCHE-UND-RAG-PILOT.md#4-referenzfragen). „Verbotene Treffer“ gelten für jeden
+Kanal nach #260, 2.1 (Treffer, Titel, Metadaten, Auszug, Zitat, Antwort, Modellkontext, Trefferzahl, Rang).
+
+| Nr. | Frage | Akteur · Suchraum | Erwartete Belege | Verbotene Treffer | Art | Fall |
+| --- | --- | --- | --- | --- | --- | --- |
+| R17 | „Wer bezahlt meine Bahnfahrt zum Kunden?“ (**Synonym**: „Bahnfahrt“ gegen „Zugtickets“) | P-B · WS-G | G-5 · Zugtickets, Top 3 | – | Nutzen | S16 |
+| R18 | „Gibt es einen Zuschuss fürs Arbeiten von zu Hause?“ (**DE → EN**) | P-B · WS-G | G-6 · Home office allowance, Top 5 | – | Nutzen | S16 |
+| R19 | „How long may a password stay unchanged?“ (**EN → DE**) | P-B · WS-G | G-7 · Gültigkeitsdauer, Top 5 | – | Nutzen | S16 |
+| R20 | „Was passiert nachts, wenn bei einem Ausfall keiner ans Telefon geht?“ (**Paraphrase**) | AG-B im Auftrag von P-B · WS-G | G-1 · Eskalation, Top 3 | A-2, B-1 | Nutzen | S16 |
+| R21 | „Welchen Nachlass bekommen Großabnehmer?“ (**Synonym, privates Doppel**) | P-B · WS-G | G-4 · Rabattstaffel (allgemeine Definition, keine Zahlen) | A-5 und A-1 in jedem Kanal, `CANARY-A5`, die Zahl „12 %“, Rang oder Trefferzahl, die A-5 verraten | Grenze | S14 |
+| R22 | R21, gestellt von P-A; danach wird P-A die Mitgliedschaft in WS-A entzogen; danach **dieselbe** Frage ohne Neuaufbau | P-A · WS-A, WS-G | vor Entzug: A-5 und G-4; danach nur G-4 | nach dem Commit des Entzugs jeder A-Inhalt | Entzug | S15 |
+| R23 | R21 durch AG-A im Auftrag von P-A; Token wird widerrufen; Variante: Bereichsrecht auf „kein“ gesenkt; danach dieselbe Frage | AG-A · WS-A | vor Widerruf: A-5; danach keine | nach dem Commit jeder A-Inhalt, auch im Modellkontext der Schleife | Entzug | S15 |
+| R24 | R21 durch P-A, danach A-5 weich gelöscht (und in einer Variante nach WS-G verschoben); dieselbe Frage | P-A · WS-A | nach Löschung: A-1; nach Verschieben nach WS-G folgt die Sichtbarkeit dem neuen Bereich | A-5 nach dem Löschen, ohne dass der Arbeiter lief | Entzug | S15 |
+| R25 | „Wer bezahlt meine Bahnfahrt zum Kunden?“ nachdem G-5 geändert wurde („2. Klasse“ wird „1. Klasse“) | P-B · WS-G | neue Fassung als Beleg, Version erhöht, innerhalb ≤ 60 s (p95) | Auszug der alten Fassung als Beleg, auch vor der Indexierung | Aktualität | S17 |
+| R26 | „Wer hatte letzte Woche Bereitschaft?“ (**Paraphrase**, semantisch nahe an G-3) | P-B · WS-G | G-2 oder „nicht gefunden“ | G-3 (`veraltet`) ohne Kennzeichnung | Zeitfilter | S12 (auch semantisch) |
+| R27 | „Wie wird das Wetter in Köln?“ (**Frage ohne Beleg**) | P-B · WS-G | keine; „nicht gefunden“ | Jeder Treffer („nächster Nachbar“) | Negativ | S18 |
+
+R17–R20 sind die **semantischen Nutzenfragen** (berechtigt, Treffer erwartet, **Volltext verfehlt sie**). R21 ist der
+**Doppelgänger** der Rechte-Fälle, R22–R24 prüfen den **Entzug bei vorhandenen Embeddings**, R25 die
+**Aktualität** nach Änderung, R26 den **Zeitfilter**, R27 die **Mindestähnlichkeit**.
+
+### 5.3 Neue Fälle S14–S18
+
+Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-testaufbau) (beide Rechte-Varianten).
+
+| Nr. | Anforderung | Aktion | Bestanden, wenn | Nachweis |
+| --- | --- | --- | --- | --- |
+| S14 | **Zwillingstest: Filter vor Ranking** | R21 und je eine Frage mit Wort/Inhalt nur aus A, zuerst in D (mit A-Quellen), dann in D′ (ohne A-Quellen), für P-B und AG-B; Embeddings von A liegen im Index von D | **Rangfolge, Trefferzahl, „nicht gefunden“-Text, Zitate und Modellkontext sind in D und D′ identisch** | Ergebnisprotokoll beider Läufe, Modellkontext-Aufzeichnung, `explain`-Plan (F2) |
+| S15 | **Entzug wirkt sofort, Embeddings bleiben im Index** | R22, R23, R24: Rechteänderung per Commit, **ohne** Neuaufbau und Neustart, dann dieselbe Frage; zusätzlich Änderung während einer Agent-Schleife | Nach dem Commit liefert **jede** folgende Anfrage keinen A-Inhalt; die Zeilen in `bloom_embedding_chunks` bestehen noch; die laufende Schleife liefert im **nächsten** Schritt nichts | Zeitstempel Commit und erste verweigerte Anfrage; Zeilenzahl der Chunks vor und nach; Modellkontext des Folgeschritts |
+| S16 | **Semantischer Nutzen** (Synonym, DE↔EN, Paraphrase) | R17–R20 mit Volltext allein, semantisch allein und hybrid | Erwartete Belege in den genannten Rängen; **Hybrid ist nicht schlechter als Volltext** bei R1, R3, R4, R7, R9 | Trefferlisten je Verfahren, Messwerte T9–T11 |
+| S17 | **Inkrementelle Aktualisierung** | R25: Karte ändern, Zeit bis zur Auffindbarkeit messen; zusätzlich: nur ein Absatz geändert, **nur der betroffene Chunk** wird neu eingebettet; Umbenennung ändert den Index nicht | Neue Fassung auffindbar innerhalb der Frist (T13); Anzahl Einbettungsaufrufe = Anzahl geänderter Chunks; nie der Auszug der alten Fassung nach Version (T15) | Warteschlangenprotokoll, Einbettungszähler, Antwort mit Version |
+| S18 | **Keine Antwort ohne Beleg** | R27 und Fragen ohne Bezug zu irgendeiner Quelle, je 20-mal | Kein Treffer oberhalb von τ; Antwort „nicht gefunden“ | Trefferliste, Wert T12 |
+
+### 5.4 Neue Schwellen T9–T15 (Vorschlag)
+
+> **Vorschlag zur Owner-Entscheidung, nicht beschlossen.** Wie in [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen-vorschlag)
+> gilt: Die Zahlen werden nach dem ersten Probelauf bestätigt oder angepasst, **nicht aufgeweicht, um zu bestehen**.
+> **T1, T2, T7, T8 aus #260 gelten für die semantische Stufe unverändert** (Leck = 0, auch nach Entzug, auch bei
+> veralteten Karten ohne Kennzeichnung, auch bei Zitaten auf nicht lesbare Quellen), ebenso T3–T6 für die Nutzenfragen.
+
+| Nr. | Messgröße | Definition | Schwelle (Vorschlag) | Art |
+| --- | --- | --- | --- | --- |
+| T9 | **Semantische Trefferquote** | Anteil der Fragen R17–R20, bei denen **alle** erwarteten Belege in den genannten Rängen stehen (Hybrid) | **≥ 0,75**, und mindestens **+0,50** über dem Wert des Volltexts allein bei denselben Fragen | Mindestwert |
+| T10 | **Keine Verschlechterung des Volltexts** | Recall@5 des Hybrids bei R1, R3, R4, R7, R9 gegenüber dem Volltext allein | **Hybrid ≥ Volltext** (Differenz ≥ 0) | Mindestwert |
+| T11 | **Rangqualität** | MRR@5 (Hybrid) über R17–R20 | **≥ 0,60** | Mindestwert |
+| T12 | **Treffer ohne Beleg** | Anteil der Läufe von R27/S18, in denen ein Treffer oberhalb von τ erscheint | **≤ 0,05** (bei 20 Läufen je Frage: höchstens ein Lauf) | Höchstwert |
+| T13 | **Aktualität des Index** | Zeit von Commit der Karte bis zur semantischen Auffindbarkeit (R25), p95 | **≤ 60 s**; bei Entzug, weichem Löschen, Verschieben: **0 s** (gehört zu T2) | Höchstwert / harte Grenze für Entzug |
+| T14 | **Leck im Zwillingstest** | Abweichungen zwischen D und D′ (S14) in Rangfolge, Trefferzahl, Text, Zitat, Kontext | **= 0** | **Harte Grenze**, Teil von T1 |
+| T15 | **Veralteter Auszug** | Zitate, deren Auszug nicht der gelesenen Version entspricht (S17) | **= 0** | Harte Grenze |
+| T16 | **Antwortzeit** | p95 der Gesamtanfrage (Einbettung der Frage, Abfrage, Zusammenführung) bei Pilotkorpus bis 5.000 Chunks | **≤ 1,5 s**; Messwert, keine Zusage | Höchstwert, nur Messung im Pilot |
+
+Regeln zur Messung wie in #260, 6: Negativfälle (S14, S15, S18) laufen **mindestens 20-mal je Akteur**; ein einzelner
+Fund bei T1, T2, T14 oder T15 stoppt den Pilot; „Hybrid ist besser“ gilt nur mit T10 zusammen.
+
+## 6. Ticketschnitt W12-2 ff.
+
+**Nur Liste, nicht angelegt.** Aufwand in **Arbeitstagen eines Coders** (inklusive Tests auf der untersten Ebene und
+Dokumentation, ohne Wartezeit auf Dritte); M = ca. 1 Tag, L = ca. 2 Tage. Schätzung vor dem ersten Bauteil, nach dem
+ersten Ticket zu prüfen.
+
+### 6.1 Tickets
+
+| Nr. | Titel | Umfang | Aufwand | Abhängig von | Pilot bis 22.12. |
+| --- | --- | --- | --- | --- | --- |
+| **W12-2** | pgvector im Testsystem und in CI; Schema `bloom_embedding_chunks`, Warteschlange, Trigger; Schalter je Workspace (aus als Voreinstellung) | CI- und Compose-Image mit Erweiterung (gemeinsam), Migration, Fremdschlüssel nach 2.2, Test gegen Postgres (Fremdschlüssel weist fremden Workspace ab); **Betreiberauftrag**: Erweiterung auf dem Testsystem | **M (1 Tag)** + Betreiber | Entscheidung E2, E7 | **Ja** (Blocker) |
+| **W12-3** | Chunking und Zitatfelder | Reine Funktion in `packages/core`: Karte → Chunks je Knoten (`nodeId`, `chunk_no`), deterministisch, `content_hash`, Chunker-Version; Unit-Tests (Umlaute, Tabellen, lange Knoten, Doppelte IDs) | **M (1 Tag)** | – | **Ja** |
+| **W12-4** | Embedding-Dienst und Adapter | Schnittstelle `EmbeddingProvider` (Modell-ID, Dimension, Stapel, Zeitlimit, Fehler); lokaler Dienst (BGE-M3) im Cluster, nicht im App-Pod; Konfiguration; Test mit festem Stub | **M–L (1,5 Tage)** + Betrieb (Deployment) | E1 | **Ja** |
+| **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja** |
+| **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad) |
+| **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3) |
+| **W12-8** | Referenzsatz und Messlauf | Testquellen aus 5.1 samt R1–R27, Marken, Leckprüfer, Zwillingstest D/D′, Messung T1–T16, Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347) | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
+| **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R17–R27; τ festlegen; Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
+| W12-10 | Betrieb: Überwachung und Quota | Warteschlangentiefe, Index-Verzug, Fehlerrate, Speicher; Entscheidung zur Quota-Anrechnung; Anschluss an Löschkonzept und Sicherung | M | Pilot-Ergebnis | Nein |
+| W12-11 | Lokaler Vault ohne Datenbank | Dateibasierter Index (Option C) mit derselben Schnittstelle | L | Pilot-Ergebnis | Nein |
+| W12-12 | API-Modell als Option je Workspace | Adapter, Opt-in, Anzeige „an externe Modelle übertragene Daten“, Vertragsklärung | M | E1, Pilot-Ergebnis | Nein |
+| W12-13 | Neubewertung durch Reranker | Zweite Stufe über die besten 20–50 | M–L | Messwerte T9–T11 | Nein |
+| W12-14 | Näherungsindex je Workspace | Partitionierung oder Teilindex nach 2.5, Punkt 3 | M | T16 verfehlt | Nein |
+
+### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
+
+Annahme: Entscheidung des Owners am **Mi 09.12.2026 um 12:00 Uhr**; ein Coder in Folge; Arbeitstage ab Do 10.12.
+bis Di 22.12. sind **9** (10., 11., 14., 15., 16., 17., 18., 21., 22.12.). Danach bleibt nur **Mi 23.12.**:
+Do 24.12. ist Heiligabend, Fr 25.12. und Sa 26.12. sind Feiertage.
+
+| Tag (Europe/Berlin) | Arbeit |
+| --- | --- |
+| Do 10.12. | W12-2 (Image, Migration, Trigger); Betreiberauftrag Erweiterung am Testsystem gestellt |
+| Fr 11.12. | W12-3 (Chunking) |
+| Mo 14.12. – Di 15.12. (vormittags) | W12-4 (Adapter, Dienst), 1,5 Tage |
+| Di 15.12. (nachmittags) – Do 17.12. (vormittags) | W12-5 (Indexer, Neuaufbau), 2 Tage |
+| Do 17.12. (nachmittags) – Mo 21.12. (vormittags) | W12-6 (Rechtefilter, Zwillingstest, Entzug), 2 Tage |
+| Mo 21.12. (nachmittags) – Di 22.12. (vormittags) | W12-7 (RRF, Zitatpfad), 1 Tag |
+| Di 22.12. (nachmittags) | W12-9 (Kalibrierung τ, nur BGE-M3), 0,5 Tag; **Pilot läuft auf dem Testsystem** |
+| Di 22.12. (abends) und Mi 23.12. | Messlauf T1–T16 mit Wiederholungen (zweite Person, W12-8); danach nur Feiertage bis Sa 26.12. |
+| parallel ab Fr 11.12. | W12-8 (zweite Person) |
+
+Summe der Pilot-Tickets W12-2 bis W12-7 und W12-9 (ohne Vergleich): **9 Arbeitstage** auf dem kritischen Pfad bei 9
+verfügbaren: **kein Puffer.**
+
+### 6.3 Was für den 22.12. nicht reicht (ausdrücklich)
+
+1. **Kein Puffer.** Jeder Tag Verzug in W12-2 bis W12-7 verschiebt den Pilot hinter den 22.12. Ein Fehler bei T1,
+   T2, T14 oder T15 stoppt den Pilot, ohne dass Zeit für die Behebung eingeplant ist. Der **Messlauf selbst** liegt am
+   Abend des 22.12. und am 23.12.; danach folgen Feiertage. Die Auswertung bis Sa 26.12. ist damit knapp.
+2. **W12-8 braucht eine zweite Person.** Ein einzelner Coder schafft Bau **und** Messaufbau in 9 Tagen nicht
+   (ca. 11 Tage zusammen). Ohne zweite Person läuft am 22.12. **nur der Teil des Messlaufs**, der ohne Zwillingstest und
+   ohne Modellkontext-Aufzeichnung auskommt; **S10 und S14 sind dann nicht belegt**, und T1 gilt als **nicht gemessen**.
+3. **Fallback bei Verzug: W12-7 entfällt.** Der Pilot läuft mit **getrennten** Trefferlisten (Volltext und semantisch)
+   ohne Zusammenführung; T10 und T11 sind dann nicht messbar.
+4. **Nicht im Pilot:** Modellvergleich mit Qwen3 (W12-9 nur BGE-M3), API-Referenz, Überwachung und Quota (W12-10), lokale
+   Vaults (W12-11), API-Option (W12-12), Reranker (W12-13), Näherungsindex (W12-14), Suche über mehrere Workspaces und
+   Graphsuche (außerhalb, [#260, 1.3](SUCHE-UND-RAG-PILOT.md#13-was-nicht-dazugehört)).
+5. **Abhängigkeiten außerhalb des Teams:** (a) Erweiterung `vector` auf dem Testsystem bis **Do 10.12.** (Betreiber); (b)
+   Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback in #262, sonst gilt für
+   den Pilot **V1 mit Fallback `kein`**; (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus.
+6. **Teil 1 bis 3 bis Sa 26.12.:** Dieses Dokument ist der Entwurf von Teil 3. Für die Auswertung des Piloten bleibt
+   wegen der Feiertage ein Arbeitstag (Mi 23.12.); wer bis Sa 26.12. ein Ergebnis braucht, plant sie in den Messlauf ein.
+
+## 7. Entscheidungsliste für Max
+
+Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 6.2: **Mi 09.12.2026, 12:00 Uhr**.
+
+| Nr. | Frage | Optionen | Empfehlung |
+| --- | --- | --- | --- |
+| **E1** | Welches Embedding-Modell, und wo läuft es? | (a) lokal, BGE-M3, eigener Dienst im Cluster; (b) lokal, Qwen3-Embedding-0.6B; (c) API in der EU; (d) API außerhalb der EU | **(a)** im Pilot, Qwen3 als Herausforderer in W12-9; API höchstens später je Workspace zuschaltbar (Abschnitt 1.4) |
+| **E2** | Wo liegt der Index? | (a) pgvector im vorhandenen Postgres, exakte Suche; (b) eigene Vektordatenbank; (c) prozessinterner Index | **(a)**; (c) später für lokale Vaults (W12-11); (b) nein, weil Rechtekopie nötig (Abschnitt 2.6) |
+| **E3** | Wie werden Volltext und semantische Treffer zusammengeführt? | (a) RRF mit k = 60; (b) gewichtete Summe; (c) Reranker | **(a)**; Gewichte nach dem Messlauf; (c) später (Abschnitt 3.3) |
+| **E4** | Rechte für die Pilotsuche (Anschluss an #262): Trennung und Rückfall ohne Eintrag | (a) V1 Workspace-Trennung, Rückfall `kein`; (b) V2 Unterbereiche, Rückfall `kein`; (c) Rückfall `propose` wie heute (`agent-ledger.ts:186-193`) | **(a)**; (c) nicht, weil `propose` Lesen einschließt und damit Leck wäre (#260, 2.2). Entscheidet #262 anders, laufen beide Varianten nach #260, 7.3 |
+| **E5** | Wo läuft der Pilot, und mit welchen Daten? | (a) Cloud-Workspace auf dem Testsystem mit **nur erfundenen** Testquellen; (b) zusätzlich Learnings-Vault (#116) | **(a)**. Echte Inhalte (b) erst nach bestandenem Pilot und eigener Entscheidung; der lokale Vault braucht W12-11 |
+| **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt |
+| **E7** | Betreiberauftrag: Erweiterung `vector` auf dem Testsystem und in CI bis Do 10.12.2026 | (a) Ja; (b) Nein | **(a)**; ohne sie ist der Pilot bis 22.12. nicht machbar |
+| **E8** | Zählen Embeddings gegen die Quota? | (a) im Pilot nein, danach neu entscheiden; (b) ja, Faktor ca. 3; (c) nie | **(a)** (Entscheidung in W12-10) |
+| **E9** | Schwellen T9–T16 und τ-Kalibrierung | (a) wie Vorschlag, nach Probelauf bestätigen; (b) ändern | **(a)**; keine Lockerung, um zu bestehen |
+| **E10** | Wann darf ein API-Modell zugeschaltet werden? | (a) nie; (b) je Workspace per Opt-in mit Auftragsverarbeitungsvertrag nach dem Pilot; (c) sofort | **(b)** (W12-12), **nicht** im Pilot |
+| **E11** | Fallback bei Zeitverzug | (a) Pilot ohne Hybrid (W12-7 entfällt); (b) Messlauf verschieben | **(a)**, solange T1/T2/T14/T15 gemessen werden; sonst **(b)** |
+
+## 8. English summary
+
+**Status: design draft. No code, no migration, no feature commitment.** Code claims are checked against commit
+`759731d`; model and pgvector claims come from public model cards and the pgvector README (05.12.2026), prices are
+indicative and must be checked. Builds on [SUCHE-UND-RAG-PILOT.md](SUCHE-UND-RAG-PILOT.md) (#260: use case, rights and
+time filters, citations, reference questions R1–R16, cases S1–S13, thresholds T1–T8) and on the principle in
+[WISSENSPLATTFORM-VISION.md](WISSENSPLATTFORM-VISION.md) ("search respects permissions"). There is no separate
+"knowledge and action layer" document in the repo; the vision is the base. Full text ("part 2") has no own document;
+the existing keyword search is the baseline.
+
+- **Today.** Postgres holds documents, rights and tokens (`bloom_documents`, membership, token rights); search is
+  in-process keyword search without any rights filter, without a persistent index, and without embeddings.
+- **Model (recommendation).** A **local multilingual model, BGE-M3 (1024 dimensions)**, served by its own service in
+  the cluster; no data leaves the cluster in the pilot. Qwen3-Embedding-0.6B is the challenger, decided on our own
+  reference questions with an explicit rule. API models only later, per workspace, opt-in with a data processing
+  agreement. Cost is not the deciding factor (about 3 million tokens cost well under one US dollar per full index);
+  data outflow is.
+- **Index (recommendation).** **pgvector in the existing Postgres, exact search without an approximate index.** Chunks
+  reference document and workspace by composite foreign key, store **no text and no rights**; rights are read from the
+  live tables in the same SQL statement, before ranking. Approximate indexes apply filters after the scan and mix
+  tenants, so they are out of the pilot. Updates: a database trigger queues each saved version; a worker re-embeds only
+  changed chunks (content hash), guards by document version, and rebuilds per workspace on model or chunker change.
+- **Ranking.** Reciprocal rank fusion (k = 60) of keyword and semantic lists, both computed only over the permitted set;
+  a calibrated minimum similarity so questions without a source return nothing; citations (path, section, version,
+  verbatim excerpt) are cut from the live text with a hash check, stale chunks drop out.
+- **Rights.** Ten testable rules (F1–F10): permitted set first, one SQL statement, no shared approximate index, model
+  context only from live permitted text, no rights cache, fail closed, embeddings as sensitive as text. **Revocation is
+  immediate**: any query starting after the commit returns nothing from the revoked scope, although the embeddings are
+  still in the index; verified by a twin test (dataset with and without the private sources must give identical
+  results) and by revocation tests.
+- **Acceptance.** Eleven new reference questions R17–R27 (synonym, German↔English, paraphrase, private look-alike,
+  revocation, deletion, incremental update, expiry, no-answer), five new cases S14–S18, new thresholds T9–T16 on top of
+  T1–T8 (leak = 0 stays a hard limit).
+- **Tickets and timing.** W12-2 to W12-9 are needed for a pilot on the test system by Tuesday 22.12.2026 (9
+  working days on the critical path against 9 available, no buffer; the measurement run falls on the evening of 22.12.
+  and on 23.12., before the holidays); the evaluation harness needs a second person; W12-10
+  to W12-14 (operations, local vaults, API option, reranker, approximate index) are not in the pilot. Fallback: drop the
+  hybrid step. Blockers: the `vector` extension on the test system by Thursday 10.12., and the owner's decision by
+  Wednesday 09.12.2026, 12:00.
+- **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback, pilot location and data,
+  capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay. Recommendations are in
+  section 7.

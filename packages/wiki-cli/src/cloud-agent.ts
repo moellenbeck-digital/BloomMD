@@ -91,6 +91,16 @@ export interface CloudChange {
   undoable: boolean;
   undoneAt: string | null;
   createdAt: string;
+  /** Extra fields of an entry (a start note: task, access, maps). */
+  details?: Record<string, unknown> | null;
+}
+
+/** What the server answers for a gate start (the start note is stored; the id is the start id). */
+export interface CloudGateStart {
+  startId: string;
+  agent: string;
+  access: "read" | "propose" | "write";
+  at: string;
 }
 
 /** What the server answers when a proposal is applied. */
@@ -123,6 +133,14 @@ export class CloudAgentApi {
 
   async selfChanges(limit: number): Promise<CloudChange[]> {
     return (await this.call<{ changes: CloudChange[] }>(`/api/mindmaps/agent-access/changes?limit=${limit}`, "BloomMD cloud could not read the change log")).changes;
+  }
+
+  /**
+   * `agent gate start`: the server checks the token's right for the area, refuses `kein` with 403 (and
+   * logs the refusal) and otherwise stores the start note with the maps the agent read.
+   */
+  gateStart(input: { task: string; area: string; maps: Array<{ path: string; version: string }>; limit?: number }): Promise<CloudGateStart> {
+    return this.call("/api/mindmaps/agent-access/gate-start", "BloomMD cloud could not record the gate start", { method: "POST", body: JSON.stringify(input) });
   }
 
   selfUndo(changeId: string): Promise<CloudUndone> {

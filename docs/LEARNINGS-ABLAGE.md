@@ -196,7 +196,20 @@ bloommd-wiki agent set "Learnings/coder/Bun-Version je Repo festhalten.md" --vau
   --owner dev-team-coder --review-by 2027-06-30 --beleg "Review 04.12., PR 640"
 # {"ok":true,"pfad":"…","modus":"geschrieben","aenderung":"…","version":"…","owner":"dev-team-coder","review_by":"2027-06-30","beleg":"Review 04.12., PR 640"}
 
-# Nur Bestätigtes suchen (so liest der Preflight): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
+# Preflight vor der Arbeit (#599, MCP: bloommd_gate_start): prüft das Recht des Agenten im Bereich (längster passender
+# Bereich; der Agent kommt über BLOOMMD_AGENT_KEY, in der Cloud über das Agent-Token), liefert das bestätigte, nicht
+# abgelaufene Wissen des Bereichs samt Unterbereichen (neueste Bestätigung zuerst) und schreibt einen Startvermerk
+# (Agent, Aufgabe, Bereich, Zeit, gelesene Maps mit Pfad und Version) ins Protokoll; zu sehen mit `agent log`.
+# --task und --area sind Pflicht (einzeilig, höchstens 200 Zeichen), --limit 1–50 (Standard 5).
+bloommd-wiki agent gate start $V --task 599 --area Learnings/dev-team
+# {"gate":"start","startId":"g…","agent":"coder","task":"599","area":"Learnings/dev-team","access":"read","at":"…","total":3,"maps":[{"path":"…","title":"…","version":"…","review_by":"2027-01-31","verified_at":"2026-12-01"}]}
+# Ohne Treffer: "maps": [], Exitcode 0, der Startvermerk entsteht trotzdem. Bei `kein`: „kein Zugriff“ auf stderr,
+# Exitcode 1, kein Wissen, kein Startvermerk; die Ablehnung steht im Zugriffsprotokoll (agent log) – ob es den Bereich
+# gibt, verrät die Antwort nicht. Cloud: --cloud <url> [--workspace <id>] statt des Ordners, Token aus BLOOMMD_TOKEN;
+# der Server prüft das Recht und legt den Vermerk im Protokoll des Agent-Tokens ab (auch unter „Agenten verwalten“).
+# Der Vermerk wird über Agent und Aufgabe gefunden: findGateStart (Vault, agent-gate.ts), findAgentGateStart (Server, db.ts).
+
+# Nur Bestätigtes suchen (freie Suche): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
 # Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem; der Suchtext darf dann fehlen.
 bloommd-wiki agent search "lockfile" --status bestätigt --vault $V --name coder
 bloommd-wiki agent search --status neu --vault $V --name chief-of-staff --limit 50

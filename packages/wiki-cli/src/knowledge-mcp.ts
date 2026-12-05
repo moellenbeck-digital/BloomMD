@@ -106,6 +106,24 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     },
   },
   {
+    name: "bloommd_gate_start",
+    title: "Gate vor der Arbeit",
+    // Not read-only: it writes the start note into the log.
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    description: "Preflight before you work on a task: call it first. Checks your right for the area, returns the confirmed (status bestätigt), not yet expired maps of the area and its sub-areas (newest confirmation first, at most limit; per map path, title, version, review_by) and writes a start note (agent, task, area, time, maps read) into the log; gate finish needs it. access is your right in the area (read, propose or write). With no right (kein) the call is refused with \"kein Zugriff\": no knowledge, no start note, and the refusal is logged; the answer is the same whether the area exists or not. No match gives maps: [] and the start note is still written. task and area are one line of at most 200 characters.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        task: { type: "string", maxLength: 200, description: "The task you start (id or short text, one line)." },
+        area: { type: "string", maxLength: 200, description: "Area whose knowledge you want, e.g. Learnings/dev-team; sub-areas are included." },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "At most this many maps (default 5)." },
+        ...targetProperty,
+      },
+      required: ["task", "area"],
+    },
+  },
+  {
     name: "bloommd_get_map",
     title: "Map lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -310,6 +328,7 @@ export const KNOWLEDGE_INSTRUCTIONS = [
   "4. Private material (school, own conversations) goes to target vault; work and team material to target cloud when it is configured.",
   "5. Raw text (transcript, chat, note): structure it yourself, then bloommd_ingest files it as a map from a template with the original word for word as the source node; never put credentials or personal data in it.",
   "If a change comes back as 'proposed', the owner reviews it; tell them. Never try to approve proposals yourself.",
+  "Before you work on a task: bloommd_gate_start (task, area) first. It checks your right for the area, returns the confirmed, not expired knowledge of the area and writes the start note that gate finish needs.",
   "Reading: bloommd_get_node returns one node (parent, child ids, relations, map version); bloommd_backlinks lists the maps and nodes that link to a map or note; bloommd_workspace_index reports link health over all readable maps (broken links, stale anchors or targets, duplicate node ids) and, with path, the backlinks of one map's headings; bloommd_changes with since lists your changes from a date or time on.",
   "Trust fields (status, stale_after, owner, review_by, verified, scope, replaced_by) can be set with bloommd_create_map and bloommd_update_map; verified appends. Every knowledge map names its owner and review_by (stale_after is the old name of review_by); extending review_by needs a source as evidence. bloommd_stale lists maps that are expired (review_by passed) or about to expire (withoutOwner: maps without owner), so they can be re-checked, renewed or retired; with nodesUpdatedBefore or nodesOlderThanDays also single nodes not changed by an agent since then (check their source before relying on them).",
   "The owner can leave requests on map nodes: check bloommd_requests regularly, read the map, and answer each with bloommd_answer_request (optionally with nodes for that map).",
@@ -328,7 +347,7 @@ function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeIn
 }
 
 /** Query tools that refuse what their inputSchema does not allow: an ignored filter makes the result look filtered. */
-const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions", "bloommd_stale"]);
+const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions", "bloommd_stale", "bloommd_gate_start"]);
 
 /**
  * Checks names, types (string, boolean, integer, array of enum values), enums and integer minimums of
@@ -393,6 +412,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           const quiet = result.stale.length === 0 && !result.withoutOwner?.length && !result.nodeCount && !result.nodesWithoutUpdatedAt && !result.mapsNotRead;
           return quiet ? new McpTextResult("NO_REPLY", result) : result;
         }
+        case "bloommd_gate_start": return service.gateStart({ task: args.task, area: args.area, limit: args.limit });
         case "bloommd_get_map": return service.getMap(string(args, "path", true)!);
         case "bloommd_get_node": return service.getNode(string(args, "path", true)!, string(args, "nodeId", true)!);
         case "bloommd_backlinks": return service.backlinks(string(args, "path", true)!);

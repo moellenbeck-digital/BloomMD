@@ -4,6 +4,7 @@
  * sides: the agent asks for its own rights and log, the workspace owner (command line with a
  * personal token) sets rights, reviews proposals and undoes changes.
  */
+import type { GateFinishEvaluation } from "@bloommd/core/agent-gate-finish";
 import type { CloudAccessConfig } from "@bloommd/core/agent-ledger";
 
 export interface CloudOptions {
@@ -103,6 +104,14 @@ export interface CloudGateStart {
   at: string;
 }
 
+/** What the server answers for a gate finish: the judgement (always 200, `ok` says green or red) and the finish note id. */
+export interface CloudGateFinish extends GateFinishEvaluation {
+  finishId: string;
+  agent: string;
+  startId: string | null;
+  at: string;
+}
+
 /** What the server answers when a proposal is applied. */
 export interface CloudApproved {
   applied: string;
@@ -141,6 +150,14 @@ export class CloudAgentApi {
    */
   gateStart(input: { task: string; area: string; maps: Array<{ path: string; version: string }>; limit?: number }): Promise<CloudGateStart> {
     return this.call("/api/mindmaps/agent-access/gate-start", "BloomMD cloud could not record the gate start", { method: "POST", body: JSON.stringify(input) });
+  }
+
+  /**
+   * `agent gate finish`: the server looks up the start note of this token and task, the maps the token wrote or
+   * proposed since, judges them with its current rights and writes the finish note (every call, green or red).
+   */
+  gateFinish(input: { task: string; nothingNew?: string }): Promise<CloudGateFinish> {
+    return this.call("/api/mindmaps/agent-access/gate-finish", "BloomMD cloud could not record the gate finish", { method: "POST", body: JSON.stringify(input) });
   }
 
   selfUndo(changeId: string): Promise<CloudUndone> {

@@ -871,17 +871,18 @@ async function createMarketSchema() {
       check (origin in ('agent', 'approved', 'owner'))
     )
   `;
-  // #599: start notes of `agent gate start` (event gate_start, refusals as gate_denied) carry task, access and maps in `details`.
-  // Tables created before have neither the column nor the wider check; see db/019_agent_gate_start.sql (the lookup keeps this a no-op later).
+  // #599: start notes of `agent gate start` (event gate_start, refusals as gate_denied) carry task, access and maps in `details`;
+  // #600: finish notes of `agent gate finish` (event gate_finish) carry task, result, maps and findings.
+  // Tables created before have neither the column nor the wider check; see db/019_agent_gate_start.sql and db/020_agent_gate_finish.sql (the lookup keeps this a no-op later).
   await sql`alter table bloom_agent_token_changes add column if not exists details jsonb`;
   const staleEventCheck = await sql`
     select conname from pg_constraint
     where conrelid = 'bloom_agent_token_changes'::regclass and conname = 'bloom_agent_token_changes_event_check'
-      and pg_get_constraintdef(oid) not like '%gate_start%'
+      and pg_get_constraintdef(oid) not like '%gate_finish%'
   `;
   if (staleEventCheck.length > 0) {
     await sql`alter table bloom_agent_token_changes drop constraint bloom_agent_token_changes_event_check`;
-    await sql`alter table bloom_agent_token_changes add constraint bloom_agent_token_changes_event_check check (event in ('written', 'proposed', 'approved', 'rejected', 'undone', 'renamed', 'deleted', 'gate_start', 'gate_denied'))`;
+    await sql`alter table bloom_agent_token_changes add constraint bloom_agent_token_changes_event_check check (event in ('written', 'proposed', 'approved', 'rejected', 'undone', 'renamed', 'deleted', 'gate_start', 'gate_denied', 'gate_finish'))`;
   }
   await sql`create index if not exists bloom_agent_token_changes_workspace_idx on bloom_agent_token_changes(workspace_id, created_at desc)`;
   await sql`create index if not exists bloom_agent_token_changes_token_idx on bloom_agent_token_changes(access_token_id, workspace_id, created_at desc)`;
@@ -5290,7 +5291,7 @@ export async function setAgentTokenRights(input: { userId: string; workspaceId: 
   return getAgentTokenRights(tokenId, workspace.id);
 }
 
-export type AgentTokenChangeEvent = "written" | "proposed" | "approved" | "rejected" | "undone" | "renamed" | "deleted" | "gate_start" | "gate_denied";
+export type AgentTokenChangeEvent = "written" | "proposed" | "approved" | "rejected" | "undone" | "renamed" | "deleted" | "gate_start" | "gate_denied" | "gate_finish";
 
 export interface AgentTokenChangeInput {
   tokenId: string;
@@ -5353,9 +5354,10 @@ export async function recordAgentTokenChange(input: AgentTokenChangeInput): Prom
 
 /**
  * Writes a gate event of an agent token (`gate_start`: the start note of `agent gate start`;
- * `gate_denied`: a refused start) and returns its id (the start id) and creation time.
+ * `gate_denied`: a refused start; `gate_finish`: the finish note of `agent gate finish`) and returns its
+ * id (the start or finish id) and creation time. `summary` is the one line the log shows (default: the task).
  */
-export async function recordAgentGateEvent(input: { tokenId: string; workspaceId: string; agentName: string; event: "gate_start" | "gate_denied"; area: string; task: string; details: Record<string, unknown> }): Promise<{ id: string; createdAt: string }> {
+export async function recordAgentGateEvent(input: { tokenId: string; workspaceId: string; agentName: string; event: "gate_start" | "gate_denied" | "gate_finish"; area: string; task: string; summary?: string; details: Record<string, unknown> }): Promise<{ id: string; createdAt: string }> {
   await ensureMarketSchema();
   return insertAgentTokenChangeRow(getSql(), {
     tokenId: input.tokenId,
@@ -5363,11 +5365,51 @@ export async function recordAgentGateEvent(input: { tokenId: string; workspaceId
     agentName: input.agentName,
     event: input.event,
     origin: "agent",
-    tool: "agent gate start",
+    tool: input.event === "gate_finish" ? "agent gate finish" : "agent gate start",
     area: input.area,
-    summary: input.task.slice(0, 300),
+    summary: (input.summary ?? input.task).slice(0, 1000),
     details: { task: input.task, ...input.details },
   });
+}
+
+/** A map an agent token wrote or proposed, as `agent gate finish` reads it from the log. */
+export interface AgentGateChange {
+  event: "written" | "proposed";
+  filename: string;
+  area: string;
+  proposalId: string | null;
+  /** The proposed document of a proposal (any status); null for a direct write. */
+  proposedMarkdown: string | null;
+  createdAt: string;
+}
+
+/**
+ * What an agent token wrote or proposed since `since` (a start note's time), oldest first: the maps
+ * `agent gate finish` judges. A write that was undone does not count. At most 500 entries.
+ */
+export async function listAgentGateChanges(input: { workspaceId: string; tokenId: string; since: string }): Promise<AgentGateChange[]> {
+  const workspaceId = normalizeUuid(input.workspaceId);
+  const tokenId = normalizeUuid(input.tokenId);
+  if (!workspaceId || !tokenId) return [];
+  await ensureMarketSchema();
+  const rows = await getSql()`
+    select c.event, c.filename, c.area, c.proposal_id, c.created_at, p.proposed_markdown
+    from bloom_agent_token_changes c
+    left join bloom_agent_token_proposals p on p.id = c.proposal_id and p.workspace_id = c.workspace_id
+    where c.workspace_id = ${workspaceId} and c.access_token_id = ${tokenId}
+      and c.event in ('written', 'proposed') and c.filename is not null and c.undone_at is null
+      and c.created_at >= ${input.since}::timestamptz
+    order by c.created_at, c.id
+    limit 500
+  `;
+  return (rows as unknown as Array<{ event: "written" | "proposed"; filename: string; area: string; proposal_id: string | null; created_at: string | Date; proposed_markdown: string | null }>).map((row) => ({
+    event: row.event,
+    filename: row.filename,
+    area: row.area,
+    proposalId: row.proposal_id,
+    proposedMarkdown: row.proposed_markdown,
+    createdAt: new Date(row.created_at).toISOString(),
+  }));
 }
 
 export interface AgentTokenChangeRecord {

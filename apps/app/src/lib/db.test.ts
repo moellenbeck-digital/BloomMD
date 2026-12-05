@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { __setMarketSqlForTest, acceptBetaInvite, addFeedbackAttachments, addWorkspaceAgent, authenticateWorkspaceAgent, changeWorkspaceMemberRole, createBetaInvite, createFeedbackRecord, createTeamWorkspace, finishAgentTokenProposal, findAgentGateStart, getAgentTokenRights, hasActiveBetaInvite, inviteWorkspaceMember, listAgentTokensForWorkspace, listCloudRevisions, migrateMarketSchema, normalizeWorkspaceName, readCloudRevisionMarkdown, recordAgentGateEvent, recordAgentTokenChange, renameWorkspace, resolveAccessToken, revokeAccessToken, revokeWorkspaceAgent, setAgentTokenRights } from "./db";
+import { __setMarketSqlForTest, acceptBetaInvite, addFeedbackAttachments, addWorkspaceAgent, authenticateWorkspaceAgent, changeWorkspaceMemberRole, createBetaInvite, createFeedbackRecord, createTeamWorkspace, finishAgentTokenProposal, findAgentGateStart, getAgentTokenRights, hasActiveBetaInvite, inviteWorkspaceMember, listAgentTokensForWorkspace, listCloudRevisions, migrateMarketSchema, normalizeWorkspaceName, readCloudRevisionMarkdown, listAgentGateChanges, recordAgentGateEvent, recordAgentTokenChange, renameWorkspace, resolveAccessToken, revokeAccessToken, revokeWorkspaceAgent, setAgentTokenRights } from "./db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SqlClient } from "./sql-client";
@@ -430,6 +430,45 @@ describe("agent token rights, proposals and log", () => {
     expect(statements.some(({ statement }) => statement.startsWith("update bloom_agent_token_changes set before_markdown = null"))).toBe(false);
   });
 
+  test("a finish note of `agent gate finish` is logged with its summary and details, under the tool agent gate finish (#600)", async () => {
+    const statements = rightsSql();
+    const details = { startId: "s1", ok: false, maps: [], findings: [{ code: "kein_wissen" }], nothingNew: null };
+    await recordAgentGateEvent({ tokenId, workspaceId, agentName: "OpenClaw", event: "gate_finish", area: "Learnings", task: "T1", summary: "T1: rot (kein_wissen), 0 Map(s) geprüft", details });
+    const insert = statements.find(({ statement }) => statement.startsWith("insert into bloom_agent_token_changes"))!;
+    expect(insert.params).toEqual(expect.arrayContaining(["gate_finish", "agent", "agent gate finish", "Learnings", "T1: rot (kein_wissen), 0 Map(s) geprüft"]));
+    expect(insert.params).toContainEqual({ task: "T1", ...details });
+  });
+
+  test("the maps a token wrote or proposed since its start note are read oldest first, undone writes left out, proposals with their document (#600)", async () => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
+    const calls: Array<{ statement: string; params: unknown[] }> = [];
+    const sql = ((parts: TemplateStringsArray, ...params: unknown[]) => {
+      const statement = parts.join("?").replace(/\s+/g, " ").trim();
+      calls.push({ statement, params });
+      if (statement.includes("from bloom_agent_token_changes c")) {
+        return Promise.resolve([
+          { event: "written", filename: "Learnings – A.md", area: "Learnings", proposal_id: null, created_at: "2026-12-05T11:05:00.000Z", proposed_markdown: null },
+          { event: "proposed", filename: "Learnings – B.md", area: "Learnings", proposal_id: "p1", created_at: new Date("2026-12-05T11:06:00.000Z"), proposed_markdown: "# B" },
+        ]);
+      }
+      return Promise.resolve([]);
+    }) as unknown as SqlClient;
+    __setMarketSqlForTest(sql);
+    expect(await listAgentGateChanges({ workspaceId, tokenId, since: "2026-12-05T11:00:00.000Z" })).toEqual([
+      { event: "written", filename: "Learnings – A.md", area: "Learnings", proposalId: null, proposedMarkdown: null, createdAt: "2026-12-05T11:05:00.000Z" },
+      { event: "proposed", filename: "Learnings – B.md", area: "Learnings", proposalId: "p1", proposedMarkdown: "# B", createdAt: "2026-12-05T11:06:00.000Z" },
+    ]);
+    const query = calls.find(({ statement }) => statement.includes("from bloom_agent_token_changes c"))!;
+    expect(query.statement).toContain("event in ('written', 'proposed')");
+    expect(query.statement).toContain("undone_at is null");
+    expect(query.statement).toContain("order by c.created_at, c.id");
+    expect(query.params).toEqual(expect.arrayContaining([workspaceId, tokenId, "2026-12-05T11:00:00.000Z"]));
+    // Nothing is looked up for an invalid token or workspace id.
+    calls.length = 0;
+    expect(await listAgentGateChanges({ workspaceId: "kaputt", tokenId, since: "2026-12-05T11:00:00.000Z" })).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+
   test("the lookup for gate finish asks for the newest start note of this token and task, and nothing else (#599)", async () => {
     const statements = rightsSql();
     expect(await findAgentGateStart({ workspaceId, tokenId, task: "T1" })).toBeNull();
@@ -500,10 +539,11 @@ describe("agent token rights, proposals and log", () => {
     for (const statement of expected) expect(statements).toContain(statement);
   });
 
-  test("the schema db:migrate applies widens the event check and adds details like db/019_agent_gate_start.sql (#599)", async () => {
+  test("the schema db:migrate applies widens the event check (gate_finish) and adds details like db/020_agent_gate_finish.sql (#599, #600)", async () => {
     process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
     const normalize = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
-    const file = readFileSync(join(import.meta.dir, "../../db/019_agent_gate_start.sql"), "utf8");
+    const file = readFileSync(join(import.meta.dir, "../../db/020_agent_gate_finish.sql"), "utf8");
+    expect(readFileSync(join(import.meta.dir, "../../db/019_agent_gate_start.sql"), "utf8")).toContain("add column if not exists details jsonb");
     const expected = file.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").split(";").map(normalize).filter(Boolean);
     expect(expected).toHaveLength(3);
     const statements: string[] = [];

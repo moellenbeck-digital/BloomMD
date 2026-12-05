@@ -102,6 +102,7 @@ The server offers 19 tools `bloommd_*`. Reading (no changes):
 | `bloommd_backlinks` | **backlinks**: maps and nodes that link to a map or note |
 | `bloommd_workspace_index` | **link health**: broken links, stale anchors and targets, duplicate node ids; with `path` the backlinks per heading of one map |
 | `bloommd_gate_start` | **preflight before work**: `task`, `area`, `limit?`; checks your right in the area, returns the confirmed, not yet expired knowledge (path, title, version, `review_by`) and writes the start note to the log; with `kein` (no access): "kein Zugriff" |
+| `bloommd_gate_finish` | **gate after work**: `task`, `nothingNew?`; finds your start note for the task and checks the maps you wrote or proposed since: at least one knowledge map or a reason in `nothingNew`, `owner`, `review_by` and `source` on every changed knowledge map, your right in the area at least `propose`; answers `ok`, the checked `maps` and `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); writes the finish note to the log |
 | `bloommd_changes` | the agent's change log, with `since` from a point in time |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | tasks, decisions, expiring maps, templates, requests |
 

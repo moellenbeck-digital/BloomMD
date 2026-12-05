@@ -96,7 +96,7 @@ const copy = {
     duplicate: "Ein Bereich ist doppelt eingetragen: ",
     tooLong: "Ein Bereichsname ist zu lang.",
     loading: "Lädt…",
-    events: { written: "geschrieben", proposed: "vorgeschlagen", approved: "freigegeben", rejected: "abgelehnt", undone: "zurückgenommen", renamed: "umbenannt", deleted: "gelöscht", gate_start: "Start der Arbeit", gate_denied: "Start der Arbeit abgelehnt" } as Record<string, string>,
+    events: { written: "geschrieben", proposed: "vorgeschlagen", approved: "freigegeben", rejected: "abgelehnt", undone: "zurückgenommen", renamed: "umbenannt", deleted: "gelöscht", gate_start: "Start der Arbeit", gate_denied: "Start der Arbeit abgelehnt", gate_finish: "Abschluss der Arbeit" } as Record<string, string>,
   },
   en: {
     title: "Agent access",
@@ -133,7 +133,7 @@ const copy = {
     duplicate: "An area is listed twice: ",
     tooLong: "An area name is too long.",
     loading: "Loading…",
-    events: { written: "written", proposed: "proposed", approved: "approved", rejected: "rejected", undone: "undone", renamed: "renamed", deleted: "deleted", gate_start: "work started", gate_denied: "work start refused" } as Record<string, string>,
+    events: { written: "written", proposed: "proposed", approved: "approved", rejected: "rejected", undone: "undone", renamed: "renamed", deleted: "deleted", gate_start: "work started", gate_denied: "work start refused", gate_finish: "work finished" } as Record<string, string>,
   },
 } as const;
 

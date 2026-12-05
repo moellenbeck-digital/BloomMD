@@ -44,6 +44,10 @@
       "import": "./src/account-quota.ts",
       "types": "./src/account-quota.ts"
     },
+    "./agent-gate-finish": {
+      "import": "./src/agent-gate-finish.ts",
+      "types": "./src/agent-gate-finish.ts"
+    },
     "./agent-ledger": {
       "import": "./src/agent-ledger.ts",
       "types": "./src/agent-ledger.ts"

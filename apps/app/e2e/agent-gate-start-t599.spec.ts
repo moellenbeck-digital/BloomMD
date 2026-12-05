@@ -225,4 +225,42 @@ test.describe("agent gate start", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("@t599 K3 --limit 1 gibt genau eine Map aus: die mit der neuesten Bestätigung", () => {
+    const { dir, v, key } = setup("read");
+    try {
+      const run = ok(cli(["agent", "gate", "start", v, "--task", "T3", "--area", "Learnings/dev-team", "--limit", "1"], key));
+      const result = JSON.parse(run.stdout) as { maps: Array<{ path: string }>; total?: number };
+      expect(result.maps).toHaveLength(1);
+      // Aktuell.md (verified 2026-12-01) ist die neueste Bestätigung unter den berechtigten, nicht abgelaufenen Maps.
+      expect(result.maps[0]?.path).toBe("Learnings/dev-team/Aktuell.md");
+      // `total` nennt weiterhin alle passenden Maps, auch die abgeschnittenen.
+      expect(result.total).toBe(EXPECTED.length);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("@t599 K7 ohne --task oder ohne --area: Fehlermeldung mit Bedienung, Exitcode ≠ 0, nichts wird geschrieben", () => {
+    const { dir, v, key } = setup("read");
+    try {
+      const missing: Array<{ args: string[]; message: string }> = [
+        { args: ["agent", "gate", "start", v, "--area", "Learnings/dev-team"], message: "--task" },
+        { args: ["agent", "gate", "start", v, "--task", "T1"], message: "--area" },
+      ];
+      for (const { args, message } of missing) {
+        const run = cli(args, key);
+        expect(run.code, args.join(" ")).not.toBe(0);
+        expect(run.stdout).toBe("");
+        expect(run.stderr).toContain(message);
+        // Bedienung: die Befehlsübersicht nennt `agent gate start` mit seinen Parametern.
+        expect(run.stderr).toContain("gate start");
+        expect(run.stderr).toContain("--limit");
+      }
+      const entries = log(v);
+      expect(entries.changes.some((entry) => entry.event === "gate_start")).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

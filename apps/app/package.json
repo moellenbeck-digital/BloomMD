@@ -26,6 +26,7 @@
     "test:e2e": "playwright test",
     "test:e2e:beta": "playwright test --config playwright.beta.config.ts",
     "test:e2e:open-signup": "playwright test --config playwright.open-signup.config.ts",
+    "test:e2e:agent-gate": "playwright test --config playwright.agent-gate-t599.config.ts",
     "test:e2e:account-abuse": "playwright test --config playwright.account-abuse.config.ts",
     "test:e2e:trial-readonly": "playwright test --config playwright.trial-readonly.config.ts",
     "test:e2e:trial-reminders": "playwright test --config playwright.trial-reminders.config.ts",

@@ -4,7 +4,7 @@
  * sides: the agent asks for its own rights and log, the workspace owner (command line with a
  * personal token) sets rights, reviews proposals and undoes changes.
  */
-import type { AgentAccessConfig } from "@bloommd/core/agent-ledger";
+import type { CloudAccessConfig } from "@bloommd/core/agent-ledger";
 
 export interface CloudOptions {
   url: string;
@@ -50,7 +50,7 @@ export interface CloudAgentToken {
   agentName: string;
   userEmail: string;
   scope: "read" | "write";
-  rights: AgentAccessConfig;
+  rights: CloudAccessConfig;
   /** Rights were set explicitly (browser or CLI); otherwise the agent only proposes. */
   configured: boolean;
 }
@@ -117,7 +117,7 @@ export class CloudAgentApi {
   }
 
   /** What the calling token may do (the agent's view); `unrestricted` for a person's own token. */
-  async selfRights(): Promise<{ agent: string | null; unrestricted: boolean; rights?: AgentAccessConfig }> {
+  async selfRights(): Promise<{ agent: string | null; unrestricted: boolean; rights?: CloudAccessConfig }> {
     return this.call("/api/mindmaps/agent-access/rights", "BloomMD cloud could not read the agent rights");
   }
 
@@ -135,8 +135,8 @@ export class CloudAgentApi {
     return (await this.call<{ tokens: CloudAgentToken[] }>(`/api/workspaces/${this.workspace}/agent-rights`, "BloomMD cloud could not list the agent tokens")).tokens;
   }
 
-  async setRights(tokenId: string, rights: AgentAccessConfig): Promise<AgentAccessConfig> {
-    return (await this.call<{ rights: AgentAccessConfig }>(`/api/workspaces/${this.workspace}/agent-rights`, "BloomMD cloud could not save the rights", { method: "PUT", body: JSON.stringify({ tokenId, access: rights.access, areas: rights.areas ?? {} }) })).rights;
+  async setRights(tokenId: string, rights: CloudAccessConfig): Promise<CloudAccessConfig> {
+    return (await this.call<{ rights: CloudAccessConfig }>(`/api/workspaces/${this.workspace}/agent-rights`, "BloomMD cloud could not save the rights", { method: "PUT", body: JSON.stringify({ tokenId, access: rights.access, areas: rights.areas ?? {} }) })).rights;
   }
 
   async proposals(status: "pending" | "all" = "pending"): Promise<CloudProposal[]> {

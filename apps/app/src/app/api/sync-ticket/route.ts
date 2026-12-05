@@ -32,6 +32,8 @@ export async function POST(request: Request) {
 
     // A live editing session would bypass the rights of an agent token: it edits only where it may write.
     const gate = await agentGate(identity!, workspace.id, document.filename);
+    // An area with `kein` has no live session either; the answer is the one for a map that does not exist (#598).
+    if (gate?.access === "kein") return NextResponse.json({ error: "Document not found." }, { status: 404 });
     // An account whose trial ended (read-only mode, #274) may still open its documents, not change them.
     const permission = workspace.role === "viewer" || (gate && gate.access !== "write") || await isTrialWriteLocked(userId) ? "read" : "write";
 

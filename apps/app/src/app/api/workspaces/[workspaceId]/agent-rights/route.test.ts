@@ -50,6 +50,12 @@ describe("agent rights API", () => {
     expect(saved).toMatchObject([{ userId: USER, workspaceId: WORKSPACE, tokenId: TOKEN, rights: { access: "propose", areas: { "Learnings/dev-team": "write", Learnings: "read" } } }]);
   });
 
+  test("kein is accepted as the default and per area (#598)", async () => {
+    const response = await put({ tokenId: TOKEN, access: "kein", areas: { " Privat / Team A ": "kein", Gemeinsam: "read" } });
+    expect(response.status).toBe(200);
+    expect(saved).toMatchObject([{ tokenId: TOKEN, rights: { access: "kein", areas: { "Privat/Team A": "kein", Gemeinsam: "read" } } }]);
+  });
+
   test("invalid rights are refused before anything is stored", async () => {
     expect((await put({ tokenId: TOKEN, access: "root" })).status).toBe(400);
     expect((await put({ tokenId: TOKEN, access: "read", areas: { Arbeit: "everything" } })).status).toBe(400);

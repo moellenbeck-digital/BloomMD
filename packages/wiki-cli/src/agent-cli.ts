@@ -422,7 +422,7 @@ async function runGate(args: string[]): Promise<number> {
   } catch (error) {
     if (!(error instanceof GateAccessDeniedError)) throw error;
     // Nothing but the refusal: no map, no title, no hint whether the area exists.
-    console.error(error.message);
+    process.stderr.write(`${error.message}\n`);
     return 1;
   }
 }

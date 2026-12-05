@@ -71,9 +71,12 @@ async function cli(args: string[], key?: string) {
   const out: string[] = [];
   const err: string[] = [];
   const log = console.log;
-  const error = console.error;
+  const write = process.stderr.write.bind(process.stderr);
   console.log = (...values: unknown[]) => void out.push(values.join(" "));
-  console.error = (...values: unknown[]) => void err.push(values.join(" "));
+  process.stderr.write = ((chunk: string | Uint8Array) => {
+    err.push(String(chunk).replace(/\n$/, ""));
+    return true;
+  }) as typeof process.stderr.write;
   if (key === undefined) delete process.env[AGENT_KEY_ENV];
   else process.env[AGENT_KEY_ENV] = key;
   try {
@@ -81,7 +84,7 @@ async function cli(args: string[], key?: string) {
     return { code, out: out.join("\n"), err: err.join("\n") };
   } finally {
     console.log = log;
-    console.error = error;
+    process.stderr.write = write;
   }
 }
 

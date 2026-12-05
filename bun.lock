@@ -164,7 +164,7 @@
     },
     "packages/desktop": {
       "name": "@bloommd/desktop",
-      "version": "0.7.0-develop.27",
+      "version": "0.8.0-develop.1",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",

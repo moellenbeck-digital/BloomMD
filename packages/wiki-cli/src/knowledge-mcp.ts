@@ -199,7 +199,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_templates",
     title: "Vorlagen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Templates for filing material: meeting, conversation, discussion, lesson (school), project, weekly, learning. Without id: the list; with id: skeleton and filling guidance. Learnings carry status, scope, stale_after and verified in the frontmatter: set them with bloommd_create_map/bloommd_update_map, find them with the status, tag and scope filters of bloommd_search, and list expired ones with bloommd_stale.",
+    description: "Templates for filing material: meeting, conversation, discussion, lesson (school), project, weekly, learning, and the team templates entscheidung, runbook, protokoll (with learning also the four area templates of Team/<team>, see bloommd_team_init). Without id: the list; with id: skeleton and filling guidance. Learnings carry status, scope, stale_after and verified in the frontmatter: set them with bloommd_create_map/bloommd_update_map, find them with the status, tag and scope filters of bloommd_search, and list expired ones with bloommd_stale.",
     inputSchema: { type: "object", additionalProperties: false, properties: { id: { type: "string" } } },
   },
   {
@@ -221,6 +221,23 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         ...targetProperty,
       },
       required: ["area", "title"],
+    },
+  },
+  {
+    name: "bloommd_team_init",
+    title: "Team-Bereich anlegen",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: "Create the team area Team/<team>/: the Übersicht (type team-bereich, owner, review periods) and the four template maps Vorlagen/Entscheidung, Runbook, Learning, Protokoll with their scaffold. Existing maps are never overwritten: the result lists angelegt, vorgeschlagen (kept as a proposal for the owner) and übersprungen, so a second call changes nothing. Same rights as bloommd_create_map. Maps made afterwards with bloommd_create_map (template entscheidung, runbook, learning or protokoll, area Team/<team>) get the area's owner, review_by = today + the period of the template (365/180/90/365 days; override per area with review_by_tage in the frontmatter of the Übersicht) and template in the frontmatter.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        team: { type: "string", pattern: "^[a-z0-9-]+$", maxLength: 64, description: "Team name: only a-z, 0-9 and '-' (e.g. dev-team, ops, marketing); no '/', no '..'." },
+        owner: { type: "string", description: "Owner of the area and its template maps: one non-empty line. Default: the team name." },
+        ...changeMeta,
+        ...targetProperty,
+      },
+      required: ["team"],
     },
   },
   {
@@ -519,6 +536,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           frontmatter: parseKnowledgeFrontmatterInput(args),
           ...meta,
         });
+        case "bloommd_team_init": return service.teamInit({ team: string(args, "team", true)!, owner: string(args, "owner"), ...meta });
         case "bloommd_ingest": {
           // template and title are checked at run time: a new map needs them, inMap must not get them.
           const inMap = string(args, "inMap");

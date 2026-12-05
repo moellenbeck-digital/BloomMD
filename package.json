@@ -30,7 +30,7 @@
     "happy-dom": "21.0.4",
     "import-in-the-middle": "3.3.3",
     "ip-address": "10.7.4",
-    "minimatch": "11.0.8",
+    "minimatch": "11.0.10",
     "moment": "2.31.0",
     "nanoid": "3.3.18",
     "postcss": "8.5.23",

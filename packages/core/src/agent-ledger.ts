@@ -13,6 +13,19 @@ import { flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
 export type AgentAccess = "read" | "propose" | "write";
 export type AgentTarget = "vault" | "cloud";
 
+/**
+ * A vault knows one more state than the cloud: `kein` = no access at all, not even to the existence,
+ * the titles or the metadata of an area (ticket #597). The cloud keeps `AgentAccess` until the server
+ * enforces a read limit (#598).
+ */
+export type VaultAccess = AgentAccess | "kein";
+
+export interface VaultAccessConfig {
+  /** Access in areas without their own rule. */
+  access: VaultAccess;
+  areas?: Record<string, VaultAccess>;
+}
+
 export interface AgentAccessConfig {
   /** Access in areas without their own rule. */
   access: AgentAccess;
@@ -98,6 +111,7 @@ export interface AgentDocuments {
 
 export const AGENT_HISTORY_LIMIT = 300;
 export const AGENT_ACCESS: readonly AgentAccess[] = ["read", "propose", "write"];
+export const VAULT_ACCESS: readonly VaultAccess[] = ["kein", "read", "propose", "write"];
 
 /** Content hash used as document version for optimistic writes (FNV-1a, two 32-bit halves). */
 export function knowledgeVersion(markdown: string): string {
@@ -194,7 +208,7 @@ export function parseAccessConfig(json: string | null): AgentAccessConfig {
   }
 }
 
-const STRICTNESS: Record<AgentAccess, number> = { read: 0, propose: 1, write: 2 };
+const STRICTNESS: Record<string, number> = { kein: -1, read: 0, propose: 1, write: 2 };
 
 /**
  * What the agent may do in `area` ("Learnings/dev-team" is a sub-area of "Learnings"). The longest
@@ -202,16 +216,16 @@ const STRICTNESS: Record<AgentAccess, number> = { read: 0, propose: 1, write: 2 
  * the way `foldName` does ("Arbeit" also covers "arbeit"); two spellings of the same area keep
  * the strictest right.
  */
-export function accessFor(config: AgentAccessConfig, area: string): AgentAccess {
+export function accessFor<A extends string = AgentAccess>(config: { access: A; areas?: Record<string, A> }, area: string): A {
   let depth = -1;
-  let access: AgentAccess | null = null;
+  let access: A | null = null;
   for (const [key, value] of Object.entries(config.areas ?? {})) {
     if (!areaCovers(key, area)) continue;
     const length = areaSegments(key).length;
     if (length > depth) {
       depth = length;
       access = value;
-    } else if (length === depth && access !== null && STRICTNESS[value] < STRICTNESS[access]) {
+    } else if (length === depth && access !== null && STRICTNESS[value]! < STRICTNESS[access]!) {
       access = value;
     }
   }
@@ -224,26 +238,35 @@ export function accessFor(config: AgentAccessConfig, area: string): AgentAccess 
  * area keep the strictest right.
  */
 export function strictAccessConfig(input: unknown, maxAreas = 100): AgentAccessConfig {
+  return strictConfig(input, maxAreas, AGENT_ACCESS, "read, propose or write") as AgentAccessConfig;
+}
+
+/** Like `strictAccessConfig` for a vault: `kein` is allowed as the default and per area. */
+export function strictVaultAccessConfig(input: unknown, maxAreas = 100): VaultAccessConfig {
+  return strictConfig(input, maxAreas, VAULT_ACCESS, "kein, read, propose or write") as VaultAccessConfig;
+}
+
+function strictConfig(input: unknown, maxAreas: number, allowed: readonly string[], words: string): { access: string; areas: Record<string, string> } {
   const value = (input ?? {}) as { access?: unknown; areas?: unknown };
-  if (!AGENT_ACCESS.includes(value.access as AgentAccess)) throw new Error("Access must be read, propose or write.");
+  if (!allowed.includes(value.access as string)) throw new Error(`Access must be ${words}.`);
   const raw = value.areas ?? {};
   if (typeof raw !== "object" || Array.isArray(raw) || raw === null) throw new Error("Areas must be an object of area names and rights.");
   const entries = Object.entries(raw as Record<string, unknown>);
   if (entries.length > maxAreas) throw new Error(`At most ${maxAreas} areas can have their own right.`);
-  const areas: Record<string, AgentAccess> = {};
+  const areas: Record<string, string> = {};
   const byKey = new Map<string, string>();
   for (const [name, access] of entries) {
     const area = normalizeAreaPath(name);
     if (!area || area.length > 200) throw new Error("An area needs a name of 1 to 200 characters.");
-    if (!AGENT_ACCESS.includes(access as AgentAccess)) throw new Error(`The right for "${area}" must be read, propose or write.`);
+    if (!allowed.includes(access as string)) throw new Error(`The right for "${area}" must be ${words}.`);
     const key = areaKey(area);
     const existing = byKey.get(key);
-    if (existing !== undefined && STRICTNESS[areas[existing]!] <= STRICTNESS[access as AgentAccess]) continue;
+    if (existing !== undefined && STRICTNESS[areas[existing]!]! <= STRICTNESS[access as string]!) continue;
     if (existing !== undefined) delete areas[existing];
     byKey.set(key, area);
-    areas[area] = access as AgentAccess;
+    areas[area] = access as string;
   }
-  return { access: value.access as AgentAccess, areas };
+  return { access: value.access as string, areas };
 }
 
 export function newAgentId(prefix: "p" | "c" | "r"): string {
@@ -288,7 +311,18 @@ export class AgentLedger {
   /**
    * @param agent who acts through this ledger: the agent's name (MCP) or the owner (CLI, Obsidian).
    */
-  constructor(readonly files: AgentStateFiles, readonly agent: string, readonly target: AgentTarget, private readonly now: () => Date = () => new Date()) {}
+  /**
+   * @param rightsSource where the rights come from when they are not the single `agent.json`: a vault
+   *   with one key per agent hands in the rights of the calling agent (re-read on every call, so a
+   *   change by the owner takes effect at once). Without it `agent.json` decides, as before.
+   */
+  constructor(
+    readonly files: AgentStateFiles,
+    readonly agent: string,
+    readonly target: AgentTarget,
+    private readonly now: () => Date = () => new Date(),
+    private readonly rightsSource?: () => Promise<VaultAccessConfig>,
+  ) {}
 
   async rights(): Promise<AgentAccessConfig> {
     return parseAccessConfig(await this.files.read("agent.json"));
@@ -298,8 +332,8 @@ export class AgentLedger {
     await this.files.write("agent.json", `${JSON.stringify(config, null, 2)}\n`);
   }
 
-  async access(area: string): Promise<AgentAccess> {
-    return accessFor(await this.rights(), area);
+  async access(area: string): Promise<VaultAccess> {
+    return this.rightsSource ? accessFor(await this.rightsSource(), area) : accessFor(await this.rights(), area);
   }
 
   async log(event: Record<string, unknown>): Promise<void> {
@@ -412,6 +446,7 @@ export class AgentLedger {
       }
       const area = options.areaOf(current.path);
       const access = await this.access(area);
+      if (access === "kein") throw new Error(`Change ${changeId} cannot be undone by you.`);
       if (access === "read") throw new Error(`The agent may only read in "${area || "(top level)"}"; ask the owner to undo change ${changeId}.`);
       if (access === "propose") {
         if (record.before === null) throw new Error(`Removing a map needs the owner in "${area || "(top level)"}"; ask them to undo change ${changeId}.`);

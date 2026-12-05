@@ -2,7 +2,7 @@
  * The agent-facing knowledge operations on top of a store: access rules per area, a change log,
  * undo, and proposals that only a person can apply (never the agent itself).
  */
-import { AgentLedger, areaCovers, cloudAreaOf, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest } from "@bloommd/core/agent-ledger";
+import { AgentLedger, areaCovers, cloudAreaOf, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
@@ -31,7 +31,6 @@ import {
   readKnowledgeFrontmatter,
   searchKnowledge,
   searchKnowledgeFrontmatter,
-  type KnowledgeAccess,
   type KnowledgeFilter,
   type KnowledgeFrontmatterInput,
   type KnowledgeNodeInput,
@@ -39,7 +38,8 @@ import {
 import { KNOWLEDGE_TEMPLATES, knowledgeTemplate, templateFrontmatter } from "@bloommd/core/knowledge-templates";
 import { buildWorkspaceIndex } from "@bloommd/core/workspace-index";
 import { backlinksFor } from "@bloommd/core/workspace-search";
-import { accessFor, CloudKnowledgeStore, foldName, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore, VaultKnowledgeStore } from "./knowledge-store";
+import { accessFor, CloudKnowledgeStore, foldName, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
+import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry } from "./vault-agents";
 import type { CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
 import { assertIngestDepth, INGEST_MAX_DEPTH, INGEST_SOURCE_REF, IngestSourceDuplicateError, normalizeKnowledgeTitle, planIngestInMap } from "./ingest-in-map";
@@ -339,6 +339,14 @@ export function assertReviewByEvidence(markdown: string, frontmatter: KnowledgeF
   }
 }
 
+/** What a vault with one key per agent hands the service (ticket #597); without it the single `agent.json` decides, as before. */
+export interface KnowledgeServiceOptions {
+  /** Who is calling and what that caller may do. Called on every operation, so a change by the owner takes effect at once. */
+  identity?: () => Promise<{ agent: string; rights: VaultAccessConfig }>;
+  /** Logs a decision the store cannot see itself: a proposal, or a write refused by the right. */
+  audit?: (area: string, action: Extract<AccessAction, "write" | "propose">, decision: AccessDecision) => Promise<void>;
+}
+
 export class KnowledgeService {
   /** Tail of the queue per map (folded path), so read → change → write never interleaves. */
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -346,8 +354,9 @@ export class KnowledgeService {
   /** Rights, proposals, history, log and requests: the same rules as in the Obsidian plugin. */
   readonly ledger: AgentLedger;
 
-  constructor(readonly store: KnowledgeStore, readonly agent: string) {
-    this.ledger = new AgentLedger(nodeStateFiles(store.stateDir), agent, store.kind);
+  constructor(readonly store: KnowledgeStore, readonly agent: string, private readonly options: KnowledgeServiceOptions = {}) {
+    const { identity } = options;
+    this.ledger = new AgentLedger(nodeStateFiles(store.stateDir), agent, store.kind, undefined, identity ? async () => (await identity()).rights : undefined);
   }
 
   /** The store as the ledger sees it: missing documents are null, vault maps can be removed. */
@@ -356,7 +365,7 @@ export class KnowledgeService {
     return {
       read: (path) => store.read(path).catch(() => null),
       write: (path, markdown, expectedVersion) => store.write(path, markdown, expectedVersion),
-      ...(store instanceof VaultKnowledgeStore ? { remove: (path: string) => store.remove(path) } : {}),
+      ...(store.remove ? { remove: (path: string) => store.remove!(path) } : {}),
     };
   }
 
@@ -400,8 +409,13 @@ export class KnowledgeService {
     return this.store instanceof CloudKnowledgeStore ? this.store : null;
   }
 
-  private access(area: string): Promise<KnowledgeAccess> {
+  private access(area: string): Promise<VaultAccess> {
     return this.ledger.access(area);
+  }
+
+  /** Whether the caller may know the area exists: everything but `kein`. Only a vault with rights per agent says no. */
+  private async visible(area: string): Promise<boolean> {
+    return !this.options.identity || (await this.access(area)) !== "kein";
   }
 
   private log(event: Record<string, unknown>): Promise<void> {
@@ -431,8 +445,9 @@ export class KnowledgeService {
    * The rights of the agent: the local `agent.json` for a vault, the server's rights of the token
    * for a cloud workspace (a person's own token is not limited there and counts as "write").
    */
-  private async rights() {
+  private async rights(): Promise<VaultAccessConfig> {
     const cloud = this.cloud;
+    if (this.options.identity) return (await this.options.identity()).rights;
     if (!cloud) return this.ledger.rights();
     const { unrestricted, rights } = await cloud.agent.selfRights();
     return unrestricted || !rights ? { access: "write" as const, areas: {} } : rights;
@@ -929,8 +944,16 @@ export class KnowledgeService {
       return { path: result.path, mode: "written", changeId: result.changeId, version: result.version, ...change };
     }
     const access = await this.access(area);
-    if (access === "read") throw new Error(`The agent may only read in "${area || "(top level)"}". Ask the owner to allow proposals or writing there.`);
+    if (access === "kein") {
+      await this.options.audit?.(area, "write", "denied");
+      throw new Error(`No access to "${area || "(top level)"}".`);
+    }
+    if (access === "read") {
+      await this.options.audit?.(area, "write", "denied");
+      throw new Error(`The agent may only read in "${area || "(top level)"}". Ask the owner to allow proposals or writing there.`);
+    }
     if (access === "propose") {
+      await this.options.audit?.(area, "propose", "allowed");
       const proposalId = await this.propose({ tool, path, area, baseVersion, markdown: after, summary, ...meta });
       return { path, mode: "proposed", proposalId, ...change };
     }
@@ -971,9 +994,30 @@ export class KnowledgeService {
     const cloud = this.cloud;
     const entries = cloud
       ? (await cloud.agent.selfChanges(from === undefined ? limit : CLOUD_LOG_MAX)).map(cloudLogEntry)
-      : await this.ledger.changes(from === undefined ? limit : Number.MAX_SAFE_INTEGER);
-    if (from === undefined) return { changes: entries };
+      : await this.ownEntries(await this.ledger.changes(from === undefined || this.options.identity ? Number.MAX_SAFE_INTEGER : limit), limit);
+    if (from === undefined) return { changes: entries.slice(0, limit) };
     return { since: from.toISOString(), changes: entries.filter((entry) => Date.parse(String(entry.at)) >= from.getTime()).slice(0, limit) };
+  }
+
+  /**
+   * With a key per agent the local change log holds every agent's entries: an agent sees only its own, and
+   * none from an area it may no longer see (paths and summaries would give titles away).
+   */
+  private async ownEntries(entries: Array<Record<string, unknown>>, limit: number): Promise<Array<Record<string, unknown>>> {
+    if (!this.options.identity) return entries;
+    const own: Array<Record<string, unknown>> = [];
+    for (const entry of entries) {
+      if (own.length >= limit && limit !== Number.MAX_SAFE_INTEGER) break;
+      if (entry.agent !== this.agent) continue;
+      if (typeof entry.path === "string" && !(await this.visible(vaultAreaPath(entry.path)))) continue;
+      own.push(entry);
+    }
+    return own;
+  }
+
+  /** The owner's view of the access log of a vault (allowed and denied accesses, no map content), newest first; `agent` keeps one agent's. */
+  async accessLog(limit = 20, agent?: string): Promise<AccessLogEntry[]> {
+    return readAccessLog(nodeStateFiles(this.store.stateDir), limit, agent);
   }
 
   /** The owner's view of the change log of the agent tokens of a cloud workspace (all, or one token). */
@@ -993,6 +1037,8 @@ export class KnowledgeService {
     const cloud = this.cloud;
     if (cloud) return options.asOwner ? cloud.agent.ownerUndo(changeId) : cloud.agent.selfUndo(changeId);
     const record = await this.ledger.change(changeId);
+    // Another agent's change id says nothing about its map: not even the path appears in the answer.
+    if (this.options.identity && !options.asOwner && record.agent !== this.agent) throw new Error("Unknown change id.");
     return this.withLock(record.path, () => this.ledger.undo(changeId, this.documents, { asOwner: options.asOwner, areaOf: (path) => this.areaOf(path) }));
   }
 
@@ -1039,7 +1085,9 @@ export class KnowledgeService {
 
   /** Questions and instructions people left on map nodes; open ones unless `includeDone`. */
   async requests(includeDone = false): Promise<{ requests: AgentRequest[] }> {
-    const requests = await this.ledger.requests();
+    const all = await this.ledger.requests();
+    const requests: AgentRequest[] = [];
+    for (const request of all) if (await this.visible(vaultAreaPath(request.path))) requests.push(request);
     return { requests: includeDone ? requests : requests.filter((request) => request.status === "open") };
   }
 
@@ -1049,6 +1097,7 @@ export class KnowledgeService {
    */
   async answerRequest(input: { id: string; answer: string; failed?: boolean; nodes?: KnowledgeNodeInput[]; version?: string } & ChangeMeta) {
     const request = await this.ledger.request(input.id);
+    if (!(await this.visible(this.areaOf(request.path)))) throw new Error(`Request ${input.id} not found.`);
     const commit = input.nodes?.length ? await this.updateMap({ path: request.path, version: input.version, nodes: input.nodes, reason: input.reason ?? `Request ${request.id}: ${request.question.slice(0, 120)}`, source: input.source }) : null;
     const answered = await this.ledger.answerRequest(request.id, { answer: input.answer, status: input.failed ? "failed" : "answered", proposalId: commit?.proposalId, changeId: commit?.changeId });
     return { request: answered, ...(commit ? { change: commit } : {}) };

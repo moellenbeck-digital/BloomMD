@@ -4,6 +4,7 @@
  */
 import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
 import { McpTextResult, type McpServerOptions, type McpTool } from "./mcp";
+import { accessScope } from "./vault-agents";
 import { INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, parseIngestNodes, type KnowledgeService } from "./knowledge-service";
 
 export type KnowledgeTargets = Partial<Record<"vault" | "cloud", KnowledgeService>>;
@@ -363,12 +364,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
     if (!service) throw new Error(requested ? `Target "${requested}" is not configured for this server.` : "No knowledge target configured.");
     return service;
   };
-  return {
-    name: "bloommd-knowledge",
-    version,
-    instructions: KNOWLEDGE_INSTRUCTIONS,
-    tools: KNOWLEDGE_TOOLS,
-    async call(name, args) {
+  const dispatch = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
       if (STRICT_TOOLS.has(name)) checkArguments(name, args);
       const service = pick(args);
       const meta = { reason: string(args, "reason"), source: string(args, "source") };
@@ -462,6 +458,13 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
         });
         default: throw new Error(`Unknown tool: ${name}`);
       }
-    },
+  };
+  return {
+    name: "bloommd-knowledge",
+    version,
+    instructions: KNOWLEDGE_INSTRUCTIONS,
+    tools: KNOWLEDGE_TOOLS,
+    // One scope per tool call: the vault's access log gets each distinct decision once, with a count.
+    call: (name, args) => accessScope(name, () => dispatch(name, args)),
   };
 }

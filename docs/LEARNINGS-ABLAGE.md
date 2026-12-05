@@ -56,7 +56,7 @@ vier Zustände:
 | `propose` | Wie `read`; Änderungen landen als Vorschlag, den ein Mensch freigibt (`agent proposals`, `agent approve`, `agent reject`), nie der Agent selbst. |
 | `write` | Wie `propose`; Änderungen werden direkt geschrieben (Undo über `agent undo`). |
 
-`kein` gibt es nur im Vault. Die Cloud kennt `read`, `propose`, `write` (eine Lesegrenze auf dem Server ist #598).
+`kein` gilt im Vault und, seit #598, auch in der Cloud (Server-Lesegrenze für Agent-Tokens; `agent setup --cloud … --access kein` oder die Oberfläche der Agentenrechte). Ohne Eintrag bleibt der Rückfall in der Cloud `propose`.
 
 ### Einrichtung je Agent
 

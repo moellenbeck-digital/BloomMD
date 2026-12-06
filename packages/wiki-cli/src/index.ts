@@ -94,7 +94,8 @@ Befehle:
                                               Ordner relativ zu <pfad>): dort ist ein fehlender oder
                                               ungültiger owner/review_by ein Fehler, sonst nur ein Hinweis
   workspace check <pfad>                      Roundtrip prüfen
-  workspace search <text> <pfad>              Markdown-Dateien durchsuchen
+  workspace search <text> <pfad>              Markdown-Dateien durchsuchen; je Treffer ein Zitat (Quelle:Zeile,
+                                              Abschnitt, Version, wörtlicher Auszug), nur aus lesbaren Dateien
   workspace backlinks <datei> <pfad>          Rückverweise anzeigen
   workspace index <pfad>                      Index: Rückverweise je Datei und Überschrift; defekte Links,
                                               veraltete Ziele, doppelte Knoten-IDs
@@ -317,6 +318,11 @@ async function runSearch(text: string, path: string, options: Options): Promise<
       const where = hit.line === null ? hit.path : `${hit.path}:${hit.line}`;
       console.log(`${where}  ${hit.title}`);
       if (hit.excerpt && !options.quiet) console.log(`    ${hit.excerpt}`);
+      if (hit.citation && !options.quiet) {
+        const { source, section, version, excerpt, line } = hit.citation;
+        const where = section.heading ? `${section.heading} (${section.nodeId})` : "(vor der ersten Überschrift)";
+        console.log(`    Zitat: ${source}:${line} · ${where} · Version ${version} · „${excerpt}“`);
+      }
     }
     console.log("");
     console.log(plural(hits.length, "Treffer", "Treffer"));

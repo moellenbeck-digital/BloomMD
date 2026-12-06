@@ -923,7 +923,8 @@ describe("search with frontmatter, filters and expiry", () => {
   test("hits of a map without these fields stay as before", async () => {
     const { service } = await learnings();
     const { hits } = await service.search("erwähnt", { now: NOW });
-    expect(hits).toEqual([{ path: "Learnings/Ohne-Felder.md", kind: "node", nodeId: expect.any(String), title: "Notiz", snippet: "Notiz Lockfile erwähnt." }]);
+    // The only addition is the citation (#667); status, expiry and age are not invented for a map that has none.
+    expect(hits).toEqual([{ path: "Learnings/Ohne-Felder.md", kind: "node", nodeId: expect.any(String), title: "Notiz", snippet: "Notiz Lockfile erwähnt.", citation: expect.objectContaining({ source: "Learnings/Ohne-Felder.md", excerpt: "Lockfile erwähnt." }) }]);
     expect(hits[0]).not.toHaveProperty("status");
     expect(hits[0]).not.toHaveProperty("expired");
     expect(hits[0]).not.toHaveProperty("ageDays");

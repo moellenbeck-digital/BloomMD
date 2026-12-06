@@ -29,6 +29,7 @@ import {
   parseKnowledgeNodeInputs,
   parseKnowledgeNodePatch,
   readKnowledgeFrontmatter,
+  knowledgeSearchTerms,
   searchKnowledge,
   searchKnowledgeFrontmatter,
   type KnowledgeFilter,
@@ -39,6 +40,7 @@ import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } f
 import { KNOWLEDGE_TEMPLATES, knowledgeTemplate, templateFrontmatter } from "@bloommd/core/knowledge-templates";
 import { buildWorkspaceIndex } from "@bloommd/core/workspace-index";
 import { backlinksFor } from "@bloommd/core/workspace-search";
+import { nodeCitations, type Citation } from "@bloommd/core/citation";
 import { accessFor, CloudKnowledgeStore, foldName, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
 import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry } from "./vault-agents";
 import { CloudAgentError, type CloudChange } from "./cloud-agent";
@@ -131,6 +133,12 @@ export interface SearchHit {
   owner?: string;
   expired?: boolean;
   ageDays?: number;
+  /**
+   * The citation of a node hit (#667): path, section (heading and node id), the version of the map
+   * (the one `bloommd_get_map` shows) and the passage word for word. Only for a map the caller may
+   * read; frontmatter and map hits have none.
+   */
+  citation?: Citation;
 }
 
 /** `ingest` takes the original text up to this many characters (Unicode code points). */
@@ -570,7 +578,13 @@ export class KnowledgeService {
       }
       const inFrontmatter = searchKnowledgeFrontmatter(frontmatter, query, document.markdown);
       if (inFrontmatter) hits.push({ path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust });
-      for (const hit of searchKnowledge(document.markdown, query, Math.max(0, limit - hits.length))) hits.push({ path: map.path, kind: "node", ...hit, ...trust });
+      // The citation comes from the document that was just read — its version is the one of `getMap`, no second read.
+      const cite = nodeCitations(boundary, document);
+      const terms = knowledgeSearchTerms(query);
+      for (const hit of searchKnowledge(document.markdown, query, Math.max(0, limit - hits.length))) {
+        const citation = cite(hit.nodeId, terms);
+        hits.push({ path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) });
+      }
     }
     return { query, hits: hits.slice(0, limit) };
   }

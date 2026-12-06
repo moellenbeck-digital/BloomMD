@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { callWorkspaceAgentTool, WORKSPACE_AGENT_TOOLS } from "./workspace-agent";
+import { unrestrictedReadBoundary } from "./read-boundary";
 import type { LintResult } from "./workspace-lint";
+
+const context = { readBoundary: unrestrictedReadBoundary("Person") };
 
 const files = [
   { path: "README.md", markdown: "# Übersicht\n\nSiehe [[Kapitel]] und [[fehlt]].\n" },
@@ -40,75 +43,75 @@ describe("tool declarations", () => {
 
 describe("workspace_overview", () => {
   test("reports counts including what is broken", () => {
-    const result = callWorkspaceAgentTool(files, "workspace_overview");
+    const result = callWorkspaceAgentTool(files, "workspace_overview", {}, context);
     expect(result.value).toMatchObject({ files: 2, folders: 1, resolvedReferences: 1, brokenReferences: 1 });
   });
 });
 
 describe("workspace_search", () => {
   test("finds by text", () => {
-    const result = callWorkspaceAgentTool(files, "workspace_search", { text: "kapitel" });
+    const result = callWorkspaceAgentTool(files, "workspace_search", { text: "kapitel" }, context);
     expect((result.value as Array<{ path: string }>).some((hit) => hit.path === "Buch/Kapitel.md")).toBe(true);
   });
 
   test("finds by link relationship", () => {
-    const result = callWorkspaceAgentTool(files, "workspace_search", { linksTo: "Buch/Kapitel.md" });
+    const result = callWorkspaceAgentTool(files, "workspace_search", { linksTo: "Buch/Kapitel.md" }, context);
     expect((result.value as Array<{ path: string }>).map((hit) => hit.path)).toEqual(["README.md"]);
   });
 
   test("caps the limit so a huge vault cannot flood the context", () => {
     const many = Array.from({ length: 500 }, (_, index) => ({ path: `n${index}.md`, markdown: "# X\n" }));
-    const result = callWorkspaceAgentTool(many, "workspace_search", { text: "x", limit: 10_000 });
+    const result = callWorkspaceAgentTool(many, "workspace_search", { text: "x", limit: 10_000 }, context);
     expect((result.value as unknown[]).length).toBeLessThanOrEqual(200);
   });
 });
 
 describe("workspace_backlinks", () => {
   test("returns who links to a path", () => {
-    const result = callWorkspaceAgentTool(files, "workspace_backlinks", { path: "Buch/Kapitel.md" });
+    const result = callWorkspaceAgentTool(files, "workspace_backlinks", { path: "Buch/Kapitel.md" }, context);
     expect(result.value).toMatchObject([{ path: "README.md", raw: "[[Kapitel]]" }]);
   });
 
   test("a missing path argument is an error, not an empty answer", () => {
     // An empty list would read as "nothing links here", which is a different and wrong claim.
-    expect(callWorkspaceAgentTool(files, "workspace_backlinks", {})).toMatchObject({ isError: true });
+    expect(callWorkspaceAgentTool(files, "workspace_backlinks", {}, context)).toMatchObject({ isError: true });
   });
 });
 
 describe("workspace_outline", () => {
   test("returns headings with their lines", () => {
-    const result = callWorkspaceAgentTool(files, "workspace_outline", { path: "Buch/Kapitel.md" });
+    const result = callWorkspaceAgentTool(files, "workspace_outline", { path: "Buch/Kapitel.md" }, context);
     const value = result.value as { headings: Array<{ level: number; title: string }> };
     expect(value.headings.map((heading) => heading.title)).toEqual(["Kapitel", "Szene"]);
   });
 
   test("ignores a heading inside a code fence", () => {
-    const result = callWorkspaceAgentTool(files, "workspace_outline", { path: "Buch/Kapitel.md" });
+    const result = callWorkspaceAgentTool(files, "workspace_outline", { path: "Buch/Kapitel.md" }, context);
     const value = result.value as { headings: Array<{ title: string }> };
     expect(value.headings.some((heading) => heading.title === "Keine Überschrift")).toBe(false);
   });
 
   test("lists outgoing links with their resolution", () => {
-    const result = callWorkspaceAgentTool(files, "workspace_outline", { path: "README.md" });
+    const result = callWorkspaceAgentTool(files, "workspace_outline", { path: "README.md" }, context);
     const value = result.value as { links: Array<{ raw: string; resolution: string }> };
     expect(value.links.find((link) => link.raw === "[[fehlt]]")?.resolution).toBe("broken");
   });
 
   test("a file outside the workspace is an error", () => {
-    expect(callWorkspaceAgentTool(files, "workspace_outline", { path: "../etc/passwd" })).toMatchObject({ isError: true });
+    expect(callWorkspaceAgentTool(files, "workspace_outline", { path: "../etc/passwd" }, context)).toMatchObject({ isError: true });
   });
 });
 
 describe("workspace_lint", () => {
   test("returns the same findings as the CLI", () => {
-    const result = callWorkspaceAgentTool(files, "workspace_lint");
+    const result = callWorkspaceAgentTool(files, "workspace_lint", {}, context);
     const value = result.value as LintResult;
     expect(value.summary.errors).toBe(1);
     expect(value.findings[0]!.code).toBe("broken-link");
   });
 
   test("orphans and the round-trip check stay opt-in", () => {
-    const withEverything = callWorkspaceAgentTool(files, "workspace_lint", { reportOrphans: true, checkRoundtrip: true });
+    const withEverything = callWorkspaceAgentTool(files, "workspace_lint", { reportOrphans: true, checkRoundtrip: true }, context);
     const value = withEverything.value as LintResult;
     expect(value.summary.filesChecked).toBe(2);
   });
@@ -116,7 +119,7 @@ describe("workspace_lint", () => {
 
 describe("typed planning tools", () => {
   test("lists only open typed task nodes", () => {
-    const result = callWorkspaceAgentTool(typedFiles, "workspace_open_tasks");
+    const result = callWorkspaceAgentTool(typedFiles, "workspace_open_tasks", {}, context);
     expect(result.value).toEqual([
       {
         path: "plan.md",
@@ -129,7 +132,7 @@ describe("typed planning tools", () => {
   });
 
   test("lists decision rationale without treating it as a task", () => {
-    const result = callWorkspaceAgentTool(typedFiles, "workspace_decisions");
+    const result = callWorkspaceAgentTool(typedFiles, "workspace_decisions", {}, context);
     expect(result.value).toEqual([
       {
         path: "plan.md",
@@ -142,12 +145,13 @@ describe("typed planning tools", () => {
   });
 
   test("returns only changes from an explicitly supplied known state", () => {
-    const initial = callWorkspaceAgentTool(typedFiles, "workspace_changes", { knownHashes: {} });
+    const initial = callWorkspaceAgentTool(typedFiles, "workspace_changes", { knownHashes: {} }, context);
     const hashes = (initial.value as { currentHashes: Record<string, string> }).currentHashes;
     const changed = callWorkspaceAgentTool(
       [...typedFiles, { path: "new.md", markdown: "# New\n" }],
       "workspace_changes",
       { knownHashes: { ...hashes, "removed.md": "fnv1a32x2:old" } },
+      context,
     );
     expect(changed.value).toMatchObject({ added: ["new.md"], changed: [], removed: ["removed.md"] });
   });
@@ -155,6 +159,6 @@ describe("typed planning tools", () => {
 
 describe("unknown tools", () => {
   test("are refused rather than ignored", () => {
-    expect(callWorkspaceAgentTool(files, "workspace_delete_everything")).toMatchObject({ isError: true });
+    expect(callWorkspaceAgentTool(files, "workspace_delete_everything", {}, context)).toMatchObject({ isError: true });
   });
 });

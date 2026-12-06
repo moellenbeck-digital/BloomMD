@@ -35,6 +35,7 @@ import {
   type KnowledgeFrontmatterInput,
   type KnowledgeNodeInput,
 } from "@bloommd/core/knowledge";
+import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
 import { KNOWLEDGE_TEMPLATES, knowledgeTemplate, templateFrontmatter } from "@bloommd/core/knowledge-templates";
 import { buildWorkspaceIndex } from "@bloommd/core/workspace-index";
 import { backlinksFor } from "@bloommd/core/workspace-search";
@@ -457,6 +458,20 @@ export class KnowledgeService {
     return unrestricted || !rights ? { access: "write" as const, areas: {} } : rights;
   }
 
+  /**
+   * The read boundary of this request (#668): who asks and what they may read right now. The rights
+   * are looked up again on every call (vault: `agents.json`, cloud: the server's rights of the token), never
+   * kept between requests, so a change or revocation applies to the very next search. A person's own
+   * access (no identity in a vault, an unrestricted cloud token) is not limited. The rules are those
+   * of the store's own boundary (`kein` = hidden); this method only asks them.
+   */
+  async readBoundary(now: Date = new Date()): Promise<ReadBoundary> {
+    const identity = this.options.identity ? await this.options.identity() : null;
+    const actor = identity?.agent ?? this.agent;
+    if (!identity && !this.cloud) return unrestrictedReadBoundary(actor, now);
+    return readBoundaryFromRights(actor, identity?.rights ?? (await this.rights()), (path) => this.areaOf(path), now);
+  }
+
   async getMap(path: string) {
     const document = await this.store.read(path);
     return { path: document.path, version: document.version, area: this.areaOf(document.path), ...outlineMarkdown(document.markdown) };
@@ -534,7 +549,10 @@ export class KnowledgeService {
     const moreTags = options.tags ?? [];
     const filtered = filter.status !== undefined || filter.tag !== undefined || filter.scope !== undefined || moreTags.length > 0;
     if (!query.trim() && !filtered) throw new KnowledgeInputError("query must not be empty unless status, tag or scope is given.");
-    const maps = (await this.store.list()).filter((map) => map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
+    // The boundary first: a map the caller may not read is not a candidate — before it is read, before
+    // the validity filter (so it is never reported as "expired") and before the `limit`.
+    const boundary = await this.readBoundary(options.now);
+    const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
     const hits: SearchHit[] = [];
     for (const map of maps) {
       if (hits.length >= limit) break;

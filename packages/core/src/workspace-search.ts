@@ -9,9 +9,15 @@
  * tools rather than each growing its own idea of what "matching" means.
  */
 
+import type { ReadBoundary } from "./read-boundary";
 import { buildWorkspaceGraph, fileNodeId, type WorkspaceFileInput } from "./workspace-graph";
 
 export interface WorkspaceSearchQuery {
+  /**
+   * Who asks and what they may read right now (#668). Required: there is no silent "everything".
+   * A person without restriction passes `unrestrictedReadBoundary(...)`.
+   */
+  readBoundary: ReadBoundary;
   /** Case-insensitive substring, matched against title, path and body. */
   text?: string;
   /** Restrict to files under this folder, e.g. `Buch/Teil-1`. */
@@ -68,7 +74,10 @@ function bodyMatch(markdown: string, needle: string): { line: number; excerpt: s
  * Wiki search: a score nobody can predict makes it impossible to tell whether something is missing
  * or merely ranked low.
  */
-export function searchWorkspace(files: WorkspaceFileInput[], query: WorkspaceSearchQuery): WorkspaceSearchHit[] {
+export function searchWorkspace(allFiles: WorkspaceFileInput[], query: WorkspaceSearchQuery): WorkspaceSearchHit[] {
+  // The boundary comes first: what the actor may not read takes no part in the link graph, the
+  // folder and link filters, the score, the order or the `limit` — and so leaves no trace in them.
+  const files = allFiles.filter((file) => query.readBoundary.canRead(file.path));
   const needle = query.text?.trim().toLowerCase() ?? "";
   const folder = query.folder?.replace(/\/$/, "");
 

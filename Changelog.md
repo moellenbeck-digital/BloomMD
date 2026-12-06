@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.10, Marketing 0.8.0-develop.10, Sync 0.8.0-develop.10] - 2026-12-06
 - Keine Änderungen für Anwender (Ticket 679: Baustein der semantischen Suche in `packages/core`, noch ohne Aufrufer: deterministische Zerlegung einer Karte in Chunks mit Zitatfeldern, `docs/SEMANTISCHE-SUCHE.md` 3.4). / No user-facing changes (ticket 679: building block of the semantic search in `packages/core`, no caller yet: deterministic cutting of a map into chunks with citation fields, `docs/SEMANTISCHE-SUCHE.md` 3.4).
 
 ## [Web-App 0.8.0-develop.9, Marketing 0.8.0-develop.9, Sync 0.8.0-develop.9] - 2026-12-06

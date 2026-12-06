@@ -134,7 +134,7 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
 
   test("K2: a word in A and in B: hits, order and limit equal those of a workspace with only A; no title, path or excerpt from B", async () => {
     const word = `Gemeinwort${run}`;
-    // "Aaa" sorts before "Offen" in the list, so B would take the limit first if it took part.
+    // B has the same word in more maps than the limit allows: if B took part, it could take the limit.
     await createMap("Aaa T668 › Intern – Erste.md", `${word} in B`);
     await createMap("Aaa T668 › Intern – Zweite.md", `${word} nochmal in B`);
     await createMap("Offen T668 – Eins.md", `${word} in A`);
@@ -151,7 +151,10 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
       expect(JSON.stringify(answer)).not.toContain("Aaa T668");
       expect(JSON.stringify(answer)).not.toContain("Erste");
     }
-    expect(paths(await serviceOf(bot.token, "B").search(word, { limit: 1 }))).toEqual(["Offen T668 – Eins.md"]);
+    // The list order of the server is not alphabetical; the limit cut must hold one readable map, whichever comes first.
+    const first = paths(await serviceOf(bot.token, "B").search(word, { limit: 1 }));
+    expect(first).toHaveLength(1);
+    expect(first[0]).toMatch(/^Offen T668 – /);
     expect(paths(await serviceOf(ownerToken, "Alice").search(word))).toHaveLength(4);
   });
 

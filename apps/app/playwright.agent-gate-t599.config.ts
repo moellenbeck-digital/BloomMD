@@ -29,8 +29,10 @@ process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
 export default defineConfig({
   testDir: "./e2e",
   testMatch: /agent-gate-(start-cloud-t599|finish-cloud-t600)\.spec\.ts/,
-  timeout: 180_000,
-  expect: { timeout: 15_000 },
+  // The first request of a route compiles it under `next dev --webpack` (CI): on a cold runner `/app` and the token log
+  // need well over 15 s (CI run of #662: both cases timed out on first visibility), so the waits are generous.
+  timeout: 300_000,
+  expect: { timeout: 60_000 },
   fullyParallel: false,
   retries: 0,
   workers: 1,

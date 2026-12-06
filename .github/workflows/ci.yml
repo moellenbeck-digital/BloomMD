@@ -513,7 +513,13 @@ jobs:
         env:
           PLAYWRIGHT_AGENT_GATE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
           PLAYWRIGHT_AGENT_GATE_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
-        run: bun run test:e2e:agent-gate
+        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
+        run: |
+          bun run test:e2e:agent-gate || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
 
   release-artifacts:
     runs-on: ubuntu-latest

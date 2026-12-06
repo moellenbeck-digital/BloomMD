@@ -1,7 +1,7 @@
 /**
  * Ticket #600 (W9-6) — `agent gate finish` in der Cloud. Alle Fälle tragen @t600.
  *
- * K7 Cloud, lokale App mit eingespielter Migration 020: Der Agent ruft `gate start` und `gate finish` mit einem Agent-Token auf
+ * K8 Cloud, lokale App mit eingespielter Migration 020: Der Agent ruft `gate start` und `gate finish` mit einem Agent-Token auf
  * (`propose` im Bereich Learnings). Der Besitzer sieht im Browser unter „Agenten verwalten“ → Protokoll für die Aufgabe den
  * Abschlussvermerk „Abschluss der Arbeit“ mit Ergebnis (rot/grün); das Gate urteilt auf dem Server mit dem Stand des Tokens:
  *  - ohne geänderte Map und ohne Grund: Exitcode 1 und `kein_wissen`,
@@ -54,7 +54,7 @@ async function login(page: Page, email: string) {
 const json = (_request: APIRequestContext) => ({ headers: { Origin: API_ORIGIN, "Content-Type": "application/json" } });
 
 test.describe("agent gate finish (Cloud)", () => {
-  test("@t600 K7 Cloud: Abschlussvermerk mit Ergebnis unter „Agenten verwalten“ → Protokoll; rot ohne Wissen, grün nach Vorschlag und mit Grund, rot ohne Startvermerk", async ({ page, request }) => {
+  test("@t600 K8 Cloud: Abschlussvermerk mit Ergebnis unter „Agenten verwalten“ → Protokoll; rot ohne Wissen, grün nach Vorschlag und mit Grund, rot ohne Startvermerk", async ({ page, request }) => {
     const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const email = `e2e-t600-${run}@bloommd.local`;
     const agentName = `coder-${run}`;

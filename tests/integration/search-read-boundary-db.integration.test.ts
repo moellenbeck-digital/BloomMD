@@ -3,8 +3,9 @@
  * cloud store finds nothing from an area with `kein` — no hit, no title, no excerpt, no count, no position — and answers
  * as in a workspace without that area. The boundary is the one of #598 (`agent-gate.ts`), asked again on every search.
  * Acceptance cases: K1 (word only in B), K2 (word in A and B, `limit`), K4 (right taken away between two searches),
- * K5 (`includeStale`), K6 (a person finds everything). Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is
- * migrated here), see agent-token-read-limit-db.integration.test.ts. Tag: @t668.
+ * K5 (`includeStale`), K6 (a person finds everything). Since #667 every node hit carries a citation (source, section, version,
+ * excerpt): it names only what the token may read (@t667 K1, K3, K4, K5 below). Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is
+ * migrated here), see agent-token-read-limit-db.integration.test.ts. Tags: @t668, @t667.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -70,7 +71,14 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
   };
   const paths = (answer: { hits: Array<{ path: string }> }) => [...new Set(answer.hits.map((hit) => hit.path))];
   /** The node ids of a map are generated on each read of the cloud document; compare everything but them. */
-  const withoutIds = (answer: { query: string; hits: Array<Record<string, unknown>> }) => ({ query: answer.query, hits: answer.hits.map(({ nodeId: _nodeId, ...hit }) => hit) });
+  const withoutIds = (answer: { query: string; hits: Array<Record<string, unknown>> }) => ({
+    query: answer.query,
+    hits: answer.hits.map(({ nodeId: _nodeId, citation, ...hit }) => {
+      const cited = citation as { section: { heading: string } } | undefined;
+      // The id of the section in the citation is generated on each read as well; the heading and the rest stay in the comparison.
+      return cited ? { ...hit, citation: { ...cited, section: { heading: cited.section.heading } } } : hit;
+    }),
+  });
 
   beforeAll(async () => {
     process.env.DATABASE_URL = url;
@@ -182,6 +190,69 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
     expect(JSON.stringify(answer)).not.toContain("Archiv T668");
     expect(await serviceOf(bot.token, "Archiv-Sucher").search(word)).toEqual({ query: word, hits: [] });
     expect(paths(await serviceOf(ownerToken, "Alice").search(word, { includeStale: true })).sort()).toEqual(["Archiv T668 › Intern – Abgelaufen.md", "Offen T668 – Abgelaufen.md"]);
+  });
+
+  test("@t667 K1/K5: every node hit has a citation; the version is the one of the map, the excerpt stands in the node; the owner is cited for all hits, B included", async () => {
+    const word = `Zitatwort${run}`;
+    await createMap("Offen T667 – Zitat.md", `Vorspann.\nHier steht ${word} mitten im Satz.`);
+    await createMap("Intern T667 › Team – Zitat.md", `Nur intern: ${word} Gehaltsliste`);
+    const bot = await agent("Zitierer");
+    expect((await setRights(bot.id, "read", { "Intern T667": "kein" })).status).toBe(200);
+    const service = serviceOf(bot.token, "Zitierer");
+
+    const answer = await service.search(word);
+    expect(paths(answer)).toEqual(["Offen T667 – Zitat.md"]);
+    for (const hit of answer.hits) {
+      const citation = hit.citation!;
+      expect(citation).toBeDefined();
+      expect(citation.source).toBe(hit.path);
+      expect(citation.section).toEqual({ heading: hit.title, nodeId: hit.nodeId });
+      // The same version `getMap` (bloommd_get_map) shows, and the excerpt stands in the node of that map. The node ids of a
+      // cloud map are generated on each read, so the node is found by its heading here (the vault tests compare the id).
+      const got = await service.getMap(hit.path);
+      expect(citation.version).toBe(got.version);
+      const node = got.nodes.find((entry) => entry.title === citation.section.heading)!;
+      expect(node.content + node.title).toContain(citation.excerpt);
+      expect(citation.excerpt).toContain(word);
+    }
+    // A person (token without agent name) is cited for every hit, B included.
+    const owner = await serviceOf(ownerToken, "Alice").search(word);
+    expect(owner.hits.map((hit) => hit.citation?.source).sort()).toEqual(["Intern T667 › Team – Zitat.md", "Offen T667 – Zitat.md"]);
+  });
+
+  test("@t667 K3: a word in A and B, also with includeStale: no citation names path, title, section or excerpt from B", async () => {
+    const word = `Zitatgemein${run}`;
+    const old = { stale_after: "2020-01-01", status: "veraltet" };
+    await createMap("Aaa T667 › Geheim – Erste.md", `${word} Quarkstrudel`);
+    await createMap("Aaa T667 › Geheim – Alt.md", `${word} Quarkstrudel`, old);
+    await createMap("Offen T667 – Eins.md", `${word} in A`);
+    await createMap("Offen T667 – Alt.md", `${word} alt in A`, old);
+    const bot = await agent("Zitat-Sucher");
+    expect((await setRights(bot.id, "read", { "Aaa T667": "kein" })).status).toBe(200);
+    for (const includeStale of [false, true]) {
+      const answer = await serviceOf(bot.token, "Zitat-Sucher").search(word, { includeStale });
+      expect(answer.hits.length).toBeGreaterThan(0);
+      for (const hit of answer.hits) expect(hit.citation!.source).toMatch(/^Offen T667 – /);
+      const text = JSON.stringify(answer.hits);
+      for (const leak of ["Aaa T667", "Geheim", "Erste", "Quarkstrudel"]) expect(text).not.toContain(leak);
+    }
+    expect(paths(await serviceOf(bot.token, "Zitat-Sucher").search(word, { includeStale: true })).sort()).toEqual(["Offen T667 – Alt.md", "Offen T667 – Eins.md"]);
+  });
+
+  test("@t667 K4: after a change of the cited map the same search gives another version; the right taken away removes the citation", async () => {
+    const word = `Zitatwechsel${run}`;
+    const filename = await createMap("Wechsel T667 – Karte.md", `Hier steht ${word}.`);
+    const bot = await agent("Zitat-Wechsler");
+    expect((await setRights(bot.id, "read", {})).status).toBe(200);
+    const service = serviceOf(bot.token, "Zitat-Wechsler");
+    const before = (await service.search(word)).hits[0]!.citation!;
+    expect((await service.search(word)).hits[0]!.citation!.version).toBe(before.version);
+    await createMap("Wechsel T667 – Karte.md", `Hier steht ${word}.\n\nNachtrag.`);
+    const after = (await service.search(word)).hits[0]!.citation!;
+    expect(after.version).not.toBe(before.version);
+    expect(after.version).toBe((await service.getMap(filename)).version);
+    expect((await setRights(bot.id, "read", { "Wechsel T667": "kein" })).status).toBe(200);
+    expect(await service.search(word)).toEqual({ query: word, hits: [] });
   });
 
   test("the boundary of the service names actor and moment, hides the kein area and leaves a person unrestricted", async () => {

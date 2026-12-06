@@ -82,6 +82,7 @@ Eingegrenzt wird er so:
 | Wissenssuche über Karten | **Belegt.** `KnowledgeService.search` (`packages/wiki-cli/src/knowledge-service.ts:455`) liest die Liste des Stores (`:462`) und jede Karte (`:466`), filtert nach Status, Tag und Bereich (`:469`) und liefert Knoten- und Frontmatter-Treffer (`:478-480`) mit Vertrauensfeldern (`:272`). Als MCP-Werkzeug `bloommd_search` (`packages/wiki-cli/src/knowledge-mcp.ts:75,333`). Die Treffer folgen der Listenreihenfolge, eine Gewichtung gibt es nicht (`:465,482`) |
 | Zeitfilter | **Teils.** Abgelaufene (`stale_after`) und als `veraltet`/`ersetzt`/`verworfen` markierte Karten bleiben standardmäßig draußen (`knowledge-service.ts:471`, `packages/core/src/knowledge.ts:810-824`). Kein „Stand vom“, keine Rechte-Zeit |
 | Rechtefilter | **Belegt seit #668 (Stichwortsuche).** `searchWorkspace` und `KnowledgeService.search` fragen die vorhandene Lesegrenze (#597/#598) über `ReadBoundary`, je Anfrage neu und vor der Kandidatenbildung; die Suche führt keine eigene Regelliste. Ältere Angabe (Stand `ba15065`): weder `searchWorkspace` noch `KnowledgeService.search` kannten Akteur oder Lesegrenze. Der Store verweigert das Lesen höchstens, wenn der Server es verweigert (`knowledge-service.ts:466`, `.catch(() => null)`); nach [#262, Abschnitt 4](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze) prüft der Server dort keine Bereiche, und die Liste nennt alle Dokumente des Workspace. Agent-Rechte `read`/`propose`/`write` gelten fürs Schreiben (`packages/core/src/agent-ledger.ts:12,15-20,196-204`, `apps/app/src/lib/agent-gate.ts:39-45`); ein fehlender Eintrag fällt auf `propose` (`agent-ledger.ts:185-194`) |
+| Zitat | **Belegt seit #667 (Stichwortsuche).** Jeder Knotentreffer von `KnowledgeService.search` / `bloommd_search` und jeder Treffer von `searchWorkspace` / `bloommd-wiki workspace search` trägt `citation` (Typ `Citation`, `packages/core/src/citation.ts`): Quelle, Abschnitt (Überschrift und Knoten-ID), Version der Karte (wie `bloommd_get_map`, ohne zweiten Lesevorgang) und wörtlicher Auszug; die Dateisuche nennt zusätzlich die Zeile. Ein Zitat entsteht nur aus Dokumenten, für die `ReadBoundary.canRead` gilt (Prüfung beim Bauen ein zweites Mal). Frontmatter- und Karten-Treffer (leere Anfrage mit Filter) haben kein Zitat |
 | Semantische Suche | **Fehlt.** Kein Embedding-, Vektor- oder Rerank-Code gefunden |
 | Index | **Fehlt.** Jede Anfrage liest die Dateien neu (`workspace-search.ts:91-124`, `knowledge-service.ts:462-481`); es gibt keinen dauerhaften Suchindex und damit keinen Index-Cache, der Rechte überdauern könnte |
 | Agent-Schleife | **Fehlt in BloomMD.** Die Schleife läuft in der Agentenlaufzeit außerhalb der App ([#262, Abschnitt 3.4](RECHTE-UND-DELEGATION.md#34-vertrauensgrenzen-und-verantwortliche-komponenten), Zeile „Agent ↔ Modell/Werkzeug“) |
@@ -139,11 +140,27 @@ nicht lesen darf, wird nie als „abgelaufen“ gemeldet; „abgelaufen“ ist n
 
 ## 3. Zitate
 
-Ein Zitat belegt eine Aussage der Antwort und führt zur Quelle zurück. Heute liefern die Suchen Bausteine, aber
-keinen Zitatpfad mit Rechteprüfung ([#262, Abschnitt 4, Zeile Zitat](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)):
-`WorkspaceSearchHit` trägt Pfad, Titel, Zeile und Auszug (`packages/core/src/workspace-search.ts:26-37`), `SearchHit`
-trägt Pfad, Knoten-ID, Titel, Auszug und Vertrauensfelder (`packages/wiki-cli/src/knowledge-service.ts:77-90`); die
-Kartenversion liefert `getMap` (`:387`).
+Ein Zitat belegt eine Aussage der Antwort und führt zur Quelle zurück. **Ist-Stand seit #667:** Die Suchen liefern
+den Zitatpfad mit Rechteprüfung ([#262, Abschnitt 4, Zeile Zitat](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)).
+Jeder Knotentreffer von `KnowledgeService.search` (`bloommd_search`, MCP und Agenten-CLI) und jeder Treffer von
+`searchWorkspace` (`bloommd-wiki workspace search`) hat das Feld `citation` mit Quelle (Pfad), Abschnitt (`heading`
+und `nodeId`), `version` und wörtlichem `excerpt`; die Dateisuche liefert zusätzlich `line`. Der Typ und sein Bau stehen
+in `packages/core/src/citation.ts`. Die Regeln 1, 2, 3 und 5 unten gelten damit für die Suche; die Regeln 4 und 6 betreffen
+die Antwortbildung, die es noch nicht gibt.
+
+- **Abschnitt:** Beim Knotentreffer ist es der Knoten selbst, bei der Dateisuche die nächste Überschrift über der
+  Trefferzeile (ein Treffer vor der ersten Überschrift hat Überschrift und Knoten-ID leer). Ein Treffer ohne Textstelle
+  (nur Titel, Pfad, Link oder Ordner) wird an seiner Überschrift zitiert; hat die Datei keine, ist `citation` `null`.
+- **Version:** Die Version aus dem Dokument, das die Suche gelesen hat, ohne zweiten Lesevorgang: im Vault
+  `knowledgeVersion` des Markdowns, in der Cloud die gespeicherte Version, jeweils die von `bloommd_get_map`.
+- **Auszug:** Ein Stück der Zeile, in der der Treffer steht (höchstens etwa 60 Zeichen davor und danach), wörtlich aus
+  dem Knoten bzw. der Datei, ohne Auslassungspunkte und ohne Zusammenfügen von Zeilen. Der Auszug stammt aus dem Dokument,
+  das die Grenze freigegeben hat (Regel 3). Bei einem Treffer nur im Titel ist der Titel der Auszug.
+- **Recht:** Das Zitat entsteht nur für ein Dokument, für das `ReadBoundary.canRead(path)` gilt. Die Suche hat die Grenze
+  schon vor dem Öffnen gestellt (#668); beim Bauen wird sie ein zweites Mal gefragt, falls jemand den Bau künftig an
+  anderer Stelle aufruft. Im Pilot ist der Empfänger der Anfragende.
+- **Nicht umgesetzt:** Antwortbildung, Zitatquote, ein Empfänger, der nicht der Anfragende ist, und die Kennzeichnung von
+  Z2-Quellen im Zitat.
 
 **Regeln für den Pilot (Vorschlag):**
 

@@ -151,6 +151,7 @@ export {
   type IndexBacklinks,
 } from "./workspace-index";
 export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
+export { lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
 export {
   searchWorkspace,
   backlinksFor,

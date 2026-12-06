@@ -10,6 +10,7 @@
  * Adding a second route that skips all three would make that protocol decorative.
  */
 
+import type { ReadBoundary } from "./read-boundary";
 import { buildWorkspaceGraph, graphCounts, type WorkspaceFileInput } from "./workspace-graph";
 import { lintWorkspace } from "./workspace-lint";
 import { backlinksFor, searchWorkspace } from "./workspace-search";
@@ -120,6 +121,11 @@ function knownWorkspaceHashes(args: Record<string, unknown>): Record<string, str
   return Object.fromEntries(entries) as Record<string, string>;
 }
 
+/** Who is calling. Required, so no caller gets the search without saying what the actor may read (#668). */
+export interface WorkspaceAgentContext {
+  readBoundary: ReadBoundary;
+}
+
 /**
  * Runs one tool against a set of files.
  *
@@ -129,7 +135,8 @@ function knownWorkspaceHashes(args: Record<string, unknown>): Record<string, str
 export function callWorkspaceAgentTool(
   files: WorkspaceFileInput[],
   name: string,
-  args: Record<string, unknown> = {},
+  args: Record<string, unknown>,
+  context: WorkspaceAgentContext,
 ): WorkspaceAgentResult {
   switch (name) {
     case "workspace_overview": {
@@ -141,6 +148,7 @@ export function callWorkspaceAgentTool(
       const limit = typeof args.limit === "number" && args.limit > 0 ? Math.min(args.limit, 200) : 50;
       return {
         value: searchWorkspace(files, {
+          readBoundary: context.readBoundary,
           text: argumentString(args, "text"),
           folder: argumentString(args, "folder"),
           linksTo: argumentString(args, "linksTo"),

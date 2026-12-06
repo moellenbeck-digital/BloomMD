@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { unrestrictedReadBoundary } from "./read-boundary";
 import { backlinksFor, searchWorkspace } from "./workspace-search";
+
+const human = unrestrictedReadBoundary("Person");
 
 const vault = [
   { path: "README.md", markdown: "# Übersicht\n\nEinstieg. Siehe [[Kapitel 1]].\n" },
@@ -11,44 +14,44 @@ const vault = [
 
 describe("text search", () => {
   test("finds a title match and ranks it first", () => {
-    const hits = searchWorkspace(vault, { text: "kapitel 1" });
+    const hits = searchWorkspace(vault, { readBoundary: human, text: "kapitel 1" });
     expect(hits[0]!.path).toBe("Buch/Kapitel 1.md");
     expect(hits[0]!.matchedOn).toContain("title");
   });
 
   test("finds a body match with its line and an excerpt", () => {
-    const hits = searchWorkspace(vault, { text: "zweite zeile" });
+    const hits = searchWorkspace(vault, { readBoundary: human, text: "zweite zeile" });
     expect(hits[0]!.path).toBe("Buch/Kapitel 1.md");
     expect(hits[0]!.line).toBe(4);
     expect(hits[0]!.excerpt).toContain("zweite Zeile");
   });
 
   test("matches the path", () => {
-    const hits = searchWorkspace(vault, { text: "personen/" });
+    const hits = searchWorkspace(vault, { readBoundary: human, text: "personen/" });
     expect(hits.map((hit) => hit.path)).toEqual(["Personen/Person.md"]);
   });
 
   test("is case-insensitive", () => {
-    expect(searchWorkspace(vault, { text: "ÜBERSICHT" })[0]!.path).toBe("README.md");
+    expect(searchWorkspace(vault, { readBoundary: human, text: "ÜBERSICHT" })[0]!.path).toBe("README.md");
   });
 
   test("falls back to the filename when a document has no heading", () => {
-    const hits = searchWorkspace(vault, { text: "ohne-ueberschrift" });
+    const hits = searchWorkspace(vault, { readBoundary: human, text: "ohne-ueberschrift" });
     expect(hits[0]!.title).toBe("ohne-ueberschrift");
   });
 
   test("a query matching nothing returns nothing", () => {
-    expect(searchWorkspace(vault, { text: "zzz-nicht-vorhanden" })).toEqual([]);
+    expect(searchWorkspace(vault, { readBoundary: human, text: "zzz-nicht-vorhanden" })).toEqual([]);
   });
 
   test("respects a limit", () => {
-    expect(searchWorkspace(vault, { text: "e", limit: 2 })).toHaveLength(2);
+    expect(searchWorkspace(vault, { readBoundary: human, text: "e", limit: 2 })).toHaveLength(2);
   });
 });
 
 describe("filters", () => {
   test("restricts to a folder", () => {
-    const hits = searchWorkspace(vault, { folder: "Buch" });
+    const hits = searchWorkspace(vault, { readBoundary: human, folder: "Buch" });
     expect(hits.map((hit) => hit.path).sort()).toEqual(["Buch/Kapitel 1.md", "Buch/Kapitel 2.md"]);
   });
 
@@ -57,26 +60,26 @@ describe("filters", () => {
       { path: "Buch/one.md", markdown: "# One" },
       { path: "Buchhaltung/two.md", markdown: "# Two" },
     ];
-    expect(searchWorkspace(tricky, { folder: "Buch" }).map((hit) => hit.path)).toEqual(["Buch/one.md"]);
+    expect(searchWorkspace(tricky, { readBoundary: human, folder: "Buch" }).map((hit) => hit.path)).toEqual(["Buch/one.md"]);
   });
 
   test("finds everything linking to a page", () => {
-    const hits = searchWorkspace(vault, { linksTo: "Personen/Person.md" });
+    const hits = searchWorkspace(vault, { readBoundary: human, linksTo: "Personen/Person.md" });
     expect(hits.map((hit) => hit.path).sort()).toEqual(["Buch/Kapitel 1.md", "Buch/Kapitel 2.md"]);
   });
 
   test("finds everything a page links to", () => {
-    const hits = searchWorkspace(vault, { linkedFrom: "Buch/Kapitel 2.md" });
+    const hits = searchWorkspace(vault, { readBoundary: human, linkedFrom: "Buch/Kapitel 2.md" });
     expect(hits.map((hit) => hit.path).sort()).toEqual(["Buch/Kapitel 1.md", "Personen/Person.md"]);
   });
 
   test("combines a text query with a folder", () => {
-    expect(searchWorkspace(vault, { text: "kapitel", folder: "Buch" })).toHaveLength(2);
-    expect(searchWorkspace(vault, { text: "kapitel", folder: "Personen" })).toHaveLength(0);
+    expect(searchWorkspace(vault, { readBoundary: human, text: "kapitel", folder: "Buch" })).toHaveLength(2);
+    expect(searchWorkspace(vault, { readBoundary: human, text: "kapitel", folder: "Personen" })).toHaveLength(0);
   });
 
   test("an empty query returns every file", () => {
-    expect(searchWorkspace(vault, {})).toHaveLength(vault.length);
+    expect(searchWorkspace(vault, { readBoundary: human, readBoundary: human })).toHaveLength(vault.length);
   });
 });
 

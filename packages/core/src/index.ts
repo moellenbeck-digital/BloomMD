@@ -178,6 +178,7 @@ export {
   type IndexBacklink,
   type IndexBacklinks,
 } from "./workspace-index";
+export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
 export {
   searchWorkspace,
   backlinksFor,
@@ -190,6 +191,7 @@ export {
   callWorkspaceAgentTool,
   type WorkspaceAgentToolName,
   type WorkspaceAgentResult,
+  type WorkspaceAgentContext,
 } from "./workspace-agent";
 export {
   DEFAULT_TEMPLATE_FOLDER,

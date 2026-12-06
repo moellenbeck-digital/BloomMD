@@ -35,6 +35,7 @@ import { WIKI_AGENT_TOOLS, callWikiAgentTool } from "@bloommd/core/wiki-agent";
 import { createWikiSourceCache, readLiveWikiSources, refreshWikiSources, serializeWikiSourceHashes, wikiSourceCheckOf, type WikiLiveSources, type WikiSourceRefreshEntry, type WikiSourceRefreshResult } from "@bloommd/core/wiki-sources";
 import { exportWikiBundle } from "@bloommd/core/wiki-export";
 import { readWorkspace } from "./workspace";
+import { AGENT_KEY_ENV, vaultReadBoundary } from "./vault-agents";
 import { formatFindings, formatGithub, formatIndex, formatJson, indexReport, plural } from "./report";
 import { forwardToRunningDesktop } from "./desktop-handoff";
 import { AGENT_USAGE, AgentUsageError, runAgentCli } from "./agent-cli";
@@ -305,7 +306,9 @@ async function runLint(path: string, options: Options, withRoundtrip: boolean): 
 
 async function runSearch(text: string, path: string, options: Options): Promise<number> {
   const workspace = await readWorkspace(path);
-  const hits = searchWorkspace(workspace.files, { text, folder: options.folder });
+  // With BLOOMMD_AGENT_KEY the search keeps to what that agent may read (as `agent mcp --vault`); without a key it is the person's search.
+  const readBoundary = await vaultReadBoundary(workspace.root, process.env[AGENT_KEY_ENV], workspace.files.map((file) => file.path), "CLI search");
+  const hits = searchWorkspace(workspace.files, { text, folder: options.folder, readBoundary });
 
   if (options.format === "json") {
     console.log(JSON.stringify(hits, null, 2));

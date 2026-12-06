@@ -20,6 +20,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
 import { accessFor, foldName, parseAccessConfig, strictVaultAccessConfig, vaultAreaPath, type AgentStateFiles, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { nodeStateFiles, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
 
@@ -160,6 +161,24 @@ export async function resolveVaultIdentity(stateDir: string, key: string | undef
   }
   const legacy = file.withoutKey === "kein" ? null : await readLegacyRights(files);
   return { agent: label, kind: "ohne-schluessel", rights: legacy ?? { access: "kein", areas: {} } };
+}
+
+/**
+ * The read boundary of a file search in a vault (#668), the same one `agent mcp --vault` applies.
+ *
+ * With a key (`BLOOMMD_AGENT_KEY`) the rights of that agent are read from `agents.json` now, on every
+ * call; an unknown key or an unreadable registry gets `kein` (fail closed). Without a key the caller is the person and
+ * nothing changes: the search is unrestricted. One list decision per area of `paths` goes to the access log (area, agent,
+ * decision; never a title, file name or content), like the listing of `GuardedVaultStore`.
+ */
+export async function vaultReadBoundary(root: string, key: string | undefined, paths: string[], label = "Suche", now: Date = new Date()): Promise<ReadBoundary> {
+  if (!key?.trim()) return unrestrictedReadBoundary(label, now);
+  const stateDir = join(root, ".bloommd");
+  const identity = await resolveVaultIdentity(stateDir, key, label);
+  const boundary = readBoundaryFromRights(identity.agent, identity.rights, vaultAreaPath, now);
+  const audit = new AccessAudit(nodeStateFiles(stateDir));
+  for (const area of new Set(paths.map(vaultAreaPath))) await audit.record(identity.agent, area, "list", boundary.canRead(`${area}/x`) ? "allowed" : "denied");
+  return boundary;
 }
 
 export interface SetAgentResult {

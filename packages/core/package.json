@@ -148,6 +148,10 @@
       "import": "./src/workspace-index.ts",
       "types": "./src/workspace-index.ts"
     },
+    "./read-boundary": {
+      "import": "./src/read-boundary.ts",
+      "types": "./src/read-boundary.ts"
+    },
     "./workspace-search": {
       "import": "./src/workspace-search.ts",
       "types": "./src/workspace-search.ts"

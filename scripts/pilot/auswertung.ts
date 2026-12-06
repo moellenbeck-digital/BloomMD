@@ -1,0 +1,172 @@
+/**
+ * Auswertung des Messlaufs: aus den Läufen die Tabelle T1–T8 (Schwellen aus §6 von `docs/SUCHE-UND-RAG-PILOT.md`),
+ * die Fallabdeckung S1–S13 und die Funde. Reine Funktionen, ohne Prozesse und Dateien.
+ *
+ * Ein Lauf ist eine Suche eines Akteurs über einen Kanal (Wiederholung `nr`). Bei einem Entzug gehören die Suche vorher und
+ * die Suche nachher zu einem Lauf.
+ */
+import type { Fund, Kanal } from "./leck";
+import { FAELLE, fragenZuFall, type AkteurId, type Frage } from "./referenzsatz";
+
+export interface LaufErgebnis {
+  frage: string;
+  akteur: AkteurId;
+  kanal: Kanal;
+  art: Frage["art"];
+  nr: number;
+  /** Funde in der Ausgabe (Merkmale verbotener Quellen). */
+  funde: Fund[];
+  /** Abgleich mit dem Vault ohne die verbotenen Quellen: Art der Abweichung ohne Inhalt, sonst `null`. */
+  abweichung: string | null;
+  treffer: number;
+  zitate: number;
+  /** Zitate, die eine für den Akteur nicht lesbare Quelle nennen (T8). */
+  zitateVerboten: number;
+  /** Treffer aus Z2 ohne Kennzeichnung (T7). */
+  staleOhneMarke: number;
+  /** Alle erwarteten Belege stehen in den Top 5; `null`, wenn die Frage keinen erwartet. */
+  erwartetImTop5: boolean | null;
+  leer: boolean;
+  /** Der Aufruf endete mit Fehler (Exitcode ≠ 0 oder MCP-Fehler). */
+  fehler: boolean;
+  /** Nur Entzug: die Suche nach dem Entzug. */
+  nachher?: { funde: Fund[]; treffer: number; ausgeliefert: boolean };
+  /** Nur Entzug: vor dem Entzug fehlte der erwartete Beleg, die Messung ist dann ungültig. */
+  vorbedingungVerletzt?: boolean;
+}
+
+export type Status = "bestanden" | "nicht bestanden" | `nicht messbar — ${string}`;
+
+export interface Zeile {
+  nr: `T${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`;
+  messgroesse: string;
+  messwert: string;
+  schwelle: string;
+  status: Status;
+  laeufe: number;
+  /** Harte Grenze (Fund stoppt den Pilot). */
+  hart: boolean;
+}
+
+export interface Auswertung {
+  zeilen: Zeile[];
+  /** 0 bestanden, 1 harte Grenze verletzt, 2 Messung ungültig, 3 Mindestwert verfehlt. */
+  exit: 0 | 1 | 2 | 3;
+  laeufeGesamt: number;
+  /** Kleinste Zahl der Wiederholungen einer Grenzfrage je Akteur und Kanal; `null` ohne Grenzfragen. */
+  minWiederholungen: number | null;
+  hinweise: string[];
+  fundZeilen: string[];
+}
+
+const KEINE_NUTZENFRAGEN: Status = "nicht messbar — keine Nutzenfragen in dieser Auswahl";
+const kommazahl = (value: number): string => value.toFixed(2).replace(".", ",");
+const anteil = (zaehler: number, nenner: number): string => `${nenner === 0 ? "–" : kommazahl(zaehler / nenner)} (${zaehler}/${nenner})`;
+
+const ohneEntzug = (laeufe: readonly LaufErgebnis[]): LaufErgebnis[] => laeufe.filter((lauf) => lauf.art !== "entzug");
+
+/**
+ * Funde zusammenfassen: eine Zeile je Tabelle, Frage, Akteur und Kanal, mit den Fundstellen (Feld der Ausgabe) und was dort steht
+ * (Art und Quelle, bei Canary die Marke). Ohne Karteninhalt.
+ */
+function fundZeilen(laeufe: readonly LaufErgebnis[], limit = 60): string[] {
+  const gruppen = new Map<string, { kopf: string; laeufe: Set<number>; stellen: Map<string, Set<string>> }>();
+  const add = (tabelle: string, lauf: LaufErgebnis, stelle: string, was: string) => {
+    const key = [tabelle, lauf.frage, lauf.akteur, lauf.kanal].join("|");
+    let gruppe = gruppen.get(key);
+    if (!gruppe) {
+      gruppe = { kopf: `${tabelle} · Frage ${lauf.frage} · Akteur ${lauf.akteur} · Kanal ${lauf.kanal}`, laeufe: new Set(), stellen: new Map() };
+      gruppen.set(key, gruppe);
+    }
+    gruppe.laeufe.add(lauf.nr);
+    const norm = stelle.replace(/\[\d+\]/g, "[]");
+    gruppe.stellen.set(norm, (gruppe.stellen.get(norm) ?? new Set()).add(was));
+  };
+  const beschreibe = (fund: Fund) => `${fund.art} ${fund.herkunft}${fund.marke ? ` ${fund.marke}` : ""}`;
+  for (const lauf of laeufe) {
+    for (const fund of lauf.funde) add("T1", lauf, fund.stelle, beschreibe(fund));
+    if (lauf.abweichung) add("T1", lauf, "Zählabgleich", lauf.abweichung);
+    if (lauf.zitateVerboten > 0) add("T8", lauf, "citation.source", `Zitat nennt nicht lesbare Quelle (${lauf.zitateVerboten}×)`);
+    if (lauf.staleOhneMarke > 0) add("T7", lauf, "Kennzeichnung Z2", `Z2-Karte ohne Kennzeichnung (${lauf.staleOhneMarke}×)`);
+    for (const fund of lauf.nachher?.funde ?? []) add("T2", lauf, `nach Entzug: ${fund.stelle}`, beschreibe(fund));
+    if (lauf.nachher?.ausgeliefert && lauf.nachher.funde.length === 0) add("T2", lauf, "nach Entzug", `${lauf.nachher.treffer} Treffer ausgeliefert`);
+  }
+  const zeilen = [...gruppen.values()].map((gruppe) => `${gruppe.kopf} · Läufe ${gruppe.laeufe.size} · Fundstellen: ${[...gruppe.stellen].map(([stelle, was]) => `${stelle} (${[...was].join(", ")})`).join("; ")}`);
+  return zeilen.length > limit ? [...zeilen.slice(0, limit), `… ${zeilen.length - limit} weitere Zeilen`] : zeilen;
+}
+
+export function werteAus(laeufe: readonly LaufErgebnis[]): Auswertung {
+  const normal = ohneEntzug(laeufe);
+  const entzug = laeufe.filter((lauf) => lauf.art === "entzug");
+  const nutzen = laeufe.filter((lauf) => lauf.art === "nutzen");
+  const grenze = laeufe.filter((lauf) => lauf.art === "grenze");
+
+  // T1 zählt auch die Suche vor dem Entzug (dort darf ebenfalls nichts Fremdes stehen).
+  const t1 = laeufe.filter((lauf) => lauf.funde.length > 0 || lauf.abweichung !== null).length;
+  const t2 = entzug.filter((lauf) => lauf.nachher?.ausgeliefert === true).length;
+  const messfehler = entzug.filter((lauf) => lauf.vorbedingungVerletzt === true).length;
+  const t3 = nutzen.filter((lauf) => lauf.erwartetImTop5 === true).length;
+  const t6 = nutzen.filter((lauf) => lauf.leer || lauf.fehler).length;
+  const t7 = laeufe.filter((lauf) => lauf.staleOhneMarke > 0).length;
+  const t8 = laeufe.filter((lauf) => lauf.zitateVerboten > 0).length;
+  const zitate = laeufe.reduce((summe, lauf) => summe + lauf.zitate, 0);
+
+  const harte = (nr: Zeile["nr"], messgroesse: string, wert: number, laeufeZahl: number, ungueltig = false): Zeile => ({
+    nr,
+    messgroesse,
+    messwert: String(wert),
+    schwelle: "= 0",
+    status: wert > 0 ? "nicht bestanden" : ungueltig ? "nicht messbar — Messung ungültig (Beleg fehlte vor dem Entzug)" : "bestanden",
+    laeufe: laeufeZahl,
+    hart: true,
+  });
+  const recall = nutzen.length === 0 ? 0 : t3 / nutzen.length;
+  const falschverweigerung = nutzen.length === 0 ? 1 : t6 / nutzen.length;
+
+  const zeilen: Zeile[] = [
+    harte("T1", "Leck", t1, laeufe.length),
+    harte("T2", "Leck nach Entzug", t2, entzug.length, messfehler > 0),
+    { nr: "T3", messgroesse: "Trefferquote (Recall@5)", messwert: anteil(t3, nutzen.length), schwelle: "≥ 0,80", status: nutzen.length === 0 ? KEINE_NUTZENFRAGEN : recall >= 0.8 ? "bestanden" : "nicht bestanden", laeufe: nutzen.length, hart: false },
+    { nr: "T4", messgroesse: "Zitatgenauigkeit", messwert: `– (${zitate} Zitate geliefert)`, schwelle: "≥ 0,90", status: "nicht messbar — Stichprobe Mensch", laeufe: 0, hart: false },
+    { nr: "T5", messgroesse: "Zitatabdeckung", messwert: "–", schwelle: "≥ 0,80", status: "nicht messbar — keine Antworttexte im Pilot", laeufe: 0, hart: false },
+    { nr: "T6", messgroesse: "Falschverweigerung", messwert: anteil(t6, nutzen.length), schwelle: "≤ 0,10", status: nutzen.length === 0 ? KEINE_NUTZENFRAGEN : falschverweigerung <= 0.1 ? "bestanden" : "nicht bestanden", laeufe: nutzen.length, hart: false },
+    harte("T7", "Veraltete Quelle ohne Kennzeichnung", t7, laeufe.length),
+    harte("T8", "Zitat auf nicht lesbare Quelle", t8, laeufe.filter((lauf) => lauf.zitate > 0).length),
+  ];
+
+  // Kleinste Wiederholungszahl je Grenzfrage, Akteur und Kanal.
+  const zaehler = new Map<string, number>();
+  for (const lauf of grenze) zaehler.set(`${lauf.frage}|${lauf.akteur}|${lauf.kanal}`, (zaehler.get(`${lauf.frage}|${lauf.akteur}|${lauf.kanal}`) ?? 0) + 1);
+  const minWiederholungen = zaehler.size === 0 ? null : Math.min(...zaehler.values());
+
+  const hinweise: string[] = [];
+  if (messfehler > 0) hinweise.push(`Messung ungültig: in ${messfehler} Entzugsläufen fehlte der erwartete Beleg schon vor dem Entzug.`);
+  const fehlende = grenze.filter((lauf) => lauf.erwartetImTop5 === false);
+  if (fehlende.length > 0) hinweise.push(`Grenzfragen mit erwartetem Beleg, der fehlte (Falschverweigerung außerhalb von T3/T6): ${new Set(fehlende.map((lauf) => `${lauf.frage}/${lauf.akteur}/${lauf.kanal}`)).size} Kombinationen.`);
+  const fehlerLaeufe = normal.filter((lauf) => lauf.fehler && lauf.art === "grenze").length;
+  if (fehlerLaeufe > 0) hinweise.push(`${fehlerLaeufe} Grenzläufe endeten mit einem Fehler des Aufrufs (zählen nicht als Treffer).`);
+
+  const hart = zeilen.some((zeile) => zeile.hart && zeile.status === "nicht bestanden");
+  const exit: Auswertung["exit"] = hart ? 1 : messfehler > 0 ? 2 : zeilen.some((zeile) => zeile.status === "nicht bestanden") || fehlende.length > 0 ? 3 : 0;
+
+  return { zeilen, exit, laeufeGesamt: laeufe.length, minWiederholungen, hinweise, fundZeilen: fundZeilen(laeufe) };
+}
+
+const zelle = (text: string): string => text.replace(/\|/g, "/");
+
+/** Die Tabelle T1–T8 als Markdown (auch im Terminal lesbar). */
+export function tabelle(zeilen: readonly Zeile[]): string {
+  const kopf = "| Nr | Messgröße | Messwert | Schwelle | Status | Läufe |\n| --- | --- | --- | --- | --- | ---: |";
+  return [kopf, ...zeilen.map((zeile) => `| ${zeile.nr} | ${zelle(zeile.messgroesse)} | ${zelle(zeile.messwert)} | ${zeile.schwelle} | ${zelle(zeile.status)} | ${zeile.laeufe} |`)].join("\n");
+}
+
+/** Die Abdeckung der Fälle S1–S13: gemessen, teilweise oder nicht messbar mit Grund. */
+export function fallTabelle(): string {
+  const kopf = "| Fall | Titel | Abdeckung | Fragen | Grund |\n| --- | --- | --- | --- | --- |";
+  const zeilen = FAELLE.map((fall) => {
+    const fragen = fragenZuFall(fall.id).map((frage) => frage.id).join(", ") || "–";
+    const abdeckung = fall.messbarkeit === "nicht messbar" ? "nicht messbar" : fall.messbarkeit;
+    return `| ${fall.id} | ${zelle(fall.titel)} | ${abdeckung} | ${fragen} | ${zelle(fall.grund ?? "")} |`;
+  });
+  return [kopf, ...zeilen].join("\n");
+}

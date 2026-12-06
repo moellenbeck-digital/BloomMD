@@ -12,7 +12,7 @@ const SHA256_K = [
  * here (no `node:crypto`) because `knowledge.ts` is bundled for the browser and mobile, where it must
  * be able to bind a sign-off to the text. A unit test compares it with `node:crypto`.
  */
-function sha256Hex(text: string): string {
+export function sha256Hex(text: string): string {
   const data = new TextEncoder().encode(text);
   const padded = new Uint8Array(((data.length + 9 + 63) >> 6) << 6);
   padded.set(data);

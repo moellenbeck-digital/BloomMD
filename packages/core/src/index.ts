@@ -181,6 +181,17 @@ export {
 export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
 export { lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
 export {
+  CHUNKER_VERSION,
+  CHUNK_OVERLAP_CHARS,
+  MAX_CHUNK_CHARS,
+  chunkContentHash,
+  chunkMap,
+  type Chunk,
+  type ChunkCitation,
+  type ChunkableMap,
+  type ChunkableNode,
+} from "./chunking";
+export {
   searchWorkspace,
   backlinksFor,
   type WorkspaceSearchQuery,

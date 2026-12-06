@@ -152,6 +152,10 @@
       "import": "./src/citation.ts",
       "types": "./src/citation.ts"
     },
+    "./chunking": {
+      "import": "./src/chunking.ts",
+      "types": "./src/chunking.ts"
+    },
     "./read-boundary": {
       "import": "./src/read-boundary.ts",
       "types": "./src/read-boundary.ts"

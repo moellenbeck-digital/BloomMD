@@ -36,6 +36,11 @@ export interface Citation {
   /** 1-based line of the passage; only the file search knows it. */
   line?: number;
   /**
+   * Only the semantic stage sets it (ticket #679, docs/SEMANTISCHE-SUCHE.md 3.4): the 0-based number of the
+   * chunk within its node. `(section.nodeId, chunkNo)` names the chunk; `excerpt` is then the chunk text.
+   */
+  chunkNo?: number;
+  /**
    * Only set when the card is Z2 (expired or `veraltet`/`ersetzt`/`verworfen`, #666): a citation of
    * such a card carries its status and review date, so nobody takes it for a valid source. Judged
    * as of `boundary.now`, like the rights; absent for a valid card and for a file without frontmatter.

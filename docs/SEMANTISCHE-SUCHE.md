@@ -310,6 +310,76 @@ Stufe kommen drei Festlegungen dazu:
 3. **Treffer ohne Wortüberschneidung** sind zulässig; der Auszug ist dann der Chunk-Text, ohne hervorgehobene
    Suchwörter. Eine Antwort darf sich darauf stützen, wie auf jedes andere Zitat (Zitatquote T5).
 
+#### Stand W12-3 (Ticket #679): Chunker und Zitatfelder
+
+Die reine Funktion `chunkMap` in `packages/core/src/chunking.ts` (Export aus `@bloommd/core`, Unterpfad
+`@bloommd/core/chunking`) setzt 2.2, 2.3 und 3.4 um. Sie kennt weder Datenbank noch Modell noch Netz; sie ist vom
+Embedding-Modell und vom Index unabhängig, solange E1/E2 offen sind. Es gibt noch **keinen Aufrufer** (Indexer W12-5,
+Zitatpfad W12-7).
+
+**Eingabe und Ausgabe.** Eingabe: `{ path, version, markdown }` oder `{ path, version, nodes, preamble? }` mit bereits
+geparsten Knoten (`{ id, title, content }` in Dokumentreihenfolge; ein `MarkdownHeadingNode` passt). Ausgabe: je Chunk
+
+| Feld | Inhalt |
+| --- | --- |
+| `nodeId` | `bloommd:id` der Überschrift; `''` für die Kartenebene über der ersten Überschrift |
+| `chunkNo` | 0-basiert, je `nodeId` in Dokumentreihenfolge; Tabellenspalte `chunk_no` aus 2.2 |
+| `text` | der Chunk-Text, ein wörtliches, getrimmtes Stück aus dem Text des Knotens (Zeilenende `\n`) |
+| `chunkerVersion` | `CHUNKER_VERSION` |
+| `citation` | die Zitatfelder (unten) |
+
+**Regeln.**
+
+1. **Je Knoten.** Ein Chunk überschreitet nie eine Knotengrenze. Der Text eines Knotens ist sein eigener Inhalt, **ohne**
+   Überschrift und ohne Kinder (die sind eigene Knoten). Ein leerer oder nur aus Leerraum bestehender Knoten ergibt
+   keinen Chunk. Auf der Kartenebene (`nodeId ''`) steht der Text über der ersten Überschrift; das **YAML-Frontmatter wird
+   nicht geschnitten**, damit eine Änderung wie `status: veraltet` weder Chunks noch Hashes ändert (2.3, Zeile
+   „Frontmatter geändert“).
+2. **1 Knoten = 1 Chunk**, solange der Text höchstens `MAX_CHUNK_CHARS = 1500` Zeichen (UTF-16-Einheiten des
+   JavaScript-Strings) hat. Nur ein längerer Knoten wird geteilt; dann überlappen benachbarte Chunks **desselben**
+   Knotens um `CHUNK_OVERLAP_CHARS = 200` Zeichen. Zwischen Knoten gibt es keine Überlappung.
+3. **Schnittstellen in dieser Reihenfolge:** Absatzgrenze (`\n\n`), Zeilenumbruch, Satzende (`. ! ? …`, danach Leerraum),
+   erst zuletzt ein harter Schnitt bei 1500 Zeichen. Ein Absatz-, Zeilen- oder Satzschnitt wird nur gewählt, wenn der
+   Chunk dadurch mindestens halb voll ist (750 Zeichen); sonst gilt die nächste Stufe.
+4. **Nie geteilt:** Ersatzpaare (Surrogate, z. B. Emoji) und Tabellenzeilen. Schnitte liegen nie in einer Tabellenzeile,
+   und der Beginn der Überlappung wird auf die nächste Zeilengrenze verschoben (nach vorn, sonst nach hinten); die
+   Überlappung kann dadurch an Tabellen kürzer oder länger als 200 Zeichen sein. **Grenzfall:** Eine einzelne Zeile
+   über 1500 Zeichen lässt sich nicht ganz halten; dort gewinnt die Obergrenze und die Zeile wird satzweise bzw. hart geteilt.
+5. **Wörtlich und ohne Normalisierung.** Kein Zusammenfügen, Kürzen oder Auslassen mit „…“; Umlaute werden nicht
+   normalisiert (zusammengesetzt und zerlegt sind verschiedene Texte). Der Auszug im Zitat steht daher wörtlich im Knoten.
+6. **`chunkNo` bleibt eindeutig.** Kommt eine `nodeId` in der Eingabe mehrfach vor (geparste Knoten können das),
+   zählt `chunkNo` in Dokumentreihenfolge weiter; `(nodeId, chunkNo)` ist damit eindeutig. Aus Markdown ergibt der Parser
+   für eine doppelte `bloommd:id` selbst eine neue Kennung (`heading-<Zeile>`). Hat eine Überschrift keine `bloommd:id`,
+   ist ihre `nodeId` ebenfalls `heading-<Zeile>` und ändert sich mit der Zeile. **Hinweis für W12-5:** Der Indexer muss
+   entscheiden, ob er Karten ohne gesetzte Ids vorher mit `ensureHeadingIds` versieht oder diese Zeilen-Kennungen hinnimmt.
+7. **Deterministisch.** Gleiche Eingabe gibt gleiche Chunks und gleiche Hashes; CRLF und LF geben dasselbe Ergebnis.
+
+**`content_hash`.** `chunkContentHash(chunk, modelId)` liefert `sha256:<hex>` über die JSON-Liste
+`[chunkerVersion, modelId, text]` (eindeutig getrennt). Pfad, Überschrift und Kartenversion gehören **nicht** dazu: Eine
+umbenannte Karte oder Überschrift ändert den Hash nicht, ein anderes Modell oder eine andere Chunker-Version schon. Die
+Berechnung nutzt das vorhandene, browserfähige `sha256Hex` aus `wiki-verification.ts` (kein `node:crypto`). Der Chunker
+selbst bleibt modellfrei; die Modell-ID kommt erst beim Hash dazu.
+
+**`CHUNKER_VERSION`** (Stand: 1) ist eine exportierte Konstante. **Wer Größe, Überlappung oder eine Regel oben ändert, muss
+sie erhöhen.** Sie geht in jeden Hash ein, sodass der Neuaufbau (2.3, letzte Zeile) die Chunks neu schneidet, statt zwei
+Schnittarten zu mischen. Ein Test mit festem Beispiel (Länge und Prüfsumme der Chunks) schlägt bei jeder Regeländerung
+an, auch wenn die Konstante unverändert bleibt.
+
+**Zitatfelder.** `chunk.citation` ist der vorhandene Typ `Citation` aus `citation.ts` (#667), erweitert um das optionale Feld
+`chunkNo` (gesetzt nur von der semantischen Stufe); der Typ `ChunkCitation` verlangt es. Kein zweiter Typ:
+
+| Feld | Inhalt |
+| --- | --- |
+| `source` | Pfad der Karte |
+| `section.heading`, `section.nodeId` | Überschrift und `nodeId`; beide leer auf der Kartenebene |
+| `version` | die **gelesene** Version der Karte (3.4, Punkt 2) |
+| `chunkNo` | Nummer des Chunks im Knoten; `(section.nodeId, chunkNo)` nennt den Chunk |
+| `excerpt` | der Chunk-Text, wörtlich (3.4, Punkt 3) |
+
+Die Zitatfelder entstehen **nur** aus der Karte. Lesegrenze (`ReadBoundary`) und die Marke `stale` (Z2) setzt der
+Zitatpfad (W12-7) darauf; der Chunker prüft keine Rechte. Beim Zitieren gilt weiter 3.4, Punkt 1: neu schneiden und den
+Hash prüfen, bevor der Auszug gezeigt wird.
+
 ## 4. Rechte
 
 ### 4.1 Festgelegt wird

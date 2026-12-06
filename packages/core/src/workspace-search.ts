@@ -9,6 +9,8 @@
  * tools rather than each growing its own idea of what "matching" means.
  */
 
+import { knowledgeVersion } from "./agent-ledger";
+import { lineCitation, type Citation } from "./citation";
 import type { ReadBoundary } from "./read-boundary";
 import { buildWorkspaceGraph, fileNodeId, type WorkspaceFileInput } from "./workspace-graph";
 
@@ -40,6 +42,12 @@ export interface WorkspaceSearchHit {
   line: number | null;
   /** A short excerpt around that match. */
   excerpt: string | null;
+  /**
+   * The citation of the hit (#667): source, section (nearest heading above the line), version (as
+   * `bloommd_get_map` forms it), the passage word for word and its line. Only from a file the
+   * boundary allows. Null when the hit has no line to quote (no body match and no heading).
+   */
+  citation: Citation | null;
 }
 
 const TITLE_RE = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/m;
@@ -49,6 +57,13 @@ function titleOf(file: WorkspaceFileInput): string {
   if (match?.[1]) return match[1].trim();
   const name = file.path.slice(file.path.lastIndexOf("/") + 1);
   return name.replace(/\.(md|markdown)$/i, "");
+}
+
+/** The 1-based line of the first heading (the one `titleOf` takes), or null. */
+function titleLine(markdown: string): number | null {
+  const match = TITLE_RE.exec(markdown);
+  if (!match) return null;
+  return markdown.slice(0, match.index + match[0].indexOf("#")).split("\n").length;
 }
 
 /** The first body line containing the needle, with a trimmed excerpt around it. */
@@ -95,7 +110,8 @@ export function searchWorkspace(allFiles: WorkspaceFileInput[], query: Workspace
     }
   }
 
-  const hits: WorkspaceSearchHit[] = [];
+  // The citation is formed after the sort and the limit: only for hits that are returned.
+  const candidates: Array<Omit<WorkspaceSearchHit, "citation"> & { file: WorkspaceFileInput; citedLine: number | null }> = [];
 
   for (const file of files) {
     if (folder && !file.path.startsWith(`${folder}/`)) continue;
@@ -129,11 +145,15 @@ export function searchWorkspace(allFiles: WorkspaceFileInput[], query: Workspace
       matchedOn.push(linkFiltered ? "link" : "folder");
     }
 
-    hits.push({ path: file.path, title, matchedOn, score, line, excerpt });
+    // A hit without a body match (title, path, link, folder) is quoted at its heading.
+    candidates.push({ path: file.path, title, matchedOn, score, line, excerpt, file, citedLine: line ?? titleLine(file.markdown) });
   }
 
-  hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-  return query.limit ? hits.slice(0, query.limit) : hits;
+  candidates.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+  return (query.limit ? candidates.slice(0, query.limit) : candidates).map(({ file, citedLine, ...hit }) => ({
+    ...hit,
+    citation: citedLine === null ? null : lineCitation(query.readBoundary, { path: file.path, markdown: file.markdown, version: knowledgeVersion(file.markdown) }, citedLine, hit.line === citedLine ? needle : undefined),
+  }));
 }
 
 export interface BacklinkEntry {

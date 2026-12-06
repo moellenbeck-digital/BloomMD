@@ -59,7 +59,8 @@ describe("searchWorkspace with a read boundary (#668)", () => {
     expect(searchWorkspace(both, { text: "Quarkstrudel", readBoundary: boundary })).toHaveLength(1);
     hidden = true;
     expect(searchWorkspace(both, { text: "Quarkstrudel", readBoundary: boundary })).toEqual([]);
-    expect(asks.filter((path) => path === "Aaa-Privat/Geheim.md")).toHaveLength(2);
+    // First request: once for the candidate, once more when the citation is built (#667, second safeguard); the second request asks again, once, and stops there.
+    expect(asks.filter((path) => path === "Aaa-Privat/Geheim.md")).toHaveLength(3);
   });
 
   test("the tool workspace_search applies the boundary of the caller", () => {

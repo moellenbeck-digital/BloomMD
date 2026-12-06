@@ -79,7 +79,7 @@ describe("filters", () => {
   });
 
   test("an empty query returns every file", () => {
-    expect(searchWorkspace(vault, { readBoundary: human, readBoundary: human })).toHaveLength(vault.length);
+    expect(searchWorkspace(vault, { readBoundary: human })).toHaveLength(vault.length);
   });
 });
 

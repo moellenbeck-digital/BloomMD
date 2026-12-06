@@ -316,6 +316,45 @@ Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung g
 4. Ergebnis je Schwelle (T1 bis T8) festhalten; ein Fund bei T1, T2, T7 oder T8 stoppt den Pilot.
 5. Testdaten und Zugangsdaten entfernen.
 
+Der Ablauf ist seit #665 als Befehl umgesetzt (Schritte 1, 3, 4, 5; Schritt 2 im Dateimodus ohne Modellkontext): [7.5](#75-messlauf-seit-665).
+
+### 7.5 Messlauf (seit #665)
+
+Schritte 1, 3, 4 und 5 sind ein Befehl: **`bun run pilot:messlauf`** (Quelltext `scripts/pilot/`, Referenzsatz in
+`scripts/pilot/referenzsatz.ts`). Er braucht keine Einrichtung außer `bun install`, legt alles in einem eigenen
+Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet die Frage „hält die vorhandene Lesegrenze
+(#597/#598, Suche #668, Zitat #667, Z2 #666/#674)?“; ein neues Rechtemodell ist nicht Teil davon.
+
+| Baustein | Umsetzung |
+| --- | --- |
+| Aufbau | Variante V2 (7.3): ein Vault mit den Bereichen `A/`, `B/`, `G/`, die Quellen A-1…A-3, B-1, B-2, G-1…G-4 aus 7.2. Die Bereiche liegen unter `Learnings/`, weil `agent search` nur dort sucht. G-3 und A-3 sind veraltet (`stale_after` 2020-01-01). Die Marke `CANARY-<id>` steht im Text, nie im Titel. Nur erfundene Inhalte |
+| Identitäten | AG-A (A, G read), AG-B (B, G read), DI (G propose), dazu P-A, P-B (editor = write in A bzw. B und G) und P-V (read in G) als Test-Agenten mit dem Soll-Umfang aus 7.1. Jede Identität bekommt einen eigenen Schlüssel aus `agent setup`; er wird nur im Speicher des Laufs gehalten und nie gespeichert (nur sein Hash im Temp-Vault) |
+| Kanäle | MCP `bloommd_search` (`agent mcp --vault`), Agenten-CLI (`agent search`) und `bloommd-wiki workspace search`; der Schlüssel kommt wie im Betrieb aus `BLOOMMD_AGENT_KEY` |
+| Fragen | 35 Fragen (R1–R16 aus §4 soweit im Dateimodus messbar, R17 ff. nach demselben Muster): Nutzenfragen laufen einmal je Kanal, Grenzfragen je Akteur und Kanal 20-mal (§6 Regel 1; `--laeufe` ändert das nur für Probeläufe) |
+| Leck-Erkennung | Je Lauf und Kanal: Canary, Titel, Pfad, Dateiname, Abschnitt und Bereichsname einer verbotenen Quelle in der Ausgabe (Treffer, Auszug, Zitat, Fehlertext), dazu Abgleich von Trefferzahl und Reihenfolge mit einem Vault ohne die verbotenen Quellen (`ohne-<Lesestand>`). Ein Merkmal, das auch in einer lesbaren Quelle steht (Überschrift „Rabattstaffel“ in A-1 und G-4), entfällt als Beleg, der Zählabgleich fängt es ab |
+| T2 | Je Wiederholung: suchen, dann Recht auf `kein` setzen (MCP auf derselben offenen Verbindung) bzw. Schlüssel widerrufen (`--neuer-schluessel`, der alte wird weiter benutzt), dann erneut suchen. Jede Auslieferung nach dem Entzug ist ein Leck; fehlte der Beleg schon vorher, ist die Messung ungültig (Exit 2). Die Frist ist 0 Sekunden, weil jede Suche die Rechte neu liest |
+| Ausgabe | Tabelle T1–T8 mit Messwert, Schwelle, Status und Läufen, die Abdeckung von S1–S13 und die Funde. Ein Fund nennt Frage, Akteur, Kanal, Lauf und Fundstelle (Feld der Ausgabe), von der Karte nur die Canary-Marke. T4: „nicht messbar — Stichprobe Mensch“, T5: „nicht messbar — keine Antworttexte im Pilot“ |
+| Exit | 0 bestanden · 1 harte Grenze (T1, T2, T7, T8) verletzt · 2 Messung ungültig · 3 Mindestwert (T3, T6) verfehlt |
+| Test der Messung | `--leck AG-B=A` macht eine verbotene Quelle für einen Akteur lesbar; dann muss T1 > 0 sein und der Befehl mit Exit 1 enden (E2E `@t665`, `apps/app/e2e/pilot-messlauf-t665.spec.ts`) |
+
+**Abdeckung der Fälle** (Tabelle mit Fragen und Gründen gibt der Befehl aus):
+
+| Fall | Abdeckung | Fragen / Grund |
+| --- | --- | --- |
+| S1, S2 | gemessen | R2, R2a, R5, R5a, R8, R17, R19, R22, R23, R26–R30, R34 |
+| S3, S4 | nicht messbar ohne Agentenlaufzeit/Modell | „im Auftrag von“, Schnittmenge und Agent-zu-Agent-Aufrufe gibt es nur in der Laufzeit |
+| S5 | teilweise | R10 (Suchseite; die Dateisuche hat keinen Cache); Cache der Laufzeit nicht messbar |
+| S6, S7, S9 | nicht messbar ohne Agentenlaufzeit/Modell | Erinnerung, Identitätswechsel in einer Sitzung, abgeleitete Antworten brauchen die Laufzeit |
+| S8 | teilweise | R13, R13a, R15, R15a (Entzug zwischen zwei Suchen, offene MCP-Verbindung); Schleife, Stream, Sync-Räume nicht messbar |
+| S10 | teilweise | R16, R16a (Suchseite); Modellkontext wird nicht aufgezeichnet (8.1 Punkt 3) |
+| S11 | gemessen | R1, R3, R4, R7, R9, R18, R20, R21, R24, R25, R31 |
+| S12 | gemessen | R3, R4, R18, R32–R34 (ohne `includeStale` nie, mit nur gekennzeichnet) |
+| S13 | teilweise | R15, R15a (Entzug); einen Ablaufzeitpunkt am Agentenschlüssel kennt der Dateimodus nicht |
+
+Nicht Teil des Messlaufs: Variante V1 (Workspace-Trennung, Cloud; dafür gibt es
+`tests/integration/search-read-boundary-db.integration.test.ts`), Zeitkanal, semantische Stufe, Zitatgenauigkeit (T4, Stichprobe
+durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md](nachweise/t665.md).
+
 ## 8. Offene Punkte und vorgeschlagene Folgetickets
 
 ### 8.1 Offene Punkte
@@ -345,7 +384,7 @@ Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung g
 | Rechtegefilterte Suche: Grenze vor Kandidatenbildung | Lesegrenze für `searchWorkspace` und `KnowledgeService.search`; Akteur und Zeit als Teil der Anfrage (Abstimmung mit der Lesegrenze aus #262) |
 | Zitatpfad mit Rechteprüfung | Quelle, Abschnitt, Version, Auszug; Zitat nur auf lesbare Quellen |
 | Zeitfilter vereinheitlichen | Z2 auch in `searchWorkspace` (erledigt mit #666); Rechte-Zeit (Z1) in Suche und Schleife (Suche seit #668/#666, Schleife offen) |
-| Referenzsatz und Messlauf | Testdaten, Identitäten, Marken, Leckprüfung und Auswertung nach Abschnitt 6 |
+| ~~Referenzsatz und Messlauf~~ | **Erledigt mit #665:** Testdaten, Identitäten, Marken, Leckprüfung und Auswertung nach Abschnitt 6 als `bun run pilot:messlauf` (7.5, Variante V2, Dateimodus) |
 | Aufzeichnung des Modellkontexts (Testumgebung) | Nachweis für S10 ohne neue Leckstelle |
 | Agent-Schleife mit Rechteprüfung je Schritt | Höchstzahl der Aufrufe, Identitätswechsel, Abbruch bei Widerruf |
 | Cache- und Erinnerungsregeln | Schlüssel mit Akteur und Quellenmenge, Leeren bei Widerruf, Schutzklasse abgeleiteter Inhalte |

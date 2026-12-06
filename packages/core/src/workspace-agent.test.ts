@@ -59,6 +59,28 @@ describe("workspace_search", () => {
     expect((result.value as Array<{ path: string }>).map((hit) => hit.path)).toEqual(["README.md"]);
   });
 
+  test("leaves out Z2 files by default and returns them marked with includeStale (#666)", () => {
+    const zeit = [
+      { path: "G-2.md", markdown: "---\nstatus: bestätigt\n---\n# G-2\n\nGemeinwort\n" },
+      { path: "G-3.md", markdown: "---\nstatus: veraltet\nstale_after: 2020-01-01\n---\n# G-3\n\nGemeinwort\n" },
+    ];
+    const paths = (value: unknown) => (value as Array<{ path: string }>).map((hit) => hit.path);
+    expect(paths(callWorkspaceAgentTool(zeit, "workspace_search", { text: "gemeinwort" }, context).value)).toEqual(["G-2.md"]);
+    const marked = callWorkspaceAgentTool(zeit, "workspace_search", { text: "gemeinwort", includeStale: true }, context).value as Array<{ path: string; status?: string; expired?: boolean; citation: { stale?: unknown } | null }>;
+    expect(marked.map((hit) => hit.path)).toEqual(["G-2.md", "G-3.md"]);
+    expect(marked[0]!.status).toBeUndefined();
+    expect(marked[1]).toMatchObject({ status: "veraltet", expired: true });
+    expect(marked[1]!.citation?.stale).toMatchObject({ status: "veraltet", expired: true });
+    // Only the boolean true counts.
+    expect(paths(callWorkspaceAgentTool(zeit, "workspace_search", { text: "gemeinwort", includeStale: "true" }, context).value)).toEqual(["G-2.md"]);
+  });
+
+  test("workspace_search declares includeStale in schema and description (#666)", () => {
+    const tool = WORKSPACE_AGENT_TOOLS.find((entry) => entry.name === "workspace_search")!;
+    expect(tool.inputSchema.properties).toHaveProperty("includeStale");
+    expect(tool.description).toContain("includeStale");
+  });
+
   test("caps the limit so a huge vault cannot flood the context", () => {
     const many = Array.from({ length: 500 }, (_, index) => ({ path: `n${index}.md`, markdown: "# X\n" }));
     const result = callWorkspaceAgentTool(many, "workspace_search", { text: "x", limit: 10_000 }, context);

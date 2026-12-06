@@ -26,7 +26,7 @@ export const WORKSPACE_AGENT_TOOLS = [
   {
     name: "workspace_search",
     description:
-      "Find files by text, folder, or link relationship. Returns paths with the matching line. Read-only.",
+      "Find files by text, folder, or link relationship. Returns paths with the matching line and a citation. Files whose frontmatter marks them as expired (stale_after/review_by in the past) or veraltet/ersetzt/verworfen are left out unless includeStale is true; then they are returned marked (status, stale_after/review_by, expired, replaced_by, also on the citation). Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -34,6 +34,7 @@ export const WORKSPACE_AGENT_TOOLS = [
         folder: { type: "string" },
         linksTo: { type: "string", description: "Only files linking to this workspace-relative path." },
         linkedFrom: { type: "string", description: "Only files linked from this workspace-relative path." },
+        includeStale: { type: "boolean", description: "Also return expired and veraltet/ersetzt/verworfen files, marked as such. Default false." },
         limit: { type: "number" },
       },
     },
@@ -153,6 +154,7 @@ export function callWorkspaceAgentTool(
           folder: argumentString(args, "folder"),
           linksTo: argumentString(args, "linksTo"),
           linkedFrom: argumentString(args, "linkedFrom"),
+          includeStale: args.includeStale === true,
           limit,
         }),
       };

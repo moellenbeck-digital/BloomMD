@@ -263,6 +263,39 @@ describe("search and backlinks", () => {
     expect(outside.stdout).toContain("0 Treffer");
   });
 
+  test("search leaves out Z2 files, --include-stale shows them marked in title line and citation line (#666)", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "bloommd-cli-z2-"));
+    try {
+      await writeFile(join(dir, "g2.md"), "---\nstatus: bestätigt\n---\n# G-2\n\nZeitwort gültig\n");
+      await writeFile(join(dir, "g3.md"), "---\nstatus: veraltet\nstale_after: 2020-01-01\n---\n# G-3\n\nZeitwort alt\n");
+      await writeFile(join(dir, "plain.md"), "# Plain\n\nZeitwort ohne Frontmatter\n");
+      const standard = await run(["search", "Zeitwort", dir]);
+      expect(standard.stdout).toContain("g2.md");
+      expect(standard.stdout).toContain("plain.md");
+      expect(standard.stdout).not.toContain("g3.md");
+      expect(standard.stdout).toContain("2 Treffer");
+      expect(standard.stdout).not.toContain("[veraltet");
+      const withStale = await run(["search", "Zeitwort", dir, "--include-stale"]);
+      expect(withStale.code).toBe(0);
+      expect(withStale.stdout).toContain("3 Treffer");
+      const lines = withStale.stdout.split("\n");
+      const title = lines.find((line) => line.startsWith("g3.md"))!;
+      expect(title).toContain("[veraltet · abgelaufen seit 2020-01-01]");
+      const citation = lines[lines.indexOf(title) + 2]!;
+      expect(citation).toContain("Zitat: g3.md");
+      expect(citation).toContain("[veraltet · abgelaufen seit 2020-01-01]");
+      expect(lines.find((line) => line.startsWith("g2.md"))).not.toContain("[");
+      const json = JSON.parse((await run(["search", "Zeitwort", dir, "--include-stale", "--format", "json"])).stdout) as Array<{ path: string; status?: string; expired?: boolean; stale_after?: string; review_by?: string; citation: { stale?: { status?: string; expired?: boolean } } }>;
+      const g3 = json.find((hit) => hit.path === "g3.md")!;
+      expect(g3).toMatchObject({ status: "veraltet", expired: true, stale_after: "2020-01-01", review_by: "2020-01-01" });
+      expect(g3.citation.stale).toMatchObject({ status: "veraltet", expired: true });
+      expect(json.find((hit) => hit.path === "g2.md")!.citation.stale).toBeUndefined();
+      expect(JSON.parse((await run(["search", "Zeitwort", dir, "--format", "json"])).stdout).map((hit: { path: string }) => hit.path).sort()).toEqual(["g2.md", "plain.md"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test("search without a term is a usage error", async () => {
     expect((await run(["search"])).code).toBe(2);
   });

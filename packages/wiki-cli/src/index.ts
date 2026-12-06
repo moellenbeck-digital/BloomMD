@@ -35,6 +35,7 @@ import { WIKI_AGENT_TOOLS, callWikiAgentTool } from "@bloommd/core/wiki-agent";
 import { createWikiSourceCache, readLiveWikiSources, refreshWikiSources, serializeWikiSourceHashes, wikiSourceCheckOf, type WikiLiveSources, type WikiSourceRefreshEntry, type WikiSourceRefreshResult } from "@bloommd/core/wiki-sources";
 import { exportWikiBundle } from "@bloommd/core/wiki-export";
 import { readWorkspace } from "./workspace";
+import { staleMarkText } from "./stale-mark";
 import { AGENT_KEY_ENV, vaultReadBoundary } from "./vault-agents";
 import { formatFindings, formatGithub, formatIndex, formatJson, indexReport, plural } from "./report";
 import { forwardToRunningDesktop } from "./desktop-handoff";
@@ -94,8 +95,12 @@ Befehle:
                                               Ordner relativ zu <pfad>): dort ist ein fehlender oder
                                               ungültiger owner/review_by ein Fehler, sonst nur ein Hinweis
   workspace check <pfad>                      Roundtrip prüfen
-  workspace search <text> <pfad>              Markdown-Dateien durchsuchen; je Treffer ein Zitat (Quelle:Zeile,
-                                              Abschnitt, Version, wörtlicher Auszug), nur aus lesbaren Dateien
+  workspace search <text> <pfad> [--in <ordner>] [--include-stale]
+                                              Markdown-Dateien durchsuchen; je Treffer ein Zitat (Quelle:Zeile,
+                                              Abschnitt, Version, wörtlicher Auszug), nur aus lesbaren Dateien.
+                                              Abgelaufene (stale_after/review_by) und als veraltet/ersetzt/
+                                              verworfen markierte Dateien bleiben draußen; mit --include-stale
+                                              kommen sie gekennzeichnet mit (Marke hinter dem Titel und im Zitat)
   workspace backlinks <datei> <pfad>          Rückverweise anzeigen
   workspace index <pfad>                      Index: Rückverweise je Datei und Überschrift; defekte Links,
                                               veraltete Ziele, doppelte Knoten-IDs
@@ -110,6 +115,7 @@ Optionen:
   --strict                      Auch Warnungen führen zu Exit-Code 1
   --quiet                       Nur die Zusammenfassung
   --in <ordner>                 Suche auf einen Unterordner begrenzen (nur search)
+  --include-stale               Auch abgelaufene und veraltete/ersetzte/verworfene Dateien finden, gekennzeichnet (nur search)
   -h, --help                    Diese Hilfe
   -v, --version                 Version
 
@@ -130,6 +136,7 @@ interface Options {
   quiet: boolean;
   overwrite?: boolean;
   folder?: string;
+  includeStale?: boolean;
   sources?: string;
   state?: string;
   once?: boolean;
@@ -176,6 +183,7 @@ function parseArguments(argv: string[]): Parsed {
       options.teamBereich?.push(value);
       continue;
     }
+    if (argument === "--include-stale") { options.includeStale = true; continue; }
     if (argument === "--orphans") { options.orphans = true; continue; }
     if (argument === "--strict") { options.strict = true; continue; }
     if (argument === "--quiet") { options.quiet = true; continue; }
@@ -309,19 +317,19 @@ async function runSearch(text: string, path: string, options: Options): Promise<
   const workspace = await readWorkspace(path);
   // With BLOOMMD_AGENT_KEY the search keeps to what that agent may read (as `agent mcp --vault`); without a key it is the person's search.
   const readBoundary = await vaultReadBoundary(workspace.root, process.env[AGENT_KEY_ENV], workspace.files.map((file) => file.path), "CLI search");
-  const hits = searchWorkspace(workspace.files, { text, folder: options.folder, readBoundary });
+  const hits = searchWorkspace(workspace.files, { text, folder: options.folder, includeStale: options.includeStale === true, readBoundary });
 
   if (options.format === "json") {
     console.log(JSON.stringify(hits, null, 2));
   } else {
     for (const hit of hits) {
       const where = hit.line === null ? hit.path : `${hit.path}:${hit.line}`;
-      console.log(`${where}  ${hit.title}`);
+      console.log(`${where}  ${hit.title}${staleMarkText(hit)}`);
       if (hit.excerpt && !options.quiet) console.log(`    ${hit.excerpt}`);
       if (hit.citation && !options.quiet) {
         const { source, section, version, excerpt, line } = hit.citation;
         const where = section.heading ? `${section.heading} (${section.nodeId})` : "(vor der ersten Überschrift)";
-        console.log(`    Zitat: ${source}:${line} · ${where} · Version ${version} · „${excerpt}“`);
+        console.log(`    Zitat: ${source}:${line} · ${where} · Version ${version} · „${excerpt}“${staleMarkText(hit.citation.stale)}`);
       }
     }
     console.log("");

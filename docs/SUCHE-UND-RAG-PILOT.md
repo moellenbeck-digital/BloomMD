@@ -78,11 +78,11 @@ Eingegrenzt wird er so:
 | Baustein | Ist (Stand `ba15065`) |
 | --- | --- |
 | Stichwortsuche über Dateien | **Belegt.** `searchWorkspace` nimmt Dateien entgegen und liefert Treffer („files in, hits out“, `packages/core/src/workspace-search.ts:8,71`). Gewichtung Titel 100, Pfad 40, Inhalt 10 (`:104,108,112`), Sortierung nach Wert und Pfad (`:126`), Begrenzung zuletzt (`:127`). Seit #668 gehört die Grenze zur Anfrage: Pflichtfeld `readBoundary` (Akteur, Zeitpunkt, `canRead`), die Dateien werden vor Graph, Filter, Score, Sortierung und `limit` gefiltert (`packages/core/src/workspace-search.ts`, `read-boundary.ts`) |
-| Aufrufer der Dateisuche | `workspace_search`-Werkzeug (`packages/core/src/workspace-agent.ts:139-149`) und CLI (`packages/wiki-cli/src/index.ts:267-269`) |
+| Aufrufer der Dateisuche | `workspace_search`-Werkzeug (`packages/core/src/workspace-agent.ts`, jetzt mit `includeStale`) und CLI (`bloommd-wiki workspace search`, `--include-stale`; `packages/wiki-cli/src/index.ts`) |
 | Wissenssuche über Karten | **Belegt.** `KnowledgeService.search` (`packages/wiki-cli/src/knowledge-service.ts:455`) liest die Liste des Stores (`:462`) und jede Karte (`:466`), filtert nach Status, Tag und Bereich (`:469`) und liefert Knoten- und Frontmatter-Treffer (`:478-480`) mit Vertrauensfeldern (`:272`). Als MCP-Werkzeug `bloommd_search` (`packages/wiki-cli/src/knowledge-mcp.ts:75,333`). Die Treffer folgen der Listenreihenfolge, eine Gewichtung gibt es nicht (`:465,482`) |
-| Zeitfilter | **Teils.** Abgelaufene (`stale_after`) und als `veraltet`/`ersetzt`/`verworfen` markierte Karten bleiben standardmäßig draußen (`knowledge-service.ts:471`, `packages/core/src/knowledge.ts:810-824`). Kein „Stand vom“, keine Rechte-Zeit |
+| Zeitfilter | **Belegt seit #666 (Z2 in beiden Suchen).** Abgelaufene (`stale_after`/`review_by`) und als `veraltet`/`ersetzt`/`verworfen` markierte Karten bleiben standardmäßig draußen: in `KnowledgeService.search` und seit #666 auch in `searchWorkspace` (`workspace_search`, `bloommd-wiki workspace search`). Beide nehmen dieselben Funktionen (`readKnowledgeFrontmatter`, `knowledgeLifecycle`, `isKnowledgeRetired`; für die Dateisuche gebündelt in `knowledgeStaleMark`, `packages/core/src/knowledge.ts`) und denselben Stichtag wie die Lesegrenze (`readBoundary.now`, kein zweiter `new Date()`). Mit `includeStale` (CLI `--include-stale`) kommen Z2-Treffer gekennzeichnet. Kein „Stand vom“ (Z3) |
 | Rechtefilter | **Belegt seit #668 (Stichwortsuche).** `searchWorkspace` und `KnowledgeService.search` fragen die vorhandene Lesegrenze (#597/#598) über `ReadBoundary`, je Anfrage neu und vor der Kandidatenbildung; die Suche führt keine eigene Regelliste. Ältere Angabe (Stand `ba15065`): weder `searchWorkspace` noch `KnowledgeService.search` kannten Akteur oder Lesegrenze. Der Store verweigert das Lesen höchstens, wenn der Server es verweigert (`knowledge-service.ts:466`, `.catch(() => null)`); nach [#262, Abschnitt 4](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze) prüft der Server dort keine Bereiche, und die Liste nennt alle Dokumente des Workspace. Agent-Rechte `read`/`propose`/`write` gelten fürs Schreiben (`packages/core/src/agent-ledger.ts:12,15-20,196-204`, `apps/app/src/lib/agent-gate.ts:39-45`); ein fehlender Eintrag fällt auf `propose` (`agent-ledger.ts:185-194`) |
-| Zitat | **Belegt seit #667 (Stichwortsuche).** Jeder Knotentreffer von `KnowledgeService.search` / `bloommd_search` und jeder Treffer von `searchWorkspace` / `bloommd-wiki workspace search` trägt `citation` (Typ `Citation`, `packages/core/src/citation.ts`): Quelle, Abschnitt (Überschrift und Knoten-ID), Version der Karte (wie `bloommd_get_map`, ohne zweiten Lesevorgang) und wörtlicher Auszug; die Dateisuche nennt zusätzlich die Zeile. Ein Zitat entsteht nur aus Dokumenten, für die `ReadBoundary.canRead` gilt (Prüfung beim Bauen ein zweites Mal). Frontmatter- und Karten-Treffer (leere Anfrage mit Filter) haben kein Zitat |
+| Zitat | **Belegt seit #667 (Stichwortsuche).** Jeder Knotentreffer von `KnowledgeService.search` / `bloommd_search` und jeder Treffer von `searchWorkspace` / `bloommd-wiki workspace search` trägt `citation` (Typ `Citation`, `packages/core/src/citation.ts`): Quelle, Abschnitt (Überschrift und Knoten-ID), Version der Karte (wie `bloommd_get_map`, ohne zweiten Lesevorgang) und wörtlicher Auszug; die Dateisuche nennt zusätzlich die Zeile. Ein Zitat entsteht nur aus Dokumenten, für die `ReadBoundary.canRead` gilt (Prüfung beim Bauen ein zweites Mal). Frontmatter- und Karten-Treffer (leere Anfrage mit Filter) haben kein Zitat. Seit #666 trägt das Zitat einer Z2-Karte das Feld `stale` (`status`, `stale_after`/`review_by`, `expired`, `replaced_by`); bei gültigen Karten fehlt es |
 | Semantische Suche | **Fehlt.** Kein Embedding-, Vektor- oder Rerank-Code gefunden |
 | Index | **Fehlt.** Jede Anfrage liest die Dateien neu (`workspace-search.ts:91-124`, `knowledge-service.ts:462-481`); es gibt keinen dauerhaften Suchindex und damit keinen Index-Cache, der Rechte überdauern könnte |
 | Agent-Schleife | **Fehlt in BloomMD.** Die Schleife läuft in der Agentenlaufzeit außerhalb der App ([#262, Abschnitt 3.4](RECHTE-UND-DELEGATION.md#34-vertrauensgrenzen-und-verantwortliche-komponenten), Zeile „Agent ↔ Modell/Werkzeug“) |
@@ -131,8 +131,8 @@ Zeit tritt in drei Formen auf; nur die ersten beiden gehören in den Pilot.
 
 | Form | Frage | Regel im Pilot | Ist |
 | --- | --- | --- | --- |
-| **Z1 Zeit der Rechte** | Gilt das Recht **jetzt**? | Delegation, Token, Mitgliedschaft und Aufgabenumfang werden zum Zeitpunkt jedes Suchschritts geprüft. Ablauf und Widerruf wirken auf neue Anfragen, offene Schleifen, Streams und warme Caches ([#262, Abschnitt 2.2](RECHTE-UND-DELEGATION.md#22-weitergabe-export-ablauf-widerruf), Fall 5.13 und 5.14). Eine Frist wird hier **nicht** genannt (offen in #262) | **Teils.** Der Agent-Token wird bei jedem Schreibaufruf neu aus der Datenbank gelesen (`apps/app/src/lib/agent-gate.ts:36-43`); Widerruf, Ablauf und Workspace-Bindung prüft der Sync-Server bei Verbindung (`packages/sync/src/persistence.ts:175-190`). Für die Suche gilt seit #668: die Grenze wird bei jeder Anfrage neu gebildet (Vault: `agents.json` wird neu gelesen, Cloud: Rechte des Tokens vom Server), nicht gecacht |
-| **Z2 Gültigkeit der Karte** | Ist der Inhalt noch gültig? | Karten mit `stale_after` in der Vergangenheit und Status `veraltet`/`ersetzt`/`verworfen` kommen nicht in die Kandidatenmenge. Wer sie ausdrücklich sucht (`includeStale`), bekommt sie **gekennzeichnet** (Status, Ablaufdatum) | **Belegt** (`knowledge-service.ts:471-472`, `knowledge.ts:810-824`); für die Dateisuche (`searchWorkspace`) fehlt der Filter (Z2 nicht Teil von #668). Die Reihenfolge ist seit #668 umgesetzt: Lesegrenze zuerst, Gültigkeit danach; eine nicht lesbare Karte wird nie als „abgelaufen“ gemeldet |
+| **Z1 Zeit der Rechte** | Gilt das Recht **jetzt**? | Delegation, Token, Mitgliedschaft und Aufgabenumfang werden zum Zeitpunkt jedes Suchschritts geprüft. Ablauf und Widerruf wirken auf neue Anfragen, offene Schleifen, Streams und warme Caches ([#262, Abschnitt 2.2](RECHTE-UND-DELEGATION.md#22-weitergabe-export-ablauf-widerruf), Fall 5.13 und 5.14). Eine Frist wird hier **nicht** genannt (offen in #262) | **Teils.** Der Agent-Token wird bei jedem Schreibaufruf neu aus der Datenbank gelesen (`apps/app/src/lib/agent-gate.ts:36-43`); Widerruf, Ablauf und Workspace-Bindung prüft der Sync-Server bei Verbindung (`packages/sync/src/persistence.ts:175-190`). Für die Suche gilt seit #668: die Grenze wird bei jeder Anfrage neu gebildet (Vault: `agents.json` wird neu gelesen, Cloud: Rechte des Tokens vom Server), nicht gecacht. Seit #666 nutzt Z2 denselben Zeitpunkt (`readBoundary.now`), Rechte und Gültigkeit werden also zu einem Moment beurteilt |
+| **Z2 Gültigkeit der Karte** | Ist der Inhalt noch gültig? | Karten mit `stale_after` in der Vergangenheit und Status `veraltet`/`ersetzt`/`verworfen` kommen nicht in die Kandidatenmenge. Wer sie ausdrücklich sucht (`includeStale`), bekommt sie **gekennzeichnet** (Status, Ablaufdatum) | **Belegt seit #666** in `KnowledgeService.search` und `searchWorkspace`: Lesegrenze zuerst, Gültigkeit danach, dann Score, Sortierung und `limit` (der Schnitt zählt nur gültige Treffer); eine nicht lesbare Karte wird nie als „abgelaufen“ gemeldet, auch nicht mit `includeStale`. `includeStale` (Werkzeug `workspace_search`, CLI `--include-stale`) liefert Z2-Karten mit `status`, `stale_after`/`review_by`, `expired` und `replaced_by` am Treffer und am Zitat; das CLI setzt hinter den Titel und an die Zitatzeile eine Marke, z. B. `[veraltet · abgelaufen seit 2020-01-01]`. Eine Datei ohne Frontmatter gilt als gültig. Stichtag ist `readBoundary.now` (UTC-Tag) |
 | **Z3 Stand der Karte** („Wie war es am …?“) | Welche Fassung galt damals? | **Nicht Teil des Pilots** (1.3) | Fehlt |
 
 Reihenfolge: Rechtefilter und Gültigkeitsfilter bilden **gemeinsam** die Kandidatenmenge. Eine Karte, die der Akteur
@@ -159,8 +159,9 @@ die Antwortbildung, die es noch nicht gibt.
 - **Recht:** Das Zitat entsteht nur für ein Dokument, für das `ReadBoundary.canRead(path)` gilt. Die Suche hat die Grenze
   schon vor dem Öffnen gestellt (#668); beim Bauen wird sie ein zweites Mal gefragt, falls jemand den Bau künftig an
   anderer Stelle aufruft. Im Pilot ist der Empfänger der Anfragende.
-- **Nicht umgesetzt:** Antwortbildung, Zitatquote, ein Empfänger, der nicht der Anfragende ist, und die Kennzeichnung von
-  Z2-Quellen im Zitat.
+- **Z2-Kennzeichnung (seit #666):** Das Zitat einer Karte aus Z2 trägt `stale` (`status`, `stale_after`/`review_by`,
+  `expired`, `replaced_by`); beide Suchen setzen es aus demselben Bau (`citation.ts`), mit dem Stichtag der Grenze.
+- **Nicht umgesetzt:** Antwortbildung, Zitatquote und ein Empfänger, der nicht der Anfragende ist.
 
 **Regeln für den Pilot (Vorschlag):**
 
@@ -176,7 +177,7 @@ die Antwortbildung, die es noch nicht gibt.
    sieht, dass die Karte sich geändert hat. Ändert sich die Karte, ist das Zitat veraltet, nicht falsch.
 6. **Abgeleitete Antworten erben den Schutz** der strengsten Quelle (Fall S9).
 
-Ein Zitat auf eine Karte aus Z2 (veraltet) trägt die Kennzeichnung aus 2.3.
+Ein Zitat auf eine Karte aus Z2 (veraltet) trägt die Kennzeichnung aus 2.3 (Feld `stale`, umgesetzt mit #666).
 
 ## 4. Referenzfragen
 
@@ -327,8 +328,8 @@ Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung g
 4. **Index und Embeddings:** Soll ein dauerhafter Index eingeführt werden, und wenn ja, je Rechtegruppe oder mit
    Filter vor Ranking und Statistik? Heute gibt es keinen (1.4); der Entwurf muss vor dem ersten Embedding
    entschieden sein.
-5. **Dateisuche und Zeitfilter:** `searchWorkspace` hat keinen Z2-Filter; offen, ob sie ihn bekommt oder ob der Pilot
-   nur `KnowledgeService.search` nutzt.
+5. ~~**Dateisuche und Zeitfilter:**~~ **Erledigt mit #666:** `searchWorkspace` hat den Z2-Filter (Standard) und
+   `includeStale` mit Kennzeichnung an Treffer und Zitat; der Pilot nutzt beide Suchen mit derselben Regel.
 6. **Erinnerungen und Caches der Agentenlaufzeit** (außerhalb BloomMD): Welche Laufzeit ist „kontrolliert“, und was
    steht in der Restrisiko-Aussage (#262, Abschnitt 6.1, Punkt 7)?
 7. **Zeitkanal:** Wird Laufzeit als Leckkanal bewertet oder ausdrücklich ausgeschlossen (2.1)?
@@ -343,7 +344,7 @@ Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung g
 | --- | --- |
 | Rechtegefilterte Suche: Grenze vor Kandidatenbildung | Lesegrenze für `searchWorkspace` und `KnowledgeService.search`; Akteur und Zeit als Teil der Anfrage (Abstimmung mit der Lesegrenze aus #262) |
 | Zitatpfad mit Rechteprüfung | Quelle, Abschnitt, Version, Auszug; Zitat nur auf lesbare Quellen |
-| Zeitfilter vereinheitlichen | Z2 auch in `searchWorkspace`; Rechte-Zeit (Z1) in Suche und Schleife |
+| Zeitfilter vereinheitlichen | Z2 auch in `searchWorkspace` (erledigt mit #666); Rechte-Zeit (Z1) in Suche und Schleife (Suche seit #668/#666, Schleife offen) |
 | Referenzsatz und Messlauf | Testdaten, Identitäten, Marken, Leckprüfung und Auswertung nach Abschnitt 6 |
 | Aufzeichnung des Modellkontexts (Testumgebung) | Nachweis für S10 ohne neue Leckstelle |
 | Agent-Schleife mit Rechteprüfung je Schritt | Höchstzahl der Aufrufe, Identitätswechsel, Abbruch bei Widerruf |

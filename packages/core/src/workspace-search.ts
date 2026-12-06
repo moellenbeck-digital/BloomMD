@@ -11,6 +11,7 @@
 
 import { knowledgeVersion } from "./agent-ledger";
 import { lineCitation, type Citation } from "./citation";
+import { knowledgeStaleMark, type KnowledgeStaleMark } from "./knowledge";
 import type { ReadBoundary } from "./read-boundary";
 import { buildWorkspaceGraph, fileNodeId, type WorkspaceFileInput } from "./workspace-graph";
 
@@ -28,10 +29,17 @@ export interface WorkspaceSearchQuery {
   linksTo?: string;
   /** Only files linked from this path. */
   linkedFrom?: string;
+  /**
+   * Z2 (#666): by default a file whose frontmatter marks it as expired (`stale_after`/`review_by`
+   * in the past) or `veraltet`/`ersetzt`/`verworfen` is no candidate. With `includeStale` it is one,
+   * but marked: the hit carries `status`, `stale_after`/`review_by`, `expired` and `replaced_by`,
+   * and so does its citation. Files without frontmatter are valid. The boundary still comes first.
+   */
+  includeStale?: boolean;
   limit?: number;
 }
 
-export interface WorkspaceSearchHit {
+export interface WorkspaceSearchHit extends KnowledgeStaleMark {
   path: string;
   /** First heading, or the filename when the document has none. */
   title: string;
@@ -92,7 +100,20 @@ function bodyMatch(markdown: string, needle: string): { line: number; excerpt: s
 export function searchWorkspace(allFiles: WorkspaceFileInput[], query: WorkspaceSearchQuery): WorkspaceSearchHit[] {
   // The boundary comes first: what the actor may not read takes no part in the link graph, the
   // folder and link filters, the score, the order or the `limit` — and so leaves no trace in them.
-  const files = allFiles.filter((file) => query.readBoundary.canRead(file.path));
+  const readable = allFiles.filter((file) => query.readBoundary.canRead(file.path));
+  // Validity (Z2) comes second, as of the same moment as the rights (`readBoundary.now`): it only
+  // ever sees files the actor may read, so an unreadable card is never reported as "expired".
+  // Both filters run before graph, score, order and `limit`, so `limit` counts valid hits only.
+  const staleByPath = new Map<string, KnowledgeStaleMark>();
+  const files: WorkspaceFileInput[] = [];
+  for (const file of readable) {
+    const stale = knowledgeStaleMark(file.markdown, query.readBoundary.now);
+    if (stale) {
+      if (!query.includeStale) continue;
+      staleByPath.set(file.path, stale);
+    }
+    files.push(file);
+  }
   const needle = query.text?.trim().toLowerCase() ?? "";
   const folder = query.folder?.replace(/\/$/, "");
 
@@ -146,7 +167,7 @@ export function searchWorkspace(allFiles: WorkspaceFileInput[], query: Workspace
     }
 
     // A hit without a body match (title, path, link, folder) is quoted at its heading.
-    candidates.push({ path: file.path, title, matchedOn, score, line, excerpt, file, citedLine: line ?? titleLine(file.markdown) });
+    candidates.push({ path: file.path, title, matchedOn, score, line, excerpt, file, citedLine: line ?? titleLine(file.markdown), ...staleByPath.get(file.path) });
   }
 
   candidates.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));

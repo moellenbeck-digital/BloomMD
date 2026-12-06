@@ -183,3 +183,44 @@ describe("searchWorkspace: citation of every hit (#667)", () => {
     expect(hits[0]!.citation).not.toBeNull();
   });
 });
+
+/** Ticket #666: a citation of a Z2 card carries the mark; one of a valid card does not. */
+describe("citation of a Z2 card (#666)", () => {
+  const now = new Date("2026-12-06T10:00:00Z");
+  const boundary = { actor: "Test", now, canRead: () => true };
+  const staleMap = (front: string) => `---\n${front}\n---\n${MAP.replace(/^---\ntitle: Karte\n---\n/, "")}`;
+
+  test("nodeCitations: status and review date of an expired, veraltet card", () => {
+    const markdown = staleMap("status: veraltet\nstale_after: 2020-01-01");
+    const citation = nodeCitations(boundary, document("Offen/Alt.md", markdown))("n1", ["gemeinwort"]);
+    expect(citation?.stale).toEqual({ status: "veraltet", stale_after: "2020-01-01", review_by: "2020-01-01", expired: true });
+  });
+
+  test("nodeCitations: replaced_by comes along, a valid card has no stale field at all", () => {
+    expect(nodeCitations(boundary, document("Offen/Ers.md", staleMap("status: ersetzt\nreplaced_by: Offen/Neu.md")))("n1", ["gemeinwort"])?.stale).toEqual({ status: "ersetzt", replaced_by: "Offen/Neu.md" });
+    const valid = nodeCitations(boundary, document("Offen/Karte.md"))("n1", ["gemeinwort"]);
+    expect(valid).not.toBeNull();
+    expect("stale" in valid!).toBe(false);
+  });
+
+  test("lineCitation: the same mark for the file search; none without frontmatter", () => {
+    const stale = lineCitation(boundary, document("Offen/Alt.md", staleMap("review_by: 2025-05-01")), 9, "gemeinwort");
+    expect(stale?.stale).toEqual({ review_by: "2025-05-01", expired: true });
+    const plain = lineCitation(boundary, document("Offen/Plain.md", "# X\n\nGemeinwort\n"), 3, "gemeinwort");
+    expect(plain).not.toBeNull();
+    expect("stale" in plain!).toBe(false);
+  });
+
+  test("the day is the one of boundary.now", () => {
+    const markdown = staleMap("review_by: 2026-12-06");
+    expect(nodeCitations(boundary, document("Offen/K.md", markdown))("n1", ["gemeinwort"])?.stale).toBeUndefined();
+    const later = { ...boundary, now: new Date("2026-12-07T08:00:00Z") };
+    expect(nodeCitations(later, document("Offen/K.md", markdown))("n1", ["gemeinwort"])?.stale).toMatchObject({ expired: true });
+  });
+
+  test("a forbidden path has no citation, and so no mark", () => {
+    const denied = { ...boundary, canRead: () => false };
+    expect(nodeCitations(denied, document("Offen/Alt.md", staleMap("status: veraltet")))("n1", ["gemeinwort"])).toBeNull();
+    expect(lineCitation(denied, document("Offen/Alt.md", staleMap("status: veraltet")), 9, "gemeinwort")).toBeNull();
+  });
+});

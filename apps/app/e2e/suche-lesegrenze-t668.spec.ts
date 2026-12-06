@@ -10,6 +10,7 @@
  *  K4 Wird das Recht für B zwischen zwei Suchen auf `kein` gesetzt, liefert die zweite Suche B nicht mehr.
  *  K5 `includeStale` bringt keine Karten aus B, auch keine als „abgelaufen“ markierten.
  *  K6 Mensch bzw. Aufruf ohne Einschränkung findet weiterhin alles.
+ *  K3b Ein falscher Schlüssel liefert nichts. K7 Das Zugriffsprotokoll (`.bloommd/access-log.jsonl`) enthält keinen Karteninhalt.
  *
  * Keine Klickoberfläche, kein Server: Die Fälle laufen über die Agenten-CLI, den MCP-Server und `bloommd-wiki workspace search`
  * gegen einen Temp-Vault; der Schlüssel kommt wie im Betrieb aus `BLOOMMD_AGENT_KEY`. Jeder Fall legt seine Daten selbst an und
@@ -20,7 +21,7 @@
  */
 import { expect, test } from "@playwright/test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { WIKI_CLI } from "./learnings-w0-paths";
@@ -164,6 +165,31 @@ test.describe("Suche hinter der Lesegrenze", () => {
       expect(cliStale.stdout).toBe(ok(cli(["agent", "search", "Altwort", "--vault", withoutB.v, "--include-stale"], withoutB.key)).stdout);
       for (const leak of ["Aaa-Privat", "Abgelaufen", SECRET]) expect(cliStale.stdout).not.toContain(leak);
       expect(JSON.parse(mcpSearch(withB.v, withB.key, { query: "", status: "veraltet" }).text).hits.map((hit: { path: string }) => hit.path)).toEqual(["Learnings/Offen/Alt.md"]);
+    });
+  });
+
+  test("@t668 K3b Falscher Schlüssel liefert nichts (CLI und MCP), auch nicht aus dem lesbaren Bereich A", () => {
+    withVaults((withB) => {
+      const wrong = `bmk_${"x".repeat(43)}`;
+      for (const text of [SECRET, COMMON]) {
+        const run = ok(cli(["workspace", "search", text, withB.v, "--format", "json"], wrong));
+        expect(JSON.parse(run.stdout)).toEqual([]);
+        const files = cli(["agent", "search", text, "--vault", withB.v], wrong);
+        expect(files.stdout).not.toContain("Learnings/");
+        for (const leak of ["Geheim", "Weiter", SECRET]) expect(run.stdout + files.stdout).not.toContain(leak);
+      }
+    });
+  });
+
+  test("@t668 K7 Zugriffsprotokoll einer Suche enthält Entscheidung und Bereich, keinen Karteninhalt", () => {
+    withVaults((withB) => {
+      mcpSearch(withB.v, withB.key, { query: SECRET, includeStale: true });
+      ok(cli(["workspace", "search", COMMON, withB.v, "--format", "json"], withB.key));
+      ok(cli(["agent", "search", COMMON, "--vault", withB.v], withB.key));
+      const log = readFileSync(path.join(withB.v, ".bloommd", "access-log.jsonl"), "utf8");
+      expect(log).toContain("denied");
+      expect(log).toContain("Aaa-Privat");
+      for (const content of [SECRET, COMMON, "Geheim", "Weiter", "Abgelaufen.md", "Eins.md", "Zwei.md", "Alt.md", "Text "]) expect(log).not.toContain(content);
     });
   });
 

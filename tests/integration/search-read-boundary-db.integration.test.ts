@@ -63,10 +63,14 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
   const setRights = (tokenId: string, access: string, areas: Record<string, string> = {}) =>
     callRoute(routes.rights.PUT, "PUT", `/api/workspaces/${teamA}/agent-rights`, ownerToken, { body: { tokenId, access, areas }, params: { workspaceId: teamA } });
   const createMap = async (filename: string, body: string, frontmatter: Record<string, unknown> = {}) => {
-    await db.writeCloudDocument({ userId: aliceId, workspaceId: teamA, filename, markdown: `# ${filename}\n\n${body}\n`, frontmatter });
+    // The cloud store serves the stored Markdown, so the frontmatter has to be in the Markdown itself.
+    const front = Object.keys(frontmatter).length > 0 ? `---\n${Object.entries(frontmatter).map(([key, value]) => `${key}: ${String(value)}`).join("\n")}\n---\n` : "";
+    await db.writeCloudDocument({ userId: aliceId, workspaceId: teamA, filename, markdown: `${front}# ${filename}\n\n${body}\n`, frontmatter });
     return filename;
   };
   const paths = (answer: { hits: Array<{ path: string }> }) => [...new Set(answer.hits.map((hit) => hit.path))];
+  /** The node ids of a map are generated on each read of the cloud document; compare everything but them. */
+  const withoutIds = (answer: { query: string; hits: Array<Record<string, unknown>> }) => ({ query: answer.query, hits: answer.hits.map(({ nodeId: _nodeId, ...hit }) => hit) });
 
   beforeAll(async () => {
     process.env.DATABASE_URL = url;
@@ -143,7 +147,7 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
     for (const limit of [undefined, 1, 2]) {
       const answer = await serviceOf(bot.token, "B").search(word, { limit });
       const reference = await serviceOf(only.token, "A").search(word, { limit });
-      expect(answer).toEqual(reference);
+      expect(withoutIds(answer)).toEqual(withoutIds(reference));
       expect(JSON.stringify(answer)).not.toContain("Aaa T668");
       expect(JSON.stringify(answer)).not.toContain("Erste");
     }

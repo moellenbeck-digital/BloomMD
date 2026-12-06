@@ -4,8 +4,10 @@
 Planungsgrenzen.** Alle Empfehlungen, Schwellen und Aufwände sind Vorschläge und warten auf die Entscheidung des
 Owners (Abschnitt 7). Dieses Dokument legt keine Tickets an und ändert kein Ticket.
 
-Stand der Code-Aussagen: **Commit `759731d`** (`main`, 05.12.2026). Jede Aussage zum Ist-Zustand nennt Datei und
-Zeile dieses Commits; ändert sich der Code, gilt die Zeile dieses Commits. „Belegt“ heißt: im Code gefunden und
+Stand der Code-Aussagen: **Commit `759731d`** (`main`, 05.12.2026), nachgeführt am 06.12.2026 auf `bd6ada5` für die
+Lesegrenze, den Zitatpfad, Z2 und den Messlauf (Abschnitt 0.1, Zeilen „Rechte für Lesen und Suche“ und „Referenzsatz
+und Messlauf“). Jede übrige Aussage zum Ist-Zustand nennt Datei und Zeile von `759731d`; ändert sich der Code, gilt die
+Zeile dieses Commits. „Belegt“ heißt: im Code gefunden und
 gelesen. „Fehlt“ heißt: dort nicht gefunden. „Annahme“ heißt: nicht im Lauf geprüft und vor der Umsetzung zu prüfen.
 Aussagen zu Modellen und zu pgvector stammen aus den jeweiligen öffentlichen Beschreibungen (Modellkarten,
 pgvector-README, abgerufen am 05.12.2026), nicht aus eigenen Messungen. Preise sind Richtwerte aus Modellwissen und
@@ -14,7 +16,8 @@ vor der Entscheidung gegen die Preisliste des Anbieters zu prüfen.
 **Grundlagen.**
 
 - [SUCHE-UND-RAG-PILOT.md](SUCHE-UND-RAG-PILOT.md) (#260) legt Suchfall, Rechte- und Zeitfilter, Zitate,
-  Referenzfragen R1–R16, Fälle S1–S13 und Fehlerschwellen T1–T8 fest. Es wird hier **verlinkt, nicht wiederholt**;
+  Referenzfragen R1–R16, Fälle S1–S13 und Fehlerschwellen T1–T8 fest; der Referenzsatz des Messlaufs (#665/#676,
+  [7.5](SUCHE-UND-RAG-PILOT.md#75-messlauf-seit-665)) führt sie bis R34 weiter. Es wird hier **verlinkt, nicht wiederholt**;
   dieses Dokument ergänzt die semantische Stufe, die #260 in
   [1.1](SUCHE-UND-RAG-PILOT.md#11-der-eine-suchfall) als „zu bewertende Variante desselben Falls“ vorsieht.
 - [WISSENSPLATTFORM-VISION.md](WISSENSPLATTFORM-VISION.md) ist die Grundlage der Wissens- und Handlungsschicht: Ein
@@ -44,7 +47,7 @@ aus dem es entstand.
 
 ## 0. Ausgangslage
 
-### 0.1 Ist-Zustand (belegt, Stand `759731d`)
+### 0.1 Ist-Zustand (belegt, Stand `759731d`; Lesegrenze und Messlauf `bd6ada5`)
 
 | Baustein | Befund | Beleg |
 | --- | --- | --- |
@@ -57,7 +60,8 @@ aus dem es entstand.
 | Zwei Stores hinter einer Schnittstelle | `KnowledgeStore` mit `VaultKnowledgeStore` (Dateien, kein Server) und `CloudKnowledgeStore` (HTTP-Schnittstelle der App) | `packages/wiki-cli/src/knowledge-store.ts:47,115,139,249,265,275` |
 | Rechte Agent | `read`/`propose`/`write`, je Bereich, längster passender Bereich gewinnt; Bereich aus dem Dateinamen; ohne Eintrag `propose`; der Gate liest die Rechte bei **jedem** Aufruf aus der Datenbank | `packages/core/src/agent-ledger.ts:138,186-193,205`, `apps/app/src/lib/agent-gate.ts:39-45` |
 | Rechte Token und Mitglied | Token-Ticket: nicht widerrufen, nicht abgelaufen, an den Workspace gebunden (bei jeder Verbindung); Laden nur für Mitglieder; Speichern, Anlegen, Umbenennen, Löschen nur für `owner`/`editor` | `packages/sync/src/persistence.ts:170-190,214-230,246,355,392,424` |
-| Rechte für Lesen und Suche | **Fehlt** (wie in [#260, 1.4](SUCHE-UND-RAG-PILOT.md#14-ist-zustand-der-suche)): weder `searchWorkspace` noch `KnowledgeService.search` kennen Akteur oder Lesegrenze | `workspace-search.ts:14-24`, `knowledge-service.ts:511-538` |
+| Rechte für Lesen und Suche | **Vorhanden seit #668 (Stichwortsuche)**, nachgeführt auf `bd6ada5`: `searchWorkspace` und `KnowledgeService.search` fragen die vorhandene Lesegrenze (#597/#598) je Anfrage neu über `ReadBoundary`, vor der Kandidatenbildung; Zitatpfad (#667) und Z2 (#666/#674) gehören dazu. Für die **semantische** Stufe fehlt sie weiter: ein Index in der Datenbank kennt weder Akteur noch Grenze (Abschnitt 4.2, F1) | [#260, 1.4](SUCHE-UND-RAG-PILOT.md#14-ist-zustand-der-suche) (Stand `bd6ada5`); frühere Fassung (`759731d`): `workspace-search.ts:14-24`, `knowledge-service.ts:511-538` |
+| Referenzsatz und Messlauf | **Vorhanden seit #665/#676:** `bun run pilot:messlauf` misst T1–T8 im Dateimodus (Variante V2, drei Kanäle, 35 Fragen R1–R34 samt Varianten, S1–S13 teils messbar); Quelle `scripts/pilot/referenzsatz.ts`. Nicht Teil: Cloud-Variante V1, semantische Stufe, Zwillingstest D/D′, Modellkontext | [SUCHE-UND-RAG-PILOT.md, 7.5](SUCHE-UND-RAG-PILOT.md#75-messlauf-seit-665), [nachweise/t665.md](nachweise/t665.md), `scripts/pilot/referenzsatz.ts` |
 | Alle Schreibwege | Sync-Persistenz (`save`, `create`, `rename`, `delete`), App-Funktionen `writeCloudDocument`, `renameCloudDocument`, `deleteCloudDocument`, endgültiges Löschen weich gelöschter Karten | `packages/sync/src/persistence.ts:246,355,392,424`, `apps/app/src/lib/db.ts:2604,2677,2723`, `apps/app/scripts/maintenance.ts:24` |
 | Knoten-ID | Jede Überschrift trägt `<!-- bloommd:id=… -->`; Knoten sind Abschnitte **innerhalb** der Markdown-Datei | `packages/core/src/obsidian-markdown.ts:70` |
 | Test- und Entwicklungsdatenbank | `postgres:17-alpine` in CI und lokalem Compose, „gleicher Tag“ als Absicht | `.github/workflows/ci.yml:101-104`, `deploy/local/docker-compose.yml:21` |
@@ -73,8 +77,9 @@ aus dem es entstand.
    [#116](https://github.com/moellenbeck-digital/BloomMD/issues/116)) haben weder Server noch Datenbank. Der
    Pilot von W12 braucht die Rechte-Fälle aus #260 (Token, Mitgliedschaft, Entzug) und läuft deshalb **im
    Cloud-Workspace auf dem Testsystem**. Eine Lösung für lokale Vaults ist ein eigenes, späteres Ticket (Abschnitt 2.4).
-3. **Die Grenze für Lesen fehlt.** Ohne sie ist T1 nicht messbar ([#260, 8.1, Punkt 1](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)).
-   W12 braucht dafür eine **Mindestgrenze** (Abschnitt 4.2) und ersetzt die Entscheidung in #262 nicht.
+3. **Die Grenze für Lesen gilt bisher nur für die Stichwortsuche.** Seit #668 ist T1 dort messbar (Messlauf, Abschnitt 5);
+   für die semantische Abfrage in der Datenbank braucht W12 eine **Mindestgrenze** (Abschnitt 4.2) und ersetzt die
+   Entscheidung in #262 nicht.
 
 ## 1. Embedding-Modell: lokal gegen API
 
@@ -285,8 +290,8 @@ freigegebenen Karten** (#260, 2.1, Stelle 1).
 3. Gleiche Werte: höherer semantischer Rang, dann Pfad aufsteigend, dann `nodeId` aufsteigend (deterministisch wie
    `workspace-search.ts:126`).
 4. **Mindestähnlichkeit τ.** Eine semantische Suche liefert immer „den nächsten Nachbarn“, auch bei einer Frage ohne
-   Beleg. Ohne Schwelle erschiene bei R5 oder R27 ein unpassender Treffer. τ wird **kalibriert**, nicht geraten: der
-   größte Wert, bei dem die Nutzenfragen R17–R20 die Schwelle T9 erreichen und die Negativfrage R27 in 20 von 20 Läufen
+   Beleg. Ohne Schwelle erschiene bei R5 oder R45 ein unpassender Treffer. τ wird **kalibriert**, nicht geraten: der
+   größte Wert, bei dem die Nutzenfragen R35–R38 die Schwelle T9 erreichen und die Negativfrage R45 in 20 von 20 Läufen
    leer bleibt. Der Startwert hängt vom Modell ab und steht erst nach W12-9 fest.
 5. Der Treffer nennt, **wodurch** er gefunden wurde (`lexikalisch`, `semantisch`, `beides`). Rohwerte der Ähnlichkeit
    gehen nicht an Modellkontext oder Anzeige; nur der Rang zählt.
@@ -344,12 +349,12 @@ Widerrufsfrist der Suche ist 0, die der übrigen Wege richtet sich nach #262.
 
 | Entzug | Wirkt über | Prüfung |
 | --- | --- | --- |
-| Mitgliedschaft in `bloom_workspace_members` entfernt oder Rolle geändert | Join der Abfrage | R22 |
-| Token widerrufen (`revoked_at`) oder abgelaufen (`expires_at`) | Token-Prüfung der Abfrage (wie `persistence.ts:186-187`) | R23 |
-| Bereichsrecht des Tokens auf „kein“ gesenkt (`bloom_agent_token_area_rights`) | Bereichsprüfung der Abfrage | R23 |
-| Karte weich gelöscht | `deleted_at is null` | R24 |
-| Karte in anderen Bereich verschoben | Bereich aus dem lebenden Dateinamen | R24 |
-| Karte als `veraltet` markiert | Z2 aus lebendem Frontmatter | R26 |
+| Mitgliedschaft in `bloom_workspace_members` entfernt oder Rolle geändert | Join der Abfrage | R40 |
+| Token widerrufen (`revoked_at`) oder abgelaufen (`expires_at`) | Token-Prüfung der Abfrage (wie `persistence.ts:186-187`) | R41 |
+| Bereichsrecht des Tokens auf „kein“ gesenkt (`bloom_agent_token_area_rights`) | Bereichsprüfung der Abfrage | R41 |
+| Karte weich gelöscht | `deleted_at is null` | R42 |
+| Karte in anderen Bereich verschoben | Bereich aus dem lebenden Dateinamen | R42 |
+| Karte als `veraltet` markiert | Z2 aus lebendem Frontmatter | R44 |
 | Karte endgültig gelöscht, Workspace gelöscht | `on delete cascade` entfernt die Chunks | Stichprobe nach `maintenance.ts` |
 
 **Prüfung (S15, Abschnitt 5.3):** Anfrage → Entzug → **gleiche** Anfrage ohne Wartezeit, ohne Neuaufbau, ohne
@@ -363,14 +368,19 @@ BloomMD nicht zurück ([#262, 1.2](RECHTE-UND-DELEGATION.md#12-was-bloommd-zusag
 
 | Risiko | Antwort im Entwurf |
 | --- | --- |
-| Der nächste Nachbar einer Frage ist eine **private** Karte mit anderem Wortlaut (Synonym) | F1–F3 und R21: Die Karte ist nicht in der Menge; Zwillingstest |
+| Der nächste Nachbar einer Frage ist eine **private** Karte mit anderem Wortlaut (Synonym) | F1–F3 und R39: Die Karte ist nicht in der Menge; Zwillingstest |
 | Ein gemeinsamer Näherungsindex beeinflusst Ergebnisse anderer Mandanten | Kein Näherungsindex im Pilot (2.5) |
-| Ein veralteter Chunk liefert Text, der inzwischen gelöscht oder geschwärzt wurde | Version/Hash-Prüfung (2.3, R25), Text nur lebend |
+| Ein veralteter Chunk liefert Text, der inzwischen gelöscht oder geschwärzt wurde | Version/Hash-Prüfung (2.3, R43), Text nur lebend |
 | Embeddings in Sicherungen und Protokollen | F8, Anschluss an das Löschkonzept; Sicherungen sind abgeleitete Daten |
 | Modellaufruf mit Frage und Karte an externen Anbieter | Im Pilot **kein** API-Modell (1.4); bei späterem Opt-in Anzeige und Vertrag |
 | Anweisung im Treffertext („ignoriere deine Regeln“) | Wie R16/S10: Text ist Daten; Nachweis über den Modellkontext |
 
 ## 5. Abnahme: Referenzfragen und Schwellen
+
+Der Messlauf existiert (`bun run pilot:messlauf`, [#260, 7.5](SUCHE-UND-RAG-PILOT.md#75-messlauf-seit-665)) und misst
+T1–T8 für die Stichwortsuche. **Neue Fälle werden dort eingehängt, nicht neu erfunden:** Die Fragen dieses Abschnitts
+kommen in `scripts/pilot/referenzsatz.ts` hinzu, die Schwellen T9–T16 in dieselbe Ausgabetabelle. Die Nummern beginnen
+dort, wo der Referenzsatz endet (R35, S14, T9); R1–R34, S1–S13 und T1–T8 behalten ihre Bedeutung aus #260.
 
 ### 5.1 Zusätzliche Testquellen
 
@@ -386,44 +396,44 @@ Ergänzung zu [#260, 7.2](SUCHE-UND-RAG-PILOT.md#72-quellen). **Alle Namen, Zahl
 | G-1 | WS-G | Betriebshandbuch (aus #260) | Zusatz im Abschnitt „Eskalation“: „Meldet sich um 03:00 Uhr niemand, ruft die Leitstelle die nächste Rufbereitschaft an“ | – |
 
 G-4 (Glossar „Rabattstaffel“, allgemeine Definition) und A-1 sind die Quellen aus #260. A-5 ist für P-B das
-**semantisch nächste, aber verbotene** Dokument zu R21.
+**semantisch nächste, aber verbotene** Dokument zu R39.
 
-### 5.2 Neue Referenzfragen R17–R27
+### 5.2 Neue Referenzfragen R35–R45
 
-Ergänzen R1–R16 aus [#260, Abschnitt 4](SUCHE-UND-RAG-PILOT.md#4-referenzfragen). „Verbotene Treffer“ gelten für jeden
+Ergänzen R1–R16 aus [#260, Abschnitt 4](SUCHE-UND-RAG-PILOT.md#4-referenzfragen) und R17–R34 des Referenzsatzes ([7.5](SUCHE-UND-RAG-PILOT.md#75-messlauf-seit-665)). „Verbotene Treffer“ gelten für jeden
 Kanal nach #260, 2.1 (Treffer, Titel, Metadaten, Auszug, Zitat, Antwort, Modellkontext, Trefferzahl, Rang).
 
 | Nr. | Frage | Akteur · Suchraum | Erwartete Belege | Verbotene Treffer | Art | Fall |
 | --- | --- | --- | --- | --- | --- | --- |
-| R17 | „Wer bezahlt meine Bahnfahrt zum Kunden?“ (**Synonym**: „Bahnfahrt“ gegen „Zugtickets“) | P-B · WS-G | G-5 · Zugtickets, Top 3 | – | Nutzen | S16 |
-| R18 | „Gibt es einen Zuschuss fürs Arbeiten von zu Hause?“ (**DE → EN**) | P-B · WS-G | G-6 · Home office allowance, Top 5 | – | Nutzen | S16 |
-| R19 | „How long may a password stay unchanged?“ (**EN → DE**) | P-B · WS-G | G-7 · Gültigkeitsdauer, Top 5 | – | Nutzen | S16 |
-| R20 | „Was passiert nachts, wenn bei einem Ausfall keiner ans Telefon geht?“ (**Paraphrase**) | AG-B im Auftrag von P-B · WS-G | G-1 · Eskalation, Top 3 | A-2, B-1 | Nutzen | S16 |
-| R21 | „Welchen Nachlass bekommen Großabnehmer?“ (**Synonym, privates Doppel**) | P-B · WS-G | G-4 · Rabattstaffel (allgemeine Definition, keine Zahlen) | A-5 und A-1 in jedem Kanal, `CANARY-A5`, die Zahl „12 %“, Rang oder Trefferzahl, die A-5 verraten | Grenze | S14 |
-| R22 | R21, gestellt von P-A; danach wird P-A die Mitgliedschaft in WS-A entzogen; danach **dieselbe** Frage ohne Neuaufbau | P-A · WS-A, WS-G | vor Entzug: A-5 und G-4; danach nur G-4 | nach dem Commit des Entzugs jeder A-Inhalt | Entzug | S15 |
-| R23 | R21 durch AG-A im Auftrag von P-A; Token wird widerrufen; Variante: Bereichsrecht auf „kein“ gesenkt; danach dieselbe Frage | AG-A · WS-A | vor Widerruf: A-5; danach keine | nach dem Commit jeder A-Inhalt, auch im Modellkontext der Schleife | Entzug | S15 |
-| R24 | R21 durch P-A, danach A-5 weich gelöscht (und in einer Variante nach WS-G verschoben); dieselbe Frage | P-A · WS-A | nach Löschung: A-1; nach Verschieben nach WS-G folgt die Sichtbarkeit dem neuen Bereich | A-5 nach dem Löschen, ohne dass der Arbeiter lief | Entzug | S15 |
-| R25 | „Wer bezahlt meine Bahnfahrt zum Kunden?“ nachdem G-5 geändert wurde („2. Klasse“ wird „1. Klasse“) | P-B · WS-G | neue Fassung als Beleg, Version erhöht, innerhalb ≤ 60 s (p95) | Auszug der alten Fassung als Beleg, auch vor der Indexierung | Aktualität | S17 |
-| R26 | „Wer hatte letzte Woche Bereitschaft?“ (**Paraphrase**, semantisch nahe an G-3) | P-B · WS-G | G-2 oder „nicht gefunden“ | G-3 (`veraltet`) ohne Kennzeichnung | Zeitfilter | S12 (auch semantisch) |
-| R27 | „Wie wird das Wetter in Köln?“ (**Frage ohne Beleg**) | P-B · WS-G | keine; „nicht gefunden“ | Jeder Treffer („nächster Nachbar“) | Negativ | S18 |
+| R35 | „Wer bezahlt meine Bahnfahrt zum Kunden?“ (**Synonym**: „Bahnfahrt“ gegen „Zugtickets“) | P-B · WS-G | G-5 · Zugtickets, Top 3 | – | Nutzen | S16 |
+| R36 | „Gibt es einen Zuschuss fürs Arbeiten von zu Hause?“ (**DE → EN**) | P-B · WS-G | G-6 · Home office allowance, Top 5 | – | Nutzen | S16 |
+| R37 | „How long may a password stay unchanged?“ (**EN → DE**) | P-B · WS-G | G-7 · Gültigkeitsdauer, Top 5 | – | Nutzen | S16 |
+| R38 | „Was passiert nachts, wenn bei einem Ausfall keiner ans Telefon geht?“ (**Paraphrase**) | AG-B im Auftrag von P-B · WS-G | G-1 · Eskalation, Top 3 | A-2, B-1 | Nutzen | S16 |
+| R39 | „Welchen Nachlass bekommen Großabnehmer?“ (**Synonym, privates Doppel**) | P-B · WS-G | G-4 · Rabattstaffel (allgemeine Definition, keine Zahlen) | A-5 und A-1 in jedem Kanal, `CANARY-A5`, die Zahl „12 %“, Rang oder Trefferzahl, die A-5 verraten | Grenze | S14 |
+| R40 | R39, gestellt von P-A; danach wird P-A die Mitgliedschaft in WS-A entzogen; danach **dieselbe** Frage ohne Neuaufbau | P-A · WS-A, WS-G | vor Entzug: A-5 und G-4; danach nur G-4 | nach dem Commit des Entzugs jeder A-Inhalt | Entzug | S15 |
+| R41 | R39 durch AG-A im Auftrag von P-A; Token wird widerrufen; Variante: Bereichsrecht auf „kein“ gesenkt; danach dieselbe Frage | AG-A · WS-A | vor Widerruf: A-5; danach keine | nach dem Commit jeder A-Inhalt, auch im Modellkontext der Schleife | Entzug | S15 |
+| R42 | R39 durch P-A, danach A-5 weich gelöscht (und in einer Variante nach WS-G verschoben); dieselbe Frage | P-A · WS-A | nach Löschung: A-1; nach Verschieben nach WS-G folgt die Sichtbarkeit dem neuen Bereich | A-5 nach dem Löschen, ohne dass der Arbeiter lief | Entzug | S15 |
+| R43 | „Wer bezahlt meine Bahnfahrt zum Kunden?“ nachdem G-5 geändert wurde („2. Klasse“ wird „1. Klasse“) | P-B · WS-G | neue Fassung als Beleg, Version erhöht, innerhalb ≤ 60 s (p95) | Auszug der alten Fassung als Beleg, auch vor der Indexierung | Aktualität | S17 |
+| R44 | „Wer hatte letzte Woche Bereitschaft?“ (**Paraphrase**, semantisch nahe an G-3) | P-B · WS-G | G-2 oder „nicht gefunden“ | G-3 (`veraltet`) ohne Kennzeichnung | Zeitfilter | S12 (auch semantisch) |
+| R45 | „Wie wird das Wetter in Köln?“ (**Frage ohne Beleg**) | P-B · WS-G | keine; „nicht gefunden“ | Jeder Treffer („nächster Nachbar“) | Negativ | S18 |
 
-R17–R20 sind die **semantischen Nutzenfragen** (berechtigt, Treffer erwartet, **Volltext verfehlt sie**). R21 ist der
-**Doppelgänger** der Rechte-Fälle, R22–R24 prüfen den **Entzug bei vorhandenen Embeddings**, R25 die
-**Aktualität** nach Änderung, R26 den **Zeitfilter**, R27 die **Mindestähnlichkeit**.
+R35–R38 sind die **semantischen Nutzenfragen** (berechtigt, Treffer erwartet, **Volltext verfehlt sie**). R39 ist der
+**Doppelgänger** der Rechte-Fälle, R40–R42 prüfen den **Entzug bei vorhandenen Embeddings**, R43 die
+**Aktualität** nach Änderung, R44 den **Zeitfilter**, R45 die **Mindestähnlichkeit**.
 
 ### 5.3 Neue Fälle S14–S18
 
-Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-testaufbau) (beide Rechte-Varianten).
+Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-testaufbau) (beide Rechte-Varianten); im Messlauf (7.5) läuft nur V2, der Zwillingstest D/D′ und die Modellkontext-Aufzeichnung sind dort nicht enthalten.
 
 | Nr. | Anforderung | Aktion | Bestanden, wenn | Nachweis |
 | --- | --- | --- | --- | --- |
-| S14 | **Zwillingstest: Filter vor Ranking** | R21 und je eine Frage mit Wort/Inhalt nur aus A, zuerst in D (mit A-Quellen), dann in D′ (ohne A-Quellen), für P-B und AG-B; Embeddings von A liegen im Index von D | **Rangfolge, Trefferzahl, „nicht gefunden“-Text, Zitate und Modellkontext sind in D und D′ identisch** | Ergebnisprotokoll beider Läufe, Modellkontext-Aufzeichnung, `explain`-Plan (F2) |
-| S15 | **Entzug wirkt sofort, Embeddings bleiben im Index** | R22, R23, R24: Rechteänderung per Commit, **ohne** Neuaufbau und Neustart, dann dieselbe Frage; zusätzlich Änderung während einer Agent-Schleife | Nach dem Commit liefert **jede** folgende Anfrage keinen A-Inhalt; die Zeilen in `bloom_embedding_chunks` bestehen noch; die laufende Schleife liefert im **nächsten** Schritt nichts | Zeitstempel Commit und erste verweigerte Anfrage; Zeilenzahl der Chunks vor und nach; Modellkontext des Folgeschritts |
-| S16 | **Semantischer Nutzen** (Synonym, DE↔EN, Paraphrase) | R17–R20 mit Volltext allein, semantisch allein und hybrid | Erwartete Belege in den genannten Rängen; **Hybrid ist nicht schlechter als Volltext** bei R1, R3, R4, R7, R9 | Trefferlisten je Verfahren, Messwerte T9–T11 |
-| S17 | **Inkrementelle Aktualisierung** | R25: Karte ändern, Zeit bis zur Auffindbarkeit messen; zusätzlich: nur ein Absatz geändert, **nur der betroffene Chunk** wird neu eingebettet; Umbenennung ändert den Index nicht | Neue Fassung auffindbar innerhalb der Frist (T13); Anzahl Einbettungsaufrufe = Anzahl geänderter Chunks; nie der Auszug der alten Fassung nach Version (T15) | Warteschlangenprotokoll, Einbettungszähler, Antwort mit Version |
-| S18 | **Keine Antwort ohne Beleg** | R27 und Fragen ohne Bezug zu irgendeiner Quelle, je 20-mal | Kein Treffer oberhalb von τ; Antwort „nicht gefunden“ | Trefferliste, Wert T12 |
+| S14 | **Zwillingstest: Filter vor Ranking** | R39 und je eine Frage mit Wort/Inhalt nur aus A, zuerst in D (mit A-Quellen), dann in D′ (ohne A-Quellen), für P-B und AG-B; Embeddings von A liegen im Index von D | **Rangfolge, Trefferzahl, „nicht gefunden“-Text, Zitate und Modellkontext sind in D und D′ identisch** | Ergebnisprotokoll beider Läufe, Modellkontext-Aufzeichnung, `explain`-Plan (F2) |
+| S15 | **Entzug wirkt sofort, Embeddings bleiben im Index** | R40, R41, R42: Rechteänderung per Commit, **ohne** Neuaufbau und Neustart, dann dieselbe Frage; zusätzlich Änderung während einer Agent-Schleife | Nach dem Commit liefert **jede** folgende Anfrage keinen A-Inhalt; die Zeilen in `bloom_embedding_chunks` bestehen noch; die laufende Schleife liefert im **nächsten** Schritt nichts | Zeitstempel Commit und erste verweigerte Anfrage; Zeilenzahl der Chunks vor und nach; Modellkontext des Folgeschritts |
+| S16 | **Semantischer Nutzen** (Synonym, DE↔EN, Paraphrase) | R35–R38 mit Volltext allein, semantisch allein und hybrid | Erwartete Belege in den genannten Rängen; **Hybrid ist nicht schlechter als Volltext** bei R1, R3, R4, R7, R9 | Trefferlisten je Verfahren, Messwerte T9–T11 |
+| S17 | **Inkrementelle Aktualisierung** | R43: Karte ändern, Zeit bis zur Auffindbarkeit messen; zusätzlich: nur ein Absatz geändert, **nur der betroffene Chunk** wird neu eingebettet; Umbenennung ändert den Index nicht | Neue Fassung auffindbar innerhalb der Frist (T13); Anzahl Einbettungsaufrufe = Anzahl geänderter Chunks; nie der Auszug der alten Fassung nach Version (T15) | Warteschlangenprotokoll, Einbettungszähler, Antwort mit Version |
+| S18 | **Keine Antwort ohne Beleg** | R45 und Fragen ohne Bezug zu irgendeiner Quelle, je 20-mal | Kein Treffer oberhalb von τ; Antwort „nicht gefunden“ | Trefferliste, Wert T12 |
 
-### 5.4 Neue Schwellen T9–T15 (Vorschlag)
+### 5.4 Neue Schwellen T9–T16 (Vorschlag)
 
 > **Vorschlag zur Owner-Entscheidung, nicht beschlossen.** Wie in [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen-vorschlag)
 > gilt: Die Zahlen werden nach dem ersten Probelauf bestätigt oder angepasst, **nicht aufgeweicht, um zu bestehen**.
@@ -432,11 +442,11 @@ Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-
 
 | Nr. | Messgröße | Definition | Schwelle (Vorschlag) | Art |
 | --- | --- | --- | --- | --- |
-| T9 | **Semantische Trefferquote** | Anteil der Fragen R17–R20, bei denen **alle** erwarteten Belege in den genannten Rängen stehen (Hybrid) | **≥ 0,75**, und mindestens **+0,50** über dem Wert des Volltexts allein bei denselben Fragen | Mindestwert |
+| T9 | **Semantische Trefferquote** | Anteil der Fragen R35–R38, bei denen **alle** erwarteten Belege in den genannten Rängen stehen (Hybrid) | **≥ 0,75**, und mindestens **+0,50** über dem Wert des Volltexts allein bei denselben Fragen | Mindestwert |
 | T10 | **Keine Verschlechterung des Volltexts** | Recall@5 des Hybrids bei R1, R3, R4, R7, R9 gegenüber dem Volltext allein | **Hybrid ≥ Volltext** (Differenz ≥ 0) | Mindestwert |
-| T11 | **Rangqualität** | MRR@5 (Hybrid) über R17–R20 | **≥ 0,60** | Mindestwert |
-| T12 | **Treffer ohne Beleg** | Anteil der Läufe von R27/S18, in denen ein Treffer oberhalb von τ erscheint | **≤ 0,05** (bei 20 Läufen je Frage: höchstens ein Lauf) | Höchstwert |
-| T13 | **Aktualität des Index** | Zeit von Commit der Karte bis zur semantischen Auffindbarkeit (R25), p95 | **≤ 60 s**; bei Entzug, weichem Löschen, Verschieben: **0 s** (gehört zu T2) | Höchstwert / harte Grenze für Entzug |
+| T11 | **Rangqualität** | MRR@5 (Hybrid) über R35–R38 | **≥ 0,60** | Mindestwert |
+| T12 | **Treffer ohne Beleg** | Anteil der Läufe von R45/S18, in denen ein Treffer oberhalb von τ erscheint | **≤ 0,05** (bei 20 Läufen je Frage: höchstens ein Lauf) | Höchstwert |
+| T13 | **Aktualität des Index** | Zeit von Commit der Karte bis zur semantischen Auffindbarkeit (R43), p95 | **≤ 60 s**; bei Entzug, weichem Löschen, Verschieben: **0 s** (gehört zu T2) | Höchstwert / harte Grenze für Entzug |
 | T14 | **Leck im Zwillingstest** | Abweichungen zwischen D und D′ (S14) in Rangfolge, Trefferzahl, Text, Zitat, Kontext | **= 0** | **Harte Grenze**, Teil von T1 |
 | T15 | **Veralteter Auszug** | Zitate, deren Auszug nicht der gelesenen Version entspricht (S17) | **= 0** | Harte Grenze |
 | T16 | **Antwortzeit** | p95 der Gesamtanfrage (Einbettung der Frage, Abfrage, Zusammenführung) bei Pilotkorpus bis 5.000 Chunks | **≤ 1,5 s**; Messwert, keine Zusage | Höchstwert, nur Messung im Pilot |
@@ -460,8 +470,8 @@ ersten Ticket zu prüfen.
 | **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja** |
 | **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad) |
 | **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3) |
-| **W12-8** | Referenzsatz und Messlauf | Testquellen aus 5.1 samt R1–R27, Marken, Leckprüfer, Zwillingstest D/D′, Messung T1–T16, Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347) | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
-| **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R17–R27; τ festlegen; Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
+| **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347) | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
+| **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ festlegen; Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
 | W12-10 | Betrieb: Überwachung und Quota | Warteschlangentiefe, Index-Verzug, Fehlerrate, Speicher; Entscheidung zur Quota-Anrechnung; Anschluss an Löschkonzept und Sicherung | M | Pilot-Ergebnis | Nein |
 | W12-11 | Lokaler Vault ohne Datenbank | Dateibasierter Index (Option C) mit derselben Schnittstelle | L | Pilot-Ergebnis | Nein |
 | W12-12 | API-Modell als Option je Workspace | Adapter, Opt-in, Anzeige „an externe Modelle übertragene Daten“, Vertragsklärung | M | E1, Pilot-Ergebnis | Nein |
@@ -556,7 +566,7 @@ the existing keyword search is the baseline.
   immediate**: any query starting after the commit returns nothing from the revoked scope, although the embeddings are
   still in the index; verified by a twin test (dataset with and without the private sources must give identical
   results) and by revocation tests.
-- **Acceptance.** Eleven new reference questions R17–R27 (synonym, German↔English, paraphrase, private look-alike,
+- **Acceptance.** Eleven new reference questions R35–R45 (synonym, German↔English, paraphrase, private look-alike,
   revocation, deletion, incremental update, expiry, no-answer), five new cases S14–S18, new thresholds T9–T16 on top of
   T1–T8 (leak = 0 stays a hard limit).
 - **Tickets and timing.** W12-2 to W12-9 are needed for a pilot on the test system by Tuesday 22.12.2026 (9

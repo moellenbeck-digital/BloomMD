@@ -923,7 +923,8 @@ describe("search with frontmatter, filters and expiry", () => {
   test("hits of a map without these fields stay as before", async () => {
     const { service } = await learnings();
     const { hits } = await service.search("erwähnt", { now: NOW });
-    expect(hits).toEqual([{ path: "Learnings/Ohne-Felder.md", kind: "node", nodeId: expect.any(String), title: "Notiz", snippet: "Notiz Lockfile erwähnt." }]);
+    // The only addition is the citation (#667); status, expiry and age are not invented for a map that has none.
+    expect(hits).toEqual([{ path: "Learnings/Ohne-Felder.md", kind: "node", nodeId: expect.any(String), title: "Notiz", snippet: "Notiz Lockfile erwähnt.", citation: expect.objectContaining({ source: "Learnings/Ohne-Felder.md", excerpt: "Lockfile erwähnt." }) }]);
     expect(hits[0]).not.toHaveProperty("status");
     expect(hits[0]).not.toHaveProperty("expired");
     expect(hits[0]).not.toHaveProperty("ageDays");
@@ -1337,8 +1338,8 @@ describe("bloommd_get_node, bloommd_backlinks and changes since", () => {
     await Promise.allSettled([...pending]);
     await Bun.sleep(5);
     const names = (JSON.parse(out[0]!).result.tools as Array<{ name: string }>).map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["bloommd_get_node", "bloommd_backlinks", "bloommd_workspace_index", "bloommd_ingest"]));
-    expect(names).toHaveLength(19);
+    expect(names).toEqual(expect.arrayContaining(["bloommd_get_node", "bloommd_backlinks", "bloommd_workspace_index", "bloommd_ingest", "bloommd_gate_start", "bloommd_gate_finish"]));
+    expect(names).toHaveLength(21);
   });
 
   test("get_node returns the node with parent, child ids, relations and the map version; an unknown id is refused", async () => {

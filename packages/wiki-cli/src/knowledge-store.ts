@@ -52,6 +52,8 @@ export interface KnowledgeStore {
   write(path: string, markdown: string, expectedVersion: string | null, meta?: KnowledgeWriteMeta): Promise<KnowledgeWriteResult>;
   /** A free path for a new map of `title` in `area`. */
   freePath(area: string, title: string): Promise<string>;
+  /** Deletes a map (vault only); without it, undoing a created map is refused. */
+  remove?(path: string): Promise<void>;
   /** Where requests (and, for a vault, config, log, history and proposals) live on this machine. */
   readonly stateDir: string;
   /**

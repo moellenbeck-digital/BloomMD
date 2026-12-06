@@ -929,6 +929,47 @@ export function isKnowledgeRetired(lifecycle: KnowledgeLifecycle): boolean {
   return lifecycle.expired === true || (lifecycle.status !== undefined && RETIRED_STATUSES.has(lifecycle.status.toLowerCase()));
 }
 
+/**
+ * The day Z2 (validity of a card, docs/SUCHE-UND-RAG-PILOT.md 2.3) compares with, as `YYYY-MM-DD`.
+ * Every search takes it from the `now` of its read boundary (#666), so rights and validity are
+ * judged at one and the same moment and no search reads the clock a second time.
+ */
+export function knowledgeValidityDay(now: Date): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * What marks a card as Z2 (expired or `veraltet`/`ersetzt`/`verworfen`): the fields a search hit and
+ * its citation carry. Named as `bloommd_search` names them; only the fields the card has are set.
+ */
+export interface KnowledgeStaleMark {
+  status?: string;
+  /** As written in the card. */
+  stale_after?: string;
+  /** Effective review date: `review_by`, else `stale_after`. */
+  review_by?: string;
+  expired?: boolean;
+  replaced_by?: string;
+}
+
+/**
+ * The Z2 mark of a card as of `now`, or null when the card is valid. A file without frontmatter is
+ * valid. This is the one place that decides it: the same functions as `KnowledgeService.search`
+ * (`readKnowledgeFrontmatter`, `knowledgeLifecycle`, `isKnowledgeRetired`), no second rule.
+ */
+export function knowledgeStaleMark(markdown: string, now: Date): KnowledgeStaleMark | null {
+  const frontmatter = readKnowledgeFrontmatter(markdown);
+  const lifecycle = knowledgeLifecycle(frontmatter, knowledgeValidityDay(now));
+  if (!isKnowledgeRetired(lifecycle)) return null;
+  return {
+    ...(lifecycle.status ? { status: lifecycle.status } : {}),
+    ...(lifecycle.stale_after ? { stale_after: lifecycle.stale_after } : {}),
+    ...(lifecycle.review_by ? { review_by: lifecycle.review_by } : {}),
+    ...(lifecycle.expired !== undefined ? { expired: lifecycle.expired } : {}),
+    ...(frontmatter.replaced_by ? { replaced_by: frontmatter.replaced_by } : {}),
+  };
+}
+
 /** The review date a map means: `review_by`, else `stale_after` (the old name; `review_by` wins when both are there). Date part only. */
 export function effectiveReviewBy(frontmatter: Pick<KnowledgeFrontmatter, "review_by" | "stale_after">): string | undefined {
   const written = frontmatter.review_by ?? frontmatter.stale_after;
@@ -966,6 +1007,17 @@ export interface KnowledgeOwnershipCheck {
   reviewByValue?: string;
   /** Both `review_by` and `stale_after` are written and differ. */
   conflict?: { review_by: string; stale_after: string };
+}
+
+/**
+ * Checks `source` (the evidence of a knowledge map) as written in its frontmatter: one non-empty text is
+ * `ok`, no `source` is `missing`, anything else (empty, a list, a number) is `invalid`. Does not decide
+ * whether the map is a knowledge map (`isKnowledgeMap`).
+ */
+export function checkKnowledgeSource(markdown: string): KnowledgeFieldState {
+  const source = frontmatterData(markdown).source;
+  if (!isPresent(source)) return "missing";
+  return typeof source === "string" && source.trim() !== "" ? "ok" : "invalid";
 }
 
 /**

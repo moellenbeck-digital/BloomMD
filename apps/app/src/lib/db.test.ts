@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { __setMarketSqlForTest, acceptBetaInvite, addFeedbackAttachments, addWorkspaceAgent, authenticateWorkspaceAgent, changeWorkspaceMemberRole, createBetaInvite, createFeedbackRecord, createTeamWorkspace, finishAgentTokenProposal, getAgentTokenRights, hasActiveBetaInvite, inviteWorkspaceMember, listAgentTokensForWorkspace, listCloudRevisions, migrateMarketSchema, normalizeWorkspaceName, readCloudRevisionMarkdown, recordAgentTokenChange, renameWorkspace, resolveAccessToken, revokeAccessToken, revokeWorkspaceAgent, setAgentTokenRights } from "./db";
+import { __setMarketSqlForTest, acceptBetaInvite, addFeedbackAttachments, addWorkspaceAgent, authenticateWorkspaceAgent, changeWorkspaceMemberRole, createBetaInvite, createFeedbackRecord, createTeamWorkspace, finishAgentTokenProposal, findAgentGateStart, getAgentTokenRights, hasActiveBetaInvite, inviteWorkspaceMember, listAgentTokensForWorkspace, listCloudRevisions, migrateMarketSchema, normalizeWorkspaceName, readCloudRevisionMarkdown, listAgentGateChanges, recordAgentGateEvent, recordAgentTokenChange, renameWorkspace, resolveAccessToken, revokeAccessToken, revokeWorkspaceAgent, setAgentTokenRights } from "./db";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SqlClient } from "./sql-client";
@@ -413,6 +413,90 @@ describe("agent token rights, proposals and log", () => {
     expect(statements.some(({ statement }) => statement.startsWith("update bloom_agent_token_changes set before_markdown = null"))).toBe(false);
   });
 
+  test("a start note of `agent gate start` is logged with task, access and maps, a refusal as gate_denied (#599)", async () => {
+    const statements = rightsSql();
+    const maps = [{ path: "Learnings › dev-team – Neu.md", version: "7" }];
+    const note = await recordAgentGateEvent({ tokenId, workspaceId, agentName: "OpenClaw", event: "gate_start", area: "Learnings/dev-team", task: "T1", details: { access: "read", maps } });
+    expect(note.id).toBe("66666666-6666-4666-8666-666666666666");
+    expect(Number.isNaN(Date.parse(note.createdAt))).toBe(false);
+    await recordAgentGateEvent({ tokenId, workspaceId, agentName: "OpenClaw", event: "gate_denied", area: "Privat", task: "T1", details: { access: "kein" } });
+    const inserts = statements.filter(({ statement }) => statement.startsWith("insert into bloom_agent_token_changes"));
+    expect(inserts).toHaveLength(2);
+    expect(inserts[0]!.statement).toContain("details");
+    expect(inserts[0]!.params).toEqual(expect.arrayContaining([tokenId, "OpenClaw", "gate_start", "agent", "agent gate start", "Learnings/dev-team", "T1"]));
+    expect(inserts[0]!.params).toContainEqual({ task: "T1", access: "read", maps });
+    expect(inserts[1]!.params).toEqual(expect.arrayContaining(["gate_denied", "Privat"]));
+    // No old state to keep, so nothing is pruned for undo.
+    expect(statements.some(({ statement }) => statement.startsWith("update bloom_agent_token_changes set before_markdown = null"))).toBe(false);
+  });
+
+  test("a finish note of `agent gate finish` is logged with its summary and details, under the tool agent gate finish (#600)", async () => {
+    const statements = rightsSql();
+    const details = { startId: "s1", ok: false, maps: [], findings: [{ code: "kein_wissen" }], nothingNew: null };
+    await recordAgentGateEvent({ tokenId, workspaceId, agentName: "OpenClaw", event: "gate_finish", area: "Learnings", task: "T1", summary: "T1: rot (kein_wissen), 0 Map(s) geprüft", details });
+    const insert = statements.find(({ statement }) => statement.startsWith("insert into bloom_agent_token_changes"))!;
+    expect(insert.params).toEqual(expect.arrayContaining(["gate_finish", "agent", "agent gate finish", "Learnings", "T1: rot (kein_wissen), 0 Map(s) geprüft"]));
+    expect(insert.params).toContainEqual({ task: "T1", ...details });
+  });
+
+  test("the maps a token wrote or proposed since its start note are read oldest first, undone writes left out, proposals with their document (#600)", async () => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
+    const calls: Array<{ statement: string; params: unknown[] }> = [];
+    const sql = ((parts: TemplateStringsArray, ...params: unknown[]) => {
+      const statement = parts.join("?").replace(/\s+/g, " ").trim();
+      calls.push({ statement, params });
+      if (statement.includes("from bloom_agent_token_changes c")) {
+        return Promise.resolve([
+          { event: "written", filename: "Learnings – A.md", area: "Learnings", proposal_id: null, created_at: "2026-12-05T11:05:00.000Z", proposed_markdown: null },
+          { event: "proposed", filename: "Learnings – B.md", area: "Learnings", proposal_id: "p1", created_at: new Date("2026-12-05T11:06:00.000Z"), proposed_markdown: "# B" },
+        ]);
+      }
+      return Promise.resolve([]);
+    }) as unknown as SqlClient;
+    __setMarketSqlForTest(sql);
+    expect(await listAgentGateChanges({ workspaceId, tokenId, since: "2026-12-05T11:00:00.000Z" })).toEqual([
+      { event: "written", filename: "Learnings – A.md", area: "Learnings", proposalId: null, proposedMarkdown: null, createdAt: "2026-12-05T11:05:00.000Z" },
+      { event: "proposed", filename: "Learnings – B.md", area: "Learnings", proposalId: "p1", proposedMarkdown: "# B", createdAt: "2026-12-05T11:06:00.000Z" },
+    ]);
+    const query = calls.find(({ statement }) => statement.includes("from bloom_agent_token_changes c"))!;
+    expect(query.statement).toContain("event in ('written', 'proposed')");
+    expect(query.statement).toContain("undone_at is null");
+    expect(query.statement).toContain("order by c.created_at, c.id");
+    expect(query.params).toEqual(expect.arrayContaining([workspaceId, tokenId, "2026-12-05T11:00:00.000Z"]));
+    // Nothing is looked up for an invalid token or workspace id.
+    calls.length = 0;
+    expect(await listAgentGateChanges({ workspaceId: "kaputt", tokenId, since: "2026-12-05T11:00:00.000Z" })).toEqual([]);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("the lookup for gate finish asks for the newest start note of this token and task, and nothing else (#599)", async () => {
+    const statements = rightsSql();
+    expect(await findAgentGateStart({ workspaceId, tokenId, task: "T1" })).toBeNull();
+    const lookup = statements.find(({ statement }) => statement.includes("from bloom_agent_token_changes") && statement.includes("details->>'task'"))!;
+    expect(lookup.statement).toContain("event = 'gate_start'");
+    expect(lookup.statement).toContain("order by created_at desc");
+    expect(lookup.statement).toContain("limit 1");
+    expect(lookup.params).toEqual([workspaceId, tokenId, "T1"]);
+    // Without token, workspace or task there is nothing to ask.
+    const before = statements.length;
+    expect(await findAgentGateStart({ workspaceId, tokenId, task: "  " })).toBeNull();
+    expect(await findAgentGateStart({ workspaceId: "kein-uuid", tokenId, task: "T1" })).toBeNull();
+    expect(statements).toHaveLength(before);
+  });
+
+  test("the lookup returns the stored note with its details", async () => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
+    const details = { task: "T1", access: "read", maps: [{ path: "a.md", version: "1" }] };
+    const sql = ((parts: TemplateStringsArray) => {
+      const statement = parts.join("?").replace(/\s+/g, " ").trim();
+      if (statement.includes("details->>'task'")) return Promise.resolve([{ id: "s1", access_token_id: tokenId, agent_name: "OpenClaw", event: "gate_start", origin: "agent", tool: "agent gate start", filename: null, area: "Learnings", proposal_id: null, summary: "T1", reason: null, source: null, reviewer_name: null, after_version: null, undone_at: null, created_at: "2026-12-05T11:00:00.000Z", details, undoable: false }]);
+      return Promise.resolve([]);
+    }) as unknown as SqlClient;
+    (sql as unknown as { json: unknown }).json = (value: unknown) => value;
+    __setMarketSqlForTest(sql);
+    expect(await findAgentGateStart({ workspaceId, tokenId, task: "T1" })).toMatchObject({ id: "s1", tokenId, agentName: "OpenClaw", event: "gate_start", area: "Learnings", undoable: false, details });
+  });
+
   test("a revoked access token is refused on the next call: the lookup checks revocation itself", async () => {
     process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
     let revoked = false;
@@ -453,6 +537,36 @@ describe("agent token rights, proposals and log", () => {
     expect(expected.length).toBe(7);
     // A semicolon inside an SQL comment once broke the inline copy; every statement must match exactly.
     for (const statement of expected) expect(statements).toContain(statement);
+  });
+
+  test("the schema db:migrate applies widens the event check (gate_finish) and adds details like db/020_agent_gate_finish.sql (#599, #600)", async () => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
+    const normalize = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
+    const file = readFileSync(join(import.meta.dir, "../../db/020_agent_gate_finish.sql"), "utf8");
+    expect(readFileSync(join(import.meta.dir, "../../db/019_agent_gate_start.sql"), "utf8")).toContain("add column if not exists details jsonb");
+    const expected = file.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").split(";").map(normalize).filter(Boolean);
+    expect(expected).toHaveLength(3);
+    const statements: string[] = [];
+    // A table created by 009 still carries the old check: the lookup finds it, so it is replaced.
+    const sql = ((parts: TemplateStringsArray) => {
+      const statement = normalize(parts.join("?"));
+      statements.push(statement);
+      return Promise.resolve(statement.includes("from pg_constraint") && statement.includes("bloom_agent_token_changes_event_check") ? [{ conname: "bloom_agent_token_changes_event_check" }] : []);
+    }) as unknown as SqlClient;
+    __setMarketSqlForTest(sql);
+    await migrateMarketSchema();
+    expect(statements).toContain(expected[0]!);
+    expect(statements).toContain("alter table bloom_agent_token_changes drop constraint bloom_agent_token_changes_event_check");
+    expect(statements).toContain(expected[2]!);
+    // With the new check in place nothing is dropped again (no lock on every start).
+    statements.length = 0;
+    const current = ((parts: TemplateStringsArray) => {
+      statements.push(normalize(parts.join("?")));
+      return Promise.resolve([]);
+    }) as unknown as SqlClient;
+    __setMarketSqlForTest(current);
+    await migrateMarketSchema();
+    expect(statements.some((statement) => statement.startsWith("alter table bloom_agent_token_changes drop constraint"))).toBe(false);
   });
 
   test("the migration file and the schema db:migrate applies create the same mail budget table (#169)", async () => {

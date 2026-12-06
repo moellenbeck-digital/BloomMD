@@ -44,6 +44,10 @@
       "import": "./src/account-quota.ts",
       "types": "./src/account-quota.ts"
     },
+    "./agent-gate-finish": {
+      "import": "./src/agent-gate-finish.ts",
+      "types": "./src/agent-gate-finish.ts"
+    },
     "./agent-ledger": {
       "import": "./src/agent-ledger.ts",
       "types": "./src/agent-ledger.ts"
@@ -143,6 +147,14 @@
     "./workspace-index": {
       "import": "./src/workspace-index.ts",
       "types": "./src/workspace-index.ts"
+    },
+    "./citation": {
+      "import": "./src/citation.ts",
+      "types": "./src/citation.ts"
+    },
+    "./read-boundary": {
+      "import": "./src/read-boundary.ts",
+      "types": "./src/read-boundary.ts"
     },
     "./workspace-search": {
       "import": "./src/workspace-search.ts",

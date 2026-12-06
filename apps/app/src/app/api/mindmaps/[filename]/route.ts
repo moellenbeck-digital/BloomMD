@@ -6,7 +6,7 @@ import { NextResponse } from "next/server";
 import { getApiRequestIdentity } from "../../../../lib/auth";
 import { auditAgentWrite } from "../../../../lib/agent-audit";
 import { agentProposalResponse, logAgentChange } from "../../../../lib/agent-access";
-import { agentGate, agentReadOnlyResponse, agentWriteRequiredResponse, readAgentMeta, type AgentChangeMeta } from "../../../../lib/agent-gate";
+import { agentGate, agentNoAccessResponse, agentReadOnlyResponse, agentWriteRequiredResponse, readAgentMeta, type AgentChangeMeta } from "../../../../lib/agent-gate";
 import { getMindmapStorage } from "../../../../lib/mindmap-storage";
 import { assertSameOriginForIdentity, readJsonBody, readTextBody, RequestSecurityError } from "../../../../lib/request-security";
 import { isQuotaMutationError, quotaExceededResponse } from "../../../../lib/account-quota";
@@ -89,6 +89,8 @@ export async function PUT(request: Request, { params }: RouteParams) {
       // Agent tokens save only within their rights; the stored file name decides the area.
       const gate = await agentGate(identity, current.storage.workspaceId, current.filePath);
       const meta = readAgentMeta(agentMeta);
+      // The read limit hides such a map before this point; if it ever fails, `kein` must not fall through to a write.
+      if (gate?.access === "kein") throw new Error("Document not found.");
       if (gate?.access === "read") return agentReadOnlyResponse(gate);
       if (gate?.access === "propose") {
         return agentProposalResponse(gate, { markdown, baseVersion: overwrite ? current.storage.version : expectedVersion ?? current.storage.version, defaultSummary: "Map replaced", meta, defaultTool: "api:update" });
@@ -184,6 +186,9 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       // A "/" in the new name is an area ("Team/ops/x.md" becomes "Team › ops – x.md"); the rights check sees the converted name (#446).
       const cloudName = sanitizeMarkdownFilename(cloudFilenameFromPath(newFilename));
       const targetGate = gate ? await agentGate(identity, current.storage.workspaceId, cloudName) : null;
+      if (gate?.access === "kein") throw new Error("Document not found.");
+      // Moving a map into an area with `kein` is refused without naming the area (#598).
+      if (targetGate?.access === "kein") return agentNoAccessResponse(targetGate);
       const blocked = [gate, targetGate].find((entry) => entry && entry.access !== "write");
       if (blocked) return agentWriteRequiredResponse(blocked, "renaming a map");
       try {
@@ -245,6 +250,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
         return NextResponse.json({ error: "Cloud document sync requires an authenticated user.", code: "SYNC_MUTATION_UNAVAILABLE" }, { status: 503 });
       }
       const gate = await agentGate(identity, current.storage.workspaceId, current.filePath);
+      if (gate?.access === "kein") throw new Error("Document not found.");
       if (gate && gate.access !== "write") return agentWriteRequiredResponse(gate, "deleting a map");
       const meta = gate ? await readOptionalAgentMeta(request) : {};
       try {

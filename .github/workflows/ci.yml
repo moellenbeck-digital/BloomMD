@@ -265,7 +265,9 @@ jobs:
           echo "::notice title=bun --version in images::plugin-build=$(docker run --rm --entrypoint bun bloommd-openclaw-plugin-build:ci --version) app-deps=$(docker run --rm --entrypoint bun bloommd-app-deps:ci --version) runner=$(bun --version)"
 
   full-e2e:
-    runs-on: ubuntu-latest
+    # Pinned: playwright install-deps asks for fonts-freefont-ttf, which has no candidate on ubuntu-26.04 (the
+    # current ubuntu-latest). Move to ubuntu-latest again once the Playwright version in bun.lock supports it.
+    runs-on: ubuntu-24.04
     # Full E2E is an independent final gate. Running it beside verify keeps main's wall time
     # bounded by the slower gate.
     needs: changes
@@ -275,13 +277,30 @@ jobs:
         (github.event_name == 'pull_request' && needs.changes.outputs.critical == 'true') ||
         (github.event_name == 'workflow_dispatch' && inputs.run_full_e2e == true)
       )
-    timeout-minutes: 30
+    # 30 -> 40: the agent-gate cloud run (#600) adds a dev-server start and a migrated database.
+    timeout-minutes: 40
     env:
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
       BLOOMMD_REQUIRE_AUTH: "1"
       NEXT_PUBLIC_SITE_URL: http://localhost:3211
       # CI sends no Plausible server signal; the plausible spec toggles this itself.
       BLOOMMD_PLAUSIBLE_DISABLED: "true"
+    services:
+      # Throwaway database for the agent-gate cloud E2E (#599 K6, #600 K8); same image as the verify job. The
+      # credentials exist only for the lifetime of this job and are not secrets.
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: bloommd
+          POSTGRES_PASSWORD: bloommd-ci-only
+          POSTGRES_DB: bloommd_agent_gate
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bloommd -d bloommd_agent_gate"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -465,6 +484,42 @@ jobs:
       - name: Run Wiki end-to-end tests
         working-directory: apps/app
         run: bun run test:e2e:wiki
+      # Cloud mode of `agent gate start` / `agent gate finish` (#599 K6, #600 K8): real auth, a real agent token,
+      # the migrated database above (migrations 019 and 020) and the sync server of that database. The Playwright
+      # config (playwright.agent-gate-t599.config.ts) starts the app itself and refuses an already running one.
+      - name: Migrate agent-gate database
+        env:
+          DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
+        run: bun run --cwd apps/app db:migrate
+      - name: Start sync server for agent-gate end-to-end tests
+        env:
+          DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
+          SYNC_PORT: "4599"
+          SYNC_ALLOWED_ORIGINS: http://localhost:3599
+          BLOOMMD_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
+          BLOOMMD_DIR: ${{ runner.temp }}/agent-gate-sync
+        run: |
+          set -euo pipefail
+          mkdir -p "$BLOOMMD_DIR"
+          nohup bun run --cwd packages/sync start > "$RUNNER_TEMP/agent-gate-sync.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:4599/health > /dev/null; then echo "sync server is up"; exit 0; fi
+            sleep 1
+          done
+          echo "::error title=agent-gate sync server::did not become healthy"; cat "$RUNNER_TEMP/agent-gate-sync.log"
+          exit 1
+      - name: Run agent gate cloud end-to-end tests
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_AGENT_GATE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
+          PLAYWRIGHT_AGENT_GATE_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
+        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
+        run: |
+          bun run test:e2e:agent-gate || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
 
   release-artifacts:
     runs-on: ubuntu-latest

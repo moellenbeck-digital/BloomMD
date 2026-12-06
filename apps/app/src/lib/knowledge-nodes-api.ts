@@ -48,6 +48,7 @@ export async function applyNodeOperations(request: Request, filename: string, re
       // Agent tokens change nodes only within their rights; the stored file name decides the area.
       const gate = await agentGate(identity, current.storage.workspaceId, current.filePath);
       const meta = readAgentMeta(body.agentMeta);
+      if (gate?.access === "kein") throw new Error("Document not found.");
       if (gate?.access === "read") return agentReadOnlyResponse(gate);
       if (gate?.access === "propose") {
         const change = applyKnowledgeNodes(serializeToMarkdown(current), nodes);

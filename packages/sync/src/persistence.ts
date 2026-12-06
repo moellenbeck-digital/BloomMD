@@ -7,14 +7,14 @@ import {
   type MindMapDocument,
 } from "@bloommd/core";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, quotaBytes } from "@bloommd/core/account-quota";
-import { AGENT_ACCESS, accessFor, cloudAreaOf, type AgentAccess, type AgentAccessConfig } from "@bloommd/core/agent-ledger";
+import { accessFor, CLOUD_ACCESS, cloudAreaOf, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
 import type { PersistenceOperation, RoomDescriptor, SyncServerConfig } from "./types";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** An unknown stored right never grants more than a proposal (the same rule as the web app). */
-function agentAccessOrPropose(value: unknown): AgentAccess {
-  return AGENT_ACCESS.includes(value as AgentAccess) ? (value as AgentAccess) : "propose";
+/** An unknown stored right never grants more than a proposal (the same rule as the web app); `kein` stays `kein` (#598). */
+function agentAccessOrPropose(value: unknown): CloudAccess {
+  return CLOUD_ACCESS.includes(value as CloudAccess) ? (value as CloudAccess) : "propose";
 }
 
 export class SyncDocumentVersionConflictError extends Error {
@@ -195,20 +195,25 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
       const row = rows[0] as { role?: string; filename?: string; token_id?: string | null; agent_name?: string | null; scope?: string | null } | undefined;
       if (!row?.role) throw new Error("Cloud document not found or access denied.");
       if (tokenId !== null && !row.token_id) throw new Error("Access token revoked, expired or not valid for this workspace.");
-      if (row.role === "viewer" || row.scope === "read") return "read";
+      let agentAccess: CloudAccess | null = null;
       if (tokenId !== null && row.agent_name) {
         // The map's current file name decides the area (it can have been renamed since the ticket).
         const [defaults, areas] = await Promise.all([
           sql`select default_access from bloom_agent_token_rights where access_token_id = ${tokenId} and workspace_id = ${descriptor.workspaceId}`,
           sql`select area, access from bloom_agent_token_area_rights where access_token_id = ${tokenId} and workspace_id = ${descriptor.workspaceId}`,
         ]);
-        const rights: AgentAccessConfig = {
+        const rights: CloudAccessConfig = {
           access: agentAccessOrPropose((defaults[0] as { default_access?: string } | undefined)?.default_access),
           areas: Object.fromEntries((areas as unknown as Array<{ area: string; access: string }>).map((entry) => [entry.area, agentAccessOrPropose(entry.access)])),
         };
-        // A live session would bypass proposals and the change log: an agent edits live only where it may write.
-        if (accessFor(rights, cloudAreaOf(row.filename ?? "")) !== "write") return "read";
+        agentAccess = accessFor(rights, cloudAreaOf(row.filename ?? ""));
+        // `kein`: no live session at all, the answer is the one for a map that does not exist (#598). It comes
+        // before any read-only shortcut, so a token limited to reading cannot see such a map either.
+        if (agentAccess === "kein") throw new Error("Cloud document not found or access denied.");
       }
+      if (row.role === "viewer" || row.scope === "read") return "read";
+      // A live session would bypass proposals and the change log: an agent edits live only where it may write.
+      if (agentAccess !== null && agentAccess !== "write") return "read";
       return "write";
     },
     async load(descriptor) {

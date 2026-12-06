@@ -9,7 +9,7 @@ stehen in [LEARNINGS.md](LEARNINGS.md).
 
 ```text
 Agenten (architect, coder, tester)
-   │  MCP über stdio: bloommd-wiki agent mcp --vault /data/learnings --name <rolle>
+   │  MCP über stdio: bloommd-wiki agent mcp --vault /data/learnings --name <rolle>  (Schlüssel: BLOOMMD_AGENT_KEY)
    ▼
 /data/learnings            Vault auf eigenem Volume im Dev-Team-Pod (Maps als Markdown-Dateien)
    │  täglich: bloommd-wiki export /data/learnings /data/learnings-export --overwrite
@@ -45,35 +45,101 @@ Nach einem Update des Werkzeugs gleich neu bauen und ersetzen (Version in `packa
 
 ## Rechte
 
-Im Vault gibt es **eine** Rechtedatei (`/data/learnings/.bloommd/agent.json`). Sie gilt für alle Agenten gleich:
+Im Vault hat **jeder Agent seinen eigenen Schlüssel und seine eigenen Rechte** (Ticket #597, Grundlage #262). Die
+Rechte gelten je Bereich, auch je Unterbereich (`Learnings/team-a`); der längste passende Bereich gewinnt. Es gibt
+vier Zustände:
+
+| Zustand | Bedeutung |
+| --- | --- |
+| `kein` | Kein Zugriff: kein Lesen, kein Auflisten, kein Suchtreffer, kein Titel, keine Metadaten aus dem Bereich. Gilt für alle Werkzeuge (`bloommd_overview`, `_search`, `_get_map`, `_get_node`, `_tasks`, `_decisions`, `_stale`, `_backlinks`, `_workspace_index`, `_requests`, `_changes` und alle schreibenden). Ein Lesezugriff antwortet wie auf eine Map, die es nicht gibt (`Map "…" not found.`). |
+| `read` | Lesen, Suchen, Auflisten. |
+| `propose` | Wie `read`; Änderungen landen als Vorschlag, den ein Mensch freigibt (`agent proposals`, `agent approve`, `agent reject`), nie der Agent selbst. |
+| `write` | Wie `propose`; Änderungen werden direkt geschrieben (Undo über `agent undo`). |
+
+`kein` gilt im Vault und, seit #598, auch in der Cloud (Server-Lesegrenze für Agent-Tokens; `agent setup --cloud … --access kein` oder die Oberfläche der Agentenrechte). Ohne Eintrag bleibt der Rückfall in der Cloud `propose`.
+
+### Einrichtung je Agent
 
 ```bash
-bloommd-wiki agent setup /data/learnings --access read --area Learnings=write
-bloommd-wiki agent rights /data/learnings
+V=/data/learnings
+# Agent A: im Bereich team-a schreiben, überall sonst lesen
+bloommd-wiki agent setup $V --agent coder --access read --area Learnings/team-a=write
+# Agent B: team-a ist unsichtbar, im gemeinsamen Bereich nur Vorschläge
+bloommd-wiki agent setup $V --agent tester --access read --area Learnings/team-a=kein --area Learnings/shared=propose
+bloommd-wiki agent rights $V --agent coder      # nur die Rechte dieses Agenten
+bloommd-wiki agent rights $V                    # alle Agenten und die Rechte ohne Schlüssel
 ```
 
-- Alle Rollen dürfen in `Learnings/**` direkt schreiben und sonst nur lesen.
-- Ohne Einstellung dürfen Agenten nur Vorschläge machen (`propose`); die Freigabe geben Menschen
-  (`agent proposals`, `agent approve`, `agent reject`), nie der Agent selbst.
+- Das **erste** `setup` für einen Namen legt einen eigenen Schlüssel an (`bmk_…`) und gibt ihn **einmal** aus
+  (`"schluessel"`). Gespeichert wird nur sein Hash in `.bloommd/agents.json`; der Schlüssel lässt sich nicht
+  nachlesen. Verloren oder offengelegt: `setup … --agent <name> --access … --neuer-schluessel` stellt einen neuen aus,
+  der alte ist sofort ungültig.
+- Ein **erneutes** `setup` für denselben Agenten ändert nur dessen Rechte (der Schlüssel bleibt). Ein `setup` für
+  einen anderen Agenten überschreibt nichts. Namen gelten ohne Beachtung der Groß- und Kleinschreibung.
+- `--access` ist das **Grundrecht** des Agenten, `--area <Bereich>=<recht>` eine Regel je Bereich oder Unterbereich.
+- Der Agent bekommt den Schlüssel in der Umgebung, nie als Argument. Der MCP-Eintrag je Agent setzt ihn, zum Beispiel
+  in OpenClaw `"env":{"BLOOMMD_AGENT_KEY":"bmk_…"}` neben `command` und `args`. **`--name` ist nur noch das Etikett
+  eines Aufrufs ohne Schlüssel**; den Agenten erkennt `agent mcp --vault` am Schlüssel. Dasselbe gilt für die
+  Einzelbefehle (`agent search --vault …` usw.): der Schlüssel kommt aus `BLOOMMD_AGENT_KEY`.
+- Der Schlüssel schützt nicht vor einem Prozess, der selbst die Dateien im Vault lesen oder `agent setup` aufrufen
+  kann; dafür sind Betriebssystem- und Container-Rechte zuständig (nicht Teil von #597).
 
-**Einschränkung:** Die Rechte lassen sich im Vault **nicht je Agent** setzen. `--agent` von `agent setup` und
-`agent rights` wirkt nur bei `--cloud`; `--name` am MCP-Server ist im Vault nur ein Etikett im Protokoll. Ein
-zweites `setup` überschreibt das erste. Die Trennung nach Rolle ist eine Konvention, keine Sperre:
+### Rückfall (Vorschlag zur Bestätigung durch den Owner)
 
-- Jede Rolle legt ihre Learnings unter `Learnings/<rolle>/` ab (`Learnings/architect`, `Learnings/coder`,
-  `Learnings/tester`).
-- Das Protokoll nennt den Agenten (`--name`) und die Zeit jeder Änderung.
+> **Vorschlag zur Bestätigung durch den Owner.** So ist es umgesetzt; ändern lässt es sich an einer Stelle
+> (`resolveVaultIdentity` in `packages/wiki-cli/src/vault-agents.ts`).
+
+1. **Bereich ohne eigene Regel:** gilt das Grundrecht `--access` des Agenten.
+2. **Unbekannter oder ungültiger Schlüssel:** `kein`, überall. Dasselbe gilt, wenn `.bloommd/agents.json` unlesbar
+   ist (kein Raten, kein Rückfall auf andere Rechte); `agent rights` und `agent setup` melden den Fehler und ändern
+   nichts, bis die Datei repariert ist.
+3. **Aufruf ohne Schlüssel:** bekommt die **Altrechte** der `agent.json` (siehe Migration), damit bestehende Setups
+   weiterlaufen. **Ohne `agent.json` bekommt er `kein`.** (Früher galt ohne Datei `propose`; das ändert sich bewusst:
+   ohne Zuordnung gilt `kein`, Abschnitt 2.1 Regel 5 in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md).)
+   Eine kaputte `agent.json` gilt wie bisher als `propose`.
+4. `agent setup <vault> --access kein` (ohne `--agent`) sperrt Aufrufe ohne Schlüssel ganz, auch wenn eine
+   `agent.json` da ist; sie bleibt unverändert. Ein späteres `setup` ohne `--agent` mit `read`/`propose`/`write`
+   hebt die Sperre wieder auf.
+
+### Migration der bisherigen `agent.json`
+
+Es gibt nichts zu tun, und es geht kein Recht verloren: `.bloommd/agent.json` bleibt **unverändert** liegen und gilt
+weiter als die Rechte der Aufrufe ohne Schlüssel (`access` und `areas` wie bisher; `agent rights <vault>` zeigt sie
+unter `ohneSchluessel`). Die Datei bleibt die einzige Quelle, weil auch das Obsidian-Plugin sie liest und schreibt;
+eine Kopie könnte davon abweichen. `agent setup <vault> --access … [--area …]` ohne `--agent` ändert sie wie bisher
+(`kein` je Bereich kennt sie nicht, dafür gibt es Agenten). Ein `setup … --agent <name>` legt nur
+`.bloommd/agents.json` an oder ergänzt sie. Empfohlener Weg: je Agent einen Schlüssel ausstellen, in den MCP-Eintrag
+eintragen, prüfen, dann die Altrechte mit `setup <vault> --access kein` schließen.
+
+### Zugriffsprotokoll
+
+Jede Entscheidung, erlaubt und abgelehnt, steht in `.bloommd/access-log.jsonl`: Zeit (`at`), `agent`, `area`
+(`(oberste Ebene)` oberhalb der Ordner), `action` (`list`, `read`, `write`, `propose`), `decision` (`allowed`,
+`denied`), das Werkzeug (`tool`) und bei Wiederholung in einem Aufruf `count`. **Ohne** Karteninhalt, Titel und
+Dateinamen. Lesen:
+
+```bash
+bloommd-wiki agent log $V --limit 50                 # {"changes":[…],"access":[…]}, neueste zuerst
+bloommd-wiki agent log $V --agent tester             # nur dieser Agent
+```
+
+Ein Aufruf schreibt jede gleiche Entscheidung nur einmal (mit `count`), eine Suche über viele Maps sind also wenige
+Zeilen. `changes` ist das bisherige Änderungsprotokoll (Schreibvorgänge mit Änderungs-ID für `agent undo`). Ein
+Agent sieht über `bloommd_changes` nur seine eigenen Einträge, ohne Bereiche, die er nicht mehr sehen darf.
 
 ## MCP-Einträge in OpenClaw
 
 `openclaw mcp set` schreibt in die globale `mcp.servers`-Konfiguration; es gibt keine Zuordnung je Agent. Deshalb
-ein Server je Rolle, damit das Protokoll den Namen trägt. Alle Server sind für alle Agenten sichtbar.
+ein Server je Rolle, jeweils mit dem **Schlüssel dieser Rolle** (`env.BLOOMMD_AGENT_KEY`, siehe [Rechte](#rechte)); er
+bestimmt, wer der Aufruf ist und was er darf. Alle Server sind für alle Agenten sichtbar: wer den Eintrag einer
+anderen Rolle aufruft, handelt mit deren Rechten. Zugeordnet wird das nur über die Konfiguration von OpenClaw.
 
 ```bash
 for rolle in architect coder tester; do
   openclaw mcp set "bloommd-$rolle" \
-    "{\"command\":\"/home/node/.openclaw/bin/bloommd-wiki\",\"args\":[\"agent\",\"mcp\",\"--vault\",\"/data/learnings\",\"--name\",\"$rolle\"]}"
+    "{\"command\":\"/home/node/.openclaw/bin/bloommd-wiki\",\"args\":[\"agent\",\"mcp\",\"--vault\",\"/data/learnings\",\"--name\",\"$rolle\"],\"env\":{\"BLOOMMD_AGENT_KEY\":\"$(schluessel_von $rolle)\"}}"
 done
+# schluessel_von: Platzhalter für den Schlüssel, den `agent setup --agent <rolle>` einmal ausgegeben hat
 openclaw mcp probe          # je Server: Anzahl der Werkzeuge (bloommd_*)
 openclaw mcp reload         # neue Konfiguration ab dem nächsten Lauf
 ```
@@ -88,7 +154,7 @@ Einzelbefehle mit JSON (siehe unten).
 Neben dem MCP gibt es unter `bloommd-wiki agent …` Einzelbefehle mit **JSON auf stdout** (Meldungen auf
 stderr). **Sie sind die Grundlage des künftigen Adapters `wissen/bloommd` in `md-agents`**: Der Adapter ruft sie
 auf, statt den MCP zu sprechen. Sie arbeiten nur im Bereich `Learnings`, mit denselben Rechten, demselben
-Protokoll und demselben Undo wie der MCP (`--name` nennt die Rolle). Freigeben kann ein Agent nichts: Liegt das
+Protokoll und demselben Undo wie der MCP (den Agenten bestimmt `BLOOMMD_AGENT_KEY`, `--name` nennt nur die Rolle im Protokoll). Freigeben kann ein Agent nichts: Liegt das
 Recht auf `propose`, kommt `"modus":"vorgeschlagen"` mit einer Vorschlags-ID zurück, und ein Mensch gibt mit
 `agent approve` frei. Ziel ist `--vault /data/learnings` (oder `--cloud <url> [--workspace <id>]` mit
 `BLOOMMD_TOKEN`).
@@ -130,7 +196,36 @@ bloommd-wiki agent set "Learnings/coder/Bun-Version je Repo festhalten.md" --vau
   --owner dev-team-coder --review-by 2027-06-30 --beleg "Review 04.12., PR 640"
 # {"ok":true,"pfad":"…","modus":"geschrieben","aenderung":"…","version":"…","owner":"dev-team-coder","review_by":"2027-06-30","beleg":"Review 04.12., PR 640"}
 
-# Nur Bestätigtes suchen (so liest der Preflight): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
+# Preflight vor der Arbeit (#599, MCP: bloommd_gate_start): prüft das Recht des Agenten im Bereich (längster passender
+# Bereich; der Agent kommt über BLOOMMD_AGENT_KEY, in der Cloud über das Agent-Token), liefert das bestätigte, nicht
+# abgelaufene Wissen des Bereichs samt Unterbereichen (neueste Bestätigung zuerst) und schreibt einen Startvermerk
+# (Agent, Aufgabe, Bereich, Zeit, gelesene Maps mit Pfad und Version) ins Protokoll; zu sehen mit `agent log`.
+# --task und --area sind Pflicht (einzeilig, höchstens 200 Zeichen), --limit 1–50 (Standard 5).
+bloommd-wiki agent gate start $V --task 599 --area Learnings/dev-team
+# {"gate":"start","startId":"g…","agent":"coder","task":"599","area":"Learnings/dev-team","access":"read","at":"…","total":3,"maps":[{"path":"…","title":"…","version":"…","review_by":"2027-01-31","verified_at":"2026-12-01"}]}
+# Ohne Treffer: "maps": [], Exitcode 0, der Startvermerk entsteht trotzdem. Bei `kein`: „kein Zugriff“ auf stderr,
+# Exitcode 1, kein Wissen, kein Startvermerk; die Ablehnung steht im Zugriffsprotokoll (agent log) – ob es den Bereich
+# gibt, verrät die Antwort nicht. Cloud: --cloud <url> [--workspace <id>] statt des Ordners, Token aus BLOOMMD_TOKEN;
+# der Server prüft das Recht und legt den Vermerk im Protokoll des Agent-Tokens ab (auch unter „Agenten verwalten“).
+# Der Vermerk wird über Agent und Aufgabe gefunden: findGateStart (Vault, agent-gate.ts), findAgentGateStart (Server, db.ts).
+
+# Gate nach der Arbeit (#600, MCP: bloommd_gate_finish): Gegenstück zu gate start. Findet den Startvermerk desselben Agenten
+# zur selben --task und prüft die Maps, die der Agent seitdem geschrieben oder vorgeschlagen hat (laut Protokoll):
+# mindestens eine Wissens-Map (type learning oder ein Vertrauensfeld) – oder --nichts-neues mit Grund (eine Zeile, höchstens 500
+# Zeichen); je geänderter Wissens-Map owner, review_by (stale_after gilt als Alias) und source, bei Vorschlägen im vorgeschlagenen
+# Stand; das Recht des Agenten im Bereich jeder geänderten Map jetzt mindestens propose. Exitcode 0 grün, 1 rot.
+bloommd-wiki agent gate finish $V --task 600
+# {"gate":"finish","ok":true,"finishId":"f…","agent":"coder","task":"600","startId":"g…","at":"…","nothingNew":null,"maps":[{"path":"Learnings/coder/Lockfile.md","via":"written","wissen":true}],"findings":[]}
+# Rot (Exitcode 1), Befunde je mit code: kein_startvermerk (kein Startvermerk dieses Agenten für diese Aufgabe, auch bei anderer
+# Task-ID), kein_wissen (weder Wissens-Map noch Grund), pflichtfeld (path, field = owner|review_by|source, problem = fehlt|ungueltig),
+# kein_recht (path bei read; bei kein nur count, der Bereich wird nie genannt).
+bloommd-wiki agent gate finish $V --task 600 --nichts-neues "Nur eine Konfiguration geändert"
+# Der Grund steht im Abschlussvermerk. Der Vermerk (gate_finish: Agent, Aufgabe, Zeit, ok, geprüfte Maps, Befunde bzw. nothingNew)
+# entsteht bei jedem Aufruf, grün wie rot; agent log zeigt Start und Abschluss je Aufgabe. Cloud: --cloud <url> [--workspace <id>],
+# Token aus BLOOMMD_TOKEN; der Server urteilt mit Log und Rechten des Tokens (Route gate-finish, Migration 020) und zeigt den Vermerk
+# unter „Agenten verwalten“. Prüfregeln: evaluateGateFinish (packages/core/src/agent-gate-finish.ts), dieselben für Vault und Server.
+
+# Nur Bestätigtes suchen (freie Suche): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
 # Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem; der Suchtext darf dann fehlen.
 bloommd-wiki agent search "lockfile" --status bestätigt --vault $V --name coder
 bloommd-wiki agent search --status neu --vault $V --name chief-of-staff --limit 50
@@ -200,15 +295,15 @@ ist auch bei parallelen Aufrufen genau.
 (fehlende Pflichtfelder, ungültiger Pfad oder Pfad außerhalb von `Learnings/`), `3` Duplikat, `4` Limit.
 `agent <befehl> --help` zeigt die Hilfe als Text.
 
-**Rechte je Rolle:** Im Vault gelten die Rechte der einen `agent.json` für alle Rollen (siehe „Rechte“); `--name` ist
-nur das Etikett im Protokoll und in `verified`. Eine Rolle, die nur lesen und eigene Learnings anlegen darf (tester),
-lässt sich im Vault deshalb nur über die Bereiche `Learnings/<rolle>` und die Konvention trennen, mit `--cloud` über
-Agent-Tokens mit eigenen Rechten.
+**Rechte je Rolle:** Im Vault hat jede Rolle ihren eigenen Schlüssel und eigene Rechte (siehe „Rechte“); den Schlüssel
+liefert `BLOOMMD_AGENT_KEY`, `--name` ist nur das Etikett eines Aufrufs ohne Schlüssel und in `verified`. Eine Rolle,
+die nur lesen und eigene Learnings anlegen darf (tester), bekommt `--access read --area Learnings/tester=write`; was
+eine Rolle nicht sehen soll, bekommt `kein`. Mit `--cloud` gelten Agent-Tokens mit eigenen Rechten.
 
 ## Änderungen nachvollziehen und zurücknehmen
 
 ```bash
-bloommd-wiki agent log /data/learnings --limit 20          # Agent, Zeit, Werkzeug, Pfad, Änderungs-ID
+bloommd-wiki agent log /data/learnings --limit 20          # changes: Agent, Zeit, Werkzeug, Pfad, Änderungs-ID; access: erlaubte und abgelehnte Zugriffe
 bloommd-wiki agent undo /data/learnings <change-id>        # stellt den Stand davor wieder her
 ```
 
@@ -280,8 +375,9 @@ Abgelaufenes aus (b) prüft der architect (siehe `docs/LEARNINGS.md`, „Bestät
 
 1. Eigenes Volume für den Vault im Pod mounten (Betrieb) und den Ordner für den Export bereitstellen.
 2. Binary bauen und unter `/home/node/.openclaw/bin/` ablegen.
-3. `agent setup … --access read --area Learnings=write`, Rechte prüfen.
-4. Je Rolle einen MCP-Eintrag `bloommd-<rolle>` setzen, `openclaw mcp probe`.
+3. Je Rolle `agent setup … --agent <rolle> --access read --area Learnings/<rolle>=write`, Schlüssel notieren, Rechte
+   prüfen.
+4. Je Rolle einen MCP-Eintrag `bloommd-<rolle>` mit dem Schlüssel der Rolle setzen, `openclaw mcp probe`.
 5. Export-Skript und Automation einrichten.
 6. Prüfen: Learning per MCP anlegen, mit einer anderen Rolle per `bloommd_search` finden, `agent log` ansehen,
    Export öffnen.
@@ -300,13 +396,14 @@ Verweise führen zum passenden Abschnitt.
 
 - [ ] **Backend-Wahl:** Vor Schritt 1 festlegen, ob die Brand einen lokalen Vault (`--vault <ordner>`) oder die Cloud
   (`--cloud <url> [--workspace <id>]` mit `BLOOMMD_TOKEN`) nutzt. Der Vault braucht keinen Server und kein Netzziel,
-  die Rechte gelten dort für alle Agenten gleich. Rechte je Agent gibt es nur mit `--cloud` über Agent-Tokens; das ist
+  Rechte je Agent gibt es dort über einen eigenen Schlüssel je Agent, mit `--cloud` über Agent-Tokens; die Cloud ist
   der einzige Weg im Code, der Netzwerkzugriff nutzt (siehe [Überblick](#überblick), [Rechte](#rechte) und
   „Rechte je Rolle“ unter [Einzelbefehle für Skripte und den Adapter](#einzelbefehle-für-skripte-und-den-adapter)).
   Die weiteren Punkte beschreiben den Vault.
-- [ ] **Rechte:** `agent setup <vault> --access read --area Learnings=write` ausführen und mit `agent rights <vault>`
-  prüfen. Es gilt **eine** Rechtedatei für alle Agenten, nicht je Agent; die Trennung nach Rolle ist die Konvention
-  `Learnings/<rolle>/` (siehe [Rechte](#rechte)).
+- [ ] **Rechte:** je Rolle `agent setup <vault> --agent <rolle> --access read --area Learnings/<rolle>=write`
+  ausführen, den ausgegebenen Schlüssel in den MCP-Eintrag der Rolle (`BLOOMMD_AGENT_KEY`) eintragen und mit
+  `agent rights <vault> --agent <rolle>` prüfen; danach `agent setup <vault> --access kein`, damit Aufrufe ohne
+  Schlüssel nichts mehr dürfen (siehe [Rechte](#rechte)).
 - [ ] **Vault-Name und Pfad:** Pfad des Vault-Ordners, Pfad des Export-Ordners **außerhalb** des Vaults und die
   MCP-Einträge `bloommd-<rolle>` (je Rolle einer) einmal festlegen und in allen Schritten und Skripten gleich
   verwenden (`LEARNINGS_VAULT`, `LEARNINGS_EXPORT_DIR`). Der Name der Brand gehört nicht in die Doku, sondern in die

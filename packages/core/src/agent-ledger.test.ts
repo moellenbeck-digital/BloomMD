@@ -14,6 +14,8 @@ import {
   outlineDiff,
   parseAccessConfig,
   strictAccessConfig,
+  strictVaultAccessConfig,
+  type VaultAccessConfig,
   vaultArea,
   type AgentDocuments,
   type AgentStateFiles,
@@ -249,5 +251,36 @@ describe("cloudFilenameFromPath (#446)", () => {
     expect(cloudAreaOf(cloudFilenameFromPath("Team/ops/Übersicht.md"))).toBe("Team/ops");
     expect(cloudAreaOf(cloudFilenameFromPath("Team/Übersicht.md"))).toBe("Team");
     expect(cloudAreaOf(cloudFilenameFromPath("Notiz.md"))).toBe("");
+  });
+});
+
+describe("kein in a vault (#597)", () => {
+  test("accessFor knows kein: the longest rule wins, two spellings keep the strictest, the default applies without a rule", () => {
+    const config = { access: "read" as const, areas: { Learnings: "kein" as const, "Learnings/shared": "write" as const } };
+    expect(accessFor<"kein" | "read" | "propose" | "write">(config, "Learnings/team-a")).toBe("kein");
+    expect(accessFor<"kein" | "read" | "propose" | "write">(config, "Learnings/shared")).toBe("write");
+    expect(accessFor<"kein" | "read" | "propose" | "write">(config, "Arbeit")).toBe("read");
+    expect(accessFor<"kein" | "read" | "propose" | "write">({ access: "kein", areas: {} }, "Arbeit")).toBe("kein");
+    expect(accessFor<"kein" | "read" | "propose" | "write">({ access: "write", areas: { Arbeit: "write", arbeit: "kein" } }, "Arbeit")).toBe("kein");
+  });
+
+  test("strictAccessConfig (cloud) and strictVaultAccessConfig both take kein as default and per area (#598)", () => {
+    const input: unknown = { access: "kein", areas: { " Learnings / team-a ": "kein", Arbeit: "write" } };
+    const expected: VaultAccessConfig = { access: "kein", areas: { "Learnings/team-a": "kein", Arbeit: "write" } };
+    expect(strictVaultAccessConfig(input)).toEqual(expected);
+    expect(strictAccessConfig(input)).toEqual(expected);
+    expect(strictAccessConfig({ access: "read", areas: { Arbeit: "kein", arbeit: "write" } })).toEqual({ access: "read", areas: { Arbeit: "kein" } });
+    expect(() => strictVaultAccessConfig({ access: "nichts" })).toThrow("Access must be kein, read, propose or write.");
+    expect(() => strictAccessConfig({ access: "nichts" })).toThrow("Access must be kein, read, propose or write.");
+    expect(() => strictAccessConfig({ access: "read", areas: { Arbeit: "nope" } })).toThrow('The right for "Arbeit" must be kein, read, propose or write.');
+  });
+
+  test("a ledger with a rights source decides by it, the old agent.json does not count", async () => {
+    const { files } = memoryTarget();
+    await new AgentLedger(files, "x", "vault").setRights({ access: "write" });
+    const own = new AgentLedger(files, "B", "vault", undefined, async () => ({ access: "read", areas: { Geheim: "kein" } }));
+    expect(await own.access("Geheim")).toBe("kein");
+    expect(await own.access("Arbeit")).toBe("read");
+    expect(await new AgentLedger(files, "x", "vault").access("Geheim")).toBe("write");
   });
 });

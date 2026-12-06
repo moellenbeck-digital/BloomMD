@@ -153,7 +153,8 @@ test.describe("Zitatpfad hinter der Lesegrenze", () => {
   test("@t667 K2 workspace search: je Treffer Quelle, Abschnitt, Version, Auszug und Zeile; der Auszug steht wörtlich in der Datei", () => {
     withVaults((withB) => {
       const full = fullKey(withB.v);
-      const json = JSON.parse(ok(cli(["workspace", "search", COMMON, withB.v, "--format", "json"])).stdout) as Array<{ path: string; citation: Citation }>;
+      // `--include-stale` (#666): die abgelaufenen Karten (Z2) nehmen teil, damit jede Art Datei zitiert wird.
+      const json = JSON.parse(ok(cli(["workspace", "search", COMMON, withB.v, "--format", "json", "--include-stale"])).stdout) as Array<{ path: string; citation: Citation }>;
       expect(json.map((hit) => hit.path).sort()).toEqual(["Aaa-Privat/Abgelaufen.md", "Aaa-Privat/Geheim.md", "Offen/Alt.md", "Offen/Eins.md", "Offen/Zwei.md"]);
       for (const hit of json) {
         const { citation } = hit;
@@ -217,7 +218,7 @@ test.describe("Zitatpfad hinter der Lesegrenze", () => {
       const viaMcp = mcpSearch(withB.v, fullKey(withB.v), { query: COMMON, includeStale: true });
       expect(viaMcp.hits.map((hit) => hit.citation?.source).sort()).toEqual(expected);
       for (const hit of viaMcp.hits) expect(hit.citation!.excerpt).toContain(COMMON);
-      const viaCli = JSON.parse(ok(cli(["workspace", "search", COMMON, withB.v, "--format", "json"])).stdout) as Array<{ citation: Citation | null }>;
+      const viaCli = JSON.parse(ok(cli(["workspace", "search", COMMON, withB.v, "--format", "json", "--include-stale"])).stdout) as Array<{ citation: Citation | null }>;
       expect(viaCli.map((hit) => hit.citation?.source).sort()).toEqual(expected);
     });
   });

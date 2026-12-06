@@ -179,7 +179,8 @@ describe("CLI workspace search: citation of every hit (#667 K2)", () => {
 
   test("each hit: source, section, version, excerpt and line; the excerpt stands in the file, the version is that of bloommd_get_map", async () => {
     const root = await vault();
-    const run = await search(root, "Gemeinwort", undefined, ["--format", "json"]);
+    // `--include-stale`: the expired maps (Z2, #666) take part, so that every kind of file is cited.
+    const run = await search(root, "Gemeinwort", undefined, ["--format", "json", "--include-stale"]);
     expect(run.code).toBe(0);
     const hits = JSON.parse(run.stdout) as Array<{ path: string; citation: { source: string; section: { heading: string; nodeId: string }; version: string; excerpt: string; line: number } }>;
     expect(hits.map((hit) => hit.path).sort()).toEqual(["Aaa-Privat/Abgelaufen.md", "Aaa-Privat/Geheim.md", "Offen/Alt.md", "Offen/Eins.md", "Offen/Zwei.md"]);
@@ -202,7 +203,11 @@ describe("CLI workspace search: citation of every hit (#667 K2)", () => {
     const run = await search(root, "Gemeinwort", key, ["--format", "json"]);
     expect(run.code).toBe(0);
     for (const secret of ["Aaa-Privat", "Geheim", "Abgelaufen", "Gehaltsliste", SECRET]) expect(run.stdout + run.stderr).not.toContain(secret);
-    expect((JSON.parse(run.stdout) as Array<{ path: string }>).map((hit) => hit.path).sort()).toEqual(["Offen/Alt.md", "Offen/Eins.md", "Offen/Zwei.md"]);
+    // Alt.md is Z2 (expired): since #666 the file search leaves it out unless `--include-stale` is given.
+    expect((JSON.parse(run.stdout) as Array<{ path: string }>).map((hit) => hit.path).sort()).toEqual(["Offen/Eins.md", "Offen/Zwei.md"]);
+    const withStale = await search(root, "Gemeinwort", key, ["--format", "json", "--include-stale"]);
+    expect((JSON.parse(withStale.stdout) as Array<{ path: string }>).map((hit) => hit.path).sort()).toEqual(["Offen/Alt.md", "Offen/Eins.md", "Offen/Zwei.md"]);
+    for (const secret of ["Aaa-Privat", "Geheim", "Abgelaufen", "Gehaltsliste", SECRET]) expect(withStale.stdout + withStale.stderr).not.toContain(secret);
     expect((await search(root, SECRET, key)).stdout).toContain("0 Treffer");
     const without = await vault(false);
     const reference = await search(without, "Gemeinwort", await agentKey(without), ["--format", "json"]);

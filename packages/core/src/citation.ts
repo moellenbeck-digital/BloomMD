@@ -14,6 +14,7 @@
  *
  * The rules of who may read are not defined here; they come in as a `ReadBoundary` (#668).
  */
+import { knowledgeStaleMark, type KnowledgeStaleMark } from "./knowledge";
 import { parseHeadingTree, flattenHeadings, type MarkdownHeadingNode } from "./obsidian-markdown";
 import type { ReadBoundary } from "./read-boundary";
 
@@ -34,6 +35,12 @@ export interface Citation {
   excerpt: string;
   /** 1-based line of the passage; only the file search knows it. */
   line?: number;
+  /**
+   * Only set when the card is Z2 (expired or `veraltet`/`ersetzt`/`verworfen`, #666): a citation of
+   * such a card carries its status and review date, so nobody takes it for a valid source. Judged
+   * as of `boundary.now`, like the rights; absent for a valid card and for a file without frontmatter.
+   */
+  stale?: KnowledgeStaleMark;
 }
 
 /** A document that has been read: its path, its text and the version under which it was read. */
@@ -73,6 +80,7 @@ function earliest(text: string, terms: string[]): { at: number; length: number }
  */
 export function nodeCitations(boundary: ReadBoundary, document: CitableDocument): (nodeId: string, terms: string[]) => Citation | null {
   if (!boundary.canRead(document.path)) return () => null;
+  const stale = knowledgeStaleMark(document.markdown, boundary.now);
   let nodes: Map<string, MarkdownHeadingNode> | null = null;
   return (nodeId, terms) => {
     nodes ??= new Map(flattenHeadings(parseHeadingTree(document.markdown)).map((node) => [node.id, node]));
@@ -90,7 +98,7 @@ export function nodeCitations(boundary: ReadBoundary, document: CitableDocument)
     }
     // A hit on the heading alone: the heading is the passage.
     if (!excerpt) excerpt = node.title;
-    return { source: document.path, section: { heading: node.title, nodeId: node.id }, version: document.version, excerpt };
+    return { source: document.path, section: { heading: node.title, nodeId: node.id }, version: document.version, excerpt, ...(stale ? { stale } : {}) };
   };
 }
 
@@ -115,5 +123,6 @@ export function lineCitation(boundary: ReadBoundary, document: CitableDocument, 
   const match = needle ? earliest(text, [needle.toLowerCase()]) : null;
   const excerpt = match ? windowAround(text, match.at, match.length) : text.slice(0, MAX_EXCERPT).trim();
   if (!excerpt) return null;
-  return { source: document.path, section: sectionAtLine(document.markdown, line), version: document.version, excerpt, line };
+  const stale = knowledgeStaleMark(document.markdown, boundary.now);
+  return { source: document.path, section: sectionAtLine(document.markdown, line), version: document.version, excerpt, line, ...(stale ? { stale } : {}) };
 }

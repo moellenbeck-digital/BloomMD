@@ -11,6 +11,9 @@ name: E2E regression (self-test)
 
 on:
   workflow_dispatch:
+  # TEMPORARY: branch run of the self-test (#687); removed in the next commit.
+  push:
+    branches: [max/687-e2e-regression]
 
 permissions:
   contents: read

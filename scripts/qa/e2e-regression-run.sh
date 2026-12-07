@@ -32,12 +32,13 @@
 #   4  infrastructure error (test system unreachable, no report, errors outside of tests only); no issues
 #   5  issue step failed (gh error, open issues not readable)
 #
-# Time limit: the suite gets `--global-timeout` (E2E_REGRESSION_GLOBAL_TIMEOUT_MIN, default 135 min). Playwright then
-# stops by itself and still writes its JSON report; the case running at that moment counts as interrupted (red), cases
-# that did not start count as skipped, and the timeout shows up as an error outside of tests in the summary. The
-# script itself has no other limit (reachability check, redaction and issue step take minutes at most). The CronJob
-# must set its own hard limit above it (`activeDeadlineSeconds`, e.g. 9000 s = 150 min): when that one stops the pod,
-# there is no report and no issue.
+# Time limit: the suite gets `--global-timeout` (E2E_REGRESSION_GLOBAL_TIMEOUT_MIN, default 135 min; ignored with
+# --from-report). Playwright then stops by itself and still writes its JSON report. The case running at that moment
+# and the cases that did not start count as skipped, not red: they get no issue. The time limit shows up under
+# "Fehler außerhalb der Tests" in the summary. A run that only hit the time limit (no red case) ends with exit 4; red
+# cases from before the limit still give exit 1 and their issues. The script itself has no other limit (reachability
+# check, redaction and issue step take minutes at most). The CronJob must set its own hard limit above it
+# (`activeDeadlineSeconds`, e.g. 9000 s = 150 min): when that one stops the pod, there is no report and no issue.
 set -uo pipefail
 
 # Physical path (symlinks resolved): Node prints that one in stack traces. The logical one is kept for the redaction.
@@ -63,8 +64,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Only a run of the suite uses the time limit; --from-report ignores it.
 timeout_min="${E2E_REGRESSION_GLOBAL_TIMEOUT_MIN:-135}"
-[[ "$timeout_min" =~ ^[1-9][0-9]{0,3}$ ]] || fail 2 "E2E_REGRESSION_GLOBAL_TIMEOUT_MIN muss eine ganze Zahl von 1 bis 9999 sein (Minuten)."
+if [[ -z "$from_report" && ! "$timeout_min" =~ ^[1-9][0-9]{0,3}$ ]]; then
+  fail 2 "E2E_REGRESSION_GLOBAL_TIMEOUT_MIN muss eine ganze Zahl von 1 bis 9999 sein (Minuten)."
+fi
 
 dry_run=false
 if [[ "${E2E_REGRESSION_DRY_RUN:-}" == "1" ]]; then dry_run=true; fi

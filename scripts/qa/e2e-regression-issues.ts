@@ -27,12 +27,14 @@
  *
  * Everything this script prints or writes has ANSI codes removed and the values of secret-like environment variables
  * (base URL, tokens, keys, database URLs; for URLs also origin, host and hostname; in any letter case) replaced by
- * `<NAME>`. Absolute paths into the checkout (`E2E_REGRESSION_ROOT`, a GitHub runner, an absolute path up to
- * `apps/`, `packages/` or `scripts/` in a stack frame) become repository-relative; other absolute file paths under a
- * file system root such as `/opt/` or `/home/` become `<pfad>/<file name>`. IP addresses become `<ip>`: those of the
+ * `<NAME>`. Absolute paths into the checkout (`E2E_REGRESSION_ROOT`, a GitHub runner, a path under a system root such
+ * as `/home/` or `/opt/` up to `apps/`, `packages/` or `scripts/` anywhere, any other absolute path only in a stack
+ * frame) become repository-relative; other paths under a system root become `<pfad>` or `<pfad>/<file name>`. App
+ * routes (`/maps/1`, `/docs/apps/x`) stay. IP addresses become `<ip>`: those of the
  * test system come from `E2E_TEST_SYSTEM_IPS` (resolved by the run script, `scripts/qa/e2e-regression-ips.sh`),
  * every other IPv4 or IPv6 address by pattern. Loopback and unspecified addresses (127.0.0.0/8, 0.0.0.0, ::1, ::)
- * and version numbers after a product name (`Chrome/131.0.0.0`, `v1.2.3.4`) stay: they reveal nothing.
+ * and version numbers after a known product name (`Chrome/131.0.0.0`, `node/22.11.0`) or a `v` (`v1.2.3.4`) stay:
+ * they reveal nothing.
  * Every subcommand, `summary` included, checks its output with the leak guard before printing or writing it. The repository is public: issues can be read by anyone. The raw Playwright output (HTML report, traces, screenshots) is never
  * published.
  */
@@ -280,20 +282,40 @@ export function secretsFromEnv(env: Record<string, string | undefined>): Array<[
 // Start of an absolute path: a `file://` URL, or a `/` not after a word character, `/`, `.`, `:`, `~`, `-` or `>`, so
 // relative paths, other URLs (`https://host/apps/`) and placeholders (`<pfad>/…`) stay as they are.
 const PATH_START = String.raw`(?:\bfile:\/\/|(?<![\w/.:~>-]))`;
+// One path segment: file name characters.
+const SEGMENT = String.raw`[^\s/:'"\`()<>[\]]+`;
 // Rest of a stack-frame path: file name characters up to `:<line>`.
 const FRAME_REST = String.raw`[^\s:'"\`()<>[\]]*:\d+`;
 // Absolute path (or `file://` URL) up to the first `apps/`, `packages/` or `scripts/` of a stack frame (`…:line`): a
-// checkout in a runner, a container or on a Mac. Only stack frames, so a URL path in an assertion
+// checkout in a container with any root (`/app/apps/…`). Only stack frames, so a URL path in an assertion
 // (`toHaveURL('/docs/apps/x')`) stays as it is.
-const CHECKOUT_PREFIX = new RegExp(String.raw`${PATH_START}(?:\/[^\s/:'"\`()<>[\]]+)+?\/(?=(?:apps|packages|scripts)\/${FRAME_REST})`, "gi");
-// Any other absolute file path under a file system root (also outside of the repository, e.g. /opt/…/README.md, or a
-// foreign checkout without line number): directories are replaced by `<pfad>`, the file name stays. At least two
-// directories and a file name with extension, so URL paths of the app (`/maps/1`) stay as they are.
-const FOREIGN_PATH = new RegExp(
-  String.raw`${PATH_START}\/(?:home|Users|opt|srv|var|tmp|private|root|workspace|builds|mnt|usr|etc|data)\/(?:[^\s/:'"\`()<>[\]]+\/)+([^\s/:'"\`()<>[\]]+\.[A-Za-z0-9]{1,10})(?![\w/.-])`,
-  "g",
+const CHECKOUT_PREFIX = new RegExp(String.raw`${PATH_START}(?:\/${SEGMENT})+?\/(?=(?:apps|packages|scripts)\/${FRAME_REST})`, "gi");
+// Typical file system roots of runners, containers and Macs. No route of the app starts with one of them, so a path
+// under such a root is a file path everywhere, not only in a stack frame.
+const SYSTEM_ROOT = String.raw`\/(?:home|Users|opt|srv|var|tmp|private|root|workspace|builds|runner|mnt|usr|etc|data|Volumes|__w)`;
+// Path under a system root up to the first `apps/`, `packages/` or `scripts/`, anywhere (also without line number,
+// e.g. `ENOENT: open '/home/u/repo/apps/app/test-results/x'`).
+const SYSTEM_CHECKOUT_PREFIX = new RegExp(
+  String.raw`${PATH_START}${SYSTEM_ROOT}(?:\/${SEGMENT})*?\/(?=(?:apps|packages|scripts)\/)`,
+  "gi",
 );
+// Any other path under a system root (outside of the repository, e.g. /opt/…/README.md, or a folder such as
+// /home/<user>): replaced by `<pfad>`. The file name stays when it has an extension and at least one folder lies
+// between root and file, so a user name (`/home/max.m`) never stays.
+const FOREIGN_PATH = new RegExp(String.raw`${PATH_START}${SYSTEM_ROOT}(?:\/${SEGMENT})+`, "gi");
 export const FOREIGN_PATH_PLACEHOLDER = "<pfad>";
+// File name with extension (`README.md`, `x.tar.gz`, `.env.local`); a folder such as `.cache` is no file name.
+const FILE_NAME = /^\.?[^.]+\..*[A-Za-z0-9]$/;
+
+/** `<pfad>` or `<pfad>/<file>` for one path under a system root; trailing sentence punctuation stays. */
+function foreignPath(match: string): string {
+  const trail = /[.,;!?]+$/.exec(match)?.[0] ?? "";
+  const path = match.slice(0, match.length - trail.length).replace(/^file:\/\//i, "");
+  const segments = path.split("/").filter(Boolean);
+  const file = segments[segments.length - 1] ?? "";
+  const keep = segments.length >= 3 && FILE_NAME.test(file);
+  return `${FOREIGN_PATH_PLACEHOLDER}${keep ? `/${file}` : ""}${trail}`;
+}
 
 /** Matches `<root>/` of one checkout root: everywhere for a long root, only in stack frames for a short one. */
 function rootPattern(root: string): RegExp {
@@ -317,7 +339,8 @@ export function stripCheckoutPaths(text: string, secrets: Array<[string, string]
       // Checkout path of a GitHub runner, also for files outside of apps/, packages/ and scripts/.
       .replace(/\/home\/runner\/work\/[^/\s]+\/[^/\s]+\//g, "")
       .replace(CHECKOUT_PREFIX, "")
-      .replace(FOREIGN_PATH, (_m, file: string) => `${FOREIGN_PATH_PLACEHOLDER}/${file}`)
+      .replace(SYSTEM_CHECKOUT_PREFIX, "")
+      .replace(FOREIGN_PATH, foreignPath)
   );
 }
 
@@ -326,11 +349,35 @@ export function containsCheckoutPath(text: string, secrets: Array<[string, strin
   return stripCheckoutPaths(text, secrets) !== text;
 }
 
-// IPv4: four groups of 1–3 digits, not part of a longer dotted number, and not a version after a product name
-// (`Chrome/131.0.0.0`) or a `v` (`v1.2.3.4`).
+// IPv4: four groups of 1–3 digits, not part of a longer dotted number, and not a version after a `v` (`v1.2.3.4`) or
+// after a known product name (`HeadlessChrome/131.0.0.0`, `Safari/537.36`). Only those names: an address after any
+// other `<word>/` (`/proxy/10.244.1.7`, `path/192.168.1.5`) is an address.
+const VERSION_PRODUCTS = [
+  "HeadlessChrome",
+  "Chrome",
+  "Chromium",
+  "CriOS",
+  "Safari",
+  "Firefox",
+  "Version",
+  "AppleWebKit",
+  "Mozilla",
+  "Gecko",
+  "Edg",
+  "Edge",
+  "OPR",
+  "node",
+  "Node\\.js",
+  "bun",
+  "deno",
+  "npm",
+  "pnpm",
+  "yarn",
+  "Playwright",
+];
 const IPV4_BODY = String.raw`(?:\d{1,3}\.){3}\d{1,3}`;
 const IPV4_AFTER = String.raw`(?!\d|\.\d)`;
-const IPV4 = new RegExp(String.raw`(?<![\d.]|[A-Za-z]\/|\bv)${IPV4_BODY}${IPV4_AFTER}`, "g");
+const IPV4 = new RegExp(String.raw`(?<![\d.]|\b(?:${VERSION_PRODUCTS.join("|")})\/|\bv)${IPV4_BODY}${IPV4_AFTER}`, "gi");
 // IPv6 with an embedded IPv4 address (::ffff:10.0.0.1, 64:ff9b::10.0.0.1): one address, one `<ip>`.
 const IPV6_V4 = new RegExp(String.raw`(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,6}${IPV4_BODY}${IPV4_AFTER}`, "g");
 // IPv6 candidates: hex groups with at least two colons. Only those with `::` or all eight groups are addresses, so

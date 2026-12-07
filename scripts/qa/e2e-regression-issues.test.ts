@@ -21,6 +21,7 @@ import {
   issueNumberFromUrl,
   issueTitle,
   LeakError,
+  IP_LEAK,
   leaks,
   marker,
   marksOf,
@@ -662,21 +663,25 @@ describe("checkout paths", () => {
   });
 
   test("relative paths, URLs and paths outside the repository stay as they are", () => {
-    const text = "apps/app/e2e/a.spec.ts:3 `scripts/qa/e2e-regression-run.sh` https://github.com/o/r/apps/x http://host/packages/y /usr/x.js ~/apps/z /maps/1";
+    const text = "apps/app/e2e/a.spec.ts:3 `scripts/qa/e2e-regression-run.sh` https://github.com/o/r/apps/x http://host/packages/y /lib/x.js ~/apps/z /maps/1";
     expect(stripCheckoutPaths(text)).toBe(text);
     expect(containsCheckoutPath(text)).toBe(false);
   });
 
   test("the root of the run script is cut, also outside of apps/, packages/ and scripts/; `/` alone is ignored", () => {
-    const env = secretsFromEnv({ [ROOT_ENV]: "/opt/build/bloommd/" });
-    expect(env).toEqual([[ROOT_ENV, "/opt/build/bloommd"]]);
-    expect(redact("at /opt/build/bloommd/node_modules/pw/x.js:1:2 in /OPT/BUILD/BLOOMMD", env)).toBe("at node_modules/pw/x.js:1:2 in <E2E_REGRESSION_ROOT>");
+    const env = secretsFromEnv({ [ROOT_ENV]: "/ci/build/bloommd/" });
+    expect(env).toEqual([[ROOT_ENV, "/ci/build/bloommd"]]);
+    expect(redact("at /ci/build/bloommd/node_modules/pw/x.js:1:2 in /CI/BUILD/BLOOMMD", env)).toBe("at node_modules/pw/x.js:1:2 in <E2E_REGRESSION_ROOT>");
+    // A root under a system root is a path of its own as well: the folder alone becomes <pfad>.
+    const opt = secretsFromEnv({ [ROOT_ENV]: "/opt/build/bloommd/" });
+    expect(redact("at /opt/build/bloommd/node_modules/pw/x.js:1:2 in /OPT/BUILD/BLOOMMD", opt)).toBe("at node_modules/pw/x.js:1:2 in <pfad>");
     expect(secretsFromEnv({ [ROOT_ENV]: "/" })).toEqual([]);
   });
 
   test("leak guard: an absolute checkout path left in a public text is a finding (no value printed)", () => {
     expect(leaks("at /workspace/bloommd/apps/app/e2e/x.spec.ts:1:2", [])).toEqual([PATH_LEAK]);
-    expect(leaks("in /opt/build/bloommd", [[ROOT_ENV, "/opt/build/bloommd"]])).toEqual([ROOT_ENV]);
+    expect(leaks("in /ci/build/bloommd", [[ROOT_ENV, "/ci/build/bloommd"]])).toEqual([ROOT_ENV]);
+    expect(leaks("in /opt/build/bloommd", [[ROOT_ENV, "/opt/build/bloommd"]])).toEqual([ROOT_ENV, PATH_LEAK]);
     expect(leaks("at /opt/build/bloommd/node_modules/x.js", [[ROOT_ENV, "/opt/build/bloommd"]])).toEqual([ROOT_ENV, PATH_LEAK]);
     expect(() => assertNoLeak("e2e-1", "Titel", "at /Users/foo/BloomMD/packages/core/src/a.ts:1:1", [])).toThrow("e2e-1: Titel oder Text enthält noch Checkout-Pfad; nichts angelegt.");
   });
@@ -895,7 +900,54 @@ describe("review hints #706 (#714)", () => {
     expect(stripCheckoutPaths(text)).toBe("ENOENT: open '<pfad>/README.md' at <pfad>/cli.js:3:4 <pfad>/x.tar.gz");
     expect(leaks("ENOENT: open '/opt/bloommd/docs/README.md'", [])).toEqual([PATH_LEAK]);
     expect(leaks(redact(text, []), [])).toEqual([]);
-    // App routes and short paths stay.
-    for (const keep of ["/maps/1", "/docs/apps/x", "/api/config", "/opt/a.js", "/assets/app.js"]) expect(stripCheckoutPaths(keep)).toBe(keep);
+    // App routes stay.
+    for (const keep of ["/maps/1", "/docs/apps/x", "/api/config", "/assets/app.js"]) expect(stripCheckoutPaths(keep)).toBe(keep);
+  });
+});
+
+describe("Korrekturrunde 1 (#716)", () => {
+  test("1: a folder path under a system root is cut to the repository everywhere, also without extension and line number", () => {
+    const text = "ENOENT: open '/home/ci-user/bloommd/apps/app/test-results/x'";
+    expect(stripCheckoutPaths(text)).toBe("ENOENT: open 'apps/app/test-results/x'");
+    expect(redact(text, [])).toBe("ENOENT: open 'apps/app/test-results/x'");
+    expect(leaks(text, [])).toEqual([PATH_LEAK]);
+    expect(leaks(redact(text, []), [])).toEqual([]);
+    for (const root of ["/Users/u/dev/BloomMD", "/opt/build/r", "/private/var/folders/ab/r", "/tmp/r", "/root/r", "/srv/r", "/workspace/r", "/builds/g/r", "/runner/_work/r/r"]) {
+      expect(stripCheckoutPaths(`mkdir ${root}/scripts/qa/out failed`)).toBe("mkdir scripts/qa/out failed");
+    }
+  });
+
+  test("1: other paths under a system root become <pfad>; a folder or user name never stays", () => {
+    expect(stripCheckoutPaths("EACCES: mkdir '/home/max.mustermann'")).toBe("EACCES: mkdir '<pfad>'");
+    expect(stripCheckoutPaths("cache in /home/node/.cache/ms-playwright, see /opt/a.js.")).toBe("cache in <pfad>, see <pfad>.");
+    expect(stripCheckoutPaths("at file:///tmp/pw-xyz/trace/index.html")).toBe("at <pfad>/index.html");
+    expect(leaks("cwd /var/lib/ci/work", [])).toEqual([PATH_LEAK]);
+    expect(leaks(redact("cwd /var/lib/ci/work", []), [])).toEqual([]);
+  });
+
+  test("1: app routes and URL paths stay as they are, also with apps/, packages/ or scripts/ in them", () => {
+    const keep = [
+      "expect(page).toHaveURL('/maps/1') failed",
+      "toHaveURL('/app/settings')",
+      "toHaveURL('/docs/apps/x')",
+      "goto(\"/login?next=/app\")",
+      "goto(\"/team/packages/settings\")",
+      "/wiki/scripts/x /share/t79 /api/config /account?lang=en",
+      "https://example.test/home/u/apps/x http://host/tmp/x",
+    ];
+    for (const text of keep) {
+      expect(stripCheckoutPaths(text)).toBe(text);
+      expect(leaks(text, [])).toEqual([]);
+    }
+  });
+
+  test("2: an IPv4 after any other `<word>/` is an address; only versions after a known product name stay", () => {
+    expect(redactIps("x/10.0.0.5")).toBe("x/<ip>");
+    expect(redactIps("GET /proxy/10.244.1.7 failed")).toBe("GET /proxy/<ip> failed");
+    expect(redactIps("path/192.168.1.5")).toBe("path/<ip>");
+    expect(leaks("GET /proxy/10.244.1.7 failed", [])).toEqual([IP_LEAK]);
+    const keep = "Mozilla/5.0 AppleWebKit/537.36 HeadlessChrome/131.0.0.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.86 Firefox/133.0 node/22.11.0 Playwright/1.62.1";
+    expect(redactIps(keep)).toBe(keep);
+    expect(leaks(keep, [])).toEqual([]);
   });
 });

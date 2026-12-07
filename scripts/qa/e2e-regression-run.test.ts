@@ -324,6 +324,12 @@ describe("review hints #706 (#714)", () => {
     }
   });
 
+  test("5: --from-report runs no suite, so an invalid time limit does not stop it", async () => {
+    const r = await run(["--from-report", path.join(FIXTURES, "e2e-regression-report.json")], { ...DRY, E2E_REGRESSION_GLOBAL_TIMEOUT_MIN: "abc" });
+    expect(r.code).toBe(1);
+    expect(r.stderr).not.toContain("E2E_REGRESSION_GLOBAL_TIMEOUT_MIN");
+  });
+
   test("7: a checkout behind a symlink: the physical root is cut from stack traces too", async () => {
     const real = realpathSync(ROOT);
     const link = path.join(tempDir(), "checkout-link");

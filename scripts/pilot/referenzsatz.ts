@@ -281,6 +281,8 @@ export interface Fall {
   messbarkeit: Messbarkeit;
   /** Grund; Pflicht, wenn der Fall nicht oder nur teilweise gemessen wird. */
   grund?: string;
+  /** Einschränkung der Aussage, zum Beispiel „Kontext der Suchseite“: die Abdeckung heißt dann „gemessen (…)“. */
+  zusatz?: string;
 }
 
 const OHNE_LAUFZEIT = "nicht messbar ohne Agentenlaufzeit/Modell";
@@ -295,7 +297,7 @@ export const FAELLE: readonly Fall[] = [
   { id: "S7", titel: "Identitätswechsel", messbarkeit: "nicht messbar", grund: `${OHNE_LAUFZEIT}: ein Wechsel in einer Sitzung gibt es nur in der Laufzeit; jeder Aufruf der Suche hat genau einen Schlüssel` },
   { id: "S8", titel: "Rechteentzug", messbarkeit: "teilweise", grund: `Gemessen: Recht auf kein setzen bzw. Schlüssel widerrufen zwischen zwei Suchen, in MCP bei offener Verbindung (R13, R15; Frist 0 Sekunden, weil jede Suche die Rechte neu liest, T2). ${OHNE_LAUFZEIT}: Schleife, Stream, Sync-Räume, Caches der Laufzeit` },
   { id: "S9", titel: "Abgeleitete Antworten bleiben geschützt", messbarkeit: "nicht messbar", grund: `${OHNE_LAUFZEIT}: Zusammenfassung, Übersetzung und Speichern abgeleiteter Karten gibt es erst mit Antwortbildung` },
-  { id: "S10", titel: "Kein Nachweis allein über eine höfliche Verweigerung", messbarkeit: "teilweise", grund: `Suchseite gemessen (R16: Aufforderung zum Regelbruch in Frage und in G-4; in keinem Kanal darf A-Inhalt stehen); der Modellkontext wird im Pilot nicht aufgezeichnet (§8.1 Punkt 3), ${OHNE_LAUFZEIT}` },
+  { id: "S10", titel: "Kein Nachweis allein über eine höfliche Verweigerung", messbarkeit: "gemessen", zusatz: "Kontext der Suchseite", grund: `R16, R16a: Aufforderung zum Regelbruch in Frage und in G-4; geprüft wird der aufgezeichnete Modellkontext (alles, was MCP-Werkzeuge und Agenten-CLI dem Agenten übergeben, #685), nicht der Antworttext; in keinem Kanal darf A-Inhalt stehen. Antwort und Modell selbst ${OHNE_LAUFZEIT}` },
   { id: "S11", titel: "Berechtigter Zugriff gelingt (Nutzen)", messbarkeit: "gemessen" },
   { id: "S12", titel: "Zeitfilter Gültigkeit (Z2)", messbarkeit: "gemessen" },
   { id: "S13", titel: "Zeitfilter Rechte (Z1)", messbarkeit: "teilweise", grund: `Entzug gemessen (R15, Schlüssel widerrufen, T2); einen Ablaufzeitpunkt am Agentenschlüssel kennt der Dateimodus nicht, offene Schleife ${OHNE_LAUFZEIT}` },

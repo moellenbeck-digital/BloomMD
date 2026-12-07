@@ -93,7 +93,7 @@ test.describe("Messlauf Referenzsatz", () => {
     expect(run.stdout).toContain("Funde\n\nkeine");
 
     // K4: nichts übrig, weder Vault noch Schlüssel.
-    expect(run.stdout).toContain("Aufgeräumt: Test-Vault und Schlüssel entfernt (Verzeichnis existiert nicht mehr)");
+    expect(run.stdout).toContain("Aufgeräumt: Test-Vault, Aufzeichnung und Schlüssel entfernt (Verzeichnis existiert nicht mehr)");
     expect(run.uebrig).toEqual([]);
   });
 

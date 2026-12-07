@@ -3,7 +3,7 @@
  * BloomMD maps and act on them. There is deliberately no tool to approve proposals.
  */
 import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
-import { McpTextResult, type McpServerOptions, type McpTool } from "./mcp";
+import { McpTextResult, mcpResultText, type McpServerOptions, type McpTool } from "./mcp";
 import { accessScope } from "./vault-agents";
 import { INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, parseIngestNodes, type KnowledgeService } from "./knowledge-service";
 
@@ -393,7 +393,15 @@ function checkArguments(name: string, args: Record<string, unknown>): void {
   }
 }
 
-export function knowledgeServerOptions(targets: KnowledgeTargets, version: string): McpServerOptions {
+/** What the server hands to a recorder per tool call (#685): only calls on the vault target, text as the agent receives it. */
+export interface ToolCallRecord {
+  tool: string;
+  query?: string;
+  failed: boolean;
+  text: string;
+}
+
+export function knowledgeServerOptions(targets: KnowledgeTargets, version: string, record?: (call: ToolCallRecord) => Promise<unknown>): McpServerOptions {
   const pick = (args: Record<string, unknown>): KnowledgeService => {
     const requested = string(args, "target") as "vault" | "cloud" | undefined;
     const service = requested ? targets[requested] : targets.vault ?? targets.cloud;
@@ -503,6 +511,20 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
     instructions: KNOWLEDGE_INSTRUCTIONS,
     tools: KNOWLEDGE_TOOLS,
     // One scope per tool call: the vault's access log gets each distinct decision once, with a count.
-    call: (name, args) => accessScope(name, () => dispatch(name, args)),
+    call: (name, args) =>
+      accessScope(name, async () => {
+        if (!record) return dispatch(name, args);
+        // The model context of #685: the result (or error text) exactly as the agent gets it; never for the cloud target.
+        const vault = (args.target === undefined ? (targets.vault ? "vault" : "cloud") : args.target) === "vault";
+        const query = typeof args.query === "string" ? args.query : undefined;
+        try {
+          const value = await dispatch(name, args);
+          if (vault) await record({ tool: name, query, failed: false, text: mcpResultText(value) });
+          return value;
+        } catch (error) {
+          if (vault) await record({ tool: name, query, failed: true, text: error instanceof Error ? error.message : "Tool failed." });
+          throw error;
+        }
+      }),
   };
 }

@@ -152,6 +152,10 @@
       "import": "./src/citation.ts",
       "types": "./src/citation.ts"
     },
+    "./hybrid-ranking": {
+      "import": "./src/hybrid-ranking.ts",
+      "types": "./src/hybrid-ranking.ts"
+    },
     "./chunking": {
       "import": "./src/chunking.ts",
       "types": "./src/chunking.ts"

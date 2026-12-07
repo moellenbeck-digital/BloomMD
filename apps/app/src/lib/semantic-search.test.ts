@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
-import { SEMANTIC_SEARCH_LIMIT, semanticSearch } from "./semantic-search";
+import type { SqlClient } from "./sql-client";
+import { SEMANTIC_MIN_SIMILARITY_ENV, SEMANTIC_SEARCH_LIMIT, semanticMinSimilarity, semanticSearch } from "./semantic-search";
 
 const repoRoot = new URL("../../../../", import.meta.url).pathname;
 
@@ -29,7 +30,7 @@ describe("semanticSearch (#694, F2 source check)", () => {
     expect(sortByDistance).toBeGreaterThan(liveCard);
     // Exactly one statement on the table, no approximate-index hint and no distance in the select list that leaves it.
     expect(statement.match(/from bloom_embedding_chunks/g)).toHaveLength(1);
-    expect(statement).toContain("select best.document_id, best.node_id");
+    expect(statement).toContain("select best.document_id, best.node_id, best.chunk_no, best.content_hash");
     expect(SEMANTIC_SEARCH_LIMIT).toBe(50);
   });
 
@@ -44,5 +45,63 @@ describe("semanticSearch (#694, F2 source check)", () => {
     } finally {
       if (previous !== undefined) process.env.DATABASE_URL = previous;
     }
+  });
+});
+
+describe("semanticSearch: minimum similarity tau (#695, @t695)", () => {
+  const WORKSPACE = "11111111-1111-4111-8111-111111111111";
+  const USER = "22222222-2222-4222-8222-222222222222";
+  const DOCUMENT = "33333333-3333-4333-8333-333333333333";
+  const vector = () => {
+    const values = new Array<number>(1024).fill(0);
+    values[0] = 1;
+    return values;
+  };
+
+  /** A tagged-template client that answers by what is asked and records the statements; no database. */
+  function fakeSql(chunkRows: unknown[] = []) {
+    const statements: Array<{ text: string; values: unknown[] }> = [];
+    const client = ((strings: TemplateStringsArray, ...values: unknown[]) => {
+      const text = strings.join("?");
+      if (text.includes("from bloom_documents d") && text.includes("semantic_search_enabled")) return Promise.resolve([{ id: DOCUMENT, filename: "G – Karte.md", markdown: "# Karte\n" }]);
+      if (text.includes("from bloom_embedding_chunks")) {
+        statements.push({ text, values });
+        return Promise.resolve(chunkRows);
+      }
+      return Promise.resolve([]);
+    }) as unknown as SqlClient;
+    return { client, statements };
+  }
+  const input = { workspaceId: WORKSPACE, actor: { kind: "member", userId: USER } as const, vector: vector(), modelId: "m" };
+
+  test("the setting: a number from -1 to 1 in BLOOMMD_SEMANTIC_MIN_SIMILARITY; anything else is not set", () => {
+    expect(SEMANTIC_MIN_SIMILARITY_ENV).toBe("BLOOMMD_SEMANTIC_MIN_SIMILARITY");
+    expect(semanticMinSimilarity({ [SEMANTIC_MIN_SIMILARITY_ENV]: "0.62" })).toBe(0.62);
+    expect(semanticMinSimilarity({ [SEMANTIC_MIN_SIMILARITY_ENV]: " -0.5 " })).toBe(-0.5);
+    expect(semanticMinSimilarity({ [SEMANTIC_MIN_SIMILARITY_ENV]: "1" })).toBe(1);
+    for (const value of [undefined, "", "  ", "abc", "NaN", "Infinity", "1.01", "-1.5", "0,5"]) expect(semanticMinSimilarity({ [SEMANTIC_MIN_SIMILARITY_ENV]: value })).toBeNull();
+    expect(semanticMinSimilarity({})).toBeNull();
+  });
+
+  test("without a valid tau the answer is empty and the database is not asked (fail closed)", async () => {
+    for (const minSimilarity of [undefined, null, Number.NaN, 1.5, -1.5, Number.POSITIVE_INFINITY, "0.5" as unknown as number]) {
+      const { client, statements } = fakeSql([{ document_id: DOCUMENT, node_id: "n1", chunk_no: 0, content_hash: "sha256:aa" }]);
+      const answer = await semanticSearch({ ...input, minSimilarity }, { sql: client });
+      expect(JSON.stringify(answer)).toBe(JSON.stringify({ hits: [] }));
+      expect(statements).toEqual([]);
+    }
+  });
+
+  test("with a tau the statement carries it as a condition on the distance (1 - tau), and the hit names chunk and hash but no similarity", async () => {
+    const { client, statements } = fakeSql([{ document_id: DOCUMENT, node_id: "n1", chunk_no: 2, content_hash: "sha256:abc" }]);
+    const answer = await semanticSearch({ ...input, minSimilarity: 0.75 }, { sql: client });
+    expect(answer).toEqual({ hits: [{ documentId: DOCUMENT, path: "G – Karte.md", nodeId: "n1", chunkNo: 2, contentHash: "sha256:abc", rank: 1 }] });
+    expect(statements).toHaveLength(1);
+    const { text, values } = statements[0]!;
+    expect(text).toContain("(c.embedding <=> ?::vector) <= ?::float8");
+    expect(values).toContain(0.25);
+    // The condition is part of the inner statement: before its sort, not on the answer.
+    expect(text.indexOf("<= ?::float8")).toBeLessThan(text.indexOf("order by c.document_id, c.node_id, distance"));
+    expect(JSON.stringify(answer)).not.toMatch(/distance|similarity|score/i);
   });
 });

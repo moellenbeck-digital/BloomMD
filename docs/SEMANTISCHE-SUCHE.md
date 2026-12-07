@@ -305,6 +305,8 @@ freigegebenen Karten** (#260, 2.1, Stelle 1).
 5. Der Treffer nennt, **wodurch** er gefunden wurde (`lexikalisch`, `semantisch`, `beides`). Rohwerte der Ähnlichkeit
    gehen nicht an Modellkontext oder Anzeige; nur der Rang zählt.
 
+*Stand W12-7 (Ticket #695): RRF und τ sind umgesetzt, siehe „Stand W12-7“ unter 3.4.*
+
 ### 3.4 Zitate
 
 Es gelten die Regeln 1–6 aus [#260, Abschnitt 3](SUCHE-UND-RAG-PILOT.md#3-zitate) unverändert. Für die semantische
@@ -388,6 +390,55 @@ an, auch wenn die Konstante unverändert bleibt.
 Die Zitatfelder entstehen **nur** aus der Karte. Lesegrenze (`ReadBoundary`) und die Marke `stale` (Z2) setzt der
 Zitatpfad (W12-7) darauf; der Chunker prüft keine Rechte. Beim Zitieren gilt weiter 3.4, Punkt 1: neu schneiden und den
 Hash prüfen, bevor der Auszug gezeigt wird.
+
+#### Stand W12-7 (Ticket #695): Zusammenführung, Schwelle τ, Zitatpfad und `mode`
+
+Setzt 3.3 (E3 = RRF mit `k = 60`), 3.4 und F5 um. Die Einbettung der Frage kommt **von außen** (`(text) => { modelId, vector }`);
+es gibt noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693), also auch keinen Provider in diesem Ticket.
+
+- **RRF.** Die reine Funktion `reciprocalRankFusion` (`packages/core/src/hybrid-ranking.ts`, Export aus `@bloommd/core`, Unterpfad
+  `@bloommd/core/hybrid-ranking`) bildet `score = w_lex / (60 + rang_L) + w_sem / (60 + rang_S)`; `w_lex` und `w_sem` sind Parameter
+  mit Standardwert 1 (nicht eingestellt, bis W12-9 misst). Einheit ist der Knoten (Pfad + `nodeId`, Kartenebene `nodeId = ""`).
+  Gleichstand: zuerst der höhere semantische Rang (ein Knoten ohne semantischen Rang danach), dann der Pfad, dann die `nodeId`
+  aufsteigend (Codeeinheiten, ohne Locale). Ein Knoten, der zweimal in einer Liste steht, zählt mit seinem ersten Platz. Jeder
+  Treffer hat `foundBy` (`lexikalisch`, `semantisch`, `beides`); der Wert `score` bleibt in der Funktion und geht nicht an die Ausgabe.
+- **Schwelle τ.** `BLOOMMD_SEMANTIC_MIN_SIMILARITY` (Kosinus-Ähnlichkeit von −1 bis 1; `semanticMinSimilarity()` in
+  `apps/app/src/lib/semantic-search.ts`). `semanticSearch` bekommt `minSimilarity` und prüft sie **in der SQL-Anweisung**
+  (`(c.embedding <=> q) <= 1 − τ`, unter derselben Sortierung wie die Rechtefilter, kein Nachfilter); der beste Chunk je Knoten
+  wird unter den Chunks gewählt, die die Schwelle bestehen. Ist τ nicht gesetzt oder ungültig, ist die Antwort leer und die
+  Datenbank wird nicht gefragt (Fehler schließen). Kalibriert wird τ erst in W12-9; bis dahin ist die semantische Seite im
+  Betrieb aus. Die Rohwerte der Ähnlichkeit erscheinen in keiner Ausgabe.
+- **Was `semanticSearch` zusätzlich liefert.** `chunkNo` und `contentHash` des besten Chunks je Knoten (Zeilen von
+  `bloom_embedding_chunks`, keine Ähnlichkeit), damit der Zitatpfad den Chunk gegen den lebenden Text prüfen kann.
+- **Semantische Seite für den Dienst.** `createSemanticBackend` (`apps/app/src/lib/semantic-backend.ts`) verbindet Einbettung,
+  τ und `semanticSearch` für **einen** Akteur und Workspace. Ohne Einbettung, ohne τ, ohne Schalter des Workspace, bei leerer
+  Frage oder bei einem Fehler meldet sie „nicht verfügbar“. `KnowledgeService` bekommt sie optional (`options.semantic`); ein
+  Vault hat keine.
+- **Zitatpfad.** Nach der Zusammenführung durchlaufen nur die besten `limit` Knoten (Standard 5, höchstens 50) den Pfad. Für einen
+  semantischen Treffer liest `KnowledgeService` die Karte über den Store (in der Cloud mit den Rechten des Tokens) neu, schneidet
+  mit `chunkMap` den Chunk `(nodeId, chunkNo)` und vergleicht `chunkContentHash` mit dem gespeicherten Hash. Stimmt der Hash nicht
+  oder fehlt der Chunk, entfällt der semantische Teil des Treffers; ein Knoten, den auch die Stichwortliste fand, bleibt als
+  Stichworttreffer (`foundBy: lexikalisch`) mit seinem Zitat aus #667. Das Zitat enthält `source`, `section`, die gelesene `version`,
+  `chunkNo`, den Chunk-Text wörtlich als `excerpt` und `stale` (Z2, nach dem Text von jetzt). Filter (`area`, `status`, `tag`,
+  `scope`) und Z2 gelten auch für semantische Treffer, nach dem Lesen der Karte; sie können weniger als `limit` Treffer
+  übrig lassen. Es wird nicht nachgefüllt.
+- **F5.** Vor der Ausgabe fragt `KnowledgeService` die Lesegrenze ein zweites Mal, jetzt. Ein Treffer, dessen Karte nicht mehr
+  lesbar ist, entfällt, die übrigen werden neu nummeriert. Sind alle weg, ist die Antwort byte-gleich der einer Suche ohne Treffer
+  (`{"query":…,"mode":…,"hits":[]}`), ohne Hinweis auf Entzogenes.
+- **`mode`.** `bloommd_search` (MCP) und `bloommd-wiki agent search --mode`: `keyword` (Standard; ohne `mode` dieselbe Ausgabe
+  wie vorher, kein neuer Schlüssel), `semantic`, `hybrid`. Ein anderer Wert: Fehler `Invalid mode "…". Allowed: keyword, semantic,
+  hybrid.`, keine Treffer. `semantic` und `hybrid` brauchen eine nicht leere Frage. Ohne semantische Seite (Vault, Schalter des
+  Workspace aus, keine Einbettung, kein τ, Fehler) liefert `hybrid` die Stichworttreffer und `semantic` eine leere Liste,
+  beide mit `hint: "semantisch nicht verfügbar"` (CLI: `hinweis`). Die Ausgabe von `semantic` und `hybrid` hat `mode`, je Treffer
+  `rank` und `foundBy` (CLI: `rang`, `gefunden_durch`). Die Dateisuche `bloommd-wiki workspace search` hat noch kein `mode`
+  (ein Vault hat keine semantische Seite).
+- **Prüfung.** Unit: `hybrid-ranking.test.ts` (Ranking, Gleichstand, `foundBy`, Gewichte), `hybrid-search-t695.test.ts`
+  (Modus, Zitat aus dem lebenden Text, Hash, F5, Limit, Filter), `semantic-search.test.ts`/`semantic-backend.test.ts` (τ). Integration
+  gegen Postgres mit pgvector: `tests/integration/hybrid-search-db.integration.test.ts` (Marke `@t695`: Zitat aus dem lebenden
+  Text, Hash-Abweichung, Entzug zwischen Suche und Zitat, Agent ohne Eintrag, τ, Zusammenführung, ohne semantische Seite). e2e über
+  MCP und CLI: `apps/app/e2e/hybrid-suche-t695.spec.ts`.
+- **Offen.** Embedding-Dienst (#692) und Indexer (#693); Kalibrierung von τ und Gewichte (W12-9); der Aufruf von
+  `createSemanticBackend` im Server (Workspace, Akteur, Einbettung) und damit `mode` für Cloud-Anwender; `mode` in der Dateisuche.
 
 ## 4. Rechte
 
@@ -635,7 +686,7 @@ ersten Ticket zu prüfen.
 | **W12-4** | Embedding-Dienst und Adapter | Schnittstelle `EmbeddingProvider` (Modell-ID, Dimension, Stapel, Zeitlimit, Fehler); lokaler Dienst (BGE-M3) im Cluster, nicht im App-Pod; Konfiguration; Test mit festem Stub | **M–L (1,5 Tage)** + Betrieb (Deployment) | E1 | **Ja** |
 | **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja** |
 | **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad). **Stand: umgesetzt mit #694, siehe unten** |
-| **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3) |
+| **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3). **Stand: umgesetzt mit #695, siehe unter 3.4 „Stand W12-7“ und unten** |
 | **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13, T15 ab Indexer (#693), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
 | **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ nur am Kalibriersatz festlegen (5.2.2, E9); Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
 | W12-10 | Betrieb: Überwachung und Quota | Warteschlangentiefe, Index-Verzug, Fehlerrate, Speicher; Entscheidung zur Quota-Anrechnung; Anschluss an Löschkonzept und Sicherung | M | Pilot-Ergebnis | Nein |
@@ -662,8 +713,8 @@ nicht Teil dieses Tickets) und die Modell-ID, mit der er entstand: verglichen we
   `embedding <=> $q`. Exakt (kein Näherungsindex), je Knoten der beste Chunk, Limit 50 (`SEMANTIC_SEARCH_LIMIT`), keine
   Nachfilterung. Der Schnitt zählt nur freigegebene Knoten. Nur diese Datei liest `bloom_embedding_chunks`
   (Quelltext-Test `semantic-search.test.ts`).
-- **Rückgabe (F9):** `{ hits: [{ documentId, path, nodeId, rank, stale? }] }`; keine Rohähnlichkeit, keine Gesamtzahl. Kein
-  Cache (F6).
+- **Rückgabe (F9):** `{ hits: [{ documentId, path, nodeId, chunkNo, contentHash, rank, stale? }] }` (`chunkNo` und `contentHash` seit
+  #695 für den Zitatpfad); keine Rohähnlichkeit, keine Gesamtzahl. Kein Cache (F6).
 - **Fehler schließen (F7):** Rechte-, Datenbank- oder Vektorfehler, ungültige IDs, gesperrt, nicht Mitglied, Schalter aus:
   immer `{ hits: [] }`, byte-gleich. Das Protokoll enthält nur Fehlerart und Postgres-Code, nie Vektor oder Text (F8).
 - **Prüfung:** `tests/integration/semantic-search-db.integration.test.ts` (Marke `@t694`, Postgres mit pgvector, Chunks mit
@@ -671,8 +722,17 @@ nicht Teil dieses Tickets) und die Modell-ID, mit der er entstand: verglichen we
   gesperrten Knoten als dem Limit), Entzug S15 ohne Neustart bei vorhandenem Chunk (Bereichsrecht, Token widerrufen/abgelaufen/
   an anderen Workspace gebunden, Mitgliedschaft, Karte gelöscht/verschoben), `explain` (Filter unter der Sortierung, kein
   Näherungsindex), Fehlerinjektion.
-- **Offen für W12-7:** Zitat aus dem lebenden Text, F5 (zweite Prüfung vor dem Modell), RRF, Schwelle τ, `mode`. Ein
-  Chunk einer älteren Kartenversion wird hier nicht ausgeschlossen (Version/Hash-Abgleich ist Sache des Indexers, 2.3, R43).
+- **Offen für W12-7:** Zitat aus dem lebenden Text, F5 (zweite Prüfung vor dem Modell), RRF, Schwelle τ, `mode` (**erledigt mit
+  #695**, siehe unten). Ein Chunk einer älteren Kartenversion wird hier nicht ausgeschlossen (Version/Hash-Abgleich ist Sache
+  des Indexers, 2.3, R43); der Zitatpfad schließt ihn über den Hash aus.
+
+#### Stand W12-7 (Ticket #695): Hybrides Ranking und Zitatpfad
+
+Umgesetzt wie unter 3.4 „Stand W12-7“ beschrieben: RRF (`k = 60`, gleiche Gewichte als Voreinstellung), Mindestähnlichkeit τ als
+Konfigurationswert in der SQL-Anweisung (ohne τ bleibt die semantische Seite leer), Zitat aus dem lebenden Text mit Hash-Prüfung,
+zweite Rechteprüfung vor der Ausgabe (F5) und der Parameter `mode` (`keyword` | `semantic` | `hybrid`) in `bloommd_search` und in
+`agent search`. Entschieden: Die Einbettung der Frage wird als Funktion übergeben, kein eigener Provider (kommt mit W12-4/#692).
+**Offen:** Embedding-Dienst und Indexer, damit es Chunks gibt; τ (W12-9); die Verdrahtung von `createSemanticBackend` im Server.
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 

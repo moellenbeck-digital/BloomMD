@@ -1,7 +1,7 @@
 import { appendFile } from "node:fs/promises";
 import { getSiteUrl } from "./billing";
 import { isE2ETestModeEnabled } from "./e2e-mode";
-import { publicAppUrl } from "./deployment";
+import { publicAppUrl, publicMarketingUrl } from "./deployment";
 import { formatAuthDate, roleLabel, type AuthLocale } from "./auth-copy";
 import { serializeAuthParams } from "./invite-intent";
 import { WAITLIST_ACTIVATION_TTL_DAYS, WAITLIST_UNACTIVATED_RETENTION_DAYS } from "./waitlist-transfer-constants";
@@ -181,11 +181,13 @@ export async function sendWaitlistActivationEmail(email: string, token: string, 
 /**
  * Reminder that the free trial ends (#274), sent after 15 and after 23 days. `daysLeft` and
  * `endsAt` come from the trial calculation (`trial.ts`); the date is shown in UTC so it does not
- * depend on the server's time zone.
+ * depend on the server's time zone. The plan paragraph (#382) follows the pricing page
+ * `apps/marketing/src/app/leistungen/page.tsx`; keep both in step.
  */
 export async function sendTrialReminderEmail(email: string, options: { lang?: AuthLocale; daysLeft: number; endsAt: Date | string }) {
   const locale = options.lang ?? "de";
   const url = accountLinkBase();
+  const pricingUrl = `${publicMarketingUrl()}/leistungen${locale === "en" ? "?lang=en" : ""}`;
   const endDate = new Intl.DateTimeFormat(locale === "en" ? "en-US" : "de-DE", { dateStyle: "long", timeZone: "UTC" }).format(new Date(options.endsAt));
   const days = options.daysLeft;
   const copy = locale === "en"
@@ -193,6 +195,8 @@ export async function sendTrialReminderEmail(email: string, options: { lang?: Au
         subject: `Your BloomMD trial ends in ${days} ${days === 1 ? "day" : "days"}`,
         intro: `Your free BloomMD trial account ends on ${endDate} (${days} ${days === 1 ? "day" : "days"} left).`,
         after: "After that, your account is read-only and export remains possible. Nothing is deleted.",
+        plan: "With the plan “Cloud” your account stays writable after the trial period. It costs 6 EUR per month or 60 EUR per year, with 100 MB of storage per account. Payment is processed by Stripe; value-added tax, where it applies, is shown in the checkout before you complete the booking. You can book the plan as soon as it is offered in your account. The trial account stays free of charge, and nothing is billed retroactively.",
+        pricingLink: "See prices and plan",
         link: "Open BloomMD",
         footer: "This is a reminder about your account. We send it once per reminder; nothing else follows from it.",
       }
@@ -200,14 +204,16 @@ export async function sendTrialReminderEmail(email: string, options: { lang?: Au
         subject: `Dein BloomMD-Testzeitraum endet in ${days} ${days === 1 ? "Tag" : "Tagen"}`,
         intro: `Dein kostenloser BloomMD-Testaccount endet am ${endDate} (noch ${days} ${days === 1 ? "Tag" : "Tage"}).`,
         after: "Danach ist dein Konto nur noch lesbar, der Export bleibt möglich. Es wird nichts gelöscht.",
+        plan: "Mit dem Tarif „Cloud“ bleibt dein Konto auch nach dem Testzeitraum schreibbar. Er kostet 6 EUR pro Monat oder 60 EUR pro Jahr, mit 100 MB Speicher je Konto. Die Bezahlung läuft über Stripe; die Umsatzsteuer, soweit sie anfällt, weist der Checkout vor Abschluss der Buchung aus. Buchen kannst du den Tarif, sobald er in deinem Konto angeboten wird. Der Testaccount bleibt kostenlos, und es wird nichts rückwirkend abgerechnet.",
+        pricingLink: "Preise und Tarif ansehen",
         link: "BloomMD öffnen",
         footer: "Das ist eine Erinnerung zu deinem Konto. Wir senden sie je Hinweis einmal; weitere Folgen hat sie nicht.",
       };
   return sendTransactionalEmail({
     to: email,
     subject: copy.subject,
-    text: `${copy.intro}\n\n${copy.after}\n\n${url}\n\n${copy.footer}`,
-    html: `<p>${escapeHtml(copy.intro)}</p><p>${escapeHtml(copy.after)}</p><p><a href="${url}">${copy.link}</a></p><p>${escapeHtml(copy.footer)}</p>`,
+    text: `${copy.intro}\n\n${copy.after}\n\n${copy.plan}\n${copy.pricingLink}: ${pricingUrl}\n\n${url}\n\n${copy.footer}`,
+    html: `<p>${escapeHtml(copy.intro)}</p><p>${escapeHtml(copy.after)}</p><p>${escapeHtml(copy.plan)}</p><p><a href="${escapeHtml(pricingUrl)}">${escapeHtml(copy.pricingLink)}</a></p><p><a href="${url}">${copy.link}</a></p><p>${escapeHtml(copy.footer)}</p>`,
   });
 }
 

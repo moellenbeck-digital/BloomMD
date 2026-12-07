@@ -151,7 +151,14 @@ services:
     environment:
       HF_HUB_OFFLINE: "1"
     volumes:
-      - "${EMBEDDING_MODEL_DIR:?EMBEDDING_MODEL_DIR is required: directory with the int8 model, see deploy/local/README.md}:/models/bge-m3-int8:ro"
+      # Not a required variable: Compose interpolates every service, also those of inactive profiles (the agent E2E
+      # and CI start this file without the `embedding` profile). Without the directory the container fails to start.
+      - type: bind
+        source: ${EMBEDDING_MODEL_DIR:-./embedding-model}
+        target: /models/bge-m3-int8
+        read_only: true
+        bind:
+          create_host_path: false
     # Hard memory ceiling so a runaway service cannot take the machine down. The target of #692 was 1.5 GiB; the
     # measured idle value of this setup is above that (see the PR), hence 2 GiB here. Override with EMBEDDING_MEMORY_LIMIT.
     mem_limit: ${EMBEDDING_MEMORY_LIMIT:-2g}

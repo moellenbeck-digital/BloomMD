@@ -14,9 +14,6 @@ name: E2E regression (test system)
 # summary and issues pass through the same redaction. The secret URL is set only in the steps that need it.
 
 on:
-  # TEMPORARY branch test for #687 (workflow_dispatch needs the file on main); removed again in the next commit.
-  push:
-    branches: [max/687-e2e-regression]
   workflow_dispatch:
   schedule:
     # Nightly at 03:00 Europe/Berlin. GitHub cron runs in UTC and knows no time zones:
@@ -61,70 +58,6 @@ jobs:
           if [[ "$run" == "false" ]]; then
             echo "::notice title=E2E regression::skipped: cron '$SCHEDULE' is the entry for the other half of the year (Berlin offset $offset)"
           fi
-
-  # TEMPORARY branch test for #687, round 2: IP resolution, redacted artifact and issue dry-runs of the fixtures on the
-  # runner, leak guard; removed again in the next commit.
-  report-selftest:
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      issues: read
-    env:
-      PLAYWRIGHT_BASE_URL: http://app.bloommd-test.svc.cluster.local:3000
-      FIXTURES: scripts/qa/fixtures
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-      - name: IP resolution helper resolves localhost (count only)
-        run: |
-          set -euo pipefail
-          n="$(bash scripts/qa/e2e-regression-ips.sh http://localhost:3000 "" | wc -l)"
-          echo "localhost resolves to $n address(es)"
-          test "$n" -ge 1
-          bash scripts/qa/e2e-regression-ips.sh "$PLAYWRIGHT_BASE_URL"
-          echo "unresolvable host: exit $?"
-      - name: Redacted reports and summaries of the fixtures
-        run: |
-          set -euo pipefail
-          E2E_TEST_SYSTEM_IPS="$(bash scripts/qa/e2e-regression-ips.sh http://localhost:3000 | tr '\n' ' ')"
-          export E2E_TEST_SYSTEM_IPS
-          for f in e2e-regression-report e2e-regression-mass-failure e2e-regression-uppercase-host; do
-            bun scripts/qa/e2e-regression-issues.ts redact --heading "Selbsttest mit Fixture $f (kein echter Lauf)" --report "$FIXTURES/$f.json" --out-dir "e2e-regression-public/$f" >> "$GITHUB_STEP_SUMMARY"
-          done
-      - name: Upload the redacted reports
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-regression-report-selftest
-          path: e2e-regression-public/
-          retention-days: 3
-      - name: Issue dry-runs of the fixtures
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          for f in e2e-regression-report e2e-regression-mass-failure e2e-regression-uppercase-host; do
-            echo "::group::$f"
-            bun scripts/qa/e2e-regression-issues.ts issues --report "$FIXTURES/$f.json" --run-url "$RUN_URL" --repo "$GITHUB_REPOSITORY" --dry-run | tee "dry-run-$f.txt"
-            echo "::endgroup::"
-            echo "$f: new=$(grep -c '^\[dry-run\] Neues Issue' "dry-run-$f.txt" || true) comment=$(grep -c '^\[dry-run\] Kommentar' "dry-run-$f.txt" || true) collective=$(grep -c 'Sammel-Issue' "dry-run-$f.txt" || true)"
-          done
-      - name: Leak guard stops an unredacted text (exit 3)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set +e -uo pipefail
-          bun scripts/qa/e2e-regression-issues.ts issues --report "$FIXTURES/e2e-regression-uppercase-host.json" --run-url "HTTP://APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL:3000/run" --repo "$GITHUB_REPOSITORY" --dry-run > leak.txt 2>&1
-          code=$?
-          echo "exit $code; dry-run lines: $(grep -c '^\[dry-run\]' leak.txt || true)"
-          grep -E '::error' leak.txt | sed 's/.*Leck-Sperre/Leck-Sperre/'
-          test "$code" -eq 3
 
   regression:
     needs: schedule-gate

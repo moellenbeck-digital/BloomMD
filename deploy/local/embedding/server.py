@@ -19,7 +19,14 @@ Limits (environment, all optional):
 - EMBEDDING_THREADS (2): onnxruntime intra-op threads; set to the CPU limit of the container, never to the node CPUs
 - EMBEDDING_MAX_TOKENS (1024): longer texts are truncated; a chunk has at most 1500 characters (docs 3.4, W12-3)
 - EMBEDDING_MAX_INPUTS (64), EMBEDDING_MAX_BODY_BYTES (2 MiB): requests above are rejected with 413
+- EMBEDDING_MAX_PENDING (4): embedding requests that run or wait for the model; more get 503 with Retry-After
+- EMBEDDING_MAX_CONNECTIONS (32): open connections; more are closed at once (bounds threads and buffered bodies)
+- EMBEDDING_SOCKET_TIMEOUT (30): seconds a connection may stay idle or send its request slowly before it is closed
 - EMBEDDING_PORT (7997), EMBEDDING_HOST (0.0.0.0)
+
+HTTP hardening: a body needs a valid Content-Length (no Transfer-Encoding); every error answer closes the connection,
+so an unread body can never be parsed as the next request; the log and error answers never repeat request data.
+A request whose client has closed the connection stops after the current text.
 
 Texts are never logged. Only the standard library, numpy, onnxruntime and tokenizers are used (MIT/BSD/Apache-2.0).
 """
@@ -29,17 +36,26 @@ from __future__ import annotations
 import json
 import logging
 import os
+import select
+import socket
 import sys
 import threading
 import time
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import ctypes
 import ctypes.util
 
-import numpy as np
-import onnxruntime as ort
-from tokenizers import Tokenizer
+# onnxruntime >= 1.32 on Linux sends usage telemetry to Microsoft (mobile.events.data.microsoft.com, measured in #692)
+# even after disable_telemetry_events(). Only this variable, set before the import, stops it. The Dockerfile sets it too.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
+
+import numpy as np  # noqa: E402
+import onnxruntime as ort  # noqa: E402
+from tokenizers import Tokenizer  # noqa: E402
+
+ort.disable_telemetry_events()
 
 LOG = logging.getLogger("embedding")
 
@@ -61,6 +77,9 @@ THREADS = env_int("EMBEDDING_THREADS", 2)
 MAX_TOKENS = env_int("EMBEDDING_MAX_TOKENS", 1024)
 MAX_INPUTS = env_int("EMBEDDING_MAX_INPUTS", 64)
 MAX_BODY = env_int("EMBEDDING_MAX_BODY_BYTES", 2 * 1024 * 1024)
+MAX_PENDING = env_int("EMBEDDING_MAX_PENDING", 4)
+MAX_CONNECTIONS = env_int("EMBEDDING_MAX_CONNECTIONS", 32)
+SOCKET_TIMEOUT = env_int("EMBEDDING_SOCKET_TIMEOUT", 30)
 PORT = env_int("EMBEDDING_PORT", 7997)
 HOST = os.environ.get("EMBEDDING_HOST", "0.0.0.0")
 
@@ -75,10 +94,16 @@ def release_free_memory() -> None:
         trim(0)
 
 
+class ClientGone(Exception):
+    """The client closed the connection while its texts were embedded."""
+
+
 class Model:
     def __init__(self) -> None:
         self.ready = False
         self.lock = threading.Lock()  # one model run at a time: memory stays bounded by one text of MAX_TOKENS
+        # Requests that run or wait for the lock; each holds its parsed body, so their number is bounded.
+        self.pending = threading.BoundedSemaphore(MAX_PENDING)
         self.tokenizer = None
         self.session = None
 
@@ -87,7 +112,6 @@ class Model:
         tokenizer = Tokenizer.from_file(os.path.join(MODEL_DIR, "tokenizer.json"))
         tokenizer.enable_truncation(max_length=MAX_TOKENS)
         tokenizer.no_padding()
-        ort.disable_telemetry_events()  # no usage events from onnxruntime; the texts never leave the process anyway
         options = ort.SessionOptions()
         options.intra_op_num_threads = THREADS
         options.inter_op_num_threads = 1
@@ -107,11 +131,15 @@ class Model:
         session = ort.InferenceSession(model_path, options, providers=["CPUExecutionProvider"])
         # The weights now live in the session; drop the file from the page cache so it does not count against the
         # memory limit of the container (about 550 MiB, reclaimable but visible in memory.current).
-        descriptor = os.open(model_path, os.O_RDONLY)
+        # Only an optimisation: a failure here (or a system without posix_fadvise) must not stop the service.
         try:
-            os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
-        finally:
-            os.close(descriptor)
+            descriptor = os.open(model_path, os.O_RDONLY)
+            try:
+                os.posix_fadvise(descriptor, 0, 0, os.POSIX_FADV_DONTNEED)
+            finally:
+                os.close(descriptor)
+        except (OSError, AttributeError) as error:
+            LOG.warning("could not drop the model file from the page cache: %s", type(error).__name__)
         names = [output.name for output in session.get_outputs()]
         if "last_hidden_state" not in names:
             raise RuntimeError(f"model has no output last_hidden_state (outputs: {names})")
@@ -120,12 +148,14 @@ class Model:
         self.ready = True
         LOG.info("model loaded in %.1f s (threads=%d, max_tokens=%d)", time.monotonic() - started, THREADS, MAX_TOKENS)
 
-    def embed(self, texts: list[str]) -> tuple[list[list[float]], int]:
+    def embed(self, texts: list[str], client_gone=lambda: False) -> tuple[list[list[float]], int]:
         assert self.tokenizer is not None and self.session is not None
         vectors: list[list[float]] = []
         tokens = 0
         with self.lock:
             for encoded in self.tokenizer.encode_batch(texts):
+                if client_gone():  # nobody reads the answer any more; free the model for the next request
+                    raise ClientGone(f"{len(vectors)} of {len(texts)}")
                 ids = np.asarray([encoded.ids], dtype=np.int64)
                 mask = np.ones_like(ids)
                 tokens += ids.shape[1]
@@ -143,23 +173,76 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "bloommd-embedding"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    timeout = SOCKET_TIMEOUT  # socket timeout: slow or idle clients cannot hold a thread for ever
+
+    def version_string(self) -> str:
+        return self.server_version  # no Python version in the Server header
+
+    ROUTES = ("/health", "/v1/models", "/models", "/v1/embeddings", "/embeddings")
+
+    def route(self) -> str:
+        """Known route of the request or "-"; anything else may contain request data and is never logged."""
+        path = (getattr(self, "path", "") or "").split("?")[0].rstrip("/")
+        return path if path in self.ROUTES else "-"
+
+    def log_request(self, code: object = "-", size: object = "-") -> None:
+        method = self.command if self.command in ("GET", "POST") else "-"
+        LOG.info("%s %s %s", method, self.route(), getattr(code, "value", code))  # method, known path, status only
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - signature of the base class
-        LOG.info("%s %s", self.command, self.path.split("?")[0])  # method and path only, never a body
+        # Only reached through log_error, whose arguments can contain the raw request line; never log them.
+        LOG.info("request rejected")
 
-    def send_json(self, status: int, payload: dict) -> None:
+    def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        # The base class answers with HTML that repeats parts of the request line; answer with a fixed text instead.
+        try:
+            phrase = HTTPStatus(code).phrase
+        except ValueError:
+            phrase = "error"
+        self.error(code, phrase.lower())
+
+    def send_json(self, status: int, payload: dict, headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, separators=(",", ":")).encode()
         self.send_response(status)
         self.send_header("content-type", "application/json")
         self.send_header("content-length", str(len(body)))
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        if self.close_connection:
+            self.send_header("connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
-    def error(self, status: int, message: str) -> None:
-        self.send_json(status, {"error": {"message": message, "type": "invalid_request_error" if status < 500 else "server_error"}})
+    def error(self, status: int, message: str, headers: dict[str, str] | None = None) -> None:
+        # Always close: the body of the request may be unread, and it must never be parsed as the next request.
+        self.close_connection = True
+        kind = "invalid_request_error" if status < 500 else "server_error"
+        self.send_json(status, {"error": {"message": message, "type": kind}}, headers)
+
+    def client_gone(self) -> bool:
+        """True if the client has closed the connection (readable socket with no data)."""
+        try:
+            readable, _, _ = select.select([self.connection], [], [], 0)
+            return bool(readable) and self.connection.recv(1, socket.MSG_PEEK) == b""
+        except OSError:
+            return True
+
+    def body_length(self) -> int | None:
+        """Content-Length as a non-negative integer, or None if the body cannot be read safely."""
+        if self.headers.get("transfer-encoding") is not None:
+            return None
+        values = self.headers.get_all("content-length") or []
+        if len(values) != 1:
+            return None
+        raw = values[0].strip()
+        if not raw or not raw.isascii() or not raw.isdigit():  # rejects "-1", "+5", "1_0", " ", non-ASCII digits
+            return None
+        return int(raw)
 
     def do_GET(self) -> None:  # noqa: N802 - name given by BaseHTTPRequestHandler
-        path = self.path.split("?")[0].rstrip("/")
+        if self.headers.get("transfer-encoding") is not None or self.headers.get("content-length", "0").strip() != "0":
+            self.close_connection = True  # a GET with a body: do not read it, do not keep the connection
+        path = self.route()
         if path == "/health":
             self.send_json(200 if MODEL.ready else 503, {"status": "ok" if MODEL.ready else "loading"})
         elif path in ("/v1/models", "/models"):
@@ -168,27 +251,38 @@ class Handler(BaseHTTPRequestHandler):
             self.error(404, "not found")
 
     def do_POST(self) -> None:  # noqa: N802
-        path = self.path.split("?")[0].rstrip("/")
-        if path not in ("/v1/embeddings", "/embeddings"):
+        length = self.body_length()
+        if length is None:
+            self.error(411, "a body with a valid content-length is required (no transfer-encoding)")
+            return
+        if length > MAX_BODY:
+            self.error(413, f"body larger than {MAX_BODY} bytes")
+            return
+        if self.route() not in ("/v1/embeddings", "/embeddings"):
             self.error(404, "not found")
             return
         if not MODEL.ready:
-            self.error(503, "model is loading")
+            self.error(503, "model is loading", {"retry-after": "10"})
+            return
+        if not MODEL.pending.acquire(blocking=False):
+            self.error(503, f"busy: {MAX_PENDING} requests run or wait", {"retry-after": "5"})
             return
         try:
-            length = int(self.headers.get("content-length", ""))
-        except ValueError:
-            self.error(411, "content-length required")
-            return
-        if length > MAX_BODY:
-            self.close_connection = True
-            self.error(413, f"body larger than {MAX_BODY} bytes")
+            self.embeddings(length)
+        finally:
+            MODEL.pending.release()
+
+    def embeddings(self, length: int) -> None:
+        body = self.rfile.read(length)
+        if len(body) != length:
+            self.close_connection = True  # client stopped sending; nothing to answer to
             return
         try:
-            request = json.loads(self.rfile.read(length))
-        except (ValueError, UnicodeDecodeError):
+            request = json.loads(body)
+        except (ValueError, UnicodeDecodeError, RecursionError):
             self.error(400, "body is not valid JSON")
             return
+        del body
         if not isinstance(request, dict):
             self.error(400, "body must be a JSON object")
             return
@@ -209,7 +303,11 @@ class Handler(BaseHTTPRequestHandler):
             self.error(413, f"more than {MAX_INPUTS} inputs")
             return
         try:
-            vectors, tokens = MODEL.embed(texts)
+            vectors, tokens = MODEL.embed(texts, self.client_gone)
+        except ClientGone as gone:
+            LOG.info("client closed the connection, stopped after %s texts", gone)
+            self.close_connection = True
+            return
         except Exception:  # noqa: BLE001 - the text must not reach the log, only the kind of failure
             LOG.exception("embedding failed for %d inputs", len(texts))
             self.error(500, "embedding failed")
@@ -225,6 +323,33 @@ class Handler(BaseHTTPRequestHandler):
         )
 
 
+class Server(ThreadingHTTPServer):
+    """ThreadingHTTPServer with at most MAX_CONNECTIONS open connections (one thread each)."""
+
+    daemon_threads = True
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+    def process_request(self, request, client_address) -> None:  # noqa: ANN001 - signature of the base class
+        if not self.slots.acquire(blocking=False):
+            LOG.warning("more than %d connections, closing a new one", MAX_CONNECTIONS)
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:  # noqa: ANN001
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
 def load_or_exit() -> None:
     try:
         MODEL.load()
@@ -235,8 +360,7 @@ def load_or_exit() -> None:
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", stream=sys.stdout)
-    server = ThreadingHTTPServer((HOST, PORT), Handler)  # /health answers 503 while the model loads
-    server.daemon_threads = True
+    server = Server((HOST, PORT), Handler)  # /health answers 503 while the model loads
     threading.Thread(target=load_or_exit, name="load", daemon=True).start()
     LOG.info("listening on %s:%d", HOST, PORT)
     server.serve_forever()

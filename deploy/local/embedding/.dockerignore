@@ -3,3 +3,5 @@ __pycache__/
 measure.sh
 provider-probe.py
 compose.yml
+telemetry-probe.sh
+requirements.in

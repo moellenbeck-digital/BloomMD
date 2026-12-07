@@ -3,7 +3,7 @@
  * prefix wins), proposals, the change log, approval by the owner and revocation. The routes run
  * as handlers on real Request objects, the map writes go through a real sync server (in this
  * process) into the database. Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it
- * is migrated here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * is migrated here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";

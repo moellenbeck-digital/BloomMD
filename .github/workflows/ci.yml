@@ -101,7 +101,7 @@ jobs:
       # Same image tag as deploy/local/docker-compose.yml. Database and credentials exist only for the
       # lifetime of this job and are not secrets.
       postgres:
-        image: postgres:17-alpine
+        image: pgvector/pgvector:pg17
         env:
           POSTGRES_USER: bloommd
           POSTGRES_PASSWORD: bloommd-ci-only
@@ -289,7 +289,7 @@ jobs:
       # Throwaway database for the agent-gate cloud E2E (#599 K6, #600 K8); same image as the verify job. The
       # credentials exist only for the lifetime of this job and are not secrets.
       postgres:
-        image: postgres:17-alpine
+        image: pgvector/pgvector:pg17
         env:
           POSTGRES_USER: bloommd
           POSTGRES_PASSWORD: bloommd-ci-only

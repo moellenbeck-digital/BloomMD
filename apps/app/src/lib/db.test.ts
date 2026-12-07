@@ -569,6 +569,37 @@ describe("agent token rights, proposals and log", () => {
     expect(statements.some((statement) => statement.startsWith("alter table bloom_agent_token_changes drop constraint"))).toBe(false);
   });
 
+  test("the migration file and the schema db:migrate applies create the same embedding index, queue, switch and trigger (#691)", async () => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
+    const normalize = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
+    const file = readFileSync(join(import.meta.dir, "../../db/021_embedding_index.sql"), "utf8");
+    const code = file.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n");
+    const statements: string[] = [];
+    const sql = ((parts: TemplateStringsArray) => {
+      statements.push(normalize(parts.join("?")));
+      return Promise.resolve([]);
+    }) as unknown as SqlClient;
+    __setMarketSqlForTest(sql);
+    await migrateMarketSchema();
+    const inline = statements.filter((statement) => /vector|semantic_search_enabled|bloom_embedding|bloom_documents_embedding/.test(statement));
+    expect(inline).toHaveLength(9);
+    // The trigger function holds semicolons inside $$ ... $$: split the file only outside of it.
+    const fileStatements = normalize(code.replace(/\$\$([\s\S]*?)\$\$/g, (_, body: string) => `$$${body.replace(/;/g, "\u0000")}$$`))
+      .split(";")
+      .map((statement) => normalize(statement.replace(/\u0000/g, ";")))
+      .filter(Boolean);
+    expect(fileStatements).toHaveLength(9);
+    // A semicolon inside the function body once could break the inline copy; every statement must match exactly.
+    for (const statement of fileStatements) expect(statements).toContain(statement);
+    // Pilot rule (2.5): the chunk table gets no ANN index, and holds neither text nor rights.
+    const chunkTable = fileStatements.find((statement) => statement.startsWith("create table if not exists bloom_embedding_chunks"))!;
+    expect(chunkTable).toContain("embedding vector(1024) not null");
+    expect(chunkTable).not.toMatch(/markdown|content text|role|right|permission/);
+    expect(statements.some((statement) => /using (hnsw|ivfflat)/i.test(statement))).toBe(false);
+    // Idempotent: every statement is guarded.
+    for (const statement of fileStatements) expect(statement).toMatch(/^(create extension if not exists|alter table \w+ add column if not exists|create table if not exists|create index if not exists|create or replace)/);
+  });
+
   test("the migration file and the schema db:migrate applies create the same mail budget table (#169)", async () => {
     process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
     const normalize = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();

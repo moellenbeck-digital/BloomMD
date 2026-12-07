@@ -2,7 +2,7 @@
  * jsonb columns hold objects/arrays, not JSON strings (#31) — written through the real db functions
  * and the sync persistence, and read back from both the new and the legacy (string) format, against
  * a real Postgres. Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is migrated
- * here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { testDatabaseUrl } from "./db-test-url";

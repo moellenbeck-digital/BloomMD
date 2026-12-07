@@ -228,6 +228,12 @@ dasselbe Ergebnisformat liefern.
    CI und Compose müssen gemeinsam auf ein Image mit der Erweiterung wechseln (der Kommentar in `ci.yml` fordert den
    gleichen Tag). Auf dem Testsystem (CloudNativePG) ist zu klären, welches Image die Erweiterung liefert und wer sie
    mit welchem Recht anlegt. **Das ist der erste Blocker (W12-2) und eine Aufgabe des Betreibers.**
+   **Erledigt (Image, Testsystem; #691, 07.12.2026):** Auf dem Testsystem läuft Postgres auf `pgvector/pgvector:pg17`
+   (Erweiterung `vector` 0.8.7). CI (beide Postgres-Dienste) und `deploy/local/docker-compose.yml` nutzen denselben Tag.
+   `create extension if not exists vector` steht in der Migration `apps/app/db/021_embedding_index.sql` (und im Schema
+   von `db:migrate`), dazu `bloom_embedding_chunks` (ohne ANN-Index), `bloom_embedding_queue`, der Schalter
+   `bloom_workspaces.semantic_search_enabled` (Standard `false`) und der Trigger auf `bloom_documents`. Offen bleibt das
+   Image der Produktion (CNPG, Betreiber, O15/#205): Dort muss die Erweiterung vor `db:migrate` verfügbar sein.
 2. **Filter und ANN-Index nicht mischen.** pgvector wendet bei Näherungsindizes (HNSW, IVFFlat) den Filter **nach**
    dem Index-Scan an: Bei einem Filter, der 10 % der Zeilen trifft, liefert HNSW mit Voreinstellung im Mittel 4 von
    40 Kandidaten; und ein gemeinsamer Näherungsindex lässt Vektoren eines Mandanten Recall und Geschwindigkeit eines

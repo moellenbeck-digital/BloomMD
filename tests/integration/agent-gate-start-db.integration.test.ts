@@ -4,7 +4,7 @@
  * (gate_denied), the owner sees both in the change log, the agent's own log hides what lies in an area with
  * `kein`, and `findAgentGateStart` finds the newest note by token and task. The route runs as a handler on real
  * Request objects. Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is migrated here),
- * e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";

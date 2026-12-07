@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 691: Datengrundlage der semantischen Suche, noch ohne Arbeiter und Abfrage: pgvector in CI und lokalem Compose, Migration `021_embedding_index.sql` mit Chunk-Tabelle, Warteschlange, Trigger auf Karten und Schalter je Workspace (Standard aus), `docs/SEMANTISCHE-SUCHE.md` 2.5). / No user-facing changes (ticket 691: data basis of the semantic search, no worker and no query yet: pgvector in CI and local compose, migration `021_embedding_index.sql` with chunk table, queue, trigger on maps and a switch per workspace (off by default), `docs/SEMANTISCHE-SUCHE.md` 2.5).
 
 ## [Web-App 0.8.0-develop.11, Marketing 0.8.0-develop.11, Sync 0.8.0-develop.11] - 2026-12-07
 - Keine Änderungen für Anwender (Ticket 682: Regressionstests und Doku; es gibt keinen Such-, Zitat- oder Antwort-Cache. Ein Suchergebnis oder Zitat von Akteur A erreicht Akteur B nie, ein Widerruf wirkt auf die nächste Suche im selben laufenden Prozess; Regeln in `docs/SUCHE-UND-RAG-PILOT.md`, 2.4). / No user-facing changes (ticket 682: regression tests and docs; there is no search, citation or answer cache. A search result or citation of actor A never reaches actor B, a revocation applies to the next search in the same running process; rules in `docs/SUCHE-UND-RAG-PILOT.md`, 2.4).

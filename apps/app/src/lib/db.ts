@@ -1049,6 +1049,76 @@ async function createMarketSchema() {
       check (email_hash ~ '^[0-9a-f]{64}$')
     )
   `;
+
+  // Data basis of the semantic search (#691): extension, chunk index (no text, no rights, no ANN index), queue, switch per
+  // workspace and the trigger that fills the queue; see db/021_embedding_index.sql, which explains the statements.
+  await sql`create extension if not exists vector`;
+  await sql`alter table bloom_workspaces add column if not exists semantic_search_enabled boolean not null default false`;
+  await sql`
+    create table if not exists bloom_embedding_chunks (
+      id uuid primary key default gen_random_uuid(),
+      workspace_id uuid not null,
+      document_id uuid not null,
+      document_version bigint not null,
+      node_id text not null,
+      chunk_no int not null,
+      content_hash text not null,
+      model_id text not null,
+      embedding vector(1024) not null,
+      created_at timestamptz not null default now(),
+      unique (document_id, model_id, node_id, chunk_no),
+      constraint bloom_embedding_chunks_document_workspace_fk
+        foreign key (document_id, workspace_id)
+        references bloom_documents (id, workspace_id)
+        on delete cascade
+    )
+  `;
+  await sql`
+    create index if not exists bloom_embedding_chunks_workspace_model_idx
+      on bloom_embedding_chunks(workspace_id, model_id)
+  `;
+  await sql`
+    create table if not exists bloom_embedding_queue (
+      id bigint generated always as identity primary key,
+      workspace_id uuid not null,
+      document_id uuid not null,
+      document_version bigint not null,
+      enqueued_at timestamptz not null default now(),
+      unique (document_id, document_version),
+      constraint bloom_embedding_queue_document_workspace_fk
+        foreign key (document_id, workspace_id)
+        references bloom_documents (id, workspace_id)
+        on delete cascade
+    )
+  `;
+  await sql`
+    create index if not exists bloom_embedding_queue_enqueued_idx
+      on bloom_embedding_queue(enqueued_at, id)
+  `;
+  await sql`
+    create or replace function bloom_embedding_enqueue() returns trigger language plpgsql as $$
+    begin
+      if new.deleted_at is null and exists (
+        select 1 from bloom_workspaces w where w.id = new.workspace_id and w.semantic_search_enabled
+      ) then
+        insert into bloom_embedding_queue (workspace_id, document_id, document_version)
+        values (new.workspace_id, new.id, new.version)
+        on conflict (document_id, document_version) do nothing;
+      end if;
+      return null;
+    end
+    $$
+  `;
+  await sql`
+    create or replace trigger bloom_documents_embedding_insert_trg
+      after insert on bloom_documents
+      for each row execute function bloom_embedding_enqueue()
+  `;
+  await sql`
+    create or replace trigger bloom_documents_embedding_update_trg
+      after update of version on bloom_documents
+      for each row when (old.version is distinct from new.version) execute function bloom_embedding_enqueue()
+  `;
 }
 
 export interface WorkspaceRecord {

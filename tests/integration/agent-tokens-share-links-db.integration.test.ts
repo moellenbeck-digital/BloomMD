@@ -45,6 +45,8 @@ describe.skipIf(!url)("agent tokens and share links (Postgres)", () => {
     const created = await db.createAccessToken({ userId: alice, name: "OpenClaw (Mac)", scope: "read", workspaceIds: [team.id], agentName: "OpenClaw" });
     const resolved = await db.resolveAccessToken(created.token);
     expect(resolved).toMatchObject({ userId: alice, scope: "read", workspaceIds: [team.id], agentName: "OpenClaw" });
+    // E4 = V2 (#705): reading is a right of its own; without a row the token would see nothing.
+    await db.setAgentTokenRights({ userId: alice, workspaceId: team.id, tokenId: created.id, rights: { access: "read", areas: {} } });
 
     expect(await auth.getApiRequestIdentity(request("GET", "/api/mindmaps", created.token))).toMatchObject({ tokenScope: "read", agentName: "OpenClaw" });
     expect(await auth.getApiRequestIdentity(request("PUT", "/api/mindmaps/plan.md", created.token))).toBeNull();

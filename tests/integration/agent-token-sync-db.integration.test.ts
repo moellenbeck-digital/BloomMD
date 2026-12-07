@@ -4,7 +4,7 @@
  * writing from the next message on, and a ticket of such a token no longer opens a connection.
  * Real Postgres, a real sync server in this process, the real client (SyncProvider) and the real
  * routes. Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is migrated here),
- * e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";

@@ -4,7 +4,7 @@
  * confirmed twin, and the atomic confirmation (markEmailVerified, activateWaitlistAccount) including
  * the partial unique index that decides simultaneous confirmations. Runs only with
  * BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is migrated here), e.g.
- * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 postgres:17-alpine`.
+ * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { testDatabaseUrl } from "./db-test-url";

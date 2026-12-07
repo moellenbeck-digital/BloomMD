@@ -15,8 +15,9 @@
  *   it lists the red cases without an issue of their own; or (b) more than half of the cases that ran are red and at
  *   least 20 ran: a hint at a failure of the test system. The collective issue links the single issues of the run.
  *   Before every `gh issue create/comment` and before the dry-run output it checks title and body for secret values,
- *   hosts and IP addresses; on a hit it files nothing and ends with exit code 3, without printing the value.
- *   `--dry-run` only prints what it would do; it still reads the open issues (read-only) when `gh` can.
+ *   hosts, IP addresses and absolute checkout paths; on a hit it files nothing and ends with exit code 3, without printing the value.
+ *   `--dry-run` only prints what it would do; it still reads the open issues (read-only) when `gh` can, and without
+ *   `gh` (or without login) assumes none are open.
  *
  * Usage:
  *   bun scripts/qa/e2e-regression-issues.ts summary --report <report.json>
@@ -26,9 +27,10 @@
  *
  * Everything this script prints or writes has ANSI codes removed and the values of secret-like environment variables
  * (base URL, tokens, keys, database URLs; for URLs also origin, host and hostname; in any letter case) replaced by
- * `<NAME>`. IP addresses become `<ip>`: those of the test system come from `E2E_TEST_SYSTEM_IPS` (resolved by the
- * run script, `scripts/qa/e2e-regression-ips.sh`), every other IPv4 or IPv6 address by pattern. The repository
- * is public: issues can be read by anyone. The raw Playwright output (HTML report, traces, screenshots) is never
+ * `<NAME>`. Absolute paths into the checkout (`E2E_REGRESSION_ROOT`, a GitHub runner, any absolute path up to
+ * `apps/`, `packages/` or `scripts/`) become repository-relative. IP addresses become `<ip>`: those of the test
+ * system come from `E2E_TEST_SYSTEM_IPS` (resolved by the run script, `scripts/qa/e2e-regression-ips.sh`), every
+ * other IPv4 or IPv6 address by pattern. The repository is public: issues can be read by anyone. The raw Playwright output (HTML report, traces, screenshots) is never
  * published.
  */
 
@@ -244,8 +246,13 @@ const SECRET_ENV_NAMES = [
 const SECRET_ENV_PATTERN = /(TOKEN|SECRET|PASSWORD|API_KEY|DATABASE_URL)$/;
 /** IP addresses of the test system, separated by blanks, commas or new lines (set by the run script, never printed). */
 export const IPS_ENV = "E2E_TEST_SYSTEM_IPS";
+/** Absolute path of the repository checkout (set by the run script): `<root>/` is cut from stack traces. */
+export const ROOT_ENV = "E2E_REGRESSION_ROOT";
 
-/** Name → value of the environment variables whose values must not appear in an issue; one entry per IP address. */
+/**
+ * Name → value of the environment variables whose values must not appear in an issue; one entry per IP address, and
+ * the checkout path (without trailing slash) when it is long enough not to hit by chance.
+ */
 export function secretsFromEnv(env: Record<string, string | undefined>): Array<[string, string]> {
   const named = Object.entries(env)
     .filter(([name, value]) => value && value.trim().length >= 6 && (SECRET_ENV_NAMES.includes(name) || SECRET_ENV_PATTERN.test(name)))
@@ -254,7 +261,32 @@ export function secretsFromEnv(env: Record<string, string | undefined>): Array<[
     .split(/[\s,]+/)
     .filter(Boolean)
     .map((ip): [string, string] => [IPS_ENV, ip]);
-  return [...named, ...ips];
+  const root = (env[ROOT_ENV] ?? "").trim().replace(/\/+$/, "");
+  return [...named, ...ips, ...(root.length >= 6 ? [[ROOT_ENV, root] as [string, string]] : [])];
+}
+
+// Absolute path (or `file://` URL) up to the first `apps/`, `packages/` or `scripts/`: a checkout in a runner, a
+// container or on a Mac. Otherwise not after a word character, `/`, `.`, `:`, `~` or `-`, so relative paths and other
+// URLs (`https://host/apps/`) stay as they are.
+const CHECKOUT_PREFIX = /(?:\bfile:\/\/|(?<![\w/.:~-]))(?:\/[^\s/:'"`()<>[\]]+)+?\/(?=(?:apps|packages|scripts)\/)/gi;
+
+/** Cuts the checkout path from absolute paths into the repository, so only the repository-relative path is left. */
+export function stripCheckoutPaths(text: string, secrets: Array<[string, string]> = []): string {
+  let out = text;
+  for (const [name, root] of secrets) {
+    if (name === ROOT_ENV) out = out.replace(new RegExp(`${escapeRegExp(root)}/`, "gi"), "");
+  }
+  return (
+    out
+      // Checkout path of a GitHub runner, also for files outside of apps/, packages/ and scripts/.
+      .replace(/\/home\/runner\/work\/[^/\s]+\/[^/\s]+\//g, "")
+      .replace(CHECKOUT_PREFIX, "")
+  );
+}
+
+/** True when `text` still has an absolute path into the repository (`/…/apps/`, `/…/packages/`, `/…/scripts/`). */
+export function containsCheckoutPath(text: string): boolean {
+  return stripCheckoutPaths(text) !== text;
 }
 
 // IPv4: four groups of 1–3 digits, not part of a longer dotted number.
@@ -305,13 +337,12 @@ export function redact(text: string, secrets: Array<[string, string]>): string {
   const pairs: Array<[string, string]> = [];
   for (const [name, value] of secrets) for (const variant of secretVariants(value)) pairs.push([variant, `<${name}>`]);
   pairs.sort((a, b) => b[0].length - a[0].length);
-  let out = text;
+  // Checkout path first (stack traces): keep the repository-relative path only.
+  let out = stripCheckoutPaths(text, secrets);
   // Regardless of letter case: hosts are case-insensitive, and error texts may carry them in any case.
   for (const [value, placeholder] of pairs) out = out.replace(new RegExp(escapeRegExp(value), "gi"), () => placeholder);
   return redactIps(
     out
-      // Checkout path of the runner (stack traces): keep the repository-relative path only.
-      .replace(/\/home\/runner\/work\/[^/\s]+\/[^/\s]+\//g, "")
       // Credentials in any URL, and database URLs as a whole.
       .replace(/\b(postgres(?:ql)?|mysql|redis):\/\/\S+/gi, "<database-url>")
       .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, "$1<credentials>@")
@@ -327,15 +358,19 @@ export function cleanError(raw: string, secrets: Array<[string, string]>, maxCha
 
 /** Name of the finding when `text` still contains an IP address that no secret names. */
 export const IP_LEAK = "IP-Adresse";
+/** Name of the finding when `text` still contains an absolute path into the repository checkout. */
+export const PATH_LEAK = "Checkout-Pfad";
 
 /**
  * Names of the secrets of which a value, origin, host or hostname still appears in `text` (case-insensitive), plus
- * `IP-Adresse` for any IPv4 or IPv6 address. Never the values themselves: the result may be printed.
+ * `IP-Adresse` for any IPv4 or IPv6 address and `Checkout-Pfad` for an absolute path into the repository. Never the
+ * values themselves: the result may be printed.
  */
 export function leaks(text: string, secrets: Array<[string, string]>): string[] {
   const lower = text.toLowerCase();
   const found = secrets.filter(([, value]) => secretVariants(value).some((v) => lower.includes(v.toLowerCase()))).map(([name]) => name);
   if (containsIp(text)) found.push(IP_LEAK);
+  if (containsCheckoutPath(text)) found.push(PATH_LEAK);
   return [...new Set(found)];
 }
 
@@ -764,6 +799,8 @@ export function parseArgs(argv: string[]): Args {
 }
 
 function gh(args: string[], stdin?: string): { ok: boolean; stdout: string; stderr: string } {
+  // Without gh (dry run in an image without it) this is a failed call, not a crash: the caller decides.
+  if (!Bun.which("gh")) return { ok: false, stdout: "", stderr: "gh (GitHub CLI) nicht gefunden" };
   const proc = Bun.spawnSync(["gh", ...args], { stdin: stdin === undefined ? "ignore" : Buffer.from(stdin), stdout: "pipe", stderr: "pipe" });
   return { ok: proc.exitCode === 0, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
 }
@@ -772,10 +809,11 @@ function repoArgs(repo?: string): string[] {
   return repo ? ["--repo", repo] : [];
 }
 
-function listOpenIssues(repo: string | undefined): OpenIssue[] | null {
+/** Open `bug` issues, or the reason why they could not be read (no gh, not logged in, gh error). */
+function listOpenIssues(repo: string | undefined): { open: OpenIssue[] } | { error: string } {
   const res = gh(["issue", "list", ...repoArgs(repo), "--state", "open", "--label", "bug", "--limit", "1000", "--json", "number,title,body"]);
-  if (!res.ok) return null;
-  return JSON.parse(res.stdout) as OpenIssue[];
+  if (!res.ok) return { error: res.stderr.trim().split("\n")[0] ?? "" };
+  return { open: JSON.parse(res.stdout) as OpenIssue[] };
 }
 
 /** Thrown when a text that would go public still carries a secret value, host or IP address. */
@@ -861,13 +899,15 @@ function main(argv: string[]): number {
     console.log("Keine roten Fälle: nichts zu tun.");
     return 0;
   }
-  const open = listOpenIssues(args.repo);
-  if (open === null) {
+  const listed = listOpenIssues(args.repo);
+  const open = "open" in listed ? listed.open : null;
+  if ("error" in listed) {
+    const reason = redact(listed.error, secrets).slice(0, 300);
     if (!args.dryRun) {
-      console.error("::error title=E2E-Regression::Offene Issues nicht lesbar (gh issue list); keine Issues angelegt, um Duplikate zu vermeiden.");
+      console.error(`::error title=E2E-Regression::Offene Issues nicht lesbar (gh issue list: ${reason}); keine Issues angelegt, um Duplikate zu vermeiden.`);
       return 1;
     }
-    console.log("Hinweis: offene Issues nicht lesbar (gh nicht angemeldet?); Dry-run nimmt an, dass keine offen sind.");
+    console.log(`Hinweis: offene Issues nicht lesbar (${reason}); Dry-run nimmt an, dass keine offen sind.`);
   }
 
   const plan = planRun(parsed, open ?? [], args.maxIssues);

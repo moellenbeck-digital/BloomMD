@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -22,8 +22,13 @@ function tempDir(): string {
   return dir;
 }
 afterAll(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs) {
+    chmodSync(dir, 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
+// Absolute checkout paths (runner, container, Mac, file URL) and this checkout itself.
+const ABS_PATH = new RegExp(`/home/runner|/workspace/|/Users/|/srv/|file://|${ROOT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
 
 // Async: the reachability test answers from a server in this process, which a blocking spawn would starve.
 async function run(args: string[], env: Record<string, string>) {
@@ -69,6 +74,36 @@ describe("configuration (exit 2, nothing runs)", () => {
     const r = await run([], { E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: " " });
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("PLAYWRIGHT_BASE_URL fehlt");
+  });
+
+  test("an unset (not only empty) base URL is exit 2, not an unbound-variable error", async () => {
+    const r = await run([], { E2E_REGRESSION_DRY_RUN: "1" });
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("PLAYWRIGHT_BASE_URL fehlt");
+    expect(r.stderr).not.toContain("unbound variable");
+  });
+
+  test("--from-report needs the base URL too (the redaction must know the host)", async () => {
+    for (const env of [{ E2E_REGRESSION_DRY_RUN: "1" }, { E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: "" }]) {
+      const r = await run(["--from-report", path.join(FIXTURES, "e2e-regression-report.json")], env);
+      expect(r.code).toBe(2);
+      expect(r.stderr).toContain("PLAYWRIGHT_BASE_URL fehlt");
+      expect(r.publicFiles).toEqual([]);
+      expect(r.created).toBe(0);
+    }
+  });
+
+  // Root ignores directory permissions, so the case cannot happen there.
+  test.skipIf(process.getuid?.() === 0)("an output directory that cannot be entered is exit 2 and removes nothing", async () => {
+    const out = tempDir();
+    mkdirSync(path.join(out, "public"));
+    writeFileSync(path.join(out, "public", "keep.txt"), "x");
+    chmodSync(out, 0o000);
+    const r = await run(["--from-report", path.join(FIXTURES, "e2e-regression-report.json")], { ...DRY, E2E_REGRESSION_OUT_DIR: out });
+    chmodSync(out, 0o755);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("Ausgabeordner nicht nutzbar");
+    expect(existsSync(path.join(out, "public", "keep.txt"))).toBe(true);
   });
 
   test("a missing report file", async () => {
@@ -133,6 +168,31 @@ describe("--from-report with fixtures (dry run)", () => {
     expect(r.created).toBe(0);
     expect(r.stderr).toContain("Leck-Sperre");
     expect(r.stderr).not.toMatch(/APP\.E2E-TARGET/);
+  });
+
+  test("checkout paths of a container or a Mac in the stack traces: only relative paths in public files and output", async () => {
+    const r = await run(["--from-report", path.join(FIXTURES, "e2e-regression-checkout-paths.json")], DRY);
+    expect(r.code).toBe(1);
+    expect(r.created).toBe(1);
+    const published = ["report.redacted.json", "summary.md"].map((f) => readFileSync(path.join(r.out, "public", f), "utf8")).join("\n");
+    expect(published).toContain("apps/app/e2e/global-setup.ts:9:1");
+    expect(published).not.toMatch(ABS_PATH);
+    expect(r.stdout).toContain("at helper (packages/core/src/parser.ts:3:4)");
+    expect(r.stdout).not.toMatch(ABS_PATH);
+  });
+
+  test("dry run without gh in PATH: open issues not readable, issues still printed, exit 1", async () => {
+    // Only the tools the script needs, so a gh in /usr/bin (GitHub runner) stays out of reach.
+    const bin = tempDir();
+    for (const tool of ["bash", "dirname", "mkdir", "rm", "tr", "date", "sort", "awk", "getent"]) {
+      const found = Bun.which(tool);
+      if (found) symlinkSync(found, path.join(bin, tool));
+    }
+    symlinkSync(process.execPath, path.join(bin, "bun"));
+    const r = await run(["--from-report", path.join(FIXTURES, "e2e-regression-report.json")], { ...DRY, PATH: bin });
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("offene Issues nicht lesbar (gh (GitHub CLI) nicht gefunden)");
+    expect(r.created).toBe(3);
   });
 
   test("green report → exit 0, no issue step", async () => {

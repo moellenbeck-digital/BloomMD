@@ -74,13 +74,13 @@ scripts/qa/e2e-regression-run.sh
 
 Der Befehl prüft, ob `/api/config` mit HTTP 200 antwortet, startet die Suite, schreibt den geschwärzten Report und legt für rote Fälle Bug-Issues an. Er braucht keine GitHub-Actions-Umgebung. `--from-report <report.json>` überspringt Prüfung und Suite und verarbeitet einen vorhandenen Playwright-JSON-Report (Issue-Schritt erneut, Selbsttest).
 
-**Werkzeuge im Image:** bash, curl, Node (Version aus `.nvmrc`; der Playwright-Befehl läuft unter Node), Bun 1.4.4, die Workspace-Abhängigkeiten (`bun install --frozen-lockfile`), Chromium für Playwright mit Systempaketen (in `apps/app`: `./node_modules/.bin/playwright install --with-deps chromium`; das volle Chromium, nicht nur die Headless-Shell), `gh` (GitHub CLI; nur ohne Dry-run nötig). `getent` (glibc) ist optional: Damit löst `scripts/qa/e2e-regression-ips.sh` die IP-Adressen des Testsystems auf, damit sie geschwärzt als `<E2E_TEST_SYSTEM_IPS>` erscheinen. Ohne `getent` werden sie wie jede andere IP-Adresse zu `<ip>`.
+**Werkzeuge im Image:** bash, curl, Node (Version aus `.nvmrc`; der Playwright-Befehl läuft unter Node), Bun 1.4.4, die Workspace-Abhängigkeiten (`bun install --frozen-lockfile`), Chromium für Playwright mit Systempaketen (in `apps/app`: `./node_modules/.bin/playwright install --with-deps chromium`; das volle Chromium, nicht nur die Headless-Shell), `gh` (GitHub CLI; nur ohne Dry-run nötig: Im Dry-run ohne `gh` gelten die offenen Issues als nicht lesbar, und es wird angenommen, dass keine offen sind). `getent` (glibc) ist optional: Damit löst `scripts/qa/e2e-regression-ips.sh` die IP-Adressen des Testsystems auf, damit sie geschwärzt als `<E2E_TEST_SYSTEM_IPS>` erscheinen. Ohne `getent` werden sie wie jede andere IP-Adresse zu `<ip>`.
 
 **Umgebungsvariablen** (nur Namen; die Werte setzt der CronJob, sie stehen nicht im Repository):
 
 | Name | Pflicht | Bedeutung |
 | --- | --- | --- |
-| `PLAYWRIGHT_BASE_URL` | ja | URL des Testsystems im Testmodus (siehe oben, „Gegen das Testsystem“) |
+| `PLAYWRIGHT_BASE_URL` | ja, auch mit `--from-report` | URL des Testsystems im Testmodus (siehe oben, „Gegen das Testsystem“). Fehlt sie oder ist sie leer: Exit 2. Auch mit `--from-report` Pflicht, weil die Schwärzung sonst den Host nicht kennt |
 | `E2E_REGRESSION_REPO` | ja, außer im Dry-run | Repository der Issues, `owner/name` |
 | `GH_TOKEN` | ja, außer im Dry-run | Token mit `issues: write` für dieses Repository. Kommt vom Betrieb (Secret im Cluster), liegt nicht im Repository |
 | `E2E_REGRESSION_OUT_DIR` | nein | Ausgabeordner, Standard `./e2e-regression`: `report.json`, `results/` (Screenshots, Traces), `public/` (`report.redacted.json`, `summary.md`) |
@@ -89,7 +89,7 @@ Der Befehl prüft, ob `/api/config` mit HTTP 200 antwortet, startet die Suite, s
 | `PLAYWRIGHT_MARKETING_URL`, `PLAYWRIGHT_RESEND_API_KEY`, `PLAYWRIGHT_T274_DATABASE_URL`, `PLAYWRIGHT_T274_RESEND_FROM_EMAIL`, `PLAYWRIGHT_T274_MAIL_BASE` | nein | für einzelne Fälle (z. B. `@t274`); fehlen sie, überspringen sich diese Fälle mit Grund |
 | `PLAYWRIGHT_MAIL_OUTBOX` | nein | Pfad der Mail-Outbox-Datei des Testsystems (`@t277` K1–K5); nur sinnvoll, wenn die Datei im Container lesbar ist |
 
-Leere optionale Variablen setzt das Skript zurück. Das Skript selbst schreibt keine Werte ins Log, auch nicht die Basis-URL; es nennt nur „gesetzt“ oder „nicht gesetzt“. Die Playwright-Ausgabe (`list`-Reporter) kann die URL in Fehlermeldungen enthalten; deshalb bleibt das Log im Cluster. `PLAYWRIGHT_ARTIFACTS_DIR`, `PLAYWRIGHT_JSON_OUTPUT_NAME` und `E2E_TEST_SYSTEM_IPS` setzt das Skript selbst.
+Leere optionale Variablen setzt das Skript zurück. Das Skript selbst schreibt keine Werte ins Log, auch nicht die Basis-URL; es nennt nur „gesetzt“ oder „nicht gesetzt“. Die Playwright-Ausgabe (`list`-Reporter) kann die URL in Fehlermeldungen enthalten; deshalb bleibt das Log im Cluster. `PLAYWRIGHT_ARTIFACTS_DIR`, `PLAYWRIGHT_JSON_OUTPUT_NAME`, `E2E_TEST_SYSTEM_IPS` und `E2E_REGRESSION_ROOT` (Pfad des Checkouts) setzt das Skript selbst.
 
 **Zeitlimit:** setzt der CronJob. Bricht er den Lauf ab, entstehen keine Issues.
 
@@ -99,19 +99,19 @@ Leere optionale Variablen setzt das Skript zurück. Das Skript selbst schreibt k
 | --- | --- |
 | 0 | Suite grün (flaky zählt als grün), keine Issues |
 | 1 | rote Fälle; ihre Issues sind angelegt bzw. kommentiert (im Dry-run nur ausgegeben) |
-| 2 | Aufruf- oder Konfigurationsfehler (Variable oder Werkzeug fehlt); nichts gelaufen |
+| 2 | Aufruf- oder Konfigurationsfehler (Variable oder Werkzeug fehlt, Ausgabeordner nicht nutzbar); nichts gelaufen |
 | 3 | Schwärzung oder Leck-Sperre hat angehalten; nichts veröffentlicht |
 | 4 | Infrastrukturfehler: Testsystem nicht erreichbar oder `/api/config` nicht 200, kein Report, oder nur Fehler außerhalb der Tests; keine Issues |
 | 5 | Issue-Schritt fehlgeschlagen (z. B. `gh`-Fehler, offene Issues nicht lesbar) |
 
 ### Was öffentlich wird
 
-Nur die Bug-Issues im öffentlichen Repository, und nur geschwärzt. Log des Containers, Playwright-Rohdaten (`report.json`, HTML-Report, `results/` mit Screenshots und Traces) und `public/` bleiben im Cluster. Alles, was als Issue angelegt wird, läuft durch die Schwärzung, ohne Rücksicht auf Groß-/Kleinschreibung: Wert, Origin, Host mit Port und Hostname ohne Port der Basis-URL und der optionalen Variablen, Werte von `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY`, `*DATABASE_URL` → `<NAME>`; die IP-Adressen des Testsystems → `<E2E_TEST_SYSTEM_IPS>`, jede andere IPv4-/IPv6-Adresse → `<ip>`; dazu ANSI-Codes entfernt und Fehlertexte gekürzt. `redact` schreibt `public/` nicht, wenn darin noch ein Secret-Wert, Host, Hostname oder eine IP-Adresse steht.
+Nur die Bug-Issues im öffentlichen Repository, und nur geschwärzt. Log des Containers, Playwright-Rohdaten (`report.json`, HTML-Report, `results/` mit Screenshots und Traces) und `public/` bleiben im Cluster. Alles, was als Issue angelegt wird, läuft durch die Schwärzung, ohne Rücksicht auf Groß-/Kleinschreibung: Wert, Origin, Host mit Port und Hostname ohne Port der Basis-URL und der optionalen Variablen, Werte von `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY`, `*DATABASE_URL` → `<NAME>`; die IP-Adressen des Testsystems → `<E2E_TEST_SYSTEM_IPS>`, jede andere IPv4-/IPv6-Adresse → `<ip>`; absolute Pfade in Stacktraces werden repo-relativ (`<Checkout>/apps/app/e2e/x.spec.ts` → `apps/app/e2e/x.spec.ts`): der Checkout-Pfad aus `E2E_REGRESSION_ROOT`, der eines GitHub-Runners und jeder absolute Pfad bis zum ersten `apps/`, `packages/` oder `scripts/`; dazu ANSI-Codes entfernt und Fehlertexte gekürzt. `redact` schreibt `public/` nicht, wenn darin noch ein Secret-Wert, Host, Hostname, eine IP-Adresse oder ein absoluter Checkout-Pfad steht.
 
 ### Issue-Regel
 
 - **Issues bei Rot:** `scripts/qa/e2e-regression-issues.ts` legt je rotem Fall (`failed`, `timedOut`, `interrupted`; flaky zählt nicht) ein Issue mit Label `bug` an: Titel „E2E-Regression: <Testname mit @t-Marke>“, im Text Datei:Zeile, gekürzter geschwärzter Fehler, Lauf und die Marke `<!-- e2e-regression-id: e2e-… -->`. Das gilt immer, für jeden roten Fall, bis zur Grenze von 20 neuen Issues je Lauf. Hat ein offenes `bug`-Issue dieselbe Marke oder denselben Titel, kommt ein Kommentar statt eines neuen Issues; Kommentare zählen nicht gegen die Grenze. Sind die offenen Issues nicht lesbar, legt das Skript nichts an (Exit 5).
-- **Leck-Sperre:** Vor jedem `gh issue create`/`gh issue comment` und vor der Dry-run-Ausgabe prüft das Skript Titel und Text auf Secret-Werte, Hosts und IP-Adressen (ohne Rücksicht auf Groß-/Kleinschreibung). Erst werden alle Texte des Laufs geprüft, dann wird angelegt. Bei einem Treffer legt es nichts an, nennt nur Fall und Variablennamen (nie den Wert) und endet mit Exit 3.
+- **Leck-Sperre:** Vor jedem `gh issue create`/`gh issue comment` und vor der Dry-run-Ausgabe prüft das Skript Titel und Text auf Secret-Werte, Hosts, IP-Adressen und absolute Checkout-Pfade (ohne Rücksicht auf Groß-/Kleinschreibung). Erst werden alle Texte des Laufs geprüft, dann wird angelegt. Bei einem Treffer legt es nichts an, nennt nur Fall und Variablennamen (nie den Wert) und endet mit Exit 3.
 - **Sammel-Issue (zusätzlich, nie statt der Einzel-Issues):** „E2E-Regression: Sammel-Issue <Datum>“ (Label `bug`) entsteht, wenn (a) mehr als 20 neue Issues nötig wären: Es listet dann alle roten Fälle ohne eigenes Issue; oder (b) mehr als die Hälfte der gelaufenen Fälle rot ist und mindestens 20 Fälle gelaufen sind: Hinweis auf einen möglichen Ausfall des Testsystems. Es verlinkt die Einzel-Issues dieses Laufs (neu und kommentiert). Ist ein Sammel-Issue offen (Marke `<!-- e2e-regression-collective -->` oder Titelanfang), kommt ein Kommentar dorthin. Beispiele: 1 von 1 rot → 1 Einzel-Issue; 11 von 339 rot → 11 Einzel-Issues; 25 rot ohne offene Issues → 20 neue Einzel-Issues und ein Sammel-Issue mit den übrigen 5; 12 von 13 rot (unter 20 gelaufen) → 12 Einzel-Issues, kein Sammel-Issue.
 
 ### Lokal prüfen (ohne Testsystem)
@@ -121,7 +121,7 @@ E2E_REGRESSION_DRY_RUN=1 PLAYWRIGHT_BASE_URL=http://app.e2e-target.example.test:
   scripts/qa/e2e-regression-run.sh --from-report scripts/qa/fixtures/e2e-regression-report.json
 ```
 
-Ergebnis: Exit 1, drei Einzel-Issues als Dry-run, `e2e-regression/public/` mit dem geschwärzten Report. Mit `scripts/qa/fixtures/e2e-regression-mass-failure.json` sind es 12 Einzel-Issues ohne Sammel-Issue, mit `scripts/qa/fixtures/e2e-regression-uppercase-host.json` (Host in Großschreibung und IP-Adressen) ein geschwärztes Einzel-Issue. Die Fixtures nutzen den Platzhalter-Host `app.e2e-target.example.test` und IP-Adressen aus Dokumentationsbereichen. Unit-Tests der Skripte (`scripts/qa/e2e-regression-issues.test.ts`, `scripts/qa/e2e-regression-run.test.ts`) laufen in `bun run test:qa`.
+Ergebnis: Exit 1, drei Einzel-Issues als Dry-run, `e2e-regression/public/` mit dem geschwärzten Report. Mit `scripts/qa/fixtures/e2e-regression-mass-failure.json` sind es 12 Einzel-Issues ohne Sammel-Issue, mit `scripts/qa/fixtures/e2e-regression-uppercase-host.json` (Host in Großschreibung und IP-Adressen) ein geschwärztes Einzel-Issue, mit `scripts/qa/fixtures/e2e-regression-checkout-paths.json` (Stacktraces aus fremden Checkouts) ein Einzel-Issue mit nur repo-relativen Pfaden. `gh` ist dafür nicht nötig. Die Fixtures nutzen den Platzhalter-Host `app.e2e-target.example.test` und IP-Adressen aus Dokumentationsbereichen. Unit-Tests der Skripte (`scripts/qa/e2e-regression-issues.test.ts`, `scripts/qa/e2e-regression-run.test.ts`) laufen in `bun run test:qa`.
 
 Nicht ausgewählt sind Fälle ohne `@t<nr>` im Titel und die Specs, die diese Config ausschließt (Tabelle oben).
 

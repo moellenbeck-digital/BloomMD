@@ -17,7 +17,7 @@
 #   GH_TOKEN                token with `issues: write` (required unless dry run)
 #   E2E_REGRESSION_OUT_DIR  output directory, default ./e2e-regression (report.json, results/, report/, public/)
 #   E2E_REGRESSION_RUN_URL  optional link or label of the run in the issues (default: "Cluster-Lauf <UTC time>")
-#   E2E_REGRESSION_DRY_RUN  1 = print what would be filed, file nothing
+#   E2E_REGRESSION_DRY_RUN  1 = print what would be filed, file nothing (gh optional: without it no open issues are read)
 #   PLAYWRIGHT_MARKETING_URL, PLAYWRIGHT_RESEND_API_KEY, PLAYWRIGHT_T274_DATABASE_URL,
 #   PLAYWRIGHT_T274_RESEND_FROM_EMAIL, PLAYWRIGHT_T274_MAIL_BASE, PLAYWRIGHT_MAIL_OUTBOX
 #                           optional, for single cases; empty ones are unset so those cases skip themselves
@@ -25,7 +25,7 @@
 # Exit codes:
 #   0  suite green (flaky cases count as green), no issues
 #   1  red cases; their issues are filed (or printed in a dry run)
-#   2  usage or configuration error; nothing ran
+#   2  usage or configuration error (also a missing or empty PLAYWRIGHT_BASE_URL, with --from-report too); nothing ran
 #   3  redaction or leak guard stopped: a secret, host or IP address remained; nothing published
 #   4  infrastructure error (test system unreachable, no report, errors outside of tests only); no issues
 #   5  issue step failed (gh error, open issues not readable)
@@ -61,6 +61,11 @@ if [[ "$dry_run" == "false" ]]; then
   command -v gh >/dev/null 2>&1 || fail 2 "gh (GitHub CLI) fehlt."
 fi
 
+# Required in both modes: without it the redaction would not know the host of the test system.
+# Never print the URL: the container log is internal, but it is no place for it either.
+base_url="${PLAYWRIGHT_BASE_URL:-}"
+[[ -n "${base_url//[[:space:]]/}" ]] || fail 2 "PLAYWRIGHT_BASE_URL fehlt oder ist leer."
+
 # Optional values for single cases: an empty variable would count as set, so unset it.
 for name in PLAYWRIGHT_MARKETING_URL PLAYWRIGHT_RESEND_API_KEY PLAYWRIGHT_T274_DATABASE_URL \
   PLAYWRIGHT_T274_RESEND_FROM_EMAIL PLAYWRIGHT_T274_MAIL_BASE PLAYWRIGHT_MAIL_OUTBOX; do
@@ -69,9 +74,13 @@ done
 
 out_dir="${E2E_REGRESSION_OUT_DIR:-./e2e-regression}"
 mkdir -p "$out_dir" || fail 2 "Ausgabeordner nicht anlegbar."
-out_dir="$(cd "$out_dir" && pwd)"
+out_dir="$(cd "$out_dir" && pwd)" || fail 2 "Ausgabeordner nicht nutzbar."
+[[ -n "$out_dir" ]] || fail 2 "Ausgabeordner nicht nutzbar."
 public_dir="$out_dir/public"
 rm -rf "$public_dir"
+
+# Checkout path, cut from stack traces in everything public (and a finding of the leak guard if left).
+export E2E_REGRESSION_ROOT="$ROOT"
 
 suite_exit=0
 if [[ -n "$from_report" ]]; then
@@ -79,11 +88,9 @@ if [[ -n "$from_report" ]]; then
   report="$from_report"
   say "Report aus Datei, ohne Suite."
 else
-  # Never print the URL: the container log is internal, but it is no place for it either.
-  [[ -n "${PLAYWRIGHT_BASE_URL//[[:space:]]/}" ]] || fail 2 "PLAYWRIGHT_BASE_URL fehlt oder ist leer."
   command -v curl >/dev/null 2>&1 || fail 2 "curl fehlt."
   code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 --retry 2 --retry-delay 10 \
-    --retry-all-errors "${PLAYWRIGHT_BASE_URL%/}/api/config" 2>/dev/null)"
+    --retry-all-errors "${base_url%/}/api/config" 2>/dev/null)"
   status=$?
   if [[ $status -ne 0 ]]; then
     fail 4 "Infrastrukturfehler: Testsystem nicht erreichbar (curl-Exit $status, z. B. 6 = Name nicht auflösbar, 7 = keine Verbindung, 28 = Zeitüberschreitung). Keine Tests, keine Issues."
@@ -108,7 +115,7 @@ else
 fi
 
 # IP addresses of the test system, so the redaction names them <E2E_TEST_SYSTEM_IPS> (any other IP becomes <ip>).
-E2E_TEST_SYSTEM_IPS="$(bash "$ROOT/scripts/qa/e2e-regression-ips.sh" "${PLAYWRIGHT_BASE_URL:-}" "${PLAYWRIGHT_MARKETING_URL:-}" \
+E2E_TEST_SYSTEM_IPS="$(bash "$ROOT/scripts/qa/e2e-regression-ips.sh" "$base_url" "${PLAYWRIGHT_MARKETING_URL:-}" \
   "${PLAYWRIGHT_T274_DATABASE_URL:-}" "${PLAYWRIGHT_T274_MAIL_BASE:-}" | tr '\n' ' ')"
 export E2E_TEST_SYSTEM_IPS
 

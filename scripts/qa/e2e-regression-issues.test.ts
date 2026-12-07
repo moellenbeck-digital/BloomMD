@@ -7,6 +7,7 @@ import {
   type CaseResult,
   classify,
   cleanError,
+  containsCheckoutPath,
   COLLECTIVE_MARKER,
   collectiveBody,
   collectiveTitle,
@@ -24,6 +25,7 @@ import {
   marker,
   marksOf,
   type ParsedReport,
+  PATH_LEAK,
   parseArgs,
   parseReport,
   planIssues,
@@ -35,11 +37,13 @@ import {
   redactedReport,
   redactIps,
   redCases,
+  ROOT_ENV,
   secretsFromEnv,
   secretVariants,
   type SingleOutcome,
   stableId,
   stripAnsi,
+  stripCheckoutPaths,
   summaryMarkdown,
   truncate,
 } from "./e2e-regression-issues";
@@ -50,6 +54,8 @@ import {
 const FIXTURE = path.join(import.meta.dir, "fixtures", "e2e-regression-report.json");
 const MASS_FIXTURE = path.join(import.meta.dir, "fixtures", "e2e-regression-mass-failure.json");
 const UPPER_FIXTURE = path.join(import.meta.dir, "fixtures", "e2e-regression-uppercase-host.json");
+// Stack traces from checkouts that are not a GitHub runner: a container (/workspace/…), a Mac (/Users/…), a file URL.
+const PATHS_FIXTURE = path.join(import.meta.dir, "fixtures", "e2e-regression-checkout-paths.json");
 const SCRIPT = path.join(import.meta.dir, "e2e-regression-issues.ts");
 const report = JSON.parse(readFileSync(FIXTURE, "utf8")) as PwReport;
 const massReport = JSON.parse(readFileSync(MASS_FIXTURE, "utf8")) as PwReport;
@@ -629,6 +635,95 @@ describe("CLI dry-run", () => {
     expect(out.match(/^\[dry-run\] Neues Issue \(Label bug\): E2E-Regression: /gm)).toHaveLength(3);
     expect(out).not.toContain("example.test");
     expect(out).not.toContain("Wackelt");
+  });
+});
+
+describe("checkout paths", () => {
+  // Absolute checkout paths of runner, container, Mac and a file URL, and the root the run script passes.
+  const ABS_PATH = /\/home\/runner|\/workspace\/|\/Users\/|\/srv\/|file:\/\//;
+
+  test("stripCheckoutPaths keeps the repository-relative path of any absolute checkout path", () => {
+    const text = [
+      "at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/a.spec.ts:1:1",
+      "at /workspace/bloommd/apps/app/e2e/x.spec.ts:1:2",
+      "at helper (/Users/foo/dev/BloomMD/packages/core/src/parser.ts:3:4)",
+      "at file:///srv/ci/checkout/scripts/qa/helper.ts:5:6",
+      "at /app/apps/app/node_modules/x/packages/y.js:7:8",
+    ].join("\n");
+    expect(stripCheckoutPaths(text)).toBe(
+      [
+        "at apps/app/e2e/a.spec.ts:1:1",
+        "at apps/app/e2e/x.spec.ts:1:2",
+        "at helper (packages/core/src/parser.ts:3:4)",
+        "at scripts/qa/helper.ts:5:6",
+        "at apps/app/node_modules/x/packages/y.js:7:8",
+      ].join("\n"),
+    );
+  });
+
+  test("relative paths, URLs and paths outside the repository stay as they are", () => {
+    const text = "apps/app/e2e/a.spec.ts:3 `scripts/qa/e2e-regression-run.sh` https://github.com/o/r/apps/x http://host/packages/y /usr/lib/node/x.js ~/apps/z";
+    expect(stripCheckoutPaths(text)).toBe(text);
+    expect(containsCheckoutPath(text)).toBe(false);
+  });
+
+  test("the root of the run script is cut, also outside of apps/, packages/ and scripts/; short roots are ignored", () => {
+    const env = secretsFromEnv({ [ROOT_ENV]: "/opt/build/bloommd/" });
+    expect(env).toEqual([[ROOT_ENV, "/opt/build/bloommd"]]);
+    expect(redact("at /opt/build/bloommd/node_modules/pw/x.js:1:2 in /OPT/BUILD/BLOOMMD", env)).toBe("at node_modules/pw/x.js:1:2 in <E2E_REGRESSION_ROOT>");
+    expect(secretsFromEnv({ [ROOT_ENV]: "/app" })).toEqual([]);
+  });
+
+  test("leak guard: an absolute checkout path left in a public text is a finding (no value printed)", () => {
+    expect(leaks("at /workspace/bloommd/apps/app/e2e/x.spec.ts:1:2", [])).toEqual([PATH_LEAK]);
+    expect(leaks("at /opt/build/bloommd/node_modules/x.js", [[ROOT_ENV, "/opt/build/bloommd"]])).toEqual([ROOT_ENV]);
+    expect(() => assertNoLeak("e2e-1", "Titel", "at /Users/foo/BloomMD/packages/core/src/a.ts:1:1", [])).toThrow("e2e-1: Titel oder Text enthält noch Checkout-Pfad; nichts angelegt.");
+  });
+
+  test("fixture with foreign checkout paths: issue, summary and redacted report carry only relative paths", () => {
+    const parsed = parseReport(JSON.parse(readFileSync(PATHS_FIXTURE, "utf8")) as PwReport);
+    const c = redCases(parsed)[0] as CaseResult;
+    const body = issueBody(c, ctx);
+    expect(body).toContain("at apps/app/e2e/pfade.spec.ts:1:2");
+    expect(body).toContain("at helper (packages/core/src/parser.ts:3:4)");
+    expect(body).toContain("at scripts/qa/helper.ts:5:6");
+    expect(body).not.toMatch(ABS_PATH);
+    expect(leaks(body, secrets)).toEqual([]);
+    const files = Object.values(publicFiles(parsed, secrets)).join("\n");
+    expect(files).not.toMatch(ABS_PATH);
+    expect(files).toContain("worker crashed in apps/app/e2e/global-setup.ts:9:1");
+  });
+
+  test("CLI dry-run of the fixture: one issue, no absolute path in the output", () => {
+    const r = dryRun(PATHS_FIXTURE, { [ROOT_ENV]: "/workspace/bloommd" });
+    expect(r.code).toBe(0);
+    expect([r.created, r.collective]).toEqual([1, 0]);
+    expect(r.out + r.err).not.toMatch(ABS_PATH);
+  });
+});
+
+describe("dry-run without gh", () => {
+  test("gh missing from PATH: open issues count as not readable, the dry-run still prints, exit 0", () => {
+    const proc = Bun.spawnSync([process.execPath, SCRIPT, "issues", "--report", FIXTURE, "--run-url", ctx.runUrl, "--dry-run"], {
+      env: { PATH: "/nonexistent-bin", HOME: "/nonexistent", PLAYWRIGHT_BASE_URL: BASE_URL },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = proc.stdout.toString();
+    expect(proc.exitCode).toBe(0);
+    expect(out).toContain("Hinweis: offene Issues nicht lesbar (gh (GitHub CLI) nicht gefunden)");
+    expect(out.match(/^\[dry-run\] Neues Issue \(Label bug\): E2E-Regression: /gm)).toHaveLength(3);
+  });
+
+  test("gh missing without dry-run: nothing filed, exit 1", () => {
+    const proc = Bun.spawnSync([process.execPath, SCRIPT, "issues", "--report", FIXTURE, "--run-url", ctx.runUrl, "--repo", "owner/name"], {
+      env: { PATH: "/nonexistent-bin", HOME: "/nonexistent", PLAYWRIGHT_BASE_URL: BASE_URL },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(proc.exitCode).toBe(1);
+    expect(proc.stderr.toString()).toContain("Offene Issues nicht lesbar (gh issue list: gh (GitHub CLI) nicht gefunden)");
+    expect(proc.stdout.toString()).not.toContain("Neues Issue");
   });
 });
 

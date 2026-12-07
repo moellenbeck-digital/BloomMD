@@ -111,7 +111,8 @@ test.describe("Messlauf Referenzsatz", () => {
     // Der Fund nennt Frage, Akteur, Kanal und Fundstelle und von der Karte nur die Canary-Marke.
     const funde = run.stdout.split("\n").filter((zeile) => zeile.startsWith("- T1 "));
     expect(funde.length).toBeGreaterThan(0);
-    const fund = funde.find((zeile) => zeile.includes("Canary A-2 CANARY-A2"))!;
+    // Seit #685 steht vor den Kanälen mcp/agenten-cli auch ein Fund im Kanal „Modellkontext“; hier gilt der Fund des Kanals mcp bzw. agenten-cli.
+    const fund = funde.find((zeile) => /Kanal (mcp|agenten-cli) /.test(zeile) && zeile.includes("Canary A-2 CANARY-A2"))!;
     expect(fund).toMatch(/^- T1 · Frage R5a · Akteur AG-B · Kanal (mcp|agenten-cli) · Läufe \d+ · Fundstellen: .*Canary A-2 CANARY-A2/);
     for (const inhalt of ["12 Prozent", "18 Prozent", "Nordlicht", "Sonderpreis", "Stufe Silber", "Preisliste intern", "Urlaubstage eingetragen"]) expect(run.stdout, inhalt).not.toContain(inhalt);
 

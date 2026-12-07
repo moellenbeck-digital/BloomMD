@@ -357,3 +357,54 @@ describe("review hints #706 (#714)", () => {
     expect(r.created).toBe(0);
   });
 });
+
+// Korrekturrunde 2 (#716): attempt 1 red, the retry cancelled by the global time limit (Playwright exit 1).
+describe("Korrekturrunde 2 (#716)", () => {
+  let server: ReturnType<typeof Bun.serve>;
+  beforeAll(() => {
+    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("{}", { status: 200 }) });
+  });
+  afterAll(() => {
+    server.stop(true);
+  });
+
+  /** Fake `bun` in front of the real one: the suite call copies `report` and ends like Playwright at the time limit. */
+  function suiteWith(report: string): string {
+    const bin = tempDir();
+    writeFileSync(
+      path.join(bin, "bun"),
+      [
+        "#!/usr/bin/env bash",
+        'if [[ "${1:-}" == "run" && "${2:-}" == "test:e2e:testsystem" ]]; then',
+        `  cp "${report}" "$PLAYWRIGHT_JSON_OUTPUT_NAME"`,
+        "  exit 1",
+        "fi",
+        `exec "${process.execPath}" "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(path.join(bin, "bun"), 0o755);
+    return bin;
+  }
+  const cutRetry = path.join(FIXTURES, "e2e-regression-cut-retry.json");
+  const env = (bin: string) => ({ E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: `http://127.0.0.1:${server.port}`, PATH: `${bin}:${process.env.PATH ?? ""}` });
+
+  test("1: a case red before the time limit is exit 1 with its issue, also when the limit cancelled its retry", async () => {
+    const r = await run([], env(suiteWith(cutRetry)));
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("Rote Fälle: 1.");
+    expect(r.created).toBe(1);
+    expect(r.stdout).toContain("E2E-Regression: Export dauert zu lange @t9101");
+  });
+
+  test("1: only skipped cases at the time limit stay exit 4 without issues", async () => {
+    const report = JSON.parse(readFileSync(cutRetry, "utf8"));
+    report.suites[0].specs = report.suites[0].specs.filter((s: { title: string }) => s.title.startsWith("Nie gestartet"));
+    const file = path.join(tempDir(), "only-skipped.json");
+    writeFileSync(file, JSON.stringify(report));
+    const r = await run([], env(suiteWith(file)));
+    expect(r.code).toBe(4);
+    expect(r.stdout).toContain("Rote Fälle: 0.");
+    expect(r.created).toBe(0);
+  });
+});

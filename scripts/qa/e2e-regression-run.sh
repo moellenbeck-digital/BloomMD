@@ -36,7 +36,8 @@
 # --from-report). Playwright then stops by itself and still writes its JSON report. The case running at that moment
 # and the cases that did not start count as skipped, not red: they get no issue. The time limit shows up under
 # "Fehler außerhalb der Tests" in the summary. A run that only hit the time limit (no red case) ends with exit 4; red
-# cases from before the limit still give exit 1 and their issues. The script itself has no other limit (reachability
+# cases from before the limit still give exit 1 and their issues; this includes a case whose first attempt went red
+# and whose retry the limit cancelled. The script itself has no other limit (reachability
 # check, redaction and issue step take minutes at most). The CronJob must set its own hard limit above it
 # (`activeDeadlineSeconds`, e.g. 9000 s = 150 min): when that one stops the pod, there is no report and no issue.
 set -uo pipefail

@@ -114,7 +114,7 @@ export interface CaseResult {
   project: string;
   outcome: Outcome;
   durationMs: number;
-  /** Raw error text of the last attempt (message and stack), not yet cleaned. */
+  /** Raw error text of the deciding attempt (`decisiveResult`: message and stack), not yet cleaned. */
   error: string;
 }
 
@@ -128,10 +128,25 @@ export interface ParsedReport {
   topErrors: string[];
 }
 
-/** Outcome of one test in one project; based on the last attempt so interrupted runs count as red (#687). */
+/**
+ * The attempt that decides the outcome: normally the last one. When the last attempt was skipped (a retry that the
+ * global time limit cancelled) but the test is red (`status: "unexpected"`) or an earlier attempt failed, it is the
+ * last attempt that ran, so a case that went red before the time limit stays red with its error (#716).
+ */
+export function decisiveResult(test: PwTest): PwResult | undefined {
+  const results = test.results ?? [];
+  const last = results.at(-1);
+  if (!last || last.status !== "skipped") return last;
+  const ran = results.findLast((r) => r.status !== "skipped");
+  if (!ran) return last;
+  const red = test.status === "unexpected" || RED_OUTCOMES.includes(ran.status as Outcome);
+  return red ? ran : last;
+}
+
+/** Outcome of one test in one project; based on the deciding attempt so interrupted runs count as red (#687). */
 export function classify(test: PwTest): Outcome {
   if (test.status === "flaky") return "flaky";
-  const last = test.results?.at(-1);
+  const last = decisiveResult(test);
   if (!last || last.status === "skipped") return "skipped";
   if (last.status === "interrupted") return "interrupted";
   if (test.status === "expected") return "passed";
@@ -175,7 +190,7 @@ export function parseReport(report: PwReport): ParsedReport {
       const titlePath = [...path, spec.title].filter((t) => t !== "");
       const file = spec.file ?? suite.file ?? suite.title;
       for (const test of spec.tests ?? []) {
-        const last = test.results?.at(-1);
+        const last = decisiveResult(test);
         cases.push({
           id: stableId(file, titlePath),
           titlePath,

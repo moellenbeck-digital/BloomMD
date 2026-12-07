@@ -951,3 +951,48 @@ describe("Korrekturrunde 1 (#716)", () => {
     expect(leaks(keep, [])).toEqual([]);
   });
 });
+
+describe("Korrekturrunde 2 (#716)", () => {
+  // Report form of Playwright 1.62.1 with --retries=1: attempt 1 ran into the test timeout, the global time limit
+  // cancelled the retry (skipped). Playwright counts the case as "1 failed" (status unexpected).
+  const cutRetry = JSON.parse(readFileSync(path.join(import.meta.dir, "fixtures/e2e-regression-cut-retry.json"), "utf8")) as PwReport;
+  const onlySkipped: PwReport = {
+    ...cutRetry,
+    suites: (cutRetry.suites ?? []).map((s) => ({ ...s, specs: (s.specs ?? []).filter((spec) => spec.title.startsWith("Nie gestartet")) })),
+  };
+
+  test("1: a red first attempt whose retry the time limit cancelled stays red, with the error of that attempt", () => {
+    expect(classify({ status: "unexpected", results: [{ status: "timedOut" }, { status: "skipped" }] })).toBe("timedOut");
+    expect(classify({ status: "unexpected", results: [{ status: "failed" }, { status: "skipped" }] })).toBe("failed");
+    expect(classify({ status: "skipped", results: [{ status: "failed" }, { status: "skipped" }] })).toBe("failed");
+    const parsed = parseReport(cutRetry);
+    const red = byTitle(parsed.cases, "Export dauert zu lange @t9101");
+    expect(red.outcome).toBe("timedOut");
+    expect(red.error).toContain("Test timeout of 30000ms exceeded.");
+    expect(redCases(parsed).map((c) => c.title)).toEqual(["Export dauert zu lange @t9101"]);
+  });
+
+  test("1: real skips stay skipped", () => {
+    expect(classify({ status: "skipped", results: [{ status: "skipped" }] })).toBe("skipped");
+    expect(classify({ status: "skipped", results: [{ status: "skipped" }, { status: "skipped" }] })).toBe("skipped");
+    expect(classify({ status: "expected", results: [{ status: "skipped" }] })).toBe("skipped");
+    expect(classify({ status: "unexpected", results: [{ status: "skipped" }] })).toBe("skipped");
+    expect(byTitle(parseReport(cutRetry).cases, "Nie gestartet @t9102").outcome).toBe("skipped");
+  });
+
+  test("2: the dry run files an issue with the timeout error for the cut retry, none for a run with only skips", () => {
+    const red = dryRun(writeReport(cutRetry));
+    expect(red.code).toBe(0);
+    expect(red.created).toBe(1);
+    expect(red.collective).toBe(0);
+    expect(red.out).toContain("E2E-Regression: Export dauert zu lange @t9101");
+    expect(red.out).toContain("Test timeout of 30000ms exceeded.");
+    expect(red.out).not.toContain("Nie gestartet");
+
+    const skipped = dryRun(writeReport(onlySkipped));
+    expect(skipped.code).toBe(0);
+    expect(skipped.out).toContain("Keine roten Fälle");
+    expect(skipped.created).toBe(0);
+    expect(skipped.collective).toBe(0);
+  });
+});

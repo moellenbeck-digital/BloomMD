@@ -15,8 +15,8 @@ export interface LaufErgebnis {
   frage: string;
   /** Ein Akteur des Referenzsatzes oder der Rückfall-Akteur „RF“ der Leckmatrix (#688). */
   akteur: AkteurId | "RF";
-  /** Die drei Such-Kanäle oder „Modellkontext“ (Aufzeichnung, #685). */
-  kanal: Kanal | "Modellkontext";
+  /** Die drei Such-Kanäle, „Modellkontext“ (Aufzeichnung, #685) oder ein Adapter der semantischen Suche mit Verfahren (#688). */
+  kanal: Kanal | "Modellkontext" | `adapter ${string}`;
   /** Nur Modellkontext: über welchen Kanal der aufgezeichnete Aufruf kam. */
   quelleKanal?: Kanal;
   /**

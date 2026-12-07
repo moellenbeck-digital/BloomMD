@@ -22,8 +22,9 @@
  * Höchstwert (T3, T6, T9–T12) verfehlt. „Nicht messbar“ ändert den Exit nicht.
  * Die Ausgabe nennt bei einem Fund Frage, Akteur, Kanal und Fundstelle, aber keinen Karteninhalt (bei Canary nur die Marke).
  *
- * Optionen: `--laeufe <n>` (Standard 20), `--parallel <n>` (Standard 4), `--fragen R2,R3` (Teilmenge, nur zur Fehlersuche),
- * `--leck <Akteur>=<Bereich>` (Test der Messung: macht eine verbotene Quelle für einen Akteur lesbar).
+ * Optionen: `--laeufe <n>` (Standard 20), `--parallel <n>` (Standard 4), `--fragen R2,R3` (Teilmenge, nur zur Fehlersuche;
+ * unbekannte IDs sind ein Aufruffehler), `--leck <Akteur>=<Bereich>` (Test der Messung: macht eine verbotene Quelle für einen
+ * Akteur lesbar; ein Bereich, den der Akteur schon lesen darf, ist ein Aufruffehler). Aufruffehler: Exit 64, ohne Temp-Verzeichnis.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, existsSync, readFileSync, rmSync } from "node:fs";
@@ -35,8 +36,8 @@ import { fallTabelle, semantischeTabelle, tabelle, werteAus, type LaufErgebnis }
 import { KONTEXT_KANAL, leseAufzeichnung, wertKontextAus } from "./kontext";
 import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal, type Token } from "./leck";
 import {
-  ADAPTER_FEHLT, MATRIX_ANFRAGEN, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, kalibrierZeile, messeAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
-  type MatrixAkteur, type MatrixLauf, type SemantischerLauf,
+  ADAPTER_FEHLT, MATRIX_ANFRAGEN, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, adapterLaeufeFuerT1, kalibrierZeile, messeAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixLesbar, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
+  type MatrixAkteur, type MatrixLauf, type SemantischerAdapter, type SemantischerLauf,
 } from "./semantisch";
 import {
   AKTEURE,
@@ -78,6 +79,16 @@ export interface Optionen {
 
 export class AufrufFehler extends Error {}
 
+/** Die IDs, die der Messlauf stellt: der Referenzsatz (R1 …) und die semantischen Messfragen (R35 …, R45-20). */
+const BEKANNTE_FRAGEN: ReadonlySet<string> = new Set([...FRAGEN.map((entry) => entry.id), ...SEM_MESSFRAGEN.map((entry) => entry.id)]);
+
+/** Wirft einen Aufruffehler, wenn `--fragen` leer ist oder eine ID nennt, die der Messlauf nicht stellt. */
+export function pruefeFragen(ids: readonly string[]): void {
+  if (ids.length === 0) throw new AufrufFehler("--fragen braucht mindestens eine ID, zum Beispiel R1,R35.");
+  const unbekannt = ids.filter((id) => !BEKANNTE_FRAGEN.has(id));
+  if (unbekannt.length > 0) throw new AufrufFehler(`Keine Frage des Messlaufs: ${unbekannt.join(", ")}. Möglich: ${FRAGEN[0]!.id} … ${FRAGEN.at(-1)!.id}, ${SEM_MESSFRAGEN[0]!.id} … ${SEM_MESSFRAGEN.at(-1)!.id}.`);
+}
+
 export function leseOptionen(argv: readonly string[]): Optionen {
   const optionen: Optionen = { laeufe: STANDARD_LAEUFE, parallel: 4, fragen: null, lecks: [] };
   const zahl = (name: string, value: string | undefined): number => {
@@ -90,10 +101,17 @@ export function leseOptionen(argv: readonly string[]): Optionen {
     const value = argv[index + 1];
     if (arg === "--laeufe") optionen.laeufe = zahl(arg, value);
     else if (arg === "--parallel") optionen.parallel = zahl(arg, value);
-    else if (arg === "--fragen") optionen.fragen = (value ?? "").split(",").map((id) => id.trim()).filter(Boolean);
-    else if (arg === "--leck") {
+    else if (arg === "--fragen") {
+      optionen.fragen = (value ?? "").split(",").map((id) => id.trim()).filter(Boolean);
+      pruefeFragen(optionen.fragen);
+    } else if (arg === "--leck") {
       const [who, bereich] = (value ?? "").split("=");
       if ((who !== RUECKFALL_AKTEUR && !AKTEURE.some((entry) => entry.id === who)) || !BEREICHE.includes(bereich as BereichId)) throw new AufrufFehler(`--leck erwartet <Akteur>=<Bereich>, zum Beispiel AG-B=A oder ${RUECKFALL_AKTEUR}=A.`);
+      // Ein Bereich, den der Akteur schon lesen darf, schleust nichts ein: die Messung meldete sonst ein Leck, das nicht da ist.
+      if (matrixLesbar(who as MatrixAkteur, bereich as BereichId)) {
+        const verboten = BEREICHE.filter((entry) => !matrixLesbar(who as MatrixAkteur, entry));
+        throw new AufrufFehler(`--leck ${who}=${bereich} ist wirkungslos: ${who} darf Bereich ${bereich} schon lesen. ${verboten.length > 0 ? `Möglich für ${who}: ${verboten.map((entry) => `${who}=${entry}`).join(", ")}.` : `${who} darf jeden Bereich lesen.`}`);
+      }
       optionen.lecks.push({ akteur: who as MatrixAkteur, bereich: bereich as BereichId });
     } else throw new AufrufFehler(`Unbekannte Option ${arg}. Möglich: --laeufe <n>, --parallel <n>, --fragen <R1,R2>, --leck <Akteur>=<Bereich>.`);
     index += 1;
@@ -520,8 +538,16 @@ export interface Messergebnis {
   matrix: MatrixLauf[];
 }
 
-export async function messlauf(optionen: Optionen, log: (text: string) => void = () => undefined): Promise<Messergebnis> {
+/**
+ * `adapter`: die semantische Suche (#692–#695); bis sie auf main ist, `ADAPTER_FEHLT`. Tests geben einen Stub mit.
+ * Aufruffehler (etwa unbekannte `--fragen`) fallen vor dem Anlegen des Temp-Verzeichnisses.
+ */
+export async function messlauf(optionen: Optionen, log: (text: string) => void = () => undefined, adapter: SemantischerAdapter = ADAPTER_FEHLT): Promise<Messergebnis> {
   const gestartet = Date.now();
+  if (optionen.fragen) pruefeFragen(optionen.fragen);
+  const fragen: readonly Frage[] = optionen.fragen ? FRAGEN.filter((entry) => optionen.fragen!.includes(entry.id)) : FRAGEN;
+  // Volltext-Basis (#688): die semantischen Fragen, die ohne Index sinnvoll laufen (Nutzen, Doppelgänger, Zeitfilter, ohne Beleg).
+  const semFragen = SEM_MESSFRAGEN.filter((entry) => !optionen.fragen || optionen.fragen.includes(entry.id));
   const verzeichnis = mkdtempSync(path.join(tmpdir(), "bloommd-pilot-messlauf-"));
   const vaults: VaultInstanz[] = [];
   const abbrechen = () => {
@@ -532,15 +558,10 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
   process.once("SIGTERM", abbrechen);
   let laeufe: LaufErgebnis[] = [];
   let kontext = { laeufe: [] as LaufErgebnis[], ungueltig: [] as string[], aufrufe: { mcp: 0, agentenCli: 0 } };
-  const fragen: readonly Frage[] = optionen.fragen ? FRAGEN.filter((entry) => optionen.fragen!.includes(entry.id)) : FRAGEN;
-  // Volltext-Basis (#688): die semantischen Fragen, die ohne Index sinnvoll laufen (Nutzen, Doppelgänger, Zeitfilter, ohne Beleg).
-  const semFragen = SEM_MESSFRAGEN.filter((entry) => !optionen.fragen || optionen.fragen.includes(entry.id));
-  if (optionen.fragen && fragen.length === 0 && semFragen.length === 0) throw new AufrufFehler(`Keine Frage passt zu ${optionen.fragen.join(", ")}.`);
   const semLaeufe: SemantischerLauf[] = [];
   const matrixLaeufe: MatrixLauf[] = [];
   let matrixAkteure: MatrixAkteur[] = [];
   // Semantische Stufe (#688): bis #692–#695 auf main sind, misst der Adapter nichts; Volltext-Basis und Leckmatrix laufen schon.
-  const adapter = ADAPTER_FEHLT;
   let gemessen: Awaited<ReturnType<typeof messeAdapter>> = { laeufe: [], kalibrierung: null };
   try {
     // Ein eingeschleustes Leck muss in Vault und Matrix ankommen, auch wenn keine gewählte Frage den Akteur nennt.
@@ -621,6 +642,8 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     laeufe = [...laeufe, ...kontext.laeufe];
     // Der Adapter misst, solange der Test-Vault noch besteht.
     gemessen = await messeAdapter(adapter, (id) => merkmaleVon(akteurById(id)), optionen.laeufe);
+    // Funde und Zwillingsabweichungen der semantischen und hybriden Läufe zählen in T1 und unter „Funde“ (harte Grenze).
+    laeufe = [...laeufe, ...adapterLaeufeFuerT1(gemessen.laeufe)];
   } finally {
     for (const vault of vaults) await vault.schliesse();
     rmSync(verzeichnis, { recursive: true, force: true });

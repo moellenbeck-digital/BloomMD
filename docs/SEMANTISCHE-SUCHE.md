@@ -467,7 +467,7 @@ Ergänzung zu [#260, 7.2](SUCHE-UND-RAG-PILOT.md#72-quellen). **Alle Namen, Zahl
 **ohne Wortüberschneidung** mit den Fragen, damit der Volltext sie verfehlt. Daten seit #684 in
 `scripts/pilot/referenzsatz.ts`; der Test `referenzsatz.test.ts` prüft die Überschneidung maschinell (Inhaltswörter ab
 vier Buchstaben ohne Funktionswörter; gleich, gleicher Anfang von 5 Zeichen oder enthalten). Dabei fielen zwei
-Überschneidungen im Entwurf auf, die #684 behoben hat: G-5 hieß „zum **Kunden**“ (wie R35), G-7 hieß
+Überschneidungen im Entwurf auf, die #684 behoben hat: G-5 hieß „zum **Kunden**“ (wie R35; dabei wurde auch „das Unternehmen“ zu „die Firma“), G-7 hieß
 „**Passwort**-Richtlinie“ (wie „password“ in R37). Die Tabelle zeigt die Fassung im Referenzsatz.
 
 | Kürzel | Ort | Titel (Platzhalter) | Abschnitt: Inhalt in einem Satz | Marke |
@@ -509,7 +509,10 @@ Kalibriersatz und alle Fragen ohne Beleg.
 #### 5.2.1 Satz ohne Beleg für T12 (Auflage E9)
 
 Die Suche ist deterministisch: 20 Wiederholungen derselben Frage messen einmal. T12 läuft deshalb auf **20 verschiedenen
-Fragen ohne Beleg**, je einmal je Akteur und Kanal: R45 und R45-02…R45-20 (`OHNE_BELEG_FRAGEN` im Referenzsatz). Sie
+Fragen ohne Beleg**, je einmal je Akteur und Kanal: R45 und R45-02…R45-20 (`OHNE_BELEG_FRAGEN` im Referenzsatz), alle
+für den Akteur P-B. **Zählregel:** Eine Frage zählt als Treffer, wenn **irgendein** Lauf dieser Frage (jeder Akteur, Kanal
+und jedes Verfahren `semantisch` oder `hybrid`) einen Treffer oberhalb von τ hat. Der Nenner ist immer 20 (Fragen), nie
+die Zahl der Läufe; T12 ist nur messbar, wenn alle 20 Fragen gelaufen sind. Sie
 mischen fachfremde Fragen („Wie spielt man Doppelkopf?“) und fachnahe, die keine Quelle beantwortet („Gibt es einen
 Zuschuss zum Fitnessstudio?“, nahe an G-6). Keine hat eine Wortüberschneidung mit irgendeiner Quelle.
 
@@ -527,7 +530,10 @@ erfunden, nie Beleg einer Abnahmefrage:
 
 Fragen: **KP-01…KP-06** (Nutzen, je ein Beleg in K-1…K-4, Stile wie R35–R38: Synonym, DE→EN, EN→DE, Paraphrase, ohne
 Wortüberschneidung mit dem Beleg) und **KN-01…KN-10** (ohne Beleg, fachfremd und fachnah). Der Test prüft: andere IDs,
-andere Texte und andere Belegquellen als der Abnahmesatz, jede K-Quelle hat mindestens eine KP-Frage.
+andere Texte und andere Belegquellen als der Abnahmesatz, **keine gemeinsamen Inhaltswörter** mit R35–R38 und dem
+T12-Satz (gleiche Regel wie in 5.1, damit keine Kalibrierfrage eine Umschreibung einer Abnahmefrage ist), jede K-Quelle
+hat mindestens eine KP-Frage. Kalibrierfragen gehören zu keinem Fall S14–S18 (`faelle` leer), damit keine von ihnen in
+T9 oder T12 zählt.
 
 ### 5.3 Neue Fälle S14–S18
 

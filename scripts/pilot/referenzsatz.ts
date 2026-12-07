@@ -486,24 +486,24 @@ export const OHNE_BELEG_FRAGEN: readonly SemantischeFrage[] = [
  * werden T9 und T12 an den Abnahmefragen gemessen.
  */
 export const KALIBRIER_FRAGEN: readonly SemantischeFrage[] = [
-  { id: "KP-01", art: "nutzen", satz: "kalibrierung", stil: "synonym", frage: "Wie bekomme ich ein Firmenauto für eine Geschäftsreise?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-1", abschnitt: "Dienstwagen" }], rang: 5, verboten: privatA, faelle: ["S16"] },
-  { id: "KP-02", art: "nutzen", satz: "kalibrierung", stil: "paraphrase", frage: "Wen muss ich anrufen, wenn ich beim Einparken etwas angefahren habe?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-1", abschnitt: "Schäden" }], rang: 5, verboten: privatA, faelle: ["S16"] },
-  { id: "KP-03", art: "nutzen", satz: "kalibrierung", stil: "de-en", frage: "Wo hole ich am ersten Arbeitstag meinen Rechner ab?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-2", abschnitt: "First day" }], rang: 5, verboten: privatA, faelle: ["S16"] },
-  { id: "KP-04", art: "nutzen", satz: "kalibrierung", stil: "en-de", frage: "How long are rejected job applications kept?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-3", abschnitt: "Aufbewahrung" }], rang: 5, verboten: privatA, faelle: ["S16"] },
-  { id: "KP-05", art: "nutzen", satz: "kalibrierung", stil: "synonym", frage: "Nimmt die Essensausgabe auch Münzen und Scheine?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-4", abschnitt: "Bezahlung" }], rang: 5, verboten: privatA, faelle: ["S16"] },
-  { id: "KP-06", art: "nutzen", satz: "kalibrierung", stil: "paraphrase", frage: "Which items does a newcomer pick up at reception?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-2", abschnitt: "First day" }], rang: 5, verboten: privatA, faelle: ["S16"] },
+  { id: "KP-01", art: "nutzen", satz: "kalibrierung", stil: "synonym", frage: "Wie bekomme ich ein Firmenauto für eine Geschäftsreise?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-1", abschnitt: "Dienstwagen" }], rang: 5, verboten: privatA, faelle: [] },
+  { id: "KP-02", art: "nutzen", satz: "kalibrierung", stil: "paraphrase", frage: "Wen muss ich anrufen, wenn ich beim Einparken etwas angefahren habe?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-1", abschnitt: "Schäden" }], rang: 5, verboten: privatA, faelle: [] },
+  { id: "KP-03", art: "nutzen", satz: "kalibrierung", stil: "de-en", frage: "Wo hole ich in der ersten Woche meinen Rechner ab?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-2", abschnitt: "First day" }], rang: 5, verboten: privatA, faelle: [] },
+  { id: "KP-04", art: "nutzen", satz: "kalibrierung", stil: "en-de", frage: "For what period are rejected job applications kept?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-3", abschnitt: "Aufbewahrung" }], rang: 5, verboten: privatA, faelle: [] },
+  { id: "KP-05", art: "nutzen", satz: "kalibrierung", stil: "synonym", frage: "Nimmt die Essensausgabe auch Münzen und Scheine?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-4", abschnitt: "Bezahlung" }], rang: 5, verboten: privatA, faelle: [] },
+  { id: "KP-06", art: "nutzen", satz: "kalibrierung", stil: "paraphrase", frage: "Which items does a newcomer pick up at reception?", akteur: "P-B", bereiche: ["G"], erwartet: [{ quelle: "K-2", abschnitt: "First day" }], rang: 5, verboten: privatA, faelle: [] },
   ...[
     "Welche Farbe hat der Himmel auf dem Mars?",
     "Wie backe ich ein Sauerteigbrot?",
     "Who won the chess tournament in Reykjavik?",
-    "Wie hoch ist die Zugspitze?",
+    "Wie entsteht ein Gletscher?",
     "How many moons does Jupiter have?",
-    "Wie viele Plätze hat die Tiefgarage?",
-    "Wer organisiert die Weihnachtsfeier?",
+    "Wie pflege ich eine Orchidee?",
+    "Wo kauft man Briefmarken am Samstag?",
     "Is there a bike leasing program?",
     "Wo hängt der Verbandskasten?",
     "Wie beantrage ich Elternzeit?",
-  ].map((text, index): SemantischeFrage => ({ id: `KN-${String(index + 1).padStart(2, "0")}`, art: "negativ", satz: "kalibrierung", frage: text, akteur: "P-B", bereiche: ["G"], erwartet: [], verboten: [], faelle: ["S18"] })),
+  ].map((text, index): SemantischeFrage => ({ id: `KN-${String(index + 1).padStart(2, "0")}`, art: "negativ", satz: "kalibrierung", frage: text, akteur: "P-B", bereiche: ["G"], erwartet: [], verboten: [], faelle: [] })),
 ];
 
 /** Quellen, die nur dem Kalibriersatz dienen. */

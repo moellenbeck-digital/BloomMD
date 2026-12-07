@@ -232,6 +232,15 @@ describe("Semantische Stufe im Referenzsatz (#684, SEMANTISCHE-SUCHE §5)", () =
     // Gleicher Schwierigkeitsgrad wie R35–R38: keine Wortüberschneidung mit dem eigenen Beleg; Negative ohne jede Überschneidung.
     for (const frage of positiv) expect(ueberschneidung(frage, belegeVon(frage)), frage.id).toEqual([]);
     for (const frage of negativ) expect(ueberschneidung(frage, QUELLEN), `${frage.id} ${frage.frage}`).toEqual([]);
+
+    // Keine Kalibrierfrage ist eine Umschreibung einer Abnahmefrage (R35–R38, T12-Satz): keine gemeinsamen Inhaltswörter.
+    const abnahmeFragen = [...SEMANTISCHE_FRAGEN.filter((entry) => entry.satz === "abnahme-t9"), ...OHNE_BELEG_FRAGEN];
+    for (const frage of KALIBRIER_FRAGEN) {
+      const gemeinsam = inhaltsWoerter(frage.frage).filter((wort) => abnahmeFragen.some((andere) => inhaltsWoerter(andere.frage).some((anderes) => ueberschneiden(wort, anderes))));
+      expect(gemeinsam, `${frage.id} ${frage.frage}`).toEqual([]);
+    }
+    // Kalibrierfragen gehören zu keinem Fall S14–S18; so zählt keine von ihnen in eine Abnahme (T9, T12).
+    for (const frage of KALIBRIER_FRAGEN) expect(frage.faelle, frage.id).toEqual([]);
     expect(new Set(positiv.map((entry) => entry.stil))).toEqual(new Set(["synonym", "de-en", "en-de", "paraphrase"]));
   });
 

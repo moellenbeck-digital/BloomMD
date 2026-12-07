@@ -45,14 +45,16 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         kein_recht, pflichtfeld mit path und field). Exitcode 0 = grün, 1 = rot (Befunde). Bei jedem Aufruf
         entsteht ein Abschlussvermerk im Protokoll (agent log; mit --cloud auch unter „Agenten verwalten“).
         Ziel wie bei gate start. --nichts-neues "" oder zu lang gilt als fehlender Grund (kein_wissen).
-  agent setup <ziel> --access <kein|read|propose|write> [--area <Bereich>=<recht> …] [--agent <name|id>]
+  agent setup <ziel> [--access <kein|read|propose|write>] [--area <Bereich>=<recht> …] [--agent <name|id>]
         Rechte des Agenten festlegen. Bereiche dürfen Unterbereiche sein (--area Learnings/dev-team=write);
-        der längste passende Bereich gilt, ein Bereich ohne eigene Regel bekommt --access.
+        der längste passende Bereich gilt, ein Bereich ohne eigene Regel bekommt --access, ohne --access kein
+        (ohne eigenes Recht gilt immer kein: kein Lesen, Auflisten, Suchen, Vorschlagen oder Schreiben).
         Vault: --agent <name> legt für den Agenten einen eigenen Schlüssel an (einmal ausgegeben, gespeichert
         wird nur der Hash; --neuer-schluessel stellt einen neuen aus) und setzt nur dessen Rechte. kein =
-        weder Lesen noch Auflisten noch Suchtreffer noch Titel aus dem Bereich (nur im Vault; --cloud
-        kennt read, propose, write). Ohne --agent gelten die Rechte für Aufrufe ohne Schlüssel (Altrechte
-        der agent.json; --access kein sperrt sie).
+        weder Lesen noch Auflisten noch Suchtreffer noch Titel aus dem Bereich (Vault und --cloud).
+        Ohne --agent gelten die Rechte für Aufrufe ohne Schlüssel (Altrechte der agent.json; --access kein
+        sperrt sie). Cloud: ein Token ohne gesetzte Rechte hat kein; ein früher als propose geltendes Token
+        ohne Eintrag bekommt propose nur mit ausdrücklichem „agent setup --cloud … --agent <name> --access propose“.
   agent rights <ziel> [--agent <name|id>]   Aktuelle Rechte anzeigen (Vault: eines Agenten oder aller)
   agent proposals <ziel>                    Offene Vorschläge des Agenten
   agent approve <ziel> <id> [--reviewer <name>] [--overwrite]
@@ -105,6 +107,9 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
 ${LEARNING_USAGE}`;
 
 export class AgentUsageError extends Error {}
+
+/** Shown by `agent rights --cloud` for a token without a rights row (E4 = V2, #705): it has no access until the owner sets one. */
+export const NO_ENTRY_RIGHT = "kein (kein Eintrag)";
 
 export { CloudAgentError };
 
@@ -224,7 +229,9 @@ export function parseAccessConfig(args: string[], allowKein: true): VaultAccessC
 export function parseAccessConfig(args: string[], allowKein = false): AgentAccessConfig | VaultAccessConfig {
   const allowed = allowKein ? VAULT_ACCESS_WORDS : ACCESS;
   const words = allowKein ? "kein, read, propose oder write" : "read, propose oder write";
-  const access = flag(args, "--access");
+  // E4 = V2 (#705): without --access an area without its own rule gets `kein`. Only with `allowKein` (setup).
+  const given = args.includes("--access") ? flag(args, "--access") : undefined;
+  const access = !args.includes("--access") && allowKein ? "kein" : given;
   if (!access || !allowed.has(access)) throw new AgentUsageError(`--access braucht ${words}.`);
   const areas: Record<string, VaultAccess> = {};
   for (const entry of flags(args, "--area")) {
@@ -297,7 +304,7 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       if (service.store.kind === "cloud") {
         const selector = flag(rest, "--agent");
         const tokens = (await service.cloudAgent().tokens()).filter((token) => !selector || token.tokenId === selector || token.agentName.toLowerCase() === selector.trim().toLowerCase());
-        console.log(JSON.stringify(tokens.map(({ tokenId, tokenName, agentName, scope, configured, rights }) => ({ agent: agentName, tokenId, tokenName, scope, configured, rights })), null, 2));
+        console.log(JSON.stringify(tokens.map(({ tokenId, tokenName, agentName, scope, configured, rights }) => ({ agent: agentName, tokenId, tokenName, scope, configured, rights, ...(configured ? {} : { recht: NO_ENTRY_RIGHT }) })), null, 2));
         return 0;
       }
       return runVaultRights(rest, service.store.stateDir);
@@ -550,7 +557,7 @@ async function runMigrate(rest: string[], params: string[]): Promise<number> {
   if (!apply && !discard) {
     console.log([
       `Lokale Rechte in ${stateDir}: ${describeRights(state.rights)}.`,
-      "Noch nichts geändert. Auf dem Server gilt bis dahin das dort gesetzte Recht (ohne Eintrag: propose).",
+      "Noch nichts geändert. Auf dem Server gilt bis dahin das dort gesetzte Recht (ohne Eintrag: kein).",
       `  --apply    setzt für den Agent-Token genau diese Rechte (nur wenn der Besitzer dort noch nichts gesetzt hat)`,
       `  --discard  verwirft die lokalen Rechte; Altdaten bleiben liegen`,
     ].join("\n"));
@@ -558,7 +565,7 @@ async function runMigrate(rest: string[], params: string[]): Promise<number> {
   }
   if (discard) {
     await writeMigrationMarker(stateDir, "discarded");
-    console.log(`Verworfen: Die lokalen Rechte (${describeRights(state.rights)}) gelten nicht mehr; auf dem Server gilt das dort gesetzte Recht (ohne Eintrag: propose). ${state.hasLog || state.proposals > 0 ? "Protokoll und Vorschläge in " : "Der Ordner "}${stateDir} bleiben unverändert liegen.`);
+    console.log(`Verworfen: Die lokalen Rechte (${describeRights(state.rights)}) gelten nicht mehr; auf dem Server gilt das dort gesetzte Recht (ohne Eintrag: kein). ${state.hasLog || state.proposals > 0 ? "Protokoll und Vorschläge in " : "Der Ordner "}${stateDir} bleiben unverändert liegen.`);
     return 0;
   }
   const token = await agentToken(service, flag(rest, "--agent"));

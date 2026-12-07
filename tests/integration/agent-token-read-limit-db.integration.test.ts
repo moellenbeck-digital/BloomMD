@@ -334,9 +334,9 @@ describe.skipIf(!url)("agent token read limit @t598 (Postgres, real sync server)
     expect(entry?.rights).toEqual({ access: "kein", areas: { Arbeit: "kein", "Arbeit/Offen": "read" } });
     expect((await setRights(bot.id, "nichts", {})).status).toBe(400);
     expect((await setRights(bot.id, "read", { Arbeit: "nope" })).status).toBe(400);
-    // A missing row still falls back to propose, not to kein.
+    // E4 = V2 (#705): a missing row is kein, not propose.
     const fresh = await agent("Ohne-Eintrag");
-    expect(await db.getAgentTokenRights(fresh.id, teamA)).toEqual({ access: "propose", areas: {} });
+    expect(await db.getAgentTokenRights(fresh.id, teamA)).toEqual({ access: "kein", areas: {} });
   });
 
   test("the database accepts kein and refuses other values; an older check is replaced by the migration", async () => {

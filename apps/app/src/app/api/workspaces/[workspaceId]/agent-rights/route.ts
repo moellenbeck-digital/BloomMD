@@ -19,7 +19,7 @@ export async function GET(request: Request, { params }: RouteParams) {
   }
 }
 
-/** PUT { tokenId, access, areas } → replaces the rights of one agent token ("propose" without an entry). */
+/** PUT { tokenId, access, areas } → replaces the rights of one agent token (`kein` without an entry, E4 = V2). */
 export async function PUT(request: Request, { params }: RouteParams) {
   try {
     const context = await agentOwnerContext(request, (await params).workspaceId, { write: true });

@@ -77,7 +77,7 @@ const copy = {
     topLevel: "(oberste Ebene)",
     rights: "Rechte je Agent-Token",
     noTokens: "Keine Agent-Tokens. Lege unter Konto → Zugriffstokens ein Token mit Agent-Namen an.",
-    notSet: "Noch nichts gesetzt: nur Vorschläge.",
+    notSet: "Noch nichts gesetzt: kein Zugriff. Rechte setzt du hier.",
     defaultRight: "Standardrecht",
     areaRights: "Rechte je Bereich (Unterbereiche wie Learnings/dev-team sind möglich; der längste passende Bereich gilt). „Kein Zugriff“ blendet die Karten eines Bereichs für diesen Agenten ganz aus: weder lesen noch finden noch vorschlagen.",
     areaPlaceholder: "Bereich, z. B. Learnings/dev-team",
@@ -114,7 +114,7 @@ const copy = {
     topLevel: "(top level)",
     rights: "Rights per agent token",
     noTokens: "No agent tokens. Create a token with an agent name under Account → Access tokens.",
-    notSet: "Nothing set yet: proposals only.",
+    notSet: "Nothing set yet: no access. Set the rights here.",
     defaultRight: "Default right",
     areaRights: "Rights per area (sub-areas such as Learnings/dev-team work; the longest matching area wins). “No access” hides the maps of an area from this agent completely: no reading, finding or proposing.",
     areaPlaceholder: "Area, e.g. Learnings/dev-team",
@@ -255,7 +255,7 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
   };
 
   const setDraft = (tokenId: string, update: (draft: RightsDraft) => RightsDraft) =>
-    setDrafts((current) => ({ ...current, [tokenId]: update(current[tokenId] ?? { access: "propose", rows: [] }) }));
+    setDrafts((current) => ({ ...current, [tokenId]: update(current[tokenId] ?? { access: "kein", rows: [] }) }));
   const when = (iso: string) => new Date(iso).toLocaleString(locale === "de" ? "de-DE" : "en-GB", { dateStyle: "short", timeStyle: "short" });
   const area = (value: string) => value || text.topLevel;
   const selectClass = "rounded border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 py-1 text-xs";

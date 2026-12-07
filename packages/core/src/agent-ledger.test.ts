@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   AgentLedger,
   AgentProposalConflictError,
+  ACCESS_CONFIG_INVALID_MESSAGE,
   accessFor,
+  checkAccessConfig,
   areaCovers,
   areaKey,
   cloudAreaOf,
@@ -53,13 +55,49 @@ const stampOfToday = `<!-- bloommd:meta={"kind":"topic","updatedAt":"${localIsoD
 const APPROVED_NEXT = `# Physik <!-- bloommd:id=root -->\n\n## Wärme <!-- bloommd:id=w --> ${stampOfToday}\n\nArbeit und Energie.\n\n## Optik <!-- bloommd:id=o --> ${stampOfToday}\n`;
 
 describe("rights", () => {
-  test("without or with a broken agent.json the agent only proposes; areas fold case, strictest wins", () => {
-    expect(parseAccessConfig(null)).toEqual({ access: "propose", areas: {} });
-    expect(parseAccessConfig("{oops")).toEqual({ access: "propose", areas: {} });
+  test("areas fold case, strictest wins; an area with an unknown value is closed, not opened", () => {
     const config = parseAccessConfig(JSON.stringify({ access: "write", areas: { Arbeit: "propose", arbeit: "read", Schule: "nope" } }));
-    expect(config.areas).toEqual({ Arbeit: "propose", arbeit: "read" });
+    expect(config.areas).toEqual({ Arbeit: "propose", arbeit: "read", Schule: "kein" });
     expect(accessFor(config, "ARBEIT")).toBe("read");
-    expect(accessFor(config, "Schule")).toBe("write");
+    expect(accessFor(config, "Schule")).toBe("kein");
+    expect(accessFor(config, "Sonst")).toBe("write");
+  });
+
+  test("E4 = V2 (#705): without, with a broken or with an old agent.json without a valid value the agent has no access (kein)", () => {
+    const kein = { access: "kein", areas: {} };
+    expect(parseAccessConfig(null)).toEqual(kein);
+    expect(parseAccessConfig("{oops")).toEqual(kein);
+    expect(parseAccessConfig("")).toEqual(kein);
+    expect(parseAccessConfig("null")).toEqual(kein);
+    expect(parseAccessConfig("[]")).toEqual(kein);
+    expect(parseAccessConfig("{}")).toEqual(kein);
+    expect(parseAccessConfig('{"areas":{"Arbeit":"write"}}')).toEqual(kein);
+    expect(parseAccessConfig('{"access":"admin"}')).toEqual(kein);
+    expect(parseAccessConfig('{"access":7,"areas":{}}')).toEqual(kein);
+    expect(parseAccessConfig('{"access":"write","areas":"Arbeit"}')).toEqual(kein);
+    // An explicitly set right stays valid, `kein` included.
+    expect(parseAccessConfig('{"access":"propose"}')).toEqual({ access: "propose", areas: {} });
+    expect(parseAccessConfig('{"access":"read","areas":{"Geheim":"kein"}}')).toEqual({ access: "read", areas: { Geheim: "kein" } });
+  });
+
+  test("E4 = V2 (#705): checkAccessConfig names the problem for a file that cannot be trusted, not for a missing one or a good one", () => {
+    expect(checkAccessConfig(null).problem).toBeUndefined();
+    expect(checkAccessConfig('{"access":"write","areas":{"Arbeit":"read"}}').problem).toBeUndefined();
+    for (const bad of ["{oops", "{}", '{"access":"admin"}', '{"access":"write","areas":{"Arbeit":"nope"}}', '{"access":"write","areas":[1]}']) {
+      expect(checkAccessConfig(bad).problem).toBe(ACCESS_CONFIG_INVALID_MESSAGE);
+    }
+    expect(ACCESS_CONFIG_INVALID_MESSAGE).toBe("agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`");
+  });
+
+  test("E4 = V2 (#705): a ledger without agent.json, or with a broken one, gives the agent no access in any area", async () => {
+    const { files } = memoryTarget();
+    const ledger = new AgentLedger(files, "Agent", "vault");
+    expect(await ledger.access("Arbeit")).toBe("kein");
+    await files.write("agent.json", "{oops");
+    expect(await ledger.access("Arbeit")).toBe("kein");
+    expect((await ledger.rightsChecked()).problem).toBe(ACCESS_CONFIG_INVALID_MESSAGE);
+    await ledger.setRights({ access: "propose" });
+    expect(await ledger.access("Arbeit")).toBe("propose");
   });
 
   test("the longest matching area wins: sub-area before parent area before the default", () => {

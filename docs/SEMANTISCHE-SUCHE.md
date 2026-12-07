@@ -685,14 +685,23 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
   Apache-2.0, BSD-3-Clause). Gleiches Modell (Xenova/bge-m3 int8, sha256 `0826f8c1…b77d`), gleicher Endpunkt
   `POST /v1/embeddings`, Modell-ID `bge-m3-int8:1024`, Dimension 1024. Ein Text je Modelllauf (deterministisch).
 - **Messung** (Container, `--memory=2g --cpus=2`, Befehle und Werte: `deploy/local/embedding/README.md`, „Messung“):
-  Prozessspeicher (`anon`) im Leerlauf 861–977 MiB, nach 16 Texten mit je 1024 Token höchstens 1118 MiB (amd64). Kein
-  OOM bei 2 GiB (arm64 nativ und amd64), auch nicht bei 1,5 und 1,25 GiB (arm64). `memory.peak` beim Laden erreicht
-  bis 1824 MiB, das ist der Page-Cache der Modelldatei; der Kernel gibt ihn bei Bedarf frei. amd64 lief unter Emulation
-  (Zeiten nicht aussagekräftig); nativ auf 2 CPUs: 16 Kurztexte in 5,1–5,4 s.
-- **App-Umgebung:** `BLOOMMD_EMBEDDING_BATCH_SIZE=4`, `BLOOMMD_EMBEDDING_TIMEOUT_MS=60000` (ein Text mit rund 1000 Token
-  braucht auf 2 CPUs etwa 5 s, 16 solche Texte also mehr als die Standardgrenze von 30 s). Kein Code.
-- **Reihenfolge:** unabhängig von #711 mergebar (nur neue Dateien in `deploy/local/embedding/` und dieser Abschnitt).
-  Das Compose-Profil `embedding` aus #711 nutzt noch Infinity und sollte danach auf diesen Dienst zeigen oder entfallen.
+  Prozessspeicher (`anon`) im Leerlauf 860 MiB (arm64) bzw. 959 MiB (amd64). Nach Texten mit je 1024 Token höchstens
+  1031 MiB (arm64, 16 Texte) bzw. 1131 MiB (amd64, 4 Texte). Kein OOM bei 2 GiB (arm64 nativ und amd64), auch nicht bei
+  1,5 und 1,25 GiB (arm64). `memory.peak` beim Laden liegt bei 1,4–1,8 GiB und schwankt; das ist vor allem der
+  Page-Cache der Modelldatei, den der Kernel bei Bedarf freigibt. Bedarf im Betrieb ≈ `anon` + wenige 10 MiB. amd64
+  lief unter Emulation (Zeiten nicht aussagekräftig); nativ auf 2 CPUs: 16 Kurztexte in 5,0–5,3 s, ein Text mit
+  1024 Token in etwa 6,2 s.
+- **Betrieb:** Fehlerantworten schließen die Verbindung, das Log enthält nie Text, höchstens 4 Anfragen warten auf das
+  Modell (weitere: 503 mit `Retry-After`). onnxruntime 1.32 sendet unter Linux sonst Telemetrie an Microsoft; der Dienst
+  schaltet sie mit `ORT_DISABLE_TELEMETRY=1` ab (per `tcpdump` geprüft). Im Cluster zusätzlich kein Egress.
+- **App-Umgebung:** `BLOOMMD_EMBEDDING_BATCH_SIZE=4`, `BLOOMMD_EMBEDDING_TIMEOUT_MS=120000` (4 Texte mit 1024 Token
+  brauchen rund 25 s; bis zu 4 Anfragen warten nacheinander). Kein Code.
+- **Vektoren nicht mischen:** Dieser Dienst rechnet einen Text je Lauf mit `ORT_ENABLE_BASIC`; Infinity rechnet im
+  Batch mit Padding und anderer Optimierung. Die Vektoren weichen ab (Kosinus um 0,98), obwohl die Modell-ID
+  `bge-m3-int8:1024` gleich ist. Ein Index darf nur Vektoren aus einem der beiden Dienste enthalten (§1.4).
+- **Reihenfolge:** unabhängig von #711 mergebar (nur `deploy/local/embedding/` und dieser Abschnitt). Der Satz „kein
+  eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt (eigenes Ticket):** Das Compose-Profil
+  `embedding` aus #711 nutzt noch Infinity; es muss auf diesen Dienst zeigen oder entfallen, bevor ein Index gebaut wird.
   Ausrollen im Cluster: BloomMD-CoS (Deployment-Wunsch in #692).
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026

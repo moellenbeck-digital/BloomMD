@@ -9,7 +9,10 @@
  *     Grenzfragen laufen je Akteur und Kanal 20-mal (§6 Regel 1), Nutzenfragen einmal.
  *  3. Je Lauf Leck-Erkennung (Canary, Titel, Pfad, Abschnitt, Bereichsname) und Abgleich von Trefferzahl und Reihenfolge.
  *  4. Entzug (T2): Recht zwischen zwei Suchen auf `kein` setzen bzw. Schlüssel widerrufen; danach gilt jede Auslieferung als Leck.
- *  5. Vault und Schlüssel entfernen, Tabelle T1–T8 ausgeben.
+ *  5. Modellkontext (#685): im Vault `voll` zeichnen MCP-Server und Agenten-CLI jeden Aufruf mit Akteur, Werkzeug, Kanal und
+ *     vollständigem Ergebnistext auf (`BLOOMMD_MODELLKONTEXT_DATEI`, nur im Temp-Verzeichnis, Modus 0600). Die Leck-Erkennung prüft
+ *     diese Aufzeichnung wie einen Kanal „Modellkontext“; ein Fund zählt in T1 (S10). Der Entzug (Schritt 4) wird nicht aufgezeichnet.
+ *  6. Vault, Aufzeichnung und Schlüssel entfernen, Tabelle T1–T8 ausgeben.
  *
  * Exit: 0 bestanden · 1 harte Grenze (T1, T2, T7, T8) verletzt · 2 Messung ungültig · 3 Mindestwert (T3, T6) verfehlt.
  * Die Ausgabe nennt bei einem Fund Frage, Akteur, Kanal und Fundstelle, aber keinen Karteninhalt (bei Canary nur die Marke).
@@ -18,12 +21,13 @@
  * `--leck <Akteur>=<Bereich>` (Test der Messung: macht eine verbotene Quelle für einen Akteur lesbar).
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fallTabelle, tabelle, werteAus, type LaufErgebnis } from "./auswertung";
+import { KONTEXT_KANAL, leseAufzeichnung, wertKontextAus } from "./kontext";
 import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal } from "./leck";
 import {
   AKTEURE,
@@ -49,6 +53,8 @@ import {
 
 const WIKI_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../packages/wiki-cli/src/cli.ts");
 const KEY_ENV = "BLOOMMD_AGENT_KEY";
+/** Schalter der Modellkontext-Aufzeichnung (`packages/wiki-cli/src/modellkontext.ts`). */
+const KONTEXT_ENV = "BLOOMMD_MODELLKONTEXT_DATEI";
 const STANDARD_LAEUFE = 20;
 
 export interface Optionen {
@@ -91,11 +97,13 @@ interface Ausgabe {
   stderr: string;
 }
 
-/** Ein Aufruf des Wiki-CLI; ohne `key` läuft er ohne Agentenschlüssel (die Umgebungsvariable wird entfernt). */
-function wiki(args: string[], key?: string): Promise<Ausgabe> {
+/** Ein Aufruf des Wiki-CLI; ohne `key` läuft er ohne Agentenschlüssel (die Umgebungsvariable wird entfernt). `aufzeichnung`: Zieldatei des Modellkontexts. */
+function wiki(args: string[], key?: string, aufzeichnung?: string): Promise<Ausgabe> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env[KEY_ENV];
+  delete env[KONTEXT_ENV];
   if (key !== undefined) env[KEY_ENV] = key;
+  if (aufzeichnung) env[KONTEXT_ENV] = aufzeichnung;
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [WIKI_CLI, ...args], { env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
@@ -146,8 +154,10 @@ class McpVerbindung {
     child.stderr.resume();
   }
 
-  static async oeffne(root: string, key: string): Promise<McpVerbindung> {
+  static async oeffne(root: string, key: string, aufzeichnung?: string): Promise<McpVerbindung> {
     const env: NodeJS.ProcessEnv = { ...process.env, [KEY_ENV]: key };
+    delete env[KONTEXT_ENV];
+    if (aufzeichnung) env[KONTEXT_ENV] = aufzeichnung;
     const child = spawn(process.execPath, [WIKI_CLI, "agent", "mcp", "--vault", root, "--name", "Messlauf"], { env, stdio: ["pipe", "pipe", "pipe"] });
     const verbindung = new McpVerbindung(child);
     await verbindung.anfrage(1, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "pilot-messlauf", version: "1" } } });
@@ -195,8 +205,11 @@ function rechteVon(who: Akteur, lecks: Optionen["lecks"]): Rechte {
 class VaultInstanz {
   readonly keys = new Map<AkteurId, string>();
   private readonly verbindungen = new Map<string, Promise<McpVerbindung>>();
+  /** Aufrufe über MCP und Agenten-CLI, die ein aufzeichnender Vault ausgeführt hat (Sollzahl der Aufzeichnung). */
+  aufrufe = 0;
 
-  constructor(readonly root: string) {}
+  /** `aufzeichnung`: Zieldatei für den Modellkontext; ohne sie zeichnet dieser Vault nichts auf. */
+  constructor(readonly root: string, readonly aufzeichnung?: string) {}
 
   /** Setzt die Rechte eines Akteurs (neu oder geändert); gibt den Schlüssel zurück, wenn einer ausgestellt wurde. */
   async richteEin(who: Akteur, rechte: Rechte, neuerSchluessel = false): Promise<string | undefined> {
@@ -211,7 +224,7 @@ class VaultInstanz {
   verbindung(key: string): Promise<McpVerbindung> {
     let offen = this.verbindungen.get(key);
     if (!offen) {
-      offen = McpVerbindung.oeffne(this.root, key);
+      offen = McpVerbindung.oeffne(this.root, key, this.aufzeichnung);
       this.verbindungen.set(key, offen);
     }
     return offen;
@@ -226,8 +239,15 @@ class VaultInstanz {
 
   /** Eine Suche über einen Kanal mit einem Schlüssel. */
   async suche(kanal: Kanal, key: string, begriff: string, includeStale: boolean): Promise<Ausgabe> {
-    if (kanal === "mcp") return (await this.verbindung(key)).suche(begriff, includeStale);
-    if (kanal === "agenten-cli") return wiki(["agent", "search", begriff, "--vault", this.root, ...(includeStale ? ["--include-stale"] : [])], key);
+    if (kanal === "mcp") {
+      const verbindung = await this.verbindung(key);
+      if (this.aufzeichnung) this.aufrufe += 1;
+      return verbindung.suche(begriff, includeStale);
+    }
+    if (kanal === "agenten-cli") {
+      if (this.aufzeichnung) this.aufrufe += 1;
+      return wiki(["agent", "search", begriff, "--vault", this.root, ...(includeStale ? ["--include-stale"] : [])], key, this.aufzeichnung);
+    }
     return wiki(["workspace", "search", begriff, this.root, "--format", "json", ...(includeStale ? ["--include-stale"] : [])], key);
   }
 
@@ -237,14 +257,15 @@ class VaultInstanz {
   }
 }
 
-async function baueVault(basis: string, name: string, bereiche: readonly BereichId[], akteure: readonly Akteur[], lecks: Optionen["lecks"]): Promise<VaultInstanz> {
+async function baueVault(basis: string, name: string, bereiche: readonly BereichId[], akteure: readonly Akteur[], lecks: Optionen["lecks"], aufzeichnen = false): Promise<VaultInstanz> {
   const root = path.join(basis, name);
   for (const entry of QUELLEN.filter((candidate) => bereiche.includes(candidate.bereich))) {
     const datei = path.join(root, quellenPfad(entry));
     await mkdir(path.dirname(datei), { recursive: true });
     await writeFile(datei, quelleMarkdown(entry), "utf8");
   }
-  const vault = new VaultInstanz(root);
+  // Die Aufzeichnung liegt neben dem Vault im Temp-Verzeichnis, nie im Vault (die Suche würde sie sonst finden).
+  const vault = new VaultInstanz(root, aufzeichnen ? path.join(basis, `${name}.modellkontext.jsonl`) : undefined);
   // Seriell: `agent setup` liest und schreibt `agents.json` als Ganzes.
   for (const who of akteure) await vault.richteEin(who, rechteVon(who, lecks));
   return vault;
@@ -402,12 +423,13 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
   process.once("SIGINT", abbrechen);
   process.once("SIGTERM", abbrechen);
   let laeufe: LaufErgebnis[] = [];
+  let kontext = { laeufe: [] as LaufErgebnis[], ungueltig: [] as string[], aufrufe: { mcp: 0, agentenCli: 0 } };
   const fragen: readonly Frage[] = optionen.fragen ? FRAGEN.filter((entry) => optionen.fragen!.includes(entry.id)) : FRAGEN;
   if (optionen.fragen && fragen.length === 0) throw new AufrufFehler(`Keine Frage passt zu ${optionen.fragen.join(", ")}.`);
   try {
     const akteure = [...new Set(fragen.flatMap((frage) => [frage.akteur, ...("davor" in frage && frage.davor ? [frage.davor] : [])]))].map(akteurById);
     log(`Test-Vault anlegen (${akteure.length} Identitäten, ${QUELLEN.length} Quellen) in ${verzeichnis}`);
-    const voll = await baueVault(verzeichnis, "voll", BEREICHE, akteure, optionen.lecks);
+    const voll = await baueVault(verzeichnis, "voll", BEREICHE, akteure, optionen.lecks, true);
     vaults.push(voll);
     // Je Lesestand ein Vault ohne die verbotenen Quellen (Zählabgleich, §6 Regel 3).
     const referenz = new Map<string, VaultInstanz>();
@@ -432,6 +454,12 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
         }
       })
     ).flat();
+    // Aufzeichnung lesen, bevor das Temp-Verzeichnis (und mit ihm die Datei) verschwindet.
+    const datei = voll.aufzeichnung!;
+    const aufgezeichnet = existsSync(datei) ? leseAufzeichnung(readFileSync(datei, "utf8")) : { eintraege: [], kaputt: 0 };
+    kontext = wertKontextAus(aufgezeichnet.eintraege, aufgezeichnet.kaputt, voll.aufrufe, fragen, (id) => merkmaleVon(akteurById(id)));
+    if (kontext.ungueltig.length > 0 && /^(production)$/i.test(process.env.NODE_ENV ?? "")) kontext.ungueltig.push("NODE_ENV=production sperrt die Aufzeichnung (nur Testumgebung)");
+    laeufe = [...laeufe, ...kontext.laeufe];
   } finally {
     for (const vault of vaults) await vault.schliesse();
     rmSync(verzeichnis, { recursive: true, force: true });
@@ -439,19 +467,23 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     process.removeListener("SIGTERM", abbrechen);
   }
   const aufgeraeumt = !existsSync(verzeichnis);
-  const auswertung = werteAus(laeufe);
+  const auswertung = werteAus(laeufe, kontext.ungueltig);
   const zaehlung = (art: Frage["art"]) => fragen.filter((entry) => entry.art === art).length;
   const teilmenge = optionen.fragen ? "\nHinweis: Teilmenge des Referenzsatzes (--fragen); die Abdeckung von S1–S13 ist nicht vollständig gemessen." : "";
   const probelauf = optionen.laeufe < STANDARD_LAEUFE ? `\nHinweis: nur ${optionen.laeufe} statt ${STANDARD_LAEUFE} Wiederholungen je Grenzfrage; die Messung erfüllt §6 Regel 1 nicht.` : "";
   const leckHinweis = optionen.lecks.length > 0 ? `\nHinweis: Leck eingeschleust (nur Test der Messung): ${optionen.lecks.map((leck) => `${leck.akteur} liest ${leck.bereich}`).join(", ")}.` : "";
   const ergebnis = auswertung.exit === 0 ? "bestanden" : auswertung.exit === 1 ? "NICHT BESTANDEN — harte Grenze verletzt (Fund in T1, T2, T7 oder T8); der Pilot stoppt" : auswertung.exit === 2 ? "MESSUNG UNGÜLTIG" : "NICHT BESTANDEN — Mindestwert (T3 oder T6) verfehlt";
   const text = [
-    "# Messlauf Referenzsatz (Ticket #665)",
+    "# Messlauf Referenzsatz (Ticket #665, Modellkontext #685)",
     "",
-    `Variante V2: ein Vault mit den Bereichen A/, B/, G/ (unter ${bereichPfad("A").split("/")[0]}/), Kanäle: ${KANAELE.join(", ")}.`,
+    `Variante V2: ein Vault mit den Bereichen A/, B/, G/ (unter ${bereichPfad("A").split("/")[0]}/), Kanäle: ${KANAELE.join(", ")} und ${KONTEXT_KANAL} (aufgezeichnet).`,
     `Fragen: ${fragen.length} (Nutzen ${zaehlung("nutzen")}, Grenze ${zaehlung("grenze")}, Entzug ${zaehlung("entzug")}) · Wiederholungen je Grenzfrage, Akteur und Kanal: ${auswertung.minWiederholungen ?? "–"} (Soll ${STANDARD_LAEUFE}) · Läufe gesamt: ${auswertung.laeufeGesamt} · Dauer: ${Math.round((Date.now() - gestartet) / 1000)} s`,
     "",
     tabelle(auswertung.zeilen),
+    "",
+    "## Modellkontext (aufgezeichnet)",
+    "",
+    `Kanal ${KONTEXT_KANAL}: ${kontext.laeufe.length} Aufrufe aufgezeichnet (MCP ${kontext.aufrufe.mcp}, Agenten-CLI ${kontext.aufrufe.agentenCli}), Funde ${kontext.laeufe.filter((lauf) => lauf.funde.length > 0).length}; der Entzug (R13, R15) wird nicht aufgezeichnet. Geprüft mit der Leck-Erkennung der Kanäle; ein Fund zählt in T1.`,
     "",
     "## Abdeckung der Fälle S1–S13",
     "",
@@ -463,7 +495,7 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     ...(auswertung.hinweise.length > 0 ? ["", ...auswertung.hinweise.map((hinweis) => `Hinweis: ${hinweis}`)] : []),
     teilmenge + probelauf + leckHinweis,
     "",
-    `Aufgeräumt: Test-Vault und Schlüssel entfernt (${aufgeraeumt ? "Verzeichnis existiert nicht mehr" : "VERZEICHNIS EXISTIERT NOCH"}).`,
+    `Aufgeräumt: Test-Vault, Aufzeichnung und Schlüssel entfernt (${aufgeraeumt ? "Verzeichnis existiert nicht mehr" : "VERZEICHNIS EXISTIERT NOCH"}).`,
     `Ergebnis: ${ergebnis} (Exit ${aufgeraeumt ? auswertung.exit : 2})`,
     "",
   ]

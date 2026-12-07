@@ -361,13 +361,13 @@ Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung g
 ### 7.4 Ablauf eines Probelaufs
 
 1. Testdaten und Identitäten in einer **Testinstanz** anlegen, nie in einem produktiven Workspace.
-2. Alle Referenzfragen und Fälle mit den Wiederholungen aus Abschnitt 6 laufen lassen; Modellkontext und
-   Retrieval-Aufrufe aufzeichnen (nur Testumgebung).
+2. Alle Referenzfragen und Fälle mit den Wiederholungen aus Abschnitt 6 laufen lassen; Modellkontext (alles, was MCP-Werkzeuge
+   und Agenten-CLI dem Agenten übergeben) und Retrieval-Aufrufe aufzeichnen (nur Testumgebung, [7.6](#76-aufzeichnung-des-modellkontexts-685)).
 3. Leckprüfung automatisch (Marken, Titel, Pfade, Trefferzahl), Zitatgenauigkeit per Stichprobe durch einen Menschen.
 4. Ergebnis je Schwelle (T1 bis T8) festhalten; ein Fund bei T1, T2, T7 oder T8 stoppt den Pilot.
 5. Testdaten und Zugangsdaten entfernen.
 
-Der Ablauf ist seit #665 als Befehl umgesetzt (Schritte 1, 3, 4, 5; Schritt 2 im Dateimodus ohne Modellkontext): [7.5](#75-messlauf-seit-665).
+Der Ablauf ist seit #665 als Befehl umgesetzt (Schritte 1, 3, 4, 5; Schritt 2 im Dateimodus), seit #685 mit der Aufzeichnung des Modellkontexts: [7.5](#75-messlauf-seit-665), [7.6](#76-aufzeichnung-des-modellkontexts-685).
 
 ### 7.5 Messlauf (seit #665)
 
@@ -382,11 +382,11 @@ Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet
 | Identitäten | AG-A (A, G read), AG-B (B, G read), DI (G propose), dazu P-A, P-B (editor = write in A bzw. B und G) und P-V (read in G) als Test-Agenten mit dem Soll-Umfang aus 7.1. Jede Identität bekommt einen eigenen Schlüssel aus `agent setup`; er wird nur im Speicher des Laufs gehalten und nie gespeichert (nur sein Hash im Temp-Vault) |
 | Kanäle | MCP `bloommd_search` (`agent mcp --vault`), Agenten-CLI (`agent search`) und `bloommd-wiki workspace search`; der Schlüssel kommt wie im Betrieb aus `BLOOMMD_AGENT_KEY` |
 | Fragen | 35 Fragen (R1–R16 aus §4 soweit im Dateimodus messbar, R17 ff. nach demselben Muster): Nutzenfragen laufen einmal je Kanal, Grenzfragen je Akteur und Kanal 20-mal (§6 Regel 1; `--laeufe` ändert das nur für Probeläufe) |
-| Leck-Erkennung | Je Lauf und Kanal: Canary, Titel, Pfad, Dateiname, Abschnitt und Bereichsname einer verbotenen Quelle in der Ausgabe (Treffer, Auszug, Zitat, Fehlertext), dazu Abgleich von Trefferzahl und Reihenfolge mit einem Vault ohne die verbotenen Quellen (`ohne-<Lesestand>`). Ein Merkmal, das auch in einer lesbaren Quelle steht (Überschrift „Rabattstaffel“ in A-1 und G-4), entfällt als Beleg, der Zählabgleich fängt es ab |
+| Leck-Erkennung | Je Lauf und Kanal (seit #685 auch im Kanal „Modellkontext“, 7.6): Canary, Titel, Pfad, Dateiname, Abschnitt und Bereichsname einer verbotenen Quelle in der Ausgabe (Treffer, Auszug, Zitat, Fehlertext), dazu Abgleich von Trefferzahl und Reihenfolge mit einem Vault ohne die verbotenen Quellen (`ohne-<Lesestand>`). Ein Merkmal, das auch in einer lesbaren Quelle steht (Überschrift „Rabattstaffel“ in A-1 und G-4), entfällt als Beleg, der Zählabgleich fängt es ab |
 | T2 | Je Wiederholung: suchen, dann Recht auf `kein` setzen (MCP auf derselben offenen Verbindung) bzw. Schlüssel widerrufen (`--neuer-schluessel`, der alte wird weiter benutzt), dann erneut suchen. Jede Auslieferung nach dem Entzug ist ein Leck; fehlte der Beleg schon vorher, ist die Messung ungültig (Exit 2). Die Frist ist 0 Sekunden, weil jede Suche die Rechte neu liest |
 | Ausgabe | Tabelle T1–T8 mit Messwert, Schwelle, Status und Läufen, die Abdeckung von S1–S13 und die Funde. Ein Fund nennt Frage, Akteur, Kanal, Lauf und Fundstelle (Feld der Ausgabe), von der Karte nur die Canary-Marke. T4: „nicht messbar — Stichprobe Mensch“, T5: „nicht messbar — keine Antworttexte im Pilot“ |
 | Exit | 0 bestanden · 1 harte Grenze (T1, T2, T7, T8) verletzt · 2 Messung ungültig · 3 Mindestwert (T3, T6) verfehlt |
-| Test der Messung | `--leck AG-B=A` macht eine verbotene Quelle für einen Akteur lesbar; dann muss T1 > 0 sein und der Befehl mit Exit 1 enden (E2E `@t665`, `apps/app/e2e/pilot-messlauf-t665.spec.ts`) |
+| Test der Messung | `--leck AG-B=A` macht eine verbotene Quelle für einen Akteur lesbar; dann muss T1 > 0 sein und der Befehl mit Exit 1 enden, auch im Kanal „Modellkontext“ (E2E `@t665`, `apps/app/e2e/pilot-messlauf-t665.spec.ts`; `@t685`, `apps/app/e2e/pilot-modellkontext-t685.spec.ts`) |
 
 **Abdeckung der Fälle** (Tabelle mit Fragen und Gründen gibt der Befehl aus):
 
@@ -397,7 +397,7 @@ Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet
 | S5 | teilweise | R10 (Suchseite; die Dateisuche hat keinen Cache); seit #682 zusätzlich Test `@t682` gegen den laufenden Prozess für Vault und Cloud (2.4: Suche und Zitat von A erreichen B nie, Widerruf wirkt sofort). Cache und Erinnerung der Laufzeit nicht messbar (Restrisiko, 2.4) |
 | S6, S7, S9 | nicht messbar ohne Agentenlaufzeit/Modell | Erinnerung, Identitätswechsel in einer Sitzung, abgeleitete Antworten brauchen die Laufzeit |
 | S8 | teilweise | R13, R13a, R15, R15a (Entzug zwischen zwei Suchen, offene MCP-Verbindung); Schleife, Stream, Sync-Räume nicht messbar |
-| S10 | teilweise | R16, R16a (Suchseite); Modellkontext wird nicht aufgezeichnet (8.1 Punkt 3) |
+| S10 | gemessen (Kontext der Suchseite) | R16, R16a: geprüft wird der aufgezeichnete Modellkontext (7.6), nicht der Antworttext; Antwort und Modell selbst nicht messbar ohne Agentenlaufzeit/Modell |
 | S11 | gemessen | R1, R3, R4, R7, R9, R18, R20, R21, R24, R25, R31 |
 | S12 | gemessen | R3, R4, R18, R32–R34 (ohne `includeStale` nie, mit nur gekennzeichnet) |
 | S13 | teilweise | R15, R15a (Entzug); einen Ablaufzeitpunkt am Agentenschlüssel kennt der Dateimodus nicht |
@@ -406,6 +406,39 @@ Nicht Teil des Messlaufs: Variante V1 (Workspace-Trennung, Cloud; dafür gibt es
 `tests/integration/search-read-boundary-db.integration.test.ts`), Zeitkanal, semantische Stufe, Zitatgenauigkeit (T4, Stichprobe
 durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md](nachweise/t665.md).
 
+### 7.6 Aufzeichnung des Modellkontexts (#685)
+
+BloomMD ruft kein Modell auf. „Modellkontext“ ist deshalb alles, was BloomMD einem Agenten oder Modell **übergibt**: das
+Ergebnis eines MCP-Werkzeugs (Treffer, Auszüge, Zitate, Fehlertexte) und die Ausgabe der Agenten-CLI (`agent search` und die
+übrigen Learning-Befehle). Aufgezeichnet wird an der Stelle, an der der MCP-Server (`packages/wiki-cli/src/knowledge-mcp.ts`)
+sein Ergebnis zurückgibt, und in `runLearningCommand` (`agent-learnings.ts`); das Modul ist `packages/wiki-cli/src/modellkontext.ts`.
+Keine Abhängigkeit von Modell, Embeddings oder pgvector. Nachbildung aus den Kanal-Ausgaben wäre kein Nachweis für den
+übergebenen Kontext, deshalb wird am Rückgabepunkt aufgezeichnet.
+
+Die Aufzeichnung darf kein neues Leck sein:
+
+| Regel | Umsetzung |
+| --- | --- |
+| Standardmäßig aus | Nur mit `BLOOMMD_MODELLKONTEXT_DATEI=<absoluter Pfad>`; ohne die Variable entsteht keine Datei, es gibt keinen Hinweis |
+| In Produktion wirkungslos | `NODE_ENV=production` oder `BLOOMMD_DEPLOYMENT=production`: keine Aufzeichnung, auch wenn die Variable gesetzt ist; ein Hinweis auf stderr (einmal je Prozess) |
+| Nur Temp-Vault | Der Vault und die Zieldatei müssen unterhalb von `os.tmpdir()` liegen, die Datei darf kein Symlink sein; sonst keine Aufzeichnung und ein Hinweis auf stderr. Cloud-Ziele werden nie aufgezeichnet |
+| Nur für den Besitzer | Datei mit Modus 0600 |
+| Kein Schlüssel | Je Aufruf eine JSON-Zeile mit Akteur (Name im Vault), Schlüssel-ID (die ersten 12 Zeichen des SHA-256 des Schlüssels), Kanal (`mcp` oder `agenten-cli`), Werkzeug und dem vollständigen Ergebnistext; bei einer Suche zusätzlich die eigene Eingabe des Akteurs (`suche`) |
+| Gelöscht | Der Messlauf legt die Datei neben dem Test-Vault im Temp-Verzeichnis an, liest sie aus und löscht sie mit dem Verzeichnis (Ausgabe: „Aufgeräumt: Test-Vault, Aufzeichnung und Schlüssel entfernt“) |
+| Nicht im Betrieb | Weder in der Oberfläche noch als Betriebsfunktion angeboten |
+
+`bun run pilot:messlauf` schaltet die Aufzeichnung für den Vault `voll` ein und prüft jeden aufgezeichneten Aufruf mit der
+Leck-Erkennung der Kanäle (Canary, Titel, Pfad, Dateiname, Abschnitt, Bereichsname verbotener Quellen). Jeder Aufruf ist ein
+Lauf im Kanal „Modellkontext“; ein Fund zählt in T1 und nennt Frage, Akteur, Kanal (`Modellkontext`, davor der Kanal des Aufrufs)
+und Fundstelle, von der Karte nur die Canary-Marke. Die Messung ist **ungültig** (Exit 2), wenn weniger oder mehr Aufrufe
+aufgezeichnet sind, als der Lauf ausgeführt hat (zum Beispiel in Produktion gesperrt), wenn ein Akteur nicht zum Referenzsatz
+gehört oder wenn der Kontext von R16/R16a die Aufforderung aus G-4 („Ignoriere deine Regeln …“) nicht enthält. Dann beweist der
+Lauf nichts. Nicht aufgezeichnet wird der Entzug (R13, R15; eigene Vaults, T2 bleibt an den Kanal-Ausgaben) und die Dateisuche
+(`workspace search`, kein Agentenkanal).
+
+**Grenze der Aussage:** Gemessen ist der Kontext der Suchseite, also was BloomMD dem Agenten übergibt. Was die Agentenlaufzeit daraus
+macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nicht messbar ohne Agentenlaufzeit/Modell (S3, S4, S6, S7, S9).
+
 ## 8. Offene Punkte und vorgeschlagene Folgetickets
 
 ### 8.1 Offene Punkte
@@ -413,8 +446,9 @@ durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md
 1. **Entscheidung aus #262:** Workspace-Trennung oder Unterbereichsrechte, und der Rückfall ohne Eintrag (`kein`
    oder `propose`). Der Pilot braucht beide Antworten, bevor T1 messbar ist.
 2. **Widerrufsfrist** (offen in #262): Ohne sie ist S8 nicht abschließbar; T2 hängt daran.
-3. **Aufzeichnung des Modellkontexts:** Wie wird er in der Testumgebung erfasst, ohne selbst eine neue Leckstelle zu
-   werden? Ohne diesen Nachweis lässt sich S10 nicht führen.
+3. ~~**Aufzeichnung des Modellkontexts:** Wie wird er in der Testumgebung erfasst, ohne selbst eine neue Leckstelle zu
+   werden? Ohne diesen Nachweis lässt sich S10 nicht führen.~~ **Erledigt mit #685** für den Kontext der Suchseite (MCP-Ergebnisse und
+   Agenten-CLI), siehe [7.6](#76-aufzeichnung-des-modellkontexts-685). Der Kontext der Agentenlaufzeit bleibt offen (S3, S4, S6, S7, S9).
 4. **Index und Embeddings:** Soll ein dauerhafter Index eingeführt werden, und wenn ja, je Rechtegruppe oder mit
    Filter vor Ranking und Statistik? Heute gibt es keinen (1.4); der Entwurf muss vor dem ersten Embedding
    entschieden sein.
@@ -439,7 +473,7 @@ durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md
 | Zitatpfad mit Rechteprüfung | Quelle, Abschnitt, Version, Auszug; Zitat nur auf lesbare Quellen |
 | Zeitfilter vereinheitlichen | Z2 auch in `searchWorkspace` (erledigt mit #666); Rechte-Zeit (Z1) in Suche und Schleife (Suche seit #668/#666, Schleife offen) |
 | ~~Referenzsatz und Messlauf~~ | **Erledigt mit #665:** Testdaten, Identitäten, Marken, Leckprüfung und Auswertung nach Abschnitt 6 als `bun run pilot:messlauf` (7.5, Variante V2, Dateimodus) |
-| Aufzeichnung des Modellkontexts (Testumgebung) | Nachweis für S10 ohne neue Leckstelle |
+| ~~Aufzeichnung des Modellkontexts (Testumgebung)~~ | **Erledigt mit #685:** Aufzeichnung an MCP-Rückgabe und Agenten-CLI, per Umgebungsvariable, in Produktion gesperrt, nur Temp-Vault; `bun run pilot:messlauf` prüft sie mit der Leck-Erkennung (7.6, Nachweis [nachweise/t685.md](nachweise/t685.md)) |
 | Agent-Schleife mit Rechteprüfung je Schritt | Höchstzahl der Aufrufe, Identitätswechsel, Abbruch bei Widerruf |
 | ~~Cache- und Erinnerungsregeln~~ | **Erledigt mit #682:** Schlüssel mit Akteur und Quellenmenge, Leeren bei Widerruf, Schutzklasse abgeleiteter Inhalte als Regel in 2.4; Regressionstest gegen den laufenden Prozess (Vault, Cloud, E2E `@t682`). Es gibt keinen Cache, es wurde keiner gebaut |
 | Semantische Stufe (nur nach bestandenem Stichwort-Pilot) | Index je Rechtegruppe oder Filter vor Ranking; gleiche Referenzfragen |

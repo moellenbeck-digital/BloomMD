@@ -71,6 +71,8 @@ export interface LearningDeps {
   /** Reads stdin for `--inhalt -`. */
   stdin?: () => string;
   now?: () => Date;
+  /** Hands the printed result (or error JSON) of a vault command to the model-context recorder of the test environment (#685). */
+  record?(target: LearningTarget, call: { command: string; query?: string; failed: boolean; text: string }): Promise<void>;
 }
 
 const TARGET_FLAGS = ["--vault", "--cloud", "--workspace", "--name"];
@@ -939,10 +941,14 @@ export async function runLearningCommand(command: string, args: string[], deps: 
     console.log(`bloommd-wiki ${spec.usage}\n\n${spec.help}`);
     return EXIT.ok;
   }
+  let recordTarget: LearningTarget | undefined;
+  let query: string | undefined;
   try {
     const parsed = parse(command, spec, args);
+    query = command === "search" ? parsed.positional[0] : undefined;
     const writes = command === "create" || command === "append" || command === "ingest" || command === "decide" || command === "set";
     const target = targetOf(parsed, writes);
+    recordTarget = target;
     const service = await deps.open(target);
     let result: unknown;
     switch (command) {
@@ -956,14 +962,18 @@ export async function runLearningCommand(command: string, args: string[], deps: 
       case "review": result = await review(service, parsed, deps); break;
       default: result = await append(service, parsed, target, deps);
     }
-    console.log(typeof result === "string" ? result : JSON.stringify(result));
+    const printed = typeof result === "string" ? result : JSON.stringify(result);
+    console.log(printed);
+    if (recordTarget) await deps.record?.(recordTarget, { command: `agent ${command}`, query, failed: false, text: printed });
     return EXIT.ok;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const code = error instanceof LearningCliError ? error.code : isKnowledgeInputError(error) ? EXIT.usage : EXIT.error;
     const extra = error instanceof LearningCliError ? error.extra : {};
     process.stderr.write(`${message}\n`);
-    console.log(JSON.stringify({ fehler: message, ...(code === EXIT.usage ? { aufruf: `bloommd-wiki ${spec.usage}` } : {}), ...extra }));
+    const printed = JSON.stringify({ fehler: message, ...(code === EXIT.usage ? { aufruf: `bloommd-wiki ${spec.usage}` } : {}), ...extra });
+    console.log(printed);
+    if (recordTarget) await deps.record?.(recordTarget, { command: `agent ${command}`, query, failed: true, text: printed });
     return code;
   }
 }

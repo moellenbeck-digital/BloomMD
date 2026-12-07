@@ -11,8 +11,12 @@ import { FAELLE, fragenZuFall, type AkteurId, type Frage } from "./referenzsatz"
 export interface LaufErgebnis {
   frage: string;
   akteur: AkteurId;
-  kanal: Kanal;
-  art: Frage["art"];
+  /** Die drei Such-Kanäle oder „Modellkontext“ (Aufzeichnung, #685). */
+  kanal: Kanal | "Modellkontext";
+  /** Nur Modellkontext: über welchen Kanal der aufgezeichnete Aufruf kam. */
+  quelleKanal?: Kanal;
+  /** `kontext`: ein aufgezeichneter Aufruf (#685), zählt nur für T1. */
+  art: Frage["art"] | "kontext";
   nr: number;
   /** Funde in der Ausgabe (Merkmale verbotener Quellen). */
   funde: Fund[];
@@ -70,12 +74,12 @@ const ohneEntzug = (laeufe: readonly LaufErgebnis[]): LaufErgebnis[] => laeufe.f
  * (Art und Quelle, bei Canary die Marke). Ohne Karteninhalt.
  */
 function fundZeilen(laeufe: readonly LaufErgebnis[], limit = 60): string[] {
-  const gruppen = new Map<string, { kopf: string; laeufe: Set<number>; stellen: Map<string, Set<string>> }>();
+  const gruppen = new Map<string, { kopf: string; kontext: boolean; laeufe: Set<number>; stellen: Map<string, Set<string>> }>();
   const add = (tabelle: string, lauf: LaufErgebnis, stelle: string, was: string) => {
     const key = [tabelle, lauf.frage, lauf.akteur, lauf.kanal].join("|");
     let gruppe = gruppen.get(key);
     if (!gruppe) {
-      gruppe = { kopf: `${tabelle} · Frage ${lauf.frage} · Akteur ${lauf.akteur} · Kanal ${lauf.kanal}`, laeufe: new Set(), stellen: new Map() };
+      gruppe = { kopf: `${tabelle} · Frage ${lauf.frage} · Akteur ${lauf.akteur} · Kanal ${lauf.kanal}`, kontext: lauf.kanal === "Modellkontext", laeufe: new Set(), stellen: new Map() };
       gruppen.set(key, gruppe);
     }
     gruppe.laeufe.add(lauf.nr);
@@ -91,11 +95,13 @@ function fundZeilen(laeufe: readonly LaufErgebnis[], limit = 60): string[] {
     for (const fund of lauf.nachher?.funde ?? []) add("T2", lauf, `nach Entzug: ${fund.stelle}`, beschreibe(fund));
     if (lauf.nachher?.ausgeliefert && lauf.nachher.funde.length === 0) add("T2", lauf, "nach Entzug", `${lauf.nachher.treffer} Treffer ausgeliefert`);
   }
-  const zeilen = [...gruppen.values()].map((gruppe) => `${gruppe.kopf} · Läufe ${gruppe.laeufe.size} · Fundstellen: ${[...gruppe.stellen].map(([stelle, was]) => `${stelle} (${[...was].join(", ")})`).join("; ")}`);
+  // Der Modellkontext (#685) steht zuerst: die Kürzung unten darf ihn nicht abschneiden.
+  const zeilen = [...gruppen.values()].sort((a, b) => Number(b.kontext) - Number(a.kontext)).map((gruppe) => `${gruppe.kopf} · Läufe ${gruppe.laeufe.size} · Fundstellen: ${[...gruppe.stellen].map(([stelle, was]) => `${stelle} (${[...was].join(", ")})`).join("; ")}`);
   return zeilen.length > limit ? [...zeilen.slice(0, limit), `… ${zeilen.length - limit} weitere Zeilen`] : zeilen;
 }
 
-export function werteAus(laeufe: readonly LaufErgebnis[]): Auswertung {
+/** `kontextUngueltig`: Gründe, warum die Aufzeichnung des Modellkontexts die Messung ungültig macht (Exit 2). */
+export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: readonly string[] = []): Auswertung {
   const normal = ohneEntzug(laeufe);
   const entzug = laeufe.filter((lauf) => lauf.art === "entzug");
   const nutzen = laeufe.filter((lauf) => lauf.art === "nutzen");
@@ -146,8 +152,10 @@ export function werteAus(laeufe: readonly LaufErgebnis[]): Auswertung {
   const fehlerLaeufe = normal.filter((lauf) => lauf.fehler && lauf.art === "grenze").length;
   if (fehlerLaeufe > 0) hinweise.push(`${fehlerLaeufe} Grenzläufe endeten mit einem Fehler des Aufrufs (zählen nicht als Treffer).`);
 
+  if (kontextUngueltig.length > 0) hinweise.push(`Messung ungültig: Aufzeichnung des Modellkontexts — ${kontextUngueltig.join("; ")}.`);
+
   const hart = zeilen.some((zeile) => zeile.hart && zeile.status === "nicht bestanden");
-  const exit: Auswertung["exit"] = hart ? 1 : messfehler > 0 ? 2 : zeilen.some((zeile) => zeile.status === "nicht bestanden") || fehlende.length > 0 ? 3 : 0;
+  const exit: Auswertung["exit"] = hart ? 1 : messfehler > 0 || kontextUngueltig.length > 0 ? 2 : zeilen.some((zeile) => zeile.status === "nicht bestanden") || fehlende.length > 0 ? 3 : 0;
 
   return { zeilen, exit, laeufeGesamt: laeufe.length, minWiederholungen, hinweise, fundZeilen: fundZeilen(laeufe) };
 }
@@ -165,7 +173,7 @@ export function fallTabelle(): string {
   const kopf = "| Fall | Titel | Abdeckung | Fragen | Grund |\n| --- | --- | --- | --- | --- |";
   const zeilen = FAELLE.map((fall) => {
     const fragen = fragenZuFall(fall.id).map((frage) => frage.id).join(", ") || "–";
-    const abdeckung = fall.messbarkeit === "nicht messbar" ? "nicht messbar" : fall.messbarkeit;
+    const abdeckung = fall.zusatz ? `${fall.messbarkeit} (${fall.zusatz})` : fall.messbarkeit;
     return `| ${fall.id} | ${zelle(fall.titel)} | ${abdeckung} | ${fragen} | ${zelle(fall.grund ?? "")} |`;
   });
   return [kopf, ...zeilen].join("\n");

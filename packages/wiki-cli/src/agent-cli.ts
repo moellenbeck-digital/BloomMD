@@ -11,6 +11,7 @@ import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
 import { announceLegacyCloudState, describeRights, readLegacyCloudState, readMigrationMarker, takeOverRights, writeMigrationMarker } from "./cloud-migration";
 import { knowledgeServerOptions, type KnowledgeTargets } from "./knowledge-mcp";
+import { zeichneAuf } from "./modellkontext";
 import { KnowledgeInputError } from "@bloommd/core/knowledge";
 import { GATE_NOTHING_NEW_MAX } from "@bloommd/core/agent-gate-finish";
 import { GateAccessDeniedError, GATE_LIMIT_DEFAULT, GATE_LIMIT_MAX, GATE_TEXT_MAX, parseGateFinishInput, parseGateStartInput } from "./agent-gate";
@@ -245,6 +246,10 @@ export const learningDeps: LearningDeps = {
     return service;
   },
   stdin: () => readFileSync(0, "utf8"),
+  // Model context of the test environment (#685): off unless BLOOMMD_MODELLKONTEXT_DATEI is set, never in production.
+  async record(target, call) {
+    if (target.vault) await zeichneAuf({ vaultRoot: resolve(target.vault), key: process.env[AGENT_KEY_ENV], kanal: "agenten-cli", werkzeug: call.command, suche: call.query, fehler: call.failed, text: call.text });
+  },
 };
 
 export async function runAgentCli(args: string[], version: string): Promise<number> {
@@ -268,7 +273,11 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
         await announceLegacy(rest, targets.cloud);
       }
       if (!targets.vault && !targets.cloud) throw new AgentUsageError("agent mcp braucht --vault <ordner> und/oder --cloud <url>.");
-      await runMcpServer(knowledgeServerOptions(targets, version));
+      const recordVault = vault ? resolve(vault) : undefined;
+      const key = process.env[AGENT_KEY_ENV];
+      await runMcpServer(
+        knowledgeServerOptions(targets, version, recordVault ? (call) => zeichneAuf({ vaultRoot: recordVault, key, kanal: "mcp", werkzeug: call.tool, suche: call.query, fehler: call.failed, text: call.text }) : undefined),
+      );
       return 0;
     }
     case "gate":

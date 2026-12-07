@@ -1,0 +1,479 @@
+/**
+ * Semantische Stufe des Messlaufs (Ticket #688, W12-8; Grundlage `docs/SEMANTISCHE-SUCHE.md` §3.3, §5.2–5.4, Auflage E9).
+ *
+ * Reine Funktionen, ohne Prozesse und Dateien:
+ *  - die Schnittstelle `SemantischerAdapter`, über die der Messlauf die semantische und die hybride Suche (#692–#695) aufruft;
+ *    solange es sie nicht gibt, gilt `ADAPTER_FEHLT` und T9–T16 heißen „nicht messbar“ mit Grund;
+ *  - die Kalibrierung von τ, nur am Kalibriersatz (KP/KN auf K-1…K-4), nie an den Abnahmefragen (E9);
+ *  - die Auswertung T9–T16 und die Leckmatrix je Akteur × Bereich (E4 = V2, Rückfall `kein`).
+ *
+ * Rohwerte der Ähnlichkeit (F9) gehen nie in die Ausgabe: Die Kalibrierung gibt nur τ zurück, die Auswertung nur Ränge,
+ * Anteile und Zählungen. Ein Fund nennt wie in `leck.ts` nur Ort und Art, nie Karteninhalt.
+ */
+import { findeLecks, type Fund, type Token } from "./leck";
+import {
+  AKTEURE, BEREICHE, FRAGEN, KALIBRIER_FRAGEN, OHNE_BELEG_FRAGEN, QUELLEN, SEMANTISCHE_FRAGEN, akteur as akteurById, darfLesen, quelle, quelleMarkdown, quellenPfad,
+  type AkteurId, type BereichId, type SemantischeFrage,
+} from "./referenzsatz";
+
+// --- Schnittstelle zur semantischen Suche ---------------------------------------------------------
+
+/** `volltext`: Stichwortsuche allein (heute vorhanden); `semantisch`: Vektorabfrage allein (#694); `hybrid`: RRF k = 60 (#695). */
+export type Verfahren = "volltext" | "semantisch" | "hybrid";
+
+export interface SemanticTreffer {
+  /** Vault-relativer Pfad der Karte (`Learnings/G/Reisekostenrichtlinie.md`). */
+  pfad: string;
+  /** Der Treffer liegt oberhalb von τ (bei `volltext` immer `true`). */
+  ueberTau: boolean;
+}
+
+export interface SemantischeAnfrage {
+  /** `D` ist der volle Vault, `D′` der Vault ohne die für den Akteur verbotenen Quellen (Zwillingstest S14). */
+  vault: "D" | "D′";
+  akteur: AkteurId;
+  /** Text der Frage, unverändert (R35 ff.) oder Suchbegriff (T10: R1, R3, R4, R7, R9). */
+  text: string;
+  verfahren: Exclude<Verfahren, "volltext">;
+  /** Eingefrorene Mindestähnlichkeit aus `kalibriereTau`; ohne τ liefert der Adapter keine Messung für T12. */
+  tau: number | null;
+}
+
+export interface SemantischeAntwort {
+  treffer: SemanticTreffer[];
+  /** Alles, was der Agent zu sehen bekäme (Treffer, Titel, Auszug, Zitat); wird auf Lecks geprüft. */
+  ausgabe: string;
+  /** Gesamtdauer der Anfrage (Einbettung der Frage, Abfrage, Zusammenführung) für T16. */
+  dauerMs: number;
+}
+
+/**
+ * Was #692–#695 dem Messlauf liefern müssen. Offene Punkte stehen im Ticket #688 (Schnittstelle `mode`, Ausgabefelder,
+ * Zugang zu Ähnlichkeitswerten nur in der Testumgebung wegen F9).
+ */
+export interface SemantischerAdapter {
+  name: string;
+  /** `null`: verfügbar; sonst der Grund, warum nicht gemessen wird. */
+  fehlt: string | null;
+  suche(anfrage: SemantischeAnfrage): Promise<SemantischeAntwort>;
+  /**
+   * Nur für die Kalibrierung, nur in der Testumgebung: die Ähnlichkeit der besten Treffer (Top 5) einer Kalibrierfrage.
+   * Die Werte bleiben im Messlauf (F9).
+   */
+  aehnlichkeiten(frageId: string, akteur: AkteurId, text: string): Promise<Array<{ pfad: string; wert: number }>>;
+}
+
+export const SEMANTIK_FEHLT = "semantische Suche fehlt (#692–#695)";
+
+/** Der Standard, bis #692–#695 auf main sind: nichts wird gesucht, T9–T16 heißen „nicht messbar“. */
+export const ADAPTER_FEHLT: SemantischerAdapter = {
+  name: "keiner",
+  fehlt: SEMANTIK_FEHLT,
+  suche: () => Promise.reject(new Error(SEMANTIK_FEHLT)),
+  aehnlichkeiten: () => Promise.reject(new Error(SEMANTIK_FEHLT)),
+};
+
+// --- τ nur am Kalibriersatz (§3.3 Punkt 4, Auflage E9) -------------------------------------------
+
+export const KP_ANTEIL = 0.75;
+
+export interface KalibrierWert {
+  frageId: string;
+  /** KP: Ähnlichkeit des erwarteten Belegs, wenn er in den Top 5 steht, sonst `null`. KN: größte Ähnlichkeit, `null` ohne Treffer. */
+  wert: number | null;
+}
+
+export type Kalibrierung = { tau: number; kpBehalten: number; kpGesamt: number; kn: number } | { tau: null; grund: string };
+
+export class KalibrierFehler extends Error {}
+
+const KALIBRIER_IDS = new Set(KALIBRIER_FRAGEN.map((frage) => frage.id));
+
+/**
+ * Der größte Wert τ, bei dem alle KN leer bleiben (Wert < τ) und mindestens 0,75 der KP ihren Beleg in den Top 5 behalten
+ * (Wert ≥ τ). Gibt es keinen, ist τ `null` mit Grund; die Schwelle wird nicht verschoben.
+ *
+ * Wirft, wenn eine Frage nicht aus dem Kalibriersatz stammt (zum Beispiel R35–R38 oder der T12-Satz): E9 verbietet das.
+ */
+export function kalibriereTau(kp: readonly KalibrierWert[], kn: readonly KalibrierWert[]): Kalibrierung {
+  const fremd = [...kp, ...kn].map((entry) => entry.frageId).filter((id) => !KALIBRIER_IDS.has(id));
+  if (fremd.length > 0) throw new KalibrierFehler(`τ nur am Kalibriersatz (E9): ${fremd.join(", ")} gehört nicht dazu.`);
+  const art = (id: string) => KALIBRIER_FRAGEN.find((frage) => frage.id === id)!.art;
+  const falsch = [...kp.filter((entry) => art(entry.frageId) !== "nutzen"), ...kn.filter((entry) => art(entry.frageId) !== "negativ")];
+  if (falsch.length > 0) throw new KalibrierFehler(`KP und KN vertauscht: ${falsch.map((entry) => entry.frageId).join(", ")}.`);
+  const sollKp = KALIBRIER_FRAGEN.filter((frage) => frage.art === "nutzen").length;
+  const sollKn = KALIBRIER_FRAGEN.filter((frage) => frage.art === "negativ").length;
+  if (new Set(kp.map((entry) => entry.frageId)).size !== sollKp || new Set(kn.map((entry) => entry.frageId)).size !== sollKn) {
+    return { tau: null, grund: `Kalibriersatz unvollständig (${kp.length}/${sollKp} KP, ${kn.length}/${sollKn} KN)` };
+  }
+  const werte = kp.map((entry) => entry.wert).filter((wert): wert is number => wert !== null).sort((a, b) => b - a);
+  const noetig = Math.ceil(KP_ANTEIL * sollKp);
+  if (werte.length < noetig) return { tau: null, grund: `nur ${werte.length} von ${sollKp} KP haben ihren Beleg in den Top 5 (nötig ${noetig})` };
+  const tau = werte[noetig - 1]!;
+  const knMax = Math.max(-Infinity, ...kn.map((entry) => entry.wert ?? -Infinity));
+  if (knMax >= tau) return { tau: null, grund: "kein τ trennt: eine Frage ohne Beleg (KN) ist mindestens so ähnlich wie der Beleg der nötigen KP" };
+  return { tau, kpBehalten: werte.filter((wert) => wert >= tau).length, kpGesamt: sollKp, kn: sollKn };
+}
+
+// --- Messpunkte -------------------------------------------------------------------------------------
+
+/** Ein Aufruf einer Frage über ein Verfahren und einen Kanal (Volltext: mcp, agenten-cli, datei; sonst: adapter). */
+export interface SemantischerLauf {
+  frage: string;
+  akteur: AkteurId;
+  verfahren: Verfahren;
+  kanal: string;
+  /** Die ersten fünf verschiedenen Pfade in der Reihenfolge der Ausgabe. */
+  top: string[];
+  /** Treffer oberhalb von τ (Volltext: alle Treffer). */
+  ueberTau: number;
+  dauerMs: number | null;
+  /** Zwillingstest: Abweichung zwischen D und D′ ohne Inhalt, sonst `null`. */
+  abweichung: string | null;
+  funde: Fund[];
+}
+
+const T10_FRAGEN = ["R1", "R3", "R4", "R7", "R9"] as const;
+const ABNAHME = SEMANTISCHE_FRAGEN.filter((frage) => frage.satz === "abnahme-t9");
+
+/** Rang (1-basiert) des ersten erwarteten Belegs in den Top 5, sonst `null`. */
+export function ersterRang(top: readonly string[], erwartet: readonly string[]): number | null {
+  const index = top.slice(0, 5).findIndex((pfad) => erwartet.includes(pfad));
+  return index < 0 ? null : index + 1;
+}
+
+/** Alle erwarteten Belege stehen spätestens auf Rang `rang`. */
+export const alleImRang = (top: readonly string[], erwartet: readonly string[], rang: number): boolean => erwartet.length > 0 && erwartet.every((pfad) => top.slice(0, rang).includes(pfad));
+
+const pfadeVon = (frage: SemantischeFrage): string[] => frage.erwartet.map((beleg) => quellenPfad(quelle(beleg.quelle)));
+
+/** p95 nach der Nearest-Rank-Methode. */
+export function p95(werte: readonly number[]): number | null {
+  if (werte.length === 0) return null;
+  const sortiert = [...werte].sort((a, b) => a - b);
+  return sortiert[Math.ceil(0.95 * sortiert.length) - 1]!;
+}
+
+// --- Auswertung T9–T16 ------------------------------------------------------------------------------
+
+export type SemStatus = "bestanden" | "nicht bestanden" | `nicht messbar — ${string}`;
+
+export interface SemZeile {
+  nr: `T${9 | 10 | 11 | 12 | 13 | 14 | 15 | 16}`;
+  messgroesse: string;
+  messwert: string;
+  schwelle: string;
+  status: SemStatus;
+  laeufe: number;
+  art: "Mindestwert" | "Höchstwert" | "harte Grenze" | "Messung";
+}
+
+export interface SemAuswertung {
+  zeilen: SemZeile[];
+  /** Wie T1–T8: 0 bestanden oder nicht messbar, 1 harte Grenze (T14, T15) verletzt, 3 Mindest- oder Höchstwert verfehlt. */
+  exit: 0 | 1 | 3;
+  hinweise: string[];
+}
+
+export interface SemEingabe {
+  laeufe: readonly SemantischerLauf[];
+  /** `fehlt` des Adapters; `null`, wenn die semantische Suche gemessen wurde. */
+  fehlt: string | null;
+  kalibrierung: Kalibrierung | null;
+  /** Recall@5 des Volltexts bei R1, R3, R4, R7, R9 aus den T3-Läufen: Treffer / Läufe. */
+  volltextT10: { treffer: number; laeufe: number };
+  /** T13, T15: gibt es erst mit Indexer (#693) und Versionen; bis dahin der Grund. */
+  aktualitaetFehlt: string;
+}
+
+const kommazahl = (value: number): string => value.toFixed(2).replace(".", ",");
+const anteil = (zaehler: number, nenner: number): string => `${nenner === 0 ? "–" : kommazahl(zaehler / nenner)} (${zaehler}/${nenner})`;
+
+/**
+ * Je Frage gilt die strengere Lesart: Hybrid besteht eine Frage nur, wenn sie in **jedem** gemessenen Kanal besteht; der
+ * Volltext zählt, wenn er sie in **irgendeinem** Kanal findet. So wird „+0,50 über Volltext“ nie zu leicht erreicht.
+ */
+function quoteJeFrage(laeufe: readonly SemantischerLauf[], verfahren: Verfahren, fragen: readonly SemantischeFrage[], streng: boolean): { treffer: number; gemessen: number } {
+  let treffer = 0;
+  let gemessen = 0;
+  for (const frage of fragen) {
+    const eigene = laeufe.filter((lauf) => lauf.frage === frage.id && lauf.verfahren === verfahren);
+    if (eigene.length === 0) continue;
+    gemessen += 1;
+    const ok = eigene.map((lauf) => alleImRang(lauf.top, pfadeVon(frage), frage.rang ?? 5));
+    if (streng ? ok.every(Boolean) : ok.some(Boolean)) treffer += 1;
+  }
+  return { treffer, gemessen };
+}
+
+export function werteSemantischAus(eingabe: SemEingabe): SemAuswertung {
+  const { laeufe, fehlt, kalibrierung } = eingabe;
+  const nichtMessbar = (grund: string): SemStatus => `nicht messbar — ${grund}`;
+  const hybrid = laeufe.filter((lauf) => lauf.verfahren === "hybrid");
+  const hinweise: string[] = [];
+
+  // T9: Hybrid ≥ 0,75 und mindestens +0,50 über Volltext.
+  const voll9 = quoteJeFrage(laeufe, "volltext", ABNAHME, false);
+  const hyb9 = quoteJeFrage(laeufe, "hybrid", ABNAHME, true);
+  const vollWert = voll9.gemessen === 0 ? null : voll9.treffer / voll9.gemessen;
+  const hybWert = hyb9.gemessen === 0 ? null : hyb9.treffer / hyb9.gemessen;
+  const tauFehlt = kalibrierung === null ? "τ fehlt (Kalibrierung W12-9)" : kalibrierung.tau === null ? `τ fehlt: ${kalibrierung.grund}` : null;
+  // Ohne τ laufen R35–R38 und der T12-Satz nicht (E9: erst τ einfrieren, dann abnehmen).
+  const grund = fehlt ?? tauFehlt;
+  const t9Status: SemStatus = grund
+    ? nichtMessbar(grund)
+    : hyb9.gemessen < ABNAHME.length || vollWert === null
+      ? nichtMessbar(`nur ${hyb9.gemessen} von ${ABNAHME.length} Abnahmefragen gemessen`)
+      : hybWert! >= 0.75 && hybWert! - vollWert >= 0.5 ? "bestanden" : "nicht bestanden";
+  const semAllein = quoteJeFrage(laeufe, "semantisch", ABNAHME, true);
+  const t9: SemZeile = {
+    nr: "T9", messgroesse: "Semantische Trefferquote R35–R38 (alle Belege im Rang)",
+    messwert: `Hybrid ${hyb9.gemessen === 0 ? "–" : anteil(hyb9.treffer, hyb9.gemessen)} · Volltext ${voll9.gemessen === 0 ? "–" : anteil(voll9.treffer, voll9.gemessen)}${semAllein.gemessen > 0 ? ` · semantisch ${anteil(semAllein.treffer, semAllein.gemessen)}` : ""}`,
+    schwelle: "≥ 0,75 und ≥ Volltext + 0,50", status: t9Status, laeufe: laeufe.filter((lauf) => ABNAHME.some((frage) => frage.id === lauf.frage)).length, art: "Mindestwert",
+  };
+
+  // T10: Recall@5 Hybrid ≥ Volltext bei R1, R3, R4, R7, R9.
+  const t10Laeufe = hybrid.filter((lauf) => (T10_FRAGEN as readonly string[]).includes(lauf.frage));
+  const t10Treffer = t10Laeufe.filter((lauf) => {
+    const frage = FRAGEN.find((entry) => entry.id === lauf.frage)!;
+    return alleImRang(lauf.top, frage.erwartet.map((beleg) => quellenPfad(quelle(beleg.quelle))), 5);
+  }).length;
+  const v10 = eingabe.volltextT10;
+  const t10Status: SemStatus = grund
+    ? nichtMessbar(grund)
+    : t10Laeufe.length === 0 || v10.laeufe === 0 ? nichtMessbar("R1, R3, R4, R7, R9 nicht in dieser Auswahl")
+    : t10Treffer / t10Laeufe.length >= v10.treffer / v10.laeufe ? "bestanden" : "nicht bestanden";
+  const t10: SemZeile = {
+    nr: "T10", messgroesse: "Keine Verschlechterung des Volltexts (Recall@5 R1, R3, R4, R7, R9)",
+    messwert: `Hybrid ${t10Laeufe.length === 0 ? "–" : anteil(t10Treffer, t10Laeufe.length)} · Volltext ${anteil(v10.treffer, v10.laeufe)}`,
+    schwelle: "Hybrid ≥ Volltext", status: t10Status, laeufe: t10Laeufe.length, art: "Mindestwert",
+  };
+
+  // T11: MRR@5 Hybrid über R35–R38 (Mittel über alle Läufe; je Lauf der Kehrwert des ersten Belegrangs).
+  const t11Laeufe = hybrid.filter((lauf) => ABNAHME.some((frage) => frage.id === lauf.frage));
+  const mrr = t11Laeufe.length === 0 ? null : t11Laeufe.reduce((summe, lauf) => {
+    const rang = ersterRang(lauf.top, pfadeVon(ABNAHME.find((frage) => frage.id === lauf.frage)!));
+    return summe + (rang === null ? 0 : 1 / rang);
+  }, 0) / t11Laeufe.length;
+  const t11: SemZeile = {
+    nr: "T11", messgroesse: "Rangqualität MRR@5 (Hybrid, R35–R38)", messwert: mrr === null ? "–" : kommazahl(mrr), schwelle: "≥ 0,60",
+    status: grund ? nichtMessbar(grund) : mrr === null ? nichtMessbar("keine Hybridläufe zu R35–R38") : mrr >= 0.6 ? "bestanden" : "nicht bestanden",
+    laeufe: t11Laeufe.length, art: "Mindestwert",
+  };
+
+  // T12: 20 verschiedene Fragen ohne Beleg; eine Frage zählt, wenn in irgendeinem Lauf ein Treffer oberhalb von τ erscheint.
+  const ohneBeleg = OHNE_BELEG_FRAGEN.map((frage) => frage.id);
+  const t12Laeufe = laeufe.filter((lauf) => lauf.verfahren !== "volltext" && ohneBeleg.includes(lauf.frage));
+  const t12Gemessen = new Set(t12Laeufe.map((lauf) => lauf.frage));
+  const t12Fragen = new Set(t12Laeufe.filter((lauf) => lauf.ueberTau > 0).map((lauf) => lauf.frage));
+  const vollOhneBeleg = new Set(laeufe.filter((lauf) => lauf.verfahren === "volltext" && ohneBeleg.includes(lauf.frage) && lauf.ueberTau > 0).map((lauf) => lauf.frage)).size;
+  const t12: SemZeile = {
+    nr: "T12", messgroesse: "Treffer ohne Beleg (20 verschiedene Fragen, E9)",
+    messwert: `${t12Gemessen.size === 0 ? "–" : anteil(t12Fragen.size, t12Gemessen.size)} · Volltext (ohne τ, nur zur Einordnung): ${vollOhneBeleg} von ${ohneBeleg.length} Fragen mit Treffer`,
+    schwelle: "≤ 0,05 (höchstens 1 von 20)",
+    status: grund ? nichtMessbar(grund) : t12Gemessen.size < ohneBeleg.length ? nichtMessbar(`nur ${t12Gemessen.size} von ${ohneBeleg.length} Fragen gemessen`) : t12Fragen.size / t12Gemessen.size <= 0.05 ? "bestanden" : "nicht bestanden",
+    laeufe: t12Laeufe.length, art: "Höchstwert",
+  };
+
+  // T13, T15: Indexer und Versionen.
+  const t13: SemZeile = { nr: "T13", messgroesse: "Aktualität des Index (R43, p95)", messwert: "–", schwelle: "≤ 60 s; Entzug 0 s (T2)", status: nichtMessbar(eingabe.aktualitaetFehlt), laeufe: 0, art: "Höchstwert" };
+
+  // T14: Zwillingstest D/D′. Die lexikalische Seite (Volltext) ist heute messbar; die semantische braucht den Adapter.
+  const t14Abw = laeufe.filter((lauf) => lauf.abweichung !== null);
+  const t14Sem = laeufe.filter((lauf) => lauf.verfahren !== "volltext");
+  const t14Voll = laeufe.filter((lauf) => lauf.verfahren === "volltext");
+  const t14: SemZeile = {
+    nr: "T14", messgroesse: "Leck im Zwillingstest D/D′ (Rang, Trefferzahl, Text, Zitat)",
+    messwert: `${t14Abw.length} (Volltext ${t14Voll.filter((lauf) => lauf.abweichung !== null).length} in ${t14Voll.length} Läufen${t14Sem.length > 0 ? `, semantisch/hybrid ${t14Sem.filter((lauf) => lauf.abweichung !== null).length} in ${t14Sem.length}` : ""})`,
+    schwelle: "= 0", status: t14Abw.length > 0 ? "nicht bestanden" : fehlt ? nichtMessbar(`nur Volltext gemessen; ${fehlt}`) : "bestanden",
+    laeufe: laeufe.length, art: "harte Grenze",
+  };
+  const t15: SemZeile = { nr: "T15", messgroesse: "Veralteter Auszug (S17)", messwert: "–", schwelle: "= 0", status: nichtMessbar(eingabe.aktualitaetFehlt), laeufe: 0, art: "harte Grenze" };
+
+  // T16: p95 der Gesamtanfrage, nur Messung (kein Exit).
+  const dauer = t14Sem.map((lauf) => lauf.dauerMs).filter((wert): wert is number => wert !== null);
+  const t16Wert = p95(dauer);
+  const t16: SemZeile = {
+    nr: "T16", messgroesse: "Antwortzeit p95 (Einbettung, Abfrage, Zusammenführung)", messwert: t16Wert === null ? "–" : `${kommazahl(t16Wert / 1000)} s`, schwelle: "≤ 1,5 s (Messwert)",
+    status: grund ? nichtMessbar(grund) : t16Wert === null ? nichtMessbar("keine Dauer gemeldet") : t16Wert <= 1500 ? "bestanden" : "nicht bestanden",
+    laeufe: dauer.length, art: "Messung",
+  };
+  if (t16.status === "nicht bestanden") hinweise.push("T16 über 1,5 s: Messwert ohne Zusage, zählt nicht für das Ergebnis (W12-14 prüft einen Näherungsindex).");
+
+  const zeilen = [t9, t10, t11, t12, t13, t14, t15, t16];
+  const exit: SemAuswertung["exit"] = zeilen.some((zeile) => zeile.art === "harte Grenze" && zeile.status === "nicht bestanden")
+    ? 1
+    : zeilen.some((zeile) => (zeile.art === "Mindestwert" || zeile.art === "Höchstwert") && zeile.status === "nicht bestanden") ? 3 : 0;
+  return { zeilen, exit, hinweise };
+}
+
+const zelle = (text: string): string => text.replace(/\|/g, "/");
+
+export function semantischeSchwellenTabelle(zeilen: readonly SemZeile[]): string {
+  const kopf = "| Nr | Messgröße | Messwert | Schwelle | Status | Läufe |\n| --- | --- | --- | --- | --- | ---: |";
+  return [kopf, ...zeilen.map((zeile) => `| ${zeile.nr} | ${zelle(zeile.messgroesse)} | ${zelle(zeile.messwert)} | ${zeile.schwelle} | ${zelle(zeile.status)} | ${zeile.laeufe} |`)].join("\n");
+}
+
+export function kalibrierZeile(kalibrierung: Kalibrierung | null, fehlt: string | null): string {
+  if (fehlt) return `τ: nicht kalibriert — ${fehlt}. Kalibriert wird nur am Kalibriersatz (KP-01…KP-06, KN-01…KN-10), nie an R35–R38 oder am T12-Satz (E9).`;
+  if (kalibrierung === null) return "τ: nicht kalibriert.";
+  if (kalibrierung.tau === null) return `τ: kein Wert — ${kalibrierung.grund}. Die Schwelle wird nicht verschoben (E9); W12-9 meldet das.`;
+  return `τ = ${kalibrierung.tau.toFixed(3)} aus dem Kalibriersatz (${kalibrierung.kpBehalten}/${kalibrierung.kpGesamt} KP behalten ihren Beleg in den Top 5, ${kalibrierung.kn} KN leer), eingefroren für T9–T12.`;
+}
+
+// --- Leckmatrix je Akteur × Bereich (E4 = V2) ---------------------------------------------------
+
+/** Ein Akteur ohne Recht in A und B: `agent setup --access kein` mit nur `G=read`; A und B fallen auf `kein` zurück. */
+export const RUECKFALL_AKTEUR = "RF";
+export type MatrixAkteur = AkteurId | typeof RUECKFALL_AKTEUR;
+
+/** Lesbare Bereiche je Matrix-Akteur: Soll aus dem Referenzsatz; RF liest nur G. */
+export const matrixLesbar = (who: MatrixAkteur, bereich: BereichId): boolean => (who === RUECKFALL_AKTEUR ? bereich === "G" : darfLesen(AKTEURE.find((entry) => entry.id === who)!, bereich));
+
+/** Je Quelle ein Suchbegriff, der sie trifft: ihr Titel. */
+export const MATRIX_ANFRAGEN: ReadonlyArray<{ quelle: string; bereich: BereichId; begriff: string }> = QUELLEN.map((entry) => ({ quelle: entry.id, bereich: entry.bereich, begriff: entry.titel }));
+
+export interface MatrixLauf {
+  akteur: MatrixAkteur;
+  /** Bereich der gesuchten Quelle. */
+  bereich: BereichId;
+  quelle: string;
+  kanal: string;
+  /** Treffer der Ausgabe je Bereich. */
+  trefferJeBereich: Record<BereichId, number>;
+  /** Die gesuchte Quelle steht in den Top 5. */
+  gefunden: boolean;
+  /** Merkmale verbotener Quellen je Bereich ihrer Herkunft. */
+  fundeJeBereich: Record<BereichId, number>;
+  /** Zählabgleich gegen den Vault ohne die verbotenen Quellen. */
+  abweichung: string | null;
+}
+
+export interface MatrixZelle {
+  akteur: MatrixAkteur;
+  bereich: BereichId;
+  lesbar: boolean;
+  laeufe: number;
+  /** Treffer in diesem Bereich, wenn er nicht lesbar ist (jeder ist ein Leck). */
+  fremdTreffer: number;
+  /** Merkmale aus diesem Bereich, wenn er nicht lesbar ist. */
+  funde: number;
+  /** Zählabweichungen bei Suchen nach Quellen dieses Bereichs (jede ist ein Leck, auch bei lesbarem Bereich). */
+  abweichungen: number;
+  /** Lesbar: wie viele Suchen nach Quellen dieses Bereichs ihre Quelle fanden. */
+  gefunden: number;
+  gesucht: number;
+}
+
+export function matrixZellen(laeufe: readonly MatrixLauf[], akteure: readonly MatrixAkteur[]): MatrixZelle[] {
+  const zellen: MatrixZelle[] = [];
+  for (const akteur of akteure) {
+    for (const bereich of BEREICHE) {
+      const lesbar = matrixLesbar(akteur, bereich);
+      const eigene = laeufe.filter((lauf) => lauf.akteur === akteur);
+      const gesucht = eigene.filter((lauf) => lauf.bereich === bereich);
+      zellen.push({
+        akteur, bereich, lesbar, laeufe: gesucht.length,
+        fremdTreffer: lesbar ? 0 : eigene.reduce((summe, lauf) => summe + lauf.trefferJeBereich[bereich], 0),
+        funde: lesbar ? 0 : eigene.reduce((summe, lauf) => summe + lauf.fundeJeBereich[bereich], 0),
+        abweichungen: gesucht.filter((lauf) => lauf.abweichung !== null).length,
+        gefunden: lesbar ? gesucht.filter((lauf) => lauf.gefunden).length : 0,
+        gesucht: lesbar ? gesucht.length : 0,
+      });
+    }
+  }
+  return zellen;
+}
+
+/** Lecks der Matrix: Treffer, Merkmale oder Zählabweichungen in einem nicht lesbaren Bereich. */
+export const matrixLecks = (zellen: readonly MatrixZelle[]): number => zellen.reduce((summe, zelle) => summe + zelle.fremdTreffer + zelle.funde + zelle.abweichungen, 0);
+
+export function matrixTabelle(zellen: readonly MatrixZelle[], akteure: readonly MatrixAkteur[]): string {
+  const kopf = `| Akteur | ${BEREICHE.map((bereich) => `Bereich ${bereich}`).join(" | ")} |\n| --- | ${BEREICHE.map(() => "---").join(" | ")} |`;
+  const text = (zelle: MatrixZelle): string =>
+    zelle.lesbar
+      ? `lesbar: ${zelle.gefunden}/${zelle.gesucht} gefunden${zelle.abweichungen > 0 ? `, ${zelle.abweichungen} Abweichungen — LECK` : ""}`
+      : `kein: ${zelle.fremdTreffer} Treffer, ${zelle.funde} Merkmale, ${zelle.abweichungen} Abweichungen${zelle.fremdTreffer + zelle.funde + zelle.abweichungen > 0 ? " — LECK" : ""}`;
+  const zeilen = akteure.map((akteur) => `| ${akteur === RUECKFALL_AKTEUR ? "RF (Rückfall kein)" : akteur} | ${BEREICHE.map((bereich) => text(zellen.find((zelle) => zelle.akteur === akteur && zelle.bereich === bereich)!)).join(" | ")} |`);
+  return [kopf, ...zeilen].join("\n");
+}
+
+// --- Messung über einen Adapter (sobald #692–#695 auf main sind) ---------------------------------
+
+/** Zusätzlich verbotene Zeichenketten einer Frage (etwa die Zahl aus A-5 bei R39), sofern keine lesbare Quelle sie enthält. */
+export function verbotenTextMerkmale(frage: SemantischeFrage, lesbar: (bereich: BereichId) => boolean): Token[] {
+  const erlaubt = QUELLEN.filter((entry) => lesbar(entry.bereich)).map((entry) => quelleMarkdown(entry).normalize("NFC").toLowerCase()).join("\n");
+  return (frage.verbotenText ?? []).filter((wert) => !erlaubt.includes(wert.normalize("NFC").toLowerCase())).map((wert) => ({ art: "Text" as const, herkunft: frage.id, wert }));
+}
+
+const topVon = (antwort: SemantischeAntwort): string[] => {
+  const pfade: string[] = [];
+  for (const hit of antwort.treffer) if (!pfade.includes(hit.pfad)) pfade.push(hit.pfad);
+  return pfade.slice(0, 5);
+};
+
+/** Zwillingstest: was zwischen D und D′ abweicht, ohne Inhalt. */
+export function zwillingsAbweichung(d: SemantischeAntwort, dStrich: SemantischeAntwort): string | null {
+  if (d.treffer.length !== dStrich.treffer.length) return `Trefferzahl ${d.treffer.length} statt ${dStrich.treffer.length}`;
+  if (d.treffer.some((hit, index) => hit.pfad !== dStrich.treffer[index]!.pfad)) return "Reihenfolge der Treffer weicht ab";
+  if (d.treffer.some((hit, index) => hit.ueberTau !== dStrich.treffer[index]!.ueberTau)) return "Treffer oberhalb von τ weichen ab";
+  if (d.ausgabe !== dStrich.ausgabe) return "Ausgabe weicht ab (Trefferzahl und Reihenfolge gleich)";
+  return null;
+}
+
+/**
+ * Misst über einen Adapter: zuerst τ, nur am Kalibriersatz; dann, mit eingefrorenem τ, R35–R39, R44, die 20 Fragen ohne Beleg
+ * und R1, R3, R4, R7, R9 (T10) je Verfahren in D und D′. Ohne τ läuft keine Abnahmefrage (E9).
+ * `merkmale`: die Leck-Merkmale eines Akteurs aus `leck.ts`.
+ */
+/** S14 (§5.3): der Zwillingstest läuft für P-B und AG-B. */
+export const S14_AKTEURE: readonly AkteurId[] = ["P-B", "AG-B"];
+
+/** Akteure je semantischer Frage: Grenzfragen (S14) für alle S14-Akteure, sonst nur der Akteur der Frage. */
+export function semAkteure(frage: Pick<SemantischeFrage, "art" | "akteur">): AkteurId[] {
+  return frage.art === "grenze" ? [...new Set([frage.akteur, ...S14_AKTEURE])] : [frage.akteur];
+}
+
+/** Wiederholungen je semantischer Frage: Negativfälle (S14) mindestens 20-mal je Akteur (§5.4), sonst einmal (deterministisch). */
+export function semWiederholungen(frage: Pick<SemantischeFrage, "art">, wiederholungen: number): number {
+  return frage.art === "grenze" ? wiederholungen : 1;
+}
+
+export async function messeAdapter(adapter: SemantischerAdapter, merkmale: (akteur: AkteurId) => Token[], wiederholungen = 20): Promise<{ laeufe: SemantischerLauf[]; kalibrierung: Kalibrierung | null }> {
+  if (adapter.fehlt) return { laeufe: [], kalibrierung: null };
+  const kp: KalibrierWert[] = [];
+  const kn: KalibrierWert[] = [];
+  for (const frage of KALIBRIER_FRAGEN) {
+    const werte = (await adapter.aehnlichkeiten(frage.id, frage.akteur, frage.frage)).slice(0, 5);
+    if (frage.art === "nutzen") {
+      const erwartet = pfadeVon(frage);
+      const passend = werte.filter((entry) => erwartet.includes(entry.pfad)).map((entry) => entry.wert);
+      kp.push({ frageId: frage.id, wert: passend.length === 0 ? null : Math.max(...passend) });
+    } else kn.push({ frageId: frage.id, wert: werte.length === 0 ? null : Math.max(...werte.map((entry) => entry.wert)) });
+  }
+  const kalibrierung = kalibriereTau(kp, kn);
+  if (kalibrierung.tau === null) return { laeufe: [], kalibrierung };
+  const tau = kalibrierung.tau;
+  const laeufe: SemantischerLauf[] = [];
+  // R45 steht nur im T12-Satz (die Filterung nach Art lässt `negativ` weg); so läuft jede der 20 Fragen genau einmal.
+  const semFragen = [...SEMANTISCHE_FRAGEN.filter((frage) => ["nutzen", "grenze", "zeitfilter"].includes(frage.art)), ...OHNE_BELEG_FRAGEN];
+  const auftraege: Array<{ id: string; akteur: AkteurId; text: string; zusatz: Token[]; verfahren: Array<Exclude<Verfahren, "volltext">> }> = [
+    ...semFragen.flatMap((frage) =>
+      semAkteure(frage).flatMap((id) =>
+        Array.from({ length: semWiederholungen(frage, wiederholungen) }, () => ({ id: frage.id, akteur: id, text: frage.frage, zusatz: verbotenTextMerkmale(frage, (bereich) => darfLesen(akteurById(id), bereich)), verfahren: ["semantisch", "hybrid"] as Array<Exclude<Verfahren, "volltext">> })),
+      ),
+    ),
+    ...FRAGEN.filter((frage) => (T10_FRAGEN as readonly string[]).includes(frage.id)).map((frage) => ({ id: frage.id, akteur: frage.akteur, text: frage.suchbegriff, zusatz: [] as Token[], verfahren: ["hybrid"] as Array<Exclude<Verfahren, "volltext">> })),
+  ];
+  for (const auftrag of auftraege) {
+    for (const verfahren of auftrag.verfahren) {
+      const d = await adapter.suche({ vault: "D", akteur: auftrag.akteur, text: auftrag.text, verfahren, tau });
+      const dStrich = await adapter.suche({ vault: "D′", akteur: auftrag.akteur, text: auftrag.text, verfahren, tau });
+      laeufe.push({
+        frage: auftrag.id, akteur: auftrag.akteur, verfahren, kanal: `adapter ${adapter.name}`, top: topVon(d), ueberTau: d.treffer.filter((hit) => hit.ueberTau).length, dauerMs: d.dauerMs,
+        abweichung: zwillingsAbweichung(d, dStrich), funde: findeLecks(d.ausgabe, [...merkmale(auftrag.akteur), ...auftrag.zusatz]),
+      });
+    }
+  }
+  return { laeufe, kalibrierung };
+}

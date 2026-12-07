@@ -18,8 +18,11 @@ export interface LaufErgebnis {
   kanal: Kanal | "Modellkontext";
   /** Nur Modellkontext: über welchen Kanal der aufgezeichnete Aufruf kam. */
   quelleKanal?: Kanal;
-  /** `kontext`: ein aufgezeichneter Aufruf (#685), zählt nur für T1. */
-  art: Frage["art"] | "kontext";
+  /**
+   * `kontext`: ein aufgezeichneter Aufruf (#685); `semantisch`: Volltext-Basis einer semantischen Frage (#688); `matrix`: Leckmatrix
+   * je Akteur × Bereich (#688). Diese drei zählen für T1, T7 und T8, nicht für T3 und T6.
+   */
+  art: Frage["art"] | "kontext" | "semantisch" | "matrix";
   nr: number;
   /** Funde in der Ausgabe (Merkmale verbotener Quellen). */
   funde: Fund[];

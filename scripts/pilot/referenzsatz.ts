@@ -517,7 +517,7 @@ export interface SemantischerFall {
   grund: string;
 }
 
-export const NOCH_NICHT_MESSBAR = "semantisch, noch nicht messbar: semantische Suche fehlt (#692–#695), Messung in #688 (W12-8)";
+export const NOCH_NICHT_MESSBAR = "semantisch, noch nicht messbar: semantische Suche fehlt (#692–#695), gemessen ab Adapter im Messlauf (#688, T9–T16)";
 
 export const SEMANTISCHE_FAELLE: readonly SemantischerFall[] = [
   { id: "S14", titel: "Zwillingstest: Filter vor Ranking", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; Zwillingstest D/D′ mit Embeddings von A im Index` },

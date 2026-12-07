@@ -370,3 +370,26 @@ describe("the example area test-wiki/Team/dev-team", () => {
     expect(frontmatterOf(await readFile(join(TEST_WIKI, "Team/dev-team/Release-Branch freigeben.md"), "utf8"))).toMatchObject({ template: "runbook", owner: "dev-team" });
   });
 });
+
+describe("#595 and #596: a Team/<team> folder with an Übersicht is a team area by itself", () => {
+  test("workspace lint without --team-bereich: owner and review_by are errors there, not for Übersicht and Vorlagen, and only in the team folder", async () => {
+    const { root, service } = await vault();
+    await service.teamInit({ team: "ops" });
+    const frontmatter = (extra: string[]) => ["---", "template: \"runbook\"", "status: \"neu\"", ...extra, "---", "", "# Karte", ""].join("\n");
+    await writeFile(join(root, "Team", "ops", "Ohne Pflichtfelder.md"), frontmatter([]));
+    await writeFile(join(root, "Team", "ops", "Mit Pflichtfeldern.md"), frontmatter(["owner: \"ops\"", "review_by: \"2999-01-01\""]));
+    await writeFile(join(root, "Frei.md"), ["---", "type: learning", "---", "", "# Frei", ""].join("\n"));
+    const proc = Bun.spawn(["bun", "run", CLI, "workspace", "lint", root, "--format", "json"], { stdout: "pipe", stderr: "pipe" });
+    const stdout = await new Response(proc.stdout).text();
+    await proc.exited;
+    const { findings } = JSON.parse(stdout) as { findings: Array<{ code: string; severity: string; path: string }> };
+    const mine = (code: string) => findings.filter((finding) => finding.code === code).map((finding) => `${finding.severity} ${finding.path}`);
+    expect(mine("knowledge-missing-owner")).toEqual(expect.arrayContaining(["error Team/ops/Ohne Pflichtfelder.md"]));
+    expect(mine("knowledge-missing-review-by")).toEqual(expect.arrayContaining(["error Team/ops/Ohne Pflichtfelder.md"]));
+    for (const finding of findings.filter((entry) => entry.severity === "error")) {
+      expect(finding.path).toBe("Team/ops/Ohne Pflichtfelder.md");
+    }
+    const outside = findings.find((finding) => finding.path === "Frei.md" && finding.code === "knowledge-missing-owner");
+    expect(outside?.severity ?? "info").toBe("info");
+  });
+});

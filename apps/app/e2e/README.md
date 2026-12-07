@@ -10,13 +10,14 @@ Produktionsbuild aus).
 
 ```bash
 cd apps/app
-PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 bunx playwright test -c playwright.testsystem.config.ts --grep @t<nr>
+PLAYWRIGHT_BASE_URL=http://<testsystem-host>:3000 bunx playwright test -c playwright.testsystem.config.ts --grep @t<nr>
 # oder: PLAYWRIGHT_BASE_URL=… bun run test:e2e:testsystem --grep @t<nr>
 ```
 
 Umgebungsvariablen:
 
 - `PLAYWRIGHT_BASE_URL` — **Pflicht**. Fehlt sie oder ist sie leer bzw. keine URL, bricht das Laden der Config sofort mit einer Meldung ab.
+  `<testsystem-host>` in den Beispielen ist ein Platzhalter. Den echten Hostnamen des Testsystems nennen die Umgebung bzw. das GitOps-Repo; er gehört nicht in dieses öffentliche Repo.
 - `PLAYWRIGHT_ARTIFACTS_DIR` — optional, Standard `./test-results-testsystem`. Darin liegen `results/` (Artefakte) und `report/` (HTML-Bericht).
 
 Ausgeschlossen sind (Projekt `chromium`):
@@ -49,7 +50,7 @@ nutzt Playwright den erreichbaren Server unter `PLAYWRIGHT_BASE_URL` statt einen
 
 ```bash
 cd apps/app
-PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 bunx playwright test --project=chromium-mobile --grep @t66
+PLAYWRIGHT_BASE_URL=http://<testsystem-host>:3000 bunx playwright test --project=chromium-mobile --grep @t66
 ```
 
 `--grep @t66` wählt die Matrix; für `mobile-smoke.spec.ts` stattdessen den Dateinamen angeben.
@@ -97,7 +98,7 @@ Eigener Server wie bei `open-signup` und `trial-readonly` (`playwright.trial-rem
 
 ```bash
 cd apps/app
-PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 PLAYWRIGHT_RESEND_API_KEY=… PLAYWRIGHT_T274_DATABASE_URL=postgres://…   bunx playwright test -c playwright.testsystem.config.ts --grep @t274
+PLAYWRIGHT_BASE_URL=http://<testsystem-host>:3000 PLAYWRIGHT_RESEND_API_KEY=… PLAYWRIGHT_T274_DATABASE_URL=postgres://…   bunx playwright test -c playwright.testsystem.config.ts --grep @t274
 ```
 
 - `PLAYWRIGHT_RESEND_API_KEY` — Key der Resend-Umgebung mit **Vollzugriff** (ein reiner Sende-Key kann nicht lesen). Er kommt aus der Umgebung des Testlaufs, steht nie im Code und wird nie ausgegeben. Die Spec liest damit `GET /emails` und `GET /emails/{id}` (Betreff und Text der Mails an ihr Testpostfach, höchstens 2 Anfragen je Sekunde) und gibt ihn dem Job zum Senden der Hinweis-Mails mit.

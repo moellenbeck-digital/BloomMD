@@ -56,6 +56,19 @@ PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 bunx playwrig
 
 Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci.yml`).
 
+## Nächtliche Regression gegen das Testsystem (#687)
+
+`.github/workflows/e2e-regression.yml` führt alle Fälle mit `@t<nr>` im Titel gegen das laufende Testsystem aus:
+`bun run test:e2e:testsystem --grep @t` mit dieser Config, auf einem GitHub-Runner (nicht im Dev-Team-Pod).
+
+- **Auslöser:** von Hand (`workflow_dispatch`, Actions → „E2E regression (test system)“ → Run workflow) und jede Nacht um 03:00 Uhr Berliner Zeit. GitHub rechnet Cron in UTC; deshalb gibt es zwei Einträge (`0 1 * * *` für Sommerzeit, `0 2 * * *` für Winterzeit). Ein erster Job lässt nur den Eintrag durch, der zum aktuellen Berliner UTC-Versatz passt; der andere endet als „skipped“.
+- **Ziel:** Secret `BLOOMMD_TEST_BASE_URL` (wird zu `PLAYWRIGHT_BASE_URL`). Die URL muss vom GitHub-Runner erreichbar sein, und das System muss im Testmodus laufen (siehe oben). Fehlt das Secret oder antwortet `/api/config` nicht mit 200, ist der Job rot mit klarer Meldung. Das ist ein Infrastrukturfehler: Es laufen keine Tests, und es entstehen keine Issues.
+- **Optionale Secrets:** `PLAYWRIGHT_MARKETING_URL`, `PLAYWRIGHT_RESEND_API_KEY`, `PLAYWRIGHT_T274_DATABASE_URL`, `PLAYWRIGHT_T274_RESEND_FROM_EMAIL`, `PLAYWRIGHT_T274_MAIL_BASE`. Der Lauf setzt sie nur, wenn sie existieren; sonst überspringen sich die betroffenen Fälle mit Grund (z. B. `@t274`). `PLAYWRIGHT_MAIL_OUTBOX` wird nicht durchgereicht: Die Outbox ist eine Datei auf dem Testsystem und vom Runner nicht lesbar (`@t277` K1–K5 werden übersprungen).
+- **Report:** Artefakt `e2e-regression-report` (30 Tage) mit HTML-Report (`report/`), `report.json` und `results/` (Screenshots). Die Zusammenfassung (bestanden, rot, flaky, übersprungen, Laufzeit, rote Fälle) steht auf der Seite des Laufs.
+- **Issues bei Rot:** `scripts/qa/e2e-regression-issues.ts` legt je rotem Fall (`failed`, `timedOut`, `interrupted`; flaky zählt nicht) ein Issue mit Label `bug` an: Titel „E2E-Regression: <Testname mit @t-Marke>“, im Text Datei:Zeile, gekürzter Fehler ohne ANSI und ohne Werte geheimer Variablen, Link zum Lauf und die Marke `<!-- e2e-regression-id: e2e-… -->`. Hat ein offenes `bug`-Issue dieselbe Marke oder denselben Titel, kommt ein Kommentar statt eines neuen Issues. Höchstens 20 Fälle je Lauf. Issues entstehen nur bei Läufen auf `main`; andere Branches drucken nur, was das Skript täte.
+- **Lokal prüfen:** `bun scripts/qa/e2e-regression-issues.ts issues --report scripts/qa/fixtures/e2e-regression-report.json --run-url <url> --dry-run`; Unit-Tests laufen in `bun run test:qa`.
+- Nicht ausgewählt sind Fälle ohne `@t` im Titel und die Specs, die diese Config ausschließt (Tabelle oben).
+
 ## Blockiert-Marke: Folgebefunde (#526)
 
 `blocked-followups-t526.spec.ts` (`@t526`) belegt die sichtbaren Kriterien des Tickets: K1 Touch (Pixel 5, `pointer: coarse`): Ein Tipp auf den Haken einer blockierten Aufgabe schaltet sie um, auch dort, wo die Marke liegt; K2 Maus: Die Marke fängt den Zeiger, Tooltip „Blockiert durch: …“ bzw. „Blockiert“; K3 Ablage-Linie „danach“ liegt über der Marke (z-Index und Pixelprobe); K4 Aktionsleiste überlappt die Marke nicht. Die Presence-Punkte bei blockierten Knoten sind hier nicht prüfbar (sie brauchen Sync-Server und zweiten Client); Mirror und CLI stehen in den Unit-Tests. Läuft mit der Testsystem-Config (`--grep @t526`); K1 setzt Touch selbst per `test.use`.

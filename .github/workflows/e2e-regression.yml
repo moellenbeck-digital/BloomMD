@@ -1,0 +1,200 @@
+name: E2E regression (test system)
+
+# Full Playwright regression: every case marked @t<nr> against the running test system bloommd-test (#687),
+# on a GitHub-hosted runner (the dev-team pod runs out of memory). It starts no server: the suite uses
+# apps/app/playwright.testsystem.config.ts and the URL in the secret BLOOMMD_TEST_BASE_URL.
+# Red cases become `bug` issues (one per case, a comment when an open issue already has it):
+# scripts/qa/e2e-regression-issues.ts. An unreachable test system is an infrastructure error: the job is red,
+# but no issues are filed. See apps/app/e2e/README.md, "Nächtliche Regression gegen das Testsystem".
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Nightly at 03:00 Europe/Berlin. GitHub cron runs in UTC and knows no time zones:
+    #   summer time (CEST = UTC+2, last Sunday of March to last Sunday of October): 03:00 Berlin = 01:00 UTC
+    #   winter time (CET  = UTC+1, the rest of the year):                           03:00 Berlin = 02:00 UTC
+    # Both entries fire every night. The job `schedule-gate` lets only the entry through that matches the current
+    # Berlin offset; the other one ends as "skipped". So the suite runs once a night, at 03:00 local time.
+    - cron: "0 1 * * *"
+    - cron: "0 2 * * *"
+
+# One run at a time; a second start waits for the first instead of cancelling it.
+concurrency:
+  group: e2e-regression
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  schedule-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      run: ${{ steps.gate.outputs.run }}
+    steps:
+      - name: Match the cron entry to the Berlin UTC offset
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE: ${{ github.event.schedule }}
+        # Compares the entry with the offset, not with the current hour: GitHub often starts scheduled runs late.
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "schedule" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Event $EVENT_NAME: run."
+            exit 0
+          fi
+          offset="$(TZ=Europe/Berlin date +%z)"
+          case "$SCHEDULE|$offset" in
+            "0 1 * * *|+0200" | "0 2 * * *|+0100") run=true ;;
+            *) run=false ;;
+          esac
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "cron '$SCHEDULE', Berlin offset $offset: run=$run"
+          if [[ "$run" == "false" ]]; then
+            echo "::notice title=E2E regression::skipped: cron '$SCHEDULE' is the entry for the other half of the year (Berlin offset $offset)"
+          fi
+
+  regression:
+    needs: schedule-gate
+    if: needs.schedule-gate.outputs.run == 'true'
+    # Same pin as full-e2e in ci.yml: playwright install-deps has no fonts-freefont-ttf candidate on ubuntu-26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      issues: write
+      actions: read
+    env:
+      PLAYWRIGHT_BASE_URL: ${{ secrets.BLOOMMD_TEST_BASE_URL }}
+      # results/ (screenshots), report/ (HTML), report.json; uploaded as one artifact.
+      PLAYWRIGHT_ARTIFACTS_DIR: ${{ github.workspace }}/e2e-regression
+      PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/e2e-regression/report.json
+      # --reporter on the command line replaces the reporters of the config, so the HTML report needs its folder here.
+      PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ github.workspace }}/e2e-regression/report
+      PLAYWRIGHT_HTML_OPEN: never
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Infrastructure, not a test result: without the secret or a reachable system nothing runs and no issue is filed.
+      # curl's own messages stay hidden: they would name the host, which is part of the secret.
+      - name: Check the test system (secret and reachability)
+        id: preflight
+        run: |
+          set -uo pipefail
+          fail() {
+            echo "::error title=E2E regression: test system::$1"
+            {
+              echo "## E2E-Regression gegen das Testsystem"
+              echo
+              echo "**Infrastrukturfehler, kein Testfehler:** $1"
+              echo
+              echo "Keine Tests gelaufen, keine Issues angelegt."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+          if [[ -z "${PLAYWRIGHT_BASE_URL//[[:space:]]/}" ]]; then
+            fail "Secret BLOOMMD_TEST_BASE_URL fehlt oder ist leer. Es braucht die vom GitHub-Runner erreichbare URL des Testsystems im Testmodus."
+          fi
+          url="${PLAYWRIGHT_BASE_URL%/}/api/config"
+          code="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 20 --retry 2 --retry-delay 10 --retry-all-errors "$url" 2>/dev/null)"
+          status=$?
+          if [[ $status -ne 0 ]]; then
+            fail "Testsystem unter BLOOMMD_TEST_BASE_URL nicht erreichbar (curl-Exit $status, z. B. 6 = Name nicht auflösbar, 7 = keine Verbindung, 28 = Zeitüberschreitung)."
+          fi
+          if [[ "$code" != "200" ]]; then
+            fail "Testsystem unter BLOOMMD_TEST_BASE_URL antwortet auf /api/config mit HTTP $code statt 200."
+          fi
+          echo "Test system reachable: /api/config answered HTTP 200."
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Cache Bun dependencies
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'plugins/obsidian/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - name: Install workspace dependencies
+        run: bun install --frozen-lockfile
+      - name: Cache Playwright browsers
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
+      # PackageKit and the retry wrapper: same reasons as in ci.yml, job full-e2e (#141, #307).
+      - name: Stop PackageKit before apt runs
+        timeout-minutes: 2
+        run: sudo systemctl mask --now packagekit.service || echo "::warning title=PackageKit::could not mask packagekit.service"
+      - name: Install Playwright system dependencies
+        working-directory: apps/app
+        timeout-minutes: 15
+        run: >-
+          "$GITHUB_WORKSPACE/scripts/ci-retry-network.sh"
+          --label "Playwright system dependencies" --attempts 3 --timeout 120 --pause 15 --lock-wait 120
+          -- ./node_modules/.bin/playwright install-deps chromium
+      # Full Chromium, not only the headless shell: over plain http the config starts `channel: chromium`.
+      - name: Install Playwright browser
+        working-directory: apps/app
+        timeout-minutes: 10
+        run: >-
+          "$GITHUB_WORKSPACE/scripts/ci-retry-network.sh"
+          --label "Playwright browser download" --attempts 3 --timeout 120 --pause 15
+          -- ./node_modules/.bin/playwright install chromium
+
+      # Optional secrets for single cases are only exported when they exist; without them those cases skip
+      # themselves with a reason (e.g. @t274 without Resend key and database URL).
+      - name: Run all @t cases against the test system
+        id: e2e
+        working-directory: apps/app
+        # Below the job limit, so report, summary and issues still run when the suite hangs.
+        timeout-minutes: 150
+        env:
+          OPT_PLAYWRIGHT_MARKETING_URL: ${{ secrets.PLAYWRIGHT_MARKETING_URL }}
+          OPT_PLAYWRIGHT_RESEND_API_KEY: ${{ secrets.PLAYWRIGHT_RESEND_API_KEY }}
+          OPT_PLAYWRIGHT_T274_DATABASE_URL: ${{ secrets.PLAYWRIGHT_T274_DATABASE_URL }}
+          OPT_PLAYWRIGHT_T274_RESEND_FROM_EMAIL: ${{ secrets.PLAYWRIGHT_T274_RESEND_FROM_EMAIL }}
+          OPT_PLAYWRIGHT_T274_MAIL_BASE: ${{ secrets.PLAYWRIGHT_T274_MAIL_BASE }}
+        run: |
+          set -uo pipefail
+          for name in PLAYWRIGHT_MARKETING_URL PLAYWRIGHT_RESEND_API_KEY PLAYWRIGHT_T274_DATABASE_URL PLAYWRIGHT_T274_RESEND_FROM_EMAIL PLAYWRIGHT_T274_MAIL_BASE; do
+            opt="OPT_$name"
+            if [[ -n "${!opt}" ]]; then export "$name=${!opt}"; echo "$name: set"; else echo "$name: not set"; fi
+            unset "$opt"
+          done
+          bun run test:e2e:testsystem --grep @t --reporter=list,json,html
+
+      - name: Write the summary
+        if: always() && steps.preflight.outcome == 'success'
+        run: bun scripts/qa/e2e-regression-issues.ts summary --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload report and results
+        if: always() && steps.preflight.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-regression-report
+          path: e2e-regression/
+          if-no-files-found: warn
+          retention-days: 30
+
+      # Only runs on main file issues; any other ref prints what it would do (--dry-run).
+      - name: File bug issues for red cases
+        if: always() && steps.e2e.outcome == 'failure' && hashFiles('e2e-regression/report.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mode=()
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then mode=(--dry-run); fi
+          bun scripts/qa/e2e-regression-issues.ts issues --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --run-url "$RUN_URL" --repo "$GITHUB_REPOSITORY" "${mode[@]}"

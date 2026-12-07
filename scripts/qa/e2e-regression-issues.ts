@@ -1,10 +1,11 @@
 #!/usr/bin/env bun
 /**
- * Nightly E2E regression against the test system (#687, `.github/workflows/e2e-regression.yml`).
+ * Nightly E2E regression against the test system (#687). Called by `scripts/qa/e2e-regression-run.sh`, the entry point
+ * of the CronJob in the cluster; `.github/workflows/e2e-regression.yml` only runs a self-test with fixtures.
  *
  * Reads the Playwright JSON report of the run and
- * - `summary`: prints a Markdown summary (passed / red / flaky / skipped, run time) for `$GITHUB_STEP_SUMMARY`;
- * - `redact`: writes the only files the workflow uploads as artifact: `report.redacted.json` (cases with cleaned
+ * - `summary`: prints a Markdown summary (passed / red / flaky / skipped, run time);
+ * - `redact`: writes the only report files meant for publication: `report.redacted.json` (cases with cleaned
  *   error excerpts) and `summary.md`. It refuses to write when a secret value, host, hostname or IP address is still
  *   in them;
  * - `issues`: files one `bug` issue per red case (failed, timedOut, interrupted; flaky is ignored), always, up to
@@ -26,9 +27,9 @@
  * Everything this script prints or writes has ANSI codes removed and the values of secret-like environment variables
  * (base URL, tokens, keys, database URLs; for URLs also origin, host and hostname; in any letter case) replaced by
  * `<NAME>`. IP addresses become `<ip>`: those of the test system come from `E2E_TEST_SYSTEM_IPS` (resolved by the
- * workflow, `scripts/qa/e2e-regression-ips.sh`), every other IPv4 or IPv6 address by pattern. The repository
- * is public: issues, job logs, step summaries and artifacts can all be read by anyone. The raw Playwright output (HTML
- * report, traces, screenshots) is never uploaded.
+ * run script, `scripts/qa/e2e-regression-ips.sh`), every other IPv4 or IPv6 address by pattern. The repository
+ * is public: issues can be read by anyone. The raw Playwright output (HTML report, traces, screenshots) is never
+ * published.
  */
 
 import { createHash } from "node:crypto";
@@ -241,7 +242,7 @@ const SECRET_ENV_NAMES = [
   "PLAYWRIGHT_MAIL_OUTBOX",
 ];
 const SECRET_ENV_PATTERN = /(TOKEN|SECRET|PASSWORD|API_KEY|DATABASE_URL)$/;
-/** IP addresses of the test system, separated by blanks, commas or new lines (set by the workflow, never printed). */
+/** IP addresses of the test system, separated by blanks, commas or new lines (set by the run script, never printed). */
 export const IPS_ENV = "E2E_TEST_SYSTEM_IPS";
 
 /** Name → value of the environment variables whose values must not appear in an issue; one entry per IP address. */
@@ -394,7 +395,7 @@ export function issueBody(c: CaseResult, ctx: IssueContext): string {
     excerpt,
     f,
     "",
-    "Angelegt von `.github/workflows/e2e-regression.yml` (#687). Ist dieses Issue offen und der Fall wieder rot, kommt der neue Lauf als Kommentar hierher.",
+    "Angelegt vom nächtlichen E2E-Regressionslauf (`scripts/qa/e2e-regression-run.sh`, #687). Ist dieses Issue offen und der Fall wieder rot, kommt der neue Lauf als Kommentar hierher.",
   ].join("\n");
 }
 
@@ -424,7 +425,7 @@ export type Decision = { action: "create"; title: string } | { action: "comment"
 
 // --- Collective issue ------------------------------------------------------------------------------------------------
 
-/** Default and workflow value of `--max-issues`: at most this many new single issues per run. */
+/** Default and run-script value of `--max-issues`: at most this many new single issues per run. */
 export const MAX_NEW_ISSUES = 20;
 /** A possible failure of the test system needs at least this many cases that ran (and more than half of them red). */
 export const SYSTEM_FAILURE_MIN_RAN = 20;
@@ -570,7 +571,7 @@ export function collectiveBody(
     ...(without.length > 0 ? withoutIssueLines(without, ctx) : ["- (keine)"]),
     ...firstExcerpt(plan.reds, ctx, kind === "create" ? 800 : 500),
     ...(kind === "create"
-      ? ["", "Angelegt von `.github/workflows/e2e-regression.yml` (#687). Ist dieses Issue offen und braucht ein späterer Lauf wieder ein Sammel-Issue, kommt er als Kommentar hierher."]
+      ? ["", "Angelegt vom nächtlichen E2E-Regressionslauf (`scripts/qa/e2e-regression-run.sh`, #687). Ist dieses Issue offen und braucht ein späterer Lauf wieder ein Sammel-Issue, kommt er als Kommentar hierher."]
       : []),
   ].join("\n");
 }

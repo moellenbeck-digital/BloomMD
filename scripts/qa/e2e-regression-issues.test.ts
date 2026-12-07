@@ -58,7 +58,7 @@ const upperReport = JSON.parse(readFileSync(UPPER_FIXTURE, "utf8")) as PwReport;
 const NO_GH = { PATH: process.env.PATH ?? "", HOME: "/nonexistent", GH_TOKEN: "", GH_CONFIG_DIR: "/nonexistent" };
 // Host, hostname, IPv4 and IPv6 of the test system in any letter case, an http URL, the runner path and ANSI codes.
 // (The run URL on github.com is https and public; the static text names `bloommd-test` without the host.)
-const HOST_PATTERN = /app\.bloommd-test|svc\.cluster\.local|http:\/\/|10\.42\.7\.19|fd00:10:42|\/home\/runner|\u001b/i;
+const HOST_PATTERN = /app\.e2e-target|example\.test|http:\/\/|192\.0\.2\.19|2001:db8:42|\/home\/runner|\u001b/i;
 
 /** A Playwright report with `red` failing and `green` passing cases (one file, titles `Fall <n> @t<n>`). */
 function syntheticReport(red: number, green: number): PwReport {
@@ -99,7 +99,7 @@ function dryRun(reportFile: string, env: Record<string, string> = {}, runUrl = "
     collective: (out.match(/^\[dry-run\] Neues Issue \(Label bug\): E2E-Regression: Sammel-Issue/gm) ?? []).length,
   };
 }
-const BASE_URL = "http://app.bloommd-test.svc.cluster.local:3000";
+const BASE_URL = "http://app.e2e-target.example.test:3000";
 const secrets = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL });
 const ctx = { runUrl: "https://github.com/moellenbeck-digital/BloomMD/actions/runs/42", filePrefix: "apps/app/e2e/", secrets };
 
@@ -212,7 +212,7 @@ describe("title and marker", () => {
     expect(body).toContain("`apps/app/e2e/beispiel.spec.ts:4`");
     expect(body).toContain(ctx.runUrl);
     expect(body).toContain("<PLAYWRIGHT_BASE_URL>/api/share");
-    expect(body).not.toContain("bloommd-test.svc");
+    expect(body).not.toContain("e2e-target.example");
     expect(body).not.toContain("\u001b[");
     expect(body).not.toContain("/home/runner/");
     expect(commentBody(c, ctx)).toContain(marker(c));
@@ -324,25 +324,25 @@ describe("cleaning", () => {
   });
 
   test("leaks finds a value, host or hostname regardless of case and names the secret", () => {
-    const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: "http://app.bloommd-test.svc.cluster.local:3000", GH_TOKEN: "ghs_abcdefabcdefabcdef" });
+    const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: "http://app.e2e-target.example.test:3000", GH_TOKEN: "ghs_abcdefabcdefabcdef" });
     expect(leaks("nothing here", env)).toEqual([]);
-    expect(leaks("ENOTFOUND APP.BLOOMMD-TEST.svc.cluster.local", env)).toEqual(["PLAYWRIGHT_BASE_URL"]);
+    expect(leaks("ENOTFOUND APP.E2E-TARGET.example.test", env)).toEqual(["PLAYWRIGHT_BASE_URL"]);
     expect(leaks("token ghs_abcdefabcdefabcdef", env)).toEqual(["GH_TOKEN"]);
     expect(leaks("connect 10.1.2.3:3000", env)).toEqual(["IP-Adresse"]);
-    expect(leaks("connect [fd00::7]:3000", env)).toEqual(["IP-Adresse"]);
+    expect(leaks("connect [2001:db8::7]:3000", env)).toEqual(["IP-Adresse"]);
   });
 
   test("redact ignores letter case of value, origin, host and hostname", () => {
-    const out = redact("HTTP://APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL:3000/x Http://App.Bloommd-Test.Svc.Cluster.Local:3000 ENOTFOUND APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL", secrets);
+    const out = redact("HTTP://APP.E2E-TARGET.EXAMPLE.TEST:3000/x Http://App.E2e-target.Example.Test:3000 ENOTFOUND APP.E2E-TARGET.EXAMPLE.TEST", secrets);
     expect(out).toBe("<PLAYWRIGHT_BASE_URL>/x <PLAYWRIGHT_BASE_URL> ENOTFOUND <PLAYWRIGHT_BASE_URL>");
     const token = secretsFromEnv({ SOME_SECRET: "AbCdEf123456" });
     expect(redact("x abcdef123456 ABCDEF123456 y", token)).toBe("x <SOME_SECRET> <SOME_SECRET> y");
   });
 
   test("redact replaces the IPs of the test system and any other IPv4 or IPv6 address", () => {
-    const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "10.42.7.19 fd00:10:42::7\n" });
-    expect(env.filter(([n]) => n === "E2E_TEST_SYSTEM_IPS").map(([, v]) => v)).toEqual(["10.42.7.19", "fd00:10:42::7"]);
-    const text = "ECONNREFUSED 10.42.7.19:3000 and [FD00:10:42::7]:3000; other 192.168.1.20, ::ffff:172.16.0.1, 2001:db8:0:0:0:0:0:1, fe80::1%eth0";
+    const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "192.0.2.19 2001:db8:42::7\n" });
+    expect(env.filter(([n]) => n === "E2E_TEST_SYSTEM_IPS").map(([, v]) => v)).toEqual(["192.0.2.19", "2001:db8:42::7"]);
+    const text = "ECONNREFUSED 192.0.2.19:3000 and [2001:DB8:42::7]:3000; other 192.168.1.20, ::ffff:172.16.0.1, 2001:db8:0:0:0:0:0:1, fe80::1%eth0";
     expect(redact(text, env)).toBe("ECONNREFUSED <E2E_TEST_SYSTEM_IPS>:3000 and [<E2E_TEST_SYSTEM_IPS>]:3000; other <ip>, <ip><ip>, <ip>, <ip>%eth0");
     expect(redactIps("no ip: at 12:30:45, a.spec.ts:3:7, MAC aa:bb:cc:dd:ee:ff, std::vector, Playwright 1.62.1, version 1.2.3.4.5")).toBe(
       "no ip: at 12:30:45, a.spec.ts:3:7, MAC aa:bb:cc:dd:ee:ff, std::vector, Playwright 1.62.1, version 1.2.3.4.5",
@@ -366,7 +366,7 @@ describe("redacted artifact", () => {
       const files = publicFiles(parseReport(r), secrets);
       expect(Object.keys(files).sort()).toEqual(["report.redacted.json", "summary.md"]);
       const all = Object.values(files).join("\n");
-      expect(all).not.toMatch(/bloommd-test|svc\.cluster\.local|:3000|https?:\/\/|\/home\/runner|\u001b/);
+      expect(all).not.toMatch(/e2e-target|example\.test|:3000|https?:\/\/|\/home\/runner|\u001b/);
       expect(all).toContain("<PLAYWRIGHT_BASE_URL>");
     }
   });
@@ -382,10 +382,10 @@ describe("redacted artifact", () => {
   });
 
   test("a secret value in a field that is not redacted stops the write", () => {
-    const parsed = parseReport({ suites: [], errors: [{ message: "Error: ENOTFOUND app.bloommd-test.svc.cluster.local" }] });
+    const parsed = parseReport({ suites: [], errors: [{ message: "Error: ENOTFOUND app.e2e-target.example.test" }] });
     expect(() => publicFiles(parsed, secrets)).not.toThrow();
     // startTime is copied as it is; should it ever carry the host, the check refuses to write.
-    expect(() => publicFiles({ ...parsed, startTime: "APP.bloommd-test.svc.cluster.local" }, secrets)).toThrow(/PLAYWRIGHT_BASE_URL/);
+    expect(() => publicFiles({ ...parsed, startTime: "APP.e2e-target.example.test" }, secrets)).toThrow(/PLAYWRIGHT_BASE_URL/);
   });
 
   test("CLI redact writes only the two files, URL-free", () => {
@@ -398,7 +398,7 @@ describe("redacted artifact", () => {
     expect(proc.exitCode).toBe(0);
     expect(readdirSync(out).sort()).toEqual(["report.redacted.json", "summary.md"]);
     const all = readdirSync(out).map((f) => readFileSync(path.join(out, f), "utf8")).join("\n") + proc.stdout.toString();
-    expect(all).not.toMatch(/bloommd-test|svc\.cluster\.local|https?:\/\//);
+    expect(all).not.toMatch(/e2e-target|example\.test|https?:\/\//);
     expect(all).toContain("| rot | 12 (failed 12, timedOut 0, interrupted 0) |");
     expect(all).not.toContain("Systemausfall");
   });
@@ -585,7 +585,7 @@ describe("summary", () => {
   test("errors outside of tests are redacted", () => {
     const md = summaryMarkdown(parseReport({ suites: [], errors: [{ message: `\u001b[31mError: cannot reach ${BASE_URL}\u001b[39m\nstack` }] }), secrets);
     expect(md).toContain("- Error: cannot reach <PLAYWRIGHT_BASE_URL>");
-    expect(md).not.toContain("svc.cluster.local");
+    expect(md).not.toContain("example.test");
   });
 
   test("formatDuration", () => {
@@ -627,7 +627,7 @@ describe("CLI dry-run", () => {
     const out = proc.stdout.toString();
     expect(proc.exitCode).toBe(0);
     expect(out.match(/^\[dry-run\] Neues Issue \(Label bug\): E2E-Regression: /gm)).toHaveLength(3);
-    expect(out).not.toContain("svc.cluster.local");
+    expect(out).not.toContain("example.test");
     expect(out).not.toContain("Wackelt");
   });
 });
@@ -637,7 +637,7 @@ describe("leak guard", () => {
     expect(() => assertNoLeak("e2e-1", "Titel", "sauber", secrets)).not.toThrow();
     let message = "";
     try {
-      assertNoLeak("e2e-1", "Titel", "ENOTFOUND APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL", secrets);
+      assertNoLeak("e2e-1", "Titel", "ENOTFOUND APP.E2E-TARGET.EXAMPLE.TEST", secrets);
     } catch (error) {
       expect(error).toBeInstanceOf(LeakError);
       message = (error as Error).message;
@@ -647,7 +647,7 @@ describe("leak guard", () => {
   });
 
   test("upper-case host fixture: summary, artifact and issue carry no host, hostname or IP in any case", () => {
-    const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "10.42.7.19 fd00:10:42::7" });
+    const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "192.0.2.19 2001:db8:42::7" });
     const parsed = parseReport(upperReport);
     const c = redCases(parsed)[0] as CaseResult;
     const body = issueBody(c, { ...ctx, secrets: env });
@@ -673,7 +673,7 @@ describe("leak guard", () => {
   test("CLI redact of the upper-case host fixture writes no host, hostname or IP in any case", () => {
     const out = mkdtempSync(path.join(tmpdir(), "e2e-redact-"));
     const proc = Bun.spawnSync(["bun", SCRIPT, "redact", "--report", UPPER_FIXTURE, "--out-dir", out], {
-      env: { PATH: process.env.PATH ?? "", PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "10.42.7.19" },
+      env: { PATH: process.env.PATH ?? "", PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "192.0.2.19" },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -684,7 +684,7 @@ describe("leak guard", () => {
   });
 
   test("CLI: a leak in a text that is not redacted (here the run URL) files and prints nothing, exit 3", () => {
-    const r = dryRun(UPPER_FIXTURE, {}, "HTTP://APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL:3000/run/1");
+    const r = dryRun(UPPER_FIXTURE, {}, "HTTP://APP.E2E-TARGET.EXAMPLE.TEST:3000/run/1");
     expect(r.code).toBe(3);
     expect(r.out).not.toContain("[dry-run]");
     expect(r.err).toContain("::error title=E2E-Regression::Leck-Sperre: ");

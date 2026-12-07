@@ -801,8 +801,10 @@ time filters, citations, reference questions R1–R16, cases S1–S13, threshold
 "knowledge and action layer" document in the repo; the vision is the base. Full text ("part 2") has no own document;
 the existing keyword search is the baseline.
 
-- **Today.** Postgres holds documents, rights and tokens (`bloom_documents`, membership, token rights); search is
-  in-process keyword search without any rights filter, without a persistent index, and without embeddings.
+- **Today.** Postgres holds documents, rights and tokens (`bloom_documents`, membership, token rights). Since #668 the
+  keyword search (`searchWorkspace`, `KnowledgeService.search`) queries the read boundary (#597/#598, `ReadBoundary`)
+  on every request, before candidates are built. There is still no persistent index and no embeddings. The semantic
+  stage does not have the boundary yet (section 0.1, row "Rechte für Lesen und Suche").
 - **Model (recommendation).** A **local multilingual model, BGE-M3 (1024 dimensions)**, served by its own service in
   the cluster; no data leaves the cluster in the pilot. Qwen3-Embedding-0.6B is the challenger, decided on our own
   reference questions with an explicit rule. API models only later, per workspace, opt-in with a data processing
@@ -816,7 +818,8 @@ the existing keyword search is the baseline.
 - **Ranking.** Reciprocal rank fusion (k = 60) of keyword and semantic lists, both computed only over the permitted set;
   a calibrated minimum similarity so questions without a source return nothing; citations (path, section, version,
   verbatim excerpt) are cut from the live text with a hash check, stale chunks drop out.
-- **Rights.** Ten testable rules (F1–F10): permitted set first, one SQL statement, no shared approximate index, model
+- **Rights.** Rights variant decided: E4 = V2 (per agent and area, fallback `kein`, #705). Ten testable rules
+  (F1–F10): permitted set first, one SQL statement, no shared approximate index, model
   context only from live permitted text, no rights cache, fail closed, embeddings as sensitive as text. **Revocation is
   immediate**: any query starting after the commit returns nothing from the revoked scope, although the embeddings are
   still in the index; verified by a twin test (dataset with and without the private sources must give identical
@@ -832,6 +835,6 @@ the existing keyword search is the baseline.
   to W12-14 (operations, local vaults, API option, reranker, approximate index) are not in the pilot. Fallback: drop the
   hybrid step. Blockers: the `vector` extension on the test system by Thursday 10.12., and the owner's decision by
   Wednesday 09.12.2026, 12:00.
-- **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback, pilot location and data,
-  capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay. Recommendations are in
-  section 7.
+- **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
+  location and data, capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay.
+  Recommendations are in section 7.

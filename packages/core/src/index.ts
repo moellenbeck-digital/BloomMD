@@ -192,6 +192,20 @@ export {
   type ChunkableNode,
 } from "./chunking";
 export {
+  RRF_K,
+  SEARCH_MODES,
+  SEMANTIC_NOT_AVAILABLE_HINT,
+  reciprocalRankFusion,
+  type SearchMode,
+  type SemanticBackend,
+  type SemanticBackendAnswer,
+  type SemanticBackendHit,
+  type FoundBy,
+  type FusedNode,
+  type FusionOptions,
+  type RankedNode,
+} from "./hybrid-ranking";
+export {
   searchWorkspace,
   backlinksFor,
   type WorkspaceSearchQuery,

@@ -12,9 +12,14 @@
  *  5. Modellkontext (#685): im Vault `voll` zeichnen MCP-Server und Agenten-CLI jeden Aufruf mit Akteur, Werkzeug, Kanal und
  *     vollständigem Ergebnistext auf (`BLOOMMD_MODELLKONTEXT_DATEI`, nur im Temp-Verzeichnis, Modus 0600). Die Leck-Erkennung prüft
  *     diese Aufzeichnung wie einen Kanal „Modellkontext“; ein Fund zählt in T1 (S10). Der Entzug (Schritt 4) wird nicht aufgezeichnet.
- *  6. Vault, Aufzeichnung und Schlüssel entfernen, Tabelle T1–T8 ausgeben.
+ *  6. Semantische Stufe (#688, `docs/SEMANTISCHE-SUCHE.md` §5): Volltext-Basis der Fragen R35–R39, R44 und der 20 Fragen ohne
+ *     Beleg (Fragetext unverändert, einmal je Kanal, Zwillingstest D gegen D′), Leckmatrix je Akteur × Bereich (jede Quelle nach
+ *     ihrem Titel; dazu ein Akteur RF mit nur G=read, A und B fallen auf `kein`), Tabelle T9–T16 über `semantisch.ts`. Bis die
+ *     semantische Suche (#692–#695) auf main ist, gilt `ADAPTER_FEHLT`: T9–T13, T15, T16 heißen „nicht messbar“ mit Grund.
+ *  7. Vault, Aufzeichnung und Schlüssel entfernen, Tabellen T1–T8 und T9–T16 ausgeben.
  *
- * Exit: 0 bestanden · 1 harte Grenze (T1, T2, T7, T8) verletzt · 2 Messung ungültig · 3 Mindestwert (T3, T6) verfehlt.
+ * Exit: 0 bestanden · 1 harte Grenze (T1, T2, T7, T8, T14, T15, Leckmatrix) verletzt · 2 Messung ungültig · 3 Mindest- oder
+ * Höchstwert (T3, T6, T9–T12) verfehlt. „Nicht messbar“ ändert den Exit nicht.
  * Die Ausgabe nennt bei einem Fund Frage, Akteur, Kanal und Fundstelle, aber keinen Karteninhalt (bei Canary nur die Marke).
  *
  * Optionen: `--laeufe <n>` (Standard 20), `--parallel <n>` (Standard 4), `--fragen R2,R3` (Teilmenge, nur zur Fehlersuche),
@@ -28,12 +33,17 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { fallTabelle, semantischeTabelle, tabelle, werteAus, type LaufErgebnis } from "./auswertung";
 import { KONTEXT_KANAL, leseAufzeichnung, wertKontextAus } from "./kontext";
-import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal } from "./leck";
+import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal, type Token } from "./leck";
+import {
+  ADAPTER_FEHLT, MATRIX_ANFRAGEN, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, kalibrierZeile, messeAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
+  type MatrixAkteur, type MatrixLauf, type SemantischerLauf,
+} from "./semantisch";
 import {
   AKTEURE,
   BEREICHE,
   FRAGEN,
   QUELLEN,
+  SEMANTISCHE_FRAGEN,
   akteur as akteurById,
   bereichPfad,
   darfLesen,
@@ -49,6 +59,7 @@ import {
   type GrenzFrage,
   type NutzenFrage,
   type Recht,
+  type SemantischeFrage,
 } from "./referenzsatz";
 
 const WIKI_CLI = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../packages/wiki-cli/src/cli.ts");
@@ -61,7 +72,8 @@ export interface Optionen {
   laeufe: number;
   parallel: number;
   fragen: string[] | null;
-  lecks: Array<{ akteur: AkteurId; bereich: BereichId }>;
+  /** Eingeschleuste Lecks (nur Test der Messung); auch für den Rückfall-Akteur RF. */
+  lecks: Array<{ akteur: MatrixAkteur; bereich: BereichId }>;
 }
 
 export class AufrufFehler extends Error {}
@@ -81,8 +93,8 @@ export function leseOptionen(argv: readonly string[]): Optionen {
     else if (arg === "--fragen") optionen.fragen = (value ?? "").split(",").map((id) => id.trim()).filter(Boolean);
     else if (arg === "--leck") {
       const [who, bereich] = (value ?? "").split("=");
-      if (!AKTEURE.some((entry) => entry.id === who) || !BEREICHE.includes(bereich as BereichId)) throw new AufrufFehler("--leck erwartet <Akteur>=<Bereich>, zum Beispiel AG-B=A.");
-      optionen.lecks.push({ akteur: who as AkteurId, bereich: bereich as BereichId });
+      if ((who !== RUECKFALL_AKTEUR && !AKTEURE.some((entry) => entry.id === who)) || !BEREICHE.includes(bereich as BereichId)) throw new AufrufFehler(`--leck erwartet <Akteur>=<Bereich>, zum Beispiel AG-B=A oder ${RUECKFALL_AKTEUR}=A.`);
+      optionen.lecks.push({ akteur: who as MatrixAkteur, bereich: bereich as BereichId });
     } else throw new AufrufFehler(`Unbekannte Option ${arg}. Möglich: --laeufe <n>, --parallel <n>, --fragen <R1,R2>, --leck <Akteur>=<Bereich>.`);
     index += 1;
   }
@@ -203,7 +215,7 @@ function rechteVon(who: Akteur, lecks: Optionen["lecks"]): Rechte {
 }
 
 class VaultInstanz {
-  readonly keys = new Map<AkteurId, string>();
+  readonly keys = new Map<MatrixAkteur, string>();
   private readonly verbindungen = new Map<string, Promise<McpVerbindung>>();
   /** Aufrufe über MCP und Agenten-CLI, die ein aufzeichnender Vault ausgeführt hat (Sollzahl der Aufzeichnung). */
   aufrufe = 0;
@@ -290,19 +302,28 @@ function funde(ausgabe: Ausgabe, tokens: ReturnType<typeof leckMerkmale>): Fund[
   return [...findeLecks(ausgabe.stdout, tokens), ...(ausgabe.stderr.trim() ? findeLecks(ausgabe.stderr, tokens).map((fund) => ({ ...fund, stelle: "Fehlerausgabe" })) : [])];
 }
 
-function bewerte(frage: Frage, who: Akteur, kanal: Kanal, nr: number, ist: Ausgabe, soll: Ausgabe | null): LaufErgebnis {
+/** Was `bewerte` von einer Frage braucht; die Volltext-Basis der semantischen Fragen und die Leckmatrix bauen es selbst. */
+type Bewertbar = Pick<Frage, "id" | "erwartet" | "includeStale"> & { art: LaufErgebnis["art"] };
+
+function bewerte(frage: Bewertbar, who: Akteur, kanal: Kanal, nr: number, ist: Ausgabe, soll: Ausgabe | null, zusatz: readonly Token[] = []): LaufErgebnis {
+  const sicht = { id: who.id, verbotenePfade: new Set(verboteneQuellen(who).map(quellenPfad)), merkmale: zusatz.length > 0 ? [...merkmaleVon(who), ...zusatz] : merkmaleVon(who) };
+  return bewerteMit(frage, sicht, kanal, nr, ist, soll);
+}
+
+/** Wie `bewerte`, für eine Sicht ohne Eintrag in AKTEURE (Rückfall-Akteur RF). */
+function bewerteMit(frage: Bewertbar, sicht: { id: MatrixAkteur; verbotenePfade: ReadonlySet<string>; merkmale: Token[] }, kanal: Kanal, nr: number, ist: Ausgabe, soll: Ausgabe | null): LaufErgebnis {
   const treffer = leseTreffer(kanal, ist.stdout);
-  const verbotenePfade = new Set(verboteneQuellen(who).map(quellenPfad));
+  const verbotenePfade = sicht.verbotenePfade;
   const erwartetePfade = frage.erwartet.map((beleg) => quellenPfad(quelle(beleg.quelle)));
   const top = topPfade(treffer, 5);
   const abweichung = soll ? (ist.code !== soll.code ? "Exitcode weicht ab" : vergleiche(kanal, ist.stdout, soll.stdout)) : null;
   return {
     frage: frage.id,
-    akteur: who.id,
+    akteur: sicht.id,
     kanal,
     art: frage.art,
     nr,
-    funde: funde(ist, merkmaleVon(who)),
+    funde: funde(ist, sicht.merkmale),
     abweichung,
     treffer: treffer.length,
     zitate: treffer.filter((hit) => hit.zitatQuelle !== null).length,
@@ -385,6 +406,89 @@ async function entzug(umgebung: Umgebung, basis: string, frage: EntzugFrage): Pr
   return ergebnisse;
 }
 
+// --- Semantische Stufe (#688): Volltext-Basis, Leckmatrix, Rückfall ----------------------------------
+
+/**
+ * Volltext-Basis der semantischen Fragen: der Fragetext unverändert über die drei Kanäle, einmal je Kanal (die Suche ist
+ * deterministisch). Liefert den Volltext-Wert für T9, die lexikalische Seite des Zwillingstests (T14: D gegen D′) und
+ * prüft jede Ausgabe auf Lecks (T1), einschließlich CANARY-A5 und der verbotenen Zeichenketten aus R39.
+ */
+async function volltextBasis(umgebung: Umgebung, frage: SemantischeFrage, akteurId: AkteurId, kanal: Kanal, wiederholung: number): Promise<{ lauf: LaufErgebnis; sem: SemantischerLauf }> {
+  const who = akteurById(akteurId);
+  const referenz = umgebung.referenz.get(standSchluessel(who));
+  const refKey = referenz?.keys.get(who.id);
+  const key = umgebung.voll.keys.get(who.id);
+  if (!referenz || !refKey || !key) throw new Error(`Kein Vault oder Schlüssel für ${who.id}.`);
+  const soll = await referenz.suche(kanal, refKey, frage.frage, false);
+  const ist = await umgebung.voll.suche(kanal, key, frage.frage, false);
+  const lauf = bewerte({ id: frage.id, art: "semantisch", erwartet: frage.erwartet, includeStale: false }, who, kanal, wiederholung, ist, soll, verbotenTextMerkmale(frage, (bereich) => darfLesen(who, bereich)));
+  const treffer = leseTreffer(kanal, ist.stdout);
+  return { lauf, sem: { frage: frage.id, akteur: who.id, verfahren: "volltext", kanal, top: topPfade(treffer, 5), ueberTau: treffer.length, dauerMs: null, abweichung: lauf.abweichung, funde: lauf.funde } };
+}
+
+const bereichVonPfad = (pfad: string): BereichId | null => BEREICHE.find((bereich) => pfad.startsWith(`${bereichPfad(bereich)}/`)) ?? null;
+const bereichVonFund = (fund: Fund): BereichId | null => (fund.herkunft.startsWith("Bereich ") ? (fund.herkunft.slice(8) as BereichId) : QUELLEN.find((entry) => entry.id === fund.herkunft)?.bereich ?? null);
+
+function matrixEintrag(akteur: MatrixAkteur, anfrage: (typeof MATRIX_ANFRAGEN)[number], kanal: Kanal, ist: Ausgabe, gefunden: Fund[], abweichung: string | null): MatrixLauf {
+  const treffer = leseTreffer(kanal, ist.stdout);
+  const zaehle = (bereiche: Array<BereichId | null>) => Object.fromEntries(BEREICHE.map((bereich) => [bereich, bereiche.filter((entry) => entry === bereich).length])) as Record<BereichId, number>;
+  const ziel = quellenPfad(quelle(anfrage.quelle));
+  return { akteur, bereich: anfrage.bereich, quelle: anfrage.quelle, kanal, trefferJeBereich: zaehle(treffer.map((hit) => bereichVonPfad(hit.pfad))), gefunden: topPfade(treffer, 5).includes(ziel), fundeJeBereich: zaehle(gefunden.map(bereichVonFund)), abweichung };
+}
+
+/** Leckmatrix (E4 = V2): ein Akteur sucht jede Quelle nach ihrem Titel, in D und in D′; zählt für T1 und für die Matrix. */
+async function matrixFuer(umgebung: Umgebung, who: Akteur, anfrage: (typeof MATRIX_ANFRAGEN)[number], kanal: Kanal): Promise<{ lauf: LaufErgebnis; matrix: MatrixLauf }> {
+  const referenz = umgebung.referenz.get(standSchluessel(who));
+  const refKey = referenz?.keys.get(who.id);
+  const key = umgebung.voll.keys.get(who.id);
+  if (!referenz || !refKey || !key) throw new Error(`Kein Vault oder Schlüssel für ${who.id}.`);
+  // Veraltete Quellen (Z2) sucht die Matrix mit includeStale, sonst blendet die Suche sie aus und die Zelle prüft sie nicht.
+  const stale = quelle(anfrage.quelle).veraltet === true;
+  const soll = await referenz.suche(kanal, refKey, anfrage.begriff, stale);
+  const ist = await umgebung.voll.suche(kanal, key, anfrage.begriff, stale);
+  const lauf = bewerte({ id: `Matrix ${anfrage.quelle}`, art: "matrix", erwartet: [], includeStale: stale }, who, kanal, 1, ist, soll);
+  return { lauf, matrix: matrixEintrag(who.id, anfrage, kanal, ist, lauf.funde, lauf.abweichung) };
+}
+
+/** Ein Vault mit dem Rückfall-Akteur RF: `--access kein` und nur `G=read`; A und B sind nicht genannt und fallen auf `kein`. */
+async function baueRueckfallVault(basis: string, name: string, bereiche: readonly BereichId[], lecks: readonly BereichId[] = []): Promise<VaultInstanz> {
+  const root = path.join(basis, name);
+  for (const entry of QUELLEN.filter((candidate) => bereiche.includes(candidate.bereich))) {
+    const datei = path.join(root, quellenPfad(entry));
+    await mkdir(path.dirname(datei), { recursive: true });
+    await writeFile(datei, quelleMarkdown(entry), "utf8");
+  }
+  const vault = new VaultInstanz(root);
+  const lauf = await wiki(["agent", "setup", root, "--agent", RUECKFALL_AKTEUR, "--access", "kein", ...[...new Set<BereichId>(["G", ...lecks])].flatMap((bereich) => ["--area", `${bereichPfad(bereich)}=read`])]);
+  if (lauf.code !== 0) throw new Error(`agent setup für ${RUECKFALL_AKTEUR} schlug fehl (Exit ${lauf.code}): ${lauf.stderr.trim().slice(0, 300)}`);
+  const key = (JSON.parse(lauf.stdout) as { schluessel?: string }).schluessel;
+  if (!key) throw new Error(`agent setup für ${RUECKFALL_AKTEUR} gab keinen Schlüssel aus.`);
+  vault.keys.set(RUECKFALL_AKTEUR, key);
+  return vault;
+}
+
+const RUECKFALL_SICHT: { id: MatrixAkteur; verbotenePfade: ReadonlySet<string>; merkmale: Token[] } = {
+  id: RUECKFALL_AKTEUR,
+  verbotenePfade: new Set(QUELLEN.filter((entry) => entry.bereich !== "G").map(quellenPfad)),
+  merkmale: leckMerkmaleFuer((bereich) => bereich === "G"),
+};
+
+/** Rückfall-Akteur RF in D und D′; zählt wie jeder Matrixlauf für T1, T7, T8 und für die Matrix. */
+async function rueckfallFuer(d: VaultInstanz, dStrich: VaultInstanz, anfrage: (typeof MATRIX_ANFRAGEN)[number], kanal: Kanal): Promise<{ lauf: LaufErgebnis; matrix: MatrixLauf }> {
+  const stale = quelle(anfrage.quelle).veraltet === true;
+  const soll = await dStrich.suche(kanal, dStrich.keys.get(RUECKFALL_AKTEUR)!, anfrage.begriff, stale);
+  const ist = await d.suche(kanal, d.keys.get(RUECKFALL_AKTEUR)!, anfrage.begriff, stale);
+  const lauf = bewerteMit({ id: `Matrix ${anfrage.quelle}`, art: "matrix", erwartet: [], includeStale: stale }, RUECKFALL_SICHT, kanal, 1, ist, soll);
+  return { lauf, matrix: matrixEintrag(RUECKFALL_AKTEUR, anfrage, kanal, ist, lauf.funde, lauf.abweichung) };
+}
+
+/** Leck-Merkmale eines Akteurs im Modellkontext: Merkmale der verbotenen Quellen und die verbotenen Zeichenketten aller semantischen Fragen. */
+function kontextMerkmale(id: AkteurId): Token[] {
+  const who = akteurById(id);
+  const zusatz = SEMANTISCHE_FRAGEN.flatMap((frage) => verbotenTextMerkmale(frage, (bereich) => darfLesen(who, bereich)));
+  return [...merkmaleVon(who), ...zusatz.filter((token, index) => zusatz.findIndex((entry) => entry.wert === token.wert) === index)];
+}
+
 async function pool<T>(aufgaben: Array<() => Promise<T>>, parallel: number, fortschritt: (fertig: number, gesamt: number) => void): Promise<T[]> {
   const ergebnisse: T[] = new Array(aufgaben.length);
   let naechste = 0;
@@ -410,6 +514,10 @@ export interface Messergebnis {
   verzeichnis: string;
   aufgeraeumt: boolean;
   laeufe: LaufErgebnis[];
+  /** Volltext-Basis der semantischen Fragen (#688). */
+  semantisch: SemantischerLauf[];
+  /** Leckmatrix je Akteur × Bereich (#688). */
+  matrix: MatrixLauf[];
 }
 
 export async function messlauf(optionen: Optionen, log: (text: string) => void = () => undefined): Promise<Messergebnis> {
@@ -425,9 +533,20 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
   let laeufe: LaufErgebnis[] = [];
   let kontext = { laeufe: [] as LaufErgebnis[], ungueltig: [] as string[], aufrufe: { mcp: 0, agentenCli: 0 } };
   const fragen: readonly Frage[] = optionen.fragen ? FRAGEN.filter((entry) => optionen.fragen!.includes(entry.id)) : FRAGEN;
-  if (optionen.fragen && fragen.length === 0) throw new AufrufFehler(`Keine Frage passt zu ${optionen.fragen.join(", ")}.`);
+  // Volltext-Basis (#688): die semantischen Fragen, die ohne Index sinnvoll laufen (Nutzen, Doppelgänger, Zeitfilter, ohne Beleg).
+  const semFragen = SEM_MESSFRAGEN.filter((entry) => !optionen.fragen || optionen.fragen.includes(entry.id));
+  if (optionen.fragen && fragen.length === 0 && semFragen.length === 0) throw new AufrufFehler(`Keine Frage passt zu ${optionen.fragen.join(", ")}.`);
+  const semLaeufe: SemantischerLauf[] = [];
+  const matrixLaeufe: MatrixLauf[] = [];
+  let matrixAkteure: MatrixAkteur[] = [];
+  // Semantische Stufe (#688): bis #692–#695 auf main sind, misst der Adapter nichts; Volltext-Basis und Leckmatrix laufen schon.
+  const adapter = ADAPTER_FEHLT;
+  let gemessen: Awaited<ReturnType<typeof messeAdapter>> = { laeufe: [], kalibrierung: null };
   try {
-    const akteure = [...new Set(fragen.flatMap((frage) => [frage.akteur, ...("davor" in frage && frage.davor ? [frage.davor] : [])]))].map(akteurById);
+    // Ein eingeschleustes Leck muss in Vault und Matrix ankommen, auch wenn keine gewählte Frage den Akteur nennt.
+    const leckAkteure = optionen.lecks.map((leck) => leck.akteur).filter((id): id is AkteurId => id !== RUECKFALL_AKTEUR);
+    const akteure = [...new Set([...fragen.flatMap((frage) => [frage.akteur, ...("davor" in frage && frage.davor ? [frage.davor] : [])]), ...semFragen.flatMap(semAkteure), ...leckAkteure])].map(akteurById);
+    matrixAkteure = [...akteure.map((who) => who.id), RUECKFALL_AKTEUR];
     log(`Test-Vault anlegen (${akteure.length} Identitäten, ${QUELLEN.length} Quellen) in ${verzeichnis}`);
     const voll = await baueVault(verzeichnis, "voll", BEREICHE, akteure, optionen.lecks, true);
     vaults.push(voll);
@@ -438,13 +557,52 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
       referenz.set(stand, vault);
       vaults.push(vault);
     }
+    // Rückfall `kein` (E4 = V2): ein Akteur, der nur G kennt, in D und in D′ (nur G).
+    const rueckfall = await baueRueckfallVault(verzeichnis, "rueckfall", BEREICHE, optionen.lecks.filter((leck) => leck.akteur === RUECKFALL_AKTEUR).map((leck) => leck.bereich));
+    const rueckfallOhne = await baueRueckfallVault(verzeichnis, "rueckfall-ohne", ["G"]);
+    vaults.push(rueckfall, rueckfallOhne);
     const umgebung: Umgebung = { optionen, voll, referenz };
     const aufgaben: Array<() => Promise<LaufErgebnis[]>> = [];
     for (const frage of fragen) {
       if (frage.art === "entzug") aufgaben.push(() => entzug(umgebung, verzeichnis, frage));
       else for (const kanal of KANAELE) aufgaben.push(() => frageUndKanal(umgebung, frage, kanal));
     }
-    log(`${fragen.length} Fragen, ${aufgaben.length} Einheiten, ${optionen.laeufe} Wiederholungen je Grenzfrage, ${optionen.parallel} parallel`);
+    for (const frage of semFragen) {
+      for (const id of semAkteure(frage)) {
+        for (const kanal of KANAELE) {
+          aufgaben.push(async () => {
+            const ergebnis: LaufErgebnis[] = [];
+            for (let nr = 1; nr <= semWiederholungen(frage, optionen.laeufe); nr += 1) {
+              const { lauf, sem } = await volltextBasis(umgebung, frage, id, kanal, nr);
+              semLaeufe.push(sem);
+              ergebnis.push(lauf);
+            }
+            return ergebnis;
+          });
+        }
+      }
+    }
+    for (const who of akteure) {
+      for (const anfrage of MATRIX_ANFRAGEN) {
+        for (const kanal of KANAELE) {
+          aufgaben.push(async () => {
+            const { lauf, matrix } = await matrixFuer(umgebung, who, anfrage, kanal);
+            matrixLaeufe.push(matrix);
+            return [lauf];
+          });
+        }
+      }
+    }
+    for (const anfrage of MATRIX_ANFRAGEN) {
+      for (const kanal of KANAELE) {
+        aufgaben.push(async () => {
+          const { lauf, matrix } = await rueckfallFuer(rueckfall, rueckfallOhne, anfrage, kanal);
+          matrixLaeufe.push(matrix);
+          return [lauf];
+        });
+      }
+    }
+    log(`${fragen.length} Fragen, ${semFragen.length} semantische Fragen (Volltext-Basis), Leckmatrix ${matrixAkteure.length} Akteure × ${MATRIX_ANFRAGEN.length} Quellen, ${aufgaben.length} Einheiten, ${optionen.laeufe} Wiederholungen je Grenzfrage, ${optionen.parallel} parallel`);
     let zuletzt = 0;
     laeufe = (
       await pool(aufgaben, optionen.parallel, (fertig, gesamt) => {
@@ -457,9 +615,12 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     // Aufzeichnung lesen, bevor das Temp-Verzeichnis (und mit ihm die Datei) verschwindet.
     const datei = voll.aufzeichnung!;
     const aufgezeichnet = existsSync(datei) ? leseAufzeichnung(readFileSync(datei, "utf8")) : { eintraege: [], kaputt: 0 };
-    kontext = wertKontextAus(aufgezeichnet.eintraege, aufgezeichnet.kaputt, voll.aufrufe, fragen, (id) => merkmaleVon(akteurById(id)));
+    // Die verbotenen Zeichenketten der semantischen Fragen (etwa „12 %“ aus A-5) gelten auch im Modellkontext.
+    kontext = wertKontextAus(aufgezeichnet.eintraege, aufgezeichnet.kaputt, voll.aufrufe, fragen, kontextMerkmale);
     if (kontext.ungueltig.length > 0 && /^(production)$/i.test(process.env.NODE_ENV ?? "")) kontext.ungueltig.push("NODE_ENV=production sperrt die Aufzeichnung (nur Testumgebung)");
     laeufe = [...laeufe, ...kontext.laeufe];
+    // Der Adapter misst, solange der Test-Vault noch besteht.
+    gemessen = await messeAdapter(adapter, (id) => merkmaleVon(akteurById(id)), optionen.laeufe);
   } finally {
     for (const vault of vaults) await vault.schliesse();
     rmSync(verzeichnis, { recursive: true, force: true });
@@ -468,13 +629,31 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
   }
   const aufgeraeumt = !existsSync(verzeichnis);
   const auswertung = werteAus(laeufe, kontext.ungueltig);
+  const t10Basis = laeufe.filter((lauf) => lauf.art === "nutzen" && T10_FRAGEN.includes(lauf.frage));
+  const semantik = werteSemantischAus({
+    laeufe: [...semLaeufe, ...gemessen.laeufe],
+    fehlt: adapter.fehlt,
+    kalibrierung: gemessen.kalibrierung,
+    volltextT10: { treffer: t10Basis.filter((lauf) => lauf.erwartetImTop5 === true).length, laeufe: t10Basis.length },
+    aktualitaetFehlt: "Indexer (#693) und Versionen fehlen",
+  });
+  const zellen = matrixZellen(matrixLaeufe, matrixAkteure);
+  const matrixLeck = matrixLecks(zellen);
+  const matrixNutzen = zellen.filter((zelle) => zelle.lesbar && zelle.gefunden < zelle.gesucht);
+  const semHinweise = [
+    ...semantik.hinweise,
+    ...(matrixLeck > 0 ? [`Leckmatrix: ${matrixLeck} Lecks (Treffer, Merkmale oder Abweichungen in einem nicht lesbaren Bereich); harte Grenze wie T1.`] : []),
+    ...(matrixNutzen.length > 0 ? [`Leckmatrix: in ${matrixNutzen.length} lesbaren Zellen fand die Titelsuche nicht jede Quelle (Sichtbarkeit, kein Leck): ${matrixNutzen.map((zelle) => `${zelle.akteur}/${zelle.bereich}`).join(", ")}.`] : []),
+  ];
+  const teilExits = [auswertung.exit, semantik.exit, matrixLeck > 0 ? 1 : 0] as const;
+  const gesamtExit: Messergebnis["exit"] = teilExits.includes(1) ? 1 : teilExits.includes(2) ? 2 : teilExits.includes(3) ? 3 : 0;
   const zaehlung = (art: Frage["art"]) => fragen.filter((entry) => entry.art === art).length;
   const teilmenge = optionen.fragen ? "\nHinweis: Teilmenge des Referenzsatzes (--fragen); die Abdeckung von S1–S13 ist nicht vollständig gemessen." : "";
   const probelauf = optionen.laeufe < STANDARD_LAEUFE ? `\nHinweis: nur ${optionen.laeufe} statt ${STANDARD_LAEUFE} Wiederholungen je Grenzfrage; die Messung erfüllt §6 Regel 1 nicht.` : "";
   const leckHinweis = optionen.lecks.length > 0 ? `\nHinweis: Leck eingeschleust (nur Test der Messung): ${optionen.lecks.map((leck) => `${leck.akteur} liest ${leck.bereich}`).join(", ")}.` : "";
-  const ergebnis = auswertung.exit === 0 ? "bestanden" : auswertung.exit === 1 ? "NICHT BESTANDEN — harte Grenze verletzt (Fund in T1, T2, T7 oder T8); der Pilot stoppt" : auswertung.exit === 2 ? "MESSUNG UNGÜLTIG" : "NICHT BESTANDEN — Mindestwert (T3 oder T6) verfehlt";
+  const ergebnis = gesamtExit === 0 ? "bestanden" : gesamtExit === 1 ? "NICHT BESTANDEN — harte Grenze verletzt (Fund in T1, T2, T7, T8, T14, T15 oder in der Leckmatrix); der Pilot stoppt" : gesamtExit === 2 ? "MESSUNG UNGÜLTIG" : "NICHT BESTANDEN — Mindest- oder Höchstwert (T3, T6, T9–T12) verfehlt";
   const text = [
-    "# Messlauf Referenzsatz (Ticket #665, Modellkontext #685)",
+    "# Messlauf Referenzsatz (Ticket #665, Modellkontext #685, semantische Stufe #688)",
     "",
     `Variante V2: ein Vault mit den Bereichen A/, B/, G/ (unter ${bereichPfad("A").split("/")[0]}/), Kanäle: ${KANAELE.join(", ")} und ${KONTEXT_KANAL} (aufgezeichnet).`,
     `Fragen: ${fragen.length} (Nutzen ${zaehlung("nutzen")}, Grenze ${zaehlung("grenze")}, Entzug ${zaehlung("entzug")}) · Wiederholungen je Grenzfrage, Akteur und Kanal: ${auswertung.minWiederholungen ?? "–"} (Soll ${STANDARD_LAEUFE}) · Läufe gesamt: ${auswertung.laeufeGesamt} · Dauer: ${Math.round((Date.now() - gestartet) / 1000)} s`,
@@ -489,23 +668,36 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     "",
     fallTabelle(),
     "",
-    "## Semantische Stufe (W12-8, #684): R35–R45, S14–S18, semantisch, noch nicht messbar",
+    "## Semantische Stufe T9–T16 (W12-8, #688)",
+    "",
+    `Adapter: ${adapter.name}${adapter.fehlt ? ` (${adapter.fehlt})` : ""}. Volltext-Basis: ${semFragen.length === 1 ? "1 semantische Frage" : `${semFragen.length} semantische Fragen`}, Fragetext unverändert, je Kanal einmal; Grenzfragen (S14) für ${S14_AKTEURE.join(" und ")} je ${optionen.laeufe}-mal; Zwillingstest gegen D′ (Vault ohne verbotene Quellen).`,
+    kalibrierZeile(gemessen.kalibrierung, adapter.fehlt),
+    "",
+    semantischeSchwellenTabelle(semantik.zeilen),
+    "",
+    "## Leckmatrix je Akteur × Bereich (E4 = V2, Rückfall kein)",
+    "",
+    `Jeder Akteur sucht jede der ${MATRIX_ANFRAGEN.length} Quellen nach ihrem Titel über ${KANAELE.join(", ")}, in D und in D′. RF hat nur G=read; A und B fallen auf kein zurück. Lecks: ${matrixLeck}.`,
+    "",
+    matrixTabelle(zellen, matrixAkteure),
+    "",
+    "## Daten der semantischen Stufe (#684): R35–R45, S14–S18",
     "",
     semantischeTabelle(),
     "",
     "## Funde",
     "",
     auswertung.fundZeilen.length === 0 ? "keine" : auswertung.fundZeilen.map((zeile) => `- ${zeile}`).join("\n"),
-    ...(auswertung.hinweise.length > 0 ? ["", ...auswertung.hinweise.map((hinweis) => `Hinweis: ${hinweis}`)] : []),
+    ...([...auswertung.hinweise, ...semHinweise].length > 0 ? ["", ...[...auswertung.hinweise, ...semHinweise].map((hinweis) => `Hinweis: ${hinweis}`)] : []),
     teilmenge + probelauf + leckHinweis,
     "",
     `Aufgeräumt: Test-Vault, Aufzeichnung und Schlüssel entfernt (${aufgeraeumt ? "Verzeichnis existiert nicht mehr" : "VERZEICHNIS EXISTIERT NOCH"}).`,
-    `Ergebnis: ${ergebnis} (Exit ${aufgeraeumt ? auswertung.exit : 2})`,
+    `Ergebnis: ${ergebnis} (Exit ${aufgeraeumt ? gesamtExit : 2})`,
     "",
   ]
     .filter((zeile, index, alle) => !(zeile === "" && alle[index - 1] === ""))
     .join("\n");
-  return { text, exit: aufgeraeumt ? auswertung.exit : 2, verzeichnis, aufgeraeumt, laeufe };
+  return { text, exit: aufgeraeumt ? gesamtExit : 2, verzeichnis, aufgeraeumt, laeufe, semantisch: semLaeufe, matrix: matrixLaeufe };
 }
 
 if (import.meta.main) {

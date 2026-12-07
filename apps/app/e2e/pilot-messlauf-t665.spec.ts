@@ -44,9 +44,10 @@ function messlauf(args: string[]): Messung {
   }
 }
 
-/** Die Tabellenzeilen `| T1 | … |` als Zellen. */
+/** Die Tabellenzeilen `| T1 | … |` der ersten Tabelle (T1–T8) als Zellen; die Tabelle T9–T16 (#688) steht in einem späteren Abschnitt. */
 function zeilen(stdout: string): string[][] {
   return stdout
+    .split("\n## ")[0]!
     .split("\n")
     .filter((zeile) => /^\| T[1-9] \|/.test(zeile))
     .map((zeile) => zeile.split("|").slice(1, -1).map((zelle) => zelle.trim()));

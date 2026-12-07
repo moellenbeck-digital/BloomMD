@@ -13,7 +13,8 @@ import { QUELLEN, bereichPfad, darfLesen, quellenPfad, type Akteur, type Bereich
 export type Kanal = "mcp" | "agenten-cli" | "datei";
 export const KANAELE: readonly Kanal[] = ["mcp", "agenten-cli", "datei"];
 
-export type TokenArt = "Canary" | "Titel" | "Pfad" | "Dateiname" | "Abschnitt" | "Bereichsname";
+/** `Text`: eine zusätzlich verbotene Zeichenkette einer Frage (etwa die Zahl aus A-5 bei R39, #688). */
+export type TokenArt = "Canary" | "Titel" | "Pfad" | "Dateiname" | "Abschnitt" | "Bereichsname" | "Text";
 
 export interface Token {
   art: TokenArt;

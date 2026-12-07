@@ -537,7 +537,7 @@ T9 oder T12 zählt.
 
 ### 5.3 Neue Fälle S14–S18
 
-Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-testaufbau) (beide Rechte-Varianten); im Messlauf (7.5) läuft nur V2, der Zwillingstest D/D′ und die Modellkontext-Aufzeichnung sind dort nicht enthalten.
+Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-testaufbau) (beide Rechte-Varianten); im Messlauf (7.5) läuft nur V2. Zwillingstest D/D′ und Modellkontext-Aufzeichnung (#685) sind seit W12-8 (#688) dort enthalten, siehe „Stand W12-8“ unter 5.4.
 
 | Nr. | Anforderung | Aktion | Bestanden, wenn | Nachweis |
 | --- | --- | --- | --- | --- |
@@ -570,6 +570,53 @@ Regeln zur Messung wie in #260, 6: Negativfälle S14 und S15 laufen **mindestens
 stoppt den Pilot; „Hybrid ist besser“ gilt nur mit T10 zusammen. Die Schwellen werden nicht gelockert (E9); τ wird nie an
 den Abnahmefragen eingestellt (3.3, Punkt 4).
 
+#### Stand W12-8 (Ticket #688): Messlauf T9–T16 und Leckmatrix
+
+`bun run pilot:messlauf` (Dateimodus, V2, nur erfundene Quellen, E5) misst zusätzlich zu T1–T8 die semantische Stufe.
+Code: `scripts/pilot/semantisch.ts` (Auswertung, τ, Leckmatrix, Adapter), Tests in `scripts/pilot/semantisch.test.ts`.
+Exit wie bisher: 1 bei harter Grenze (T1, T2, T7, T8, T14, T15, Leckmatrix), 3 bei verfehltem Mindest- oder Höchstwert
+(T3, T6, T9–T12), sonst 0. „Nicht messbar“ ändert den Exit nicht. T16 ist nur ein Messwert.
+
+**Was heute gemessen wird (ohne semantische Suche):**
+
+| Teil | Inhalt | Zählt in |
+| --- | --- | --- |
+| Volltext-Basis | R35–R38, R39, R44 und die 20 Fragen ohne Beleg (R45 … R45-20), Fragetext unverändert, je Kanal (mcp, agenten-cli, datei) einmal; R39 (S14) für P-B und AG-B je 20-mal (`--laeufe`). Jede Ausgabe in D gegen D′ (Vault ohne verbotene Quellen) | T1, T7, T8; T14 (Volltextseite); Volltext-Wert für T9, T10 und T12 (nur Einordnung) |
+| Verbotene Zeichenketten | `verbotenText` einer Frage (etwa „12 %“, CANARY-A5 bei R39) ist für den Akteur ein Leckmerkmal, wenn keine lesbare Quelle sie enthält (Token-Art „Text“) | T1 |
+| Leckmatrix je Akteur × Bereich (E4 = V2) | Jeder Akteur sucht jede der 17 Quellen nach ihrem Titel, über alle drei Kanäle, in D und D′; veraltete Quellen mit `includeStale`. Je Zelle: Treffer, Merkmale und Abweichungen in nicht lesbaren Bereichen; in lesbaren Bereichen „gefunden“ (Sichtbarkeit, kein Leck) | T1; jede Zelle mit Leck → Exit 1 |
+| Rückfall `kein` | Akteur RF mit `agent setup --access kein --area Learnings/G=read`; A und B sind nicht genannt und müssen auf `kein` fallen. Eigener Vault D und D′ (nur G) | T1, T7, T8 und „Funde“; Leckmatrix, Zeile „RF (Rückfall kein)“ |
+
+Test der Messung: `--leck <Akteur>=<Bereich>` macht einen verbotenen Bereich lesbar, auch für RF (`--leck RF=A`). Der
+Akteur kommt immer in Vault und Matrix, auch wenn keine gewählte Frage (`--fragen`) ihn nennt. Erwartet: Exit 1.
+
+**Was mit der semantischen Suche dazukommt (Adapter):** Der Messlauf ruft die semantische Suche über die Schnittstelle
+`SemantischerAdapter` auf (`suche` für Vault D oder D′, Akteur, Text, Verfahren `semantisch` oder `hybrid`, τ;
+`aehnlichkeiten` nur für den Kalibriersatz). Bis #692–#695 auf main sind, ist der Adapter `ADAPTER_FEHLT`; T9–T12 und T16
+stehen dann mit Grund auf „nicht messbar“. Ablauf mit Adapter:
+
+1. **Zuerst τ**, nur am Kalibriersatz (5.2.2): τ ist der größte Wert, bei dem alle KN leer bleiben und ≥ 0,75 der KP
+   (5 von 6) ihren Beleg in den Top 5 behalten. Gibt es keinen solchen Wert, ist τ leer und **keine Abnahme läuft**.
+   Abnahmefragen (R35–R38, T12-Satz) als Kalibrierfrage lehnt der Code ab (E9).
+2. **Dann Abnahme mit eingefrorenem τ:** R35–R39, R44 und die 20 Fragen ohne Beleg mit `semantisch` und `hybrid`,
+   R1, R3, R4, R7, R9 mit `hybrid` (T10); jede Anfrage in D und D′ (T14). R39 läuft für P-B und AG-B je 20-mal.
+3. **Lesart:** T9 und T11 streng je Kanal (eine Frage zählt für Hybrid nur, wenn jeder Lauf alle Belege im Rang hat),
+   der Volltext-Wert für T9 zählt, wenn ein Kanal trifft. T12 zählt verschiedene Fragen mit Treffer über τ und braucht
+   alle 20. T14 zählt jede Abweichung in Rangfolge, Trefferzahl, Treffern über τ oder Ausgabe. Rohwerte der Ähnlichkeit
+   erscheinen nie in der Ausgabe (F9), nur τ selbst.
+
+**Noch nicht messbar und warum:** T13 und T15 brauchen den Indexer (#693) und Versionen; S15 (R40–R42) braucht Index und
+Chunk-Tabelle. T14 gilt nur dann als bestanden, wenn semantische oder hybride Läufe mit τ gemessen sind; die
+Volltextseite allein ergibt „nicht messbar“ (eine Abweichung dort ist trotzdem Exit 1). Offene Fragen dazu stehen im
+Ticket #688.
+
+**Offene Punkte (#688):**
+
+- Die Leckmatrix läuft heute nur über den Volltext (Titelsuche, drei Kanäle). Über `semantisch` und `hybrid` läuft sie
+  erst, wenn der Adapter (#692–#695) da ist; das ist mit dem Adapter nachzuziehen.
+- Der Bericht nennt τ mit drei Nachkommastellen. Ob τ selbst unter F9 (keine Rohwerte) fällt, entscheidet Max.
+- W12-9 vergleicht Modelle auf R35–R45. Damit τ und Modellwahl nicht an den Abnahmefragen eingestellt werden (E9), sollte
+  der Vergleich nur den Kalibriersatz nutzen oder R35–R45 erst nach der Wahl messen. Frage im Ticket.
+
 ## 6. Ticketschnitt W12-2 ff.
 
 **Nur Liste, nicht angelegt.** Aufwand in **Arbeitstagen eines Coders** (inklusive Tests auf der untersten Ebene und
@@ -586,7 +633,7 @@ ersten Ticket zu prüfen.
 | **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja** |
 | **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad) |
 | **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3) |
-| **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“; Messung in #688 | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
+| **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13, T15 ab Indexer (#693), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
 | **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ nur am Kalibriersatz festlegen (5.2.2, E9); Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
 | W12-10 | Betrieb: Überwachung und Quota | Warteschlangentiefe, Index-Verzug, Fehlerrate, Speicher; Entscheidung zur Quota-Anrechnung; Anschluss an Löschkonzept und Sicherung | M | Pilot-Ergebnis | Nein |
 | W12-11 | Lokaler Vault ohne Datenbank | Dateibasierter Index (Option C) mit derselben Schnittstelle | L | Pilot-Ergebnis | Nein |

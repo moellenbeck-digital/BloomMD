@@ -1,37 +1,43 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  assertNoLeak,
   type CaseResult,
   classify,
   cleanError,
+  COLLECTIVE_MARKER,
+  collectiveBody,
+  collectiveTitle,
   commentBody,
+  containsIp,
   decide,
-  decideMassFailure,
+  decideCollective,
   formatDuration,
-  isMassFailure,
+  isPossibleSystemFailure,
   issueBody,
+  issueNumberFromUrl,
   issueTitle,
+  LeakError,
   leaks,
-  MASS_FAILURE_MARKER,
   marker,
   marksOf,
-  massFailureBody,
-  massFailureComment,
-  massFailureTitle,
   type ParsedReport,
   parseArgs,
   parseReport,
   planIssues,
+  planRun,
   publicFiles,
   type PwReport,
   ranCount,
   redact,
   redactedReport,
+  redactIps,
   redCases,
   secretsFromEnv,
   secretVariants,
+  type SingleOutcome,
   stableId,
   stripAnsi,
   summaryMarkdown,
@@ -39,12 +45,60 @@ import {
 } from "./e2e-regression-issues";
 
 // Real Playwright 1.62 JSON report, reduced to the fields the script reads (paths replaced), plus one hand-made
-// interrupted case. The second fixture is a hand-made mass failure: 12 red of 13 cases.
+// interrupted case. The second fixture is hand-made: 12 red of 13 cases (fewer than 20 ran, so no collective issue).
+// The third one is a single red case whose errors carry the host in upper and mixed case and IPv4/IPv6 addresses.
 const FIXTURE = path.join(import.meta.dir, "fixtures", "e2e-regression-report.json");
 const MASS_FIXTURE = path.join(import.meta.dir, "fixtures", "e2e-regression-mass-failure.json");
+const UPPER_FIXTURE = path.join(import.meta.dir, "fixtures", "e2e-regression-uppercase-host.json");
 const SCRIPT = path.join(import.meta.dir, "e2e-regression-issues.ts");
 const report = JSON.parse(readFileSync(FIXTURE, "utf8")) as PwReport;
 const massReport = JSON.parse(readFileSync(MASS_FIXTURE, "utf8")) as PwReport;
+const upperReport = JSON.parse(readFileSync(UPPER_FIXTURE, "utf8")) as PwReport;
+// No gh login and no repository: listing open issues fails, a dry-run carries on without them.
+const NO_GH = { PATH: process.env.PATH ?? "", HOME: "/nonexistent", GH_TOKEN: "", GH_CONFIG_DIR: "/nonexistent" };
+// Host, hostname, IPv4 and IPv6 of the test system in any letter case, an http URL, the runner path and ANSI codes.
+// (The run URL on github.com is https and public; the static text names `bloommd-test` without the host.)
+const HOST_PATTERN = /app\.bloommd-test|svc\.cluster\.local|http:\/\/|10\.42\.7\.19|fd00:10:42|\/home\/runner|\u001b/i;
+
+/** A Playwright report with `red` failing and `green` passing cases (one file, titles `Fall <n> @t<n>`). */
+function syntheticReport(red: number, green: number): PwReport {
+  const spec = (i: number, ok: boolean) => ({
+    title: `Fall ${i} @t${10000 + i}`,
+    file: "synthetisch.spec.ts",
+    line: i + 1,
+    tests: [
+      ok
+        ? { projectName: "chromium", status: "expected", results: [{ status: "passed", duration: 100 }] }
+        : { projectName: "chromium", status: "unexpected", results: [{ status: "failed", duration: 100, errors: [{ message: `Error: Fall ${i} rot at ${BASE_URL}/maps/${i}` }] }] },
+    ],
+  });
+  return {
+    suites: [{ title: "synthetisch.spec.ts", file: "synthetisch.spec.ts", specs: Array.from({ length: red + green }, (_, i) => spec(i + 1, i >= red)) }],
+    stats: { startTime: "2026-12-07T02:00:04.000Z", duration: 60_000 },
+  };
+}
+
+function writeReport(r: PwReport): string {
+  const file = path.join(mkdtempSync(path.join(tmpdir(), "e2e-report-")), "report.json");
+  writeFileSync(file, JSON.stringify(r));
+  return file;
+}
+
+function dryRun(reportFile: string, env: Record<string, string> = {}, runUrl = "https://github.com/moellenbeck-digital/BloomMD/actions/runs/42") {
+  const proc = Bun.spawnSync(["bun", SCRIPT, "issues", "--report", reportFile, "--run-url", runUrl, "--dry-run"], {
+    env: { ...NO_GH, PLAYWRIGHT_BASE_URL: BASE_URL, ...env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const out = proc.stdout.toString();
+  return {
+    code: proc.exitCode,
+    out,
+    err: proc.stderr.toString(),
+    created: (out.match(/^\[dry-run\] Neues Issue \(Label bug\): E2E-Regression: (?!Sammel-Issue)/gm) ?? []).length,
+    collective: (out.match(/^\[dry-run\] Neues Issue \(Label bug\): E2E-Regression: Sammel-Issue/gm) ?? []).length,
+  };
+}
 const BASE_URL = "http://app.bloommd-test.svc.cluster.local:3000";
 const secrets = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL });
 const ctx = { runUrl: "https://github.com/moellenbeck-digital/BloomMD/actions/runs/42", filePrefix: "apps/app/e2e/", secrets };
@@ -274,6 +328,28 @@ describe("cleaning", () => {
     expect(leaks("nothing here", env)).toEqual([]);
     expect(leaks("ENOTFOUND APP.BLOOMMD-TEST.svc.cluster.local", env)).toEqual(["PLAYWRIGHT_BASE_URL"]);
     expect(leaks("token ghs_abcdefabcdefabcdef", env)).toEqual(["GH_TOKEN"]);
+    expect(leaks("connect 10.1.2.3:3000", env)).toEqual(["IP-Adresse"]);
+    expect(leaks("connect [fd00::7]:3000", env)).toEqual(["IP-Adresse"]);
+  });
+
+  test("redact ignores letter case of value, origin, host and hostname", () => {
+    const out = redact("HTTP://APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL:3000/x Http://App.Bloommd-Test.Svc.Cluster.Local:3000 ENOTFOUND APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL", secrets);
+    expect(out).toBe("<PLAYWRIGHT_BASE_URL>/x <PLAYWRIGHT_BASE_URL> ENOTFOUND <PLAYWRIGHT_BASE_URL>");
+    const token = secretsFromEnv({ SOME_SECRET: "AbCdEf123456" });
+    expect(redact("x abcdef123456 ABCDEF123456 y", token)).toBe("x <SOME_SECRET> <SOME_SECRET> y");
+  });
+
+  test("redact replaces the IPs of the test system and any other IPv4 or IPv6 address", () => {
+    const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "10.42.7.19 fd00:10:42::7\n" });
+    expect(env.filter(([n]) => n === "E2E_TEST_SYSTEM_IPS").map(([, v]) => v)).toEqual(["10.42.7.19", "fd00:10:42::7"]);
+    const text = "ECONNREFUSED 10.42.7.19:3000 and [FD00:10:42::7]:3000; other 192.168.1.20, ::ffff:172.16.0.1, 2001:db8:0:0:0:0:0:1, fe80::1%eth0";
+    expect(redact(text, env)).toBe("ECONNREFUSED <E2E_TEST_SYSTEM_IPS>:3000 and [<E2E_TEST_SYSTEM_IPS>]:3000; other <ip>, <ip><ip>, <ip>, <ip>%eth0");
+    expect(redactIps("no ip: at 12:30:45, a.spec.ts:3:7, MAC aa:bb:cc:dd:ee:ff, std::vector, Playwright 1.62.1, version 1.2.3.4.5")).toBe(
+      "no ip: at 12:30:45, a.spec.ts:3:7, MAC aa:bb:cc:dd:ee:ff, std::vector, Playwright 1.62.1, version 1.2.3.4.5",
+    );
+    expect(containsIp("host 10.0.0.1")).toBe(true);
+    expect(containsIp("::1")).toBe(true);
+    expect(containsIp("12:30:45")).toBe(false);
   });
 
   test("cleanError chains all three", () => {
@@ -298,9 +374,11 @@ describe("redacted artifact", () => {
   test("the redacted report keeps only the known fields", () => {
     const red = redactedReport(parseReport(report), secrets);
     expect(red.counts).toEqual(parseReport(report).counts);
-    expect(red.massFailure).toBe(false);
+    expect(red.possibleSystemFailure).toBe(false);
     expect(Object.keys(red.cases[0] ?? {}).sort()).toEqual(["durationMs", "error", "file", "id", "line", "marks", "outcome", "project", "title"]);
-    expect(redactedReport(parseReport(massReport), secrets).massFailure).toBe(true);
+    // 12 red of 13: more than half, but fewer than 20 ran.
+    expect(redactedReport(parseReport(massReport), secrets).possibleSystemFailure).toBe(false);
+    expect(redactedReport(parseReport(syntheticReport(15, 10)), secrets).possibleSystemFailure).toBe(true);
   });
 
   test("a secret value in a field that is not redacted stops the write", () => {
@@ -321,7 +399,8 @@ describe("redacted artifact", () => {
     expect(readdirSync(out).sort()).toEqual(["report.redacted.json", "summary.md"]);
     const all = readdirSync(out).map((f) => readFileSync(path.join(out, f), "utf8")).join("\n") + proc.stdout.toString();
     expect(all).not.toMatch(/bloommd-test|svc\.cluster\.local|https?:\/\//);
-    expect(all).toContain("**Massenausfall:** 12 rot von 13");
+    expect(all).toContain("| rot | 12 (failed 12, timedOut 0, interrupted 0) |");
+    expect(all).not.toContain("Systemausfall");
   });
 
   test("CLI redact without report writes only the summary", () => {
@@ -332,64 +411,148 @@ describe("redacted artifact", () => {
   });
 });
 
-describe("mass failure", () => {
+describe("collective issue", () => {
   const mass = parseReport(massReport);
   const normal = parseReport(report);
 
-  test("more than 10 red, or more than half of the cases that ran", () => {
+  test("a possible system failure needs more than half red and at least 20 cases that ran", () => {
     expect(redCases(mass)).toHaveLength(12);
     expect(ranCount(mass)).toBe(13);
-    expect(isMassFailure(mass)).toBe(true);
-    // Fixture: 3 red of 6 that ran (skipped does not count) = exactly half → not a mass failure.
+    expect(isPossibleSystemFailure(mass)).toBe(false);
     expect(ranCount(normal)).toBe(6);
-    expect(isMassFailure(normal)).toBe(false);
-    const fake = (red: number, green: number): ParsedReport => ({
-      ...normal,
-      cases: [
-        ...Array.from({ length: red }, (_, i) => ({ ...normal.cases[0], id: `r${i}`, outcome: "failed" as const }) as CaseResult),
-        ...Array.from({ length: green }, (_, i) => ({ ...normal.cases[0], id: `g${i}`, outcome: "passed" as const }) as CaseResult),
-      ],
-    });
-    expect(isMassFailure(fake(10, 100))).toBe(false);
-    expect(isMassFailure(fake(11, 100))).toBe(true);
-    expect(isMassFailure(fake(4, 4))).toBe(false);
-    expect(isMassFailure(fake(5, 4))).toBe(true);
+    expect(isPossibleSystemFailure(normal)).toBe(false);
+    expect(isPossibleSystemFailure(parseReport(syntheticReport(10, 10)))).toBe(false);
+    expect(isPossibleSystemFailure(parseReport(syntheticReport(11, 9)))).toBe(true);
+    expect(isPossibleSystemFailure(parseReport(syntheticReport(10, 9)))).toBe(false);
+    expect(isPossibleSystemFailure(parseReport(syntheticReport(11, 328)))).toBe(false);
+  });
+
+  test("1 red of 1 → 1 single issue, no collective issue", () => {
+    const plan = planRun(parseReport(syntheticReport(1, 0)), []);
+    expect(plan.planned.map((p) => p.decision.action)).toEqual(["create"]);
+    expect(plan.collective).toBeNull();
+  });
+
+  test("11 red of 339 → 11 single issues, no collective issue", () => {
+    const plan = planRun(parseReport(syntheticReport(11, 328)), []);
+    expect(plan.planned.filter((p) => p.decision.action === "create")).toHaveLength(11);
+    expect(plan.skipped).toEqual([]);
+    expect(plan.collective).toBeNull();
+  });
+
+  test("25 red of 339 → 20 new single issues plus a collective issue with the other 5", () => {
+    const parsed = parseReport(syntheticReport(25, 314));
+    const plan = planRun(parsed, []);
+    expect(plan.planned.filter((p) => p.decision.action === "create")).toHaveLength(20);
+    expect(plan.skipped.map((c) => c.title)).toEqual(["Fall 21 @t10021", "Fall 22 @t10022", "Fall 23 @t10023", "Fall 24 @t10024", "Fall 25 @t10025"]);
+    expect(plan.collective).toEqual({ overflow: plan.skipped, systemFailure: false });
+  });
+
+  test("12 red of 13 (fewer than 20 ran) → 12 single issues, no collective issue", () => {
+    const plan = planRun(mass, []);
+    expect(plan.planned.filter((p) => p.decision.action === "create")).toHaveLength(12);
+    expect(plan.collective).toBeNull();
+  });
+
+  test("comments on open issues do not count: 25 red with 5 open → 20 new, 5 comments, no collective issue", () => {
+    const parsed = parseReport(syntheticReport(25, 314));
+    const open = redCases(parsed).slice(0, 5).map((c, i) => ({ number: 100 + i, title: issueTitle(c), body: marker(c) }));
+    const plan = planRun(parsed, open);
+    expect(plan.planned.filter((p) => p.decision.action === "comment")).toHaveLength(5);
+    expect(plan.planned.filter((p) => p.decision.action === "create")).toHaveLength(20);
+    expect(plan.collective).toBeNull();
+  });
+
+  test("a system failure gets single issues and the collective issue in addition", () => {
+    const parsed = parseReport(syntheticReport(15, 10));
+    const plan = planRun(parsed, []);
+    expect(plan.planned).toHaveLength(15);
+    expect(plan.collective).toEqual({ overflow: [], systemFailure: true });
   });
 
   test("title carries the Berlin date of the run", () => {
-    expect(massFailureTitle(mass)).toBe("E2E-Regression: Massenausfall 2026-12-07");
-    expect(massFailureTitle({ ...mass, startTime: "2026-12-06T23:30:00Z" })).toBe("E2E-Regression: Massenausfall 2026-12-07");
-    expect(massFailureTitle({ ...mass, startTime: undefined }, new Date("2026-03-01T12:00:00Z"))).toBe("E2E-Regression: Massenausfall 2026-03-01");
+    expect(collectiveTitle(mass)).toBe("E2E-Regression: Sammel-Issue 2026-12-07");
+    expect(collectiveTitle({ ...mass, startTime: "2026-12-06T23:30:00Z" })).toBe("E2E-Regression: Sammel-Issue 2026-12-07");
+    expect(collectiveTitle({ ...mass, startTime: undefined }, new Date("2026-03-01T12:00:00Z"))).toBe("E2E-Regression: Sammel-Issue 2026-03-01");
   });
 
-  test("body lists every red test, links the run and leaks no host", () => {
-    const body = massFailureBody(mass, ctx);
-    expect(body.startsWith(MASS_FAILURE_MARKER)).toBe(true);
-    expect(body).toContain("12 rote Fälle von 13 gelaufenen");
+  test("body names the reasons, links the single issues of the run (new and commented) and lists the rest", () => {
+    const parsed = parseReport(syntheticReport(25, 314));
+    const reds = redCases(parsed);
+    const open = [{ number: 77, title: issueTitle(reds[0] as CaseResult), body: "" }];
+    const plan = planRun(parsed, open);
+    const singles: SingleOutcome[] = plan.planned.map(({ c, decision }, i) => ({
+      c,
+      action: decision.action,
+      issue: decision.action === "comment" ? decision.issue : 500 + i,
+      ok: true,
+    }));
+    const body = collectiveBody(parsed, plan, singles, ctx, "create");
+    expect(body.startsWith(COLLECTIVE_MARKER)).toBe(true);
+    expect(body).toContain("25 rote Fälle von 339 gelaufenen");
+    expect(body).toContain("**Zu viele neue Issues:** 4 rote Fälle haben kein eigenes Issue");
+    expect(body).not.toContain("Systemausfall");
+    expect(body).toContain("**Einzel-Issues dieses Laufs (21):**");
+    expect(body).toContain("- #77 (kommentiert): `Fall 1 @t10001`");
+    expect(body).toContain("- #501 (neu): `Fall 2 @t10002`");
+    expect(body).toContain("**Rote Fälle ohne eigenes Issue (4):**");
+    expect(body).toContain("- `Fall 25 @t10025` — `apps/app/e2e/synthetisch.spec.ts:26` (failed)");
     expect(body).toContain(ctx.runUrl);
-    for (let i = 1; i <= 12; i++) expect(body).toContain(`\`Fall ${i} @t${9100 + i}\``);
-    expect(body).not.toContain("Fall vorher");
-    expect(body).not.toMatch(/bloommd-test\.svc|cluster\.local|:3000/);
-    expect(massFailureComment(mass, ctx)).toContain(MASS_FAILURE_MARKER);
+    expect(body).not.toContain("e2e-regression-id:");
+    expect(body).not.toMatch(HOST_PATTERN);
+    expect(collectiveBody(parsed, plan, singles, ctx, "comment")).toContain(COLLECTIVE_MARKER);
+  });
+
+  test("a failed new issue is listed among the cases without an issue", () => {
+    const parsed = parseReport(syntheticReport(15, 10));
+    const plan = planRun(parsed, []);
+    const singles: SingleOutcome[] = plan.planned.map(({ c }, i) => ({ c, action: "create", issue: i === 0 ? undefined : 600 + i, ok: i !== 0 }));
+    const body = collectiveBody(parsed, plan, singles, ctx, "create");
+    expect(body).toContain("**Möglicher Systemausfall:** 15 von 25");
+    expect(body).toContain("**Rote Fälle ohne eigenes Issue (1):**");
+    expect(body).toContain("- `Fall 1 @t10001`");
   });
 
   test("open collective issue → comment, else create", () => {
-    expect(decideMassFailure(mass, [{ number: 3, title: "E2E-Regression: Fall 1 @t9101", body: "" }])).toEqual({ action: "create", title: massFailureTitle(mass) });
-    expect(decideMassFailure(mass, [{ number: 7, title: "umbenannt", body: `x ${MASS_FAILURE_MARKER}` }])).toMatchObject({ action: "comment", issue: 7 });
-    expect(decideMassFailure(mass, [{ number: 8, title: "E2E-Regression: Massenausfall 2026-11-30", body: "" }])).toMatchObject({ action: "comment", issue: 8 });
+    expect(decideCollective(mass, [{ number: 3, title: "E2E-Regression: Fall 1 @t9101", body: "" }])).toEqual({ action: "create", title: collectiveTitle(mass) });
+    expect(decideCollective(mass, [{ number: 7, title: "umbenannt", body: `x ${COLLECTIVE_MARKER}` }])).toMatchObject({ action: "comment", issue: 7 });
+    expect(decideCollective(mass, [{ number: 8, title: "E2E-Regression: Sammel-Issue 2026-11-30", body: "" }])).toMatchObject({ action: "comment", issue: 8 });
   });
 
-  test("CLI dry-run of the mass failure fixture plans exactly one collective issue", () => {
-    const proc = Bun.spawnSync(["bun", SCRIPT, "issues", "--report", MASS_FIXTURE, "--run-url", ctx.runUrl, "--dry-run"], {
-      env: { PATH: process.env.PATH ?? "", HOME: "/nonexistent", GH_TOKEN: "", GH_CONFIG_DIR: "/nonexistent", PLAYWRIGHT_BASE_URL: BASE_URL },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const out = proc.stdout.toString();
-    expect(proc.exitCode).toBe(0);
-    expect(out.match(/^\[dry-run\] /gm)).toHaveLength(1);
-    expect(out).toContain("[dry-run] Neues Issue (Label bug): E2E-Regression: Massenausfall 2026-12-07");
-    expect(out).not.toMatch(/bloommd-test\.svc|cluster\.local|:3000/);
+  test("issue number from the URL gh prints", () => {
+    expect(issueNumberFromUrl("https://github.com/o/r/issues/812\n")).toBe(812);
+    expect(issueNumberFromUrl("nichts")).toBeUndefined();
+  });
+});
+
+describe("CLI dry-run of the issue rule", () => {
+  test("1 red of 1 → 1 single issue, no collective issue", () => {
+    const r = dryRun(writeReport(syntheticReport(1, 0)));
+    expect(r.code).toBe(0);
+    expect([r.created, r.collective]).toEqual([1, 0]);
+  });
+
+  test("11 red of 339 → 11 single issues, no collective issue", () => {
+    const r = dryRun(writeReport(syntheticReport(11, 328)));
+    expect(r.code).toBe(0);
+    expect([r.created, r.collective]).toEqual([11, 0]);
+  });
+
+  test("25 red → 20 new single issues and a collective issue listing the other 5", () => {
+    const r = dryRun(writeReport(syntheticReport(25, 314)));
+    expect(r.code).toBe(0);
+    expect([r.created, r.collective]).toEqual([20, 1]);
+    expect(r.out).toContain("::warning title=E2E-Regression::5 rote Fälle ohne eigenes Issue");
+    expect(r.out).toContain("**Rote Fälle ohne eigenes Issue (5):**");
+    expect(r.out).toContain("(Dry-run, noch ohne Nummer) (neu): `Fall 20 @t10020`");
+    expect(r.out).not.toMatch(HOST_PATTERN);
+  });
+
+  test("fixture with 12 red of 13 → 12 single issues, no collective issue", () => {
+    const r = dryRun(MASS_FIXTURE);
+    expect(r.code).toBe(0);
+    expect([r.created, r.collective]).toEqual([12, 0]);
+    expect(r.out).not.toMatch(HOST_PATTERN);
   });
 });
 
@@ -466,5 +629,66 @@ describe("CLI dry-run", () => {
     expect(out.match(/^\[dry-run\] Neues Issue \(Label bug\): E2E-Regression: /gm)).toHaveLength(3);
     expect(out).not.toContain("svc.cluster.local");
     expect(out).not.toContain("Wackelt");
+  });
+});
+
+describe("leak guard", () => {
+  test("assertNoLeak names the case and the secret, never the value", () => {
+    expect(() => assertNoLeak("e2e-1", "Titel", "sauber", secrets)).not.toThrow();
+    let message = "";
+    try {
+      assertNoLeak("e2e-1", "Titel", "ENOTFOUND APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL", secrets);
+    } catch (error) {
+      expect(error).toBeInstanceOf(LeakError);
+      message = (error as Error).message;
+    }
+    expect(message).toBe("e2e-1: Titel oder Text enthält noch PLAYWRIGHT_BASE_URL; nichts angelegt.");
+    expect(() => assertNoLeak("e2e-2", "Titel 10.0.0.9", "", secrets)).toThrow(/IP-Adresse/);
+  });
+
+  test("upper-case host fixture: summary, artifact and issue carry no host, hostname or IP in any case", () => {
+    const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "10.42.7.19 fd00:10:42::7" });
+    const parsed = parseReport(upperReport);
+    const c = redCases(parsed)[0] as CaseResult;
+    const body = issueBody(c, { ...ctx, secrets: env });
+    expect(body).toContain("<PLAYWRIGHT_BASE_URL>/maps/1");
+    expect(body).toContain("ECONNREFUSED <E2E_TEST_SYSTEM_IPS>:3000");
+    expect(body).toContain("at 12:30:45 in beispiel.spec.ts:3:7");
+    expect(body).not.toMatch(HOST_PATTERN);
+    expect(leaks(body, env)).toEqual([]);
+    const files = publicFiles(parsed, env);
+    expect(Object.values(files).join("\n")).not.toMatch(HOST_PATTERN);
+    // Without the IP list the pattern still catches them.
+    expect(Object.values(publicFiles(parsed, secrets)).join("\n")).not.toMatch(HOST_PATTERN);
+  });
+
+  test("CLI dry-run of the upper-case host fixture: 1 single issue, no host in the output", () => {
+    const r = dryRun(UPPER_FIXTURE);
+    expect(r.code).toBe(0);
+    expect([r.created, r.collective]).toEqual([1, 0]);
+    expect(r.out + r.err).not.toMatch(HOST_PATTERN);
+    expect(r.out).toContain("<ip>:3000");
+  });
+
+  test("CLI redact of the upper-case host fixture writes no host, hostname or IP in any case", () => {
+    const out = mkdtempSync(path.join(tmpdir(), "e2e-redact-"));
+    const proc = Bun.spawnSync(["bun", SCRIPT, "redact", "--report", UPPER_FIXTURE, "--out-dir", out], {
+      env: { PATH: process.env.PATH ?? "", PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "10.42.7.19" },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(proc.exitCode).toBe(0);
+    const all = readdirSync(out).map((f) => readFileSync(path.join(out, f), "utf8")).join("\n") + proc.stdout.toString();
+    expect(all).not.toMatch(HOST_PATTERN);
+    expect(all).toContain("<PLAYWRIGHT_BASE_URL>");
+  });
+
+  test("CLI: a leak in a text that is not redacted (here the run URL) files and prints nothing, exit 3", () => {
+    const r = dryRun(UPPER_FIXTURE, {}, "HTTP://APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL:3000/run/1");
+    expect(r.code).toBe(3);
+    expect(r.out).not.toContain("[dry-run]");
+    expect(r.err).toContain("::error title=E2E-Regression::Leck-Sperre: ");
+    expect(r.err).toContain("PLAYWRIGHT_BASE_URL; nichts angelegt.");
+    expect(r.out + r.err).not.toMatch(HOST_PATTERN);
   });
 });

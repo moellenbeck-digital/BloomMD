@@ -3,14 +3,15 @@ name: E2E regression (test system)
 # Full Playwright regression: every case marked @t<nr> against the running test system bloommd-test (#687),
 # on a GitHub-hosted runner (the dev-team pod runs out of memory). It starts no server: the suite uses
 # apps/app/playwright.testsystem.config.ts and the URL in the secret BLOOMMD_TEST_BASE_URL.
-# Red cases become `bug` issues (one per case, a comment when an open issue already has it; on a mass failure one
-# collective issue): scripts/qa/e2e-regression-issues.ts. An unreachable test system is an infrastructure error: the job
+# Red cases become `bug` issues (always one per case up to 20 new ones, a comment when an open issue already has it; in
+# addition a collective issue when more than 20 would be needed or more than half of at least 20 cases are red):
+# scripts/qa/e2e-regression-issues.ts. An unreachable test system is an infrastructure error: the job
 # is red, but no issues are filed. See apps/app/e2e/README.md, "Nächtliche Regression gegen das Testsystem".
 #
 # This repository is public: job logs, step summaries, artifacts and issues can be read by anyone. The URL of the test
-# system is a secret (the system runs with an auth bypass). So the job masks the host of every URL secret in the log,
-# uploads only the redacted copy that the script writes (no HTML report, no traces, no screenshots), and the summary
-# and issues pass through the same redaction.
+# system is a secret (the system runs with an auth bypass). So the job masks host and IP addresses of every URL secret
+# in the log, uploads only the redacted copy that the script writes (no HTML report, no traces, no screenshots), and the
+# summary and issues pass through the same redaction. The secret URL is set only in the steps that need it.
 
 on:
   workflow_dispatch:
@@ -74,7 +75,6 @@ jobs:
       contents: read
       issues: write
     env:
-      PLAYWRIGHT_BASE_URL: ${{ secrets.BLOOMMD_TEST_BASE_URL }}
       # Raw output (results/ with screenshots and traces, report.json): stays on the runner, never uploaded.
       PLAYWRIGHT_ARTIFACTS_DIR: ${{ github.workspace }}/e2e-regression
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/e2e-regression/report.json
@@ -82,14 +82,18 @@ jobs:
       E2E_PUBLIC_DIR: ${{ github.workspace }}/e2e-regression-public
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # Infrastructure, not a test result: without the secret or a reachable system nothing runs and no issue is filed.
       # curl's own messages stay hidden: they would name the host, which is part of the secret.
-      # GitHub masks only the exact secret values in the log; error texts often name just the host or hostname. So
-      # this step also masks origin, host and hostname of every URL secret for all later steps of the job.
+      # GitHub masks only the exact secret values in the log; error texts often name just the host, the hostname or an
+      # IP address. So this step also masks origin, host and hostname of every URL secret (as written, in lower and in
+      # upper case) and the IP addresses they resolve to, for all later steps of the job.
       - name: Check the test system (secret and reachability)
         id: preflight
         env:
+          PLAYWRIGHT_BASE_URL: ${{ secrets.BLOOMMD_TEST_BASE_URL }}
           MASK_MARKETING_URL: ${{ secrets.PLAYWRIGHT_MARKETING_URL }}
           MASK_T274_DATABASE_URL: ${{ secrets.PLAYWRIGHT_T274_DATABASE_URL }}
           MASK_T274_MAIL_BASE: ${{ secrets.PLAYWRIGHT_T274_MAIL_BASE }}
@@ -104,12 +108,20 @@ jobs:
             hostport="${hostport##*@}"
             hostname="${hostport%:*}"
             for part in "$scheme://$hostport" "$scheme://$hostname" "$hostport" "$hostname"; do
-              if [[ ${#part} -ge 6 ]]; then echo "::add-mask::$part"; fi
+              if [[ ${#part} -ge 6 ]]; then
+                echo "::add-mask::$part"
+                echo "::add-mask::${part,,}"
+                echo "::add-mask::${part^^}"
+              fi
             done
           }
           for value in "$PLAYWRIGHT_BASE_URL" "$MASK_MARKETING_URL" "$MASK_T274_DATABASE_URL" "$MASK_T274_MAIL_BASE"; do
             mask_url_parts "$(printf '%s' "$value" | tr -d '[:space:]')"
           done
+          # IP addresses: masked here, never written to $GITHUB_ENV (later steps resolve again and pass them on inline).
+          while read -r ip; do
+            if [[ -n "$ip" ]]; then echo "::add-mask::$ip"; fi
+          done < <(bash scripts/qa/e2e-regression-ips.sh "$PLAYWRIGHT_BASE_URL" "$MASK_MARKETING_URL" "$MASK_T274_DATABASE_URL" "$MASK_T274_MAIL_BASE")
           fail() {
             echo "::error title=E2E regression: test system::$1"
             {
@@ -181,12 +193,14 @@ jobs:
       # themselves with a reason (e.g. @t274 without Resend key and database URL).
       # --retries=1 (the config has 0): a case that passes on its retry counts as flaky and files no issue.
       # --reporter replaces the reporters of the config, so no HTML report is written.
+      # --grep "@t[0-9]": titles with a ticket mark @t<nr> (339 cases), not every "@t…" word.
       - name: Run all @t cases against the test system
         id: e2e
         working-directory: apps/app
-        # Below the job limit, so report, summary and issues still run when the suite hangs.
-        timeout-minutes: 150
+        # Well below the job limit (180), so report, summary and issues still run when the suite hangs.
+        timeout-minutes: 140
         env:
+          PLAYWRIGHT_BASE_URL: ${{ secrets.BLOOMMD_TEST_BASE_URL }}
           OPT_PLAYWRIGHT_MARKETING_URL: ${{ secrets.PLAYWRIGHT_MARKETING_URL }}
           OPT_PLAYWRIGHT_RESEND_API_KEY: ${{ secrets.PLAYWRIGHT_RESEND_API_KEY }}
           OPT_PLAYWRIGHT_T274_DATABASE_URL: ${{ secrets.PLAYWRIGHT_T274_DATABASE_URL }}
@@ -199,19 +213,25 @@ jobs:
             if [[ -n "${!opt}" ]]; then export "$name=${!opt}"; echo "$name: set"; else echo "$name: not set"; fi
             unset "$opt"
           done
-          bun run test:e2e:testsystem --grep @t --retries=1 --reporter=list,json
+          bun run test:e2e:testsystem --grep "@t[0-9]" --retries=1 --reporter=list,json
 
-      # The optional secrets are set here only so the script can redact them; it passes them to nothing.
-      # The script refuses to write a file in which a secret value, host or hostname is still found.
+      # The secrets are set here only so the script can redact them; it passes them to nothing. The IP addresses of
+      # their hosts are resolved again in the step and passed inline (masked in the log since the preflight).
+      # The script refuses to write a file in which a secret value, host, hostname or IP address is still found.
       - name: Write the redacted report and the summary
         if: always() && steps.preflight.outcome == 'success'
         env:
+          PLAYWRIGHT_BASE_URL: ${{ secrets.BLOOMMD_TEST_BASE_URL }}
           PLAYWRIGHT_MARKETING_URL: ${{ secrets.PLAYWRIGHT_MARKETING_URL }}
           PLAYWRIGHT_RESEND_API_KEY: ${{ secrets.PLAYWRIGHT_RESEND_API_KEY }}
           PLAYWRIGHT_T274_DATABASE_URL: ${{ secrets.PLAYWRIGHT_T274_DATABASE_URL }}
           PLAYWRIGHT_T274_RESEND_FROM_EMAIL: ${{ secrets.PLAYWRIGHT_T274_RESEND_FROM_EMAIL }}
           PLAYWRIGHT_T274_MAIL_BASE: ${{ secrets.PLAYWRIGHT_T274_MAIL_BASE }}
-        run: bun scripts/qa/e2e-regression-issues.ts redact --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --out-dir "$E2E_PUBLIC_DIR" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -euo pipefail
+          E2E_TEST_SYSTEM_IPS="$(bash scripts/qa/e2e-regression-ips.sh "$PLAYWRIGHT_BASE_URL" "$PLAYWRIGHT_MARKETING_URL" "$PLAYWRIGHT_T274_DATABASE_URL" "$PLAYWRIGHT_T274_MAIL_BASE" | tr '\n' ' ')"
+          export E2E_TEST_SYSTEM_IPS
+          bun scripts/qa/e2e-regression-issues.ts redact --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --out-dir "$E2E_PUBLIC_DIR" >> "$GITHUB_STEP_SUMMARY"
 
       # Only the redacted copy: the HTML report, traces and screenshots of the raw output would show the test system.
       - name: Upload the redacted report
@@ -223,12 +243,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      # Only runs on main file issues; any other ref prints what it would do (--dry-run).
+      # Only runs on main file issues; any other ref prints what it would do (--dry-run). Exit 3: the leak check found a
+      # secret, host or IP address in a title or body; then nothing was filed.
       - name: File bug issues for red cases
         if: always() && steps.e2e.outcome == 'failure' && hashFiles('e2e-regression/report.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}
           # For redaction only (see the redacted report above).
+          PLAYWRIGHT_BASE_URL: ${{ secrets.BLOOMMD_TEST_BASE_URL }}
           PLAYWRIGHT_MARKETING_URL: ${{ secrets.PLAYWRIGHT_MARKETING_URL }}
           PLAYWRIGHT_RESEND_API_KEY: ${{ secrets.PLAYWRIGHT_RESEND_API_KEY }}
           PLAYWRIGHT_T274_DATABASE_URL: ${{ secrets.PLAYWRIGHT_T274_DATABASE_URL }}
@@ -239,4 +261,6 @@ jobs:
           set -euo pipefail
           mode=()
           if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then mode=(--dry-run); fi
-          bun scripts/qa/e2e-regression-issues.ts issues --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --run-url "$RUN_URL" --repo "$GITHUB_REPOSITORY" "${mode[@]}"
+          E2E_TEST_SYSTEM_IPS="$(bash scripts/qa/e2e-regression-ips.sh "$PLAYWRIGHT_BASE_URL" "$PLAYWRIGHT_MARKETING_URL" "$PLAYWRIGHT_T274_DATABASE_URL" "$PLAYWRIGHT_T274_MAIL_BASE" | tr '\n' ' ')"
+          export E2E_TEST_SYSTEM_IPS
+          bun scripts/qa/e2e-regression-issues.ts issues --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --run-url "$RUN_URL" --repo "$GITHUB_REPOSITORY" --max-issues 20 "${mode[@]}"

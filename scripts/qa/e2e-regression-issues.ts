@@ -5,11 +5,16 @@
  * Reads the Playwright JSON report of the run and
  * - `summary`: prints a Markdown summary (passed / red / flaky / skipped, run time) for `$GITHUB_STEP_SUMMARY`;
  * - `redact`: writes the only files the workflow uploads as artifact: `report.redacted.json` (cases with cleaned
- *   error excerpts) and `summary.md`. It refuses to write when a secret value, host or hostname is still in them;
- * - `issues`: files one `bug` issue per red case (failed, timedOut, interrupted; flaky is ignored). An open issue
- *   with the same marker (HTML comment with the test id) or the same title gets a comment instead of a new issue.
- *   On a mass failure (more than 10 red cases, or more than half of the cases that ran) it files one collective
- *   issue instead, or comments on the open one. `--max-issues` limits new issues only; comments do not count.
+ *   error excerpts) and `summary.md`. It refuses to write when a secret value, host, hostname or IP address is still
+ *   in them;
+ * - `issues`: files one `bug` issue per red case (failed, timedOut, interrupted; flaky is ignored), always, up to
+ *   `--max-issues` (20) new issues. An open issue with the same marker (HTML comment with the test id) or the same
+ *   title gets a comment instead; comments do not count against the limit. In addition, not instead, it files one
+ *   collective issue (or comments on the open one) when (a) more new issues would be needed than the limit allows:
+ *   it lists the red cases without an issue of their own; or (b) more than half of the cases that ran are red and at
+ *   least 20 ran: a hint at a failure of the test system. The collective issue links the single issues of the run.
+ *   Before every `gh issue create/comment` and before the dry-run output it checks title and body for secret values,
+ *   hosts and IP addresses; on a hit it files nothing and ends with exit code 3, without printing the value.
  *   `--dry-run` only prints what it would do; it still reads the open issues (read-only) when `gh` can.
  *
  * Usage:
@@ -19,7 +24,9 @@
  *     [--dry-run] [--max-issues 20] [--file-prefix apps/app/e2e/]
  *
  * Everything this script prints or writes has ANSI codes removed and the values of secret-like environment variables
- * (base URL, tokens, keys, database URLs; for URLs also origin, host and hostname) replaced by `<NAME>`. The repository
+ * (base URL, tokens, keys, database URLs; for URLs also origin, host and hostname; in any letter case) replaced by
+ * `<NAME>`. IP addresses become `<ip>`: those of the test system come from `E2E_TEST_SYSTEM_IPS` (resolved by the
+ * workflow, `scripts/qa/e2e-regression-ips.sh`), every other IPv4 or IPv6 address by pattern. The repository
  * is public: issues, job logs, step summaries and artifacts can all be read by anyone. The raw Playwright output (HTML
  * report, traces, screenshots) is never uploaded.
  */
@@ -234,12 +241,42 @@ const SECRET_ENV_NAMES = [
   "PLAYWRIGHT_MAIL_OUTBOX",
 ];
 const SECRET_ENV_PATTERN = /(TOKEN|SECRET|PASSWORD|API_KEY|DATABASE_URL)$/;
+/** IP addresses of the test system, separated by blanks, commas or new lines (set by the workflow, never printed). */
+export const IPS_ENV = "E2E_TEST_SYSTEM_IPS";
 
-/** Name → value of the environment variables whose values must not appear in an issue. */
+/** Name → value of the environment variables whose values must not appear in an issue; one entry per IP address. */
 export function secretsFromEnv(env: Record<string, string | undefined>): Array<[string, string]> {
-  return Object.entries(env)
+  const named = Object.entries(env)
     .filter(([name, value]) => value && value.trim().length >= 6 && (SECRET_ENV_NAMES.includes(name) || SECRET_ENV_PATTERN.test(name)))
-    .map(([name, value]) => [name, (value as string).trim()]);
+    .map(([name, value]): [string, string] => [name, (value as string).trim()]);
+  const ips = (env[IPS_ENV] ?? "")
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map((ip): [string, string] => [IPS_ENV, ip]);
+  return [...named, ...ips];
+}
+
+// IPv4: four groups of 1–3 digits, not part of a longer dotted number.
+const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)/g;
+// IPv6 candidates: hex groups with at least two colons. Only those with `::` or all eight groups are addresses, so
+// times (12:30:45), line:column pairs and MAC addresses stay as they are.
+const IPV6_CANDIDATE = /(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])/g;
+
+function isIpv6(candidate: string): boolean {
+  return /[0-9A-Fa-f]/.test(candidate) && (candidate.includes("::") || candidate.split(":").length === 8);
+}
+
+/** Replaces every IPv4 and IPv6 address by `<ip>`. IPv4 first, so an embedded one (::ffff:10.0.0.1) goes as a whole. */
+export function redactIps(text: string): string {
+  return text.replace(IPV4, "<ip>").replace(IPV6_CANDIDATE, (m) => (isIpv6(m) ? "<ip>" : m));
+}
+
+export function containsIp(text: string): boolean {
+  return redactIps(text) !== text;
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -268,8 +305,9 @@ export function redact(text: string, secrets: Array<[string, string]>): string {
   for (const [name, value] of secrets) for (const variant of secretVariants(value)) pairs.push([variant, `<${name}>`]);
   pairs.sort((a, b) => b[0].length - a[0].length);
   let out = text;
-  for (const [value, placeholder] of pairs) out = out.split(value).join(placeholder);
-  return (
+  // Regardless of letter case: hosts are case-insensitive, and error texts may carry them in any case.
+  for (const [value, placeholder] of pairs) out = out.replace(new RegExp(escapeRegExp(value), "gi"), () => placeholder);
+  return redactIps(
     out
       // Checkout path of the runner (stack traces): keep the repository-relative path only.
       .replace(/\/home\/runner\/work\/[^/\s]+\/[^/\s]+\//g, "")
@@ -278,7 +316,7 @@ export function redact(text: string, secrets: Array<[string, string]>): string {
       .replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@:]+:[^\s/@]+@/gi, "$1<credentials>@")
       // Resend API keys and GitHub tokens, should they be printed by a test.
       .replace(/\bre_[A-Za-z0-9_]{16,}\b/g, "<resend-key>")
-      .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "<github-token>")
+      .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "<github-token>"),
   );
 }
 
@@ -286,10 +324,18 @@ export function cleanError(raw: string, secrets: Array<[string, string]>, maxCha
   return truncate(redact(stripAnsi(raw), secrets).trim(), maxChars);
 }
 
-/** Names of the secrets of which a value, origin, host or hostname still appears in `text` (case-insensitive). */
+/** Name of the finding when `text` still contains an IP address that no secret names. */
+export const IP_LEAK = "IP-Adresse";
+
+/**
+ * Names of the secrets of which a value, origin, host or hostname still appears in `text` (case-insensitive), plus
+ * `IP-Adresse` for any IPv4 or IPv6 address. Never the values themselves: the result may be printed.
+ */
 export function leaks(text: string, secrets: Array<[string, string]>): string[] {
   const lower = text.toLowerCase();
-  return [...new Set(secrets.filter(([, value]) => secretVariants(value).some((v) => lower.includes(v.toLowerCase()))).map(([name]) => name))];
+  const found = secrets.filter(([, value]) => secretVariants(value).some((v) => lower.includes(v.toLowerCase()))).map(([name]) => name);
+  if (containsIp(text)) found.push(IP_LEAK);
+  return [...new Set(found)];
 }
 
 // --- Issue text and decisions ----------------------------------------------------------------------------------------
@@ -320,6 +366,8 @@ export interface IssueContext {
   runUrl: string;
   filePrefix: string;
   secrets: Array<[string, string]>;
+  /** `--max-issues` of the run (default 20); only named in the collective issue. */
+  maxIssues?: number;
 }
 
 function location(c: CaseResult, filePrefix: string): string {
@@ -335,7 +383,7 @@ export function issueBody(c: CaseResult, ctx: IssueContext): string {
     "",
     `- **Test:** \`${redact(c.title, ctx.secrets)}\``,
     `- **Marke:** ${c.marks.join(" ") || "(keine @t-Marke)"}`,
-    `- **Datei:** \`${location(c, ctx.filePrefix)}\``,
+    `- **Datei:** \`${redact(location(c, ctx.filePrefix), ctx.secrets)}\``,
     `- **Projekt:** ${c.project || "(ohne)"}`,
     `- **Status:** ${c.outcome} (Laufzeit ${seconds(c.durationMs)})`,
     `- **Lauf:** ${ctx.runUrl}`,
@@ -358,7 +406,7 @@ export function commentBody(c: CaseResult, ctx: IssueContext): string {
     `Wieder rot im E2E-Regressionslauf: ${ctx.runUrl}`,
     "",
     `- **Status:** ${c.outcome} (Laufzeit ${seconds(c.durationMs)})`,
-    `- **Datei:** \`${location(c, ctx.filePrefix)}\``,
+    `- **Datei:** \`${redact(location(c, ctx.filePrefix), ctx.secrets)}\``,
     "",
     `${f}text`,
     excerpt,
@@ -374,24 +422,52 @@ export interface OpenIssue {
 
 export type Decision = { action: "create"; title: string } | { action: "comment"; issue: number; title: string };
 
-// --- Mass failure ----------------------------------------------------------------------------------------------------
+// --- Collective issue ------------------------------------------------------------------------------------------------
 
-/** More red cases than this → one collective issue instead of one issue per case. */
-export const MASS_FAILURE_MIN_RED = 10;
-export const MASS_FAILURE_MARKER = "<!-- e2e-regression-mass-failure -->";
-export const MASS_FAILURE_TITLE_PREFIX = `${TITLE_PREFIX}Massenausfall`;
-/** Upper bound for the list of test names, so the body stays below GitHub's limit of 65 536 characters. */
-const MASS_FAILURE_MAX_LISTED = 200;
+/** Default and workflow value of `--max-issues`: at most this many new single issues per run. */
+export const MAX_NEW_ISSUES = 20;
+/** A possible failure of the test system needs at least this many cases that ran (and more than half of them red). */
+export const SYSTEM_FAILURE_MIN_RAN = 20;
+export const COLLECTIVE_MARKER = "<!-- e2e-regression-collective -->";
+export const COLLECTIVE_TITLE_PREFIX = `${TITLE_PREFIX}Sammel-Issue`;
+/** Upper bound for each list of test names, so the body stays below GitHub's limit of 65 536 characters. */
+const COLLECTIVE_MAX_LISTED = 200;
 
 /** Cases that ran (not skipped), one per stable id. */
 export function ranCount(parsed: ParsedReport): number {
   return new Set(parsed.cases.filter((c) => c.outcome !== "skipped").map((c) => c.id)).size;
 }
 
-/** The test system broke away during the run: more than 10 red cases, or more than half of the cases that ran. */
-export function isMassFailure(parsed: ParsedReport): boolean {
-  const red = redCases(parsed).length;
-  return red > MASS_FAILURE_MIN_RED || red * 2 > ranCount(parsed);
+/** More than half of the cases that ran are red, and at least 20 ran: the test system may have broken away. */
+export function isPossibleSystemFailure(parsed: ParsedReport): boolean {
+  const ran = ranCount(parsed);
+  return ran >= SYSTEM_FAILURE_MIN_RAN && redCases(parsed).length * 2 > ran;
+}
+
+/** Why the run gets a collective issue in addition to the single issues. */
+export interface CollectiveReason {
+  /** More new issues needed than `--max-issues` allows; the cases without an issue of their own. */
+  overflow: CaseResult[];
+  /** More than half of at least 20 cases that ran are red. */
+  systemFailure: boolean;
+}
+
+export interface RunPlan {
+  reds: CaseResult[];
+  planned: Array<{ c: CaseResult; decision: Decision }>;
+  /** Red cases without a single issue of their own (over the limit). */
+  skipped: CaseResult[];
+  /** Set when a collective issue is due, in addition to the single issues. */
+  collective: CollectiveReason | null;
+}
+
+/** Single issues for every red case up to the limit; a collective issue in addition when (a) or (b) holds. */
+export function planRun(parsed: ParsedReport, open: OpenIssue[], limit = MAX_NEW_ISSUES): RunPlan {
+  const reds = redCases(parsed);
+  const { planned, skipped } = planIssues(reds, open, limit);
+  const systemFailure = isPossibleSystemFailure(parsed);
+  const collective = skipped.length > 0 || systemFailure ? { overflow: skipped, systemFailure } : null;
+  return { reds, planned, skipped, collective };
 }
 
 /** Date of the run in Berlin time (YYYY-MM-DD); `now` when the report has no start time. */
@@ -401,16 +477,42 @@ export function runDate(parsed: ParsedReport, now = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
 
-export function massFailureTitle(parsed: ParsedReport, now?: Date): string {
-  return `${MASS_FAILURE_TITLE_PREFIX} ${runDate(parsed, now)}`;
+export function collectiveTitle(parsed: ParsedReport, now?: Date): string {
+  return `${COLLECTIVE_TITLE_PREFIX} ${runDate(parsed, now)}`;
 }
 
-function massFailureList(reds: CaseResult[], ctx: IssueContext): string[] {
-  const lines = reds
-    .slice(0, MASS_FAILURE_MAX_LISTED)
-    .map((c) => `- \`${redact(c.title, ctx.secrets).replace(/`/g, "'")}\` — \`${location(c, ctx.filePrefix)}\` (${c.outcome})`);
-  if (reds.length > MASS_FAILURE_MAX_LISTED) lines.push(`- … und ${reds.length - MASS_FAILURE_MAX_LISTED} weitere (siehe Lauf)`);
-  return lines;
+/** What happened to one red case in this run, for the links of the collective issue. */
+export interface SingleOutcome {
+  c: CaseResult;
+  action: "create" | "comment";
+  /** Issue number; missing for a dry-run or when `gh` gave no number back. */
+  issue?: number;
+  ok: boolean;
+}
+
+function code(text: string, ctx: IssueContext): string {
+  return `\`${redact(text, ctx.secrets).replace(/`/g, "'")}\``;
+}
+
+function capped(lines: string[]): string[] {
+  if (lines.length <= COLLECTIVE_MAX_LISTED) return lines;
+  return [...lines.slice(0, COLLECTIVE_MAX_LISTED), `- … und ${lines.length - COLLECTIVE_MAX_LISTED} weitere (siehe Lauf)`];
+}
+
+function singleLines(singles: SingleOutcome[], dryRun: boolean, ctx: IssueContext): string[] {
+  return capped(
+    singles
+      .filter((s) => s.ok)
+      .map((s) => {
+        const what = s.action === "create" ? "neu" : "kommentiert";
+        const ref = s.issue ? `#${s.issue}` : dryRun ? "(Dry-run, noch ohne Nummer)" : "(Nummer unbekannt)";
+        return `- ${ref} (${what}): ${code(s.c.title, ctx)}`;
+      }),
+  );
+}
+
+function withoutIssueLines(cases: CaseResult[], ctx: IssueContext): string[] {
+  return capped(cases.map((c) => `- ${code(c.title, ctx)} — \`${redact(location(c, ctx.filePrefix), ctx.secrets)}\` (${c.outcome})`));
 }
 
 function firstExcerpt(reds: CaseResult[], ctx: IssueContext, maxChars: number): string[] {
@@ -418,43 +520,65 @@ function firstExcerpt(reds: CaseResult[], ctx: IssueContext, maxChars: number): 
   if (!first) return [];
   const excerpt = cleanError(first.error, ctx.secrets, maxChars);
   const f = fence(excerpt);
-  return ["", `**Erster Fehler** (\`${redact(first.title, ctx.secrets).replace(/`/g, "'")}\`, gekürzt):`, "", `${f}text`, excerpt, f];
+  return ["", `**Erster Fehler** (${code(first.title, ctx)}, gekürzt):`, "", `${f}text`, excerpt, f];
 }
 
-export function massFailureBody(parsed: ParsedReport, ctx: IssueContext): string {
-  const reds = redCases(parsed);
+/**
+ * Body of the collective issue (`create`) or of the comment on the open one (`comment`): why it exists, the single
+ * issues of this run (new and commented) and the red cases without an issue of their own.
+ */
+export function collectiveBody(
+  parsed: ParsedReport,
+  plan: RunPlan,
+  singles: SingleOutcome[],
+  ctx: IssueContext,
+  kind: "create" | "comment",
+  dryRun = false,
+): string {
+  const reason = plan.collective ?? { overflow: [], systemFailure: false };
+  const ran = ranCount(parsed);
+  // Cases whose new issue failed to be filed have no issue of their own either.
+  const failed = singles.filter((s) => !s.ok).map((s) => s.c);
+  const without = [...reason.overflow, ...failed];
+  const linked = singleLines(singles, dryRun, ctx);
+  const why: string[] = [];
+  if (reason.systemFailure) {
+    why.push(`- **Möglicher Systemausfall:** ${plan.reds.length} von ${ran} gelaufenen Fällen sind rot (mehr als die Hälfte, mindestens ${SYSTEM_FAILURE_MIN_RAN} gelaufen). Das deutet auf einen Ausfall des Testsystems während des Laufs hin.`);
+  }
+  if (reason.overflow.length > 0) {
+    why.push(`- **Zu viele neue Issues:** ${reason.overflow.length} rote Fälle haben kein eigenes Issue, weil ein Lauf höchstens ${ctx.maxIssues ?? MAX_NEW_ISSUES} neue Issues anlegt.`);
+  }
+  const intro =
+    kind === "create"
+      ? `Der nächtliche E2E-Regressionslauf gegen das Testsystem \`bloommd-test\` hat ${plan.reds.length} rote Fälle von ${ran} gelaufenen. Jeder rote Fall hat sein eigenes Issue, bis zur Grenze von ${ctx.maxIssues ?? MAX_NEW_ISSUES} neuen Issues. Dieses Sammel-Issue kommt dazu:`
+      : `Wieder ein Sammel-Fall im E2E-Regressionslauf (${plan.reds.length} rot von ${ran} gelaufenen):`;
   return [
-    MASS_FAILURE_MARKER,
-    `Der nächtliche E2E-Regressionslauf gegen das Testsystem \`bloommd-test\` hat ${reds.length} rote Fälle von ${ranCount(parsed)} gelaufenen.`,
-    "Das deutet auf einen Ausfall des Testsystems während des Laufs, nicht auf einzelne Fehler. Deshalb gibt es dieses eine Sammel-Issue statt eines Issues je Fall.",
+    COLLECTIVE_MARKER,
+    intro,
+    "",
+    ...why,
     "",
     `- **Lauf:** ${ctx.runUrl}`,
     `- **Laufzeit:** ${formatDuration(parsed.durationMs)}`,
     "",
-    "**Rote Fälle:**",
+    `**Einzel-Issues dieses Laufs (${singles.filter((s) => s.ok).length}):**`,
     "",
-    ...massFailureList(reds, ctx),
-    ...firstExcerpt(reds, ctx, 800),
+    ...(linked.length > 0 ? linked : ["- (keine)"]),
     "",
-    "Angelegt von `.github/workflows/e2e-regression.yml` (#687). Ist dieses Issue offen und der nächste Lauf wieder ein Massenausfall, kommt er als Kommentar hierher.",
-  ].join("\n");
-}
-
-export function massFailureComment(parsed: ParsedReport, ctx: IssueContext): string {
-  const reds = redCases(parsed);
-  return [
-    MASS_FAILURE_MARKER,
-    `Wieder Massenausfall im E2E-Regressionslauf (${reds.length} rot von ${ranCount(parsed)} gelaufenen): ${ctx.runUrl}`,
+    `**Rote Fälle ohne eigenes Issue (${without.length}):**`,
     "",
-    ...massFailureList(reds, ctx),
-    ...firstExcerpt(reds, ctx, 500),
+    ...(without.length > 0 ? withoutIssueLines(without, ctx) : ["- (keine)"]),
+    ...firstExcerpt(plan.reds, ctx, kind === "create" ? 800 : 500),
+    ...(kind === "create"
+      ? ["", "Angelegt von `.github/workflows/e2e-regression.yml` (#687). Ist dieses Issue offen und braucht ein späterer Lauf wieder ein Sammel-Issue, kommt er als Kommentar hierher."]
+      : []),
   ].join("\n");
 }
 
 /** Open collective issue (marker, else title prefix) → comment; otherwise a new one. */
-export function decideMassFailure(parsed: ParsedReport, open: OpenIssue[], now?: Date): Decision {
-  const title = massFailureTitle(parsed, now);
-  const match = open.find((i) => i.body?.includes(MASS_FAILURE_MARKER)) ?? open.find((i) => i.title.trim().startsWith(MASS_FAILURE_TITLE_PREFIX));
+export function decideCollective(parsed: ParsedReport, open: OpenIssue[], now?: Date): Decision {
+  const title = collectiveTitle(parsed, now);
+  const match = open.find((i) => i.body?.includes(COLLECTIVE_MARKER)) ?? open.find((i) => i.title.trim().startsWith(COLLECTIVE_TITLE_PREFIX));
   return match ? { action: "comment", issue: match.number, title } : { action: "create", title };
 }
 
@@ -517,8 +641,14 @@ export function summaryMarkdown(
   ];
   const reds = redCases(parsed);
   if (reds.length > 0) {
-    if (isMassFailure(parsed)) {
-      lines.push("", `**Massenausfall:** ${reds.length} rot von ${ranCount(parsed)} gelaufenen Fällen. Es gibt ein Sammel-Issue statt eines Issues je Fall.`);
+    if (isPossibleSystemFailure(parsed)) {
+      lines.push(
+        "",
+        `**Möglicher Systemausfall:** ${reds.length} rot von ${ranCount(parsed)} gelaufenen Fällen. Jeder rote Fall bekommt sein Issue (bis ${MAX_NEW_ISSUES} neue); dazu kommt ein Sammel-Issue.`,
+      );
+    }
+    if (reds.length > MAX_NEW_ISSUES) {
+      lines.push("", `**Mehr als ${MAX_NEW_ISSUES} rote Fälle:** Ein Lauf legt höchstens ${MAX_NEW_ISSUES} neue Issues an. Rote Fälle darüber hinaus ohne offenes Issue stehen im Sammel-Issue.`);
     }
     lines.push("", "### Rote Fälle", "");
     for (const c of reds) lines.push(`- \`${redact(c.title, secrets).replace(/`/g, "'")}\` — \`${redact(location(c, filePrefix), secrets)}\` (${c.outcome})`);
@@ -540,7 +670,8 @@ export interface RedactedReport {
   startTime?: string;
   durationMs: number;
   counts: Record<Outcome, number>;
-  massFailure: boolean;
+  /** More than half of at least 20 cases that ran are red (see `isPossibleSystemFailure`). */
+  possibleSystemFailure: boolean;
   cases: Array<Pick<CaseResult, "id" | "title" | "marks" | "file" | "line" | "project" | "outcome" | "durationMs" | "error">>;
   topErrors: string[];
 }
@@ -556,7 +687,7 @@ export function redactedReport(parsed: ParsedReport, secrets: Array<[string, str
     startTime: parsed.startTime,
     durationMs: parsed.durationMs,
     counts: parsed.counts,
-    massFailure: redCases(parsed).length > 0 && isMassFailure(parsed),
+    possibleSystemFailure: isPossibleSystemFailure(parsed),
     cases: parsed.cases.map((c) => ({
       id: c.id,
       title: r(c.title),
@@ -606,7 +737,7 @@ interface Args {
 }
 
 export function parseArgs(argv: string[]): Args {
-  const args: Args = { command: argv[0] ?? "", report: "", runUrl: "", outDir: "", dryRun: false, maxIssues: 20, filePrefix: "apps/app/e2e/" };
+  const args: Args = { command: argv[0] ?? "", report: "", runUrl: "", outDir: "", dryRun: false, maxIssues: MAX_NEW_ISSUES, filePrefix: "apps/app/e2e/" };
   for (let i = 1; i < argv.length; i++) {
     const flag = argv[i];
     const value = () => {
@@ -646,30 +777,49 @@ function listOpenIssues(repo: string | undefined): OpenIssue[] | null {
   return JSON.parse(res.stdout) as OpenIssue[];
 }
 
-/** Runs one decision: prints it (dry-run) or calls gh. Returns false when gh failed. */
-function apply(decision: Decision, body: string, label: string, args: Args, secrets: Array<[string, string]>): boolean {
+/** Thrown when a text that would go public still carries a secret value, host or IP address. */
+export class LeakError extends Error {}
+
+/**
+ * Last check before `gh issue create/comment` and before the dry-run output: throws a `LeakError` naming the case and
+ * the secrets (never the values) when title or body still carries a value, origin, host, hostname or IP address.
+ */
+export function assertNoLeak(label: string, title: string, body: string, secrets: Array<[string, string]>): void {
+  const found = leaks(`${title}\n${body}`, secrets);
+  if (found.length > 0) throw new LeakError(`${label}: Titel oder Text enthält noch ${found.join(", ")}; nichts angelegt.`);
+}
+
+/** Issue number from the URL that `gh issue create` prints. */
+export function issueNumberFromUrl(url: string): number | undefined {
+  const m = /\/issues\/(\d+)\b/.exec(url);
+  return m ? Number(m[1]) : undefined;
+}
+
+/** Runs one decision: prints it (dry-run) or calls gh. Checks for leaks first; returns ok and the issue number. */
+function apply(decision: Decision, body: string, label: string, args: Args, secrets: Array<[string, string]>): { ok: boolean; issue?: number } {
   const prefix = args.dryRun ? "[dry-run] " : "";
   const title = redact(decision.title, secrets);
+  assertNoLeak(label, title, body, secrets);
   if (decision.action === "create") {
     console.log(`${prefix}Neues Issue (Label bug): ${title}`);
     if (args.dryRun) {
       console.log(body.replace(/^/gm, "    "));
-      return true;
+      return { ok: true };
     }
     const res = gh(["issue", "create", ...repoArgs(args.repo), "--title", title, "--label", "bug", "--body-file", "-"], body);
     if (res.ok) console.log(`  angelegt: ${res.stdout.trim()}`);
     else console.error(`::error title=E2E-Regression::Issue für ${label} nicht angelegt: ${redact(res.stderr.trim(), secrets).slice(0, 300)}`);
-    return res.ok;
+    return { ok: res.ok, issue: res.ok ? issueNumberFromUrl(res.stdout) : undefined };
   }
   console.log(`${prefix}Kommentar an #${decision.issue}: ${title}`);
   if (args.dryRun) {
     console.log(body.replace(/^/gm, "    "));
-    return true;
+    return { ok: true, issue: decision.issue };
   }
   const res = gh(["issue", "comment", String(decision.issue), ...repoArgs(args.repo), "--body-file", "-"], body);
   if (res.ok) console.log(`  kommentiert: ${res.stdout.trim()}`);
   else console.error(`::error title=E2E-Regression::Kommentar an #${decision.issue} fehlgeschlagen: ${redact(res.stderr.trim(), secrets).slice(0, 300)}`);
-  return res.ok;
+  return { ok: res.ok, issue: decision.issue };
 }
 
 function main(argv: string[]): number {
@@ -705,9 +855,8 @@ function main(argv: string[]): number {
   }
 
   if (!args.runUrl) throw new Error("--run-url is required for issues");
-  const ctx: IssueContext = { runUrl: args.runUrl, filePrefix: args.filePrefix, secrets };
-  const reds = redCases(parsed);
-  if (reds.length === 0) {
+  const ctx: IssueContext = { runUrl: args.runUrl, filePrefix: args.filePrefix, secrets, maxIssues: args.maxIssues };
+  if (redCases(parsed).length === 0) {
     console.log("Keine roten Fälle: nichts zu tun.");
     return 0;
   }
@@ -720,23 +869,40 @@ function main(argv: string[]): number {
     console.log("Hinweis: offene Issues nicht lesbar (gh nicht angemeldet?); Dry-run nimmt an, dass keine offen sind.");
   }
 
-  if (isMassFailure(parsed)) {
-    console.log(`Massenausfall: ${reds.length} rot von ${ranCount(parsed)} gelaufenen Fällen; ein Sammel-Issue statt eines Issues je Fall.`);
-    const decision = decideMassFailure(parsed, open ?? []);
-    const body = decision.action === "create" ? massFailureBody(parsed, ctx) : massFailureComment(parsed, ctx);
-    return apply(decision, body, "Massenausfall", args, secrets) ? 0 : 1;
-  }
+  const plan = planRun(parsed, open ?? [], args.maxIssues);
+  const singles = plan.planned.map(({ c, decision }) => ({ c, decision, body: decision.action === "create" ? issueBody(c, ctx) : commentBody(c, ctx) }));
+  const collective = plan.collective ? decideCollective(parsed, open ?? []) : null;
+  try {
+    // Every text is checked before the first issue is filed or printed: a leak stops the whole run.
+    for (const s of singles) assertNoLeak(s.c.id, redact(s.decision.title, secrets), s.body, secrets);
+    if (collective) {
+      const preview = plan.planned.map(({ c, decision }): SingleOutcome => ({ c, action: decision.action, issue: decision.action === "comment" ? decision.issue : undefined, ok: true }));
+      assertNoLeak("Sammel-Issue", redact(collective.title, secrets), collectiveBody(parsed, plan, preview, ctx, collective.action, args.dryRun), secrets);
+    }
 
-  const { planned, skipped } = planIssues(reds, open ?? [], args.maxIssues);
-  if (skipped.length > 0) {
-    console.log(`::warning title=E2E-Regression::${skipped.length} rote Fälle ohne neues Issue: höchstens ${args.maxIssues} neue Issues je Lauf (--max-issues).`);
+    if (plan.skipped.length > 0) {
+      console.log(`::warning title=E2E-Regression::${plan.skipped.length} rote Fälle ohne eigenes Issue: höchstens ${args.maxIssues} neue Issues je Lauf (--max-issues); sie stehen im Sammel-Issue.`);
+    }
+    if (plan.collective?.systemFailure) {
+      console.log(`Möglicher Systemausfall: ${plan.reds.length} rot von ${ranCount(parsed)} gelaufenen Fällen; Einzel-Issues und dazu ein Sammel-Issue.`);
+    }
+    let failures = 0;
+    const outcomes: SingleOutcome[] = [];
+    for (const { c, decision, body } of singles) {
+      const res = apply(decision, body, c.id, args, secrets);
+      if (!res.ok) failures += 1;
+      outcomes.push({ c, action: decision.action, issue: res.issue, ok: res.ok });
+    }
+    if (collective) {
+      const body = collectiveBody(parsed, plan, outcomes, ctx, collective.action, args.dryRun);
+      if (!apply(collective, body, "Sammel-Issue", args, secrets).ok) failures += 1;
+    }
+    return failures > 0 ? 1 : 0;
+  } catch (error) {
+    if (!(error instanceof LeakError)) throw error;
+    console.error(`::error title=E2E-Regression::Leck-Sperre: ${error.message}`);
+    return 3;
   }
-  let failures = 0;
-  for (const { c, decision } of planned) {
-    const body = decision.action === "create" ? issueBody(c, ctx) : commentBody(c, ctx);
-    if (!apply(decision, body, c.id, args, secrets)) failures += 1;
-  }
-  return failures > 0 ? 1 : 0;
 }
 
 if (import.meta.main) {

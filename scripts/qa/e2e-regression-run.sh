@@ -18,6 +18,8 @@
 #   E2E_REGRESSION_OUT_DIR  output directory, default ./e2e-regression (report.json, results/, report/, public/)
 #   E2E_REGRESSION_RUN_URL  optional link or label of the run in the issues (default: "Cluster-Lauf <UTC time>")
 #   E2E_REGRESSION_DRY_RUN  1 = print what would be filed, file nothing (gh optional: without it no open issues are read)
+#   E2E_REGRESSION_GLOBAL_TIMEOUT_MIN
+#                           time limit of the Playwright suite in whole minutes, default 135 (`--global-timeout`)
 #   PLAYWRIGHT_MARKETING_URL, PLAYWRIGHT_RESEND_API_KEY, PLAYWRIGHT_T274_DATABASE_URL,
 #   PLAYWRIGHT_T274_RESEND_FROM_EMAIL, PLAYWRIGHT_T274_MAIL_BASE, PLAYWRIGHT_MAIL_OUTBOX
 #                           optional, for single cases; empty ones are unset so those cases skip themselves
@@ -29,9 +31,18 @@
 #   3  redaction or leak guard stopped: a secret, host or IP address remained; nothing published
 #   4  infrastructure error (test system unreachable, no report, errors outside of tests only); no issues
 #   5  issue step failed (gh error, open issues not readable)
+#
+# Time limit: the suite gets `--global-timeout` (E2E_REGRESSION_GLOBAL_TIMEOUT_MIN, default 135 min). Playwright then
+# stops by itself and still writes its JSON report; the case running at that moment counts as interrupted (red), cases
+# that did not start count as skipped, and the timeout shows up as an error outside of tests in the summary. The
+# script itself has no other limit (reachability check, redaction and issue step take minutes at most). The CronJob
+# must set its own hard limit above it (`activeDeadlineSeconds`, e.g. 9000 s = 150 min): when that one stops the pod,
+# there is no report and no issue.
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# Physical path (symlinks resolved): Node prints that one in stack traces. The logical one is kept for the redaction.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
+ROOT_LOGICAL="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 ISSUES=(bun "$ROOT/scripts/qa/e2e-regression-issues.ts")
 
 say() { echo "e2e-regression: $*"; }
@@ -51,6 +62,9 @@ while [[ $# -gt 0 ]]; do
     *) fail 2 "unbekanntes Argument: $1 (siehe Kopf von scripts/qa/e2e-regression-run.sh)" ;;
   esac
 done
+
+timeout_min="${E2E_REGRESSION_GLOBAL_TIMEOUT_MIN:-135}"
+[[ "$timeout_min" =~ ^[1-9][0-9]{0,3}$ ]] || fail 2 "E2E_REGRESSION_GLOBAL_TIMEOUT_MIN muss eine ganze Zahl von 1 bis 9999 sein (Minuten)."
 
 dry_run=false
 if [[ "${E2E_REGRESSION_DRY_RUN:-}" == "1" ]]; then dry_run=true; fi
@@ -77,10 +91,15 @@ mkdir -p "$out_dir" || fail 2 "Ausgabeordner nicht anlegbar."
 out_dir="$(cd "$out_dir" && pwd)" || fail 2 "Ausgabeordner nicht nutzbar."
 [[ -n "$out_dir" ]] || fail 2 "Ausgabeordner nicht nutzbar."
 public_dir="$out_dir/public"
-rm -rf "$public_dir"
+# A public/ left from an earlier run must go, or its files could be taken for this run's.
+rm -rf "$public_dir" || fail 2 "Alter Ordner public/ im Ausgabeordner nicht löschbar."
+[[ ! -e "$public_dir" ]] || fail 2 "Alter Ordner public/ im Ausgabeordner nicht löschbar."
 
-# Checkout path, cut from stack traces in everything public (and a finding of the leak guard if left).
-export E2E_REGRESSION_ROOT="$ROOT"
+# Checkout path, cut from stack traces in everything public (and a finding of the leak guard if left). Physical and
+# logical path, one per line, when the checkout sits behind a symlink.
+E2E_REGRESSION_ROOT="$ROOT"
+if [[ "$ROOT_LOGICAL" != "$ROOT" ]]; then E2E_REGRESSION_ROOT+=$'\n'"$ROOT_LOGICAL"; fi
+export E2E_REGRESSION_ROOT
 
 suite_exit=0
 if [[ -n "$from_report" ]]; then
@@ -104,10 +123,12 @@ else
   rm -f "$report"
   # --retries=1 (the config has 0): a case that passes on its retry is flaky and files no issue.
   # --reporter replaces the reporters of the config (no HTML report). --grep "@t[0-9]": titles with a ticket mark.
+  # --global-timeout: Playwright stops in time and still writes the report (see "Time limit" above).
   (
     cd "$ROOT/apps/app" &&
       PLAYWRIGHT_ARTIFACTS_DIR="$out_dir" PLAYWRIGHT_JSON_OUTPUT_NAME="$report" \
-        bun run test:e2e:testsystem --grep "@t[0-9]" --retries=1 --reporter=list,json
+        bun run test:e2e:testsystem --grep "@t[0-9]" --retries=1 --reporter=list,json \
+          --global-timeout="$((timeout_min * 60000))"
   )
   suite_exit=$?
   say "Playwright beendet mit Exit $suite_exit."

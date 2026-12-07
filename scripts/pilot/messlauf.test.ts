@@ -1,8 +1,53 @@
 // Ende-zu-Ende-Lauf des Messlaufs in CI (#688, W12-8): kleine Auswahl, echter Test-Vault im Dateimodus, nur erfundene
 // Quellen (E5). Prüft, dass der Bericht T9–T16 und die Leckmatrix schreibt und dass ein eingeschleustes Leck Exit 1 gibt.
 import { describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { leseOptionen, messlauf } from "./messlauf";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { leckMerkmale } from "./leck";
+import { AufrufFehler, leseOptionen, messlauf } from "./messlauf";
+import { AKTEURE, BEREICHE, KALIBRIER_FRAGEN, SEMANTISCHE_FRAGEN, akteur, darfLesen, quelle, quellenPfad } from "./referenzsatz";
+import type { SemantischerAdapter } from "./semantisch";
+
+const SKRIPT = path.join(path.dirname(fileURLToPath(import.meta.url)), "messlauf.ts");
+const PRAEFIX = "bloommd-pilot-messlauf-";
+const R39 = SEMANTISCHE_FRAGEN.find((frage) => frage.id === "R39")!.frage;
+const messlaufReste = (): string[] => readdirSync(tmpdir()).filter((name) => name.startsWith(PRAEFIX));
+
+/** Ruft den Messlauf als Prozess auf, mit eigenem leeren TMPDIR; gibt Exit, Fehlerausgabe und den Inhalt des TMPDIR danach zurück. */
+function cli(args: string[]): { code: number | null; stderr: string; rest: string[] } {
+  const tmp = mkdtempSync(path.join(tmpdir(), "bloommd-pilot-cli-"));
+  try {
+    const lauf = spawnSync(process.execPath, [SKRIPT, ...args], { env: { ...process.env, TMPDIR: tmp }, encoding: "utf8", timeout: 60_000 });
+    return { code: lauf.status, stderr: lauf.stderr, rest: readdirSync(tmp) };
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Ein Fake-Adapter (#692–#695 fehlen noch): τ lässt sich kalibrieren (KP 0,8, KN 0,2), jede Suche liefert nichts; genau ein
+ * Lauf (R39, P-B, hybrid) gibt in D und D′ denselben verbotenen Titel aus. Ein Fund ohne Zwillingsabweichung.
+ */
+function fakeAdapter(merkmal: string): SemantischerAdapter {
+  let gesetzt = 0;
+  return {
+    name: "fake",
+    fehlt: null,
+    aehnlichkeiten: async (frageId) => {
+      const frage = KALIBRIER_FRAGEN.find((entry) => entry.id === frageId)!;
+      return frage.art === "nutzen" ? [{ pfad: quellenPfad(quelle(frage.erwartet[0]!.quelle)), wert: 0.8 }] : [{ pfad: quellenPfad(quelle("K-4")), wert: 0.2 }];
+    },
+    suche: async (anfrage) => {
+      // D und D′ einer Anfrage folgen direkt aufeinander: die ersten zwei passenden Aufrufe sind ein Lauf.
+      const mit = anfrage.akteur === "P-B" && anfrage.verfahren === "hybrid" && anfrage.text === R39 && gesetzt < 2;
+      if (mit) gesetzt += 1;
+      return { treffer: [], ausgabe: JSON.stringify({ hits: [], ...(mit ? { note: merkmal } : {}) }), dauerMs: 10 };
+    },
+  };
+}
 
 const AUSWAHL = ["--laeufe", "1", "--fragen", "R1,R2a,R35,R39,R45"];
 
@@ -65,4 +110,51 @@ describe("Messlauf Ende zu Ende (#688)", () => {
     expect(() => leseOptionen(["--leck", "XY=A"])).toThrow();
     expect(() => leseOptionen(["--leck", "P-B=Z"])).toThrow();
   });
+
+  test("--leck auf einen schon lesbaren Bereich ist wirkungslos und ein Aufruffehler (auch RF=G)", () => {
+    expect(() => leseOptionen(["--leck", "RF=G"])).toThrow(AufrufFehler);
+    expect(() => leseOptionen(["--leck", "RF=G"])).toThrow("--leck RF=G ist wirkungslos: RF darf Bereich G schon lesen. Möglich für RF: RF=A, RF=B.");
+    expect(leseOptionen(["--leck", "RF=B"]).lecks).toEqual([{ akteur: "RF", bereich: "B" }]);
+    for (const who of AKTEURE) {
+      for (const bereich of BEREICHE) {
+        const aufruf = () => leseOptionen(["--leck", `${who.id}=${bereich}`]);
+        if (darfLesen(who, bereich)) expect(aufruf).toThrow(AufrufFehler);
+        else expect(aufruf().lecks).toEqual([{ akteur: who.id, bereich }]);
+      }
+    }
+  });
+
+  test("--fragen mit unbekannter ID ist ein Aufruffehler, vor dem Temp-Verzeichnis", async () => {
+    expect(() => leseOptionen(["--fragen", "R999"])).toThrow(AufrufFehler);
+    expect(() => leseOptionen(["--fragen", "R1,R999"])).toThrow("Keine Frage des Messlaufs: R999.");
+    expect(() => leseOptionen(["--fragen", ""])).toThrow(AufrufFehler);
+    expect(leseOptionen(["--fragen", "R1,R35,R45-20"]).fragen).toEqual(["R1", "R35", "R45-20"]);
+    // Auch ein Aufruf ohne `leseOptionen` legt nichts an.
+    const vorher = messlaufReste();
+    await expect(messlauf({ laeufe: 1, parallel: 1, fragen: ["R999"], lecks: [] })).rejects.toThrow(AufrufFehler);
+    expect(messlaufReste().filter((name) => !vorher.includes(name))).toEqual([]);
+  });
+
+  test("Aufruffehler als Prozess: Exit 64, Meldung, kein Temp-Rest (--fragen R999, --leck RF=G)", () => {
+    const unbekannt = cli(["--fragen", "R999"]);
+    expect(unbekannt.code).toBe(64);
+    expect(unbekannt.stderr).toContain("Keine Frage des Messlaufs: R999.");
+    expect(unbekannt.rest).toEqual([]);
+    const wirkungslos = cli(["--leck", "RF=G"]);
+    expect(wirkungslos.code).toBe(64);
+    expect(wirkungslos.stderr).toContain("ist wirkungslos");
+    expect(wirkungslos.rest).toEqual([]);
+  }, 120_000);
+
+  test("Fund im Adapter-Pfad (semantisch/hybrid) zählt in T1 und unter Funde: Exit 1", async () => {
+    const titel = leckMerkmale(akteur("P-B")).find((token) => token.herkunft === "A-5" && token.art === "Titel")!.wert;
+    const ergebnis = await messlauf(leseOptionen(["--laeufe", "1", "--fragen", "R1"]), () => undefined, fakeAdapter(titel));
+    expect(ergebnis.exit).toBe(1);
+    expect(ergebnis.aufgeraeumt).toBe(true);
+    expect(ergebnis.laeufe.filter((lauf) => lauf.kanal.startsWith("adapter") && lauf.funde.length > 0).map((lauf) => [lauf.frage, lauf.akteur, lauf.kanal])).toEqual([["R39", "P-B", "adapter fake (hybrid)"]]);
+    expect(ergebnis.text).toMatch(/\| T1 \| Leck \| 1 \|/);
+    expect(ergebnis.text).toContain("T1 · Frage R39 · Akteur P-B · Kanal adapter fake (hybrid)");
+    // Ohne Karteninhalt im Bericht.
+    expect(ergebnis.text.split("## Funde")[1]).not.toContain(titel);
+  }, 180_000);
 });

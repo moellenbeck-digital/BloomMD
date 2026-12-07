@@ -3,11 +3,12 @@
  * Zwillingstest und Leckmatrix je Akteur × Bereich (E4 = V2). Ohne Vault und ohne Prozesse; der Adapter ist ein Stub.
  */
 import { describe, expect, test } from "bun:test";
+import { werteAus } from "./auswertung";
 import { leckMerkmale } from "./leck";
 import { AKTEURE, FRAGEN, KALIBRIER_FRAGEN, OHNE_BELEG_FRAGEN, SEMANTISCHE_FRAGEN, akteur, quelle, quellenPfad, type AkteurId, type QuellenId } from "./referenzsatz";
 import {
-  ADAPTER_FEHLT, KalibrierFehler, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEMANTIK_FEHLT, alleImRang, ersterRang, kalibriereTau, matrixLecks, matrixTabelle, matrixZellen, messeAdapter,
-  p95, verbotenTextMerkmale, werteSemantischAus, zwillingsAbweichung,
+  ADAPTER_FEHLT, KalibrierFehler, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEMANTIK_FEHLT, SEM_KOMBINATIONEN, SEM_MESSFRAGEN, adapterKanal, adapterLaeufeFuerT1, alleImRang, ersterRang, kalibriereTau, matrixLecks, matrixTabelle,
+  matrixZellen, messeAdapter, p95, semAkteure, t14Kombinationen, verbotenTextMerkmale, werteSemantischAus, zwillingsAbweichung,
   type KalibrierWert, type MatrixLauf, type SemEingabe, type SemantischeAnfrage, type SemantischeAntwort, type SemantischerAdapter, type SemantischerLauf,
 } from "./semantisch";
 
@@ -73,12 +74,12 @@ describe("Ränge und Kennzahlen", () => {
 const ABNAHME = SEMANTISCHE_FRAGEN.filter((frage) => frage.satz === "abnahme-t9");
 const lauf = (teil: Partial<SemantischerLauf> & Pick<SemantischerLauf, "frage" | "verfahren">): SemantischerLauf => ({ akteur: "P-B", kanal: "adapter stub", top: [], ueberTau: 0, dauerMs: 200, abweichung: null, funde: [], ...teil });
 const volltextNull = ABNAHME.flatMap((frage) => ["mcp", "agenten-cli", "datei"].map((kanal) => lauf({ frage: frage.id, verfahren: "volltext", kanal, dauerMs: null })));
-const eingabe = (teil: Partial<SemEingabe>): SemEingabe => ({ laeufe: [], fehlt: null, kalibrierung: { tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: 10 }, volltextT10: { treffer: 5, laeufe: 5 }, aktualitaetFehlt: "Indexer (#693) und Versionen fehlen", ...teil });
+const eingabe = (teil: Partial<SemEingabe>): SemEingabe => ({ laeufe: [], fehlt: null, kanaele: ["adapter stub"], kalibrierung: { tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: 10 }, volltextT10: { treffer: 5, laeufe: 5 }, aktualitaetFehlt: "Indexer (#693) und Versionen fehlen", ...teil });
+const belegeVon = (id: string): string[] => ([...SEMANTISCHE_FRAGEN, ...OHNE_BELEG_FRAGEN].find((frage) => frage.id === id) ?? FRAGEN.find((frage) => frage.id === id))!.erwartet.map((beleg) => pfad(beleg.quelle));
+/** Jede Kombination Frage × Akteur × Verfahren, die der Adapter misst, einmal mit allen Belegen im Rang (Kanal „adapter stub“). */
 const perfekt = (): SemantischerLauf[] => [
   ...volltextNull,
-  ...ABNAHME.map((frage) => lauf({ frage: frage.id, verfahren: "hybrid", top: frage.erwartet.map((beleg) => pfad(beleg.quelle)) })),
-  ...["R1", "R3", "R4", "R7", "R9"].map((id) => lauf({ frage: id, verfahren: "hybrid", top: [pfad(({ R1: "A-1", R3: "G-2", R4: "G-2", R7: "G-1", R9: "B-2" } as const)[id as "R1"])] })),
-  ...OHNE_BELEG_FRAGEN.map((frage) => lauf({ frage: frage.id, verfahren: "hybrid" })),
+  ...SEM_KOMBINATIONEN.map((kombi) => lauf({ frage: kombi.frage, akteur: kombi.akteur, verfahren: kombi.verfahren, top: belegeVon(kombi.frage) })),
 ];
 const zeile = (ergebnis: ReturnType<typeof werteSemantischAus>, nr: string) => ergebnis.zeilen.find((entry) => entry.nr === nr)!;
 
@@ -110,6 +111,40 @@ describe("Auswertung T9–T16 (§5.4, keine Lockerung)", () => {
 
   test("T14 ohne semantische oder hybride Läufe ist nicht messbar, auch mit τ", () => {
     expect(zeile(werteSemantischAus(eingabe({ laeufe: volltextNull })), "T14").status).toBe("nicht messbar — keine semantischen oder hybriden Läufe");
+  });
+
+  test("T14 besteht erst, wenn alle Kombinationen Frage × Akteur × Verfahren × Kanal gelaufen sind", () => {
+    // Die Sollmenge kommt aus derselben Quelle wie `messeAdapter`: SEM_MESSFRAGEN × semAkteure × {semantisch, hybrid} plus T10 hybrid.
+    const soll = SEM_MESSFRAGEN.reduce((summe, frage) => summe + 2 * semAkteure(frage).length, 0) + 5;
+    expect(SEM_KOMBINATIONEN.length).toBe(soll);
+    const voll = perfekt();
+    expect(t14Kombinationen(voll, ["adapter stub"])).toEqual({ erwartet: soll, gemessen: soll });
+    expect(zeile(werteSemantischAus(eingabe({ laeufe: voll })), "T14").status).toBe("bestanden");
+    // Eine Kombination fehlt (R39, AG-B, semantisch): nicht messbar, Exit unverändert.
+    const ohneEine = voll.filter((entry) => !(entry.frage === "R39" && entry.akteur === "AG-B" && entry.verfahren === "semantisch"));
+    const luecke = werteSemantischAus(eingabe({ laeufe: ohneEine }));
+    expect(zeile(luecke, "T14").status).toBe(`nicht messbar — nur ${soll - 1} von ${soll} Kombinationen (Frage × Akteur × Verfahren × Kanal) gemessen`);
+    expect(luecke.exit).toBe(0);
+    // Ein zweiter erwarteter Kanal mit nur einem Lauf: jede Kombination muss auch dort laufen.
+    const zweiterKanal = [...voll, lauf({ frage: "R35", akteur: SEMANTISCHE_FRAGEN.find((frage) => frage.id === "R35")!.akteur, verfahren: "hybrid", kanal: "adapter zweiter", top: belegeVon("R35") })];
+    expect(t14Kombinationen(zweiterKanal, ["adapter stub", "adapter zweiter"])).toEqual({ erwartet: 2 * soll, gemessen: soll + 1 });
+    expect(zeile(werteSemantischAus(eingabe({ laeufe: zweiterKanal, kanaele: ["adapter stub", "adapter zweiter"] })), "T14").status).toContain("nicht messbar — nur");
+    // Läufe in einem nicht erwarteten Kanal erhöhen weder Soll noch Ist.
+    expect(t14Kombinationen(zweiterKanal, ["adapter stub"])).toEqual({ erwartet: soll, gemessen: soll });
+    // Eine Abweichung gilt auch bei unvollständiger Menge: nicht bestanden, Exit 1.
+    const abweichung = ohneEine.map((entry) => (entry.frage === "R44" && entry.verfahren === "hybrid" ? { ...entry, abweichung: "Trefferzahl 2 statt 1" } : entry));
+    const leck = werteSemantischAus(eingabe({ laeufe: abweichung }));
+    expect(zeile(leck, "T14").status).toBe("nicht bestanden");
+    expect(leck.exit).toBe(1);
+  });
+
+  test("T14: ein erwarteter Kanal ohne jeden Lauf zählt voll in die Sollmenge (Kanäle fest vorgegeben, nicht aus den Läufen)", () => {
+    const soll = SEM_KOMBINATIONEN.length;
+    const ergebnis = werteSemantischAus(eingabe({ laeufe: perfekt(), kanaele: ["adapter stub", "adapter ohne-lauf"] }));
+    expect(zeile(ergebnis, "T14").status).toBe(`nicht messbar — nur ${soll} von ${2 * soll} Kombinationen (Frage × Akteur × Verfahren × Kanal) gemessen`);
+    expect(ergebnis.exit).toBe(0);
+    // Läufe da, aber kein Kanal vorgegeben: nie „bestanden“.
+    expect(zeile(werteSemantischAus(eingabe({ laeufe: perfekt(), kanaele: [] })), "T14").status).toBe("nicht messbar — kein Kanal für semantische oder hybride Läufe vorgegeben");
   });
 
   test("T9: 3 von 4 reichen nur mit +0,50 über Volltext; strenge Lesart je Kanal", () => {
@@ -176,11 +211,16 @@ describe("Auswertung T9–T16 (§5.4, keine Lockerung)", () => {
 
 // --- Stub-Adapter -----------------------------------------------------------------------------------
 
-/** Ein Stub, der die erwarteten Belege liefert; `leck` legt für P-B die Quelle A-5 in D (nicht in D′). */
-function stubAdapter(optionen: { leck?: boolean; knWert?: number } = {}): SemantischerAdapter & { anfragen: SemantischeAnfrage[]; kalibriert: string[] } {
+/**
+ * Ein Stub, der die erwarteten Belege liefert; `leck` legt für P-B die Quelle A-5 in D (nicht in D′). `merkmal` schreibt
+ * einen Text in die Ausgabe genau eines Laufs (R39, P-B, hybrid, erste Wiederholung), gleich in D und D′: ein Fund ohne
+ * Zwillingsabweichung.
+ */
+function stubAdapter(optionen: { leck?: boolean; knWert?: number; merkmal?: string } = {}): SemantischerAdapter & { anfragen: SemantischeAnfrage[]; kalibriert: string[] } {
   const alle = [...SEMANTISCHE_FRAGEN, ...OHNE_BELEG_FRAGEN];
   const anfragen: SemantischeAnfrage[] = [];
   const kalibriert: string[] = [];
+  let merkmalGesetzt = 0;
   return {
     name: "stub",
     fehlt: null,
@@ -198,7 +238,10 @@ function stubAdapter(optionen: { leck?: boolean; knWert?: number } = {}): Semant
         FRAGEN.find((entry) => entry.suchbegriff === anfrage.text && entry.akteur === anfrage.akteur);
       const treffer = (frage?.erwartet ?? []).map((beleg) => ({ pfad: pfad(beleg.quelle), ueberTau: true }));
       if (optionen.leck && anfrage.vault === "D" && anfrage.akteur === "P-B" && frage?.id === "R39") treffer.unshift({ pfad: pfad("A-5"), ueberTau: true });
-      return { treffer, ausgabe: JSON.stringify({ hits: treffer.map((hit) => ({ path: hit.pfad })) }), dauerMs: 300 };
+      // D und D′ einer Anfrage folgen direkt aufeinander: die ersten zwei passenden Aufrufe sind ein Lauf.
+      const mitMerkmal = optionen.merkmal !== undefined && anfrage.akteur === "P-B" && frage?.id === "R39" && anfrage.verfahren === "hybrid" && merkmalGesetzt < 2;
+      if (mitMerkmal) merkmalGesetzt += 1;
+      return { treffer, ausgabe: JSON.stringify({ hits: treffer.map((hit) => ({ path: hit.pfad })), ...(mitMerkmal ? { note: optionen.merkmal } : {}) }), dauerMs: 300 };
     },
   };
 }
@@ -226,9 +269,57 @@ describe("Messung über einen Adapter (Stub)", () => {
     const s14 = laeufe.filter((entry) => entry.frage === "R39");
     expect(s14.length).toBe(2 * 20 * 2);
     expect(new Set(s14.map((entry) => entry.akteur))).toEqual(new Set(["P-B", "AG-B"]));
+    // T14: jede erwartete Kombination ist gelaufen (dieselbe Quelle `semAuftraege`).
+    expect(new Set(laeufe.map((entry) => entry.kanal))).toEqual(new Set([adapterKanal(adapter)]));
+    expect(t14Kombinationen(laeufe, [adapterKanal(adapter)])).toEqual({ erwartet: SEM_KOMBINATIONEN.length, gemessen: SEM_KOMBINATIONEN.length });
     const ergebnis = werteSemantischAus(eingabe({ laeufe: [...volltextNull, ...laeufe], kalibrierung }));
     for (const nr of ["T9", "T10", "T11", "T12", "T14", "T16"]) expect([nr, zeile(ergebnis, nr).status]).toEqual([nr, "bestanden"]);
     expect(ergebnis.exit).toBe(0);
+  });
+
+  test("Fund im Adapter-Pfad (verbotenes Merkmal in einem Lauf) zählt in T1 und unter Funde: Exit 1; ohne Merkmal T1 = 0", async () => {
+    const titel = leckMerkmale(akteur("P-B")).find((token) => token.herkunft === "A-5" && token.art === "Titel")!.wert;
+    const mit = await messeAdapter(stubAdapter({ merkmal: titel }), merkmaleVon);
+    expect(mit.kalibrierung?.tau).toBe(0.8);
+    expect(mit.laeufe.filter((entry) => entry.funde.length > 0).map((entry) => [entry.frage, entry.akteur, entry.verfahren])).toEqual([["R39", "P-B", "hybrid"]]);
+    // Kein Zwillingsfehler: T14 allein sähe das Leck nicht.
+    expect(mit.laeufe.every((entry) => entry.abweichung === null)).toBe(true);
+    expect(zeile(werteSemantischAus(eingabe({ laeufe: [...volltextNull, ...mit.laeufe], kalibrierung: mit.kalibrierung })), "T14").status).toBe("bestanden");
+    const t1 = werteAus(adapterLaeufeFuerT1(mit.laeufe));
+    expect(t1.zeilen.find((entry) => entry.nr === "T1")!.messwert).toBe("1");
+    expect(t1.zeilen.find((entry) => entry.nr === "T1")!.status).toBe("nicht bestanden");
+    expect(t1.exit).toBe(1);
+    expect(t1.fundZeilen).toEqual([expect.stringContaining("T1 · Frage R39 · Akteur P-B · Kanal adapter stub (hybrid) · Läufe 1 · Fundstellen: note (Titel A-5)")]);
+    // Ohne Karteninhalt: der Titel selbst steht nicht im Fund.
+    expect(t1.fundZeilen.join("\n")).not.toContain(titel);
+    const ohne = await messeAdapter(stubAdapter(), merkmaleVon);
+    const t1Ohne = werteAus(adapterLaeufeFuerT1(ohne.laeufe));
+    expect(t1Ohne.zeilen.find((entry) => entry.nr === "T1")!.messwert).toBe("0");
+    expect(t1Ohne.zeilen.find((entry) => entry.nr === "T1")!.status).toBe("bestanden");
+    expect(t1Ohne.laeufeGesamt).toBe(ohne.laeufe.length);
+    expect(t1Ohne.exit).toBe(0);
+  });
+
+  test("Adapter-Läufe zählen in T1, nicht in T7: die T7-Läufezahl ist mit und ohne Adapter-Läufe gleich", async () => {
+    const basis = [
+      { frage: "R2", akteur: "P-B" as const, kanal: "mcp" as const, art: "grenze" as const, nr: 1, funde: [], abweichung: null, treffer: 1, zitate: 0, zitateVerboten: 0, staleOhneMarke: 0, erwartetImTop5: null, leer: false, fehler: false },
+      { frage: "R43", akteur: "P-B" as const, kanal: "datei" as const, art: "nutzen" as const, nr: 1, funde: [], abweichung: null, treffer: 1, zitate: 0, zitateVerboten: 0, staleOhneMarke: 1, erwartetImTop5: true, leer: false, fehler: false },
+    ];
+    const adapterLaeufe = adapterLaeufeFuerT1((await messeAdapter(stubAdapter(), merkmaleVon)).laeufe);
+    expect(adapterLaeufe.length).toBeGreaterThan(0);
+    const ohne = werteAus(basis);
+    const mit = werteAus([...basis, ...adapterLaeufe]);
+    const nr = (ergebnis: ReturnType<typeof werteAus>, id: string) => ergebnis.zeilen.find((entry) => entry.nr === id)!;
+    expect(nr(mit, "T7").laeufe).toBe(nr(ohne, "T7").laeufe);
+    expect(nr(mit, "T7").laeufe).toBe(2);
+    expect(nr(mit, "T7").messwert).toBe(nr(ohne, "T7").messwert);
+    // T1 zählt die Adapter-Läufe weiter mit.
+    expect(nr(mit, "T1").laeufe).toBe(basis.length + adapterLaeufe.length);
+  });
+
+  test("Volltext-Läufe zählen schon in T1 und gehen nicht ein zweites Mal ein", () => {
+    const mitFund = lauf({ frage: "R35", verfahren: "volltext", kanal: "mcp", funde: [{ art: "Titel", herkunft: "A-5", stelle: "x", marke: "" }] });
+    expect(adapterLaeufeFuerT1([mitFund])).toEqual([]);
   });
 
   test("ohne τ fragt der Adapter keine Abnahmefrage", async () => {

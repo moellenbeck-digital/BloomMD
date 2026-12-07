@@ -139,6 +139,15 @@ export function __setMarketSqlForTest(sql: SqlClient | null) {
   schemaPromise = null;
 }
 
+/**
+ * The SQL client for a module that owns one query and must not reach into this file (semantic search, #694): the
+ * schema is ensured first, the pool is the one of every other call. Nothing here adds a rule or a cache.
+ */
+export async function getMarketSql(): Promise<SqlClient> {
+  await ensureMarketSchema();
+  return getSql();
+}
+
 export function normalizeUuid(value: string | null | undefined) {
   if (!value) return null;
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(

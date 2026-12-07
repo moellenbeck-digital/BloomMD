@@ -84,7 +84,8 @@ describe("configuration (exit 2, nothing runs)", () => {
   });
 
   test("--from-report needs the base URL too (the redaction must know the host)", async () => {
-    for (const env of [{ E2E_REGRESSION_DRY_RUN: "1" }, { E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: "" }]) {
+    const envs: Array<Record<string, string>> = [{ E2E_REGRESSION_DRY_RUN: "1" }, { E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: "" }];
+    for (const env of envs) {
       const r = await run(["--from-report", path.join(FIXTURES, "e2e-regression-report.json")], env);
       expect(r.code).toBe(2);
       expect(r.stderr).toContain("PLAYWRIGHT_BASE_URL fehlt");

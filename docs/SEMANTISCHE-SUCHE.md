@@ -609,6 +609,8 @@ Chunk-Tabelle. T14 gilt nur dann als bestanden, wenn semantische oder hybride L�
 Volltextseite allein ergibt „nicht messbar“ (eine Abweichung dort ist trotzdem Exit 1). Offene Fragen dazu stehen im
 Ticket #688.
 
+**Stand Folge zu #688:** Funde und Abweichungen der Adapter-Läufe (`semantisch`, `hybrid`) zählen in T1 und unter „Funde“ (Exit 1); T14 ist nur „bestanden“, wenn jede Kombination Frage × Akteur × Verfahren × Kanal gelaufen ist, sonst „nicht messbar — nur n von m“; unbekannte IDs in `--fragen` und ein `--leck` auf einen schon lesbaren Bereich sind Aufruffehler (Exit 64, kein Temp-Verzeichnis).
+
 **Offene Punkte (#688):**
 
 - Die Leckmatrix läuft heute nur über den Volltext (Titelsuche, drei Kanäle). Über `semantisch` und `hybrid` läuft sie

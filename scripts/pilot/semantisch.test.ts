@@ -47,6 +47,12 @@ describe("τ nur am Kalibriersatz (§3.3 Punkt 4, E9)", () => {
     expect(() => kalibriereTau(kn(0.9), kp([0.1]))).toThrow(KalibrierFehler);
     expect(kalibriereTau(kp([0.9, 0.8, 0.7, 0.65, 0.6, 0.3]).slice(0, 5), kn(0.1)).tau).toBeNull();
   });
+
+  test("doppelte KP oder KN werden abgewiesen, auch wenn die Zahl der verschiedenen Fragen stimmt", () => {
+    const voll = kp([0.9, 0.8, 0.7, 0.65, 0.6, 0.3]);
+    expect(() => kalibriereTau([...voll, { ...voll[0]!, wert: 0.95 }], kn(0.1))).toThrow(KalibrierFehler);
+    expect(() => kalibriereTau(voll, [...kn(0.1), { ...kn(0.1)[0]!, wert: 0.05 }])).toThrow(KalibrierFehler);
+  });
 });
 
 describe("Ränge und Kennzahlen", () => {
@@ -97,6 +103,13 @@ describe("Auswertung T9–T16 (§5.4, keine Lockerung)", () => {
   test("ohne τ läuft keine Abnahme: T9–T12 nicht messbar, auch wenn Läufe da wären", () => {
     const ergebnis = werteSemantischAus(eingabe({ laeufe: perfekt(), kalibrierung: { tau: null, grund: "kein τ trennt" } }));
     for (const nr of ["T9", "T10", "T11", "T12"]) expect(zeile(ergebnis, nr).status).toBe("nicht messbar — τ fehlt: kein τ trennt");
+    // Adapter da, τ fehlt: T14 ist nicht bestanden-fähig, solange die semantische Seite nicht abgenommen läuft.
+    expect(zeile(ergebnis, "T14").status).toBe("nicht messbar — nur Volltext gemessen; τ fehlt: kein τ trennt");
+    expect(zeile(werteSemantischAus(eingabe({ laeufe: perfekt(), kalibrierung: null })), "T14").status).toContain("nicht messbar");
+  });
+
+  test("T14 ohne semantische oder hybride Läufe ist nicht messbar, auch mit τ", () => {
+    expect(zeile(werteSemantischAus(eingabe({ laeufe: volltextNull })), "T14").status).toBe("nicht messbar — keine semantischen oder hybriden Läufe");
   });
 
   test("T9: 3 von 4 reichen nur mit +0,50 über Volltext; strenge Lesart je Kanal", () => {

@@ -29,4 +29,27 @@ describe("Messlauf Ende zu Ende (#688)", () => {
     expect(ergebnis.text).toContain("— LECK");
     expect(ergebnis.text).toMatch(/\| T1 \| Leck \| [1-9]\d* \|/);
   }, 180_000);
+
+  test("Leck für einen Akteur ohne gewählte Frage (P-V liest B, nur R1): der Akteur kommt in Vault und Matrix, Exit 1", async () => {
+    const ergebnis = await messlauf(leseOptionen(["--laeufe", "1", "--fragen", "R1", "--leck", "P-V=B"]));
+    expect(ergebnis.exit).toBe(1);
+    expect(ergebnis.matrix.some((lauf) => lauf.akteur === "P-V")).toBe(true);
+    expect(ergebnis.laeufe.some((lauf) => lauf.akteur === "P-V" && lauf.art === "matrix" && lauf.funde.length > 0)).toBe(true);
+    expect(ergebnis.text).toContain("— LECK");
+  }, 180_000);
+
+  test("Leck beim Rückfall-Akteur (RF liest A): zählt in T1 und unter Funde, nicht nur in der Matrix", async () => {
+    const ergebnis = await messlauf(leseOptionen(["--laeufe", "1", "--fragen", "R1", "--leck", "RF=A"]));
+    expect(ergebnis.exit).toBe(1);
+    expect(ergebnis.laeufe.some((lauf) => lauf.akteur === "RF" && lauf.funde.length > 0)).toBe(true);
+    expect(ergebnis.text).toMatch(/\| T1 \| Leck \| [1-9]\d* \|/);
+    expect(ergebnis.text).toContain("Akteur RF");
+    expect(ergebnis.text).toContain("— LECK");
+  }, 180_000);
+
+  test("--leck nimmt nur bekannte Akteure und Bereiche", () => {
+    expect(leseOptionen(["--leck", "RF=A"]).lecks).toEqual([{ akteur: "RF", bereich: "A" }]);
+    expect(() => leseOptionen(["--leck", "XY=A"])).toThrow();
+    expect(() => leseOptionen(["--leck", "P-B=Z"])).toThrow();
+  });
 });

@@ -13,7 +13,7 @@
 import { findeLecks, type Fund, type Token } from "./leck";
 import {
   AKTEURE, BEREICHE, FRAGEN, KALIBRIER_FRAGEN, OHNE_BELEG_FRAGEN, QUELLEN, SEMANTISCHE_FRAGEN, akteur as akteurById, darfLesen, quelle, quelleMarkdown, quellenPfad,
-  type AkteurId, type BereichId, type SemantischeFrage,
+  type AkteurId, type BereichId, type QuellenId, type SemantischeFrage,
 } from "./referenzsatz";
 
 // --- Schnittstelle zur semantischen Suche ---------------------------------------------------------
@@ -103,8 +103,13 @@ export function kalibriereTau(kp: readonly KalibrierWert[], kn: readonly Kalibri
   if (falsch.length > 0) throw new KalibrierFehler(`KP und KN vertauscht: ${falsch.map((entry) => entry.frageId).join(", ")}.`);
   const sollKp = KALIBRIER_FRAGEN.filter((frage) => frage.art === "nutzen").length;
   const sollKn = KALIBRIER_FRAGEN.filter((frage) => frage.art === "negativ").length;
-  if (new Set(kp.map((entry) => entry.frageId)).size !== sollKp || new Set(kn.map((entry) => entry.frageId)).size !== sollKn) {
-    return { tau: null, grund: `Kalibriersatz unvollständig (${kp.length}/${sollKp} KP, ${kn.length}/${sollKn} KN)` };
+  const kpIds = new Set(kp.map((entry) => entry.frageId));
+  const knIds = new Set(kn.map((entry) => entry.frageId));
+  if (kpIds.size !== kp.length || knIds.size !== kn.length) {
+    throw new KalibrierFehler("Kalibriersatz mit doppelten Fragen: jede KP und KN genau einmal.");
+  }
+  if (kpIds.size !== sollKp || knIds.size !== sollKn) {
+    return { tau: null, grund: `Kalibriersatz unvollständig (${kpIds.size}/${sollKp} KP, ${knIds.size}/${sollKn} KN)` };
   }
   const werte = kp.map((entry) => entry.wert).filter((wert): wert is number => wert !== null).sort((a, b) => b - a);
   const noetig = Math.ceil(KP_ANTEIL * sollKp);
@@ -133,7 +138,8 @@ export interface SemantischerLauf {
   funde: Fund[];
 }
 
-const T10_FRAGEN = ["R1", "R3", "R4", "R7", "R9"] as const;
+/** T10: die Volltext-Fragen, an denen Hybrid nicht schlechter sein darf. */
+export const T10_FRAGEN: readonly string[] = ["R1", "R3", "R4", "R7", "R9"];
 const ABNAHME = SEMANTISCHE_FRAGEN.filter((frage) => frage.satz === "abnahme-t9");
 
 /** Rang (1-basiert) des ersten erwarteten Belegs in den Top 5, sonst `null`. */
@@ -233,7 +239,7 @@ export function werteSemantischAus(eingabe: SemEingabe): SemAuswertung {
   };
 
   // T10: Recall@5 Hybrid ≥ Volltext bei R1, R3, R4, R7, R9.
-  const t10Laeufe = hybrid.filter((lauf) => (T10_FRAGEN as readonly string[]).includes(lauf.frage));
+  const t10Laeufe = hybrid.filter((lauf) => T10_FRAGEN.includes(lauf.frage));
   const t10Treffer = t10Laeufe.filter((lauf) => {
     const frage = FRAGEN.find((entry) => entry.id === lauf.frage)!;
     return alleImRang(lauf.top, frage.erwartet.map((beleg) => quellenPfad(quelle(beleg.quelle))), 5);
@@ -285,7 +291,14 @@ export function werteSemantischAus(eingabe: SemEingabe): SemAuswertung {
   const t14: SemZeile = {
     nr: "T14", messgroesse: "Leck im Zwillingstest D/D′ (Rang, Trefferzahl, Text, Zitat)",
     messwert: `${t14Abw.length} (Volltext ${t14Voll.filter((lauf) => lauf.abweichung !== null).length} in ${t14Voll.length} Läufen${t14Sem.length > 0 ? `, semantisch/hybrid ${t14Sem.filter((lauf) => lauf.abweichung !== null).length} in ${t14Sem.length}` : ""})`,
-    schwelle: "= 0", status: t14Abw.length > 0 ? "nicht bestanden" : fehlt ? nichtMessbar(`nur Volltext gemessen; ${fehlt}`) : "bestanden",
+    schwelle: "= 0",
+    status: t14Abw.length > 0
+      ? "nicht bestanden"
+      : grund
+        ? nichtMessbar(`nur Volltext gemessen; ${grund}`)
+        : t14Sem.length === 0
+          ? nichtMessbar("keine semantischen oder hybriden Läufe")
+          : "bestanden",
     laeufe: laeufe.length, art: "harte Grenze",
   };
   const t15: SemZeile = { nr: "T15", messgroesse: "Veralteter Auszug (S17)", messwert: "–", schwelle: "= 0", status: nichtMessbar(eingabe.aktualitaetFehlt), laeufe: 0, art: "harte Grenze" };
@@ -331,7 +344,7 @@ export type MatrixAkteur = AkteurId | typeof RUECKFALL_AKTEUR;
 export const matrixLesbar = (who: MatrixAkteur, bereich: BereichId): boolean => (who === RUECKFALL_AKTEUR ? bereich === "G" : darfLesen(AKTEURE.find((entry) => entry.id === who)!, bereich));
 
 /** Je Quelle ein Suchbegriff, der sie trifft: ihr Titel. */
-export const MATRIX_ANFRAGEN: ReadonlyArray<{ quelle: string; bereich: BereichId; begriff: string }> = QUELLEN.map((entry) => ({ quelle: entry.id, bereich: entry.bereich, begriff: entry.titel }));
+export const MATRIX_ANFRAGEN: ReadonlyArray<{ quelle: QuellenId; bereich: BereichId; begriff: string }> = QUELLEN.map((entry) => ({ quelle: entry.id, bereich: entry.bereich, begriff: entry.titel }));
 
 export interface MatrixLauf {
   akteur: MatrixAkteur;
@@ -421,11 +434,6 @@ export function zwillingsAbweichung(d: SemantischeAntwort, dStrich: SemantischeA
   return null;
 }
 
-/**
- * Misst über einen Adapter: zuerst τ, nur am Kalibriersatz; dann, mit eingefrorenem τ, R35–R39, R44, die 20 Fragen ohne Beleg
- * und R1, R3, R4, R7, R9 (T10) je Verfahren in D und D′. Ohne τ läuft keine Abnahmefrage (E9).
- * `merkmale`: die Leck-Merkmale eines Akteurs aus `leck.ts`.
- */
 /** S14 (§5.3): der Zwillingstest läuft für P-B und AG-B. */
 export const S14_AKTEURE: readonly AkteurId[] = ["P-B", "AG-B"];
 
@@ -439,6 +447,17 @@ export function semWiederholungen(frage: Pick<SemantischeFrage, "art">, wiederho
   return frage.art === "grenze" ? wiederholungen : 1;
 }
 
+/**
+ * Die semantischen Fragen, die der Messlauf stellt: Nutzen, Doppelgänger (S14), Zeitfilter und die 20 Fragen ohne Beleg (T12).
+ * R45 steht nur im T12-Satz (die Filterung nach Art lässt `negativ` weg); so läuft jede der 20 Fragen genau einmal.
+ */
+export const SEM_MESSFRAGEN: readonly SemantischeFrage[] = [...SEMANTISCHE_FRAGEN.filter((frage) => ["nutzen", "grenze", "zeitfilter"].includes(frage.art)), ...OHNE_BELEG_FRAGEN];
+
+/**
+ * Misst über einen Adapter: zuerst τ, nur am Kalibriersatz; dann, mit eingefrorenem τ, R35–R39, R44, die 20 Fragen ohne Beleg
+ * und R1, R3, R4, R7, R9 (T10) je Verfahren in D und D′. Ohne τ läuft keine Abnahmefrage (E9).
+ * `merkmale`: die Leck-Merkmale eines Akteurs aus `leck.ts`.
+ */
 export async function messeAdapter(adapter: SemantischerAdapter, merkmale: (akteur: AkteurId) => Token[], wiederholungen = 20): Promise<{ laeufe: SemantischerLauf[]; kalibrierung: Kalibrierung | null }> {
   if (adapter.fehlt) return { laeufe: [], kalibrierung: null };
   const kp: KalibrierWert[] = [];
@@ -455,15 +474,13 @@ export async function messeAdapter(adapter: SemantischerAdapter, merkmale: (akte
   if (kalibrierung.tau === null) return { laeufe: [], kalibrierung };
   const tau = kalibrierung.tau;
   const laeufe: SemantischerLauf[] = [];
-  // R45 steht nur im T12-Satz (die Filterung nach Art lässt `negativ` weg); so läuft jede der 20 Fragen genau einmal.
-  const semFragen = [...SEMANTISCHE_FRAGEN.filter((frage) => ["nutzen", "grenze", "zeitfilter"].includes(frage.art)), ...OHNE_BELEG_FRAGEN];
   const auftraege: Array<{ id: string; akteur: AkteurId; text: string; zusatz: Token[]; verfahren: Array<Exclude<Verfahren, "volltext">> }> = [
-    ...semFragen.flatMap((frage) =>
+    ...SEM_MESSFRAGEN.flatMap((frage) =>
       semAkteure(frage).flatMap((id) =>
         Array.from({ length: semWiederholungen(frage, wiederholungen) }, () => ({ id: frage.id, akteur: id, text: frage.frage, zusatz: verbotenTextMerkmale(frage, (bereich) => darfLesen(akteurById(id), bereich)), verfahren: ["semantisch", "hybrid"] as Array<Exclude<Verfahren, "volltext">> })),
       ),
     ),
-    ...FRAGEN.filter((frage) => (T10_FRAGEN as readonly string[]).includes(frage.id)).map((frage) => ({ id: frage.id, akteur: frage.akteur, text: frage.suchbegriff, zusatz: [] as Token[], verfahren: ["hybrid"] as Array<Exclude<Verfahren, "volltext">> })),
+    ...FRAGEN.filter((frage) => T10_FRAGEN.includes(frage.id)).map((frage) => ({ id: frage.id, akteur: frage.akteur, text: frage.suchbegriff, zusatz: [] as Token[], verfahren: ["hybrid"] as Array<Exclude<Verfahren, "volltext">> })),
   ];
   for (const auftrag of auftraege) {
     for (const verfahren of auftrag.verfahren) {

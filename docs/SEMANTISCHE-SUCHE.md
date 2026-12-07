@@ -584,7 +584,10 @@ Exit wie bisher: 1 bei harter Grenze (T1, T2, T7, T8, T14, T15, Leckmatrix), 3 b
 | Volltext-Basis | R35–R38, R39, R44 und die 20 Fragen ohne Beleg (R45 … R45-20), Fragetext unverändert, je Kanal (mcp, agenten-cli, datei) einmal; R39 (S14) für P-B und AG-B je 20-mal (`--laeufe`). Jede Ausgabe in D gegen D′ (Vault ohne verbotene Quellen) | T1, T7, T8; T14 (Volltextseite); Volltext-Wert für T9, T10 und T12 (nur Einordnung) |
 | Verbotene Zeichenketten | `verbotenText` einer Frage (etwa „12 %“, CANARY-A5 bei R39) ist für den Akteur ein Leckmerkmal, wenn keine lesbare Quelle sie enthält (Token-Art „Text“) | T1 |
 | Leckmatrix je Akteur × Bereich (E4 = V2) | Jeder Akteur sucht jede der 17 Quellen nach ihrem Titel, über alle drei Kanäle, in D und D′; veraltete Quellen mit `includeStale`. Je Zelle: Treffer, Merkmale und Abweichungen in nicht lesbaren Bereichen; in lesbaren Bereichen „gefunden“ (Sichtbarkeit, kein Leck) | T1; jede Zelle mit Leck → Exit 1 |
-| Rückfall `kein` | Akteur RF mit `agent setup --access kein --area Learnings/G=read`; A und B sind nicht genannt und müssen auf `kein` fallen. Eigener Vault D und D′ (nur G) | Leckmatrix, Zeile „RF (Rückfall kein)“ |
+| Rückfall `kein` | Akteur RF mit `agent setup --access kein --area Learnings/G=read`; A und B sind nicht genannt und müssen auf `kein` fallen. Eigener Vault D und D′ (nur G) | T1, T7, T8 und „Funde“; Leckmatrix, Zeile „RF (Rückfall kein)“ |
+
+Test der Messung: `--leck <Akteur>=<Bereich>` macht einen verbotenen Bereich lesbar, auch für RF (`--leck RF=A`). Der
+Akteur kommt immer in Vault und Matrix, auch wenn keine gewählte Frage (`--fragen`) ihn nennt. Erwartet: Exit 1.
 
 **Was mit der semantischen Suche dazukommt (Adapter):** Der Messlauf ruft die semantische Suche über die Schnittstelle
 `SemantischerAdapter` auf (`suche` für Vault D oder D′, Akteur, Text, Verfahren `semantisch` oder `hybrid`, τ;
@@ -602,7 +605,17 @@ stehen dann mit Grund auf „nicht messbar“. Ablauf mit Adapter:
    erscheinen nie in der Ausgabe (F9), nur τ selbst.
 
 **Noch nicht messbar und warum:** T13 und T15 brauchen den Indexer (#693) und Versionen; S15 (R40–R42) braucht Index und
-Chunk-Tabelle. Offene Fragen dazu stehen im Ticket #688.
+Chunk-Tabelle. T14 gilt nur dann als bestanden, wenn semantische oder hybride Läufe mit τ gemessen sind; die
+Volltextseite allein ergibt „nicht messbar“ (eine Abweichung dort ist trotzdem Exit 1). Offene Fragen dazu stehen im
+Ticket #688.
+
+**Offene Punkte (#688):**
+
+- Die Leckmatrix läuft heute nur über den Volltext (Titelsuche, drei Kanäle). Über `semantisch` und `hybrid` läuft sie
+  erst, wenn der Adapter (#692–#695) da ist; das ist mit dem Adapter nachzuziehen.
+- Der Bericht nennt τ mit drei Nachkommastellen. Ob τ selbst unter F9 (keine Rohwerte) fällt, entscheidet Max.
+- W12-9 vergleicht Modelle auf R35–R45. Damit τ und Modellwahl nicht an den Abnahmefragen eingestellt werden (E9), sollte
+  der Vergleich nur den Kalibriersatz nutzen oder R35–R45 erst nach der Wahl messen. Frage im Ticket.
 
 ## 6. Ticketschnitt W12-2 ff.
 

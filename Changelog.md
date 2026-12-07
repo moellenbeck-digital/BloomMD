@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.14, Marketing 0.8.0-develop.14, Sync 0.8.0-develop.14] - 2026-12-07
 - Keine Änderungen für Anwender (Ticket 694: Baustein der semantischen Suche in der Web-App, noch ohne Aufrufer: `semanticSearch` liefert zu einem Frage-Vektor die ähnlichsten Knoten, aber nur aus Karten, die der Akteur jetzt lesen darf (Mitglied bzw. Agent-Token gültig, Bereichsrecht ≠ `kein`, ohne Eintrag `kein`); abgelaufene und veraltete Karten fallen heraus; eine SQL-Anweisung, Filter vor der Sortierung, exakte Suche, höchstens 50 Knoten, keine Ähnlichkeitswerte, bei jedem Fehler eine leere Antwort; Entzug wirkt sofort; `docs/SEMANTISCHE-SUCHE.md` 6.1). / No user-facing changes (ticket 694: building block of the semantic search in the web app, no caller yet: `semanticSearch` returns the nodes nearest to a question vector, but only from cards the actor may read right now (member, or a valid agent token with an area right other than `kein`, no entry means `kein`); expired and outdated cards drop out; one SQL statement, filter before the sort, exact search, at most 50 nodes, no similarity values, an empty answer on any error; a withdrawal applies at once; `docs/SEMANTISCHE-SUCHE.md` 6.1).
 
 ## [Web-App 0.8.0-develop.13, Marketing 0.8.0-develop.13, Sync 0.8.0-develop.13, Wiki-CLI 0.8.0-develop.13] - 2026-12-07

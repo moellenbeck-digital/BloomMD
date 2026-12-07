@@ -8,6 +8,9 @@ name: E2E regression (test system)
 # but no issues are filed. See apps/app/e2e/README.md, "Nächtliche Regression gegen das Testsystem".
 
 on:
+  # TEMPORARY branch test for #687 (workflow_dispatch needs the file on main); removed again in the next commit.
+  push:
+    branches: [max/687-e2e-regression]
   workflow_dispatch:
   schedule:
     # Nightly at 03:00 Europe/Berlin. GitHub cron runs in UTC and knows no time zones:
@@ -57,6 +60,28 @@ jobs:
           if [[ "$run" == "false" ]]; then
             echo "::notice title=E2E regression::skipped: cron '$SCHEDULE' is the entry for the other half of the year (Berlin offset $offset)"
           fi
+
+  # TEMPORARY branch test for #687: summary and issue dry-run of the fixture on the runner; removed again in the next commit.
+  report-selftest:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Summary of the fixture report
+        run: bun scripts/qa/e2e-regression-issues.ts summary --heading "Selbsttest mit Fixture (kein echter Lauf)" --report scripts/qa/fixtures/e2e-regression-report.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Issue dry-run of the fixture report
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAYWRIGHT_BASE_URL: http://app.bloommd-test.svc.cluster.local:3000
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bun scripts/qa/e2e-regression-issues.ts issues --report scripts/qa/fixtures/e2e-regression-report.json --run-url "$RUN_URL" --repo "$GITHUB_REPOSITORY" --dry-run
 
   regression:
     needs: schedule-gate

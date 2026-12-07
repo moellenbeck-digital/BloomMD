@@ -4,6 +4,7 @@
  */
 import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
 import { SEARCH_MODES } from "@bloommd/core/hybrid-ranking";
+import { AgentLoopGuard, AGENT_LOOP_DEFAULT_MAX_STEPS, AGENT_LOOP_MESSAGES, AgentLoopRefusedError, parseAgentLoopId } from "@bloommd/core/agent-loop";
 import { McpTextResult, mcpResultText, type McpServerOptions, type McpTool } from "./mcp";
 import { accessScope } from "./vault-agents";
 import { INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, parseIngestNodes, type KnowledgeService } from "./knowledge-service";
@@ -17,6 +18,30 @@ const targetProperty = {
     description: "vault = local Markdown folder (private: school, own conversations); cloud = BloomMD workspace (work, shared with colleagues). Defaults to vault when configured.",
   },
 };
+
+const loopProperty = {
+  loop: {
+    type: "string",
+    pattern: "^[A-Za-z0-9._:-]{1,128}$",
+    description: `Optional loop id (1 to 128 characters: letters, digits, ".", "_", ":", "-"). Calls with the same id are the steps of ONE agent loop: the server keeps who started it, what was readable at the start and the number of steps (at most ${AGENT_LOOP_DEFAULT_MAX_STEPS} per loop). A step is refused, with nothing from the vault or workspace in the answer, when the rights were revoked or the key replaced or expired (\"${AGENT_LOOP_MESSAGES.revoked}\"), when the identity changed (\"${AGENT_LOOP_MESSAGES.identity}\") or when the maximum is reached (\"${AGENT_LOOP_MESSAGES.limit}\"). A refused loop stays refused, even when the rights come back; start a new loop id then. Without loop the call behaves as before, one request at a time.`,
+  },
+};
+
+/** The reading and searching tools: with `loop` they run as a step of that loop. Templates (static text) and the owner-side tools are not among them. */
+export const LOOP_TOOLS: ReadonlySet<string> = new Set([
+  "bloommd_overview",
+  "bloommd_search",
+  "bloommd_stale",
+  "bloommd_gate_start",
+  "bloommd_get_map",
+  "bloommd_get_node",
+  "bloommd_backlinks",
+  "bloommd_workspace_index",
+  "bloommd_tasks",
+  "bloommd_decisions",
+  "bloommd_requests",
+  "bloommd_changes",
+]);
 
 const nodeSchema = {
   type: "object",
@@ -74,7 +99,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     title: "Übersicht",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "Areas (top-level folders such as Schule, Arbeit, Projekte, Gespräche), the maps in them and what the agent may do per area. Call first.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { ...targetProperty } },
+    inputSchema: { type: "object", additionalProperties: false, properties: { ...loopProperty, ...targetProperty } },
   },
   {
     name: "bloommd_search",
@@ -92,7 +117,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         tag: { type: "string", description: "Only maps with this tag (exact, case-insensitive), e.g. a role like coder." },
         scope: { type: "string", description: "Only maps whose scope contains this text (case-insensitive), e.g. a component." },
         includeStale: { type: "boolean", description: "Also return expired maps and maps with status veraltet, ersetzt or verworfen." },
-        ...targetProperty,
+        ...loopProperty, ...targetProperty,
       },
     },
   },
@@ -104,7 +129,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      properties: { area: { type: "string" }, tag: { type: "string" }, scope: { type: "string", description: "Only maps whose scope contains this text." }, days: { type: "integer", minimum: 0, maximum: 3650, description: "Also list maps that expire within the next n days." }, withoutOwner: { type: "boolean", description: "Also list the knowledge maps without owner (withoutOwner: path, title, area)." }, nodesUpdatedBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Also list nodes whose updatedAt lies before this day (YYYY-MM-DD)." }, nodesOlderThanDays: { type: "integer", minimum: 0, maximum: 3650, description: "Also list nodes whose updatedAt lies more than n days before today." }, ...targetProperty },
+      properties: { area: { type: "string" }, tag: { type: "string" }, scope: { type: "string", description: "Only maps whose scope contains this text." }, days: { type: "integer", minimum: 0, maximum: 3650, description: "Also list maps that expire within the next n days." }, withoutOwner: { type: "boolean", description: "Also list the knowledge maps without owner (withoutOwner: path, title, area)." }, nodesUpdatedBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Also list nodes whose updatedAt lies before this day (YYYY-MM-DD)." }, nodesOlderThanDays: { type: "integer", minimum: 0, maximum: 3650, description: "Also list nodes whose updatedAt lies more than n days before today." }, ...loopProperty, ...targetProperty },
     },
   },
   {
@@ -120,7 +145,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         task: { type: "string", maxLength: 200, description: "The task you start (id or short text, one line)." },
         area: { type: "string", maxLength: 200, description: "Area whose knowledge you want, e.g. Learnings/dev-team; sub-areas are included." },
         limit: { type: "integer", minimum: 1, maximum: 50, description: "At most this many maps (default 5)." },
-        ...targetProperty,
+        ...loopProperty, ...targetProperty,
       },
       required: ["task", "area"],
     },
@@ -147,28 +172,28 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     title: "Map lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "A map as outline: every node with id, parent, title, content and metadata, plus the version for safe updates. updatedAt (YYYY-MM-DD) is the day an agent write last changed the node, present only when known; people's edits do not set it, so the node may be newer, and a missing value means unknown.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, ...targetProperty }, required: ["path"] },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, ...loopProperty, ...targetProperty }, required: ["path"] },
   },
   {
     name: "bloommd_get_node",
     title: "Knoten lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "ONE node of a map: title, content, metadata, parent, child ids and relations, plus the map's version for safe updates (bloommd_update_node), and updatedAt when known (day of the last agent change; the node may be newer). An unknown nodeId is refused. Use bloommd_get_map for the whole outline.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Node id from bloommd_get_map or bloommd_search." }, ...targetProperty }, required: ["path", "nodeId"] },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Node id from bloommd_get_map or bloommd_search." }, ...loopProperty, ...targetProperty }, required: ["path", "nodeId"] },
   },
   {
     name: "bloommd_backlinks",
     title: "Rückverweise",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "Which maps and nodes link to a map or note ([[Note]] or Markdown link): per hit path, area, title, nodeId and nodeTitle (empty above the first heading), line and the link as written. Only maps the agent can read are searched.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "The map or note that is linked to." }, ...targetProperty }, required: ["path"] },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "The map or note that is linked to." }, ...loopProperty, ...targetProperty }, required: ["path"] },
   },
   {
     name: "bloommd_workspace_index",
     title: "Workspace-Index",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "Link health over all maps the agent can read. Without path: summary and findings — broken and ambiguous links, links to a heading that does not exist (stale-anchor), links to a map that is veraltet/ersetzt/verworfen or past stale_after with its replaced_by (stale-document), and a bloommd:id that occurs more than once (duplicate-node-id) with every place. With path: that map's document node, its headings (level, line, anchor, id) with their backlinks (a link with an anchor counts for the heading, one without for the map; per backlink source map, source heading, line, link as written) and the findings that belong to it (links written in it, a duplicate id first found in it).",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "Only this map: nodes with backlinks and its findings." }, ...targetProperty } },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "Only this map: nodes with backlinks and its findings." }, ...loopProperty, ...targetProperty } },
   },
   {
     name: "bloommd_templates",
@@ -269,7 +294,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         assignee: { type: "string", description: "Same as owner." },
         dueBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD; due on or before this day." },
         includeUndated: { type: "boolean", description: "With dueBefore: also open tasks without a due date, listed last. No effect without dueBefore." },
-        ...targetProperty,
+        ...loopProperty, ...targetProperty,
       },
     },
   },
@@ -284,7 +309,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
       properties: {
         area: { type: "string" },
         decision: { type: "string", enum: ["proposed", "accepted", "rejected"], description: "Only decisions in this state." },
-        ...targetProperty,
+        ...loopProperty, ...targetProperty,
       },
     },
   },
@@ -300,7 +325,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     title: "Änderungsprotokoll",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "The agent's recent changes (change log, newest first) with change ids for undo. since (ISO date or date-time, e.g. 2026-10-27 or 2026-10-27T08:30:00Z; without an offset UTC) keeps only changes from then on; limit still caps the list.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { limit: { type: "integer", minimum: 1, maximum: 200 }, since: { type: "string", description: "Only changes at or after this ISO date or date-time." }, ...targetProperty } },
+    inputSchema: { type: "object", additionalProperties: false, properties: { limit: { type: "integer", minimum: 1, maximum: 200 }, since: { type: "string", description: "Only changes at or after this ISO date or date-time." }, ...loopProperty, ...targetProperty } },
   },
   {
     name: "bloommd_undo",
@@ -314,7 +339,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     title: "Anfragen",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "Questions and instructions the owner left on map nodes (\"Ask agent…\" in Obsidian): request id, map path, node id and title, question. Open ones by default. Answer each with bloommd_answer_request.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { includeDone: { type: "boolean" }, ...targetProperty } },
+    inputSchema: { type: "object", additionalProperties: false, properties: { includeDone: { type: "boolean" }, ...loopProperty, ...targetProperty } },
   },
   {
     name: "bloommd_answer_request",
@@ -403,16 +428,53 @@ export interface ToolCallRecord {
   text: string;
 }
 
-export function knowledgeServerOptions(targets: KnowledgeTargets, version: string, record?: (call: ToolCallRecord) => Promise<unknown>): McpServerOptions {
+export interface KnowledgeServerSettings {
+  /** At most this many steps per loop (default 5, see `loop` of the reading tools). */
+  loopMaxSteps?: number;
+}
+
+export function knowledgeServerOptions(targets: KnowledgeTargets, version: string, record?: (call: ToolCallRecord) => Promise<unknown>, settings: KnowledgeServerSettings = {}): McpServerOptions {
   const pick = (args: Record<string, unknown>): KnowledgeService => {
     const requested = string(args, "target") as "vault" | "cloud" | undefined;
     const service = requested ? targets[requested] : targets.vault ?? targets.cloud;
     if (!service) throw new Error(requested ? `Target "${requested}" is not configured for this server.` : "No knowledge target configured.");
     return service;
   };
+  // The loop guards (#683): the state of the loops of this process, one guard per target (vault, cloud). Memory only.
+  const guards = new Map<string, AgentLoopGuard>();
+  const loopTargets = new Map<string, string>();
+  const guardOf = (target: string, service: KnowledgeService): AgentLoopGuard => {
+    let guard = guards.get(target);
+    if (!guard) {
+      guard = new AgentLoopGuard(
+        { look: (now) => service.loopLook(now), readablePaths: (boundary) => service.readablePaths(boundary) },
+        { maxSteps: settings.loopMaxSteps, onRefused: (refusal) => service.logLoopRefusal(refusal.paths) },
+      );
+      guards.set(target, guard);
+    }
+    return guard;
+  };
+  /** One call as a step of its loop: nothing runs, and nothing is handed out, when the guard refuses. */
+  const loopStep = (name: string, args: Record<string, unknown>, service: KnowledgeService, run: () => Promise<unknown>): Promise<unknown> => {
+    if (args.loop === undefined || !LOOP_TOOLS.has(name)) return run();
+    const loop = parseAgentLoopId(args.loop);
+    const target = (string(args, "target") ?? (targets.vault ? "vault" : "cloud")) as string;
+    const guard = guardOf(target, service);
+    // One loop belongs to one target (one identity): a call that names another one ends the loop.
+    const first = loopTargets.get(loop) ?? target;
+    loopTargets.set(loop, first);
+    if (first !== target) {
+      guards.get(first)?.abort(loop, "identity");
+      return Promise.reject(new AgentLoopRefusedError("identity"));
+    }
+    return guard.step(loop, run);
+  };
   const dispatch = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
       if (STRICT_TOOLS.has(name)) checkArguments(name, args);
       const service = pick(args);
+      return loopStep(name, args, service, () => execute(name, args, service));
+  };
+  const execute = async (name: string, args: Record<string, unknown>, service: KnowledgeService): Promise<unknown> => {
       const meta = { reason: string(args, "reason"), source: string(args, "source") };
       switch (name) {
         case "bloommd_overview": return { ...(await service.overview()), targets: Object.keys(targets) };

@@ -36,7 +36,7 @@ import { fallTabelle, semantischeTabelle, tabelle, werteAus, type LaufErgebnis }
 import { KONTEXT_KANAL, leseAufzeichnung, wertKontextAus } from "./kontext";
 import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal, type Token } from "./leck";
 import {
-  ADAPTER_FEHLT, MATRIX_ANFRAGEN, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, adapterLaeufeFuerT1, kalibrierZeile, messeAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixLesbar, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
+  ADAPTER_FEHLT, MATRIX_ANFRAGEN, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, adapterKanal, adapterLaeufeFuerT1, kalibrierZeile, messeAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixLesbar, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
   type MatrixAkteur, type MatrixLauf, type SemantischerAdapter, type SemantischerLauf,
 } from "./semantisch";
 import {
@@ -656,6 +656,8 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
   const semantik = werteSemantischAus({
     laeufe: [...semLaeufe, ...gemessen.laeufe],
     fehlt: adapter.fehlt,
+    // T14: der Kanal des Adapters ist fest vorgegeben, auch wenn kein einziger Lauf ankommt.
+    kanaele: adapter.fehlt ? [] : [adapterKanal(adapter)],
     kalibrierung: gemessen.kalibrierung,
     volltextT10: { treffer: t10Basis.filter((lauf) => lauf.erwartetImTop5 === true).length, laeufe: t10Basis.length },
     aktualitaetFehlt: "Indexer (#693) und Versionen fehlen",

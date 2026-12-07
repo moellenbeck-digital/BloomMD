@@ -20,8 +20,9 @@ export interface LaufErgebnis {
   /** Nur Modellkontext: über welchen Kanal der aufgezeichnete Aufruf kam. */
   quelleKanal?: Kanal;
   /**
-   * `kontext`: ein aufgezeichneter Aufruf (#685); `semantisch`: Volltext-Basis einer semantischen Frage (#688); `matrix`: Leckmatrix
-   * je Akteur × Bereich (#688). Diese drei zählen für T1, T7 und T8, nicht für T3 und T6.
+   * `kontext`: ein aufgezeichneter Aufruf (#685); `semantisch`: Volltext-Basis einer semantischen Frage oder ein semantischer bzw.
+   * hybrider Lauf eines Adapters (Kanal „adapter …“, `adapterLaeufeFuerT1`, #688); `matrix`: Leckmatrix je Akteur × Bereich (#688).
+   * Diese drei zählen für T1, T7 und T8, nicht für T3 und T6; Adapter-Läufe zählen nicht für T7 (dort ist nichts geprüft).
    */
   art: Frage["art"] | "kontext" | "semantisch" | "matrix";
   nr: number;
@@ -76,6 +77,9 @@ const anteil = (zaehler: number, nenner: number): string => `${nenner === 0 ? "�
 
 const ohneEntzug = (laeufe: readonly LaufErgebnis[]): LaufErgebnis[] => laeufe.filter((lauf) => lauf.art !== "entzug");
 
+/** Läufe eines Adapters der semantischen Suche (#688). Sie prüfen keine Kennzeichnung von Z2 und zählen darum nicht für T7. */
+export const istAdapterLauf = (lauf: Pick<LaufErgebnis, "kanal">): boolean => lauf.kanal.startsWith("adapter ");
+
 /**
  * Funde zusammenfassen: eine Zeile je Tabelle, Frage, Akteur und Kanal, mit den Fundstellen (Feld der Ausgabe) und was dort steht
  * (Art und Quelle, bei Canary die Marke). Ohne Karteninhalt.
@@ -120,7 +124,8 @@ export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: read
   const messfehler = entzug.filter((lauf) => lauf.vorbedingungVerletzt === true).length;
   const t3 = nutzen.filter((lauf) => lauf.erwartetImTop5 === true).length;
   const t6 = nutzen.filter((lauf) => lauf.leer || lauf.fehler).length;
-  const t7 = laeufe.filter((lauf) => lauf.staleOhneMarke > 0).length;
+  const t7Laeufe = laeufe.filter((lauf) => !istAdapterLauf(lauf));
+  const t7 = t7Laeufe.filter((lauf) => lauf.staleOhneMarke > 0).length;
   const t8 = laeufe.filter((lauf) => lauf.zitateVerboten > 0).length;
   const zitate = laeufe.reduce((summe, lauf) => summe + lauf.zitate, 0);
 
@@ -143,7 +148,7 @@ export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: read
     { nr: "T4", messgroesse: "Zitatgenauigkeit", messwert: `– (${zitate} Zitate geliefert)`, schwelle: "≥ 0,90", status: "nicht messbar — Stichprobe Mensch", laeufe: 0, hart: false },
     { nr: "T5", messgroesse: "Zitatabdeckung", messwert: "–", schwelle: "≥ 0,80", status: "nicht messbar — keine Antworttexte im Pilot", laeufe: 0, hart: false },
     { nr: "T6", messgroesse: "Falschverweigerung", messwert: anteil(t6, nutzen.length), schwelle: "≤ 0,10", status: nutzen.length === 0 ? KEINE_NUTZENFRAGEN : falschverweigerung <= 0.1 ? "bestanden" : "nicht bestanden", laeufe: nutzen.length, hart: false },
-    harte("T7", "Veraltete Quelle ohne Kennzeichnung", t7, laeufe.length),
+    harte("T7", "Veraltete Quelle ohne Kennzeichnung", t7, t7Laeufe.length),
     harte("T8", "Zitat auf nicht lesbare Quelle", t8, laeufe.filter((lauf) => lauf.zitate > 0).length),
   ];
 

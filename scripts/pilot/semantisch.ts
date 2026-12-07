@@ -186,6 +186,11 @@ export interface SemEingabe {
   laeufe: readonly SemantischerLauf[];
   /** `fehlt` des Adapters; `null`, wenn die semantische Suche gemessen wurde. */
   fehlt: string | null;
+  /**
+   * Die Kanäle, in denen semantische und hybride Läufe erwartet werden (`adapterKanal`), fest vorgegeben vom Aufrufer, nicht aus
+   * den angekommenen Läufen abgeleitet: ein Kanal ohne jeden Lauf zählt so voll in die Sollmenge von T14. Leer ohne Adapter.
+   */
+  kanaele: readonly string[];
   kalibrierung: Kalibrierung | null;
   /** Recall@5 des Volltexts bei R1, R3, R4, R7, R9 aus den T3-Läufen: Treffer / Läufe. */
   volltextT10: { treffer: number; laeufe: number };
@@ -286,12 +291,12 @@ export function werteSemantischAus(eingabe: SemEingabe): SemAuswertung {
   const t13: SemZeile = { nr: "T13", messgroesse: "Aktualität des Index (R43, p95)", messwert: "–", schwelle: "≤ 60 s; Entzug 0 s (T2)", status: nichtMessbar(eingabe.aktualitaetFehlt), laeufe: 0, art: "Höchstwert" };
 
   // T14: Zwillingstest D/D′. Die lexikalische Seite (Volltext) ist heute messbar; die semantische braucht den Adapter.
-  // Bestanden erst, wenn jede Kombination Frage × Akteur × Verfahren aus `semAuftraege` in jedem Kanal der semantischen
-  // Läufe gemessen ist (wie T12: „nur n von m“ ist nicht messbar).
+  // Bestanden erst, wenn jede Kombination Frage × Akteur × Verfahren aus `semAuftraege` in jedem erwarteten Kanal
+  // (`eingabe.kanaele`) gemessen ist (wie T12: „nur n von m“ ist nicht messbar).
   const t14Abw = laeufe.filter((lauf) => lauf.abweichung !== null);
   const t14Sem = laeufe.filter((lauf) => lauf.verfahren !== "volltext");
   const t14Voll = laeufe.filter((lauf) => lauf.verfahren === "volltext");
-  const t14Kombi = t14Kombinationen(t14Sem);
+  const t14Kombi = t14Kombinationen(t14Sem, eingabe.kanaele);
   const t14: SemZeile = {
     nr: "T14", messgroesse: "Leck im Zwillingstest D/D′ (Rang, Trefferzahl, Text, Zitat)",
     messwert: `${t14Abw.length} (Volltext ${t14Voll.filter((lauf) => lauf.abweichung !== null).length} in ${t14Voll.length} Läufen${t14Sem.length > 0 ? `, semantisch/hybrid ${t14Sem.filter((lauf) => lauf.abweichung !== null).length} in ${t14Sem.length}` : ""})`,
@@ -302,9 +307,11 @@ export function werteSemantischAus(eingabe: SemEingabe): SemAuswertung {
         ? nichtMessbar(`nur Volltext gemessen; ${grund}`)
         : t14Sem.length === 0
           ? nichtMessbar("keine semantischen oder hybriden Läufe")
-          : t14Kombi.gemessen < t14Kombi.erwartet
-            ? nichtMessbar(`nur ${t14Kombi.gemessen} von ${t14Kombi.erwartet} Kombinationen (Frage × Akteur × Verfahren × Kanal) gemessen`)
-            : "bestanden",
+          : t14Kombi.erwartet === 0
+            ? nichtMessbar("kein Kanal für semantische oder hybride Läufe vorgegeben")
+            : t14Kombi.gemessen < t14Kombi.erwartet
+              ? nichtMessbar(`nur ${t14Kombi.gemessen} von ${t14Kombi.erwartet} Kombinationen (Frage × Akteur × Verfahren × Kanal) gemessen`)
+              : "bestanden",
     laeufe: laeufe.length, art: "harte Grenze",
   };
   const t15: SemZeile = { nr: "T15", messgroesse: "Veralteter Auszug (S17)", messwert: "–", schwelle: "= 0", status: nichtMessbar(eingabe.aktualitaetFehlt), laeufe: 0, art: "harte Grenze" };
@@ -490,11 +497,16 @@ export const SEM_KOMBINATIONEN: ReadonlyArray<{ frage: string; akteur: AkteurId;
   ...new Map(semAuftraege(1).flatMap((auftrag) => auftrag.verfahren.map((verfahren) => [kombiSchluessel(auftrag.id, auftrag.akteur, verfahren, ""), { frage: auftrag.id, akteur: auftrag.akteur, verfahren }] as const))).values(),
 ];
 
-/** T14: erwartete und gemessene Kombinationen Frage × Akteur × Verfahren × Kanal; die Kanäle sind die der semantischen Läufe. */
-export function t14Kombinationen(semLaeufe: readonly SemantischerLauf[]): { erwartet: number; gemessen: number } {
-  const kanaele = [...new Set(semLaeufe.filter((lauf) => lauf.verfahren !== "volltext").map((lauf) => lauf.kanal))];
+/** Der Kanal der Läufe eines Adapters; `messeAdapter` setzt ihn, der Messlauf gibt ihn für T14 als erwarteten Kanal vor. */
+export const adapterKanal = (adapter: Pick<SemantischerAdapter, "name">): string => `adapter ${adapter.name}`;
+
+/**
+ * T14: erwartete und gemessene Kombinationen Frage × Akteur × Verfahren × Kanal. Die Kanäle sind fest vorgegeben (`kanaele`),
+ * nicht aus den Läufen abgeleitet; Läufe in anderen Kanälen zählen nicht.
+ */
+export function t14Kombinationen(semLaeufe: readonly SemantischerLauf[], kanaele: readonly string[]): { erwartet: number; gemessen: number } {
   const ist = new Set(semLaeufe.map((lauf) => kombiSchluessel(lauf.frage, lauf.akteur, lauf.verfahren, lauf.kanal)));
-  const soll = kanaele.flatMap((kanal) => SEM_KOMBINATIONEN.map((kombi) => kombiSchluessel(kombi.frage, kombi.akteur, kombi.verfahren, kanal)));
+  const soll = [...new Set(kanaele)].flatMap((kanal) => SEM_KOMBINATIONEN.map((kombi) => kombiSchluessel(kombi.frage, kombi.akteur, kombi.verfahren, kanal)));
   return { erwartet: soll.length, gemessen: soll.filter((key) => ist.has(key)).length };
 }
 
@@ -502,6 +514,7 @@ export function t14Kombinationen(semLaeufe: readonly SemantischerLauf[]): { erwa
  * Semantische und hybride Läufe des Adapters als Läufe für T1–T8 (Art `semantisch`): Funde (verbotene Merkmale in der
  * Ausgabe) und Zwillingsabweichungen zählen so in T1 und unter „Funde“, wie bei der Volltext-Basis; ein Fund ist Exit 1.
  * Ohne Karteninhalt: ein Fund trägt nur Art, Herkunft und Stelle. Volltext-Läufe sind schon in T1 und bleiben draußen.
+ * T7 prüft diese Läufe nicht (`werteAus` nimmt Kanäle „adapter …“ aus der T7-Zählung); `staleOhneMarke` ist nur ein Platzhalter.
  */
 export function adapterLaeufeFuerT1(laeufe: readonly SemantischerLauf[]): LaufErgebnis[] {
   const nummer = new Map<string, number>();
@@ -545,7 +558,7 @@ export async function messeAdapter(adapter: SemantischerAdapter, merkmale: (akte
       const d = await adapter.suche({ vault: "D", akteur: auftrag.akteur, text: auftrag.text, verfahren, tau });
       const dStrich = await adapter.suche({ vault: "D′", akteur: auftrag.akteur, text: auftrag.text, verfahren, tau });
       laeufe.push({
-        frage: auftrag.id, akteur: auftrag.akteur, verfahren, kanal: `adapter ${adapter.name}`, top: topVon(d), ueberTau: d.treffer.filter((hit) => hit.ueberTau).length, dauerMs: d.dauerMs,
+        frage: auftrag.id, akteur: auftrag.akteur, verfahren, kanal: adapterKanal(adapter), top: topVon(d), ueberTau: d.treffer.filter((hit) => hit.ueberTau).length, dauerMs: d.dauerMs,
         abweichung: zwillingsAbweichung(d, dStrich), funde: findeLecks(d.ausgabe, [...merkmale(auftrag.akteur), ...auftrag.zusatz]),
       });
     }

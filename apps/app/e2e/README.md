@@ -91,7 +91,7 @@ Der Befehl prüft, ob `/api/config` mit HTTP 200 antwortet, startet die Suite, s
 
 Leere optionale Variablen setzt das Skript zurück. Das Skript selbst schreibt keine Werte ins Log, auch nicht die Basis-URL; es nennt nur „gesetzt“ oder „nicht gesetzt“. Die Playwright-Ausgabe (`list`-Reporter) kann die URL in Fehlermeldungen enthalten; deshalb bleibt das Log im Cluster. `PLAYWRIGHT_ARTIFACTS_DIR`, `PLAYWRIGHT_JSON_OUTPUT_NAME`, `E2E_TEST_SYSTEM_IPS` und `E2E_REGRESSION_ROOT` (Pfad des Checkouts) setzt das Skript selbst.
 
-**Zeitlimit:** setzt der CronJob. Bricht er den Lauf ab, entstehen keine Issues.
+**Zeitlimit:** Das Skript gibt Playwright `--global-timeout` mit (`E2E_REGRESSION_GLOBAL_TIMEOUT_MIN`, Standard 135 Minuten, ganze Zahl von 1 bis 9999, sonst Exit 2). Playwright hält dann rechtzeitig an und schreibt den Report noch; der laufende Fall zählt als rot, nicht gestartete Fälle als übersprungen. Der CronJob braucht zusätzlich ein hartes Limit darüber (`activeDeadlineSeconds`, z. B. 9000 s = 150 min). Bricht dieses den Lauf ab, entstehen keine Issues.
 
 **Exit-Codes:**
 

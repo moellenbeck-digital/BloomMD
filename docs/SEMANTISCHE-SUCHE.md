@@ -634,7 +634,7 @@ ersten Ticket zu prüfen.
 | **W12-3** | Chunking und Zitatfelder | Reine Funktion in `packages/core`: Karte → Chunks je Knoten (`nodeId`, `chunk_no`), deterministisch, `content_hash`, Chunker-Version; Unit-Tests (Umlaute, Tabellen, lange Knoten, Doppelte IDs) | **M (1 Tag)** | – | **Ja** |
 | **W12-4** | Embedding-Dienst und Adapter | Schnittstelle `EmbeddingProvider` (Modell-ID, Dimension, Stapel, Zeitlimit, Fehler); lokaler Dienst (BGE-M3) im Cluster, nicht im App-Pod; Konfiguration; Test mit festem Stub | **M–L (1,5 Tage)** + Betrieb (Deployment) | E1 | **Ja** |
 | **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja** |
-| **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad) |
+| **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad). **Stand: umgesetzt mit #694, siehe unten** |
 | **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3) |
 | **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13, T15 ab Indexer (#693), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
 | **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ nur am Kalibriersatz festlegen (5.2.2, E9); Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
@@ -643,6 +643,36 @@ ersten Ticket zu prüfen.
 | W12-12 | API-Modell als Option je Workspace | Adapter, Opt-in, Anzeige „an externe Modelle übertragene Daten“, Vertragsklärung | M | E1, Pilot-Ergebnis | Nein |
 | W12-13 | Neubewertung durch Reranker | Zweite Stufe über die besten 20–50 | M–L | Messwerte T9–T11 | Nein |
 | W12-14 | Näherungsindex je Workspace | Partitionierung oder Teilindex nach 2.5, Punkt 3 | M | T16 verfehlt | Nein |
+
+#### Stand W12-6 (Ticket #694): `semanticSearch`
+
+Die Funktion `semanticSearch` (`apps/app/src/lib/semantic-search.ts`) setzt F1, F2, F3, F6, F7 und F9 sowie 4.3 um. Sie
+nimmt den **Frage-Vektor als Eingabe** (die Frage einbettet der Aufrufer; Embedding-Dienst W12-4 und Indexer W12-5 sind
+nicht Teil dieses Tickets) und die Modell-ID, mit der er entstand: verglichen werden nur Chunks desselben Modells.
+
+- **Akteur:** `{ kind: "member", userId }` (Mensch: Mitglied des Workspace) oder `{ kind: "agent", userId, tokenId }`
+  (Token nicht widerrufen, nicht abgelaufen, an den Workspace gebunden, sein Besitzer Mitglied; Bereichsrecht ≠ `kein`).
+- **Freigegebene Menge (F1):** keine eigene Regel, sondern die bestehende Grenze: `readBoundaryFromRights` über
+  `getAgentTokenRights` (bei jeder Anfrage aus der Datenbank, kein Eintrag = `kein`, E4 = V2), Bereich aus dem lebenden
+  Dateinamen (`cloudAreaOf`); danach Z2 mit `knowledgeStaleMark` (dieselbe Funktion wie in der Stichwortsuche), mit
+  `includeStale` bleiben abgelaufene/`veraltet`/`ersetzt`/`verworfen` markierte Karten im Ergebnis, mit `stale`-Kennzeichnung.
+  Der Schalter `semantic_search_enabled` des Workspace aus: leere Antwort.
+- **Eine SQL-Anweisung (F2, F3):** Einschränkung auf die Menge (`c.document_id = any(...)`, Join `bloom_documents` mit
+  `deleted_at is null`, Workspace, Mitgliedschaft, für Agenten das Token) steht **unter** der Sortierung nach
+  `embedding <=> $q`. Exakt (kein Näherungsindex), je Knoten der beste Chunk, Limit 50 (`SEMANTIC_SEARCH_LIMIT`), keine
+  Nachfilterung. Der Schnitt zählt nur freigegebene Knoten. Nur diese Datei liest `bloom_embedding_chunks`
+  (Quelltext-Test `semantic-search.test.ts`).
+- **Rückgabe (F9):** `{ hits: [{ documentId, path, nodeId, rank, stale? }] }`; keine Rohähnlichkeit, keine Gesamtzahl. Kein
+  Cache (F6).
+- **Fehler schließen (F7):** Rechte-, Datenbank- oder Vektorfehler, ungültige IDs, gesperrt, nicht Mitglied, Schalter aus:
+  immer `{ hits: [] }`, byte-gleich. Das Protokoll enthält nur Fehlerart und Postgres-Code, nie Vektor oder Text (F8).
+- **Prüfung:** `tests/integration/semantic-search-db.integration.test.ts` (Marke `@t694`, Postgres mit pgvector, Chunks mit
+  festen Vektoren): Leckmatrix Akteur × Bereich einschließlich Agent ohne Eintrag, Zwillingstest S14 (auch mit mehr
+  gesperrten Knoten als dem Limit), Entzug S15 ohne Neustart bei vorhandenem Chunk (Bereichsrecht, Token widerrufen/abgelaufen/
+  an anderen Workspace gebunden, Mitgliedschaft, Karte gelöscht/verschoben), `explain` (Filter unter der Sortierung, kein
+  Näherungsindex), Fehlerinjektion.
+- **Offen für W12-7:** Zitat aus dem lebenden Text, F5 (zweite Prüfung vor dem Modell), RRF, Schwelle τ, `mode`. Ein
+  Chunk einer älteren Kartenversion wird hier nicht ausgeschlossen (Version/Hash-Abgleich ist Sache des Indexers, 2.3, R43).
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 

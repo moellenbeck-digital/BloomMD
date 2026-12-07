@@ -13,6 +13,8 @@ Der Adapter `packages/core/src/embedding.ts` (PR #711) passt ohne Änderung: Mod
 | `compose.yml` | lokaler Start mit den Grenzen des Clusters (2 GiB, 2 CPUs, Root read-only) |
 | `measure.sh` | Speichermessung im Container über cgroup v2 (`memory.peak`, `memory.current`, `memory.stat`) |
 | `provider-probe.py` | Nachweis der Ursache: lädt das Modell im Infinity-Image mit einem gewählten Provider |
+| `http-probe.py` | Test des HTTP-Verhaltens gegen den laufenden Dienst (nur Standardbibliothek, Exit 0 = bestanden) |
+| `telemetry-probe.sh` | prüft mit tcpdump, dass der Container keinen Verkehr außer Loopback erzeugt |
 
 ## Ursache des OOM
 
@@ -34,7 +36,7 @@ Weitere Speichertreiber, die der Dienst hier vermeidet:
 ## Lizenzen und Telemetrie
 
 Lizenzen aller Pakete im Image (aus den Paket-Metadaten, `importlib.metadata`): MIT (onnxruntime, anyio, filelock, h11,
-PyYAML, truststore, pip), BSD-3-Clause (numpy, click, fsspec, httpcore2, httpx2, idna, protobuf), Apache-2.0
+PyYAML, truststore, pip), BSD-3-Clause (numpy, dazu gebündelt 0BSD, MIT, Zlib, CC0-1.0; click, fsspec, httpcore2, httpx2, idna, protobuf), Apache-2.0
 (tokenizers, huggingface_hub, hf-xet, flatbuffers), Apache-2.0 OR BSD-2-Clause (packaging), PSF-2.0 (typing_extensions)
 und **MPL-2.0 AND MIT** (tqdm, unverändert genutzt). Keine bezahlten Dienste.
 
@@ -52,21 +54,29 @@ Im Cluster zusätzlich: NetworkPolicy ohne Egress für diesen Dienst. Der Dienst
   (Kosinus 0,983–0,988 gegen den Einzeltext). Ein Text je Lauf ist deterministisch und auf 2 CPUs schneller als Batch 4.
 - CLS-Vektor, L2-normiert (wie BGE-M3 dense). Texte über `EMBEDDING_MAX_TOKENS` (1024) werden abgeschnitten.
 - `GET /health`: 200 wenn geladen, sonst 503. `GET /v1/models`. `POST /v1/embeddings` (auch `/embeddings`).
-- Das Feld `model` muss fehlen oder `EMBEDDING_SERVED_MODEL_NAME` (`BAAI/bge-m3`) sein. Nur `encoding_format: float`.
-- Grenzen: höchstens `EMBEDDING_MAX_INPUTS` (64) Texte, Body höchstens 2 MiB. Der Body braucht eine gültige
+- Das Feld `model` muss fehlen oder `EMBEDDING_SERVED_MODEL_NAME` (`BAAI/bge-m3`) sein; diesen Namen meldet auch
+  `/v1/models`, und der Adapter aus #711 schickt ihn. `bge-m3-int8:1024` ist die Modell-ID im Adapter und im Index,
+  nicht im Dienst. Nur `encoding_format: float`.
+- Grenzen (sonst 413): höchstens `EMBEDDING_MAX_INPUTS` (16) Texte, je Text höchstens `EMBEDDING_MAX_CHARS`
+  (16 000) Zeichen, Body höchstens 2 MiB. Ein Chunk hat höchstens 1500 Zeichen (§3.4); die Zeichengrenze hält den
+  Tokenizer klein, der den abgeschnittenen Rest eines Textes im Speicher behält. Der Body braucht eine gültige
   `Content-Length` (Ziffern, genau einmal). `Transfer-Encoding` wird mit 411 abgelehnt.
 - Jede Fehlerantwort schließt die Verbindung. Ein ungelesener Body wird so nie als nächste Anfrage gelesen.
   Fehlerantworten sind JSON mit festem Text und spiegeln nichts aus der Anfrage.
-- Im Log stehen nur Methode (GET/POST, sonst `-`), bekannter Pfad (sonst `-`) und Status, nie Text.
+- Im Log stehen nur Methode (GET/POST, sonst `-`), bekannter Pfad (sonst `-`) und Status, nie Text. Eine
+  unlesbare Anfragezeile wird ohne Antwort geschlossen.
 - Höchstens `EMBEDDING_MAX_PENDING` (4) Anfragen rechnen oder warten auf das Modell. Weitere bekommen sofort 503 mit
-  `Retry-After: 5`. Höchstens `EMBEDDING_MAX_CONNECTIONS` (32) offene Verbindungen; weitere werden sofort geschlossen.
-- Socket-Timeout `EMBEDDING_SOCKET_TIMEOUT` (30 s): Eine Verbindung, die so lange nichts sendet, wird geschlossen.
+  `Retry-After: 5`. Ein Platz wird erst belegt, wenn der Body ganz angekommen ist. Höchstens `EMBEDDING_MAX_CONNECTIONS` (32) offene Verbindungen; weitere werden sofort geschlossen.
+- Frist `EMBEDDING_SOCKET_TIMEOUT` (30 s): Die ganze Anfrage (Anfragezeile, Header und Body) muss in dieser Zeit
+  ankommen, sonst wird die Verbindung ohne Antwort geschlossen; das beendet auch Verbindungen im Leerlauf. Ein
+  langsamer Client belegt so höchstens eine Verbindung für 30 s, nie das Modell. Bis zu 32 Bodys zu je 2 MiB
+  liegen dabei gleichzeitig im Speicher (64 MiB).
 - Schließt der Client die Verbindung, hört der Dienst nach dem laufenden Text auf und gibt das Modell frei.
 - Ladefehler beendet den Prozess (Exit 1), damit Kubernetes ihn neu startet.
 
 Variablen: `EMBEDDING_MODEL_DIR` (`/models/bge-m3-int8`), `EMBEDDING_ONNX_FILE` (`onnx/model_quantized.onnx`),
-`EMBEDDING_SERVED_MODEL_NAME`, `EMBEDDING_THREADS` (2), `EMBEDDING_MAX_TOKENS`, `EMBEDDING_MAX_INPUTS`,
-`EMBEDDING_MAX_BODY_BYTES`, `EMBEDDING_MAX_PENDING` (4), `EMBEDDING_MAX_CONNECTIONS` (32), `EMBEDDING_SOCKET_TIMEOUT` (30),
+`EMBEDDING_SERVED_MODEL_NAME`, `EMBEDDING_THREADS` (2), `EMBEDDING_MAX_TOKENS` (1024), `EMBEDDING_MAX_INPUTS` (16),
+`EMBEDDING_MAX_CHARS` (16000), `EMBEDDING_MAX_BODY_BYTES` (2097152), `EMBEDDING_MAX_PENDING` (4), `EMBEDDING_MAX_CONNECTIONS` (32), `EMBEDDING_SOCKET_TIMEOUT` (30),
 `EMBEDDING_HOST` (`0.0.0.0`), `EMBEDDING_PORT` (7997). Fest im Image: `ORT_DISABLE_TELEMETRY=1`.
 
 ## Modell vorbereiten
@@ -88,6 +98,17 @@ export EMBEDDING_MODEL_DIR=$HOME/.cache/bloommd/bge-m3-int8
 docker compose -f deploy/local/embedding/compose.yml up -d --build
 curl -fsS http://127.0.0.1:7997/health
 BLOOMMD_EMBEDDING_URL=http://127.0.0.1:7997 bun run pilot:embedding-probe   # Befehl aus PR #711
+```
+
+HTTP-Verhalten prüfen (Grenzen, Fehlerantworten ohne Echo, langsame Clients, Warteschlange, Log ohne Text; Exit 0 =
+bestanden). Mit kurzer Frist, damit die Prüfung der langsamen Clients schnell läuft:
+
+```bash
+docker build -t bloommd-embedding:local deploy/local/embedding
+docker run -d --name emb-http --memory=2g --cpus=2 --read-only --tmpfs /tmp -p 127.0.0.1:7997:7997 \
+  -e EMBEDDING_SOCKET_TIMEOUT=5 -v "$EMBEDDING_MODEL_DIR:/models/bge-m3-int8:ro" bloommd-embedding:local
+python3 deploy/local/embedding/http-probe.py --socket-timeout 5 --container emb-http --busy
+docker rm -f emb-http
 ```
 
 Für die App (Adapter aus #711, nur Umgebung): `BLOOMMD_EMBEDDING_URL=http://<dienst>:7997`. Empfohlen
@@ -126,8 +147,12 @@ je 3000 CJK-Zeichen, abgeschnitten auf genau 1024 Token (`tokens` in der Antwort
 2 GiB: 1157–1670 MiB in verschiedenen Läufen am selben Tag). Ist der Cache beim Start kalt, füllt das Lesen das Limit
 bis zum Rand; der Kernel gibt den Cache dann frei, statt den Prozess zu beenden (Zeilen 4, 5 und 8: Spitze = Limit,
 kein OOM). Bedarf im Betrieb ≈ `anon` + wenige 10 MiB (Kernel-Speicher, gemappte Bibliotheken, `/tmp`): höchstens
-rund 1,1 GiB (amd64, Zeile 6: 1131 MiB) im schlimmsten Fall. Die Spitze beim Laden bleibt unter 1,25 GiB (arm64,
-Zeile 5). Unter qemu zählt der Speicher des Emulators mit.
+rund 1,1 GiB (amd64, Zeile 6: 1131 MiB) im schlimmsten Fall. Texte an der Zeichengrenze ändern das kaum: nach je
+16 Texten mit 16 000 CJK-Zeichen und 16 000 lateinischen Zeichen (je 16 × 1024 Token, 103 s und 104 s) `anon`
+1058 MiB, kein OOM (arm64, 2 GiB, `--read-only`, nach `http-probe.py --busy`). Ohne Zeichengrenze hob ein einzelner
+Text mit 2 MiB `anon` auf rund 1,16 GiB (Review #717).
+Der Dienst lädt auch mit 1,25 GiB Limit ohne OOM (Zeile 5: Spitze = Limit, der Kernel gibt den Page-Cache frei).
+Unter qemu zählt der Speicher des Emulators mit.
 
 Befehle (`M=$HOME/.cache/bloommd/bge-m3-int8`, `EMBEDDING_MODEL_DIR=$M`, Image A = Infinity-Image mit Digest aus `provider-probe.py`):
 
@@ -140,7 +165,8 @@ Befehle (`M=$HOME/.cache/bloommd/bge-m3-int8`, `EMBEDDING_MODEL_DIR=$M`, Image A
 | 7 | `RUNS=1 LONG_COUNT=2 DOCKER_ARGS="--entrypoint /app/.venv/bin/python -v $PWD/deploy/local/embedding/server.py:/srv/server.py:ro -e EMBEDDING_THREADS=2 -e OMP_NUM_THREADS=2 -e MALLOC_ARENA_MAX=2 -e PYTHONDONTWRITEBYTECODE=1" measure.sh emb linux/amd64 2g 2 <Image A> /srv/server.py` |
 | 8 | wie 7 mit `1536m` |
 
-amd64 auf einem arm64-Rechner: vorher `docker run --privileged --rm tonistiigi/binfmt --install amd64`.
+amd64 auf einem arm64-Rechner: vorher
+`docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install amd64`.
 
 ## Grenzen
 

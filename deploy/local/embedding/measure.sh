@@ -11,7 +11,7 @@
 #   memory.current  now; anon = process memory without page cache (memory.stat)
 # Requests: 3 x 16 short German texts (about 110 to 1300 characters), then 16 texts above the token limit (worst case).
 # DOCKER_ARGS: extra options for `docker run` (e.g. --entrypoint, -v, -e), split at spaces (no paths with spaces).
-# LONG_TIMEOUT (7200 s) for the worst-case request (one text of 1024 tokens takes about 12 min under qemu).
+# LONG_TIMEOUT (7200 s) for the worst-case request (one text of 1024 tokens takes about 4 min under qemu).
 # RUNS (3) short requests; LONG_COUNT (16) texts in the worst case, LONG=0 skips it (slow under emulation). The container is removed at the end; with KEEP=1 it keeps running.
 set -euo pipefail
 if [ $# -lt 5 ]; then

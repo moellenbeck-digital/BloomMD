@@ -11,7 +11,7 @@ set -euo pipefail
 if [ $# -lt 1 ]; then echo "usage: telemetry-probe.sh <image> [docker-run-args...]" >&2; exit 2; fi
 : "${EMBEDDING_MODEL_DIR:?EMBEDDING_MODEL_DIR is required}"
 image=$1; shift
-NETSHOOT=${NETSHOOT:-nicolaka/netshoot:latest}
+NETSHOOT=${NETSHOOT:-nicolaka/netshoot@sha256:7c6d613e96cbd29bc74f2d1d35035eeb2ec5e7b1cfbbc3277bd697bc3db7b40a}
 out=$(mktemp)
 trap 'docker rm -f emb-probe emb-probe-ns >/dev/null 2>&1 || true; rm -f "$out"' EXIT
 docker rm -f emb-probe emb-probe-ns >/dev/null 2>&1 || true

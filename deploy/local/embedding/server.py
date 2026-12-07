@@ -18,14 +18,19 @@ Limits (environment, all optional):
 - EMBEDDING_SERVED_MODEL_NAME (BAAI/bge-m3): value of `model` that is accepted and answered; a missing `model` is accepted
 - EMBEDDING_THREADS (2): onnxruntime intra-op threads; set to the CPU limit of the container, never to the node CPUs
 - EMBEDDING_MAX_TOKENS (1024): longer texts are truncated; a chunk has at most 1500 characters (docs 3.4, W12-3)
-- EMBEDDING_MAX_INPUTS (64), EMBEDDING_MAX_BODY_BYTES (2 MiB): requests above are rejected with 413
+- EMBEDDING_MAX_INPUTS (16), EMBEDDING_MAX_BODY_BYTES (2 MiB): requests above are rejected with 413
+- EMBEDDING_MAX_CHARS (16000): a longer text is rejected with 413; the tokenizer keeps the cut-off rest of a text in
+  memory, so raw texts of megabytes would raise the memory above the measured worst case (chunks have <= 1500 chars)
 - EMBEDDING_MAX_PENDING (4): embedding requests that run or wait for the model; more get 503 with Retry-After
 - EMBEDDING_MAX_CONNECTIONS (32): open connections; more are closed at once (bounds threads and buffered bodies)
-- EMBEDDING_SOCKET_TIMEOUT (30): seconds a connection may stay idle or send its request slowly before it is closed
+- EMBEDDING_SOCKET_TIMEOUT (30): the whole request (request line, headers and body) must arrive within this many seconds
+  after the connection is ready for it, else the connection is closed without answer; this also ends idle connections
 - EMBEDDING_PORT (7997), EMBEDDING_HOST (0.0.0.0)
 
 HTTP hardening: a body needs a valid Content-Length (no Transfer-Encoding); every error answer closes the connection,
 so an unread body can never be parsed as the next request; the log and error answers never repeat request data.
+A request takes a place among EMBEDDING_MAX_PENDING only after its body has arrived, so slow clients cannot block the
+model; they only hold one of EMBEDDING_MAX_CONNECTIONS, and only for EMBEDDING_SOCKET_TIMEOUT seconds.
 A request whose client has closed the connection stops after the current text.
 
 Texts are never logged. Only the standard library, numpy, onnxruntime and tokenizers are used (MIT/BSD/Apache-2.0).
@@ -75,7 +80,8 @@ ONNX_FILE = os.environ.get("EMBEDDING_ONNX_FILE", "onnx/model_quantized.onnx")
 SERVED_NAME = os.environ.get("EMBEDDING_SERVED_MODEL_NAME", "BAAI/bge-m3")
 THREADS = env_int("EMBEDDING_THREADS", 2)
 MAX_TOKENS = env_int("EMBEDDING_MAX_TOKENS", 1024)
-MAX_INPUTS = env_int("EMBEDDING_MAX_INPUTS", 64)
+MAX_INPUTS = env_int("EMBEDDING_MAX_INPUTS", 16)
+MAX_CHARS = env_int("EMBEDDING_MAX_CHARS", 16000)
 MAX_BODY = env_int("EMBEDDING_MAX_BODY_BYTES", 2 * 1024 * 1024)
 MAX_PENDING = env_int("EMBEDDING_MAX_PENDING", 4)
 MAX_CONNECTIONS = env_int("EMBEDDING_MAX_CONNECTIONS", 32)
@@ -173,7 +179,25 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "bloommd-embedding"
     sys_version = ""
     protocol_version = "HTTP/1.1"
-    timeout = SOCKET_TIMEOUT  # socket timeout: slow or idle clients cannot hold a thread for ever
+    timeout = SOCKET_TIMEOUT  # per receive; the deadline in handle_one_request bounds the whole request
+
+    def handle_one_request(self) -> None:
+        # The socket timeout only bounds each single receive: a client sending one byte every few seconds would hold the
+        # connection for ever. A timer closes the connection if the request has not fully arrived in time (#692).
+        self.deadline = threading.Timer(SOCKET_TIMEOUT, self.too_slow)
+        self.deadline.daemon = True
+        self.deadline.start()
+        try:
+            super().handle_one_request()
+        finally:
+            self.deadline.cancel()
+
+    def too_slow(self) -> None:
+        LOG.info("request not complete after %d s, connection closed", SOCKET_TIMEOUT)
+        try:
+            self.connection.shutdown(socket.SHUT_RDWR)  # wakes the blocked read; the handler then ends
+        except OSError:
+            pass
 
     def version_string(self) -> str:
         return self.server_version  # no Python version in the Server header
@@ -194,6 +218,10 @@ class Handler(BaseHTTPRequestHandler):
         LOG.info("request rejected")
 
     def send_error(self, code: int, message: str | None = None, explain: str | None = None) -> None:
+        if getattr(self, "request_version", "HTTP/0.9") == "HTTP/0.9":
+            # Unparsable request line or version: an answer would have no status line (HTTP/0.9); just close.
+            self.close_connection = True
+            return
         # The base class answers with HTML that repeats parts of the request line; answer with a fixed text instead.
         try:
             phrase = HTTPStatus(code).phrase
@@ -264,19 +292,24 @@ class Handler(BaseHTTPRequestHandler):
         if not MODEL.ready:
             self.error(503, "model is loading", {"retry-after": "10"})
             return
+        # Read the body before taking a place in the queue: a slow upload must not block the model (#692). At most
+        # MAX_CONNECTIONS bodies of MAX_BODY bytes are buffered at a time.
+        body = self.rfile.read(length)
+        self.deadline.cancel()  # the request has arrived; the model run may take longer than the deadline
+        if len(body) != length:
+            self.close_connection = True  # client stopped sending or was too slow; nothing to answer to
+            return
         if not MODEL.pending.acquire(blocking=False):
             self.error(503, f"busy: {MAX_PENDING} requests run or wait", {"retry-after": "5"})
             return
+        self.body, body = body, b""  # embeddings() drops it after parsing; no second reference stays in this frame
         try:
-            self.embeddings(length)
+            self.embeddings()
         finally:
             MODEL.pending.release()
 
-    def embeddings(self, length: int) -> None:
-        body = self.rfile.read(length)
-        if len(body) != length:
-            self.close_connection = True  # client stopped sending; nothing to answer to
-            return
+    def embeddings(self) -> None:
+        body, self.body = self.body, b""
         try:
             request = json.loads(body)
         except (ValueError, UnicodeDecodeError, RecursionError):
@@ -301,6 +334,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if len(texts) > MAX_INPUTS:
             self.error(413, f"more than {MAX_INPUTS} inputs")
+            return
+        if any(len(t) > MAX_CHARS for t in texts):
+            self.error(413, f"an input has more than {MAX_CHARS} characters")
             return
         try:
             vectors, tokens = MODEL.embed(texts, self.client_gone)

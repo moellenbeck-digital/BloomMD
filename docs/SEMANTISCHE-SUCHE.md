@@ -682,17 +682,19 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
   wählt auf CPU dann den `OpenVINOExecutionProvider`. Der braucht beim Laden des int8-Modells mehr als 3 GiB
   (`OOMKilled` bei `--memory=3g`). Mit dem `CPUExecutionProvider` lädt dasselbe Modell mit `memory.peak` 1476 MiB.
 - **Lösung:** ein schlanker Dienst ohne torch (`deploy/local/embedding/`: onnxruntime CPU, tokenizers, numpy; MIT,
-  Apache-2.0, BSD-3-Clause). Gleiches Modell (Xenova/bge-m3 int8, sha256 `0826f8c1…b77d`), gleicher Endpunkt
+  Apache-2.0, BSD-3-Clause u. a., alle frei). Gleiches Modell (Xenova/bge-m3 int8, sha256 `0826f8c1…b77d`), gleicher Endpunkt
   `POST /v1/embeddings`, Modell-ID `bge-m3-int8:1024`, Dimension 1024. Ein Text je Modelllauf (deterministisch).
 - **Messung** (Container, `--memory=2g --cpus=2`, Befehle und Werte: `deploy/local/embedding/README.md`, „Messung“):
   Prozessspeicher (`anon`) im Leerlauf 860 MiB (arm64) bzw. 959 MiB (amd64). Nach Texten mit je 1024 Token höchstens
   1031 MiB (arm64, 16 Texte) bzw. 1131 MiB (amd64, 4 Texte). Kein OOM bei 2 GiB (arm64 nativ und amd64), auch nicht bei
-  1,5 und 1,25 GiB (arm64). `memory.peak` beim Laden liegt bei 1,4–1,8 GiB und schwankt; das ist vor allem der
+  1,5 und 1,25 GiB (arm64). `memory.peak` beim Laden liegt bei rund 1,1–1,8 GiB und schwankt; das ist vor allem der
   Page-Cache der Modelldatei, den der Kernel bei Bedarf freigibt. Bedarf im Betrieb ≈ `anon` + wenige 10 MiB. amd64
   lief unter Emulation (Zeiten nicht aussagekräftig); nativ auf 2 CPUs: 16 Kurztexte in 5,0–5,3 s, ein Text mit
   1024 Token in etwa 6,2 s.
 - **Betrieb:** Fehlerantworten schließen die Verbindung, das Log enthält nie Text, höchstens 4 Anfragen warten auf das
-  Modell (weitere: 503 mit `Retry-After`). onnxruntime 1.32 sendet unter Linux sonst Telemetrie an Microsoft; der Dienst
+  Modell (weitere: 503 mit `Retry-After`). Eine Anfrage muss in 30 s ganz ankommen, erst dann belegt sie einen Platz;
+  langsame Clients blockieren das Modell nicht. Höchstens 16 Texte je Anfrage und 16 000 Zeichen je Text (sonst 413).
+  Geprüft mit `deploy/local/embedding/http-probe.py`. onnxruntime 1.32 sendet unter Linux sonst Telemetrie an Microsoft; der Dienst
   schaltet sie mit `ORT_DISABLE_TELEMETRY=1` ab (per `tcpdump` geprüft). Im Cluster zusätzlich kein Egress.
 - **App-Umgebung:** `BLOOMMD_EMBEDDING_BATCH_SIZE=4`, `BLOOMMD_EMBEDDING_TIMEOUT_MS=120000` (4 Texte mit 1024 Token
   brauchen rund 25 s; bis zu 4 Anfragen warten nacheinander). Kein Code.

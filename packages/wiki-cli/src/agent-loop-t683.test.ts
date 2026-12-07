@@ -2,8 +2,8 @@
  * Ticket #683 — the `loop` parameter of the reading MCP tools (vault). One server (one `call`) stays up for a whole case,
  * the rights change from outside (`setAgentRights`, as `agent setup` does it).
  */
-import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentVaultService } from "./agent-cli";
@@ -14,8 +14,15 @@ import { readAccessLog, setAgentRights } from "./vault-agents";
 const SECRET = "Quarkstrudel";
 const map = (title: string, body: string) => `# ${title} <!-- bloommd:id=root -->\n\n## ${body} <!-- bloommd:id=n1 -->\n\nText ${body}\n`;
 
+/** Every temp vault of a case; `afterEach` removes them, whatever the case did. */
+const created: string[] = [];
+afterEach(async () => {
+  await Promise.all(created.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
 async function vault() {
   const root = await mkdtemp(join(tmpdir(), "bloommd-t683-"));
+  created.push(root);
   await mkdir(join(root, "Offen"), { recursive: true });
   await mkdir(join(root, "Privat"), { recursive: true });
   await writeFile(join(root, "Offen/Eins.md"), map("Eins", "Gemeinwort eins"), "utf8");

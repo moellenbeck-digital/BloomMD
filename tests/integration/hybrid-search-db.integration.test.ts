@@ -310,6 +310,44 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     expect((await failing.search(word, { mode: "hybrid" })).hint).toBe("semantisch nicht verfügbar");
   });
 
+  test("K9 Z2: expired cards and cards with status veraltet, ersetzt, verworfen are left out without includeStale; with it the citation carries `stale` (semantic and hybrid)", async () => {
+    const ws = await newWorkspace();
+    const word = `Altwort${run}`;
+    const cases: Array<{ file: string; front: string; stale: Record<string, unknown> }> = [
+      { file: "G – Abgelaufen.md", front: "stale_after: 2020-01-01", stale: { stale_after: "2020-01-01", expired: true } },
+      { file: "G – Veraltet.md", front: "status: veraltet", stale: { status: "veraltet" } },
+      { file: "G – Ersetzt.md", front: "status: ersetzt", stale: { status: "ersetzt" } },
+      { file: "G – Verworfen.md", front: "status: verworfen", stale: { status: "verworfen" } },
+    ];
+    for (const entry of cases) {
+      const text = `Hier steht ${word} in ${entry.file}.`;
+      const markdown = `---\n${entry.front}\n---\n${markdownOf(entry.file, [{ id: "n1", heading: `Abschnitt ${entry.file}`, text }])}`;
+      const document = await card(ws, entry.file, markdown);
+      await index(ws, document.id, entry.file, markdown, "n1", 0.1);
+    }
+    // A valid card as the control: it is found in every case, so an empty answer is not a broken setup.
+    await mapWithNode(ws, "G – Gueltig.md", `Hier steht ${word} in einer gültigen Karte.`, 0.2);
+
+    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, asMember()));
+    for (const mode of ["semantic", "hybrid"] as const) {
+      const without = await service.search(word, { mode });
+      expect({ mode, paths: paths(without) }).toEqual({ mode, paths: ["G – Gueltig.md#n1"] });
+      expect(without.hits[0]!.citation).not.toHaveProperty("stale");
+      for (const entry of cases) expect(JSON.stringify(without)).not.toContain(entry.file);
+
+      const withStale = await service.search(word, { mode, includeStale: true });
+      expect(withStale.hits).toHaveLength(5);
+      for (const entry of cases) {
+        const hit = withStale.hits.find((candidate) => candidate.path === entry.file);
+        expect({ mode, file: entry.file, found: Boolean(hit) }).toEqual({ mode, file: entry.file, found: true });
+        expect(hit!.citation, `${mode} ${entry.file}`).toBeDefined();
+        expect(hit!.citation!.stale, `${mode} ${entry.file}`).toMatchObject(entry.stale);
+      }
+      // The valid card has no mark, with includeStale as without it.
+      expect(withStale.hits.find((candidate) => candidate.path === "G – Gueltig.md")!.citation).not.toHaveProperty("stale");
+    }
+  });
+
   test("mode absent and mode keyword give the answer of before; an invalid mode is refused", async () => {
     const ws = await newWorkspace();
     const word = `Gleich${run}`;

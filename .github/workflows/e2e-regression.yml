@@ -119,10 +119,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -uo pipefail
+          set +e -uo pipefail
           bun scripts/qa/e2e-regression-issues.ts issues --report "$FIXTURES/e2e-regression-uppercase-host.json" --run-url "HTTP://APP.BLOOMMD-TEST.SVC.CLUSTER.LOCAL:3000/run" --repo "$GITHUB_REPOSITORY" --dry-run > leak.txt 2>&1
           code=$?
           echo "exit $code; dry-run lines: $(grep -c '^\[dry-run\]' leak.txt || true)"
+          grep -E '::error' leak.txt | sed 's/.*Leck-Sperre/Leck-Sperre/'
           test "$code" -eq 3
 
   regression:

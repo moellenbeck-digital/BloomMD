@@ -49,7 +49,7 @@ davon nichts bekommen, auf keinem dieser Wege:
 - **Zusage nur für einen kontrollierten Ablauf:** Eine Zusage kann nur für einen definierten Ablauf gelten, in dem
   BloomMD die Auslieferung kontrolliert: Agentenlaufzeit und Werkzeuge sind benannt, der Agent erhält Inhalt nur
   über die serverseitige Grenze aus Abschnitt 4, und der Ablauf endet bei Widerruf. Wer einen eigenen Agenten
-  außerhalb dieses Ablaufs betreibt, trägt das Restrisiko selbst; die Dokumentation nennt es.
+  außerhalb dieses Ablaufs betreibt, trägt das Restrisiko selbst; die Dokumentation nennt es (Abschnitt 6.1, Punkt 7).
 - **Keine geteilten Owner-Zugangsdaten.** Ein Agent oder Dienst nutzt nie das Konto, die Sitzung oder den Token
   eines Menschen mit. Jede Identität hat eigene, widerrufbare Zugangsdaten (heute: Agent-Token mit Name,
   Workspace-Bindung und Ablauf, `apps/app/src/lib/agent-gate.ts:39`, `packages/sync/src/persistence.ts:186`).
@@ -167,7 +167,7 @@ Pfade sind relativ zum Repository, Stand `d5bfd8a`.
 | **Export** | **Teils.** `GET /api/account/export` nur mit Sitzung, nicht mit Token (`apps/app/src/app/api/account/export/route.ts:5-18`); `exportAccountData` liefert alle Dokumente aller Workspaces des Kontos (`db.ts`), nach Mitgliedschaft, nicht nach Bereich. Weitergabelinks verlangen für Agenten Schreibrecht im Bereich und Freigabe des Tokens (`share-links/route.ts`); für eine Karte mit `kein` antworten sie „nicht vorhanden“ (#598) | Export und Weitergabelink nur für lesbare Dokumente; Agenten und Dienstidentitäten exportieren nichts |
 | **Sync** | **Teils.** Ticket für Agenten ist auf Lesen begrenzt, wo kein Schreibrecht besteht (`apps/app/src/app/api/sync-ticket/route.ts:34-36`); der Sync-Server prüft Token (nicht widerrufen, nicht abgelaufen, an Workspace gebunden) und Bereichsrecht bei Verbindung (`packages/sync/src/persistence.ts:175-210`) sowie Mitgliedschaft bei jeder Nachricht, Schließen mit 4003 (`packages/sync/src/server.ts:189-205,256`). Ein Ticket für **Lesen** gibt es für jedes Dokument des Workspace, außer für eine Karte mit `kein` (#598): Ticket-Route und Sync-Server antworten wie bei einer fehlenden Karte, auch für ein Token, das nur lesen darf (`sync-ticket/route.ts`, `packages/sync/src/persistence.ts`). Die übrigen Lücken (5.11) bleiben offen | Ticket und jede Nachricht prüfen das Leserecht neu; Widerruf schließt die Verbindung. Offener Punkt: Wie lange Räume Inhalt im Speicher halten (`packages/sync/src/rooms.ts:29`, ruhende Räume behalten ihren Yjs-Verlauf für Wiederverbindung) |
 | **Agentenkontext** | **Teils.** Ein beauftragter Workspace-Agent erhält genau einen begrenzten Kontext: ein Dokument, Version, Workspace-Name, Aufgaben-ID (`docs/ARCHITECTURE.md`, Abschnitt „Workspace Agents“, ab Zeile 129). Ob der **Empfänger** der Antwort das Dokument lesen darf, wird nicht geprüft | Kontext = Schnittmenge aus Beauftragendem, Agent, Aufgabe **und** Antwortempfänger; Antwort an einen Unberechtigten enthält nichts aus geschütztem Kontext |
-| **Caches / Erinnerungen** | **Fehlt (außerhalb BloomMD).** Agentensitzungen, Modellkontexte und Erinnerungen liegen in der Agentenlaufzeit; BloomMD kennt sie nicht | Kontrollierter Ablauf: keine dauerhaften Erinnerungen aus geschütztem Inhalt, Kontext endet mit der Aufgabe, Widerruf leert Caches; für andere Agenten dokumentierte Restrisiko-Zusage (Abschnitt 1.2) |
+| **Caches / Erinnerungen** | **In BloomMD kein Such-, Zitat- oder Antwort-Cache (#682, Inventur und Regressionstest `@t682`); außerhalb BloomMD fehlt die Kontrolle.** Agentensitzungen, Modellkontexte und Erinnerungen liegen in der Agentenlaufzeit; BloomMD kennt sie nicht. Regeln und Restrisiko-Aussage: [SUCHE-UND-RAG-PILOT.md, 2.4](SUCHE-UND-RAG-PILOT.md#24-cache--und-erinnerungsregeln-682) | Kontrollierter Ablauf: keine dauerhaften Erinnerungen aus geschütztem Inhalt, Kontext endet mit der Aufgabe, Widerruf leert Caches; für andere Agenten dokumentierte Restrisiko-Zusage (Abschnitt 1.2) |
 | **Schreiben** (Speichern, Anlegen, Umbenennen, Löschen) | **Belegt für Agent-Tokens.** Bei `kein` (#598) gibt es die Karte für den Agenten nicht: Anlegen und Umbenennen in einen Bereich mit `kein` antworten 403 `AGENT_NO_ACCESS` ohne Bereichsnamen, bestehende Karten dort 404 wie „nicht vorhanden“; ein Namenskonflikt verrät nichts. `agentGate` vor `PUT`/`PATCH`/`DELETE` (`mindmaps/[filename]/route.ts:89,182-183,244`) und `POST` (`mindmaps/route.ts:92`); beim Umbenennen werden alter und neuer Name geprüft (`:183`). Ohne Cloud-Datenbank sind Agent-Tokens für Änderungen gesperrt (`mindmap-storage.ts:175`) | Unverändert, plus Prüfung gegen die gemeinsame Grenze; Verschieben und Kopieren prüfen Quelle und Ziel |
 | **Audit** | **Teils.** Schreibvorgänge mit Agent-Token werden protokolliert (`apps/app/src/lib/agent-audit.ts:5`); Sicherheitsereignisse sind inhaltsfrei (`docs/ARCHITECTURE.md`, Abschnitt „Security Boundary“). Lesen und **abgelehnte** Zugriffe werden nicht aufgezeichnet | Jede Entscheidung (erlaubt und abgelehnt) nennt Akteur, Bereich, Aktion, Entscheidung und Zeit, ohne Inhalt, Titel und Dateinamen |
 
@@ -300,7 +300,16 @@ vorgeschlagenen Trennung zuerst.
 5. **Dienstidentität:** Welche Aufgaben laufen ohne beauftragenden Menschen, und wer vergibt ihren Umfang?
 6. **Sync-Räume im Speicher:** Wie lange hält ein Raum Inhalt nach Widerruf (`rooms.ts:29`)? Ist ein sofortiges
    Verwerfen nötig?
-7. **Agenten außerhalb der kontrollierten Laufzeit:** Welche Restrisiko-Aussage steht in der Dokumentation?
+7. ~~**Agenten außerhalb der kontrollierten Laufzeit:** Welche Restrisiko-Aussage steht in der Dokumentation?~~
+   **Erledigt mit #682.** Die Aussage: Erinnerungen, Sitzungskontext und Caches einer Laufzeit oder eines Modellanbieters
+   außerhalb von BloomMD sind **nicht von BloomMD kontrolliert**; BloomMD kann sie weder einsehen noch leeren noch
+   zurückholen, ein Widerruf verhindert nur weitere Auslieferung. Zugesagt wird nur, was BloomMD selbst ausliefert:
+   Suche, Zitat und Karte werden bei jeder Anfrage gegen die Rechte dieses Moments geprüft und kommen aus keinem Cache
+   eines anderen Akteurs (heute gibt es keinen Such-, Zitat- oder Antwort-Cache). Wer eine Laufzeit anbindet, trägt das
+   Restrisiko für deren Erinnerungen und Caches selbst. Die Cache-Regeln (Schlüssel aus Akteur und freigegebener
+   Quellenmenge, Leeren beim Widerruf) und die Vererbung der Schutzklasse auf Abgeleitetes (Auszug, Zusammenfassung,
+   Zählung, Notiz; **nicht** technisch durchgesetzt, ein Schutzklassen-Konzept fehlt) stehen in
+   [SUCHE-UND-RAG-PILOT.md, Abschnitt 2.4](SUCHE-UND-RAG-PILOT.md#24-cache--und-erinnerungsregeln-682).
 8. **Heutige Protokolle:** Das Änderungsprotokoll der Agenten speichert Inhalte (`beforeMarkdown`,
    `apps/app/src/lib/agent-access.ts:44`). Prüfen, ob das zu „Audit ohne Inhalt“ passt.
 

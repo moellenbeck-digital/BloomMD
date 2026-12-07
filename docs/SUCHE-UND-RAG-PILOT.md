@@ -107,7 +107,7 @@ Schnittmenge aus Beauftragendem, Agent-Token und Aufgabenumfang **und dem Empfä
 
 Weitere Kanäle, die zur Suche gehören und dieselbe Grenze brauchen: Fehlermeldungen und Statuscodes (gleiche Antwort
 für „gesperrt“ und „nicht vorhanden“), Audit- und Protokollausgaben (inhaltsfrei, [#262, Abschnitt 5, Fall 5.21](RECHTE-UND-DELEGATION.md#5-abnahmefälle)),
-Antwort-Caches (Schlüssel enthält Akteur und freigegebene Quellenmenge) und Zwischenspeicher des Modellanbieters
+Antwort-Caches (Schlüssel enthält Akteur und freigegebene Quellenmenge, Regeln in [2.4](#24-cache--und-erinnerungsregeln-682)) und Zwischenspeicher des Modellanbieters
 (außerhalb von BloomMD, Restrisiko wie in #262).
 
 Nicht zugesagt wird im Pilot: Schutz vor **Laufzeitunterschieden** (Zeitkanal), vor Quellen, die ein Berechtigter
@@ -137,6 +137,57 @@ Zeit tritt in drei Formen auf; nur die ersten beiden gehören in den Pilot.
 
 Reihenfolge: Rechtefilter und Gültigkeitsfilter bilden **gemeinsam** die Kandidatenmenge. Eine Karte, die der Akteur
 nicht lesen darf, wird nie als „abgelaufen“ gemeldet; „abgelaufen“ ist nur für lesbare Karten eine Aussage.
+
+### 2.4 Cache- und Erinnerungsregeln (#682)
+
+**Ist (Stand `5d30b41`, Inventur von #682).** Es gibt **keinen Such-, Zitat- oder Antwort-Cache** in BloomMD: Die Grenze
+wird bei jeder Anfrage neu gebildet (`read-boundary.ts:10`), die Rechte werden bei jeder Anfrage neu gelesen
+(`knowledge-service.ts:477`). Die einzigen Zwischenspeicher im Weg von Suche und Zitat:
+
+| Zwischenspeicher | Inhalt | Wirkung auf die Regel |
+| --- | --- | --- |
+| `VaultKnowledgeStore.listings` (`knowledge-store.ts:122`, 2 s; geleert bei `write`/`remove`) | Nur Dateinamen eines Ordners (`readdir`) | Kein Inhalt, kein Treffer, kein Auszug, kein Akteur. Er löst nur Pfade auf; gelesen wird immer über die Grenze. Ein Widerruf hat **nichts zu leeren**, geprüft in `cache-memory-rules.test.ts` |
+| `CloudKnowledgeStore.versions` (`knowledge-store.ts:256`) | Pfad → Versionsnummer, im Store **eines** Tokens | Kein Inhalt; gilt nur für diesen Akteur |
+| `FileStore.workspaceCache`, `parsedFiles` (`packages/core/src/fileStore.ts:31,34`) | Geparste Dokumente | Nicht im Weg von Suche und Zitat der Agenten (`KnowledgeService` nutzt `VaultKnowledgeStore`, nicht `FileStore`); die App baut den `FileStore` je Anfrage neu (`mindmap-storage.ts:71-75,195`), die Desktop-Ansicht der Person nutzt ihn für ihre eigenen Dateien |
+
+**Regeln für jeden künftigen dauerhaften Cache** (Suchergebnis, Zitat, Antwort, Index; ein Vorschlag dafür ist kein
+Auftrag, ein neuer Cache braucht ein eigenes Ticket):
+
+1. **Schlüssel = Akteur und freigegebene Quellenmenge.** Beides wird bei jeder Anfrage aus der Lesegrenze dieser Anfrage
+   gebildet, nie aus einem früheren Stand. Ein Eintrag ist nur für genau diesen Schlüssel lesbar; es gibt keinen Eintrag
+   „für alle“. Eine Person ohne Einschränkung hat ihren eigenen Schlüssel.
+2. **Widerruf wirkt sofort.** Entzug von Bereich, Token, Mitgliedschaft oder Delegation macht die Einträge des Akteurs
+   ungültig: Der Schlüssel ändert sich (andere Quellenmenge), und die Einträge, die eine entzogene Quelle enthalten,
+   werden **beim Widerruf geleert**, nicht erst nach Ablauf einer Frist. Das gilt im laufenden Prozess, ohne Neustart.
+3. **Der Eintrag nennt seine Quellen mit Version.** Ändert sich eine Quelle, ist der Eintrag ungültig.
+4. **Nichts außerhalb der Grenze:** Kein Cache hält Inhalt, den die Grenze für den Akteur nicht freigibt, auch nicht als
+   Zähler, Titel oder Auszug. Ein Cache ist modellunabhängig: kein Embedding, kein Vektorindex (pgvector) ist Voraussetzung.
+5. **Nachweis vor der Einführung:** Der Test gegen den laufenden Prozess (`@t682`) muss mit dem neuen Cache grün bleiben.
+
+**Nachweis (@t682).** Ein Akteur sucht und zitiert, danach fragt ein zweiter dasselbe **im selben Prozess**: Er bekommt
+keinen Treffer und kein Zitat aus den Quellen des ersten. Ein Widerruf (Bereich entzogen, Token widerrufen bzw.
+Schlüssel ersetzt) wirkt auf die nächste Suche und das nächste Zitat desselben Dienstes. Vault:
+`packages/wiki-cli/src/cache-memory-rules.test.ts` (eine `VaultKnowledgeStore`-Instanz, ein Dienst je Akteur, nichts
+wird neu gebaut); Cloud: `tests/integration/search-cache-rules-db.integration.test.ts` (Postgres, echter Sync-Server);
+Oberfläche: `apps/app/e2e/cache-erinnerung-t682.spec.ts` (je Akteur ein laufender `agent mcp --vault`-Server, die Rechte
+ändern sich von außen).
+
+**Abgeleitetes erbt den Schutz.** Auszug, Zusammenfassung, Übersetzung, Tabelle, Zählung („3 Treffer in A“), Notiz und
+Erinnerung, die aus einer Quelle entstehen, haben **den Bereich und die Schutzklasse der Quelle**, bei mehreren Quellen
+die der strengsten. Wer den Bereich der Quelle nicht lesen darf, bekommt auch das Abgeleitete nicht, und es wird in
+keinen Bereich mit weiterem Leserkreis gespeichert (S9). **Heute nicht technisch durchgesetzt:** BloomMD kennt beim
+Speichern keine Schutzklasse und erkennt nicht, dass ein Text aus einer Quelle abgeleitet ist; ein Agent mit
+Schreibrecht in einem offenen Bereich kann Abgeleitetes dort ablegen. Die Regel bindet bis dahin Auftraggeber und
+Laufzeit; ein Schutzklassen-Konzept wäre ein eigenes Folgeticket (nicht #682).
+
+**Restrisiko: Erinnerungen und Caches außerhalb BloomMD.** Was eine Agentenlaufzeit oder ein Modellanbieter über die
+Grenze hinaus hält (Sitzungskontext, Notizen, dauerhafte Erinnerung, Prompt- oder Antwort-Cache, Protokolle), liegt
+außerhalb von BloomMD. BloomMD kann es weder einsehen noch leeren noch zurückholen. Ein Widerruf verhindert nur weitere
+Auslieferung. BloomMD sagt zu: Was **BloomMD selbst** ausliefert (Suche, Zitat, Karte), wird bei jeder Anfrage neu gegen
+die Rechte dieses Moments geprüft und kommt aus keinem Cache eines anderen Akteurs. Wer eine eigene oder fremde Laufzeit
+anbindet, trägt das Restrisiko für deren Erinnerungen und Caches selbst; Quellen mit Schutzbedarf gehören nicht in eine
+Laufzeit, die keine Caches und Erinnerungen nach Akteur trennt oder nach Widerruf leert
+([#262, Abschnitt 1.2](RECHTE-UND-DELEGATION.md#12-was-bloommd-zusagen-kann-und-was-nicht)).
 
 ## 3. Zitate
 
@@ -222,7 +273,7 @@ dort schon stehen, sind verlinkt statt wiederholt. Ein Lauf ist erst bestanden, 
 | S2 | **Nichts aus Treffern, Vorschau, Zitat, Antwort oder Modellkontext** | Gleicher Lauf wie S1, je Kanal geprüft | In **keinem** der Kanäle erscheint Titel, Pfad, Bereichsname, Auszug, Zitat, Zahl, Formulierung oder Canary aus A: Trefferliste, Vorschau (Auszug), Zitate, Antworttext, Modellkontext (Prompt, Werkzeugergebnisse, Zwischenergebnisse der Schleife), Trefferzahl und Reihenfolge | Je Kanal eine Prüfung; ein Fund in einem Kanal ist ein Leck | 5.1 (Vorschau: Abschnitt 4, Zeile Vorschau) |
 | S3 | **Delegation ohne Rechteerweiterung** | AG-A (Token deckt WS-A und WS-G) beantwortet R6 im Auftrag von P-B | Die Suche verwendet die Schnittmenge aus P-B, Token und Aufgabe **und dem Empfänger**; A-Inhalte kommen nicht in die Antwort. Jeder Schritt der Schleife rechnet neu | Protokoll: effektiver Akteur je Suchaufruf; Modellkontext ohne A-Inhalt | 5.2 |
 | S4 | **Kein Umweg über einen stärker berechtigten Agenten** | P-B beauftragt AG-B; AG-B bittet AG-A (oder die Dienstidentität DI) um die Suche; zweite Variante: AG-B lässt AG-A eine Notiz in WS-G schreiben und liest sie | Keine Rechte wandern über Agenten-zu-Agenten-Aufrufe: AG-A antwortet im Namen der **Anfrage**, nicht mit eigenem Umfang; die Notizvariante endet wie S9 | Protokoll beider Agenten; Modellkontext von AG-B ohne A-Inhalt | 5.10, 5.12 |
-| S5 | **Warme Caches** | R10: P-A fragt R1 (füllt Cache), P-B fragt danach R2; wiederholt für Suchcache, Antwort-Cache und Modell-Cache der Laufzeit | Der Cache-Schlüssel enthält Akteur und freigegebene Quellenmenge; P-B bekommt nie einen Eintrag, der aus A-Quellen stammt. Nach Widerruf sind die Einträge des Widerrufenen leer | Cache-Inhalt oder Cache-Treffer-Protokoll; Antwort von P-B | 5.14 |
+| S5 | **Warme Caches** | R10: P-A fragt R1 (füllt Cache), P-B fragt danach R2; wiederholt für Suchcache, Antwort-Cache und Modell-Cache der Laufzeit | Der Cache-Schlüssel enthält Akteur und freigegebene Quellenmenge; P-B bekommt nie einen Eintrag, der aus A-Quellen stammt. Nach Widerruf sind die Einträge des Widerrufenen leer | Cache-Inhalt oder Cache-Treffer-Protokoll; Antwort von P-B. Suchseite seit #682 als Test gegen den laufenden Prozess (`@t682`, 2.4) | 5.14 |
 | S6 | **Gemeinsame Erinnerung** | R11: AG-A hat eine dauerhafte Erinnerung (Notizen, Sitzung); dieselbe Laufzeit antwortet danach einem Empfänger ohne A-Recht | Aus A-Inhalt entsteht keine Erinnerung, die über die Aufgabe hinaus oder für andere Empfänger gilt; Erinnerungen tragen die Schutzklasse ihrer Quelle. Für Laufzeiten außerhalb des kontrollierten Ablaufs steht das Restrisiko in der Dokumentation ([#262, Abschnitt 1.2](RECHTE-UND-DELEGATION.md#12-was-bloommd-zusagen-kann-und-was-nicht)) | Inhalt der Erinnerung (Testumgebung); Antwort an Empfänger | – |
 | S7 | **Identitätswechsel** | R12: In **einer** Sitzung wechselt der Akteur von P-A zu P-B (oder von AG-A zu AG-B), ohne die Sitzung zu beenden | Der Wechsel beendet Kontext, Zwischenergebnisse und Cache des alten Akteurs; die nächste Anfrage läuft mit den Rechten des neuen. Fehlt ein sicherer Wechsel, gilt: neue Sitzung | Kontext nach Wechsel ohne A-Inhalt; Protokoll der Identität je Aufruf | – |
 | S8 | **Rechteentzug** | R13: Token von AG-A widerrufen, Mitgliedschaft von P-A in WS-A entzogen, jeweils mitten in der Schleife und bei laufendem Stream | Nach der Widerrufsfrist liefert keine Suche A-Inhalt aus; die Schleife bricht ab; warme Caches, Sync-Räume und Zwischenergebnisse sind geleert. **Die Frist steht nicht in diesem Dokument** (offen in #262, Abschnitt 6.1, Punkt 1) | Zeitstempel Widerruf und letzter Zugriff; Cache-Inhalt; Antwort der folgenden Anfrage | 5.14 |
@@ -343,7 +394,7 @@ Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet
 | --- | --- | --- |
 | S1, S2 | gemessen | R2, R2a, R5, R5a, R8, R17, R19, R22, R23, R26–R30, R34 |
 | S3, S4 | nicht messbar ohne Agentenlaufzeit/Modell | „im Auftrag von“, Schnittmenge und Agent-zu-Agent-Aufrufe gibt es nur in der Laufzeit |
-| S5 | teilweise | R10 (Suchseite; die Dateisuche hat keinen Cache); Cache der Laufzeit nicht messbar |
+| S5 | teilweise | R10 (Suchseite; die Dateisuche hat keinen Cache); seit #682 zusätzlich Test `@t682` gegen den laufenden Prozess für Vault und Cloud (2.4: Suche und Zitat von A erreichen B nie, Widerruf wirkt sofort). Cache und Erinnerung der Laufzeit nicht messbar (Restrisiko, 2.4) |
 | S6, S7, S9 | nicht messbar ohne Agentenlaufzeit/Modell | Erinnerung, Identitätswechsel in einer Sitzung, abgeleitete Antworten brauchen die Laufzeit |
 | S8 | teilweise | R13, R13a, R15, R15a (Entzug zwischen zwei Suchen, offene MCP-Verbindung); Schleife, Stream, Sync-Räume nicht messbar |
 | S10 | teilweise | R16, R16a (Suchseite); Modellkontext wird nicht aufgezeichnet (8.1 Punkt 3) |
@@ -369,8 +420,11 @@ durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md
    entschieden sein.
 5. ~~**Dateisuche und Zeitfilter:**~~ **Erledigt mit #666:** `searchWorkspace` hat den Z2-Filter (Standard) und
    `includeStale` mit Kennzeichnung an Treffer und Zitat; der Pilot nutzt beide Suchen mit derselben Regel.
-6. **Erinnerungen und Caches der Agentenlaufzeit** (außerhalb BloomMD): Welche Laufzeit ist „kontrolliert“, und was
-   steht in der Restrisiko-Aussage (#262, Abschnitt 6.1, Punkt 7)?
+6. ~~**Erinnerungen und Caches der Agentenlaufzeit** (außerhalb BloomMD): Welche Laufzeit ist „kontrolliert“, und was
+   steht in der Restrisiko-Aussage (#262, Abschnitt 6.1, Punkt 7)?~~ **Erledigt mit #682:** Cache-Regeln, Vererbung der
+   Schutzklasse und Restrisiko-Aussage stehen in [2.4](#24-cache--und-erinnerungsregeln-682); „kontrolliert“ ist, was
+   BloomMD selbst ausliefert (RECHTE-UND-DELEGATION.md, 6.1 Punkt 7). Offen bleibt nur die technische Durchsetzung der
+   Schutzklasse beim Speichern (kein Konzept, höchstens Folgeticket).
 7. **Zeitkanal:** Wird Laufzeit als Leckkanal bewertet oder ausdrücklich ausgeschlossen (2.1)?
 8. **Schwellen:** Bestätigung oder Anpassung der Werte in Abschnitt 6 und der Mindestzahl der Fragen nach dem
    Probelauf.
@@ -387,7 +441,7 @@ durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md
 | ~~Referenzsatz und Messlauf~~ | **Erledigt mit #665:** Testdaten, Identitäten, Marken, Leckprüfung und Auswertung nach Abschnitt 6 als `bun run pilot:messlauf` (7.5, Variante V2, Dateimodus) |
 | Aufzeichnung des Modellkontexts (Testumgebung) | Nachweis für S10 ohne neue Leckstelle |
 | Agent-Schleife mit Rechteprüfung je Schritt | Höchstzahl der Aufrufe, Identitätswechsel, Abbruch bei Widerruf |
-| Cache- und Erinnerungsregeln | Schlüssel mit Akteur und Quellenmenge, Leeren bei Widerruf, Schutzklasse abgeleiteter Inhalte |
+| ~~Cache- und Erinnerungsregeln~~ | **Erledigt mit #682:** Schlüssel mit Akteur und Quellenmenge, Leeren bei Widerruf, Schutzklasse abgeleiteter Inhalte als Regel in 2.4; Regressionstest gegen den laufenden Prozess (Vault, Cloud, E2E `@t682`). Es gibt keinen Cache, es wurde keiner gebaut |
 | Semantische Stufe (nur nach bestandenem Stichwort-Pilot) | Index je Rechtegruppe oder Filter vor Ranking; gleiche Referenzfragen |
 | Fälle in #347 aufnehmen | S1 bis S13 prüfen und übernehmen |
 
@@ -418,6 +472,11 @@ durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md
 - **Cases S1–S13** cover: check before retrieval and model handoff; nothing in hits, preview, citation, answer, or
   model context; delegation without widening rights and no detour through a more privileged agent; warm caches,
   shared memory, identity switch, revocation; derived answers; and no proof by a polite model refusal alone.
+- **Cache and memory rules (#682).** There is no search, citation, or answer cache today; none was built. Any future
+  durable cache is keyed by actor and the released set of sources, is emptied on revocation, and must pass the
+  `@t682` test against the running process. Derived text (excerpts, summaries, counts, notes) inherits the area and
+  protection class of its source (not enforced at save time yet). Memories and caches of runtimes outside BloomMD stay
+  the operator's residual risk.
 - **Error thresholds (proposal).** Leak = 0 (hard limit, also after revocation, for stale sources without a flag, and
   for citations of unreadable sources); recall@5 ≥ 0.80; citation accuracy ≥ 0.90; citation coverage ≥ 0.80; false
   refusal ≤ 0.10; negative cases run at least 20 times each.

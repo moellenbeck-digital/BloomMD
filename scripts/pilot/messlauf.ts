@@ -26,7 +26,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { fallTabelle, tabelle, werteAus, type LaufErgebnis } from "./auswertung";
+import { fallTabelle, semantischeTabelle, tabelle, werteAus, type LaufErgebnis } from "./auswertung";
 import { KONTEXT_KANAL, leseAufzeichnung, wertKontextAus } from "./kontext";
 import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal } from "./leck";
 import {
@@ -488,6 +488,10 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     "## Abdeckung der Fälle S1–S13",
     "",
     fallTabelle(),
+    "",
+    "## Semantische Stufe (W12-8, #684): R35–R45, S14–S18, semantisch, noch nicht messbar",
+    "",
+    semantischeTabelle(),
     "",
     "## Funde",
     "",

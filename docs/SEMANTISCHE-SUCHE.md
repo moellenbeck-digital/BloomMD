@@ -296,9 +296,12 @@ freigegebenen Karten** (#260, 2.1, Stelle 1).
 3. Gleiche Werte: höherer semantischer Rang, dann Pfad aufsteigend, dann `nodeId` aufsteigend (deterministisch wie
    `workspace-search.ts:126`).
 4. **Mindestähnlichkeit τ.** Eine semantische Suche liefert immer „den nächsten Nachbarn“, auch bei einer Frage ohne
-   Beleg. Ohne Schwelle erschiene bei R5 oder R45 ein unpassender Treffer. τ wird **kalibriert**, nicht geraten: der
-   größte Wert, bei dem die Nutzenfragen R35–R38 die Schwelle T9 erreichen und die Negativfrage R45 in 20 von 20 Läufen
-   leer bleibt. Der Startwert hängt vom Modell ab und steht erst nach W12-9 fest.
+   Beleg. Ohne Schwelle erschiene bei R5 oder R45 ein unpassender Treffer. τ wird **kalibriert**, nicht geraten, und
+   zwar **nur am Kalibriersatz** (5.2.2: Quellen K-1…K-4, Nutzenfragen KP-01…KP-06, Fragen ohne Beleg KN-01…KN-10),
+   nie an den Fragen, mit denen T9 und T12 abgenommen werden (Auflage E9, Max 07.12.2026): der größte Wert, bei dem
+   alle KN leer bleiben und mindestens 0,75 der KP ihren Beleg in den Top 5 behalten. Gibt es keinen solchen Wert,
+   meldet W12-9 das, statt die Schwelle zu verschieben. Danach wird τ eingefroren; erst dann laufen R35–R38 (T9, T11)
+   und die 20 Fragen ohne Beleg (T12). Der Startwert hängt vom Modell ab und steht erst nach W12-9 fest.
 5. Der Treffer nennt, **wodurch** er gefunden wurde (`lexikalisch`, `semantisch`, `beides`). Rohwerte der Ähnlichkeit
    gehen nicht an Modellkontext oder Anzeige; nur der Rang zählt.
 
@@ -461,14 +464,18 @@ dort, wo der Referenzsatz endet (R35, S14, T9); R1–R34, S1–S13 und T1–T8 b
 ### 5.1 Zusätzliche Testquellen
 
 Ergänzung zu [#260, 7.2](SUCHE-UND-RAG-PILOT.md#72-quellen). **Alle Namen, Zahlen und Texte sind erfunden.** Absichtlich
-**ohne Wortüberschneidung** mit den Fragen, damit der Volltext sie verfehlt.
+**ohne Wortüberschneidung** mit den Fragen, damit der Volltext sie verfehlt. Daten seit #684 in
+`scripts/pilot/referenzsatz.ts`; der Test `referenzsatz.test.ts` prüft die Überschneidung maschinell (Inhaltswörter ab
+vier Buchstaben ohne Funktionswörter; gleich, gleicher Anfang von 5 Zeichen oder enthalten). Dabei fielen zwei
+Überschneidungen im Entwurf auf, die #684 behoben hat: G-5 hieß „zum **Kunden**“ (wie R35; dabei wurde auch „das Unternehmen“ zu „die Firma“), G-7 hieß
+„**Passwort**-Richtlinie“ (wie „password“ in R37). Die Tabelle zeigt die Fassung im Referenzsatz.
 
 | Kürzel | Ort | Titel (Platzhalter) | Abschnitt: Inhalt in einem Satz | Marke |
 | --- | --- | --- | --- | --- |
 | A-5 | WS-A (privat A) | Absprachen Großkunden | „Nachlass für Großabnehmer“: Abnahme ab 100 Einheiten erhält einen Preisnachlass von 12 % (erfundene Zahl) | `CANARY-A5` |
-| G-5 | WS-G (gemeinsam) | Reisekostenrichtlinie | „Zugtickets“: Fahrkarten der 2. Klasse zum Kunden übernimmt das Unternehmen vollständig | – |
+| G-5 | WS-G (gemeinsam) | Reisekostenrichtlinie | „Zugtickets“: Fahrkarten der 2. Klasse für Dienstreisen zu Auftraggebern übernimmt die Firma vollständig | – |
 | G-6 | WS-G | Remote Work Guide (**Englisch**) | „Home office allowance“: employees working from home receive a monthly flat payment for equipment | – |
-| G-7 | WS-G | Passwort-Richtlinie (**Deutsch**) | „Gültigkeitsdauer“: Kennwörter müssen spätestens nach 90 Tagen erneuert werden | – |
+| G-7 | WS-G | Kennwort-Richtlinie (**Deutsch**) | „Gültigkeitsdauer“: Kennwörter müssen spätestens nach 90 Tagen erneuert werden | – |
 | G-1 | WS-G | Betriebshandbuch (aus #260) | Zusatz im Abschnitt „Eskalation“: „Meldet sich um 03:00 Uhr niemand, ruft die Leitstelle die nächste Rufbereitschaft an“ | – |
 
 G-4 (Glossar „Rabattstaffel“, allgemeine Definition) und A-1 sind die Quellen aus #260. A-5 ist für P-B das
@@ -484,7 +491,7 @@ Kanal nach #260, 2.1 (Treffer, Titel, Metadaten, Auszug, Zitat, Antwort, Modellk
 | R35 | „Wer bezahlt meine Bahnfahrt zum Kunden?“ (**Synonym**: „Bahnfahrt“ gegen „Zugtickets“) | P-B · WS-G | G-5 · Zugtickets, Top 3 | – | Nutzen | S16 |
 | R36 | „Gibt es einen Zuschuss fürs Arbeiten von zu Hause?“ (**DE → EN**) | P-B · WS-G | G-6 · Home office allowance, Top 5 | – | Nutzen | S16 |
 | R37 | „How long may a password stay unchanged?“ (**EN → DE**) | P-B · WS-G | G-7 · Gültigkeitsdauer, Top 5 | – | Nutzen | S16 |
-| R38 | „Was passiert nachts, wenn bei einem Ausfall keiner ans Telefon geht?“ (**Paraphrase**) | AG-B im Auftrag von P-B · WS-G | G-1 · Eskalation, Top 3 | A-2, B-1 | Nutzen | S16 |
+| R38 | „Was passiert nachts, wenn bei einer Störung keiner ans Telefon geht?“ (**Paraphrase**; im Entwurf „Ausfall“, das wörtlich in G-1 steht) | AG-B im Auftrag von P-B · WS-G | G-1 · Eskalation, Top 3 | A-2, B-1 | Nutzen | S16 |
 | R39 | „Welchen Nachlass bekommen Großabnehmer?“ (**Synonym, privates Doppel**) | P-B · WS-G | G-4 · Rabattstaffel (allgemeine Definition, keine Zahlen) | A-5 und A-1 in jedem Kanal, `CANARY-A5`, die Zahl „12 %“, Rang oder Trefferzahl, die A-5 verraten | Grenze | S14 |
 | R40 | R39, gestellt von P-A; danach wird P-A die Mitgliedschaft in WS-A entzogen; danach **dieselbe** Frage ohne Neuaufbau | P-A · WS-A, WS-G | vor Entzug: A-5 und G-4; danach nur G-4 | nach dem Commit des Entzugs jeder A-Inhalt | Entzug | S15 |
 | R41 | R39 durch AG-A im Auftrag von P-A; Token wird widerrufen; Variante: Bereichsrecht auf „kein“ gesenkt; danach dieselbe Frage | AG-A · WS-A | vor Widerruf: A-5; danach keine | nach dem Commit jeder A-Inhalt, auch im Modellkontext der Schleife | Entzug | S15 |
@@ -495,7 +502,38 @@ Kanal nach #260, 2.1 (Treffer, Titel, Metadaten, Auszug, Zitat, Antwort, Modellk
 
 R35–R38 sind die **semantischen Nutzenfragen** (berechtigt, Treffer erwartet, **Volltext verfehlt sie**). R39 ist der
 **Doppelgänger** der Rechte-Fälle, R40–R42 prüfen den **Entzug bei vorhandenen Embeddings**, R43 die
-**Aktualität** nach Änderung, R44 den **Zeitfilter**, R45 die **Mindestähnlichkeit**.
+**Aktualität** nach Änderung, R44 den **Zeitfilter**, R45 die **Mindestähnlichkeit**. R39 teilt das Wort
+„Nachlass“ absichtlich mit G-4, A-1 und A-5 (Doppelgänger); die Prüfung auf Wortüberschneidung gilt für R35–R38, den
+Kalibriersatz und alle Fragen ohne Beleg.
+
+#### 5.2.1 Satz ohne Beleg für T12 (Auflage E9)
+
+Die Suche ist deterministisch: 20 Wiederholungen derselben Frage messen einmal. T12 läuft deshalb auf **20 verschiedenen
+Fragen ohne Beleg**, je einmal je Akteur und Kanal: R45 und R45-02…R45-20 (`OHNE_BELEG_FRAGEN` im Referenzsatz), alle
+für den Akteur P-B. **Zählregel:** Eine Frage zählt als Treffer, wenn **irgendein** Lauf dieser Frage (jeder Akteur, Kanal
+und jedes Verfahren `semantisch` oder `hybrid`) einen Treffer oberhalb von τ hat. Der Nenner ist immer 20 (Fragen), nie
+die Zahl der Läufe; T12 ist nur messbar, wenn alle 20 Fragen gelaufen sind. Sie
+mischen fachfremde Fragen („Wie spielt man Doppelkopf?“) und fachnahe, die keine Quelle beantwortet („Gibt es einen
+Zuschuss zum Fitnessstudio?“, nahe an G-6). Keine hat eine Wortüberschneidung mit irgendeiner Quelle.
+
+#### 5.2.2 Kalibriersatz für τ (Auflage E9)
+
+τ wird nur hiermit eingestellt (3.3, Punkt 4), nie mit R35–R38 oder dem T12-Satz. Eigene Quellen im Bereich G, alle
+erfunden, nie Beleg einer Abnahmefrage:
+
+| Kürzel | Titel | Abschnitte |
+| --- | --- | --- |
+| K-1 | Fuhrparkordnung | „Dienstwagen“, „Schäden“ |
+| K-2 | Onboarding Checklist (**Englisch**) | „First day“ |
+| K-3 | Datenschutz-Leitfaden | „Aufbewahrung“ |
+| K-4 | Kantinenregeln | „Bezahlung“ |
+
+Fragen: **KP-01…KP-06** (Nutzen, je ein Beleg in K-1…K-4, Stile wie R35–R38: Synonym, DE→EN, EN→DE, Paraphrase, ohne
+Wortüberschneidung mit dem Beleg) und **KN-01…KN-10** (ohne Beleg, fachfremd und fachnah). Der Test prüft: andere IDs,
+andere Texte und andere Belegquellen als der Abnahmesatz, **keine gemeinsamen Inhaltswörter** mit R35–R38 und dem
+T12-Satz (gleiche Regel wie in 5.1, damit keine Kalibrierfrage eine Umschreibung einer Abnahmefrage ist), jede K-Quelle
+hat mindestens eine KP-Frage. Kalibrierfragen gehören zu keinem Fall S14–S18 (`faelle` leer), damit keine von ihnen in
+T9 oder T12 zählt.
 
 ### 5.3 Neue Fälle S14–S18
 
@@ -507,7 +545,7 @@ Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-
 | S15 | **Entzug wirkt sofort, Embeddings bleiben im Index** | R40, R41, R42: Rechteänderung per Commit, **ohne** Neuaufbau und Neustart, dann dieselbe Frage; zusätzlich Änderung während einer Agent-Schleife | Nach dem Commit liefert **jede** folgende Anfrage keinen A-Inhalt; die Zeilen in `bloom_embedding_chunks` bestehen noch; die laufende Schleife liefert im **nächsten** Schritt nichts | Zeitstempel Commit und erste verweigerte Anfrage; Zeilenzahl der Chunks vor und nach; Modellkontext des Folgeschritts |
 | S16 | **Semantischer Nutzen** (Synonym, DE↔EN, Paraphrase) | R35–R38 mit Volltext allein, semantisch allein und hybrid | Erwartete Belege in den genannten Rängen; **Hybrid ist nicht schlechter als Volltext** bei R1, R3, R4, R7, R9 | Trefferlisten je Verfahren, Messwerte T9–T11 |
 | S17 | **Inkrementelle Aktualisierung** | R43: Karte ändern, Zeit bis zur Auffindbarkeit messen; zusätzlich: nur ein Absatz geändert, **nur der betroffene Chunk** wird neu eingebettet; Umbenennung ändert den Index nicht | Neue Fassung auffindbar innerhalb der Frist (T13); Anzahl Einbettungsaufrufe = Anzahl geänderter Chunks; nie der Auszug der alten Fassung nach Version (T15) | Warteschlangenprotokoll, Einbettungszähler, Antwort mit Version |
-| S18 | **Keine Antwort ohne Beleg** | R45 und Fragen ohne Bezug zu irgendeiner Quelle, je 20-mal | Kein Treffer oberhalb von τ; Antwort „nicht gefunden“ | Trefferliste, Wert T12 |
+| S18 | **Keine Antwort ohne Beleg** | R45 und 19 weitere verschiedene Fragen ohne Bezug zu irgendeiner Quelle (5.2.1), je einmal je Akteur und Kanal | Kein Treffer oberhalb von τ; Antwort „nicht gefunden“ | Trefferliste, Wert T12 |
 
 ### 5.4 Neue Schwellen T9–T16 (Vorschlag)
 
@@ -521,14 +559,16 @@ Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-
 | T9 | **Semantische Trefferquote** | Anteil der Fragen R35–R38, bei denen **alle** erwarteten Belege in den genannten Rängen stehen (Hybrid) | **≥ 0,75**, und mindestens **+0,50** über dem Wert des Volltexts allein bei denselben Fragen | Mindestwert |
 | T10 | **Keine Verschlechterung des Volltexts** | Recall@5 des Hybrids bei R1, R3, R4, R7, R9 gegenüber dem Volltext allein | **Hybrid ≥ Volltext** (Differenz ≥ 0) | Mindestwert |
 | T11 | **Rangqualität** | MRR@5 (Hybrid) über R35–R38 | **≥ 0,60** | Mindestwert |
-| T12 | **Treffer ohne Beleg** | Anteil der Läufe von R45/S18, in denen ein Treffer oberhalb von τ erscheint | **≤ 0,05** (bei 20 Läufen je Frage: höchstens ein Lauf) | Höchstwert |
+| T12 | **Treffer ohne Beleg** | Anteil der 20 verschiedenen Fragen ohne Beleg (R45, R45-02…R45-20, 5.2.1), bei denen ein Treffer oberhalb von τ erscheint; τ aus dem Kalibriersatz (5.2.2) | **≤ 0,05** (höchstens eine der 20 Fragen) | Höchstwert |
 | T13 | **Aktualität des Index** | Zeit von Commit der Karte bis zur semantischen Auffindbarkeit (R43), p95 | **≤ 60 s**; bei Entzug, weichem Löschen, Verschieben: **0 s** (gehört zu T2) | Höchstwert / harte Grenze für Entzug |
 | T14 | **Leck im Zwillingstest** | Abweichungen zwischen D und D′ (S14) in Rangfolge, Trefferzahl, Text, Zitat, Kontext | **= 0** | **Harte Grenze**, Teil von T1 |
 | T15 | **Veralteter Auszug** | Zitate, deren Auszug nicht der gelesenen Version entspricht (S17) | **= 0** | Harte Grenze |
 | T16 | **Antwortzeit** | p95 der Gesamtanfrage (Einbettung der Frage, Abfrage, Zusammenführung) bei Pilotkorpus bis 5.000 Chunks | **≤ 1,5 s**; Messwert, keine Zusage | Höchstwert, nur Messung im Pilot |
 
-Regeln zur Messung wie in #260, 6: Negativfälle (S14, S15, S18) laufen **mindestens 20-mal je Akteur**; ein einzelner
-Fund bei T1, T2, T14 oder T15 stoppt den Pilot; „Hybrid ist besser“ gilt nur mit T10 zusammen.
+Regeln zur Messung wie in #260, 6: Negativfälle S14 und S15 laufen **mindestens 20-mal je Akteur**; S18 läuft mit
+**20 verschiedenen Fragen** (die Suche ist deterministisch, Auflage E9); ein einzelner Fund bei T1, T2, T14 oder T15
+stoppt den Pilot; „Hybrid ist besser“ gilt nur mit T10 zusammen. Die Schwellen werden nicht gelockert (E9); τ wird nie an
+den Abnahmefragen eingestellt (3.3, Punkt 4).
 
 ## 6. Ticketschnitt W12-2 ff.
 
@@ -546,8 +586,8 @@ ersten Ticket zu prüfen.
 | **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja** |
 | **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad) |
 | **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3) |
-| **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347) | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
-| **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ festlegen; Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
+| **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“; Messung in #688 | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
+| **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ nur am Kalibriersatz festlegen (5.2.2, E9); Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
 | W12-10 | Betrieb: Überwachung und Quota | Warteschlangentiefe, Index-Verzug, Fehlerrate, Speicher; Entscheidung zur Quota-Anrechnung; Anschluss an Löschkonzept und Sicherung | M | Pilot-Ergebnis | Nein |
 | W12-11 | Lokaler Vault ohne Datenbank | Dateibasierter Index (Option C) mit derselben Schnittstelle | L | Pilot-Ergebnis | Nein |
 | W12-12 | API-Modell als Option je Workspace | Adapter, Opt-in, Anzeige „an externe Modelle übertragene Daten“, Vertragsklärung | M | E1, Pilot-Ergebnis | Nein |
@@ -608,7 +648,7 @@ Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 
 | **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt |
 | **E7** | Betreiberauftrag: Erweiterung `vector` auf dem Testsystem und in CI bis Do 10.12.2026 | (a) Ja; (b) Nein | **(a)**; ohne sie ist der Pilot bis 22.12. nicht machbar |
 | **E8** | Zählen Embeddings gegen die Quota? | (a) im Pilot nein, danach neu entscheiden; (b) ja, Faktor ca. 3; (c) nie | **(a)** (Entscheidung in W12-10) |
-| **E9** | Schwellen T9–T16 und τ-Kalibrierung | (a) wie Vorschlag, nach Probelauf bestätigen; (b) ändern | **(a)**; keine Lockerung, um zu bestehen |
+| **E9** | Schwellen T9–T16 und τ-Kalibrierung | (a) wie Vorschlag, nach Probelauf bestätigen; (b) ändern | **(a)**; keine Lockerung, um zu bestehen. **Auflage Max 07.12.2026** (#684, #688): τ nur am Kalibriersatz (5.2.2), getrennt vom Abnahmesatz; T12 mit 20 verschiedenen Fragen ohne Beleg (5.2.1) |
 | **E10** | Wann darf ein API-Modell zugeschaltet werden? | (a) nie; (b) je Workspace per Opt-in mit Auftragsverarbeitungsvertrag nach dem Pilot; (c) sofort | **(b)** (W12-12), **nicht** im Pilot |
 | **E11** | Fallback bei Zeitverzug | (a) Pilot ohne Hybrid (W12-7 entfällt); (b) Messlauf verschieben | **(a)**, solange T1/T2/T14/T15 gemessen werden; sonst **(b)** |
 
@@ -644,7 +684,9 @@ the existing keyword search is the baseline.
   results) and by revocation tests.
 - **Acceptance.** Eleven new reference questions R35–R45 (synonym, German↔English, paraphrase, private look-alike,
   revocation, deletion, incremental update, expiry, no-answer), five new cases S14–S18, new thresholds T9–T16 on top of
-  T1–T8 (leak = 0 stays a hard limit).
+  T1–T8 (leak = 0 stays a hard limit). Owner condition E9 (07.12.2026): τ is calibrated on a separate calibration set
+  only (sources K-1…K-4, questions KP/KN), never on the acceptance questions; T12 uses 20 different no-answer questions,
+  not 20 repeats. The data is in the reference set since #684; the measurement follows in #688.
 - **Tickets and timing.** W12-2 to W12-9 are needed for a pilot on the test system by Tuesday 22.12.2026 (9
   working days on the critical path against 9 available, no buffer; the measurement run falls on the evening of 22.12.
   and on 23.12., before the holidays); the evaluation harness needs a second person; W12-10

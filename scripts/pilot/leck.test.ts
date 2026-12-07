@@ -118,6 +118,7 @@ describe("Auswertung T1–T8 (#665)", () => {
     const text = tabelle(werteAus([lauf()]).zeilen);
     const zeilen = text.split("\n").slice(2);
     expect(zeilen.map((zeile) => zeile.split("|")[1]!.trim())).toEqual(["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"]);
-    expect(QUELLEN.length).toBe(9);
+    // 9 Quellen aus #665, 4 aus SEMANTISCHE-SUCHE §5.1 (#684), 4 Kalibrierquellen (E9).
+    expect(QUELLEN.length).toBe(17);
   });
 });

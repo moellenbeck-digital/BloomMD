@@ -268,7 +268,7 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
     expect(paths(await ask(ws, asMember(aliceId)))).toEqual(["G – Gemeinsam.md"]);
   });
 
-  test("one hit per node (the best chunk), exact order, a limit of 50, and only document, path, node and rank in the answer (F9)", async () => {
+  test("one hit per node (the best chunk), exact order, a limit of 50, and only document, path, node, the chunk and its hash for the citation path, and the rank in the answer (F9)", async () => {
     const ws = await newWorkspace();
     const document = await card(ws, "G – Lang.md");
     await chunk(ws, document.id, "weit", at(0.9));
@@ -278,7 +278,9 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
     await chunk(ws, document.id, "mitte", at(0.5));
     const small = await ask(ws, asMember(aliceId));
     expect(small.hits.map((hit) => [hit.nodeId, hit.rank])).toEqual([["nah", 1], ["weit", 2], ["mitte", 3]]);
-    for (const hit of small.hits) expect(Object.keys(hit).sort()).toEqual(["documentId", "nodeId", "path", "rank"]);
+    // Since #695 the answer names the best chunk (number and hash) so that the citation path can check it against the living card; still no similarity.
+    for (const hit of small.hits) expect(Object.keys(hit).sort()).toEqual(["chunkNo", "contentHash", "documentId", "nodeId", "path", "rank"]);
+    expect(small.hits.map((hit) => [hit.nodeId, hit.chunkNo])).toEqual([["nah", 0], ["weit", 1], ["mitte", 0]]);
     expect(Object.keys(small)).toEqual(["hits"]);
 
     const many = await card(ws, "G – Viele.md");

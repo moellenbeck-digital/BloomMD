@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Wissen (Ticket 683): Agent-Schleife mit Rechteprüfung je Schritt. Die lesenden und suchenden Werkzeuge von `agent mcp` (Vault und Cloud) haben den optionalen Parameter `loop` (Schleifen-ID): Aufrufe mit derselben ID sind die Schritte einer Schleife, höchstens 5 (einstellbar mit `--schleife-max`). Vor jedem Schritt werden die Rechte neu geprüft; wird ein Bereich entzogen, der Schlüssel ersetzt oder läuft er ab, wechselt die Identität oder ist die Höchstzahl erreicht, wird der Schritt ohne jeden Treffer und Inhalt abgewiesen („Schleife abgebrochen: …“), und der Abbruch bleibt auch, wenn die Rechte zurückkommen. Ohne `loop` ändert sich nichts. / Knowledge (ticket 683): agent loop with a rights check per step. The reading and searching tools of `agent mcp` (vault and cloud) take an optional `loop` id: calls with the same id are the steps of one loop, at most 5 (configurable with `--schleife-max`). Rights are checked again before every step; if an area is withdrawn, the key is replaced or expires, the identity changes or the maximum is reached, the step is refused with no hit and no content ("Schleife abgebrochen: …"), and the abort stays even when the rights come back. Without `loop` nothing changes.
 
 ## [Web-App 0.8.0-develop.16, Marketing 0.8.0-develop.16, Sync 0.8.0-develop.16] - 2026-12-07
 - Keine Änderungen für Anwender (Ticket 696: Doku SEMANTISCHE-SUCHE §8 korrigiert; Ticket 695: nur Tests). / No user-facing changes (ticket 696: docs SEMANTISCHE-SUCHE §8 corrected; ticket 695: tests only).

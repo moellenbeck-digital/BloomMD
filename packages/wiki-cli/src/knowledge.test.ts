@@ -194,10 +194,12 @@ describe("vault knowledge", () => {
     await writeFile(pipe, "x");
   });
 
-  test("without a rights file the agent only proposes", async () => {
+  test("E4 = V2 (#705): without a rights file the agent has no access: it can neither create nor propose", async () => {
     const root = await mkdtemp(join(tmpdir(), "bloommd-knowledge-"));
     const service = new KnowledgeService(new VaultKnowledgeStore(root), "OpenClaw");
-    expect((await service.createMap({ area: "Schule", title: "Mathe" })).mode).toBe("proposed");
+    await expect(service.createMap({ area: "Schule", title: "Mathe" })).rejects.toThrow();
+    await writeAccessConfig(join(root, ".bloommd"), { access: "propose" });
+    expect((await new KnowledgeService(new VaultKnowledgeStore(root), "OpenClaw").createMap({ area: "Schule", title: "Mathe" })).mode).toBe("proposed");
   });
 });
 

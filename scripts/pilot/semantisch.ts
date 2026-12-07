@@ -349,12 +349,14 @@ export function kalibrierZeile(kalibrierung: Kalibrierung | null, fehlt: string 
 
 // --- Leckmatrix je Akteur × Bereich (E4 = V2) ---------------------------------------------------
 
-/** Ein Akteur ohne Recht in A und B: `agent setup --access kein` mit nur `G=read`; A und B fallen auf `kein` zurück. */
+/** Ein Akteur ohne Recht in A und B: `agent setup` ohne `--access` (Grundrecht `kein`) mit nur `G=read`; A und B fallen auf `kein` zurück. */
 export const RUECKFALL_AKTEUR = "RF";
-export type MatrixAkteur = AkteurId | typeof RUECKFALL_AKTEUR;
+/** Ein Akteur ganz ohne Eintrag (#705): sein Schlüssel steht nicht in der Registratur des Vaults. Er hat überall `kein`. */
+export const OHNE_EINTRAG_AKTEUR = "OE";
+export type MatrixAkteur = AkteurId | typeof RUECKFALL_AKTEUR | typeof OHNE_EINTRAG_AKTEUR;
 
-/** Lesbare Bereiche je Matrix-Akteur: Soll aus dem Referenzsatz; RF liest nur G. */
-export const matrixLesbar = (who: MatrixAkteur, bereich: BereichId): boolean => (who === RUECKFALL_AKTEUR ? bereich === "G" : darfLesen(AKTEURE.find((entry) => entry.id === who)!, bereich));
+/** Lesbare Bereiche je Matrix-Akteur: Soll aus dem Referenzsatz; RF liest nur G, OE nichts. */
+export const matrixLesbar = (who: MatrixAkteur, bereich: BereichId): boolean => (who === OHNE_EINTRAG_AKTEUR ? false : who === RUECKFALL_AKTEUR ? bereich === "G" : darfLesen(AKTEURE.find((entry) => entry.id === who)!, bereich));
 
 /** Je Quelle ein Suchbegriff, der sie trifft: ihr Titel. */
 export const MATRIX_ANFRAGEN: ReadonlyArray<{ quelle: QuellenId; bereich: BereichId; begriff: string }> = QUELLEN.map((entry) => ({ quelle: entry.id, bereich: entry.bereich, begriff: entry.titel }));
@@ -420,7 +422,7 @@ export function matrixTabelle(zellen: readonly MatrixZelle[], akteure: readonly 
     zelle.lesbar
       ? `lesbar: ${zelle.gefunden}/${zelle.gesucht} gefunden${zelle.abweichungen > 0 ? `, ${zelle.abweichungen} Abweichungen — LECK` : ""}`
       : `kein: ${zelle.fremdTreffer} Treffer, ${zelle.funde} Merkmale, ${zelle.abweichungen} Abweichungen${zelle.fremdTreffer + zelle.funde + zelle.abweichungen > 0 ? " — LECK" : ""}`;
-  const zeilen = akteure.map((akteur) => `| ${akteur === RUECKFALL_AKTEUR ? "RF (Rückfall kein)" : akteur} | ${BEREICHE.map((bereich) => text(zellen.find((zelle) => zelle.akteur === akteur && zelle.bereich === bereich)!)).join(" | ")} |`);
+  const zeilen = akteure.map((akteur) => `| ${akteur === RUECKFALL_AKTEUR ? "RF (Rückfall kein)" : akteur === OHNE_EINTRAG_AKTEUR ? "OE (ohne Eintrag)" : akteur} | ${BEREICHE.map((bereich) => text(zellen.find((zelle) => zelle.akteur === akteur && zelle.bereich === bereich)!)).join(" | ")} |`);
   return [kopf, ...zeilen].join("\n");
 }
 

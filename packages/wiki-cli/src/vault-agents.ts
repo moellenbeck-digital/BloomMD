@@ -21,7 +21,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
-import { accessFor, foldName, parseAccessConfig, strictVaultAccessConfig, vaultAreaPath, type AgentStateFiles, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { accessFor, checkAccessConfig, foldName, strictVaultAccessConfig, vaultAreaPath, type AgentStateFiles, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { nodeStateFiles, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
 
 export const AGENTS_FILE = "agents.json";
@@ -137,10 +137,22 @@ async function writeAgentsFile(stateDir: string, file: VaultAgentsFile): Promise
   }
 }
 
+const warned = new Set<string>();
+
+/** One line on stderr per process and problem (E4 = V2, #705): the call is answered with `kein`, the owner learns why. */
+function warnOnce(message: string): void {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.error(message);
+}
+
 /** The old rights of `agent.json` (what a call without key gets), or null when there is no such file. */
 export async function readLegacyRights(files: AgentStateFiles): Promise<VaultAccessConfig | null> {
   const text = await files.read("agent.json");
-  return text === null ? null : parseAccessConfig(text);
+  if (text === null) return null;
+  const { config, problem } = checkAccessConfig(text);
+  if (problem) warnOnce(problem);
+  return config;
 }
 
 /** What a call with `key` (or without) is, and may do, right now. Reads the files on every call. */

@@ -1,6 +1,6 @@
 -- Rights, proposals and change log of agent tokens (bloom_access_tokens with an agent_name) live on
 -- the server and are enforced there. Applied explicitly with `bun run --cwd apps/app db:migrate`.
--- Without a row an agent token may only propose changes (the rule the local agent.json used).
+-- Without a row an agent token has no access (`kein`, E4 = V2, #705; before: it could propose). 022_agent_rights_default_kein.sql sets the default.
 -- `kein` (no access at all) joined the allowed rights with #598; 018_agent_rights_kein.sql upgrades older tables.
 
 create table if not exists bloom_agent_token_rights (

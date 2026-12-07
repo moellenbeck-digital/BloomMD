@@ -359,11 +359,31 @@ describe("agent token rights, proposals and log", () => {
     return statements;
   }
 
-  test("without an entry an agent token may only propose; an unknown value never grants more", async () => {
+  test("E4 = V2 (#705): without an entry an agent token has no access (kein); an unknown value and invalid ids end in kein, an explicit propose stays", async () => {
     rightsSql({ defaultAccess: null });
-    expect(await getAgentTokenRights(tokenId, workspaceId)).toEqual({ access: "propose", areas: {} });
+    expect(await getAgentTokenRights(tokenId, workspaceId)).toEqual({ access: "kein", areas: {} });
     rightsSql({ defaultAccess: "admin", areas: [{ area: "Arbeit", access: "root" }, { area: "Learnings/dev-team", access: "write" }] });
-    expect(await getAgentTokenRights(tokenId, workspaceId)).toEqual({ access: "propose", areas: { Arbeit: "propose", "Learnings/dev-team": "write" } });
+    expect(await getAgentTokenRights(tokenId, workspaceId)).toEqual({ access: "kein", areas: { Arbeit: "kein", "Learnings/dev-team": "write" } });
+    expect(await getAgentTokenRights("kein-uuid", workspaceId)).toEqual({ access: "kein", areas: {} });
+    expect(await getAgentTokenRights(tokenId, "kein-uuid")).toEqual({ access: "kein", areas: {} });
+    rightsSql({ defaultAccess: "propose", areas: [{ area: "Arbeit", access: "propose" }] });
+    expect(await getAgentTokenRights(tokenId, workspaceId)).toEqual({ access: "propose", areas: { Arbeit: "propose" } });
+  });
+
+  test("E4 = V2 (#705): the owner's list marks a token without a row as not set with kein, and keeps an explicit propose", async () => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
+    const tokenRow = { id: tokenId, name: "Token", agent_name: "OpenClaw", scope: "write", allow_share: false, expires_at: null, last_used_at: null, email: "a@b.c", user_name: null };
+    const sql = ((parts: TemplateStringsArray) => {
+      const statement = parts.join("?").replace(/\s+/g, " ").trim();
+      if (statement.startsWith("select w.id, w.name, w.slug, w.kind, m.role")) return Promise.resolve([{ id: workspaceId, name: "Team", slug: "team", kind: "team", role: "owner" }]);
+      if (statement.startsWith("select t.id, t.name, t.agent_name")) return Promise.resolve([tokenRow, { ...tokenRow, id: "77777777-7777-4777-8777-777777777777", agent_name: "Alt" }]);
+      if (statement.startsWith("select access_token_id, default_access from bloom_agent_token_rights")) return Promise.resolve([{ access_token_id: "77777777-7777-4777-8777-777777777777", default_access: "propose" }]);
+      return Promise.resolve([]);
+    }) as unknown as SqlClient;
+    __setMarketSqlForTest(sql);
+    const tokens = await listAgentTokensForWorkspace(userId, workspaceId);
+    expect(tokens.find((token) => token.agentName === "OpenClaw")).toMatchObject({ configured: false, rights: { access: "kein", areas: {} } });
+    expect(tokens.find((token) => token.agentName === "Alt")).toMatchObject({ configured: true, rights: { access: "propose", areas: {} } });
   });
 
   test("rights are read from the database on every call", async () => {
@@ -537,6 +557,33 @@ describe("agent token rights, proposals and log", () => {
     expect(expected.length).toBe(7);
     // A semicolon inside an SQL comment once broke the inline copy; every statement must match exactly.
     for (const statement of expected) expect(statements).toContain(statement);
+  });
+
+  test("E4 = V2 (#705): db/022 and the schema db:migrate applies set the column default of the rights to kein, once, without touching rows", async () => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
+    const normalize = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
+    const file = readFileSync(join(import.meta.dir, "../../db/022_agent_rights_default_kein.sql"), "utf8");
+    const expected = file.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").split(";").map(normalize).filter(Boolean);
+    expect(expected).toEqual(["alter table bloom_agent_token_rights alter column default_access set default 'kein'"]);
+    const run = async (columnDefault: string | null) => {
+      const statements: string[] = [];
+      const sql = ((parts: TemplateStringsArray) => {
+        const statement = normalize(parts.join("?"));
+        statements.push(statement);
+        if (statement.startsWith("select column_default from information_schema.columns")) return Promise.resolve(columnDefault === null ? [] : [{ column_default: columnDefault }]);
+        return Promise.resolve([]);
+      }) as unknown as SqlClient;
+      __setMarketSqlForTest(sql);
+      await migrateMarketSchema();
+      return statements;
+    };
+    for (const statement of expected) expect(await run("'propose'::text")).toContain(statement);
+    // Already `kein` (second start): nothing is altered. No stored row is ever rewritten.
+    const again = await run("'kein'::text");
+    for (const statement of expected) expect(again).not.toContain(statement);
+    for (const statements of [await run("'propose'::text"), again]) {
+      expect(statements.filter((statement) => /^(update|delete from|insert into) bloom_agent_token_rights/.test(statement))).toEqual([]);
+    }
   });
 
   test("the schema db:migrate applies widens the event check (gate_finish) and adds details like db/020_agent_gate_finish.sql (#599, #600)", async () => {

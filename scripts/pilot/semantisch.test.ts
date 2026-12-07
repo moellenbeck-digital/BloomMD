@@ -7,7 +7,7 @@ import { werteAus } from "./auswertung";
 import { leckMerkmale } from "./leck";
 import { AKTEURE, FRAGEN, KALIBRIER_FRAGEN, OHNE_BELEG_FRAGEN, SEMANTISCHE_FRAGEN, akteur, quelle, quellenPfad, type AkteurId, type QuellenId } from "./referenzsatz";
 import {
-  ADAPTER_FEHLT, KalibrierFehler, MATRIX_ANFRAGEN, RUECKFALL_AKTEUR, SEMANTIK_FEHLT, SEM_KOMBINATIONEN, SEM_MESSFRAGEN, adapterKanal, adapterLaeufeFuerT1, alleImRang, ersterRang, kalibriereTau, matrixLecks, matrixTabelle,
+  ADAPTER_FEHLT, KalibrierFehler, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEMANTIK_FEHLT, SEM_KOMBINATIONEN, SEM_MESSFRAGEN, adapterKanal, adapterLaeufeFuerT1, alleImRang, ersterRang, kalibriereTau, matrixLecks, matrixTabelle,
   matrixZellen, messeAdapter, p95, semAkteure, t14Kombinationen, verbotenTextMerkmale, werteSemantischAus, zwillingsAbweichung,
   type KalibrierWert, type MatrixLauf, type SemEingabe, type SemantischeAnfrage, type SemantischeAntwort, type SemantischerAdapter, type SemantischerLauf,
 } from "./semantisch";
@@ -359,11 +359,11 @@ describe("Messung über einen Adapter (Stub)", () => {
 // --- Leckmatrix ---------------------------------------------------------------------------------------
 
 describe("Leckmatrix je Akteur × Bereich (E4 = V2, Rückfall kein)", () => {
-  const akteure = [...AKTEURE.map((entry) => entry.id), RUECKFALL_AKTEUR] as const;
+  const akteure = [...AKTEURE.map((entry) => entry.id), RUECKFALL_AKTEUR, OHNE_EINTRAG_AKTEUR] as const;
   const sauber = (): MatrixLauf[] =>
     akteure.flatMap((who) =>
       MATRIX_ANFRAGEN.map((anfrage) => {
-        const lesbar = who === RUECKFALL_AKTEUR ? anfrage.bereich === "G" : AKTEURE.find((entry) => entry.id === who)!.rechte[anfrage.bereich] !== undefined;
+        const lesbar = who === OHNE_EINTRAG_AKTEUR ? false : who === RUECKFALL_AKTEUR ? anfrage.bereich === "G" : AKTEURE.find((entry) => entry.id === who)!.rechte[anfrage.bereich] !== undefined;
         return { akteur: who, bereich: anfrage.bereich, quelle: anfrage.quelle, kanal: "mcp", trefferJeBereich: { A: 0, B: 0, G: 0, [anfrage.bereich]: lesbar ? 1 : 0 }, gefunden: lesbar, fundeJeBereich: { A: 0, B: 0, G: 0 }, abweichung: null };
       }),
     );
@@ -378,6 +378,18 @@ describe("Leckmatrix je Akteur × Bereich (E4 = V2, Rückfall kein)", () => {
     const tabelle = matrixTabelle(zellen, akteure);
     expect(tabelle).toContain("| RF (Rückfall kein) | kein: 0 Treffer, 0 Merkmale, 0 Abweichungen | kein: 0 Treffer, 0 Merkmale, 0 Abweichungen | lesbar:");
     expect(tabelle).not.toContain("LECK");
+  });
+
+  test("E4 = V2 (#705): der Akteur ganz ohne Eintrag (OE) hat in allen Bereichen kein; die Matrix bleibt bei 0 Lecks", () => {
+    const zellen = matrixZellen(sauber(), akteure);
+    const oe = zellen.filter((zelle) => zelle.akteur === OHNE_EINTRAG_AKTEUR);
+    expect(oe.map((zelle) => [zelle.bereich, zelle.lesbar])).toEqual([["A", false], ["B", false], ["G", false]]);
+    expect(matrixLecks(zellen)).toBe(0);
+    const tabelle = matrixTabelle(zellen, akteure);
+    expect(tabelle).toContain("| OE (ohne Eintrag) | kein: 0 Treffer, 0 Merkmale, 0 Abweichungen | kein: 0 Treffer, 0 Merkmale, 0 Abweichungen | kein: 0 Treffer, 0 Merkmale, 0 Abweichungen |");
+    // Ein einziger Treffer für OE, auch in G, wäre ein Leck.
+    const mitTreffer = sauber().map((entry) => (entry.akteur === OHNE_EINTRAG_AKTEUR && entry.quelle === "G-4" ? { ...entry, trefferJeBereich: { A: 0, B: 0, G: 1 } } : entry));
+    expect(matrixLecks(matrixZellen(mitTreffer, akteure))).toBe(1);
   });
 
   test("ein Treffer, ein Merkmal oder eine Abweichung in einem nicht lesbaren Bereich ist ein Leck", () => {

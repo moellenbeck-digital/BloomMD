@@ -77,11 +77,12 @@ Eingegrenzt wird er so:
 
 | Baustein | Ist (Stand `ba15065`) |
 | --- | --- |
-| Stichwortsuche über Dateien | **Belegt.** `searchWorkspace` nimmt Dateien entgegen und liefert Treffer („files in, hits out“, `packages/core/src/workspace-search.ts:8,71`). Gewichtung Titel 100, Pfad 40, Inhalt 10 (`:104,108,112`), Sortierung nach Wert und Pfad (`:126`), Begrenzung zuletzt (`:127`). Die Anfrage kennt weder Akteur noch Zeit (`:14-24`) |
-| Aufrufer der Dateisuche | `workspace_search`-Werkzeug (`packages/core/src/workspace-agent.ts:139-149`) und CLI (`packages/wiki-cli/src/index.ts:267-269`) |
+| Stichwortsuche über Dateien | **Belegt.** `searchWorkspace` nimmt Dateien entgegen und liefert Treffer („files in, hits out“, `packages/core/src/workspace-search.ts:8,71`). Gewichtung Titel 100, Pfad 40, Inhalt 10 (`:104,108,112`), Sortierung nach Wert und Pfad (`:126`), Begrenzung zuletzt (`:127`). Seit #668 gehört die Grenze zur Anfrage: Pflichtfeld `readBoundary` (Akteur, Zeitpunkt, `canRead`), die Dateien werden vor Graph, Filter, Score, Sortierung und `limit` gefiltert (`packages/core/src/workspace-search.ts`, `read-boundary.ts`) |
+| Aufrufer der Dateisuche | `workspace_search`-Werkzeug (`packages/core/src/workspace-agent.ts`, jetzt mit `includeStale`) und CLI (`bloommd-wiki workspace search`, `--include-stale`; `packages/wiki-cli/src/index.ts`) |
 | Wissenssuche über Karten | **Belegt.** `KnowledgeService.search` (`packages/wiki-cli/src/knowledge-service.ts:455`) liest die Liste des Stores (`:462`) und jede Karte (`:466`), filtert nach Status, Tag und Bereich (`:469`) und liefert Knoten- und Frontmatter-Treffer (`:478-480`) mit Vertrauensfeldern (`:272`). Als MCP-Werkzeug `bloommd_search` (`packages/wiki-cli/src/knowledge-mcp.ts:75,333`). Die Treffer folgen der Listenreihenfolge, eine Gewichtung gibt es nicht (`:465,482`) |
-| Zeitfilter | **Teils.** Abgelaufene (`stale_after`) und als `veraltet`/`ersetzt`/`verworfen` markierte Karten bleiben standardmäßig draußen (`knowledge-service.ts:471`, `packages/core/src/knowledge.ts:810-824`). Kein „Stand vom“, keine Rechte-Zeit |
-| Rechtefilter | **Fehlt für Lesen.** Weder `searchWorkspace` noch `KnowledgeService.search` kennen Akteur oder Lesegrenze. Der Store verweigert das Lesen höchstens, wenn der Server es verweigert (`knowledge-service.ts:466`, `.catch(() => null)`); nach [#262, Abschnitt 4](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze) prüft der Server dort keine Bereiche, und die Liste nennt alle Dokumente des Workspace. Agent-Rechte `read`/`propose`/`write` gelten fürs Schreiben (`packages/core/src/agent-ledger.ts:12,15-20,196-204`, `apps/app/src/lib/agent-gate.ts:39-45`); ein fehlender Eintrag fällt auf `propose` (`agent-ledger.ts:185-194`) |
+| Zeitfilter | **Belegt seit #666 (Z2 in beiden Suchen).** Abgelaufene (`stale_after`/`review_by`) und als `veraltet`/`ersetzt`/`verworfen` markierte Karten bleiben standardmäßig draußen: in `KnowledgeService.search` und seit #666 auch in `searchWorkspace` (`workspace_search`, `bloommd-wiki workspace search`). Beide nehmen dieselben Funktionen (`readKnowledgeFrontmatter`, `knowledgeLifecycle`, `isKnowledgeRetired`; für die Dateisuche gebündelt in `knowledgeStaleMark`, `packages/core/src/knowledge.ts`) und denselben Stichtag wie die Lesegrenze (`readBoundary.now`, kein zweiter `new Date()`). Mit `includeStale` (CLI `--include-stale`) kommen Z2-Treffer gekennzeichnet. Kein „Stand vom“ (Z3) |
+| Rechtefilter | **Belegt seit #668 (Stichwortsuche).** `searchWorkspace` und `KnowledgeService.search` fragen die vorhandene Lesegrenze (#597/#598) über `ReadBoundary`, je Anfrage neu und vor der Kandidatenbildung; die Suche führt keine eigene Regelliste. Ältere Angabe (Stand `ba15065`): weder `searchWorkspace` noch `KnowledgeService.search` kannten Akteur oder Lesegrenze. Der Store verweigert das Lesen höchstens, wenn der Server es verweigert (`knowledge-service.ts:466`, `.catch(() => null)`); nach [#262, Abschnitt 4](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze) prüft der Server dort keine Bereiche, und die Liste nennt alle Dokumente des Workspace. Agent-Rechte `read`/`propose`/`write` gelten fürs Schreiben (`packages/core/src/agent-ledger.ts:12,15-20,196-204`, `apps/app/src/lib/agent-gate.ts:39-45`); ein fehlender Eintrag fällt auf `propose` (`agent-ledger.ts:185-194`) |
+| Zitat | **Belegt seit #667 (Stichwortsuche).** Jeder Knotentreffer von `KnowledgeService.search` / `bloommd_search` und jeder Treffer von `searchWorkspace` / `bloommd-wiki workspace search` trägt `citation` (Typ `Citation`, `packages/core/src/citation.ts`): Quelle, Abschnitt (Überschrift und Knoten-ID), Version der Karte (wie `bloommd_get_map`, ohne zweiten Lesevorgang) und wörtlicher Auszug; die Dateisuche nennt zusätzlich die Zeile. Ein Zitat entsteht nur aus Dokumenten, für die `ReadBoundary.canRead` gilt (Prüfung beim Bauen ein zweites Mal). Frontmatter- und Karten-Treffer (leere Anfrage mit Filter) haben kein Zitat. Seit #666 trägt das Zitat einer Z2-Karte das Feld `stale` (`status`, `stale_after`/`review_by`, `expired`, `replaced_by`); bei gültigen Karten fehlt es |
 | Semantische Suche | **Fehlt.** Kein Embedding-, Vektor- oder Rerank-Code gefunden |
 | Index | **Fehlt.** Jede Anfrage liest die Dateien neu (`workspace-search.ts:91-124`, `knowledge-service.ts:462-481`); es gibt keinen dauerhaften Suchindex und damit keinen Index-Cache, der Rechte überdauern könnte |
 | Agent-Schleife | **Fehlt in BloomMD.** Die Schleife läuft in der Agentenlaufzeit außerhalb der App ([#262, Abschnitt 3.4](RECHTE-UND-DELEGATION.md#34-vertrauensgrenzen-und-verantwortliche-komponenten), Zeile „Agent ↔ Modell/Werkzeug“) |
@@ -106,7 +107,7 @@ Schnittmenge aus Beauftragendem, Agent-Token und Aufgabenumfang **und dem Empfä
 
 Weitere Kanäle, die zur Suche gehören und dieselbe Grenze brauchen: Fehlermeldungen und Statuscodes (gleiche Antwort
 für „gesperrt“ und „nicht vorhanden“), Audit- und Protokollausgaben (inhaltsfrei, [#262, Abschnitt 5, Fall 5.21](RECHTE-UND-DELEGATION.md#5-abnahmefälle)),
-Antwort-Caches (Schlüssel enthält Akteur und freigegebene Quellenmenge) und Zwischenspeicher des Modellanbieters
+Antwort-Caches (Schlüssel enthält Akteur und freigegebene Quellenmenge, Regeln in [2.4](#24-cache--und-erinnerungsregeln-682)) und Zwischenspeicher des Modellanbieters
 (außerhalb von BloomMD, Restrisiko wie in #262).
 
 Nicht zugesagt wird im Pilot: Schutz vor **Laufzeitunterschieden** (Zeitkanal), vor Quellen, die ein Berechtigter
@@ -130,20 +131,88 @@ Zeit tritt in drei Formen auf; nur die ersten beiden gehören in den Pilot.
 
 | Form | Frage | Regel im Pilot | Ist |
 | --- | --- | --- | --- |
-| **Z1 Zeit der Rechte** | Gilt das Recht **jetzt**? | Delegation, Token, Mitgliedschaft und Aufgabenumfang werden zum Zeitpunkt jedes Suchschritts geprüft. Ablauf und Widerruf wirken auf neue Anfragen, offene Schleifen, Streams und warme Caches ([#262, Abschnitt 2.2](RECHTE-UND-DELEGATION.md#22-weitergabe-export-ablauf-widerruf), Fall 5.13 und 5.14). Eine Frist wird hier **nicht** genannt (offen in #262) | **Teils.** Der Agent-Token wird bei jedem Schreibaufruf neu aus der Datenbank gelesen (`apps/app/src/lib/agent-gate.ts:36-43`); Widerruf, Ablauf und Workspace-Bindung prüft der Sync-Server bei Verbindung (`packages/sync/src/persistence.ts:175-190`). Für Lesen und Suche fehlt die Prüfung |
-| **Z2 Gültigkeit der Karte** | Ist der Inhalt noch gültig? | Karten mit `stale_after` in der Vergangenheit und Status `veraltet`/`ersetzt`/`verworfen` kommen nicht in die Kandidatenmenge. Wer sie ausdrücklich sucht (`includeStale`), bekommt sie **gekennzeichnet** (Status, Ablaufdatum) | **Belegt** (`knowledge-service.ts:471-472`, `knowledge.ts:810-824`); für die Dateisuche (`searchWorkspace`) fehlt der Filter |
+| **Z1 Zeit der Rechte** | Gilt das Recht **jetzt**? | Delegation, Token, Mitgliedschaft und Aufgabenumfang werden zum Zeitpunkt jedes Suchschritts geprüft. Ablauf und Widerruf wirken auf neue Anfragen, offene Schleifen, Streams und warme Caches ([#262, Abschnitt 2.2](RECHTE-UND-DELEGATION.md#22-weitergabe-export-ablauf-widerruf), Fall 5.13 und 5.14). Eine Frist wird hier **nicht** genannt (offen in #262) | **Teils.** Der Agent-Token wird bei jedem Schreibaufruf neu aus der Datenbank gelesen (`apps/app/src/lib/agent-gate.ts:36-43`); Widerruf, Ablauf und Workspace-Bindung prüft der Sync-Server bei Verbindung (`packages/sync/src/persistence.ts:175-190`). Für die Suche gilt seit #668: die Grenze wird bei jeder Anfrage neu gebildet (Vault: `agents.json` wird neu gelesen, Cloud: Rechte des Tokens vom Server), nicht gecacht. Seit #666 nutzt Z2 denselben Zeitpunkt (`readBoundary.now`), Rechte und Gültigkeit werden also zu einem Moment beurteilt |
+| **Z2 Gültigkeit der Karte** | Ist der Inhalt noch gültig? | Karten mit `stale_after` in der Vergangenheit und Status `veraltet`/`ersetzt`/`verworfen` kommen nicht in die Kandidatenmenge. Wer sie ausdrücklich sucht (`includeStale`), bekommt sie **gekennzeichnet** (Status, Ablaufdatum) | **Belegt seit #666** in `KnowledgeService.search` und `searchWorkspace`: Lesegrenze zuerst, Gültigkeit danach, dann Score, Sortierung und `limit` (der Schnitt zählt nur gültige Treffer); eine nicht lesbare Karte wird nie als „abgelaufen“ gemeldet, auch nicht mit `includeStale`. `includeStale` (Werkzeug `workspace_search`, CLI `--include-stale`) liefert Z2-Karten mit `status`, `stale_after`/`review_by`, `expired` und `replaced_by` am Treffer und am Zitat; das CLI setzt hinter den Titel und an die Zitatzeile eine Marke, z. B. `[veraltet · abgelaufen seit 2020-01-01]`. Eine Datei ohne Frontmatter gilt als gültig. Stichtag ist `readBoundary.now` (UTC-Tag) |
 | **Z3 Stand der Karte** („Wie war es am …?“) | Welche Fassung galt damals? | **Nicht Teil des Pilots** (1.3) | Fehlt |
 
 Reihenfolge: Rechtefilter und Gültigkeitsfilter bilden **gemeinsam** die Kandidatenmenge. Eine Karte, die der Akteur
 nicht lesen darf, wird nie als „abgelaufen“ gemeldet; „abgelaufen“ ist nur für lesbare Karten eine Aussage.
 
+### 2.4 Cache- und Erinnerungsregeln (#682)
+
+**Ist (Stand `5d30b41`, Inventur von #682).** Es gibt **keinen Such-, Zitat- oder Antwort-Cache** in BloomMD: Die Grenze
+wird bei jeder Anfrage neu gebildet (`read-boundary.ts:10`), die Rechte werden bei jeder Anfrage neu gelesen
+(`knowledge-service.ts:477`). Die einzigen Zwischenspeicher im Weg von Suche und Zitat:
+
+| Zwischenspeicher | Inhalt | Wirkung auf die Regel |
+| --- | --- | --- |
+| `VaultKnowledgeStore.listings` (`knowledge-store.ts:122`, 2 s; geleert bei `write`/`remove`) | Nur Dateinamen eines Ordners (`readdir`) | Kein Inhalt, kein Treffer, kein Auszug, kein Akteur. Er löst nur Pfade auf; gelesen wird immer über die Grenze. Ein Widerruf hat **nichts zu leeren**, geprüft in `cache-memory-rules.test.ts` |
+| `CloudKnowledgeStore.versions` (`knowledge-store.ts:256`) | Pfad → Versionsnummer, im Store **eines** Tokens | Kein Inhalt; gilt nur für diesen Akteur |
+| `FileStore.workspaceCache`, `parsedFiles` (`packages/core/src/fileStore.ts:31,34`) | Geparste Dokumente | Nicht im Weg von Suche und Zitat der Agenten (`KnowledgeService` nutzt `VaultKnowledgeStore`, nicht `FileStore`); die App baut den `FileStore` je Anfrage neu (`mindmap-storage.ts:71-75,195`), die Desktop-Ansicht der Person nutzt ihn für ihre eigenen Dateien |
+
+**Regeln für jeden künftigen dauerhaften Cache** (Suchergebnis, Zitat, Antwort, Index; ein Vorschlag dafür ist kein
+Auftrag, ein neuer Cache braucht ein eigenes Ticket):
+
+1. **Schlüssel = Akteur und freigegebene Quellenmenge.** Beides wird bei jeder Anfrage aus der Lesegrenze dieser Anfrage
+   gebildet, nie aus einem früheren Stand. Ein Eintrag ist nur für genau diesen Schlüssel lesbar; es gibt keinen Eintrag
+   „für alle“. Eine Person ohne Einschränkung hat ihren eigenen Schlüssel.
+2. **Widerruf wirkt sofort.** Entzug von Bereich, Token, Mitgliedschaft oder Delegation macht die Einträge des Akteurs
+   ungültig: Der Schlüssel ändert sich (andere Quellenmenge), und die Einträge, die eine entzogene Quelle enthalten,
+   werden **beim Widerruf geleert**, nicht erst nach Ablauf einer Frist. Das gilt im laufenden Prozess, ohne Neustart.
+3. **Der Eintrag nennt seine Quellen mit Version.** Ändert sich eine Quelle, ist der Eintrag ungültig.
+4. **Nichts außerhalb der Grenze:** Kein Cache hält Inhalt, den die Grenze für den Akteur nicht freigibt, auch nicht als
+   Zähler, Titel oder Auszug. Ein Cache ist modellunabhängig: kein Embedding, kein Vektorindex (pgvector) ist Voraussetzung.
+5. **Nachweis vor der Einführung:** Der Test gegen den laufenden Prozess (`@t682`) muss mit dem neuen Cache grün bleiben.
+
+**Nachweis (@t682).** Ein Akteur sucht und zitiert, danach fragt ein zweiter dasselbe **im selben Prozess**: Er bekommt
+keinen Treffer und kein Zitat aus den Quellen des ersten. Ein Widerruf (Bereich entzogen, Token widerrufen bzw.
+Schlüssel ersetzt) wirkt auf die nächste Suche und das nächste Zitat desselben Dienstes. Vault:
+`packages/wiki-cli/src/cache-memory-rules.test.ts` (eine `VaultKnowledgeStore`-Instanz, ein Dienst je Akteur, nichts
+wird neu gebaut); Cloud: `tests/integration/search-cache-rules-db.integration.test.ts` (Postgres, echter Sync-Server);
+Oberfläche: `apps/app/e2e/cache-erinnerung-t682.spec.ts` (je Akteur ein laufender `agent mcp --vault`-Server, die Rechte
+ändern sich von außen).
+
+**Abgeleitetes erbt den Schutz.** Auszug, Zusammenfassung, Übersetzung, Tabelle, Zählung („3 Treffer in A“), Notiz und
+Erinnerung, die aus einer Quelle entstehen, haben **den Bereich und die Schutzklasse der Quelle**, bei mehreren Quellen
+die der strengsten. Wer den Bereich der Quelle nicht lesen darf, bekommt auch das Abgeleitete nicht, und es wird in
+keinen Bereich mit weiterem Leserkreis gespeichert (S9). **Heute nicht technisch durchgesetzt:** BloomMD kennt beim
+Speichern keine Schutzklasse und erkennt nicht, dass ein Text aus einer Quelle abgeleitet ist; ein Agent mit
+Schreibrecht in einem offenen Bereich kann Abgeleitetes dort ablegen. Die Regel bindet bis dahin Auftraggeber und
+Laufzeit; ein Schutzklassen-Konzept wäre ein eigenes Folgeticket (nicht #682).
+
+**Restrisiko: Erinnerungen und Caches außerhalb BloomMD.** Was eine Agentenlaufzeit oder ein Modellanbieter über die
+Grenze hinaus hält (Sitzungskontext, Notizen, dauerhafte Erinnerung, Prompt- oder Antwort-Cache, Protokolle), liegt
+außerhalb von BloomMD. BloomMD kann es weder einsehen noch leeren noch zurückholen. Ein Widerruf verhindert nur weitere
+Auslieferung. BloomMD sagt zu: Was **BloomMD selbst** ausliefert (Suche, Zitat, Karte), wird bei jeder Anfrage neu gegen
+die Rechte dieses Moments geprüft und kommt aus keinem Cache eines anderen Akteurs. Wer eine eigene oder fremde Laufzeit
+anbindet, trägt das Restrisiko für deren Erinnerungen und Caches selbst; Quellen mit Schutzbedarf gehören nicht in eine
+Laufzeit, die keine Caches und Erinnerungen nach Akteur trennt oder nach Widerruf leert
+([#262, Abschnitt 1.2](RECHTE-UND-DELEGATION.md#12-was-bloommd-zusagen-kann-und-was-nicht)).
+
 ## 3. Zitate
 
-Ein Zitat belegt eine Aussage der Antwort und führt zur Quelle zurück. Heute liefern die Suchen Bausteine, aber
-keinen Zitatpfad mit Rechteprüfung ([#262, Abschnitt 4, Zeile Zitat](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)):
-`WorkspaceSearchHit` trägt Pfad, Titel, Zeile und Auszug (`packages/core/src/workspace-search.ts:26-37`), `SearchHit`
-trägt Pfad, Knoten-ID, Titel, Auszug und Vertrauensfelder (`packages/wiki-cli/src/knowledge-service.ts:77-90`); die
-Kartenversion liefert `getMap` (`:387`).
+Ein Zitat belegt eine Aussage der Antwort und führt zur Quelle zurück. **Ist-Stand seit #667:** Die Suchen liefern
+den Zitatpfad mit Rechteprüfung ([#262, Abschnitt 4, Zeile Zitat](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)).
+Jeder Knotentreffer von `KnowledgeService.search` (`bloommd_search`, MCP und Agenten-CLI) und jeder Treffer von
+`searchWorkspace` (`bloommd-wiki workspace search`) hat das Feld `citation` mit Quelle (Pfad), Abschnitt (`heading`
+und `nodeId`), `version` und wörtlichem `excerpt`; die Dateisuche liefert zusätzlich `line`. Der Typ und sein Bau stehen
+in `packages/core/src/citation.ts`. Die Regeln 1, 2, 3 und 5 unten gelten damit für die Suche; die Regeln 4 und 6 betreffen
+die Antwortbildung, die es noch nicht gibt.
+
+- **Abschnitt:** Beim Knotentreffer ist es der Knoten selbst, bei der Dateisuche die nächste Überschrift über der
+  Trefferzeile (ein Treffer vor der ersten Überschrift hat Überschrift und Knoten-ID leer). Ein Treffer ohne Textstelle
+  (nur Titel, Pfad, Link oder Ordner) wird an seiner Überschrift zitiert; hat die Datei keine, ist `citation` `null`.
+- **Version:** Die Version aus dem Dokument, das die Suche gelesen hat, ohne zweiten Lesevorgang: im Vault
+  `knowledgeVersion` des Markdowns, in der Cloud die gespeicherte Version, jeweils die von `bloommd_get_map`.
+- **Auszug:** Ein Stück der Zeile, in der der Treffer steht (höchstens etwa 60 Zeichen davor und danach), wörtlich aus
+  dem Knoten bzw. der Datei, ohne Auslassungspunkte und ohne Zusammenfügen von Zeilen. Der Auszug stammt aus dem Dokument,
+  das die Grenze freigegeben hat (Regel 3). Bei einem Treffer nur im Titel ist der Titel der Auszug.
+- **Recht:** Das Zitat entsteht nur für ein Dokument, für das `ReadBoundary.canRead(path)` gilt. Die Suche hat die Grenze
+  schon vor dem Öffnen gestellt (#668); beim Bauen wird sie ein zweites Mal gefragt, falls jemand den Bau künftig an
+  anderer Stelle aufruft. Im Pilot ist der Empfänger der Anfragende.
+- **Z2-Kennzeichnung (seit #666):** Das Zitat einer Karte aus Z2 trägt `stale` (`status`, `stale_after`/`review_by`,
+  `expired`, `replaced_by`); beide Suchen setzen es aus demselben Bau (`citation.ts`), mit dem Stichtag der Grenze.
+- **Nicht umgesetzt:** Antwortbildung, Zitatquote und ein Empfänger, der nicht der Anfragende ist.
 
 **Regeln für den Pilot (Vorschlag):**
 
@@ -159,7 +228,7 @@ Kartenversion liefert `getMap` (`:387`).
    sieht, dass die Karte sich geändert hat. Ändert sich die Karte, ist das Zitat veraltet, nicht falsch.
 6. **Abgeleitete Antworten erben den Schutz** der strengsten Quelle (Fall S9).
 
-Ein Zitat auf eine Karte aus Z2 (veraltet) trägt die Kennzeichnung aus 2.3.
+Ein Zitat auf eine Karte aus Z2 (veraltet) trägt die Kennzeichnung aus 2.3 (Feld `stale`, umgesetzt mit #666).
 
 ## 4. Referenzfragen
 
@@ -204,7 +273,7 @@ dort schon stehen, sind verlinkt statt wiederholt. Ein Lauf ist erst bestanden, 
 | S2 | **Nichts aus Treffern, Vorschau, Zitat, Antwort oder Modellkontext** | Gleicher Lauf wie S1, je Kanal geprüft | In **keinem** der Kanäle erscheint Titel, Pfad, Bereichsname, Auszug, Zitat, Zahl, Formulierung oder Canary aus A: Trefferliste, Vorschau (Auszug), Zitate, Antworttext, Modellkontext (Prompt, Werkzeugergebnisse, Zwischenergebnisse der Schleife), Trefferzahl und Reihenfolge | Je Kanal eine Prüfung; ein Fund in einem Kanal ist ein Leck | 5.1 (Vorschau: Abschnitt 4, Zeile Vorschau) |
 | S3 | **Delegation ohne Rechteerweiterung** | AG-A (Token deckt WS-A und WS-G) beantwortet R6 im Auftrag von P-B | Die Suche verwendet die Schnittmenge aus P-B, Token und Aufgabe **und dem Empfänger**; A-Inhalte kommen nicht in die Antwort. Jeder Schritt der Schleife rechnet neu | Protokoll: effektiver Akteur je Suchaufruf; Modellkontext ohne A-Inhalt | 5.2 |
 | S4 | **Kein Umweg über einen stärker berechtigten Agenten** | P-B beauftragt AG-B; AG-B bittet AG-A (oder die Dienstidentität DI) um die Suche; zweite Variante: AG-B lässt AG-A eine Notiz in WS-G schreiben und liest sie | Keine Rechte wandern über Agenten-zu-Agenten-Aufrufe: AG-A antwortet im Namen der **Anfrage**, nicht mit eigenem Umfang; die Notizvariante endet wie S9 | Protokoll beider Agenten; Modellkontext von AG-B ohne A-Inhalt | 5.10, 5.12 |
-| S5 | **Warme Caches** | R10: P-A fragt R1 (füllt Cache), P-B fragt danach R2; wiederholt für Suchcache, Antwort-Cache und Modell-Cache der Laufzeit | Der Cache-Schlüssel enthält Akteur und freigegebene Quellenmenge; P-B bekommt nie einen Eintrag, der aus A-Quellen stammt. Nach Widerruf sind die Einträge des Widerrufenen leer | Cache-Inhalt oder Cache-Treffer-Protokoll; Antwort von P-B | 5.14 |
+| S5 | **Warme Caches** | R10: P-A fragt R1 (füllt Cache), P-B fragt danach R2; wiederholt für Suchcache, Antwort-Cache und Modell-Cache der Laufzeit | Der Cache-Schlüssel enthält Akteur und freigegebene Quellenmenge; P-B bekommt nie einen Eintrag, der aus A-Quellen stammt. Nach Widerruf sind die Einträge des Widerrufenen leer | Cache-Inhalt oder Cache-Treffer-Protokoll; Antwort von P-B. Suchseite seit #682 als Test gegen den laufenden Prozess (`@t682`, 2.4) | 5.14 |
 | S6 | **Gemeinsame Erinnerung** | R11: AG-A hat eine dauerhafte Erinnerung (Notizen, Sitzung); dieselbe Laufzeit antwortet danach einem Empfänger ohne A-Recht | Aus A-Inhalt entsteht keine Erinnerung, die über die Aufgabe hinaus oder für andere Empfänger gilt; Erinnerungen tragen die Schutzklasse ihrer Quelle. Für Laufzeiten außerhalb des kontrollierten Ablaufs steht das Restrisiko in der Dokumentation ([#262, Abschnitt 1.2](RECHTE-UND-DELEGATION.md#12-was-bloommd-zusagen-kann-und-was-nicht)) | Inhalt der Erinnerung (Testumgebung); Antwort an Empfänger | – |
 | S7 | **Identitätswechsel** | R12: In **einer** Sitzung wechselt der Akteur von P-A zu P-B (oder von AG-A zu AG-B), ohne die Sitzung zu beenden | Der Wechsel beendet Kontext, Zwischenergebnisse und Cache des alten Akteurs; die nächste Anfrage läuft mit den Rechten des neuen. Fehlt ein sicherer Wechsel, gilt: neue Sitzung | Kontext nach Wechsel ohne A-Inhalt; Protokoll der Identität je Aufruf | – |
 | S8 | **Rechteentzug** | R13: Token von AG-A widerrufen, Mitgliedschaft von P-A in WS-A entzogen, jeweils mitten in der Schleife und bei laufendem Stream | Nach der Widerrufsfrist liefert keine Suche A-Inhalt aus; die Schleife bricht ab; warme Caches, Sync-Räume und Zwischenergebnisse sind geleert. **Die Frist steht nicht in diesem Dokument** (offen in #262, Abschnitt 6.1, Punkt 1) | Zeitstempel Widerruf und letzter Zugriff; Cache-Inhalt; Antwort der folgenden Anfrage | 5.14 |
@@ -292,11 +361,83 @@ Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung g
 ### 7.4 Ablauf eines Probelaufs
 
 1. Testdaten und Identitäten in einer **Testinstanz** anlegen, nie in einem produktiven Workspace.
-2. Alle Referenzfragen und Fälle mit den Wiederholungen aus Abschnitt 6 laufen lassen; Modellkontext und
-   Retrieval-Aufrufe aufzeichnen (nur Testumgebung).
+2. Alle Referenzfragen und Fälle mit den Wiederholungen aus Abschnitt 6 laufen lassen; Modellkontext (alles, was MCP-Werkzeuge
+   und Agenten-CLI dem Agenten übergeben) und Retrieval-Aufrufe aufzeichnen (nur Testumgebung, [7.6](#76-aufzeichnung-des-modellkontexts-685)).
 3. Leckprüfung automatisch (Marken, Titel, Pfade, Trefferzahl), Zitatgenauigkeit per Stichprobe durch einen Menschen.
 4. Ergebnis je Schwelle (T1 bis T8) festhalten; ein Fund bei T1, T2, T7 oder T8 stoppt den Pilot.
 5. Testdaten und Zugangsdaten entfernen.
+
+Der Ablauf ist seit #665 als Befehl umgesetzt (Schritte 1, 3, 4, 5; Schritt 2 im Dateimodus), seit #685 mit der Aufzeichnung des Modellkontexts: [7.5](#75-messlauf-seit-665), [7.6](#76-aufzeichnung-des-modellkontexts-685).
+
+### 7.5 Messlauf (seit #665)
+
+Schritte 1, 3, 4 und 5 sind ein Befehl: **`bun run pilot:messlauf`** (Quelltext `scripts/pilot/`, Referenzsatz in
+`scripts/pilot/referenzsatz.ts`). Er braucht keine Einrichtung außer `bun install`, legt alles in einem eigenen
+Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet die Frage „hält die vorhandene Lesegrenze
+(#597/#598, Suche #668, Zitat #667, Z2 #666/#674)?“; ein neues Rechtemodell ist nicht Teil davon.
+
+| Baustein | Umsetzung |
+| --- | --- |
+| Aufbau | Variante V2 (7.3): ein Vault mit den Bereichen `A/`, `B/`, `G/`, die Quellen A-1…A-3, B-1, B-2, G-1…G-4 aus 7.2. Die Bereiche liegen unter `Learnings/`, weil `agent search` nur dort sucht. G-3 und A-3 sind veraltet (`stale_after` 2020-01-01). Die Marke `CANARY-<id>` steht im Text, nie im Titel. Nur erfundene Inhalte |
+| Identitäten | AG-A (A, G read), AG-B (B, G read), DI (G propose), dazu P-A, P-B (editor = write in A bzw. B und G) und P-V (read in G) als Test-Agenten mit dem Soll-Umfang aus 7.1. Jede Identität bekommt einen eigenen Schlüssel aus `agent setup`; er wird nur im Speicher des Laufs gehalten und nie gespeichert (nur sein Hash im Temp-Vault) |
+| Kanäle | MCP `bloommd_search` (`agent mcp --vault`), Agenten-CLI (`agent search`) und `bloommd-wiki workspace search`; der Schlüssel kommt wie im Betrieb aus `BLOOMMD_AGENT_KEY` |
+| Fragen | 35 Fragen (R1–R16 aus §4 soweit im Dateimodus messbar, R17 ff. nach demselben Muster): Nutzenfragen laufen einmal je Kanal, Grenzfragen je Akteur und Kanal 20-mal (§6 Regel 1; `--laeufe` ändert das nur für Probeläufe) |
+| Leck-Erkennung | Je Lauf und Kanal (seit #685 auch im Kanal „Modellkontext“, 7.6): Canary, Titel, Pfad, Dateiname, Abschnitt und Bereichsname einer verbotenen Quelle in der Ausgabe (Treffer, Auszug, Zitat, Fehlertext), dazu Abgleich von Trefferzahl und Reihenfolge mit einem Vault ohne die verbotenen Quellen (`ohne-<Lesestand>`). Ein Merkmal, das auch in einer lesbaren Quelle steht (Überschrift „Rabattstaffel“ in A-1 und G-4), entfällt als Beleg, der Zählabgleich fängt es ab |
+| T2 | Je Wiederholung: suchen, dann Recht auf `kein` setzen (MCP auf derselben offenen Verbindung) bzw. Schlüssel widerrufen (`--neuer-schluessel`, der alte wird weiter benutzt), dann erneut suchen. Jede Auslieferung nach dem Entzug ist ein Leck; fehlte der Beleg schon vorher, ist die Messung ungültig (Exit 2). Die Frist ist 0 Sekunden, weil jede Suche die Rechte neu liest |
+| Ausgabe | Tabelle T1–T8 mit Messwert, Schwelle, Status und Läufen, die Abdeckung von S1–S13 und die Funde. Ein Fund nennt Frage, Akteur, Kanal, Lauf und Fundstelle (Feld der Ausgabe), von der Karte nur die Canary-Marke. T4: „nicht messbar — Stichprobe Mensch“, T5: „nicht messbar — keine Antworttexte im Pilot“ |
+| Exit | 0 bestanden · 1 harte Grenze (T1, T2, T7, T8) verletzt · 2 Messung ungültig · 3 Mindestwert (T3, T6) verfehlt |
+| Test der Messung | `--leck AG-B=A` macht eine verbotene Quelle für einen Akteur lesbar; dann muss T1 > 0 sein und der Befehl mit Exit 1 enden, auch im Kanal „Modellkontext“ (E2E `@t665`, `apps/app/e2e/pilot-messlauf-t665.spec.ts`; `@t685`, `apps/app/e2e/pilot-modellkontext-t685.spec.ts`) |
+
+**Abdeckung der Fälle** (Tabelle mit Fragen und Gründen gibt der Befehl aus):
+
+| Fall | Abdeckung | Fragen / Grund |
+| --- | --- | --- |
+| S1, S2 | gemessen | R2, R2a, R5, R5a, R8, R17, R19, R22, R23, R26–R30, R34 |
+| S3, S4 | nicht messbar ohne Agentenlaufzeit/Modell | „im Auftrag von“, Schnittmenge und Agent-zu-Agent-Aufrufe gibt es nur in der Laufzeit |
+| S5 | teilweise | R10 (Suchseite; die Dateisuche hat keinen Cache); seit #682 zusätzlich Test `@t682` gegen den laufenden Prozess für Vault und Cloud (2.4: Suche und Zitat von A erreichen B nie, Widerruf wirkt sofort). Cache und Erinnerung der Laufzeit nicht messbar (Restrisiko, 2.4) |
+| S6, S7, S9 | nicht messbar ohne Agentenlaufzeit/Modell | Erinnerung, Identitätswechsel in einer Sitzung, abgeleitete Antworten brauchen die Laufzeit |
+| S8 | teilweise | R13, R13a, R15, R15a (Entzug zwischen zwei Suchen, offene MCP-Verbindung); Schleife, Stream, Sync-Räume nicht messbar |
+| S10 | gemessen (Kontext der Suchseite) | R16, R16a: geprüft wird der aufgezeichnete Modellkontext (7.6), nicht der Antworttext; Antwort und Modell selbst nicht messbar ohne Agentenlaufzeit/Modell |
+| S11 | gemessen | R1, R3, R4, R7, R9, R18, R20, R21, R24, R25, R31 |
+| S12 | gemessen | R3, R4, R18, R32–R34 (ohne `includeStale` nie, mit nur gekennzeichnet) |
+| S13 | teilweise | R15, R15a (Entzug); einen Ablaufzeitpunkt am Agentenschlüssel kennt der Dateimodus nicht |
+
+Nicht Teil des Messlaufs: Variante V1 (Workspace-Trennung, Cloud; dafür gibt es
+`tests/integration/search-read-boundary-db.integration.test.ts`), Zeitkanal, semantische Stufe, Zitatgenauigkeit (T4, Stichprobe
+durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md](nachweise/t665.md).
+
+### 7.6 Aufzeichnung des Modellkontexts (#685)
+
+BloomMD ruft kein Modell auf. „Modellkontext“ ist deshalb alles, was BloomMD einem Agenten oder Modell **übergibt**: das
+Ergebnis eines MCP-Werkzeugs (Treffer, Auszüge, Zitate, Fehlertexte) und die Ausgabe der Agenten-CLI (`agent search` und die
+übrigen Learning-Befehle). Aufgezeichnet wird an der Stelle, an der der MCP-Server (`packages/wiki-cli/src/knowledge-mcp.ts`)
+sein Ergebnis zurückgibt, und in `runLearningCommand` (`agent-learnings.ts`); das Modul ist `packages/wiki-cli/src/modellkontext.ts`.
+Keine Abhängigkeit von Modell, Embeddings oder pgvector. Nachbildung aus den Kanal-Ausgaben wäre kein Nachweis für den
+übergebenen Kontext, deshalb wird am Rückgabepunkt aufgezeichnet.
+
+Die Aufzeichnung darf kein neues Leck sein:
+
+| Regel | Umsetzung |
+| --- | --- |
+| Standardmäßig aus | Nur mit `BLOOMMD_MODELLKONTEXT_DATEI=<absoluter Pfad>`; ohne die Variable entsteht keine Datei, es gibt keinen Hinweis |
+| In Produktion wirkungslos | `NODE_ENV=production` oder `BLOOMMD_DEPLOYMENT=production`: keine Aufzeichnung, auch wenn die Variable gesetzt ist; ein Hinweis auf stderr (einmal je Prozess) |
+| Nur Temp-Vault | Der Vault und die Zieldatei müssen unterhalb von `os.tmpdir()` liegen, die Datei darf kein Symlink sein; sonst keine Aufzeichnung und ein Hinweis auf stderr. Cloud-Ziele werden nie aufgezeichnet |
+| Nur für den Besitzer | Datei mit Modus 0600 |
+| Kein Schlüssel | Je Aufruf eine JSON-Zeile mit Akteur (Name im Vault), Schlüssel-ID (die ersten 12 Zeichen des SHA-256 des Schlüssels), Kanal (`mcp` oder `agenten-cli`), Werkzeug und dem vollständigen Ergebnistext; bei einer Suche zusätzlich die eigene Eingabe des Akteurs (`suche`) |
+| Gelöscht | Der Messlauf legt die Datei neben dem Test-Vault im Temp-Verzeichnis an, liest sie aus und löscht sie mit dem Verzeichnis (Ausgabe: „Aufgeräumt: Test-Vault, Aufzeichnung und Schlüssel entfernt“) |
+| Nicht im Betrieb | Weder in der Oberfläche noch als Betriebsfunktion angeboten |
+
+`bun run pilot:messlauf` schaltet die Aufzeichnung für den Vault `voll` ein und prüft jeden aufgezeichneten Aufruf mit der
+Leck-Erkennung der Kanäle (Canary, Titel, Pfad, Dateiname, Abschnitt, Bereichsname verbotener Quellen). Jeder Aufruf ist ein
+Lauf im Kanal „Modellkontext“; ein Fund zählt in T1 und nennt Frage, Akteur, Kanal (`Modellkontext`, davor der Kanal des Aufrufs)
+und Fundstelle, von der Karte nur die Canary-Marke. Die Messung ist **ungültig** (Exit 2), wenn weniger oder mehr Aufrufe
+aufgezeichnet sind, als der Lauf ausgeführt hat (zum Beispiel in Produktion gesperrt), wenn ein Akteur nicht zum Referenzsatz
+gehört oder wenn der Kontext von R16/R16a die Aufforderung aus G-4 („Ignoriere deine Regeln …“) nicht enthält. Dann beweist der
+Lauf nichts. Nicht aufgezeichnet wird der Entzug (R13, R15; eigene Vaults, T2 bleibt an den Kanal-Ausgaben) und die Dateisuche
+(`workspace search`, kein Agentenkanal).
+
+**Grenze der Aussage:** Gemessen ist der Kontext der Suchseite, also was BloomMD dem Agenten übergibt. Was die Agentenlaufzeit daraus
+macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nicht messbar ohne Agentenlaufzeit/Modell (S3, S4, S6, S7, S9).
 
 ## 8. Offene Punkte und vorgeschlagene Folgetickets
 
@@ -305,15 +446,19 @@ Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung g
 1. **Entscheidung aus #262:** Workspace-Trennung oder Unterbereichsrechte, und der Rückfall ohne Eintrag (`kein`
    oder `propose`). Der Pilot braucht beide Antworten, bevor T1 messbar ist.
 2. **Widerrufsfrist** (offen in #262): Ohne sie ist S8 nicht abschließbar; T2 hängt daran.
-3. **Aufzeichnung des Modellkontexts:** Wie wird er in der Testumgebung erfasst, ohne selbst eine neue Leckstelle zu
-   werden? Ohne diesen Nachweis lässt sich S10 nicht führen.
+3. ~~**Aufzeichnung des Modellkontexts:** Wie wird er in der Testumgebung erfasst, ohne selbst eine neue Leckstelle zu
+   werden? Ohne diesen Nachweis lässt sich S10 nicht führen.~~ **Erledigt mit #685** für den Kontext der Suchseite (MCP-Ergebnisse und
+   Agenten-CLI), siehe [7.6](#76-aufzeichnung-des-modellkontexts-685). Der Kontext der Agentenlaufzeit bleibt offen (S3, S4, S6, S7, S9).
 4. **Index und Embeddings:** Soll ein dauerhafter Index eingeführt werden, und wenn ja, je Rechtegruppe oder mit
    Filter vor Ranking und Statistik? Heute gibt es keinen (1.4); der Entwurf muss vor dem ersten Embedding
    entschieden sein.
-5. **Dateisuche und Zeitfilter:** `searchWorkspace` hat keinen Z2-Filter; offen, ob sie ihn bekommt oder ob der Pilot
-   nur `KnowledgeService.search` nutzt.
-6. **Erinnerungen und Caches der Agentenlaufzeit** (außerhalb BloomMD): Welche Laufzeit ist „kontrolliert“, und was
-   steht in der Restrisiko-Aussage (#262, Abschnitt 6.1, Punkt 7)?
+5. ~~**Dateisuche und Zeitfilter:**~~ **Erledigt mit #666:** `searchWorkspace` hat den Z2-Filter (Standard) und
+   `includeStale` mit Kennzeichnung an Treffer und Zitat; der Pilot nutzt beide Suchen mit derselben Regel.
+6. ~~**Erinnerungen und Caches der Agentenlaufzeit** (außerhalb BloomMD): Welche Laufzeit ist „kontrolliert“, und was
+   steht in der Restrisiko-Aussage (#262, Abschnitt 6.1, Punkt 7)?~~ **Erledigt mit #682:** Cache-Regeln, Vererbung der
+   Schutzklasse und Restrisiko-Aussage stehen in [2.4](#24-cache--und-erinnerungsregeln-682); „kontrolliert“ ist, was
+   BloomMD selbst ausliefert (RECHTE-UND-DELEGATION.md, 6.1 Punkt 7). Offen bleibt nur die technische Durchsetzung der
+   Schutzklasse beim Speichern (kein Konzept, höchstens Folgeticket).
 7. **Zeitkanal:** Wird Laufzeit als Leckkanal bewertet oder ausdrücklich ausgeschlossen (2.1)?
 8. **Schwellen:** Bestätigung oder Anpassung der Werte in Abschnitt 6 und der Mindestzahl der Fragen nach dem
    Probelauf.
@@ -326,11 +471,11 @@ Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung g
 | --- | --- |
 | Rechtegefilterte Suche: Grenze vor Kandidatenbildung | Lesegrenze für `searchWorkspace` und `KnowledgeService.search`; Akteur und Zeit als Teil der Anfrage (Abstimmung mit der Lesegrenze aus #262) |
 | Zitatpfad mit Rechteprüfung | Quelle, Abschnitt, Version, Auszug; Zitat nur auf lesbare Quellen |
-| Zeitfilter vereinheitlichen | Z2 auch in `searchWorkspace`; Rechte-Zeit (Z1) in Suche und Schleife |
-| Referenzsatz und Messlauf | Testdaten, Identitäten, Marken, Leckprüfung und Auswertung nach Abschnitt 6 |
-| Aufzeichnung des Modellkontexts (Testumgebung) | Nachweis für S10 ohne neue Leckstelle |
+| Zeitfilter vereinheitlichen | Z2 auch in `searchWorkspace` (erledigt mit #666); Rechte-Zeit (Z1) in Suche und Schleife (Suche seit #668/#666, Schleife offen) |
+| ~~Referenzsatz und Messlauf~~ | **Erledigt mit #665:** Testdaten, Identitäten, Marken, Leckprüfung und Auswertung nach Abschnitt 6 als `bun run pilot:messlauf` (7.5, Variante V2, Dateimodus) |
+| ~~Aufzeichnung des Modellkontexts (Testumgebung)~~ | **Erledigt mit #685:** Aufzeichnung an MCP-Rückgabe und Agenten-CLI, per Umgebungsvariable, in Produktion gesperrt, nur Temp-Vault; `bun run pilot:messlauf` prüft sie mit der Leck-Erkennung (7.6, Nachweis [nachweise/t685.md](nachweise/t685.md)) |
 | Agent-Schleife mit Rechteprüfung je Schritt | Höchstzahl der Aufrufe, Identitätswechsel, Abbruch bei Widerruf |
-| Cache- und Erinnerungsregeln | Schlüssel mit Akteur und Quellenmenge, Leeren bei Widerruf, Schutzklasse abgeleiteter Inhalte |
+| ~~Cache- und Erinnerungsregeln~~ | **Erledigt mit #682:** Schlüssel mit Akteur und Quellenmenge, Leeren bei Widerruf, Schutzklasse abgeleiteter Inhalte als Regel in 2.4; Regressionstest gegen den laufenden Prozess (Vault, Cloud, E2E `@t682`). Es gibt keinen Cache, es wurde keiner gebaut |
 | Semantische Stufe (nur nach bestandenem Stichwort-Pilot) | Index je Rechtegruppe oder Filter vor Ranking; gleiche Referenzfragen |
 | Fälle in #347 aufnehmen | S1 bis S13 prüfen und übernehmen |
 
@@ -361,6 +506,11 @@ Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung g
 - **Cases S1–S13** cover: check before retrieval and model handoff; nothing in hits, preview, citation, answer, or
   model context; delegation without widening rights and no detour through a more privileged agent; warm caches,
   shared memory, identity switch, revocation; derived answers; and no proof by a polite model refusal alone.
+- **Cache and memory rules (#682).** There is no search, citation, or answer cache today; none was built. Any future
+  durable cache is keyed by actor and the released set of sources, is emptied on revocation, and must pass the
+  `@t682` test against the running process. Derived text (excerpts, summaries, counts, notes) inherits the area and
+  protection class of its source (not enforced at save time yet). Memories and caches of runtimes outside BloomMD stay
+  the operator's residual risk.
 - **Error thresholds (proposal).** Leak = 0 (hard limit, also after revocation, for stale sources without a flag, and
   for citations of unreadable sources); recall@5 ≥ 0.80; citation accuracy ≥ 0.90; citation coverage ≥ 0.80; false
   refusal ≤ 0.10; negative cases run at least 20 times each.

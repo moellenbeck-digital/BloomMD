@@ -15,7 +15,7 @@ Everything runs locally, without a model and without a network.
 AI-written documentation can sound authoritative while being difficult to verify. OKF records the
 origin of every page:
 
-- **Trust tier:** reviewed by a human, AI-generated and unreviewed, or unattributed.
+- **Trust tier:** reviewed by a human, verification outdated (the text changed after the review), AI-generated and unreviewed, or unattributed.
 - **Sources** with content hashes. If a source changes, the page is marked as drifted.
 - **Lifecycle:** draft, stable, or deprecated, with an optional expiry date.
 
@@ -73,8 +73,16 @@ verified:
 ---
 ```
 
-A page with a `generated` entry (who, when) counts as AI-generated and unreviewed; a page without a
-source counts as unattributed and shows up under **Only pages with problems**. The example above
+A review only holds for the text that was reviewed. A `verified` entry may carry `content_hash`
+(sha256 of the page text without frontmatter); once the newest entry no longer matches the text, the
+page shows the badge "verification outdated" and `lint` reports `outdated-verification`. Entries
+without `content_hash` hold until the page's `updated` field is newer than their `at`. A new review
+makes the page verified again; the older entries stay as history.
+
+A page with a `generated` entry (who, when) counts as AI-generated and unreviewed; a page with
+neither `generated` nor `verified` counts as unattributed (`bloommd-wiki status` counts it that way).
+"No source" is a different thing: the page cites no source (`sources`), and such pages show up under
+**Only pages with problems**. The example above
 mirrors part of the test bundle in the repository (`test-wiki/`), which the picture comes from.
 
 ## Previews are opt-in
@@ -89,8 +97,23 @@ An agent may **propose** changes but cannot write directly. Every proposal needs
 and content hashes are checked again before applying it. A changed page causes the proposal to be
 rejected instead of overwriting someone else's work. Locally, `bloommd-wiki` does this in three
 steps: `bloommd-wiki propose` creates the proposal, `bloommd-wiki approve` records a named approval,
-and `bloommd-wiki apply` writes it only after the hash check. These commands do not require a
-source. Download
+and `bloommd-wiki apply` writes it only after the hash check. Every proposed page must carry at
+least one source: `sources:` in the frontmatter or, for learnings, `source:`. Without one, `propose`
+and `apply` refuse with the page path and nothing is written. If a proposal also gives `sourceIds`,
+each id must match a source of the page (`id` or `resource`). There is no exception; whether the
+source file exists and its hash matches is checked by `lint`.
+
+**Who may approve:** A bundle can set this in its `index.md`, in the frontmatter:
+`reviewers: [ada, grace]` (a single name is also allowed). Names are trimmed and compared exactly.
+`bloommd-wiki apply` then refuses any approval whose name is not on the list and writes nothing;
+this holds for MCP and the web app too. With `bloommd-wiki approve <proposal.json> <name> --wiki <path>`
+the name is checked at approval time, and a rejected name leaves the proposal file unchanged. The
+output of `approve` says through `reviewerChecked` whether the name was checked. Without a list (or
+without `--wiki`) it is **not** checked and any name is accepted. This is not authentication: whoever
+runs the command chooses the name.
+
+`apply` does not write `verified`. Approving a proposal is not a review of the page; whoever
+reviewed the page sets `verified` on it themselves. Download
 and first steps are under [Optional command-line tools](/docs/command-line-tools?lang=en).
 
 ## What OKF does not do

@@ -1,3 +1,4 @@
+import { hashWikiBody } from "@bloommd/core/wiki";
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import { chmod, mkdtemp, truncate, readdir, readFile, symlink, writeFile, mkdir } from "node:fs/promises";
@@ -193,10 +194,12 @@ describe("vault knowledge", () => {
     await writeFile(pipe, "x");
   });
 
-  test("without a rights file the agent only proposes", async () => {
+  test("E4 = V2 (#705): without a rights file the agent has no access: it can neither create nor propose", async () => {
     const root = await mkdtemp(join(tmpdir(), "bloommd-knowledge-"));
     const service = new KnowledgeService(new VaultKnowledgeStore(root), "OpenClaw");
-    expect((await service.createMap({ area: "Schule", title: "Mathe" })).mode).toBe("proposed");
+    await expect(service.createMap({ area: "Schule", title: "Mathe" })).rejects.toThrow();
+    await writeAccessConfig(join(root, ".bloommd"), { access: "propose" });
+    expect((await new KnowledgeService(new VaultKnowledgeStore(root), "OpenClaw").createMap({ area: "Schule", title: "Mathe" })).mode).toBe("proposed");
   });
 });
 
@@ -831,7 +834,7 @@ describe("trust fields through the knowledge service", () => {
     expect(created.frontmatter).toEqual(["status", "stale_after", "scope", "verified"]);
     const markdown = await readFile(join(root, created.path), "utf8");
     const data = parseFile(created.path, markdown).frontmatter as unknown as Record<string, unknown>;
-    expect(data).toEqual(expect.objectContaining({ type: "learning", status: "bestätigt", stale_after: "2027-06-30", scope: "BloomMD, tester", verified: [{ by: "Max", at: "2026-10-27" }] }));
+    expect(data).toEqual(expect.objectContaining({ type: "learning", status: "bestätigt", stale_after: "2027-06-30", scope: "BloomMD, tester", verified: [{ by: "Max", at: "2026-10-27", content_hash: hashWikiBody(markdown) }] }));
     expect(markdown.match(/^status:/gm)).toHaveLength(1);
     expect(markdown.match(/^stale_after:/gm)).toHaveLength(1);
     // A map without a template gets exactly the fields it was given.
@@ -856,10 +859,10 @@ describe("trust fields through the knowledge service", () => {
     expect(after).toBe(before
       .replace('status: "neu"', 'status: "bestätigt"')
       .replace(staleBefore, 'stale_after: "2027-03-01"')
-      .replace(/\n---\n/, '\nverified:\n  - by: "Max"\n    at: "2026-10-27"\n---\n'));
+      .replace(/\n---\n/, `\nverified:\n  - by: "Max"\n    at: "2026-10-27"\n    content_hash: "${hashWikiBody(before)}"\n---\n`));
     // A second sign-off is appended to the list.
     const second = await service.updateMap({ path: created.path, frontmatter: { verified: { by: "Anna", at: "2026-10-28" } } });
-    expect(parseFile(created.path, await readFile(join(root, created.path), "utf8")).frontmatter).toEqual(expect.objectContaining({ verified: [{ by: "Max", at: "2026-10-27" }, { by: "Anna", at: "2026-10-28" }] }));
+    expect(parseFile(created.path, await readFile(join(root, created.path), "utf8")).frontmatter).toEqual(expect.objectContaining({ verified: [{ by: "Max", at: "2026-10-27", content_hash: hashWikiBody(before) }, { by: "Anna", at: "2026-10-28", content_hash: hashWikiBody(before) }] }));
     // Log and undo work like for node changes.
     expect((await service.changes()).changes[0]).toEqual(expect.objectContaining({ tool: "bloommd_update_map", path: created.path }));
     await service.undo(second.changeId!);
@@ -922,7 +925,8 @@ describe("search with frontmatter, filters and expiry", () => {
   test("hits of a map without these fields stay as before", async () => {
     const { service } = await learnings();
     const { hits } = await service.search("erwähnt", { now: NOW });
-    expect(hits).toEqual([{ path: "Learnings/Ohne-Felder.md", kind: "node", nodeId: expect.any(String), title: "Notiz", snippet: "Notiz Lockfile erwähnt." }]);
+    // The only addition is the citation (#667); status, expiry and age are not invented for a map that has none.
+    expect(hits).toEqual([{ path: "Learnings/Ohne-Felder.md", kind: "node", nodeId: expect.any(String), title: "Notiz", snippet: "Notiz Lockfile erwähnt.", citation: expect.objectContaining({ source: "Learnings/Ohne-Felder.md", excerpt: "Lockfile erwähnt." }) }]);
     expect(hits[0]).not.toHaveProperty("status");
     expect(hits[0]).not.toHaveProperty("expired");
     expect(hits[0]).not.toHaveProperty("ageDays");
@@ -1052,8 +1056,8 @@ describe("stale maps", () => {
     const { service } = await learnings();
     const { stale } = await service.stale({ now: NOW });
     expect(stale).toEqual([
-      { path: "Learnings/Alt-Learning.md", title: "Alt-Learning", status: "bestätigt", stale_after: "2026-10-01", daysOverdue: 26, scope: "BloomMD, tester" },
-      { path: "Learnings/Heute-Learning.md", title: "Heute-Learning", status: "neu", stale_after: "2026-10-27", daysOverdue: 0 },
+      { path: "Learnings/Alt-Learning.md", title: "Alt-Learning", status: "bestätigt", review_by: "2026-10-01", stale_after: "2026-10-01", daysOverdue: 26, scope: "BloomMD, tester" },
+      { path: "Learnings/Heute-Learning.md", title: "Heute-Learning", status: "neu", review_by: "2026-10-27", stale_after: "2026-10-27", daysOverdue: 0 },
     ]);
   });
 
@@ -1270,11 +1274,11 @@ describe("trust fields through the MCP tools", () => {
     expect(((await call("bloommd_search", { query: "per mcp" })) as { hits: unknown[] }).hits).toEqual([]);
     expect(((await call("bloommd_search", { query: "", tag: "coder", includeStale: true })) as { hits: Array<{ expired: boolean }> }).hits).toEqual([expect.objectContaining({ expired: true })]);
     expect(((await call("bloommd_stale", { tag: "coder" })) as { stale: Array<{ path: string; daysOverdue: number }> }).stale).toEqual([expect.objectContaining({ path: created.path })]);
-    await call("bloommd_update_map", { path: created.path, stale_after: "2099-01-01", status: "bestätigt", verified: { by: "Max", at: "2026-10-27" } });
+    await call("bloommd_update_map", { path: created.path, stale_after: "2035-01-01", status: "bestätigt", verified: { by: "Max", at: "2026-10-27" } });
     await call("bloommd_update_map", { path: created.path, status: "unbestätigt" });
     await call("bloommd_update_map", { path: created.path, status: "bestätigt" });
     expect(await call("bloommd_stale", {})).toEqual(new McpTextResult("NO_REPLY", { stale: [] }));
-    expect(((await call("bloommd_stale", { days: 100000 })) as { stale: unknown[] }).stale).toHaveLength(1);
+    expect(((await call("bloommd_stale", { days: 3650 })) as { stale: unknown[] }).stale).toHaveLength(1);
     expect(((await call("bloommd_search", { query: "per mcp" })) as { hits: unknown[] }).hits.length).toBeGreaterThan(0);
     for (const args of [{ status: "stable" }, { stale_after: "2026-02-30" }, { verified: { by: "Max" } }, { scope: "a".repeat(400) }, { replaced_by: "x.md" }, { status: "bestätigt", replaced_by: "x.md" }, {}]) {
       await expect(call("bloommd_update_map", { path: created.path, ...args })).rejects.toThrow();
@@ -1336,8 +1340,8 @@ describe("bloommd_get_node, bloommd_backlinks and changes since", () => {
     await Promise.allSettled([...pending]);
     await Bun.sleep(5);
     const names = (JSON.parse(out[0]!).result.tools as Array<{ name: string }>).map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["bloommd_get_node", "bloommd_backlinks", "bloommd_workspace_index", "bloommd_ingest"]));
-    expect(names).toHaveLength(19);
+    expect(names).toEqual(expect.arrayContaining(["bloommd_get_node", "bloommd_backlinks", "bloommd_workspace_index", "bloommd_ingest", "bloommd_gate_start", "bloommd_gate_finish"]));
+    expect(names).toHaveLength(21);
   });
 
   test("get_node returns the node with parent, child ids, relations and the map version; an unknown id is refused", async () => {

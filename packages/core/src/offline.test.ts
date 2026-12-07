@@ -92,7 +92,7 @@ describe("OKF wiki bundles work offline", () => {
     const proposal = await createWikiProposal(root, [{
       path: "concepts/retention.md",
       reason: "Human review of the distilled page",
-      content: "---\ntype: Concept\ntitle: Retention\nstatus: stable\nverified:\n  - by: max\n    at: 2026-08-07T12:00:00Z\n---\n\nReviewed.\n",
+      content: "---\ntype: Concept\ntitle: Retention\nstatus: stable\nsources:\n  - id: docs:retention\nverified:\n  - by: max\n    at: 2026-08-07T12:00:00Z\n---\n\nReviewed.\n",
     }]);
 
     // Applying without approval must be refused, offline just as anywhere else.

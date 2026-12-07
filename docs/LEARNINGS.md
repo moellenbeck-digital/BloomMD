@@ -70,7 +70,9 @@ tags: ["bereich/learnings", "coder"]
 
 `bloommd-wiki lint` (`lintWikiBundle`) kennt für Wiki-Seiten die Status `draft`, `stable` und `deprecated` und
 meldet jeden anderen Wert als `invalid-status`. Für Seiten mit `type: learning` gelten stattdessen die
-Learning-Status; alle anderen Seiten verhalten sich unverändert. Die Status werden auf den Wiki-Lebenszyklus
+Learning-Status; alle anderen Seiten verhalten sich unverändert, nur dass dort `active` als Alias für `stable` gilt
+(der Lint meldet nichts, die Seite hat den Lebenszyklus `stable`; auf `type: learning` bleibt `active` ein
+`invalid-status`). Die Status werden auf den Wiki-Lebenszyklus
 abgebildet:
 
 | Learning-Status | Wiki-Lebenszyklus |
@@ -85,7 +87,7 @@ abgebildet:
 - Auf einer Learning-Seite sind nur diese sechs Wörter gültig; `draft`, `stable` und `deprecated` meldet der Lint
   dort als `invalid-status`. Auf jeder anderen Seite meldet er `neu` & Co. als `invalid-status`.
 - `stale_after` ist ein Datum. Ist es überschritten, meldet der Lint `expired-page`, auch bei Learnings.
-- `verified` bleibt die Liste aus `by` und `at`.
+- `verified` bleibt die Liste aus `by` und `at`; neue Einträge tragen zusätzlich `content_hash` (sha256 über den Text ohne Frontmatter). Ändert sich der Text danach, zeigt die Seite „Prüfung überholt“ (Stufe `outdated`, Befund `outdated-verification`), bis neu geprüft wird (`agent append`/`agent decide` bestätigen den dann gültigen Text).
 - **Anzeige:** Der Lebenszyklus `deprecated` hat Vorrang. Eine ausgemusterte Seite (`veraltet`, `ersetzt`, `verworfen`) zeigt in der Wiki-Ansicht, in der Knotenliste und im statischen Export keinen Vertrauens-Badge (verified, generated, unattributed), nur „deprecated“. `verified` im Frontmatter und das abgeleitete `trustTier` in Daten, API und Suche bleiben unverändert; die Regel gilt nur für die Anzeige.
 
 ## Lebenszyklus
@@ -113,7 +115,14 @@ neu → bestätigt → veraltet → ersetzt
 ### Bestätigen und Verwerfen (Kreislauf)
 
 Kein Learning wird von allein `bestätigt`: Der Chief of Staff (CoS) entscheidet. Der Preflight (#171) liest nur
-Bestätigtes, also `bloommd-wiki agent search --status bestätigt`; ohne diesen Filter bleibt die Suche wie sie ist.
+Bestätigtes. Er ist ein Produktbefehl: `bloommd-wiki agent gate start <ziel> --task <id> --area <bereich>` (MCP:
+`bloommd_gate_start`) prüft das Recht des Agenten im Bereich, liefert das bestätigte, nicht abgelaufene Wissen des
+Bereichs samt Unterbereichen (Pfad, Titel, Version, `review_by`) und schreibt einen Startvermerk ins Protokoll
+(Voraussetzung für `gate finish`). Nach der Arbeit ruft der Agent `bloommd-wiki agent gate finish <ziel> --task <id>`
+(MCP: `bloommd_gate_finish`) auf: Es verlangt ein neues oder geändertes Learning (Wissens-Map mit `owner`, `review_by`
+und `source`) oder ein begründetes `--nichts-neues "<Grund>"`, prüft das Recht und endet grün (Exitcode 0) oder rot
+(Exitcode 1, Befunde als JSON); der Abschlussvermerk steht im Protokoll neben dem Startvermerk.
+`bloommd-wiki agent search --status bestätigt` bleibt die freie Suche; ohne diesen Filter bleibt die Suche wie sie ist.
 
 | von | nach `bestätigt` | nach `verworfen` |
 |---|---|---|
@@ -141,7 +150,9 @@ zehn Minuten Aufmerksamkeit je Woche kosten. Ohne Befund ist die Ausgabe genau `
   `stale_after` und `verified` per `agent append`), ersetzen (`ersetzt` mit `replaced_by`) oder archivieren
   (`veraltet`). Nie ohne Beleg löschen.
 - **Preflight:** Neue Learnings aus Tickets sind erst nach der Bestätigung für den Preflight sichtbar; er ruft
-  `bloommd-wiki agent search --status bestätigt` ab.
+  `bloommd-wiki agent gate start <ziel> --task <id> --area <bereich>` (MCP: `bloommd_gate_start`) auf: nur
+  `status: bestätigt` und nicht abgelaufen (`review_by`, sonst `stale_after`, liegt nicht vor heute), neueste
+  Bestätigung (`verified.at`) zuerst, höchstens `--limit` Maps (Standard 5).
 
 Statuswechsel sind Änderungen wie jede andere: `bloommd_update_map` bzw. Bearbeitung der Datei, mit Protokoll
 und Undo.

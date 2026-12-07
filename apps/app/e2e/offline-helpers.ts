@@ -361,8 +361,15 @@ export async function readHistory(run: Run, filename: string): Promise<HistoryRe
 
 /** Restores one version of the history through the app API; retries while the room is still occupied. */
 export async function restoreVersion(run: Run, filename: string, revisionId: string): Promise<string[]> {
+  let last = "";
   await expect
-    .poll(async () => (await run.api.request.post(apiUrl(filename, "/history"), { headers: { Origin: run.origin }, data: { revisionId } })).status(), { timeout: 60_000, intervals: [1_000, 2_000, 3_000] })
+    .poll(async () => {
+      const response = await run.api.request.post(apiUrl(filename, "/history"), { headers: { Origin: run.origin }, data: { revisionId } });
+      const now = `${response.status()} ${(await response.text()).slice(0, 200)}`;
+      if (now !== last) console.log(`restore ${revisionId}: ${now}`);
+      last = now;
+      return response.status();
+    }, { timeout: 60_000, intervals: [1_000, 2_000, 3_000] })
     .toBe(200);
   return serverTitles(run, filename);
 }
@@ -398,6 +405,8 @@ export async function restoreAllVersions(run: Run, filename: string): Promise<st
   const { revisions, canRestore, source } = await readHistory(run, filename);
   expect(canRestore).toBe(true);
   expect(revisions.length).toBeGreaterThanOrEqual(2);
+  // Evidence for #562: how many history entries exist before the first restore (limit 20, source cloud/folder).
+  console.log(`history entries before restore: ${revisions.length} (source ${source}, ${filename})`);
   const results: string[][] = [];
   for (const revision of source === "cloud" ? [...revisions].reverse() : revisions) results.push(await restoreVersion(run, filename, revision.id));
   return results;

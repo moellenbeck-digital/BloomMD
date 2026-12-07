@@ -4,7 +4,7 @@
  * writing from the next message on, and a ticket of such a token no longer opens a connection.
  * Real Postgres, a real sync server in this process, the real client (SyncProvider) and the real
  * routes. Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is migrated here),
- * e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -172,6 +172,17 @@ describe.skipIf(!url)("sync connections follow their access token (Postgres, rea
       expect(await stored(session.filename)).not.toContain(`RECHT-${lowered}`);
     }
     expect(session.state.revoked).toBe(false);
+  });
+
+  test("E4 = V2 (#705): a token without a rights row gets no sync ticket, like for a map that does not exist", async () => {
+    const filename = `Learnings › dev-team – ohne Recht ${++counter}.md`;
+    await db.writeCloudDocument({ userId: aliceId, workspaceId: teamId, filename, markdown: "# Karte\n\nStart.\n", frontmatter: {} });
+    const created = await db.createAccessToken({ userId: aliceId, name: `ohne ${counter} ${run}`, scope: "write", agentName: `Ohne-${counter}` });
+    expect(await db.getAgentTokenRights(created.id, teamId)).toEqual({ access: "kein", areas: {} });
+    const refused = await ticketFor(created.token, filename);
+    expect(refused.status).not.toBe(200);
+    const missing = await ticketFor(created.token, `Learnings › dev-team – gibt es nicht ${counter}.md`);
+    expect(refused.status).toBe(missing.status);
   });
 
   test("the longest area decides on every edit: write below Learnings/dev-team stays, then a read there stops it", async () => {

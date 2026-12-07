@@ -1,4 +1,5 @@
-import { accessFor, cloudAreaOf, type AgentAccess } from "@bloommd/core/agent-ledger";
+import { accessFor, cloudAreaOf, type CloudAccess } from "@bloommd/core/agent-ledger";
+import { normalizeMarkdownFilename } from "@bloommd/core/paths";
 import { NextResponse } from "next/server";
 import type { ApiRequestIdentity } from "./auth";
 import { getAgentTokenRights } from "./db";
@@ -7,6 +8,7 @@ import { getAgentTokenRights } from "./db";
  * Server-side rights of agent tokens (access tokens with an agent name). The map routes ask for
  * the right of the calling token before they change anything, so a modified client gains nothing:
  * `read` is refused, `propose` stores a proposal for the workspace owner, `write` changes the map.
+ * `kein` (#598) is no access at all: the map does not exist for the token, see `withAgentReadLimit`.
  * Sessions and tokens without an agent name act as their owner and are not limited here.
  */
 export interface AgentGate {
@@ -17,7 +19,7 @@ export interface AgentGate {
   filename: string;
   /** The area of the map, derived from its file name ("Learnings/dev-team"). */
   area: string;
-  access: AgentAccess;
+  access: CloudAccess;
 }
 
 /** What the agent says about a change; only informational, it never decides about rights. */
@@ -44,6 +46,61 @@ export async function agentGate(identity: ApiRequestIdentity, workspaceId: strin
   return { tokenId: identity.tokenId, userId: identity.userId, agentName: identity.agentName, workspaceId, filename, area, access: accessFor(rights, area) };
 }
 
+/**
+ * The read limit of an agent token (#598), the one check before every read. A map in an area with `kein`
+ * is hidden completely: it is missing from the list and every read, history and share-link lookup
+ * answers exactly like a name that never existed (same status, same text, no area or agent field).
+ * The rights are read from the database once per request, the file name of the stored map decides the area.
+ * Everyone else (sessions, tokens without an agent name) is not limited.
+ */
+export async function agentReadScope(identity: ApiRequestIdentity, workspaceId: string | undefined): Promise<((filename: string) => boolean) | null> {
+  if (!isAgentTokenIdentity(identity) || !workspaceId) return null;
+  const mayReadArea = await agentAreaReadScope(identity.tokenId, workspaceId);
+  return (filename) => mayReadArea(cloudAreaOf(filename));
+}
+
+/** The same limit for things that carry an area but no file name (the change log of an agent token). */
+export async function agentAreaReadScope(tokenId: string, workspaceId: string): Promise<(area: string) => boolean> {
+  const rights = await getAgentTokenRights(tokenId, workspaceId);
+  return (area) => accessFor(rights, area) !== "kein";
+}
+
+/** The parts of a cloud storage the read limit wraps. */
+export interface ReadLimitedStorage {
+  list(): Promise<Array<{ filename: string }>>;
+  read(filename: string): Promise<{ filePath: string }>;
+  history(filename: string): Promise<unknown[]>;
+  readRevision(filename: string, revisionId: string): Promise<string | null>;
+}
+
+/**
+ * The storage of an agent token with the read limit applied: hidden maps are missing from `list`,
+ * `read` throws what it throws for a map that does not exist, and the history of a hidden map is
+ * as empty as the history of a name that never existed. Every route reads through the storage, so
+ * no route has its own rule and none can forget it.
+ */
+export async function withAgentReadLimit<T extends ReadLimitedStorage>(store: T, identity: ApiRequestIdentity, workspaceId: string | undefined): Promise<T> {
+  const mayRead = await agentReadScope(identity, workspaceId);
+  if (!mayRead) return store;
+  return {
+    ...store,
+    async list() {
+      return (await store.list()).filter((entry) => mayRead(entry.filename));
+    },
+    async read(filename: string) {
+      const doc = await store.read(filename);
+      if (!mayRead(doc.filePath)) throw new Error("Document not found.");
+      return doc;
+    },
+    async history(filename: string) {
+      return mayRead(normalizeMarkdownFilename(filename)) ? store.history(filename) : [];
+    },
+    async readRevision(filename: string, revisionId: string) {
+      return mayRead(normalizeMarkdownFilename(filename)) ? store.readRevision(filename, revisionId) : null;
+    },
+  } as T;
+}
+
 const clip = (value: unknown, max: number) => (typeof value === "string" && value.trim() ? value.trim().slice(0, max) : undefined);
 
 export function readAgentMeta(value: unknown): AgentChangeMeta {
@@ -62,6 +119,14 @@ function denied(gate: AgentGate, message: string, code: string) {
 /** The agent may only read in this area: the change is refused. */
 export function agentReadOnlyResponse(gate: AgentGate) {
   return denied(gate, `The agent "${gate.agentName}" may only read in "${areaLabel(gate.area)}". Ask the workspace owner to allow proposals or writing there.`, "AGENT_READ_ONLY");
+}
+
+/**
+ * An agent with `kein` for the area of a new or renamed map: refused without naming the area, the
+ * access or any map, so the answer is the same for an area with maps and one without.
+ */
+export function agentNoAccessResponse(gate: AgentGate) {
+  return NextResponse.json({ error: `The agent "${gate.agentName}" has no access to this area.`, code: "AGENT_NO_ACCESS" }, { status: 403 });
 }
 
 /** Actions that cannot be proposed (rename, delete, share links) need the write right. */

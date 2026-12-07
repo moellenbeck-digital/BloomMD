@@ -388,8 +388,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       `}
       onDoubleClick={onDoubleClick}
     >
-      {nodeData.dropPosition === "before" && <div className="pointer-events-none absolute -top-2 left-0 right-0 h-1 bg-[#FF6B35]" data-testid="drop-before" />}
-      {nodeData.dropPosition === "after" && <div className="pointer-events-none absolute -bottom-2 left-0 right-0 h-1 bg-[#FF6B35]" data-testid="drop-after" />}
+      {nodeData.dropPosition === "before" && <div className="pointer-events-none absolute -top-2 left-0 right-0 z-10 h-1 bg-[#FF6B35]" data-testid="drop-before" />}
+      {nodeData.dropPosition === "after" && <div className="pointer-events-none absolute -bottom-2 left-0 right-0 z-10 h-1 bg-[#FF6B35]" data-testid="drop-after" />}
       {nodeData.dropPosition === "inside" && <div className="pointer-events-none absolute inset-0 rounded-lg ring-4 ring-[#FF6B35]/60" data-testid="drop-inside" />}
       <Handle
         type="target"
@@ -440,24 +440,28 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
 
       {metadata?.decision && <div className="mt-1 font-mono text-[9px] uppercase opacity-70" data-testid="node-decision-state">{metadata.decision === "accepted" ? t.acceptedStatus : metadata.decision === "rejected" ? t.rejectedStatus : t.proposedStatus}</div>}
       {(metadata?.due || metadata?.assignee) && (
-        <div className="mt-1 flex flex-wrap justify-center gap-1 text-[10px]" data-testid="node-task-facts">
+        // One line, always: the layout counts every node as 44 px high, so a wrapped row would overlap its siblings.
+        // The date keeps its full width; only the name is cut (the full name stays in its title).
+        <div className="mt-1 flex min-w-0 flex-nowrap justify-center gap-1 text-[10px]" data-testid="node-task-facts">
           {metadata.due && (() => {
             const overdue = metadata.status !== "done" && metadata.due < new Date().toISOString().slice(0, 10);
             return (
-              <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 ${overdue ? "bg-red-500/15 font-semibold text-red-600" : "bg-black/5 opacity-80"}`} title={overdue ? `${t.overdueSince} ${metadata.due}` : `${t.dueDate} ${metadata.due}`}>
+              <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-0.5 ${overdue ? "bg-red-500/15 font-semibold text-red-600" : "bg-black/5 opacity-80"}`} title={overdue ? `${t.overdueSince} ${metadata.due}` : `${t.dueDate} ${metadata.due}`}>
                 <CalendarDays size={11} aria-hidden="true" />{metadata.due}
               </span>
             );
           })()}
-          {metadata.assignee && <span className="inline-flex items-center gap-1 rounded-full bg-black/5 px-1.5 py-0.5 opacity-80" title={`${metadata.kind === "decision" ? t.decidedBy : t.responsible}: ${metadata.assignee}`}><UserRound size={11} aria-hidden="true" />{metadata.assignee}</span>}
+          {metadata.assignee && <span className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded-full bg-black/5 px-1.5 py-0.5 opacity-80" title={`${metadata.kind === "decision" ? t.decidedBy : t.responsible}: ${metadata.assignee}`} data-testid="node-task-assignee"><UserRound size={11} className="shrink-0" aria-hidden="true" /><span className="truncate">{metadata.assignee}</span></span>}
         </div>
       )}
 
       {blocked && (
         // Out of the flow, on the lower border: a blocked task is exactly as high as the same open one,
-        // which the fixed-height layout relies on. Icon and word always show, only the reason is cut.
+        // which the fixed-height layout relies on. Icon and word always show, only the reason is cut. On touch the
+        // badge passes taps through (it can cover part of the checkbox's tap area); the tooltip is a mouse affordance.
+        // It reaches 10px below the node: the drop line (z-10) lies over it, toolbar (mt-3) and presence dots (-bottom-7) clear it.
         <div className="pointer-events-none absolute inset-x-3 -bottom-2.5 flex justify-center">
-          <span className="pointer-events-auto inline-flex max-w-[max(100%,6rem)] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-1.5 text-[10px] font-semibold leading-4 text-[var(--color-ink-muted)] shadow-sm" title={blocker ? `${t.blockedBy}: ${blocker}` : t.blockedStatus} data-testid="node-task-blocked">
+          <span className="pointer-events-auto pointer-coarse:pointer-events-none inline-flex max-w-[max(100%,6rem)] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-1.5 text-[10px] font-semibold leading-4 text-[var(--color-ink-muted)] shadow-sm" title={blocker ? `${t.blockedBy}: ${blocker}` : t.blockedStatus} data-testid="node-task-blocked">
             <SquarePause size={11} className="shrink-0" aria-hidden="true" />
             <span className="flex min-w-0">
               <span className="shrink-0">{t.blockedStatus}</span>
@@ -498,7 +502,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       />
 
       {usersOnThisNode.length > 0 && (
-        <div className={`absolute ${blocked ? "-bottom-6" : "-bottom-3"} left-1/2 -translate-x-1/2 flex gap-0.5 z-10`} data-testid="remote-user-presence">
+        <div className={`absolute ${blocked ? "-bottom-7" : "-bottom-3"} left-1/2 -translate-x-1/2 flex gap-0.5 z-10`} data-testid="remote-user-presence">
           {usersOnThisNode.map((user) => (
             <span
               key={user.clientID}
@@ -548,7 +552,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       {isSelected && !editing && (
         <div
           data-testid="node-action-toolbar"
-          className={`absolute left-1/2 top-full z-20 mt-2 flex -translate-x-1/2 ${COUNTER_ZOOM_CLASS} pointer-coarse:origin-top items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-1 shadow-lg`}
+          className={`absolute left-1/2 top-full z-20 ${blocked ? "mt-3" : "mt-2"} flex -translate-x-1/2 ${COUNTER_ZOOM_CLASS} pointer-coarse:origin-top items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-1 shadow-lg`}
           onClick={(e) => e.stopPropagation()}
         >
           {!readOnly && <button

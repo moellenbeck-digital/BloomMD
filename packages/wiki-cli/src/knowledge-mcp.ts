@@ -3,7 +3,8 @@
  * BloomMD maps and act on them. There is deliberately no tool to approve proposals.
  */
 import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
-import { McpTextResult, type McpServerOptions, type McpTool } from "./mcp";
+import { McpTextResult, mcpResultText, type McpServerOptions, type McpTool } from "./mcp";
+import { accessScope } from "./vault-agents";
 import { INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, parseIngestNodes, type KnowledgeService } from "./knowledge-service";
 
 export type KnowledgeTargets = Partial<Record<"vault" | "cloud", KnowledgeService>>;
@@ -52,7 +53,9 @@ const changeMeta = {
 /** Trust and lifecycle fields of a map (frontmatter); see docs/LEARNINGS.md. */
 const trustProperties = {
   status: { type: "string", enum: [...KNOWLEDGE_STATUSES], description: "Lifecycle of the map: neu, bestätigt, veraltet, ersetzt, unbestätigt (derived statement without evidence; still found by the default search) or verworfen (decided against by a person; retired like veraltet)." },
-  stale_after: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Date YYYY-MM-DD from which the map is to be checked again." },
+  stale_after: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Date YYYY-MM-DD from which the map is to be checked again. Old name of review_by (treated as review_by when review_by is missing); not together with review_by." },
+  owner: { type: "string", description: "Who is responsible for the map: one non-empty line (role, agent or person), at most 120 characters." },
+  review_by: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Date YYYY-MM-DD by which the map is to be reviewed (replaces stale_after, which is removed from the map). Setting it later than the date in force (review_by, else stale_after) extends the review period and needs a non-empty source as evidence (bloommd_update_map); a first setting or an earlier date needs none." },
   verified: {
     type: "object",
     additionalProperties: false,
@@ -76,7 +79,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_search",
     title: "Suchen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Full-text search over node titles and content and over the frontmatter (tags, scope, source, status, title), to find where new information belongs or which learning applies to a role or component. A map matches when every word of the query occurs somewhere in it (nodes or frontmatter, any order, any case); hits are the nodes containing at least one word. Filters: status (exact), tag (exact, any case), scope (substring); query may be empty when a filter is set. Every hit shows status, stale_after, expired and ageDays when the map has them. Expired maps and maps with status veraltet/ersetzt/verworfen are left out unless includeStale is true (a status filter always applies as given).",
+    description: "Full-text search over node titles and content and over the frontmatter (tags, scope, source, status, title), to find where new information belongs or which learning applies to a role or component. A map matches when every word of the query occurs somewhere in it (nodes or frontmatter, any order, any case); hits are the nodes containing at least one word. Filters: status (exact), tag (exact, any case), scope (substring); query may be empty when a filter is set. Every hit shows status, stale_after, expired and ageDays when the map has them. Every node hit has a citation to check it: source (path), section (heading and nodeId), version (the one bloommd_get_map shows for that map; it changes when the map changes) and excerpt (word for word from the node, as bloommd_get_node shows it); a citation names only maps you may read. Expired maps and maps with status veraltet/ersetzt/verworfen are left out unless includeStale is true (a status filter always applies as given).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -95,11 +98,46 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_stale",
     title: "Abgelaufene Maps",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Maps whose stale_after is today or earlier (to re-check, renew or retire), most overdue first: path, title, status, stale_after, daysOverdue (negative = expires in n days) and scope. days adds maps that expire within the next n days. Filter by area, tag or scope. Nothing to check: the text is exactly NO_REPLY. Renew with bloommd_update_map (stale_after, verified) or retire with status veraltet/ersetzt/verworfen. nodesUpdatedBefore or nodesOlderThanDays (not both) additionally lists single nodes across maps whose updatedAt is older, oldest first: nodes (path, mapTitle, nodeId, title, updatedAt; at most 200, with nodeCount and truncated) and nodesWithoutUpdatedAt, the number of nodes whose age is unknown — they are neither old nor fresh, so an empty nodes list does not mean everything is current (mapsNotRead counts maps that could not be read). updatedAt is a lower bound set only by agent writes: a listed node may have been edited by a person since.",
+    description: "Maps whose review_by is today or earlier (review_by, else stale_after as its old name; review_by wins when both are set) — to re-check, renew or retire — most overdue first: path, title, status, review_by, stale_after (as written, when present), owner, daysOverdue (negative = expires in n days) and scope. withoutOwner additionally lists the knowledge maps without owner as withoutOwner (path, title, area); a knowledge map is a map with type learning or at least one of status, stale_after, review_by, owner, verified. days adds maps that expire within the next n days. Filter by area, tag or scope. Nothing to check: the text is exactly NO_REPLY. Renew with bloommd_update_map (review_by with source as evidence, verified) or retire with status veraltet/ersetzt/verworfen. nodesUpdatedBefore or nodesOlderThanDays (not both) additionally lists single nodes across maps whose updatedAt is older, oldest first: nodes (path, mapTitle, nodeId, title, updatedAt; at most 200, with nodeCount and truncated) and nodesWithoutUpdatedAt, the number of nodes whose age is unknown — they are neither old nor fresh, so an empty nodes list does not mean everything is current (mapsNotRead counts maps that could not be read). updatedAt is a lower bound set only by agent writes: a listed node may have been edited by a person since.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
-      properties: { area: { type: "string" }, tag: { type: "string" }, scope: { type: "string", description: "Only maps whose scope contains this text." }, days: { type: "integer", minimum: 0, maximum: 3650, description: "Also list maps that expire within the next n days." }, nodesUpdatedBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Also list nodes whose updatedAt lies before this day (YYYY-MM-DD)." }, nodesOlderThanDays: { type: "integer", minimum: 0, maximum: 3650, description: "Also list nodes whose updatedAt lies more than n days before today." }, ...targetProperty },
+      properties: { area: { type: "string" }, tag: { type: "string" }, scope: { type: "string", description: "Only maps whose scope contains this text." }, days: { type: "integer", minimum: 0, maximum: 3650, description: "Also list maps that expire within the next n days." }, withoutOwner: { type: "boolean", description: "Also list the knowledge maps without owner (withoutOwner: path, title, area)." }, nodesUpdatedBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "Also list nodes whose updatedAt lies before this day (YYYY-MM-DD)." }, nodesOlderThanDays: { type: "integer", minimum: 0, maximum: 3650, description: "Also list nodes whose updatedAt lies more than n days before today." }, ...targetProperty },
+    },
+  },
+  {
+    name: "bloommd_gate_start",
+    title: "Gate vor der Arbeit",
+    // Not read-only: it writes the start note into the log.
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    description: "Preflight before you work on a task: call it first. Checks your right for the area, returns the confirmed (status bestätigt), not yet expired maps of the area and its sub-areas (newest confirmation first, at most limit; per map path, title, version, review_by) and writes a start note (agent, task, area, time, maps read) into the log; gate finish needs it. access is your right in the area (read, propose or write). With no right (kein) the call is refused with \"kein Zugriff\": no knowledge, no start note, and the refusal is logged; the answer is the same whether the area exists or not. No match gives maps: [] and the start note is still written. task and area are one line of at most 200 characters.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        task: { type: "string", maxLength: 200, description: "The task you start (id or short text, one line)." },
+        area: { type: "string", maxLength: 200, description: "Area whose knowledge you want, e.g. Learnings/dev-team; sub-areas are included." },
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "At most this many maps (default 5)." },
+        ...targetProperty,
+      },
+      required: ["task", "area"],
+    },
+  },
+  {
+    name: "bloommd_gate_finish",
+    title: "Gate nach der Arbeit",
+    // Not read-only: it writes the finish note into the log.
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    description: "Check after you worked on a task: call it last, with the same task as bloommd_gate_start. Finds your start note for the task and checks the maps you wrote or proposed since: at least one must be a knowledge map, or nothingNew gives a reason why there is nothing new (one line, at most 500 characters); every changed knowledge map needs owner, review_by (or stale_after) and source (a proposal is checked as proposed); your right in the area of every changed map must be propose or write now. Answer: ok (true = green), maps (checked) and findings (code kein_startvermerk, kein_wissen, kein_recht or pflichtfeld with path and field). Fix the findings and call again; a finish note (task, time, result, maps, findings or reason) is written into the log on every call. Maps in an area without access are only counted, never named.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        task: { type: "string", maxLength: 200, description: "The task you started with bloommd_gate_start (same text)." },
+        nothingNew: { type: "string", maxLength: 500, description: "Reason why the work brought no new or changed knowledge (one line)." },
+        ...targetProperty,
+      },
+      required: ["task"],
     },
   },
   {
@@ -141,7 +179,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_create_map",
     title: "Map anlegen",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: "Create a new map in an area, optionally from a template whose skeleton refs (e.g. 'aufgaben', 'begriffe') can be used as parents of your nodes. status, stale_after, verified, scope and replaced_by go into the frontmatter; for the learning template they override the template's defaults (neu, today + 90 days).",
+    description: "Create a new map in an area, optionally from a template whose skeleton refs (e.g. 'aufgaben', 'begriffe') can be used as parents of your nodes. status, stale_after, owner, review_by, verified, scope and replaced_by go into the frontmatter; for the learning template they override the template's defaults (neu, today + 90 days).",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -185,7 +223,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_update_map",
     title: "Map ergänzen",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: "Add nodes to or update nodes of an existing map by id, and/or set frontmatter fields (status, stale_after, verified, scope, replaced_by): only the fields you pass change, the rest of the map stays as it is; give nodes, frontmatter fields or both. verified appends one sign-off to the list. Pass the version from bloommd_get_map to avoid overwriting edits made meanwhile.",
+    description: "Add nodes to or update nodes of an existing map by id, and/or set frontmatter fields (status, stale_after, owner, review_by, verified, scope, replaced_by): only the fields you pass change, the rest of the map stays as it is; give nodes, frontmatter fields or both. verified appends one sign-off to the list. review_by later than the date in force extends the review period and is refused without a non-empty source (the evidence; it goes into the change log). Pass the version from bloommd_get_map to avoid overwriting edits made meanwhile.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -307,8 +345,9 @@ export const KNOWLEDGE_INSTRUCTIONS = [
   "4. Private material (school, own conversations) goes to target vault; work and team material to target cloud when it is configured.",
   "5. Raw text (transcript, chat, note): structure it yourself, then bloommd_ingest files it as a map from a template with the original word for word as the source node; never put credentials or personal data in it.",
   "If a change comes back as 'proposed', the owner reviews it; tell them. Never try to approve proposals yourself.",
+  "Before you work on a task: bloommd_gate_start (task, area) first. It checks your right for the area, returns the confirmed, not expired knowledge of the area and writes the start note that gate finish needs. After the work: bloommd_gate_finish (same task) checks that you added or updated knowledge (owner, review_by, source set) or gave a reason why there is nothing new.",
   "Reading: bloommd_get_node returns one node (parent, child ids, relations, map version); bloommd_backlinks lists the maps and nodes that link to a map or note; bloommd_workspace_index reports link health over all readable maps (broken links, stale anchors or targets, duplicate node ids) and, with path, the backlinks of one map's headings; bloommd_changes with since lists your changes from a date or time on.",
-  "Trust fields (status, stale_after, verified, scope, replaced_by) can be set with bloommd_create_map and bloommd_update_map; verified appends. bloommd_stale lists maps that are expired or about to expire, so they can be re-checked, renewed or retired; with nodesUpdatedBefore or nodesOlderThanDays also single nodes not changed by an agent since then (check their source before relying on them).",
+  "Trust fields (status, stale_after, owner, review_by, verified, scope, replaced_by) can be set with bloommd_create_map and bloommd_update_map; verified appends. Every knowledge map names its owner and review_by (stale_after is the old name of review_by); extending review_by needs a source as evidence. bloommd_stale lists maps that are expired (review_by passed) or about to expire (withoutOwner: maps without owner), so they can be re-checked, renewed or retired; with nodesUpdatedBefore or nodesOlderThanDays also single nodes not changed by an agent since then (check their source before relying on them).",
   "The owner can leave requests on map nodes: check bloommd_requests regularly, read the map, and answer each with bloommd_answer_request (optionally with nodes for that map).",
 ].join("\n");
 
@@ -325,7 +364,7 @@ function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeIn
 }
 
 /** Query tools that refuse what their inputSchema does not allow: an ignored filter makes the result look filtered. */
-const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions", "bloommd_stale"]);
+const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions", "bloommd_stale", "bloommd_gate_start", "bloommd_gate_finish"]);
 
 /**
  * Checks names, types (string, boolean, integer, array of enum values), enums and integer minimums of
@@ -354,19 +393,22 @@ function checkArguments(name: string, args: Record<string, unknown>): void {
   }
 }
 
-export function knowledgeServerOptions(targets: KnowledgeTargets, version: string): McpServerOptions {
+/** What the server hands to a recorder per tool call (#685): only calls on the vault target, text as the agent receives it. */
+export interface ToolCallRecord {
+  tool: string;
+  query?: string;
+  failed: boolean;
+  text: string;
+}
+
+export function knowledgeServerOptions(targets: KnowledgeTargets, version: string, record?: (call: ToolCallRecord) => Promise<unknown>): McpServerOptions {
   const pick = (args: Record<string, unknown>): KnowledgeService => {
     const requested = string(args, "target") as "vault" | "cloud" | undefined;
     const service = requested ? targets[requested] : targets.vault ?? targets.cloud;
     if (!service) throw new Error(requested ? `Target "${requested}" is not configured for this server.` : "No knowledge target configured.");
     return service;
   };
-  return {
-    name: "bloommd-knowledge",
-    version,
-    instructions: KNOWLEDGE_INSTRUCTIONS,
-    tools: KNOWLEDGE_TOOLS,
-    async call(name, args) {
+  const dispatch = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
       if (STRICT_TOOLS.has(name)) checkArguments(name, args);
       const service = pick(args);
       const meta = { reason: string(args, "reason"), source: string(args, "source") };
@@ -385,15 +427,18 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
             tag: string(args, "tag"),
             scope: string(args, "scope"),
             days: args.days as number | undefined,
+            withoutOwner: args.withoutOwner === true,
             // The service also checks the date and the range.
             nodesUpdatedBefore: args.nodesUpdatedBefore as string | undefined,
             nodesOlderThanDays: args.nodesOlderThanDays as number | undefined,
           });
           // Like `agent stale`: nothing to check reads as exactly NO_REPLY, so a routine stays silent.
           // With a node filter, nodes of unknown age and unread maps are something to report too.
-          const quiet = result.stale.length === 0 && !result.nodeCount && !result.nodesWithoutUpdatedAt && !result.mapsNotRead;
+          const quiet = result.stale.length === 0 && !result.withoutOwner?.length && !result.nodeCount && !result.nodesWithoutUpdatedAt && !result.mapsNotRead;
           return quiet ? new McpTextResult("NO_REPLY", result) : result;
         }
+        case "bloommd_gate_start": return service.gateStart({ task: args.task, area: args.area, limit: args.limit });
+        case "bloommd_gate_finish": return service.gateFinish({ task: args.task, nothingNew: args.nothingNew });
         case "bloommd_get_map": return service.getMap(string(args, "path", true)!);
         case "bloommd_get_node": return service.getNode(string(args, "path", true)!, string(args, "nodeId", true)!);
         case "bloommd_backlinks": return service.backlinks(string(args, "path", true)!);
@@ -459,6 +504,27 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
         });
         default: throw new Error(`Unknown tool: ${name}`);
       }
-    },
+  };
+  return {
+    name: "bloommd-knowledge",
+    version,
+    instructions: KNOWLEDGE_INSTRUCTIONS,
+    tools: KNOWLEDGE_TOOLS,
+    // One scope per tool call: the vault's access log gets each distinct decision once, with a count.
+    call: (name, args) =>
+      accessScope(name, async () => {
+        if (!record) return dispatch(name, args);
+        // The model context of #685: the result (or error text) exactly as the agent gets it; never for the cloud target.
+        const vault = (args.target === undefined ? (targets.vault ? "vault" : "cloud") : args.target) === "vault";
+        const query = typeof args.query === "string" ? args.query : undefined;
+        try {
+          const value = await dispatch(name, args);
+          if (vault) await record({ tool: name, query, failed: false, text: mcpResultText(value) });
+          return value;
+        } catch (error) {
+          if (vault) await record({ tool: name, query, failed: true, text: error instanceof Error ? error.message : "Tool failed." });
+          throw error;
+        }
+      }),
   };
 }

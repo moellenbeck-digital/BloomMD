@@ -3,7 +3,7 @@
  * prefix wins), proposals, the change log, approval by the owner and revocation. The routes run
  * as handlers on real Request objects, the map writes go through a real sync server (in this
  * process) into the database. Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it
- * is migrated here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * is migrated here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -76,6 +76,13 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
   const agent = async (userId: string, name: string, workspaceIds?: string[]) => {
     const created = await db.createAccessToken({ userId, name: `${name} ${run}`, scope: "write", agentName: name, workspaceIds });
     return { id: created.id, token: created.token, name };
+  };
+
+  // E4 = V2 (#705): a token without a row has no access, so a token that is meant to propose gets `propose` set explicitly.
+  const proposer = async (userId: string, name: string) => {
+    const bot = await agent(userId, name);
+    expect((await setRights(ownerToken, bot.id, "propose")).status).toBe(200);
+    return bot;
   };
 
   const area = (path: string) => `Learnings › ${path}`;
@@ -162,20 +169,52 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     for (const table of tables) expect(await count("information_schema.tables", "table_schema = 'public' and table_name = $1", table)).toBe(1);
   });
 
-  test("without a row the token may only propose: the proposal is stored, the map does not change", async () => {
+  test("E4 = V2 (#705): without a row the token has no access: no map is found, nothing is created or proposed (403 AGENT_NO_ACCESS)", async () => {
     const file = await createMap(area("dev-team – ohne Recht.md"));
     const bot = await agent(aliceId, "Ohne-Recht");
-    expect(await db.getAgentTokenRights(bot.id, teamA)).toEqual({ access: "propose", areas: {} });
+    expect(await db.getAgentTokenRights(bot.id, teamA)).toEqual({ access: "kein", areas: {} });
     const before = await markdownOf(file);
+    const proposals = await pendingProposals();
 
-    const answer = await putMap(file, bot.token, "ohne-recht");
-    expect(answer.status).toBe(202);
-    expect(answer.body).toMatchObject({ mode: "proposed", filename: file, area: "Learnings/dev-team" });
+    // List, read and write of an existing map answer as for a map that does not exist.
+    const listed = await call(routes.mindmaps.GET, "GET", "/api/mindmaps", bot.token, { workspace: teamA });
+    expect(listed.status).toBe(200);
+    expect(JSON.stringify(listed.body)).not.toContain("ohne Recht");
+    expect((await call(routes.mindmap.GET, "GET", `/api/mindmaps/${encodeURIComponent(file)}`, bot.token, { workspace: teamA, params: { filename: file } })).status).toBe(404);
+    const put = await putMap(file, bot.token, "ohne-recht");
+    expect(put.status).not.toBe(200);
+    expect(put.status).not.toBe(202);
+    // Creating a map, or proposing one, is refused with 403 AGENT_NO_ACCESS.
+    const create = await call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename: area("dev-team – neu ohne Recht.md"), markdown: edit("neu") }, workspace: teamA });
+    expect(create.status).toBe(403);
+    expect(create.body).toMatchObject({ code: "AGENT_NO_ACCESS" });
     expect(await markdownOf(file)).toBe(before);
-    const stored = await sql`select status, agent_name, proposed_markdown, access_token_id from bloom_agent_token_proposals where id = ${answer.body!.proposalId!}`;
-    expect(stored[0]).toMatchObject({ status: "pending", agent_name: "Ohne-Recht", access_token_id: bot.id });
-    expect(stored[0]!.proposed_markdown).toContain("ohne-recht");
-    expect(await count("bloom_agent_token_changes", "access_token_id = $1 and event = 'proposed'", bot.id)).toBe(1);
+    expect(await markdownOf(area("dev-team – neu ohne Recht.md"))).toBeNull();
+    expect(await pendingProposals()).toBe(proposals);
+    expect(await count("bloom_agent_token_changes", "access_token_id = $1", bot.id)).toBe(0);
+
+    // The owner sees the token as not set: `kein`, not configured.
+    const tokens = await call(routes.rights.GET, "GET", `/api/workspaces/${teamA}/agent-rights`, ownerToken, { params: { workspaceId: teamA } });
+    const entry = (tokens.body as unknown as { tokens: Array<{ tokenId: string; configured: boolean; rights: unknown }> }).tokens.find((token) => token.tokenId === bot.id);
+    expect(entry).toMatchObject({ configured: false, rights: { access: "kein", areas: {} } });
+    // Invalid ids end in `kein`, too.
+    expect(await db.getAgentTokenRights("kein-uuid", teamA)).toEqual({ access: "kein", areas: {} });
+    expect(await db.getAgentTokenRights(bot.id, "kein-uuid")).toEqual({ access: "kein", areas: {} });
+  });
+
+  test("E4 = V2 (#705): the migration changes only the column default; a stored propose stays, a token without a row stays without", async () => {
+    const proposing = await proposer(aliceId, "Bleibt-Propose");
+    const bare = await agent(aliceId, "Bleibt-Ohne");
+    await sql`alter table bloom_agent_token_rights alter column default_access set default 'propose'`;
+    await db.migrateMarketSchema();
+    const [column] = await sql`select column_default from information_schema.columns where table_schema = current_schema() and table_name = 'bloom_agent_token_rights' and column_name = 'default_access'`;
+    expect(String(column!.column_default)).toContain("'kein'");
+    expect(await db.getAgentTokenRights(proposing.id, teamA)).toEqual({ access: "propose", areas: {} });
+    expect(await db.getAgentTokenRights(bare.id, teamA)).toEqual({ access: "kein", areas: {} });
+    expect(await count("bloom_agent_token_rights", "access_token_id = $1", bare.id)).toBe(0);
+    // A row inserted without a value now carries `kein`.
+    await sql`insert into bloom_agent_token_rights (access_token_id, workspace_id) values (${bare.id}, ${teamA})`;
+    expect((await sql`select default_access from bloom_agent_token_rights where access_token_id = ${bare.id}`)[0]).toMatchObject({ default_access: "kein" });
   });
 
   test("read is refused with 403 AGENT_READ_ONLY on every way of changing a map; reading still works", async () => {
@@ -314,7 +353,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
   test("the owner's approval applies the proposal and the log names who approved it; rejecting keeps the map", async () => {
     const file = await createMap(area("dev-team – freigabe.md"));
     const other = await createMap(area("dev-team – abgelehnt.md"));
-    const bot = await agent(aliceId, "Vorschlaeger");
+    const bot = await proposer(aliceId, "Vorschlaeger");
     const before = await markdownOf(other);
     const approved = (await putMap(file, bot.token, "freizugeben")).body!.proposalId as string;
     const rejected = (await putMap(other, bot.token, "abzulehnen")).body!.proposalId as string;
@@ -344,9 +383,9 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
 
   test("an agent token manages no rights, proposals or log in any workspace (also not its own proposal)", async () => {
     const file = await createMap(area("dev-team – eigener Vorschlag.md"));
-    const bot = await agent(aliceId, "Selbstfreigeber");
+    const bot = await proposer(aliceId, "Selbstfreigeber");
     const proposalId = (await putMap(file, bot.token, "selbst")).body!.proposalId as string;
-    const other = (await putMap(file, (await agent(aliceId, "Anderer")).token, "anders")).body!.proposalId as string;
+    const other = (await putMap(file, (await proposer(aliceId, "Anderer")).token, "anders")).body!.proposalId as string;
     const changeId = (await sql`select id from bloom_agent_token_changes where proposal_id = ${proposalId}`)[0]!.id as string;
     const before = await markdownOf(file);
     const rightsBefore = await count("bloom_agent_token_rights", "workspace_id = $1", teamA);
@@ -407,7 +446,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     expect((await call(routes.selfRights.GET, "GET", "/api/mindmaps/agent-access/rights", bound.token, { workspace: teamB })).status).toBe(404);
 
     // A change the owner approved is no direct change of the agent: only the owner undoes it.
-    const proposed = await agent(aliceId, "Eins-b");
+    const proposed = await proposer(aliceId, "Eins-b");
     const proposalId = (await putMap(mine, proposed.token, "bestaetigt")).body!.proposalId as string;
     const approved = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${proposalId}`, ownerToken, { body: { action: "approve", overwrite: true }, params: { workspaceId: teamA, proposalId } });
     expect(approved.status).toBe(200);
@@ -430,7 +469,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
 
   test("the owner tools reject other workspaces, other owners and non-owner members (IDOR over workspaceId, proposalId, changeId, tokenId)", async () => {
     const file = await createMap(area("dev-team – idor.md"));
-    const bot = await agent(aliceId, "Idor");
+    const bot = await proposer(aliceId, "Idor");
     const proposalId = (await putMap(file, bot.token, "idor")).body!.proposalId as string;
     const changeId = (await sql`select id from bloom_agent_token_changes where proposal_id = ${proposalId}`)[0]!.id as string;
     const before = await markdownOf(file);

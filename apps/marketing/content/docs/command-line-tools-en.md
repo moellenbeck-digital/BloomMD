@@ -42,6 +42,10 @@ bloommd-wiki status ./wiki
 bloommd-wiki mcp ./wiki
 ```
 
+`workspace lint` also checks `owner` and `review_by` of knowledge maps (`type: learning` or any of `status`, `stale_after`, `review_by`, `owner`, `verified`). With `--team-bereich <folder>` (repeatable, relative to the checked folder) a missing or invalid value there is an error, elsewhere only a hint; `stale_after` counts as an alias of `review_by`.
+
+To see which knowledge maps have no `owner`, run `bloommd-wiki agent stale --vault <folder> --ohne-owner` (as text: `agent stale <folder> --ohne-owner`; in MCP `bloommd_stale` with `withoutOwner`). `review_by` is set with `agent set <path> --review-by <YYYY-MM-DD>`: a first setting or bringing the date forward goes through directly, but **extending** it (a later date than the one in force) needs evidence (`--beleg <text>`, in MCP `source`). Without it the change is refused and nothing is written; the evidence is recorded in the change log (`agent log`).
+
 **Not yet released:** `workspace index` ships with the next version after 0.4.4. The current release `cli-v0.4.4` does not include the command yet.
 
 `workspace index` shows, per file and per heading, who links to it (a link with an anchor counts for the heading, one without for the file) and reports three findings: broken or ambiguous links, stale targets (an anchor without a heading; a target file with status `veraltet`/`ersetzt` or a past `stale_after`, naming `replaced_by` as the successor) and duplicate `bloommd:id`s. Options as for `workspace lint`: `--format text|json|github`, `--strict`, `--quiet`; errors (broken links) exit 1, with `--strict` warnings do too. `workspace lint` is unchanged.
@@ -61,7 +65,7 @@ bloommd-wiki apply ./wiki ./proposal.json
 Arguments of `propose <path> <changes.json> <proposal.json>`, all three required:
 
 - **`<path>`**: the Wiki directory. `propose` reads the current state of every affected page there.
-- **`<changes.json>`**: a JSON array. Each entry has `path` (page relative to the Wiki directory, ending in `.md`), `content` (the complete new page content), and optionally `reason` and `sourceIds`.
+- **`<changes.json>`**: a JSON array. Each entry has `path` (page relative to the Wiki directory, ending in `.md`), `content` (the complete new page content), and optionally `reason` and `sourceIds`. The `content` of every page must carry at least one source (`sources:` in the frontmatter, `source:` for learnings); `sourceIds` are optional, but each id given must match a source of the page (`id` or `resource`).
 - **`<proposal.json>`**: the target file for the proposal. An existing file is overwritten.
 
 ```json
@@ -79,7 +83,7 @@ The proposal file contains `version: 1`, an `id`, `createdAt` and the changes. E
 
 On success `propose` prints JSON, for example `{ "ok": true, "command": "wiki propose", "proposalId": "…", "outputPath": "…" }`, and exits 0.
 
-`propose` exits 2 and writes no file when an argument is missing, a `path` is absolute, contains `..` or does not end in `.md`, a `path` appears twice, or a `content` is larger than 2,000,000 bytes. `propose` does not enforce a source: `sourceIds` is optional. Only `apply` checks for a `type` in the frontmatter: without it, `apply` exits 2.
+`propose` exits 2 and writes no file when an argument is missing, a `path` is absolute, contains `..` or does not end in `.md`, a `path` appears twice, or a `content` is larger than 2,000,000 bytes. `propose` also exits 2 and writes no file when a page carries no source (`No source cited for <path>`) or a `sourceIds` id matches no source of the page (`Unknown source id "<id>" cited for <path>`). `apply` checks this again and writes nothing on an error, including for a hand-made proposal file. Only `apply` checks for a `type` in the frontmatter: without it, `apply` exits 2.
 
 ## Use the agent runtime only for automation
 

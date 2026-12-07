@@ -3,7 +3,7 @@
  * real Postgres: `hasActiveEntitlement` (rows of `bloom_entitlements`: `active`, `expires_at`) and
  * `isTrialWriteLocked` on top of it, including the status changes `recordStripeSubscription` writes.
  * Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is migrated here), e.g.
- * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 postgres:17-alpine`.
+ * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { testDatabaseUrl } from "./db-test-url";

@@ -5,23 +5,57 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { KNOWLEDGE_TASK_STATUSES, type KnowledgeAccess } from "@bloommd/core/knowledge";
-import { strictAccessConfig } from "@bloommd/core/agent-ledger";
+import { KNOWLEDGE_TASK_STATUSES } from "@bloommd/core/knowledge";
+import { strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
 import { announceLegacyCloudState, describeRights, readLegacyCloudState, readMigrationMarker, takeOverRights, writeMigrationMarker } from "./cloud-migration";
 import { knowledgeServerOptions, type KnowledgeTargets } from "./knowledge-mcp";
+import { zeichneAuf } from "./modellkontext";
+import { KnowledgeInputError } from "@bloommd/core/knowledge";
+import { GATE_NOTHING_NEW_MAX } from "@bloommd/core/agent-gate-finish";
+import { GateAccessDeniedError, GATE_LIMIT_DEFAULT, GATE_LIMIT_MAX, GATE_TEXT_MAX, parseGateFinishInput, parseGateStartInput } from "./agent-gate";
 import { KnowledgeService } from "./knowledge-service";
-import { CloudKnowledgeStore, readAccessConfig, VaultKnowledgeStore, writeAccessConfig, type AgentAccessConfig } from "./knowledge-store";
+import { CloudKnowledgeStore, nodeStateFiles, VaultKnowledgeStore, writeAccessConfig, type AgentAccessConfig } from "./knowledge-store";
+import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsFile, readLegacyRights, resolveVaultIdentity, setAgentRights, setWithoutKey, VaultAgentsError } from "./vault-agents";
 import { runMcpServer } from "./mcp";
 
 export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
   agent mcp --vault <ordner> [--cloud <url> --workspace <id>] [--name <agent>]
-        MCP-Server für OpenClaw/Claude. Cloud-Token aus BLOOMMD_TOKEN.
-  agent setup <ziel> --access <read|propose|write> [--area <Bereich>=<recht> …] [--agent <name|id>]
-        Rechte des Agenten festlegen (Standard ohne Einstellung: propose). Bereiche dürfen
-        Unterbereiche sein (--area Learnings/dev-team=write); der längste passende Bereich gilt.
-  agent rights <ziel> [--agent <name|id>]   Aktuelle Rechte anzeigen
+        MCP-Server für OpenClaw/Claude. Cloud-Token aus BLOOMMD_TOKEN. Im Vault erkennt der Server den
+        Agenten an seinem Schlüssel aus BLOOMMD_AGENT_KEY (nie als Argument), nicht an --name.
+  agent gate start <ziel> --task <id> --area <bereich> [--limit <n>]
+        Preflight vor der Arbeit an einer Aufgabe (MCP: bloommd_gate_start). Prüft das Recht des Agenten im
+        Bereich (längster passender Bereich), liefert als JSON das bestätigte, nicht abgelaufene Wissen des
+        Bereichs und seiner Unterbereiche (höchstens n Maps, Standard ${GATE_LIMIT_DEFAULT}, 1–${GATE_LIMIT_MAX}; je Map Pfad, Titel, Version,
+        review_by; neueste Bestätigung zuerst) und schreibt einen Startvermerk (Agent, Aufgabe, Bereich, Zeit,
+        gelesene Maps) ins Protokoll (agent log; mit --cloud auch im Browser unter „Agenten verwalten“).
+        <ziel> ist der Vault-Ordner (Agent über BLOOMMD_AGENT_KEY) oder --cloud <url> [--workspace <id>]
+        (Agent-Token aus BLOOMMD_TOKEN). --task und --area sind Pflicht, einzeilig, höchstens ${GATE_TEXT_MAX} Zeichen.
+        Ohne Recht im Bereich (kein): „kein Zugriff“, Exitcode 1, kein Wissen, kein Startvermerk; die
+        Ablehnung steht im Protokoll. Ohne Treffer: "maps": [], Exitcode 0, der Startvermerk entsteht trotzdem.
+  agent gate finish <ziel> --task <id> [--nichts-neues "<grund>"]
+        Gegenstück zu gate start, nach der Arbeit an der Aufgabe (MCP: bloommd_gate_finish). Findet den
+        Startvermerk desselben Agenten zur selben --task und prüft die Maps, die der Agent seitdem geschrieben
+        oder vorgeschlagen hat (laut Protokoll): mindestens eine davon muss eine Wissens-Map sein, oder
+        --nichts-neues nennt einen Grund (eine Zeile, höchstens ${GATE_NOTHING_NEW_MAX} Zeichen); jede geänderte
+        Wissens-Map braucht owner, review_by (oder stale_after) und source (bei Vorschlägen gilt der
+        vorgeschlagene Stand); das Recht im Bereich jeder geänderten Map muss jetzt mindestens propose sein.
+        Ausgabe: JSON mit ok, maps (geprüft) und findings (Befunde code kein_startvermerk, kein_wissen,
+        kein_recht, pflichtfeld mit path und field). Exitcode 0 = grün, 1 = rot (Befunde). Bei jedem Aufruf
+        entsteht ein Abschlussvermerk im Protokoll (agent log; mit --cloud auch unter „Agenten verwalten“).
+        Ziel wie bei gate start. --nichts-neues "" oder zu lang gilt als fehlender Grund (kein_wissen).
+  agent setup <ziel> [--access <kein|read|propose|write>] [--area <Bereich>=<recht> …] [--agent <name|id>]
+        Rechte des Agenten festlegen. Bereiche dürfen Unterbereiche sein (--area Learnings/dev-team=write);
+        der längste passende Bereich gilt, ein Bereich ohne eigene Regel bekommt --access, ohne --access kein
+        (ohne eigenes Recht gilt immer kein: kein Lesen, Auflisten, Suchen, Vorschlagen oder Schreiben).
+        Vault: --agent <name> legt für den Agenten einen eigenen Schlüssel an (einmal ausgegeben, gespeichert
+        wird nur der Hash; --neuer-schluessel stellt einen neuen aus) und setzt nur dessen Rechte. kein =
+        weder Lesen noch Auflisten noch Suchtreffer noch Titel aus dem Bereich (Vault und --cloud).
+        Ohne --agent gelten die Rechte für Aufrufe ohne Schlüssel (Altrechte der agent.json; --access kein
+        sperrt sie). Cloud: ein Token ohne gesetzte Rechte hat kein; ein früher als propose geltendes Token
+        ohne Eintrag bekommt propose nur mit ausdrücklichem „agent setup --cloud … --agent <name> --access propose“.
+  agent rights <ziel> [--agent <name|id>]   Aktuelle Rechte anzeigen (Vault: eines Agenten oder aller)
   agent proposals <ziel>                    Offene Vorschläge des Agenten
   agent approve <ziel> <id> [--reviewer <name>] [--overwrite]
   agent reject <ziel> <id> [--reviewer <name>] [--reason <text>]
@@ -40,10 +74,14 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
                                             --status open,in_progress,blocked,done zeigt nur diese
                                             (ohne den Schalter: alle nicht erledigten, auch blockierte).
                                             Ohne Treffer: "tasks": [], Exitcode 0
-  agent stale <ziel> [--days <n>]           Maps mit abgelaufenem stale_after, mit --days auch
-                                            die der nächsten n Tage (ohne Treffer: NO_REPLY)
+  agent stale <ziel> [--days <n>] [--ohne-owner]
+                                            Maps mit überschrittenem review_by (sonst stale_after), mit --days
+                                            auch die der nächsten n Tage; --ohne-owner nennt zusätzlich die
+                                            Wissens-Maps ohne owner (ohne Treffer: NO_REPLY)
   agent log <ziel> [--limit <n>] [--agent <name|id>]
-                                            Änderungsprotokoll
+                                            Änderungsprotokoll; im Vault zusätzlich das Zugriffsprotokoll
+                                            (erlaubt und abgelehnt: Zeit, Agent, Bereich, Aktion, Entscheidung,
+                                            ohne Karteninhalt)
   agent undo <ziel> <change-id>             Änderung zurücknehmen (auch freigegebene)
   agent update-node <ziel> <map-pfad> <knoten-id> --patch <json|-> [--version <v>] [--reason <text>] [--source <text>]
         Einen Knoten teilweise ändern: --patch ist ein JSON-Objekt mit title, content (+ contentMode),
@@ -70,9 +108,13 @@ ${LEARNING_USAGE}`;
 
 export class AgentUsageError extends Error {}
 
+/** Shown by `agent rights --cloud` for a token without a rights row (E4 = V2, #705): it has no access until the owner sets one. */
+export const NO_ENTRY_RIGHT = "kein (kein Eintrag)";
+
 export { CloudAgentError };
 
 const ACCESS = new Set(["read", "propose", "write"]);
+const VAULT_ACCESS_WORDS = new Set(["kein", "read", "propose", "write"]);
 
 function flag(args: string[], name: string): string | undefined {
   const index = args.indexOf(name);
@@ -109,6 +151,21 @@ function positional(args: string[]): string[] {
 function vaultService(dir: string | undefined, name = "Owner (CLI)"): KnowledgeService {
   if (!dir) throw new AgentUsageError("Ordner fehlt (oder --cloud <url>).");
   return new KnowledgeService(new VaultKnowledgeStore(resolve(dir)), name);
+}
+
+/**
+ * A vault as an agent sees it: identified by the key in `BLOOMMD_AGENT_KEY` (not by `name`, which is
+ * only the label of a call without key), limited to the rights of that agent, every decision logged.
+ * An unknown key gets `kein`, a call without key the old rights of `agent.json` (none without that file).
+ */
+export async function agentVaultService(dir: string | undefined, label = "Agent", key = process.env[AGENT_KEY_ENV]): Promise<KnowledgeService> {
+  if (!dir) throw new AgentUsageError("Ordner fehlt (oder --cloud <url>).");
+  const inner = new VaultKnowledgeStore(resolve(dir));
+  const identity = () => resolveVaultIdentity(inner.stateDir, key, label);
+  const first = await identity();
+  if (key?.trim() && first.kind !== "agent") process.stderr.write(`${AGENT_KEY_ENV} gehört zu keinem Agenten dieses Vaults (oder ${join(".bloommd", "agents.json")} ist unlesbar): Zugriff „kein“.\n`);
+  const guard = new GuardedVaultStore(inner, identity, new AccessAudit(nodeStateFiles(inner.stateDir)));
+  return new KnowledgeService(guard, first.agent, { identity, audit: (area, action, decision) => guard.record(area, action, decision) });
 }
 
 /** Where the requests of a cloud workspace (and the old local rights, see `cloud-migration.ts`) live on this machine. */
@@ -166,22 +223,29 @@ async function agentToken(service: KnowledgeService, selector: string | undefine
   throw new AgentUsageError(matches.length === 0 ? `Kein Agent-Token „${selector}“. Agent-Tokens: ${listed}` : `„${selector}“ ist nicht eindeutig; nimm die ID. Agent-Tokens: ${listed}`);
 }
 
-export function parseAccessConfig(args: string[]): AgentAccessConfig {
-  const access = flag(args, "--access");
-  if (!access || !ACCESS.has(access)) throw new AgentUsageError("--access braucht read, propose oder write.");
-  const areas: Record<string, KnowledgeAccess> = {};
+export function parseAccessConfig(args: string[]): AgentAccessConfig;
+/** With `allowKein` (a vault with rights per agent) `kein` is a right too, as default and per area. */
+export function parseAccessConfig(args: string[], allowKein: true): VaultAccessConfig;
+export function parseAccessConfig(args: string[], allowKein = false): AgentAccessConfig | VaultAccessConfig {
+  const allowed = allowKein ? VAULT_ACCESS_WORDS : ACCESS;
+  const words = allowKein ? "kein, read, propose oder write" : "read, propose oder write";
+  // E4 = V2 (#705): without --access an area without its own rule gets `kein`. Only with `allowKein` (setup).
+  const given = args.includes("--access") ? flag(args, "--access") : undefined;
+  const access = !args.includes("--access") && allowKein ? "kein" : given;
+  if (!access || !allowed.has(access)) throw new AgentUsageError(`--access braucht ${words}.`);
+  const areas: Record<string, VaultAccess> = {};
   for (const entry of flags(args, "--area")) {
     const [area, value] = entry.split("=");
-    if (!area?.trim() || !value || !ACCESS.has(value)) throw new AgentUsageError(`--area erwartet <Bereich>=<read|propose|write>, nicht "${entry}".`);
-    areas[area.trim()] = value as KnowledgeAccess;
+    if (!area?.trim() || !value || !allowed.has(value)) throw new AgentUsageError(`--area erwartet <Bereich>=<${words.replace(/ oder /g, "|").replace(/, /g, "|")}>, nicht "${entry}".`);
+    areas[area.trim()] = value as VaultAccess;
   }
-  return { access: access as KnowledgeAccess, areas };
+  return { access: access as VaultAccess, areas } as AgentAccessConfig | VaultAccessConfig;
 }
 
 /** Where the learning commands (`search`, `read`, `create`, `append`, `stale --json`) get their service and stdin. */
 export const learningDeps: LearningDeps = {
   async open({ vault, cloud, workspace, name }) {
-    if (vault) return vaultService(vault, name);
+    if (vault) return agentVaultService(vault, name);
     const token = process.env.BLOOMMD_TOKEN?.trim();
     if (!token) throw new LearningCliError(2, "--cloud braucht ein Zugriffstoken in BLOOMMD_TOKEN (nie als Argument).");
     const service = cloudService(cloud!, workspace, token, name);
@@ -189,6 +253,10 @@ export const learningDeps: LearningDeps = {
     return service;
   },
   stdin: () => readFileSync(0, "utf8"),
+  // Model context of the test environment (#685): off unless BLOOMMD_MODELLKONTEXT_DATEI is set, never in production.
+  async record(target, call) {
+    if (target.vault) await zeichneAuf({ vaultRoot: resolve(target.vault), key: process.env[AGENT_KEY_ENV], kanal: "agenten-cli", werkzeug: call.command, suche: call.query, fehler: call.failed, text: call.text });
+  },
 };
 
 export async function runAgentCli(args: string[], version: string): Promise<number> {
@@ -196,14 +264,14 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
   const params = positional(rest);
   // `agent stale <ordner>` stays the plain-text routine; with --vault or --json (and for --help) it is the JSON command.
   if (isLearningCommand(command) && (command !== "stale" || rest.some((arg) => arg === "--vault" || arg === "--json" || arg === "--help" || arg === "-h"))) {
-    return runLearningCommand(command!, rest, learningDeps);
+    return accessScope(`agent ${command}`, () => runLearningCommand(command!, rest, learningDeps));
   }
   switch (command) {
     case "mcp": {
       const name = flag(rest, "--name") ?? "Agent";
       const targets: KnowledgeTargets = {};
       const vault = flag(rest, "--vault");
-      if (vault) targets.vault = vaultService(vault, name);
+      if (vault) targets.vault = await agentVaultService(vault, name);
       const cloud = flag(rest, "--cloud");
       if (cloud) {
         const token = process.env.BLOOMMD_TOKEN?.trim();
@@ -212,31 +280,34 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
         await announceLegacy(rest, targets.cloud);
       }
       if (!targets.vault && !targets.cloud) throw new AgentUsageError("agent mcp braucht --vault <ordner> und/oder --cloud <url>.");
-      await runMcpServer(knowledgeServerOptions(targets, version));
+      const recordVault = vault ? resolve(vault) : undefined;
+      const key = process.env[AGENT_KEY_ENV];
+      await runMcpServer(
+        knowledgeServerOptions(targets, version, recordVault ? (call) => zeichneAuf({ vaultRoot: recordVault, key, kanal: "mcp", werkzeug: call.tool, suche: call.query, fehler: call.failed, text: call.text }) : undefined),
+      );
       return 0;
     }
+    case "gate":
+      return runGate(rest);
     case "setup": {
       const { service } = await ownerTarget(rest, params);
-      const config = parseAccessConfig(rest);
       if (service.store.kind === "cloud") {
+        const config = parseAccessConfig(rest, true);
         const token = await agentToken(service, flag(rest, "--agent"));
         console.log(JSON.stringify({ ok: true, agent: token.agentName, tokenId: token.tokenId, rights: await service.cloudAgent().setRights(token.tokenId, config) }, null, 2));
         return 0;
       }
-      await writeAccessConfig(service.store.stateDir, config);
-      console.log(JSON.stringify({ ok: true, rights: config }, null, 2));
-      return 0;
+      return runVaultSetup(rest, service.store.stateDir);
     }
     case "rights": {
       const { service } = await ownerTarget(rest, params);
       if (service.store.kind === "cloud") {
         const selector = flag(rest, "--agent");
         const tokens = (await service.cloudAgent().tokens()).filter((token) => !selector || token.tokenId === selector || token.agentName.toLowerCase() === selector.trim().toLowerCase());
-        console.log(JSON.stringify(tokens.map(({ tokenId, tokenName, agentName, scope, configured, rights }) => ({ agent: agentName, tokenId, tokenName, scope, configured, rights })), null, 2));
+        console.log(JSON.stringify(tokens.map(({ tokenId, tokenName, agentName, scope, configured, rights }) => ({ agent: agentName, tokenId, tokenName, scope, configured, rights, ...(configured ? {} : { recht: NO_ENTRY_RIGHT }) })), null, 2));
         return 0;
       }
-      console.log(JSON.stringify(await readAccessConfig(service.store.stateDir), null, 2));
-      return 0;
+      return runVaultRights(rest, service.store.stateDir);
     }
     case "proposals": {
       console.log(JSON.stringify(await (await ownerTarget(rest, params)).service.listProposals(), null, 2));
@@ -261,9 +332,14 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       return 0;
     }
     case "tasks": {
-      // An unread switch (e.g. `--status=blocked`) would list every task as if it were filtered.
-      const unknown = rest.find((arg) => arg.startsWith("--") && !TASKS_FLAGS.has(arg));
-      if (unknown) throw new AgentUsageError(`Unbekannter Schalter "${unknown}" für agent tasks. Möglich: ${[...TASKS_FLAGS].join(", ")}; Werte stehen nach einem Leerzeichen (--status blocked).`);
+      // An unread switch (e.g. `--status=blocked` or `-status`) would list every task as if it were filtered.
+      // A value after a valued switch is not a switch (`--owner -Max`); a lone "-" is no switch either.
+      const unknown = rest.find((arg, index) => {
+        if (!arg.startsWith("-") || arg === "-" || TASKS_FLAGS.has(arg)) return false;
+        const previous = rest[index - 1];
+        return !(previous !== undefined && TASKS_FLAGS.has(previous) && previous !== "--auch-ohne-frist" && !arg.startsWith("--"));
+      });
+      if (unknown) throw new AgentUsageError(`Unbekannter Schalter "${unknown}" für agent tasks. Möglich: ${[...TASKS_FLAGS].join(", ")}; Schalter beginnen mit zwei Strichen, Werte stehen nach einem Leerzeichen (--status blocked).`);
       const owner = flagValue(rest, "--owner");
       const until = flagValue(rest, "--faellig-bis");
       if (until !== undefined && !isIsoDate(until)) throw new AgentUsageError(`--faellig-bis erwartet ein Datum im Format YYYY-MM-DD, nicht "${until}".`);
@@ -274,13 +350,14 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       });
       const vault = flagValue(rest, "--vault");
       if (vault !== undefined && flag(rest, "--cloud")) throw new AgentUsageError("--vault und --cloud schließen sich bei agent tasks aus.");
-      const service = vault !== undefined ? vaultService(vault) : (await ownerTarget(rest, params)).service;
-      console.log(JSON.stringify(await service.tasks({ owner, status, dueBefore: until, includeUndated: rest.includes("--auch-ohne-frist") }), null, 2));
+      // `--vault` is the agent's form (its key limits the result); the folder as first argument is the owner's view.
+      const service = vault !== undefined ? await agentVaultService(vault, "Owner (CLI)") : (await ownerTarget(rest, params)).service;
+      console.log(JSON.stringify(await accessScope("agent tasks", () => service.tasks({ owner, status, dueBefore: until, includeUndated: rest.includes("--auch-ohne-frist") })), null, 2));
       return 0;
     }
     case "stale": {
       const days = Number(flag(rest, "--days") ?? 0);
-      console.log(await staleSummary((await ownerTarget(rest, params)).service, Number.isInteger(days) && days >= 0 ? days : 0));
+      console.log(await staleSummary((await ownerTarget(rest, params)).service, Number.isInteger(days) && days >= 0 ? days : 0, new Date(), { withoutOwner: rest.includes("--ohne-owner") }));
       return 0;
     }
     case "log": {
@@ -293,7 +370,11 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
         console.log(JSON.stringify(await service.ownerChanges(count, tokenId), null, 2));
         return 0;
       }
-      console.log(JSON.stringify(await service.changes(count), null, 2));
+      // Vault: the change log and, next to it, every allowed and denied access (never map content).
+      const selector = flag(rest, "--agent");
+      const changes = (await service.changes(selector === undefined ? count : Number.MAX_SAFE_INTEGER)).changes;
+      const wanted = selector === undefined ? undefined : selector.trim().toLowerCase();
+      console.log(JSON.stringify({ changes: wanted === undefined ? changes : changes.filter((entry) => String(entry.agent ?? "").toLowerCase() === wanted).slice(0, count), access: await service.accessLog(count, selector) }, null, 2));
       return 0;
     }
     case "undo": {
@@ -322,6 +403,134 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
   }
 }
 
+const GATE_FLAGS = {
+  start: new Set(["--cloud", "--workspace", "--task", "--area", "--limit"]),
+  finish: new Set(["--cloud", "--workspace", "--task", "--nichts-neues"]),
+};
+
+/** `agent gate start|finish <ziel> …`: the gate before and after the work, see `KnowledgeService.gateStart` and `gateFinish`. */
+async function runGate(args: string[]): Promise<number> {
+  const [sub, ...rest] = args;
+  if (sub !== "start" && sub !== "finish") throw new AgentUsageError(`Unbekannter Befehl: agent gate ${sub ?? "(keiner)"}. Möglich: agent gate start <ziel> --task <id> --area <bereich> [--limit <n>] oder agent gate finish <ziel> --task <id> [--nichts-neues "<grund>"].`);
+  const flags = GATE_FLAGS[sub];
+  const values = new Map<string, string>();
+  const targets: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (!arg.startsWith("--")) {
+      targets.push(arg);
+      continue;
+    }
+    if (!flags.has(arg)) throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent gate ${sub}. Möglich: ${[...flags].join(", ")}.`);
+    const value = rest[index + 1];
+    if (value === undefined || (value.startsWith("--") && !(arg === "--nichts-neues" && value === ""))) throw new AgentUsageError(`${arg} braucht einen Wert.`);
+    if (values.has(arg)) throw new AgentUsageError(`${arg} darf nur einmal vorkommen.`);
+    values.set(arg, value);
+    index += 1;
+  }
+  let startInput: ReturnType<typeof parseGateStartInput> | undefined;
+  let finishInput: ReturnType<typeof parseGateFinishInput> | undefined;
+  try {
+    if (sub === "start") startInput = parseGateStartInput({ task: values.get("--task"), area: values.get("--area"), limit: values.get("--limit") });
+    else finishInput = parseGateFinishInput({ task: values.get("--task"), nothingNew: values.get("--nichts-neues") });
+  } catch (error) {
+    if (error instanceof KnowledgeInputError) throw new AgentUsageError(error.message.replace(/^(task|area|limit)\b/, "--$1"));
+    throw error;
+  }
+  const cloud = values.get("--cloud");
+  if (values.has("--workspace") && !cloud) throw new AgentUsageError("--workspace gehört zu --cloud <url>.");
+  if (targets.length > 1 || (cloud && targets.length > 0)) throw new AgentUsageError(`agent gate ${sub} braucht genau ein Ziel: einen Vault-Ordner oder --cloud <url>.`);
+  if (!cloud && targets.length === 0) throw new AgentUsageError("Ziel fehlt: Vault-Ordner oder --cloud <url> [--workspace <id>].");
+  let service: KnowledgeService;
+  if (cloud) {
+    const token = process.env.BLOOMMD_TOKEN?.trim();
+    if (!token) throw new AgentUsageError("--cloud braucht ein Zugriffstoken in BLOOMMD_TOKEN (nie als Argument).");
+    service = cloudService(cloud, values.get("--workspace"), token, "Agent");
+    await announceLegacy(["--cloud", cloud, ...(values.has("--workspace") ? ["--workspace", values.get("--workspace")!] : [])], service);
+  } else {
+    service = await agentVaultService(targets[0], "Agent");
+  }
+  if (finishInput) {
+    // Green is exit 0, red (findings) exit 1; the JSON with the findings goes to stdout either way.
+    const result = await accessScope("agent gate finish", () => service.gateFinish(finishInput));
+    console.log(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  }
+  try {
+    console.log(JSON.stringify(await accessScope("agent gate start", () => service.gateStart(startInput!)), null, 2));
+    return 0;
+  } catch (error) {
+    if (!(error instanceof GateAccessDeniedError)) throw error;
+    // Nothing but the refusal: no map, no title, no hint whether the area exists.
+    process.stderr.write(`${error.message}\n`);
+    return 1;
+  }
+}
+
+/**
+ * `agent setup <vault> …`. With `--agent <name>` the rights of that one agent are set: a new name gets its own
+ * key (shown once, only the hash is stored), an existing one keeps its key and only gets new rights, other agents
+ * are never touched. Without `--agent` the rights are those of calls without a key (the old `agent.json`).
+ */
+async function runVaultSetup(rest: string[], stateDir: string): Promise<number> {
+  const config = parseAccessConfig(rest, true);
+  const name = flag(rest, "--agent");
+  try {
+    if (name !== undefined) {
+      if (!name.trim() || name.startsWith("--")) throw new AgentUsageError("--agent braucht einen Namen.");
+      const result = await setAgentRights(stateDir, name, config, { newKey: rest.includes("--neuer-schluessel") });
+      console.log(JSON.stringify({
+        ok: true,
+        agent: result.record.name,
+        angelegt: result.created,
+        rights: { access: result.record.access, areas: result.record.areas },
+        ...(result.key
+          ? { schluessel: result.key, hinweis: `Der Schlüssel wird nur jetzt angezeigt und nicht gespeichert (nur sein Hash). Der Agent bekommt ihn in ${AGENT_KEY_ENV}; ein alter Schlüssel dieses Agenten ist damit ungültig.` }
+          : { hinweis: "Schlüssel unverändert; nur die Rechte dieses Agenten wurden geändert." }),
+      }, null, 2));
+      return 0;
+    }
+    // Calls without a key: `kein` locks them out; anything else is the old agent.json (which the Obsidian plugin reads too).
+    if (config.access === "kein") {
+      if (Object.keys(config.areas ?? {}).length > 0) throw new AgentUsageError("Ohne --agent gilt kein nur für alle Bereiche (ohne --area). Rechte je Bereich, auch kein, gibt es mit --agent <name>.");
+      await setWithoutKey(stateDir, "kein");
+      console.log(JSON.stringify({ ok: true, agent: null, rights: { access: "kein", areas: {} }, hinweis: "Aufrufe ohne Schlüssel haben keinen Zugriff mehr. agent.json bleibt unverändert." }, null, 2));
+      return 0;
+    }
+    if (Object.values(config.areas ?? {}).includes("kein")) throw new AgentUsageError("Ohne --agent kennt agent.json kein kein je Bereich. Lege dafür einen Agenten an (--agent <name>).");
+    await writeAccessConfig(stateDir, config as AgentAccessConfig);
+    await setWithoutKey(stateDir, "agent.json");
+    console.log(JSON.stringify({ ok: true, agent: null, rights: config, hinweis: "Diese Rechte gelten für Aufrufe ohne Schlüssel (agent.json). Rechte je Agent: --agent <name>." }, null, 2));
+    return 0;
+  } catch (error) {
+    if (error instanceof VaultAgentsError) throw new AgentUsageError(error.message);
+    throw error;
+  }
+}
+
+/** `agent rights <vault> [--agent <name>]`: the rights of one agent, or all agents and what calls without a key get. */
+async function runVaultRights(rest: string[], stateDir: string): Promise<number> {
+  const files = nodeStateFiles(stateDir);
+  const file = await readAgentsFile(files).catch((error: unknown) => {
+    throw new AgentUsageError(error instanceof Error ? error.message : String(error));
+  });
+  const view = (agent: (typeof file.agents)[number]) => ({ agent: agent.name, access: agent.access, areas: agent.areas, schluesselAusgestellt: agent.keyIssuedAt, rechteGeaendert: agent.updatedAt });
+  const selector = flag(rest, "--agent");
+  if (selector !== undefined) {
+    const wanted = selector.normalize("NFC").trim().toLowerCase();
+    const agent = file.agents.find((entry) => entry.name.normalize("NFC").toLowerCase() === wanted);
+    if (!agent) throw new AgentUsageError(`Kein Agent „${selector}“ in diesem Vault.${file.agents.length ? ` Agenten: ${file.agents.map((entry) => entry.name).join(", ")}` : " Lege einen mit agent setup <vault> --agent <name> --access … an."}`);
+    console.log(JSON.stringify(view(agent), null, 2));
+    return 0;
+  }
+  const legacy = file.withoutKey === "kein" ? null : await readLegacyRights(files);
+  console.log(JSON.stringify({
+    ohneSchluessel: legacy ? { access: legacy.access, areas: legacy.areas ?? {}, quelle: "agent.json" } : { access: "kein", areas: {}, quelle: file.withoutKey === "kein" ? "gesperrt" : "keine agent.json" },
+    agenten: file.agents.map(view),
+  }, null, 2));
+  return 0;
+}
+
 /**
  * `agent migrate --cloud … --agent <name> [--apply | --discard]`: decides about the rights an agent had
  * in `agent.json` before they moved to the server. Without a flag nothing changes. `--apply` sets
@@ -348,7 +557,7 @@ async function runMigrate(rest: string[], params: string[]): Promise<number> {
   if (!apply && !discard) {
     console.log([
       `Lokale Rechte in ${stateDir}: ${describeRights(state.rights)}.`,
-      "Noch nichts geändert. Auf dem Server gilt bis dahin das dort gesetzte Recht (ohne Eintrag: propose).",
+      "Noch nichts geändert. Auf dem Server gilt bis dahin das dort gesetzte Recht (ohne Eintrag: kein).",
       `  --apply    setzt für den Agent-Token genau diese Rechte (nur wenn der Besitzer dort noch nichts gesetzt hat)`,
       `  --discard  verwirft die lokalen Rechte; Altdaten bleiben liegen`,
     ].join("\n"));
@@ -356,7 +565,7 @@ async function runMigrate(rest: string[], params: string[]): Promise<number> {
   }
   if (discard) {
     await writeMigrationMarker(stateDir, "discarded");
-    console.log(`Verworfen: Die lokalen Rechte (${describeRights(state.rights)}) gelten nicht mehr; auf dem Server gilt das dort gesetzte Recht (ohne Eintrag: propose). ${state.hasLog || state.proposals > 0 ? "Protokoll und Vorschläge in " : "Der Ordner "}${stateDir} bleiben unverändert liegen.`);
+    console.log(`Verworfen: Die lokalen Rechte (${describeRights(state.rights)}) gelten nicht mehr; auf dem Server gilt das dort gesetzte Recht (ohne Eintrag: kein). ${state.hasLog || state.proposals > 0 ? "Protokoll und Vorschläge in " : "Der Ordner "}${stateDir} bleiben unverändert liegen.`);
     return 0;
   }
   const token = await agentToken(service, flag(rest, "--agent"));
@@ -394,18 +603,20 @@ export async function dueSummary(service: KnowledgeService, days: number, now = 
 }
 
 /**
- * Maps whose `stale_after` has passed (and, with `days`, those expiring within that many days) as
- * a short message; `NO_REPLY` when there are none, so a scheduled routine stays silent.
+ * Maps whose effective `review_by` (else `stale_after`) has passed (and, with `days`, those expiring
+ * within that many days) as a short message; with `withoutOwner` also the knowledge maps without
+ * `owner`. `NO_REPLY` when there is nothing, so a scheduled routine stays silent.
  */
-export async function staleSummary(service: KnowledgeService, days: number, now = new Date()): Promise<string> {
-  const { stale } = await service.stale({ days, now });
-  if (stale.length === 0) return "NO_REPLY";
-  const line = (entry: (typeof stale)[number]) => `• ${entry.title}${entry.scope ? ` (${entry.scope})` : ""} – ${entry.path}${entry.status ? `, ${entry.status}` : ""}, ${entry.daysOverdue > 0 ? `seit ${entry.stale_after} (${entry.daysOverdue} ${entry.daysOverdue === 1 ? "Tag" : "Tage"} überfällig)` : entry.daysOverdue === 0 ? "heute abgelaufen" : `läuft ab ${entry.stale_after}`}`;
+export async function staleSummary(service: KnowledgeService, days: number, now = new Date(), options: { withoutOwner?: boolean } = {}): Promise<string> {
+  const { stale, withoutOwner = [] } = await service.stale({ days, now, withoutOwner: options.withoutOwner });
+  if (stale.length === 0 && withoutOwner.length === 0) return "NO_REPLY";
+  const line = (entry: (typeof stale)[number]) => `• ${entry.title}${entry.scope ? ` (${entry.scope})` : ""} – ${entry.path}${entry.status ? `, ${entry.status}` : ""}, ${entry.daysOverdue > 0 ? `seit ${entry.review_by} (${entry.daysOverdue} ${entry.daysOverdue === 1 ? "Tag" : "Tage"} überfällig)` : entry.daysOverdue === 0 ? "heute abgelaufen" : `läuft ab ${entry.stale_after}`}`;
   const expired = stale.filter((entry) => entry.daysOverdue >= 0);
   const expiring = stale.filter((entry) => entry.daysOverdue < 0);
   return [
     "🗂️ BloomMD-Maps zur Prüfung",
     ...(expired.length ? ["", `Abgelaufen (${expired.length}):`, ...expired.map(line)] : []),
     ...(expiring.length ? ["", `Läuft in den nächsten ${days} ${days === 1 ? "Tag" : "Tagen"} ab (${expiring.length}):`, ...expiring.map(line)] : []),
+    ...(withoutOwner.length ? ["", `Ohne owner (${withoutOwner.length}):`, ...withoutOwner.map((entry) => `• ${entry.title} – ${entry.path} (${entry.area})`)] : []),
   ].join("\n");
 }

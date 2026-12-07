@@ -10,6 +10,7 @@
  * Adding a second route that skips all three would make that protocol decorative.
  */
 
+import type { ReadBoundary } from "./read-boundary";
 import { buildWorkspaceGraph, graphCounts, type WorkspaceFileInput } from "./workspace-graph";
 import { lintWorkspace } from "./workspace-lint";
 import { backlinksFor, searchWorkspace } from "./workspace-search";
@@ -25,7 +26,7 @@ export const WORKSPACE_AGENT_TOOLS = [
   {
     name: "workspace_search",
     description:
-      "Find files by text, folder, or link relationship. Returns paths with the matching line. Read-only.",
+      "Find files by text, folder, or link relationship. Returns paths with the matching line and a citation. Files whose frontmatter marks them as expired (stale_after/review_by in the past) or veraltet/ersetzt/verworfen are left out unless includeStale is true; then they are returned marked (status, stale_after/review_by, expired, replaced_by, also on the citation). Read-only.",
     inputSchema: {
       type: "object",
       properties: {
@@ -33,6 +34,7 @@ export const WORKSPACE_AGENT_TOOLS = [
         folder: { type: "string" },
         linksTo: { type: "string", description: "Only files linking to this workspace-relative path." },
         linkedFrom: { type: "string", description: "Only files linked from this workspace-relative path." },
+        includeStale: { type: "boolean", description: "Also return expired and veraltet/ersetzt/verworfen files, marked as such. Default false." },
         limit: { type: "number" },
       },
     },
@@ -50,12 +52,13 @@ export const WORKSPACE_AGENT_TOOLS = [
   {
     name: "workspace_lint",
     description:
-      "Broken links, ambiguous names, duplicate filenames and optionally orphan pages. Same checks as `bloommd lint`. Read-only.",
+      "Broken links, ambiguous names, duplicate filenames, optionally orphan pages, and owner/review_by of knowledge maps. Same checks as `bloommd lint`. Read-only.",
     inputSchema: {
       type: "object",
       properties: {
         reportOrphans: { type: "boolean" },
         checkRoundtrip: { type: "boolean", description: "Also report files that saving would rewrite." },
+        teamBereich: { type: "array", items: { type: "string" }, description: "Workspace-relative folders that count as team area: there a knowledge map without a valid owner or review_by is an error, elsewhere only an info." },
       },
     },
   },
@@ -119,6 +122,11 @@ function knownWorkspaceHashes(args: Record<string, unknown>): Record<string, str
   return Object.fromEntries(entries) as Record<string, string>;
 }
 
+/** Who is calling. Required, so no caller gets the search without saying what the actor may read (#668). */
+export interface WorkspaceAgentContext {
+  readBoundary: ReadBoundary;
+}
+
 /**
  * Runs one tool against a set of files.
  *
@@ -128,7 +136,8 @@ function knownWorkspaceHashes(args: Record<string, unknown>): Record<string, str
 export function callWorkspaceAgentTool(
   files: WorkspaceFileInput[],
   name: string,
-  args: Record<string, unknown> = {},
+  args: Record<string, unknown>,
+  context: WorkspaceAgentContext,
 ): WorkspaceAgentResult {
   switch (name) {
     case "workspace_overview": {
@@ -140,10 +149,12 @@ export function callWorkspaceAgentTool(
       const limit = typeof args.limit === "number" && args.limit > 0 ? Math.min(args.limit, 200) : 50;
       return {
         value: searchWorkspace(files, {
+          readBoundary: context.readBoundary,
           text: argumentString(args, "text"),
           folder: argumentString(args, "folder"),
           linksTo: argumentString(args, "linksTo"),
           linkedFrom: argumentString(args, "linkedFrom"),
+          includeStale: args.includeStale === true,
           limit,
         }),
       };
@@ -188,6 +199,7 @@ export function callWorkspaceAgentTool(
         value: lintWorkspace(files, {
           reportOrphans: args.reportOrphans === true,
           checkRoundtrip: args.checkRoundtrip === true,
+          teamBereich: Array.isArray(args.teamBereich) ? args.teamBereich.filter((entry): entry is string => typeof entry === "string") : [],
         }),
       };
     }

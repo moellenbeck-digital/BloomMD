@@ -161,12 +161,49 @@ describe("offline conflict rule A", () => {
     expect(listConflictCopies(doc)[0]).toMatchObject({ originalId: "gamma", content: "Fassung A", device: "Gerät A" });
   });
 
-  test("a client without a base merges plainly and never reports a conflict", () => {
-    const { server, a, authors } = setup();
-    const plan = planOfflineMerge(server, { base: null, local: Y.encodeStateAsUpdate(a), device: "Gerät A", at: AT_A, authors });
+  test("a client without a base brings only new nodes: no conflict, merged plainly", () => {
+    const { server, authors } = setup();
+    const c = replica(server);
+    yAddNode(c, "root", "Delta");
+    const plan = planOfflineMerge(server, { base: null, local: Y.encodeStateAsUpdate(c), device: "Gerät C", at: AT_A, authors });
     expect(plan.conflicts).toEqual([]);
     plan.commit();
     expect(titles(server)).toContain("Delta");
+  });
+
+  test("a client without a base: a node that differs from the room is a conflict, not a mix (#528)", () => {
+    const { server, a, authors } = setup();
+    const plan = planOfflineMerge(server, { base: null, local: Y.encodeStateAsUpdate(a), device: "Gerät A", at: AT_A, authors });
+    expect(plan.conflicts.map((conflict) => conflict.nodeId)).toEqual(["alpha"]);
+    plan.commit();
+    const doc = yDocToDocument(server);
+    expect(doc.nodes.get("alpha")!.title).toBe("Alpha-A");
+    expect(titles(server)).toContain("Delta");
+    expect(listConflictCopies(doc)).toMatchObject([{ originalId: "alpha", title: "Alpha", device: "unbekanntes Gerät" }]);
+  });
+
+  test("a client without a base: text and date stay together, in the node and in the copy (#528)", () => {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    yUpdateNodeMetadata(server, "beta", { kind: "topic", updatedAt: "2026-11-01" });
+    yUpdateContentDiff(server, "beta", "", "Stand des Raums");
+    const client = replica(server);
+    yUpdateContentDiff(client, "beta", "Stand des Raums", "Stand des Geräts");
+    yUpdateNodeMetadata(client, "beta", { kind: "topic", updatedAt: "2026-11-15" });
+    planOfflineMerge(server, { base: null, local: Y.encodeStateAsUpdate(client), device: "Gerät A", at: AT_A }).commit();
+    const doc = yDocToDocument(server);
+    expect(doc.nodes.get("beta")).toMatchObject({ content: "Stand des Geräts", metadata: { updatedAt: "2026-11-15" } });
+    const copy = listConflictCopies(doc)[0]!;
+    expect(copy.content).toBe("Stand des Raums");
+    expect(doc.nodes.get(copy.id)!.metadata?.updatedAt).toBe("2026-11-01");
+  });
+
+  test("a client without a base: delivering the same state again changes nothing", () => {
+    const { server, a, authors } = setup();
+    const local = Y.encodeStateAsUpdate(a);
+    planOfflineMerge(server, { base: null, local, device: "Gerät A", at: AT_A, authors }).commit();
+    const again = planOfflineMerge(server, { base: null, local, device: "Gerät A", at: AT_B, authors });
+    expect(again.changed).toBe(false);
+    expect(listConflictCopies(yDocToDocument(server))).toHaveLength(1);
   });
 
   test("an unknown author of the server version is named as such", () => {

@@ -94,6 +94,50 @@ describe("local note history", () => {
     expect(contents[0]).toContain("Version 2");
   });
 
+  test("a restore taken back leaves file and history as they were, and the version stays restorable (#562)", async () => {
+    const store = new FileStore({ baseDir: dir });
+    await saveVersions(store, "test.md", 2); // current: Version 2, history: Version 0, 1
+    const before = await store.listBackups("test.md");
+    const current = await readFile(join(dir, "test.md"), "utf-8");
+    const versionOne = before[0]!;
+
+    const restore = await store.beginRestore("test.md", versionOne.id);
+    expect(await readFile(join(dir, "test.md"), "utf-8")).toContain("Version 1");
+    expect(await store.listBackups("test.md")).toHaveLength(3);
+    await restore.undo();
+
+    expect(await readFile(join(dir, "test.md"), "utf-8")).toBe(current);
+    expect(await store.listBackups("test.md")).toEqual(before);
+    // The same entry restores again.
+    const again = await store.restoreBackup("test.md", versionOne.id);
+    expect(again.nodes.get(again.rootId)!.content).toContain("Version 1");
+  });
+
+  test("a restore taken back does not cost the oldest entry at the history limit (#562)", async () => {
+    const store = new FileStore({ baseDir: dir });
+    await saveVersions(store, "test.md", NOTE_HISTORY_LIMIT);
+    const before = await store.listBackups("test.md");
+    expect(before).toHaveLength(NOTE_HISTORY_LIMIT);
+    const oldest = before[NOTE_HISTORY_LIMIT - 1]!;
+
+    const restore = await store.beginRestore("test.md", oldest.id);
+    await restore.undo();
+
+    expect(await store.listBackups("test.md")).toEqual(before);
+    expect(await store.readBackup("test.md", oldest.id)).not.toBeNull();
+  });
+
+  test("a committed restore applies the history limit like a write (#562)", async () => {
+    const store = new FileStore({ baseDir: dir });
+    await saveVersions(store, "test.md", NOTE_HISTORY_LIMIT);
+    const [newest] = await store.listBackups("test.md");
+
+    const restore = await store.beginRestore("test.md", newest!.id);
+    await restore.commit();
+
+    expect(await store.listBackups("test.md")).toHaveLength(NOTE_HISTORY_LIMIT);
+  });
+
   test("restoring works with automatic backups switched off and still backs up the current version", async () => {
     const store = new FileStore({ baseDir: dir, backupsEnabled: false });
     const backupDir = join(dir, ".bloommd", "backups");

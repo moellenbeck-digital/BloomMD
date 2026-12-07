@@ -128,6 +128,8 @@ export {
 } from "./bibliography";
 export {
   lintWorkspace,
+  knowledgeOwnershipFindings,
+  inTeamBereich,
   checkRoundtrip,
   type LintFinding,
   type LintResult,
@@ -148,6 +150,8 @@ export {
   type IndexBacklink,
   type IndexBacklinks,
 } from "./workspace-index";
+export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
+export { lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
 export {
   searchWorkspace,
   backlinksFor,
@@ -160,6 +164,7 @@ export {
   callWorkspaceAgentTool,
   type WorkspaceAgentToolName,
   type WorkspaceAgentResult,
+  type WorkspaceAgentContext,
 } from "./workspace-agent";
 export {
   IMAGE_EXTENSIONS,

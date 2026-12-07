@@ -64,7 +64,7 @@ These gaps do not matter for a single user running their own agent. They matter 
 |---|---|---|---|
 | G1 | Wiki proposal routes check only that a session exists. There is no workspace or role check, and the bundle is one deployment-wide folder (`BLOOMMD_WIKI_DIR`). | `api/wiki/proposals/**/route.ts` call `getSession()` only; `wikiProposalsConfig()` | 6 |
 | G2 | The Wiki apply keeps no pre-image. The proposal file holds the new content and the two hashes; `applyWikiProposal` returns diffs but does not store them. Multi-page apply writes page by page, and validation and write are not locked against each other. | `wiki.ts` `applyWikiProposal`, `writeAtomic` | 5.4 |
-| G3 | `sourceIds` are optional and never checked against the page's `sources`. Only the review UI warns when a proposal names no source. | `WikiChange.sourceIds`, `validateWikiProposal`, `hasSources` | 5.2 |
+| G3 | Closed for the local path (#533): `validateWikiProposal` and `createWikiProposal` refuse a changed or new page without a source (`sources:`, learnings `source:`) and a `sourceIds` entry that matches no `id` or `resource` of the page. Still open for the hosted path: that the source belongs to the job's context package and that its `contentHash` equals the hash taken at job start. | `wikiProposalSourceErrors`, `validateWikiProposal`, `WikiChange.sourceIds` | 5.2 |
 | G4 | `bloom_audit_events` has no workspace column. `recordAuditEvent` swallows persistence failures. Wiki approvals appear only as a free-text line in `log.md`. | `lib/db.ts` table definition and `recordAuditEvent` | 5.5, 7 |
 | G5 | No server-side deadline for a task in `running`. Revoking an agent does not touch its queued or running tasks. | `claimWorkspaceAgentTask`, `revokeWorkspaceAgent`; the only status transitions are claim, complete and fail | 3.6 |
 | G6 | A workspace-agent proposal carries one free-text `rationale`, no per-claim citations and no source hashes. | `completeWorkspaceAgentTaskByAgent` | 5.2 |
@@ -229,7 +229,7 @@ Each safeguard names the measure, where it is enforced, and how to check it. "To
   - Unit tests for the validator with uncited passages, unknown source IDs, sources outside the package, and drifted hashes (extending `wiki.test.ts` and the proposal route tests).
   - Review UI test that a proposal with no resolvable source cannot be approved without an explicit acknowledgement, and that hash status per source is shown (`wiki-proposals` route tests already cover the status values).
   - Sampling: a periodic human audit of applied hosted proposals checks claim-to-source fidelity; the result feeds the enablement criteria (section 8).
-- **Today.** `sourceIds` is optional and unchecked (G3); the UI warns when no source is named. Workspace-agent proposals carry only a free-text `rationale` (G6).
+- **Today.** Every Wiki proposal page must cite at least one source and each `sourceIds` entry must match one on the page; this is enforced in `createWikiProposal` and again in `validateWikiProposal` (G3, #533). Not yet checked: membership in the job's context package and the hash at job start. Workspace-agent proposals carry only a free-text `rationale` (G6).
 
 ### 5.3 Content hash checked before applying
 
@@ -338,7 +338,7 @@ Hosted execution is switched on only when every item below is met, in this order
 **A. Local protocol hardened (before any hosted work starts)**
 
 1. Pre-image and rollback for Wiki apply; serialized, all-or-nothing multi-page apply (G2).
-2. Citation validation for proposals, not only a UI warning (G3).
+2. Citation validation for proposals, not only a UI warning (G3): done for the local path (#533); the context-package and job-start-hash checks for the hosted path remain.
 3. Workspace-scoped, role-checked Wiki proposal routes and store (G1).
 4. Workspace-scoped, database audit events for proposal approve, apply, discard and rollback; audit failure refuses apply (G4).
 5. Lease and cancellation for agent tasks (G5).

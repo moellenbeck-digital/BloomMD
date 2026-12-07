@@ -9,9 +9,18 @@
  * tools rather than each growing its own idea of what "matching" means.
  */
 
+import { knowledgeVersion } from "./agent-ledger";
+import { lineCitation, type Citation } from "./citation";
+import { knowledgeStaleMark, type KnowledgeStaleMark } from "./knowledge";
+import type { ReadBoundary } from "./read-boundary";
 import { buildWorkspaceGraph, fileNodeId, type WorkspaceFileInput } from "./workspace-graph";
 
 export interface WorkspaceSearchQuery {
+  /**
+   * Who asks and what they may read right now (#668). Required: there is no silent "everything".
+   * A person without restriction passes `unrestrictedReadBoundary(...)`.
+   */
+  readBoundary: ReadBoundary;
   /** Case-insensitive substring, matched against title, path and body. */
   text?: string;
   /** Restrict to files under this folder, e.g. `Buch/Teil-1`. */
@@ -20,10 +29,17 @@ export interface WorkspaceSearchQuery {
   linksTo?: string;
   /** Only files linked from this path. */
   linkedFrom?: string;
+  /**
+   * Z2 (#666): by default a file whose frontmatter marks it as expired (`stale_after`/`review_by`
+   * in the past) or `veraltet`/`ersetzt`/`verworfen` is no candidate. With `includeStale` it is one,
+   * but marked: the hit carries `status`, `stale_after`/`review_by`, `expired` and `replaced_by`,
+   * and so does its citation. Files without frontmatter are valid. The boundary still comes first.
+   */
+  includeStale?: boolean;
   limit?: number;
 }
 
-export interface WorkspaceSearchHit {
+export interface WorkspaceSearchHit extends KnowledgeStaleMark {
   path: string;
   /** First heading, or the filename when the document has none. */
   title: string;
@@ -34,6 +50,12 @@ export interface WorkspaceSearchHit {
   line: number | null;
   /** A short excerpt around that match. */
   excerpt: string | null;
+  /**
+   * The citation of the hit (#667): source, section (nearest heading above the line), version (as
+   * `bloommd_get_map` forms it), the passage word for word and its line. Only from a file the
+   * boundary allows. Null when the hit has no line to quote (no body match and no heading).
+   */
+  citation: Citation | null;
 }
 
 const TITLE_RE = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/m;
@@ -43,6 +65,13 @@ function titleOf(file: WorkspaceFileInput): string {
   if (match?.[1]) return match[1].trim();
   const name = file.path.slice(file.path.lastIndexOf("/") + 1);
   return name.replace(/\.(md|markdown)$/i, "");
+}
+
+/** The 1-based line of the first heading (the one `titleOf` takes), or null. */
+function titleLine(markdown: string): number | null {
+  const match = TITLE_RE.exec(markdown);
+  if (!match) return null;
+  return markdown.slice(0, match.index + match[0].indexOf("#")).split("\n").length;
 }
 
 /** The first body line containing the needle, with a trimmed excerpt around it. */
@@ -68,7 +97,23 @@ function bodyMatch(markdown: string, needle: string): { line: number; excerpt: s
  * Wiki search: a score nobody can predict makes it impossible to tell whether something is missing
  * or merely ranked low.
  */
-export function searchWorkspace(files: WorkspaceFileInput[], query: WorkspaceSearchQuery): WorkspaceSearchHit[] {
+export function searchWorkspace(allFiles: WorkspaceFileInput[], query: WorkspaceSearchQuery): WorkspaceSearchHit[] {
+  // The boundary comes first: what the actor may not read takes no part in the link graph, the
+  // folder and link filters, the score, the order or the `limit` — and so leaves no trace in them.
+  const readable = allFiles.filter((file) => query.readBoundary.canRead(file.path));
+  // Validity (Z2) comes second, as of the same moment as the rights (`readBoundary.now`): it only
+  // ever sees files the actor may read, so an unreadable card is never reported as "expired".
+  // Both filters run before graph, score, order and `limit`, so `limit` counts valid hits only.
+  const staleByPath = new Map<string, KnowledgeStaleMark>();
+  const files: WorkspaceFileInput[] = [];
+  for (const file of readable) {
+    const stale = knowledgeStaleMark(file.markdown, query.readBoundary.now);
+    if (stale) {
+      if (!query.includeStale) continue;
+      staleByPath.set(file.path, stale);
+    }
+    files.push(file);
+  }
   const needle = query.text?.trim().toLowerCase() ?? "";
   const folder = query.folder?.replace(/\/$/, "");
 
@@ -86,7 +131,8 @@ export function searchWorkspace(files: WorkspaceFileInput[], query: WorkspaceSea
     }
   }
 
-  const hits: WorkspaceSearchHit[] = [];
+  // The citation is formed after the sort and the limit: only for hits that are returned.
+  const candidates: Array<Omit<WorkspaceSearchHit, "citation"> & { file: WorkspaceFileInput; citedLine: number | null }> = [];
 
   for (const file of files) {
     if (folder && !file.path.startsWith(`${folder}/`)) continue;
@@ -120,11 +166,15 @@ export function searchWorkspace(files: WorkspaceFileInput[], query: WorkspaceSea
       matchedOn.push(linkFiltered ? "link" : "folder");
     }
 
-    hits.push({ path: file.path, title, matchedOn, score, line, excerpt });
+    // A hit without a body match (title, path, link, folder) is quoted at its heading.
+    candidates.push({ path: file.path, title, matchedOn, score, line, excerpt, file, citedLine: line ?? titleLine(file.markdown), ...staleByPath.get(file.path) });
   }
 
-  hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-  return query.limit ? hits.slice(0, query.limit) : hits;
+  candidates.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+  return (query.limit ? candidates.slice(0, query.limit) : candidates).map(({ file, citedLine, ...hit }) => ({
+    ...hit,
+    citation: citedLine === null ? null : lineCitation(query.readBoundary, { path: file.path, markdown: file.markdown, version: knowledgeVersion(file.markdown) }, citedLine, hit.line === citedLine ? needle : undefined),
+  }));
 }
 
 export interface BacklinkEntry {

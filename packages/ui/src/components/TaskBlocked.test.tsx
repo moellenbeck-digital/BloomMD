@@ -80,6 +80,7 @@ describe("blocked tasks in the node panel and on the node", () => {
     document.body.appendChild(container);
     useMindMapStore.getState().setDocument(parseFile("plan.md", MAP));
     useMindMapStore.getState().setSelectedNodeId("antrag");
+    dropPosition = undefined;
   });
 
   afterEach(() => {
@@ -90,6 +91,9 @@ describe("blocked tasks in the node panel and on the node", () => {
     actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
   });
 
+  /** Set by a test to show the drop line as while dragging over the node. */
+  let dropPosition: "before" | "after" | "inside" | undefined;
+
   /** The panel and the selected node, fed from the store like on the canvas. */
   function Harness({ locale }: { locale: "de" | "en" }) {
     const node = useMindMapStore((state) => state.nodes.find((entry) => entry.id === "antrag"))!;
@@ -97,7 +101,7 @@ describe("blocked tasks in the node panel and on the node", () => {
       <LocaleProvider initialLocale={locale}>
         <PlatformProvider adapter={adapter}>
           <ReactFlowProvider>
-            <MindMapNode id="antrag" data={node.data} type="mindmap" dragging={false} draggable={false} selectable isConnectable={false} deletable={false} zIndex={0} positionAbsoluteX={0} positionAbsoluteY={0} />
+            <MindMapNode id="antrag" data={dropPosition ? { ...node.data, dropPosition } : node.data} type="mindmap" dragging={false} draggable={false} selectable isConnectable={false} deletable={false} zIndex={0} positionAbsoluteX={0} positionAbsoluteY={0} />
           </ReactFlowProvider>
           <NodeEditor />
         </PlatformProvider>
@@ -174,6 +178,28 @@ describe("blocked tasks in the node panel and on the node", () => {
     expect(rest!.classList.contains("truncate")).toBe(true);
   });
 
+  // The layout counts every node as 44 px high: a facts row that wraps makes the node taller and overlaps its siblings.
+  test("date and long name stay on one line: the name is cut, the date is whole, the title has the full name", async () => {
+    const name = "Alexandra Beispiel-Mustermann und Team Nordwest";
+    await mount();
+    await act(async () => { useMindMapStore.getState().updateNodeMetadata("antrag", { kind: "task", status: "open", due: "2026-10-03", assignee: name }); });
+    await flush();
+    const facts = query("node-task-facts")!;
+    expect(facts.classList.contains("flex-nowrap")).toBe(true);
+    expect(facts.classList.contains("flex-wrap")).toBe(false);
+    const chip = query("node-task-assignee")!;
+    expect(chip.getAttribute("title")).toBe(`Verantwortlich: ${name}`);
+    expect(chip.classList.contains("min-w-0")).toBe(true);
+    expect(chip.classList.contains("whitespace-nowrap")).toBe(true);
+    const label = [...chip.children].find((child) => child.textContent === name)!;
+    expect(label.classList.contains("truncate")).toBe(true);
+    expect(chip.querySelector("svg")!.classList.contains("shrink-0")).toBe(true);
+    const due = facts.firstElementChild!;
+    expect(due.textContent).toBe("2026-10-03");
+    expect(due.classList.contains("shrink-0")).toBe(true);
+    expect(due.classList.contains("whitespace-nowrap")).toBe(true);
+  });
+
   test("a reason is stored trimmed, can be cleared, and keeps the status", async () => {
     await mount("en");
     await enterReason("  Approval from Ida ");
@@ -194,6 +220,26 @@ describe("blocked tasks in the node panel and on the node", () => {
     await selectStatus("blocked");
     expect(metadata()).toEqual({ kind: "task", status: "blocked" });
     expect(query<HTMLInputElement>("node-task-blocked-by")!.value).toBe("");
+  });
+
+  // No layout engine here: the classes are what the browser turns into hit testing and stacking.
+  test("on touch the marker lets taps through to the checkbox, with the mouse it keeps its tooltip", async () => {
+    await mount();
+    const marker = query("node-task-blocked")!;
+    expect(marker.classList.contains("pointer-events-auto")).toBe(true);
+    expect(marker.classList.contains("pointer-coarse:pointer-events-none")).toBe(true);
+    expect(marker.getAttribute("title")).toBe("Blockiert durch: Unterschrift");
+  });
+
+  test("the drop line below a blocked task lies over the marker and the toolbar clears it", async () => {
+    dropPosition = "after";
+    await mount();
+    const line = query("drop-after")!;
+    expect(line.classList.contains("z-10")).toBe(true);
+    expect(line.classList.contains("pointer-events-none")).toBe(true);
+    // The marker reaches 10px (-bottom-2.5) below the node; the toolbar starts 12px (mt-3) below it.
+    expect(query("node-task-blocked")!.parentElement!.classList.contains("-bottom-2.5")).toBe(true);
+    expect(query("node-action-toolbar")!.classList.contains("mt-3")).toBe(true);
   });
 
   test("the checkbox on the node finishes a blocked task and drops the reason", async () => {

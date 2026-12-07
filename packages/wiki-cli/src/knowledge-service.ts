@@ -2,10 +2,12 @@
  * The agent-facing knowledge operations on top of a store: access rules per area, a change log,
  * undo, and proposals that only a person can apply (never the agent itself).
  */
-import { AgentLedger, areaCovers, cloudAreaOf, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest } from "@bloommd/core/agent-ledger";
+import { AgentLedger, areaCovers, cloudAreaOf, newAgentId, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
+  effectiveReviewBy,
+  isKnowledgeMap,
   compareTaskDue,
   isKnowledgeRetired,
   isRealDate,
@@ -14,6 +16,7 @@ import {
   knowledgeDecisions,
   type KnowledgeDecision,
   knowledgeLifecycle,
+  knowledgeValidityDay,
   knowledgeNodeAtLine,
   knowledgeNodeDetail,
   knowledgeAssigneeMatches,
@@ -27,19 +30,24 @@ import {
   parseKnowledgeNodeInputs,
   parseKnowledgeNodePatch,
   readKnowledgeFrontmatter,
+  knowledgeSearchTerms,
   searchKnowledge,
   searchKnowledgeFrontmatter,
-  type KnowledgeAccess,
   type KnowledgeFilter,
   type KnowledgeFrontmatterInput,
   type KnowledgeNodeInput,
 } from "@bloommd/core/knowledge";
+import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
 import { KNOWLEDGE_TEMPLATES, knowledgeTemplate, templateFrontmatter } from "@bloommd/core/knowledge-templates";
 import { buildWorkspaceIndex } from "@bloommd/core/workspace-index";
 import { backlinksFor } from "@bloommd/core/workspace-search";
-import { accessFor, CloudKnowledgeStore, foldName, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore, VaultKnowledgeStore } from "./knowledge-store";
-import type { CloudChange } from "./cloud-agent";
+import { nodeCitations, type Citation } from "@bloommd/core/citation";
+import { accessFor, CloudKnowledgeStore, foldName, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
+import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry } from "./vault-agents";
+import { CloudAgentError, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
+import { agentKey, findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateFinishInput, parseGateStartInput, type GateFinishResult, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
+import { evaluateGateFinish, GATE_FINISH_EVENT, gateFinishSummary, type GateFinishChange } from "@bloommd/core/agent-gate-finish";
 import { assertIngestDepth, INGEST_MAX_DEPTH, INGEST_SOURCE_REF, IngestSourceDuplicateError, normalizeKnowledgeTitle, planIngestInMap } from "./ingest-in-map";
 
 export interface ChangeMeta {
@@ -76,6 +84,8 @@ export interface StaleOptions {
   scope?: string;
   /** Maps that expire within this many days are listed too (default 0: only expired ones). */
   days?: number;
+  /** Also list the knowledge maps without `owner` (`withoutOwner` in the result: path, title, area). */
+  withoutOwner?: boolean;
   /** Also list nodes whose `updatedAt` lies before this day (YYYY-MM-DD); not with `nodesOlderThanDays`. */
   nodesUpdatedBefore?: string;
   /** Also list nodes whose `updatedAt` lies more than this many days before today. */
@@ -119,8 +129,17 @@ export interface SearchHit {
   field?: string;
   status?: string;
   stale_after?: string;
+  /** Effective review date: `review_by`, else `stale_after`. */
+  review_by?: string;
+  owner?: string;
   expired?: boolean;
   ageDays?: number;
+  /**
+   * The citation of a node hit (#667): path, section (heading and node id), the version of the map
+   * (the one `bloommd_get_map` shows) and the passage word for word. Only for a map the caller may
+   * read; frontmatter and map hits have none.
+   */
+  citation?: Citation;
 }
 
 /** `ingest` takes the original text up to this many characters (Unicode code points). */
@@ -276,6 +295,8 @@ function cloudLogEntry(change: CloudChange): Record<string, unknown> {
     ...(change.source ? { source: change.source } : {}),
     ...(change.reviewerName ? { reviewer: change.reviewerName } : {}),
     undoable: change.undoable,
+    ...(change.details ? change.details : {}),
+    ...(change.event === GATE_START_EVENT ? { startId: change.id } : {}),
   };
 }
 
@@ -307,6 +328,8 @@ function trustFields(lifecycle: ReturnType<typeof knowledgeLifecycle>) {
   return {
     ...(lifecycle.status ? { status: lifecycle.status } : {}),
     ...(lifecycle.stale_after ? { stale_after: lifecycle.stale_after } : {}),
+    ...(lifecycle.review_by ? { review_by: lifecycle.review_by } : {}),
+    ...(lifecycle.owner ? { owner: lifecycle.owner } : {}),
     ...(lifecycle.expired !== undefined ? { expired: lifecycle.expired } : {}),
     ...(lifecycle.ageDays !== undefined ? { ageDays: lifecycle.ageDays } : {}),
   };
@@ -317,6 +340,27 @@ function inArea(area: string, filter: string): boolean {
   return areaCovers(filter, area);
 }
 
+/**
+ * Setting `review_by` later than the date that is in force (`review_by`, else `stale_after`) extends
+ * the review period and needs evidence: a non-empty `source` (CLI `--beleg`), which lands in the
+ * change log. A first setting and bringing the date forward need none.
+ */
+export function assertReviewByEvidence(markdown: string, frontmatter: KnowledgeFrontmatterInput | undefined, source: string | undefined): void {
+  if (!frontmatter?.review_by) return;
+  const current = effectiveReviewBy(readKnowledgeFrontmatter(markdown));
+  if (current && frontmatter.review_by > current && !source?.trim()) {
+    throw new KnowledgeInputError(`review_by ${frontmatter.review_by} extends the current review date ${current}: extending needs evidence — give a non-empty source (MCP: source, CLI: --beleg). Nothing was written.`);
+  }
+}
+
+/** What a vault with one key per agent hands the service (ticket #597); without it the single `agent.json` decides, as before. */
+export interface KnowledgeServiceOptions {
+  /** Who is calling and what that caller may do. Called on every operation, so a change by the owner takes effect at once. */
+  identity?: () => Promise<{ agent: string; rights: VaultAccessConfig }>;
+  /** Logs a decision the store cannot see itself: a proposal, a write refused by the right, or a gate start refused for an area. */
+  audit?: (area: string, action: Extract<AccessAction, "read" | "write" | "propose">, decision: AccessDecision) => Promise<void>;
+}
+
 export class KnowledgeService {
   /** Tail of the queue per map (folded path), so read → change → write never interleaves. */
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -324,8 +368,9 @@ export class KnowledgeService {
   /** Rights, proposals, history, log and requests: the same rules as in the Obsidian plugin. */
   readonly ledger: AgentLedger;
 
-  constructor(readonly store: KnowledgeStore, readonly agent: string) {
-    this.ledger = new AgentLedger(nodeStateFiles(store.stateDir), agent, store.kind);
+  constructor(readonly store: KnowledgeStore, readonly agent: string, private readonly options: KnowledgeServiceOptions = {}) {
+    const { identity } = options;
+    this.ledger = new AgentLedger(nodeStateFiles(store.stateDir), agent, store.kind, undefined, identity ? async () => (await identity()).rights : undefined);
   }
 
   /** The store as the ledger sees it: missing documents are null, vault maps can be removed. */
@@ -334,7 +379,7 @@ export class KnowledgeService {
     return {
       read: (path) => store.read(path).catch(() => null),
       write: (path, markdown, expectedVersion) => store.write(path, markdown, expectedVersion),
-      ...(store instanceof VaultKnowledgeStore ? { remove: (path: string) => store.remove(path) } : {}),
+      ...(store.remove ? { remove: (path: string) => store.remove!(path) } : {}),
     };
   }
 
@@ -378,8 +423,13 @@ export class KnowledgeService {
     return this.store instanceof CloudKnowledgeStore ? this.store : null;
   }
 
-  private access(area: string): Promise<KnowledgeAccess> {
+  private access(area: string): Promise<VaultAccess> {
     return this.ledger.access(area);
+  }
+
+  /** Whether the caller may know the area exists: everything but `kein`. Only a vault with rights per agent says no. */
+  private async visible(area: string): Promise<boolean> {
+    return !this.options.identity || (await this.access(area)) !== "kein";
   }
 
   private log(event: Record<string, unknown>): Promise<void> {
@@ -409,11 +459,26 @@ export class KnowledgeService {
    * The rights of the agent: the local `agent.json` for a vault, the server's rights of the token
    * for a cloud workspace (a person's own token is not limited there and counts as "write").
    */
-  private async rights() {
+  private async rights(): Promise<VaultAccessConfig> {
     const cloud = this.cloud;
+    if (this.options.identity) return (await this.options.identity()).rights;
     if (!cloud) return this.ledger.rights();
     const { unrestricted, rights } = await cloud.agent.selfRights();
     return unrestricted || !rights ? { access: "write" as const, areas: {} } : rights;
+  }
+
+  /**
+   * The read boundary of this request (#668): who asks and what they may read right now. The rights
+   * are looked up again on every call (vault: `agents.json`, cloud: the server's rights of the token), never
+   * kept between requests, so a change or revocation applies to the very next search. A person's own
+   * access (no identity in a vault, an unrestricted cloud token) is not limited. The rules are those
+   * of the store's own boundary (`kein` = hidden); this method only asks them.
+   */
+  async readBoundary(now: Date = new Date()): Promise<ReadBoundary> {
+    const identity = this.options.identity ? await this.options.identity() : null;
+    const actor = identity?.agent ?? this.agent;
+    if (!identity && !this.cloud) return unrestrictedReadBoundary(actor, now);
+    return readBoundaryFromRights(actor, identity?.rights ?? (await this.rights()), (path) => this.areaOf(path), now);
   }
 
   async getMap(path: string) {
@@ -488,12 +553,16 @@ export class KnowledgeService {
    */
   async search(query: string, options: SearchOptions = {}) {
     const limit = options.limit ?? 40;
-    const day = today(options.now);
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
     const moreTags = options.tags ?? [];
     const filtered = filter.status !== undefined || filter.tag !== undefined || filter.scope !== undefined || moreTags.length > 0;
     if (!query.trim() && !filtered) throw new KnowledgeInputError("query must not be empty unless status, tag or scope is given.");
-    const maps = (await this.store.list()).filter((map) => map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
+    // The boundary first: a map the caller may not read is not a candidate — before it is read, before
+    // the validity filter (so it is never reported as "expired") and before the `limit`.
+    const boundary = await this.readBoundary(options.now);
+    // Z2 judges as of the same moment as the rights (#666): `boundary.now`, never a second clock read.
+    const day = knowledgeValidityDay(boundary.now);
+    const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
     const hits: SearchHit[] = [];
     for (const map of maps) {
       if (hits.length >= limit) break;
@@ -511,14 +580,20 @@ export class KnowledgeService {
       }
       const inFrontmatter = searchKnowledgeFrontmatter(frontmatter, query, document.markdown);
       if (inFrontmatter) hits.push({ path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust });
-      for (const hit of searchKnowledge(document.markdown, query, Math.max(0, limit - hits.length))) hits.push({ path: map.path, kind: "node", ...hit, ...trust });
+      // The citation comes from the document that was just read — its version is the one of `getMap`, no second read.
+      const cite = nodeCitations(boundary, document);
+      const terms = knowledgeSearchTerms(query);
+      for (const hit of searchKnowledge(document.markdown, query, Math.max(0, limit - hits.length))) {
+        const citation = cite(hit.nodeId, terms);
+        hits.push({ path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) });
+      }
     }
     return { query, hits: hits.slice(0, limit) };
   }
 
   /**
-   * Maps whose `stale_after` is today or earlier (and, with `days`, those expiring within that
-   * many days), most overdue first. `daysOverdue` is negative for a map that has not expired yet.
+   * Maps whose effective `review_by` (`review_by`, else `stale_after`) is today or earlier (and,
+   * with `days`, those expiring within that many days), most overdue first. `daysOverdue` is negative for a map that has not expired yet.
    * With a node filter (`nodesUpdatedBefore` or `nodesOlderThanDays`) the result also has `nodes`:
    * those whose known `updatedAt` lies before `nodesUpdatedBefore`, oldest first, at most
    * `STALE_MAX_NODES` (`nodeCount`, `truncated`). Nodes without a known `updatedAt` are neither old
@@ -527,6 +602,7 @@ export class KnowledgeService {
    */
   async stale(options: StaleOptions = {}) {
     const cutoff = staleNodeCutoff(options);
+    if (options.days !== undefined && (!Number.isInteger(options.days) || options.days < 0 || options.days > 3650)) throw new KnowledgeInputError("days must be an integer from 0 to 3650.");
     const day = today(options.now);
     const nodeDay = localIsoDay(options.now);
     const horizon = new Date(`${day}T00:00:00Z`);
@@ -534,6 +610,7 @@ export class KnowledgeService {
     const until = horizon.toISOString().slice(0, 10);
     const filter: KnowledgeFilter = { tag: options.tag, scope: options.scope };
     const stale = [];
+    const withoutOwner: Array<{ path: string; title: string; area: string }> = [];
     const nodes: StaleNode[] = [];
     let nodesWithoutUpdatedAt = 0;
     let mapsNotRead = 0;
@@ -552,21 +629,26 @@ export class KnowledgeService {
           else if (node.updatedAt < cutoff) nodes.push({ path: map.path, mapTitle: title, nodeId: node.id, title: node.title, updatedAt: node.updatedAt });
         }
       }
-      const { stale_after: staleAfter } = knowledgeLifecycle(frontmatter, day);
-      if (!staleAfter || staleAfter > until) continue;
+      if (options.withoutOwner && !frontmatter.owner && isKnowledgeMap(document.markdown)) withoutOwner.push({ path: map.path, title, area: map.area });
+      // The effective review date: review_by, else stale_after (the old name); stale_after stays in the entry as written.
+      const { review_by: reviewBy, stale_after: staleAfter, owner } = knowledgeLifecycle(frontmatter, day);
+      if (!reviewBy || reviewBy > until) continue;
       stale.push({
         path: map.path,
         title,
         ...(frontmatter.status ? { status: frontmatter.status } : {}),
-        stale_after: staleAfter,
-        daysOverdue: knowledgeDaysBetween(staleAfter, day),
+        review_by: reviewBy,
+        ...(staleAfter ? { stale_after: staleAfter } : {}),
+        ...(owner ? { owner } : {}),
+        daysOverdue: knowledgeDaysBetween(reviewBy, day),
         ...(frontmatter.scope ? { scope: frontmatter.scope } : {}),
       });
     }
     // Stable sort: equal day and path keep document order.
     nodes.sort((a, b) => a.updatedAt.localeCompare(b.updatedAt) || a.path.localeCompare(b.path));
     return {
-      stale: stale.sort((a, b) => a.stale_after.localeCompare(b.stale_after) || a.path.localeCompare(b.path)),
+      stale: stale.sort((a, b) => a.review_by.localeCompare(b.review_by) || a.path.localeCompare(b.path)),
+      ...(options.withoutOwner ? { withoutOwner: withoutOwner.sort((a, b) => a.path.localeCompare(b.path)) } : {}),
       ...(cutoff
         ? {
             nodesUpdatedBefore: cutoff,
@@ -641,6 +723,143 @@ export class KnowledgeService {
     return { decisions: result };
   }
 
+  /**
+   * The preflight before work on a task (`agent gate start`, #599): checks the agent's right for
+   * `area` (longest matching area, see `accessFor`), returns the confirmed, not yet expired maps of
+   * the area and its sub-areas (newest confirmation first, at most `limit`) and writes a start note
+   * with agent, task, area, time and the maps read (path and version) to the log, where
+   * `gate finish` finds it (`lastGateStart`).
+   *
+   * `kein` refuses with `GateAccessDeniedError`: no maps, no start note, and the refusal goes to the
+   * access log (vault) or the server log (cloud). The refusal is the same whether the area exists or not.
+   * A map without `review_by` and `stale_after` does not expire (as in `search`).
+   */
+  async gateStart(input: { task?: unknown; area?: unknown; limit?: unknown }, options: { now?: Date } = {}): Promise<GateStartResult> {
+    const { task, area, limit } = parseGateStartInput(input);
+    const now = options.now ?? new Date();
+    const at = now.toISOString();
+    const cloud = this.cloud;
+    const access = accessFor(await this.rights(), area);
+    if (access === "kein") {
+      // The server writes the refusal into the log of the token, the vault into its access log.
+      if (cloud) await cloud.agent.gateStart({ task, area, maps: [] }).catch((error: unknown) => {
+        if (!(error instanceof CloudAgentError) || error.status !== 403) throw error;
+      });
+      else await this.options.audit?.(area, "read", "denied");
+      throw new GateAccessDeniedError();
+    }
+    const found = await this.gateMaps(area, today(now));
+    const maps = found.slice(0, limit);
+    const refs = maps.map(({ path, version }) => ({ path, version }));
+    if (cloud) {
+      try {
+        const noted = await cloud.agent.gateStart({ task, area, maps: refs, limit });
+        return { gate: "start", startId: noted.startId, agent: noted.agent, task, area, access: noted.access, at: noted.at, total: found.length, maps };
+      } catch (error) {
+        // The rights changed between the two calls: the server decides.
+        if (error instanceof CloudAgentError && error.status === 403) throw new GateAccessDeniedError();
+        throw error;
+      }
+    }
+    const startId = newAgentId("g");
+    await this.log({ event: GATE_START_EVENT, at, startId, task, area, access, maps: refs });
+    return { gate: "start", startId, agent: this.agent, task, area, access, at, total: found.length, maps };
+  }
+
+  /**
+ * Confirmed, not expired maps in `area` and below that the agent may see, newest confirmation first (then by path).
+ * `version` is the one `bloommd_get_map` shows: in a vault `knowledgeVersion` of the Markdown, in the cloud the stored version.
+ */
+  private async gateMaps(area: string, day: string): Promise<GateMap[]> {
+    const found: GateMap[] = [];
+    for (const entry of await this.store.list()) {
+      if (entry.available === false || !inArea(entry.area, area) || !(await this.visible(entry.area))) continue;
+      const document = await this.store.read(entry.path).catch(() => null);
+      if (!document) continue;
+      const frontmatter = readKnowledgeFrontmatter(document.markdown);
+      if (!matchesKnowledgeFilter(frontmatter, { status: "bestätigt" })) continue;
+      const lifecycle = knowledgeLifecycle(frontmatter, day);
+      if (lifecycle.expired) continue;
+      const verifiedAt = frontmatter.verified.flatMap((verified) => verified.at.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? []).sort().pop();
+      found.push({ path: document.path, title: frontmatter.title ?? entry.title, version: document.version, review_by: lifecycle.review_by ?? null, verified_at: verifiedAt ?? null });
+    }
+    return found.sort((a, b) => (b.verified_at ?? "").localeCompare(a.verified_at ?? "") || a.path.localeCompare(b.path));
+  }
+
+  /**
+   * The newest start note of this agent for `task`, or null: the lookup for `gate finish` (W9-6).
+   * In a cloud workspace it searches the newest entries of the agent's own log; the server's
+   * `findAgentGateStart` (apps/app) is the complete lookup.
+   */
+  async lastGateStart(task: string): Promise<GateStartNote | null> {
+    const { changes } = await this.changes(this.cloud ? CLOUD_LOG_MAX : Number.MAX_SAFE_INTEGER);
+    // The log of a token holds only its own notes, and its agent name is the server's (not the label of this call).
+    return findGateStart(changes, { agent: this.cloud ? undefined : this.agent, task });
+  }
+
+  /**
+   * The check after the work on a task (`agent gate finish`, #600). Looks up the start note of this agent
+   * for `task` (without one: finding `kein_startvermerk`), collects the maps the agent wrote or proposed
+   * since (per the log; a write that was undone does not count), and judges them with `evaluateGateFinish`:
+   * a changed knowledge map (or a reason for "nothing new"), `owner`, `review_by` and `source` on every
+   * changed knowledge map, at least `propose` in the area of every changed map (checked now, so a right
+   * taken away after the change turns it red). A proposal is checked in the proposed state.
+   * A finish note (agent, task, time, result, maps, findings or reason) goes to the log on every call.
+   * In a cloud workspace the server does all of it with the rights and the log of the token.
+   *
+   * The lookup reads the whole log of the agent, also entries in areas it may no longer see: they only
+   * count, they are never named (`kein_recht` has no path for `kein`).
+   */
+  async gateFinish(input: { task?: unknown; nothingNew?: unknown }, options: { now?: Date } = {}): Promise<GateFinishResult> {
+    const { task, nothingNew } = parseGateFinishInput(input);
+    const cloud = this.cloud;
+    if (cloud) return { gate: "finish", task, ...(await cloud.agent.gateFinish({ task, ...(nothingNew === undefined ? {} : { nothingNew }) })) };
+    const at = (options.now ?? new Date()).toISOString();
+    const entries = await this.ledger.changes(Number.MAX_SAFE_INTEGER);
+    const start = findGateStart(entries, { agent: this.agent, task });
+    const changes = start ? await this.gateChanges(entries, start) : [];
+    const evaluation = evaluateGateFinish({ started: start !== null, changes, nothingNew });
+    const finishId = newAgentId("f");
+    await this.log({
+      event: GATE_FINISH_EVENT,
+      at,
+      finishId,
+      startId: start?.startId ?? null,
+      task,
+      ...(start ? { area: start.area } : {}),
+      ok: evaluation.ok,
+      summary: gateFinishSummary(task, evaluation),
+      maps: evaluation.maps,
+      findings: evaluation.findings,
+      nothingNew: evaluation.nothingNew,
+    });
+    return { gate: "finish", finishId, agent: this.agent, task, startId: start?.startId ?? null, at, ...evaluation };
+  }
+
+  /** The maps this agent wrote or proposed after `start` (oldest first) with its right in their area now and the state to check. */
+  private async gateChanges(entries: ReadonlyArray<Record<string, unknown>>, start: GateStartNote): Promise<GateFinishChange[]> {
+    const since = Date.parse(start.at);
+    const agent = agentKey(this.agent);
+    const undone = new Set(entries.flatMap((entry) => (entry.event === "undone" && typeof entry.changeId === "string" ? [entry.changeId] : [])));
+    const found: GateFinishChange[] = [];
+    for (const entry of [...entries].reverse()) {
+      const via = entry.event === "written" ? "written" : entry.event === "proposed" ? "proposed" : null;
+      if (!via || typeof entry.path !== "string" || typeof entry.agent !== "string" || agentKey(entry.agent) !== agent || !(Date.parse(String(entry.at)) >= since)) continue;
+      if (via === "written" && typeof entry.changeId === "string" && undone.has(entry.changeId)) continue;
+      const access = await this.access(this.areaOf(entry.path));
+      if (access !== "propose" && access !== "write") {
+        found.push({ path: entry.path, via, access, markdown: null });
+        continue;
+      }
+      let markdown: string | null = null;
+      if (via === "proposed" && typeof entry.proposalId === "string") markdown = (await this.ledger.proposal(entry.proposalId).catch(() => null))?.markdown ?? null;
+      // A proposal a person has decided on is gone: what stands in the map is then what counts.
+      markdown ??= (await this.store.read(entry.path).catch(() => null))?.markdown ?? null;
+      found.push({ path: entry.path, via, access, markdown });
+    }
+    return found;
+  }
+
   templates(id?: string) {
     if (id) {
       const template = knowledgeTemplate(id);
@@ -651,7 +870,7 @@ export class KnowledgeService {
   }
 
   /**
-   * `frontmatter` (status, stale_after, verified, scope, replaced_by) is written into the new map
+   * `frontmatter` (status, stale_after, owner, review_by, verified, scope, replaced_by) is written into the new map
    * and overrides the template's values; without it a template's defaults apply as before.
    */
   async createMap(input: { area: string; title: string; template?: string; nodes?: KnowledgeNodeInput[]; tags?: string[]; frontmatter?: KnowledgeFrontmatterInput } & ChangeMeta): Promise<CommitResult> {
@@ -669,8 +888,10 @@ export class KnowledgeService {
     const area = input.area.trim() || template?.area || "";
     const date = today();
     const base = newKnowledgeMap({ title: input.title, area, tags: input.tags, source: input.source, date, frontmatter: { ...templateFrontmatter(template, { date }), ...input.fixedFrontmatter } });
-    const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(base, input.frontmatter) : { markdown: base, fields: [] };
-    const change = { ...applyKnowledgeNodes(withFrontmatter.markdown, [...(template?.skeleton ?? []), ...(input.nodes ?? [])]), ...(withFrontmatter.fields.length > 0 ? { frontmatter: withFrontmatter.fields } : {}) };
+    // Nodes first, then the trust fields: a `verified` entry is bound to the text it ends up with.
+    const withNodes = applyKnowledgeNodes(base, [...(template?.skeleton ?? []), ...(input.nodes ?? [])]);
+    const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(withNodes.markdown, input.frontmatter) : { markdown: withNodes.markdown, fields: [] };
+    const change = { ...withNodes, markdown: withFrontmatter.markdown, ...(withFrontmatter.fields.length > 0 ? { frontmatter: withFrontmatter.fields } : {}) };
     // One lock per area: two maps with the same title must not both get the same free path.
     return this.withLock(`create:${area}`, async () => {
       await guard?.(area);
@@ -819,7 +1040,7 @@ export class KnowledgeService {
    * a change with frontmatter is a whole-document save (refused while the map is open).
    */
   async updateMap(input: { path: string; version?: string; nodes?: KnowledgeNodeInput[]; frontmatter?: KnowledgeFrontmatterInput } & ChangeMeta): Promise<CommitResult> {
-    if (!input.nodes?.length && !input.frontmatter) throw new KnowledgeInputError("Give nodes or at least one of status, stale_after, verified, scope, replaced_by.");
+    if (!input.nodes?.length && !input.frontmatter) throw new KnowledgeInputError("Give nodes or at least one of status, stale_after, owner, review_by, verified, scope, replaced_by.");
     return this.withLock(input.path, () => this.updateMapNow(input));
   }
 
@@ -830,6 +1051,7 @@ export class KnowledgeService {
     if (input.version && input.version !== document.version) {
       throw new Error(`${input.path} changed since version ${input.version} (now ${document.version}). Read it again with bloommd_get_map.`);
     }
+    assertReviewByEvidence(document.markdown, input.frontmatter, input.source);
     const nodes = input.nodes ?? [];
     // Without nodes the map is left byte for byte as it is (applying nothing would still add heading ids).
     const nodeChange = nodes.length > 0 ? applyKnowledgeNodes(document.markdown, nodes) : { markdown: document.markdown, ids: {}, created: [], updated: [] };
@@ -897,8 +1119,16 @@ export class KnowledgeService {
       return { path: result.path, mode: "written", changeId: result.changeId, version: result.version, ...change };
     }
     const access = await this.access(area);
-    if (access === "read") throw new Error(`The agent may only read in "${area || "(top level)"}". Ask the owner to allow proposals or writing there.`);
+    if (access === "kein") {
+      await this.options.audit?.(area, "write", "denied");
+      throw new Error(`No access to "${area || "(top level)"}".`);
+    }
+    if (access === "read") {
+      await this.options.audit?.(area, "write", "denied");
+      throw new Error(`The agent may only read in "${area || "(top level)"}". Ask the owner to allow proposals or writing there.`);
+    }
     if (access === "propose") {
+      await this.options.audit?.(area, "propose", "allowed");
       const proposalId = await this.propose({ tool, path, area, baseVersion, markdown: after, summary, ...meta });
       return { path, mode: "proposed", proposalId, ...change };
     }
@@ -939,9 +1169,32 @@ export class KnowledgeService {
     const cloud = this.cloud;
     const entries = cloud
       ? (await cloud.agent.selfChanges(from === undefined ? limit : CLOUD_LOG_MAX)).map(cloudLogEntry)
-      : await this.ledger.changes(from === undefined ? limit : Number.MAX_SAFE_INTEGER);
-    if (from === undefined) return { changes: entries };
+      : await this.ownEntries(await this.ledger.changes(from === undefined || this.options.identity ? Number.MAX_SAFE_INTEGER : limit), limit);
+    if (from === undefined) return { changes: entries.slice(0, limit) };
     return { since: from.toISOString(), changes: entries.filter((entry) => Date.parse(String(entry.at)) >= from.getTime()).slice(0, limit) };
+  }
+
+  /**
+   * With a key per agent the local change log holds every agent's entries: an agent sees only its own, and
+   * none from an area it may no longer see (paths and summaries would give titles away).
+   */
+  private async ownEntries(entries: Array<Record<string, unknown>>, limit: number): Promise<Array<Record<string, unknown>>> {
+    if (!this.options.identity) return entries;
+    const own: Array<Record<string, unknown>> = [];
+    for (const entry of entries) {
+      if (own.length >= limit && limit !== Number.MAX_SAFE_INTEGER) break;
+      if (entry.agent !== this.agent) continue;
+      if (typeof entry.path === "string" && !(await this.visible(vaultAreaPath(entry.path)))) continue;
+      // A start or finish note names its area and the maps it read or checked: gone from view once the area has `kein`.
+      if ((entry.event === GATE_START_EVENT || entry.event === GATE_FINISH_EVENT) && typeof entry.area === "string" && !(await this.visible(entry.area))) continue;
+      own.push(entry);
+    }
+    return own;
+  }
+
+  /** The owner's view of the access log of a vault (allowed and denied accesses, no map content), newest first; `agent` keeps one agent's. */
+  async accessLog(limit = 20, agent?: string): Promise<AccessLogEntry[]> {
+    return readAccessLog(nodeStateFiles(this.store.stateDir), limit, agent);
   }
 
   /** The owner's view of the change log of the agent tokens of a cloud workspace (all, or one token). */
@@ -961,6 +1214,8 @@ export class KnowledgeService {
     const cloud = this.cloud;
     if (cloud) return options.asOwner ? cloud.agent.ownerUndo(changeId) : cloud.agent.selfUndo(changeId);
     const record = await this.ledger.change(changeId);
+    // Another agent's change id says nothing about its map: not even the path appears in the answer.
+    if (this.options.identity && !options.asOwner && record.agent !== this.agent) throw new Error("Unknown change id.");
     return this.withLock(record.path, () => this.ledger.undo(changeId, this.documents, { asOwner: options.asOwner, areaOf: (path) => this.areaOf(path) }));
   }
 
@@ -1007,7 +1262,9 @@ export class KnowledgeService {
 
   /** Questions and instructions people left on map nodes; open ones unless `includeDone`. */
   async requests(includeDone = false): Promise<{ requests: AgentRequest[] }> {
-    const requests = await this.ledger.requests();
+    const all = await this.ledger.requests();
+    const requests: AgentRequest[] = [];
+    for (const request of all) if (await this.visible(vaultAreaPath(request.path))) requests.push(request);
     return { requests: includeDone ? requests : requests.filter((request) => request.status === "open") };
   }
 
@@ -1017,6 +1274,7 @@ export class KnowledgeService {
    */
   async answerRequest(input: { id: string; answer: string; failed?: boolean; nodes?: KnowledgeNodeInput[]; version?: string } & ChangeMeta) {
     const request = await this.ledger.request(input.id);
+    if (!(await this.visible(this.areaOf(request.path)))) throw new Error(`Request ${input.id} not found.`);
     const commit = input.nodes?.length ? await this.updateMap({ path: request.path, version: input.version, nodes: input.nodes, reason: input.reason ?? `Request ${request.id}: ${request.question.slice(0, 120)}`, source: input.source }) : null;
     const answered = await this.ledger.answerRequest(request.id, { answer: input.answer, status: input.failed ? "failed" : "answered", proposalId: commit?.proposalId, changeId: commit?.changeId });
     return { request: answered, ...(commit ? { change: commit } : {}) };

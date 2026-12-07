@@ -58,6 +58,8 @@ BLOOMMD_WIKI_SOURCES_DIR=/srv/bloommd/wiki-sources
 
 `/api/wiki` and `/wiki` then show "Quelle geändert" / "Source has changed" and "Quelle fehlt" / "Source is missing" per page and citation; `status` adds `missingSourceFileCount` and `unmonitoredSourceCount`, and `sourceMode` is `live`. `http(s)` sources are not watched. A path that is not a folder is logged and treated as if the variable were unset. The same check is available as `bloommd-wiki status|lint|watch|mcp --sources <folder>`.
 
+To create or refresh the `contentHash` values themselves, use `bloommd-wiki sources refresh <wiki> --sources <folder>`. It shows first which citations would get a hash (`hinzugefügt`), which hash would be replaced (`geändert`) and which sources are skipped with a reason (`übersprungen`: missing, `http(s)`, unsafe path); it writes only with `--write`, and then changes nothing but `sources[].contentHash`. `--hashes-out <file>` writes the current hashes of all cited sources as the JSON register shown above. `status`, `lint`, `watch` and `mcp` never refresh on their own.
+
 Without this register the UI explicitly reports that provenance is not verified. It must not claim that a page is fresh merely because the current source index is unavailable.
 
 ### Reviewing proposals in the app

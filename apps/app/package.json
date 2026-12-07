@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/web-app",
-  "version": "0.7.0-develop.26",
+  "version": "0.8.0-develop.12",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",
@@ -26,6 +26,7 @@
     "test:e2e": "playwright test",
     "test:e2e:beta": "playwright test --config playwright.beta.config.ts",
     "test:e2e:open-signup": "playwright test --config playwright.open-signup.config.ts",
+    "test:e2e:agent-gate": "playwright test --config playwright.agent-gate-t599.config.ts",
     "test:e2e:account-abuse": "playwright test --config playwright.account-abuse.config.ts",
     "test:e2e:trial-readonly": "playwright test --config playwright.trial-readonly.config.ts",
     "test:e2e:trial-reminders": "playwright test --config playwright.trial-reminders.config.ts",
@@ -37,6 +38,7 @@
     "test:e2e:visual": "playwright test --config playwright.visual.config.ts",
     "typecheck": "tsc --noEmit",
     "test:e2e:wiki": "playwright test --config playwright.wiki.config.ts",
+    "test:e2e:wiki-proposals-t533": "playwright test --config playwright.wiki-proposals-t533.config.ts",
     "test:e2e:learnings-w0": "playwright test --config playwright.learnings-w0.config.ts",
     "test:e2e:learnings-w0:video": "playwright test --config playwright.learnings-w0.video.config.ts",
     "test:e2e:testsystem": "playwright test --config playwright.testsystem.config.ts",

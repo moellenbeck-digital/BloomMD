@@ -2,7 +2,7 @@
  * App sign-in (authorization code + PKCE) against a real Postgres: one-time codes, expiry, replay,
  * the issued app token, self-revocation and the schema check. Runs only with
  * BLOOMMD_TEST_DATABASE_URL (a throwaway database; it is migrated here), e.g.
- * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 postgres:17-alpine`.
+ * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 pgvector/pgvector:pg17`.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";

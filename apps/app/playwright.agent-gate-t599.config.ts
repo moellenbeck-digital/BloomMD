@@ -1,0 +1,72 @@
+import { defineConfig, devices } from "@playwright/test";
+import { MAIL_OUTBOX_PATH } from "./e2e/fixtures/mail-outbox";
+import { nextServerCommand } from "./playwright-server";
+
+/**
+ * `agent gate start` and `agent gate finish` in the cloud (#599 K6, #600 K7), local stage: real database, real auth (no auth bypass), a real agent token.
+ * Only `agent-gate-start-cloud-t599.spec.ts` and `agent-gate-finish-cloud-t600.spec.ts` run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
+ * sets to its own local server.
+ *
+ * Needs a migrated throwaway Postgres: `PLAYWRIGHT_AGENT_GATE_DATABASE_URL` (or `DATABASE_URL`), after `bun run db:migrate`
+ * (migrations `019_agent_gate_start.sql` and `020_agent_gate_finish.sql` included), e.g. the local stack from `deploy/local/docker-compose.yml`. The app also
+ * needs the sync server of the same database (`bun run --cwd packages/sync start`, allowed origin = this app): its port is
+ * `PLAYWRIGHT_AGENT_GATE_SYNC_PORT` (default 4599), its secret `PLAYWRIGHT_AGENT_GATE_SYNC_SECRET`.
+ */
+
+const PORT = Number(process.env.PLAYWRIGHT_AGENT_GATE_PORT ?? 3599);
+const baseURL = process.env.PLAYWRIGHT_AGENT_GATE_BASE_URL ?? `http://localhost:${PORT}`;
+const syncPort = Number(process.env.PLAYWRIGHT_AGENT_GATE_SYNC_PORT ?? 4599);
+const syncSecret = process.env.PLAYWRIGHT_AGENT_GATE_SYNC_SECRET ?? process.env.BLOOMMD_SYNC_SECRET ?? "";
+const databaseUrl = process.env.PLAYWRIGHT_AGENT_GATE_DATABASE_URL ?? process.env.DATABASE_URL;
+
+if (!databaseUrl) {
+  throw new Error("The agent-gate E2E suite needs PLAYWRIGHT_AGENT_GATE_DATABASE_URL (or DATABASE_URL) pointing at a migrated Postgres.");
+}
+
+process.env.PLAYWRIGHT_BASE_URL = baseURL;
+process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
+
+export default defineConfig({
+  testDir: "./e2e",
+  testMatch: /agent-gate-(start-cloud-t599|finish-cloud-t600)\.spec\.ts/,
+  // The first request of a route compiles it under `next dev --webpack` (CI): on a cold runner `/app` and the token log
+  // need well over 15 s (CI run of #662: both cases timed out on first visibility), so the waits are generous.
+  timeout: 300_000,
+  expect: { timeout: 60_000 },
+  fullyParallel: false,
+  retries: 0,
+  workers: 1,
+  reporter: [["list"]],
+  use: {
+    baseURL,
+    actionTimeout: 30_000,
+    trace: "on-first-retry",
+    screenshot: "only-on-failure",
+  },
+  webServer: {
+    command: nextServerCommand(PORT),
+    url: `${baseURL}/signup`,
+    // Never adopt an already running server: one with the auth bypass would pass for the wrong reason.
+    reuseExistingServer: false,
+    timeout: 120_000,
+    env: {
+      NEXT_PUBLIC_SITE_URL: baseURL,
+      NEXT_PUBLIC_APP_URL: baseURL,
+      NEXT_PUBLIC_MARKETING_URL: "http://127.0.0.1:3212",
+      BLOOMMD_REQUIRE_AUTH: "1",
+      BLOOMMD_AUTH_SECRET: "ci-only-auth-secret-that-is-long-and-random",
+      BLOOMMD_LOCAL_DEPLOYMENT: "1",
+      BLOOMMD_BETA_ACCESS: "0",
+      BLOOMMD_E2E_TEST_MODE: "1",
+      // The test marker only enables the mail outbox (confirmation mail of the signup); the bypass flag stays unset on purpose.
+      BLOOMMD_E2E_MAIL_OUTBOX: MAIL_OUTBOX_PATH,
+      BLOOMMD_E2E_AUTH_BYPASS: "",
+      BLOOMMD_MAIL_HOURLY_LIMIT: "50",
+      DATABASE_URL: databaseUrl,
+      NEXT_PUBLIC_SYNC_URL: `ws://localhost:${syncPort}`,
+      BLOOMMD_SYNC_INTERNAL_URL: `ws://127.0.0.1:${syncPort}`,
+      BLOOMMD_SYNC_SECRET: syncSecret,
+    },
+  },
+  projects: [{ name: "chromium-agent-gate", use: { ...devices["Desktop Chrome"] } }],
+});

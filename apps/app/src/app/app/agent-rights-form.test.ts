@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accessLabel, draftFromRights, normalizeAreaName, rightsFromDraft, sameRights } from "./agent-rights-form";
+import { accessLabel, AGENT_ACCESS_LEVELS, draftFromRights, normalizeAreaName, rightsFromDraft, sameRights } from "./agent-rights-form";
 
 describe("agent rights form", () => {
   test("a draft round-trips sub-areas and sorts them", () => {
@@ -27,5 +27,15 @@ describe("agent rights form", () => {
   test("levels have a label in both languages", () => {
     expect(accessLabel("propose", "de")).toBe("Vorschlagen");
     expect(accessLabel("write", "en")).toBe("Write directly");
+    expect(accessLabel("kein", "de")).toBe("Kein Zugriff");
+    expect(accessLabel("kein", "en")).toBe("No access");
+  });
+
+  test("kein can be chosen as default and per area and survives the round trip (#598)", () => {
+    expect(AGENT_ACCESS_LEVELS).toEqual(["kein", "read", "propose", "write"]);
+    const rights = { access: "kein" as const, areas: { "Team/privat": "kein" as const, Gemeinsam: "read" as const } };
+    expect(rightsFromDraft(draftFromRights(rights))).toEqual(rights);
+    expect(sameRights(rights, { access: "kein", areas: { "team/privat": "kein", Gemeinsam: "read" } })).toBe(true);
+    expect(sameRights(rights, { access: "kein", areas: { "Team/privat": "read", Gemeinsam: "read" } })).toBe(false);
   });
 });

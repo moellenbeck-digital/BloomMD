@@ -232,15 +232,45 @@ export class FileStore {
    * `id` is an entry of `listBackups`; anything else is refused, so it can never name a path.
    */
   async restoreBackup(filename: string, id: string): Promise<MindMapDocument> {
+    const restore = await this.beginRestore(filename, id);
+    await restore.commit();
+    return restore.document;
+  }
+
+  /**
+   * `restoreBackup` in two steps, for a caller that can still fail after the file was replaced (#562):
+   * the file is the restored version at once and the replaced one is in the history, but nothing is
+   * pruned yet. `undo` puts the file back exactly as it was and removes the history entry the restore
+   * made, so the history is what it was before and the restored version stays listed; `commit`
+   * applies `NOTE_HISTORY_LIMIT` as a normal write would.
+   */
+  async beginRestore(filename: string, id: string): Promise<{ document: MindMapDocument; undo(): Promise<void>; commit(): Promise<void> }> {
     const normalized = normalizeMarkdownPath(filename);
     const filePath = resolveMarkdownPath(this.baseDir, normalized);
     const markdown = await this.readBackup(normalized, id);
     if (markdown === null) throw new Error("BACKUP_NOT_FOUND");
     // A backup that no longer parses must not replace a note that does.
     parseFile(filePath, markdown);
-    await this.backupExistingFile(filePath, true);
+    const previous = await readFile(filePath).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    const created = await this.backupExistingFile(filePath, true, false);
     await writeFile(filePath, markdown, "utf-8");
-    return this.read(normalized);
+    const document = await this.read(normalized);
+    return {
+      document,
+      undo: async () => {
+        if (previous) await writeFile(filePath, previous);
+        else await unlink(filePath).catch(() => undefined);
+        if (created) {
+          await unlink(join(this.backupDirFor(filePath), created)).catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          });
+        }
+      },
+      commit: () => this.pruneBackups(filePath),
+    };
   }
 
   /**
@@ -283,21 +313,22 @@ export class FileStore {
    * Copies the file that is about to be overwritten to `.bloommd/backups` and keeps the newest
    * `NOTE_HISTORY_LIMIT` backups of that note; older ones are removed here, when a new one is made.
    */
-  private async backupExistingFile(filePath: string, force = false): Promise<void> {
-    if (!this.backupsEnabled && !force) return;
+  private async backupExistingFile(filePath: string, force = false, prune = true): Promise<string | null> {
+    if (!this.backupsEnabled && !force) return null;
 
     try {
       await access(filePath);
     } catch {
-      return;
+      return null;
     }
 
     const backupDir = this.backupDirFor(filePath);
     await mkdir(backupDir, { recursive: true });
 
     const used = await this.createBackupFile(filePath, Date.now(), (target) => copyFile(filePath, target, constants.COPYFILE_EXCL));
-    if (used === null) return;
-    await this.pruneBackups(filePath);
+    if (used === null) return null;
+    if (prune) await this.pruneBackups(filePath);
+    return `${basename(filePath)}.${new Date(used).toISOString().replace(/[:.]/g, "-")}${BACKUP_SUFFIX}`;
   }
 
   /**

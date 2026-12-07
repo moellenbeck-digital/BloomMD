@@ -17,8 +17,10 @@ name: bloommd-local
 
 services:
   postgres:
-    # Matches the version the schema is verified against, so a local pass means something.
-    image: postgres:17-alpine
+    # Matches the version the schema is verified against, so a local pass means something. pgvector is part of the
+    # image: db/021_embedding_index.sql creates the extension (#691). The image is Debian-based, so a data volume of the
+    # former alpine image is recreated with `docker compose down -v` (local data only).
+    image: pgvector/pgvector:pg17
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-bloommd}

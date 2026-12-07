@@ -52,6 +52,8 @@ export interface KnowledgeStore {
   write(path: string, markdown: string, expectedVersion: string | null, meta?: KnowledgeWriteMeta): Promise<KnowledgeWriteResult>;
   /** A free path for a new map of `title` in `area`. */
   freePath(area: string, title: string): Promise<string>;
+  /** Deletes a map (vault only); without it, undoing a created map is refused. */
+  remove?(path: string): Promise<void>;
   /** Where requests (and, for a vault, config, log, history and proposals) live on this machine. */
   readonly stateDir: string;
   /**
@@ -356,9 +358,11 @@ export class CloudKnowledgeStore implements KnowledgeStore {
 export type { AgentAccessConfig };
 export { accessFor };
 
-/** Reads `.bloommd/agent.json`; without it the agent may only propose changes. */
+/** Reads `.bloommd/agent.json`; without it, or when it is broken, the agent has no access (`kein`, E4 = V2). */
 export async function readAccessConfig(stateDir: string): Promise<AgentAccessConfig> {
-  return new AgentLedger(nodeStateFiles(stateDir), "", "vault").rights();
+  const { config, problem } = await new AgentLedger(nodeStateFiles(stateDir), "", "vault").rightsChecked();
+  if (problem) console.error(problem);
+  return config;
 }
 
 export async function writeAccessConfig(stateDir: string, config: AgentAccessConfig): Promise<void> {

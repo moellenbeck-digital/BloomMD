@@ -101,6 +101,8 @@ Der Server bietet 19 Werkzeuge `bloommd_*`. Lesend (ohne Änderung):
 | `bloommd_get_node` | **ein** Knoten: Titel, Inhalt, Metadaten, Eltern, Kinder-IDs, Beziehungen und `version` der Map |
 | `bloommd_backlinks` | **Rückverweise**: Maps und Knoten, die auf eine Map oder Note verlinken |
 | `bloommd_workspace_index` | **Link-Gesundheit**: defekte Links, veraltete Anker und Ziele, doppelte Knoten-IDs; mit `path` die Rückverweise je Überschrift einer Map |
+| `bloommd_gate_start` | **Preflight vor der Arbeit**: `task`, `area`, `limit?`; prüft dein Recht im Bereich, liefert das bestätigte, nicht abgelaufene Wissen (Pfad, Titel, Version, `review_by`) und schreibt den Startvermerk ins Protokoll; bei `kein`: „kein Zugriff“ |
+| `bloommd_gate_finish` | **Gate nach der Arbeit**: `task`, `nothingNew?`; findet deinen Startvermerk zur Aufgabe und prüft die Maps, die du seitdem geschrieben oder vorgeschlagen hast: mindestens eine Wissens-Map oder ein Grund in `nothingNew`, je geänderter Wissens-Map `owner`, `review_by` und `source`, dein Recht im Bereich mindestens `propose`; Antwort `ok`, geprüfte `maps` und `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); schreibt den Abschlussvermerk ins Protokoll |
 | `bloommd_changes` | Änderungsprotokoll des Agenten, mit `since` ab einem Zeitpunkt |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | Aufgaben, Entscheidungen, ablaufende Maps, Vorlagen, Anfragen |
 
@@ -188,7 +190,10 @@ Servers).
   `bloommd_update_node`, `bloommd_answer_request`, `bloommd_ingest`, die Learning-Befehle, `agent update-node`
   und die Knoten-Routen des Servers. Ein neues Kind ändert den Elternknoten nicht. Ein Aufruf ohne echte
   Änderung lässt die Datei bytegleich.
-- Bei einem Vorschlag ist es der Tag des Vorschlags, auch wenn die Freigabe später kommt.
+- Bei einem **Agenten-Vorschlag** ist es der Tag des Vorschlags, auch wenn die Freigabe später kommt: Der
+  Vorschlag bringt den Wert mit, und die Freigabe überschreibt ihn nicht. Bei einem **App-Vorschlag** (ein
+  Vorschlag ohne diesen Wert) zählt der Tag der Freigabe: Bei der Freigabe bekommt jeder Knoten, dessen Text
+  oder Metadaten der Vorschlag ändert, den Tag der Freigabe.
   `bloommd_undo` stellt den alten Stand samt altem Wert wieder her. Reine Frontmatter-Änderungen (etwa
   `verified`) setzen nichts.
 - Beim Setzen kommt nur `updatedAt` im Metadatum-Kommentar der Überschrift dazu; alles andere darin bleibt,

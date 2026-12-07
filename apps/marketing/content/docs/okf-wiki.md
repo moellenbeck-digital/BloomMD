@@ -15,7 +15,7 @@ committen. Alles läuft lokal, ohne Modell und ohne Netzwerk.
 Von einer KI geschriebene Dokumentation liest sich autoritativ und lässt sich meist nicht
 überprüfen. OKF hängt an jede Seite, woher sie stammt:
 
-- **Vertrauensstufe:** von einem Menschen geprüft, KI-generiert und ungeprüft, oder ohne Angabe.
+- **Vertrauensstufe:** von einem Menschen geprüft, Prüfung überholt (der Text hat sich nach der Prüfung geändert), KI-generiert und ungeprüft, oder ohne Angabe.
 - **Quellen** mit Inhalts-Hash. Ändert sich die Quelle, wird die Seite als *Quelle hat sich
   geändert* markiert — genau der Moment, in dem eine Aussage ihre Grundlage verliert.
 - **Lebenszyklus:** Entwurf, stabil, veraltet, samt Ablaufdatum.
@@ -74,8 +74,16 @@ verified:
 ---
 ```
 
+Eine Prüfung gilt nur für den Text, der geprüft wurde. Ein `verified`-Eintrag kann `content_hash`
+(sha256 über den Seitentext ohne Frontmatter) tragen; passt der neueste Eintrag nicht mehr zum Text,
+zeigt die Seite die Plakette „Prüfung überholt“, und `lint` meldet `outdated-verification`. Einträge
+ohne `content_hash` gelten, bis das Feld `updated` der Seite jünger ist als ihr `at`. Eine neue
+Prüfung macht die Seite wieder zu „geprüft“; die alten Einträge bleiben als Verlauf stehen.
+
 Eine Seite mit dem Eintrag `generated` (wer, wann) gilt als KI-generiert und ungeprüft; eine Seite
-ohne Quelle gilt als ohne Angabe und taucht im Filter **Nur Seiten mit Problemen** auf. Das Beispiel
+ohne `generated` und ohne `verified` gilt als ohne Herkunftsangabe (`bloommd-wiki status` zählt sie
+so). „Ohne Quelle“ heißt dagegen: Die Seite nennt keine Quelle (`sources`); solche Seiten tauchen im
+Filter **Nur Seiten mit Problemen** auf. Das Beispiel
 oben ist ein Teil des Test-Bundles im Repository (`test-wiki/`), aus dem auch das Bild stammt.
 
 ## Vorschauen sind freiwillig
@@ -95,7 +103,24 @@ Vorschlag geändert, wird er abgelehnt statt fremde Arbeit zu überschreiben.
 
 Lokal läuft das mit `bloommd-wiki` in drei Schritten: `bloommd-wiki propose` erstellt den Vorschlag,
 `bloommd-wiki approve` gibt ihn namentlich frei und `bloommd-wiki apply` schreibt ihn erst nach der
-Hash-Prüfung. Eine Quellenangabe erzwingen diese Befehle nicht. Download und Einstieg stehen unter
+Hash-Prüfung. Jede vorgeschlagene Seite muss mindestens eine Quelle tragen: `sources:` im Kopf der
+Seite oder, bei Learnings, `source:`. Fehlt sie, lehnen `propose` und `apply` mit dem Seitenpfad ab,
+und es wird nichts geschrieben. Gibt ein Vorschlag zusätzlich `sourceIds` an, muss jede id zu einer
+Quelle der Seite passen (`id` oder `resource`). Eine Ausnahme gibt es nicht; ob die Quelldatei existiert
+und ihr Hash stimmt, prüft `lint`.
+
+**Wer freigeben darf:** Ein Bundle kann das in der `index.md` festlegen, im Kopf der Datei:
+`reviewers: [ada, grace]` (ein einzelner Name ist auch erlaubt). Die Namen werden getrimmt und exakt
+verglichen. `bloommd-wiki apply` lehnt dann jede Freigabe ab, deren Name nicht auf der Liste steht,
+und schreibt nichts; das gilt auch für MCP und die Web-App. Mit
+`bloommd-wiki approve <proposal.json> <name> --wiki <pfad>` wird der Name schon bei der Freigabe
+geprüft, und bei Ablehnung bleibt die Vorschlagsdatei unverändert. Die Ausgabe von `approve` sagt
+mit `reviewerChecked`, ob der Name geprüft wurde. Fehlt die Liste (oder `--wiki`), wird er **nicht**
+geprüft, und jeder Name ist erlaubt. Eine Anmeldung ist das nicht: Den Namen gibt an, wer den Befehl
+ausführt.
+
+`apply` schreibt kein `verified`. Die Freigabe eines Vorschlags ist keine Prüfung der Seite; das
+`verified` setzt, wer die Seite geprüft hat, selbst auf der Seite. Download und Einstieg stehen unter
 [Optionale Kommandozeilen-Tools](/docs/command-line-tools).
 
 ## Was OKF nicht leistet

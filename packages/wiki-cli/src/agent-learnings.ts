@@ -1,5 +1,5 @@
 /**
- * `bloommd-wiki agent search|read|create|append|decide|stale|review`: the learnings of a vault or cloud workspace as
+ * `bloommd-wiki agent search|read|create|append|decide|set|stale|review`: the learnings of a vault or cloud workspace as
  * single commands with JSON on stdout (`review`: a short text), for scripts and for the adapter `wissen/bloommd` in `md-agents`.
  * `agent ingest` files raw text (transcript, chat, note) as a map from a template the same way.
  *
@@ -18,6 +18,7 @@ import { parseFrontmatter } from "@bloommd/core/frontmatter";
 import {
   isKnowledgeInputError,
   KNOWLEDGE_STATUSES,
+  effectiveReviewBy,
   knowledgeLifecycle,
   outlineMarkdown,
   parseKnowledgeFrontmatterInput,
@@ -70,6 +71,8 @@ export interface LearningDeps {
   /** Reads stdin for `--inhalt -`. */
   stdin?: () => string;
   now?: () => Date;
+  /** Hands the printed result (or error JSON) of a vault command to the model-context recorder of the test environment (#685). */
+  record?(target: LearningTarget, call: { command: string; query?: string; failed: boolean; text: string }): Promise<void>;
 }
 
 const TARGET_FLAGS = ["--vault", "--cloud", "--workspace", "--name"];
@@ -117,7 +120,7 @@ Ausgabe: {"pfad","version","bereich","frontmatter":{…},"inhalt":"<Markdown ohn
     positional: { min: 1, max: 1 },
   },
   create: {
-    usage: "agent create --titel <t> --rolle <r> --beleg <url> --inhalt <text|-> --ticket <id> --name <agent> [--tag <t>] [--komponente <c>] [--scope <s>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
+    usage: "agent create --titel <t> --rolle <r> --beleg <url> --inhalt <text|-> --ticket <id> --name <agent> [--tag <t>] [--komponente <c>] [--scope <s>] [--owner <text>] [--review-by <YYYY-MM-DD>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
     help: `Legt ein Learning nach der Vorlage learning an (Status neu, stale_after in 90 Tagen).
   --titel <t>        Symptom oder Regel in einem kurzen Satz
   --rolle <r>        Rolle; das Learning liegt unter Learnings/<rolle>/ und trägt die Rolle als Tag
@@ -128,11 +131,13 @@ Ausgabe: {"pfad","version","bereich","frontmatter":{…},"inhalt":"<Markdown ohn
   --tag <t>          weiterer Tag (wiederholbar)
   --komponente <c>   Komponente, für die es gilt (kommt in scope und „Gilt für“)
   --scope <s>        scope selbst setzen (Standard: <komponente>, <rolle>)
+  --owner <text>     owner der Map: nicht leerer, einzeiliger Text (Rolle, Agent oder Mensch)
+  --review-by <d>    review_by (YYYY-MM-DD) statt des stale_after der Vorlage (Standard: stale_after in 90 Tagen)
 ${TARGET_HELP}
 Gibt es ein sehr ähnliches Learning (gleicher Titel oder hohe Ähnlichkeit bei Titel und Tags), wird nichts
 angelegt: Exitcode 3 und {"fehler","duplicate":true,"pfad"}; dann agent append nehmen. Es gibt kein --force.
 Ausgabe: {"ok":true,"pfad","status":"neu","modus":"geschrieben"|"vorgeschlagen",…}`,
-    values: ["--titel", "--rolle", "--beleg", "--inhalt", "--ticket", "--komponente", "--scope", ...TARGET_FLAGS],
+    values: ["--titel", "--rolle", "--beleg", "--inhalt", "--ticket", "--komponente", "--scope", "--owner", "--review-by", ...TARGET_FLAGS],
     many: ["--tag"],
     positional: { min: 0, max: 0 },
   },
@@ -239,16 +244,33 @@ Der Lint des Wiki-Bundles (lintWikiBundle) ist nicht Teil davon: auf einem Vault
     positional: { min: 0, max: 0 },
   },
   stale: {
-    usage: "agent stale [--days <n>] [--json] (--vault <ordner> | --cloud <url> [--workspace <id>])",
-    help: `Zeigt Learnings mit abgelaufenem stale_after (mit --days auch die der nächsten n Tage) als JSON.
+    usage: "agent stale [--days <n>] [--ohne-owner] [--json] (--vault <ordner> | --cloud <url> [--workspace <id>])",
+    help: `Zeigt Learnings mit überschrittenem review_by (mit --days auch die der nächsten n Tage) als JSON.
+Maßgeblich ist das wirksame review_by: review_by, sonst stale_after (der alte Name; stehen beide da, gilt review_by).
 Gleiche Logik wie das MCP-Werkzeug bloommd_stale, begrenzt auf den Bereich Learnings.
+  --ohne-owner       statt der überfälligen die Wissens-Maps ohne owner listen (Pfad, Titel, Bereich)
 ${TARGET_HELP}
-Ausgabe: {"stale":[{"pfad","titel","status","stale_after","tage_ueberfaellig","abgelaufen","scope"}],"anzahl","tage"}
+Ausgabe: {"stale":[{"pfad","titel","status","review_by","stale_after","owner","tage_ueberfaellig","abgelaufen","scope"}],"anzahl","tage"}
+Mit --ohne-owner: {"ohne_owner":[{"pfad","titel","bereich"}],"anzahl"}
 Die Form "agent stale <ordner>" (Text, NO_REPLY ohne Treffer) bleibt für Routinen bestehen; JSON gibt es mit
 --vault oder --json.`,
     values: ["--days", ...TARGET_FLAGS],
-    bools: ["--json"],
+    bools: ["--json", "--ohne-owner"],
     positional: { min: 0, max: 0 },
+  },
+  set: {
+    usage: "agent set <pfad> [--owner <text>] [--review-by <YYYY-MM-DD>] [--beleg <text>] --name <agent> (--vault <ordner> | --cloud <url> [--workspace <id>])",
+    help: `Setzt oder ändert owner und/oder review_by eines Learnings (Pfad aus agent search); mindestens eines von beiden.
+  --owner <text>        wer die Map verantwortet: nicht leerer, einzeiliger Text (Rolle, Agent oder Mensch)
+  --review-by <datum>   bis wann sie geprüft wird, echtes Datum YYYY-MM-DD; ersetzt stale_after (das aus der Map entfernt wird)
+  --beleg <text>        Beleg; Pflicht, wenn --review-by das bisher wirksame Datum (review_by, sonst stale_after) nach hinten
+                        schiebt (verlängern). Erstes Setzen und Vorziehen brauchen keinen Beleg. Der Beleg steht im Protokoll
+                        (agent log). Ohne Beleg wird das Verlängern mit Exitcode 2 abgelehnt und nichts geschrieben.
+${TARGET_HELP}
+Schreibweg und Rechte wie agent decide (Vorschlag oder direkt), ohne --ticket und ohne Schreibzähler; mit agent undo zurücknehmbar.
+Ausgabe: {"ok":true,"pfad","modus":"geschrieben"|"vorgeschlagen","owner"?,"review_by"?,"beleg"?,…}`,
+    values: ["--owner", "--review-by", "--beleg", ...TARGET_FLAGS],
+    positional: { min: 1, max: 1 },
   },
 };
 
@@ -379,6 +401,8 @@ function frontmatterView(path: string, frontmatter: KnowledgeFrontmatter, now: s
     source: frontmatter.source ?? null,
     created: frontmatter.created ?? null,
     stale_after: frontmatter.stale_after ?? null,
+    review_by: lifecycle.review_by ?? null,
+    owner: frontmatter.owner ?? null,
     abgelaufen: lifecycle.expired ?? false,
     verified: frontmatter.verified,
     ...(frontmatter.replaced_by ? { replaced_by: frontmatter.replaced_by } : {}),
@@ -522,7 +546,7 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
     const frontmatter = readKnowledgeFrontmatter((await service.store.read(path)).markdown);
     const best = mapHits.find((hit) => hit.kind === "node") ?? mapHits[0]!;
     const view = frontmatterView(path, frontmatter, day);
-    treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}) });
+    treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}) });
   }
   return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit };
 }
@@ -545,12 +569,20 @@ async function read(service: KnowledgeService, parsed: Parsed, deps: LearningDep
 async function stale(service: KnowledgeService, parsed: Parsed, deps: LearningDeps) {
   const days = Number(one(parsed, "--days") ?? 0);
   if (!Number.isInteger(days) || days < 0 || days > 3650) throw usageError("--days erwartet eine ganze Zahl von 0 bis 3650.");
-  const result = await service.stale({ area: LEARNINGS_AREA, days, now: deps.now?.() });
+  const withoutOwner = parsed.bools.has("--ohne-owner");
+  const result = await service.stale({ area: LEARNINGS_AREA, days, now: deps.now?.(), withoutOwner });
+  // --ohne-owner lists the knowledge maps without owner instead of the expired ones.
+  if (withoutOwner) {
+    const list = (result.withoutOwner ?? []).map((entry) => ({ pfad: entry.path, titel: entry.title, bereich: entry.area }));
+    return { ohne_owner: list, anzahl: list.length };
+  }
   const list = result.stale.map((entry) => ({
     pfad: entry.path,
     titel: entry.title,
     status: entry.status ?? null,
-    stale_after: entry.stale_after,
+    review_by: entry.review_by,
+    stale_after: entry.stale_after ?? null,
+    owner: entry.owner ?? null,
     tage_ueberfaellig: entry.daysOverdue,
     abgelaufen: entry.daysOverdue >= 0,
     scope: entry.scope ?? null,
@@ -607,7 +639,9 @@ async function create(service: KnowledgeService, parsed: Parsed, target: Learnin
     { id: "beleg", content: `- ${beleg}` },
     { id: "gilt-fuer", content: [`- Rolle: ${rolle}`, ...(komponente ? [`- Komponente: ${komponente}`] : []), ...(one(parsed, "--scope") ? [`- Geltungsbereich: ${scope}`] : [])].join("\n") },
   ];
-  const frontmatter = parseKnowledgeFrontmatterInput({ scope });
+  const owner = one(parsed, "--owner");
+  const reviewBy = one(parsed, "--review-by");
+  const frontmatter = parseKnowledgeFrontmatterInput({ scope, ...(owner !== undefined ? { owner } : {}), ...(reviewBy !== undefined ? { review_by: reviewBy } : {}) });
   const source = `Ticket ${ticket}, ${beleg}`;
 
   // Claim a slot first (atomic), then check for a duplicate under a lock so two parallel creates cannot both pass.
@@ -663,12 +697,15 @@ async function append(service: KnowledgeService, parsed: Parsed, target: Learnin
     const frontmatter = readKnowledgeFrontmatter(document.markdown);
     const renewed = addDays(today(deps), LEARNING_STALE_AFTER_DAYS);
     const retired = frontmatter.status !== undefined && RETIRED.has(frontmatter.status.toLowerCase());
-    const renew = !retired && (!frontmatter.stale_after || frontmatter.stale_after.slice(0, 10) < renewed);
-    const trust = parseKnowledgeFrontmatterInput({ verified: { by: target.name, at: today(deps) }, ...(renew ? { stale_after: renewed } : {}) });
+    const current = effectiveReviewBy(frontmatter);
+    // A map that already has review_by is renewed there (stale_after would only be shadowed by it).
+    const renewKey = frontmatter.review_by ? "review_by" : "stale_after";
+    const renew = !retired && (!current || current < renewed);
+    const trust = parseKnowledgeFrontmatterInput({ verified: { by: target.name, at: today(deps) }, ...(renew ? { [renewKey]: renewed } : {}) });
     const result = await service.updateMap({ path: document.path, version: document.version, nodes, frontmatter: trust, source: `Ticket ${ticket}`, reason: `Ergänzung zu Ticket ${ticket}` });
     committed = true;
     await claim.record({ pfad: result.path, modus: describeWrite(result).modus });
-    return { ok: true, ...describeWrite(result), verified: { by: target.name, at: today(deps) }, ...(renew ? { stale_after: renewed } : {}), ticket, schreibvorgang: claim.slot, limit: WRITE_LIMIT_PER_TICKET };
+    return { ok: true, ...describeWrite(result), verified: { by: target.name, at: today(deps) }, ...(renew ? { [renewKey]: renewed } : {}), ticket, schreibvorgang: claim.slot, limit: WRITE_LIMIT_PER_TICKET };
   } finally {
     if (!committed) await claim.release();
   }
@@ -704,13 +741,28 @@ async function decide(service: KnowledgeService, parsed: Parsed, target: Learnin
   }
   const day = today(deps);
   const renewed = entscheid === "bestätigt" ? addDays(day, LEARNING_STALE_AFTER_DAYS) : undefined;
-  const trust = parseKnowledgeFrontmatterInput({ status: entscheid, verified: { by: target.name, at: day }, ...(renewed ? { stale_after: renewed } : {}) });
+  const renewKey = frontmatter.review_by ? "review_by" : "stale_after";
+  const trust = parseKnowledgeFrontmatterInput({ status: entscheid, verified: { by: target.name, at: day }, ...(renewed ? { [renewKey]: renewed } : {}) });
   const nodes: KnowledgeNodeInput[] = [{
     title: "Entscheidung",
     content: [`- Datum: ${day}`, `- Entscheid: ${entscheid}`, `- Grund: ${grund}`, `- Quelle: ${quelle}`, `- Wer: ${oneLine(target.name, "--name", 120)}`].join("\n"),
   }];
   const result = await service.updateMap({ path: document.path, version: document.version, nodes, frontmatter: trust, source: quelle, reason: `Entscheidung ${entscheid}: ${excerpt(grund, 200)}` });
-  return { ok: true, ...describeWrite(result), entscheid, vorher, status: entscheid, verified: { by: target.name, at: day }, ...(renewed ? { stale_after: renewed } : {}) };
+  return { ok: true, ...describeWrite(result), entscheid, vorher, status: entscheid, verified: { by: target.name, at: day }, ...(renewed ? { [renewKey]: renewed } : {}) };
+}
+
+async function set(service: KnowledgeService, parsed: Parsed) {
+  const path = learningPath(service, parsed.positional[0]!);
+  const owner = one(parsed, "--owner");
+  const reviewBy = one(parsed, "--review-by");
+  if (owner === undefined && reviewBy === undefined) throw usageError("set braucht --owner und/oder --review-by.");
+  const beleg = one(parsed, "--beleg") === undefined ? undefined : oneLine(required(parsed, "--beleg"), "--beleg", 500);
+  const document = await service.store.read(path);
+  if (!areaCovers(LEARNINGS_AREA, areaOf(service, document.path))) throw usageError(`"${document.path}" liegt nicht im Bereich ${LEARNINGS_AREA}.`);
+  const frontmatter = parseKnowledgeFrontmatterInput({ ...(owner !== undefined ? { owner } : {}), ...(reviewBy !== undefined ? { review_by: reviewBy } : {}) });
+  const fields = [owner !== undefined && "owner", reviewBy !== undefined && "review_by"].filter(Boolean).join(" und ");
+  const result = await service.updateMap({ path: document.path, version: document.version, frontmatter, ...(beleg ? { source: beleg } : {}), reason: `${fields} gesetzt` });
+  return { ok: true, ...describeWrite(result), ...(frontmatter?.owner ? { owner: frontmatter.owner } : {}), ...(frontmatter?.review_by ? { review_by: frontmatter.review_by } : {}), ...(beleg ? { beleg } : {}) };
 }
 
 // --- weekly review ---------------------------------------------------------------------------
@@ -781,7 +833,7 @@ async function reviewData(service: KnowledgeService, parsed: Parsed, deps: Learn
 function reviewText(data: Awaited<ReturnType<typeof reviewData>>): string {
   if (data.empty) return "NO_REPLY";
   const { open, stale, duplicates, days } = data;
-  const staleLine = (entry: (typeof stale)[number]) => `• ${entry.title} – ${entry.path}${entry.status ? `, ${entry.status}` : ""}, ${entry.daysOverdue > 0 ? `seit ${entry.stale_after} (${dayCount(entry.daysOverdue)} überfällig)` : entry.daysOverdue === 0 ? "heute abgelaufen" : `läuft ab ${entry.stale_after}`}`;
+  const staleLine = (entry: (typeof stale)[number]) => `• ${entry.title} – ${entry.path}${entry.status ? `, ${entry.status}` : ""}, ${entry.daysOverdue > 0 ? `seit ${entry.review_by} (${dayCount(entry.daysOverdue)} überfällig)` : entry.daysOverdue === 0 ? "heute abgelaufen" : `läuft ab ${entry.stale_after}`}`;
   const expired = stale.filter((entry) => entry.daysOverdue >= 0);
   const expiring = stale.filter((entry) => entry.daysOverdue < 0);
   return [
@@ -800,7 +852,7 @@ function reviewJson(data: Awaited<ReturnType<typeof reviewData>>) {
     datum: data.day,
     befund: !data.empty,
     neu: data.open.map((entry) => ({ pfad: entry.path, titel: entry.title, alter_tage: entry.age ?? null, beleg: entry.link })),
-    stale: data.stale.map((entry) => ({ pfad: entry.path, titel: entry.title, status: entry.status ?? null, stale_after: entry.stale_after, tage_ueberfaellig: entry.daysOverdue, abgelaufen: entry.daysOverdue >= 0, scope: entry.scope ?? null })),
+    stale: data.stale.map((entry) => ({ pfad: entry.path, titel: entry.title, status: entry.status ?? null, review_by: entry.review_by, stale_after: entry.stale_after ?? null, owner: entry.owner ?? null, tage_ueberfaellig: entry.daysOverdue, abgelaufen: entry.daysOverdue >= 0, scope: entry.scope ?? null })),
     duplikate: data.duplicates.map((pair) => ({ a: { pfad: pair.a.path, titel: pair.a.title }, b: { pfad: pair.b.path, titel: pair.b.title }, aehnlichkeit: pair.score })),
     qualitaet: { neu_letzte_7_tage: data.recent, grenze: QUALITY_NEW_LIMIT, meldung: data.quality },
     tage: data.days,
@@ -889,10 +941,14 @@ export async function runLearningCommand(command: string, args: string[], deps: 
     console.log(`bloommd-wiki ${spec.usage}\n\n${spec.help}`);
     return EXIT.ok;
   }
+  let recordTarget: LearningTarget | undefined;
+  let query: string | undefined;
   try {
     const parsed = parse(command, spec, args);
-    const writes = command === "create" || command === "append" || command === "ingest" || command === "decide";
+    query = command === "search" ? parsed.positional[0] : undefined;
+    const writes = command === "create" || command === "append" || command === "ingest" || command === "decide" || command === "set";
     const target = targetOf(parsed, writes);
+    recordTarget = target;
     const service = await deps.open(target);
     let result: unknown;
     switch (command) {
@@ -902,17 +958,22 @@ export async function runLearningCommand(command: string, args: string[], deps: 
       case "create": result = await create(service, parsed, target, deps); break;
       case "ingest": result = await ingest(service, parsed, deps); break;
       case "decide": result = await decide(service, parsed, target, deps); break;
+      case "set": result = await set(service, parsed); break;
       case "review": result = await review(service, parsed, deps); break;
       default: result = await append(service, parsed, target, deps);
     }
-    console.log(typeof result === "string" ? result : JSON.stringify(result));
+    const printed = typeof result === "string" ? result : JSON.stringify(result);
+    console.log(printed);
+    if (recordTarget) await deps.record?.(recordTarget, { command: `agent ${command}`, query, failed: false, text: printed });
     return EXIT.ok;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const code = error instanceof LearningCliError ? error.code : isKnowledgeInputError(error) ? EXIT.usage : EXIT.error;
     const extra = error instanceof LearningCliError ? error.extra : {};
     process.stderr.write(`${message}\n`);
-    console.log(JSON.stringify({ fehler: message, ...(code === EXIT.usage ? { aufruf: `bloommd-wiki ${spec.usage}` } : {}), ...extra }));
+    const printed = JSON.stringify({ fehler: message, ...(code === EXIT.usage ? { aufruf: `bloommd-wiki ${spec.usage}` } : {}), ...extra });
+    console.log(printed);
+    if (recordTarget) await deps.record?.(recordTarget, { command: `agent ${command}`, query, failed: true, text: printed });
     return code;
   }
 }

@@ -156,6 +156,8 @@ export {
 } from "./bibliography";
 export {
   lintWorkspace,
+  knowledgeOwnershipFindings,
+  inTeamBereich,
   checkRoundtrip,
   type LintFinding,
   type LintResult,
@@ -176,6 +178,19 @@ export {
   type IndexBacklink,
   type IndexBacklinks,
 } from "./workspace-index";
+export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
+export { lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
+export {
+  CHUNKER_VERSION,
+  CHUNK_OVERLAP_CHARS,
+  MAX_CHUNK_CHARS,
+  chunkContentHash,
+  chunkMap,
+  type Chunk,
+  type ChunkCitation,
+  type ChunkableMap,
+  type ChunkableNode,
+} from "./chunking";
 export {
   searchWorkspace,
   backlinksFor,
@@ -188,6 +203,7 @@ export {
   callWorkspaceAgentTool,
   type WorkspaceAgentToolName,
   type WorkspaceAgentResult,
+  type WorkspaceAgentContext,
 } from "./workspace-agent";
 export {
   DEFAULT_TEMPLATE_FOLDER,

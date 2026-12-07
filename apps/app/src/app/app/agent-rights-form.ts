@@ -1,7 +1,8 @@
 /** Form logic of the agent rights editor, kept apart from the component so it can be tested. */
-export type AgentAccessLevel = "read" | "propose" | "write";
+/** `kein` = no access at all, not even to the existence of maps in the area (#598). */
+export type AgentAccessLevel = "kein" | "read" | "propose" | "write";
 
-export const AGENT_ACCESS_LEVELS: readonly AgentAccessLevel[] = ["read", "propose", "write"];
+export const AGENT_ACCESS_LEVELS: readonly AgentAccessLevel[] = ["kein", "read", "propose", "write"];
 
 export interface AgentRights {
   access: AgentAccessLevel;
@@ -62,8 +63,8 @@ export function sameRights(a: AgentRights, b: AgentRights): boolean {
 /** What the access level means for the owner, in one word per language. */
 export function accessLabel(access: AgentAccessLevel, locale: "de" | "en"): string {
   const labels = {
-    de: { read: "Nur lesen", propose: "Vorschlagen", write: "Direkt schreiben" },
-    en: { read: "Read only", propose: "Propose", write: "Write directly" },
+    de: { kein: "Kein Zugriff", read: "Nur lesen", propose: "Vorschlagen", write: "Direkt schreiben" },
+    en: { kein: "No access", read: "Read only", propose: "Propose", write: "Write directly" },
   } as const;
   return labels[locale][access];
 }

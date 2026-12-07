@@ -8,6 +8,7 @@
  *  K4  Vorschau und Großansicht ändern den Markdown nie (kein Speichern, gleicher Text beim späteren Speichern).
  *  K5  Diagramm als SVG/PNG speichern liefert eine Datei (Download).
  *  K6  Nicht auflösbare Bildpfade zeigen einen Hinweis mit dem Pfad; Pfade aus dem Workspace heraus werden abgelehnt.
+ *  #572 Der Editor schreibt Bildpfade mit Leerzeichen beim Öffnen und Speichern nicht um (@t572).
  *
  * Wie in document-tabs.spec.ts kommen die Dokumente aus einer Mock-API (`page.route` auf `/api/mindmaps`), nicht vom
  * Server: das Dev-System kann keine Dokumente anlegen. Geprüft wird die ausgelieferte Oberfläche. Der Test hat kein
@@ -233,7 +234,7 @@ test.describe("Rich Preview für Mermaid, Bilder und Diagramme @t53", () => {
     await expect(page.getByTestId("mermaid-error")).toHaveCount(0);
   });
 
-  test("K3: Großansicht mit Zoom, Verschieben und Esc, per Tastatur bedienbar und beschriftet (DE/EN) @t53", async ({ page, request }) => {
+  test("K3: Großansicht mit Zoom, Verschieben und Esc, per Tastatur bedienbar und beschriftet (DE/EN) @t53 @t579", async ({ page, request }) => {
     await setup(page, request, "zoom", ["```mermaid", VALID_DIAGRAM, "```"].join("\n"));
     await expect(block(page)).toHaveAttribute("data-mermaid-state", "ready", { timeout: 30_000 });
 
@@ -269,11 +270,13 @@ test.describe("Rich Preview für Mermaid, Bilder und Diagramme @t53", () => {
     await expect(page.getByTestId("mermaid-diagram")).toBeFocused();
     await expect(page.getByTestId("node-editor")).toBeVisible();
 
-    // Zweisprachig: dieselbe Ansicht auf Englisch.
-    await page.evaluate(() => window.localStorage.setItem("bloommd-locale", "en"));
-    await page.reload();
-    await expect(page.locator("#mindmap-canvas")).toBeVisible();
-    await openNodeEditor(page, "Ablauf");
+    // Zweisprachig: dieselbe Ansicht auf Englisch. Die App startet immer auf Deutsch (Sprache aus `?lang=`, nicht aus
+    // localStorage), und `prepare()` setzt `bloommd-locale=de` bei jeder Navigation neu. Ein Reload mit gesetztem
+    // localStorage liefert deshalb nie Englisch; umgestellt wird wie im Betrieb über das Hilfe-Menü (#579).
+    await page.getByTestId("toolbar-help-menu").click();
+    await page.getByTestId("toolbar-locale").click();
+    await expect.poll(() => page.evaluate(() => window.localStorage.getItem("bloommd-locale"))).toBe("en");
+    if (!(await page.getByTestId("node-editor").isVisible())) await openNodeEditor(page, "Ablauf");
     await expect(block(page)).toHaveAttribute("data-mermaid-state", "ready", { timeout: 30_000 });
     await page.getByTestId("mermaid-enlarge").click();
     const english = page.getByRole("dialog", { name: "Diagram viewer" });
@@ -343,5 +346,29 @@ test.describe("Rich Preview für Mermaid, Bilder und Diagramme @t53", () => {
     await expect(problems.nth(2)).toContainText("Pfad nicht erlaubt: ../../geheim.png");
     // Statt eines kaputten Bildsymbols steht ein Hinweis; die Galerie selbst enthält kein Bild.
     await expect(gallery.locator("img")).toHaveCount(0);
+  });
+
+  test("@t572 Öffnen und Speichern ohne Änderung lässt Bildpfade mit Leerzeichen unverändert, der Hinweis bleibt @t572", async ({ page, request }) => {
+    const lines = ["![Fehlt](bilder/Strand am Meer.png)", "![Spitze](<bilder/Strand am Meer.png>)", "![Prozent](bilder/Strand%20am%20Meer.png)"];
+    const { api, filename } = await setup(page, request, "spaced-path", lines.join("\n\n"));
+
+    // Der Hinweis nennt den Pfad wie geschrieben.
+    await expect(page.getByTestId("node-image-gallery")).toBeVisible();
+    await expect(page.getByTestId("node-image-problem").first()).toContainText("Bild nicht gefunden: bilder/Strand am Meer.png");
+
+    // Geöffnet, nichts getippt, gespeichert: jede Zeile steht byte für byte da, nichts ist escapt.
+    await page.evaluate(() => {
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "s", code: "KeyS", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    await expect.poll(() => api.puts.length).toBeGreaterThan(0);
+    for (const put of api.puts) {
+      expect(put.filename).toBe(filename);
+      expect(put.markdown).toContain(lines.join("\n\n"));
+      expect(put.markdown).not.toContain("\\[");
+      expect(put.markdown).not.toContain("\\(");
+    }
+
+    // Danach zeigt die Vorschau weiterhin den Hinweis mit dem Pfad.
+    await expect(page.getByTestId("node-image-problem").first()).toContainText("Bild nicht gefunden: bilder/Strand am Meer.png");
   });
 });

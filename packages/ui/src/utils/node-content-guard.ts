@@ -1,4 +1,4 @@
-import { restoreWikiLinks } from "./wiki-links-escape";
+import { restoreEditorEscapes } from "./image-path-escape";
 
 /**
  * Protects stored node content from the rich-text editor (#394).
@@ -37,7 +37,7 @@ export function pendingEditorContent(input: {
   userEdited: boolean;
 }): string | null {
   if (!input.userEdited || input.editorMarkdown === undefined) return null;
-  const content = restoreWikiLinks(input.editorMarkdown);
+  const content = restoreEditorEscapes(input.editorMarkdown);
   if (content.trim() === "") return null;
   if (content.trim() === input.stored.trim()) return null;
   return content;

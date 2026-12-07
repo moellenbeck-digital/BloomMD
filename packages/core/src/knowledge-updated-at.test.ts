@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyKnowledgeNodesForTransport as applyKnowledgeNodes, KnowledgeInputError, knowledgeNodeDetail, localIsoDay, newKnowledgeMap, outlineMarkdown, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, type KnowledgeNodeInput } from "./knowledge";
+import { applyKnowledgeNodesForTransport as applyKnowledgeNodes, KnowledgeInputError, knowledgeNodeDetail, localIsoDay, newKnowledgeMap, outlineMarkdown, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, restampApprovedProposal, type KnowledgeNodeInput } from "./knowledge";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
-import { flattenHeadings, parseHeadingTree, updateHeadingMetadata } from "./obsidian-markdown";
+import { flattenHeadings, parseHeadingTree, renameHeading, updateHeadingMetadata } from "./obsidian-markdown";
 import { parseFile, serializeToMarkdown, serializeForTransport } from "./parser";
 import { isUpdatedAtOnlyMetadata } from "./types";
 import { buildWorkspaceMindMap } from "./workspace-document";
@@ -114,7 +114,7 @@ describe("updatedAt in the Markdown file", () => {
     expect(saved).not.toContain("bloommd:id=");
     expect(Object.values(webStamps(saved)).sort()).toEqual(Object.values(webStamps(written)).sort());
     expect(obsidianStamps(saved)).toEqual(webStamps(saved));
-    expect(updateHeadingMetadata(written, "aufg01", { kind: "topic", updatedAt: OLD, citation: "weg" })).toContain(meta(`{"kind":"topic","updatedAt":"${OLD}"}`));
+    expect(updateHeadingMetadata(written, "aufg01", { kind: "topic", updatedAt: OLD, assignee: "weg" })).toContain(meta(`{"kind":"topic","updatedAt":"${OLD}"}`));
   });
 
   test("a new map has a stamped root", () => {
@@ -243,5 +243,82 @@ describe("titles with a Unicode line separator", () => {
       expect(call).toThrow(KnowledgeInputError);
       expect(call).toThrow("A title must be a single line.");
     }
+  });
+});
+
+describe("follow-up findings of #518 (#528)", () => {
+  const TITLE = "Notiz über bloommd:meta= im Text";
+  const plain = ["# Plan <!-- bloommd:id=root01 -->", "", `## ${TITLE} <!-- bloommd:id=titel01 -->`, ""].join("\n");
+
+  test("a title that contains bloommd:meta= is stamped, and the title stays", () => {
+    const written = applyKnowledgeNodes(plain, [{ id: "titel01", content: "Neu." }], DAY).markdown;
+    expect(webStamps(written)).toEqual({ titel01: DAY });
+    expect(obsidianStamps(written)).toEqual({ titel01: DAY });
+    expect(parseFile("plan.md", written).nodes.get("titel01")!.title).toBe(TITLE);
+    expect(flattenHeadings(parseHeadingTree(written)).find((node) => node.id === "titel01")!.title).toBe(TITLE);
+    expect(written).toContain(`## ${TITLE} <!-- bloommd:id=titel01 --> ${meta(`{"kind":"topic","updatedAt":"${DAY}"}`)}`);
+  });
+
+  const raw = `{"kind":"topic","note":"Notiz","citation":"a --> b","updatedAt":"${OLD}"}`;
+  const withArrow = ["# Plan <!-- bloommd:id=root01 -->", "", `## Alt <!-- bloommd:id=pfeil01 --> ${meta(raw)}`, ""].join("\n");
+
+  test("renaming keeps a metadata value that contains a raw -->", () => {
+    expect(renameHeading(withArrow, "pfeil01", "Neu")).toContain(`## Neu <!-- bloommd:id=pfeil01 --> ${meta(raw)}`);
+    const viaTool = applyKnowledgeNodes(withArrow, [{ id: "pfeil01", title: "Neu" }], DAY).markdown;
+    expect(obsidianStamps(viaTool)).toEqual({ pfeil01: DAY });
+    expect(flattenHeadings(parseHeadingTree(viaTool)).find((node) => node.id === "pfeil01")!.metadata).toMatchObject({ note: "Notiz", citation: "a --> b", updatedAt: DAY });
+  });
+
+  test("a changed citation on a simple topic is stored and still there after reloading", () => {
+    const written = applyKnowledgeNodes(plain, [{ id: "titel01", citation: "Protokoll 4.12." }], DAY).markdown;
+    expect(flattenHeadings(parseHeadingTree(written)).find((node) => node.id === "titel01")!.metadata).toEqual({ kind: "topic", citation: "Protokoll 4.12.", updatedAt: DAY });
+    expect(parseFile("plan.md", written).nodes.get("titel01")!.metadata).toMatchObject({ citation: "Protokoll 4.12." });
+    expect(applyKnowledgeNodes(written, [{ id: "titel01", citation: "Neu." }], DAY).markdown).toContain('"citation":"Neu."');
+  });
+
+  describe("an approved proposal", () => {
+    const APPROVED = "2026-12-04";
+    const PROPOSED = "2026-12-01";
+    const stamped = (markdown: string) => webStamps(markdown);
+
+    test("a plain Markdown rename keeps unchanged descendant stamps and stamps the renamed node", () => {
+      const before = `# Plan\n\n## Alt ${meta(`{"kind":"topic","updatedAt":"${OLD}"}`)}\n\nEindeutiger Inhalt.\n\n### Kind ${meta(`{"kind":"topic","updatedAt":"${OLD}"}`)}\n\nUnverändert.\n`;
+      const proposed = before.replace("## Alt", "## Neu");
+      const approved = restampApprovedProposal(before, proposed, APPROVED);
+      const nodes = flattenHeadings(parseHeadingTree(approved));
+      expect(nodes.find((node) => node.title === "Neu")!.metadata?.updatedAt).toBe(APPROVED);
+      expect(nodes.find((node) => node.title === "Kind")!.metadata?.updatedAt).toBe(OLD);
+      expect(approved).not.toContain("bloommd:id=");
+      expect(approved).toBe(proposed.replace(`"updatedAt":"${OLD}"`, `"updatedAt":"${APPROVED}"`));
+    });
+
+    test("from the app (no stamp) shows the day of the approval on the changed nodes only", () => {
+      // What a person's change in the app looks like: new text, no stamp brought along.
+      const proposed = updateHeadingMetadata(base.replace("Erste Zeile.", "Geändert in der App."), "aufg01", undefined);
+      const approved = restampApprovedProposal(base, proposed, APPROVED);
+      expect(stamped(approved)).toEqual({ task01: OLD, ziel01: OLD, aufg01: APPROVED });
+      expect(approved).toContain("Geändert in der App.");
+      expect(restampApprovedProposal(base, base, APPROVED)).toBe(base);
+    });
+
+    test("a new node from the app gets the day of the approval, its parent does not", () => {
+      const proposed = base.replace("## Ziel", "### Neu <!-- bloommd:id=neu001 -->\n\n## Ziel");
+      expect(stamped(restampApprovedProposal(base, proposed, APPROVED))).toEqual({ task01: OLD, ziel01: OLD, neu001: APPROVED });
+    });
+
+    test("from an agent (already stamped) keeps the day of the proposal", () => {
+      const proposed = applyKnowledgeNodes(base, [{ id: "aufg01", content: "Vorschlag." }, { id: "ziel01", status: "open" }], PROPOSED).markdown;
+      expect(stamped(proposed)).toEqual({ task01: OLD, ziel01: PROPOSED, aufg01: PROPOSED });
+      const approved = restampApprovedProposal(base, proposed, APPROVED);
+      expect(approved).toBe(proposed);
+      expect(stamped(approved)).toEqual({ task01: OLD, ziel01: PROPOSED, aufg01: PROPOSED });
+    });
+
+    test("a new map from an app proposal is stamped throughout; an unreadable comment stays", () => {
+      const approved = restampApprovedProposal(null, plain, APPROVED);
+      expect(stamped(approved)).toEqual({ titel01: APPROVED, root01: APPROVED });
+      const broken = `## Kaputt <!-- bloommd:id=k1 --> ${meta('{"kind":"task",}')}`;
+      expect(restampApprovedProposal(null, broken, APPROVED)).toBe(broken);
+    });
   });
 });

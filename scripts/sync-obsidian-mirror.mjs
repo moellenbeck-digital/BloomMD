@@ -31,6 +31,9 @@ const generatedOpmlPath = "src/opml.ts";
 // It has no imports, so the snapshot is a verbatim copy.
 const assetPathSource = join(root, "packages", "core", "src", "asset-path.ts");
 const generatedAssetPathPath = "src/asset-path.ts";
+// The approval stamp of agent proposals (`updatedAt`) is shared Core code that agent-ledger imports.
+const knowledgeStampSource = join(root, "packages", "core", "src", "knowledge-stamp.ts");
+const generatedKnowledgeStampPath = "src/knowledge-stamp.ts";
 const mapExportSource = join(root, "packages", "ui", "src", "export", "map-export-core.ts");
 const generatedMapExportPath = "src/map-export.ts";
 const workspaceNodeSource = join(root, "packages", "ui", "src", "workspace");
@@ -63,6 +66,7 @@ const excludedCanonicalPaths = new Set([
   generatedNoteTemplatesPath,
   generatedOpmlPath,
   generatedAssetPathPath,
+  generatedKnowledgeStampPath,
   generatedMapExportPath,
   ...inkModules.map((file) => `src/${file}`),
   ...workspaceNodeModules.map((file) => `src/${file}`),
@@ -126,6 +130,7 @@ async function canonicalManifest() {
   entries.push({ path: "packages/core/src/agent-ledger.ts", bytes: await readBytes(agentLedgerSource) });
   entries.push({ path: "packages/core/src/opml.ts", bytes: await readBytes(opmlSource) });
   entries.push({ path: "packages/core/src/asset-path.ts", bytes: await readBytes(assetPathSource) });
+  entries.push({ path: "packages/core/src/knowledge-stamp.ts", bytes: await readBytes(knowledgeStampSource) });
   entries.push({ path: "packages/ui/src/export/map-export-core.ts", bytes: await readBytes(mapExportSource) });
   for (const file of workspaceNodeModules) {
     entries.push({ path: `packages/ui/src/workspace/${file}`, bytes: await readBytes(join(workspaceNodeSource, file)) });
@@ -141,12 +146,17 @@ async function canonicalManifest() {
 }
 
 async function buildSharedRuntime() {
-  const result = await Bun.build({
-    entrypoints: [sharedRuntimeEntry],
-    target: "browser",
+  // Use the plugin's bundler for both stages so its final pass can tree-shake the runtime too.
+  const { build } = await import(Bun.resolveSync("esbuild", pluginSource));
+  const result = await build({
+    entryPoints: [sharedRuntimeEntry],
+    outfile: "shared-dependencies-runtime.js",
+    bundle: true,
+    platform: "browser",
+    target: "es2018",
     format: "esm",
-    minify: true,
-    sourcemap: "none",
+    minify: false,
+    sourcemap: false,
     write: false,
     // Obsidian's final esbuild pass owns the shared Yjs dependency. Leaving it external
     // here prevents a second Yjs constructor inside the final `main.js`.
@@ -161,13 +171,9 @@ async function buildSharedRuntime() {
       },
     }],
   });
-  if (!result.success) {
-    const messages = result.logs.map((log) => log.message).join("\n");
-    throw new Error(`Could not build standalone Obsidian shared runtime:\n${messages}`);
-  }
-  const output = result.outputs.find((entry) => entry.path.endsWith(".js"));
+  const output = result.outputFiles.find((entry) => entry.path.endsWith(".js"));
   if (!output) throw new Error("Standalone Obsidian shared runtime emitted no JavaScript output.");
-  return Buffer.from(await output.arrayBuffer());
+  return Buffer.from(output.contents);
 }
 
 function sharedRuntimeTypes() {
@@ -245,6 +251,16 @@ async function expectedFiles() {
     ` * Source SHA-256: ${assetPathSha256}`,
     " */",
     assetPath,
+  ].join("\n");
+  const knowledgeStamp = await readFile(knowledgeStampSource, "utf8");
+  const knowledgeStampSha256 = await sha256(Buffer.from(knowledgeStamp));
+  const generatedKnowledgeStamp = [
+    "/**",
+    " * GENERATED FILE — DO NOT EDIT.",
+    " * Snapshot of packages/core/src/knowledge-stamp.ts by the BloomMD mirror sync.",
+    ` * Source SHA-256: ${knowledgeStampSha256}`,
+    " */",
+    knowledgeStamp.replace('from "./obsidian-markdown";', 'from "./markdown-document";').replace('from "./types";', 'from "./core-types";'),
   ].join("\n");
   const mapExport = await readFile(mapExportSource, "utf8");
   const mapExportSha256 = await sha256(Buffer.from(mapExport));
@@ -327,6 +343,7 @@ async function expectedFiles() {
     "packages/core/src/agent-ledger.ts",
     "packages/core/src/opml.ts",
     "packages/core/src/asset-path.ts",
+    "packages/core/src/knowledge-stamp.ts",
     "packages/ui/src/export/map-export-core.ts",
     "plugins/obsidian/src/shared-dependencies.ts",
     "scripts/obsidian-mirror-shared-runtime.ts",
@@ -343,6 +360,7 @@ async function expectedFiles() {
     [generatedAgentLedgerPath, Buffer.from(generatedAgentLedger)],
     [generatedOpmlPath, Buffer.from(generatedOpml)],
     [generatedAssetPathPath, Buffer.from(generatedAssetPath)],
+    [generatedKnowledgeStampPath, Buffer.from(generatedKnowledgeStamp)],
     [generatedMapExportPath, Buffer.from(generatedMapExport)],
     [generatedSharedDependenciesPath, Buffer.from(generatedSharedDependencies)],
     [generatedSharedRuntimePath, sharedRuntime],
@@ -415,6 +433,12 @@ async function expectedFiles() {
       sourceSha256: assetPathSha256,
       generatedPath: generatedAssetPathPath,
       generatedSha256: await sha256(Buffer.from(generatedAssetPath)),
+    },
+    knowledgeStamp: {
+      sourcePath: "packages/core/src/knowledge-stamp.ts",
+      sourceSha256: knowledgeStampSha256,
+      generatedPath: generatedKnowledgeStampPath,
+      generatedSha256: await sha256(Buffer.from(generatedKnowledgeStamp)),
     },
     mapExport: {
       sourcePath: "packages/ui/src/export/map-export-core.ts",

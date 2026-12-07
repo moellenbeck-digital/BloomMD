@@ -77,9 +77,9 @@ const copy = {
     topLevel: "(oberste Ebene)",
     rights: "Rechte je Agent-Token",
     noTokens: "Keine Agent-Tokens. Lege unter Konto → Zugriffstokens ein Token mit Agent-Namen an.",
-    notSet: "Noch nichts gesetzt: nur Vorschläge.",
+    notSet: "Noch nichts gesetzt: kein Zugriff. Rechte setzt du hier.",
     defaultRight: "Standardrecht",
-    areaRights: "Rechte je Bereich (Unterbereiche wie Learnings/dev-team sind möglich; der längste passende Bereich gilt)",
+    areaRights: "Rechte je Bereich (Unterbereiche wie Learnings/dev-team sind möglich; der längste passende Bereich gilt). „Kein Zugriff“ blendet die Karten eines Bereichs für diesen Agenten ganz aus: weder lesen noch finden noch vorschlagen.",
     areaPlaceholder: "Bereich, z. B. Learnings/dev-team",
     addArea: "Bereich hinzufügen",
     removeArea: "Bereich entfernen",
@@ -96,7 +96,7 @@ const copy = {
     duplicate: "Ein Bereich ist doppelt eingetragen: ",
     tooLong: "Ein Bereichsname ist zu lang.",
     loading: "Lädt…",
-    events: { written: "geschrieben", proposed: "vorgeschlagen", approved: "freigegeben", rejected: "abgelehnt", undone: "zurückgenommen", renamed: "umbenannt", deleted: "gelöscht" } as Record<string, string>,
+    events: { written: "geschrieben", proposed: "vorgeschlagen", approved: "freigegeben", rejected: "abgelehnt", undone: "zurückgenommen", renamed: "umbenannt", deleted: "gelöscht", gate_start: "Start der Arbeit", gate_denied: "Start der Arbeit abgelehnt", gate_finish: "Abschluss der Arbeit" } as Record<string, string>,
   },
   en: {
     title: "Agent access",
@@ -114,9 +114,9 @@ const copy = {
     topLevel: "(top level)",
     rights: "Rights per agent token",
     noTokens: "No agent tokens. Create a token with an agent name under Account → Access tokens.",
-    notSet: "Nothing set yet: proposals only.",
+    notSet: "Nothing set yet: no access. Set the rights here.",
     defaultRight: "Default right",
-    areaRights: "Rights per area (sub-areas such as Learnings/dev-team work; the longest matching area wins)",
+    areaRights: "Rights per area (sub-areas such as Learnings/dev-team work; the longest matching area wins). “No access” hides the maps of an area from this agent completely: no reading, finding or proposing.",
     areaPlaceholder: "Area, e.g. Learnings/dev-team",
     addArea: "Add area",
     removeArea: "Remove area",
@@ -133,7 +133,7 @@ const copy = {
     duplicate: "An area is listed twice: ",
     tooLong: "An area name is too long.",
     loading: "Loading…",
-    events: { written: "written", proposed: "proposed", approved: "approved", rejected: "rejected", undone: "undone", renamed: "renamed", deleted: "deleted" } as Record<string, string>,
+    events: { written: "written", proposed: "proposed", approved: "approved", rejected: "rejected", undone: "undone", renamed: "renamed", deleted: "deleted", gate_start: "work started", gate_denied: "work start refused", gate_finish: "work finished" } as Record<string, string>,
   },
 } as const;
 
@@ -255,7 +255,7 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
   };
 
   const setDraft = (tokenId: string, update: (draft: RightsDraft) => RightsDraft) =>
-    setDrafts((current) => ({ ...current, [tokenId]: update(current[tokenId] ?? { access: "propose", rows: [] }) }));
+    setDrafts((current) => ({ ...current, [tokenId]: update(current[tokenId] ?? { access: "kein", rows: [] }) }));
   const when = (iso: string) => new Date(iso).toLocaleString(locale === "de" ? "de-DE" : "en-GB", { dateStyle: "short", timeStyle: "short" });
   const area = (value: string) => value || text.topLevel;
   const selectClass = "rounded border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 py-1 text-xs";

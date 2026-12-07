@@ -118,5 +118,51 @@ services:
       retries: 5
       start_period: 30s
 
+  # Embedding service for the semantic search (#692, W12-4). Opt-in profile `embedding`, NOT part of the default start:
+  #
+  #   docker compose -f deploy/local/docker-compose.yml --profile embedding up -d embedding
+  #   BLOOMMD_EMBEDDING_URL=http://127.0.0.1:7997 bun run pilot:embedding-probe
+  #
+  # Infinity (CPU) serves the int8/ONNX variant of BGE-M3 behind the OpenAI-compatible `POST /v1/embeddings`. The model
+  # directory is prepared once, see deploy/local/README.md ("Embedding service"); the container never downloads it, so
+  # `docker compose up` does not pull the 20 GB snapshot of the repository. Flags and why:
+  #   --onnx-disable-optimize  the graph optimisation at start-up peaked near 3 GB RSS in the measurement of #692
+  #   --no-model-warmup        no warm-up batch at start-up (it added to the peak)
+  #   --batch-size 8           internal batch of the server; a request may carry more texts (the adapter sends up to 16)
+  #   --pooling-method cls     BGE-M3 uses the CLS vector; the ONNX export has no pooling config
+  # NOT started locally by the author of #692 (no Docker in the work pod); the same flags were run as a plain process.
+  embedding:
+    profiles: ["embedding"]
+    image: michaelf34/infinity:0.0.80-cpu@sha256:b9cb35a93a793a2808d5c1bd78ecafacc8c0dafb2e233f961b96e405b8bc4a30
+    restart: unless-stopped
+    command:
+      - v2
+      - --model-id=/models/bge-m3-int8
+      - --served-model-name=BAAI/bge-m3
+      - --engine=optimum
+      - --device=cpu
+      - --pooling-method=cls
+      - --onnx-disable-optimize
+      - --no-model-warmup
+      - --batch-size=8
+      - --url-prefix=/v1
+      - --host=0.0.0.0
+      - --port=7997
+    environment:
+      HF_HUB_OFFLINE: "1"
+    volumes:
+      - "${EMBEDDING_MODEL_DIR:?EMBEDDING_MODEL_DIR is required: directory with the int8 model, see deploy/local/README.md}:/models/bge-m3-int8:ro"
+    # Hard memory ceiling so a runaway service cannot take the machine down. The target of #692 was 1.5 GiB; the
+    # measured idle value of this setup is above that (see the PR), hence 2 GiB here. Override with EMBEDDING_MEMORY_LIMIT.
+    mem_limit: ${EMBEDDING_MEMORY_LIMIT:-2g}
+    ports:
+      - "127.0.0.1:${EMBEDDING_PORT:-7997}:7997"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(\"http://127.0.0.1:7997/health\", timeout=4).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+
 volumes:
   postgres-data:

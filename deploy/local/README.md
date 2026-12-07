@@ -45,6 +45,32 @@ braucht:
 docker compose -f deploy/local/docker-compose.yml --profile full up -d
 ```
 
+## Embedding-Dienst (Profil `embedding`, #692)
+
+Für die semantische Suche (docs/SEMANTISCHE-SUCHE.md §1.4, §6.1 W12-4). Nicht im Standardstart: nur mit `--profile embedding`.
+Infinity (CPU) liefert BGE-M3 als int8/ONNX hinter dem OpenAI-kompatiblen `POST /v1/embeddings`. Das Modell wird **einmal**
+in ein Verzeichnis gelegt und read-only eingehängt; der Container lädt nichts nach (das Repository `Xenova/bge-m3` hat
+alle Varianten, rund 20 GB, gebraucht wird nur die int8-Datei mit 570 MB):
+
+```bash
+M=$HOME/.cache/bloommd/bge-m3-int8; mkdir -p "$M/onnx"
+B=https://huggingface.co/Xenova/bge-m3/resolve/4de13258303883538bd53b696b452bf8099f0858
+for f in config.json tokenizer.json tokenizer_config.json special_tokens_map.json; do curl -fsSL -o "$M/$f" "$B/$f"; done
+curl -fsSL -o "$M/onnx/model_quantized.onnx" "$B/onnx/model_quantized.onnx"
+echo "0826f8c1ab9edf1801db86c61919d4d108e8bfc0b809ec823ad366882ff0b77d  $M/onnx/model_quantized.onnx" | sha256sum -c -
+export EMBEDDING_MODEL_DIR="$M"
+docker compose -f deploy/local/docker-compose.yml --profile embedding up -d embedding
+BLOOMMD_EMBEDDING_URL=http://127.0.0.1:7997 bun run pilot:embedding-probe
+```
+
+Erwartet: `Modell-ID: bge-m3-int8:1024`, `Dimension: 1024`, `Anzahl: 2`, Exit 0. Ohne `BLOOMMD_EMBEDDING_URL` meldet der
+Befehl „Embedding-Dienst nicht konfiguriert“. Variablen der App: `BLOOMMD_EMBEDDING_URL`, `_MODEL_ID`, `_DIMENSION`
+(nur 1024), `_TIMEOUT_MS`, `_BATCH_SIZE`, `_REQUEST_MODEL` (siehe `packages/core/src/embedding.ts`).
+
+Speicher: Der Dienst braucht im Leerlauf rund 1,6 GiB (Messung und Ursache im PR #711). Das Compose-Limit ist deshalb 2 GiB
+(`EMBEDDING_MEMORY_LIMIT`). Der Port ist an Loopback gebunden (`EMBEDDING_PORT`, Standard 7997). Das Profil ist beim Schreiben von #692
+nicht gestartet worden (kein Docker im Arbeits-Pod); dieselben Infinity-Optionen liefen als Prozess.
+
 ## Ports
 
 Der Host-Port für Postgres ist **55432**, nicht 5432. Auf den meisten Entwicklungsrechnern läuft

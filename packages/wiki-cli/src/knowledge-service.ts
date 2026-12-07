@@ -38,6 +38,7 @@ import {
   type KnowledgeFrontmatterInput,
   type KnowledgeNodeInput,
 } from "@bloommd/core/knowledge";
+import type { AgentLoopLook } from "@bloommd/core/agent-loop";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
 import { KNOWLEDGE_TEMPLATES, knowledgeTemplate, templateFrontmatter } from "@bloommd/core/knowledge-templates";
 import { buildWorkspaceIndex } from "@bloommd/core/workspace-index";
@@ -46,7 +47,7 @@ import { nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
-import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry } from "./vault-agents";
+import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
 import { CloudAgentError, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
 import { agentKey, findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateFinishInput, parseGateStartInput, type GateFinishResult, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
@@ -394,7 +395,7 @@ export function assertReviewByEvidence(markdown: string, frontmatter: KnowledgeF
 /** What a vault with one key per agent hands the service (ticket #597); without it the single `agent.json` decides, as before. */
 export interface KnowledgeServiceOptions {
   /** Who is calling and what that caller may do. Called on every operation, so a change by the owner takes effect at once. */
-  identity?: () => Promise<{ agent: string; rights: VaultAccessConfig }>;
+  identity?: () => Promise<{ agent: string; rights: VaultAccessConfig; kind?: VaultIdentityKind }>;
   /** Logs a decision the store cannot see itself: a proposal, a write refused by the right, or a gate start refused for an area. */
   audit?: (area: string, action: Extract<AccessAction, "read" | "write" | "propose">, decision: AccessDecision) => Promise<void>;
   /**
@@ -522,6 +523,36 @@ export class KnowledgeService {
     const actor = identity?.agent ?? this.agent;
     if (!identity && !this.cloud) return unrestrictedReadBoundary(actor, now);
     return readBoundaryFromRights(actor, identity?.rights ?? (await this.rights()), (path) => this.areaOf(path), now);
+  }
+
+  /**
+   * One look for the loop guard (#683): who asks, whether their key or token still counts, and the read boundary as of `now`.
+   * Like `readBoundary`, nothing of it is kept. A key the vault does not know (replaced, revoked) and a cloud token the server
+   * does not answer for are not valid; the cloud call that fails makes the guard fail closed.
+   */
+  async loopLook(now: Date = new Date()): Promise<AgentLoopLook> {
+    if (this.options.identity) {
+      const identity = await this.options.identity();
+      return { actor: identity.agent, valid: identity.kind !== "unbekannter-schluessel", boundary: readBoundaryFromRights(identity.agent, identity.rights, (path) => this.areaOf(path), now) };
+    }
+    const cloud = this.cloud;
+    if (!cloud) return { actor: this.agent, valid: true, boundary: unrestrictedReadBoundary(this.agent, now) };
+    const self = await cloud.agent.selfRights();
+    const actor = self.agent ?? this.agent;
+    if (!self.unrestricted && !self.rights) return { actor, valid: false, boundary: readBoundaryFromRights(actor, { access: "kein", areas: {} }, (path) => this.areaOf(path), now) };
+    const rights = self.unrestricted || !self.rights ? { access: "write" as const, areas: {} } : self.rights;
+    return { actor, valid: true, boundary: readBoundaryFromRights(actor, rights, (path) => this.areaOf(path), now) };
+  }
+
+  /** A refused loop step (#683) goes to the access log like any other refused read: per area of the loop's paths, never a title or content. */
+  async logLoopRefusal(paths: string[]): Promise<void> {
+    const areas = [...new Set(paths.map((path) => this.areaOf(path)))];
+    for (const area of areas.length ? areas : [""]) await this.options.audit?.(area, "read", "denied");
+  }
+
+  /** The paths the caller may read under `boundary` (for the loop guard: what a loop could read at its start). */
+  async readablePaths(boundary: ReadBoundary): Promise<string[]> {
+    return (await this.store.list()).filter((map) => map.available !== false && boundary.canRead(map.path)).map((map) => map.path);
   }
 
   async getMap(path: string) {

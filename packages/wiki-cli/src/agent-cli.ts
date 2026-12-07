@@ -21,9 +21,12 @@ import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsF
 import { runMcpServer } from "./mcp";
 
 export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
-  agent mcp --vault <ordner> [--cloud <url> --workspace <id>] [--name <agent>]
+  agent mcp --vault <ordner> [--cloud <url> --workspace <id>] [--name <agent>] [--schleife-max <n>]
         MCP-Server für OpenClaw/Claude. Cloud-Token aus BLOOMMD_TOKEN. Im Vault erkennt der Server den
         Agenten an seinem Schlüssel aus BLOOMMD_AGENT_KEY (nie als Argument), nicht an --name.
+        Die lesenden und suchenden Werkzeuge haben einen optionalen Parameter \`loop\` (Schleifen-ID): Aufrufe mit
+        derselben ID sind die Schritte einer Agent-Schleife (höchstens n Schritte, Standard 5; Widerruf, Ablauf
+        und Identitätswechsel beenden sie endgültig, siehe docs/SUCHE-UND-RAG-PILOT.md).
   agent gate start <ziel> --task <id> --area <bereich> [--limit <n>]
         Preflight vor der Arbeit an einer Aufgabe (MCP: bloommd_gate_start). Prüft das Recht des Agenten im
         Bereich (längster passender Bereich), liefert als JSON das bestätigte, nicht abgelaufene Wissen des
@@ -144,7 +147,7 @@ function flags(args: string[], name: string): string[] {
 }
 
 function positional(args: string[]): string[] {
-  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis", "--status"]);
+  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--schleife-max", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis", "--status"]);
   return args.filter((value, index) => !value.startsWith("--") && !valued.has(args[index - 1] ?? ""));
 }
 
@@ -282,8 +285,11 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       if (!targets.vault && !targets.cloud) throw new AgentUsageError("agent mcp braucht --vault <ordner> und/oder --cloud <url>.");
       const recordVault = vault ? resolve(vault) : undefined;
       const key = process.env[AGENT_KEY_ENV];
+      const maxText = flagValue(rest, "--schleife-max");
+      const loopMaxSteps = maxText === undefined ? undefined : Number(maxText);
+      if (loopMaxSteps !== undefined && !(Number.isInteger(loopMaxSteps) && loopMaxSteps >= 1 && loopMaxSteps <= 1000)) throw new AgentUsageError("--schleife-max erwartet eine ganze Zahl von 1 bis 1000.");
       await runMcpServer(
-        knowledgeServerOptions(targets, version, recordVault ? (call) => zeichneAuf({ vaultRoot: recordVault, key, kanal: "mcp", werkzeug: call.tool, suche: call.query, fehler: call.failed, text: call.text }) : undefined),
+        knowledgeServerOptions(targets, version, recordVault ? (call) => zeichneAuf({ vaultRoot: recordVault, key, kanal: "mcp", werkzeug: call.tool, suche: call.query, fehler: call.failed, text: call.text }) : undefined, { loopMaxSteps }),
       );
       return 0;
     }

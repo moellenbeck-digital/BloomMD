@@ -160,6 +160,10 @@
       "import": "./src/chunking.ts",
       "types": "./src/chunking.ts"
     },
+    "./agent-loop": {
+      "import": "./src/agent-loop.ts",
+      "types": "./src/agent-loop.ts"
+    },
     "./read-boundary": {
       "import": "./src/read-boundary.ts",
       "types": "./src/read-boundary.ts"

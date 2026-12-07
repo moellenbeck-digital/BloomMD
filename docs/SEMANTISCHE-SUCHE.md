@@ -688,7 +688,8 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
   Prozessspeicher (`anon`) im Leerlauf 860 MiB (arm64) bzw. 959 MiB (amd64). Nach Texten mit je 1024 Token höchstens
   1031 MiB (arm64, 16 Texte) bzw. 1131 MiB (amd64, 4 Texte). Kein OOM bei 2 GiB (arm64 nativ und amd64), auch nicht bei
   1,5 und 1,25 GiB (arm64). `memory.peak` beim Laden liegt bei rund 1,1–1,8 GiB und schwankt; das ist vor allem der
-  Page-Cache der Modelldatei, den der Kernel bei Bedarf freigibt. Bedarf im Betrieb ≈ `anon` + wenige 10 MiB. amd64
+  Page-Cache der Modelldatei, den der Kernel bei Bedarf freigibt. Bedarf im Betrieb ≈ `anon` + wenige 10 MiB; an der
+  Zeichengrenze (16 × 16 000 Zeichen) `anon` bis 1205 MiB (arm64), auf amd64 geschätzt rund 1,3 GiB. amd64
   lief unter Emulation (Zeiten nicht aussagekräftig); nativ auf 2 CPUs: 16 Kurztexte in 5,0–5,3 s, ein Text mit
   1024 Token in etwa 6,2 s.
 - **Betrieb:** Fehlerantworten schließen die Verbindung, das Log enthält nie Text, höchstens 4 Anfragen warten auf das

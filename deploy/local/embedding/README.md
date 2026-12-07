@@ -70,7 +70,8 @@ Im Cluster zusätzlich: NetworkPolicy ohne Egress für diesen Dienst. Der Dienst
 - Frist `EMBEDDING_SOCKET_TIMEOUT` (30 s): Die ganze Anfrage (Anfragezeile, Header und Body) muss in dieser Zeit
   ankommen, sonst wird die Verbindung ohne Antwort geschlossen; das beendet auch Verbindungen im Leerlauf. Ein
   langsamer Client belegt so höchstens eine Verbindung für 30 s, nie das Modell. Bis zu 32 Bodys zu je 2 MiB
-  liegen dabei gleichzeitig im Speicher (64 MiB).
+  liegen dabei gleichzeitig im Speicher (64 MiB). Viele langsame Clients zusammen können alle 32 Verbindungen
+  belegen; dagegen schützt nur das Netz: im Cluster eine NetworkPolicy, die Ingress nur von der App erlaubt.
 - Schließt der Client die Verbindung, hört der Dienst nach dem laufenden Text auf und gibt das Modell frei.
 - Ladefehler beendet den Prozess (Exit 1), damit Kubernetes ihn neu startet.
 
@@ -147,10 +148,12 @@ je 3000 CJK-Zeichen, abgeschnitten auf genau 1024 Token (`tokens` in der Antwort
 2 GiB: 1157–1670 MiB in verschiedenen Läufen am selben Tag). Ist der Cache beim Start kalt, füllt das Lesen das Limit
 bis zum Rand; der Kernel gibt den Cache dann frei, statt den Prozess zu beenden (Zeilen 4, 5 und 8: Spitze = Limit,
 kein OOM). Bedarf im Betrieb ≈ `anon` + wenige 10 MiB (Kernel-Speicher, gemappte Bibliotheken, `/tmp`): höchstens
-rund 1,1 GiB (amd64, Zeile 6: 1131 MiB) im schlimmsten Fall. Texte an der Zeichengrenze ändern das kaum: nach je
-16 Texten mit 16 000 CJK-Zeichen und 16 000 lateinischen Zeichen (je 16 × 1024 Token, 103 s und 104 s) `anon`
-1058 MiB, kein OOM (arm64, 2 GiB, `--read-only`, nach `http-probe.py --busy`). Ohne Zeichengrenze hob ein einzelner
-Text mit 2 MiB `anon` auf rund 1,16 GiB (Review #717).
+rund 1,1 GiB (amd64, Zeile 6: 1131 MiB) bei Texten wie im Worst-Case der Tabelle (3000 Zeichen). Texte an der
+Zeichengrenze brauchen mehr, weil der Tokenizer den abgeschnittenen Rest behält: 16 Texte mit je 16 000 Zeichen
+(16 × 1024 Token), je frischer Container, arm64, 2 GiB: `anon` danach 1189 MiB (lateinisch) bzw. 1205 MiB (CJK),
+kein OOM (Prüfung #717 an `6c434fee`). Bedarf im Betrieb damit höchstens rund 1,2 GiB (arm64). amd64 lag in der
+Tabelle rund 100 MiB über arm64; an der Zeichengrenze also geschätzt rund 1,3 GiB (nicht gemessen), weiter klar unter
+2 GiB. Ohne Zeichengrenze hob ein einzelner Text mit 2 MiB `anon` auf rund 1,16 GiB (Review #717).
 Der Dienst lädt auch mit 1,25 GiB Limit ohne OOM (Zeile 5: Spitze = Limit, der Kernel gibt den Page-Cache frei).
 Unter qemu zählt der Speicher des Emulators mit.
 

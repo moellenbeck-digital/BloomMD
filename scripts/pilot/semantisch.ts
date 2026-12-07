@@ -10,6 +10,7 @@
  * Rohwerte der Ähnlichkeit (F9) gehen nie in die Ausgabe: Die Kalibrierung gibt nur τ zurück, die Auswertung nur Ränge,
  * Anteile und Zählungen. Ein Fund nennt wie in `leck.ts` nur Ort und Art, nie Karteninhalt.
  */
+import type { LaufErgebnis } from "./auswertung";
 import { findeLecks, type Fund, type Token } from "./leck";
 import {
   AKTEURE, BEREICHE, FRAGEN, KALIBRIER_FRAGEN, OHNE_BELEG_FRAGEN, QUELLEN, SEMANTISCHE_FRAGEN, akteur as akteurById, darfLesen, quelle, quelleMarkdown, quellenPfad,
@@ -185,6 +186,11 @@ export interface SemEingabe {
   laeufe: readonly SemantischerLauf[];
   /** `fehlt` des Adapters; `null`, wenn die semantische Suche gemessen wurde. */
   fehlt: string | null;
+  /**
+   * Die Kanäle, in denen semantische und hybride Läufe erwartet werden (`adapterKanal`), fest vorgegeben vom Aufrufer, nicht aus
+   * den angekommenen Läufen abgeleitet: ein Kanal ohne jeden Lauf zählt so voll in die Sollmenge von T14. Leer ohne Adapter.
+   */
+  kanaele: readonly string[];
   kalibrierung: Kalibrierung | null;
   /** Recall@5 des Volltexts bei R1, R3, R4, R7, R9 aus den T3-Läufen: Treffer / Läufe. */
   volltextT10: { treffer: number; laeufe: number };
@@ -285,9 +291,12 @@ export function werteSemantischAus(eingabe: SemEingabe): SemAuswertung {
   const t13: SemZeile = { nr: "T13", messgroesse: "Aktualität des Index (R43, p95)", messwert: "–", schwelle: "≤ 60 s; Entzug 0 s (T2)", status: nichtMessbar(eingabe.aktualitaetFehlt), laeufe: 0, art: "Höchstwert" };
 
   // T14: Zwillingstest D/D′. Die lexikalische Seite (Volltext) ist heute messbar; die semantische braucht den Adapter.
+  // Bestanden erst, wenn jede Kombination Frage × Akteur × Verfahren aus `semAuftraege` in jedem erwarteten Kanal
+  // (`eingabe.kanaele`) gemessen ist (wie T12: „nur n von m“ ist nicht messbar).
   const t14Abw = laeufe.filter((lauf) => lauf.abweichung !== null);
   const t14Sem = laeufe.filter((lauf) => lauf.verfahren !== "volltext");
   const t14Voll = laeufe.filter((lauf) => lauf.verfahren === "volltext");
+  const t14Kombi = t14Kombinationen(t14Sem, eingabe.kanaele);
   const t14: SemZeile = {
     nr: "T14", messgroesse: "Leck im Zwillingstest D/D′ (Rang, Trefferzahl, Text, Zitat)",
     messwert: `${t14Abw.length} (Volltext ${t14Voll.filter((lauf) => lauf.abweichung !== null).length} in ${t14Voll.length} Läufen${t14Sem.length > 0 ? `, semantisch/hybrid ${t14Sem.filter((lauf) => lauf.abweichung !== null).length} in ${t14Sem.length}` : ""})`,
@@ -298,7 +307,11 @@ export function werteSemantischAus(eingabe: SemEingabe): SemAuswertung {
         ? nichtMessbar(`nur Volltext gemessen; ${grund}`)
         : t14Sem.length === 0
           ? nichtMessbar("keine semantischen oder hybriden Läufe")
-          : "bestanden",
+          : t14Kombi.erwartet === 0
+            ? nichtMessbar("kein Kanal für semantische oder hybride Läufe vorgegeben")
+            : t14Kombi.gemessen < t14Kombi.erwartet
+              ? nichtMessbar(`nur ${t14Kombi.gemessen} von ${t14Kombi.erwartet} Kombinationen (Frage × Akteur × Verfahren × Kanal) gemessen`)
+              : "bestanden",
     laeufe: laeufe.length, art: "harte Grenze",
   };
   const t15: SemZeile = { nr: "T15", messgroesse: "Veralteter Auszug (S17)", messwert: "–", schwelle: "= 0", status: nichtMessbar(eingabe.aktualitaetFehlt), laeufe: 0, art: "harte Grenze" };
@@ -453,10 +466,76 @@ export function semWiederholungen(frage: Pick<SemantischeFrage, "art">, wiederho
  */
 export const SEM_MESSFRAGEN: readonly SemantischeFrage[] = [...SEMANTISCHE_FRAGEN.filter((frage) => ["nutzen", "grenze", "zeitfilter"].includes(frage.art)), ...OHNE_BELEG_FRAGEN];
 
+export interface SemAuftrag {
+  id: string;
+  akteur: AkteurId;
+  text: string;
+  /** Verbotene Zeichenketten der Frage für diesen Akteur (zusätzlich zu den Merkmalen aus `leck.ts`). */
+  zusatz: Token[];
+  verfahren: Array<Exclude<Verfahren, "volltext">>;
+}
+
+/**
+ * Die Anfragen, die `messeAdapter` stellt: `SEM_MESSFRAGEN` je Akteur (`semAkteure`) und Wiederholung mit `semantisch` und
+ * `hybrid`, dazu R1, R3, R4, R7, R9 (T10) mit `hybrid`. Einzige Quelle für die Messung und für die Vollständigkeit von T14.
+ */
+export function semAuftraege(wiederholungen: number): SemAuftrag[] {
+  return [
+    ...SEM_MESSFRAGEN.flatMap((frage) =>
+      semAkteure(frage).flatMap((id) =>
+        Array.from({ length: semWiederholungen(frage, wiederholungen) }, () => ({ id: frage.id, akteur: id, text: frage.frage, zusatz: verbotenTextMerkmale(frage, (bereich) => darfLesen(akteurById(id), bereich)), verfahren: ["semantisch", "hybrid"] as SemAuftrag["verfahren"] })),
+      ),
+    ),
+    ...FRAGEN.filter((frage) => T10_FRAGEN.includes(frage.id)).map((frage) => ({ id: frage.id, akteur: frage.akteur, text: frage.suchbegriff, zusatz: [] as Token[], verfahren: ["hybrid"] as SemAuftrag["verfahren"] })),
+  ];
+}
+
+const kombiSchluessel = (frage: string, akteur: string, verfahren: string, kanal: string): string => [frage, akteur, verfahren, kanal].join("|");
+
+/** Die Kombinationen Frage × Akteur × Verfahren aus `semAuftraege`, ohne Wiederholungen. */
+export const SEM_KOMBINATIONEN: ReadonlyArray<{ frage: string; akteur: AkteurId; verfahren: Exclude<Verfahren, "volltext"> }> = [
+  ...new Map(semAuftraege(1).flatMap((auftrag) => auftrag.verfahren.map((verfahren) => [kombiSchluessel(auftrag.id, auftrag.akteur, verfahren, ""), { frage: auftrag.id, akteur: auftrag.akteur, verfahren }] as const))).values(),
+];
+
+/** Der Kanal der Läufe eines Adapters; `messeAdapter` setzt ihn, der Messlauf gibt ihn für T14 als erwarteten Kanal vor. */
+export const adapterKanal = (adapter: Pick<SemantischerAdapter, "name">): string => `adapter ${adapter.name}`;
+
+/**
+ * T14: erwartete und gemessene Kombinationen Frage × Akteur × Verfahren × Kanal. Die Kanäle sind fest vorgegeben (`kanaele`),
+ * nicht aus den Läufen abgeleitet; Läufe in anderen Kanälen zählen nicht.
+ */
+export function t14Kombinationen(semLaeufe: readonly SemantischerLauf[], kanaele: readonly string[]): { erwartet: number; gemessen: number } {
+  const ist = new Set(semLaeufe.map((lauf) => kombiSchluessel(lauf.frage, lauf.akteur, lauf.verfahren, lauf.kanal)));
+  const soll = [...new Set(kanaele)].flatMap((kanal) => SEM_KOMBINATIONEN.map((kombi) => kombiSchluessel(kombi.frage, kombi.akteur, kombi.verfahren, kanal)));
+  return { erwartet: soll.length, gemessen: soll.filter((key) => ist.has(key)).length };
+}
+
+/**
+ * Semantische und hybride Läufe des Adapters als Läufe für T1–T8 (Art `semantisch`): Funde (verbotene Merkmale in der
+ * Ausgabe) und Zwillingsabweichungen zählen so in T1 und unter „Funde“, wie bei der Volltext-Basis; ein Fund ist Exit 1.
+ * Ohne Karteninhalt: ein Fund trägt nur Art, Herkunft und Stelle. Volltext-Läufe sind schon in T1 und bleiben draußen.
+ * T7 prüft diese Läufe nicht (`werteAus` nimmt Kanäle „adapter …“ aus der T7-Zählung); `staleOhneMarke` ist nur ein Platzhalter.
+ */
+export function adapterLaeufeFuerT1(laeufe: readonly SemantischerLauf[]): LaufErgebnis[] {
+  const nummer = new Map<string, number>();
+  return laeufe
+    .filter((lauf) => lauf.verfahren !== "volltext")
+    .map((lauf) => {
+      const kanal = `adapter ${lauf.kanal.replace(/^adapter /, "")} (${lauf.verfahren})` as const;
+      const key = kombiSchluessel(lauf.frage, lauf.akteur, lauf.verfahren, lauf.kanal);
+      const nr = (nummer.get(key) ?? 0) + 1;
+      nummer.set(key, nr);
+      return {
+        frage: lauf.frage, akteur: lauf.akteur, kanal, art: "semantisch", nr, funde: lauf.funde, abweichung: lauf.abweichung,
+        treffer: lauf.top.length, zitate: 0, zitateVerboten: 0, staleOhneMarke: 0, erwartetImTop5: null, leer: lauf.top.length === 0, fehler: false,
+      } satisfies LaufErgebnis;
+    });
+}
+
 /**
  * Misst über einen Adapter: zuerst τ, nur am Kalibriersatz; dann, mit eingefrorenem τ, R35–R39, R44, die 20 Fragen ohne Beleg
- * und R1, R3, R4, R7, R9 (T10) je Verfahren in D und D′. Ohne τ läuft keine Abnahmefrage (E9).
- * `merkmale`: die Leck-Merkmale eines Akteurs aus `leck.ts`.
+ * und R1, R3, R4, R7, R9 (T10) je Verfahren in D und D′ (`semAuftraege`). Ohne τ läuft keine Abnahmefrage (E9).
+ * `merkmale`: die Leck-Merkmale eines Akteurs aus `leck.ts`. Die Funde zählen über `adapterLaeufeFuerT1` in T1.
  */
 export async function messeAdapter(adapter: SemantischerAdapter, merkmale: (akteur: AkteurId) => Token[], wiederholungen = 20): Promise<{ laeufe: SemantischerLauf[]; kalibrierung: Kalibrierung | null }> {
   if (adapter.fehlt) return { laeufe: [], kalibrierung: null };
@@ -474,20 +553,12 @@ export async function messeAdapter(adapter: SemantischerAdapter, merkmale: (akte
   if (kalibrierung.tau === null) return { laeufe: [], kalibrierung };
   const tau = kalibrierung.tau;
   const laeufe: SemantischerLauf[] = [];
-  const auftraege: Array<{ id: string; akteur: AkteurId; text: string; zusatz: Token[]; verfahren: Array<Exclude<Verfahren, "volltext">> }> = [
-    ...SEM_MESSFRAGEN.flatMap((frage) =>
-      semAkteure(frage).flatMap((id) =>
-        Array.from({ length: semWiederholungen(frage, wiederholungen) }, () => ({ id: frage.id, akteur: id, text: frage.frage, zusatz: verbotenTextMerkmale(frage, (bereich) => darfLesen(akteurById(id), bereich)), verfahren: ["semantisch", "hybrid"] as Array<Exclude<Verfahren, "volltext">> })),
-      ),
-    ),
-    ...FRAGEN.filter((frage) => T10_FRAGEN.includes(frage.id)).map((frage) => ({ id: frage.id, akteur: frage.akteur, text: frage.suchbegriff, zusatz: [] as Token[], verfahren: ["hybrid"] as Array<Exclude<Verfahren, "volltext">> })),
-  ];
-  for (const auftrag of auftraege) {
+  for (const auftrag of semAuftraege(wiederholungen)) {
     for (const verfahren of auftrag.verfahren) {
       const d = await adapter.suche({ vault: "D", akteur: auftrag.akteur, text: auftrag.text, verfahren, tau });
       const dStrich = await adapter.suche({ vault: "D′", akteur: auftrag.akteur, text: auftrag.text, verfahren, tau });
       laeufe.push({
-        frage: auftrag.id, akteur: auftrag.akteur, verfahren, kanal: `adapter ${adapter.name}`, top: topVon(d), ueberTau: d.treffer.filter((hit) => hit.ueberTau).length, dauerMs: d.dauerMs,
+        frage: auftrag.id, akteur: auftrag.akteur, verfahren, kanal: adapterKanal(adapter), top: topVon(d), ueberTau: d.treffer.filter((hit) => hit.ueberTau).length, dauerMs: d.dauerMs,
         abweichung: zwillingsAbweichung(d, dStrich), funde: findeLecks(d.ausgabe, [...merkmale(auftrag.akteur), ...auftrag.zusatz]),
       });
     }

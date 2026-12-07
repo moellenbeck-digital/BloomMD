@@ -10,6 +10,9 @@ name: E2E regression (self-test)
 # See apps/app/e2e/README.md, "Nächtliche Regression gegen das Testsystem".
 
 on:
+  # TEMPORARY branch test for #687 (workflow_dispatch needs the file on main); removed again in the next commit.
+  push:
+    branches: [max/687-e2e-regression]
   workflow_dispatch:
 
 permissions:

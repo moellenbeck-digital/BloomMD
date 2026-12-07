@@ -64,7 +64,7 @@ describe("rights", () => {
   });
 
   test("E4 = V2 (#705): without, with a broken or with an old agent.json without a valid value the agent has no access (kein)", () => {
-    const kein = { access: "kein", areas: {} };
+    const kein: VaultAccessConfig = { access: "kein", areas: {} };
     expect(parseAccessConfig(null)).toEqual(kein);
     expect(parseAccessConfig("{oops")).toEqual(kein);
     expect(parseAccessConfig("")).toEqual(kein);

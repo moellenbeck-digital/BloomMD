@@ -11,6 +11,7 @@ import {
   compareTaskDue,
   isKnowledgeRetired,
   isRealDate,
+  knowledgeStaleMark,
   KnowledgeInputError,
   knowledgeDaysBetween,
   knowledgeDecisions,
@@ -42,6 +43,8 @@ import { KNOWLEDGE_TEMPLATES, knowledgeTemplate, templateFrontmatter } from "@bl
 import { buildWorkspaceIndex } from "@bloommd/core/workspace-index";
 import { backlinksFor } from "@bloommd/core/workspace-search";
 import { nodeCitations, type Citation } from "@bloommd/core/citation";
+import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
+import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
 import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry } from "./vault-agents";
 import { CloudAgentError, type CloudChange } from "./cloud-agent";
@@ -76,6 +79,24 @@ export interface SearchOptions extends KnowledgeFilter {
   tags?: string[];
   limit?: number;
   now?: Date;
+  /**
+   * `keyword` (default, the search as it always was), `semantic` or `hybrid` (#695). Anything else is refused. Without a
+   * semantic side (a vault, the workspace switch off, no embedding) `hybrid` answers with the keyword hits and a hint,
+   * `semantic` with an empty list and the same hint.
+   */
+  mode?: unknown;
+}
+
+/** `limit` of `semantic` and `hybrid` when none is given: the nodes that go through the citation path (3.1, step 6). */
+export const HYBRID_DEFAULT_LIMIT = 5;
+/** The most nodes of either list (L, S) and the most `limit` of `semantic` and `hybrid` (3.1, steps 3 and 4). */
+export const HYBRID_LIST_LIMIT = 50;
+
+/** The mode of a search: `undefined` is `keyword`; anything that is not one of the three is refused with the allowed values. */
+export function parseSearchMode(value: unknown): SearchMode {
+  if (value === undefined || value === null) return "keyword";
+  if (typeof value === "string" && (SEARCH_MODES as readonly string[]).includes(value)) return value as SearchMode;
+  throw new KnowledgeInputError(`Invalid mode ${typeof value === "string" ? JSON.stringify(value) : `of type ${typeof value}`}. Allowed: ${SEARCH_MODES.join(", ")}.`);
 }
 
 export interface StaleOptions {
@@ -140,6 +161,10 @@ export interface SearchHit {
    * read; frontmatter and map hits have none.
    */
   citation?: Citation;
+  /** Only in `semantic` and `hybrid`: the place of the hit in the answer (1 = best). */
+  rank?: number;
+  /** Only in `semantic` and `hybrid`: which list(s) found the node. */
+  foundBy?: FoundBy;
 }
 
 /** `ingest` takes the original text up to this many characters (Unicode code points). */
@@ -341,6 +366,19 @@ function inArea(area: string, filter: string): boolean {
 }
 
 /**
+ * The citation of a semantic hit, from the living card: the chunk `(nodeId, chunkNo)` is cut from the text that was just read and
+ * its hash is compared with the one the index stored. Null when the boundary does not allow the map, the chunk is gone or the
+ * hash differs (the index is behind the card): then there is no quote and no hit (3.4, point 1).
+ */
+function chunkCitation(boundary: ReadBoundary, document: KnowledgeDocument, hit: SemanticBackendHit, modelId: string): Citation | null {
+  if (!boundary.canRead(document.path)) return null;
+  const chunk = chunkMap({ path: document.path, version: document.version, markdown: document.markdown }).find((entry) => entry.nodeId === hit.nodeId && entry.chunkNo === hit.chunkNo);
+  if (!chunk || chunkContentHash(chunk, modelId) !== hit.contentHash) return null;
+  const stale = knowledgeStaleMark(document.markdown, boundary.now);
+  return { ...chunk.citation, ...(stale ? { stale } : {}) };
+}
+
+/**
  * Setting `review_by` later than the date that is in force (`review_by`, else `stale_after`) extends
  * the review period and needs evidence: a non-empty `source` (CLI `--beleg`), which lands in the
  * change log. A first setting and bringing the date forward need none.
@@ -359,6 +397,11 @@ export interface KnowledgeServiceOptions {
   identity?: () => Promise<{ agent: string; rights: VaultAccessConfig }>;
   /** Logs a decision the store cannot see itself: a proposal, a write refused by the right, or a gate start refused for an area. */
   audit?: (area: string, action: Extract<AccessAction, "read" | "write" | "propose">, decision: AccessDecision) => Promise<void>;
+  /**
+   * The semantic side of `mode: "semantic" | "hybrid"` (#695): the question goes in, the nodes nearest to it among the cards the
+   * caller may read come out. Not set (a vault, no embedding service): there is no semantic side.
+   */
+  semantic?: SemanticBackend;
 }
 
 export class KnowledgeService {
@@ -551,7 +594,14 @@ export class KnowledgeService {
    * one `map` hit per matching map). Expired maps and maps marked veraltet/ersetzt are left out
    * unless `includeStale` is set or a `status` filter is given.
    */
-  async search(query: string, options: SearchOptions = {}) {
+  async search(query: string, options: SearchOptions = {}): Promise<{ query: string; hits: SearchHit[]; mode?: SearchMode; hint?: string }> {
+    const mode = parseSearchMode(options.mode);
+    // `keyword` is the search as it was: the same code, the same answer, no new key.
+    if (mode === "keyword") return this.keywordSearch(query, options);
+    return this.rankedSearch(query, options, mode);
+  }
+
+  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[] }> {
     const limit = options.limit ?? 40;
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
     const moreTags = options.tags ?? [];
@@ -589,6 +639,121 @@ export class KnowledgeService {
       }
     }
     return { query, hits: hits.slice(0, limit) };
+  }
+
+  /**
+   * `semantic` and `hybrid` (#695, docs/SEMANTISCHE-SUCHE.md 3.1, 3.3, 3.4). The keyword list L (best 50 nodes, the search as it
+   * is) and the semantic list S (best 50 nodes, from the backend) are fused by RRF (k = 60); only the best `limit` (default 5)
+   * go through the citation path, and only they leave:
+   *
+   * - A semantic hit is quoted from the LIVING text: the map is read again through the store (a cloud map the token may no
+   *   longer read does not come back), cut with the chunker and the chunk `(nodeId, chunkNo)` is checked against the hash the
+   *   index stored. A different hash means the index is behind: the semantic part of the hit is gone, it is not quoted from old
+   *   text (a node that the keyword list found as well stays, as a keyword hit with its own citation).
+   * - A keyword hit keeps its citation of #667.
+   * - Before anything leaves, the boundary is asked once more (F5): a hit whose map can no longer be read is dropped, and when
+   *   nothing is left the answer is the one of a search that found nothing, byte for byte.
+   * - Without a semantic side `hybrid` answers with the keyword hits and a hint; `semantic` with no hit and the hint.
+   * - No value of the ranking leaves, only `rank` and `foundBy`.
+   */
+  private async rankedSearch(query: string, options: SearchOptions, mode: Exclude<SearchMode, "keyword">): Promise<{ query: string; hits: SearchHit[]; mode: SearchMode; hint?: string }> {
+    if (!query.trim()) throw new KnowledgeInputError(`query must not be empty for mode ${mode}.`);
+    const includeStale = options.includeStale === true;
+    const answer = await this.semanticAnswer(query, includeStale);
+    const unavailable = !answer;
+    if (unavailable && mode === "semantic") return { query, mode, hits: [], hint: SEMANTIC_NOT_AVAILABLE_HINT };
+    if (unavailable) {
+      // Keyword hits only, as the keyword search gives them, and the hint that the other half is missing.
+      const keyword = await this.keywordSearch(query, options);
+      return { query, mode, hits: await this.stillReadable(keyword.hits), hint: SEMANTIC_NOT_AVAILABLE_HINT };
+    }
+
+    const limit = Math.min(Math.max(1, Math.trunc(options.limit ?? HYBRID_DEFAULT_LIMIT)), HYBRID_LIST_LIMIT);
+    const lexical = mode === "hybrid" ? (await this.keywordSearch(query, { ...options, limit: HYBRID_LIST_LIMIT })).hits : [];
+    const semantic = answer.hits.filter((hit) => options.area === undefined || inArea(this.areaOf(hit.path), options.area)).slice(0, HYBRID_LIST_LIMIT);
+
+    const key = (node: RankedNode) => `${node.path}\u0000${node.nodeId}`;
+    const lexicalByNode = new Map<string, SearchHit>();
+    for (const hit of lexical) {
+      const known = lexicalByNode.get(key(hit));
+      // The node hit (it has the citation) wins over a frontmatter or map hit of the same unit.
+      if (!known || (hit.citation && !known.citation)) lexicalByNode.set(key(hit), hit);
+    }
+    const semanticByNode = new Map<string, SemanticBackendHit>();
+    for (const hit of semantic) if (!semanticByNode.has(key(hit))) semanticByNode.set(key(hit), hit);
+
+    const fused = reciprocalRankFusion(
+      lexical.map(({ path, nodeId }) => ({ path, nodeId })),
+      semantic.map(({ path, nodeId }) => ({ path, nodeId })),
+    ).slice(0, limit);
+
+    const boundary = await this.readBoundary(options.now);
+    const day = knowledgeValidityDay(boundary.now);
+    const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
+    const moreTags = options.tags ?? [];
+    const documents = new Map<string, KnowledgeDocument | null>();
+    const read = async (path: string) => {
+      if (!documents.has(path)) documents.set(path, boundary.canRead(path) ? await this.store.read(path).catch(() => null) : null);
+      return documents.get(path) ?? null;
+    };
+
+    const hits: SearchHit[] = [];
+    for (const node of fused) {
+      const keywordHit = lexicalByNode.get(key(node));
+      const semanticHit = semanticByNode.get(key(node));
+      let foundBy: FoundBy = node.foundBy;
+      let cited: SearchHit | null = null;
+      if (semanticHit) {
+        const document = await read(semanticHit.path);
+        const citation = document ? chunkCitation(boundary, document, semanticHit, answer.modelId) : null;
+        const frontmatter = document ? readKnowledgeFrontmatter(document.markdown) : null;
+        const lifecycle = frontmatter ? knowledgeLifecycle(frontmatter, day) : null;
+        const passes =
+          document &&
+          frontmatter &&
+          lifecycle &&
+          matchesKnowledgeFilter(frontmatter, filter) &&
+          !moreTags.some((tag) => !matchesKnowledgeFilter(frontmatter, { tag })) &&
+          (includeStale || filter.status !== undefined || !isKnowledgeRetired(lifecycle));
+        if (citation && passes) {
+          const text = citation.excerpt;
+          cited = { path: document.path, nodeId: citation.section.nodeId, kind: "node", title: citation.section.heading || frontmatter.title || document.path, snippet: Array.from(text).slice(0, 200).join(""), ...trustFields(lifecycle), citation };
+        }
+      }
+      if (keywordHit) {
+        // The keyword hit keeps its own citation (#667); a node that only the card level has (frontmatter) takes the quote of the chunk.
+        const citation = keywordHit.citation ?? cited?.citation;
+        if (!semanticHit || !cited) foundBy = "lexikalisch";
+        hits.push({ ...keywordHit, ...(citation ? { citation } : {}), rank: hits.length + 1, foundBy });
+      } else if (cited) {
+        hits.push({ ...cited, rank: hits.length + 1, foundBy: "semantisch" });
+      }
+    }
+    return { query, mode, hits: await this.stillReadable(hits) };
+  }
+
+  /** The semantic list for a question, or null when there is no semantic side (never throws). */
+  private async semanticAnswer(query: string, includeStale: boolean): Promise<SemanticBackendAnswer | null> {
+    const backend = this.options.semantic;
+    if (!backend) return null;
+    try {
+      const answer = await backend.search(query, { includeStale });
+      return answer?.available && Array.isArray(answer.hits) && typeof answer.modelId === "string" && answer.modelId ? answer : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The second check of the rights before anything leaves (F5): the boundary is asked again, as of now, and a hit whose map the
+   * caller may no longer read is dropped. The hits that stay are renumbered.
+   */
+  private async stillReadable(hits: SearchHit[]): Promise<SearchHit[]> {
+    if (hits.length === 0) return hits;
+    const boundary = await this.readBoundary();
+    const kept = hits.filter((hit) => boundary.canRead(hit.path));
+    if (kept.length === hits.length) return hits;
+    return kept.map((hit, index) => (hit.rank === undefined ? hit : { ...hit, rank: index + 1 }));
   }
 
   /**

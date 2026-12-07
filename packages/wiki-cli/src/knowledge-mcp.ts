@@ -3,6 +3,7 @@
  * BloomMD maps and act on them. There is deliberately no tool to approve proposals.
  */
 import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
+import { SEARCH_MODES } from "@bloommd/core/hybrid-ranking";
 import { McpTextResult, mcpResultText, type McpServerOptions, type McpTool } from "./mcp";
 import { accessScope } from "./vault-agents";
 import { INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, parseIngestNodes, type KnowledgeService } from "./knowledge-service";
@@ -79,12 +80,13 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_search",
     title: "Suchen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Full-text search over node titles and content and over the frontmatter (tags, scope, source, status, title), to find where new information belongs or which learning applies to a role or component. A map matches when every word of the query occurs somewhere in it (nodes or frontmatter, any order, any case); hits are the nodes containing at least one word. Filters: status (exact), tag (exact, any case), scope (substring); query may be empty when a filter is set. Every hit shows status, stale_after, expired and ageDays when the map has them. Every node hit has a citation to check it: source (path), section (heading and nodeId), version (the one bloommd_get_map shows for that map; it changes when the map changes) and excerpt (word for word from the node, as bloommd_get_node shows it); a citation names only maps you may read. Expired maps and maps with status veraltet/ersetzt/verworfen are left out unless includeStale is true (a status filter always applies as given).",
+    description: "Full-text search over node titles and content and over the frontmatter (tags, scope, source, status, title), to find where new information belongs or which learning applies to a role or component. A map matches when every word of the query occurs somewhere in it (nodes or frontmatter, any order, any case); hits are the nodes containing at least one word. Filters: status (exact), tag (exact, any case), scope (substring); query may be empty when a filter is set. Every hit shows status, stale_after, expired and ageDays when the map has them. Every node hit has a citation to check it: source (path), section (heading and nodeId), version (the one bloommd_get_map shows for that map; it changes when the map changes) and excerpt (word for word from the node, as bloommd_get_node shows it); a citation names only maps you may read. Expired maps and maps with status veraltet/ersetzt/verworfen are left out unless includeStale is true (a status filter always applies as given). mode: keyword (default, the search described above), semantic (nodes nearest in meaning to the query) or hybrid (both, fused by rank); semantic and hybrid answer with at most 5 nodes, each with rank, foundBy (lexikalisch, semantisch, beides) and a citation from the current text of the map. Where there is no semantic search (a vault, switched off for the workspace) hybrid returns the keyword hits and semantic none, both with the hint \"semantisch nicht verfügbar\". Any other mode is refused.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
-        query: { type: "string", description: "Words to find, all of which must occur somewhere in the map; may be empty when status, tag or scope is given." },
+        query: { type: "string", description: "Words to find, all of which must occur somewhere in the map; may be empty when status, tag or scope is given. With mode semantic or hybrid: the question or topic in your own words, not empty." },
+        mode: { type: "string", enum: [...SEARCH_MODES], description: "keyword (default), semantic or hybrid." },
         area: { type: "string" },
         status: { type: "string", enum: [...KNOWLEDGE_STATUSES], description: "Only maps with this status (also finds veraltet/ersetzt/verworfen)." },
         tag: { type: "string", description: "Only maps with this tag (exact, case-insensitive), e.g. a role like coder." },
@@ -420,6 +422,8 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           tag: string(args, "tag"),
           scope: string(args, "scope"),
           includeStale: args.includeStale === true,
+          // Not coerced: the service refuses anything but keyword, semantic and hybrid with a message that names them.
+          mode: args.mode,
         });
         case "bloommd_stale": {
           const result = await service.stale({

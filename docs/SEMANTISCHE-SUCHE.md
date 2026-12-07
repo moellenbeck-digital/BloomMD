@@ -674,6 +674,27 @@ nicht Teil dieses Tickets) und die Modell-ID, mit der er entstand: verglichen we
 - **Offen für W12-7:** Zitat aus dem lebenden Text, F5 (zweite Prüfung vor dem Modell), RRF, Schwelle τ, `mode`. Ein
   Chunk einer älteren Kartenversion wird hier nicht ausgeschlossen (Version/Hash-Abgleich ist Sache des Indexers, 2.3, R43).
 
+#### Stand W12-4 (Ticket #692): Embedding-Dienst im Container mit 2 GiB
+
+Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Geändert hat sich der **Dienst** dahinter.
+
+- **Ursache des OOM:** Das Infinity-Image (`michaelf34/infinity:0.0.80-cpu`) enthält `onnxruntime-openvino`; Infinity
+  wählt auf CPU dann den `OpenVINOExecutionProvider`. Der braucht beim Laden des int8-Modells mehr als 3 GiB
+  (`OOMKilled` bei `--memory=3g`). Mit dem `CPUExecutionProvider` lädt dasselbe Modell mit `memory.peak` 1476 MiB.
+- **Lösung:** ein schlanker Dienst ohne torch (`deploy/local/embedding/`: onnxruntime CPU, tokenizers, numpy; MIT,
+  Apache-2.0, BSD-3-Clause). Gleiches Modell (Xenova/bge-m3 int8, sha256 `0826f8c1…b77d`), gleicher Endpunkt
+  `POST /v1/embeddings`, Modell-ID `bge-m3-int8:1024`, Dimension 1024. Ein Text je Modelllauf (deterministisch).
+- **Messung** (Container, `--memory=2g --cpus=2`, Befehle und Werte: `deploy/local/embedding/README.md`, „Messung“):
+  Prozessspeicher (`anon`) im Leerlauf 861–977 MiB, nach 16 Texten mit je 1024 Token höchstens 1118 MiB (amd64). Kein
+  OOM bei 2 GiB (arm64 nativ und amd64), auch nicht bei 1,5 und 1,25 GiB (arm64). `memory.peak` beim Laden erreicht
+  bis 1824 MiB, das ist der Page-Cache der Modelldatei; der Kernel gibt ihn bei Bedarf frei. amd64 lief unter Emulation
+  (Zeiten nicht aussagekräftig); nativ auf 2 CPUs: 16 Kurztexte in 5,1–5,4 s.
+- **App-Umgebung:** `BLOOMMD_EMBEDDING_BATCH_SIZE=4`, `BLOOMMD_EMBEDDING_TIMEOUT_MS=60000` (ein Text mit rund 1000 Token
+  braucht auf 2 CPUs etwa 5 s, 16 solche Texte also mehr als die Standardgrenze von 30 s). Kein Code.
+- **Reihenfolge:** unabhängig von #711 mergebar (nur neue Dateien in `deploy/local/embedding/` und dieser Abschnitt).
+  Das Compose-Profil `embedding` aus #711 nutzt noch Infinity und sollte danach auf diesen Dienst zeigen oder entfallen.
+  Ausrollen im Cluster: BloomMD-CoS (Deployment-Wunsch in #692).
+
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 
 Annahme: Entscheidung des Owners am **Mi 09.12.2026 um 12:00 Uhr**; ein Coder in Folge; Arbeitstage ab Do 10.12.

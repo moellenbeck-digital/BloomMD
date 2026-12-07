@@ -1,0 +1,38 @@
+# Lean embedding service for the semantic search (#692, W12-4): BGE-M3 int8/ONNX behind POST /v1/embeddings, no torch.
+#
+#   export EMBEDDING_MODEL_DIR=$HOME/.cache/bloommd/bge-m3-int8   # prepared once, see README.md in this folder
+#   docker compose -f deploy/local/embedding/compose.yml up -d --build
+#   curl -fsS http://127.0.0.1:7997/health
+#
+# Separate file on purpose: the profile `embedding` in deploy/local/docker-compose.yml (PR #711) uses Infinity, which is
+# OOMKilled in a container with 2 or 3 GiB (README.md, "Ursache"). Limits here are the ones of the cluster request.
+name: bloommd-embedding
+
+services:
+  embedding:
+    build:
+      context: .
+    image: bloommd-embedding:local
+    restart: unless-stopped
+    environment:
+      EMBEDDING_THREADS: "2"
+      OMP_NUM_THREADS: "2"
+    ports:
+      - "127.0.0.1:${EMBEDDING_PORT:-7997}:7997"
+    volumes:
+      - type: bind
+        source: ${EMBEDDING_MODEL_DIR:?EMBEDDING_MODEL_DIR is required, see deploy/local/embedding/README.md}
+        target: /models/bge-m3-int8
+        read_only: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cpus: 2
+    mem_limit: 2g
+    memswap_limit: 2g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7997/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

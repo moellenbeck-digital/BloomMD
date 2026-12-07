@@ -1,0 +1,5 @@
+# Runtime of server.py (#692). No torch, no optimum, no OpenVINO. Licences: numpy BSD-3-Clause, onnxruntime MIT,
+# tokenizers Apache-2.0. Wheels exist for linux/amd64 and linux/arm64.
+numpy==2.5.5
+onnxruntime==1.32.0
+tokenizers==0.23.3

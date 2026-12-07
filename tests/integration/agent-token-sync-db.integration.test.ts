@@ -174,6 +174,17 @@ describe.skipIf(!url)("sync connections follow their access token (Postgres, rea
     expect(session.state.revoked).toBe(false);
   });
 
+  test("E4 = V2 (#705): a token without a rights row gets no sync ticket, like for a map that does not exist", async () => {
+    const filename = `Learnings › dev-team – ohne Recht ${++counter}.md`;
+    await db.writeCloudDocument({ userId: aliceId, workspaceId: teamId, filename, markdown: "# Karte\n\nStart.\n", frontmatter: {} });
+    const created = await db.createAccessToken({ userId: aliceId, name: `ohne ${counter} ${run}`, scope: "write", agentName: `Ohne-${counter}` });
+    expect(await db.getAgentTokenRights(created.id, teamId)).toEqual({ access: "kein", areas: {} });
+    const refused = await ticketFor(created.token, filename);
+    expect(refused.status).not.toBe(200);
+    const missing = await ticketFor(created.token, `Learnings › dev-team – gibt es nicht ${counter}.md`);
+    expect(refused.status).toBe(missing.status);
+  });
+
   test("the longest area decides on every edit: write below Learnings/dev-team stays, then a read there stops it", async () => {
     const session = await openSession();
     // Default read, but write in the sub-area of this map: the edit goes through.

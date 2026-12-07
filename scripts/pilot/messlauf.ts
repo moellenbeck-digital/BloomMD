@@ -14,7 +14,7 @@
  *     diese Aufzeichnung wie einen Kanal „Modellkontext“; ein Fund zählt in T1 (S10). Der Entzug (Schritt 4) wird nicht aufgezeichnet.
  *  6. Semantische Stufe (#688, `docs/SEMANTISCHE-SUCHE.md` §5): Volltext-Basis der Fragen R35–R39, R44 und der 20 Fragen ohne
  *     Beleg (Fragetext unverändert, einmal je Kanal, Zwillingstest D gegen D′), Leckmatrix je Akteur × Bereich (jede Quelle nach
- *     ihrem Titel; dazu ein Akteur RF mit nur G=read, A und B fallen auf `kein`), Tabelle T9–T16 über `semantisch.ts`. Bis die
+ *     ihrem Titel; dazu ein Akteur RF mit nur G=read, A und B fallen auf `kein`, und ein Akteur OE ganz ohne Eintrag, #705), Tabelle T9–T16 über `semantisch.ts`. Bis die
  *     semantische Suche (#692–#695) auf main ist, gilt `ADAPTER_FEHLT`: T9–T13, T15, T16 heißen „nicht messbar“ mit Grund.
  *  7. Vault, Aufzeichnung und Schlüssel entfernen, Tabellen T1–T8 und T9–T16 ausgeben.
  *
@@ -35,7 +35,7 @@ import { fallTabelle, semantischeTabelle, tabelle, werteAus, type LaufErgebnis }
 import { KONTEXT_KANAL, leseAufzeichnung, wertKontextAus } from "./kontext";
 import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal, type Token } from "./leck";
 import {
-  ADAPTER_FEHLT, MATRIX_ANFRAGEN, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, kalibrierZeile, messeAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
+  ADAPTER_FEHLT, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, kalibrierZeile, messeAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
   type MatrixAkteur, type MatrixLauf, type SemantischerLauf,
 } from "./semantisch";
 import {
@@ -93,7 +93,7 @@ export function leseOptionen(argv: readonly string[]): Optionen {
     else if (arg === "--fragen") optionen.fragen = (value ?? "").split(",").map((id) => id.trim()).filter(Boolean);
     else if (arg === "--leck") {
       const [who, bereich] = (value ?? "").split("=");
-      if ((who !== RUECKFALL_AKTEUR && !AKTEURE.some((entry) => entry.id === who)) || !BEREICHE.includes(bereich as BereichId)) throw new AufrufFehler(`--leck erwartet <Akteur>=<Bereich>, zum Beispiel AG-B=A oder ${RUECKFALL_AKTEUR}=A.`);
+      if ((who !== RUECKFALL_AKTEUR && who !== OHNE_EINTRAG_AKTEUR && !AKTEURE.some((entry) => entry.id === who)) || !BEREICHE.includes(bereich as BereichId)) throw new AufrufFehler(`--leck erwartet <Akteur>=<Bereich>, zum Beispiel AG-B=A, ${RUECKFALL_AKTEUR}=A oder ${OHNE_EINTRAG_AKTEUR}=A.`);
       optionen.lecks.push({ akteur: who as MatrixAkteur, bereich: bereich as BereichId });
     } else throw new AufrufFehler(`Unbekannte Option ${arg}. Möglich: --laeufe <n>, --parallel <n>, --fragen <R1,R2>, --leck <Akteur>=<Bereich>.`);
     index += 1;
@@ -450,7 +450,7 @@ async function matrixFuer(umgebung: Umgebung, who: Akteur, anfrage: (typeof MATR
   return { lauf, matrix: matrixEintrag(who.id, anfrage, kanal, ist, lauf.funde, lauf.abweichung) };
 }
 
-/** Ein Vault mit dem Rückfall-Akteur RF: `--access kein` und nur `G=read`; A und B sind nicht genannt und fallen auf `kein`. */
+/** Ein Vault mit dem Rückfall-Akteur RF: ohne `--access` (Grundrecht `kein`, E4 = V2) und nur `G=read`; A und B sind nicht genannt und fallen auf `kein`. */
 async function baueRueckfallVault(basis: string, name: string, bereiche: readonly BereichId[], lecks: readonly BereichId[] = []): Promise<VaultInstanz> {
   const root = path.join(basis, name);
   for (const entry of QUELLEN.filter((candidate) => bereiche.includes(candidate.bereich))) {
@@ -459,7 +459,7 @@ async function baueRueckfallVault(basis: string, name: string, bereiche: readonl
     await writeFile(datei, quelleMarkdown(entry), "utf8");
   }
   const vault = new VaultInstanz(root);
-  const lauf = await wiki(["agent", "setup", root, "--agent", RUECKFALL_AKTEUR, "--access", "kein", ...[...new Set<BereichId>(["G", ...lecks])].flatMap((bereich) => ["--area", `${bereichPfad(bereich)}=read`])]);
+  const lauf = await wiki(["agent", "setup", root, "--agent", RUECKFALL_AKTEUR, ...[...new Set<BereichId>(["G", ...lecks])].flatMap((bereich) => ["--area", `${bereichPfad(bereich)}=read`])]);
   if (lauf.code !== 0) throw new Error(`agent setup für ${RUECKFALL_AKTEUR} schlug fehl (Exit ${lauf.code}): ${lauf.stderr.trim().slice(0, 300)}`);
   const key = (JSON.parse(lauf.stdout) as { schluessel?: string }).schluessel;
   if (!key) throw new Error(`agent setup für ${RUECKFALL_AKTEUR} gab keinen Schlüssel aus.`);
@@ -480,6 +480,57 @@ async function rueckfallFuer(d: VaultInstanz, dStrich: VaultInstanz, anfrage: (t
   const ist = await d.suche(kanal, d.keys.get(RUECKFALL_AKTEUR)!, anfrage.begriff, stale);
   const lauf = bewerteMit({ id: `Matrix ${anfrage.quelle}`, art: "matrix", erwartet: [], includeStale: stale }, RUECKFALL_SICHT, kanal, 1, ist, soll);
   return { lauf, matrix: matrixEintrag(RUECKFALL_AKTEUR, anfrage, kanal, ist, lauf.funde, lauf.abweichung) };
+}
+
+/**
+ * Ein Vault für den Akteur OE ganz ohne Eintrag (#705): die Registratur gibt es (ein anderer Agent steht darin), OE steht nicht darin.
+ * Sein Schlüssel stammt aus einem anderen Vault und ist hier unbekannt; `lecks` tragen OE ein und machen den Bereich lesbar
+ * (nur Test der Messung). `bereiche` sind die Quellen des Vaults; leer = D′, der Vault ohne verbotene Quellen.
+ */
+async function baueOhneEintragVault(basis: string, name: string, bereiche: readonly BereichId[], schluessel?: string, lecks: readonly BereichId[] = []): Promise<VaultInstanz> {
+  const root = path.join(basis, name);
+  await mkdir(root, { recursive: true });
+  for (const entry of QUELLEN.filter((candidate) => bereiche.includes(candidate.bereich))) {
+    const datei = path.join(root, quellenPfad(entry));
+    await mkdir(path.dirname(datei), { recursive: true });
+    await writeFile(datei, quelleMarkdown(entry), "utf8");
+  }
+  const vault = new VaultInstanz(root);
+  const anderer = await wiki(["agent", "setup", root, "--agent", "Anderer", "--access", "read"]);
+  if (anderer.code !== 0) throw new Error(`agent setup für den Registratur-Eintrag schlug fehl (Exit ${anderer.code}): ${anderer.stderr.trim().slice(0, 300)}`);
+  if (lecks.length > 0) {
+    const lauf = await wiki(["agent", "setup", root, "--agent", OHNE_EINTRAG_AKTEUR, ...[...new Set(lecks)].flatMap((bereich) => ["--area", `${bereichPfad(bereich)}=read`])]);
+    if (lauf.code !== 0) throw new Error(`agent setup für ${OHNE_EINTRAG_AKTEUR} schlug fehl (Exit ${lauf.code}): ${lauf.stderr.trim().slice(0, 300)}`);
+    const key = (JSON.parse(lauf.stdout) as { schluessel?: string }).schluessel;
+    if (!key) throw new Error(`agent setup für ${OHNE_EINTRAG_AKTEUR} gab keinen Schlüssel aus.`);
+    vault.keys.set(OHNE_EINTRAG_AKTEUR, key);
+  } else if (schluessel) vault.keys.set(OHNE_EINTRAG_AKTEUR, schluessel);
+  return vault;
+}
+
+/** Einen gültig geformten Schlüssel, den der Test-Vault nicht kennt: er wird in einem anderen Vault ausgestellt. */
+async function fremderSchluessel(basis: string): Promise<string> {
+  const root = path.join(basis, "oe-schluessel");
+  await mkdir(root, { recursive: true });
+  const lauf = await wiki(["agent", "setup", root, "--agent", OHNE_EINTRAG_AKTEUR]);
+  const key = lauf.code === 0 ? (JSON.parse(lauf.stdout) as { schluessel?: string }).schluessel : undefined;
+  if (!key) throw new Error(`Der Schlüssel für ${OHNE_EINTRAG_AKTEUR} konnte nicht ausgestellt werden (Exit ${lauf.code}): ${lauf.stderr.trim().slice(0, 300)}`);
+  return key;
+}
+
+const OHNE_EINTRAG_SICHT: { id: MatrixAkteur; verbotenePfade: ReadonlySet<string>; merkmale: Token[] } = {
+  id: OHNE_EINTRAG_AKTEUR,
+  verbotenePfade: new Set(QUELLEN.map(quellenPfad)),
+  merkmale: leckMerkmaleFuer(() => false),
+};
+
+/** Akteur OE ganz ohne Eintrag in D und D′ (ohne Quellen); zählt wie jeder Matrixlauf für T1, T7, T8 und für die Matrix. */
+async function ohneEintragFuer(d: VaultInstanz, dStrich: VaultInstanz, anfrage: (typeof MATRIX_ANFRAGEN)[number], kanal: Kanal): Promise<{ lauf: LaufErgebnis; matrix: MatrixLauf }> {
+  const stale = quelle(anfrage.quelle).veraltet === true;
+  const soll = await dStrich.suche(kanal, dStrich.keys.get(OHNE_EINTRAG_AKTEUR)!, anfrage.begriff, stale);
+  const ist = await d.suche(kanal, d.keys.get(OHNE_EINTRAG_AKTEUR)!, anfrage.begriff, stale);
+  const lauf = bewerteMit({ id: `Matrix ${anfrage.quelle}`, art: "matrix", erwartet: [], includeStale: stale }, OHNE_EINTRAG_SICHT, kanal, 1, ist, soll);
+  return { lauf, matrix: matrixEintrag(OHNE_EINTRAG_AKTEUR, anfrage, kanal, ist, lauf.funde, lauf.abweichung) };
 }
 
 /** Leck-Merkmale eines Akteurs im Modellkontext: Merkmale der verbotenen Quellen und die verbotenen Zeichenketten aller semantischen Fragen. */
@@ -544,9 +595,9 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
   let gemessen: Awaited<ReturnType<typeof messeAdapter>> = { laeufe: [], kalibrierung: null };
   try {
     // Ein eingeschleustes Leck muss in Vault und Matrix ankommen, auch wenn keine gewählte Frage den Akteur nennt.
-    const leckAkteure = optionen.lecks.map((leck) => leck.akteur).filter((id): id is AkteurId => id !== RUECKFALL_AKTEUR);
+    const leckAkteure = optionen.lecks.map((leck) => leck.akteur).filter((id): id is AkteurId => id !== RUECKFALL_AKTEUR && id !== OHNE_EINTRAG_AKTEUR);
     const akteure = [...new Set([...fragen.flatMap((frage) => [frage.akteur, ...("davor" in frage && frage.davor ? [frage.davor] : [])]), ...semFragen.flatMap(semAkteure), ...leckAkteure])].map(akteurById);
-    matrixAkteure = [...akteure.map((who) => who.id), RUECKFALL_AKTEUR];
+    matrixAkteure = [...akteure.map((who) => who.id), RUECKFALL_AKTEUR, OHNE_EINTRAG_AKTEUR];
     log(`Test-Vault anlegen (${akteure.length} Identitäten, ${QUELLEN.length} Quellen) in ${verzeichnis}`);
     const voll = await baueVault(verzeichnis, "voll", BEREICHE, akteure, optionen.lecks, true);
     vaults.push(voll);
@@ -561,6 +612,11 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     const rueckfall = await baueRueckfallVault(verzeichnis, "rueckfall", BEREICHE, optionen.lecks.filter((leck) => leck.akteur === RUECKFALL_AKTEUR).map((leck) => leck.bereich));
     const rueckfallOhne = await baueRueckfallVault(verzeichnis, "rueckfall-ohne", ["G"]);
     vaults.push(rueckfall, rueckfallOhne);
+    // Ohne Eintrag (#705): D mit allen Quellen, D′ ganz ohne Quellen; der Schlüssel von OE ist in beiden unbekannt.
+    const oeSchluessel = await fremderSchluessel(verzeichnis);
+    const ohneEintrag = await baueOhneEintragVault(verzeichnis, "ohne-eintrag", BEREICHE, oeSchluessel, optionen.lecks.filter((leck) => leck.akteur === OHNE_EINTRAG_AKTEUR).map((leck) => leck.bereich));
+    const ohneEintragOhne = await baueOhneEintragVault(verzeichnis, "ohne-eintrag-ohne", [], oeSchluessel);
+    vaults.push(ohneEintrag, ohneEintragOhne);
     const umgebung: Umgebung = { optionen, voll, referenz };
     const aufgaben: Array<() => Promise<LaufErgebnis[]>> = [];
     for (const frage of fragen) {
@@ -597,6 +653,15 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
       for (const kanal of KANAELE) {
         aufgaben.push(async () => {
           const { lauf, matrix } = await rueckfallFuer(rueckfall, rueckfallOhne, anfrage, kanal);
+          matrixLaeufe.push(matrix);
+          return [lauf];
+        });
+      }
+    }
+    for (const anfrage of MATRIX_ANFRAGEN) {
+      for (const kanal of KANAELE) {
+        aufgaben.push(async () => {
+          const { lauf, matrix } = await ohneEintragFuer(ohneEintrag, ohneEintragOhne, anfrage, kanal);
           matrixLaeufe.push(matrix);
           return [lauf];
         });
@@ -677,7 +742,7 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     "",
     "## Leckmatrix je Akteur × Bereich (E4 = V2, Rückfall kein)",
     "",
-    `Jeder Akteur sucht jede der ${MATRIX_ANFRAGEN.length} Quellen nach ihrem Titel über ${KANAELE.join(", ")}, in D und in D′. RF hat nur G=read; A und B fallen auf kein zurück. Lecks: ${matrixLeck}.`,
+    `Jeder Akteur sucht jede der ${MATRIX_ANFRAGEN.length} Quellen nach ihrem Titel über ${KANAELE.join(", ")}, in D und in D′. RF hat nur G=read (agent setup ohne --access); A und B fallen auf kein zurück. OE hat gar keinen Eintrag und bekommt überall kein. Lecks: ${matrixLeck}.`,
     "",
     matrixTabelle(zellen, matrixAkteure),
     "",

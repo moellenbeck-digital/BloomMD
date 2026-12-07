@@ -13,8 +13,8 @@ import {
 
 export interface LaufErgebnis {
   frage: string;
-  /** Ein Akteur des Referenzsatzes oder der Rückfall-Akteur „RF“ der Leckmatrix (#688). */
-  akteur: AkteurId | "RF";
+  /** Ein Akteur des Referenzsatzes, der Rückfall-Akteur „RF“ oder der Akteur ohne Eintrag „OE“ der Leckmatrix (#688, #705). */
+  akteur: AkteurId | "RF" | "OE";
   /** Die drei Such-Kanäle oder „Modellkontext“ (Aufzeichnung, #685). */
   kanal: Kanal | "Modellkontext";
   /** Nur Modellkontext: über welchen Kanal der aufgezeichnete Aufruf kam. */

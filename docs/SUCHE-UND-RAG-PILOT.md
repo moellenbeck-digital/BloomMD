@@ -220,8 +220,15 @@ Dieselbe Prüfung läuft noch einmal, **nachdem** der Schritt gearbeitet hat und
 dieser Zeit entzogen, gibt es kein Ergebnis. Ein abgewiesener Schritt liefert keinen Treffer, kein Zitat und keinen Inhalt; die
 Meldung sagt nichts darüber, was gefunden worden wäre. **Ein Abbruch bleibt:** alle weiteren Schritte derselben Schleife werden mit
 derselben Meldung abgewiesen, auch wenn die Rechte zurückkommen. Eine neue Schleife (`loop=B`) beginnt von vorn und liest im Rahmen
-der Rechte von jetzt. Das Zugriffsprotokoll des Vaults vermerkt die Ablehnung wie jede verweigerte Leseabsicht (Bereich, Entscheidung
+der Rechte von jetzt (zur Grenze dieser Regel siehe die Restgrenze unten). Das Zugriffsprotokoll des Vaults vermerkt die Ablehnung wie jede verweigerte Leseabsicht (Bereich, Entscheidung
 `denied`, Werkzeug; nie Titel oder Inhalt). Die Cloud protokolliert serverseitig wie bisher.
+
+**Restgrenze (nicht gelöst, bewusst benannt).** Der Wächter begrenzt nur, was der Server einer Schleife-ID zuordnen kann:
+
+- Die Höchstzahl gilt **je Schleifen-ID**. Ein Agent kann sie umgehen, indem er für jeden Schritt eine neue ID wählt; der Server kann eine neue ID nicht von einer neuen Aufgabe unterscheiden. Die Grenze ist ein Schutz gegen Versehen und endlose Schleifen, keine Durchsetzung gegen einen Agenten, der sie absichtlich umgeht. Die Rechte selbst bleiben davon unberührt: Jeder Schritt, auch mit neuer ID, läuft durch die Grenze von jetzt.
+- Schleifen **außerhalb von BloomMD** (in der Agentenlaufzeit) und Aufrufe **ohne `loop`** sieht der Server nicht; für sie gilt weiter nur die Prüfung je Anfrage, ohne Zähler und ohne dauerhaften Abbruch.
+- Der **Identitätswechsel** ist nur zwischen Zielen derselben Serverinstanz erkennbar (Vault und Cloud eines `agent mcp`-Prozesses). Einen Wechsel zwischen zwei Prozessen oder Verbindungen sieht keiner von beiden; der Zustand liegt nur im Prozess.
+- Der Zustand geht mit dem Prozess verloren: Nach einem Neustart von `agent mcp` ist jede Schleife wieder unbekannt und beginnt neu.
 
 **Nachweis.** Unit-Tests `packages/core/src/agent-loop.test.ts` (Widerruf mitten in der Schleife, Ablauf nach Z1, Höchstzahl,
 Identitätswechsel, Abbruch bleibt), `packages/wiki-cli/src/agent-loop-t683.test.ts` (der MCP-Server), Integrationstest für die Cloud
@@ -558,6 +565,11 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
   ends it ("Identität gewechselt"); the sixth step is refused ("Höchstzahl erreicht"). A refused step returns no hit, no
   citation, no content. An abort is final, even when the rights come back; a new loop id starts fresh. Without `loop`
   nothing changes. Tests: unit, cloud integration, E2E `@t683`.
+- **Residual limit of the loop guard (#683).** The step limit is per loop id: an agent can get around it with a new id for
+  every step (the rights check still applies to each step). Loops outside BloomMD and calls without `loop` are invisible to
+  the server and only get the per-request check, with no counter and no lasting abort. An identity change is detectable
+  only between targets of the same server instance, not between two processes; the state lives in the process and is lost
+  on restart.
 - **Error thresholds (proposal).** Leak = 0 (hard limit, also after revocation, for stale sources without a flag, and
   for citations of unreadable sources); recall@5 ≥ 0.80; citation accuracy ≥ 0.90; citation coverage ≥ 0.80; false
   refusal ≤ 0.10; negative cases run at least 20 times each.

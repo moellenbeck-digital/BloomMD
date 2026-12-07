@@ -6,6 +6,13 @@ Abschnitt 5 sind zur Übernahme in [#347](https://github.com/moellenbeck-digital
 **Ist-Stand Vault (Ticket #597, 05.12.2026):** Im lokalen Vault gelten Rechte je Agent, mit Zustand `kein`, Rückfall und
 Zugriffsprotokoll; Abschnitt 4.2 beschreibt ihn, [LEARNINGS-ABLAGE.md](LEARNINGS-ABLAGE.md) die Einrichtung. Die
 Cloud-Tokens: seit Ticket #598 (05.12.2026) gilt `kein` auch dort, mit Lesegrenze in der App-API (Abschnitt 4.3).
+**Entscheidung E4 = V2 (Ticket #705, 07.12.2026):** Rechte je Agent und Bereich; ohne eigenes Recht gilt `kein`, in Cloud und
+Vault, für Lesen, Auflisten, lexikalische und semantische Suche, Vorschlagen und Schreiben. Die Entscheidung ersetzt V1
+(Workspace-/Vault-Trennung als einziger Schutz, [#260](https://github.com/moellenbeck-digital/BloomMD/issues/260),
+[#648](https://github.com/moellenbeck-digital/BloomMD/issues/648)); Umsetzung: [#597](https://github.com/moellenbeck-digital/BloomMD/issues/597)
+(Vault), [#598](https://github.com/moellenbeck-digital/BloomMD/issues/598) (Cloud), [#694](https://github.com/moellenbeck-digital/BloomMD/issues/694)
+(semantische Suche), [#705](https://github.com/moellenbeck-digital/BloomMD/issues/705) (Rückfall `kein` überall, Abschnitt 4.4).
+Die Abschnitte 2 bis 3 und 6 unten sind der Vorschlagsstand vom 28.11.2026 und nennen V1 und V2 als Alternativen; maßgeblich ist E4 = V2.
 Planung: W2/Backlog, [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) hat weiter Vorrang.
 
 Stand der Code-Aussagen: **Commit `d5bfd8a`** (`main`, 28.11.2026). Jede Aussage zum Ist-Zustand nennt Datei und
@@ -84,9 +91,9 @@ Regeln zur Matrix:
    ihr einen Umfang zuweist, muss ihn selbst haben.
 4. **Schreiben und Suchen folgen derselben Grenze** (Abschnitt 4). Was ein Akteur nicht lesen darf, darf er auch
    nicht vorschlagen, verschieben, kopieren oder per Suche finden.
-5. **Ohne Zuordnung gilt `kein`.** Heute fällt ein fehlender oder kaputter Eintrag auf `propose` zurück
-   (`packages/core/src/agent-ledger.ts:172`, `apps/app/src/lib/db.ts:5163`), und `propose` schließt Lesen ein.
-   Für `kein` müsste der Rückfall eine Absage sein (Abschnitt 3.4).
+5. **Ohne Zuordnung gilt `kein`.** Zum Stand `d5bfd8a` fiel ein fehlender oder kaputter Eintrag auf `propose` zurück
+   (`agent-ledger.ts:172`, `db.ts:5163`), und `propose` schließt Lesen ein. Seit E4 = V2 (#705) ist der Rückfall
+   überall `kein` (Abschnitt 4.4).
 
 ### 2.2 Weitergabe, Export, Ablauf, Widerruf
 
@@ -205,13 +212,16 @@ und Container, Abschnitt 3.4). Einrichtung, Rückfall und Migration: [LEARNINGS-
 | **Identität** | Je Agent ein lokaler Schlüssel (`bmk_…`, einmal ausgegeben, nur der SHA-256-Hash in `.bloommd/agents.json`). Der MCP-Server erkennt den Agenten am Schlüssel aus `BLOOMMD_AGENT_KEY`, nicht an `--name`. | `packages/wiki-cli/src/vault-agents.ts` |
 | **Zustände** | `kein`, `read`, `propose`, `write`, je Agent als Grundrecht und je Bereich oder Unterbereich (längster Bereich gewinnt). `kein` gilt im Vault und, seit #598, auch in der Cloud (Abschnitt 4.3). | `packages/core/src/agent-ledger.ts` (`VaultAccess`, `accessFor`) |
 | **Durchsetzung** | Eine Grenze um den Vault-Speicher: Auflisten, Lesen, Schreiben, Anlegen und Löschen laufen über `GuardedVaultStore`. Bereiche mit `kein` fehlen in Liste, Übersicht, Suche, Aufgaben, Entscheidungen, Veraltet-Prüfung, Rückverweisen und Index; Lesen antwortet wie bei einer fehlenden Map. Abfragen des Protokolls, der Anfragen und von Undo zeigen nur Einträge des Agenten und seiner sichtbaren Bereiche. | `vault-agents.ts` (`GuardedVaultStore`), `knowledge-service.ts` |
-| **Rückfall** | Bereich ohne Regel: Grundrecht des Agenten. Unbekannter oder ungültiger Schlüssel und unlesbare `agents.json`: `kein`. Ohne Schlüssel: Altrechte der `agent.json`, ohne Datei `kein` (Vorschlag zur Bestätigung durch den Owner). | `vault-agents.ts` (`resolveVaultIdentity`) |
+| **Rückfall** | Bereich ohne Regel: Grundrecht des Agenten; `agent setup` ohne `--access` setzt das Grundrecht `kein` (#705). Unbekannter oder ungültiger Schlüssel und unlesbare `agents.json`: `kein`. Ohne Schlüssel: Altrechte der `agent.json`; ohne Datei, bei kaputter Datei oder ohne gültigen Wert `kein`, mit der Meldung „agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`“ auf stderr (Abschnitt 4.4). | `vault-agents.ts` (`resolveVaultIdentity`), `agent-ledger.ts` (`checkAccessConfig`) |
 | **Migration** | `agent.json` bleibt unverändert die Rechte der Aufrufe ohne Schlüssel (Obsidian-Plugin liest sie weiter); `setup` für einen weiteren Agenten überschreibt nichts, ein erneutes `setup` ändert nur dessen Rechte. | `agent-cli.ts` (`runVaultSetup`) |
 | **Audit** | `.bloommd/access-log.jsonl`: Zeit, Agent, Bereich, Aktion (`list`, `read`, `write`, `propose`), Entscheidung (`allowed`, `denied`), Werkzeug; ohne Inhalt, Titel und Dateinamen. Lesbar mit `agent log <vault> [--agent <name>]`. | `vault-agents.ts` (`AccessAudit`) |
 
 Abnahmefälle aus Abschnitt 5, soweit der Vault sie berührt: 5.10 (Agent B liest, schlägt vor oder schreibt in einem
 Bereich mit `kein`: abgelehnt, kein Vorschlag, kein Titel im Protokoll), 5.18 und 5.19 (`propose` und `write`),
 5.21 (Audit erlaubt und abgelehnt, ohne Inhalt). E2E: `apps/app/e2e/vault-rechte-je-agent-t597.spec.ts` (`@t597`).
+
+Stand #705: Ein ausdrücklich gesetztes Grundrecht (`agent setup --access …`) zählt als eigener Eintrag und bleibt gültig;
+Abschnitt 4.4 beschreibt den Rückfall ohne Eintrag.
 
 **Noch offen im Vault:** Widerrufsfrist und Abbruch laufender Aufgaben (ein geänderter Schlüssel oder ein geändertes
 Recht gilt ab dem nächsten Aufruf; ein bereits gestarteter Aufruf läuft zu Ende), Schnittmenge mit dem beauftragenden
@@ -222,7 +232,8 @@ Menschen (Abschnitt 2.1 Regel 1), Aufbewahrung des Zugriffsprotokolls (es wächs
 Seit #598 kennt auch die Cloud den Zustand `kein` je Agent-Token, als Grundrecht und je Bereich oder Unterbereich
 (längster Bereich gewinnt, wie im Vault). Er lässt sich in der Oberfläche der Agentenrechte („Kein Zugriff“), über
 `PUT /api/workspaces/<id>/agent-rights` und mit `bloommd-wiki agent setup --cloud … --access kein` setzen. Der Rückfall bei
-fehlendem oder kaputtem Eintrag bleibt `propose` (Abschnitt 6.1, Punkt 3).
+fehlendem Eintrag, unbekanntem Wert und ungültigen IDs ist seit E4 = V2 (#705) ebenfalls `kein` (Abschnitt 4.4); bei #598
+war er noch `propose`.
 
 | Baustein | Ist-Stand (Cloud, Agent-Tokens) | Code |
 | --- | --- | --- |
@@ -240,6 +251,36 @@ Test mit echter Datenbank: `tests/integration/agent-token-read-limit-db.integrat
 
 **Nicht Teil von #598:** Suche (seit #668 hinter derselben Grenze, siehe Abschnitt 4, Zeile „Suche“), Antwortempfänger (5.2), Sync-Räume (5.11, außer der Ablehnung von `kein`), Widerruf und Caches
 (5.14), Verschieben und Kopieren (5.5, 5.6), Bereichsrechte für Menschen und Audit für Lesezugriffe.
+
+### 4.4 Rückfall `kein` überall (Entscheidung E4 = V2, Ticket #705)
+
+Ohne eigenes Recht gilt `kein`: kein Lesen, Auflisten, keine lexikalische oder semantische Suche, kein Vorschlagen oder
+Schreiben. Ein **ausdrücklich gesetztes** Grundrecht (Vault `agent setup --access`, Cloud `default_access` vom Besitzer
+gesetzt) zählt als eigener Eintrag und bleibt gültig.
+
+| Fall | Vorher | Seit #705 | Code |
+| --- | --- | --- | --- |
+| Cloud: Agent-Token ohne Zeile in `bloom_agent_token_rights` | `propose` | `kein` (403 `AGENT_NO_ACCESS` beim Anlegen oder Vorschlagen, nichts sichtbar) | `db.ts` (`getAgentTokenRights`, `agentAccessOrKein`), `packages/sync/src/persistence.ts` |
+| Cloud: unbekannter gespeicherter Wert, ungültige Token- oder Workspace-ID | `propose` | `kein` | dieselben Stellen |
+| Cloud: Spaltenstandard `default_access` | `'propose'` | `'kein'`; Migration `apps/app/db/022_agent_rights_default_kein.sql` und `ensureMarketSchema`, ändern **keine** Zeile | `db.ts`, `022_…sql` |
+| Vault: `agent setup` ohne `--access` | Pflichtangabe (Fehler) | Grundrecht `kein`; `--area` bleibt wie bisher | `agent-cli.ts` (`parseAccessConfig`) |
+| Vault: `agent.json` fehlt, ist kaputt oder hat keinen gültigen Wert (Grundrecht oder Bereich) | `propose` | `kein`; ein ungültiger Bereichswert schließt nur diesen Bereich; Meldung „agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`“ auf stderr (einmal je Prozess) | `agent-ledger.ts` (`checkAccessConfig`), `vault-agents.ts` (`readLegacyRights`) |
+
+**Altbestand (Cloud).** Zeilen mit `propose` werden nicht umgeschrieben, sonst wären laufende Agents ausgesperrt. Wer bisher
+**ohne Zeile** arbeitete, bekam `propose` und hat jetzt `kein`. Erkennen: `bloommd-wiki agent rights --cloud <url>` zeigt
+solche Tokens mit `"recht": "kein (kein Eintrag)"` und `"configured": false`; „Agenten verwalten“ zeigt „Noch nichts gesetzt:
+kein Zugriff“. Das alte Verhalten wieder herstellen, ausdrücklich: in „Agenten verwalten“ das Grundrecht „Vorschlagen“
+speichern oder `bloommd-wiki agent setup --cloud <url> --agent <name> --access propose`. Ein Token mit gesetztem `propose`
+verhält sich unverändert.
+
+**Altbestand (Vault).** Eine `agent.json` mit gültigem `access` gilt weiter. Fehlt `access` oder ist der Wert ungültig, gilt `kein`
+bis zum erneuten `agent setup` (oder bis das Obsidian-Plugin die Rechte speichert).
+
+**Nachweis.** Leckmatrix `scripts/pilot/messlauf.ts` und `semantisch.ts`: neben den Akteuren des Referenzsatzes und RF
+(Rückfall `kein`, jetzt mit `agent setup` ohne `--access`) steht OE, ein Akteur ganz ohne Eintrag (Schlüssel nicht in der
+Registratur); er erscheint in allen Bereichen mit `kein`, die Matrix bleibt bei 0 Lecks. Tests: `agent-ledger.test.ts`,
+`vault-agents.test.ts`, `agent-cloud-rights.test.ts`, `db.test.ts`, `tests/integration/agent-token-rights-db.integration.test.ts`,
+E2E `@t705`.
 
 ## 5. Abnahmefälle
 
@@ -292,9 +333,9 @@ vorgeschlagenen Trennung zuerst.
    wird **vor der Umsetzung** festgelegt. Eine Zahl wird hier nicht genannt; sie folgt aus der Messung der Wege
    aus Abschnitt 4 und der Owner-Entscheidung.
 2. **Owner-Entscheidung zu Abschnitt 3:** Workspace-/Vault-Trennung zuerst, oder Unterbereichsrechte jetzt?
-3. **Rückfall ohne Eintrag:** `propose` (Ist) oder `kein`? Betrifft bestehende Agent-Tokens und deren Migration.
-   Im **Vault** umgesetzt als Vorschlag zur Bestätigung (Abschnitt 4.2, #597): unbekannter Schlüssel `kein`, Aufruf ohne
-   Schlüssel = Altrechte der `agent.json`, ohne diese Datei `kein`. Für Cloud-Tokens bleibt der Rückfall `propose` (#598).
+3. **Rückfall ohne Eintrag:** **Entschieden (E4 = V2, #705): `kein`**, in Cloud und Vault. Bestehende Zeilen mit `propose`
+   bleiben, Altbestand ohne Zeile: Hinweis statt Datenmigration (Abschnitt 4.4). Vorgeschichte: Im Vault als Vorschlag
+   umgesetzt (#597), für Cloud-Tokens blieb er `propose` (#598).
 4. **Rechte für Menschen:** Genügt `owner`/`editor`/`viewer` je Workspace, oder braucht der Fall Bereichsrechte auch
    für Menschen? Heute gibt es sie nicht.
 5. **Dienstidentität:** Welche Aufgaben laufen ohne beauftragenden Menschen, und wer vergibt ihren Umfang?

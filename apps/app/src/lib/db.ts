@@ -139,6 +139,15 @@ export function __setMarketSqlForTest(sql: SqlClient | null) {
   schemaPromise = null;
 }
 
+/**
+ * The SQL client for a module that owns one query and must not reach into this file (semantic search, #694): the
+ * schema is ensured first, the pool is the one of every other call. Nothing here adds a rule or a cache.
+ */
+export async function getMarketSql(): Promise<SqlClient> {
+  await ensureMarketSchema();
+  return getSql();
+}
+
 export function normalizeUuid(value: string | null | undefined) {
   if (!value) return null;
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
@@ -820,6 +829,16 @@ async function createMarketSchema() {
   if (staleRightChecks.has("bloom_agent_token_area_rights_access_check")) {
     await sql`alter table bloom_agent_token_area_rights drop constraint bloom_agent_token_area_rights_access_check`;
     await sql`alter table bloom_agent_token_area_rights add constraint bloom_agent_token_area_rights_access_check check (access in ('kein', 'read', 'propose', 'write'))`;
+  }
+  // E4 = V2 (#705): a row without an explicit right defaults to `kein` (db/022_agent_rights_default_kein.sql; the create
+  // table above mirrors the old db/009 file). Only the column default changes, no stored row: a token the owner set to
+  // `propose` keeps it. The lookup keeps this a no-op on every later start, so no lock is taken.
+  const [rightsDefault] = await sql`
+    select column_default from information_schema.columns
+    where table_schema = current_schema() and table_name = 'bloom_agent_token_rights' and column_name = 'default_access'
+  `;
+  if (rightsDefault && !String((rightsDefault as { column_default: string | null }).column_default ?? "").includes("'kein'")) {
+    await sql`alter table bloom_agent_token_rights alter column default_access set default 'kein'`;
   }
   await sql`
     create table if not exists bloom_agent_token_proposals (
@@ -5245,9 +5264,10 @@ export async function recordStripeSubscription(
 
 export const AGENT_TOKEN_HISTORY_LIMIT = 300;
 
-function agentAccessOrPropose(value: unknown): CloudAccess {
-  // An unknown value never grants more than a proposal; a stored `kein` stays `kein` (#598).
-  return CLOUD_ACCESS.includes(value as CloudAccess) ? (value as CloudAccess) : "propose";
+function agentAccessOrKein(value: unknown): CloudAccess {
+  // E4 = V2 (#705): without a right of its own an agent has none. A missing row and an unknown value are `kein`;
+  // an explicitly stored `propose` (or read, write) stays what it is.
+  return CLOUD_ACCESS.includes(value as CloudAccess) ? (value as CloudAccess) : "kein";
 }
 
 async function requireWorkspaceOwner(userId: string, workspaceId: string) {
@@ -5260,7 +5280,7 @@ async function requireWorkspaceOwner(userId: string, workspaceId: string) {
 export async function getAgentTokenRights(tokenId: string, workspaceId: string): Promise<CloudAccessConfig> {
   const token = normalizeUuid(tokenId);
   const workspace = normalizeUuid(workspaceId);
-  if (!token || !workspace) return { access: "propose", areas: {} };
+  if (!token || !workspace) return { access: "kein", areas: {} };
   await ensureMarketSchema();
   const sql = getSql();
   const [defaults, areas] = await Promise.all([
@@ -5268,8 +5288,8 @@ export async function getAgentTokenRights(tokenId: string, workspaceId: string):
     sql`select area, access from bloom_agent_token_area_rights where access_token_id = ${token} and workspace_id = ${workspace} order by area_key`,
   ]);
   return {
-    access: agentAccessOrPropose((defaults[0] as { default_access?: string } | undefined)?.default_access),
-    areas: Object.fromEntries((areas as unknown as Array<{ area: string; access: string }>).map((row) => [row.area, agentAccessOrPropose(row.access)])),
+    access: agentAccessOrKein((defaults[0] as { default_access?: string } | undefined)?.default_access),
+    areas: Object.fromEntries((areas as unknown as Array<{ area: string; access: string }>).map((row) => [row.area, agentAccessOrKein(row.access)])),
   };
 }
 
@@ -5284,7 +5304,7 @@ export interface AgentTokenSummary {
   expiresAt: string | null;
   lastUsedAt: string | null;
   rights: CloudAccessConfig;
-  /** The owner has set rights for this token; otherwise it only proposes. */
+  /** The owner has set rights for this token; otherwise it has none (`kein`). */
   configured: boolean;
 }
 
@@ -5308,7 +5328,7 @@ export async function listAgentTokensForWorkspace(userId: string, workspaceId: s
   const defaultByToken = new Map((defaults as unknown as Array<{ access_token_id: string; default_access: string }>).map((row) => [row.access_token_id, row.default_access]));
   const areasByToken = new Map<string, Record<string, CloudAccess>>();
   for (const row of areas as unknown as Array<{ access_token_id: string; area: string; access: string }>) {
-    areasByToken.set(row.access_token_id, { ...(areasByToken.get(row.access_token_id) ?? {}), [row.area]: agentAccessOrPropose(row.access) });
+    areasByToken.set(row.access_token_id, { ...(areasByToken.get(row.access_token_id) ?? {}), [row.area]: agentAccessOrKein(row.access) });
   }
   return (tokens as unknown as Array<{ id: string; name: string; agent_name: string; scope: string | null; allow_share: boolean | null; expires_at: string | null; last_used_at: string | null; email: string; user_name: string | null }>).map((row) => ({
     tokenId: row.id,
@@ -5320,7 +5340,7 @@ export async function listAgentTokensForWorkspace(userId: string, workspaceId: s
     allowShare: Boolean(row.allow_share),
     expiresAt: row.expires_at,
     lastUsedAt: row.last_used_at,
-    rights: { access: agentAccessOrPropose(defaultByToken.get(row.id)), areas: areasByToken.get(row.id) ?? {} },
+    rights: { access: agentAccessOrKein(defaultByToken.get(row.id)), areas: areasByToken.get(row.id) ?? {} },
     configured: defaultByToken.has(row.id) || areasByToken.has(row.id),
   }));
 }

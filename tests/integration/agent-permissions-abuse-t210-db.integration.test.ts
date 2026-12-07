@@ -175,6 +175,8 @@ describe.skipIf(!url)("agent permissions abuse (Postgres, real sync server) @t21
 
     const personal = await db.createAccessToken({ userId: aliceId, name: `Lesen persönlich ${run}`, scope: "read" });
     const bound = await agent("Lese-Agent", { scope: "read", workspaceIds: [teamA] });
+    // E4 = V2 (#705): reading is a right of its own; without a row the token would see nothing.
+    expect((await setRights(bound.id, "read")).status).toBe(200);
     for (const reader of [{ label: "personal read token", id: personal.id, token: personal.token }, { label: "agent read token bound to the workspace", id: bound.id, token: bound.token }]) {
       // Reading works.
       const list = await call(routes.mindmaps.GET, "GET", "/api/mindmaps", reader.token, { workspace: teamA });

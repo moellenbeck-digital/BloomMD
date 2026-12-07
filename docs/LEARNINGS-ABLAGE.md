@@ -56,7 +56,7 @@ vier Zustände:
 | `propose` | Wie `read`; Änderungen landen als Vorschlag, den ein Mensch freigibt (`agent proposals`, `agent approve`, `agent reject`), nie der Agent selbst. |
 | `write` | Wie `propose`; Änderungen werden direkt geschrieben (Undo über `agent undo`). |
 
-`kein` gilt im Vault und, seit #598, auch in der Cloud (Server-Lesegrenze für Agent-Tokens; `agent setup --cloud … --access kein` oder die Oberfläche der Agentenrechte). Ohne Eintrag bleibt der Rückfall in der Cloud `propose`.
+`kein` gilt im Vault und, seit #598, auch in der Cloud (Server-Lesegrenze für Agent-Tokens; `agent setup --cloud … --access kein` oder die Oberfläche der Agentenrechte). Ohne Eintrag gilt seit E4 = V2 (#705) auch in der Cloud `kein`: ein neuer Agent-Token sieht und ändert nichts, bis der Besitzer Rechte setzt (Oberfläche „Agenten verwalten“ zeigt „Kein Zugriff“, `agent rights --cloud` „kein (kein Eintrag)“). Bestehende Zeilen mit `propose` bleiben unverändert; wer bisher ohne Zeile arbeitete, setzt `propose` ausdrücklich: `agent setup --cloud <url> --agent <name> --access propose` (Abschnitt 4.4 in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md)).
 
 ### Einrichtung je Agent
 
@@ -84,19 +84,24 @@ bloommd-wiki agent rights $V                    # alle Agenten und die Rechte oh
 - Der Schlüssel schützt nicht vor einem Prozess, der selbst die Dateien im Vault lesen oder `agent setup` aufrufen
   kann; dafür sind Betriebssystem- und Container-Rechte zuständig (nicht Teil von #597).
 
-### Rückfall (Vorschlag zur Bestätigung durch den Owner)
+### Rückfall (E4 = V2: ohne eigenes Recht gilt `kein`)
 
-> **Vorschlag zur Bestätigung durch den Owner.** So ist es umgesetzt; ändern lässt es sich an einer Stelle
-> (`resolveVaultIdentity` in `packages/wiki-cli/src/vault-agents.ts`).
+> **Entschieden (E4 = V2, #705).** Ohne eigenes Recht gilt `kein`: kein Lesen, Auflisten, Suchen, Vorschlagen oder
+> Schreiben. Ein ausdrücklich gesetztes Grundrecht (`--access`) zählt als eigener Eintrag und bleibt gültig.
+> Die Stelle im Code: `resolveVaultIdentity` in `packages/wiki-cli/src/vault-agents.ts`, `checkAccessConfig` in
+> `packages/core/src/agent-ledger.ts`.
 
-1. **Bereich ohne eigene Regel:** gilt das Grundrecht `--access` des Agenten.
+1. **Bereich ohne eigene Regel:** gilt das Grundrecht `--access` des Agenten; ohne `--access` bei `agent setup` ist es
+   `kein` (ein Bereich ohne eigene Regel bekommt `--access`, ohne `--access` `kein`).
 2. **Unbekannter oder ungültiger Schlüssel:** `kein`, überall. Dasselbe gilt, wenn `.bloommd/agents.json` unlesbar
    ist (kein Raten, kein Rückfall auf andere Rechte); `agent rights` und `agent setup` melden den Fehler und ändern
    nichts, bis die Datei repariert ist.
 3. **Aufruf ohne Schlüssel:** bekommt die **Altrechte** der `agent.json` (siehe Migration), damit bestehende Setups
    weiterlaufen. **Ohne `agent.json` bekommt er `kein`.** (Früher galt ohne Datei `propose`; das ändert sich bewusst:
    ohne Zuordnung gilt `kein`, Abschnitt 2.1 Regel 5 in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md).)
-   Eine kaputte `agent.json` gilt wie bisher als `propose`.
+   Dasselbe gilt seit #705 für eine kaputte oder alte `agent.json` ohne gültigen Wert (früher `propose`): `kein`, mit der
+   Meldung „agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`“ auf stderr. Ein ungültiger Wert für
+   einen Bereich schließt nur diesen Bereich.
 4. `agent setup <vault> --access kein` (ohne `--agent`) sperrt Aufrufe ohne Schlüssel ganz, auch wenn eine
    `agent.json` da ist; sie bleibt unverändert. Ein späteres `setup` ohne `--agent` mit `read`/`propose`/`write`
    hebt die Sperre wieder auf.

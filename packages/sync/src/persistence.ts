@@ -12,9 +12,9 @@ import type { PersistenceOperation, RoomDescriptor, SyncServerConfig } from "./t
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** An unknown stored right never grants more than a proposal (the same rule as the web app); `kein` stays `kein` (#598). */
-function agentAccessOrPropose(value: unknown): CloudAccess {
-  return CLOUD_ACCESS.includes(value as CloudAccess) ? (value as CloudAccess) : "propose";
+/** Without a right of its own an agent token has none (the same rule as the web app, E4 = V2, #705): a missing row and an unknown value are `kein`. */
+function agentAccessOrKein(value: unknown): CloudAccess {
+  return CLOUD_ACCESS.includes(value as CloudAccess) ? (value as CloudAccess) : "kein";
 }
 
 export class SyncDocumentVersionConflictError extends Error {
@@ -203,8 +203,8 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
           sql`select area, access from bloom_agent_token_area_rights where access_token_id = ${tokenId} and workspace_id = ${descriptor.workspaceId}`,
         ]);
         const rights: CloudAccessConfig = {
-          access: agentAccessOrPropose((defaults[0] as { default_access?: string } | undefined)?.default_access),
-          areas: Object.fromEntries((areas as unknown as Array<{ area: string; access: string }>).map((entry) => [entry.area, agentAccessOrPropose(entry.access)])),
+          access: agentAccessOrKein((defaults[0] as { default_access?: string } | undefined)?.default_access),
+          areas: Object.fromEntries((areas as unknown as Array<{ area: string; access: string }>).map((entry) => [entry.area, agentAccessOrKein(entry.access)])),
         };
         agentAccess = accessFor(rights, cloudAreaOf(row.filename ?? ""));
         // `kein`: no live session at all, the answer is the one for a map that does not exist (#598). It comes

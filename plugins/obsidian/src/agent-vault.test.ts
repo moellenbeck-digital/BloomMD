@@ -124,7 +124,11 @@ describe("agent state in the vault", () => {
   test("rights and requests persist in .bloommd", async () => {
     const vault = fakeVault();
     const owner = new AgentLedger(vaultAgentFiles(vault.app.vault.adapter), "Max", "vault");
-    expect(await owner.rights()).toEqual({ access: "propose", areas: {} });
+    // E4 = V2 (#705): without an agent.json the agent has no access; a broken file says so, too.
+    expect(await owner.rights()).toEqual({ access: "kein", areas: {} });
+    vault.files.set(".bloommd/agent.json", "{kaputt");
+    expect(await owner.rights()).toEqual({ access: "kein", areas: {} });
+    expect((await owner.rightsChecked()).problem).toBe("agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`");
     await owner.setRights({ access: "write", areas: { Arbeit: "propose" } });
     expect(JSON.parse(vault.files.get(".bloommd/agent.json")!)).toEqual({ access: "write", areas: { Arbeit: "propose" } });
     const request = await owner.createRequest({ path: "Schule/Physik.md", nodeId: "root", nodeTitle: "Physik", question: "Was fehlt?" });

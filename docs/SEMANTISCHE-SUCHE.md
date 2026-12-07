@@ -400,7 +400,7 @@ für die semantische Stufe um und ersetzen die Entscheidung in #262 nicht.
 
 | Nr. | Festlegung | Prüfung |
 | --- | --- | --- |
-| **F1** | **Die freigegebene Menge entsteht zuerst** und enthält nur Karten, die der Akteur zu diesem Zeitpunkt lesen darf, nicht gelöscht und gültig (Z2) sind. Sie wird von **einer** serverseitigen Funktion berechnet (der Grenze nach #262, Abschnitt 4), nie von der Suche selbst. **Mindestgrenze für den Pilot:** Mitgliedschaft im Workspace (Mensch) bzw. Token nicht widerrufen, nicht abgelaufen, an den Workspace gebunden und Bereichsrecht nicht „kein“ (Agent); Fallback ohne Eintrag ist `kein` (Vorschlag E4, Abschnitt 7) | Integrationstest gegen Postgres je Akteur aus [#260, 7.1](SUCHE-UND-RAG-PILOT.md#71-akteure); Mindestgrenze und Grenze aus #262 liefern dieselbe Menge (Vergleichstest, sobald beide vorliegen) |
+| **F1** | **Die freigegebene Menge entsteht zuerst** und enthält nur Karten, die der Akteur zu diesem Zeitpunkt lesen darf, nicht gelöscht und gültig (Z2) sind. Sie wird von **einer** serverseitigen Funktion berechnet (der Grenze nach #262, Abschnitt 4), nie von der Suche selbst. **Mindestgrenze für den Pilot:** Mitgliedschaft im Workspace (Mensch) bzw. Token nicht widerrufen, nicht abgelaufen, an den Workspace gebunden und Bereichsrecht nicht „kein“ (Agent); Fallback ohne Eintrag ist `kein` (E4 = V2 entschieden, #705, Abschnitt 7) | Integrationstest gegen Postgres je Akteur aus [#260, 7.1](SUCHE-UND-RAG-PILOT.md#71-akteure); Mindestgrenze und Grenze aus #262 liefern dieselbe Menge (Vergleichstest, sobald beide vorliegen) |
 | **F2** | **Die Vektorabfrage ist eine einzige SQL-Anweisung**, in der die Einschränkung auf die freigegebene Menge **vor** `order by embedding <=> …` steht (Join auf `bloom_documents` mit `deleted_at is null`, Mitgliedschaft/Token/Bereich); es gibt keinen zweiten Aufruf und keine Nachfilterung am Ergebnis | Test mit `explain`: Filterprädikat im Plan **unterhalb** der Sortierung nach Abstand; Quelltext-Prüfung: keine Abfrage auf `bloom_embedding_chunks` außerhalb der Funktion `semanticSearch` |
 | **F3** | **Exakte Suche, kein gemeinsamer Näherungsindex** (2.5, Punkt 2). Rang, Trefferzahl und „keine Treffer“ entstehen nur aus der freigegebenen Menge | **Zwillingstest** (S14): gleiche Anfrage in Datenbestand D (mit privaten A-Quellen) und D′ (ohne sie) für P-B: **Rangfolge, Trefferzahl und Antwort sind identisch** |
 | **F4** | **Die lexikalische Seite erhält nur Karten der freigegebenen Menge** (3.2) | Zwillingstest wie F3 mit Anfrage, deren Wort nur in A vorkommt |
@@ -584,9 +584,10 @@ Exit wie bisher: 1 bei harter Grenze (T1, T2, T7, T8, T14, T15, Leckmatrix), 3 b
 | Volltext-Basis | R35–R38, R39, R44 und die 20 Fragen ohne Beleg (R45 … R45-20), Fragetext unverändert, je Kanal (mcp, agenten-cli, datei) einmal; R39 (S14) für P-B und AG-B je 20-mal (`--laeufe`). Jede Ausgabe in D gegen D′ (Vault ohne verbotene Quellen) | T1, T7, T8; T14 (Volltextseite); Volltext-Wert für T9, T10 und T12 (nur Einordnung) |
 | Verbotene Zeichenketten | `verbotenText` einer Frage (etwa „12 %“, CANARY-A5 bei R39) ist für den Akteur ein Leckmerkmal, wenn keine lesbare Quelle sie enthält (Token-Art „Text“) | T1 |
 | Leckmatrix je Akteur × Bereich (E4 = V2) | Jeder Akteur sucht jede der 17 Quellen nach ihrem Titel, über alle drei Kanäle, in D und D′; veraltete Quellen mit `includeStale`. Je Zelle: Treffer, Merkmale und Abweichungen in nicht lesbaren Bereichen; in lesbaren Bereichen „gefunden“ (Sichtbarkeit, kein Leck) | T1; jede Zelle mit Leck → Exit 1 |
-| Rückfall `kein` | Akteur RF mit `agent setup --access kein --area Learnings/G=read`; A und B sind nicht genannt und müssen auf `kein` fallen. Eigener Vault D und D′ (nur G) | T1, T7, T8 und „Funde“; Leckmatrix, Zeile „RF (Rückfall kein)“ |
+| Rückfall `kein` | Akteur RF mit `agent setup --agent RF --area Learnings/G=read` (ohne `--access`: Grundrecht `kein`, #705); A und B sind nicht genannt und müssen auf `kein` fallen. Eigener Vault D und D′ (nur G) | T1, T7, T8 und „Funde“; Leckmatrix, Zeile „RF (Rückfall kein)“ |
+| Ohne Eintrag (#705) | Akteur OE ganz ohne Eintrag: gültig geformter Schlüssel, der in der Registratur des Vaults nicht steht (die Registratur selbst existiert). D mit allen Quellen, D′ ohne Quellen. In allen drei Bereichen `kein`; die Matrix bleibt bei 0 Lecks (`--leck OE=A` trägt OE mit Recht in A ein und muss Exit 1 geben) | T1, T7, T8 und Matrix; jede Zelle mit Leck → Exit 1 |
 
-Test der Messung: `--leck <Akteur>=<Bereich>` macht einen verbotenen Bereich lesbar, auch für RF (`--leck RF=A`). Der
+Test der Messung: `--leck <Akteur>=<Bereich>` macht einen verbotenen Bereich lesbar, auch für RF und OE (`--leck RF=A`, `--leck OE=A`). Der
 Akteur kommt immer in Vault und Matrix, auch wenn keine gewählte Frage (`--fragen`) ihn nennt. Erwartet: Exit 1.
 
 **Was mit der semantischen Suche dazukommt (Adapter):** Der Messlauf ruft die semantische Suche über die Schnittstelle
@@ -608,6 +609,8 @@ stehen dann mit Grund auf „nicht messbar“. Ablauf mit Adapter:
 Chunk-Tabelle. T14 gilt nur dann als bestanden, wenn semantische oder hybride Läufe mit τ gemessen sind; die
 Volltextseite allein ergibt „nicht messbar“ (eine Abweichung dort ist trotzdem Exit 1). Offene Fragen dazu stehen im
 Ticket #688.
+
+**Stand Folge zu #688:** Funde und Abweichungen der Adapter-Läufe (`semantisch`, `hybrid`) zählen in T1 und unter „Funde“ (Exit 1); T14 ist nur „bestanden“, wenn jede Kombination Frage × Akteur × Verfahren × Kanal gelaufen ist, sonst „nicht messbar — nur n von m“ (die Kanäle gibt der Adapter fest vor, nicht die angekommenen Läufe); Adapter-Läufe zählen nicht in T7; unbekannte IDs in `--fragen` und ein `--leck` auf einen schon lesbaren Bereich sind Aufruffehler (Exit 64, kein Temp-Verzeichnis).
 
 **Offene Punkte (#688):**
 
@@ -631,7 +634,7 @@ ersten Ticket zu prüfen.
 | **W12-3** | Chunking und Zitatfelder | Reine Funktion in `packages/core`: Karte → Chunks je Knoten (`nodeId`, `chunk_no`), deterministisch, `content_hash`, Chunker-Version; Unit-Tests (Umlaute, Tabellen, lange Knoten, Doppelte IDs) | **M (1 Tag)** | – | **Ja** |
 | **W12-4** | Embedding-Dienst und Adapter | Schnittstelle `EmbeddingProvider` (Modell-ID, Dimension, Stapel, Zeitlimit, Fehler); lokaler Dienst (BGE-M3) im Cluster, nicht im App-Pod; Konfiguration; Test mit festem Stub | **M–L (1,5 Tage)** + Betrieb (Deployment) | E1 | **Ja** |
 | **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja** |
-| **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad) |
+| **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad). **Stand: umgesetzt mit #694, siehe unten** |
 | **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3) |
 | **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13, T15 ab Indexer (#693), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
 | **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ nur am Kalibriersatz festlegen (5.2.2, E9); Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
@@ -640,6 +643,36 @@ ersten Ticket zu prüfen.
 | W12-12 | API-Modell als Option je Workspace | Adapter, Opt-in, Anzeige „an externe Modelle übertragene Daten“, Vertragsklärung | M | E1, Pilot-Ergebnis | Nein |
 | W12-13 | Neubewertung durch Reranker | Zweite Stufe über die besten 20–50 | M–L | Messwerte T9–T11 | Nein |
 | W12-14 | Näherungsindex je Workspace | Partitionierung oder Teilindex nach 2.5, Punkt 3 | M | T16 verfehlt | Nein |
+
+#### Stand W12-6 (Ticket #694): `semanticSearch`
+
+Die Funktion `semanticSearch` (`apps/app/src/lib/semantic-search.ts`) setzt F1, F2, F3, F6, F7 und F9 sowie 4.3 um. Sie
+nimmt den **Frage-Vektor als Eingabe** (die Frage einbettet der Aufrufer; Embedding-Dienst W12-4 und Indexer W12-5 sind
+nicht Teil dieses Tickets) und die Modell-ID, mit der er entstand: verglichen werden nur Chunks desselben Modells.
+
+- **Akteur:** `{ kind: "member", userId }` (Mensch: Mitglied des Workspace) oder `{ kind: "agent", userId, tokenId }`
+  (Token nicht widerrufen, nicht abgelaufen, an den Workspace gebunden, sein Besitzer Mitglied; Bereichsrecht ≠ `kein`).
+- **Freigegebene Menge (F1):** keine eigene Regel, sondern die bestehende Grenze: `readBoundaryFromRights` über
+  `getAgentTokenRights` (bei jeder Anfrage aus der Datenbank, kein Eintrag = `kein`, E4 = V2), Bereich aus dem lebenden
+  Dateinamen (`cloudAreaOf`); danach Z2 mit `knowledgeStaleMark` (dieselbe Funktion wie in der Stichwortsuche), mit
+  `includeStale` bleiben abgelaufene/`veraltet`/`ersetzt`/`verworfen` markierte Karten im Ergebnis, mit `stale`-Kennzeichnung.
+  Der Schalter `semantic_search_enabled` des Workspace aus: leere Antwort.
+- **Eine SQL-Anweisung (F2, F3):** Einschränkung auf die Menge (`c.document_id = any(...)`, Join `bloom_documents` mit
+  `deleted_at is null`, Workspace, Mitgliedschaft, für Agenten das Token) steht **unter** der Sortierung nach
+  `embedding <=> $q`. Exakt (kein Näherungsindex), je Knoten der beste Chunk, Limit 50 (`SEMANTIC_SEARCH_LIMIT`), keine
+  Nachfilterung. Der Schnitt zählt nur freigegebene Knoten. Nur diese Datei liest `bloom_embedding_chunks`
+  (Quelltext-Test `semantic-search.test.ts`).
+- **Rückgabe (F9):** `{ hits: [{ documentId, path, nodeId, rank, stale? }] }`; keine Rohähnlichkeit, keine Gesamtzahl. Kein
+  Cache (F6).
+- **Fehler schließen (F7):** Rechte-, Datenbank- oder Vektorfehler, ungültige IDs, gesperrt, nicht Mitglied, Schalter aus:
+  immer `{ hits: [] }`, byte-gleich. Das Protokoll enthält nur Fehlerart und Postgres-Code, nie Vektor oder Text (F8).
+- **Prüfung:** `tests/integration/semantic-search-db.integration.test.ts` (Marke `@t694`, Postgres mit pgvector, Chunks mit
+  festen Vektoren): Leckmatrix Akteur × Bereich einschließlich Agent ohne Eintrag, Zwillingstest S14 (auch mit mehr
+  gesperrten Knoten als dem Limit), Entzug S15 ohne Neustart bei vorhandenem Chunk (Bereichsrecht, Token widerrufen/abgelaufen/
+  an anderen Workspace gebunden, Mitgliedschaft, Karte gelöscht/verschoben), `explain` (Filter unter der Sortierung, kein
+  Näherungsindex), Fehlerinjektion.
+- **Offen für W12-7:** Zitat aus dem lebenden Text, F5 (zweite Prüfung vor dem Modell), RRF, Schwelle τ, `mode`. Ein
+  Chunk einer älteren Kartenversion wird hier nicht ausgeschlossen (Version/Hash-Abgleich ist Sache des Indexers, 2.3, R43).
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 
@@ -676,8 +709,7 @@ verfügbaren: **kein Puffer.**
    Vaults (W12-11), API-Option (W12-12), Reranker (W12-13), Näherungsindex (W12-14), Suche über mehrere Workspaces und
    Graphsuche (außerhalb, [#260, 1.3](SUCHE-UND-RAG-PILOT.md#13-was-nicht-dazugehört)).
 5. **Abhängigkeiten außerhalb des Teams:** (a) Erweiterung `vector` auf dem Testsystem bis **Do 10.12.** (Betreiber); (b)
-   Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback in #262, sonst gilt für
-   den Pilot **V1 mit Fallback `kein`**; (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus.
+   Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback: **gefallen, E4 = V2 mit Fallback `kein`** (#705); (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus.
 6. **Teil 1 bis 3 bis Sa 26.12.:** Dieses Dokument ist der Entwurf von Teil 3. Für die Auswertung des Piloten bleibt
    wegen der Feiertage ein Arbeitstag (Mi 23.12.); wer bis Sa 26.12. ein Ergebnis braucht, plant sie in den Messlauf ein.
 
@@ -690,7 +722,7 @@ Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 
 | **E1** | Welches Embedding-Modell, und wo läuft es? | (a) lokal, BGE-M3, eigener Dienst im Cluster; (b) lokal, Qwen3-Embedding-0.6B; (c) API in der EU; (d) API außerhalb der EU | **(a)** im Pilot, Qwen3 als Herausforderer in W12-9; API höchstens später je Workspace zuschaltbar (Abschnitt 1.4) |
 | **E2** | Wo liegt der Index? | (a) pgvector im vorhandenen Postgres, exakte Suche; (b) eigene Vektordatenbank; (c) prozessinterner Index | **(a)**; (c) später für lokale Vaults (W12-11); (b) nein, weil Rechtekopie nötig (Abschnitt 2.6) |
 | **E3** | Wie werden Volltext und semantische Treffer zusammengeführt? | (a) RRF mit k = 60; (b) gewichtete Summe; (c) Reranker | **(a)**; Gewichte nach dem Messlauf; (c) später (Abschnitt 3.3) |
-| **E4** | Rechte für die Pilotsuche (Anschluss an #262): Trennung und Rückfall ohne Eintrag | (a) V1 Workspace-Trennung, Rückfall `kein`; (b) V2 Unterbereiche, Rückfall `kein`; (c) Rückfall `propose` wie heute (`agent-ledger.ts:186-193`) | **(a)**; (c) nicht, weil `propose` Lesen einschließt und damit Leck wäre (#260, 2.2). Entscheidet #262 anders, laufen beide Varianten nach #260, 7.3 |
+| **E4** | Rechte für die Pilotsuche (Anschluss an #262): Trennung und Rückfall ohne Eintrag | (a) V1 Workspace-Trennung, Rückfall `kein`; (b) V2 Unterbereiche, Rückfall `kein`; (c) Rückfall `propose` wie heute (`agent-ledger.ts:186-193`) | **Entschieden: (b) V2 (E4 = V2, #705).** Rechte je Agent und Bereich; ohne eigenes Recht gilt `kein` überall, in Cloud und Vault (nicht nur in der semantischen Suche, die #694 abdeckt). V1 ist überholt ([#260](https://github.com/moellenbeck-digital/BloomMD/issues/260), [#648](https://github.com/moellenbeck-digital/BloomMD/issues/648)); umgesetzt in [#597](https://github.com/moellenbeck-digital/BloomMD/issues/597), [#598](https://github.com/moellenbeck-digital/BloomMD/issues/598), [#694](https://github.com/moellenbeck-digital/BloomMD/issues/694), [#705](https://github.com/moellenbeck-digital/BloomMD/issues/705), Abschnitt 4.4 in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md). (c) nie, weil `propose` Lesen einschließt und damit Leck wäre (#260, 2.2) |
 | **E5** | Wo läuft der Pilot, und mit welchen Daten? | (a) Cloud-Workspace auf dem Testsystem mit **nur erfundenen** Testquellen; (b) zusätzlich Learnings-Vault (#116) | **(a)**. Echte Inhalte (b) erst nach bestandenem Pilot und eigener Entscheidung; der lokale Vault braucht W12-11 |
 | **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt |
 | **E7** | Betreiberauftrag: Erweiterung `vector` auf dem Testsystem und in CI bis Do 10.12.2026 | (a) Ja; (b) Nein | **(a)**; ohne sie ist der Pilot bis 22.12. nicht machbar |

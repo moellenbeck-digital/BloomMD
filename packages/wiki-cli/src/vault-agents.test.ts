@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agentVaultService, parseAccessConfig, runAgentCli } from "./agent-cli";
+import { AGENT_USAGE, agentVaultService, parseAccessConfig, runAgentCli } from "./agent-cli";
 import { knowledgeServerOptions } from "./knowledge-mcp";
 import { KnowledgeService } from "./knowledge-service";
 import { VaultKnowledgeStore, writeAccessConfig } from "./knowledge-store";
@@ -347,12 +347,72 @@ describe("migration of the old agent.json (#597)", () => {
     await expect(after.updateMap({ path: "Learnings/team-a/Plan Alpha.md", nodes: [{ title: "Neu", parent: "n1" }] })).rejects.toThrow("may only read");
   });
 
-  test("a broken old agent.json still means propose, as before", async () => {
+  test("E4 = V2 (#705): a broken old agent.json means kein (nothing readable, nothing proposable) and says so on stderr", async () => {
     const root = await team();
     await mkdir(join(root, ".bloommd"), { recursive: true });
     await writeFile(join(root, ".bloommd", "agent.json"), "kaputt", "utf8");
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...parts: unknown[]) => void errors.push(parts.join(" "));
+    try {
+      const service = await agentVaultService(root, "Label", undefined);
+      await expect(service.getMap("Arbeit/Notiz.md")).rejects.toThrow("not found");
+      await expect(service.updateMap({ path: "Arbeit/Notiz.md", nodes: [{ title: "x", parent: "n1" }] })).rejects.toThrow("not found");
+    } finally {
+      console.error = original;
+    }
+    expect(errors.some((line) => line.includes("agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`"))).toBe(true);
+  });
+
+  test("E4 = V2 (#705): an old agent.json without a valid default value (no `access`) means kein, an explicit propose still proposes", async () => {
+    const root = await team();
+    await mkdir(join(root, ".bloommd"), { recursive: true });
+    await writeFile(join(root, ".bloommd", "agent.json"), JSON.stringify({ areas: { Arbeit: "write" } }), "utf8");
+    const old = await agentVaultService(root, "Label", undefined);
+    await expect(old.getMap("Arbeit/Notiz.md")).rejects.toThrow("not found");
+    await writeFile(join(root, ".bloommd", "agent.json"), JSON.stringify({ access: "propose" }), "utf8");
+    const explicit = await agentVaultService(root, "Label", undefined);
+    expect((await explicit.updateMap({ path: "Arbeit/Notiz.md", nodes: [{ title: "x", parent: "n1" }] })).mode).toBe("proposed");
+  });
+});
+
+describe("agent setup without --access (#705)", () => {
+  test("parseAccessConfig: without --access the default right is kein, --area stays; a given value counts; a missing value is an error", () => {
+    expect(parseAccessConfig(["--agent", "A"], true)).toEqual({ access: "kein", areas: {} });
+    expect(parseAccessConfig(["--agent", "A", "--area", "Arbeit=write"], true)).toEqual({ access: "kein", areas: { Arbeit: "write" } });
+    expect(parseAccessConfig(["--access", "propose"], true)).toEqual({ access: "propose", areas: {} });
+    expect(() => parseAccessConfig(["--access"], true)).toThrow("--access braucht");
+    expect(() => parseAccessConfig(["--access", "--area", "Arbeit=write"], true)).toThrow("--access braucht");
+    expect(() => parseAccessConfig(["--access", "alles"], true)).toThrow("--access braucht");
+    // The variant without kein (legacy agent.json writer) keeps the requirement.
+    expect(() => parseAccessConfig([])).toThrow("--access braucht");
+  });
+
+  test("agent setup <vault> --agent A without --access gives the agent kein everywhere; --area still opens one area", async () => {
+    const root = await team();
+    const created = json((await cli(["setup", root, "--agent", "A"])).out);
+    expect(created.rights).toEqual({ access: "kein", areas: {} });
+    const withArea = json((await cli(["setup", root, "--agent", "B", "--area", "Learnings/shared=write"])).out);
+    expect(withArea.rights).toEqual({ access: "kein", areas: { "Learnings/shared": "write" } });
+    const call = (key: string) => agentVaultService(root, "Label", key).then((service) => service);
+    const a = await call(created.schluessel);
+    await expect(a.getMap("Arbeit/Notiz.md")).rejects.toThrow("not found");
+    const b = await call(withArea.schluessel);
+    await expect(b.getMap("Arbeit/Notiz.md")).rejects.toThrow("not found");
+    await expect(b.getMap("Learnings/shared/Gemeinsam.md")).resolves.toBeDefined();
+  });
+
+  test("agent setup <vault> without --access and without --agent locks calls without a key", async () => {
+    const root = await team();
+    const result = json((await cli(["setup", root])).out);
+    expect(result.rights).toEqual({ access: "kein", areas: {} });
     const service = await agentVaultService(root, "Label", undefined);
-    expect((await service.updateMap({ path: "Arbeit/Notiz.md", nodes: [{ title: "x", parent: "n1" }] })).mode).toBe("proposed");
+    await expect(service.getMap("Arbeit/Notiz.md")).rejects.toThrow("not found");
+  });
+
+  test("the help text names the rule: an area without a rule gets --access, without --access kein", () => {
+    expect(AGENT_USAGE).toContain("agent setup <ziel> [--access <kein|read|propose|write>]");
+    expect(AGENT_USAGE).toContain("ein Bereich ohne eigene Regel bekommt --access, ohne --access kein");
   });
 });
 

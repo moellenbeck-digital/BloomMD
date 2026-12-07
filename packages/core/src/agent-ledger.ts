@@ -29,12 +29,11 @@ export interface VaultAccessConfig {
 
 export type CloudAccessConfig = VaultAccessConfig;
 
-export interface AgentAccessConfig {
-  /** Access in areas without their own rule. */
-  access: AgentAccess;
-  /** Per area (a folder path such as "Arbeit" or "Learnings/dev-team"), e.g. { "Arbeit": "propose" }. */
-  areas?: Record<string, AgentAccess>;
-}
+/**
+ * The rights of `agent.json` (and of a cloud token): the same states as everywhere, `kein` included (E4 = V2,
+ * #705). Per area a folder path such as "Arbeit" or "Learnings/dev-team", e.g. { "Arbeit": "propose" }.
+ */
+export type AgentAccessConfig = VaultAccessConfig;
 
 export interface AgentHistoryEntry {
   changeId: string;
@@ -201,15 +200,44 @@ export function isVaultNotePath(path: string): boolean {
   return /\.md$/i.test(path) && !/^[A-Za-z]:/.test(path) && parts.every((part) => part !== "" && !part.startsWith(".") && part !== "node_modules");
 }
 
-/** Reads `agent.json`; without it (or when it is broken) the agent may only propose. */
-export function parseAccessConfig(json: string | null): AgentAccessConfig {
+/** What `agent.json` is read as when it is missing, broken or carries no valid value (E4 = V2, #705): no access. */
+export const ACCESS_CONFIG_INVALID_MESSAGE = "agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`";
+
+export interface CheckedAccessConfig {
+  config: AgentAccessConfig;
+  /** Set when the file exists but cannot be trusted; a missing file is no problem, just no right. */
+  problem?: string;
+}
+
+/**
+ * Reads `agent.json`. Without a right of its own an agent has none (E4 = V2, #705): a missing file, a broken
+ * file, an unknown default value and an unknown value for an area all end in `kein`. The `problem` tells why.
+ */
+export function checkAccessConfig(json: string | null): CheckedAccessConfig {
+  if (json === null) return { config: { access: "kein", areas: {} } };
+  const valid = (value: unknown): value is VaultAccess => VAULT_ACCESS.includes(value as VaultAccess);
   try {
-    const parsed = JSON.parse(json ?? "") as Partial<AgentAccessConfig>;
-    const valid = (value: unknown): value is AgentAccess => AGENT_ACCESS.includes(value as AgentAccess);
-    return { access: valid(parsed.access) ? parsed.access : "propose", areas: Object.fromEntries(Object.entries(parsed.areas ?? {}).filter(([, value]) => valid(value))) };
+    const parsed = JSON.parse(json) as Partial<Record<keyof AgentAccessConfig, unknown>> | null;
+    const areasRaw = parsed?.areas;
+    const areasObject = typeof areasRaw === "object" && areasRaw !== null && !Array.isArray(areasRaw);
+    let problem: string | undefined;
+    if (!valid(parsed?.access) || (areasRaw !== undefined && !areasObject)) problem = ACCESS_CONFIG_INVALID_MESSAGE;
+    const areas: Record<string, VaultAccess> = {};
+    for (const [area, value] of areasObject ? Object.entries(areasRaw as Record<string, unknown>) : []) {
+      if (!valid(value)) problem = ACCESS_CONFIG_INVALID_MESSAGE;
+      areas[area] = valid(value) ? value : "kein";
+    }
+    // An unusable default or a non-object `areas` closes everything; one bad area only closes itself.
+    if (!valid(parsed?.access) || (areasRaw !== undefined && !areasObject)) return { config: { access: "kein", areas: {} }, problem };
+    return { config: { access: parsed.access, areas }, ...(problem ? { problem } : {}) };
   } catch {
-    return { access: "propose", areas: {} };
+    return { config: { access: "kein", areas: {} }, problem: ACCESS_CONFIG_INVALID_MESSAGE };
   }
+}
+
+/** Reads `agent.json`; without it, when it is broken or has no valid value the agent has no access (`kein`). */
+export function parseAccessConfig(json: string | null): AgentAccessConfig {
+  return checkAccessConfig(json).config;
 }
 
 const STRICTNESS: Record<string, number> = { kein: -1, read: 0, propose: 1, write: 2 };
@@ -238,7 +266,7 @@ export function accessFor<A extends string = AgentAccess>(config: { access: A; a
 
 /**
  * Rights from an API or CLI request: strict, unlike `parseAccessConfig` (which reads a file and
- * falls back to "propose"). Area names are stored trimmed and joined by "/"; two spellings of one
+ * falls back to `kein`). Area names are stored trimmed and joined by "/"; two spellings of one
  * area keep the strictest right. `kein` is allowed as the default and per area (cloud and vault).
  */
 export function strictAccessConfig(input: unknown, maxAreas = 100): CloudAccessConfig {
@@ -329,7 +357,12 @@ export class AgentLedger {
   ) {}
 
   async rights(): Promise<AgentAccessConfig> {
-    return parseAccessConfig(await this.files.read("agent.json"));
+    return (await this.rightsChecked()).config;
+  }
+
+  /** The rights of `agent.json` and, when the file cannot be trusted, why they are `kein`. */
+  async rightsChecked(): Promise<CheckedAccessConfig> {
+    return checkAccessConfig(await this.files.read("agent.json"));
   }
 
   async setRights(config: AgentAccessConfig): Promise<void> {

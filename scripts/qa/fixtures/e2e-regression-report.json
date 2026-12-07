@@ -1,322 +1,114 @@
 {
   "config": {
-    "argv": [],
-    "configFile": "/home/runner/work/BloomMD/BloomMD/apps/app/pw.config.ts",
-    "rootDir": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e",
-    "failOnFlakyTests": false,
-    "forbidOnly": false,
-    "fullyParallel": false,
-    "globalSetup": null,
-    "globalTeardown": null,
-    "globalTimeout": 0,
-    "grep": {},
-    "grepInvert": null,
-    "maxFailures": 0,
-    "metadata": {},
-    "preserveOutput": "always",
-    "projects": [
-      {
-        "outputDir": "/home/runner/work/BloomMD/BloomMD/apps/app/out/results",
-        "repeatEach": 1,
-        "retries": 1,
-        "metadata": {
-          "actualWorkers": 1
-        },
-        "id": "chromium",
-        "name": "chromium",
-        "testDir": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e",
-        "testIgnore": [],
-        "testMatch": [
-          "**/*.@(spec|test).?(c|m)[jt]s?(x)"
-        ],
-        "timeout": 1500
-      }
-    ],
-    "quiet": false,
-    "reporter": [
-      [
-        "list"
-      ],
-      [
-        "json"
-      ],
-      [
-        "html"
-      ]
-    ],
-    "reportSlowTests": {
-      "max": 5,
-      "threshold": 300000
-    },
-    "shard": null,
-    "tags": [],
-    "updateSnapshots": "missing",
-    "updateSourceMethod": "patch",
-    "version": "1.62.1",
-    "workers": 1,
-    "webServer": null
+    "version": "1.62.1"
   },
   "suites": [
     {
       "title": "beispiel.spec.ts",
       "file": "beispiel.spec.ts",
-      "column": 0,
-      "line": 0,
       "specs": [
         {
           "title": "Karte lädt @t9001",
-          "ok": true,
           "tags": [
             "t9001"
           ],
-          "tests": [
-            {
-              "timeout": 1500,
-              "annotations": [],
-              "expectedStatus": "passed",
-              "projectId": "chromium",
-              "projectName": "chromium",
-              "results": [
-                {
-                  "workerIndex": 0,
-                  "parallelIndex": 0,
-                  "status": "passed",
-                  "duration": 2,
-                  "errors": [],
-                  "stdout": [],
-                  "stderr": [],
-                  "retry": 0,
-                  "startTime": "2026-12-07T11:09:51.996Z",
-                  "annotations": [],
-                  "attachments": []
-                }
-              ],
-              "status": "expected"
-            }
-          ],
-          "id": "63dcd63fe35056d1042d-3f5bf57191f6edd2aa23",
           "file": "beispiel.spec.ts",
           "line": 2,
-          "column": 1
+          "tests": [
+            {
+              "projectName": "chromium",
+              "expectedStatus": "passed",
+              "status": "expected",
+              "results": [
+                {
+                  "status": "passed",
+                  "duration": 2,
+                  "retry": 0
+                }
+              ]
+            }
+          ]
         },
         {
           "title": "Mailtest ohne Key @t9003",
-          "ok": true,
           "tags": [
             "t9003"
           ],
-          "tests": [
-            {
-              "timeout": 1500,
-              "annotations": [
-                {
-                  "type": "skip",
-                  "description": "PLAYWRIGHT_RESEND_API_KEY fehlt",
-                  "location": {
-                    "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                    "line": 10,
-                    "column": 53
-                  }
-                }
-              ],
-              "expectedStatus": "skipped",
-              "projectId": "chromium",
-              "projectName": "chromium",
-              "results": [
-                {
-                  "workerIndex": 4,
-                  "parallelIndex": 0,
-                  "status": "skipped",
-                  "duration": 1,
-                  "errors": [],
-                  "stdout": [],
-                  "stderr": [],
-                  "retry": 0,
-                  "startTime": "2026-12-07T11:09:56.006Z",
-                  "annotations": [
-                    {
-                      "type": "skip",
-                      "description": "PLAYWRIGHT_RESEND_API_KEY fehlt",
-                      "location": {
-                        "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                        "line": 10,
-                        "column": 53
-                      }
-                    }
-                  ],
-                  "attachments": []
-                }
-              ],
-              "status": "skipped"
-            }
-          ],
-          "id": "63dcd63fe35056d1042d-f0aa1f0c57cdc23fc087",
           "file": "beispiel.spec.ts",
           "line": 10,
-          "column": 1
+          "tests": [
+            {
+              "projectName": "chromium",
+              "expectedStatus": "skipped",
+              "status": "skipped",
+              "results": [
+                {
+                  "status": "skipped",
+                  "duration": 1,
+                  "retry": 0
+                }
+              ]
+            }
+          ]
         },
         {
           "title": "Wackelt @t9004",
-          "ok": true,
           "tags": [
             "t9004"
           ],
+          "file": "beispiel.spec.ts",
+          "line": 11,
           "tests": [
             {
-              "timeout": 1500,
-              "annotations": [],
-              "expectedStatus": "passed",
-              "projectId": "chromium",
               "projectName": "chromium",
+              "expectedStatus": "passed",
+              "status": "flaky",
               "results": [
                 {
-                  "workerIndex": 4,
-                  "parallelIndex": 0,
                   "status": "failed",
                   "duration": 3,
-                  "error": {
-                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m0\u001b[39m",
-                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m0\u001b[39m\n    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:11:90",
-                    "location": {
-                      "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                      "column": 90,
-                      "line": 11
-                    },
-                    "snippet": "\u001b[0m \u001b[90m  9 |\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 10 |\u001b[39m test(\u001b[32m\"Mailtest ohne Key @t9003\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39mskip(\u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m \u001b[32m\"PLAYWRIGHT_RESEND_API_KEY fehlt\"\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 11 |\u001b[39m test(\u001b[32m\"Wackelt @t9004\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({}\u001b[33m,\u001b[39m info) \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39minfo()\u001b[33m.\u001b[39mannotations\u001b[33m;\u001b[39m expect(info\u001b[33m.\u001b[39mretry)\u001b[33m.\u001b[39mtoBe(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                                                                          \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 12 |\u001b[39m test(\u001b[32m\"Erwartet rot @t9005\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39mfail()\u001b[33m;\u001b[39m expect(\u001b[35m1\u001b[39m)\u001b[33m.\u001b[39mtoBe(\u001b[35m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 13 |\u001b[39m\u001b[0m"
-                  },
                   "errors": [
                     {
-                      "location": {
-                        "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                        "column": 90,
-                        "line": 11
-                      },
                       "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m1\u001b[39m\nReceived: \u001b[31m0\u001b[39m\n\n\u001b[0m \u001b[90m  9 |\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 10 |\u001b[39m test(\u001b[32m\"Mailtest ohne Key @t9003\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39mskip(\u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m \u001b[32m\"PLAYWRIGHT_RESEND_API_KEY fehlt\"\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 11 |\u001b[39m test(\u001b[32m\"Wackelt @t9004\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({}\u001b[33m,\u001b[39m info) \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39minfo()\u001b[33m.\u001b[39mannotations\u001b[33m;\u001b[39m expect(info\u001b[33m.\u001b[39mretry)\u001b[33m.\u001b[39mtoBe(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                                                                          \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 12 |\u001b[39m test(\u001b[32m\"Erwartet rot @t9005\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39mfail()\u001b[33m;\u001b[39m expect(\u001b[35m1\u001b[39m)\u001b[33m.\u001b[39mtoBe(\u001b[35m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 13 |\u001b[39m\u001b[0m\n\u001b[2m    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:11:90\u001b[22m"
                     }
                   ],
-                  "stdout": [],
-                  "stderr": [],
-                  "retry": 0,
-                  "startTime": "2026-12-07T11:09:56.023Z",
-                  "annotations": [],
-                  "attachments": [
-                    {
-                      "name": "error-context",
-                      "contentType": "text/markdown",
-                      "path": "/home/runner/work/BloomMD/BloomMD/apps/app/out/results/beispiel-Wackelt-t9004-chromium/error-context.md"
-                    }
-                  ],
-                  "errorLocation": {
-                    "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                    "column": 90,
-                    "line": 11
-                  }
+                  "retry": 0
                 },
                 {
-                  "workerIndex": 5,
-                  "parallelIndex": 0,
                   "status": "passed",
                   "duration": 3,
-                  "errors": [],
-                  "stdout": [],
-                  "stderr": [],
-                  "retry": 1,
-                  "startTime": "2026-12-07T11:09:56.265Z",
-                  "annotations": [],
-                  "attachments": []
+                  "retry": 1
                 }
-              ],
-              "status": "flaky"
+              ]
             }
-          ],
-          "id": "63dcd63fe35056d1042d-15d4ff7fca3e6c6aa77e",
-          "file": "beispiel.spec.ts",
-          "line": 11,
-          "column": 1
+          ]
         },
         {
           "title": "Erwartet rot @t9005",
-          "ok": true,
           "tags": [
             "t9005"
           ],
+          "file": "beispiel.spec.ts",
+          "line": 12,
           "tests": [
             {
-              "timeout": 1500,
-              "annotations": [
-                {
-                  "type": "fail",
-                  "location": {
-                    "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                    "line": 12,
-                    "column": 48
-                  }
-                }
-              ],
-              "expectedStatus": "failed",
-              "projectId": "chromium",
               "projectName": "chromium",
+              "expectedStatus": "failed",
+              "status": "expected",
               "results": [
                 {
-                  "workerIndex": 5,
-                  "parallelIndex": 0,
                   "status": "failed",
                   "duration": 1,
-                  "error": {
-                    "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m2\u001b[39m\nReceived: \u001b[31m1\u001b[39m",
-                    "stack": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m2\u001b[39m\nReceived: \u001b[31m1\u001b[39m\n    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:12:66",
-                    "location": {
-                      "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                      "column": 66,
-                      "line": 12
-                    },
-                    "snippet": "\u001b[0m \u001b[90m 10 |\u001b[39m test(\u001b[32m\"Mailtest ohne Key @t9003\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39mskip(\u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m \u001b[32m\"PLAYWRIGHT_RESEND_API_KEY fehlt\"\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 11 |\u001b[39m test(\u001b[32m\"Wackelt @t9004\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({}\u001b[33m,\u001b[39m info) \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39minfo()\u001b[33m.\u001b[39mannotations\u001b[33m;\u001b[39m expect(info\u001b[33m.\u001b[39mretry)\u001b[33m.\u001b[39mtoBe(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 12 |\u001b[39m test(\u001b[32m\"Erwartet rot @t9005\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39mfail()\u001b[33m;\u001b[39m expect(\u001b[35m1\u001b[39m)\u001b[33m.\u001b[39mtoBe(\u001b[35m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 13 |\u001b[39m\u001b[0m"
-                  },
                   "errors": [
                     {
-                      "location": {
-                        "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                        "column": 66,
-                        "line": 12
-                      },
                       "message": "Error: \u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m2\u001b[39m\nReceived: \u001b[31m1\u001b[39m\n\n\u001b[0m \u001b[90m 10 |\u001b[39m test(\u001b[32m\"Mailtest ohne Key @t9003\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39mskip(\u001b[36mtrue\u001b[39m\u001b[33m,\u001b[39m \u001b[32m\"PLAYWRIGHT_RESEND_API_KEY fehlt\"\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 11 |\u001b[39m test(\u001b[32m\"Wackelt @t9004\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m ({}\u001b[33m,\u001b[39m info) \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39minfo()\u001b[33m.\u001b[39mannotations\u001b[33m;\u001b[39m expect(info\u001b[33m.\u001b[39mretry)\u001b[33m.\u001b[39mtoBe(\u001b[35m1\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 12 |\u001b[39m test(\u001b[32m\"Erwartet rot @t9005\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { test\u001b[33m.\u001b[39mfail()\u001b[33m;\u001b[39m expect(\u001b[35m1\u001b[39m)\u001b[33m.\u001b[39mtoBe(\u001b[35m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m    |\u001b[39m                                                                  \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 13 |\u001b[39m\u001b[0m\n\u001b[2m    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:12:66\u001b[22m"
                     }
                   ],
-                  "stdout": [],
-                  "stderr": [],
-                  "retry": 0,
-                  "startTime": "2026-12-07T11:09:56.283Z",
-                  "annotations": [
-                    {
-                      "type": "fail",
-                      "location": {
-                        "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                        "line": 12,
-                        "column": 48
-                      }
-                    }
-                  ],
-                  "attachments": [
-                    {
-                      "name": "error-context",
-                      "contentType": "text/markdown",
-                      "path": "/home/runner/work/BloomMD/BloomMD/apps/app/out/results/beispiel-Erwartet-rot-t9005-chromium/error-context.md"
-                    }
-                  ],
-                  "errorLocation": {
-                    "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                    "column": 66,
-                    "line": 12
-                  }
+                  "retry": 0
                 }
-              ],
-              "status": "expected"
+              ]
             }
-          ],
-          "id": "63dcd63fe35056d1042d-cc536041adb5d1733a78",
-          "file": "beispiel.spec.ts",
-          "line": 12,
-          "column": 1
+          ]
         }
       ],
       "suites": [
@@ -324,193 +116,80 @@
           "title": "Freigaben @t9002",
           "file": "beispiel.spec.ts",
           "line": 3,
-          "column": 6,
           "specs": [
             {
               "title": "Link wird angezeigt",
-              "ok": false,
               "tags": [
                 "t9002"
               ],
-              "tests": [
-                {
-                  "timeout": 1500,
-                  "annotations": [],
-                  "expectedStatus": "passed",
-                  "projectId": "chromium",
-                  "projectName": "chromium",
-                  "results": [
-                    {
-                      "workerIndex": 0,
-                      "parallelIndex": 0,
-                      "status": "failed",
-                      "duration": 2,
-                      "error": {
-                        "message": "Error: Antwort von http://app.bloommd-test.svc.cluster.local:3000/api/share\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"x\"\u001b[39m\nReceived: \u001b[31m\"http://app.bloommd-test.svc.cluster.local:3000/api/share\"\u001b[39m",
-                        "stack": "Error: Antwort von http://app.bloommd-test.svc.cluster.local:3000/api/share\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"x\"\u001b[39m\nReceived: \u001b[31m\"http://app.bloommd-test.svc.cluster.local:3000/api/share\"\u001b[39m\n    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:6:39",
-                        "location": {
-                          "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                          "column": 39,
-                          "line": 6
-                        },
-                        "snippet": "\u001b[0m \u001b[90m 4 |\u001b[39m   test(\u001b[32m\"Link wird angezeigt\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 5 |\u001b[39m     \u001b[36mconst\u001b[39m url \u001b[33m=\u001b[39m (process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mPLAYWRIGHT_BASE_URL\u001b[39m \u001b[33m?\u001b[39m\u001b[33m?\u001b[39m \u001b[32m\"\"\u001b[39m) \u001b[33m+\u001b[39m \u001b[32m\"/api/share\"\u001b[39m\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 6 |\u001b[39m     expect(url\u001b[33m,\u001b[39m \u001b[32m\"Antwort von \"\u001b[39m \u001b[33m+\u001b[39m url)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"x\"\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m   |\u001b[39m                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 7 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 8 |\u001b[39m   test(\u001b[32m\"Speichern dauert zu lange\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[36mawait\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mPromise\u001b[39m((r) \u001b[33m=>\u001b[39m setTimeout(r\u001b[33m,\u001b[39m \u001b[35m5000\u001b[39m))\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 9 |\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m"
-                      },
-                      "errors": [
-                        {
-                          "location": {
-                            "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                            "column": 39,
-                            "line": 6
-                          },
-                          "message": "Error: Antwort von http://app.bloommd-test.svc.cluster.local:3000/api/share\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"x\"\u001b[39m\nReceived: \u001b[31m\"http://app.bloommd-test.svc.cluster.local:3000/api/share\"\u001b[39m\n\n\u001b[0m \u001b[90m 4 |\u001b[39m   test(\u001b[32m\"Link wird angezeigt\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 5 |\u001b[39m     \u001b[36mconst\u001b[39m url \u001b[33m=\u001b[39m (process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mPLAYWRIGHT_BASE_URL\u001b[39m \u001b[33m?\u001b[39m\u001b[33m?\u001b[39m \u001b[32m\"\"\u001b[39m) \u001b[33m+\u001b[39m \u001b[32m\"/api/share\"\u001b[39m\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 6 |\u001b[39m     expect(url\u001b[33m,\u001b[39m \u001b[32m\"Antwort von \"\u001b[39m \u001b[33m+\u001b[39m url)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"x\"\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m   |\u001b[39m                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 7 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 8 |\u001b[39m   test(\u001b[32m\"Speichern dauert zu lange\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[36mawait\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mPromise\u001b[39m((r) \u001b[33m=>\u001b[39m setTimeout(r\u001b[33m,\u001b[39m \u001b[35m5000\u001b[39m))\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 9 |\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:6:39\u001b[22m"
-                        }
-                      ],
-                      "stdout": [],
-                      "stderr": [],
-                      "retry": 0,
-                      "startTime": "2026-12-07T11:09:52.013Z",
-                      "annotations": [],
-                      "attachments": [
-                        {
-                          "name": "error-context",
-                          "contentType": "text/markdown",
-                          "path": "/home/runner/work/BloomMD/BloomMD/apps/app/out/results/beispiel-Freigaben-t9002-Link-wird-angezeigt-chromium/error-context.md"
-                        }
-                      ],
-                      "errorLocation": {
-                        "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                        "column": 39,
-                        "line": 6
-                      }
-                    },
-                    {
-                      "workerIndex": 1,
-                      "parallelIndex": 0,
-                      "status": "failed",
-                      "duration": 4,
-                      "error": {
-                        "message": "Error: Antwort von http://app.bloommd-test.svc.cluster.local:3000/api/share\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"x\"\u001b[39m\nReceived: \u001b[31m\"http://app.bloommd-test.svc.cluster.local:3000/api/share\"\u001b[39m",
-                        "stack": "Error: Antwort von http://app.bloommd-test.svc.cluster.local:3000/api/share\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"x\"\u001b[39m\nReceived: \u001b[31m\"http://app.bloommd-test.svc.cluster.local:3000/api/share\"\u001b[39m\n    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:6:39",
-                        "location": {
-                          "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                          "column": 39,
-                          "line": 6
-                        },
-                        "snippet": "\u001b[0m \u001b[90m 4 |\u001b[39m   test(\u001b[32m\"Link wird angezeigt\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 5 |\u001b[39m     \u001b[36mconst\u001b[39m url \u001b[33m=\u001b[39m (process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mPLAYWRIGHT_BASE_URL\u001b[39m \u001b[33m?\u001b[39m\u001b[33m?\u001b[39m \u001b[32m\"\"\u001b[39m) \u001b[33m+\u001b[39m \u001b[32m\"/api/share\"\u001b[39m\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 6 |\u001b[39m     expect(url\u001b[33m,\u001b[39m \u001b[32m\"Antwort von \"\u001b[39m \u001b[33m+\u001b[39m url)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"x\"\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m   |\u001b[39m                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 7 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 8 |\u001b[39m   test(\u001b[32m\"Speichern dauert zu lange\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[36mawait\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mPromise\u001b[39m((r) \u001b[33m=>\u001b[39m setTimeout(r\u001b[33m,\u001b[39m \u001b[35m5000\u001b[39m))\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 9 |\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m"
-                      },
-                      "errors": [
-                        {
-                          "location": {
-                            "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                            "column": 39,
-                            "line": 6
-                          },
-                          "message": "Error: Antwort von http://app.bloommd-test.svc.cluster.local:3000/api/share\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"x\"\u001b[39m\nReceived: \u001b[31m\"http://app.bloommd-test.svc.cluster.local:3000/api/share\"\u001b[39m\n\n\u001b[0m \u001b[90m 4 |\u001b[39m   test(\u001b[32m\"Link wird angezeigt\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 5 |\u001b[39m     \u001b[36mconst\u001b[39m url \u001b[33m=\u001b[39m (process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mPLAYWRIGHT_BASE_URL\u001b[39m \u001b[33m?\u001b[39m\u001b[33m?\u001b[39m \u001b[32m\"\"\u001b[39m) \u001b[33m+\u001b[39m \u001b[32m\"/api/share\"\u001b[39m\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 6 |\u001b[39m     expect(url\u001b[33m,\u001b[39m \u001b[32m\"Antwort von \"\u001b[39m \u001b[33m+\u001b[39m url)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"x\"\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m   |\u001b[39m                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 7 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 8 |\u001b[39m   test(\u001b[32m\"Speichern dauert zu lange\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[36mawait\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mPromise\u001b[39m((r) \u001b[33m=>\u001b[39m setTimeout(r\u001b[33m,\u001b[39m \u001b[35m5000\u001b[39m))\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 9 |\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:6:39\u001b[22m"
-                        }
-                      ],
-                      "stdout": [],
-                      "stderr": [],
-                      "retry": 1,
-                      "startTime": "2026-12-07T11:09:52.246Z",
-                      "annotations": [],
-                      "attachments": [
-                        {
-                          "name": "error-context",
-                          "contentType": "text/markdown",
-                          "path": "/home/runner/work/BloomMD/BloomMD/apps/app/out/results/beispiel-Freigaben-t9002-Link-wird-angezeigt-chromium-retry1/error-context.md"
-                        }
-                      ],
-                      "errorLocation": {
-                        "file": "/home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts",
-                        "column": 39,
-                        "line": 6
-                      }
-                    }
-                  ],
-                  "status": "unexpected"
-                }
-              ],
-              "id": "63dcd63fe35056d1042d-c416aada6c835dea46ef",
               "file": "beispiel.spec.ts",
               "line": 4,
-              "column": 3
+              "tests": [
+                {
+                  "projectName": "chromium",
+                  "expectedStatus": "passed",
+                  "status": "unexpected",
+                  "results": [
+                    {
+                      "status": "failed",
+                      "duration": 2,
+                      "errors": [
+                        {
+                          "message": "Error: Antwort von http://app.bloommd-test.svc.cluster.local:3000/api/share\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"x\"\u001b[39m\nReceived: \u001b[31m\"http://app.bloommd-test.svc.cluster.local:3000/api/share\"\u001b[39m\n\n\u001b[0m \u001b[90m 4 |\u001b[39m   test(\u001b[32m\"Link wird angezeigt\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 5 |\u001b[39m     \u001b[36mconst\u001b[39m url \u001b[33m=\u001b[39m (process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mPLAYWRIGHT_BASE_URL\u001b[39m \u001b[33m?\u001b[39m\u001b[33m?\u001b[39m \u001b[32m\"\"\u001b[39m) \u001b[33m+\u001b[39m \u001b[32m\"/api/share\"\u001b[39m\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 6 |\u001b[39m     expect(url\u001b[33m,\u001b[39m \u001b[32m\"Antwort von \"\u001b[39m \u001b[33m+\u001b[39m url)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"x\"\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m   |\u001b[39m                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 7 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 8 |\u001b[39m   test(\u001b[32m\"Speichern dauert zu lange\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[36mawait\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mPromise\u001b[39m((r) \u001b[33m=>\u001b[39m setTimeout(r\u001b[33m,\u001b[39m \u001b[35m5000\u001b[39m))\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 9 |\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:6:39\u001b[22m"
+                        }
+                      ],
+                      "retry": 0
+                    },
+                    {
+                      "status": "failed",
+                      "duration": 4,
+                      "errors": [
+                        {
+                          "message": "Error: Antwort von http://app.bloommd-test.svc.cluster.local:3000/api/share\n\n\u001b[2mexpect(\u001b[22m\u001b[31mreceived\u001b[39m\u001b[2m).\u001b[22mtoBe\u001b[2m(\u001b[22m\u001b[32mexpected\u001b[39m\u001b[2m) // Object.is equality\u001b[22m\n\nExpected: \u001b[32m\"x\"\u001b[39m\nReceived: \u001b[31m\"http://app.bloommd-test.svc.cluster.local:3000/api/share\"\u001b[39m\n\n\u001b[0m \u001b[90m 4 |\u001b[39m   test(\u001b[32m\"Link wird angezeigt\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m {\n \u001b[90m 5 |\u001b[39m     \u001b[36mconst\u001b[39m url \u001b[33m=\u001b[39m (process\u001b[33m.\u001b[39menv\u001b[33m.\u001b[39m\u001b[33mPLAYWRIGHT_BASE_URL\u001b[39m \u001b[33m?\u001b[39m\u001b[33m?\u001b[39m \u001b[32m\"\"\u001b[39m) \u001b[33m+\u001b[39m \u001b[32m\"/api/share\"\u001b[39m\u001b[33m;\u001b[39m\n\u001b[31m\u001b[1m>\u001b[22m\u001b[39m\u001b[90m 6 |\u001b[39m     expect(url\u001b[33m,\u001b[39m \u001b[32m\"Antwort von \"\u001b[39m \u001b[33m+\u001b[39m url)\u001b[33m.\u001b[39mtoBe(\u001b[32m\"x\"\u001b[39m)\u001b[33m;\u001b[39m\n \u001b[90m   |\u001b[39m                                       \u001b[31m\u001b[1m^\u001b[22m\u001b[39m\n \u001b[90m 7 |\u001b[39m   })\u001b[33m;\u001b[39m\n \u001b[90m 8 |\u001b[39m   test(\u001b[32m\"Speichern dauert zu lange\"\u001b[39m\u001b[33m,\u001b[39m \u001b[36masync\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[36mawait\u001b[39m \u001b[36mnew\u001b[39m \u001b[33mPromise\u001b[39m((r) \u001b[33m=>\u001b[39m setTimeout(r\u001b[33m,\u001b[39m \u001b[35m5000\u001b[39m))\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n \u001b[90m 9 |\u001b[39m })\u001b[33m;\u001b[39m\u001b[0m\n\u001b[2m    at /home/runner/work/BloomMD/BloomMD/apps/app/e2e/beispiel.spec.ts:6:39\u001b[22m"
+                        }
+                      ],
+                      "retry": 1
+                    }
+                  ]
+                }
+              ]
             },
             {
               "title": "Speichern dauert zu lange",
-              "ok": false,
               "tags": [
                 "t9002"
               ],
-              "tests": [
-                {
-                  "timeout": 1500,
-                  "annotations": [],
-                  "expectedStatus": "passed",
-                  "projectId": "chromium",
-                  "projectName": "chromium",
-                  "results": [
-                    {
-                      "workerIndex": 2,
-                      "parallelIndex": 0,
-                      "status": "timedOut",
-                      "duration": 1506,
-                      "error": {
-                        "message": "\u001b[31mTest timeout of 1500ms exceeded.\u001b[39m",
-                        "stack": "\u001b[31mTest timeout of 1500ms exceeded.\u001b[39m"
-                      },
-                      "errors": [
-                        {
-                          "message": "\u001b[31mTest timeout of 1500ms exceeded.\u001b[39m"
-                        }
-                      ],
-                      "stdout": [],
-                      "stderr": [],
-                      "retry": 0,
-                      "startTime": "2026-12-07T11:09:52.480Z",
-                      "annotations": [],
-                      "attachments": [
-                        {
-                          "name": "error-context",
-                          "contentType": "text/markdown",
-                          "path": "/home/runner/work/BloomMD/BloomMD/apps/app/out/results/beispiel-Freigaben-t9002-Speichern-dauert-zu-lange-chromium/error-context.md"
-                        }
-                      ]
-                    },
-                    {
-                      "workerIndex": 3,
-                      "parallelIndex": 0,
-                      "status": "timedOut",
-                      "duration": 1504,
-                      "error": {
-                        "message": "\u001b[31mTest timeout of 1500ms exceeded.\u001b[39m",
-                        "stack": "\u001b[31mTest timeout of 1500ms exceeded.\u001b[39m"
-                      },
-                      "errors": [
-                        {
-                          "message": "\u001b[31mTest timeout of 1500ms exceeded.\u001b[39m"
-                        }
-                      ],
-                      "stdout": [],
-                      "stderr": [],
-                      "retry": 1,
-                      "startTime": "2026-12-07T11:09:54.266Z",
-                      "annotations": [],
-                      "attachments": [
-                        {
-                          "name": "error-context",
-                          "contentType": "text/markdown",
-                          "path": "/home/runner/work/BloomMD/BloomMD/apps/app/out/results/beispiel-Freigaben-t9002-Speichern-dauert-zu-lange-chromium-retry1/error-context.md"
-                        }
-                      ]
-                    }
-                  ],
-                  "status": "unexpected"
-                }
-              ],
-              "id": "63dcd63fe35056d1042d-b14874caa70fbb54ea7d",
               "file": "beispiel.spec.ts",
               "line": 8,
-              "column": 3
+              "tests": [
+                {
+                  "projectName": "chromium",
+                  "expectedStatus": "passed",
+                  "status": "unexpected",
+                  "results": [
+                    {
+                      "status": "timedOut",
+                      "duration": 1506,
+                      "errors": [
+                        {
+                          "message": "\u001b[31mTest timeout of 1500ms exceeded.\u001b[39m"
+                        }
+                      ],
+                      "retry": 0
+                    },
+                    {
+                      "status": "timedOut",
+                      "duration": 1504,
+                      "errors": [
+                        {
+                          "message": "\u001b[31mTest timeout of 1500ms exceeded.\u001b[39m"
+                        }
+                      ],
+                      "retry": 1
+                    }
+                  ]
+                }
+              ]
             }
           ]
         }
@@ -519,30 +198,21 @@
     {
       "title": "sync-beispiel.spec.ts",
       "file": "sync-beispiel.spec.ts",
-      "line": 0,
-      "column": 0,
       "specs": [
         {
           "title": "Raum wird abgebaut @t9006",
-          "ok": false,
           "tags": [
             "t9006"
           ],
-          "id": "fixture-interrupted",
           "file": "sync-beispiel.spec.ts",
           "line": 7,
-          "column": 1,
           "tests": [
             {
-              "timeout": 30000,
-              "annotations": [],
-              "expectedStatus": "passed",
-              "projectId": "chromium",
               "projectName": "chromium",
+              "expectedStatus": "passed",
+              "status": "skipped",
               "results": [
                 {
-                  "workerIndex": 0,
-                  "parallelIndex": 0,
                   "status": "interrupted",
                   "duration": 812,
                   "errors": [
@@ -550,18 +220,9 @@
                       "message": "Error: page.goto: Target page, context or browser has been closed"
                     }
                   ],
-                  "error": {
-                    "message": "Error: page.goto: Target page, context or browser has been closed"
-                  },
-                  "stdout": [],
-                  "stderr": [],
-                  "retry": 0,
-                  "startTime": "2026-12-07T11:09:56.000Z",
-                  "annotations": [],
-                  "attachments": []
+                  "retry": 0
                 }
-              ],
-              "status": "skipped"
+              ]
             }
           ]
         }
@@ -571,11 +232,6 @@
   "errors": [],
   "stats": {
     "startTime": "2026-12-07T11:09:51.770Z",
-    "duration": 4529.593,
-    "expected": 2,
-    "skipped": 1,
-    "unexpected": 2,
-    "flaky": 1,
-    "interrupted": 1
+    "duration": 4529.593
   }
 }

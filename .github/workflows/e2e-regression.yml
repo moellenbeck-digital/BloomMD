@@ -3,9 +3,14 @@ name: E2E regression (test system)
 # Full Playwright regression: every case marked @t<nr> against the running test system bloommd-test (#687),
 # on a GitHub-hosted runner (the dev-team pod runs out of memory). It starts no server: the suite uses
 # apps/app/playwright.testsystem.config.ts and the URL in the secret BLOOMMD_TEST_BASE_URL.
-# Red cases become `bug` issues (one per case, a comment when an open issue already has it):
-# scripts/qa/e2e-regression-issues.ts. An unreachable test system is an infrastructure error: the job is red,
-# but no issues are filed. See apps/app/e2e/README.md, "Nächtliche Regression gegen das Testsystem".
+# Red cases become `bug` issues (one per case, a comment when an open issue already has it; on a mass failure one
+# collective issue): scripts/qa/e2e-regression-issues.ts. An unreachable test system is an infrastructure error: the job
+# is red, but no issues are filed. See apps/app/e2e/README.md, "Nächtliche Regression gegen das Testsystem".
+#
+# This repository is public: job logs, step summaries, artifacts and issues can be read by anyone. The URL of the test
+# system is a secret (the system runs with an auth bypass). So the job masks the host of every URL secret in the log,
+# uploads only the redacted copy that the script writes (no HTML report, no traces, no screenshots), and the summary
+# and issues pass through the same redaction.
 
 on:
   workflow_dispatch:
@@ -17,11 +22,6 @@ on:
     # Berlin offset; the other one ends as "skipped". So the suite runs once a night, at 03:00 local time.
     - cron: "0 1 * * *"
     - cron: "0 2 * * *"
-
-# One run at a time; a second start waits for the first instead of cancelling it.
-concurrency:
-  group: e2e-regression
-  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -61,30 +61,55 @@ jobs:
   regression:
     needs: schedule-gate
     if: needs.schedule-gate.outputs.run == 'true'
+    # One run at a time; a second start waits for the first instead of cancelling it. On the job, not the workflow:
+    # the cron twin that the gate skips never enters the group, so it neither waits behind a long run nor displaces a
+    # waiting manual start.
+    concurrency:
+      group: e2e-regression
+      cancel-in-progress: false
     # Same pin as full-e2e in ci.yml: playwright install-deps has no fonts-freefont-ttf candidate on ubuntu-26.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
       contents: read
       issues: write
-      actions: read
     env:
       PLAYWRIGHT_BASE_URL: ${{ secrets.BLOOMMD_TEST_BASE_URL }}
-      # results/ (screenshots), report/ (HTML), report.json; uploaded as one artifact.
+      # Raw output (results/ with screenshots and traces, report.json): stays on the runner, never uploaded.
       PLAYWRIGHT_ARTIFACTS_DIR: ${{ github.workspace }}/e2e-regression
       PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/e2e-regression/report.json
-      # --reporter on the command line replaces the reporters of the config, so the HTML report needs its folder here.
-      PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ github.workspace }}/e2e-regression/report
-      PLAYWRIGHT_HTML_OPEN: never
+      # Redacted copy (report.redacted.json, summary.md): the only content of the artifact.
+      E2E_PUBLIC_DIR: ${{ github.workspace }}/e2e-regression-public
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Infrastructure, not a test result: without the secret or a reachable system nothing runs and no issue is filed.
       # curl's own messages stay hidden: they would name the host, which is part of the secret.
+      # GitHub masks only the exact secret values in the log; error texts often name just the host or hostname. So
+      # this step also masks origin, host and hostname of every URL secret for all later steps of the job.
       - name: Check the test system (secret and reachability)
         id: preflight
+        env:
+          MASK_MARKETING_URL: ${{ secrets.PLAYWRIGHT_MARKETING_URL }}
+          MASK_T274_DATABASE_URL: ${{ secrets.PLAYWRIGHT_T274_DATABASE_URL }}
+          MASK_T274_MAIL_BASE: ${{ secrets.PLAYWRIGHT_T274_MAIL_BASE }}
         run: |
           set -uo pipefail
+          mask_url_parts() {
+            local value="$1" scheme hostport hostname part
+            [[ "$value" == *://* ]] || return 0
+            scheme="${value%%://*}"
+            hostport="${value#*://}"
+            hostport="${hostport%%[/?#]*}"
+            hostport="${hostport##*@}"
+            hostname="${hostport%:*}"
+            for part in "$scheme://$hostport" "$scheme://$hostname" "$hostport" "$hostname"; do
+              if [[ ${#part} -ge 6 ]]; then echo "::add-mask::$part"; fi
+            done
+          }
+          for value in "$PLAYWRIGHT_BASE_URL" "$MASK_MARKETING_URL" "$MASK_T274_DATABASE_URL" "$MASK_T274_MAIL_BASE"; do
+            mask_url_parts "$(printf '%s' "$value" | tr -d '[:space:]')"
+          done
           fail() {
             echo "::error title=E2E regression: test system::$1"
             {
@@ -154,6 +179,8 @@ jobs:
 
       # Optional secrets for single cases are only exported when they exist; without them those cases skip
       # themselves with a reason (e.g. @t274 without Resend key and database URL).
+      # --retries=1 (the config has 0): a case that passes on its retry counts as flaky and files no issue.
+      # --reporter replaces the reporters of the config, so no HTML report is written.
       - name: Run all @t cases against the test system
         id: e2e
         working-directory: apps/app
@@ -172,18 +199,27 @@ jobs:
             if [[ -n "${!opt}" ]]; then export "$name=${!opt}"; echo "$name: set"; else echo "$name: not set"; fi
             unset "$opt"
           done
-          bun run test:e2e:testsystem --grep @t --reporter=list,json,html
+          bun run test:e2e:testsystem --grep @t --retries=1 --reporter=list,json
 
-      - name: Write the summary
+      # The optional secrets are set here only so the script can redact them; it passes them to nothing.
+      # The script refuses to write a file in which a secret value, host or hostname is still found.
+      - name: Write the redacted report and the summary
         if: always() && steps.preflight.outcome == 'success'
-        run: bun scripts/qa/e2e-regression-issues.ts summary --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" >> "$GITHUB_STEP_SUMMARY"
+        env:
+          PLAYWRIGHT_MARKETING_URL: ${{ secrets.PLAYWRIGHT_MARKETING_URL }}
+          PLAYWRIGHT_RESEND_API_KEY: ${{ secrets.PLAYWRIGHT_RESEND_API_KEY }}
+          PLAYWRIGHT_T274_DATABASE_URL: ${{ secrets.PLAYWRIGHT_T274_DATABASE_URL }}
+          PLAYWRIGHT_T274_RESEND_FROM_EMAIL: ${{ secrets.PLAYWRIGHT_T274_RESEND_FROM_EMAIL }}
+          PLAYWRIGHT_T274_MAIL_BASE: ${{ secrets.PLAYWRIGHT_T274_MAIL_BASE }}
+        run: bun scripts/qa/e2e-regression-issues.ts redact --report "$PLAYWRIGHT_JSON_OUTPUT_NAME" --out-dir "$E2E_PUBLIC_DIR" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload report and results
+      # Only the redacted copy: the HTML report, traces and screenshots of the raw output would show the test system.
+      - name: Upload the redacted report
         if: always() && steps.preflight.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-regression-report
-          path: e2e-regression/
+          path: e2e-regression-public/
           if-no-files-found: warn
           retention-days: 30
 
@@ -192,6 +228,12 @@ jobs:
         if: always() && steps.e2e.outcome == 'failure' && hashFiles('e2e-regression/report.json') != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          # For redaction only (see the redacted report above).
+          PLAYWRIGHT_MARKETING_URL: ${{ secrets.PLAYWRIGHT_MARKETING_URL }}
+          PLAYWRIGHT_RESEND_API_KEY: ${{ secrets.PLAYWRIGHT_RESEND_API_KEY }}
+          PLAYWRIGHT_T274_DATABASE_URL: ${{ secrets.PLAYWRIGHT_T274_DATABASE_URL }}
+          PLAYWRIGHT_T274_RESEND_FROM_EMAIL: ${{ secrets.PLAYWRIGHT_T274_RESEND_FROM_EMAIL }}
+          PLAYWRIGHT_T274_MAIL_BASE: ${{ secrets.PLAYWRIGHT_T274_MAIL_BASE }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail

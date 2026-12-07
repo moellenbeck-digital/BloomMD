@@ -4,21 +4,29 @@
  *
  * Reads the Playwright JSON report of the run and
  * - `summary`: prints a Markdown summary (passed / red / flaky / skipped, run time) for `$GITHUB_STEP_SUMMARY`;
+ * - `redact`: writes the only files the workflow uploads as artifact: `report.redacted.json` (cases with cleaned
+ *   error excerpts) and `summary.md`. It refuses to write when a secret value, host or hostname is still in them;
  * - `issues`: files one `bug` issue per red case (failed, timedOut, interrupted; flaky is ignored). An open issue
  *   with the same marker (HTML comment with the test id) or the same title gets a comment instead of a new issue.
+ *   On a mass failure (more than 10 red cases, or more than half of the cases that ran) it files one collective
+ *   issue instead, or comments on the open one. `--max-issues` limits new issues only; comments do not count.
  *   `--dry-run` only prints what it would do; it still reads the open issues (read-only) when `gh` can.
  *
  * Usage:
  *   bun scripts/qa/e2e-regression-issues.ts summary --report <report.json>
+ *   bun scripts/qa/e2e-regression-issues.ts redact --report <report.json> --out-dir <dir>
  *   bun scripts/qa/e2e-regression-issues.ts issues --report <report.json> --run-url <url> [--repo owner/name]
  *     [--dry-run] [--max-issues 20] [--file-prefix apps/app/e2e/]
  *
- * The error excerpt in an issue has ANSI codes removed, is shortened and has the values of secret-like environment
- * variables (base URL, tokens, keys, database URLs) replaced by `<NAME>`: issues are public, logs are not.
+ * Everything this script prints or writes has ANSI codes removed and the values of secret-like environment variables
+ * (base URL, tokens, keys, database URLs; for URLs also origin, host and hostname) replaced by `<NAME>`. The repository
+ * is public: issues, job logs, step summaries and artifacts can all be read by anyone. The raw Playwright output (HTML
+ * report, traces, screenshots) is never uploaded.
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 // --- Playwright JSON report (the subset this script reads) -----------------------------------------------------------
 
@@ -99,6 +107,8 @@ export interface ParsedReport {
   cases: CaseResult[];
   counts: Record<Outcome, number>;
   durationMs: number;
+  /** Start of the run (ISO), from the report stats. */
+  startTime?: string;
   /** Errors outside of a test (config, global setup, worker crash). */
   topErrors: string[];
 }
@@ -175,6 +185,7 @@ export function parseReport(report: PwReport): ParsedReport {
     cases,
     counts,
     durationMs: report.stats?.duration ?? 0,
+    startTime: report.stats?.startTime,
     topErrors: (report.errors ?? []).map((e) => e.message ?? e.value ?? "").filter(Boolean),
   };
 }
@@ -231,23 +242,33 @@ export function secretsFromEnv(env: Record<string, string | undefined>): Array<[
     .map(([name, value]) => [name, (value as string).trim()]);
 }
 
+/**
+ * The strings of one secret that must not appear: the value itself and, for a URL, its origin (with and without
+ * port), host (with port) and hostname (without port). Error texts often name only the hostname, e.g.
+ * `net::ERR_NAME_NOT_RESOLVED test.example.org`. Strings shorter than 6 characters are left out (too many false hits).
+ */
+export function secretVariants(value: string): string[] {
+  const variants = [value];
+  try {
+    const url = new URL(value);
+    if (url.hostname) {
+      variants.push(url.origin, `${url.protocol}//${url.hostname}`, url.host, url.hostname);
+      // `new URL` lowercases the host; the text may carry it as written in the secret.
+      const written = /^[a-z][a-z0-9+.-]*:\/\/(?:[^/@?#]*@)?([^/?#]+)/i.exec(value)?.[1];
+      if (written) variants.push(written, written.replace(/:\d+$/, ""));
+    }
+  } catch {
+    // not a URL
+  }
+  return [...new Set(variants)].filter((v) => v.length >= 6);
+}
+
 export function redact(text: string, secrets: Array<[string, string]>): string {
   const pairs: Array<[string, string]> = [];
-  for (const [name, value] of secrets) {
-    pairs.push([value, `<${name}>`]);
-    try {
-      const url = new URL(value);
-      if (url.host) {
-        pairs.push([url.origin, `<${name}>`]);
-        pairs.push([url.host, `<${name}>`]);
-      }
-    } catch {
-      // not a URL
-    }
-  }
+  for (const [name, value] of secrets) for (const variant of secretVariants(value)) pairs.push([variant, `<${name}>`]);
   pairs.sort((a, b) => b[0].length - a[0].length);
   let out = text;
-  for (const [value, placeholder] of pairs) if (value.length >= 6) out = out.split(value).join(placeholder);
+  for (const [value, placeholder] of pairs) out = out.split(value).join(placeholder);
   return (
     out
       // Checkout path of the runner (stack traces): keep the repository-relative path only.
@@ -263,6 +284,12 @@ export function redact(text: string, secrets: Array<[string, string]>): string {
 
 export function cleanError(raw: string, secrets: Array<[string, string]>, maxChars = 1500): string {
   return truncate(redact(stripAnsi(raw), secrets).trim(), maxChars);
+}
+
+/** Names of the secrets of which a value, origin, host or hostname still appears in `text` (case-insensitive). */
+export function leaks(text: string, secrets: Array<[string, string]>): string[] {
+  const lower = text.toLowerCase();
+  return [...new Set(secrets.filter(([, value]) => secretVariants(value).some((v) => lower.includes(v.toLowerCase()))).map(([name]) => name))];
 }
 
 // --- Issue text and decisions ----------------------------------------------------------------------------------------
@@ -306,7 +333,7 @@ export function issueBody(c: CaseResult, ctx: IssueContext): string {
     marker(c),
     "Der nächtliche E2E-Regressionslauf gegen das Testsystem `bloommd-test` ist bei diesem Fall rot.",
     "",
-    `- **Test:** \`${c.title}\``,
+    `- **Test:** \`${redact(c.title, ctx.secrets)}\``,
     `- **Marke:** ${c.marks.join(" ") || "(keine @t-Marke)"}`,
     `- **Datei:** \`${location(c, ctx.filePrefix)}\``,
     `- **Projekt:** ${c.project || "(ohne)"}`,
@@ -346,6 +373,109 @@ export interface OpenIssue {
 }
 
 export type Decision = { action: "create"; title: string } | { action: "comment"; issue: number; title: string };
+
+// --- Mass failure ----------------------------------------------------------------------------------------------------
+
+/** More red cases than this → one collective issue instead of one issue per case. */
+export const MASS_FAILURE_MIN_RED = 10;
+export const MASS_FAILURE_MARKER = "<!-- e2e-regression-mass-failure -->";
+export const MASS_FAILURE_TITLE_PREFIX = `${TITLE_PREFIX}Massenausfall`;
+/** Upper bound for the list of test names, so the body stays below GitHub's limit of 65 536 characters. */
+const MASS_FAILURE_MAX_LISTED = 200;
+
+/** Cases that ran (not skipped), one per stable id. */
+export function ranCount(parsed: ParsedReport): number {
+  return new Set(parsed.cases.filter((c) => c.outcome !== "skipped").map((c) => c.id)).size;
+}
+
+/** The test system broke away during the run: more than 10 red cases, or more than half of the cases that ran. */
+export function isMassFailure(parsed: ParsedReport): boolean {
+  const red = redCases(parsed).length;
+  return red > MASS_FAILURE_MIN_RED || red * 2 > ranCount(parsed);
+}
+
+/** Date of the run in Berlin time (YYYY-MM-DD); `now` when the report has no start time. */
+export function runDate(parsed: ParsedReport, now = new Date()): string {
+  const start = parsed.startTime ? new Date(parsed.startTime) : now;
+  const date = Number.isNaN(start.getTime()) ? now : start;
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
+
+export function massFailureTitle(parsed: ParsedReport, now?: Date): string {
+  return `${MASS_FAILURE_TITLE_PREFIX} ${runDate(parsed, now)}`;
+}
+
+function massFailureList(reds: CaseResult[], ctx: IssueContext): string[] {
+  const lines = reds
+    .slice(0, MASS_FAILURE_MAX_LISTED)
+    .map((c) => `- \`${redact(c.title, ctx.secrets).replace(/`/g, "'")}\` — \`${location(c, ctx.filePrefix)}\` (${c.outcome})`);
+  if (reds.length > MASS_FAILURE_MAX_LISTED) lines.push(`- … und ${reds.length - MASS_FAILURE_MAX_LISTED} weitere (siehe Lauf)`);
+  return lines;
+}
+
+function firstExcerpt(reds: CaseResult[], ctx: IssueContext, maxChars: number): string[] {
+  const first = reds.find((c) => c.error.trim() !== "");
+  if (!first) return [];
+  const excerpt = cleanError(first.error, ctx.secrets, maxChars);
+  const f = fence(excerpt);
+  return ["", `**Erster Fehler** (\`${redact(first.title, ctx.secrets).replace(/`/g, "'")}\`, gekürzt):`, "", `${f}text`, excerpt, f];
+}
+
+export function massFailureBody(parsed: ParsedReport, ctx: IssueContext): string {
+  const reds = redCases(parsed);
+  return [
+    MASS_FAILURE_MARKER,
+    `Der nächtliche E2E-Regressionslauf gegen das Testsystem \`bloommd-test\` hat ${reds.length} rote Fälle von ${ranCount(parsed)} gelaufenen.`,
+    "Das deutet auf einen Ausfall des Testsystems während des Laufs, nicht auf einzelne Fehler. Deshalb gibt es dieses eine Sammel-Issue statt eines Issues je Fall.",
+    "",
+    `- **Lauf:** ${ctx.runUrl}`,
+    `- **Laufzeit:** ${formatDuration(parsed.durationMs)}`,
+    "",
+    "**Rote Fälle:**",
+    "",
+    ...massFailureList(reds, ctx),
+    ...firstExcerpt(reds, ctx, 800),
+    "",
+    "Angelegt von `.github/workflows/e2e-regression.yml` (#687). Ist dieses Issue offen und der nächste Lauf wieder ein Massenausfall, kommt er als Kommentar hierher.",
+  ].join("\n");
+}
+
+export function massFailureComment(parsed: ParsedReport, ctx: IssueContext): string {
+  const reds = redCases(parsed);
+  return [
+    MASS_FAILURE_MARKER,
+    `Wieder Massenausfall im E2E-Regressionslauf (${reds.length} rot von ${ranCount(parsed)} gelaufenen): ${ctx.runUrl}`,
+    "",
+    ...massFailureList(reds, ctx),
+    ...firstExcerpt(reds, ctx, 500),
+  ].join("\n");
+}
+
+/** Open collective issue (marker, else title prefix) → comment; otherwise a new one. */
+export function decideMassFailure(parsed: ParsedReport, open: OpenIssue[], now?: Date): Decision {
+  const title = massFailureTitle(parsed, now);
+  const match = open.find((i) => i.body?.includes(MASS_FAILURE_MARKER)) ?? open.find((i) => i.title.trim().startsWith(MASS_FAILURE_TITLE_PREFIX));
+  return match ? { action: "comment", issue: match.number, title } : { action: "create", title };
+}
+
+/** Per-case decisions; `limit` caps new issues only, comments on open issues always go through. */
+export function planIssues(reds: CaseResult[], open: OpenIssue[], limit: number): { planned: Array<{ c: CaseResult; decision: Decision }>; skipped: CaseResult[] } {
+  const planned: Array<{ c: CaseResult; decision: Decision }> = [];
+  const skipped: CaseResult[] = [];
+  let created = 0;
+  for (const c of reds) {
+    const decision = decide(c, open);
+    if (decision.action === "create") {
+      if (created >= limit) {
+        skipped.push(c);
+        continue;
+      }
+      created += 1;
+    }
+    planned.push({ c, decision });
+  }
+  return { planned, skipped };
+}
 
 /** Open issue with the marker of the case, else one with the same title → comment; otherwise a new issue. */
 export function decide(c: CaseResult, open: OpenIssue[]): Decision {
@@ -387,8 +517,11 @@ export function summaryMarkdown(
   ];
   const reds = redCases(parsed);
   if (reds.length > 0) {
+    if (isMassFailure(parsed)) {
+      lines.push("", `**Massenausfall:** ${reds.length} rot von ${ranCount(parsed)} gelaufenen Fällen. Es gibt ein Sammel-Issue statt eines Issues je Fall.`);
+    }
     lines.push("", "### Rote Fälle", "");
-    for (const c of reds) lines.push(`- \`${c.title.replace(/`/g, "'")}\` — \`${location(c, filePrefix)}\` (${c.outcome})`);
+    for (const c of reds) lines.push(`- \`${redact(c.title, secrets).replace(/`/g, "'")}\` — \`${redact(location(c, filePrefix), secrets)}\` (${c.outcome})`);
   }
   if (parsed.topErrors.length > 0) {
     lines.push("", `### Fehler außerhalb der Tests (${parsed.topErrors.length})`, "");
@@ -400,12 +533,71 @@ export function summaryMarkdown(
   return `${lines.join("\n")}\n`;
 }
 
+// --- Redacted copy (the artifact) -------------------------------------------------------------------------------------
+
+export interface RedactedReport {
+  generatedBy: string;
+  startTime?: string;
+  durationMs: number;
+  counts: Record<Outcome, number>;
+  massFailure: boolean;
+  cases: Array<Pick<CaseResult, "id" | "title" | "marks" | "file" | "line" | "project" | "outcome" | "durationMs" | "error">>;
+  topErrors: string[];
+}
+
+/**
+ * The public copy of the report: only fields this script understands, every text cleaned. Not included: stdout,
+ * stderr, attachments (screenshots, traces), config and absolute paths of the Playwright report.
+ */
+export function redactedReport(parsed: ParsedReport, secrets: Array<[string, string]>): RedactedReport {
+  const r = (text: string) => redact(stripAnsi(text), secrets);
+  return {
+    generatedBy: "scripts/qa/e2e-regression-issues.ts redact (#687)",
+    startTime: parsed.startTime,
+    durationMs: parsed.durationMs,
+    counts: parsed.counts,
+    massFailure: redCases(parsed).length > 0 && isMassFailure(parsed),
+    cases: parsed.cases.map((c) => ({
+      id: c.id,
+      title: r(c.title),
+      marks: c.marks,
+      file: r(c.file),
+      line: c.line,
+      project: r(c.project),
+      outcome: c.outcome,
+      durationMs: c.durationMs,
+      error: cleanError(c.error, secrets),
+    })),
+    topErrors: parsed.topErrors.map((e) => truncate(r(e).trim(), 1500)),
+  };
+}
+
+/** Files of the artifact, by name. Throws when a secret is still in one of them: then nothing is written. */
+export function publicFiles(parsed: ParsedReport | null, secrets: Array<[string, string]>, heading?: string, filePrefix?: string): Record<string, string> {
+  const files: Record<string, string> = parsed
+    ? {
+        "report.redacted.json": `${JSON.stringify(redactedReport(parsed, secrets), null, 2)}\n`,
+        "summary.md": summaryMarkdown(parsed, secrets, heading, filePrefix),
+      }
+    : { "summary.md": noReportSummary(heading) };
+  for (const [name, text] of Object.entries(files)) {
+    const found = leaks(text, secrets);
+    if (found.length > 0) throw new Error(`${name} still contains values of ${found.join(", ")}; nothing written`);
+  }
+  return files;
+}
+
+function noReportSummary(heading = "E2E-Regression gegen das Testsystem"): string {
+  return `## ${heading}\n\nKein Playwright-JSON-Report gefunden: Die Suite ist nicht gelaufen (siehe Log).\n`;
+}
+
 // --- CLI -------------------------------------------------------------------------------------------------------------
 
 interface Args {
   command: string;
   report: string;
   runUrl: string;
+  outDir: string;
   repo?: string;
   dryRun: boolean;
   maxIssues: number;
@@ -414,7 +606,7 @@ interface Args {
 }
 
 export function parseArgs(argv: string[]): Args {
-  const args: Args = { command: argv[0] ?? "", report: "", runUrl: "", dryRun: false, maxIssues: 20, filePrefix: "apps/app/e2e/" };
+  const args: Args = { command: argv[0] ?? "", report: "", runUrl: "", outDir: "", dryRun: false, maxIssues: 20, filePrefix: "apps/app/e2e/" };
   for (let i = 1; i < argv.length; i++) {
     const flag = argv[i];
     const value = () => {
@@ -424,6 +616,7 @@ export function parseArgs(argv: string[]): Args {
     };
     if (flag === "--report") args.report = value();
     else if (flag === "--run-url") args.runUrl = value();
+    else if (flag === "--out-dir") args.outDir = value();
     else if (flag === "--repo") args.repo = value();
     else if (flag === "--dry-run") args.dryRun = true;
     else if (flag === "--max-issues") args.maxIssues = Number(value());
@@ -431,8 +624,9 @@ export function parseArgs(argv: string[]): Args {
     else if (flag === "--heading") args.heading = value();
     else throw new Error(`unknown argument: ${flag}`);
   }
-  if (args.command !== "summary" && args.command !== "issues") throw new Error('first argument must be "summary" or "issues"');
+  if (!["summary", "redact", "issues"].includes(args.command)) throw new Error('first argument must be "summary", "redact" or "issues"');
   if (!args.report) throw new Error("--report is required");
+  if (args.command === "redact" && !args.outDir) throw new Error("--out-dir is required for redact");
   if (!Number.isInteger(args.maxIssues) || args.maxIssues < 0) throw new Error("--max-issues must be a whole number >= 0");
   return args;
 }
@@ -452,12 +646,44 @@ function listOpenIssues(repo: string | undefined): OpenIssue[] | null {
   return JSON.parse(res.stdout) as OpenIssue[];
 }
 
+/** Runs one decision: prints it (dry-run) or calls gh. Returns false when gh failed. */
+function apply(decision: Decision, body: string, label: string, args: Args, secrets: Array<[string, string]>): boolean {
+  const prefix = args.dryRun ? "[dry-run] " : "";
+  const title = redact(decision.title, secrets);
+  if (decision.action === "create") {
+    console.log(`${prefix}Neues Issue (Label bug): ${title}`);
+    if (args.dryRun) {
+      console.log(body.replace(/^/gm, "    "));
+      return true;
+    }
+    const res = gh(["issue", "create", ...repoArgs(args.repo), "--title", title, "--label", "bug", "--body-file", "-"], body);
+    if (res.ok) console.log(`  angelegt: ${res.stdout.trim()}`);
+    else console.error(`::error title=E2E-Regression::Issue für ${label} nicht angelegt: ${redact(res.stderr.trim(), secrets).slice(0, 300)}`);
+    return res.ok;
+  }
+  console.log(`${prefix}Kommentar an #${decision.issue}: ${title}`);
+  if (args.dryRun) {
+    console.log(body.replace(/^/gm, "    "));
+    return true;
+  }
+  const res = gh(["issue", "comment", String(decision.issue), ...repoArgs(args.repo), "--body-file", "-"], body);
+  if (res.ok) console.log(`  kommentiert: ${res.stdout.trim()}`);
+  else console.error(`::error title=E2E-Regression::Kommentar an #${decision.issue} fehlgeschlagen: ${redact(res.stderr.trim(), secrets).slice(0, 300)}`);
+  return res.ok;
+}
+
 function main(argv: string[]): number {
   const args = parseArgs(argv);
   const secrets = secretsFromEnv(process.env);
   if (!existsSync(args.report)) {
     if (args.command === "summary") {
-      console.log(`## ${args.heading ?? "E2E-Regression gegen das Testsystem"}\n\nKein Playwright-JSON-Report gefunden: Die Suite ist nicht gelaufen (siehe Log).\n`);
+      console.log(noReportSummary(args.heading));
+      return 0;
+    }
+    if (args.command === "redact") {
+      mkdirSync(args.outDir, { recursive: true });
+      writeFileSync(path.join(args.outDir, "summary.md"), noReportSummary(args.heading));
+      process.stdout.write(noReportSummary(args.heading));
       return 0;
     }
     console.error(`::error title=E2E-Regression::Report ${args.report} fehlt; keine Issues angelegt.`);
@@ -467,6 +693,14 @@ function main(argv: string[]): number {
 
   if (args.command === "summary") {
     process.stdout.write(summaryMarkdown(parsed, secrets, args.heading, args.filePrefix));
+    return 0;
+  }
+
+  if (args.command === "redact") {
+    const files = publicFiles(parsed, secrets, args.heading, args.filePrefix);
+    mkdirSync(args.outDir, { recursive: true });
+    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(args.outDir, name), text);
+    process.stdout.write(files["summary.md"] ?? "");
     return 0;
   }
 
@@ -485,39 +719,22 @@ function main(argv: string[]): number {
     }
     console.log("Hinweis: offene Issues nicht lesbar (gh nicht angemeldet?); Dry-run nimmt an, dass keine offen sind.");
   }
-  const todo = reds.slice(0, args.maxIssues);
-  if (reds.length > todo.length) {
-    console.log(`::warning title=E2E-Regression::${reds.length} rote Fälle, bearbeitet werden nur die ersten ${todo.length} (--max-issues).`);
+
+  if (isMassFailure(parsed)) {
+    console.log(`Massenausfall: ${reds.length} rot von ${ranCount(parsed)} gelaufenen Fällen; ein Sammel-Issue statt eines Issues je Fall.`);
+    const decision = decideMassFailure(parsed, open ?? []);
+    const body = decision.action === "create" ? massFailureBody(parsed, ctx) : massFailureComment(parsed, ctx);
+    return apply(decision, body, "Massenausfall", args, secrets) ? 0 : 1;
+  }
+
+  const { planned, skipped } = planIssues(reds, open ?? [], args.maxIssues);
+  if (skipped.length > 0) {
+    console.log(`::warning title=E2E-Regression::${skipped.length} rote Fälle ohne neues Issue: höchstens ${args.maxIssues} neue Issues je Lauf (--max-issues).`);
   }
   let failures = 0;
-  for (const c of todo) {
-    const decision = decide(c, open ?? []);
-    const prefix = args.dryRun ? "[dry-run] " : "";
-    if (decision.action === "create") {
-      console.log(`${prefix}Neues Issue (Label bug): ${decision.title}`);
-      if (args.dryRun) {
-        console.log(issueBody(c, ctx).replace(/^/gm, "    "));
-        continue;
-      }
-      const res = gh(["issue", "create", ...repoArgs(args.repo), "--title", decision.title, "--label", "bug", "--body-file", "-"], issueBody(c, ctx));
-      if (res.ok) console.log(`  angelegt: ${res.stdout.trim()}`);
-      else {
-        failures += 1;
-        console.error(`::error title=E2E-Regression::Issue für ${c.id} nicht angelegt: ${res.stderr.trim().slice(0, 300)}`);
-      }
-    } else {
-      console.log(`${prefix}Kommentar an #${decision.issue}: ${decision.title}`);
-      if (args.dryRun) {
-        console.log(commentBody(c, ctx).replace(/^/gm, "    "));
-        continue;
-      }
-      const res = gh(["issue", "comment", String(decision.issue), ...repoArgs(args.repo), "--body-file", "-"], commentBody(c, ctx));
-      if (res.ok) console.log(`  kommentiert: ${res.stdout.trim()}`);
-      else {
-        failures += 1;
-        console.error(`::error title=E2E-Regression::Kommentar an #${decision.issue} fehlgeschlagen: ${res.stderr.trim().slice(0, 300)}`);
-      }
-    }
+  for (const { c, decision } of planned) {
+    const body = decision.action === "create" ? issueBody(c, ctx) : commentBody(c, ctx);
+    if (!apply(decision, body, c.id, args, secrets)) failures += 1;
   }
   return failures > 0 ? 1 : 0;
 }

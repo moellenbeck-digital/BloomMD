@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
 /**
- * URL des Dienstes aus `PLAYWRIGHT_EMBEDDING_URL` (Pflicht). Fehlt sie, ist sie leer oder keine URL, wirft die Funktion mit
+ * URL des Dienstes aus `PLAYWRIGHT_EMBEDDING_URL` (Pflicht). Fehlt sie, ist sie leer oder keine http(s)-URL, wirft die Funktion mit
  * Meldung (analog zu `PLAYWRIGHT_BASE_URL` in `playwright.testsystem.config.ts`). Aufgerufen im Fall K1, nicht beim Laden der Datei,
  * damit `--list` und der Kontrollfall K2 auch ohne die Variable laufen.
  */
@@ -37,10 +37,16 @@ function dienstUrl(env: Readonly<Record<string, string | undefined>> = process.e
         "(see apps/app/e2e/README.md)",
     );
   }
+  // Without a scheme (`host:7997`) `new URL` reads the host as the scheme; so only http: and https: count. The value is
+  // never printed: it names the internal host.
+  let protocol = "";
   try {
-    new URL(url);
+    protocol = new URL(url).protocol;
   } catch {
-    throw new Error(`PLAYWRIGHT_EMBEDDING_URL is not a valid URL: "${url}". Expected e.g. http://<embedding-host>:7997 (see apps/app/e2e/README.md)`);
+    // Not a URL at all: same message as a wrong scheme below.
+  }
+  if (protocol !== "http:" && protocol !== "https:") {
+    throw new Error("PLAYWRIGHT_EMBEDDING_URL is not a valid http(s) URL. Expected e.g. http://<embedding-host>:7997 (see apps/app/e2e/README.md)");
   }
   return url;
 }
@@ -106,7 +112,17 @@ test.describe("Embedding-Dienst", () => {
     for (const env of [{}, { PLAYWRIGHT_EMBEDDING_URL: "" }, { PLAYWRIGHT_EMBEDDING_URL: "   " }]) {
       expect(() => dienstUrl(env)).toThrow(/PLAYWRIGHT_EMBEDDING_URL is not set\..*http:\/\/<embedding-host>:7997.*see apps\/app\/e2e\/README\.md/);
     }
-    expect(() => dienstUrl({ PLAYWRIGHT_EMBEDDING_URL: "kein-url" })).toThrow(/PLAYWRIGHT_EMBEDDING_URL is not a valid URL: "kein-url"/);
+    for (const value of ["kein-url", "embedding.example.test:7997", "ftp://embedding.example.test:7997"]) {
+      let message = "";
+      try {
+        dienstUrl({ PLAYWRIGHT_EMBEDDING_URL: value });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toMatch(/PLAYWRIGHT_EMBEDDING_URL is not a valid http\(s\) URL\..*http:\/\/<embedding-host>:7997/);
+      // The message never repeats the value (it would name the host).
+      expect(message).not.toContain(value);
+    }
     expect(dienstUrl({ PLAYWRIGHT_EMBEDDING_URL: " http://127.0.0.1:7997 " })).toBe("http://127.0.0.1:7997");
   });
 

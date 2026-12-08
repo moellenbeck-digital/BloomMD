@@ -36,6 +36,8 @@ export interface Auswertung {
   hart: Zeile[];
   weich: Zeile[];
   nichtMessbar: Zeile[];
+  /** Lauf mit `--seiten`/`--wiederholungen` abweichend von 1.000/20: zeigt Werte, ist aber keine Abnahme (nie Exit 0). */
+  verkuerzt: boolean;
 }
 
 /** Das Kriterium einer Zeile (`K3c` → `K3`, `K10` → `K10`). */
@@ -46,14 +48,18 @@ export const kriteriumVon = (nr: string): Kriterium => /^K\d+/.exec(nr)![0] as K
  * gilt (etwa ein Temp-Verzeichnis, das nicht aufgeräumt wurde, oder ein Lauf ohne Ergebnis). „nicht messbar“ ändert den
  * Exitcode nicht: es ist kein Bestehen, aber auch kein Verfehlen; es steht als Fund im Bericht.
  */
-export function werteAus(zeilen: readonly Zeile[], ungueltig: readonly string[] = []): Auswertung {
+export function werteAus(zeilen: readonly Zeile[], ungueltig: readonly string[] = [], verkuerzt = false): Auswertung {
   const verfehlt = zeilen.filter((zeile) => zeile.status === "nicht bestanden");
   const hart = verfehlt.filter((zeile) => zeile.art === "harte Grenze");
   const weich = verfehlt.filter((zeile) => zeile.art !== "harte Grenze");
   const nichtMessbar = zeilen.filter((zeile) => zeile.status.startsWith("nicht messbar"));
-  const exit: Auswertung["exit"] = hart.length > 0 ? 1 : ungueltig.length > 0 ? 2 : weich.length > 0 ? 3 : 0;
-  return { exit, hart, weich, nichtMessbar };
+  // Ein verkürzter Lauf ist als Abnahme ungültig (Exit 2); nur eine verletzte harte Grenze geht vor (Exit 1).
+  const exit: Auswertung["exit"] = hart.length > 0 ? 1 : ungueltig.length > 0 || verkuerzt ? 2 : weich.length > 0 ? 3 : 0;
+  return { exit, hart, weich, nichtMessbar, verkuerzt };
 }
+
+/** Volle Last laut Freigabe: 1.000 Seiten und 20 Wiederholungen. Jede andere Angabe ist ein verkürzter Lauf, keine Abnahme. */
+export const istVerkuerzt = (optionen: Pick<Optionen, "seiten" | "wiederholungen">): boolean => optionen.seiten !== 1000 || optionen.wiederholungen !== 20;
 
 /** p95 nach dem Rang-Verfahren (nearest rank): der ⌈0,95·n⌉-te Wert der sortierten Reihe, bei 20 Läufen der 19. */
 export function p95(werte: readonly number[]): number {
@@ -80,12 +86,15 @@ export function tabelle(zeilen: readonly Zeile[]): string {
   return [kopf, ...zeilen.map((zeile) => `| ${zeile.nr} | ${zelle(zeile.messgroesse)} | ${zelle(zeile.messwert)} | ${zelle(zeile.schwelle)} | ${zeile.art} | ${zelle(zeile.status)} | ${zeile.laeufe} |`)].join("\n");
 }
 
-/** Die Schlusszeile des Laufs; sie nennt die Zahl der Zeilen „nicht messbar“, damit „bestanden“ nie mehr verspricht als gemessen. */
+/**
+ * Die Schlusszeile des Laufs; sie nennt die Zahl der Zeilen „nicht messbar“ und einen verkürzten Lauf, damit „bestanden“ nie
+ * mehr verspricht als gemessen.
+ */
 export function ergebnisZeile(auswertung: Auswertung): string {
   const text = { 0: "bestanden", 1: "harte Grenze verletzt", 2: "Messung ungültig", 3: "Mindest-/Höchstwert verfehlt" }[auswertung.exit];
   const welche = auswertung.exit === 1 ? auswertung.hart : auswertung.exit === 3 ? auswertung.weich : [];
   const offen = auswertung.nichtMessbar.length;
-  return `Ergebnis: ${text}${welche.length > 0 ? ` (${welche.map((zeile) => zeile.nr).join(", ")})` : ""}${offen > 0 ? ` (${offen} nicht messbar)` : ""} (Exit ${auswertung.exit})`;
+  return `Ergebnis: ${text}${welche.length > 0 ? ` (${welche.map((zeile) => zeile.nr).join(", ")})` : ""}${offen > 0 ? ` (${offen} nicht messbar)` : ""}${auswertung.verkuerzt ? " (verkürzt, keine Abnahme)" : ""} (Exit ${auswertung.exit})`;
 }
 
 export const UNGUELTIG: Status = "nicht messbar — Messung ungültig";

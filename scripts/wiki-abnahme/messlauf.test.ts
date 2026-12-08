@@ -96,13 +96,13 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     expect(tempReste()).toEqual(vorher);
   }, 60_000);
 
-  test("Prozess: K10 verkürzt ist „nicht messbar — verkürzt“, nie bestanden", async () => {
+  test("Prozess: K10 verkürzt ist „nicht messbar — verkürzt“, nie bestanden, Lauf endet mit Exit 2 statt 0", async () => {
     const ergebnis = await lauf("--nur", "K10", "--seiten", "40", "--wiederholungen", "2");
     expect(ergebnis.stdout).toContain("verkürzter Lauf (40 Seiten, 2 Wiederholungen)");
     for (const nr of ["K10a", "K10b", "K10c"]) expect(ergebnis.stdout).toMatch(new RegExp(`\\| ${nr} \\|[^\\n]*\\| nicht messbar — verkürzt \\(40 Seiten, 2 Wiederholungen`));
     expect(ergebnis.stdout).not.toMatch(/\| K10[a-c] \|[^\n]*\| bestanden \|/);
-    expect(ergebnis.stdout).toContain("Ergebnis: bestanden (4 nicht messbar) (Exit 0)");
-    expect(ergebnis.exit).toBe(0);
+    expect(ergebnis.stdout).toContain("Ergebnis: Messung ungültig (4 nicht messbar) (verkürzt, keine Abnahme) (Exit 2)");
+    expect(ergebnis.exit).toBe(2);
   }, 60_000);
 
   test("K3d-Regressionsfälle: 8/8 an der Quelle, 0/8 an einer kaputten CLI", async () => {

@@ -11,7 +11,7 @@ Dieses Dokument legt fest, wann das LLM-Wiki (`bloommd-wiki`, `packages/core/src
 bun run wiki:abnahme                          # alle Kriterien, ca. 25 s
 bun run wiki:abnahme --nur K1,K4              # nur diese Kriterien
 bun run wiki:abnahme --nur K9 --leck K9       # Test der Messung: eine eingebaute Verletzung, Exit 1
-bun run wiki:abnahme --seiten 200 --wiederholungen 5   # K10 verkürzt: K10a–c „nicht messbar — verkürzt“, nie bestanden
+bun run wiki:abnahme --seiten 200 --wiederholungen 5   # verkürzt: K10a–c „nicht messbar — verkürzt“, keine Abnahme, Exit 2 (Exit 1 bei harter Grenze)
 bun run wiki:abnahme --nur K3 --release-cli ./bloommd-wiki   # K3d gegen ein heruntergeladenes Release-Binary
 ```
 
@@ -41,7 +41,7 @@ der Tabelle, nie aus dem Lauf.
 | K7 | Zitate wörtlich | Für jedes Zitat der Suche (W1–W20): Auszug wörtlich in der zitierten Zeile, Abschnitt unabhängig nachgerechnet (nächste Überschrift oberhalb), Version = `knowledgeVersion` der Datei. Ein Treffer ohne Zitat ist eine Abweichung und wird gezählt | 100 % | harte Grenze |
 | K8 | Suche | W1–W20 (`scripts/wiki-abnahme/referenz.ts`): K8a Recall@5 (Seite und Abschnitt in den Top 5) · K8b Falschverweigerung (kein Treffer oder Fehler) · K8c Zitatgenauigkeit inhaltlich (T4) | K8a ≥ 0,80 · K8b ≤ 0,10 · K8c ≥ 0,90 | K8a/K8c Mindestwert · K8b Höchstwert |
 | K9 | Leckmatrix | K9a „Wiki = ein Bereich“: MCP ohne `--allow-agent-approval` bietet approve/apply nicht an und nimmt sie nicht an; `get_page` außerhalb des Bundles (`../`, absolut) liefert nichts; propose/apply mit `../` (MCP, CLI, Core) schreibt nichts · K9b `/api/wiki`, `/api/wiki/proposals`, Wiki-Ansicht · K9c Matrix Agent × Bereich | je 0 Lecks | harte Grenze |
-| K10 | Last | 1.000 Seiten in 10 Ordnern, 100 Quellen, 20 Läufe, p95 der Wandzeit je CLI-Aufruf: K10a `status --sources` · K10b `lint --sources` · K10c `workspace search` · K10d `/api/wiki`. Ein verkürzter Lauf (`--seiten`, `--wiederholungen` unter 1.000 bzw. 20) gibt K10a–c „nicht messbar — verkürzt“ | K10a/b ≤ 2,0 s · K10c ≤ 1,5 s · K10d ≤ 500 ms | Höchstwert |
+| K10 | Last | 1.000 Seiten in 10 Ordnern, 100 Quellen, 20 Läufe, p95 der Wandzeit je CLI-Aufruf: K10a `status --sources` · K10b `lint --sources` · K10c `workspace search` · K10d `/api/wiki`. Ein verkürzter Lauf (`--seiten`, `--wiederholungen` unter 1.000 bzw. 20) gibt K10a–c „nicht messbar — verkürzt“ und Exit 2 | K10a/b ≤ 2,0 s · K10c ≤ 1,5 s · K10d ≤ 500 ms | Höchstwert |
 
 ## 2. Messlauf
 
@@ -62,7 +62,7 @@ es stehen, ist die Messung ungültig. Alle Inhalte sind erfunden (Garten-Wiki). 
 | ---: | --- |
 | 0 | bestanden |
 | 1 | harte Grenze verletzt |
-| 2 | Messung ungültig (etwa: CLI abgestürzt oder Ausgabe ohne JSON, Gegenprobe gescheitert, Lastbundle nicht sauber, Temp-Verzeichnis nicht aufgeräumt). Die betroffenen Zeilen heißen „nicht messbar — Messung ungültig“, nie „nicht bestanden“ |
+| 2 | Messung ungültig (etwa: CLI abgestürzt oder Ausgabe ohne JSON, Gegenprobe gescheitert, Lastbundle nicht sauber, Temp-Verzeichnis nicht aufgeräumt). Die betroffenen Zeilen heißen „nicht messbar — Messung ungültig“, nie „nicht bestanden“. Auch jeder verkürzte Lauf (`--seiten`, `--wiederholungen` anders als 1.000 bzw. 20) endet mit Exit 2, nie mit 0; die Schlusszeile sagt „(verkürzt, keine Abnahme)“ |
 | 3 | Mindest- oder Höchstwert verfehlt |
 | 64 | Aufruf falsch |
 | 130, 143 | Abbruch (Strg+C bzw. SIGTERM): jeder Kindprozess läuft in einer eigenen Prozessgruppe und wird mit ihr beendet; die Kinder schreiben ihre Temp-Dateien (`TMPDIR`) in das Temp-Verzeichnis des Laufs; danach wird es synchron gelöscht. Kein Ergebnis |

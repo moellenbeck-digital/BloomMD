@@ -20,7 +20,7 @@ import { callWikiAgentTool } from "../../packages/core/src/wiki-agent";
 import { searchWikiBundle } from "../../packages/core/src/wiki-search";
 import { readLiveWikiSources, wikiSourceCheckOf } from "../../packages/core/src/wiki-sources";
 import {
-  AufrufFehler, UNGUELTIG, anteil, ergebnisZeile, kommazahl, leseOptionen, markiereUngueltig, nullGrenze, p95, schwellenStatus, tabelle, werteAus,
+  AufrufFehler, UNGUELTIG, anteil, ergebnisZeile, istVerkuerzt, kommazahl, leseOptionen, markiereUngueltig, nullGrenze, p95, schwellenStatus, tabelle, werteAus,
   type Kriterium, type Optionen, type Status, type Zeile,
 } from "./auswertung";
 import { leseHilfe, pruefeDoku } from "./doku-befehle";
@@ -1148,7 +1148,7 @@ async function k10(ctx: Kontext): Promise<Zeile[]> {
   const lint = await messen(["lint", bundle, "--sources", quellen, "--format", "json"], "lint");
   const suchzeiten = await messen(["workspace", "search", LAST_BEGRIFF, bundle, "--format", "json"], "search");
   const sekunden = (ms: number) => `${kommazahl(ms / 1000)} s`;
-  const vollLast = ctx.optionen.seiten === 1000 && n === 20;
+  const vollLast = !istVerkuerzt(ctx.optionen);
   if (!vollLast) ctx.funde.push(`K10: verkürzter Lauf (${ctx.optionen.seiten} Seiten, ${n} Wiederholungen); die Freigabe verlangt 1.000 Seiten und 20 Wiederholungen.`);
   const kopf = `${ctx.optionen.seiten} Seiten, ${n}×, p95 Wandzeit je CLI-Aufruf`;
   // Ein verkürzter Lauf zeigt Werte, ist aber keine Messung gegen die Freigabe: weder bestanden noch verfehlt.
@@ -1200,12 +1200,16 @@ export async function messlauf(optionen: Optionen): Promise<Messergebnis> {
     if (abgebrochen) return;
     abgebrochen = true;
     void (async () => {
-      const warten = beendeKinder();
-      entferne(tmp);
-      await warten;
-      await Bun.sleep(50);
-      entferne(tmp);
-      process.exit(signal === "SIGINT" ? 130 : 143);
+      // finally: Exit 130/143 gilt auch, wenn das Löschen oder Warten scheitert.
+      try {
+        const warten = beendeKinder();
+        entferne(tmp);
+        await warten;
+        await Bun.sleep(50);
+        entferne(tmp);
+      } finally {
+        process.exit(signal === "SIGINT" ? 130 : 143);
+      }
     })();
   };
   process.on("SIGINT", abbruch);
@@ -1236,7 +1240,7 @@ export async function messlauf(optionen: Optionen): Promise<Messergebnis> {
   // Der Abbruch-Handler beendet den Prozess; bis dahin gibt der Lauf kein Ergebnis aus.
   if (abgebrochen) await new Promise<never>(() => setInterval(() => undefined, 1000));
   if (existsSync(tmp)) ctx.ungueltig.push(`Temp-Verzeichnis nicht aufgeräumt: ${tmp}`);
-  const auswertung = werteAus(zeilen, ctx.ungueltig);
+  const auswertung = werteAus(zeilen, ctx.ungueltig, istVerkuerzt(optionen));
   const datum = new Date().toISOString().slice(0, 10);
   const bericht = [
     `Messlauf LLM-Wiki K1–K10 (#698) · ${datum} · ${await gitSha()}${optionen.leck ? ` · --leck ${optionen.leck}` : ""}`,

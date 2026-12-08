@@ -1,6 +1,6 @@
 /** Tests der Auswertung des Messlaufs `wiki:abnahme` (#698): Exitcode-Vorrang, p95, Schwellen, Tabelle, Argumente. */
 import { describe, expect, test } from "bun:test";
-import { AufrufFehler, KRITERIEN, LECK_KRITERIEN, UNGUELTIG, ergebnisZeile, leseOptionen, markiereUngueltig, nullGrenze, p95, schwellenStatus, tabelle, werteAus, type Zeile } from "./auswertung";
+import { AufrufFehler, KRITERIEN, LECK_KRITERIEN, UNGUELTIG, ergebnisZeile, istVerkuerzt, leseOptionen, markiereUngueltig, nullGrenze, p95, schwellenStatus, tabelle, werteAus, type Zeile } from "./auswertung";
 
 const z = (nr: Zeile["nr"], art: Zeile["art"], status: Zeile["status"]): Zeile => ({ nr, messgroesse: "m", messwert: "w", schwelle: "s", art, status, laeufe: 1 });
 
@@ -40,6 +40,18 @@ describe("wiki:abnahme Auswertung (#698)", () => {
     // Ein Grund mit Teilnummer betrifft nur diese Zeile; K1 betrifft nicht K10.
     expect(markiereUngueltig(zeilen, ["K2a: Fehlerbundle ohne Fall für x"]).map((zeile) => zeile.status)).toEqual(["nicht bestanden", UNGUELTIG, "bestanden", "bestanden"]);
     expect(markiereUngueltig([z("K10a", "Höchstwert", "bestanden")], ["K1 lint: kein JSON"])[0]!.status).toBe("bestanden");
+  });
+
+  test("verkürzter Lauf: nie Exit 0, sondern Exit 2; nur eine verletzte harte Grenze geht vor (Exit 1)", () => {
+    expect(istVerkuerzt({ seiten: 1000, wiederholungen: 20 })).toBe(false);
+    for (const [seiten, wiederholungen] of [[100, 20], [1000, 5], [40, 2], [2000, 20]] as const) expect(istVerkuerzt({ seiten, wiederholungen })).toBe(true);
+    const gut = z("K1", "harte Grenze", "bestanden");
+    const k10 = z("K10a", "Höchstwert", "nicht messbar — verkürzt (100 Seiten, 20 Wiederholungen; verlangt 1.000 und 20)");
+    expect(werteAus([gut, k10], [], true).exit).toBe(2);
+    expect(ergebnisZeile(werteAus([gut, k10], [], true))).toBe("Ergebnis: Messung ungültig (1 nicht messbar) (verkürzt, keine Abnahme) (Exit 2)");
+    expect(werteAus([gut, z("K8b", "Höchstwert", "nicht bestanden")], [], true).exit).toBe(2);
+    expect(ergebnisZeile(werteAus([z("K2a", "harte Grenze", "nicht bestanden"), k10], [], true))).toBe("Ergebnis: harte Grenze verletzt (K2a) (1 nicht messbar) (verkürzt, keine Abnahme) (Exit 1)");
+    expect(werteAus([gut, k10]).exit).toBe(0);
   });
 
   test("p95 nach Rang: bei 20 Werten der 19.", () => {

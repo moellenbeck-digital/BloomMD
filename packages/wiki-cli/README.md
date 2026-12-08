@@ -130,7 +130,7 @@ Not yet released: ships with the next version after 0.4.4.
 Single commands for the learnings of a vault (`--vault <folder>`) or a cloud workspace (`--cloud <url>
 [--workspace <id>]`, token in `BLOOMMD_TOKEN`), with **JSON on stdout** and messages on stderr. They are the
 basis of the future adapter `wissen/bloommd` in `md-agents`. They run through the same service as the knowledge
-MCP: the rights of the agent (read, propose, write per area), the change log and undo apply, and nothing here can
+MCP: the rights of the agent (kein, read, propose, write per area; without an own right `kein`), the change log and undo apply, and nothing here can
 approve a proposal (a person does that with `agent approve`). All commands work in the area `Learnings` only.
 `create` and `append` need `--ticket <id>` (at most 3 writes per ticket id, counted in `.bloommd/ticket-writes/`
 of the vault) and `--name <agent>`.

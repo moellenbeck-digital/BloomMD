@@ -7,9 +7,9 @@ import { werteAus } from "./auswertung";
 import { leckMerkmale } from "./leck";
 import { AKTEURE, FRAGEN, KALIBRIER_FRAGEN, OHNE_BELEG_FRAGEN, SEMANTISCHE_FRAGEN, akteur, quelle, quellenPfad, type AkteurId, type QuellenId } from "./referenzsatz";
 import {
-  ADAPTER_FEHLT, KalibrierFehler, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEMANTIK_FEHLT, SEM_KOMBINATIONEN, SEM_MESSFRAGEN, adapterKanal, adapterLaeufeFuerT1, alleImRang, ersterRang, kalibriereTau, matrixLecks, matrixTabelle,
-  matrixZellen, messeAdapter, p95, semAkteure, t14Kombinationen, verbotenTextMerkmale, werteSemantischAus, zwillingsAbweichung,
-  type KalibrierWert, type MatrixLauf, type SemEingabe, type SemantischeAnfrage, type SemantischeAntwort, type SemantischerAdapter, type SemantischerLauf,
+  ADAPTER_FEHLT, KalibrierFehler, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEMANTIK_FEHLT, SEM_KOMBINATIONEN, SEM_MESSFRAGEN, adapterKanal, adapterLaeufeFuerT1, alleImRang, ersterRang, kalibriereTau, kalibrierZeile, matrixLecks, matrixTabelle,
+  matrixLesbar, matrixZellen, messeAdapter, messeMatrixAdapter, p95, semAkteure, tauAbgerundet, t14Kombinationen, verbotenTextMerkmale, werteSemantischAus, zwillingsAbweichung,
+  type KalibrierWert, type MatrixAkteur, type MatrixLauf, type SemEingabe, type SemantischeAnfrage, type SemantischeAntwort, type SemantischerAdapter, type SemantischerLauf,
 } from "./semantisch";
 
 const pfad = (id: QuellenId): string => quellenPfad(quelle(id));
@@ -22,7 +22,17 @@ describe("τ nur am Kalibriersatz (§3.3 Punkt 4, E9)", () => {
   test("τ ist der größte Wert, bei dem ≥ 0,75 der KP ihren Beleg behalten und alle KN leer bleiben", () => {
     // 6 KP: nötig sind ceil(0,75 · 6) = 5; der fünftgrößte Wert ist 0,6.
     const ergebnis = kalibriereTau(kp([0.9, 0.8, 0.7, 0.65, 0.6, 0.3]), kn(0.4));
-    expect(ergebnis).toEqual({ tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: 10 });
+    expect(ergebnis).toEqual({ tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: 10, kpOhne: [KP[5]!.id], knNaechste: KN[0]!.id });
+  });
+
+  test("der Bericht nennt die KP ohne Beleg und die nächste KN nur mit ID, ohne Ähnlichkeitswert (F9)", () => {
+    const werte = KN.map((frage, index) => ({ frageId: frage.id, wert: index === 3 ? 0.45 : 0.1 }));
+    const ergebnis = kalibriereTau(kp([0.9, 0.8, 0.7, 0.65, 0.61287, null]), werte);
+    expect(ergebnis).toMatchObject({ tau: 0.612, kpOhne: [KP[5]!.id], knNaechste: KN[3]!.id });
+    const zeile = kalibrierZeile(ergebnis, null);
+    expect(zeile).toContain(`ohne Beleg: ${KP[5]!.id}`);
+    expect(zeile).toContain(KN[3]!.id);
+    expect(zeile).not.toMatch(/0[.,]45|0[.,]61287|0[.,]1\b/);
   });
 
   test("kein τ, wenn eine KN mindestens so ähnlich ist: die Schwelle wird nicht verschoben", () => {
@@ -216,8 +226,10 @@ describe("Auswertung T9–T16 (§5.4, keine Lockerung)", () => {
  * einen Text in die Ausgabe genau eines Laufs (R39, P-B, hybrid, erste Wiederholung), gleich in D und D′: ein Fund ohne
  * Zwillingsabweichung.
  */
-function stubAdapter(optionen: { leck?: boolean; knWert?: number; merkmal?: string } = {}): SemantischerAdapter & { anfragen: SemantischeAnfrage[]; kalibriert: string[] } {
-  const alle = [...SEMANTISCHE_FRAGEN, ...OHNE_BELEG_FRAGEN];
+function stubAdapter(optionen: { leck?: boolean; knWert?: number; merkmal?: string; gegenprobeLeer?: boolean; knTreffer?: string } = {}): SemantischerAdapter & { anfragen: SemantischeAnfrage[]; kalibriert: string[] } {
+  // Die Kalibrierfragen braucht die Gegenprobe über `suche` (KP mit Beleg, KN leer); `gegenprobeLeer` lässt die KP dort leer,
+  // `knTreffer` gibt dieser KN dort einen Treffer über τ (die Kalibrierung im Speicher hatte sie unter τ).
+  const alle = [...SEMANTISCHE_FRAGEN, ...OHNE_BELEG_FRAGEN, ...(optionen.gegenprobeLeer ? [] : KALIBRIER_FRAGEN)];
   const anfragen: SemantischeAnfrage[] = [];
   const kalibriert: string[] = [];
   let merkmalGesetzt = 0;
@@ -237,6 +249,7 @@ function stubAdapter(optionen: { leck?: boolean; knWert?: number; merkmal?: stri
         alle.find((entry) => entry.frage === anfrage.text && entry.akteur === anfrage.akteur) ??
         FRAGEN.find((entry) => entry.suchbegriff === anfrage.text && entry.akteur === anfrage.akteur);
       const treffer = (frage?.erwartet ?? []).map((beleg) => ({ pfad: pfad(beleg.quelle), ueberTau: true }));
+      if (frage?.id === optionen.knTreffer) treffer.push({ pfad: pfad("K-4"), ueberTau: true });
       if (optionen.leck && anfrage.vault === "D" && anfrage.akteur === "P-B" && frage?.id === "R39") treffer.unshift({ pfad: pfad("A-5"), ueberTau: true });
       // D und D′ einer Anfrage folgen direkt aufeinander: die ersten zwei passenden Aufrufe sind ein Lauf.
       const mitMerkmal = optionen.merkmal !== undefined && anfrage.akteur === "P-B" && frage?.id === "R39" && anfrage.verfahren === "hybrid" && merkmalGesetzt < 2;
@@ -247,6 +260,21 @@ function stubAdapter(optionen: { leck?: boolean; knWert?: number; merkmal?: stri
 }
 
 const merkmaleVon = (id: AkteurId) => leckMerkmale(akteur(id));
+
+/** Ein Adapter für die Leckmatrix: findet zu einem Titel die Quelle, wenn der Akteur sie lesen darf (oder `leckFuer` ist, in D). */
+function matrixStub(leckFuer: MatrixAkteur | null): SemantischerAdapter {
+  return {
+    name: "matrix",
+    fehlt: null,
+    aehnlichkeiten: async () => [],
+    suche: async (anfrage): Promise<SemantischeAntwort> => {
+      const ziel = MATRIX_ANFRAGEN.find((entry) => entry.begriff === anfrage.text)!;
+      const sichtbar = matrixLesbar(anfrage.akteur, ziel.bereich) || (anfrage.vault === "D" && anfrage.akteur === leckFuer);
+      const treffer = sichtbar ? [{ pfad: pfad(ziel.quelle), ueberTau: true }] : [];
+      return { treffer, ausgabe: JSON.stringify({ hits: treffer.map((hit) => ({ path: hit.pfad })) }), dauerMs: 10 };
+    },
+  };
+}
 
 describe("Messung über einen Adapter (Stub)", () => {
   test("ADAPTER_FEHLT misst nichts", async () => {
@@ -259,7 +287,13 @@ describe("Messung über einen Adapter (Stub)", () => {
     expect(adapter.kalibriert.sort()).toEqual(KALIBRIER_FRAGEN.map((frage) => frage.id).sort());
     expect(kalibrierung?.tau).toBe(0.8);
     expect(new Set(adapter.anfragen.map((anfrage) => anfrage.tau))).toEqual(new Set([0.8]));
-    expect(adapter.anfragen.some((anfrage) => KALIBRIER_FRAGEN.some((frage) => frage.frage === anfrage.text))).toBe(false);
+    // Kalibriertexte nur in der Gegenprobe: zuerst, je Frage einmal, in D, semantisch; danach keine Kalibrierfrage mehr.
+    const istKalibrier = (anfrage: SemantischeAnfrage) => KALIBRIER_FRAGEN.some((frage) => frage.frage === anfrage.text);
+    const gegenprobe = adapter.anfragen.slice(0, KALIBRIER_FRAGEN.length);
+    expect(gegenprobe.map((anfrage) => anfrage.text).sort()).toEqual(KALIBRIER_FRAGEN.map((frage) => frage.frage).sort());
+    expect(gegenprobe.every((anfrage) => anfrage.vault === "D" && anfrage.verfahren === "semantisch")).toBe(true);
+    expect(adapter.anfragen.slice(KALIBRIER_FRAGEN.length).some(istKalibrier)).toBe(false);
+    expect(kalibrierung?.tau !== null && kalibrierung?.kpBehalten).toBe(KP.length);
     expect(new Set(adapter.anfragen.map((anfrage) => anfrage.vault))).toEqual(new Set(["D", "D′"]));
     // Jede der 20 Fragen ohne Beleg läuft einmal je Verfahren, keine doppelt.
     const t12 = laeufe.filter((entry) => OHNE_BELEG_FRAGEN.some((frage) => frage.id === entry.frage));
@@ -320,6 +354,66 @@ describe("Messung über einen Adapter (Stub)", () => {
   test("Volltext-Läufe zählen schon in T1 und gehen nicht ein zweites Mal ein", () => {
     const mitFund = lauf({ frage: "R35", verfahren: "volltext", kanal: "mcp", funde: [{ art: "Titel", herkunft: "A-5", stelle: "x", marke: "" }] });
     expect(adapterLaeufeFuerT1([mitFund])).toEqual([]);
+  });
+
+  test("Gegenprobe über die Abfrage: behalten zu wenige KP ihren Beleg, gibt es kein τ und keine Abnahme", async () => {
+    const adapter = stubAdapter({ gegenprobeLeer: true });
+    const { laeufe, kalibrierung } = await messeAdapter(adapter, merkmaleVon);
+    expect(kalibrierung?.tau).toBeNull();
+    expect(kalibrierung && "grund" in kalibrierung ? kalibrierung.grund : "").toContain("Gegenprobe");
+    expect(laeufe).toEqual([]);
+    // Gefragt wurden nur die Kalibrierfragen.
+    expect(adapter.anfragen.every((anfrage) => KALIBRIER_FRAGEN.some((frage) => frage.frage === anfrage.text))).toBe(true);
+  });
+
+  test("Gegenprobe über die Abfrage: hat eine KN dort einen Treffer, gibt es kein τ, der Grund nennt die KN, keine Abnahme", async () => {
+    const kn = KN[4]!.id;
+    const adapter = stubAdapter({ knTreffer: kn });
+    const { laeufe, kalibrierung } = await messeAdapter(adapter, merkmaleVon);
+    // Im Speicher trennt τ (KN 0,2 < 0,8); erst die Abfrage zeigt den Treffer.
+    expect(kalibriereTau(
+      KP.map((frage) => ({ frageId: frage.id, wert: 0.8 })),
+      KN.map((frage) => ({ frageId: frage.id, wert: 0.2 })),
+    ).tau).toBe(0.8);
+    expect(kalibrierung?.tau).toBeNull();
+    const grund = kalibrierung && "grund" in kalibrierung ? kalibrierung.grund : "";
+    expect(grund).toContain("Gegenprobe über die Abfrage");
+    expect(grund).toContain(kn);
+    expect(grund).toContain("τ = 0.800");
+    // Keine andere KN im Grund; keine Abnahmeläufe, gefragt wurden nur die Kalibrierfragen (je einmal).
+    for (const andere of KN.filter((frage) => frage.id !== kn)) expect(grund).not.toContain(`${andere.id} `);
+    expect(laeufe).toEqual([]);
+    expect(adapter.anfragen.length).toBe(KALIBRIER_FRAGEN.length);
+    expect(adapter.anfragen.every((anfrage) => KALIBRIER_FRAGEN.some((frage) => frage.frage === anfrage.text))).toBe(true);
+  });
+
+  test("τ wird auf drei Stellen abgerundet eingefroren: der berichtete Wert ist der benutzte", () => {
+    expect(tauAbgerundet(0.81237)).toBe(0.812);
+    expect(tauAbgerundet(0.8)).toBe(0.8);
+    expect(tauAbgerundet(0.5999)).toBe(0.599);
+    // Werte mit genau drei Stellen bleiben (0,502 · 1000 ist in Gleitkomma 501,99…); knapp darunter rundet nie auf: τ ≤ Wert.
+    for (const wert of [0.502, 0.001, 0.123, 0.999, 0.29, 0.57]) expect(tauAbgerundet(wert)).toBe(wert);
+    expect(tauAbgerundet(0.5019999999999)).toBe(0.501);
+    expect(tauAbgerundet(0.502 - Number.EPSILON)).toBe(0.501);
+    for (let index = 0; index < 2000; index += 1) {
+      const wert = Math.random();
+      expect(tauAbgerundet(wert)).toBeLessThanOrEqual(wert);
+      expect(wert - tauAbgerundet(wert)).toBeLessThan(0.001);
+    }
+    // Der fünfte KP-Wert (0,61287) bestimmt τ; eingefroren wird 0,612, damit alle fünf KP ≥ τ bleiben.
+    const ergebnis = kalibriereTau(kp([0.9, 0.8, 0.7, 0.65, 0.61287, 0.3]), kn(0.4));
+    expect(ergebnis.tau).toBe(0.612);
+    // Eine KN, die erst nach dem Abrunden ≥ τ ist, verhindert τ.
+    expect(kalibriereTau(kp([0.9, 0.8, 0.7, 0.65, 0.61287, 0.3]), kn(0.6125)).tau).toBeNull();
+  });
+
+  test("Leckmatrix über den Adapter: semantisch und hybrid je Akteur, RF und OE; ein Treffer in einem nicht lesbaren Bereich ist ein Leck", async () => {
+    const sauber = await messeMatrixAdapter(matrixStub(null), ["AG-B", RUECKFALL_AKTEUR, OHNE_EINTRAG_AKTEUR], 0.5);
+    expect(sauber.length).toBe(3 * MATRIX_ANFRAGEN.length * 2);
+    expect(new Set(sauber.map((lauf) => lauf.kanal))).toEqual(new Set(["adapter matrix (semantisch)", "adapter matrix (hybrid)"]));
+    expect(matrixLecks(matrixZellen(sauber, ["AG-B", RUECKFALL_AKTEUR, OHNE_EINTRAG_AKTEUR]))).toBe(0);
+    const leck = await messeMatrixAdapter(matrixStub(OHNE_EINTRAG_AKTEUR), [OHNE_EINTRAG_AKTEUR], 0.5);
+    expect(matrixLecks(matrixZellen(leck, [OHNE_EINTRAG_AKTEUR]))).toBeGreaterThan(0);
   });
 
   test("ohne τ fragt der Adapter keine Abnahmefrage", async () => {

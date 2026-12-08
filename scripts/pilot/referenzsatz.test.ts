@@ -266,4 +266,13 @@ describe("Semantische Stufe im Referenzsatz (#684, SEMANTISCHE-SUCHE §5)", () =
     // Keine Quelleninhalte in der Ausgabe, nur IDs.
     for (const inhalt of ["12 %", "Großabnehmer", "Zugtickets", "Home office allowance"]) expect(text).not.toContain(inhalt);
   });
+
+  test("Messlauf-Ausgabe mit Adapter und τ: S14, S16, S18 gemessen, S15 und S17 ohne Indexer nicht messbar; kein „noch nicht messbar“", () => {
+    const text = semantischeTabelle("pgvector bge-m3-int8:1024");
+    expect(text).not.toContain("noch nicht messbar");
+    expect(text).toContain("Status: gemessen über den Adapter (pgvector bge-m3-int8:1024)");
+    for (const fall of ["S14", "S16", "S18"]) expect(text).toMatch(new RegExp(`^\\| ${fall} \\| .* \\| gemessen \\|`, "m"));
+    for (const fall of ["S15", "S17"]) expect(text).toMatch(new RegExp(`^\\| ${fall} \\| .* \\| nicht messbar \\| .*#693`, "m"));
+    for (const satz of ["Abnahme T9, T11 | R35 … R38 | 4", "Ohne Beleg T12 | R45 … R45-20 | 20"]) expect(text).toContain(satz);
+  });
 });

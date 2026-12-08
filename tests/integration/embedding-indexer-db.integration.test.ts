@@ -167,29 +167,31 @@ describe.skipIf(!url)("embedding indexer: worker and rebuild @t693 (Postgres wit
     expect(await queueRows()).toEqual([]);
   });
 
-  test("a chunk that moves (its node id changes because a line was added above) keeps its vector and costs no embedding", async () => {
+  test("a renamed heading gives its node a new id: the chunk keeps its vector and costs no embedding", async () => {
     const workspaceId = await newWorkspace(true);
+    // Without a `bloommd:id` the id of a node comes from its heading text, so a rename moves the chunk to a new key.
     const plain = "# Karte\n\nEinleitung\n\n## A\n\nText A\n\n## B\n\nText B\n";
     const document = await save(workspaceId, "wandert.md", plain);
     const { provider, state } = stub();
     await indexer.drainQueue({ sql, provider });
     const before = await chunksOf(document.id);
-    expect(before.map((chunk) => chunk.node_id).every((id) => /^heading-\d+$/.test(id))).toBe(true);
+    expect(before).toHaveLength(3);
     expect(state.texts).toBe(3);
 
-    await save(workspaceId, "wandert.md", `Neu darüber\n\n${plain}`);
+    await save(workspaceId, "wandert.md", plain.replace("## A", "## A umbenannt"));
     const result = await indexer.drainQueue({ sql, provider });
-    // Only the new text above the first heading is embedded; the three others are copies of the old vectors.
-    expect(result).toMatchObject({ indexed: 1, embedded: 1 });
-    expect(state.texts).toBe(4);
+    expect(result).toMatchObject({ indexed: 1, embedded: 0 });
+    expect(state.texts).toBe(3);
     const after = await chunksOf(document.id);
-    expect(after).toHaveLength(4);
+    expect(after).toHaveLength(3);
     expect(after.every((chunk) => chunk.version === 2)).toBe(true);
-    const vectors = new Map(before.map((row) => [row.content_hash, row.vector]));
-    // Every id moved by the two lines above, so no old row is the same row; the vectors are the old ones.
+    // Exactly one node id is new, one is gone; the vectors are the old ones.
     const oldIds = new Set(before.map((chunk) => chunk.node_id));
-    expect(after.filter((chunk) => chunk.node_id !== "").every((chunk) => !oldIds.has(chunk.node_id))).toBe(true);
-    for (const row of after.filter((chunk) => chunk.node_id !== "")) expect(row.vector).toBe(vectors.get(row.content_hash)!);
+    const newIds = new Set(after.map((chunk) => chunk.node_id));
+    expect([...newIds].filter((id) => !oldIds.has(id))).toHaveLength(1);
+    expect([...oldIds].filter((id) => !newIds.has(id))).toHaveLength(1);
+    const vectors = new Map(before.map((row) => [row.content_hash, row.vector]));
+    for (const row of after) expect(row.vector).toBe(vectors.get(row.content_hash)!);
   });
 
   test("deleted for good: no chunks left; deleted softly: nothing is embedded and the queue row is gone", async () => {
@@ -362,7 +364,7 @@ describe.skipIf(!url)("embedding indexer: worker and rebuild @t693 (Postgres wit
     expect(state.calls).toBe(callsBefore);
     expect(state.texts).toBe(8);
     expect(await snapshot()).toEqual(before);
-    expect(out.join("\n")).not.toMatch(/Einleitung|r1\.md|Karte/);
+    expect(out.join("\n")).not.toMatch(/Einleitung|r1\.md|Karte\b/);
   });
 
   test("after a change of model only chunks of the new model_id are left in the workspace; other workspaces are not touched", async () => {

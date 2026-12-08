@@ -239,9 +239,10 @@ entfernt, denn die neuere Version hat ihre eigene Zeile. Es bleibt also kein Chu
 - **Sonderfälle.** Karte weich gelöscht, fehlt oder Schalter aus: Queue-Zeile weg, nichts eingebettet (Chunks einer weich gelöschten Karte
   bleiben bis zum endgültigen Löschen, 2.3). `EmbeddingError` (auch falsche Länge oder Zahl der Vektoren): Rollback, die Zeile bleibt, die
   Schleife nimmt in diesem Durchgang die nächste Zeile und holt die liegen gebliebene im nächsten nach.
-- **Vektor behalten.** Ein Chunk, dessen Hash in derselben Karte und Modell schon vorkommt (er wanderte, weil eine Zeile darüber
-  hinzukam und seine `heading-<Zeile>` sich änderte), übernimmt den Vektor und kostet keine Einbettung. Karten ohne `bloommd:id` werden
-  nicht vorher mit `ensureHeadingIds` versehen; die Zeilen-Kennungen werden hingenommen (Hinweis unter „Stand W12-3“, Regel 6).
+- **Vektor behalten.** Ein Chunk, dessen Hash in derselben Karte und Modell schon vorkommt (er wanderte, weil z. B. seine Überschrift
+  umbenannt wurde und sich damit seine Knoten-Kennung änderte; ohne `bloommd:id` leitet sich die Kennung vom Überschriftentext ab), übernimmt
+  den Vektor und kostet keine Einbettung. Karten ohne `bloommd:id` werden nicht vorher mit `ensureHeadingIds` versehen; die abgeleiteten
+  Kennungen werden hingenommen (Hinweis unter „Stand W12-3“, Regel 6).
 - **Umbenennen** ändert den Index nicht: gleiche Zeilen und Vektoren, nur `document_version` zieht mit der neuen Kartenversion mit
   (null Einbettungen).
 - **Wiederholbar.** `embedding:rebuild` ein zweites Mal: 0 Einbettungsaufrufe, Zeilen und Vektoren unverändert. Nach einem Modellwechsel

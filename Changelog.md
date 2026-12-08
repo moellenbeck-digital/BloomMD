@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.19, Marketing 0.8.0-develop.19, Sync 0.8.0-develop.19] - 2026-12-08
+- Keine Änderungen für Anwender (Ticket 692: Embedding-Dienst im Cluster läuft ohne torch in einem Container mit 2 GiB, schlanker Dienst mit BGE-M3 int8 und Härtung der HTTP-Schnittstelle, `deploy/local/embedding/`; Messwerte in `docs/SEMANTISCHE-SUCHE.md` 6.1). / No user-facing changes (ticket 692: the embedding service in the cluster runs without torch in a 2 GiB container, a lean service with BGE-M3 int8 and a hardened HTTP interface, `deploy/local/embedding/`; measurements in `docs/SEMANTISCHE-SUCHE.md` 6.1).
+
 ## [Web-App 0.8.0-develop.18, Marketing 0.8.0-develop.18, Sync 0.8.0-develop.18] - 2026-12-08
 - Keine Änderungen für Anwender (Ticket 692: Baustein der semantischen Suche, noch ohne Aufrufer: Schnittstelle `EmbeddingProvider` und HTTP-Adapter für einen Embedding-Dienst im Cluster in `packages/core`, Prüfbefehl `bun run pilot:embedding-probe`, Compose-Profil `embedding`, `docs/SEMANTISCHE-SUCHE.md` 6.1). / No user-facing changes (ticket 692: building block of the semantic search, no caller yet: `EmbeddingProvider` interface and HTTP adapter for an embedding service in the cluster in `packages/core`, check command `bun run pilot:embedding-probe`, Compose profile `embedding`, `docs/SEMANTISCHE-SUCHE.md` 6.1).
 

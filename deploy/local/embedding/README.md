@@ -184,5 +184,5 @@ amd64 auf einem arm64-Rechner: vorher
   ohne Egress.
 - Vektoren: Dieser Dienst rechnet einen Text je Lauf mit `ORT_ENABLE_BASIC`. Infinity rechnet im Batch mit Padding und
   anderer Optimierung; die Vektoren weichen ab (Kosinus um 0,98). Beide nicht in einem Index mischen, auch wenn die
-  Modell-ID gleich ist. Das Compose-Profil `embedding` aus #711 nutzt noch Infinity (Folgeschritt in §6.1).
+  Modell-ID gleich ist. Das Compose-Profil `embedding` aus #711 nutzte bis #740 Infinity; seither startet es diesen Dienst.
 - Kein Vergleich der Suchqualität gegen das fp32-Modell; die Vektoren entsprechen der int8-Datei, die auch #711 nutzt.

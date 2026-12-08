@@ -812,7 +812,8 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 
-Annahme: Entscheidung des Owners am **Mi 09.12.2026 um 12:00 Uhr**; ein Coder in Folge; Arbeitstage ab Do 10.12.
+Entscheidung des Owners: **gefallen am Mo 07.12.2026** (siehe Kopf), vor der geplanten Frist Mi 09.12.2026, 12:00 Uhr.
+Annahme: ein Coder in Folge; Arbeitstage ab Do 10.12.
 bis Di 22.12. sind **9** (10., 11., 14., 15., 16., 17., 18., 21., 22.12.). Danach bleibt nur **Mi 23.12.**:
 Do 24.12. ist Heiligabend, Fr 25.12. und Sa 26.12. sind Feiertage.
 
@@ -851,7 +852,10 @@ verfügbaren: **kein Puffer.**
 
 ## 7. Entscheidungsliste für Max
 
-Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 6.2: **Mi 09.12.2026, 12:00 Uhr**.
+**Entschieden am 07.12.2026** (siehe Kopf, [Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)):
+Die Empfehlungen E1–E11 gelten als Beschluss („Go E1-E11“), E4 = V2. Auflage E6: „W12-8 bearbeitet Max mit seinen
+Agents (Assignee MaxMoell, #684/#688/#689).“ Auflage E9: „tau nicht mit denselben Fragen kalibrieren, mit denen T9
+abgenommen wird; T12 mit 20 verschiedenen Fragen ohne Beleg, nicht 20 Wiederholungen.“
 
 | Nr. | Frage | Optionen | Empfehlung |
 | --- | --- | --- | --- |
@@ -909,8 +913,8 @@ the existing keyword search is the baseline.
   working days on the critical path against 9 available, no buffer; the measurement run falls on the evening of 22.12.
   and on 23.12., before the holidays); the evaluation harness needs a second person; W12-10
   to W12-14 (operations, local vaults, API option, reranker, approximate index) are not in the pilot. Fallback: drop the
-  hybrid step. Blockers: the `vector` extension on the test system by Thursday 10.12., and the owner's decision by
-  Wednesday 09.12.2026, 12:00.
+  hybrid step. Blocker: the `vector` extension on the test system by Thursday 10.12. The owner's decision (due
+  Wednesday 09.12.2026, 12:00) was taken on 07.12.2026: go for E1–E11, E4 = V2, conditions on E6 and E9.
 - **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
   location and data, capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay.
   Recommendations are in section 7.

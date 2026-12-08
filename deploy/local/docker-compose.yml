@@ -153,7 +153,8 @@ services:
       - /tmp
     cpus: 2
     # Hard memory ceiling as in the cluster request (2 GiB, no swap). Override with EMBEDDING_MEMORY_LIMIT; measured
-    # need at the character limit is about 1.2 GiB (arm64); 1.25 GiB is not safe there (deploy/local/embedding/README.md).
+    # need is about 1.2 GiB (arm64, deploy/local/embedding/README.md); at the character limit 1.25 GiB is not safe
+    # (deployment request in #692).
     mem_limit: ${EMBEDDING_MEMORY_LIMIT:-2g}
     memswap_limit: ${EMBEDDING_MEMORY_LIMIT:-2g}
     ports:

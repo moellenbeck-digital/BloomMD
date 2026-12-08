@@ -248,6 +248,7 @@ export interface Translations {
   syncFailureFileNotFound: string;
   syncFailureRoomCapacity: string;
   syncFailureQuotaExceeded: string;
+  syncFailureDocumentConflict: string;
   syncFailureAccessRevoked: string;
   syncFailureUnauthorized: string;
   syncFailureTicketRefresh: string;
@@ -839,6 +840,7 @@ export const translations: Record<Locale, Translations> = {
     syncFailed: "Verbindung fehlgeschlagen",
   syncFailureFileNotFound: "Workspace-Datei nicht gefunden",
   syncFailureRoomCapacity: "Workspace ist voll",
+  syncFailureDocumentConflict: "Datei extern verändert – Offline-Kopie vor dem Neuladen exportieren. Automatisches Zusammenführen gestoppt.",
   syncFailureQuotaExceeded: "Speicherplatz erreicht – Änderung nicht gespeichert",
   syncFailureAccessRevoked: "Zugriff auf diesen Workspace wurde entzogen",
   syncFailureUnauthorized: "Zugriff nicht autorisiert",
@@ -1425,6 +1427,7 @@ export const translations: Record<Locale, Translations> = {
     syncFailed: "Connection failed",
   syncFailureFileNotFound: "Workspace file not found",
   syncFailureRoomCapacity: "Workspace is full",
+  syncFailureDocumentConflict: "File changed externally – export your offline copy before reloading. Automatic merging stopped.",
   syncFailureQuotaExceeded: "Storage quota reached – change not saved",
   syncFailureAccessRevoked: "Access to this workspace was revoked",
   syncFailureUnauthorized: "Access not authorized",

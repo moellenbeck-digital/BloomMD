@@ -51,7 +51,7 @@ Local MCP tools (`packages/core/src/wiki-agent.ts`) define `knowledge_wiki_propo
 - The proposal data model and its hash fields; the apply sequence in `applyWikiProposal` (validate hashes, write atomically per page, regenerate `index.md`, append to `log.md`).
 - The review UI and API contract of `/wiki` (before/after, cited sources with hash status, "no source" warning, reviewer name taken from the session, never from the request).
 - The workspace-agent contract: a paired agent identity per workspace, hashed revocable tokens (`bloom_agent_…`), one claimed task at a time with only the bounded context, results returned as proposals, per-agent rate limits.
-- Agent-token rights (`read`/`propose`/`write` per area, longest matching area wins, default `propose`) enforced server side from the database on every call (`lib/agent-gate.ts`).
+- Agent-token rights (states `kein`/`read`/`propose`/`write` per area, longest matching area wins; no entry means `kein`, no access, since E4 = V2, #705) enforced server side from the database on every call (`lib/agent-gate.ts`).
 - The single-writer rule: the sync server is the only writer of cloud documents; apply goes through `writeThroughSyncServer` or `applyNodeContentThroughSyncServer`.
 - The change log with pre-image and undo for agent-token changes (`bloom_agent_token_changes`, `undoAgentChange`).
 - `assertPublicHttpUrl` (`lib/link-preview.ts`) as the starting point for a server-side fetcher that refuses private addresses.

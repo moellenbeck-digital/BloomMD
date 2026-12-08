@@ -62,6 +62,17 @@ describe("map link resolution", () => {
     });
   });
 
+  test("resolves heading fragments by title when there is no persisted ID", () => {
+    const [link] = extractMapLinksFromMarkdown("[[#Kapitel 1|Chapter]]");
+    expect(resolveMapLinkInDocument(link!, "README.md", nodes)).toEqual({
+      status: "resolved", nodeId: "chapter-1", nodeTitle: "Kapitel 1",
+    });
+    const [ambiguous] = extractMapLinksFromMarkdown("[[#Mehrdeutig]]");
+    expect(resolveMapLinkInDocument(ambiguous!, "README.md", nodes).status).toBe("ambiguous");
+    const [missing] = extractMapLinksFromMarkdown("[[#removed-legacy-id]]");
+    expect(resolveMapLinkInDocument(missing!, "README.md", nodes).status).toBe("missing");
+  });
+
   test("keeps external map links separate from current-document navigation", () => {
     const [link] = extractMapLinksFromMarkdown("[[Other.md#chapter-1]]");
 

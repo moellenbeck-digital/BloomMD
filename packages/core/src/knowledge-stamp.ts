@@ -2,7 +2,7 @@
  * The `updatedAt` stamp of a node: writing it into a heading's metadata comment (text edit, nothing
  * else of the comment changes), and the rule for approved proposals. Markdown strings only.
  */
-import { findHeading, flattenHeadings, parseHeadingTree, type MarkdownNodeMetadata } from "./obsidian-markdown";
+import { findHeading, flattenHeadings, materializeHeadingIds, parseHeadingTree, type MarkdownNodeMetadata } from "./obsidian-markdown";
 import { metadataCommentJson } from "./types";
 
 /** The local calendar day of `now` as YYYY-MM-DD ("today" for due dates and `updatedAt`). */
@@ -85,7 +85,13 @@ export function stampHeading(markdown: string, id: string, day: string): string 
  */
 export function restampApprovedProposal(before: string | null, proposed: string, day = localIsoDay()): string {
   const known = new Map(before === null ? [] : flattenHeadings(parseHeadingTree(before)).map((node) => [node.id, node]));
-  const unstamped = flattenHeadings(parseHeadingTree(proposed)).filter((node) => {
+  // Match plain headings by text before comparing stamps. A renamed parent also changes its
+  // descendants' derived IDs; that alone must not make those unchanged descendants look new.
+  // Materialized IDs are only comparison handles: edit the original lines without writing IDs.
+  const matched = new Map(flattenHeadings(parseHeadingTree(materializeHeadingIds(proposed, before ?? undefined)))
+    .map((node) => [node.startLine, node]));
+  const unstamped = flattenHeadings(parseHeadingTree(proposed)).filter((original) => {
+    const node = matched.get(original.startLine)!;
     const old = known.get(node.id);
     if (old && knowledgeNodeFingerprint(old.title, old.content, old.metadata) === knowledgeNodeFingerprint(node.title, node.content, node.metadata)) return false;
     return !node.metadata?.updatedAt || node.metadata.updatedAt === old?.metadata?.updatedAt;

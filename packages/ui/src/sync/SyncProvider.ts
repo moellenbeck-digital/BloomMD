@@ -15,7 +15,7 @@ import {
   type AwarenessIdentity,
   type AwarenessUserState,
 } from "./types";
-import { QUOTA_EXCEEDED_CLOSE_CODE } from "@bloommd/core/browser";
+import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE } from "@bloommd/core/browser";
 import { getAwarenessColor } from "./presence";
 import { hasPendingChanges, type OfflineStorage } from "./offline-queue";
 
@@ -630,6 +630,7 @@ export class SyncProvider {
     if (code === 4001 && (!this.refreshUrl || this.reconnectAttempt)) {
       return { kind: "unauthorized", code, reason: this.closeReasonCategory(code, reason) };
     }
+    if (code === OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE) return { kind: "document-conflict", code, reason: "document-conflict" };
     if (code === 4004) return { kind: "file-not-found", code, reason: this.closeReasonCategory(code, reason) };
     if (code === 4008) return { kind: "room-capacity", code, reason: this.closeReasonCategory(code, reason) };
     // The server refused to save because the account's storage quota is reached (#380). Reconnecting
@@ -641,6 +642,7 @@ export class SyncProvider {
   /** Keep close diagnostics useful without copying server-provided content into logs or state. */
   private closeReasonCategory(code: number, reason: string | undefined): string | undefined {
     const knownReason = {
+      [OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE]: "document-conflict",
       4001: "unauthorized",
       4003: "access-revoked",
       4004: "file-not-found",

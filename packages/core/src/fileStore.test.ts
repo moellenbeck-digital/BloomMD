@@ -34,6 +34,33 @@ afterEach(async () => {
   await rm(tempDir, { recursive: true, force: true });
 });
 
+describe("plain Markdown identity", () => {
+  test("reading a legacy file never rewrites it; saving removes only heading IDs and keeps the session", async () => {
+    const raw = '# Root <!-- bloommd:id=root -->\n\n## Same <!-- bloommd:id=a -->\n\n## Same <!-- bloommd:id=b -->\n';
+    await writeFile(join(tempDir, "legacy.md"), raw);
+    const store = new FileStore({ baseDir: tempDir });
+    const doc = await store.read("legacy.md");
+    expect(await readFile(join(tempDir, "legacy.md"), "utf8")).toBe(raw);
+    await store.write(doc);
+    expect(await readFile(join(tempDir, "legacy.md"), "utf8")).not.toContain("bloommd:id=");
+    expect([...(await store.read("legacy.md")).nodes.keys()]).toEqual([...doc.nodes.keys()]);
+    const reopened = await new FileStore({ baseDir: tempDir }).read("legacy.md");
+    expect(reopened.nodes.size).toBe(3);
+    expect([...reopened.nodes.values()].filter((node) => node.title === "Same")).toHaveLength(2);
+  });
+
+  test("an unambiguous external rename retains identity without writing the external file", async () => {
+    const store = new FileStore({ baseDir: tempDir });
+    const before = await store.read("test.md");
+    const external = SAMPLE_MD.replace("# File Store Test", "# Renamed");
+    await writeFile(join(tempDir, "test.md"), external);
+    const after = await store.read("test.md");
+    expect(after.rootId).toBe(before.rootId);
+    expect(after.nodes.get(after.rootId)?.title).toBe("Renamed");
+    expect(await readFile(join(tempDir, "test.md"), "utf8")).toBe(external);
+  });
+});
+
 describe("markdown filename safety", () => {
   test("keeps existing .md extension intact", () => {
     expect(normalizeMarkdownFilename("roadmap.md")).toBe("roadmap.md");

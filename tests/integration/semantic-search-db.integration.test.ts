@@ -11,6 +11,8 @@ import { testDatabaseUrl } from "./db-test-url";
 
 const url = testDatabaseUrl();
 const MODEL = "test-model:1024";
+/** Since #695 a search needs a minimum similarity; -1 lets every chunk pass, so these cases keep testing the rights and the plan. */
+const ALL = -1;
 
 describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres with pgvector)", () => {
   let db: typeof import("../../apps/app/src/lib/db");
@@ -59,8 +61,8 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
   const setRights = (workspaceId: string, tokenId: string, access: "kein" | "read" | "propose" | "write", areas: Record<string, "kein" | "read" | "propose" | "write"> = {}) =>
     db.setAgentTokenRights({ userId: aliceId, workspaceId, tokenId, rights: { access, areas } });
 
-  const ask = (workspaceId: string, actor: import("../../apps/app/src/lib/semantic-search").SemanticSearchActor, options: { includeStale?: boolean; vector?: number[]; modelId?: string } = {}) =>
-    search.semanticSearch({ workspaceId, actor, vector: options.vector ?? QUESTION, modelId: options.modelId ?? MODEL, includeStale: options.includeStale });
+  const ask = (workspaceId: string, actor: import("../../apps/app/src/lib/semantic-search").SemanticSearchActor, options: { includeStale?: boolean; vector?: number[]; modelId?: string; minSimilarity?: number | null } = {}) =>
+    search.semanticSearch({ workspaceId, actor, vector: options.vector ?? QUESTION, modelId: options.modelId ?? MODEL, includeStale: options.includeStale, minSimilarity: options.minSimilarity === undefined ? ALL : options.minSimilarity });
   const asMember = (userId: string) => ({ kind: "member", userId }) as const;
   const asAgent = (tokenId: string, userId = aliceId) => ({ kind: "agent", userId, tokenId }) as const;
   const paths = (answer: { hits: Array<{ path: string }> }) => answer.hits.map((hit) => hit.path);
@@ -266,7 +268,7 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
     expect(paths(await ask(ws, asMember(aliceId)))).toEqual(["G – Gemeinsam.md"]);
   });
 
-  test("one hit per node (the best chunk), exact order, a limit of 50, and only document, path, node and rank in the answer (F9)", async () => {
+  test("one hit per node (the best chunk), exact order, a limit of 50, and only document, path, node, the chunk and its hash for the citation path, and the rank in the answer (F9)", async () => {
     const ws = await newWorkspace();
     const document = await card(ws, "G – Lang.md");
     await chunk(ws, document.id, "weit", at(0.9));
@@ -276,7 +278,9 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
     await chunk(ws, document.id, "mitte", at(0.5));
     const small = await ask(ws, asMember(aliceId));
     expect(small.hits.map((hit) => [hit.nodeId, hit.rank])).toEqual([["nah", 1], ["weit", 2], ["mitte", 3]]);
-    for (const hit of small.hits) expect(Object.keys(hit).sort()).toEqual(["documentId", "nodeId", "path", "rank"]);
+    // Since #695 the answer names the best chunk (number and hash) so that the citation path can check it against the living card; still no similarity.
+    for (const hit of small.hits) expect(Object.keys(hit).sort()).toEqual(["chunkNo", "contentHash", "documentId", "nodeId", "path", "rank"]);
+    expect(small.hits.map((hit) => [hit.nodeId, hit.chunkNo])).toEqual([["nah", 0], ["weit", 1], ["mitte", 0]]);
     expect(Object.keys(small)).toEqual(["hits"]);
 
     const many = await card(ws, "G – Viele.md");
@@ -294,7 +298,7 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
     await mapWithChunk(ws, "A – Privat.md", 0.2);
     const tokenId = await agent("Plan");
     await setRights(ws, tokenId, "kein", { G: "read" });
-    const input = { workspaceId: ws, actor: asAgent(tokenId), vector: QUESTION, modelId: MODEL };
+    const input = { workspaceId: ws, actor: asAgent(tokenId), vector: QUESTION, modelId: MODEL, minSimilarity: ALL };
     const raw = await search.explainSemanticSearch(input);
     expect(raw).not.toBeNull();
     const root = (raw as Array<{ Plan: PlanNode }>)[0]!.Plan;
@@ -353,7 +357,7 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
     expect(paths(await ask(ws, asAgent(tokenId)))).toEqual(["A – Privat.md", "G – Gemeinsam.md"]);
 
     const failing = (error: Error) => new Proxy((() => undefined) as unknown as import("../../apps/app/src/lib/sql-client").SqlClient, { apply: () => { throw error; }, get: () => { throw error; } });
-    const input = { workspaceId: ws, actor: asAgent(tokenId), vector: QUESTION, modelId: MODEL };
+    const input = { workspaceId: ws, actor: asAgent(tokenId), vector: QUESTION, modelId: MODEL, minSimilarity: ALL };
     const answers = [
       // the rights lookup fails
       await search.semanticSearch(input, { rights: async () => { throw new Error(CANARY); } }),

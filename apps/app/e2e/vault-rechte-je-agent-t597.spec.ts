@@ -250,7 +250,10 @@ test.describe("Rechte je Agent im Vault", () => {
     expect(rechte).toContain("`kein`");
     expect(rechte).toMatch(/Rückfall/);
     expect(rechte).toMatch(/Migration/);
-    expect(rechte).toContain("Vorschlag zur Bestätigung");
+    // Rückfall seit E4 = V2 (#705): ohne eigenes Recht gilt `kein`, nicht mehr „Vorschlag zur Bestätigung“ (`propose`).
+    expect(rechte).toContain("Rückfall (E4 = V2: ohne eigenes Recht gilt `kein`)");
+    expect(rechte).toContain("**Ohne `agent.json` bekommt er `kein`.**");
+    expect(rechte).toContain("Unbekannter oder ungültiger Schlüssel:** `kein`");
     expect(rechte).not.toContain("**Einschränkung:**");
     expect(rechte).not.toContain("nicht je Agent");
     const delegation = readFileSync(path.join(REPO_ROOT, "docs/RECHTE-UND-DELEGATION.md"), "utf8");

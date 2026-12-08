@@ -343,7 +343,9 @@ describe("migration of the old agent.json (#597)", () => {
     const rights = json((await cli(["rights", root])).out);
     expect(rights.ohneSchluessel).toEqual({ access: "read", areas: { Arbeit: "write", "Learnings/shared": "propose" }, quelle: "agent.json" });
     const after = await agentVaultService(root, "Label", undefined);
-    expect((await after.updateMap({ path: "Arbeit/Notiz.md", nodes: [{ title: "Neu", parent: "n1" }] })).mode).toBe("written");
+    // The first write removed the legacy IDs. A new client uses the current outline's handles.
+    const parent = (await after.getMap("Arbeit/Notiz.md")).nodes.find((node) => node.title === "Arbeitswort")!.id;
+    expect((await after.updateMap({ path: "Arbeit/Notiz.md", nodes: [{ title: "Neu", parent }] })).mode).toBe("written");
     await expect(after.updateMap({ path: "Learnings/team-a/Plan Alpha.md", nodes: [{ title: "Neu", parent: "n1" }] })).rejects.toThrow("may only read");
   });
 

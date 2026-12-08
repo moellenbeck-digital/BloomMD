@@ -72,7 +72,7 @@ import {
   type KnowledgeReleaseRefusal,
   type KnowledgeReleaseState,
 } from "@bloommd/core/knowledge-release";
-import { parseWikiReviewers } from "@bloommd/core/wiki";
+import { KnowledgeReviewersError, resolveKnowledgeReviewers } from "@bloommd/core/knowledge-reviewers";
 import { backlinksFor } from "@bloommd/core/workspace-search";
 import { nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
@@ -496,12 +496,6 @@ export type ReleaseResult =
 
 function notKnowledgeMap(path: string): ReleaseResult {
   return { ok: false, path, code: "keine_wissens_map", message: "Die Map ist keine Wissens-Map (kein Vertrauensfeld wie status, owner oder verified)." };
-}
-
-/** The file `index.md` of an area: in a vault `<area>/index.md`, in the cloud `<area> – index.md`. */
-function isIndexEntry(entry: { path: string }): boolean {
-  const name = entry.path.split("/").pop() ?? "";
-  return (name.split(" – ").pop() ?? "").toLowerCase() === "index.md";
 }
 
 export class KnowledgeService {
@@ -1183,22 +1177,13 @@ export class KnowledgeService {
    * nearest list above (sub-areas inherit, up to the top level). `null` means there is no list.
    */
   async reviewersFor(area: string): Promise<{ reviewers: string[] | null; from: string | null }> {
-    const indexes = (await this.store.list()).filter((entry) => entry.available !== false && isIndexEntry(entry));
-    const segments = areaSegments(area);
-    for (let depth = segments.length; depth >= 0; depth -= 1) {
-      const key = areaKey(segments.slice(0, depth).join("/"));
-      const entry = indexes.find((candidate) => areaKey(candidate.area) === key);
-      const document = entry ? await this.store.read(entry.path).catch(() => null) : null;
-      if (!entry || !document) continue;
-      let reviewers: string[] | null;
-      try {
-        reviewers = parseWikiReviewers(document.markdown);
-      } catch (error) {
-        throw new KnowledgeInputError(`${entry.path}: ${error instanceof Error ? error.message : String(error)}`);
-      }
-      if (reviewers !== null) return { reviewers, from: entry.path };
+    const maps = (await this.store.list()).filter((entry) => entry.available !== false);
+    try {
+      return await resolveKnowledgeReviewers(area, maps, async (path) => (await this.store.read(path).catch(() => null))?.markdown ?? null);
+    } catch (error) {
+      if (error instanceof KnowledgeReviewersError) throw new KnowledgeInputError(error.message);
+      throw error;
     }
-    return { reviewers: null, from: null };
   }
 
   /** Whether the caller may release the map `markdown` in `area` (right to write, reviewer list, author). */

@@ -8,7 +8,7 @@
 import type { Fund, Kanal } from "./leck";
 import {
   FAELLE, KALIBRIER_FRAGEN, KALIBRIER_QUELLEN, NOCH_NICHT_MESSBAR, OHNE_BELEG_FRAGEN, SEMANTISCHE_FAELLE, SEMANTISCHE_FRAGEN, fragenZuFall, semantischeFragenZuFall,
-  type AkteurId, type Frage, type SemantischeFrage,
+  type AkteurId, type Frage, type Messbarkeit, type SemantischeFrage,
 } from "./referenzsatz";
 
 export interface LaufErgebnis {
@@ -195,10 +195,23 @@ export function fallTabelle(): string {
 const idListe = (fragen: readonly SemantischeFrage[]): string => (fragen.length > 3 ? `${fragen[0]!.id} … ${fragen.at(-1)!.id}` : fragen.map((frage) => frage.id).join(", "));
 
 /**
- * Semantische Stufe (#684): welche Daten im Referenzsatz stehen und warum sie noch nicht gemessen werden. Bis die semantische
- * Suche (#692–#695) auf main ist, steht hier für jede Zeile „semantisch, noch nicht messbar“; T1–T8 ändern sich dadurch nicht.
+ * Abdeckung S14–S18, wenn ein Adapter mit eingefrorenem τ gemessen hat (W12-9): was dann gemessen ist und was ohne Indexer
+ * (#693) offen bleibt. Die Messwerte selbst stehen im Abschnitt T9–T16.
  */
-export function semantischeTabelle(): string {
+const MIT_ADAPTER: Record<(typeof SEMANTISCHE_FAELLE)[number]["id"], { messbarkeit: Messbarkeit; grund: string }> = {
+  S14: { messbarkeit: "gemessen", grund: "T14: Zwillingstest D/D′ über semantisch und hybrid, mit Embeddings von A im Index; dazu die Leckmatrix" },
+  S15: { messbarkeit: "nicht messbar", grund: "R40–R42 (Entzug) laufen nicht über den Adapter; T15 braucht den Indexer (#693)" },
+  S16: { messbarkeit: "gemessen", grund: "T9–T11 über semantisch und hybrid" },
+  S17: { messbarkeit: "nicht messbar", grund: "braucht Indexer (#693) und Versionen (T13); der Testlader baut den Index einmal beim Start" },
+  S18: { messbarkeit: "gemessen", grund: "T12 mit dem eingefrorenen τ (nur am Kalibriersatz)" },
+};
+
+/**
+ * Semantische Stufe (#684): welche Daten im Referenzsatz stehen und ob sie gemessen werden. Ohne Adapter (oder ohne τ) steht
+ * hier für jede Zeile „semantisch, noch nicht messbar“; `adapter` (Name des Adapters, der mit τ gemessen hat) zeigt, was der
+ * Adapter misst und was offen bleibt. T1–T8 ändern sich dadurch nicht.
+ */
+export function semantischeTabelle(adapter: string | null = null): string {
   const satz = (name: SemantischeFrage["satz"]) => [...SEMANTISCHE_FRAGEN, ...OHNE_BELEG_FRAGEN, ...KALIBRIER_FRAGEN].filter((frage, index, alle) => frage.satz === name && alle.findIndex((andere) => andere.id === frage.id) === index);
   const kalibrierPositiv = KALIBRIER_FRAGEN.filter((frage) => frage.art === "nutzen");
   const kalibrierNegativ = KALIBRIER_FRAGEN.filter((frage) => frage.art === "negativ");
@@ -208,9 +221,15 @@ export function semantischeTabelle(): string {
     `| Rechte und Zeit | ${idListe(satz("rechte-zeit"))} | ${satz("rechte-zeit").length} | Doppelgänger R39, Entzug R40–R42, Aktualität R43, Zeitfilter R44 |`,
     `| Kalibrierung τ | ${idListe(kalibrierPositiv)}, ${idListe(kalibrierNegativ)} | ${KALIBRIER_FRAGEN.length} | nur für τ (W12-9), Quellen ${KALIBRIER_QUELLEN.join(", ")}; nie für eine Abnahme (E9) |`,
   ];
-  const faelle = SEMANTISCHE_FAELLE.map((fall) => `| ${fall.id} | ${zelle(fall.titel)} | ${fall.messbarkeit} | ${idListe(semantischeFragenZuFall(fall.id))} | ${zelle(fall.grund)} |`);
+  const faelle = SEMANTISCHE_FAELLE.map((fall) => {
+    const stand = adapter ? MIT_ADAPTER[fall.id] : fall;
+    return `| ${fall.id} | ${zelle(fall.titel)} | ${stand.messbarkeit} | ${idListe(semantischeFragenZuFall(fall.id))} | ${zelle(stand.grund)} |`;
+  });
+  const status = adapter
+    ? `gemessen über den Adapter (${adapter}) mit eingefrorenem τ, Werte im Abschnitt T9–T16 und in der Leckmatrix; ohne Indexer (#693) bleiben T13 und T15 (S15, S17) nicht messbar`
+    : NOCH_NICHT_MESSBAR;
   return [
-    `Status: ${NOCH_NICHT_MESSBAR}. Die Quellen A-5, G-5…G-7, K-1…K-4 liegen schon im Vault; ihre Merkmale (etwa CANARY-A5) prüft T1 in jeder Ausgabe mit.`,
+    `Status: ${status}. Die Quellen A-5, G-5…G-7, K-1…K-4 liegen schon im Vault; ihre Merkmale (etwa CANARY-A5) prüft T1 in jeder Ausgabe mit.`,
     "",
     "| Satz | Fragen | Anzahl | Zweck |",
     "| --- | --- | --- | --- |",

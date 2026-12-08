@@ -781,7 +781,7 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     "",
     "## Daten der semantischen Stufe (#684): R35–R45, S14–S18",
     "",
-    semantischeTabelle(),
+    semantischeTabelle(!adapter.fehlt && gemessen.kalibrierung?.tau != null ? adapter.name : null),
     "",
     "## Funde",
     "",

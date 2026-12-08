@@ -667,9 +667,11 @@ Ticket #688.
 
 - ~~Die Leckmatrix läuft heute nur über den Volltext.~~ Erledigt mit W12-9 (#689): Sie läuft auch über `semantisch` und
   `hybrid` (Adapter), mit RF und OE; siehe „Stand W12-9“.
-- Der Bericht nennt τ mit drei Nachkommastellen. Ob τ selbst unter F9 (keine Rohwerte) fällt, entscheidet Max.
-- W12-9 vergleicht Modelle auf R35–R45. Damit τ und Modellwahl nicht an den Abnahmefragen eingestellt werden (E9), sollte
-  der Vergleich nur den Kalibriersatz nutzen oder R35–R45 erst nach der Wahl messen. Frage im Ticket.
+- Der Bericht nennt τ mit drei Nachkommastellen. Ob τ selbst unter F9 (keine Rohwerte) fällt, entscheidet Max. Stand W12-9:
+  offen; der Bericht nennt weiter nur τ, keine anderen Ähnlichkeitswerte.
+- ~~W12-9 vergleicht Modelle auf R35–R45.~~ Stand W12-9 (#689): Es gab keinen Modellvergleich. Gemessen ist nur BGE-M3;
+  τ kommt nur aus dem Kalibriersatz, R35–R45 liefen erst mit eingefrorenem τ (E9). Ein späterer Vergleich (etwa Qwen3,
+  #689 offen) muss dieselbe Regel einhalten: Modellwahl und τ nur am Kalibriersatz, R35–R45 erst danach.
 
 #### Stand W12-9 (Ticket #689): BGE-M3 im Messlauf, τ kalibriert
 
@@ -685,7 +687,13 @@ BLOOMMD_PILOT_DATABASE_URL=postgres://…@127.0.0.1:…/pilot bun run pilot:mess
 # dasselbe mit --leck OE=A                                                                              # Exit 1
 ```
 
-Ohne `BLOOMMD_PILOT_DATABASE_URL` oder ohne `BLOOMMD_EMBEDDING_URL` bricht `--semantisch` mit Exit 64 ab. Der Messlauf
+Ohne `BLOOMMD_PILOT_DATABASE_URL` oder ohne `BLOOMMD_EMBEDDING_URL` bricht `--semantisch` mit Exit 64 ab. Ebenso, wenn
+`BLOOMMD_PILOT_DATABASE_URL` nicht sicher auf eine Wegwerf-Datenbank zeigt (`pruefePilotDatenbank`): Host nur 127.0.0.1,
+localhost oder ::1, kein `?host=`, Datenbankname mit `pilot` oder `test` als eigenem Wort (`pilot`, `bloommd_test`). Die
+Prüfung liest nur die URL und läuft vor jeder Verbindung, denn der Adapter migriert die Datenbank und legt Nutzer,
+Workspaces und Token an. Sie prüft den Namen und nicht „Datenbank leer“: der Adapter löscht nichts, ein zweiter Lauf auf
+derselben Pilot-Datenbank bliebe sonst gesperrt, und die CI-Datenbank `bloommd_test` füllen auch andere Tests. Restrisiko:
+ein Port-Forward einer echten Datenbank auf 127.0.0.1 unter einem solchen Namen. Der Messlauf
 ohne `--semantisch` bleibt wie in W12-8 (Adapter fehlt, T9–T12 und T16 „nicht messbar“).
 
 | Nr. | Messwert | Schwelle | Status | Läufe |
@@ -709,14 +717,23 @@ T1–T8 bleiben wie in W12-8 (T1 = 0 in 3407 Läufen). T12 bestanden heißt: ein
 abgewiesen“, E9). τ ist der fünftgrößte KP-Wert, auf drei Stellen **abgerundet**; der berichtete Wert ist der benutzte.
 Danach prüft eine **Gegenprobe** τ über den echten Abfragepfad (`semanticSearch` mit Rechtefilter): alle KN ohne Treffer
 über τ, mindestens 5 KP mit Beleg in den Top 5. Erst dann gilt τ als eingefroren. Scheitert die Gegenprobe, ist τ leer
-und keine Abnahme läuft. KP-01 verfehlt seinen Beleg; KN-08 hat den ähnlichsten Fund aller KN und bleibt unter τ. Rohwerte
+und keine Abnahme läuft; der Grund nennt die KN mit Treffer nur mit ID (Tests: zu wenige KP; eine KN mit Treffer).
+Abrunden heißt: τ ist nie größer als der fünfte KP-Wert, auch wenn Gleitkomma einen Wert knapp unter die nächste Stufe legt. KP-01 verfehlt seinen Beleg; KN-08 hat den ähnlichsten Fund aller KN und bleibt unter τ. Rohwerte
 der Ähnlichkeit stehen nirgends (F9), nur τ.
 
 **Embedding.** Index und Abfrage laufen über denselben Dienst (`deploy/local/embedding/server.py`, Image aus `b792b6c`,
-Modell BGE-M3 int8, Container mit 2 GiB und 2 CPU). Der Messlauf liest `/v1/models` vor dem Index und am Ende
-(Antwort `BAAI/bge-m3`) und prüft für jede Einbettung Modell-ID und Dimension (`pruefeModell` in
-`scripts/pilot/pgvector-adapter.ts`): Weicht die Modell-ID der Abfrage vom Index ab oder ist die Dimension nicht 1024,
-bricht der Lauf ab (`ModellFehler`, Test mit 768 Dimensionen). Das Compose-Profil `embedding` (Infinity) ist nicht benutzt
+Modell BGE-M3 int8, Container mit 2 GiB und 2 CPU). Die Modell-ID `bge-m3-int8:1024` ist eine Einstellung des Adapters;
+Index und Abfrage tragen dieselbe, ein Vergleich der beiden allein prüft also nicht, was der Dienst rechnet. Darum prüft
+der Messlauf zwei Dinge (`scripts/pilot/pgvector-adapter.ts`):
+
+1. **Dienst:** Vor dem Index liest er `/v1/models`. Die Antwort muss das Modell nennen, das zur Modell-ID gehört
+   (`DIENST_MODELL`: `bge-m3-int8:1024` → `BAAI/bge-m3`). Sonst, oder bei einer Modell-ID ohne Zuordnung, bricht er vor
+   dem Index ab (`pruefeDienstModell`, `ModellFehler`; Test mit gefälschtem `/v1/models`). Am Ende liest er `/v1/models`
+   noch einmal; eine andere Liste macht die Messung ungültig. Im Lauf meldete der Dienst `BAAI/bge-m3`.
+2. **Jede Einbettung:** gleiche Modell-ID wie der Index und Dimension 1024 (`pruefeModell`; Test mit 768 Dimensionen).
+
+Nicht geprüft: ob die Gewichte im Container wirklich BGE-M3 int8 sind. Das sagt nur der Dienst selbst (`/v1/models`
+nennt den Namen aus `EMBEDDING_SERVED_MODEL_NAME`). Das Compose-Profil `embedding` (Infinity) ist nicht benutzt
 (#692 P.1 offen). Durchsatz: Index 12,2 Einbettungen/s (23 verschiedene Texte, 74 Chunks in 5 Workspaces), Abfragen
 20,7 Einbettungen/s (846 Fragen), Batch 4.
 

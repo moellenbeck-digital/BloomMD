@@ -64,6 +64,7 @@ es stehen, ist die Messung ungültig. Alle Inhalte sind erfunden (Garten-Wiki). 
 | 2 | Messung ungültig (etwa: Gegenprobe gescheitert, Lastbundle nicht sauber, Temp-Verzeichnis nicht aufgeräumt) |
 | 3 | Mindest- oder Höchstwert verfehlt |
 | 64 | Aufruf falsch |
+| 130, 143 | Abbruch (Strg+C bzw. SIGTERM); Prozesse beendet, Temp-Verzeichnis gelöscht, kein Ergebnis |
 
 „nicht messbar“ ist ein eigener Status. Er ist **kein** Bestehen und ändert den Exitcode nicht; jede solche Zeile steht mit
 Grund im Bericht. „nicht messbar – Fund: …“ heißt: Es fehlt eine Grundlage im Produkt, die Messung baut sie nicht nach.
@@ -100,4 +101,4 @@ and `log.md` gets one entry per apply (K4); trust tiers match a target table (K5
 verbatim with the right section and version (K7); search reaches Recall@5 ≥ 0.80 with false refusals ≤ 0.10 (K8); the wiki
 is one area without leaks through MCP, CLI and core (K9); `status`, `lint` and `search` stay within p95 limits on 1,000
 pages (K10). The run works in a temp directory and exits 0 passed, 1 hard limit violated, 2 measurement invalid, 3 minimum or
-maximum missed. Server and browser checks (E2E, `/api/wiki`) and the human sample (T4) are reported as “nicht messbar”.
+maximum missed (64 wrong arguments; 130/143 aborted, temp directory removed). Server and browser checks (E2E, `/api/wiki`) and the human sample (T4) are reported as “nicht messbar”.

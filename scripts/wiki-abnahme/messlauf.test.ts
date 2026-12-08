@@ -97,4 +97,19 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     expect(ergebnis.stdout).toContain("| K10d |");
     expect(ergebnis.exit).toBe(0);
   }, 60_000);
+
+  test("Prozess: Abbruch mit SIGTERM räumt das Temp-Verzeichnis auf (Exit 143)", async () => {
+    const eigenesTmp = mkdtempSync(path.join(tmp, "abbruch-"));
+    const proc = Bun.spawn([process.execPath, SKRIPT, "--nur", "K10", "--wiederholungen", "20"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, TMPDIR: eigenesTmp },
+    });
+    const ende = Date.now() + 20_000;
+    while (readdirSync(eigenesTmp).length === 0 && Date.now() < ende) await Bun.sleep(25);
+    expect(readdirSync(eigenesTmp).length).toBe(1);
+    proc.kill("SIGTERM");
+    expect(await proc.exited).toBe(143);
+    expect(readdirSync(eigenesTmp)).toEqual([]);
+  }, 60_000);
 });

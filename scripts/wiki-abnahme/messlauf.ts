@@ -975,6 +975,14 @@ export async function messlauf(optionen: Optionen): Promise<Messergebnis> {
   const tmp = mkdtempSync(path.join(tmpdir(), "wiki-abnahme-"));
   const ctx: Kontext = { tmp, optionen, funde: [], ungueltig: [], prozesse: new Set() };
   const zeilen: Zeile[] = [];
+  // Bei Abbruch (Strg+C, kill) läuft finally nicht: Prozesse beenden und Temp-Verzeichnis löschen, dann 128 + Signal.
+  const abbruch = (signal: NodeJS.Signals) => {
+    for (const mcp of ctx.prozesse) mcp.ende();
+    rmSync(tmp, { recursive: true, force: true });
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.once("SIGINT", abbruch);
+  process.once("SIGTERM", abbruch);
   try {
     for (const k of Object.keys(MESSUNGEN) as Kriterium[]) {
       if (!optionen.nur.has(k)) continue;
@@ -986,6 +994,8 @@ export async function messlauf(optionen: Optionen): Promise<Messergebnis> {
       }
     }
   } finally {
+    process.off("SIGINT", abbruch);
+    process.off("SIGTERM", abbruch);
     for (const mcp of ctx.prozesse) mcp.ende();
     rmSync(tmp, { recursive: true, force: true });
   }

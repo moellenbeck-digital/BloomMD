@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.21, Marketing 0.8.0-develop.21, Sync 0.8.0-develop.21] - 2026-12-08
+- Rechte (Ticket 737): Ein Agent-Token ohne Zugriff auf einen Workspace hat jetzt `kein` statt `read`, und neue Agent-Rechte stehen auf `kein` statt `propose`. Die Doku nennt dazu nur noch die Stufen `kein`, `read`, `propose`, `write`. / Rights (ticket 737): An agent token without access to a workspace now gets `kein` instead of `read`, and new agent rights default to `kein` instead of `propose`. The docs list only the levels `kein`, `read`, `propose`, `write`.
+
 ## [Web-App 0.8.0-develop.20, Marketing 0.8.0-develop.20, Sync 0.8.0-develop.20, Wiki-CLI 0.8.0-develop.20] - 2026-12-08
 - Sicherheit (Ticket 685): Die Aufzeichnung des Modellkontexts in der Wiki-CLI schreibt nur in eine eigene Datei mit Rechten 0600, folgt keinen Verknüpfungen und prüft den Eigentümer. / Security (ticket 685): Recording the model context in the wiki CLI writes only to its own file with mode 0600, does not follow links and checks the owner.
 - Keine Änderungen für Anwender (Ticket 274: nur Tests und CI-Nachweis für Testzeitraum und Hinweis-Mails). / No user-facing changes (ticket 274: tests and CI proof only for the trial period and reminder mails).

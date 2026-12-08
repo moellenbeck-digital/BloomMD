@@ -1,4 +1,4 @@
-import type { MindMapDocument } from "@bloommd/core/browser";
+import { parseFile, serializeToMarkdown, type MindMapDocument } from "@bloommd/core/browser";
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -10,11 +10,14 @@ function canonical(value: unknown): unknown {
 
 /** Compare persisted content without save timestamps, transport metadata or object key order. */
 export function documentContentKey(doc: MindMapDocument): string {
-  const { updated: _updated, ...frontmatter } = doc.frontmatter;
+  // Compare the actual persisted representation: a session's new/renamed nodes may still have
+  // old IDs, whereas reading the plain file derives fresh ones from its text.
+  const persisted = parseFile(doc.filePath, serializeToMarkdown(doc));
+  const { updated: _updated, ...frontmatter } = persisted.frontmatter;
   return JSON.stringify(canonical({
     frontmatter,
-    rootId: doc.rootId,
-    preamble: doc.preamble ?? "",
-    nodes: Object.fromEntries(doc.nodes),
+    rootId: persisted.rootId,
+    preamble: persisted.preamble ?? "",
+    nodes: Object.fromEntries(persisted.nodes),
   }));
 }

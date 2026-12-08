@@ -3,6 +3,12 @@
 `bloommd-wiki` is the optional, local command-line tool for deterministic Markdown checks and
 OKF/LLM Wiki bundles. It does not need a BloomMD server, an LLM, or an OpenClaw installation.
 
+Agent writes save Markdown without heading-ID comments. Use the handles returned by `get_map`
+and the `ids` / `created` / `updated` fields returned by a successful mutation. Read the outline
+again after an external edit or a legacy file's first migration; old node handles are not permanent
+addresses. Explicit metadata and connections remain in the file. See the
+[identity contract](../../docs/markdown-identitaet.md).
+
 ## Commands
 
 The current release is `cli-v0.4.4`. Commands marked "not yet released" are on `main` and ship

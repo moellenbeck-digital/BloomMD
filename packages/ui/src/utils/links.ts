@@ -144,12 +144,11 @@ export function resolveMapLinkInDocument(
   const allNodes = [...nodes];
   if (link.targetNodeId) {
     const target = allNodes.find((node) => node.id === link.targetNodeId);
-    return target
-      ? { status: "resolved", nodeId: target.id, nodeTitle: target.title }
-      : { status: "missing" };
+    if (target) return { status: "resolved", nodeId: target.id, nodeTitle: target.title };
   }
 
-  const normalizedTarget = link.raw.trim().toLowerCase();
+  // Markdown heading fragments work without persisted BloomMD IDs as well.
+  const normalizedTarget = (link.targetNodeId ?? link.raw).trim().toLowerCase();
   const matches = allNodes.filter((node) => node.title.trim().toLowerCase() === normalizedTarget);
   const semanticMatches = matches.filter((node) => !["workspace", "folder", "file"].includes(node.metadata?.kind ?? "topic"));
   const preferredMatches = semanticMatches.length > 0 ? semanticMatches : matches;

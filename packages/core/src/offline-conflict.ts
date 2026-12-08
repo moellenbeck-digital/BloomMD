@@ -31,6 +31,15 @@ export const CONFLICT_RELATION_LABEL = "Konflikt";
 export const CONFLICT_TITLE_PREFIX = "Konflikt: ";
 export const UNKNOWN_DEVICE = "unbekanntes Gerät";
 
+/** An old CRDT cannot be blindly merged after a plain Markdown reload changed node identities. */
+export class OfflineIdentityConflictError extends Error {
+  constructor() {
+    super("The file's node identities changed. Preserve the offline copy before reloading.");
+    this.name = "OfflineIdentityConflictError";
+  }
+}
+export const OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE = 4014;
+
 export interface ConflictAuthor {
   device: string;
   /** Epoch milliseconds at which the state reached the server. */
@@ -249,6 +258,20 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
   const serverDocument = yDocToDocument(server);
   const localDocument = yDocToDocument(localY);
   const baseDocument = baseY ? yDocToDocument(baseY) : null;
+
+  if (baseDocument && (
+    !serverDocument.nodes.has(baseDocument.rootId)
+    || ([...baseDocument.nodes.keys()].some((id) => !serverDocument.nodes.has(id))
+      && [...serverDocument.nodes.keys()].some((id) => !baseDocument.nodes.has(id)))
+  )) {
+    // Missing AND new identities can mean a text-based reload, including a rename. Without a
+    // proven lineage, applying the CRDT may orphan a subtree or hide an offline edit. Keep both
+    // documents unchanged and let the caller request explicit recovery instead of guessing.
+    localY.destroy();
+    baseY?.destroy();
+    merged.destroy();
+    throw new OfflineIdentityConflictError();
+  }
 
   const localChanged = new Set<string>();
   /** Existing nodes whose text the client changed; after the merge the room must show that text. */

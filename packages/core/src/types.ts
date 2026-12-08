@@ -24,7 +24,7 @@ export type MindMapNodeKind =
 
 /** A concept-map connection to another node of the same map, independent of the heading hierarchy. */
 export interface MindMapNodeRelation {
-  /** `bloommd:id` of the related node. */
+  /** Session id of a resolved node, or a text address/legacy id when unresolved. */
   target: string;
   label?: string;
 }

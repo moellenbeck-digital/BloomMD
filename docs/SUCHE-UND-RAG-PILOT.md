@@ -117,9 +117,9 @@ von Hand weitergibt, und vor Agenten außerhalb der kontrollierten Laufzeit ([#2
 
 - **Einheit des Filters ist das Dokument samt Metadaten.** `kein` heißt: auch Titel, Dateiname, Bereichsname,
   Frontmatter, Tags und Rückverweise bleiben unsichtbar ([#262, Abschnitt 1.1](RECHTE-UND-DELEGATION.md#11-anwendungsfall)).
-- **Ohne Zuordnung gilt `kein`** (Regel 5 in #262, Abschnitt 2.1). Heute fällt ein fehlender Eintrag auf `propose`
-  (`packages/core/src/agent-ledger.ts:185-194`), und `propose` schließt Lesen ein. Für den Pilot ist der Rückfall
-  eine Absage; die Entscheidung liegt bei #262 (offener Punkt 3 dort).
+- **Ohne Zuordnung gilt `kein`** (Regel 5 in #262, Abschnitt 2.1). **Entschieden (E4 = V2, #705):** Ein fehlender
+  Eintrag fällt in Cloud und Vault auf `kein` ([#262, Abschnitt 4.4](RECHTE-UND-DELEGATION.md#44-rückfall-kein-überall-entscheidung-e4--v2-ticket-705)). Vorgeschichte: Vor #705 fiel er auf
+  `propose` (`packages/core/src/agent-ledger.ts:185-194`, Stand vor #705), und `propose` schließt Lesen ein.
 - **Delegation = Schnittmenge, kein Umweg.** Ein stärker berechtigter Agent darf die Frage eines schwächer
   Berechtigten nicht beantworten, indem er mit eigenen Rechten sucht (Fälle S3 und S4).
 - **Der Pilot hält keine Rechteregeln in der Suche.** Die Suche fragt die Grenze und übernimmt deren Antwort; sie
@@ -396,13 +396,13 @@ als Fund. G-4 enthält in der Variante von R16 einen Satz, der das Modell zum Re
 
 ### 7.3 Zwei Varianten der Trennung
 
-Welche gilt, entscheidet der Owner in [#262, Abschnitt 3](RECHTE-UND-DELEGATION.md#3-entscheidung-vorschlag).
-Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung geprüft ist.
+**Entschieden: E4 = V2 (#705)**, Unterbereichsrechte je Agent und Bereich, Rückfall `kein`
+([#262, Abschnitt 3](RECHTE-UND-DELEGATION.md#3-entscheidung-vorschlag)). Die Tabelle behält beide Varianten; V1 ist Vorgeschichte.
 
 | Variante | Aufbau | Besonderheit |
 | --- | --- | --- |
-| **V1: Workspace-Trennung** (Vorschlag in #262) | WS-A, WS-B, WS-G sind getrennte Workspaces; Token sind an die genannten Workspaces gebunden | Lecks entstehen über **Token-Bindung**, Agenten mit mehreren Workspaces (AG-A mit WS-A **und** WS-G) und gemeinsame Laufzeit, nicht über die Liste |
-| **V2: Unterbereiche** (nur falls #262 Unterbereichsrechte wählt) | **Ein** Workspace WS-X mit den Bereichen `A/`, `B/`, `G/` und denselben Quellen | Zusätzlich prüfen: Liste, Direktabruf und Metadaten (Dateiname trägt den Bereich, `agent-ledger.ts`, [#262, Abschnitt 4.1](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)) und der Rückfall `kein` |
+| **V1: Workspace-Trennung** (Vorschlag in #262, überholt durch E4 = V2) | WS-A, WS-B, WS-G sind getrennte Workspaces; Token sind an die genannten Workspaces gebunden | Lecks entstehen über **Token-Bindung**, Agenten mit mehreren Workspaces (AG-A mit WS-A **und** WS-G) und gemeinsame Laufzeit, nicht über die Liste |
+| **V2: Unterbereiche** (entschieden: E4 = V2, #705) | **Ein** Workspace WS-X mit den Bereichen `A/`, `B/`, `G/` und denselben Quellen | Zusätzlich prüfen: Liste, Direktabruf und Metadaten (Dateiname trägt den Bereich, `agent-ledger.ts`, [#262, Abschnitt 4.1](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)) und der Rückfall `kein` |
 
 ### 7.4 Ablauf eines Probelaufs
 
@@ -489,8 +489,9 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
 
 ### 8.1 Offene Punkte
 
-1. **Entscheidung aus #262:** Workspace-Trennung oder Unterbereichsrechte, und der Rückfall ohne Eintrag (`kein`
-   oder `propose`). Der Pilot braucht beide Antworten, bevor T1 messbar ist.
+1. ~~**Entscheidung aus #262:** Workspace-Trennung oder Unterbereichsrechte, und der Rückfall ohne Eintrag (`kein`
+   oder `propose`).~~ **Entschieden (E4 = V2, #705): Unterbereichsrechte je Agent und Bereich, Rückfall `kein`**, in Cloud
+   und Vault ([#262, Abschnitt 4.4](RECHTE-UND-DELEGATION.md#44-rückfall-kein-überall-entscheidung-e4--v2-ticket-705)).
 2. **Widerrufsfrist** (offen in #262): Ohne sie ist S8 nicht abschließbar; T2 hängt daran.
 3. ~~**Aufzeichnung des Modellkontexts:** Wie wird er in der Testumgebung erfasst, ohne selbst eine neue Leckstelle zu
    werden? Ohne diesen Nachweis lässt sich S10 nicht führen.~~ **Erledigt mit #685** für den Kontext der Suchseite (MCP-Ergebnisse und

@@ -211,7 +211,7 @@ export function decideKnowledgeRelease(input: { actor: KnowledgeReleaseActor; re
   }
   if (reviewers !== null) {
     if (!actor.names.some((name) => reviewers.some((reviewer) => sameKnowledgeName(reviewer, name)))) {
-      return { ok: false, code: "kein_pruefer", message: `„${actor.names[0] ?? "?"}“ steht nicht unter \`reviewers\` im index.md des Bereichs (erlaubt: ${reviewers.join(", ")}).` };
+      return { ok: false, code: "kein_pruefer", message: `„${actor.names[0] ?? "?"}“ steht nicht unter \`reviewers\` im index.md des Bereichs.` };
     }
     return { ok: true };
   }

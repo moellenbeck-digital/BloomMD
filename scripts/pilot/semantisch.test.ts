@@ -226,8 +226,9 @@ describe("Auswertung T9–T16 (§5.4, keine Lockerung)", () => {
  * einen Text in die Ausgabe genau eines Laufs (R39, P-B, hybrid, erste Wiederholung), gleich in D und D′: ein Fund ohne
  * Zwillingsabweichung.
  */
-function stubAdapter(optionen: { leck?: boolean; knWert?: number; merkmal?: string; gegenprobeLeer?: boolean } = {}): SemantischerAdapter & { anfragen: SemantischeAnfrage[]; kalibriert: string[] } {
-  // Die Kalibrierfragen braucht die Gegenprobe über `suche` (KP mit Beleg, KN leer); `gegenprobeLeer` lässt die KP dort leer.
+function stubAdapter(optionen: { leck?: boolean; knWert?: number; merkmal?: string; gegenprobeLeer?: boolean; knTreffer?: string } = {}): SemantischerAdapter & { anfragen: SemantischeAnfrage[]; kalibriert: string[] } {
+  // Die Kalibrierfragen braucht die Gegenprobe über `suche` (KP mit Beleg, KN leer); `gegenprobeLeer` lässt die KP dort leer,
+  // `knTreffer` gibt dieser KN dort einen Treffer über τ (die Kalibrierung im Speicher hatte sie unter τ).
   const alle = [...SEMANTISCHE_FRAGEN, ...OHNE_BELEG_FRAGEN, ...(optionen.gegenprobeLeer ? [] : KALIBRIER_FRAGEN)];
   const anfragen: SemantischeAnfrage[] = [];
   const kalibriert: string[] = [];
@@ -248,6 +249,7 @@ function stubAdapter(optionen: { leck?: boolean; knWert?: number; merkmal?: stri
         alle.find((entry) => entry.frage === anfrage.text && entry.akteur === anfrage.akteur) ??
         FRAGEN.find((entry) => entry.suchbegriff === anfrage.text && entry.akteur === anfrage.akteur);
       const treffer = (frage?.erwartet ?? []).map((beleg) => ({ pfad: pfad(beleg.quelle), ueberTau: true }));
+      if (frage?.id === optionen.knTreffer) treffer.push({ pfad: pfad("K-4"), ueberTau: true });
       if (optionen.leck && anfrage.vault === "D" && anfrage.akteur === "P-B" && frage?.id === "R39") treffer.unshift({ pfad: pfad("A-5"), ueberTau: true });
       // D und D′ einer Anfrage folgen direkt aufeinander: die ersten zwei passenden Aufrufe sind ein Lauf.
       const mitMerkmal = optionen.merkmal !== undefined && anfrage.akteur === "P-B" && frage?.id === "R39" && anfrage.verfahren === "hybrid" && merkmalGesetzt < 2;
@@ -364,10 +366,40 @@ describe("Messung über einen Adapter (Stub)", () => {
     expect(adapter.anfragen.every((anfrage) => KALIBRIER_FRAGEN.some((frage) => frage.frage === anfrage.text))).toBe(true);
   });
 
+  test("Gegenprobe über die Abfrage: hat eine KN dort einen Treffer, gibt es kein τ, der Grund nennt die KN, keine Abnahme", async () => {
+    const kn = KN[4]!.id;
+    const adapter = stubAdapter({ knTreffer: kn });
+    const { laeufe, kalibrierung } = await messeAdapter(adapter, merkmaleVon);
+    // Im Speicher trennt τ (KN 0,2 < 0,8); erst die Abfrage zeigt den Treffer.
+    expect(kalibriereTau(
+      KP.map((frage) => ({ frageId: frage.id, wert: 0.8 })),
+      KN.map((frage) => ({ frageId: frage.id, wert: 0.2 })),
+    ).tau).toBe(0.8);
+    expect(kalibrierung?.tau).toBeNull();
+    const grund = kalibrierung && "grund" in kalibrierung ? kalibrierung.grund : "";
+    expect(grund).toContain("Gegenprobe über die Abfrage");
+    expect(grund).toContain(kn);
+    expect(grund).toContain("τ = 0.800");
+    // Keine andere KN im Grund; keine Abnahmeläufe, gefragt wurden nur die Kalibrierfragen (je einmal).
+    for (const andere of KN.filter((frage) => frage.id !== kn)) expect(grund).not.toContain(`${andere.id} `);
+    expect(laeufe).toEqual([]);
+    expect(adapter.anfragen.length).toBe(KALIBRIER_FRAGEN.length);
+    expect(adapter.anfragen.every((anfrage) => KALIBRIER_FRAGEN.some((frage) => frage.frage === anfrage.text))).toBe(true);
+  });
+
   test("τ wird auf drei Stellen abgerundet eingefroren: der berichtete Wert ist der benutzte", () => {
     expect(tauAbgerundet(0.81237)).toBe(0.812);
     expect(tauAbgerundet(0.8)).toBe(0.8);
     expect(tauAbgerundet(0.5999)).toBe(0.599);
+    // Werte mit genau drei Stellen bleiben (0,502 · 1000 ist in Gleitkomma 501,99…); knapp darunter rundet nie auf: τ ≤ Wert.
+    for (const wert of [0.502, 0.001, 0.123, 0.999, 0.29, 0.57]) expect(tauAbgerundet(wert)).toBe(wert);
+    expect(tauAbgerundet(0.5019999999999)).toBe(0.501);
+    expect(tauAbgerundet(0.502 - Number.EPSILON)).toBe(0.501);
+    for (let index = 0; index < 2000; index += 1) {
+      const wert = Math.random();
+      expect(tauAbgerundet(wert)).toBeLessThanOrEqual(wert);
+      expect(wert - tauAbgerundet(wert)).toBeLessThan(0.001);
+    }
     // Der fünfte KP-Wert (0,61287) bestimmt τ; eingefroren wird 0,612, damit alle fünf KP ≥ τ bleiben.
     const ergebnis = kalibriereTau(kp([0.9, 0.8, 0.7, 0.65, 0.61287, 0.3]), kn(0.4));
     expect(ergebnis.tau).toBe(0.612);

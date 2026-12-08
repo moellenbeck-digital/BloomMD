@@ -130,8 +130,16 @@ export function kalibriereTau(kp: readonly KalibrierWert[], kn: readonly Kalibri
   return { tau, kpBehalten: werte.filter((wert) => wert >= tau).length, kpGesamt: sollKp, kn: sollKn, kpOhne, knNaechste: naechste?.frageId ?? null };
 }
 
-/** τ auf drei Nachkommastellen abgerundet (die Ausgabe nennt τ nur so, F9). */
-export const tauAbgerundet = (wert: number): number => Math.floor(wert * 1000 + 1e-9) / 1000;
+/**
+ * τ auf drei Nachkommastellen abgerundet (die Ausgabe nennt τ nur so, F9). Zusage: τ ≤ wert, damit die nötigen KP ≥ τ bleiben.
+ * `wert * 1000` kann einen Wert mit genau drei Stellen knapp unter die ganze Zahl schieben (0,502 → 501,99…); der kleine
+ * Zuschlag hält ihn auf 0,502. Liegt der Wert aber wirklich knapp unter der Stufe (0,50199…), wäre die Stufe größer als der
+ * Wert; dann gilt die Stufe darunter. So rundet der Zuschlag nie auf.
+ */
+export const tauAbgerundet = (wert: number): number => {
+  const stufe = Math.floor(wert * 1000 + 1e-6);
+  return stufe / 1000 <= wert ? stufe / 1000 : (stufe - 1) / 1000;
+};
 
 // --- Messpunkte -------------------------------------------------------------------------------------
 

@@ -794,7 +794,7 @@ async function createMarketSchema() {
     create table if not exists bloom_agent_token_rights (
       access_token_id uuid not null references bloom_access_tokens(id) on delete cascade,
       workspace_id uuid not null references bloom_workspaces(id) on delete cascade,
-      default_access text not null default 'propose',
+      default_access text not null default 'kein',
       updated_by uuid references bloom_users(id) on delete set null,
       updated_at timestamptz not null default now(),
       primary key (access_token_id, workspace_id),
@@ -831,7 +831,7 @@ async function createMarketSchema() {
     await sql`alter table bloom_agent_token_area_rights add constraint bloom_agent_token_area_rights_access_check check (access in ('kein', 'read', 'propose', 'write'))`;
   }
   // E4 = V2 (#705): a row without an explicit right defaults to `kein` (db/022_agent_rights_default_kein.sql; the create
-  // table above mirrors the old db/009 file). Only the column default changes, no stored row: a token the owner set to
+  // table above has it for new databases; the alter below catches up older ones). Only the column default changes, no stored row: a token the owner set to
   // `propose` keeps it. The lookup keeps this a no-op on every later start, so no lock is taken.
   const [rightsDefault] = await sql`
     select column_default from information_schema.columns

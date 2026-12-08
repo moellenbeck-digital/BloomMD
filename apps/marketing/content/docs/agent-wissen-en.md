@@ -21,7 +21,7 @@ Everything is stored as plain Markdown:
 ## Setup
 
 1. Install `bloommd-wiki` (release binary or from source).
-2. Set the agent's rights – without a setting it may only **propose**:
+2. Set the agent's rights – without a setting it has **no access** (`kein`):
 
    ```bash
    bloommd-wiki agent setup "~/…/Obsidian Vault" --access write --area Arbeit=propose
@@ -29,6 +29,7 @@ Everything is stored as plain Markdown:
 
    | Right | Meaning |
    |---|---|
+   | `kein` | no access at all: the map does not exist for the agent (default without an entry) |
    | `read` | read and search only |
    | `propose` | changes become proposals; you apply them |
    | `write` | the agent writes directly, with change log and undo |
@@ -386,7 +387,7 @@ The icon counts open proposals, and a notice appears when a new one arrives.
   this device.
 - **History:** who changed what and when. **Undo** restores the state before an agent change or an
   approved proposal – after a confirmation, and only if nobody edited the note since.
-- **Rights:** the default and, per top-level folder, `read`, `propose` or `write`, exactly like
+- **Rights:** the default and, per top-level folder, `kein`, `read`, `propose` or `write`, exactly like
   `bloommd-wiki agent setup`. Sub-areas such as `Learnings/dev-team` are set with
   `agent setup --area …`. For your own agent, `write` is the usual choice.
 
@@ -502,7 +503,7 @@ As workspace owner open **Manage agents** (workspace menu) in the cloud workspac
   records who approved or rejected – with your signed-in name. `agent approve|reject` with your
   token takes the same server path; `--reviewer` is not needed there.
 - **Rights** per agent token: a default right and rights per area (sub-areas too). Without an entry
-  the agent may only propose.
+  the agent has no access (`kein`).
 - The **change log** with **Undo**.
 
 Rights apply immediately. An expired or revoked token is refused with 401 on every route on its next
@@ -511,7 +512,7 @@ until it is closed). A token with scope `read` writes nowhere, not even proposal
 log and undo are tools of the workspace owner; an agent token cannot reach them and cannot approve itself.
 For every change the log names the agent, the tool and – when the agent gives them – source and reason;
 the interface shows them. What the server checks:
-`read` refuses every change with a message naming the area; `propose` only stores a proposal;
+`kein` treats the map as if it did not exist (like an unknown map: not in the list, "not found" on read and change); `read` refuses every change with a message naming the area; `propose` only stores a proposal;
 `write` writes directly and logs. Renaming, deleting, read-only links and live editing need `write`
 in the area as well.
 
@@ -520,7 +521,7 @@ in the area as well.
 Rights of a cloud workspace used to live in `agent.json` under
 `~/.bloommd/agent-cloud/<host>-<workspace>/`. The first start with a cloud target says so once.
 **Local rights are never carried over silently:** until you decide, the server's right applies
-(without an entry: `propose`).
+(without an entry: `kein`).
 
 ```bash
 bloommd-wiki agent migrate --cloud https://… --workspace <id> --agent OpenClaw           # only shows what applies

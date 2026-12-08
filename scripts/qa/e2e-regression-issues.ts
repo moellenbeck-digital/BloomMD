@@ -9,8 +9,8 @@
  *   error excerpts) and `summary.md`. It refuses to write when a secret value, host, hostname or IP address is still
  *   in them;
  * - `issues`: files one `bug` issue per red case (failed, timedOut, interrupted; flaky is ignored), always, up to
- *   `--max-issues` (20) new issues. An open issue with the same marker (HTML comment with the test id) or the same
- *   title gets a comment instead; comments do not count against the limit. In addition, not instead, it files one
+ *   `--max-issues` (20) new issues. An open issue (with any label or none) with the same marker (HTML comment with the
+ *   test id) or the same title gets a comment instead; comments do not count against the limit. In addition, not instead, it files one
  *   collective issue (or comments on the open one) when (a) more new issues would be needed than the limit allows:
  *   it lists the red cases without an issue of their own; or (b) more than half of the cases that ran are red and at
  *   least 20 ran: a hint at a failure of the test system. The collective issue links the single issues of the run.
@@ -27,10 +27,15 @@
  *
  * Everything this script prints or writes has ANSI codes removed and the values of secret-like environment variables
  * (base URL, tokens, keys, database URLs; for URLs also origin, host and hostname; in any letter case) replaced by
- * `<NAME>`. Absolute paths into the checkout (`E2E_REGRESSION_ROOT`, a GitHub runner, any absolute path up to
- * `apps/`, `packages/` or `scripts/`) become repository-relative. IP addresses become `<ip>`: those of the test
- * system come from `E2E_TEST_SYSTEM_IPS` (resolved by the run script, `scripts/qa/e2e-regression-ips.sh`), every
- * other IPv4 or IPv6 address by pattern. The repository is public: issues can be read by anyone. The raw Playwright output (HTML report, traces, screenshots) is never
+ * `<NAME>`. Absolute paths into the checkout (`E2E_REGRESSION_ROOT`, a GitHub runner, a path under a system root such
+ * as `/home/` or `/opt/` up to `apps/`, `packages/` or `scripts/` anywhere, any other absolute path only in a stack
+ * frame) become repository-relative; other paths under a system root become `<pfad>` or `<pfad>/<file name>`. App
+ * routes (`/maps/1`, `/docs/apps/x`) stay. IP addresses become `<ip>`: those of the
+ * test system come from `E2E_TEST_SYSTEM_IPS` (resolved by the run script, `scripts/qa/e2e-regression-ips.sh`),
+ * every other IPv4 or IPv6 address by pattern. Loopback and unspecified addresses (127.0.0.0/8, 0.0.0.0, ::1, ::)
+ * and version numbers after a known product name (`Chrome/131.0.0.0`, `node/22.11.0`) or a `v` (`v1.2.3.4`) stay:
+ * they reveal nothing.
+ * Every subcommand, `summary` included, checks its output with the leak guard before printing or writing it. The repository is public: issues can be read by anyone. The raw Playwright output (HTML report, traces, screenshots) is never
  * published.
  */
 
@@ -109,7 +114,7 @@ export interface CaseResult {
   project: string;
   outcome: Outcome;
   durationMs: number;
-  /** Raw error text of the last attempt (message and stack), not yet cleaned. */
+  /** Raw error text of the deciding attempt (`decisiveResult`: message and stack), not yet cleaned. */
   error: string;
 }
 
@@ -123,10 +128,25 @@ export interface ParsedReport {
   topErrors: string[];
 }
 
-/** Outcome of one test in one project; based on the last attempt so interrupted runs count as red (#687). */
+/**
+ * The attempt that decides the outcome: normally the last one. When the last attempt was skipped (a retry that the
+ * global time limit cancelled) but the test is red (`status: "unexpected"`) or an earlier attempt failed, it is the
+ * last attempt that ran, so a case that went red before the time limit stays red with its error (#716).
+ */
+export function decisiveResult(test: PwTest): PwResult | undefined {
+  const results = test.results ?? [];
+  const last = results.at(-1);
+  if (!last || last.status !== "skipped") return last;
+  const ran = results.findLast((r) => r.status !== "skipped");
+  if (!ran) return last;
+  const red = test.status === "unexpected" || RED_OUTCOMES.includes(ran.status as Outcome);
+  return red ? ran : last;
+}
+
+/** Outcome of one test in one project; based on the deciding attempt so interrupted runs count as red (#687). */
 export function classify(test: PwTest): Outcome {
   if (test.status === "flaky") return "flaky";
-  const last = test.results?.at(-1);
+  const last = decisiveResult(test);
   if (!last || last.status === "skipped") return "skipped";
   if (last.status === "interrupted") return "interrupted";
   if (test.status === "expected") return "passed";
@@ -170,7 +190,7 @@ export function parseReport(report: PwReport): ParsedReport {
       const titlePath = [...path, spec.title].filter((t) => t !== "");
       const file = spec.file ?? suite.file ?? suite.title;
       for (const test of spec.tests ?? []) {
-        const last = test.results?.at(-1);
+        const last = decisiveResult(test);
         cases.push({
           id: stableId(file, titlePath),
           titlePath,
@@ -236,6 +256,7 @@ export function truncate(text: string, maxChars = 1500, maxLines = 40): string {
 
 const SECRET_ENV_NAMES = [
   "PLAYWRIGHT_BASE_URL",
+  "PLAYWRIGHT_EMBEDDING_URL",
   "PLAYWRIGHT_MARKETING_URL",
   "PLAYWRIGHT_RESEND_API_KEY",
   "PLAYWRIGHT_T274_DATABASE_URL",
@@ -246,12 +267,17 @@ const SECRET_ENV_NAMES = [
 const SECRET_ENV_PATTERN = /(TOKEN|SECRET|PASSWORD|API_KEY|DATABASE_URL)$/;
 /** IP addresses of the test system, separated by blanks, commas or new lines (set by the run script, never printed). */
 export const IPS_ENV = "E2E_TEST_SYSTEM_IPS";
-/** Absolute path of the repository checkout (set by the run script): `<root>/` is cut from stack traces. */
+/**
+ * Absolute path of the repository checkout (set by the run script): `<root>/` is cut from stack traces. Several paths
+ * (physical and logical path of a symlinked checkout) are separated by new lines.
+ */
 export const ROOT_ENV = "E2E_REGRESSION_ROOT";
+/** Roots shorter than this (e.g. `/app` in a container) are cut only in stack frames, never as a plain string. */
+const SHORT_ROOT = 6;
 
 /**
- * Name → value of the environment variables whose values must not appear in an issue; one entry per IP address, and
- * the checkout path (without trailing slash) when it is long enough not to hit by chance.
+ * Name → value of the environment variables whose values must not appear in an issue; one entry per IP address and
+ * one per checkout path (without trailing slash; `/` alone is ignored).
  */
 export function secretsFromEnv(env: Record<string, string | undefined>): Array<[string, string]> {
   const named = Object.entries(env)
@@ -261,47 +287,163 @@ export function secretsFromEnv(env: Record<string, string | undefined>): Array<[
     .split(/[\s,]+/)
     .filter(Boolean)
     .map((ip): [string, string] => [IPS_ENV, ip]);
-  const root = (env[ROOT_ENV] ?? "").trim().replace(/\/+$/, "");
-  return [...named, ...ips, ...(root.length >= 6 ? [[ROOT_ENV, root] as [string, string]] : [])];
+  const roots = (env[ROOT_ENV] ?? "")
+    .split("\n")
+    .map((root) => root.trim().replace(/\/+$/, ""))
+    .filter((root) => root.length >= 2)
+    .map((root): [string, string] => [ROOT_ENV, root]);
+  return [...named, ...ips, ...roots];
 }
 
-// Absolute path (or `file://` URL) up to the first `apps/`, `packages/` or `scripts/`: a checkout in a runner, a
-// container or on a Mac. Otherwise not after a word character, `/`, `.`, `:`, `~` or `-`, so relative paths and other
-// URLs (`https://host/apps/`) stay as they are.
-const CHECKOUT_PREFIX = /(?:\bfile:\/\/|(?<![\w/.:~-]))(?:\/[^\s/:'"`()<>[\]]+)+?\/(?=(?:apps|packages|scripts)\/)/gi;
+// Start of an absolute path: a `file://` URL, or a `/` not after a word character, `/`, `.`, `:`, `~`, `-` or `>`, so
+// relative paths, other URLs (`https://host/apps/`) and placeholders (`<pfad>/…`) stay as they are.
+const PATH_START = String.raw`(?:\bfile:\/\/|(?<![\w/.:~>-]))`;
+// One path segment: file name characters.
+const SEGMENT = String.raw`[^\s/:'"\`()<>[\]]+`;
+// Rest of a stack-frame path: file name characters up to `:<line>`.
+const FRAME_REST = String.raw`[^\s:'"\`()<>[\]]*:\d+`;
+// Absolute path (or `file://` URL) up to the first `apps/`, `packages/` or `scripts/` of a stack frame (`…:line`): a
+// checkout in a container with any root (`/app/apps/…`). Only stack frames, so a URL path in an assertion
+// (`toHaveURL('/docs/apps/x')`) stays as it is.
+const CHECKOUT_PREFIX = new RegExp(String.raw`${PATH_START}(?:\/${SEGMENT})+?\/(?=(?:apps|packages|scripts)\/${FRAME_REST})`, "gi");
+// Typical file system roots of runners, containers and Macs. No route of the app starts with one of them, so a path
+// under such a root is a file path everywhere, not only in a stack frame.
+const SYSTEM_ROOT = String.raw`\/(?:home|Users|opt|srv|var|tmp|private|root|workspace|builds|runner|mnt|usr|etc|data|Volumes|__w)`;
+// Path under a system root up to the first `apps/`, `packages/` or `scripts/`, anywhere (also without line number,
+// e.g. `ENOENT: open '/home/u/repo/apps/app/test-results/x'`).
+const SYSTEM_CHECKOUT_PREFIX = new RegExp(
+  String.raw`${PATH_START}${SYSTEM_ROOT}(?:\/${SEGMENT})*?\/(?=(?:apps|packages|scripts)\/)`,
+  "gi",
+);
+// Any other path under a system root (outside of the repository, e.g. /opt/…/README.md, or a folder such as
+// /home/<user>): replaced by `<pfad>`. The file name stays when it has an extension and at least one folder lies
+// between root and file, so a user name (`/home/max.m`) never stays.
+const FOREIGN_PATH = new RegExp(String.raw`${PATH_START}${SYSTEM_ROOT}(?:\/${SEGMENT})+`, "gi");
+export const FOREIGN_PATH_PLACEHOLDER = "<pfad>";
+// File name with extension (`README.md`, `x.tar.gz`, `.env.local`); a folder such as `.cache` is no file name.
+const FILE_NAME = /^\.?[^.]+\..*[A-Za-z0-9]$/;
 
-/** Cuts the checkout path from absolute paths into the repository, so only the repository-relative path is left. */
+/** `<pfad>` or `<pfad>/<file>` for one path under a system root; trailing sentence punctuation stays. */
+function foreignPath(match: string): string {
+  const trail = /[.,;!?]+$/.exec(match)?.[0] ?? "";
+  const path = match.slice(0, match.length - trail.length).replace(/^file:\/\//i, "");
+  const segments = path.split("/").filter(Boolean);
+  const file = segments[segments.length - 1] ?? "";
+  const keep = segments.length >= 3 && FILE_NAME.test(file);
+  return `${FOREIGN_PATH_PLACEHOLDER}${keep ? `/${file}` : ""}${trail}`;
+}
+
+/** Matches `<root>/` of one checkout root: everywhere for a long root, only in stack frames for a short one. */
+function rootPattern(root: string): RegExp {
+  const escaped = escapeRegExp(root);
+  return root.length >= SHORT_ROOT
+    ? new RegExp(`${escaped}/`, "gi")
+    : new RegExp(String.raw`${PATH_START}${escaped}\/(?=${FRAME_REST})`, "g");
+}
+
+/**
+ * Cuts the checkout path from absolute paths into the repository, so only the repository-relative path is left, and
+ * replaces the directories of other absolute file paths by `<pfad>`.
+ */
 export function stripCheckoutPaths(text: string, secrets: Array<[string, string]> = []): string {
   let out = text;
   for (const [name, root] of secrets) {
-    if (name === ROOT_ENV) out = out.replace(new RegExp(`${escapeRegExp(root)}/`, "gi"), "");
+    if (name === ROOT_ENV) out = out.replace(rootPattern(root), "");
   }
   return (
     out
       // Checkout path of a GitHub runner, also for files outside of apps/, packages/ and scripts/.
       .replace(/\/home\/runner\/work\/[^/\s]+\/[^/\s]+\//g, "")
       .replace(CHECKOUT_PREFIX, "")
+      .replace(SYSTEM_CHECKOUT_PREFIX, "")
+      .replace(FOREIGN_PATH, foreignPath)
   );
 }
 
-/** True when `text` still has an absolute path into the repository (`/…/apps/`, `/…/packages/`, `/…/scripts/`). */
-export function containsCheckoutPath(text: string): boolean {
-  return stripCheckoutPaths(text) !== text;
+/** True when `text` still has an absolute path into the checkout (also a short root) or another absolute file path. */
+export function containsCheckoutPath(text: string, secrets: Array<[string, string]> = []): boolean {
+  return stripCheckoutPaths(text, secrets) !== text;
 }
 
-// IPv4: four groups of 1–3 digits, not part of a longer dotted number.
-const IPV4 = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)/g;
+// IPv4: four groups of 1–3 digits, not part of a longer dotted number, and not a version after a `v` (`v1.2.3.4`) or
+// after a known product name (`HeadlessChrome/131.0.0.0`, `Safari/537.36`). Only those names: an address after any
+// other `<word>/` (`/proxy/10.244.1.7`, `path/192.168.1.5`) is an address.
+const VERSION_PRODUCTS = [
+  "HeadlessChrome",
+  "Chrome",
+  "Chromium",
+  "CriOS",
+  "Safari",
+  "Firefox",
+  "Version",
+  "AppleWebKit",
+  "Mozilla",
+  "Gecko",
+  "Edg",
+  "Edge",
+  "OPR",
+  "node",
+  "Node\\.js",
+  "bun",
+  "deno",
+  "npm",
+  "pnpm",
+  "yarn",
+  "Playwright",
+];
+const IPV4_BODY = String.raw`(?:\d{1,3}\.){3}\d{1,3}`;
+const IPV4_AFTER = String.raw`(?!\d|\.\d)`;
+const IPV4 = new RegExp(String.raw`(?<![\d.]|\b(?:${VERSION_PRODUCTS.join("|")})\/|\bv)${IPV4_BODY}${IPV4_AFTER}`, "gi");
+// IPv6 with an embedded IPv4 address (::ffff:10.0.0.1, 64:ff9b::10.0.0.1): one address, one `<ip>`.
+const IPV6_V4 = new RegExp(String.raw`(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,6}${IPV4_BODY}${IPV4_AFTER}`, "g");
 // IPv6 candidates: hex groups with at least two colons. Only those with `::` or all eight groups are addresses, so
 // times (12:30:45), line:column pairs and MAC addresses stay as they are.
-const IPV6_CANDIDATE = /(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])/g;
+const IPV6_CANDIDATE = /(?<![0-9A-Za-z:])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:]|\.\d)/g;
+
+function isIpv4(candidate: string): boolean {
+  return candidate.split(".").every((octet) => Number(octet) <= 255);
+}
+
+/** Loopback (127.0.0.0/8) and unspecified (0.0.0.0): no information about any system, so not redacted. */
+function isLocalIpv4(ip: string): boolean {
+  return ip.startsWith("127.") || ip === "0.0.0.0";
+}
 
 function isIpv6(candidate: string): boolean {
   return /[0-9A-Fa-f]/.test(candidate) && (candidate.includes("::") || candidate.split(":").length === 8);
 }
 
-/** Replaces every IPv4 and IPv6 address by `<ip>`. IPv4 first, so an embedded one (::ffff:10.0.0.1) goes as a whole. */
+/** `::1`, `::` and their long forms: loopback and unspecified, not redacted. */
+function isLocalIpv6(ip: string): boolean {
+  const groups = ip.toLowerCase().split(":").filter((g) => g !== "" && !/^0+$/.test(g));
+  return groups.length === 0 || (groups.length === 1 && /^0*1$/.test(groups[0] ?? "") && /:0*1$/.test(ip));
+}
+
+/**
+ * Replaces every IPv4 and IPv6 address by `<ip>`, except loopback, unspecified addresses and versions. Embedded IPv4
+ * first (::ffff:10.0.0.1 is one address), then IPv4, then IPv6.
+ */
 export function redactIps(text: string): string {
-  return text.replace(IPV4, "<ip>").replace(IPV6_CANDIDATE, (m) => (isIpv6(m) ? "<ip>" : m));
+  return text
+    .replace(IPV6_V4, (m) => {
+      const v4 = m.slice(m.lastIndexOf(":") + 1);
+      const head = m.slice(0, m.lastIndexOf(":") + 1);
+      const valid = isIpv4(v4) && (head.includes("::") || head.split(":").length === 7);
+      return valid && !isLocalIpv4(v4) ? "<ip>" : m;
+    })
+    .replace(IPV4, (m) => (isIpv4(m) && !isLocalIpv4(m) ? "<ip>" : m))
+    .replace(IPV6_CANDIDATE, (m) => (isIpv6(m) && !isLocalIpv6(m) ? "<ip>" : m));
+}
+
+/**
+ * Pattern of one secret string. IP addresses of the test system only as a whole address (10.0.0.1 does not hit
+ * 10.0.0.12), an IPv4 one also with the IPv4-mapped prefix (::ffff:10.0.0.1); every other value anywhere, in any case.
+ */
+function secretPattern(name: string, value: string, flags = "gi"): RegExp {
+  const escaped = escapeRegExp(value);
+  if (name !== IPS_ENV) return new RegExp(escaped, flags);
+  if (value.includes(":")) return new RegExp(String.raw`(?<![0-9A-Za-z:])${escaped}(?![0-9A-Za-z:])`, flags);
+  return new RegExp(String.raw`(?:(?<![0-9A-Za-z:])::ffff:|(?<![\d.]))${escaped}${IPV4_AFTER}`, flags);
 }
 
 export function containsIp(text: string): boolean {
@@ -317,7 +459,9 @@ function escapeRegExp(text: string): string {
  * port), host (with port) and hostname (without port). Error texts often name only the hostname, e.g.
  * `net::ERR_NAME_NOT_RESOLVED test.example.org`. Strings shorter than 6 characters are left out (too many false hits).
  */
-export function secretVariants(value: string): string[] {
+export function secretVariants(value: string, name = ""): string[] {
+  // An IP address of the test system is matched as a whole address (see `secretPattern`), also a short one (fd::1).
+  if (name === IPS_ENV) return [value];
   const variants = [value];
   try {
     const url = new URL(value);
@@ -335,12 +479,12 @@ export function secretVariants(value: string): string[] {
 
 export function redact(text: string, secrets: Array<[string, string]>): string {
   const pairs: Array<[string, string]> = [];
-  for (const [name, value] of secrets) for (const variant of secretVariants(value)) pairs.push([variant, `<${name}>`]);
-  pairs.sort((a, b) => b[0].length - a[0].length);
+  for (const [name, value] of secrets) for (const variant of secretVariants(value, name)) pairs.push([name, variant]);
+  pairs.sort((a, b) => b[1].length - a[1].length);
   // Checkout path first (stack traces): keep the repository-relative path only.
   let out = stripCheckoutPaths(text, secrets);
   // Regardless of letter case: hosts are case-insensitive, and error texts may carry them in any case.
-  for (const [value, placeholder] of pairs) out = out.replace(new RegExp(escapeRegExp(value), "gi"), () => placeholder);
+  for (const [name, value] of pairs) out = out.replace(secretPattern(name, value), () => `<${name}>`);
   return redactIps(
     out
       // Credentials in any URL, and database URLs as a whole.
@@ -358,19 +502,21 @@ export function cleanError(raw: string, secrets: Array<[string, string]>, maxCha
 
 /** Name of the finding when `text` still contains an IP address that no secret names. */
 export const IP_LEAK = "IP-Adresse";
-/** Name of the finding when `text` still contains an absolute path into the repository checkout. */
+/** Name of the finding when `text` still contains an absolute path into the checkout or another absolute file path. */
 export const PATH_LEAK = "Checkout-Pfad";
 
 /**
- * Names of the secrets of which a value, origin, host or hostname still appears in `text` (case-insensitive), plus
- * `IP-Adresse` for any IPv4 or IPv6 address and `Checkout-Pfad` for an absolute path into the repository. Never the
- * values themselves: the result may be printed.
+ * Names of the secrets of which a value, origin, host or hostname still appears in `text` (case-insensitive; IP
+ * addresses of the test system as a whole address), plus `IP-Adresse` for any IPv4 or IPv6 address and
+ * `Checkout-Pfad` for an absolute path into the checkout or another absolute file path. Never the values themselves:
+ * the result may be printed.
  */
 export function leaks(text: string, secrets: Array<[string, string]>): string[] {
-  const lower = text.toLowerCase();
-  const found = secrets.filter(([, value]) => secretVariants(value).some((v) => lower.includes(v.toLowerCase()))).map(([name]) => name);
+  const found = secrets
+    .filter(([name, value]) => secretVariants(value, name).some((v) => secretPattern(name, v, "i").test(text)))
+    .map(([name]) => name);
   if (containsIp(text)) found.push(IP_LEAK);
-  if (containsCheckoutPath(text)) found.push(PATH_LEAK);
+  if (containsCheckoutPath(text, secrets)) found.push(PATH_LEAK);
   return [...new Set(found)];
 }
 
@@ -420,7 +566,7 @@ export function issueBody(c: CaseResult, ctx: IssueContext): string {
     `- **Test:** \`${redact(c.title, ctx.secrets)}\``,
     `- **Marke:** ${c.marks.join(" ") || "(keine @t-Marke)"}`,
     `- **Datei:** \`${redact(location(c, ctx.filePrefix), ctx.secrets)}\``,
-    `- **Projekt:** ${c.project || "(ohne)"}`,
+    `- **Projekt:** ${c.project ? redact(c.project, ctx.secrets) : "(ohne)"}`,
     `- **Status:** ${c.outcome} (Laufzeit ${seconds(c.durationMs)})`,
     `- **Lauf:** ${ctx.runUrl}`,
     "",
@@ -809,9 +955,17 @@ function repoArgs(repo?: string): string[] {
   return repo ? ["--repo", repo] : [];
 }
 
-/** Open `bug` issues, or the reason why they could not be read (no gh, not logged in, gh error). */
+/**
+ * `gh` arguments that list the open issues for the duplicate check: every open issue, regardless of labels, so an
+ * issue of an earlier run whose `bug` label was removed still gets the comment instead of a duplicate.
+ */
+export function openIssueListArgs(repo?: string): string[] {
+  return ["issue", "list", ...repoArgs(repo), "--state", "open", "--limit", "1000", "--json", "number,title,body"];
+}
+
+/** Open issues (any label), or the reason why they could not be read (no gh, not logged in, gh error). */
 function listOpenIssues(repo: string | undefined): { open: OpenIssue[] } | { error: string } {
-  const res = gh(["issue", "list", ...repoArgs(repo), "--state", "open", "--label", "bug", "--limit", "1000", "--json", "number,title,body"]);
+  const res = gh(openIssueListArgs(repo));
   if (!res.ok) return { error: res.stderr.trim().split("\n")[0] ?? "" };
   return { open: JSON.parse(res.stdout) as OpenIssue[] };
 }
@@ -881,7 +1035,14 @@ function main(argv: string[]): number {
   const parsed = parseReport(JSON.parse(readFileSync(args.report, "utf8")) as PwReport);
 
   if (args.command === "summary") {
-    process.stdout.write(summaryMarkdown(parsed, secrets, args.heading, args.filePrefix));
+    // The same leak guard as for the files of `redact`: print nothing when a secret, host, IP or path remains.
+    const md = summaryMarkdown(parsed, secrets, args.heading, args.filePrefix);
+    const found = leaks(md, secrets);
+    if (found.length > 0) {
+      console.error(`::error title=E2E-Regression::Leck-Sperre: Zusammenfassung enthält noch ${found.join(", ")}; nichts ausgegeben.`);
+      return 3;
+    }
+    process.stdout.write(md);
     return 0;
   }
 

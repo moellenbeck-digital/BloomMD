@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -31,9 +31,9 @@ afterAll(() => {
 const ABS_PATH = new RegExp(`/home/runner|/workspace/|/Users/|/srv/|file://|${ROOT.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
 
 // Async: the reachability test answers from a server in this process, which a blocking spawn would starve.
-async function run(args: string[], env: Record<string, string>) {
+async function run(args: string[], env: Record<string, string>, script = SCRIPT) {
   const out = tempDir();
-  const proc = Bun.spawn(["bash", SCRIPT, ...args], {
+  const proc = Bun.spawn(["bash", script, ...args], {
     cwd: ROOT,
     env: { ...NO_GH, E2E_REGRESSION_OUT_DIR: out, ...env },
     stdout: "pipe",
@@ -238,5 +238,173 @@ describe("--from-report with fixtures (dry run)", () => {
     expect(r.stdout).toContain("PLAYWRIGHT_RESEND_API_KEY: nicht gesetzt");
     expect(r.stdout).toContain("PLAYWRIGHT_T274_MAIL_BASE: gesetzt");
     expect(r.stdout).not.toContain("mail.e2e-target");
+  });
+});
+
+/** A report with one red case whose error carries `stack` (and one green case). */
+function reportWith(stack: string): string {
+  const file = path.join(tempDir(), "report.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      stats: { startTime: "2026-12-07T02:00:00.000Z", duration: 1000 },
+      errors: [],
+      suites: [
+        {
+          title: "hinweise.spec.ts",
+          file: "hinweise.spec.ts",
+          specs: [
+            {
+              title: "Rot mit Stacktrace @t9501",
+              tags: ["t9501"],
+              file: "hinweise.spec.ts",
+              line: 2,
+              tests: [{ projectName: "chromium", status: "unexpected", results: [{ status: "failed", duration: 5, errors: [{ message: "Error: rot", stack: `Error: rot\n${stack}` }] }] }],
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  return file;
+}
+
+// Low review hints from PR #706 (#714) that concern the run script.
+describe("review hints #706 (#714)", () => {
+  let server: ReturnType<typeof Bun.serve>;
+  beforeAll(() => {
+    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("{}", { status: 200 }) });
+  });
+  afterAll(() => {
+    server.stop(true);
+  });
+
+  /** Fake `bun` in front of the real one: records the arguments of the suite call and writes a green report. */
+  function fakeBun(): { bin: string; argsFile: string } {
+    const bin = tempDir();
+    const argsFile = path.join(bin, "suite-args.txt");
+    const green = reportWith("    at x");
+    const report = JSON.parse(readFileSync(green, "utf8"));
+    report.suites[0].specs[0].tests = [{ projectName: "chromium", status: "expected", results: [{ status: "passed", duration: 5 }] }];
+    writeFileSync(green, JSON.stringify(report));
+    writeFileSync(
+      path.join(bin, "bun"),
+      [
+        "#!/usr/bin/env bash",
+        'if [[ "${1:-}" == "run" && "${2:-}" == "test:e2e:testsystem" ]]; then',
+        `  printf '%s\\n' "$@" > "${argsFile}"`,
+        `  cp "${green}" "$PLAYWRIGHT_JSON_OUTPUT_NAME"`,
+        "  exit 0",
+        "fi",
+        `exec "${process.execPath}" "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(path.join(bin, "bun"), 0o755);
+    return { bin, argsFile };
+  }
+
+  test("5: the suite gets --global-timeout (default 135 min), so Playwright still writes its report", async () => {
+    const { bin, argsFile } = fakeBun();
+    const r = await run([], { E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: `http://127.0.0.1:${server.port}`, PATH: `${bin}:${process.env.PATH ?? ""}` });
+    expect(r.code).toBe(0);
+    expect(readFileSync(argsFile, "utf8").split("\n")).toContain("--global-timeout=8100000");
+  });
+
+  test("5: E2E_REGRESSION_GLOBAL_TIMEOUT_MIN sets it; an invalid value is exit 2 before anything runs", async () => {
+    const { bin, argsFile } = fakeBun();
+    const env = { E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: `http://127.0.0.1:${server.port}`, PATH: `${bin}:${process.env.PATH ?? ""}` };
+    const r = await run([], { ...env, E2E_REGRESSION_GLOBAL_TIMEOUT_MIN: "10" });
+    expect(r.code).toBe(0);
+    expect(readFileSync(argsFile, "utf8").split("\n")).toContain("--global-timeout=600000");
+    for (const bad of ["0", "abc", "1.5", "-3"]) {
+      const b = await run([], { ...env, E2E_REGRESSION_GLOBAL_TIMEOUT_MIN: bad });
+      expect(b.code).toBe(2);
+      expect(b.stderr).toContain("E2E_REGRESSION_GLOBAL_TIMEOUT_MIN");
+    }
+  });
+
+  test("5: --from-report runs no suite, so an invalid time limit does not stop it", async () => {
+    const r = await run(["--from-report", path.join(FIXTURES, "e2e-regression-report.json")], { ...DRY, E2E_REGRESSION_GLOBAL_TIMEOUT_MIN: "abc" });
+    expect(r.code).toBe(1);
+    expect(r.stderr).not.toContain("E2E_REGRESSION_GLOBAL_TIMEOUT_MIN");
+  });
+
+  test("7: a checkout behind a symlink: the physical root is cut from stack traces too", async () => {
+    const real = realpathSync(ROOT);
+    const link = path.join(tempDir(), "checkout-link");
+    symlinkSync(real, link);
+    const report = reportWith(`    at ${real}/node_modules/playwright/lib/runner.js:7:8`);
+    const r = await run(["--from-report", report], DRY, path.join(link, "scripts/qa/e2e-regression-run.sh"));
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("at node_modules/playwright/lib/runner.js:7:8");
+    expect(r.stdout).not.toContain("<pfad>");
+    expect(r.stdout).not.toContain(real);
+  });
+
+  // Root ignores file permissions, so the case cannot happen there.
+  test.skipIf(process.getuid?.() === 0)("9: an old public/ that cannot be removed is exit 2, nothing new is written", async () => {
+    const out = tempDir();
+    const locked = path.join(out, "public", "locked");
+    mkdirSync(locked, { recursive: true });
+    writeFileSync(path.join(locked, "old.txt"), "x");
+    chmodSync(locked, 0o555);
+    const r = await run(["--from-report", path.join(FIXTURES, "e2e-regression-report.json")], { ...DRY, E2E_REGRESSION_OUT_DIR: out });
+    chmodSync(locked, 0o755);
+    expect(r.code).toBe(2);
+    expect(r.stderr).toContain("public/ im Ausgabeordner nicht löschbar");
+    expect(existsSync(path.join(out, "public", "summary.md"))).toBe(false);
+    expect(r.created).toBe(0);
+  });
+});
+
+// Korrekturrunde 2 (#716): attempt 1 red, the retry cancelled by the global time limit (Playwright exit 1).
+describe("Korrekturrunde 2 (#716)", () => {
+  let server: ReturnType<typeof Bun.serve>;
+  beforeAll(() => {
+    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("{}", { status: 200 }) });
+  });
+  afterAll(() => {
+    server.stop(true);
+  });
+
+  /** Fake `bun` in front of the real one: the suite call copies `report` and ends like Playwright at the time limit. */
+  function suiteWith(report: string): string {
+    const bin = tempDir();
+    writeFileSync(
+      path.join(bin, "bun"),
+      [
+        "#!/usr/bin/env bash",
+        'if [[ "${1:-}" == "run" && "${2:-}" == "test:e2e:testsystem" ]]; then',
+        `  cp "${report}" "$PLAYWRIGHT_JSON_OUTPUT_NAME"`,
+        "  exit 1",
+        "fi",
+        `exec "${process.execPath}" "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(path.join(bin, "bun"), 0o755);
+    return bin;
+  }
+  const cutRetry = path.join(FIXTURES, "e2e-regression-cut-retry.json");
+  const env = (bin: string) => ({ E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: `http://127.0.0.1:${server.port}`, PATH: `${bin}:${process.env.PATH ?? ""}` });
+
+  test("1: a case red before the time limit is exit 1 with its issue, also when the limit cancelled its retry", async () => {
+    const r = await run([], env(suiteWith(cutRetry)));
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("Rote Fälle: 1.");
+    expect(r.created).toBe(1);
+    expect(r.stdout).toContain("E2E-Regression: Export dauert zu lange @t9101");
+  });
+
+  test("1: only skipped cases at the time limit stay exit 4 without issues", async () => {
+    const report = JSON.parse(readFileSync(cutRetry, "utf8"));
+    report.suites[0].specs = report.suites[0].specs.filter((s: { title: string }) => s.title.startsWith("Nie gestartet"));
+    const file = path.join(tempDir(), "only-skipped.json");
+    writeFileSync(file, JSON.stringify(report));
+    const r = await run([], env(suiteWith(file)));
+    expect(r.code).toBe(4);
+    expect(r.stdout).toContain("Rote Fälle: 0.");
+    expect(r.created).toBe(0);
   });
 });

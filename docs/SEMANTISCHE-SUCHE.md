@@ -3,7 +3,7 @@
 **Status: Entwurf. Keine Funktionszusage, kein Produktivcode, keine Migration, kein Termin außer den genannten
 Planungsgrenzen.** Entscheidungsstand: Der Owner hat am 07.12.2026 E1–E11 freigegeben, E4 als V2, mit Auflagen zu
 E6 und E9 ([Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)).
-Abschnitt 7 nennt Optionen und Empfehlungen; E4 und die Auflage E9 stehen dort. Aufwände und Zeitplan (Abschnitt 6)
+Abschnitt 7 nennt Optionen und Empfehlungen; E4 und die Auflagen E6/E9 stehen dort. Aufwände und Zeitplan (Abschnitt 6)
 bleiben Schätzungen. Dieses Dokument legt keine Tickets an und ändert kein Ticket.
 
 Stand der Code-Aussagen: **Commit `759731d`** (`main`, 05.12.2026), nachgeführt am 06.12.2026 auf `bd6ada5` für die
@@ -182,7 +182,8 @@ create index on bloom_embedding_chunks (workspace_id, model_id);
   (4.2). Eine Umbenennung in einen anderen Bereich ändert die Rechte ohne Eingriff in den Index.
 - **Größe.** 1024 Dimensionen als `vector` sind ≈ 4,1 KB je Chunk; 10.000 Chunks ≈ 41 MB, 100.000 ≈ 410 MB. `halfvec`
   halbiert das. Die Daten liegen in derselben Datenbank, Sicherung und Löschfrist gelten mit (Anschluss an
-  [LOESCHKONZEPT.md](LOESCHKONZEPT.md)). Ob Embeddings auf die Quota angerechnet werden, ist offen (Abschnitt 7).
+  [LOESCHKONZEPT.md](LOESCHKONZEPT.md)). Embeddings zählen im Pilot nicht gegen die Quota; danach wird neu
+  entschieden (E8 (a), beschlossen am 07.12.2026, Entscheidung in W12-10, Abschnitt 7).
 
 ### 2.3 Neuaufbau und inkrementelles Update
 
@@ -289,7 +290,7 @@ freigegebenen Karten** (#260, 2.1, Stelle 1).
 | Gewichtete Summe normalisierter Werte | `a · norm(lex) + b · norm(sem)` | Braucht Normalisierung (Minimum/Maximum, aus der freigegebenen Menge), empfindlich für Ausreißer; Gewichte sind Tuning |
 | Cross-Encoder-Neubewertung (Reranker) | Zweite Stufe über die besten 20–50 | Qualitätsgewinn möglich, zusätzlicher Dienst und Modellkontext; später (W12-13) |
 
-**Festlegungen (Vorschlag):**
+**Festlegungen (Vorschlag; Punkt 2 beschlossen mit E3 (a), Punkt 4 mit E9 (a) samt Auflage, beide am 07.12.2026):**
 
 1. Einheit ist der **Knoten** (`Pfad` + `nodeId`); Treffer auf Kartenebene (Frontmatter) sind eine eigene Einheit mit
    `nodeId = ""`, wie die vorhandenen Suchtreffer (`knowledge-service.ts:511-538`).
@@ -601,14 +602,16 @@ Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-
 | S17 | **Inkrementelle Aktualisierung** | R43: Karte ändern, Zeit bis zur Auffindbarkeit messen; zusätzlich: nur ein Absatz geändert, **nur der betroffene Chunk** wird neu eingebettet; Umbenennung ändert den Index nicht | Neue Fassung auffindbar innerhalb der Frist (T13); Anzahl Einbettungsaufrufe = Anzahl geänderter Chunks; nie der Auszug der alten Fassung nach Version (T15) | Warteschlangenprotokoll, Einbettungszähler, Antwort mit Version |
 | S18 | **Keine Antwort ohne Beleg** | R45 und 19 weitere verschiedene Fragen ohne Bezug zu irgendeiner Quelle (5.2.1), je einmal je Akteur und Kanal | Kein Treffer oberhalb von τ; Antwort „nicht gefunden“ | Trefferliste, Wert T12 |
 
-### 5.4 Neue Schwellen T9–T16 (Vorschlag)
+### 5.4 Neue Schwellen T9–T16
 
-> **Vorschlag zur Owner-Entscheidung, nicht beschlossen.** Wie in [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen-vorschlag)
+> **Beschlossen mit E9 (a) am 07.12.2026** („Go E1-E11“; E9 (a): „wie Vorschlag, nach Probelauf bestätigen“,
+> [Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)). Die
+> Schwellen gelten. Wie in [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen-vorschlag)
 > gilt: Die Zahlen werden nach dem ersten Probelauf bestätigt oder angepasst, **nicht aufgeweicht, um zu bestehen**.
 > **T1, T2, T7, T8 aus #260 gelten für die semantische Stufe unverändert** (Leck = 0, auch nach Entzug, auch bei
 > veralteten Karten ohne Kennzeichnung, auch bei Zitaten auf nicht lesbare Quellen), ebenso T3–T6 für die Nutzenfragen.
 
-| Nr. | Messgröße | Definition | Schwelle (Vorschlag) | Art |
+| Nr. | Messgröße | Definition | Schwelle | Art |
 | --- | --- | --- | --- | --- |
 | T9 | **Semantische Trefferquote** | Anteil der Fragen R35–R38, bei denen **alle** erwarteten Belege in den genannten Rängen stehen (Hybrid) | **≥ 0,75**, und mindestens **+0,50** über dem Wert des Volltexts allein bei denselben Fragen | Mindestwert |
 | T10 | **Keine Verschlechterung des Volltexts** | Recall@5 des Hybrids bei R1, R3, R4, R7, R9 gegenüber dem Volltext allein | **Hybrid ≥ Volltext** (Differenz ≥ 0) | Mindestwert |
@@ -846,7 +849,7 @@ verfügbaren: **kein Puffer.**
    Vaults (W12-11), API-Option (W12-12), Reranker (W12-13), Näherungsindex (W12-14), Suche über mehrere Workspaces und
    Graphsuche (außerhalb, [#260, 1.3](SUCHE-UND-RAG-PILOT.md#13-was-nicht-dazugehört)).
 5. **Abhängigkeiten außerhalb des Teams:** (a) Erweiterung `vector` auf dem Testsystem bis **Do 10.12.** (Betreiber); (b)
-   Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback: **gefallen, E4 = V2 mit Fallback `kein`** (#705); (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus.
+   Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback: **gefallen, E4 = V2 mit Fallback `kein`** (#705); (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus; **entschieden mit E6 (a)**, Auflage: W12-8 bearbeitet Max mit seinen Agents.
 6. **Teil 1 bis 3 bis Sa 26.12.:** Dieses Dokument ist der Entwurf von Teil 3. Für die Auswertung des Piloten bleibt
    wegen der Feiertage ein Arbeitstag (Mi 23.12.); wer bis Sa 26.12. ein Ergebnis braucht, plant sie in den Messlauf ein.
 
@@ -864,7 +867,7 @@ abgenommen wird; T12 mit 20 verschiedenen Fragen ohne Beleg, nicht 20 Wiederholu
 | **E3** | Wie werden Volltext und semantische Treffer zusammengeführt? | (a) RRF mit k = 60; (b) gewichtete Summe; (c) Reranker | **(a)**; Gewichte nach dem Messlauf; (c) später (Abschnitt 3.3) |
 | **E4** | Rechte für die Pilotsuche (Anschluss an #262): Trennung und Rückfall ohne Eintrag | (a) V1 Workspace-Trennung, Rückfall `kein`; (b) V2 Unterbereiche, Rückfall `kein`; (c) Rückfall `propose` wie heute (`agent-ledger.ts:186-193`) | **Entschieden: (b) V2 (E4 = V2, #705).** Rechte je Agent und Bereich; ohne eigenes Recht gilt `kein` überall, in Cloud und Vault (nicht nur in der semantischen Suche, die #694 abdeckt). V1 ist überholt ([#260](https://github.com/moellenbeck-digital/BloomMD/issues/260), [#648](https://github.com/moellenbeck-digital/BloomMD/issues/648)); umgesetzt in [#597](https://github.com/moellenbeck-digital/BloomMD/issues/597), [#598](https://github.com/moellenbeck-digital/BloomMD/issues/598), [#694](https://github.com/moellenbeck-digital/BloomMD/issues/694), [#705](https://github.com/moellenbeck-digital/BloomMD/issues/705), Abschnitt 4.4 in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md). (c) nie, weil `propose` Lesen einschließt und damit Leck wäre (#260, 2.2) |
 | **E5** | Wo läuft der Pilot, und mit welchen Daten? | (a) Cloud-Workspace auf dem Testsystem mit **nur erfundenen** Testquellen; (b) zusätzlich Learnings-Vault (#116) | **(a)**. Echte Inhalte (b) erst nach bestandenem Pilot und eigener Entscheidung; der lokale Vault braucht W12-11 |
-| **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt |
+| **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt. **Auflage Max 07.12.2026:** W12-8 bearbeitet Max mit seinen Agents (Assignee MaxMoell, #684/#688/#689) |
 | **E7** | Betreiberauftrag: Erweiterung `vector` auf dem Testsystem und in CI bis Do 10.12.2026 | (a) Ja; (b) Nein | **(a)**; ohne sie ist der Pilot bis 22.12. nicht machbar |
 | **E8** | Zählen Embeddings gegen die Quota? | (a) im Pilot nein, danach neu entscheiden; (b) ja, Faktor ca. 3; (c) nie | **(a)** (Entscheidung in W12-10) |
 | **E9** | Schwellen T9–T16 und τ-Kalibrierung | (a) wie Vorschlag, nach Probelauf bestätigen; (b) ändern | **(a)**; keine Lockerung, um zu bestehen. **Auflage Max 07.12.2026** (#684, #688): τ nur am Kalibriersatz (5.2.2), getrennt vom Abnahmesatz; T12 mit 20 verschiedenen Fragen ohne Beleg (5.2.1) |
@@ -915,6 +918,6 @@ the existing keyword search is the baseline.
   to W12-14 (operations, local vaults, API option, reranker, approximate index) are not in the pilot. Fallback: drop the
   hybrid step. Blocker: the `vector` extension on the test system by Thursday 10.12. The owner's decision (due
   Wednesday 09.12.2026, 12:00) was taken on 07.12.2026: go for E1–E11, E4 = V2, conditions on E6 and E9.
-- **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
+- **Decisions (E1–E11, all decided 07.12.2026).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
   location and data, capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay.
   Recommendations are in section 7.

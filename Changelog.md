@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.23, Marketing 0.8.0-develop.23, Sync 0.8.0-develop.23] - 2026-12-08
 - Wissen (Ticket 751): Ein Apply schreibt das Frontmatter von `index.md` nicht mehr neu. Nur der Wert von `updated:` wird ersetzt (mit gleicher Schreibweise), fehlende Pflichtfelder kommen als neue Zeilen dazu; YAML-Kommentare, Anführungszeichen wie bei `okf_version: "0.2"`, Reihenfolge, Einrückung und Zeilenenden (CRLF) bleiben unverändert. / Knowledge (ticket 751): An apply no longer rewrites the frontmatter of `index.md`. Only the value of `updated:` is replaced (same spelling), missing required fields are added as new lines; YAML comments, quotes such as `okf_version: "0.2"`, order, indentation and line endings (CRLF) stay unchanged.
 - Keine Änderungen für Anwender (Ticket 698: Messlauf `bun run wiki:abnahme` für die Abnahmekriterien K1–K10 des LLM-Wikis mit erfundenem Referenz- und Fehlerbundle, Exitcodes 0/1/2/3, K3d gegen die ausgegebene CLI über `--release-cli <pfad>`, schnelle Tests in `test:qa`; `docs/LLM-WIKI-ABNAHME.md`, erster Lauf in `docs/nachweise/t698.md`). / No user-facing changes (ticket 698: measurement run `bun run wiki:abnahme` for the acceptance criteria K1–K10 of the LLM Wiki with an invented reference and error bundle, exit codes 0/1/2/3, K3d against the released CLI via `--release-cli <path>`, fast tests in `test:qa`; `docs/LLM-WIKI-ABNAHME.md`, first run in `docs/nachweise/t698.md`).
 

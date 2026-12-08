@@ -5,14 +5,15 @@ import { resolve } from "node:path";
  * Sync server for the offline E2E that a test can restart (#493).
  *
  * Runs the real sync server (`packages/sync`) as a child process on `SYNC_PORT` and listens on
- * `SYNC_RESTART_CONTROL_PORT` for `POST /restart`: the child gets SIGTERM (the graceful shutdown of
- * a deploy), the wrapper waits for its exit, starts a new process with the same environment and
- * answers once the new process reports healthy. Nothing is kept in memory across the restart; the
+ * `SYNC_RESTART_CONTROL_PORT` (127.0.0.1 only, default 4622) for `POST /restart`: the child gets
+ * SIGTERM (the graceful shutdown of a deploy), the wrapper waits for its exit, starts a new process
+ * with the same environment and answers once the new process reports healthy. Nothing is kept in memory across the restart; the
  * new process only has what the old one left on disk. Needs nothing but Bun, so it also runs in CI.
  */
 
 const syncPort = Number(process.env.SYNC_PORT ?? 4612);
-const controlPort = Number(process.env.SYNC_RESTART_CONTROL_PORT ?? syncPort + 1);
+// Not `SYNC_PORT + 1`: 4613 is the sync port of the @t346 run (`playwright.offline-t346.config.ts`).
+const controlPort = Number(process.env.SYNC_RESTART_CONTROL_PORT ?? 4622);
 const syncDir = resolve(import.meta.dir, "../../../packages/sync");
 
 let child: Subprocess | null = null;
@@ -53,7 +54,9 @@ async function restart(): Promise<{ restarts: number; exitCode: number | null; p
 
 child = start();
 
+// Only reachable from this machine: the endpoint restarts the server without any check.
 Bun.serve({
+  hostname: "127.0.0.1",
   port: controlPort,
   async fetch(request) {
     const { pathname } = new URL(request.url);

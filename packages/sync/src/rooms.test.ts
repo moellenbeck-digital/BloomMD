@@ -25,6 +25,8 @@ import {
 import { AccountQuotaExceededError, QUOTA_EXCEEDED_CLOSE_CODE } from "@bloommd/core/account-quota";
 import type { RoomDescriptor, SyncRoom, SyncServerConfig, WebSocketData } from "./types";
 import { createFileLineageStore, lineageFingerprint } from "./lineage";
+import { readdir, rename as renameFile } from "node:fs/promises";
+import { createFilePersistence } from "./persistence";
 
 function createMockWs(roomName: string) {
   return {
@@ -1688,6 +1690,110 @@ describe("offline merge after a restart of the sync server (#493)", () => {
     handleSyncMessage(reopened.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), closingWs(closed), reopened);
     expect(closed).toEqual([4014]);
     expect(Y.encodeStateAsUpdate(reopened.yDoc)).toEqual(stored);
+  });
+
+  const lineageDir = () => join(tempDir, ".bloommd", "sync-lineage");
+
+  test("cloud mode keeps no history file: it neither writes one nor reads one left by the folder mode", async () => {
+    // With a database the history file would be a copy of the document outside the database.
+    const cloudConfig = { ...config, databaseUrl: "postgres://example.invalid/bloommd" };
+    const cloud = createRoomManager(cloudConfig, undefined, clock);
+    managers.push(cloud);
+    const { base, a } = await offlineEdits(cloud);
+    const room = await cloud.getOrCreateRoom("test.md");
+    handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), createMockWs("test.md"), room);
+    await cloud.persistRoom(room);
+    await cloud.shutdown();
+    expect(await readdir(join(tempDir, ".bloommd")).catch(() => [])).not.toContain("sync-lineage");
+
+    // A room with a storage version (a cloud document) writes none either, even without the setting.
+    const versioned: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => ({
+        ...parseFile(descriptor.filename, SAMPLE_MD),
+        storage: { mode: "database", documentId: "document-id", workspaceId: "workspace-id", version: 1 },
+      }),
+      save: async (_descriptor, document) => ({ ...document, storage: { ...document.storage!, version: document.storage!.version + 1 } }),
+    };
+    const versionedManager = createRoomManager(config, versioned, clock);
+    managers.push(versionedManager);
+    const versionedRoom = await versionedManager.getOrCreateRoom("test.md");
+    versionedRoom.yDoc.transact(() => yAddNode(versionedRoom.yDoc, yDocToDocument(versionedRoom.yDoc).rootId, "Cloud"));
+    await versionedManager.persistRoom(versionedRoom);
+    await versionedManager.shutdown();
+    expect(await readdir(join(tempDir, ".bloommd")).catch(() => [])).not.toContain("sync-lineage");
+
+    // A file the folder mode left is not read in cloud mode: B is refused as before #493.
+    await writeFile(join(tempDir, "test.md"), SAMPLE_MD, "utf-8");
+    const folder = newManager();
+    const second = await offlineEdits(folder);
+    const folderRoom = await folder.getOrCreateRoom("test.md");
+    handleSyncMessage(folderRoom.yDoc, reconcile("Gerät A", second.base, Y.encodeStateAsUpdate(second.a)), createMockWs("test.md"), folderRoom);
+    await folder.persistRoom(folderRoom);
+    await folder.shutdown();
+    expect(await readdir(lineageDir())).toHaveLength(1);
+    const cloudAfter = createRoomManager(cloudConfig, undefined, clock);
+    managers.push(cloudAfter);
+    const reopened = await cloudAfter.getOrCreateRoom("test.md");
+    const closed: number[] = [];
+    handleSyncMessage(reopened.yDoc, reconcile("Gerät B", second.base, Y.encodeStateAsUpdate(second.b)), closingWs(closed), reopened);
+    expect(closed).toEqual([4014]);
+  });
+
+  test("renaming a document moves its history file, deleting it removes the file", async () => {
+    const files = createFilePersistence(config);
+    const persistence: DocumentPersistence = {
+      ...files,
+      async rename(descriptor, newFilename) {
+        await renameFile(join(tempDir, descriptor.filename), join(tempDir, newFilename));
+        return { documentId: newFilename, filename: newFilename, version: 0 };
+      },
+      async delete(descriptor) {
+        await rm(join(tempDir, descriptor.filename));
+      },
+    };
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const store = createFileLineageStore(lineageDir());
+    const { base, a } = await offlineEdits(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), createMockWs("test.md"), room);
+    await manager.persistRoom(room);
+    await lineageOnDisk(room);
+
+    await manager.renameDocument({ key: "test.md", filename: "test.md" }, "moved.md");
+    expect(await store.load("test.md")).toBeNull();
+    expect((await store.load("moved.md"))?.content).toBe(lineageFingerprint(await files.load({ key: "moved.md", filename: "moved.md" })));
+    expect(await readdir(lineageDir())).toHaveLength(1);
+
+    await manager.deleteDocument({ key: "moved.md", filename: "moved.md" });
+    expect(await store.load("moved.md")).toBeNull();
+    expect(await readdir(lineageDir())).toEqual([]);
+  });
+
+  test("a damaged history file does not block the room: it opens from Markdown, the error is logged without content", async () => {
+    const stored = await createFilePersistence(config).load({ key: "test.md", filename: "test.md" });
+    const other = documentToYDoc(parseFile("test.md", SAMPLE_MD.replace("## Child A", "## Other")));
+    // Bytes Yjs cannot read, and a readable history of another document.
+    for (const state of [new Uint8Array([1, 2, 3]), Y.encodeStateAsUpdate(other)]) {
+      await createFileLineageStore(lineageDir()).save("test.md", {
+        state,
+        content: lineageFingerprint(stored),
+        version: undefined,
+        authors: [["node-1", { device: "Gerät A", at: 1 }]],
+      });
+      const lines: string[] = [];
+      const manager = createRoomManager({ ...config, telemetry: createSyncTelemetry({ write: (line) => lines.push(line) }) }, undefined, clock);
+      managers.push(manager);
+      const room = await manager.getOrCreateRoom("test.md");
+      expect(lineageFingerprint(yDocToDocument(room.yDoc))).toBe(lineageFingerprint(stored));
+      expect(room.offline?.authors.size).toBe(0);
+      const events = lines.map((line) => JSON.parse(line) as { operation: string; outcome: string }).filter((event) => event.operation === "lineage.load");
+      expect(events.map((event) => event.outcome)).toEqual(["error"]);
+      expect(lines.join("\n")).not.toContain("Child A");
+      expect(lines.join("\n")).not.toContain("Gerät A");
+      await manager.shutdown();
+    }
   });
 });
 

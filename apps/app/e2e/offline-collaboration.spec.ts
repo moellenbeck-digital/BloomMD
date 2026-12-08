@@ -1,6 +1,6 @@
 import { test } from "@playwright/test";
 import {
-  addChild, conflictCopy, countOf, expectQueued, exportMarkdown, exportedHeadings, expect, fingerprint, finish, labels, LOCAL_PROJECT, node,
+  addChild, conflictCopy, countOf, expectQueued, expectReconnected, exportMarkdown, exportedHeadings, expect, fingerprint, finish, labels, LOCAL_PROJECT, node,
   openClient, openDocument, readHistory, readLocalSnapshots, rename, restartSyncServer, restoreAllVersions, restoreVersion, serverTitles,
   startRun, unique, waitForEmptyRoom, type Client, type Run,
 } from "./offline-helpers";
@@ -292,6 +292,7 @@ test("@t493 sync server restarts between the reconnects: conflict detected, noth
     const restarted = await restartSyncServer();
     expect(restarted.exitCode).toBe(0);
     await a.goOnline();
+    await expectReconnected(a);
     await expect(node(a.page, "Alpha-A")).toBeVisible();
     await expect(a.page.getByTestId("sync-conflicts")).toHaveCount(0);
 
@@ -342,7 +343,9 @@ test("@t493 sync server restarts before any reconnect: both clients merge by rul
     // Both are offline while the process stops and a new one starts.
     expect((await restartSyncServer()).exitCode).toBe(0);
 
+    // The reconnect to the new process is awaited (connected, queue delivered), not a fixed time.
     await a.goOnline();
+    await expectReconnected(a);
     await expect.poll(async () => (await serverTitles(run!)).includes("Alpha-A"), { timeout: 20_000 }).toBe(true);
     await b.goOnline();
     await expectRuleAAfterRestart(run, a, b);

@@ -4,7 +4,7 @@ import { nextDevCommand } from "./playwright-server";
 const WEB_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_PORT ?? 3612);
 const SYNC_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT ?? 4612);
 // Control port of the restartable sync server (#493): `POST /restart` stops and starts the process.
-const SYNC_RESTART_CONTROL_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT ?? SYNC_PORT + 1);
+const SYNC_RESTART_CONTROL_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT ?? 4622);
 const baseURL = process.env.PLAYWRIGHT_OFFLINE_BASE_URL ?? `http://localhost:${WEB_PORT}`;
 const syncURL = process.env.PLAYWRIGHT_OFFLINE_SYNC_URL ?? `ws://localhost:${SYNC_PORT}`;
 // Credential of the internal restore call between app and sync server (#505); a test value, not a secret.

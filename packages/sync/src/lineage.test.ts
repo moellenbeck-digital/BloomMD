@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { parseFile } from "@bloommd/core";
@@ -64,6 +64,37 @@ describe("file lineage store (#493)", () => {
     // Swap the contents: the key inside the file decides, not its name.
     await writeFile(join(directory, fileOfB), await Bun.file(join(directory, file)).text());
     expect(await store.load("b.md")).toBeNull();
+  });
+
+  test("directory and file are readable by the owner only (they hold the whole document)", async () => {
+    const nested = join(directory, "nested");
+    const store = createFileLineageStore(nested);
+    await store.save("a.md", lineage);
+    const file = (await readdir(nested))[0]!;
+    expect((await stat(nested)).mode & 0o777).toBe(0o700);
+    expect((await stat(join(nested, file))).mode & 0o777).toBe(0o600);
+  });
+
+  test("remove deletes the history of a room; a missing one is no error", async () => {
+    const store = createFileLineageStore(directory);
+    await store.save("a.md", lineage);
+    await store.save("b.md", lineage);
+    await store.remove("a.md");
+    await store.remove("missing.md");
+    expect(await store.load("a.md")).toBeNull();
+    expect(await store.load("b.md")).toEqual(lineage);
+    expect(await readdir(directory)).toHaveLength(1);
+  });
+
+  test("move takes the history to the new room key and leaves no file under the old one", async () => {
+    const store = createFileLineageStore(directory);
+    await store.save("old.md", lineage);
+    await store.move("old.md", "new.md");
+    await store.move("missing.md", "other.md");
+    expect(await store.load("old.md")).toBeNull();
+    expect(await store.load("other.md")).toBeNull();
+    expect(await store.load("new.md")).toEqual(lineage);
+    expect(await readdir(directory)).toHaveLength(1);
   });
 
   test("an unreadable file is an error, not a silent new history", async () => {

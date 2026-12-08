@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ConflictAuthor, MindMapDocument } from "@bloommd/core";
 
@@ -47,6 +47,10 @@ export interface LineageStore {
   save(roomKey: string, lineage: RoomLineage): Promise<void>;
   /** The stored history of a room, or null if there is none. */
   load(roomKey: string): Promise<RoomLineage | null>;
+  /** Removes the stored history of a room (document deleted); no error if there is none. */
+  remove(roomKey: string): Promise<void>;
+  /** Moves the stored history to the room's new key (document renamed); nothing if there is none. */
+  move(fromKey: string, toKey: string): Promise<void>;
 }
 
 interface StoredLineage {
@@ -61,12 +65,16 @@ interface StoredLineage {
  * One file per room under `directory`, named by a hash of the room key (keys can hold ids and
  * characters that do not belong in a path). Written after each successful save of the room, so a
  * restart, even without a graceful shutdown, finds the history of the last saved state.
+ *
+ * Only for the folder mode (#493): the file holds the whole document and the device names of its
+ * authors. The folder mode keeps the document itself as a plain file beside it; cloud documents
+ * must not get a copy outside the database. Directory and files are readable by the owner only.
  */
 export function createFileLineageStore(directory: string): LineageStore {
   const fileOf = (roomKey: string) => join(directory, `${createHash("sha256").update(roomKey).digest("hex")}.json`);
-  return {
+  const store: LineageStore = {
     async save(roomKey, lineage) {
-      await mkdir(directory, { recursive: true });
+      await mkdir(directory, { recursive: true, mode: 0o700 });
       const file = fileOf(roomKey);
       const stored: StoredLineage = {
         roomKey,
@@ -77,7 +85,7 @@ export function createFileLineageStore(directory: string): LineageStore {
       };
       // Write and rename: a crash during the write leaves the previous history, never half a file.
       const temporary = `${file}.${process.pid}.tmp`;
-      await writeFile(temporary, JSON.stringify(stored));
+      await writeFile(temporary, JSON.stringify(stored), { mode: 0o600 });
       await rename(temporary, file);
     },
     async load(roomKey) {
@@ -97,5 +105,16 @@ export function createFileLineageStore(directory: string): LineageStore {
         authors: Array.isArray(stored.authors) ? stored.authors : [],
       };
     },
+    async remove(roomKey) {
+      await rm(fileOf(roomKey), { force: true });
+    },
+    async move(fromKey, toKey) {
+      if (fromKey === toKey) return;
+      // The file names its room: a copy under the new key is written first, then the old one goes.
+      const lineage = await store.load(fromKey);
+      if (lineage) await store.save(toKey, lineage);
+      await store.remove(fromKey);
+    },
   };
+  return store;
 }

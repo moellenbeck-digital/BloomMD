@@ -22,16 +22,16 @@ const baseURL = process.env.PLAYWRIGHT_BASE_URL?.trim();
 if (!baseURL) {
   throw new Error(
     "PLAYWRIGHT_BASE_URL is not set. playwright.testsystem.config.ts tests an already running system and starts no server. " +
-      "Example: PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 bunx playwright test -c playwright.testsystem.config.ts --grep @t<nr>",
+      "Example: PLAYWRIGHT_BASE_URL=http://<testsystem-host>:3000 bunx playwright test -c playwright.testsystem.config.ts --grep @t<nr>",
   );
 }
 try {
   new URL(baseURL);
 } catch {
-  throw new Error(`PLAYWRIGHT_BASE_URL is not a valid URL: "${baseURL}". Expected e.g. http://app.bloommd-test.svc.cluster.local:3000`);
+  throw new Error(`PLAYWRIGHT_BASE_URL is not a valid URL: "${baseURL}". Expected e.g. http://<testsystem-host>:3000`);
 }
 
-// Test systems are often reachable only over plain http (e.g. `http://app.bloommd-test.svc.cluster.local:3000`), which
+// Test systems are often reachable only over plain http (e.g. `http://<testsystem-host>:3000`), which
 // is not a secure context: `crypto.randomUUID` and `navigator.clipboard` are missing there, although the app expects
 // them in production (https). Treat exactly the origin under test as secure so the specs exercise the real code paths.
 // https and unchanged local runs get no extra flag.

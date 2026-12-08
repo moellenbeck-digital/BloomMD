@@ -2,7 +2,7 @@
  * The agent-facing knowledge operations on top of a store: access rules per area, a change log,
  * undo, and proposals that only a person can apply (never the agent itself).
  */
-import { AgentLedger, areaCovers, cloudAreaOf, newAgentId, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, newAgentId, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
@@ -28,6 +28,7 @@ import {
   matchesKnowledgeFilter,
   newKnowledgeMap,
   outlineMarkdown,
+  parseKnowledgeFrontmatterInput,
   parseKnowledgeNodeInputs,
   parseKnowledgeNodePatch,
   readKnowledgeFrontmatter,
@@ -40,7 +41,24 @@ import {
 } from "@bloommd/core/knowledge";
 import type { AgentLoopLook } from "@bloommd/core/agent-loop";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
-import { KNOWLEDGE_TEMPLATES, knowledgeTemplate, templateFrontmatter } from "@bloommd/core/knowledge-templates";
+import {
+  addDays,
+  isTeamBereichMarkdown,
+  isTeamName,
+  isTeamTemplateId,
+  KNOWLEDGE_TEMPLATES,
+  knowledgeTemplate,
+  readTeamReviewDays,
+  TEAM_AREA_ROOT,
+  TEAM_BEREICH_TYPE,
+  TEAM_OVERVIEW_TITLE,
+  TEAM_TEMPLATE_IDS,
+  TEAM_VORLAGE_TYPE,
+  TEAM_VORLAGEN_FOLDER,
+  teamTemplateDays,
+  templateFrontmatter,
+  type TeamTemplateId,
+} from "@bloommd/core/knowledge-templates";
 import { buildWorkspaceIndex } from "@bloommd/core/workspace-index";
 import { backlinksFor } from "@bloommd/core/workspace-search";
 import { nodeCitations, type Citation } from "@bloommd/core/citation";
@@ -52,6 +70,7 @@ import { CloudAgentError, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
 import { agentKey, findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateFinishInput, parseGateStartInput, type GateFinishResult, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
 import { evaluateGateFinish, GATE_FINISH_EVENT, gateFinishSummary, type GateFinishChange } from "@bloommd/core/agent-gate-finish";
+import { overviewNodes, TEAM_OVERVIEW_DAYS, TEAM_TEMPLATE_NAMES, vorlageNodes } from "./team-bereich";
 import { assertIngestDepth, INGEST_MAX_DEPTH, INGEST_SOURCE_REF, IngestSourceDuplicateError, normalizeKnowledgeTitle, planIngestInMap } from "./ingest-in-map";
 
 export interface ChangeMeta {
@@ -172,13 +191,53 @@ export interface SearchHit {
 export const INGEST_MAX_TEXT_CHARS = 200_000;
 /** `ingest` takes at most this many section nodes (without the template skeleton and the source node). */
 export const INGEST_MAX_NODES = 150;
-/** The templates `ingest` files into; `learning` has its own commands (`agent create|append`). */
-export const INGEST_TEMPLATE_IDS: readonly string[] = KNOWLEDGE_TEMPLATES.filter((template) => template.id !== "learning").map((template) => template.id);
+/** The templates `ingest` files into; `learning` has its own commands (`agent create|append`), the team templates are made with `bloommd_create_map` in `Team/<team>`. */
+export const INGEST_TEMPLATE_IDS: readonly string[] = KNOWLEDGE_TEMPLATES.filter((template) => !isTeamTemplateId(template.id)).map((template) => template.id);
 const INGEST_PARENT_REF = "quellen";
 const SOURCE_REF_MAX = 300;
 const BLOOM_COMMENT_RE = /<!--\s*bloommd:/i;
 
 export { INGEST_MAX_DEPTH, IngestSourceDuplicateError, normalizeKnowledgeTitle };
+
+/** `Team/<team>[/…]`: the first segment is `Team`, followed by at least a team name. */
+function isTeamAreaPath(area: string): boolean {
+  const segments = areaSegments(area);
+  return segments.length >= 2 && foldName(segments[0]!) === foldName(TEAM_AREA_ROOT);
+}
+
+/** The map is called `title`: by its listed title, or by the last part of its file name (a cloud file is "Team › ops – Übersicht.md"). */
+function entryHasTitle(entry: { path: string; title: string }, title: string): boolean {
+  const wanted = normalizeKnowledgeTitle(title);
+  const stem = (entry.path.split("/").pop() ?? entry.path).replace(/\.md$/i, "");
+  const last = stem.includes(" – ") ? stem.slice(stem.lastIndexOf(" – ") + 3) : stem;
+  return [entry.title, stem, last].some((candidate) => normalizeKnowledgeTitle(candidate) === wanted);
+}
+
+class TeamMapExists extends Error {
+  constructor(readonly path: string) {
+    super(`Map exists: ${path}`);
+  }
+}
+
+export interface TeamInitMap {
+  title: string;
+  path: string;
+  /** angelegt = written, vorgeschlagen = kept as a proposal for the owner, übersprungen = was there already (not touched). */
+  status: "angelegt" | "vorgeschlagen" | "übersprungen";
+  changeId?: string;
+  proposalId?: string;
+}
+
+export interface TeamInitResult {
+  team: string;
+  area: string;
+  owner: string;
+  /** Übersicht first, then Entscheidung, Runbook, Learning, Protokoll. */
+  maps: TeamInitMap[];
+  angelegt: string[];
+  vorgeschlagen: string[];
+  uebersprungen: string[];
+}
 
 /** A map with the same title already exists in the target area; `path` is that map. */
 export class IngestDuplicateError extends Error {
@@ -1074,7 +1133,7 @@ export class KnowledgeService {
   }
 
   /** `createMap` under the name of `tool` in the log; `guard` runs under the area lock, before a path is taken. */
-  private createMapAs(
+  private async createMapAs(
     tool: string,
     input: { area: string; title: string; template?: string; nodes?: KnowledgeNodeInput[]; tags?: string[]; frontmatter?: KnowledgeFrontmatterInput; fixedFrontmatter?: Record<string, string> } & ChangeMeta,
     guard?: (area: string) => Promise<void>,
@@ -1083,7 +1142,16 @@ export class KnowledgeService {
     if (input.template && !template) throw new Error(`Unknown template "${input.template}".`);
     const area = input.area.trim() || template?.area || "";
     const date = today();
-    const base = newKnowledgeMap({ title: input.title, area, tags: input.tags, source: input.source, date, frontmatter: { ...templateFrontmatter(template, { date }), ...input.fixedFrontmatter } });
+    let templateFields = templateFrontmatter(template, { date });
+    // A map from an area template in `Team/<team>` takes owner and review period from the area's Übersicht.
+    const team = template && isTeamTemplateId(template.id) ? await this.teamAreaDefaults(area) : null;
+    if (team && template && isTeamTemplateId(template.id)) {
+      const { stale_after: _replaced, ...rest } = templateFields;
+      // Only a stale_after the caller names itself stays; review_by replaces the template's stale_after.
+      const callerStaleAfter = input.frontmatter?.stale_after !== undefined && input.frontmatter.review_by === undefined;
+      templateFields = { ...rest, template: template.id, owner: team.owner, ...(callerStaleAfter ? {} : { review_by: addDays(date, team.days[template.id] ?? teamTemplateDays(template.id)) }) };
+    }
+    const base = newKnowledgeMap({ title: input.title, area, tags: input.tags, source: input.source, date, frontmatter: { ...templateFields, ...input.fixedFrontmatter } });
     // Nodes first, then the trust fields: a `verified` entry is bound to the text it ends up with.
     const withNodes = applyKnowledgeNodes(base, [...(template?.skeleton ?? []), ...(input.nodes ?? [])]);
     const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(withNodes.markdown, input.frontmatter) : { markdown: withNodes.markdown, fields: [] };
@@ -1094,6 +1162,66 @@ export class KnowledgeService {
       const path = await this.store.freePath(area, input.title);
       return this.withLock(path, () => this.commit(tool, path, null, null, change.markdown, change, input));
     });
+  }
+
+  /** Owner and review periods of the team area `area` (`Team/<team>[/…]`) from its Übersicht; null when there is none. */
+  private async teamAreaDefaults(area: string): Promise<{ owner: string; days: Partial<Record<TeamTemplateId, number>> } | null> {
+    if (!isTeamAreaPath(area)) return null;
+    const segments = areaSegments(area);
+    const key = areaKey(segments.slice(0, 2).join("/"));
+    const entry = (await this.store.list()).find((candidate) => candidate.available !== false && areaKey(candidate.area) === key && entryHasTitle(candidate, TEAM_OVERVIEW_TITLE));
+    const document = entry ? await this.store.read(entry.path).catch(() => null) : null;
+    if (!document || !isTeamBereichMarkdown(document.markdown)) return null;
+    return { owner: readKnowledgeFrontmatter(document.markdown).owner ?? segments[1]!, days: readTeamReviewDays(document.markdown) };
+  }
+
+  /**
+   * Creates the team area `Team/<team>/`: the Übersicht (`type: team-bereich`, owner, review_by, review periods, links)
+   * and the four template maps `Vorlagen/{Entscheidung,Runbook,Learning,Protokoll}` with their scaffold, `owner` set.
+   * Existing maps are never touched: they are reported as skipped, so a second call changes nothing. Rights, proposals,
+   * log and undo are those of `createMap` (each map is one change; with `propose` they become proposals).
+   * `team` is only `a-z`, `0-9` and `-`; `owner` defaults to the team name.
+   */
+  async teamInit(input: { team: string; owner?: string } & ChangeMeta): Promise<TeamInitResult> {
+    const team = typeof input.team === "string" ? input.team : "";
+    if (!isTeamName(team)) throw new KnowledgeInputError(`Team name "${team}" is not allowed: only a-z, 0-9 and "-" (no "/", no "..", no spaces), at most 64 characters. Nothing was written.`);
+    const owner = input.owner === undefined ? team : parseKnowledgeFrontmatterInput({ owner: input.owner })?.owner;
+    if (!owner) throw new KnowledgeInputError("owner must be one non-empty line.");
+    const area = `${TEAM_AREA_ROOT}/${team}`;
+    const vorlagenArea = `${area}/${TEAM_VORLAGEN_FOLDER}`;
+    const date = today();
+    const meta: ChangeMeta = { reason: input.reason ?? `Team-Bereich ${area} anlegen`, source: input.source };
+    const maps: TeamInitMap[] = [];
+
+    /** One map, unless the area already has one with this title (checked under the area lock, so two calls cannot both create it). */
+    const create = async (mapArea: string, title: string, days: number, fixed: Record<string, string>, nodes: KnowledgeNodeInput[]): Promise<TeamInitMap> => {
+      try {
+        const result = await this.createMapAs(
+          "bloommd_team_init",
+          { area: mapArea, title, nodes, fixedFrontmatter: { ...fixed, owner, review_by: addDays(date, days) }, ...meta },
+          async (target) => {
+            const existing = (await this.store.list()).find((entry) => entry.available !== false && areaKey(entry.area) === areaKey(target) && entryHasTitle(entry, title));
+            if (existing) throw new TeamMapExists(existing.path);
+          },
+        );
+        return { title, path: result.path, status: result.mode === "proposed" ? "vorgeschlagen" : "angelegt", ...(result.changeId ? { changeId: result.changeId } : {}), ...(result.proposalId ? { proposalId: result.proposalId } : {}) };
+      } catch (error) {
+        if (error instanceof TeamMapExists) return { title, path: error.path, status: "übersprungen" };
+        throw error;
+      }
+    };
+
+    const vorlagen = {} as Record<TeamTemplateId, TeamInitMap>;
+    for (const id of TEAM_TEMPLATE_IDS) {
+      vorlagen[id] = await create(vorlagenArea, TEAM_TEMPLATE_NAMES[id], teamTemplateDays(id), { type: TEAM_VORLAGE_TYPE, template: id }, vorlageNodes(id));
+    }
+    // What [[…]] names: a vault resolves "Vorlagen/Name" relative to the Übersicht, the cloud knows maps by their file name.
+    const link = (entry: TeamInitMap) => (this.store.kind === "cloud" ? entry.path.replace(/\.md$/i, "") : entry.path.split("/").slice(-2).join("/").replace(/\.md$/i, ""));
+    const links = Object.fromEntries(TEAM_TEMPLATE_IDS.map((id) => [id, link(vorlagen[id])])) as Record<TeamTemplateId, string>;
+    const overview = await create(area, TEAM_OVERVIEW_TITLE, TEAM_OVERVIEW_DAYS, { type: TEAM_BEREICH_TYPE }, overviewNodes(links));
+    maps.push(overview, ...TEAM_TEMPLATE_IDS.map((id) => vorlagen[id]));
+    const names = (status: TeamInitMap["status"]) => maps.filter((entry) => entry.status === status).map((entry) => entry.path);
+    return { team, area, owner, maps, angelegt: names("angelegt"), vorgeschlagen: names("vorgeschlagen"), uebersprungen: names("übersprungen") };
   }
 
   /**
@@ -1117,6 +1245,7 @@ export class KnowledgeService {
     const templateId = input.template?.trim();
     if (!templateId) throw new KnowledgeInputError(`Give a template: ${INGEST_TEMPLATE_IDS.join(", ")}.`);
     if (templateId === "learning") throw new KnowledgeInputError("The template learning cannot be ingested; use agent create / agent append for learnings.");
+    if (isTeamTemplateId(templateId)) throw new KnowledgeInputError(`The template ${templateId} is a team template and cannot be ingested; use bloommd_create_map with the area Team/<team>.`);
     const template = knowledgeTemplate(templateId);
     if (!template || !INGEST_TEMPLATE_IDS.includes(template.id)) throw new Error(`Unknown template "${templateId}". Known: ${INGEST_TEMPLATE_IDS.join(", ")}.`);
     const title = input.title?.trim();
@@ -1145,7 +1274,8 @@ export class KnowledgeService {
         }
       },
     );
-    const hub = await this.keepHub(this.areaOf(result.path) || area, { path: result.path, title }, citation, input.reason);
+    // A team area has its Übersicht instead of a hub.
+    const hub = isTeamAreaPath(area) ? {} : await this.keepHub(this.areaOf(result.path) || area, { path: result.path, title }, citation, input.reason);
     return { ...result, area, sourceNode: result.ids[INGEST_SOURCE_REF] ?? "", characters, sections: sections.length, ...hub };
   }
 

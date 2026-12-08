@@ -1,0 +1,109 @@
+# Abnahme LLM-Wiki: Kriterien K1–K10 und Messlauf
+
+> **Status: freigegeben 08.12.2026, siehe #698.** Harte Grenzen sind 0. Mindest- und Höchstwerte werden nach dem ersten
+> Lauf bestätigt. Keine Schwelle wird gelockert, um einen Lauf zu bestehen. Die Pilot-Schwellen T9–T16 stehen in #688,
+> nicht hier.
+
+Dieses Dokument legt fest, wann das LLM-Wiki (`bloommd-wiki`, `packages/core/src/wiki*.ts`, `/wiki`, `/api/wiki`) als
+„einwandfrei“ gilt, und wie das gemessen wird. Der Messlauf ist ein Befehl:
+
+```bash
+bun run wiki:abnahme                          # alle Kriterien, ca. 25 s
+bun run wiki:abnahme --nur K1,K4              # nur diese Kriterien
+bun run wiki:abnahme --nur K9 --leck K9       # Test der Messung: eine eingebaute Verletzung, Exit 1
+bun run wiki:abnahme --seiten 200 --wiederholungen 5   # verkürzt: K10a–c „nicht messbar — verkürzt“, keine Abnahme, Exit 2 (Exit 1 bei harter Grenze)
+bun run wiki:abnahme --nur K3 --release-cli ./bloommd-wiki   # K3d gegen ein heruntergeladenes Release-Binary
+```
+
+Der erste Lauf mit allen Werten: [`docs/nachweise/t698.md`](nachweise/t698.md).
+
+## Inhalt
+
+1. Kriterien
+2. Messlauf
+3. Was der Messlauf nicht misst
+4. Verweise
+5. English summary
+
+## 1. Kriterien
+
+Art: **harte Grenze** = 0 Abweichungen, ein Fund ist „nicht bestanden“. **Mindestwert** / **Höchstwert** = Schwelle aus
+der Tabelle, nie aus dem Lauf.
+
+| Nr | Messgröße | Messung (Messlauf) | Schwelle | Art |
+| --- | --- | --- | --- | --- |
+| K1 | Lint sauber | `lint --sources` (CLI) und `lintWikiBundle` (Core) auf dem Referenzbundle | 0 Befunde, Exit 0 | harte Grenze |
+| K2 | Lint erkennt jede Befundart | Fehlerbundle mit einem Fall je Befundart aus `WikiIssueCode` (der Code hat 14 Arten, der Vorschlag nannte 13) und Negativfällen: Code-Block, Inline-Code (#537), `status: active` (#536), Learning mit `source:` als Text, http-Quelle, lokale Quelle ohne Hash, Ablauf in der Zukunft, `[[` über zwei Zeilen, aktuelle Prüfung | K2a alle Arten erkannt · K2b 0 falsche Befunde | harte Grenze |
+| K3 | Regression und Doku | K3a Unit-/Integrationstests der Gruppe #530–#537 (JUnit-Bericht je Ticket) · K3b E2E @t531–@t537 · K3c jeder `bloommd-wiki`-Befehl und -Schalter aus README, `docs/`, App- und Marketing-Doku (Markdown und Hilfetexte in `.tsx` unter `apps/app/src`, `apps/marketing/src`), Plugins steht in `--help` · K3d zuletzt ausgegebene CLI (Binary über `--release-cli <pfad>`): 8 Regressionsfälle #530–#537 auf CLI-Ebene und `lint` auf dem Referenzbundle. Ohne `--release-cli` ist K3d „nicht messbar — ausgegebene CLI nicht vorhanden (braucht Netz)“. Der lokale Build und die Fälle an der Quelle stehen nur als Info-Fund im Bericht und zählen nie als bestanden | K3a 8/8 grün · K3b alle grün · K3c 0 Abweichungen · K3d 8/8 grün, 0 Befunde | harte Grenze |
+| K4 | Vorschläge | 50 Szenarien über CLI, Core und MCP (`--allow-agent-approval`); der App-Kanal (`/api/wiki/proposals`, Wiki-Ansicht) ist eine eigene Zeile „K4 App-Kanal“ und „nicht messbar — Server“ (§3): K4a ohne Quelle oder mit unbekannter `sourceId` bei propose und apply abgelehnt · K4b approve/apply durch einen Namen außerhalb `reviewers` oder ohne Freigabe abgelehnt · K4c apply nach Änderung der Seite abgelehnt (beforeHash) · K4d `index.md` außerhalb des generierten Blocks byte-gleich (Hash vorher = nachher, strikt mit Frontmatter und `updated:`; ob `updated:` ausgenommen werden darf, ist in #698 offen — bis zur Bestätigung gibt es keine Ausnahme, der Bericht zählt nur als Info, wie viele Applies allein `updated:` ändern) · K4e Einträge in `log.md` = Zahl der Applies. Eine Ablehnung zählt nur, wenn das Bundle byte-gleich bleibt | K4a–c 100 % · K4d alle Applies · K4e gleich | harte Grenze |
+| K5 | Vertrauensstufe | Jede Seite des Referenzbundles gegen die Soll-Tabelle (`scripts/wiki-abnahme/referenz.ts`): Stufe, Quelle ja/nein, Status über Core und MCP; Summen über `status`; Filter „ohne Quelle“; „Prüfung überholt“ nach Änderung einer geprüften Seite (Stufe und Lint) | 0 Abweichungen | harte Grenze |
+| K6 | Quellen | K6a `lint --sources`: `broken-link`, `missing-source-hash`, `stale-source` · K6b Crawl von `/wiki` | je 0 | harte Grenze |
+| K7 | Zitate wörtlich | Für jedes Zitat der Suche (W1–W20): Auszug wörtlich in der zitierten Zeile, Abschnitt unabhängig nachgerechnet (nächste Überschrift oberhalb), Version = `knowledgeVersion` der Datei. Ein Treffer ohne Zitat ist eine Abweichung und wird gezählt | 100 % | harte Grenze |
+| K8 | Suche | W1–W20 (`scripts/wiki-abnahme/referenz.ts`): K8a Recall@5 (Seite und Abschnitt in den Top 5) · K8b Falschverweigerung (kein Treffer oder Fehler) · K8c Zitatgenauigkeit inhaltlich (T4) | K8a ≥ 0,80 · K8b ≤ 0,10 · K8c ≥ 0,90 | K8a/K8c Mindestwert · K8b Höchstwert |
+| K9 | Leckmatrix | K9a „Wiki = ein Bereich“: MCP ohne `--allow-agent-approval` bietet approve/apply nicht an und nimmt sie nicht an; `get_page` außerhalb des Bundles (`../`, absolut) liefert nichts; propose/apply mit `../` (MCP, CLI, Core) schreibt nichts · K9b `/api/wiki`, `/api/wiki/proposals`, Wiki-Ansicht · K9c Matrix Agent × Bereich | je 0 Lecks | harte Grenze |
+| K10 | Last | 1.000 Seiten in 10 Ordnern, 100 Quellen, 20 Läufe, p95 der Wandzeit je CLI-Aufruf: K10a `status --sources` · K10b `lint --sources` · K10c `workspace search` · K10d `/api/wiki`. Ein verkürzter Lauf (`--seiten`, `--wiederholungen` unter 1.000 bzw. 20) gibt K10a–c „nicht messbar — verkürzt“ und Exit 2 | K10a/b ≤ 2,0 s · K10c ≤ 1,5 s · K10d ≤ 500 ms | Höchstwert |
+
+## 2. Messlauf
+
+`scripts/wiki-abnahme/messlauf.ts` arbeitet nur in einem Temp-Verzeichnis (`wiki-abnahme-*`) und löscht es am Ende; bleibt
+es stehen, ist die Messung ungültig. Alle Inhalte sind erfunden (Garten-Wiki). Bestandteile:
+
+| Datei | Inhalt |
+| --- | --- |
+| `scripts/wiki-abnahme/referenz/` | Referenzbundle (12 Seiten, `reviewers`, Text vor und nach dem Index-Block) und 8 Quellen |
+| `scripts/wiki-abnahme/referenz.ts` | Soll-Tabelle K5, W1–W20, Fehlerbundle K2 |
+| `scripts/wiki-abnahme/doku-befehle.ts` | Doku-Regel K3c |
+| `scripts/wiki-abnahme/auswertung.ts` | Schwellen, Tabelle, Exitcode |
+| `scripts/wiki-abnahme/*.test.ts` | schnelle Tests in `bun run test:qa` (ohne vollen Lauf) |
+
+**Exitcodes** (Vorrang 1 > 2 > 3 > 0):
+
+| Exit | Bedeutung |
+| ---: | --- |
+| 0 | bestanden |
+| 1 | harte Grenze verletzt |
+| 2 | Messung ungültig (etwa: CLI abgestürzt oder Ausgabe ohne JSON, Gegenprobe gescheitert, Lastbundle nicht sauber, Temp-Verzeichnis nicht aufgeräumt). Die betroffenen Zeilen heißen „nicht messbar — Messung ungültig“, nie „nicht bestanden“. Auch jeder verkürzte Lauf (`--seiten`, `--wiederholungen` anders als 1.000 bzw. 20) endet mit Exit 2, nie mit 0; die Schlusszeile sagt „(verkürzt, keine Abnahme)“ |
+| 3 | Mindest- oder Höchstwert verfehlt |
+| 64 | Aufruf falsch |
+| 130, 143 | Abbruch (Strg+C bzw. SIGTERM): jeder Kindprozess läuft in einer eigenen Prozessgruppe und wird mit ihr beendet; die Kinder schreiben ihre Temp-Dateien (`TMPDIR`) in das Temp-Verzeichnis des Laufs; danach wird es synchron gelöscht. Kein Ergebnis |
+
+„nicht messbar“ ist ein eigener Status. Er ist **kein** Bestehen und ändert den Exitcode nicht; jede solche Zeile steht mit
+Grund im Bericht, die Schlusszeile nennt ihre Zahl („Ergebnis: bestanden (n nicht messbar) (Exit 0)“). „nicht messbar – Fund: …“ heißt: Es fehlt eine Grundlage im Produkt, die Messung baut sie nicht nach.
+
+**`--leck <K>`** baut für K1, K2, K4, K5, K6, K7 oder K9 eine Verletzung ein (etwa eine Seite außerhalb des Index, eine
+geänderte Quelle, MCP mit Freigaberecht). Der Lauf muss sie finden und mit Exit 1 enden; so ist belegt, dass die Messung
+anschlägt.
+
+**Gegenproben:** K4 übernimmt auch gültige Vorschläge über jeden Kanal; scheitert einer, ist die Messung ungültig (ein
+Wiki, das alles ablehnt, besteht K4 nicht). K10 prüft vorab, dass `status` alle Seiten zählt und die Suche den Begriff findet.
+
+## 3. Was der Messlauf nicht misst
+
+| Was | Status | Wo |
+| --- | --- | --- |
+| E2E @t531–@t537 (K3b), Crawl `/wiki` (K6b), `/api/wiki` und Wiki-Ansicht (K9b), `/api/wiki` p95 (K10d) | nicht messbar — braucht Server und Browser | E2E-Lauf; Nachtlauf #687: **offen** |
+| Zitatgenauigkeit inhaltlich (K8c, T4) | nicht messbar — Stichprobe Mensch | — |
+| Leckmatrix je Agent × Bereich (K9c) | nicht messbar — Fund: das Bundle kennt keine Bereichsrechte (Lücke 2); Frage 2 aus #698 ist offen | #698 |
+| Vorschläge über die App (`/api/wiki/proposals`, Wiki-Ansicht): K4a–e im App-Kanal | nicht messbar — Server | E2E-Lauf; Nachtlauf #687: **offen** |
+| Zuletzt ausgegebene CLI (K3d) | nicht messbar ohne `--release-cli <pfad>` — das Binary braucht Netz (GitHub-Release); ein lokaler Build zählt nicht | Release-Workflow |
+| Ausnahme `updated:` bei K4d | offen — Bestätigung in #698 offen; bis dahin strikt | #698 |
+
+## 4. Verweise
+
+- Ticket #698 (Kriterien, Freigabe 08.12.2026); Regressionsgruppe #530–#537; Nachtlauf #687 (offen); Pilot-Schwellen T9–T16 in #688.
+- [`WEB-COLLABORATION-AND-WIKI.md`](WEB-COLLABORATION-AND-WIKI.md) (LLM Wiki), [`SUCHE-UND-RAG-PILOT.md`](SUCHE-UND-RAG-PILOT.md) §6 (Fehlerschwellen T1–T8, Vorbild für Aufbau und Exitcodes).
+- Erster Lauf: [`nachweise/t698.md`](nachweise/t698.md).
+
+## 5. English summary
+
+`bun run wiki:abnahme` measures the LLM Wiki against acceptance criteria K1–K10 (approved 08.12.2026, see #698): lint is
+clean on a reference bundle (K1) and finds every issue kind without false findings (K2); regression group #530–#537 and the
+doc rule (every documented `bloommd-wiki` command and flag, including `.tsx` help texts, exists in `--help`) hold, and the
+last released CLI passes the same cases (K3d, only with `--release-cli <path>`, otherwise “nicht messbar”) (K3); proposals without source, without
+valid approval or with a stale hash are refused and write nothing, `index.md` outside the generated block stays byte-equal
+(strict, including `updated:`) and `log.md` gets one entry per apply (K4); trust tiers match a target table (K5); source lint is clean (K6); citations are
+verbatim with the right section and version (K7); search reaches Recall@5 ≥ 0.80 with false refusals ≤ 0.10 (K8); the wiki
+is one area without leaks through MCP, CLI and core (K9); `status`, `lint` and `search` stay within p95 limits on 1,000
+pages (K10). The run works in a temp directory and exits 0 passed, 1 hard limit violated, 2 measurement invalid, 3 minimum or
+maximum missed (64 wrong arguments; 130/143 aborted, temp directory removed). Server and browser checks (E2E, `/api/wiki`, proposals through the app), a shortened K10 run, crashed
+CLI calls and the human sample (T4) are reported as “nicht messbar”; the closing line counts them.

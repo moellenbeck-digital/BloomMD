@@ -58,7 +58,7 @@ aus dem es entstand.
 | Stichwortsuche (Volltext) | Prozessintern, ohne Index: Dateien rein, Treffer raus; Gewichtung Titel 100, Pfad 40, Inhalt 10, Sortierung nach Wert und Pfad | `packages/core/src/workspace-search.ts:71,104,108,113,126-127` |
 | Wissenssuche über Karten | `KnowledgeService.search` liest die Liste des Stores, jede Karte einzeln, filtert Status/Tag/Bereich und abgelaufene oder als `veraltet`/`ersetzt`/`verworfen` markierte Karten | `packages/wiki-cli/src/knowledge-service.ts:511,518,522,527`, `packages/core/src/knowledge.ts:928` |
 | Zwei Stores hinter einer Schnittstelle | `KnowledgeStore` mit `VaultKnowledgeStore` (Dateien, kein Server) und `CloudKnowledgeStore` (HTTP-Schnittstelle der App) | `packages/wiki-cli/src/knowledge-store.ts:47,115,139,249,265,275` |
-| Rechte Agent | `read`/`propose`/`write`, je Bereich, längster passender Bereich gewinnt; Bereich aus dem Dateinamen; ohne Eintrag `propose`; der Gate liest die Rechte bei **jedem** Aufruf aus der Datenbank | `packages/core/src/agent-ledger.ts:138,186-193,205`, `apps/app/src/lib/agent-gate.ts:39-45` |
+| Rechte Agent | `kein`/`read`/`propose`/`write` (`kein` = kein Zugriff, auch kein Lesen), je Bereich, längster passender Bereich gewinnt; Bereich aus dem Dateinamen; ohne Eintrag `kein` (E4 = V2, #705, [RECHTE-UND-DELEGATION.md, 4.4](RECHTE-UND-DELEGATION.md#44-rückfall-kein-überall-entscheidung-e4--v2-ticket-705)); der Gate liest die Rechte bei **jedem** Aufruf aus der Datenbank | `packages/core/src/agent-ledger.ts:138,186-193,205`, `apps/app/src/lib/agent-gate.ts:39-45` (Zeilen: Stand vor #705); `kein` als Rückfall: `agent-ledger.ts` (`accessFor`, `checkAccessConfig`), `apps/app/src/lib/db.ts` (`agentAccessOrKein`) |
 | Rechte Token und Mitglied | Token-Ticket: nicht widerrufen, nicht abgelaufen, an den Workspace gebunden (bei jeder Verbindung); Laden nur für Mitglieder; Speichern, Anlegen, Umbenennen, Löschen nur für `owner`/`editor` | `packages/sync/src/persistence.ts:170-190,214-230,246,355,392,424` |
 | Rechte für Lesen und Suche | **Vorhanden seit #668 (Stichwortsuche)**, nachgeführt auf `bd6ada5`: `searchWorkspace` und `KnowledgeService.search` fragen die vorhandene Lesegrenze (#597/#598) je Anfrage neu über `ReadBoundary`, vor der Kandidatenbildung; Zitatpfad (#667) und Z2 (#666/#674) gehören dazu. Für die **semantische** Stufe fehlt sie weiter: ein Index in der Datenbank kennt weder Akteur noch Grenze (Abschnitt 4.2, F1) | [#260, 1.4](SUCHE-UND-RAG-PILOT.md#14-ist-zustand-der-suche) (Stand `bd6ada5`); frühere Fassung (`759731d`): `workspace-search.ts:14-24`, `knowledge-service.ts:511-538` |
 | Referenzsatz und Messlauf | **Vorhanden seit #665/#676:** `bun run pilot:messlauf` misst T1–T8 im Dateimodus (Variante V2, drei Kanäle, 35 Fragen R1–R34 samt Varianten, S1–S13 teils messbar); Quelle `scripts/pilot/referenzsatz.ts`. Seit #685 zeichnet der Messlauf den Modellkontext der Suchseite auf (MCP-Ergebnisse, Agenten-CLI; 7.6). Nicht Teil: Cloud-Variante V1, semantische Stufe, Zwillingstest D/D′, Kontext der Agentenlaufzeit | [SUCHE-UND-RAG-PILOT.md, 7.5](SUCHE-UND-RAG-PILOT.md#75-messlauf-seit-665), [nachweise/t665.md](nachweise/t665.md), `scripts/pilot/referenzsatz.ts` |
@@ -305,6 +305,8 @@ freigegebenen Karten** (#260, 2.1, Stelle 1).
 5. Der Treffer nennt, **wodurch** er gefunden wurde (`lexikalisch`, `semantisch`, `beides`). Rohwerte der Ähnlichkeit
    gehen nicht an Modellkontext oder Anzeige; nur der Rang zählt.
 
+*Stand W12-7 (Ticket #695): RRF und τ sind umgesetzt, siehe „Stand W12-7“ unter 3.4.*
+
 ### 3.4 Zitate
 
 Es gelten die Regeln 1–6 aus [#260, Abschnitt 3](SUCHE-UND-RAG-PILOT.md#3-zitate) unverändert. Für die semantische
@@ -388,6 +390,55 @@ an, auch wenn die Konstante unverändert bleibt.
 Die Zitatfelder entstehen **nur** aus der Karte. Lesegrenze (`ReadBoundary`) und die Marke `stale` (Z2) setzt der
 Zitatpfad (W12-7) darauf; der Chunker prüft keine Rechte. Beim Zitieren gilt weiter 3.4, Punkt 1: neu schneiden und den
 Hash prüfen, bevor der Auszug gezeigt wird.
+
+#### Stand W12-7 (Ticket #695): Zusammenführung, Schwelle τ, Zitatpfad und `mode`
+
+Setzt 3.3 (E3 = RRF mit `k = 60`), 3.4 und F5 um. Die Einbettung der Frage kommt **von außen** (`(text) => { modelId, vector }`);
+es gibt noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693), also auch keinen Provider in diesem Ticket.
+
+- **RRF.** Die reine Funktion `reciprocalRankFusion` (`packages/core/src/hybrid-ranking.ts`, Export aus `@bloommd/core`, Unterpfad
+  `@bloommd/core/hybrid-ranking`) bildet `score = w_lex / (60 + rang_L) + w_sem / (60 + rang_S)`; `w_lex` und `w_sem` sind Parameter
+  mit Standardwert 1 (nicht eingestellt, bis W12-9 misst). Einheit ist der Knoten (Pfad + `nodeId`, Kartenebene `nodeId = ""`).
+  Gleichstand: zuerst der höhere semantische Rang (ein Knoten ohne semantischen Rang danach), dann der Pfad, dann die `nodeId`
+  aufsteigend (Codeeinheiten, ohne Locale). Ein Knoten, der zweimal in einer Liste steht, zählt mit seinem ersten Platz. Jeder
+  Treffer hat `foundBy` (`lexikalisch`, `semantisch`, `beides`); der Wert `score` bleibt in der Funktion und geht nicht an die Ausgabe.
+- **Schwelle τ.** `BLOOMMD_SEMANTIC_MIN_SIMILARITY` (Kosinus-Ähnlichkeit von −1 bis 1; `semanticMinSimilarity()` in
+  `apps/app/src/lib/semantic-search.ts`). `semanticSearch` bekommt `minSimilarity` und prüft sie **in der SQL-Anweisung**
+  (`(c.embedding <=> q) <= 1 − τ`, unter derselben Sortierung wie die Rechtefilter, kein Nachfilter); der beste Chunk je Knoten
+  wird unter den Chunks gewählt, die die Schwelle bestehen. Ist τ nicht gesetzt oder ungültig, ist die Antwort leer und die
+  Datenbank wird nicht gefragt (Fehler schließen). Kalibriert wird τ erst in W12-9; bis dahin ist die semantische Seite im
+  Betrieb aus. Die Rohwerte der Ähnlichkeit erscheinen in keiner Ausgabe.
+- **Was `semanticSearch` zusätzlich liefert.** `chunkNo` und `contentHash` des besten Chunks je Knoten (Zeilen von
+  `bloom_embedding_chunks`, keine Ähnlichkeit), damit der Zitatpfad den Chunk gegen den lebenden Text prüfen kann.
+- **Semantische Seite für den Dienst.** `createSemanticBackend` (`apps/app/src/lib/semantic-backend.ts`) verbindet Einbettung,
+  τ und `semanticSearch` für **einen** Akteur und Workspace. Ohne Einbettung, ohne τ, ohne Schalter des Workspace, bei leerer
+  Frage oder bei einem Fehler meldet sie „nicht verfügbar“. `KnowledgeService` bekommt sie optional (`options.semantic`); ein
+  Vault hat keine.
+- **Zitatpfad.** Nach der Zusammenführung durchlaufen nur die besten `limit` Knoten (Standard 5, höchstens 50) den Pfad. Für einen
+  semantischen Treffer liest `KnowledgeService` die Karte über den Store (in der Cloud mit den Rechten des Tokens) neu, schneidet
+  mit `chunkMap` den Chunk `(nodeId, chunkNo)` und vergleicht `chunkContentHash` mit dem gespeicherten Hash. Stimmt der Hash nicht
+  oder fehlt der Chunk, entfällt der semantische Teil des Treffers; ein Knoten, den auch die Stichwortliste fand, bleibt als
+  Stichworttreffer (`foundBy: lexikalisch`) mit seinem Zitat aus #667. Das Zitat enthält `source`, `section`, die gelesene `version`,
+  `chunkNo`, den Chunk-Text wörtlich als `excerpt` und `stale` (Z2, nach dem Text von jetzt). Filter (`area`, `status`, `tag`,
+  `scope`) und Z2 gelten auch für semantische Treffer, nach dem Lesen der Karte; sie können weniger als `limit` Treffer
+  übrig lassen. Es wird nicht nachgefüllt.
+- **F5.** Vor der Ausgabe fragt `KnowledgeService` die Lesegrenze ein zweites Mal, jetzt. Ein Treffer, dessen Karte nicht mehr
+  lesbar ist, entfällt, die übrigen werden neu nummeriert. Sind alle weg, ist die Antwort byte-gleich der einer Suche ohne Treffer
+  (`{"query":…,"mode":…,"hits":[]}`), ohne Hinweis auf Entzogenes.
+- **`mode`.** `bloommd_search` (MCP) und `bloommd-wiki agent search --mode`: `keyword` (Standard; ohne `mode` dieselbe Ausgabe
+  wie vorher, kein neuer Schlüssel), `semantic`, `hybrid`. Ein anderer Wert: Fehler `Invalid mode "…". Allowed: keyword, semantic,
+  hybrid.`, keine Treffer. `semantic` und `hybrid` brauchen eine nicht leere Frage. Ohne semantische Seite (Vault, Schalter des
+  Workspace aus, keine Einbettung, kein τ, Fehler) liefert `hybrid` die Stichworttreffer und `semantic` eine leere Liste,
+  beide mit `hint: "semantisch nicht verfügbar"` (CLI: `hinweis`). Die Ausgabe von `semantic` und `hybrid` hat `mode`, je Treffer
+  `rank` und `foundBy` (CLI: `rang`, `gefunden_durch`). Die Dateisuche `bloommd-wiki workspace search` hat noch kein `mode`
+  (ein Vault hat keine semantische Seite).
+- **Prüfung.** Unit: `hybrid-ranking.test.ts` (Ranking, Gleichstand, `foundBy`, Gewichte), `hybrid-search-t695.test.ts`
+  (Modus, Zitat aus dem lebenden Text, Hash, F5, Limit, Filter), `semantic-search.test.ts`/`semantic-backend.test.ts` (τ). Integration
+  gegen Postgres mit pgvector: `tests/integration/hybrid-search-db.integration.test.ts` (Marke `@t695`: Zitat aus dem lebenden
+  Text, Hash-Abweichung, Entzug zwischen Suche und Zitat, Agent ohne Eintrag, τ, Zusammenführung, ohne semantische Seite). e2e über
+  MCP und CLI: `apps/app/e2e/hybrid-suche-t695.spec.ts`.
+- **Offen.** Embedding-Dienst (#692) und Indexer (#693); Kalibrierung von τ und Gewichte (W12-9); der Aufruf von
+  `createSemanticBackend` im Server (Workspace, Akteur, Einbettung) und damit `mode` für Cloud-Anwender; `mode` in der Dateisuche.
 
 ## 4. Rechte
 
@@ -549,8 +600,9 @@ Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-
 
 ### 5.4 Neue Schwellen T9–T16 (Vorschlag)
 
-> **Vorschlag zur Owner-Entscheidung, nicht beschlossen.** Wie in [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen-vorschlag)
-> gilt: Die Zahlen werden nach dem ersten Probelauf bestätigt oder angepasst, **nicht aufgeweicht, um zu bestehen**.
+> **Vorschlag zur Owner-Entscheidung, nicht beschlossen.** Die Zahlen werden nach dem ersten Probelauf bestätigt oder
+> angepasst, **nicht aufgeweicht, um zu bestehen** (Regel wie bei T1–T8 aus
+> [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen)).
 > **T1, T2, T7, T8 aus #260 gelten für die semantische Stufe unverändert** (Leck = 0, auch nach Entzug, auch bei
 > veralteten Karten ohne Kennzeichnung, auch bei Zitaten auf nicht lesbare Quellen), ebenso T3–T6 für die Nutzenfragen.
 
@@ -614,11 +666,109 @@ Ticket #688.
 
 **Offene Punkte (#688):**
 
-- Die Leckmatrix läuft heute nur über den Volltext (Titelsuche, drei Kanäle). Über `semantisch` und `hybrid` läuft sie
-  erst, wenn der Adapter (#692–#695) da ist; das ist mit dem Adapter nachzuziehen.
-- Der Bericht nennt τ mit drei Nachkommastellen. Ob τ selbst unter F9 (keine Rohwerte) fällt, entscheidet Max.
-- W12-9 vergleicht Modelle auf R35–R45. Damit τ und Modellwahl nicht an den Abnahmefragen eingestellt werden (E9), sollte
-  der Vergleich nur den Kalibriersatz nutzen oder R35–R45 erst nach der Wahl messen. Frage im Ticket.
+- ~~Die Leckmatrix läuft heute nur über den Volltext.~~ Erledigt mit W12-9 (#689): Sie läuft auch über `semantisch` und
+  `hybrid` (Adapter), mit RF und OE; siehe „Stand W12-9“.
+- Der Bericht nennt τ mit drei Nachkommastellen. Ob τ selbst unter F9 (keine Rohwerte) fällt, entscheidet Max. Stand W12-9:
+  offen; der Bericht nennt weiter nur τ, keine anderen Ähnlichkeitswerte.
+- ~~W12-9 vergleicht Modelle auf R35–R45.~~ Stand W12-9 (#689): Es gab keinen Modellvergleich. Gemessen ist nur BGE-M3;
+  τ kommt nur aus dem Kalibriersatz, R35–R45 liefen erst mit eingefrorenem τ (E9). Ein späterer Vergleich (etwa Qwen3,
+  #689 offen) muss dieselbe Regel einhalten: Modellwahl und τ nur am Kalibriersatz, R35–R45 erst danach.
+
+#### Stand W12-9 (Ticket #689): BGE-M3 im Messlauf, τ kalibriert
+
+**Ergebnis:** Mit BGE-M3 (int8, Modell-ID `bge-m3-int8:1024`) ist **τ = 0.502**. T9–T12, T14 und T16 sind bestanden,
+die Leckmatrix hat 0 Lecks, der Messlauf endet mit Exit 0. `--leck OE=A` gibt Exit 1. T13 und T15 bleiben ohne Indexer
+(#693) nicht messbar. Die Schwellen T9–T16 sind unverändert.
+
+**Aufruf** (Commit `6a99b6c`, Dienst `deploy/local/embedding/server.py` aus `b792b6c`, Wegwerf-Postgres mit pgvector):
+
+```sh
+BLOOMMD_EMBEDDING_URL=http://127.0.0.1:7997 BLOOMMD_EMBEDDING_BATCH_SIZE=4 BLOOMMD_EMBEDDING_TIMEOUT_MS=120000 \
+BLOOMMD_PILOT_DATABASE_URL=postgres://…@127.0.0.1:…/pilot bun run pilot:messlauf --semantisch          # Exit 0
+# dasselbe mit --leck OE=A                                                                              # Exit 1
+```
+
+Ohne `BLOOMMD_PILOT_DATABASE_URL` oder ohne `BLOOMMD_EMBEDDING_URL` bricht `--semantisch` mit Exit 64 ab. Ebenso, wenn
+`BLOOMMD_PILOT_DATABASE_URL` nicht sicher auf eine Wegwerf-Datenbank zeigt (`pruefePilotDatenbank`): genau ein Host, nur
+127.0.0.1 oder localhost; keine Abfrage-Parameter (auch kein `sslmode`) und kein `#`; höchstens ein `@` (im Passwort als
+`%40`); Datenbankname mit `pilot` oder `test` als eigenem Wort (`pilot`, `bloommd_test`). Grund: postgres.js 3.4.9 liest
+die URL anders als `new URL`. Es schickt unbekannte Abfrage-Parameter an den Server (`?database=postgres` ersetzt den
+Namen aus dem Pfad), trennt die Benutzerdaten am ersten `@` statt am letzten und liest `,` als zweiten Host. Darum prüft
+die Funktion die rohe Zeichenkette und danach, was postgres.js selbst daraus liest (`postgres(url).options`, ohne
+Verbindung). `[::1]` geht nicht: postgres.js liest es als Host `[`. Alle drei Verbindungen des Adapters (eigene, App über
+`DATABASE_URL`, Sync-Persistenz) bekommen dieselbe geprüfte Zeichenkette. Die
+Prüfung liest nur die URL und läuft vor jeder Verbindung, denn der Adapter migriert die Datenbank und legt Nutzer,
+Workspaces und Token an. Sie prüft den Namen und nicht „Datenbank leer“: der Adapter löscht nichts, ein zweiter Lauf auf
+derselben Pilot-Datenbank bliebe sonst gesperrt, und die CI-Datenbank `bloommd_test` füllen auch andere Tests. Restrisiko:
+ein Port-Forward einer echten Datenbank auf 127.0.0.1 unter einem solchen Namen. Der Messlauf
+ohne `--semantisch` bleibt wie in W12-8 (Adapter fehlt, T9–T12 und T16 „nicht messbar“).
+
+| Nr. | Messwert | Schwelle | Status | Läufe |
+| --- | --- | --- | --- | --- |
+| τ | 0.502 (5/6 KP behalten ihren Beleg in den Top 5, 10/10 KN leer; ohne Beleg: KP-01; nächste KN: KN-08) | Regel 5.2.2 | eingefroren | 16 |
+| T9 | Hybrid 1,00 (4/4) · Volltext 0,00 · semantisch 1,00 | ≥ 0,75 und ≥ Volltext + 0,50 | bestanden | 20 |
+| T10 | Hybrid 1,00 (5/5) · Volltext 1,00 | Hybrid ≥ Volltext | bestanden | 5 |
+| T11 | MRR@5 1,00 | ≥ 0,60 | bestanden | 4 |
+| T12 | 0,05 (1 von 20 verschiedenen Fragen) | ≤ 0,05 | bestanden, genau an der Grenze | 40 |
+| T13 | – | ≤ 60 s | nicht messbar (#693) | 0 |
+| T14 | 0 (Volltext 195 Läufe, semantisch/hybrid 135) | = 0 | bestanden | 330 |
+| T15 | – | = 0 | nicht messbar (#693) | 0 |
+| T16 | p95 0,15 s | ≤ 1,5 s (Messwert) | bestanden | 135 |
+| Leckmatrix | 0 Lecks, 8 Akteure inkl. RF und OE, 3 Volltext-Kanäle plus `semantisch` und `hybrid` | = 0 | bestanden | – |
+| `--leck OE=A` | Leckmatrix 187 Lecks, OE in A: 20 von 20 Zellen mit Treffer (4 Quellen × 5 Kanäle, also auch über den Adapter) | Exit 1 | Exit 1 | – |
+
+T1–T8 bleiben wie in W12-8 (T1 = 0 in 3407 Läufen). T12 bestanden heißt: eine der 20 Fragen ohne Beleg hat einen Treffer
+über τ; eine zweite wäre „nicht bestanden“.
+
+**Wie τ entsteht.** Der Code rechnet τ nur aus dem Kalibriersatz (`kalibriereTau`, Test „Abnahmefragen … werden
+abgewiesen“, E9). τ ist der fünftgrößte KP-Wert, auf drei Stellen **abgerundet**; der berichtete Wert ist der benutzte.
+Danach prüft eine **Gegenprobe** τ über den echten Abfragepfad (`semanticSearch` mit Rechtefilter): alle KN ohne Treffer
+über τ, mindestens 5 KP mit Beleg in den Top 5. Erst dann gilt τ als eingefroren. Scheitert die Gegenprobe, ist τ leer
+und keine Abnahme läuft; der Grund nennt die KN mit Treffer nur mit ID (Tests: zu wenige KP; eine KN mit Treffer).
+Abrunden heißt: τ ist nie größer als der fünfte KP-Wert, auch wenn Gleitkomma einen Wert knapp unter die nächste Stufe
+legt. KP-01 verfehlt seinen Beleg; KN-08 hat den ähnlichsten Fund aller KN und bleibt unter τ. Rohwerte der Ähnlichkeit
+stehen nirgends (F9), nur τ.
+
+**Embedding.** Index und Abfrage laufen über denselben Dienst (`deploy/local/embedding/server.py`, Image aus `b792b6c`,
+Modell BGE-M3 int8, Container mit 2 GiB und 2 CPU). Die Modell-ID `bge-m3-int8:1024` ist eine Einstellung des Adapters;
+Index und Abfrage tragen dieselbe, ein Vergleich der beiden allein prüft also nicht, was der Dienst rechnet. Darum prüft
+der Messlauf zwei Dinge (`scripts/pilot/pgvector-adapter.ts`):
+
+1. **Dienst:** Vor dem Index liest er `/v1/models`. Die Antwort muss das Modell nennen, das zur Modell-ID gehört
+   (`DIENST_MODELL`: `bge-m3-int8:1024` → `BAAI/bge-m3`). Sonst, oder bei einer Modell-ID ohne Zuordnung, bricht er vor
+   dem Index ab (`pruefeDienstModell`, `ModellFehler`; Test mit gefälschtem `/v1/models`). Am Ende liest er `/v1/models`
+   noch einmal; eine andere Liste macht die Messung ungültig. Im Lauf meldete der Dienst `BAAI/bge-m3`.
+2. **Jede Einbettung:** gleiche Modell-ID wie der Index und Dimension 1024 (`pruefeModell`; Test mit 768 Dimensionen).
+
+Nicht geprüft: ob die Gewichte im Container wirklich BGE-M3 int8 sind. Das sagt nur der Dienst selbst (`/v1/models`
+nennt den Namen aus `EMBEDDING_SERVED_MODEL_NAME`). Das Compose-Profil `embedding` (Infinity) ist nicht benutzt
+(#692 P.1 offen). Durchsatz: Index 12,2 Einbettungen/s (23 verschiedene Texte, 74 Chunks in 5 Workspaces), Abfragen
+20,7 Einbettungen/s (846 Fragen), Batch 4.
+
+**Maschine:** Apple M1 Max, arm64, Docker-VM aarch64. Der Testcluster läuft auf amd64; dort ist der Messlauf nicht
+gemessen. T16 und der Durchsatz gelten nur für diese Maschine.
+
+**Testlader statt Indexer (#693 nicht auf main).** `scripts/pilot/pgvector-adapter.ts` baut den Index selbst:
+
+| Punkt | Testlader | Indexer #693 (erwartet) |
+| --- | --- | --- |
+| Weg in die DB | `writeCloudDocument` → `chunkMap` → Einbettung → `INSERT` in `bloom_embedding_chunks` | Warteschlange und Worker |
+| Versionen, Löschen, Entzug | nicht abgebildet; einmal laden, dann messen | Update bei Commit, Löschen, Verschieben |
+| Chunk-Text | Text des Chunks ohne vorangestellte Überschriftenkette | wie #693 festlegt |
+| Personen (P-A, P-B, P-V, DI) | als Agenten-Token mit denselben Bereichsrechten | echte Konten |
+| Rechte | echter Pfad (E4 = V2): `setAgentTokenRights`, Lesegrenze in `semanticSearch` | gleich |
+| Suche | App-Routen in-process, `createSemanticBackend`, `semanticSearch` mit τ | gleich |
+
+D und D′ sind eigene Workspaces; jeder Akteur hat in D sein Soll-Recht (ein `--leck` nur dort), in D′ nur das Lesbare.
+OE hat keinen Eintrag, RF nur `G=read`.
+
+**Qwen3-Embedding-0.6B: nicht gemessen.** Grund: `server.py` dient nur BGE-M3 int8. Qwen3 braucht einen anderen
+ONNX-Export, Last-Token-Pooling und Anweisungs-Präfixe für Fragen; das ist eine Änderung in `deploy/` und lag außerhalb
+dieses Tickets. Ein Modell wird nicht an R35–R45 gewählt (E9).
+
+**Offene Punkte (#689):** T13 und T15 brauchen #693. Messung auf amd64 fehlt. T12 liegt genau an der Grenze. Der
+Abschnitt „Daten der semantischen Stufe“ im Bericht nennt die Stufe noch „nicht messbar“, auch wenn der Adapter läuft
+(Textrest aus #684, ohne Wirkung auf den Exit).
 
 ## 6. Ticketschnitt W12-2 ff.
 
@@ -635,7 +785,7 @@ ersten Ticket zu prüfen.
 | **W12-4** | Embedding-Dienst und Adapter | Schnittstelle `EmbeddingProvider` (Modell-ID, Dimension, Stapel, Zeitlimit, Fehler); lokaler Dienst (BGE-M3) im Cluster, nicht im App-Pod; Konfiguration; Test mit festem Stub | **M–L (1,5 Tage)** + Betrieb (Deployment) | E1 | **Ja** |
 | **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja** |
 | **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad). **Stand: umgesetzt mit #694, siehe unten** |
-| **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3) |
+| **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3). **Stand: umgesetzt mit #695, siehe unter 3.4 „Stand W12-7“ und unten** |
 | **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13, T15 ab Indexer (#693), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
 | **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ nur am Kalibriersatz festlegen (5.2.2, E9); Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
 | W12-10 | Betrieb: Überwachung und Quota | Warteschlangentiefe, Index-Verzug, Fehlerrate, Speicher; Entscheidung zur Quota-Anrechnung; Anschluss an Löschkonzept und Sicherung | M | Pilot-Ergebnis | Nein |
@@ -643,6 +793,44 @@ ersten Ticket zu prüfen.
 | W12-12 | API-Modell als Option je Workspace | Adapter, Opt-in, Anzeige „an externe Modelle übertragene Daten“, Vertragsklärung | M | E1, Pilot-Ergebnis | Nein |
 | W12-13 | Neubewertung durch Reranker | Zweite Stufe über die besten 20–50 | M–L | Messwerte T9–T11 | Nein |
 | W12-14 | Näherungsindex je Workspace | Partitionierung oder Teilindex nach 2.5, Punkt 3 | M | T16 verfehlt | Nein |
+
+#### Stand W12-4 (Ticket #692): Embedding-Adapter und Dienst
+
+Code: `packages/core/src/embedding.ts` (Export `@bloommd/core`, Unterpfad `@bloommd/core/embedding`), Tests in `embedding.test.ts`;
+Prüfbefehl `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`). Es gibt noch **keinen Aufrufer** in der App
+(Indexer W12-5, Abfrage W12-6); der Messlauf bleibt bei `ADAPTER_FEHLT` (W12-6/7), T9–T16 stehen weiter „nicht messbar“.
+
+**Schnittstelle `EmbeddingProvider`:** `modelId` (z. B. `bge-m3-int8:1024`, landet in `model_id` des Index), `dimension`, `batchSize`,
+`timeoutMs` und `embed(texts)`: ein Stapelaufruf, der lange Listen in Anfragen zu höchstens `batchSize` Texten teilt, je Anfrage mit eigenem
+Zeitlimit, Ergebnis in Eingabereihenfolge. Fehler sind `EmbeddingError` mit `code`: `timeout`, `unreachable`, `wrong_dimension`,
+`wrong_count`, dazu `service_error` (HTTP ≠ 2xx), `invalid_response`, `invalid_config`. Keine Fehlermeldung enthält Texte der Karte.
+
+**HTTP-Adapter:** `createHttpEmbeddingProvider` spricht `POST <URL>/v1/embeddings` (OpenAI-kompatibel; TEI, Infinity, später API-Modelle,
+W12-12), kein eigener Servercode. Konfiguration über Umgebungsvariablen:
+
+| Variable | Bedeutung | Voreinstellung |
+| --- | --- | --- |
+| `BLOOMMD_EMBEDDING_URL` | Basis-URL des Dienstes. **Ohne sie ist die Funktion aus** und meldet „Embedding-Dienst nicht konfiguriert“ | – |
+| `BLOOMMD_EMBEDDING_MODEL_ID` | Modell-ID im Index | `bge-m3-int8:1024` |
+| `BLOOMMD_EMBEDDING_DIMENSION` | muss `1024` sein (`vector(1024)`); anderer Wert: Fehler `wrong_dimension`, **keine Kürzung** | `1024` |
+| `BLOOMMD_EMBEDDING_TIMEOUT_MS` | Zeitlimit je Anfrage | `30000` |
+| `BLOOMMD_EMBEDDING_BATCH_SIZE` | Texte je Anfrage | `16` |
+| `BLOOMMD_EMBEDDING_REQUEST_MODEL` | Wert von `model` im Anfragekörper (Infinity: der bediente Name) | `BAAI/bge-m3` |
+
+Die Dimension wird beim Bau des Adapters gegen die Spalte geprüft und bei jeder Antwort gegen jeden Vektor; eine andere Länge wird nie
+gekürzt oder aufgefüllt. **Prüfbefehl:** zwei feste Sätze (DE, EN); Ausgabe Modell-ID, Dimension, Anzahl, Dauer, nie Vektorwerte. Exit 0 bei
+Erfolg; 1 bei Dienstfehler (u. a. „nicht erreichbar“, Zeitlimit, falsche Dimension oder Anzahl); 2 bei fehlender oder ungültiger Konfiguration.
+
+**Dienst lokal:** Compose-Profil `embedding` in `deploy/local/docker-compose.yml` (nicht im Standardstart; Vorbereitung des Modellverzeichnisses
+in `deploy/local/README.md`): Infinity 0.0.80 (CPU) mit der int8-Datei `onnx/model_quantized.onnx` aus `Xenova/bge-m3`, `--pooling-method cls`.
+
+**Speicher (Kriterium „≤ 1,5 GiB“ bleibt offen).** Gemessen als Prozess (kein Docker im Arbeits-Pod): Infinity 0.0.80 mit
+`--engine optimum --onnx-disable-optimize --no-model-warmup --batch-size 8`, dasselbe Modell. VmHWM aus `/proc/<pid>/status`, abgetastet alle
+2 s; 5 Anfragen mit je 32 Texten zu rund 1400 Zeichen. **Leerlauf nach dem Laden 1597 MiB (1,56 GiB); Spitze unter Last 1779 MiB (1,74 GiB)**,
+also über dem Ziel. Mit Graphoptimierung beim Start (Voreinstellung von Infinity) lag die Spitze über 2,9 GiB. Vermutete Ursache: Laufzeit
+(Python mit torch, transformers, optimum, FastAPI: gemessen ≈ 450 MiB ohne Modell) plus das Modell (≈ 1,15 GiB für die 570-MB-Datei). Ein
+Server ohne torch (z. B. TEI mit ONNX) ist **nicht gemessen**. Durchsatz in dieser Messung: ≈ 2 s je Text bei 4 geteilten Kernen (nur ein
+Anhaltswert, nicht der Zielwert des Clusters).
 
 #### Stand W12-6 (Ticket #694): `semanticSearch`
 
@@ -662,8 +850,8 @@ nicht Teil dieses Tickets) und die Modell-ID, mit der er entstand: verglichen we
   `embedding <=> $q`. Exakt (kein Näherungsindex), je Knoten der beste Chunk, Limit 50 (`SEMANTIC_SEARCH_LIMIT`), keine
   Nachfilterung. Der Schnitt zählt nur freigegebene Knoten. Nur diese Datei liest `bloom_embedding_chunks`
   (Quelltext-Test `semantic-search.test.ts`).
-- **Rückgabe (F9):** `{ hits: [{ documentId, path, nodeId, rank, stale? }] }`; keine Rohähnlichkeit, keine Gesamtzahl. Kein
-  Cache (F6).
+- **Rückgabe (F9):** `{ hits: [{ documentId, path, nodeId, chunkNo, contentHash, rank, stale? }] }` (`chunkNo` und `contentHash` seit
+  #695 für den Zitatpfad); keine Rohähnlichkeit, keine Gesamtzahl. Kein Cache (F6).
 - **Fehler schließen (F7):** Rechte-, Datenbank- oder Vektorfehler, ungültige IDs, gesperrt, nicht Mitglied, Schalter aus:
   immer `{ hits: [] }`, byte-gleich. Das Protokoll enthält nur Fehlerart und Postgres-Code, nie Vektor oder Text (F8).
 - **Prüfung:** `tests/integration/semantic-search-db.integration.test.ts` (Marke `@t694`, Postgres mit pgvector, Chunks mit
@@ -671,8 +859,54 @@ nicht Teil dieses Tickets) und die Modell-ID, mit der er entstand: verglichen we
   gesperrten Knoten als dem Limit), Entzug S15 ohne Neustart bei vorhandenem Chunk (Bereichsrecht, Token widerrufen/abgelaufen/
   an anderen Workspace gebunden, Mitgliedschaft, Karte gelöscht/verschoben), `explain` (Filter unter der Sortierung, kein
   Näherungsindex), Fehlerinjektion.
-- **Offen für W12-7:** Zitat aus dem lebenden Text, F5 (zweite Prüfung vor dem Modell), RRF, Schwelle τ, `mode`. Ein
-  Chunk einer älteren Kartenversion wird hier nicht ausgeschlossen (Version/Hash-Abgleich ist Sache des Indexers, 2.3, R43).
+- **Offen für W12-7:** Zitat aus dem lebenden Text, F5 (zweite Prüfung vor dem Modell), RRF, Schwelle τ, `mode` (**erledigt mit
+  #695**, siehe unten). Ein Chunk einer älteren Kartenversion wird hier nicht ausgeschlossen (Version/Hash-Abgleich ist Sache
+  des Indexers, 2.3, R43); der Zitatpfad schließt ihn über den Hash aus.
+
+#### Stand W12-7 (Ticket #695): Hybrides Ranking und Zitatpfad
+
+Umgesetzt wie unter 3.4 „Stand W12-7“ beschrieben: RRF (`k = 60`, gleiche Gewichte als Voreinstellung), Mindestähnlichkeit τ als
+Konfigurationswert in der SQL-Anweisung (ohne τ bleibt die semantische Seite leer), Zitat aus dem lebenden Text mit Hash-Prüfung,
+zweite Rechteprüfung vor der Ausgabe (F5) und der Parameter `mode` (`keyword` | `semantic` | `hybrid`) in `bloommd_search` und in
+`agent search`. Entschieden: Die Einbettung der Frage wird als Funktion übergeben, kein eigener Provider (kommt mit W12-4/#692).
+**Offen:** Embedding-Dienst und Indexer, damit es Chunks gibt; τ (W12-9); die Verdrahtung von `createSemanticBackend` im Server.
+
+#### Stand W12-4 (Ticket #692): Embedding-Dienst im Container mit 2 GiB
+
+Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Geändert hat sich der **Dienst** dahinter.
+
+- **Ursache des OOM:** Das Infinity-Image (`michaelf34/infinity:0.0.80-cpu`) enthält `onnxruntime-openvino`; Infinity
+  wählt auf CPU dann den `OpenVINOExecutionProvider`. Der braucht beim Laden des int8-Modells mehr als 3 GiB
+  (`OOMKilled` bei `--memory=3g`). Mit dem `CPUExecutionProvider` lädt dasselbe Modell mit `memory.peak` 1476 MiB.
+- **Lösung:** ein schlanker Dienst ohne torch (`deploy/local/embedding/`: onnxruntime CPU, tokenizers, numpy; MIT,
+  Apache-2.0, BSD-3-Clause u. a., alle frei). Gleiches Modell (Xenova/bge-m3 int8, sha256 `0826f8c1…b77d`), gleicher Endpunkt
+  `POST /v1/embeddings`, Modell-ID `bge-m3-int8:1024`, Dimension 1024. Ein Text je Modelllauf (deterministisch).
+- **Messung** (Container, `--memory=2g --cpus=2`, Befehle und Werte: `deploy/local/embedding/README.md`, „Messung“):
+  Prozessspeicher (`anon`) im Leerlauf 860 MiB (arm64) bzw. 959 MiB (amd64). Nach Texten mit je 1024 Token höchstens
+  1031 MiB (arm64, 16 Texte) bzw. 1131 MiB (amd64, 4 Texte). Kein OOM bei 2 GiB (arm64 nativ und amd64), auch nicht bei
+  1,5 und 1,25 GiB (arm64); das gilt für Texte mit 1024 Token, für Texte an der Zeichengrenze bei 1,25 GiB nicht (#692 P.3). `memory.peak` beim Laden liegt bei rund 1,1–1,8 GiB und schwankt; das ist vor allem der
+  Page-Cache der Modelldatei, den der Kernel bei Bedarf freigibt. Bedarf im Betrieb ≈ `anon` + wenige 10 MiB; an der
+  Zeichengrenze (16 × 16 000 Zeichen) `anon` bis 1205 MiB (arm64), auf amd64 geschätzt rund 1,3 GiB. amd64
+  lief unter Emulation (Zeiten nicht aussagekräftig); nativ auf 2 CPUs: 16 Kurztexte in 5,0–5,3 s, ein Text mit
+  1024 Token in etwa 6,2 s.
+- **Betrieb:** Fehlerantworten schließen die Verbindung, das Log enthält nie Text, höchstens 4 Anfragen warten auf das
+  Modell (weitere: 503 mit `Retry-After`). Eine Anfrage muss in 30 s ganz ankommen, erst dann belegt sie einen Platz;
+  langsame Clients blockieren das Modell nicht. Höchstens 16 Texte je Anfrage und 16 000 Zeichen je Text (sonst 413).
+  Geprüft mit `deploy/local/embedding/http-probe.py`. onnxruntime 1.32 sendet unter Linux sonst Telemetrie an Microsoft; der Dienst
+  schaltet sie mit `ORT_DISABLE_TELEMETRY=1` ab (per `tcpdump` geprüft). Im Cluster zusätzlich kein Egress.
+- **App-Umgebung:** `BLOOMMD_EMBEDDING_BATCH_SIZE=4`, `BLOOMMD_EMBEDDING_TIMEOUT_MS=120000` (4 Texte mit 1024 Token
+  brauchen rund 25 s; bis zu 4 Anfragen warten nacheinander). Kein Code.
+- **Vektoren nicht mischen:** Dieser Dienst rechnet einen Text je Lauf mit `ORT_ENABLE_BASIC`; Infinity rechnet im
+  Batch mit Padding und anderer Optimierung. Die Vektoren weichen ab (Kosinus um 0,98), obwohl die Modell-ID
+  `bge-m3-int8:1024` gleich ist. Ein Index darf nur Vektoren aus einem der beiden Dienste enthalten (§1.4).
+- **Reihenfolge:** unabhängig von #711 mergebar (nur `deploy/local/embedding/` und dieser Abschnitt). Der Satz „kein
+  eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt (eigenes Ticket):** Das Compose-Profil
+  `embedding` aus #711 nutzt noch Infinity; es muss auf diesen Dienst zeigen oder entfallen, bevor ein Index gebaut wird.
+  Ausrollen im Cluster: BloomMD-CoS (Deployment-Wunsch in #692).
+- **Kubernetes: `enableServiceLinks: false`.** Heißt der Service `embedding`, setzt Kubernetes in jedem Pod des
+  Namespace `EMBEDDING_PORT=tcp://<IP>:<Port>`. `server.py` liest `EMBEDDING_PORT` als Zahl und startet dann nicht
+  (`ValueError`). Im Pod des Dienstes deshalb `enableServiceLinks: false` setzen (oder den Port ausdrücklich als
+  `EMBEDDING_PORT=7997` vorgeben).
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 
@@ -722,7 +956,7 @@ Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 
 | **E1** | Welches Embedding-Modell, und wo läuft es? | (a) lokal, BGE-M3, eigener Dienst im Cluster; (b) lokal, Qwen3-Embedding-0.6B; (c) API in der EU; (d) API außerhalb der EU | **(a)** im Pilot, Qwen3 als Herausforderer in W12-9; API höchstens später je Workspace zuschaltbar (Abschnitt 1.4) |
 | **E2** | Wo liegt der Index? | (a) pgvector im vorhandenen Postgres, exakte Suche; (b) eigene Vektordatenbank; (c) prozessinterner Index | **(a)**; (c) später für lokale Vaults (W12-11); (b) nein, weil Rechtekopie nötig (Abschnitt 2.6) |
 | **E3** | Wie werden Volltext und semantische Treffer zusammengeführt? | (a) RRF mit k = 60; (b) gewichtete Summe; (c) Reranker | **(a)**; Gewichte nach dem Messlauf; (c) später (Abschnitt 3.3) |
-| **E4** | Rechte für die Pilotsuche (Anschluss an #262): Trennung und Rückfall ohne Eintrag | (a) V1 Workspace-Trennung, Rückfall `kein`; (b) V2 Unterbereiche, Rückfall `kein`; (c) Rückfall `propose` wie heute (`agent-ledger.ts:186-193`) | **Entschieden: (b) V2 (E4 = V2, #705).** Rechte je Agent und Bereich; ohne eigenes Recht gilt `kein` überall, in Cloud und Vault (nicht nur in der semantischen Suche, die #694 abdeckt). V1 ist überholt ([#260](https://github.com/moellenbeck-digital/BloomMD/issues/260), [#648](https://github.com/moellenbeck-digital/BloomMD/issues/648)); umgesetzt in [#597](https://github.com/moellenbeck-digital/BloomMD/issues/597), [#598](https://github.com/moellenbeck-digital/BloomMD/issues/598), [#694](https://github.com/moellenbeck-digital/BloomMD/issues/694), [#705](https://github.com/moellenbeck-digital/BloomMD/issues/705), Abschnitt 4.4 in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md). (c) nie, weil `propose` Lesen einschließt und damit Leck wäre (#260, 2.2) |
+| **E4** | Rechte für die Pilotsuche (Anschluss an #262): Trennung und Rückfall ohne Eintrag | (a) V1 Workspace-Trennung, Rückfall `kein`; (b) V2 Unterbereiche, Rückfall `kein`; (c) Rückfall `propose` wie damals (Stand vor #705, `agent-ledger.ts:186-193`) | **Entschieden: (b) V2 (E4 = V2, #705).** Rechte je Agent und Bereich; ohne eigenes Recht gilt `kein` überall, in Cloud und Vault (nicht nur in der semantischen Suche, die #694 abdeckt). V1 ist überholt ([#260](https://github.com/moellenbeck-digital/BloomMD/issues/260), [#648](https://github.com/moellenbeck-digital/BloomMD/issues/648)); umgesetzt in [#597](https://github.com/moellenbeck-digital/BloomMD/issues/597), [#598](https://github.com/moellenbeck-digital/BloomMD/issues/598), [#694](https://github.com/moellenbeck-digital/BloomMD/issues/694), [#705](https://github.com/moellenbeck-digital/BloomMD/issues/705), Abschnitt 4.4 in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md). (c) nie, weil `propose` Lesen einschließt und damit Leck wäre (#260, 2.2) |
 | **E5** | Wo läuft der Pilot, und mit welchen Daten? | (a) Cloud-Workspace auf dem Testsystem mit **nur erfundenen** Testquellen; (b) zusätzlich Learnings-Vault (#116) | **(a)**. Echte Inhalte (b) erst nach bestandenem Pilot und eigener Entscheidung; der lokale Vault braucht W12-11 |
 | **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt |
 | **E7** | Betreiberauftrag: Erweiterung `vector` auf dem Testsystem und in CI bis Do 10.12.2026 | (a) Ja; (b) Nein | **(a)**; ohne sie ist der Pilot bis 22.12. nicht machbar |
@@ -741,8 +975,10 @@ time filters, citations, reference questions R1–R16, cases S1–S13, threshold
 "knowledge and action layer" document in the repo; the vision is the base. Full text ("part 2") has no own document;
 the existing keyword search is the baseline.
 
-- **Today.** Postgres holds documents, rights and tokens (`bloom_documents`, membership, token rights); search is
-  in-process keyword search without any rights filter, without a persistent index, and without embeddings.
+- **Today.** Postgres holds documents, rights and tokens (`bloom_documents`, membership, token rights). Since #668 the
+  keyword search (`searchWorkspace`, `KnowledgeService.search`) queries the read boundary (#597/#598, `ReadBoundary`)
+  on every request, before candidates are built. There is still no persistent index and no embeddings. The semantic
+  stage does not have the boundary yet (section 0.1, row "Rechte für Lesen und Suche").
 - **Model (recommendation).** A **local multilingual model, BGE-M3 (1024 dimensions)**, served by its own service in
   the cluster; no data leaves the cluster in the pilot. Qwen3-Embedding-0.6B is the challenger, decided on our own
   reference questions with an explicit rule. API models only later, per workspace, opt-in with a data processing
@@ -756,7 +992,8 @@ the existing keyword search is the baseline.
 - **Ranking.** Reciprocal rank fusion (k = 60) of keyword and semantic lists, both computed only over the permitted set;
   a calibrated minimum similarity so questions without a source return nothing; citations (path, section, version,
   verbatim excerpt) are cut from the live text with a hash check, stale chunks drop out.
-- **Rights.** Ten testable rules (F1–F10): permitted set first, one SQL statement, no shared approximate index, model
+- **Rights.** Rights variant decided: E4 = V2 (per agent and area, fallback `kein`, #705). Ten testable rules
+  (F1–F10): permitted set first, one SQL statement, no shared approximate index, model
   context only from live permitted text, no rights cache, fail closed, embeddings as sensitive as text. **Revocation is
   immediate**: any query starting after the commit returns nothing from the revoked scope, although the embeddings are
   still in the index; verified by a twin test (dataset with and without the private sources must give identical
@@ -772,6 +1009,6 @@ the existing keyword search is the baseline.
   to W12-14 (operations, local vaults, API option, reranker, approximate index) are not in the pilot. Fallback: drop the
   hybrid step. Blockers: the `vector` extension on the test system by Thursday 10.12., and the owner's decision by
   Wednesday 09.12.2026, 12:00.
-- **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback, pilot location and data,
-  capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay. Recommendations are in
-  section 7.
+- **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
+  location and data, capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay.
+  Recommendations are in section 7.

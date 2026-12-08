@@ -27,7 +27,7 @@ import {
   type KnowledgeNodeInput,
 } from "@bloommd/core/knowledge";
 import { addDays, LEARNING_STALE_AFTER_DAYS } from "@bloommd/core/knowledge-templates";
-import { IngestDuplicateError, IngestSourceDuplicateError, INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, normalizeKnowledgeTitle, parseIngestNodes, type CommitResult, type KnowledgeService } from "./knowledge-service";
+import { HYBRID_DEFAULT_LIMIT, IngestDuplicateError, parseSearchMode, IngestSourceDuplicateError, INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, normalizeKnowledgeTitle, parseIngestNodes, type CommitResult, type KnowledgeService } from "./knowledge-service";
 import { safeVaultPath } from "./knowledge-store";
 
 export const EXIT = { ok: 0, error: 1, usage: 2, duplicate: 3, limit: 4 } as const;
@@ -93,7 +93,7 @@ const TARGET_HELP = `  --vault <ordner>   Vault (z. B. /data/learnings) — oder
 
 const COMMANDS: Record<string, CommandSpec> = {
   search: {
-    usage: "agent search <text> [--rolle <r>] [--tag <t>] [--komponente <c>] [--status <s>] [--include-stale] [--limit <n>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
+    usage: "agent search <text> [--rolle <r>] [--tag <t>] [--komponente <c>] [--status <s>] [--include-stale] [--limit <n>] [--mode <keyword|semantic|hybrid>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
     help: `Sucht Learnings (Bereich Learnings) und gibt die Treffer als JSON aus.
   <text>             Suchtext; darf fehlen, wenn --rolle, --tag, --komponente oder --status gesetzt ist
   --rolle <r>        nur Learnings mit diesem Rollen-Tag (architect, coder, tester, chief …)
@@ -104,9 +104,14 @@ const COMMANDS: Record<string, CommandSpec> = {
                      Ohne --status bleibt die Suche wie sie ist (der Standard ist nicht „nur bestätigt“)
   --include-stale    auch abgelaufene (stale_after) und veraltete/ersetzte/verworfene Learnings
   --limit <n>        höchstens n Treffer (Standard ${DEFAULT_SEARCH_LIMIT}, höchstens ${MAX_SEARCH_LIMIT})
+  --mode <m>         keyword (Standard: die Suche wie bisher), semantic (nach Bedeutung) oder hybrid (beides, nach Rang
+                     zusammengeführt; höchstens ${HYBRID_DEFAULT_LIMIT} Treffer mit Zitat). Ohne semantische Suche (Vault, für den
+                     Workspace aus) liefert hybrid die Stichworttreffer, semantic keine, beide mit dem Hinweis „semantisch nicht verfügbar“
 ${TARGET_HELP}
-Ausgabe: {"treffer":[{"pfad","titel","status","rolle","tags","auszug","stale_after","abgelaufen"}],"anzahl","gesamt","limit"}`,
-    values: ["--rolle", "--limit", "--komponente", "--status", ...TARGET_FLAGS],
+Ausgabe: {"treffer":[{"pfad","titel","status","rolle","tags","auszug","stale_after","abgelaufen"}],"anzahl","gesamt","limit"}
+         Mit --mode semantic|hybrid zusätzlich "mode" und, wenn es keine semantische Suche gibt, "hinweis"; jeder Treffer hat "rang"
+         und "gefunden_durch" (lexikalisch, semantisch, beides)`,
+    values: ["--rolle", "--limit", "--komponente", "--status", "--mode", ...TARGET_FLAGS],
     many: ["--tag"],
     bools: ["--include-stale"],
     positional: { min: 0, max: 1 },
@@ -535,20 +540,25 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
   const limit = Number(one(parsed, "--limit") ?? DEFAULT_SEARCH_LIMIT);
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT) throw usageError(`--limit erwartet eine ganze Zahl von 1 bis ${MAX_SEARCH_LIMIT}.`);
   const now = deps.now?.();
-  const { hits } = await service.search(text, { area: LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), limit: 500, now });
+  // An invalid mode is refused by the service with the allowed values; the answer is the usage error, no hit.
+  const modeArg = one(parsed, "--mode");
+  const mode = parseSearchMode(modeArg);
+  const answer = await service.search(text, { area: LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), limit: mode === "keyword" ? 500 : limit, now, mode });
+  const { hits } = answer;
   // One entry per map: maps with a hit in title or frontmatter first, then the ones with more hits.
   const byMap = new Map<string, typeof hits>();
   for (const hit of hits) byMap.set(hit.path, [...(byMap.get(hit.path) ?? []), hit]);
-  const ranked = [...byMap.entries()].sort(([pathA, a], [pathB, b]) => Number(b.some((hit) => hit.kind !== "node")) - Number(a.some((hit) => hit.kind !== "node")) || b.length - a.length || pathA.localeCompare(pathB));
+  // `semantic` and `hybrid` come ranked already (RRF): the order of the answer is kept, not the heuristic of the keyword search.
+  const ranked = mode !== "keyword" && answer.hint === undefined ? [...byMap.entries()] : [...byMap.entries()].sort(([pathA, a], [pathB, b]) => Number(b.some((hit) => hit.kind !== "node")) - Number(a.some((hit) => hit.kind !== "node")) || b.length - a.length || pathA.localeCompare(pathB));
   const day = (now ?? new Date()).toISOString().slice(0, 10);
   const treffer = [];
   for (const [path, mapHits] of ranked.slice(0, limit)) {
     const frontmatter = readKnowledgeFrontmatter((await service.store.read(path)).markdown);
     const best = mapHits.find((hit) => hit.kind === "node") ?? mapHits[0]!;
     const view = frontmatterView(path, frontmatter, day);
-    treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}) });
+    treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}), ...(mode !== "keyword" && best.rank !== undefined ? { rang: best.rank, gefunden_durch: best.foundBy } : {}) });
   }
-  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit };
+  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode, ...(answer.hint ? { hinweis: answer.hint } : {}) } : {}) };
 }
 
 async function read(service: KnowledgeService, parsed: Parsed, deps: LearningDeps) {

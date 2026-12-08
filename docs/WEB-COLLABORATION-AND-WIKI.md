@@ -62,6 +62,8 @@ To create or refresh the `contentHash` values themselves, use `bloommd-wiki sour
 
 Without this register the UI explicitly reports that provenance is not verified. It must not claim that a page is fresh merely because the current source index is unavailable.
 
+When the Wiki counts as correct is fixed by the acceptance criteria K1–K10 (approved 08.12.2026, #698). `bun run wiki:abnahme` measures them against a reference bundle in a temp directory and exits 0 passed, 1 hard limit violated, 2 measurement invalid, 3 minimum or maximum missed. Criteria, run and limits: [`LLM-WIKI-ABNAHME.md`](LLM-WIKI-ABNAHME.md); first run: [`nachweise/t698.md`](nachweise/t698.md).
+
 ### Reviewing proposals in the app
 
 The public `/api/wiki` stays read-only and never carries proposals. A signed-in person can review agent proposals on `/wiki` of `apps/app` (view "Vorschläge" / "Proposals") when the folder is configured:

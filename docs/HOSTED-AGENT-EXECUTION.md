@@ -51,7 +51,7 @@ Local MCP tools (`packages/core/src/wiki-agent.ts`) define `knowledge_wiki_propo
 - The proposal data model and its hash fields; the apply sequence in `applyWikiProposal` (validate hashes, write atomically per page, regenerate `index.md`, append to `log.md`).
 - The review UI and API contract of `/wiki` (before/after, cited sources with hash status, "no source" warning, reviewer name taken from the session, never from the request).
 - The workspace-agent contract: a paired agent identity per workspace, hashed revocable tokens (`bloom_agent_…`), one claimed task at a time with only the bounded context, results returned as proposals, per-agent rate limits.
-- Agent-token rights (`read`/`propose`/`write` per area, longest matching area wins, default `propose`) enforced server side from the database on every call (`lib/agent-gate.ts`).
+- Agent-token rights (states `kein`/`read`/`propose`/`write` per area, longest matching area wins; no entry means `kein`, no access, since E4 = V2, #705) enforced server side from the database on every call (`lib/agent-gate.ts`).
 - The single-writer rule: the sync server is the only writer of cloud documents; apply goes through `writeThroughSyncServer` or `applyNodeContentThroughSyncServer`.
 - The change log with pre-image and undo for agent-token changes (`bloom_agent_token_changes`, `undoAgentChange`).
 - `assertPublicHttpUrl` (`lib/link-preview.ts`) as the starting point for a server-side fetcher that refuses private addresses.
@@ -280,7 +280,7 @@ Each safeguard names the measure, where it is enforced, and how to check it. "To
 
 ### 6.1 Roles and rights
 
-Workspace roles are `owner`, `editor` and `viewer` (`bloom_workspace_members`). Agent-token rights are `read`, `propose`, `write` per area; without a row an agent only proposes.
+Workspace roles are `owner`, `editor` and `viewer` (`bloom_workspace_members`). Agent-token rights are `kein`, `read`, `propose`, `write` per area; without a row an agent has `kein`, no access (E4 = V2, #705). An explicitly set default right counts as a row.
 
 | Action | Owner | Editor | Viewer | Agent / runner |
 |---|---|---|---|---|
@@ -299,7 +299,7 @@ The viewer row follows the existing rule that viewers are read-only. The owner-o
 
 ### 6.2 Rules
 
-1. **Rights cap.** A hosted agent's rights are capped at `propose` in every area. The platform mints the hosted identity with that cap; no API changes it to `write` (G8). With no right set for an area, the agent only proposes; with `read`, it gets context but may not even propose there.
+1. **Rights cap.** A hosted agent's rights are capped at `propose` in every area. The platform mints the hosted identity with that cap; no API changes it to `write` (G8). The cap is an upper limit, not a default: with no right set for an area (and no explicitly set default right), the agent has `kein` there and gets nothing (E4 = V2, #705); with `read`, it gets context but may not even propose there; `propose` applies only where it is set explicitly.
 2. **Area scope.** A job runs in the area of its document and uses the longest-matching-area rule of `accessFor`. A job whose target is in a `read` area is refused at assignment.
 3. **Approval is a human act in the workspace.** Whoever approves must be a member with owner or editor role at the moment of approval, resolved from the database. The reviewer name comes from the session. Where the two existing surfaces differ today (workspace-agent proposals: editor or owner; token proposals: owner only), hosted proposals use the stricter owner-only rule for areas an owner marks sensitive and editor-or-owner otherwise. Whether to require a second person (four-eyes) is an open question.
 4. **Wiki proposals are workspace-scoped.** The current Wiki proposal routes authorize by session alone and operate on one deployment-wide folder (G1). Hosted Wiki proposals must live in a per-workspace store and be authorized by membership and role. Existing self-hosted behaviour can stay unchanged behind its own configuration.

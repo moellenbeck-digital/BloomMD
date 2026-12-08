@@ -1,7 +1,7 @@
 # Rechte und Delegation: Scope und Vorschlag (Ticket #262)
 
 **Status: Scope-Dokument und Vorschlag. Keine Funktionszusage, kein Termin, kein Produktivcode.**
-Die Entscheidung in Abschnitt 3 ist ein Vorschlag und wartet auf die Owner-Entscheidung. Die Abnahmefälle in
+Abschnitt 3 war ein Vorschlag zur Owner-Entscheidung; entschieden ist E4 = V2 (siehe unten). Die Abnahmefälle in
 Abschnitt 5 sind zur Übernahme in [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347) vorgesehen.
 **Ist-Stand Vault (Ticket #597, 05.12.2026):** Im lokalen Vault gelten Rechte je Agent, mit Zustand `kein`, Rückfall und
 Zugriffsprotokoll; Abschnitt 4.2 beschreibt ihn, [LEARNINGS-ABLAGE.md](LEARNINGS-ABLAGE.md) die Einrichtung. Die
@@ -105,7 +105,10 @@ Regeln zur Matrix:
 
 ## 3. Entscheidung (Vorschlag)
 
-> **Vorschlag zur Owner-Entscheidung. Nicht beschlossen.**
+> **Entschieden: E4 = V2 ([#705](https://github.com/moellenbeck-digital/BloomMD/issues/705), 07.12.2026): Rechte je Agent
+> und Bereich, Rückfall `kein`** (Abschnitt 4.4). Der Vorschlag unten ist Vorgeschichte und überholt.
+
+> **Vorschlag zur Owner-Entscheidung (Stand 28.11.2026). Nicht beschlossen, überholt durch E4 = V2.**
 
 ### 3.1 Vorschlag
 
@@ -147,7 +150,7 @@ Zusage durch dieselbe Grenze laufen.
 | --- | --- | --- | --- |
 | Nutzer ↔ App-API | App-API (`apps/app`): Identität, Workspace-Mitgliedschaft, Token-Bindung | Direktabruf, Liste, Schreibwege | Inhalt, der schon beim Empfänger liegt |
 | Nutzer/Agent ↔ Sync-Server | Sync-Server (`packages/sync`): Ticket, Mitgliedschaft und Token-Prüfung je Nachricht | Live-Bearbeitung, Widerruf offener Verbindungen (Schließen mit Code 4003) | Leserecht je Bereich (Ticket gibt es für jedes lesbare Dokument, `sync-ticket/route.ts:34-36`) |
-| Agent ↔ Dokument | Agent-Gate und Ledger (`agent-gate.ts`, `agent-ledger.ts`): `read`/`propose`/`write` je Bereich, Vorschläge, Änderungsprotokoll | Schreiben und Weitergabelinks | Lesen nach Bereich |
+| Agent ↔ Dokument | Agent-Gate und Ledger (`agent-gate.ts`, `agent-ledger.ts`): `read`/`propose`/`write` je Bereich, Vorschläge, Änderungsprotokoll | Schreiben und Weitergabelinks | Lesen nach Bereich (Stand 28.11.2026, vor #597/#598; seither gilt die Lesegrenze je Bereich, Abschnitte 4.2 und 4.3) |
 | Frage ↔ Treffer | Suche und Index (`packages/core/src/workspace-search.ts`, `packages/wiki-cli/src/knowledge-service.ts`) | Seit #668 die vorhandene Lesegrenze: `searchWorkspace` filtert zuerst über `ReadBoundary` (Pflichtparameter), `KnowledgeService.search` filtert `store.list()` vor Lesen, Gültigkeitsfilter und `limit` (`packages/core/src/read-boundary.ts`) | Treffer, Titel, Auszug |
 | Agent ↔ Modell/Werkzeug | Agent-Laufzeit (`packages/agent-runtime`, Plugin, externe Agenten) | Kontext je Aufgabe (ein Dokument, `ARCHITECTURE.md`, Abschnitt „Workspace Agents“) | Erinnerungen, Modell-Caches, Kopien beim Anbieter |
 | Prozess ↔ Datei | Lokales Dateisystem mit OS- und Container-Rechten | Lokale Vaults: Rechte je Agent in `.bloommd/agents.json` (Schlüssel-Hash) und die Altrechte in `agent.json` setzt nur der CLI-/Plugin-Prozess durch (Ist-Stand Vault: Abschnitt 4.2) | Ein Prozess mit Dateizugriff liest am Rechtecheck vorbei; hier schützen nur Betriebssystem und Container |
@@ -172,7 +175,7 @@ Pfade sind relativ zum Repository, Stand `d5bfd8a`.
 | **Zitat** | **Belegt für die Stichwortsuche (#667).** Jeder Knotentreffer von `KnowledgeService.search` (`bloommd_search`, MCP und Agenten-CLI) und jeder Treffer von `searchWorkspace` (`bloommd-wiki workspace search`, Werkzeug `workspace_search`) trägt `citation`: Quelle (Pfad), Abschnitt (Überschrift und Knoten-ID), Version der Karte (dieselbe wie `bloommd_get_map`) und wörtlicher Auszug, bei der Dateisuche zusätzlich die Zeile. Der Typ und sein Bau liegen in `packages/core/src/citation.ts`; ein Zitat entsteht nur aus einem Dokument, für das `ReadBoundary.canRead(path)` gilt, und diese Prüfung läuft beim Bauen noch einmal (zweite Absicherung, die Suche hat sie schon vor dem Öffnen gestellt). Es gibt keine eigene Regelliste. Ohne Recht fehlt das Zitat ohne jeden Hinweis, weil schon der Treffer fehlt. Der Empfänger ist im Pilot der Anfragende; ein anderer Empfänger und die Antwortbildung sind nicht umgesetzt. Seit #666 trägt das Zitat einer Z2-Karte (abgelaufen oder `veraltet`/`ersetzt`/`verworfen`) das Feld `stale` (Status, Ablaufdatum, `replaced_by`) | Zitat nennt nur Quellen, die der **Empfänger** lesen darf; sonst fehlt das Zitat, ohne Hinweis auf die Quelle |
 | **Historie** | **Belegt für Agent-Tokens (#598), für Menschen unverändert.** Agent-Tokens sind ausgeschlossen (`mindmaps/[filename]/history/route.ts`, 403 `AGENT_TOKEN_FORBIDDEN` für jeden Namen, auch einen erfundenen); die Grenze liefert zusätzlich für eine Karte mit `kein` eine leere Historie. Menschen sehen den Verlauf jedes Dokuments im Workspace, `viewer` stellt nicht wieder her; Bereichsrechte für Menschen gibt es nicht | Verlauf folgt dem Leserecht des **aktuellen** Dokuments; ein Umzug in einen geschützten Bereich schützt auch alte Versionen |
 | **Export** | **Teils.** `GET /api/account/export` nur mit Sitzung, nicht mit Token (`apps/app/src/app/api/account/export/route.ts:5-18`); `exportAccountData` liefert alle Dokumente aller Workspaces des Kontos (`db.ts`), nach Mitgliedschaft, nicht nach Bereich. Weitergabelinks verlangen für Agenten Schreibrecht im Bereich und Freigabe des Tokens (`share-links/route.ts`); für eine Karte mit `kein` antworten sie „nicht vorhanden“ (#598) | Export und Weitergabelink nur für lesbare Dokumente; Agenten und Dienstidentitäten exportieren nichts |
-| **Sync** | **Teils.** Ticket für Agenten ist auf Lesen begrenzt, wo kein Schreibrecht besteht (`apps/app/src/app/api/sync-ticket/route.ts:34-36`); der Sync-Server prüft Token (nicht widerrufen, nicht abgelaufen, an Workspace gebunden) und Bereichsrecht bei Verbindung (`packages/sync/src/persistence.ts:175-210`) sowie Mitgliedschaft bei jeder Nachricht, Schließen mit 4003 (`packages/sync/src/server.ts:189-205,256`). Ein Ticket für **Lesen** gibt es für jedes Dokument des Workspace, außer für eine Karte mit `kein` (#598): Ticket-Route und Sync-Server antworten wie bei einer fehlenden Karte, auch für ein Token, das nur lesen darf (`sync-ticket/route.ts`, `packages/sync/src/persistence.ts`). Die übrigen Lücken (5.11) bleiben offen | Ticket und jede Nachricht prüfen das Leserecht neu; Widerruf schließt die Verbindung. Offener Punkt: Wie lange Räume Inhalt im Speicher halten (`packages/sync/src/rooms.ts:29`, ruhende Räume behalten ihren Yjs-Verlauf für Wiederverbindung) |
+| **Sync** | **Teils.** Ticket für Agenten ist auf Lesen begrenzt, wo kein Schreibrecht besteht (`apps/app/src/app/api/sync-ticket/route.ts:34-36`); der Sync-Server prüft Token (nicht widerrufen, nicht abgelaufen, an Workspace gebunden) und Bereichsrecht bei Verbindung (`packages/sync/src/persistence.ts:175-210`) sowie Mitgliedschaft bei jeder Nachricht, Schließen mit 4003 (`packages/sync/src/server.ts:189-205,256`). Ein Ticket für **Lesen** gibt es für jedes Dokument des Workspace, außer für eine Karte mit `kein` (#598): Ticket-Route und Sync-Server antworten wie bei einer fehlenden Karte, auch für ein Token, das nur lesen darf (`sync-ticket/route.ts`, `packages/sync/src/persistence.ts`). Das Absenken auf `kein` bei offener Verbindung schließt sie bei der **nächsten Nachricht des Clients** (4003, `@t745` 5.11); bis dahin erhält ein stiller Client weiter Änderungen anderer Schreiber (der Raum sendet sie ohne neue Prüfung, der Browser-Client sendet alle 20 s einen Resync). Das ist die offene Widerrufsfrist (6.1) | Ticket und jede Nachricht prüfen das Leserecht neu; Widerruf schließt die Verbindung. Offener Punkt: Wie lange Räume Inhalt im Speicher halten (`packages/sync/src/rooms.ts:29`, ruhende Räume behalten ihren Yjs-Verlauf für Wiederverbindung) |
 | **Agentenkontext** | **Teils.** Ein beauftragter Workspace-Agent erhält genau einen begrenzten Kontext: ein Dokument, Version, Workspace-Name, Aufgaben-ID (`docs/ARCHITECTURE.md`, Abschnitt „Workspace Agents“, ab Zeile 129). Ob der **Empfänger** der Antwort das Dokument lesen darf, wird nicht geprüft | Kontext = Schnittmenge aus Beauftragendem, Agent, Aufgabe **und** Antwortempfänger; Antwort an einen Unberechtigten enthält nichts aus geschütztem Kontext |
 | **Caches / Erinnerungen** | **In BloomMD kein Such-, Zitat- oder Antwort-Cache (#682, Inventur und Regressionstest `@t682`); außerhalb BloomMD fehlt die Kontrolle.** Agentensitzungen, Modellkontexte und Erinnerungen liegen in der Agentenlaufzeit; BloomMD kennt sie nicht. Regeln und Restrisiko-Aussage: [SUCHE-UND-RAG-PILOT.md, 2.4](SUCHE-UND-RAG-PILOT.md#24-cache--und-erinnerungsregeln-682) | Kontrollierter Ablauf: keine dauerhaften Erinnerungen aus geschütztem Inhalt, Kontext endet mit der Aufgabe, Widerruf leert Caches; für andere Agenten dokumentierte Restrisiko-Zusage (Abschnitt 1.2) |
 | **Schreiben** (Speichern, Anlegen, Umbenennen, Löschen) | **Belegt für Agent-Tokens.** Bei `kein` (#598) gibt es die Karte für den Agenten nicht: Anlegen und Umbenennen in einen Bereich mit `kein` antworten 403 `AGENT_NO_ACCESS` ohne Bereichsnamen, bestehende Karten dort 404 wie „nicht vorhanden“; ein Namenskonflikt verrät nichts. `agentGate` vor `PUT`/`PATCH`/`DELETE` (`mindmaps/[filename]/route.ts:89,182-183,244`) und `POST` (`mindmaps/route.ts:92`); beim Umbenennen werden alter und neuer Name geprüft (`:183`). Ohne Cloud-Datenbank sind Agent-Tokens für Änderungen gesperrt (`mindmap-storage.ts:175`) | Unverändert, plus Prüfung gegen die gemeinsame Grenze; Verschieben und Kopieren prüfen Quelle und Ziel |
@@ -218,7 +221,7 @@ und Container, Abschnitt 3.4). Einrichtung, Rückfall und Migration: [LEARNINGS-
 
 Abnahmefälle aus Abschnitt 5, soweit der Vault sie berührt: 5.10 (Agent B liest, schlägt vor oder schreibt in einem
 Bereich mit `kein`: abgelehnt, kein Vorschlag, kein Titel im Protokoll), 5.18 und 5.19 (`propose` und `write`),
-5.21 (Audit erlaubt und abgelehnt, ohne Inhalt). E2E: `apps/app/e2e/vault-rechte-je-agent-t597.spec.ts` (`@t597`).
+5.21 (Audit erlaubt und abgelehnt, ohne Inhalt). E2E: `apps/app/e2e/vault-rechte-je-agent-t597.spec.ts` (`@t597`). Seit #745 zusätzlich 5.5 und 5.7 (Person verschiebt oder benennt um), 5.14 und 5.20 (Widerruf, neuer Schlüssel): E2E `apps/app/e2e/agent-token-lesegrenze-rest-t745.spec.ts` (`@t745`); alle Fälle mit Verweis stehen in Abschnitt 5, D.
 
 Stand #705: Ein ausdrücklich gesetztes Grundrecht (`agent setup --access …`) zählt als eigener Eintrag und bleibt gültig;
 Abschnitt 4.4 beschreibt den Rückfall ohne Eintrag.
@@ -247,10 +250,12 @@ war er noch `propose`.
 | **Menschen** | Sitzungen und Tokens ohne Agentenname sehen alles wie bisher; Bereichsrechte für Menschen gibt es weiter nicht. | – |
 
 Abnahmefälle aus Abschnitt 5, auf Agent-Tokens übertragen: 5.3, 5.4, 5.8, 5.9, 5.10, 5.15 (negativ) und 5.18, 5.19 (positiv).
-Test mit echter Datenbank: `tests/integration/agent-token-read-limit-db.integration.test.ts` (`@t598`).
+Test mit echter Datenbank: `tests/integration/agent-token-read-limit-db.integration.test.ts` (`@t598`). Die übrigen Fälle (#745):
+`tests/integration/agent-token-lesegrenze-rest-t745-db.integration.test.ts` und E2E `apps/app/e2e/agent-token-lesegrenze-rest-t745.spec.ts` (`@t745`).
 
 **Nicht Teil von #598:** Suche (seit #668 hinter derselben Grenze, siehe Abschnitt 4, Zeile „Suche“), Antwortempfänger (5.2), Sync-Räume (5.11, außer der Ablehnung von `kein`), Widerruf und Caches
-(5.14), Verschieben und Kopieren (5.5, 5.6), Bereichsrechte für Menschen und Audit für Lesezugriffe.
+(5.14), Verschieben und Kopieren (5.5, 5.6), Bereichsrechte für Menschen und Audit für Lesezugriffe. Die übrigen Fälle 5.1, 5.2, 5.5, 5.6, 5.7, 5.11 bis 5.14, 5.16, 5.17, 5.20 und 5.21
+deckt #745 ab: je Fall ein Test oder eine Begründung für das Verwerfen, siehe die Abdeckung in [Abschnitt 5, D](#d-abdeckung-aller-fälle-745).
 
 ### 4.4 Rückfall `kein` überall (Entscheidung E4 = V2, Ticket #705)
 
@@ -286,8 +291,8 @@ E2E `@t705`.
 
 Zur Übernahme in [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). Aufbau: zwei Workspaces
 (privat A, privat B), optional ein gemeinsamer Bereich. „Erwartet“ gilt für den Soll-Zustand aus Abschnitt 4.
-Fälle ohne Unterbereichsrecht (nur Workspace-Trennung) sind mit **[W]** markiert, sie gelten auch bei der
-vorgeschlagenen Trennung zuerst.
+Fälle ohne Unterbereichsrecht (nur Workspace-Trennung) sind mit **[W]** markiert. Sie gelten auch, wo Teams in
+getrennten Workspaces arbeiten; seit E4 = V2 (#705) gelten zusätzlich die Fälle mit Unterbereichsrecht.
 
 ### A. Negative Fälle (Zugriff muss scheitern)
 
@@ -325,6 +330,38 @@ vorgeschlagenen Trennung zuerst.
 | --- | --- | --- | --- |
 | 5.21 | Alle | Jeder Fall 5.1 bis 5.20, erlaubt **und** abgelehnt | Ein Audit-Eintrag nennt **Akteur** (Mensch, Agent oder Dienst, mit Identität), **Bereich**, **Aktion** und **Entscheidung**; er enthält keinen Inhalt, keinen Titel und keinen Dateinamen. Der Eintrag ist für Team B nicht sichtbar, wenn er Team A betrifft |
 
+### D. Abdeckung aller Fälle (#745)
+
+Stand #745. Jeder Fall aus A bis C ist auf **Agent-Tokens** übertragen (Abschnitt 4.3), wie bei #598. „Test“ nennt Datei und Testname; „verworfen“
+nennt den Grund. Neue Tests tragen `@t745`; Fälle der Cloud brauchen eine echte Datenbank und laufen in der CI (Schritt „DB tests ran without
+skips“), Fälle des Vaults laufen ohne Server mit `--grep @t745`. Jeder negative Fall prüft, dass die Antwort für eine Karte in einem Bereich mit `kein`
+gleich der für einen erfundenen Namen ist und weder Titel noch Bereichsnamen nennt. Kürzel: `RL` = `tests/integration/agent-token-read-limit-db.integration.test.ts`,
+`T745` = `tests/integration/agent-token-lesegrenze-rest-t745-db.integration.test.ts`, `E745` = `apps/app/e2e/agent-token-lesegrenze-rest-t745.spec.ts`.
+
+| Nr. | Ergebnis | Test oder Begründung |
+| --- | --- | --- |
+| 5.1 | Test | `T745`: „5.1: a search by title, by content word and by area name finds nothing in a kein area and answers like a search for a word that exists nowhere“. Dazu #668: `tests/integration/search-read-boundary-db.integration.test.ts` („K1“, „K2“, „K4“), E2E `suche-lesegrenze-t668.spec.ts` (Vault). Menschen als Akteur gibt es hier nicht (keine Bereichsrechte, 6.1 Punkt 4); ihre Workspace-Trennung ist die Mitgliedschaft. |
+| 5.2 | Verworfen: Funktion fehlt | Ob der Empfänger der Antwort das Dokument lesen darf, prüft BloomMD nicht (Abschnitt 4, „Agentenkontext“; Delegation und Antwortbildung sind nicht umgesetzt). Nebenbefund, Folgeticket „Delegation mit Ablauf und Schnittmenge“ (6.2). |
+| 5.3 | Test (#598) | `RL`: „5.3 + 5.8 + 5.10: every way to reach a map in a kein area answers exactly like a name that never existed“ und „5.3: the map and the invented name give the same answer with kein as the default right, too“; Vault: `agent-token-lesegrenze-t598.spec.ts` („@t598 K7“). |
+| 5.4 | Test (#598) | `RL`: „5.4: the list of the token has no map and no area name from a kein area; the owner sees everything“. |
+| 5.5 | Test | Cloud, `T745`: „5.5: a map moved into a kein area is gone for the agent under the old and the new name, and a later undo of its change restores nothing“. Das Verschieben **durch den Agenten** in einen Bereich mit `kein` (403, ohne Bereichsname) und die Prüfung von altem und neuem Bereich belegen `RL` („a new or renamed map in a kein area is refused without naming the area; a taken name is not revealed“) und `tests/integration/agent-token-gate-routes-db.integration.test.ts` („a rename needs the right to write in the old and in the new area“). Vault, `E745`: „@t745 V1 5.5 + 5.7 Vault“. Die Historie ist für Agent-Tokens ohnehin gesperrt (403 für jeden Namen, `RL` 5.8). Eigenschaft: Der Eintrag im Änderungsprotokoll des Agenten bleibt unter dem alten Namen stehen (ein Bereich, den er sehen darf); er nennt weder neuen Bereich noch neuen Titel, ein Undo schreibt nichts und antwortet 409 `CHANGE_EDITED_LATER` statt 404. |
+| 5.6 | Verworfen: Funktion fehlt | Es gibt keinen Kopierweg: keine Route zum Kopieren oder Duplizieren in `apps/app/src/app/api`, kein MCP-Werkzeug oder CLI-Befehl im Vault (`GuardedVaultStore` kennt Lesen, Schreiben, Anlegen, Löschen). Ein Agent mit Leserecht in A und Schreibrecht in B kann Inhalt lesen und neu anlegen; das ist die Wirkung der vergebenen Rechte, kein Kopieren des Schutzes, und gehört zur Schnittmenge der Delegation (6.2). Nebenbefund. |
+| 5.7 | Test | Cloud, `T745`: „5.7: the protection follows the area in the current name of the map: …“; Vault, `E745`: „@t745 V1 5.5 + 5.7 Vault“. **Der Schutz folgt dem Bereich im aktuellen Namen**, nicht einer eigenen Schutzklasse des Dokuments: Eine Umbenennung innerhalb eines Bereichs mit `kein` bleibt verborgen und der neue Titel erscheint nirgends; ein Umzug **aus** dem Bereich heraus macht die Karte lesbar. Verschieben können nur Menschen oder Agenten mit Schreibrecht in beiden Bereichen; ein Agent sieht die Karte im Bereich mit `kein` nicht und kann sie darum nicht herausholen. |
+| 5.8 | Test (#598) | `RL`: „5.3 + 5.8 + 5.10 …“ (`GET` und `POST` der Historie, für jeden Namen 403). |
+| 5.9 | Test (#598) | `RL`: „5.3 + 5.8 + 5.10 …“ (Weitergabelink für eine Karte mit `kein`: „nicht vorhanden“) und „5.15 …“; der Konto-Export braucht eine Sitzung, kein Token. |
+| 5.10 | Test (#598) | `RL`: „5.3 + 5.8 + 5.10 …“ (Lesen, Schreiben, Vorschlagen; kein Vorschlag, keine Änderung gespeichert); Vault: `vault-rechte-je-agent-t597.spec.ts` („@t597 K1“). |
+| 5.11 | Test, Frist offen | `T745`: „5.11: the right is lowered to kein while a connection is open: the next edit is not applied, the connection is closed, a new ticket answers like for a map that does not exist“ (Bereich und Standardrecht). Dazu `RL`: „the sync server refuses a live session in a kein area, also for a token that may only read“ und `tests/integration/agent-token-sync-db.integration.test.ts` („lowering the right takes effect on the next edit …“, „the longest area decides on every edit …“). Belegt ist das Schließen bei der **nächsten Nachricht des Clients**; „sofort“ ist es nicht (Abschnitt 4, Zeile „Sync“, und 6.1 Punkt 1 und 6). Im Vault gibt es keine Live-Verbindung. |
+| 5.12 | Verworfen: Funktion fehlt | Eine Dienstidentität gibt es nicht; jede Identität ist ein Agent-Token mit eigenem Recht. Nächster Beleg: ohne Eintrag gilt `kein` (#705, `tests/integration/agent-token-rights-db.integration.test.ts`, „E4 = V2 (#705): without a row the token has no access …“). Zuweisung eines Aufgabenumfangs: offener Punkt 6.1 Punkt 5. |
+| 5.13 | Test | Cloud, `T745`: „5.13 + 5.14: an expired and a revoked token get the same 401 for a map in a kein area as for an invented name, on every way and for the list“. Dazu `tests/integration/agent-permissions-abuse-t210-db.integration.test.ts` („K9 …“, 401 auf jeder Route) und `agent-token-sync-db` („an expired token ends the open connection“). Im Vault gibt es keinen Ablauf eines Schlüssels (Ablauf = Ersatz des Schlüssels, siehe 5.20). |
+| 5.14 | Teils Test, teils verworfen | Test: neue Anfrage scheitert nach Widerruf (`T745` 5.13 + 5.14; `tests/integration/agent-token-rights-db.integration.test.ts`, „a revoked token is refused with 401 on the very next request, including a sync ticket“), offene Verbindung endet und ein davor ausgestelltes Ticket öffnet nichts mehr (`agent-token-sync-db`: „revoking the token ends the open connection …“, „a ticket issued before the revocation or the downgrade no longer opens or writes“); Vault: `E745` „@t745 V2“ (nächster Aufruf). Es gibt in BloomMD keinen Such-, Zitat- oder Antwort-Cache (#682, `tests/integration/search-cache-rules-db.integration.test.ts`, `@t682`). Verworfen: **Widerrufsfrist** (offen, 6.1 Punkt 1), Abbruch laufender Aufgaben und Leeren von Sync-Räumen im Speicher (6.1 Punkt 6) und Caches der Agentenlaufzeit (6.1 Punkt 7, nicht von BloomMD kontrolliert). |
+| 5.15 | Test (#598) | `RL`: „5.15: share links need the right to write and the release of the token, and never exist for a kein area“. |
+| 5.16 | Verworfen: nicht Agent-Token | Betrifft Menschen. Bereichsrechte für Menschen gibt es nicht (6.1 Punkt 4). Kontrolle, dass Menschen unverändert lesen: `RL` 5.4 (Besitzer sieht alle Karten). |
+| 5.17 | Verworfen: nicht Agent-Token | Wie 5.16; die Rollen `viewer`/`editor`/`owner` je Workspace sind bestehende Funktion und nicht Gegenstand dieses Tickets. Für Agenten gilt `read`/`propose`/`write` je Bereich (5.18, 5.19). |
+| 5.18 | Test (#598) | `RL`: „5.18 + 5.19 + read: the same token reads with read (write refused 403), proposes with propose (202), writes with write (changeId)“; Vault: `vault-rechte-je-agent-t597.spec.ts` („@t597 K3“). |
+| 5.19 | Test (#598) | Wie 5.18; Vault: `vault-rechte-je-agent-t597.spec.ts` („@t597 K2“). |
+| 5.20 | Test | Cloud, `T745`: „5.20: a delegation with a term reads until it ends; after the revocation a new token with a new scope reads only that scope, the old one stays refused“ (Ablauf als Token-Ablauf, Widerruf, neues Token mit neuem Umfang); Vault, `E745`: „@t745 V2 5.14 + 5.20 Vault“ (neuer Schlüssel, der alte wirkt wie ein unbekannter). Eine eigene Delegation mit Aufgabenumfang (Dokument, Zeitraum) gibt es nicht: verworfen, Folgeticket „Delegation mit Ablauf und Schnittmenge“ (6.2). |
+| 5.21 | Vault Test, Cloud verworfen | Vault: `vault-rechte-je-agent-t597.spec.ts` („@t597 K7 agent log: erlaubt und abgelehnt mit Agent, Bereich, Aktion; ohne Karteninhalt“) und `suche-lesegrenze-t668.spec.ts` („@t668 K7“). Cloud: verworfen, Funktion fehlt: Lesen und abgelehnte Zugriffe werden nicht aufgezeichnet (Abschnitt 4, Zeile „Audit“); Folgeticket „Audit ohne Inhalt“ (6.2). |
+
 ## 6. Offene Punkte und vorgeschlagene Folgetickets
 
 ### 6.1 Offene Punkte
@@ -332,7 +369,8 @@ vorgeschlagenen Trennung zuerst.
 1. **Widerrufsfrist:** Die Zeit zwischen Widerruf und wirksamem Entzug (laufende Aufgaben, Streams, Caches, Sync-Räume)
    wird **vor der Umsetzung** festgelegt. Eine Zahl wird hier nicht genannt; sie folgt aus der Messung der Wege
    aus Abschnitt 4 und der Owner-Entscheidung.
-2. **Owner-Entscheidung zu Abschnitt 3:** Workspace-/Vault-Trennung zuerst, oder Unterbereichsrechte jetzt?
+2. **Owner-Entscheidung zu Abschnitt 3:** **Entschieden (E4 = V2, #705): Unterbereichsrechte je Agent und Bereich.**
+   Vorgeschichte: Der Vorschlag lautete Workspace-/Vault-Trennung zuerst (Abschnitt 3.1).
 3. **Rückfall ohne Eintrag:** **Entschieden (E4 = V2, #705): `kein`**, in Cloud und Vault. Bestehende Zeilen mit `propose`
    bleiben, Altbestand ohne Zeile: Hinweis statt Datenmigration (Abschnitt 4.4). Vorgeschichte: Im Vault als Vorschlag
    umgesetzt (#597), für Cloud-Tokens blieb er `propose` (#598).
@@ -358,7 +396,7 @@ vorgeschlagenen Trennung zuerst.
 
 | Vorschlag | Inhalt |
 | --- | --- |
-| Rechtekern: Zustand `kein`, Rückfall und Schnittmenge | Typ, `accessFor`, Migration bestehender Tokens (nur wenn Abschnitt 3 Unterbereiche wählt) |
+| Rechtekern: Zustand `kein`, Rückfall und Schnittmenge | Typ, `accessFor`, Migration bestehender Tokens. Mit E4 = V2 gewählt; umgesetzt in #597 (Vault), #598 (Cloud) und #705 (Rückfall `kein`, Abschnitt 4.4) |
 | Eine Lesegrenze in der App-API | Direktabruf, Liste, Historie, Export hinter einer gemeinsamen Prüfung |
 | Rechtegefilterte Suche | Filter vor Index und Ranking, Auszug, Zitat (Abstimmung mit #260) |
 | Sync und Caches beim Widerruf | Verbindungen schließen, Räume verwerfen, Suchindex und Agentenkontext leeren |
@@ -384,7 +422,9 @@ vorgeschlagenen Trennung zuerst.
   a "no access" state for **reading** is missing. The GET handler
   (`apps/app/src/app/api/mindmaps/[filename]/route.ts:40-56`) checks no area; list, search, history, export, and sync
   tickets have no per-area read check either. Writes by agent tokens are gated (`agentGate`).
-- **Proposal (owner decision pending).** Separate workspaces or vaults first; sub-area rights only if a proven case
+- **Decision E4 = V2 (#705, 7 Dec 2026).** Rights per agent and area; without an own entry the state is `none`
+  (`kein`), in cloud and vault (section 4.4). The earlier proposal below is history.
+- **Proposal (superseded by E4 = V2).** Separate workspaces or vaults first; sub-area rights only if a proven case
   needs them. This also means a new `none` state, a deny-by-default fallback, a read filter on every path, and
   human area rights, which do not exist today.
 - **One server-side boundary.** Every access path (direct read, list, search, preview, citation, history, export, sync,

@@ -86,7 +86,7 @@ describe("lineCitation", () => {
     const citation = lineCitation(human(), document("Notiz.md", md), 7, "gemeinwort")!;
     expect(citation.line).toBe(7);
     expect(citation.section.heading).toBe("Teil A");
-    expect(citation.section.nodeId).toBe("heading-4");
+    expect(knowledgeNodeDetail(md, citation.section.nodeId).title).toBe("Teil A");
     expect(citation.excerpt).toBe("Text mit Gemeinwort darin.");
     expect(md.split("\n")[citation.line! - 1]).toContain(citation.excerpt);
     expect(citation.version).toBe(knowledgeVersion(md));

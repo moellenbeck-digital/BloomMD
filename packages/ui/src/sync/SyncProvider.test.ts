@@ -223,6 +223,24 @@ describe("SyncProvider connection health", () => {
     provider.destroy();
   });
 
+  test("an identity conflict keeps local work and stops automatic reconnecting", async () => {
+    const doc = new Y.Doc();
+    doc.getText("draft").insert(0, "My offline work");
+    const before = Y.encodeStateAsUpdate(doc);
+    const failures: string[] = [];
+    const provider = new SyncProvider({ url: "ws://test", doc, onFailure: (failure) => failures.push(failure.kind), reconnectBaseDelayMs: 1 });
+    provider.connect();
+    latest().open();
+    latest().close(4014, "document-conflict");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(provider.getStatus()).toBe("failed");
+    expect(failures).toEqual(["document-conflict"]);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+    provider.destroy();
+    doc.destroy();
+  });
+
   test("a save refused by the storage quota (close 4013) is a terminal failure of its own, not a silent reconnect (#380)", async () => {
     const doc = new Y.Doc();
     const failures: Array<{ kind: string; reason?: string }> = [];

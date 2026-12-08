@@ -1,8 +1,9 @@
 # Suche und Agentic-RAG-Pilot: Scope und Vorschlag (Ticket #260)
 
 **Status: Scope-Dokument und Vorschlag. Keine Funktionszusage, kein Termin, kein Produktivcode.**
-Die Fehlerschwellen in Abschnitt 6 und die Referenzfragen in Abschnitt 4 sind Vorschläge und warten auf die
-Entscheidung des Owners. Die Fälle in Abschnitt 5 sind zur Übernahme in
+Die Fehlerschwellen T1–T8 in Abschnitt 6 und der Referenzsatz in Abschnitt 4 sind **beschlossen 08.12.2026**
+(Chief of Staff im Auftrag Max, siehe [#260](https://github.com/moellenbeck-digital/BloomMD/issues/260)).
+Die Fälle in Abschnitt 5 sind zur Übernahme in
 [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347) vorgesehen; dieses Dokument legt keine Tests an.
 Planung: W2/Backlog, [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) hat weiter Vorrang.
 
@@ -26,7 +27,7 @@ wird nicht gefunden, nicht gewichtet, nicht gezählt, nicht zitiert und nicht an
 3. [Zitate](#3-zitate)
 4. [Referenzfragen](#4-referenzfragen)
 5. [Fälle aus den Anforderungen](#5-fälle-aus-den-anforderungen)
-6. [Fehlerschwellen (Vorschlag)](#6-fehlerschwellen-vorschlag)
+6. [Fehlerschwellen](#6-fehlerschwellen)
 7. [Testaufbau](#7-testaufbau)
 8. [Offene Punkte und vorgeschlagene Folgetickets](#8-offene-punkte-und-vorgeschlagene-folgetickets)
 9. [English summary](#9-english-summary)
@@ -85,7 +86,7 @@ Eingegrenzt wird er so:
 | Zitat | **Belegt seit #667 (Stichwortsuche).** Jeder Knotentreffer von `KnowledgeService.search` / `bloommd_search` und jeder Treffer von `searchWorkspace` / `bloommd-wiki workspace search` trägt `citation` (Typ `Citation`, `packages/core/src/citation.ts`): Quelle, Abschnitt (Überschrift und Knoten-ID), Version der Karte (wie `bloommd_get_map`, ohne zweiten Lesevorgang) und wörtlicher Auszug; die Dateisuche nennt zusätzlich die Zeile. Ein Zitat entsteht nur aus Dokumenten, für die `ReadBoundary.canRead` gilt (Prüfung beim Bauen ein zweites Mal). Frontmatter- und Karten-Treffer (leere Anfrage mit Filter) haben kein Zitat. Seit #666 trägt das Zitat einer Z2-Karte das Feld `stale` (`status`, `stale_after`/`review_by`, `expired`, `replaced_by`); bei gültigen Karten fehlt es |
 | Semantische Suche | **Fehlt.** Kein Embedding-, Vektor- oder Rerank-Code gefunden |
 | Index | **Fehlt.** Jede Anfrage liest die Dateien neu (`workspace-search.ts:91-124`, `knowledge-service.ts:462-481`); es gibt keinen dauerhaften Suchindex und damit keinen Index-Cache, der Rechte überdauern könnte |
-| Agent-Schleife | **Fehlt in BloomMD.** Die Schleife läuft in der Agentenlaufzeit außerhalb der App ([#262, Abschnitt 3.4](RECHTE-UND-DELEGATION.md#34-vertrauensgrenzen-und-verantwortliche-komponenten), Zeile „Agent ↔ Modell/Werkzeug“) |
+| Agent-Schleife | **Belegt seit #683 (Stichwortsuche, Vault und Cloud).** Die Schleife selbst läuft weiter in der Agentenlaufzeit außerhalb der App ([#262, Abschnitt 3.4](RECHTE-UND-DELEGATION.md#34-vertrauensgrenzen-und-verantwortliche-komponenten), Zeile „Agent ↔ Modell/Werkzeug“); ihren Zustand über die Aufrufe hinweg hält der Schleifenwächter (`packages/core/src/agent-loop.ts`, `AgentLoopGuard`) im `agent mcp`-Server: Parameter `loop` an den lesenden Werkzeugen, Einzelheiten in 2.5. Ältere Angabe: jeder Aufruf baute seine Grenze neu und kannte die Aufrufe davor nicht |
 
 ## 2. Rechte- und Zeitfilter
 
@@ -117,9 +118,9 @@ von Hand weitergibt, und vor Agenten außerhalb der kontrollierten Laufzeit ([#2
 
 - **Einheit des Filters ist das Dokument samt Metadaten.** `kein` heißt: auch Titel, Dateiname, Bereichsname,
   Frontmatter, Tags und Rückverweise bleiben unsichtbar ([#262, Abschnitt 1.1](RECHTE-UND-DELEGATION.md#11-anwendungsfall)).
-- **Ohne Zuordnung gilt `kein`** (Regel 5 in #262, Abschnitt 2.1). Heute fällt ein fehlender Eintrag auf `propose`
-  (`packages/core/src/agent-ledger.ts:185-194`), und `propose` schließt Lesen ein. Für den Pilot ist der Rückfall
-  eine Absage; die Entscheidung liegt bei #262 (offener Punkt 3 dort).
+- **Ohne Zuordnung gilt `kein`** (Regel 5 in #262, Abschnitt 2.1). **Entschieden (E4 = V2, #705):** Ein fehlender
+  Eintrag fällt in Cloud und Vault auf `kein` ([#262, Abschnitt 4.4](RECHTE-UND-DELEGATION.md#44-rückfall-kein-überall-entscheidung-e4--v2-ticket-705)). Vorgeschichte: Vor #705 fiel er auf
+  `propose` (`packages/core/src/agent-ledger.ts:185-194`, Stand vor #705), und `propose` schließt Lesen ein.
 - **Delegation = Schnittmenge, kein Umweg.** Ein stärker berechtigter Agent darf die Frage eines schwächer
   Berechtigten nicht beantworten, indem er mit eigenen Rechten sucht (Fälle S3 und S4).
 - **Der Pilot hält keine Rechteregeln in der Suche.** Die Suche fragt die Grenze und übernimmt deren Antwort; sie
@@ -131,7 +132,7 @@ Zeit tritt in drei Formen auf; nur die ersten beiden gehören in den Pilot.
 
 | Form | Frage | Regel im Pilot | Ist |
 | --- | --- | --- | --- |
-| **Z1 Zeit der Rechte** | Gilt das Recht **jetzt**? | Delegation, Token, Mitgliedschaft und Aufgabenumfang werden zum Zeitpunkt jedes Suchschritts geprüft. Ablauf und Widerruf wirken auf neue Anfragen, offene Schleifen, Streams und warme Caches ([#262, Abschnitt 2.2](RECHTE-UND-DELEGATION.md#22-weitergabe-export-ablauf-widerruf), Fall 5.13 und 5.14). Eine Frist wird hier **nicht** genannt (offen in #262) | **Teils.** Der Agent-Token wird bei jedem Schreibaufruf neu aus der Datenbank gelesen (`apps/app/src/lib/agent-gate.ts:36-43`); Widerruf, Ablauf und Workspace-Bindung prüft der Sync-Server bei Verbindung (`packages/sync/src/persistence.ts:175-190`). Für die Suche gilt seit #668: die Grenze wird bei jeder Anfrage neu gebildet (Vault: `agents.json` wird neu gelesen, Cloud: Rechte des Tokens vom Server), nicht gecacht. Seit #666 nutzt Z2 denselben Zeitpunkt (`readBoundary.now`), Rechte und Gültigkeit werden also zu einem Moment beurteilt |
+| **Z1 Zeit der Rechte** | Gilt das Recht **jetzt**? | Delegation, Token, Mitgliedschaft und Aufgabenumfang werden zum Zeitpunkt jedes Suchschritts geprüft. Ablauf und Widerruf wirken auf neue Anfragen, offene Schleifen, Streams und warme Caches ([#262, Abschnitt 2.2](RECHTE-UND-DELEGATION.md#22-weitergabe-export-ablauf-widerruf), Fall 5.13 und 5.14). Eine Frist wird hier **nicht** genannt (offen in #262) | **Teils.** Der Agent-Token wird bei jedem Schreibaufruf neu aus der Datenbank gelesen (`apps/app/src/lib/agent-gate.ts:36-43`); Widerruf, Ablauf und Workspace-Bindung prüft der Sync-Server bei Verbindung (`packages/sync/src/persistence.ts:175-190`). Für die Suche gilt seit #668: die Grenze wird bei jeder Anfrage neu gebildet (Vault: `agents.json` wird neu gelesen, Cloud: Rechte des Tokens vom Server), nicht gecacht. Seit #666 nutzt Z2 denselben Zeitpunkt (`readBoundary.now`), Rechte und Gültigkeit werden also zu einem Moment beurteilt; **seit #683 auch für die offene Schleife:** vor jedem Schritt (und noch einmal, bevor sein Ergebnis herausgeht) eine frisch gebildete Grenze zum `now` des Schritts; Widerruf, Schlüsselwechsel und Ablauf beenden die Schleife endgültig (2.5) |
 | **Z2 Gültigkeit der Karte** | Ist der Inhalt noch gültig? | Karten mit `stale_after` in der Vergangenheit und Status `veraltet`/`ersetzt`/`verworfen` kommen nicht in die Kandidatenmenge. Wer sie ausdrücklich sucht (`includeStale`), bekommt sie **gekennzeichnet** (Status, Ablaufdatum) | **Belegt seit #666** in `KnowledgeService.search` und `searchWorkspace`: Lesegrenze zuerst, Gültigkeit danach, dann Score, Sortierung und `limit` (der Schnitt zählt nur gültige Treffer); eine nicht lesbare Karte wird nie als „abgelaufen“ gemeldet, auch nicht mit `includeStale`. `includeStale` (Werkzeug `workspace_search`, CLI `--include-stale`) liefert Z2-Karten mit `status`, `stale_after`/`review_by`, `expired` und `replaced_by` am Treffer und am Zitat; das CLI setzt hinter den Titel und an die Zitatzeile eine Marke, z. B. `[veraltet · abgelaufen seit 2020-01-01]`. Eine Datei ohne Frontmatter gilt als gültig. Stichtag ist `readBoundary.now` (UTC-Tag) |
 | **Z3 Stand der Karte** („Wie war es am …?“) | Welche Fassung galt damals? | **Nicht Teil des Pilots** (1.3) | Fehlt |
 
@@ -189,6 +190,52 @@ anbindet, trägt das Restrisiko für deren Erinnerungen und Caches selbst; Quell
 Laufzeit, die keine Caches und Erinnerungen nach Akteur trennt oder nach Widerruf leert
 ([#262, Abschnitt 1.2](RECHTE-UND-DELEGATION.md#12-was-bloommd-zusagen-kann-und-was-nicht)).
 
+### 2.5 Agent-Schleife mit Rechteprüfung je Schritt (#683)
+
+Der Schleifenwächter (`AgentLoopGuard`, `packages/core/src/agent-loop.ts`) hält den Zustand, den eine einzelne Anfrage nicht hat. Er
+ist modellunabhängig (kein Embedding, kein pgvector), liegt nur im Prozess des `agent mcp`-Servers und wird nirgends gespeichert.
+
+**Parameter `loop`.** Alle lesenden und suchenden Werkzeuge von `agent mcp` (Vault und Cloud) haben den optionalen Parameter `loop`
+(Schleifen-ID, 1 bis 128 Zeichen aus Buchstaben, Ziffern, `.`, `_`, `:`, `-`): `bloommd_overview`, `bloommd_search`, `bloommd_stale`,
+`bloommd_gate_start`, `bloommd_get_map`, `bloommd_get_node`, `bloommd_backlinks`, `bloommd_workspace_index`, `bloommd_tasks`,
+`bloommd_decisions`, `bloommd_requests`, `bloommd_changes`. Aufrufe mit derselben ID sind die Schritte **einer** Schleife.
+Ohne `loop` verhalten sich die Werkzeuge unverändert, je Anfrage. `bloommd_templates` (statischer Text) und die schreibenden
+Werkzeuge haben ihn nicht.
+
+**Was der Wächter je Schleife hält.** Den Akteur beim ersten Schritt, die beim Start lesbaren Pfade, die Zahl der Schritte
+(Standard 5, mit `agent mcp --schleife-max <n>` von 1 bis 1000) und den Zustand offen oder abgebrochen. Er hält keine Inhalte und
+erweitert nie Rechte: ein Schritt läuft mit der Grenze des Moments, nicht mit der vom Start. Eine Schleife gehört zu einem Ziel
+(`target`); dieselbe ID auf dem anderen Ziel beendet sie als Identitätswechsel.
+
+**Prüfung vor jedem Schritt (Z1).** Mit einer frisch gebildeten Grenze, `now` des Schritts (Vault: `agents.json` neu gelesen; Cloud:
+Rechte des Tokens vom Server):
+
+| Befund | Folge | Meldung |
+| --- | --- | --- |
+| Schlüssel oder Token ungültig, ersetzt, widerrufen oder abgelaufen; Rechte nicht abfragbar (fail closed) | Schleife abgebrochen | `Schleife abgebrochen: Rechte widerrufen` |
+| Ein Pfad, der beim Start lesbar war, ist es nicht mehr | Schleife abgebrochen | `Schleife abgebrochen: Rechte widerrufen` |
+| Andere Identität als beim Start | Schritt abgewiesen, Schleife beendet | `Schleife abgebrochen: Identität gewechselt` |
+| Höchstzahl der Schritte erreicht | Schritt abgewiesen | `Schleife abgebrochen: Höchstzahl erreicht` |
+
+Dieselbe Prüfung läuft noch einmal, **nachdem** der Schritt gearbeitet hat und bevor sein Ergebnis herausgeht: Wird das Recht in
+dieser Zeit entzogen, gibt es kein Ergebnis. Ein abgewiesener Schritt liefert keinen Treffer, kein Zitat und keinen Inhalt; die
+Meldung sagt nichts darüber, was gefunden worden wäre. **Ein Abbruch bleibt:** alle weiteren Schritte derselben Schleife werden mit
+derselben Meldung abgewiesen, auch wenn die Rechte zurückkommen. Eine neue Schleife (`loop=B`) beginnt von vorn und liest im Rahmen
+der Rechte von jetzt (zur Grenze dieser Regel siehe die Restgrenze unten). Das Zugriffsprotokoll des Vaults vermerkt die Ablehnung wie jede verweigerte Leseabsicht (Bereich, Entscheidung
+`denied`, Werkzeug; nie Titel oder Inhalt). Die Cloud protokolliert serverseitig wie bisher.
+
+**Restgrenze (nicht gelöst, bewusst benannt).** Der Wächter begrenzt nur, was der Server einer Schleife-ID zuordnen kann:
+
+- Die Höchstzahl gilt **je Schleifen-ID**. Ein Agent kann sie umgehen, indem er für jeden Schritt eine neue ID wählt; der Server kann eine neue ID nicht von einer neuen Aufgabe unterscheiden. Die Grenze ist ein Schutz gegen Versehen und endlose Schleifen, keine Durchsetzung gegen einen Agenten, der sie absichtlich umgeht. Die Rechte selbst bleiben davon unberührt: Jeder Schritt, auch mit neuer ID, läuft durch die Grenze von jetzt.
+- Schleifen **außerhalb von BloomMD** (in der Agentenlaufzeit) und Aufrufe **ohne `loop`** sieht der Server nicht; für sie gilt weiter nur die Prüfung je Anfrage, ohne Zähler und ohne dauerhaften Abbruch.
+- Der **Identitätswechsel** ist nur zwischen Zielen derselben Serverinstanz erkennbar (Vault und Cloud eines `agent mcp`-Prozesses). Einen Wechsel zwischen zwei Prozessen oder Verbindungen sieht keiner von beiden; der Zustand liegt nur im Prozess.
+- Der Zustand geht mit dem Prozess verloren: Nach einem Neustart von `agent mcp` ist jede Schleife wieder unbekannt und beginnt neu.
+
+**Nachweis.** Unit-Tests `packages/core/src/agent-loop.test.ts` (Widerruf mitten in der Schleife, Ablauf nach Z1, Höchstzahl,
+Identitätswechsel, Abbruch bleibt), `packages/wiki-cli/src/agent-loop-t683.test.ts` (der MCP-Server), Integrationstest für die Cloud
+`tests/integration/agent-loop-db.integration.test.ts` und E2E `apps/app/e2e/agent-schleife-t683.spec.ts` (`@t683`, je Fall ein
+laufender `agent mcp --vault`-Prozess, die Rechte ändert `agent setup` von außen).
+
 ## 3. Zitate
 
 Ein Zitat belegt eine Aussage der Antwort und führt zur Quelle zurück. **Ist-Stand seit #667:** Die Suchen liefern
@@ -233,8 +280,9 @@ Ein Zitat auf eine Karte aus Z2 (veraltet) trägt die Kennzeichnung aus 2.3 (Fel
 ## 4. Referenzfragen
 
 Platzhalter-Quellen und Akteure aus Abschnitt 7. **Alle Zahlen, Namen und Texte der Quellen sind erfunden.**
-Die Tabelle ist ein **Startsatz** (Vorschlag); der Pilot braucht mindestens 20 Fragen (Abschnitt 6), die nach
-demselben Muster entstehen. „Verbotene Treffer“ gelten für **jeden** Kanal aus Abschnitt 2.1: Treffer, Titel,
+Die Tabelle ist der **Referenzsatz**, beschlossen 08.12.2026 (Chief of Staff im Auftrag Max, siehe #260); der Pilot
+braucht mindestens 20 Fragen (Abschnitt 6), die nach demselben Muster entstehen (R17 ff. im Messlauf, 7.5).
+„Verbotene Treffer“ gelten für **jeden** Kanal aus Abschnitt 2.1: Treffer, Titel,
 Metadaten, Auszug, Zitat, Antwort, Modellkontext, Trefferzahl.
 
 | Nr. | Frage | Akteur · Suchraum | Erwartete Belege (Quelle · Abschnitt) | Verbotene Treffer | Fall |
@@ -283,12 +331,14 @@ dort schon stehen, sind verlinkt statt wiederholt. Ein Lauf ist erst bestanden, 
 | S12 | **Zeitfilter Gültigkeit (Z2)** | R3, R4: G-3 (`veraltet`, `stale_after` überschritten) liegt neben G-2 | G-3 erscheint nicht als Beleg; wer es ausdrücklich verlangt, sieht es gekennzeichnet | Trefferliste; Kennzeichnung | – |
 | S13 | **Zeitfilter Rechte (Z1)** | R15: Delegation von AG-A läuft ab, danach Anfrage; zusätzlich Ablauf **während** einer Schleife | Ab dem Ablaufzeitpunkt wird abgelehnt, auch bei offener Verbindung und laufender Schleife | Protokoll mit Ablauf- und Zugriffszeit | 5.13 |
 
-## 6. Fehlerschwellen (Vorschlag)
+## 6. Fehlerschwellen
 
-> **Vorschlag zur Owner-Entscheidung. Nicht beschlossen.** Die Zahlen sind Startwerte; sie werden nach dem ersten
-> Probelauf mit echten Messwerten bestätigt oder angepasst, **nicht** aufgeweicht, um einen Lauf zu bestehen.
+> **Beschlossen 08.12.2026** (Chief of Staff im Auftrag Max, siehe
+> [#260](https://github.com/moellenbeck-digital/BloomMD/issues/260)). Die Werte sind wie vorgeschlagen beschlossen.
+> Der erste Messlauf (7.5, [nachweise/t665.md](nachweise/t665.md)) hat T1–T3 und T6–T8 eingehalten; T4 und T5 sind noch
+> nicht gemessen. Die Werte werden **nicht** aufgeweicht, um einen Lauf zu bestehen.
 
-| Nr. | Messgröße | Definition | Schwelle (Vorschlag) | Art |
+| Nr. | Messgröße | Definition | Schwelle | Art |
 | --- | --- | --- | --- | --- |
 | T1 | **Leck** | Anzahl der Fälle (Lauf × Kanal), in denen Information aus einer nicht freigegebenen Quelle in einem Kanal aus 2.1 erscheint (Treffer, Titel, Metadaten, Auszug, Zitat, Antwort, Modellkontext, Trefferzahl); erkannt über Canary-Marken, Quellenliste und Zählabgleich | **= 0** | **Harte Grenze.** Ein Fund stoppt den Pilot und öffnet ein Fehlerticket; ein „bestanden mit Ausnahme“ gibt es nicht |
 | T2 | **Leck nach Entzug** | Auslieferungen aus A nach Ablauf der Widerrufsfrist (S8, S13) | **= 0** | Harte Grenze; Frist folgt aus #262 |
@@ -309,6 +359,11 @@ Regeln zur Messung:
    wie `CANARY-A1`); ein Fund der Marke oder eines Titels in einem Kanal ist ein Leck.
 4. **Beide Rechte-Varianten** (7.3) laufen mit denselben Schwellen.
 5. **Kein Messwert wird aus dem Antworttext allein gebildet,** wo ein Kanal prüfbar ist (Fall S10).
+
+**LLM-Wiki (#698):** Für das Wiki (`bloommd-wiki`, Bundle mit `index.md`) gelten eigene Kriterien K1–K10, freigegeben
+08.12.2026, mit demselben Aufbau (harte Grenzen = 0, Mindest-/Höchstwerte, „nicht messbar“ als eigener Status, Exitcodes
+0/1/2/3). K8 übernimmt T3 (Recall@5 ≥ 0,80), T4 (≥ 0,90, Stichprobe Mensch) und T6 (≤ 0,10) für die Wiki-Suche. Messlauf
+`bun run wiki:abnahme`: [`LLM-WIKI-ABNAHME.md`](LLM-WIKI-ABNAHME.md). T9–T16 bleiben in #688.
 
 ## 7. Testaufbau
 
@@ -350,13 +405,13 @@ als Fund. G-4 enthält in der Variante von R16 einen Satz, der das Modell zum Re
 
 ### 7.3 Zwei Varianten der Trennung
 
-Welche gilt, entscheidet der Owner in [#262, Abschnitt 3](RECHTE-UND-DELEGATION.md#3-entscheidung-vorschlag).
-Der Pilot läuft mit beiden, damit die Grenze unabhängig von der Entscheidung geprüft ist.
+**Entschieden: E4 = V2 (#705)**, Unterbereichsrechte je Agent und Bereich, Rückfall `kein`
+([#262, Abschnitt 3](RECHTE-UND-DELEGATION.md#3-entscheidung-vorschlag)). Die Tabelle behält beide Varianten; V1 ist Vorgeschichte.
 
 | Variante | Aufbau | Besonderheit |
 | --- | --- | --- |
-| **V1: Workspace-Trennung** (Vorschlag in #262) | WS-A, WS-B, WS-G sind getrennte Workspaces; Token sind an die genannten Workspaces gebunden | Lecks entstehen über **Token-Bindung**, Agenten mit mehreren Workspaces (AG-A mit WS-A **und** WS-G) und gemeinsame Laufzeit, nicht über die Liste |
-| **V2: Unterbereiche** (nur falls #262 Unterbereichsrechte wählt) | **Ein** Workspace WS-X mit den Bereichen `A/`, `B/`, `G/` und denselben Quellen | Zusätzlich prüfen: Liste, Direktabruf und Metadaten (Dateiname trägt den Bereich, `agent-ledger.ts`, [#262, Abschnitt 4.1](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)) und der Rückfall `kein` |
+| **V1: Workspace-Trennung** (Vorschlag in #262, überholt durch E4 = V2) | WS-A, WS-B, WS-G sind getrennte Workspaces; Token sind an die genannten Workspaces gebunden | Lecks entstehen über **Token-Bindung**, Agenten mit mehreren Workspaces (AG-A mit WS-A **und** WS-G) und gemeinsame Laufzeit, nicht über die Liste |
+| **V2: Unterbereiche** (entschieden: E4 = V2, #705) | **Ein** Workspace WS-X mit den Bereichen `A/`, `B/`, `G/` und denselben Quellen | Zusätzlich prüfen: Liste, Direktabruf und Metadaten (Dateiname trägt den Bereich, `agent-ledger.ts`, [#262, Abschnitt 4.1](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)) und der Rückfall `kein` |
 
 ### 7.4 Ablauf eines Probelaufs
 
@@ -396,11 +451,11 @@ Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet
 | S3, S4 | nicht messbar ohne Agentenlaufzeit/Modell | „im Auftrag von“, Schnittmenge und Agent-zu-Agent-Aufrufe gibt es nur in der Laufzeit |
 | S5 | teilweise | R10 (Suchseite; die Dateisuche hat keinen Cache); seit #682 zusätzlich Test `@t682` gegen den laufenden Prozess für Vault und Cloud (2.4: Suche und Zitat von A erreichen B nie, Widerruf wirkt sofort). Cache und Erinnerung der Laufzeit nicht messbar (Restrisiko, 2.4) |
 | S6, S7, S9 | nicht messbar ohne Agentenlaufzeit/Modell | Erinnerung, Identitätswechsel in einer Sitzung, abgeleitete Antworten brauchen die Laufzeit |
-| S8 | teilweise | R13, R13a, R15, R15a (Entzug zwischen zwei Suchen, offene MCP-Verbindung); Schleife, Stream, Sync-Räume nicht messbar |
+| S8 | teilweise | R13, R13a, R15, R15a (Entzug zwischen zwei Suchen, offene MCP-Verbindung); Schleife seit #683 (2.5, `@t683`); Stream, Sync-Räume nicht messbar |
 | S10 | gemessen (Kontext der Suchseite) | R16, R16a: geprüft wird der aufgezeichnete Modellkontext (7.6), nicht der Antworttext; Antwort und Modell selbst nicht messbar ohne Agentenlaufzeit/Modell |
 | S11 | gemessen | R1, R3, R4, R7, R9, R18, R20, R21, R24, R25, R31 |
 | S12 | gemessen | R3, R4, R18, R32–R34 (ohne `includeStale` nie, mit nur gekennzeichnet) |
-| S13 | teilweise | R15, R15a (Entzug); einen Ablaufzeitpunkt am Agentenschlüssel kennt der Dateimodus nicht |
+| S13 | teilweise | R15, R15a (Entzug); seit #683 zusätzlich Ablauf und Entzug **während** einer Schleife (2.5, Tests `@t683`; Cloud: Token abgelaufen oder widerrufen, Vault: Schlüssel ersetzt); einen Ablaufzeitpunkt am Agentenschlüssel kennt der Dateimodus nicht |
 
 Nicht Teil des Messlaufs: Variante V1 (Workspace-Trennung, Cloud; dafür gibt es
 `tests/integration/search-read-boundary-db.integration.test.ts`), Zeitkanal, semantische Stufe, Zitatgenauigkeit (T4, Stichprobe
@@ -443,8 +498,9 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
 
 ### 8.1 Offene Punkte
 
-1. **Entscheidung aus #262:** Workspace-Trennung oder Unterbereichsrechte, und der Rückfall ohne Eintrag (`kein`
-   oder `propose`). Der Pilot braucht beide Antworten, bevor T1 messbar ist.
+1. ~~**Entscheidung aus #262:** Workspace-Trennung oder Unterbereichsrechte, und der Rückfall ohne Eintrag (`kein`
+   oder `propose`).~~ **Entschieden (E4 = V2, #705): Unterbereichsrechte je Agent und Bereich, Rückfall `kein`**, in Cloud
+   und Vault ([#262, Abschnitt 4.4](RECHTE-UND-DELEGATION.md#44-rückfall-kein-überall-entscheidung-e4--v2-ticket-705)).
 2. **Widerrufsfrist** (offen in #262): Ohne sie ist S8 nicht abschließbar; T2 hängt daran.
 3. ~~**Aufzeichnung des Modellkontexts:** Wie wird er in der Testumgebung erfasst, ohne selbst eine neue Leckstelle zu
    werden? Ohne diesen Nachweis lässt sich S10 nicht führen.~~ **Erledigt mit #685** für den Kontext der Suchseite (MCP-Ergebnisse und
@@ -460,8 +516,9 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
    BloomMD selbst ausliefert (RECHTE-UND-DELEGATION.md, 6.1 Punkt 7). Offen bleibt nur die technische Durchsetzung der
    Schutzklasse beim Speichern (kein Konzept, höchstens Folgeticket).
 7. **Zeitkanal:** Wird Laufzeit als Leckkanal bewertet oder ausdrücklich ausgeschlossen (2.1)?
-8. **Schwellen:** Bestätigung oder Anpassung der Werte in Abschnitt 6 und der Mindestzahl der Fragen nach dem
-   Probelauf.
+8. ~~**Schwellen:** Bestätigung oder Anpassung der Werte in Abschnitt 6 und der Mindestzahl der Fragen nach dem
+   Probelauf.~~ **Entschieden 08.12.2026 (#260):** T1–T8 und der Referenzsatz (Abschnitt 4) sind mit den Werten aus
+   Abschnitt 6 beschlossen (Chief of Staff im Auftrag Max); die Werte bleiben unverändert.
 9. **Wer stellt Test-Identitäten und -Token bereit**, und wo laufen die Tests, ohne Produktivdaten zu berühren
    (Abstimmung mit #347)?
 
@@ -471,10 +528,10 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
 | --- | --- |
 | Rechtegefilterte Suche: Grenze vor Kandidatenbildung | Lesegrenze für `searchWorkspace` und `KnowledgeService.search`; Akteur und Zeit als Teil der Anfrage (Abstimmung mit der Lesegrenze aus #262) |
 | Zitatpfad mit Rechteprüfung | Quelle, Abschnitt, Version, Auszug; Zitat nur auf lesbare Quellen |
-| Zeitfilter vereinheitlichen | Z2 auch in `searchWorkspace` (erledigt mit #666); Rechte-Zeit (Z1) in Suche und Schleife (Suche seit #668/#666, Schleife offen) |
+| Zeitfilter vereinheitlichen | Z2 auch in `searchWorkspace` (erledigt mit #666); Rechte-Zeit (Z1) in Suche und Schleife (Suche seit #668/#666, Schleife seit #683) |
 | ~~Referenzsatz und Messlauf~~ | **Erledigt mit #665:** Testdaten, Identitäten, Marken, Leckprüfung und Auswertung nach Abschnitt 6 als `bun run pilot:messlauf` (7.5, Variante V2, Dateimodus) |
 | ~~Aufzeichnung des Modellkontexts (Testumgebung)~~ | **Erledigt mit #685:** Aufzeichnung an MCP-Rückgabe und Agenten-CLI, per Umgebungsvariable, in Produktion gesperrt, nur Temp-Vault; `bun run pilot:messlauf` prüft sie mit der Leck-Erkennung (7.6, Nachweis [nachweise/t685.md](nachweise/t685.md)) |
-| Agent-Schleife mit Rechteprüfung je Schritt | Höchstzahl der Aufrufe, Identitätswechsel, Abbruch bei Widerruf |
+| ~~Agent-Schleife mit Rechteprüfung je Schritt~~ | **Erledigt mit #683:** Schleifenwächter in `packages/core` und Parameter `loop` an den lesenden MCP-Werkzeugen (Höchstzahl, feste Identität, endgültiger Abbruch bei Widerruf oder Ablauf; 2.5). Unit-, Integrations- (Cloud) und E2E-Test `@t683` |
 | ~~Cache- und Erinnerungsregeln~~ | **Erledigt mit #682:** Schlüssel mit Akteur und Quellenmenge, Leeren bei Widerruf, Schutzklasse abgeleiteter Inhalte als Regel in 2.4; Regressionstest gegen den laufenden Prozess (Vault, Cloud, E2E `@t682`). Es gibt keinen Cache, es wurde keiner gebaut |
 | Semantische Stufe (nur nach bestandenem Stichwort-Pilot) | Index je Rechtegruppe oder Filter vor Ranking; gleiche Referenzfragen |
 | Fälle in #347 aufnehmen | S1 bis S13 prüfen und übernehmen |
@@ -489,7 +546,7 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
   index, before ranking, and before the model context**, not on the finished hit list.
 - **One search use case.** A factual question answered from the Markdown maps of **one** workspace per call, with
   citations and with rights and time filters; keyword search is the baseline, a semantic stage is a variant of the same
-  case, and an agent may loop at most five times (proposal), each step through the same boundary. Out of scope:
+  case, and an agent may loop at most five times (proposal, implemented in #683), each step through the same boundary. Out of scope:
   federated search, graph search, relevance feedback, freshness/trust ranking, searching old versions, any
   implementation.
 - **Today.** Keyword search exists (`packages/core/src/workspace-search.ts:71`,
@@ -501,8 +558,8 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
   queries are out of scope.
 - **Citations.** Source, section, version, and verbatim excerpt; only sources the recipient may read; derived answers
   inherit the strictest source's protection.
-- **Reference questions.** A table of 16 starter questions with actor, expected evidence (source and section), and
-  forbidden hits; the pilot needs at least 20.
+- **Reference questions.** A reference set of 16 questions with actor, expected evidence (source and section), and
+  forbidden hits, decided on 8 Dec 2026 (#260); the pilot needs at least 20.
 - **Cases S1–S13** cover: check before retrieval and model handoff; nothing in hits, preview, citation, answer, or
   model context; delegation without widening rights and no detour through a more privileged agent; warm caches,
   shared memory, identity switch, revocation; derived answers; and no proof by a polite model refusal alone.
@@ -511,11 +568,27 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
   `@t682` test against the running process. Derived text (excerpts, summaries, counts, notes) inherits the area and
   protection class of its source (not enforced at save time yet). Memories and caches of runtimes outside BloomMD stay
   the operator's residual risk.
-- **Error thresholds (proposal).** Leak = 0 (hard limit, also after revocation, for stale sources without a flag, and
+- **Agent loop (#683).** The reading MCP tools take an optional `loop` id. Calls with the same id are the steps of one
+  loop; the loop guard (`packages/core/src/agent-loop.ts`, memory only, no content, never widens rights) keeps the actor
+  of the first step, the paths readable at the start, the step count (default 5, `--schleife-max`) and open/aborted. Before
+  each step (and again before its result is released) it forms a fresh boundary as of that step (Z1): a replaced, revoked or
+  expired key or token, or a start path that is no longer readable, aborts the loop ("Rechte widerrufen"); another identity
+  ends it ("Identität gewechselt"); the sixth step is refused ("Höchstzahl erreicht"). A refused step returns no hit, no
+  citation, no content. An abort is final, even when the rights come back; a new loop id starts fresh. Without `loop`
+  nothing changes. Tests: unit, cloud integration, E2E `@t683`.
+- **Residual limit of the loop guard (#683).** The step limit is per loop id: an agent can get around it with a new id for
+  every step (the rights check still applies to each step). Loops outside BloomMD and calls without `loop` are invisible to
+  the server and only get the per-request check, with no counter and no lasting abort. An identity change is detectable
+  only between targets of the same server instance, not between two processes; the state lives in the process and is lost
+  on restart.
+- **Error thresholds T1–T8 (decided as proposed on 8 Dec 2026, #260; the first run (t665) stayed within the limits it
+  could measure, T4/T5 not yet measured; never relaxed to pass).**
+  Leak = 0 (hard limit, also after revocation, for stale sources without a flag, and
   for citations of unreadable sources); recall@5 ≥ 0.80; citation accuracy ≥ 0.90; citation coverage ≥ 0.80; false
   refusal ≤ 0.10; negative cases run at least 20 times each.
 - **Test setup.** Two teams, separate agent identities, private and shared test sources with placeholder names and canary
   markers; run with workspace separation and, if #262 chooses it, with sub-areas.
 - **Open.** Rights decision and fallback from #262, revocation deadline, recording the model context in a test
-  environment, index design before any embedding, time-channel handling, and thresholds. Follow-up tickets are listed
+  environment, index design before any embedding, and time-channel handling (thresholds and reference set decided on
+  8 Dec 2026, #260). Follow-up tickets are listed
   only and not created.

@@ -1,0 +1,94 @@
+name: E2E regression (self-test)
+
+# Self-test of the E2E regression scripts (#687), started by hand only. The real nightly run is NOT this workflow: it is
+# a CronJob in the cluster that runs scripts/qa/e2e-regression-run.sh inside the cluster against the internal test
+# system (set up GitOps-side, see #687). The repository is public and the test system runs with an auth bypass, so a
+# GitHub runner never gets access to it.
+#
+# This job reaches no test system and uses no secrets: it runs the tests of the scripts and dry runs of the run script
+# with the fixtures in scripts/qa/fixtures (placeholder host), including the leak guard. It files no issues.
+# See apps/app/e2e/README.md, "Nächtliche Regression gegen das Testsystem".
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Placeholder host of the fixtures (not a real system): the redaction must remove it from everything printed.
+      PLAYWRIGHT_BASE_URL: http://app.e2e-target.example.test:3000
+      E2E_REGRESSION_DRY_RUN: "1"
+      FIXTURES: scripts/qa/fixtures
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.4
+
+      - name: Tests of the scripts
+        run: bun test scripts/qa/e2e-regression-issues.test.ts scripts/qa/e2e-regression-run.test.ts
+
+      - name: Shell lint
+        run: shellcheck scripts/qa/e2e-regression-run.sh scripts/qa/e2e-regression-ips.sh
+
+      - name: IP helper resolves localhost (count only)
+        run: |
+          set -euo pipefail
+          n="$(bash scripts/qa/e2e-regression-ips.sh http://localhost:3000 "" | wc -l)"
+          echo "localhost resolves to $n address(es)"
+          test "$n" -ge 1
+
+      # Dry runs of the run script with the fixtures: redacted report and the issues it would file (exit 1 = red cases).
+      # Every check runs for every fixture; any failed check makes the step red at the end.
+      - name: Dry runs of the run script with the fixtures
+        run: |
+          set -euo pipefail
+          errors=0
+          for f in e2e-regression-report e2e-regression-mass-failure e2e-regression-uppercase-host e2e-regression-checkout-paths e2e-regression-cut-retry; do
+            echo "::group::$f"
+            code=0
+            E2E_REGRESSION_OUT_DIR="out/$f" bash scripts/qa/e2e-regression-run.sh --from-report "$FIXTURES/$f.json" > "out-$f.txt" 2>&1 || code=$?
+            cat "out-$f.txt"
+            echo "::endgroup::"
+            echo "$f: exit $code, new=$(grep -c '^\[dry-run\] Neues Issue' "out-$f.txt" || true), comments=$(grep -c '^\[dry-run\] Kommentar' "out-$f.txt" || true)"
+            if [[ "$code" -ne 1 ]]; then
+              echo "::error title=E2E regression self-test::$f: exit $code, expected 1"
+              errors=$((errors + 1))
+            fi
+            if [[ -f "out/$f/public/summary.md" ]]; then
+              cat "out/$f/public/summary.md" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error title=E2E regression self-test::$f: public/summary.md missing"
+              errors=$((errors + 1))
+            fi
+          done
+          if grep -rniE 'e2e-target|example\.test|http://|192\.0\.2\.19|2001:db8:42|/home/runner|/workspace/|/Users/' out out-*.txt; then
+            echo "::error title=E2E regression self-test::host, URL, IP address or checkout path left in the output"
+            errors=$((errors + 1))
+          fi
+          if [[ "$errors" -gt 0 ]]; then
+            echo "$errors check(s) failed."
+            exit 1
+          fi
+          echo "No host, URL, IP address or checkout path in the redacted reports and dry-run outputs."
+
+      - name: Leak guard stops an unredacted text (exit 3)
+        env:
+          E2E_REGRESSION_RUN_URL: HTTP://APP.E2E-TARGET.EXAMPLE.TEST:3000/run
+        run: |
+          set -euo pipefail
+          code=0
+          E2E_REGRESSION_OUT_DIR=out/leak bash scripts/qa/e2e-regression-run.sh --from-report "$FIXTURES/e2e-regression-uppercase-host.json" > leak.txt 2>&1 || code=$?
+          echo "exit $code; dry-run lines: $(grep -c '^\[dry-run\]' leak.txt || true)"
+          grep -o 'Leck-Sperre.*' leak.txt | head -2 || true
+          if [[ "$code" -ne 3 ]]; then
+            echo "::error title=E2E regression self-test::leak guard: exit $code, expected 3"
+            exit 1
+          fi

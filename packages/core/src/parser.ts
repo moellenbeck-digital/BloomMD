@@ -1,3 +1,4 @@
+import { derivedNodeIds, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, textAnchors } from "./node-identity";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
@@ -104,7 +105,7 @@ function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick
   const { status, blockedBy } = value;
   if (status === "open" || status === "in_progress" || status === "done") return { status };
   if (status !== "blocked") return {};
-  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: clipText(blockedBy.trim()) } : {}) };
+  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: decodeTextAnchor(blockedBy) ? blockedBy : clipText(blockedBy.trim()) } : {}) };
 }
 
 /** `owner` is read as an alias of `assignee`; the stored field stays `assignee` (the explicit one wins). Duplicated in both Markdown parsers, see parseRelations. */
@@ -204,6 +205,7 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
   const sourceLines = content.split(/\r?\n/);
   const nodeMap = new Map<string, MindMapNode>();
   const seenNodeIds = new Set<string>();
+  const persistedIds = new Set<string>();
   const parentStack: MindMapNode[] = [];
   let currentContent: Content[] = [];
   let currentNode: MindMapNode | null = null;
@@ -232,6 +234,7 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
       const metadata = extractNodeMetadata(child);
       const id = persistedId && !seenNodeIds.has(persistedId) ? persistedId : generateId();
       seenNodeIds.add(id);
+      if (id === persistedId) persistedIds.add(id);
 
       // Walk up the parent stack to find the correct parent for this level
       while (parentStack.length > 0) {
@@ -296,22 +299,64 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
     rootId = id;
   }
 
+  // IDs exist in memory only. Explicit IDs in legacy notes are still accepted on read.
+  const ids = derivedNodeIds([...nodeMap.values()], persistedIds);
+  const resolvedNodes = new Map<string, MindMapNode>();
+  for (const node of nodeMap.values()) {
+    const id = ids.get(node.id)!;
+    resolvedNodes.set(id, { ...node, id, parentId: node.parentId ? ids.get(node.parentId)! : null, children: node.children.map((child) => ids.get(child)!) });
+  }
+  const nodes = [...resolvedNodes.values()];
+  const resolveTarget = (target: string) => {
+    const anchor = decodeTextAnchor(target);
+    return anchor ? resolveTextAnchor(anchor, nodes) ?? target : target;
+  };
+  if (frontmatter.layout?.collapsed) frontmatter.layout.collapsed = frontmatter.layout.collapsed.map(resolveTarget);
+  for (const node of nodes) {
+    if (node.metadata) node.metadata = mapMetadataTargets(node.metadata, resolveTarget);
+    node.collapsed = frontmatter.layout?.collapsed?.some((target) => resolveTarget(target) === node.id) || undefined;
+  }
+
   return {
     filePath,
     frontmatter,
-    nodes: nodeMap,
-    rootId,
+    nodes: resolvedNodes,
+    rootId: ids.get(rootId)!,
     ...(preamble ? { preamble } : {}),
     rawMarkdown: raw,
   };
 }
 
+/** Internal transport snapshots may keep ids; user-facing Markdown never needs them. */
+export function serializeForTransport(doc: MindMapDocument): string {
+  return serializeDocument(doc, true);
+}
+
 export function serializeToMarkdown(doc: MindMapDocument): string {
+  return serializeDocument(doc, false);
+}
+
+function mapMetadataTargets(metadata: MindMapNodeMetadata, map: (target: string) => string): MindMapNodeMetadata {
+  return { ...metadata,
+    ...(metadata.relations ? { relations: metadata.relations.map((relation) => ({ ...relation, target: map(relation.target) })) } : {}),
+    ...(metadata.targetNodeId && !metadata.file ? { targetNodeId: map(metadata.targetNodeId) } : {}),
+    ...(metadata.blockedBy ? { blockedBy: map(metadata.blockedBy) } : {}),
+  };
+}
+
+function serializeDocument(doc: MindMapDocument, transport: boolean): string {
   const lines: string[] = [];
 
   if (doc.preamble) {
     lines.push(doc.preamble);
   }
+
+  const allNodes = [...doc.nodes.values()];
+  const anchors = textAnchors(allNodes);
+  const encodeTarget = (target: string) => {
+    const node = doc.nodes.get(target);
+    return node ? encodeTextAnchor(anchors.get(node.id)!) : target;
+  };
 
   function writeNode(nodeId: string) {
     const node = doc.nodes.get(nodeId);
@@ -321,9 +366,9 @@ export function serializeToMarkdown(doc: MindMapDocument): string {
     // node would silently disappear on the next parse. Flattening is recoverable, deleting is not.
     const prefix = "#".repeat(Math.min(Math.max(node.level, 1), MAX_HEADING_LEVEL));
     const metadata = node.metadata
-      ? ` <!-- bloommd:meta=${metadataCommentJson(node.metadata)} -->`
+      ? ` <!-- bloommd:meta=${metadataCommentJson(transport ? node.metadata : mapMetadataTargets(node.metadata, encodeTarget))} -->`
       : "";
-    lines.push(`${prefix} ${node.title} <!-- bloommd:id=${node.id} -->${metadata}`);
+    lines.push(`${prefix} ${node.title}${transport ? ` <!-- bloommd:id=${node.id} -->` : ""}${metadata}`);
 
     if (node.content) {
       lines.push("");
@@ -351,6 +396,7 @@ export function serializeToMarkdown(doc: MindMapDocument): string {
   const frontmatter = {
     ...doc.frontmatter,
     updated: new Date().toISOString(),
+    ...(!transport && doc.frontmatter.layout?.collapsed ? { layout: { ...doc.frontmatter.layout, collapsed: doc.frontmatter.layout.collapsed.map(encodeTarget) } } : {}),
   };
 
   return stringifyFrontmatter(body, frontmatter);

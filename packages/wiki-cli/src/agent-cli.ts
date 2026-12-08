@@ -5,7 +5,8 @@
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { KNOWLEDGE_TASK_STATUSES } from "@bloommd/core/knowledge";
+import { isKnowledgeInputError, KNOWLEDGE_TASK_STATUSES } from "@bloommd/core/knowledge";
+import { isTeamName } from "@bloommd/core/knowledge-templates";
 import { strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
@@ -21,9 +22,12 @@ import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsF
 import { runMcpServer } from "./mcp";
 
 export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
-  agent mcp --vault <ordner> [--cloud <url> --workspace <id>] [--name <agent>]
+  agent mcp --vault <ordner> [--cloud <url> --workspace <id>] [--name <agent>] [--schleife-max <n>]
         MCP-Server für OpenClaw/Claude. Cloud-Token aus BLOOMMD_TOKEN. Im Vault erkennt der Server den
         Agenten an seinem Schlüssel aus BLOOMMD_AGENT_KEY (nie als Argument), nicht an --name.
+        Die lesenden und suchenden Werkzeuge haben einen optionalen Parameter \`loop\` (Schleifen-ID): Aufrufe mit
+        derselben ID sind die Schritte einer Agent-Schleife (höchstens n Schritte, Standard 5; Widerruf, Ablauf
+        und Identitätswechsel beenden sie endgültig, siehe docs/SUCHE-UND-RAG-PILOT.md).
   agent gate start <ziel> --task <id> --area <bereich> [--limit <n>]
         Preflight vor der Arbeit an einer Aufgabe (MCP: bloommd_gate_start). Prüft das Recht des Agenten im
         Bereich (längster passender Bereich), liefert als JSON das bestätigte, nicht abgelaufene Wissen des
@@ -88,6 +92,17 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         kind, status (open, in_progress, blocked, done), blockedBy (nur bei blocked), decision, due, assignee (oder owner als Alias), note, citation, url, relations und/oder children (neue
         Knoten, ans Ende des Knotens); nicht genannte Felder bleiben. "-" liest das JSON von stdin.
         Gleiche Rechte und gleiches Protokoll wie bloommd_update_node: Vorschlag oder direkt.
+  agent team init <ziel> <team> [--owner <name>]
+                                            Team-Bereich Team/<team>/ anlegen: Übersicht (type team-bereich, owner,
+                                            Fristen) und die Vorlagen Entscheidung, Runbook, Learning, Protokoll
+                                            unter Team/<team>/Vorlagen/. <team> nur a-z, 0-9 und - (sonst Exitcode 2,
+                                            nichts angelegt); ohne --owner ist der Owner der Teamname. Vorhandene Maps
+                                            werden nie überschrieben: Ausgabe nennt angelegt, vorgeschlagen und
+                                            uebersprungen (Exitcode 0). Rechte wie bei bloommd_create_map (propose:
+                                            Vorschläge). Maps aus den Vorlagen im Bereich (bloommd_create_map mit
+                                            template) erben owner und review_by (Entscheidung 365, Runbook 180,
+                                            Learning 90, Protokoll 365 Tage; je Bereich überschreibbar mit
+                                            review_by_tage im Frontmatter der Übersicht)
   agent migrate <ziel> --agent <name|id> [--apply | --discard]
                                             Alte lokale Cloud-Rechte (agent.json) auf den Server
                                             übernehmen (höchstens diese Rechte) oder verwerfen
@@ -144,7 +159,7 @@ function flags(args: string[], name: string): string[] {
 }
 
 function positional(args: string[]): string[] {
-  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis", "--status"]);
+  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--schleife-max", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis", "--status"]);
   return args.filter((value, index) => !value.startsWith("--") && !valued.has(args[index - 1] ?? ""));
 }
 
@@ -282,8 +297,11 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       if (!targets.vault && !targets.cloud) throw new AgentUsageError("agent mcp braucht --vault <ordner> und/oder --cloud <url>.");
       const recordVault = vault ? resolve(vault) : undefined;
       const key = process.env[AGENT_KEY_ENV];
+      const maxText = flagValue(rest, "--schleife-max");
+      const loopMaxSteps = maxText === undefined ? undefined : Number(maxText);
+      if (loopMaxSteps !== undefined && !(Number.isInteger(loopMaxSteps) && loopMaxSteps >= 1 && loopMaxSteps <= 1000)) throw new AgentUsageError("--schleife-max erwartet eine ganze Zahl von 1 bis 1000.");
       await runMcpServer(
-        knowledgeServerOptions(targets, version, recordVault ? (call) => zeichneAuf({ vaultRoot: recordVault, key, kanal: "mcp", werkzeug: call.tool, suche: call.query, fehler: call.failed, text: call.text }) : undefined),
+        knowledgeServerOptions(targets, version, recordVault ? (call) => zeichneAuf({ vaultRoot: recordVault, key, kanal: "mcp", werkzeug: call.tool, suche: call.query, fehler: call.failed, text: call.text }) : undefined, { loopMaxSteps }),
       );
       return 0;
     }
@@ -322,6 +340,20 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       if (!id) throw new AgentUsageError("Vorschlags-ID fehlt.");
       const result = command === "approve" ? await service.applyProposal(id, reviewer ?? "", { overwrite: rest.includes("--overwrite") }) : await service.rejectProposal(id, reviewer ?? "", flag(rest, "--reason"));
       console.log(JSON.stringify(result, null, 2));
+      return 0;
+    }
+    case "team": {
+      if (params[0] !== "init") throw new AgentUsageError("Unbekannter Befehl: agent team. Möglich: agent team init <ziel> <team> [--owner <name>].");
+      const { service, args: [team] } = await ownerTarget(rest, params.slice(1));
+      if (!team) throw new AgentUsageError("Teamname fehlt: agent team init <ziel> <team> [--owner <name>].");
+      if (!isTeamName(team)) throw new AgentUsageError(`Teamname "${team}" ist nicht erlaubt: nur a-z, 0-9 und - (kein /, kein .., keine Leerzeichen), höchstens 64 Zeichen. Nichts angelegt.`);
+      const owner = flagValue(rest, "--owner");
+      try {
+        console.log(JSON.stringify({ ok: true, ...(await service.teamInit({ team, owner })) }, null, 2));
+      } catch (error) {
+        if (isKnowledgeInputError(error)) throw new AgentUsageError(error.message);
+        throw error;
+      }
       return 0;
     }
     case "migrate":

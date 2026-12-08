@@ -97,6 +97,31 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("offline merge on the server", () => {
+  test("a plain-file cold reload rejects stale identities and ignores queued sync frames without changing either copy", () => {
+    const old = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(old);
+    const local = replica(old);
+    yRenameNode(local, "alpha", "Offline work");
+    const server = documentToYDoc(parseFile("offline.md", serializeToMarkdown(yDocToDocument(old))));
+    const before = Y.encodeStateAsUpdate(server);
+    const localBefore = Y.encodeStateAsUpdate(local);
+    const room = makeRoom(server, null, { t: Date.now() });
+    const closed: number[] = [];
+    const ws = { ...mockWs(), close: (code: number) => closed.push(code) } as unknown as Ws;
+    handleSyncMessage(server, reconcileMessage("Laptop", base, localBefore), ws, room);
+    expect(closed).toEqual([4014]);
+    // A client may already have queued a normal sync update before it receives the close frame.
+    const pending = encoding.createEncoder();
+    encoding.writeVarUint(pending, 0);
+    encoding.writeVarUint(pending, 2);
+    encoding.writeVarUint8Array(pending, localBefore);
+    handleSyncMessage(server, encoding.toUint8Array(pending), ws, room);
+    expect(Y.encodeStateAsUpdate(server)).toEqual(before);
+    expect(Y.encodeStateAsUpdate(local)).toEqual(localBefore);
+    room.awareness.destroy();
+    old.destroy(); local.destroy(); server.destroy();
+  });
+
   function scenario() {
     const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
     const base = Y.encodeStateAsUpdate(server);
@@ -139,7 +164,7 @@ describe("offline merge on the server", () => {
     expect(second.client).toContain("## Alpha-B");
     // The first snapshot is the original room and the first client's version.
     const first = store.read("offline.md", snapshots[0]!.id)!;
-    expect(first.server).toContain("## Alpha ");
+    expect(first.server).toContain("## Alpha\n");
     expect(first.client).toContain("## Alpha-A");
   });
 

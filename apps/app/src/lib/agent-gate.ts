@@ -36,12 +36,12 @@ export function isAgentTokenIdentity(identity: ApiRequestIdentity): identity is 
 
 /**
  * The right of the calling agent token for a map, read from the database on every call; null for
- * everyone else. Without a workspace no right can be looked up: an agent token then only reads.
+ * everyone else. Without a workspace no right can be looked up: an agent token then gets `kein` (E4 = V2, #705).
  */
 export async function agentGate(identity: ApiRequestIdentity, workspaceId: string | undefined, filename: string): Promise<AgentGate | null> {
   if (!isAgentTokenIdentity(identity)) return null;
   const area = cloudAreaOf(filename);
-  if (!workspaceId) return { tokenId: identity.tokenId, userId: identity.userId, agentName: identity.agentName, workspaceId: "", filename, area, access: "read" };
+  if (!workspaceId) return { tokenId: identity.tokenId, userId: identity.userId, agentName: identity.agentName, workspaceId: "", filename, area, access: "kein" };
   const rights = await getAgentTokenRights(identity.tokenId, workspaceId);
   return { tokenId: identity.tokenId, userId: identity.userId, agentName: identity.agentName, workspaceId, filename, area, access: accessFor(rights, area) };
 }

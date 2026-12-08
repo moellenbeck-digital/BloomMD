@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir, mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
-import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter";
+import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
 import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
 
 export { hashWikiBody };
@@ -471,9 +471,12 @@ function firstHeadingTitle(body: string): string | null {
 
 /**
  * Merges the generated page list into an existing `index.md`. BloomMD owns only the region between
- * the `bloommd:index` markers; everything else (hand-written text, blocks of other tools, the order and
- * values of frontmatter fields) is kept. Only `updated` is refreshed. Throws when the markers are
- * unbalanced, so the caller never writes a changed file in that case.
+ * the `bloommd:index` markers; everything else (hand-written text, blocks of other tools) is kept byte-for-byte.
+ * An existing frontmatter is patched line by line, not re-serialized: only the value of `updated` is replaced (its quote
+ * style stays) and missing required fields (`type`, `title`, `okf_version`) are appended as new lines; comments, order,
+ * quotes, indentation and line endings of all other lines stay. Only a frontmatter that cannot be patched safely (the
+ * result must parse to the expected data) is rewritten as a whole. Without an existing file a new one is created.
+ * Throws when the markers are unbalanced, so the caller never writes a changed file in that case.
  */
 export function mergeWikiIndex(existing: string | null, pageLinks: string[], options: { title?: string; updated?: string } = {}): string {
   const eol = existing?.includes("\r\n") ? "\r\n" : "\n";
@@ -501,11 +504,21 @@ export function mergeWikiIndex(existing: string | null, pageLinks: string[], opt
     nextBody = `${body.slice(0, starts[0]!)}${block}${body.slice(ends[0]! + WIKI_INDEX_BLOCK_END.length)}`;
   }
 
-  if (!str(data.type)) data.type = "index";
-  if (!str(data.title)) data.title = title;
-  if (!str(data.okf_version)) data.okf_version = WIKI_BUNDLE_VERSION;
-  if (options.updated) data.updated = options.updated;
-  return stringifyFrontmatter(nextBody, data);
+  const fields: Array<[string, string]> = [];
+  if (!str(data.type)) fields.push(["type", "index"]);
+  if (!str(data.title)) fields.push(["title", title]);
+  if (!str(data.okf_version)) fields.push(["okf_version", WIKI_BUNDLE_VERSION]);
+  if (options.updated) fields.push(["updated", options.updated]);
+  const expected: Record<string, unknown> = { ...data };
+  for (const [key, value] of fields) expected[key] = value;
+  if (existing === null) return stringifyFrontmatter(nextBody, expected);
+  try {
+    const head = patchFrontmatterBlock(existing, fields, eol);
+    if (JSON.stringify(parseFrontmatter(head).data) === JSON.stringify(expected)) return `${head}${nextBody}`;
+  } catch {
+    // not patchable line by line: fall back to the whole rewrite below
+  }
+  return stringifyFrontmatter(nextBody, expected);
 }
 
 export async function regenerateWikiIndex(rootDir: string): Promise<string> {

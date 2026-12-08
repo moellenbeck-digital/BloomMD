@@ -32,9 +32,10 @@ describe("Obsidian mirror writes node metadata the parsers can read", () => {
 
     expect(written).not.toMatch(/[\u2028\u2029]/);
     expect(written).toContain("Warten\\u2028auf\\u2029Ida");
+    expect(written).not.toContain("bloommd:id=");
 
     for (const [name, parse] of [["core", parseWithCore], ["mirror", parseWithMirror]] as const) {
-      const task = parse("Plan.md", written).nodes.get("task01");
+      const task = [...parse("Plan.md", written).nodes.values()].find((node) => node.title === "Freigabe");
       expect(task, `${name} parser finds the node`).toBeDefined();
       expect(task?.metadata, `${name} parser reads the metadata`).toMatchObject({ kind: "task", status: "blocked" });
       expect(task?.metadata, name).toMatchObject({ blockedBy: REASON });
@@ -46,6 +47,7 @@ describe("Obsidian mirror writes node metadata the parsers can read", () => {
     document.nodes.get("task01")!.metadata = { kind: "task", status: "blocked", blockedBy: "a --> b" } as MindMapNode["metadata"];
     const written = serializeWithMirror(document);
     expect(written).toContain("a --\\u003e b");
-    expect(parseWithMirror("Plan.md", written).nodes.get("task01")?.metadata).toMatchObject({ status: "blocked", blockedBy: "a --> b" });
+    const task = [...parseWithMirror("Plan.md", written).nodes.values()].find((node) => node.title === "Freigabe");
+    expect(task?.metadata).toMatchObject({ status: "blocked", blockedBy: "a --> b" });
   });
 });

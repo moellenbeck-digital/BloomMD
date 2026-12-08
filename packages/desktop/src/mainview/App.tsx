@@ -47,7 +47,7 @@ import {
 } from "@bloommd/ui";
 import { collapsedAncestors } from "./external-node";
 import type { MindMapDocument, MindMapListEntry, NoteRevision, SharedDocumentBinding } from "@bloommd/core/browser";
-import { documentToYDoc, filenameForTitleInPath, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeToMarkdown, SharedDocumentMirror, yDocToDocument } from "@bloommd/core/browser";
+import { documentToYDoc, filenameForTitleInPath, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, SharedDocumentMirror, yDocToDocument } from "@bloommd/core/browser";
 import {
   listMindmaps, openMindmap, openWorkspace, saveMindmap, onFileChanged,
   chooseDirectory, chooseResourceFile, importFile, saveExport, createMindmap, createFolder, listFolders, listTemplates, serializeMindmap,
@@ -618,7 +618,7 @@ export function App() {
 
     if (source === "local") {
       const localDocument = await openMindmap(localFilename);
-      const localMarkdown = serializeToMarkdown({ ...localDocument, nodes: new Map(Object.entries(localDocument.nodes)), rawMarkdown: "" });
+      const localMarkdown = serializeForTransport({ ...localDocument, nodes: new Map(Object.entries(localDocument.nodes)), rawMarkdown: "" });
       const result = await activeMirror.mirror.resolveConflictUsingLocalMarkdown(localMarkdown);
       if (result.kind !== "published") throw new Error(`SHARED_DOCUMENT_CONFLICT_${result.kind.toUpperCase()}`);
       return;
@@ -626,7 +626,7 @@ export function App() {
 
     const cloudDocument = yDocToDocument(yDoc);
     if (cloudDocument.nodes.size === 0) throw new Error("SHARED_DOCUMENT_CLOUD_DOCUMENT_EMPTY");
-    const cloudMarkdown = serializeToMarkdown(cloudDocument);
+    const cloudMarkdown = serializeForTransport(cloudDocument);
     const result = await activeMirror.mirror.resolveConflictUsingRemoteMarkdown(
       cloudMarkdown,
       activeMirror.mirror.getBinding().lastKnownCloudVersion,
@@ -648,7 +648,7 @@ export function App() {
       file: {
         readMarkdown: async () => {
           const data = await openMindmap(localFilename);
-          return serializeToMarkdown({
+          return serializeForTransport({
             ...data,
             nodes: new Map(Object.entries(data.nodes)),
             rawMarkdown: "",
@@ -679,7 +679,7 @@ export function App() {
       if (origin === DESKTOP_LOCAL_FILE_MIRROR_ORIGIN) return;
       const updatedDocument = yDocToDocument(yDoc);
       if (updatedDocument.nodes.size === 0) return;
-      const markdown = serializeToMarkdown(updatedDocument);
+      const markdown = serializeForTransport(updatedDocument);
       void mirror.applyRemoteMarkdown(markdown, mirror.getBinding().lastKnownCloudVersion)
         .catch((error) => console.error("[BloomMD] Shared document mirror write failed:", error));
     };
@@ -709,7 +709,7 @@ export function App() {
     void activeSharedMirror.mirror.markConnectionRestored()
       .then(async () => {
         const data = await openMindmap(activeSharedMirror.localFilename);
-        const markdown = serializeToMarkdown({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" });
+        const markdown = serializeForTransport({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" });
         return activeSharedMirror.mirror.handleLocalMarkdown(markdown);
       })
       .catch((error) => console.error("[BloomMD] Shared document reconnect could not synchronize the local file:", error));
@@ -1842,7 +1842,7 @@ export function App() {
         const activeSharedMirror = sharedMirrorRef.current;
         if (activeSharedMirror?.localFilename === filename) {
           await openMindmap(filename)
-            .then((data) => serializeToMarkdown({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" }))
+            .then((data) => serializeForTransport({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" }))
             .then((markdown) => activeSharedMirror.mirror.handleLocalMarkdown(markdown))
             .then((result) => {
               if (result.kind === "conflict") console.warn("[BloomMD] Shared document needs conflict resolution before this local change can sync.");

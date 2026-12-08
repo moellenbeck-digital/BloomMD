@@ -3,7 +3,7 @@ import {
   FileStore,
   NOTE_HISTORY_LIMIT,
   parseFile,
-  serializeToMarkdown,
+  serializeForTransport,
   type MindMapDocument,
 } from "@bloommd/core";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, quotaBytes } from "@bloommd/core/account-quota";
@@ -254,7 +254,7 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
       }
       const expectedVersion = document.storage?.version;
       if (expectedVersion == null) throw new Error("Cloud document version is missing.");
-      const markdown = serializeToMarkdown(document);
+      const markdown = serializeForTransport(document);
       await assertQuotaAllows(descriptor.workspaceId, descriptor.documentId, markdown);
       // One statement, so the version this save replaces is stored exactly when the save succeeds:
       // `prev` locks the row the save may replace (a concurrent save makes it empty, and with it the
@@ -361,7 +361,7 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
       if (!descriptor.workspaceId || !descriptor.userId) {
         throw new Error("Cloud sync requires workspace and user ids.");
       }
-      const markdown = serializeToMarkdown(document);
+      const markdown = serializeForTransport(document);
       await assertQuotaAllows(descriptor.workspaceId, null, markdown);
       const rows = await sql`
         insert into bloom_documents (workspace_id, filename, markdown, frontmatter, created_by, updated_by)

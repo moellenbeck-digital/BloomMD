@@ -157,6 +157,8 @@ export {
 export {
   lintWorkspace,
   knowledgeOwnershipFindings,
+  teamBereichFolders,
+  teamTemplateFindings,
   inTeamBereich,
   checkRoundtrip,
   type LintFinding,
@@ -179,6 +181,7 @@ export {
   type IndexBacklinks,
 } from "./workspace-index";
 export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
+export { AgentLoopGuard, AgentLoopRefusedError, AGENT_LOOP_DEFAULT_MAX_STEPS, AGENT_LOOP_MESSAGES, type AgentLoopLook, type AgentLoopRefusal, type AgentLoopRefusalReason, type AgentLoopSource } from "./agent-loop";
 export { lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
 export {
   CHUNKER_VERSION,
@@ -191,6 +194,38 @@ export {
   type ChunkableMap,
   type ChunkableNode,
 } from "./chunking";
+export {
+  RRF_K,
+  SEARCH_MODES,
+  SEMANTIC_NOT_AVAILABLE_HINT,
+  reciprocalRankFusion,
+  type SearchMode,
+  type SemanticBackend,
+  type SemanticBackendAnswer,
+  type SemanticBackendHit,
+  type FoundBy,
+  type FusedNode,
+  type FusionOptions,
+  type RankedNode,
+} from "./hybrid-ranking";
+export {
+  DEFAULT_EMBEDDING_BATCH_SIZE,
+  DEFAULT_EMBEDDING_MODEL_ID,
+  DEFAULT_EMBEDDING_REQUEST_MODEL,
+  DEFAULT_EMBEDDING_TIMEOUT_MS,
+  EMBEDDING_COLUMN_DIMENSION,
+  EMBEDDING_NOT_CONFIGURED,
+  EmbeddingError,
+  createHttpEmbeddingProvider,
+  embeddingConfigFromEnv,
+  embeddingHostLabel,
+  embeddingProviderFromEnv,
+  type EmbeddingErrorCode,
+  type EmbeddingFetch,
+  type EmbeddingFromEnv,
+  type EmbeddingProvider,
+  type HttpEmbeddingConfig,
+} from "./embedding";
 export {
   searchWorkspace,
   backlinksFor,

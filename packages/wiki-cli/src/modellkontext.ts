@@ -11,14 +11,19 @@
  *  2. In Produktion (`NODE_ENV=production` oder `BLOOMMD_DEPLOYMENT=production`) wird nichts aufgezeichnet, auch wenn die
  *     Variable gesetzt ist; dazu ein Hinweis auf stderr.
  *  3. Nur ein Vault unterhalb des Temp-Verzeichnisses (`os.tmpdir()`) wird aufgezeichnet, und die Datei muss ebenfalls dort liegen
- *     (absoluter Pfad, kein Symlink). Cloud-Ziele werden nie aufgezeichnet.
- *  4. Die Datei gehört dem Besitzer (Modus 0600). Sie enthält nie den Schlüssel, nur den Namen des Agenten und eine Schlüssel-ID
- *     (die ersten 12 Zeichen des SHA-256 des Schlüssels). Löschen ist Sache dessen, der das Temp-Verzeichnis anlegt.
+ *     (absoluter Pfad, kein Symlink). Cloud-Ziele werden nie aufgezeichnet. Ein fehlendes Elternverzeichnis der Datei wird erst
+ *     nach diesen Sperren angelegt, mit Modus 0700; bestehende Verzeichnisse (etwa /tmp) bleiben, wie sie sind.
+ *  4. Die Datei gehört dem Besitzer (Modus 0600). Geschrieben wird über `open` mit O_NOFOLLOW (und O_NONBLOCK): wird das Ziel
+ *     nach der Prüfung in einem geteilten /tmp gegen einen Symlink getauscht, scheitert das Öffnen. Am geöffneten Handle muss
+ *     das Ziel eine reguläre Datei des eigenen Nutzers sein; erst nach `chmod 0600` am Handle wird die Zeile geschrieben.
+ *     Die Datei enthält nie den Schlüssel, nur den Namen des Agenten und eine Schlüssel-ID (die ersten 12 Zeichen des
+ *     SHA-256 des Schlüssels). Löschen ist Sache dessen, der das Temp-Verzeichnis anlegt.
  *
  * Eine Zeile je Aufruf (JSON Lines): `{at, akteur, schluesselId, kanal, werkzeug, suche?, fehler, ergebnis}`; `ergebnis` ist der
  * vollständige Text, den der Agent bekommen hat. `suche` ist nur die eigene Eingabe des Akteurs bei einer Suche.
  */
-import { appendFile, chmod, lstat, realpath } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, mkdir, open, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { hashAgentKey, resolveVaultIdentity } from "./vault-agents";
@@ -56,6 +61,48 @@ async function aufloesen(pfad: string): Promise<string> {
   }
 }
 
+/**
+ * Auflösung eines absoluten Pfads, der (samt Elternverzeichnissen) noch nicht existieren muss: der nächste vorhandene Vorfahr
+ * wird aufgelöst, die fehlenden Teile werden angehängt. Legt nichts an.
+ */
+async function aufloesenMitFehlenden(pfad: string): Promise<string> {
+  const fehlend: string[] = [];
+  let aktuell = pfad;
+  for (;;) {
+    try {
+      return path.join(await realpath(aktuell), ...fehlend);
+    } catch (error) {
+      const oben = path.dirname(aktuell);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || oben === aktuell) throw error;
+      fehlend.unshift(path.basename(aktuell));
+      aktuell = oben;
+    }
+  }
+}
+
+/** Öffnen ohne Symlink am Ziel und ohne Blockieren (etwa an einer FIFO); unter Windows fehlen die Konstanten. */
+const OEFFNEN = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/**
+ * Hängt eine Zeile an die freigegebene Datei an. Legt ein fehlendes Elternverzeichnis mit 0700 an, öffnet mit O_NOFOLLOW,
+ * prüft am Handle (reguläre Datei, eigener Nutzer), setzt 0600 und schreibt dann mit einem Aufruf. Wirft bei jedem Verstoß.
+ */
+async function haengeAn(datei: string, zeile: string): Promise<void> {
+  await mkdir(path.dirname(datei), { recursive: true, mode: 0o700 });
+  const handle = await open(datei, OEFFNEN, 0o600);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) throw new Error("Ziel ist keine reguläre Datei");
+    if (typeof process.getuid === "function" && info.uid !== process.getuid()) throw new Error("Ziel gehört einem anderen Nutzer");
+    await handle.chmod(0o600);
+    const daten = Buffer.from(zeile, "utf8");
+    const { bytesWritten } = await handle.write(daten, 0, daten.length);
+    if (bytesWritten !== daten.length) throw new Error("Zeile unvollständig geschrieben");
+  } finally {
+    await handle.close();
+  }
+}
+
 /** Entscheidet, ob für dieses Vault aufgezeichnet wird. Legt nichts an. */
 export async function pruefeSchalter(env: NodeJS.ProcessEnv, vaultRoot: string, temp: string = tmpdir()): Promise<Schalter> {
   const gesetzt = env[MODELLKONTEXT_ENV]?.trim();
@@ -66,11 +113,12 @@ export async function pruefeSchalter(env: NodeJS.ProcessEnv, vaultRoot: string, 
   try {
     const tempReal = await realpath(temp);
     if (!path.isAbsolute(gesetzt)) throw new Error("kein absoluter Pfad");
-    const datei = await aufloesen(path.resolve(gesetzt));
+    const datei = await aufloesenMitFehlenden(path.resolve(gesetzt));
     if (!innerhalb(datei, tempReal)) throw new Error("Datei liegt nicht im Temp-Verzeichnis");
     const vault = await aufloesen(path.resolve(vaultRoot));
     if (!innerhalb(vault, tempReal)) return { aktiv: false, grund: "vault", hinweis: `${MODELLKONTEXT_ENV} ist gesetzt, der Vault liegt aber nicht im Temp-Verzeichnis: keine Aufzeichnung des Modellkontexts (nur Temp-Vaults von Testläufen).` };
-    // Kein Symlink als Ziel: die Aufzeichnung würde sonst an eine fremde Stelle schreiben.
+    // Kein Symlink als Ziel: die Aufzeichnung würde sonst an eine fremde Stelle schreiben. Das ist die frühe, klare Meldung;
+    // die eigentliche Sicherung gegen einen späteren Tausch ist O_NOFOLLOW beim Öffnen (haengeAn).
     const vorhanden = await lstat(path.resolve(gesetzt)).catch(() => null);
     if (vorhanden && (vorhanden.isSymbolicLink() || !vorhanden.isFile())) throw new Error("Ziel ist keine reguläre Datei");
     return { aktiv: true, datei };
@@ -128,9 +176,8 @@ export async function zeichneAuf(aufruf: AufzeichnungsAufruf, optionen: Aufzeich
       fehler: aufruf.fehler,
       ergebnis: aufruf.text,
     };
-    // Ein Schreibaufruf je Zeile (O_APPEND), nur für den Besitzer lesbar.
-    await appendFile(schalter.datei, `${JSON.stringify(eintrag)}\n`, { encoding: "utf8", mode: 0o600 });
-    await chmod(schalter.datei, 0o600);
+    // Ein Schreibaufruf je Zeile (O_APPEND), nur für den Besitzer lesbar, nie durch einen Symlink.
+    await haengeAn(schalter.datei, `${JSON.stringify(eintrag)}\n`);
     return true;
   } catch (error) {
     stderr(`Aufzeichnung des Modellkontexts fehlgeschlagen: ${error instanceof Error ? error.message : "Fehler"}\n`);

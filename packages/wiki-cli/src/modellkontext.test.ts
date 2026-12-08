@@ -2,9 +2,9 @@
  * Ticket #685 — Aufzeichnung des Modellkontexts in der Testumgebung: Schalter, Sperre in Produktion, nur Temp-Vault,
  * Dateimodus 0600, kein Schlüssel in der Datei, MCP und Agenten-CLI als Aufzeichnungsstellen.
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, readFileSync, statSync, symlinkSync, unlinkSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runAgentCli } from "./agent-cli";
@@ -207,6 +207,97 @@ describe("Aufzeichnung (#685)", () => {
     expect(eintraege[0]!.ergebnis).toBe(antwort[0]!);
     expect(eintraege[0]).toMatchObject({ akteur: "AG-T", suche: WORT });
     expect(await readFile(datei, "utf8")).not.toContain(key);
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  test("Wettlauf: wird das Ziel zwischen Prüfung und Schreiben ein Symlink, bleibt die fremde Datei unverändert", async () => {
+    const { root, key, datei, temp } = await vault();
+    const fremd = join(temp, "fremd.txt");
+    await writeFile(fremd, "FREMD\n", "utf8");
+    await writeFile(datei, "", { mode: 0o600 });
+    const hinweise: string[] = [];
+    // `now` läuft nach der Prüfung (pruefeSchalter) und vor dem Schreiben: genau das Fenster, in dem ein anderer Nutzer in einem
+    // geteilten /tmp das Ziel gegen einen Symlink tauschen könnte.
+    const now = () => {
+      unlinkSync(datei);
+      symlinkSync(fremd, datei);
+      return new Date("2026-12-08T08:00:00Z");
+    };
+    expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "GEHEIM" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, stderr: (text) => hinweise.push(text), now })).toBe(false);
+    expect(readFileSync(fremd, "utf8")).toBe("FREMD\n");
+    expect(hinweise.join("")).toContain("Aufzeichnung des Modellkontexts fehlgeschlagen");
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  test("Wettlauf: eine FIFO als Ziel blockiert die Aufzeichnung nicht", async () => {
+    const { root, key, datei, temp } = await vault();
+    await writeFile(datei, "", { mode: 0o600 });
+    const now = () => {
+      unlinkSync(datei);
+      expect(Bun.spawnSync(["mkfifo", datei]).exitCode).toBe(0);
+      return new Date("2026-12-08T08:00:00Z");
+    };
+    expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "GEHEIM" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, stderr: () => undefined, now })).toBe(false);
+    await rm(temp, { recursive: true, force: true });
+  }, 5000);
+
+  test("Datei eines anderen Eigentümers: nichts geschrieben, Meldung auf stderr", async () => {
+    const { root, key, datei, temp } = await vault();
+    await writeFile(datei, "", "utf8");
+    await chmod(datei, 0o644);
+    const echt = process.getuid!();
+    const getuid = spyOn(process, "getuid").mockReturnValue(echt + 1);
+    const hinweise: string[] = [];
+    try {
+      expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "GEHEIM" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, stderr: (text) => hinweise.push(text) })).toBe(false);
+    } finally {
+      getuid.mockRestore();
+    }
+    expect(await readFile(datei, "utf8")).toBe("");
+    expect(statSync(datei).mode & 0o777).toBe(0o644);
+    expect(hinweise.join("")).toContain("Aufzeichnung des Modellkontexts fehlgeschlagen");
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  test("vorhandene Datei mit Modus 0644 hat danach 0600", async () => {
+    const { root, key, datei, temp } = await vault();
+    await writeFile(datei, "", "utf8");
+    await chmod(datei, 0o644);
+    expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "x" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv })).toBe(true);
+    expect(statSync(datei).mode & 0o777).toBe(0o600);
+    expect(await zeilen(datei)).toHaveLength(1);
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  test("fehlendes Elternverzeichnis wird mit 0700 angelegt, aber erst nach den Sperren", async () => {
+    const { root, key, temp } = await vault();
+    const ordner = join(temp, "lauf", "neu");
+    const datei = join(ordner, "kontext.jsonl");
+    const aufruf = { vaultRoot: root, key, kanal: "mcp" as const, werkzeug: "bloommd_search", fehler: false, text: "x" };
+    const still = { stderr: () => undefined };
+    // Sperre 2 (Produktion) und Sperre 3 (Vault außerhalb des Temp-Verzeichnisses): nichts angelegt.
+    expect(await zeichneAuf(aufruf, { ...still, env: { [MODELLKONTEXT_ENV]: datei, NODE_ENV: "production" } as NodeJS.ProcessEnv })).toBe(false);
+    const fremd = await mkdtemp(join(tmpdir(), "bloommd-fremd-"));
+    expect(await zeichneAuf({ ...aufruf, vaultRoot: fremd }, { ...still, env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, temp })).toBe(false);
+    await rm(fremd, { recursive: true, force: true });
+    expect(existsSync(join(temp, "lauf"))).toBe(false);
+    // Freigegeben: Verzeichnisse mit 0700, Datei mit 0600.
+    expect(await pruefeSchalter({ [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, root)).toMatchObject({ aktiv: true });
+    expect(existsSync(join(temp, "lauf"))).toBe(false);
+    expect(await zeichneAuf(aufruf, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv })).toBe(true);
+    expect(statSync(join(temp, "lauf")).mode & 0o777).toBe(0o700);
+    expect(statSync(ordner).mode & 0o777).toBe(0o700);
+    expect(statSync(datei).mode & 0o777).toBe(0o600);
+    await rm(temp, { recursive: true, force: true });
+  });
+
+  test("ein Pfad außerhalb des Temp-Verzeichnisses legt kein Verzeichnis an", async () => {
+    const { root, key, temp } = await vault();
+    const fremd = await mkdtemp(join(tmpdir(), "bloommd-fremd-"));
+    const datei = join(fremd, "neu", "kontext.jsonl");
+    expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "x" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, stderr: () => undefined, temp })).toBe(false);
+    expect(existsSync(join(fremd, "neu"))).toBe(false);
+    await rm(fremd, { recursive: true, force: true });
     await rm(temp, { recursive: true, force: true });
   });
 

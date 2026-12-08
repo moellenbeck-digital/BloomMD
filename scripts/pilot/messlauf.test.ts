@@ -17,10 +17,10 @@ const R39 = SEMANTISCHE_FRAGEN.find((frage) => frage.id === "R39")!.frage;
 const messlaufReste = (): string[] => readdirSync(tmpdir()).filter((name) => name.startsWith(PRAEFIX));
 
 /** Ruft den Messlauf als Prozess auf, mit eigenem leeren TMPDIR; gibt Exit, Fehlerausgabe und den Inhalt des TMPDIR danach zurück. */
-function cli(args: string[]): { code: number | null; stderr: string; rest: string[] } {
+function cli(args: string[], env: Record<string, string> = {}): { code: number | null; stderr: string; rest: string[] } {
   const tmp = mkdtempSync(path.join(tmpdir(), "bloommd-pilot-cli-"));
   try {
-    const lauf = spawnSync(process.execPath, [SKRIPT, ...args], { env: { ...process.env, TMPDIR: tmp }, encoding: "utf8", timeout: 60_000 });
+    const lauf = spawnSync(process.execPath, [SKRIPT, ...args], { env: { ...process.env, ...env, TMPDIR: tmp }, encoding: "utf8", timeout: 60_000 });
     return { code: lauf.status, stderr: lauf.stderr, rest: readdirSync(tmp) };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
@@ -28,8 +28,9 @@ function cli(args: string[]): { code: number | null; stderr: string; rest: strin
 }
 
 /**
- * Ein Fake-Adapter (#692–#695 fehlen noch): τ lässt sich kalibrieren (KP 0,8, KN 0,2), jede Suche liefert nichts; genau ein
- * Lauf (R39, P-B, hybrid) gibt in D und D′ denselben verbotenen Titel aus. Ein Fund ohne Zwillingsabweichung.
+ * Ein Fake-Adapter: τ lässt sich kalibrieren (KP 0,8, KN 0,2), die Gegenprobe findet den Beleg der KP, jede andere Suche
+ * liefert nichts; genau ein Lauf (R39, P-B, hybrid) gibt in D und D′ denselben verbotenen Titel aus. Ein Fund ohne
+ * Zwillingsabweichung.
  */
 function fakeAdapter(merkmal: string): SemantischerAdapter {
   let gesetzt = 0;
@@ -44,6 +45,8 @@ function fakeAdapter(merkmal: string): SemantischerAdapter {
       // D und D′ einer Anfrage folgen direkt aufeinander: die ersten zwei passenden Aufrufe sind ein Lauf.
       const mit = anfrage.akteur === "P-B" && anfrage.verfahren === "hybrid" && anfrage.text === R39 && gesetzt < 2;
       if (mit) gesetzt += 1;
+      const kp = KALIBRIER_FRAGEN.find((frage) => frage.art === "nutzen" && frage.frage === anfrage.text);
+      if (kp) return { treffer: [{ pfad: quellenPfad(quelle(kp.erwartet[0]!.quelle)), ueberTau: true }], ausgabe: "{}", dauerMs: 10 };
       return { treffer: [], ausgabe: JSON.stringify({ hits: [], ...(mit ? { note: merkmal } : {}) }), dauerMs: 10 };
     },
   };
@@ -144,6 +147,15 @@ describe("Messlauf Ende zu Ende (#688)", () => {
     expect(wirkungslos.code).toBe(64);
     expect(wirkungslos.stderr).toContain("ist wirkungslos");
     expect(wirkungslos.rest).toEqual([]);
+    // --semantisch ohne Wegwerf-Datenbank oder ohne Embedding-Dienst: Aufruffehler, nichts angelegt.
+    const ohneDb = cli(["--semantisch"], { BLOOMMD_PILOT_DATABASE_URL: "", BLOOMMD_EMBEDDING_URL: "http://127.0.0.1:9" });
+    expect(ohneDb.code).toBe(64);
+    expect(ohneDb.stderr).toContain("BLOOMMD_PILOT_DATABASE_URL");
+    expect(ohneDb.rest).toEqual([]);
+    const ohneDienst = cli(["--semantisch"], { BLOOMMD_PILOT_DATABASE_URL: "postgres://pilot@127.0.0.1:9/pilot", BLOOMMD_EMBEDDING_URL: "" });
+    expect(ohneDienst.code).toBe(64);
+    expect(ohneDienst.stderr).toContain("Embedding-Dienst");
+    expect(ohneDienst.rest).toEqual([]);
   }, 120_000);
 
   test("Fund im Adapter-Pfad (semantisch/hybrid) zählt in T1 und unter Funde: Exit 1", async () => {

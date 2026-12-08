@@ -1,6 +1,6 @@
 /**
- * Doku-Regel zu K3 (Ticket #698, gelernt aus #533 und #534): Jeder Befehl und jeder Schalter, den README, Doku oder App-Hilfe
- * mit `bloommd-wiki …` nennen, existiert in der CLI. Die Soll-Seite ist die Ausgabe von `bloommd-wiki --help`; dieses Modul
+ * Doku-Regel zu K3 (Ticket #698, gelernt aus #533 und #534): Jeder Befehl und jeder Schalter, den README, Doku, App-Hilfe oder
+ * Hilfetexte in App und Marketing (`.tsx`) mit `bloommd-wiki …` nennen, existiert in der CLI. Die Soll-Seite ist die Ausgabe von `bloommd-wiki --help`; dieses Modul
  * liest sie und die Doku-Dateien und vergleicht. Reine Funktionen, damit `doku-befehle.test.ts` sie ohne Prozess prüft.
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -210,9 +210,53 @@ export function dokuDateien(repo: string): string[] {
   return dateien;
 }
 
-/** Liest alle Doku-Dateien und prüft jeden Aufruf. */
+/**
+ * Hilfetexte in den Oberflächen von App und Marketing (`.tsx`, ohne Tests), etwa die Beta-Seite. Geprüft werden `<code>`-Elemente
+ * und String-Literale, die mit `bloommd-wiki` beginnen; Kommentare und Fießtext zählen nicht.
+ */
+export const OBERFLAECHEN_WURZELN = ["apps/app/src", "apps/marketing/src"] as const;
+
+export function oberflaechenDateien(repo: string): string[] {
+  const dateien: string[] = [];
+  const besuche = (relativ: string) => {
+    const absolut = path.join(repo, relativ);
+    let info;
+    try {
+      info = statSync(absolut);
+    } catch {
+      return;
+    }
+    if (info.isDirectory()) {
+      for (const name of readdirSync(absolut).sort()) if (!name.startsWith(".") && name !== "node_modules") besuche(path.posix.join(relativ, name));
+    } else if (relativ.endsWith(".tsx") && !/\.(test|spec)\.tsx$/.test(relativ)) dateien.push(relativ);
+  };
+  for (const wurzel of OBERFLAECHEN_WURZELN) besuche(wurzel);
+  return dateien;
+}
+
+/** Findet `bloommd-wiki …` in `<code>…</code>` und in String-Literalen einer `.tsx`-Datei. */
+export function findeAufrufeTsx(datei: string, quelltext: string): DokuAufruf[] {
+  const aufrufe: DokuAufruf[] = [];
+  quelltext.split("\n").forEach((zeile, index) => {
+    const inhalte = [
+      ...[...zeile.matchAll(/<code\b[^>]*>([^<]*)<\/code>/g)].map((treffer) => treffer[1]!),
+      ...[...zeile.matchAll(/(["'`])(bloommd-wiki(?:\s[^"'`]*)?)\1/g)].map((treffer) => treffer[2]!),
+    ];
+    for (const inhalt of inhalte) {
+      const text = inhalt.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
+      if (/^bloommd-wiki(\s|$)/.test(text)) aufrufe.push({ datei, zeile: index + 1, text: nurBefehl(text) });
+    }
+  });
+  return aufrufe;
+}
+
+/** Liest alle Doku-Dateien und Oberflächen-Hilfetexte und prüft jeden Aufruf. */
 export function pruefeDoku(repo: string, hilfe: CliHilfe): { aufrufe: DokuAufruf[]; abweichungen: Abweichung[]; dateien: number } {
   const dateien = dokuDateien(repo);
-  const aufrufe = dateien.flatMap((datei) => findeAufrufe(datei, readFileSync(path.join(repo, datei), "utf8")));
-  return { aufrufe, abweichungen: aufrufe.flatMap((aufruf) => pruefeAufruf(aufruf, hilfe)), dateien: dateien.length };
+  const oberflaechen = oberflaechenDateien(repo);
+  const aufrufe = [
+    ...dateien.flatMap((datei) => findeAufrufe(datei, readFileSync(path.join(repo, datei), "utf8"))),
+    ...oberflaechen.flatMap((datei) => findeAufrufeTsx(datei, readFileSync(path.join(repo, datei), "utf8"))),
+  ];
+  return { aufrufe, abweichungen: aufrufe.flatMap((aufruf) => pruefeAufruf(aufruf, hilfe)), dateien: dateien.length + oberflaechen.length };
 }

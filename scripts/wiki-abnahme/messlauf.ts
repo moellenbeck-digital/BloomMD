@@ -20,7 +20,7 @@ import { callWikiAgentTool } from "../../packages/core/src/wiki-agent";
 import { searchWikiBundle } from "../../packages/core/src/wiki-search";
 import { readLiveWikiSources, wikiSourceCheckOf } from "../../packages/core/src/wiki-sources";
 import {
-  AufrufFehler, anteil, ergebnisZeile, kommazahl, leseOptionen, nullGrenze, p95, schwellenStatus, tabelle, werteAus,
+  AufrufFehler, UNGUELTIG, anteil, ergebnisZeile, kommazahl, leseOptionen, markiereUngueltig, nullGrenze, p95, schwellenStatus, tabelle, werteAus,
   type Kriterium, type Optionen, type Status, type Zeile,
 } from "./auswertung";
 import { leseHilfe, pruefeDoku } from "./doku-befehle";
@@ -41,8 +41,6 @@ interface Kontext {
   funde: string[];
   /** Gründe, warum die Messung ungültig ist (Exit 2). */
   ungueltig: string[];
-  /** Offene MCP-Prozesse; der Lauf beendet sie am Ende. */
-  prozesse: Set<Mcp>;
   /** Suchergebnisse von K8, die K7 prüft. */
   suche?: Suchlauf;
 }
@@ -57,10 +55,46 @@ interface Aufruf {
   ms: number;
 }
 
+/**
+ * Alle laufenden Kindprozesse des Laufs (CLI-Aufrufe, `bun test`, `bun build`, MCP). Jeder läuft in einer eigenen
+ * Prozessgruppe; ein Abbruch beendet die ganze Gruppe, also auch Enkel (etwa die Prozesse, die `bun test` startet).
+ */
+const kinder = new Set<Bun.Subprocess>();
+/** TMPDIR der Kindprozesse: ein Ordner im Temp-Verzeichnis des Laufs, damit auch ihre Temp-Dateien mit ihm verschwinden. */
+let kindTmp: string | null = null;
+/** Nach einem Abbruch startet der Lauf keinen Prozess mehr. */
+let abgebrochen = false;
+
+class Abbruch extends Error {}
+
+function starte<In extends "pipe" | "ignore" = "ignore">(befehl: readonly string[], stdin?: In): Bun.Subprocess<In, "pipe", "pipe"> {
+  if (abgebrochen) throw new Abbruch("Lauf abgebrochen");
+  const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: "1" };
+  if (kindTmp) env.TMPDIR = kindTmp;
+  const proc = Bun.spawn([...befehl], { cwd: REPO, stdin: stdin ?? "ignore", stdout: "pipe", stderr: "pipe", env, detached: true }) as unknown as Bun.Subprocess<In, "pipe", "pipe">;
+  kinder.add(proc);
+  void proc.exited.then(() => kinder.delete(proc));
+  return proc;
+}
+
+/** Beendet jede laufende Prozessgruppe (SIGKILL) und wartet höchstens `ms`, bis die Prozesse weg sind. */
+async function beendeKinder(ms = 3000): Promise<void> {
+  const offen = [...kinder];
+  for (const proc of offen) {
+    try {
+      process.kill(-proc.pid, "SIGKILL");
+    } catch {
+      proc.kill("SIGKILL");
+    }
+  }
+  await Promise.race([Promise.all(offen.map((proc) => proc.exited)), Bun.sleep(ms)]);
+}
+
 async function cli(args: readonly string[], programm: readonly string[] = [process.execPath, CLI]): Promise<Aufruf> {
   const start = performance.now();
-  const proc = Bun.spawn([...programm, ...args], { cwd: REPO, stdout: "pipe", stderr: "pipe", env: { ...process.env, NO_COLOR: "1" } });
+  const proc = starte([...programm, ...args]);
   const [stdout, stderr, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+  if (abgebrochen) throw new Abbruch("Lauf abgebrochen");
   return { exit, stdout, stderr, ms: performance.now() - start };
 }
 
@@ -77,7 +111,11 @@ const ersteZeile = (text: string): string => text.trim().split("\n")[0] ?? "";
 
 /** Kopie des Referenzbundles (und auf Wunsch der Quellen) im Temp-Verzeichnis. */
 function kopie(ctx: Kontext, name: string, mitQuellen = false): { bundle: string; quellen: string } {
-  const ziel = path.join(ctx.tmp, name);
+  return kopieNach(ctx.tmp, name, mitQuellen);
+}
+
+function kopieNach(tmp: string, name: string, mitQuellen = false): { bundle: string; quellen: string } {
+  const ziel = path.join(tmp, name);
   cpSync(REFERENZ_BUNDLE, path.join(ziel, "bundle"), { recursive: true });
   if (mitQuellen) cpSync(REFERENZ_QUELLEN, path.join(ziel, "quellen"), { recursive: true });
   return { bundle: path.join(ziel, "bundle"), quellen: mitQuellen ? path.join(ziel, "quellen") : REFERENZ_QUELLEN };
@@ -118,8 +156,8 @@ class Mcp {
   private readonly proc;
 
   constructor(args: readonly string[]) {
-    this.proc = Bun.spawn([process.execPath, CLI, "mcp", ...args], { cwd: REPO, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-    void this.lese();
+    this.proc = starte([process.execPath, CLI, "mcp", ...args], "pipe");
+    void this.lese().catch(() => undefined);
   }
 
   private async lese() {
@@ -178,10 +216,8 @@ class Mcp {
   }
 }
 
-function startMcp(ctx: Kontext, args: readonly string[]): Mcp {
-  const mcp = new Mcp(args);
-  ctx.prozesse.add(mcp);
-  return mcp;
+function startMcp(_ctx: Kontext, args: readonly string[]): Mcp {
+  return new Mcp(args);
 }
 
 const zeile = (nr: Zeile["nr"], messgroesse: string, messwert: string, schwelle: string, art: Zeile["art"], status: Status, laeufe: number): Zeile => ({ nr, messgroesse, messwert, schwelle, art, status, laeufe });
@@ -214,7 +250,7 @@ async function k2(ctx: Kontext): Promise<Zeile[]> {
   const fehler = schreibeFehlerbundle(path.join(ctx.tmp, "k2"), ctx.optionen.leck === "K2");
   const abgedeckt = new Set([...fehler.erwartet.map((befund) => befund.code), fehler.kaputtErwartet.code]);
   const ohneFall = arten.filter((art) => !abgedeckt.has(art));
-  if (ohneFall.length > 0) ctx.ungueltig.push(`K2: Fehlerbundle ohne Fall für ${ohneFall.join(", ")}`);
+  if (ohneFall.length > 0) ctx.ungueltig.push(`K2a: Fehlerbundle ohne Fall für ${ohneFall.join(", ")}`);
 
   const aufruf = await cli(["lint", fehler.bundle, "--sources", fehler.quellen, "--format", "json"]);
   const ausgabe = json<LintAusgabe>(aufruf, "K2 lint Fehlerbundle", ctx);
@@ -317,22 +353,173 @@ async function k3(ctx: Kontext): Promise<Zeile[]> {
   for (const abweichung of doku.abweichungen) ctx.funde.push(`K3c: ${abweichung.aufruf.datei}:${abweichung.aufruf.zeile} „${abweichung.aufruf.text}“ — ${abweichung.grund}`);
   zeilen.push(zeile("K3c", "Doku-Regel: jeder bloommd-wiki-Befehl und -Schalter aus README, Doku, App-Hilfe in --help", `${doku.abweichungen.length} Abweichungen (${doku.aufrufe.length} Aufrufe in ${doku.dateien} Dateien)`, "= 0", "harte Grenze", nullGrenze(doku.abweichungen.length), doku.aufrufe.length));
 
-  // K3d Release-Build: lokal für das Host-Ziel (wie `build:binary`), ohne Netz und ohne Secrets.
+  // K3d: die zuletzt ausgegebene CLI. Nur mit `--release-cli <pfad>` messbar; der Lauf lädt nichts aus dem Netz.
+  const k3dGroesse = "Zuletzt ausgegebene CLI: Regressionsfälle #530–#537 (CLI-Ebene) und lint Referenz";
+  const k3dSchwelle = "8/8 grün, 0 Befunde";
+  const quelle = await regressionsFaelle(path.join(ctx.tmp, "k3d-quelle"), [process.execPath, CLI]);
+  const quelleRot = quelle.filter((fall) => !fall.ok);
+  if (ctx.optionen.releaseCli) {
+    const programm = [ctx.optionen.releaseCli];
+    const version = await cli(["--version"], programm);
+    const faelle = await regressionsFaelle(path.join(ctx.tmp, "k3d-release"), programm);
+    const binLint = await cli(["lint", REFERENZ_BUNDLE, "--sources", REFERENZ_QUELLEN, "--format", "json"], programm);
+    const lint = json<LintAusgabe>(binLint, "K3d lint (Release-CLI)", ctx);
+    // Ein Fall, der schon an der Quelle scheitert, misst nichts über die Release-CLI.
+    for (const fall of quelleRot) ctx.ungueltig.push(`K3d: Fall ${fall.ticket} scheitert schon an der Quelle (${fall.grund})`);
+    for (const fall of faelle.filter((eintrag) => !eintrag.ok)) ctx.funde.push(`K3d: Release-CLI ${fall.ticket}: ${fall.grund}`);
+    const gruen = faelle.filter((fall) => fall.ok).length;
+    const befunde = (lint?.issues.length ?? 1) + (binLint.exit === 0 ? 0 : 1);
+    zeilen.push(zeile("K3d", k3dGroesse, `${gruen}/8 Fälle grün (${faelle.map((fall) => `${fall.ticket} ${fall.ok ? "grün" : "rot"}`).join(", ")}); lint ${lint?.issues.length ?? "–"} Befunde, Exit ${binLint.exit}; Version ${ersteZeile(version.stdout) || "–"}`, k3dSchwelle, "harte Grenze", gruen === 8 && befunde === 0 ? "bestanden" : "nicht bestanden", faelle.length + 1));
+  } else {
+    zeilen.push(zeile("K3d", k3dGroesse, "–", k3dSchwelle, "harte Grenze", "nicht messbar — ausgegebene CLI nicht vorhanden (braucht Netz; --release-cli <pfad>)", 0));
+  }
+  ctx.funde.push(`K3d Info (zählt nicht für K3d): Regressionsfälle an der Quelle ${quelle.length - quelleRot.length}/8 grün${quelleRot.length > 0 ? ` (rot: ${quelleRot.map((fall) => `${fall.ticket} — ${fall.grund}`).join("; ")})` : ""}.`);
+
+  // Info: lokaler Build für das Host-Ziel (wie `build:binary`). Er ist nicht die ausgegebene CLI und zählt nie für K3d.
   const binary = path.join(ctx.tmp, "k3-bin", "bloommd-wiki");
   const bau = await cli(["build", "--compile", CLI, "--outfile", binary], [process.execPath]);
   if (bau.exit !== 0 || !existsSync(binary)) {
-    ctx.funde.push(`K3d: Release-Build lokal nicht möglich (Exit ${bau.exit}: ${ersteZeile(bau.stderr)}).`);
-    zeilen.push(zeile("K3d", "Release-CLI (lokaler Build): --help und lint Referenz", "–", "Hilfe = Quelle, 0 Befunde", "harte Grenze", "nicht messbar — Fund: Release-Build ohne Netz nicht möglich", 0));
+    ctx.funde.push(`K3d Info (zählt nicht für K3d): lokaler Build nicht möglich (Exit ${bau.exit}: ${ersteZeile(bau.stderr)}).`);
   } else {
     const binHilfe = await cli(["--help"], [binary]);
     const binLint = await cli(["lint", REFERENZ_BUNDLE, "--sources", REFERENZ_QUELLEN, "--format", "json"], [binary]);
-    const lint = json<LintAusgabe>(binLint, "K3d lint (Binary)", ctx);
-    const hilfeGleich = binHilfe.exit === 0 && binHilfe.stdout === hilfeAufruf.stdout;
-    const abweichungen = (hilfeGleich ? 0 : 1) + (lint?.issues.length ?? 1) + (binLint.exit === 0 ? 0 : 1);
-    ctx.funde.push("K3d: gemessen ist ein lokaler Build für das Host-Ziel (wie `build:binary`); die veröffentlichten Release-Binaries (Cross-Ziele, GitHub-Release) gibt es nur über das Netz und sind nicht gemessen.");
-    zeilen.push(zeile("K3d", "Release-CLI (lokaler Build): --help und lint Referenz", `Hilfe gleich Quelle: ${hilfeGleich ? "ja" : "nein"}, lint ${lint?.issues.length ?? "–"} Befunde, Exit ${binLint.exit}`, "Hilfe = Quelle, 0 Befunde", "harte Grenze", nullGrenze(abweichungen), 2));
+    let befunde = "–";
+    try {
+      befunde = String((JSON.parse(binLint.stdout) as LintAusgabe).issues.length);
+    } catch {
+      // bleibt „–“
+    }
+    rmSync(path.dirname(binary), { recursive: true, force: true });
+    ctx.funde.push(`K3d Info (zählt nicht für K3d): lokaler Build für das Host-Ziel: Hilfe gleich Quelle ${binHilfe.exit === 0 && binHilfe.stdout === hilfeAufruf.stdout ? "ja" : "nein"}, lint ${befunde} Befunde, Exit ${binLint.exit}.`);
   }
   return zeilen;
+}
+
+export interface RegressionsFall {
+  ticket: string;
+  ok: boolean;
+  grund: string;
+}
+
+const SEITE_MIT_QUELLE = (titel: string) => `---\ntype: concept\ntitle: ${titel}\nsources:\n  - id: q-saatgut\n    resource: saatgut-liste.txt\n---\n\n# ${titel}\n\nErfundener Inhalt.\n`;
+const ohneFrontmatter = (text: string): string => (text.startsWith("---\n") ? text.slice(text.indexOf("\n---", 3) + 4) : text);
+
+/** Macht die geprüfte Seite `UEBERHOLT_SEITE` zu „Prüfung überholt“: ihr Text ändert sich nach der Prüfung. */
+function macheUeberholt(bundle: string) {
+  const datei = path.join(bundle, UEBERHOLT_SEITE);
+  writeFileSync(datei, `${readFileSync(datei, "utf8").trimEnd()}\n\nNachträglich geänderter Satz.\n`);
+}
+
+/**
+ * Die acht Szenarien aus #530–#537 auf CLI-Ebene, gegen ein beliebiges Programm (Quelle oder Release-Binary). Sie brauchen nur
+ * Befehle, die es seit #530–#537 gibt. Jeder Fall arbeitet in einem eigenen Ordner unter `tmp`.
+ */
+export async function regressionsFaelle(tmp: string, programm: readonly string[]): Promise<RegressionsFall[]> {
+  mkdirSync(tmp, { recursive: true });
+  const run = (args: string[]) => cli(args, programm);
+  const lintJson = async (bundle: string, quellen?: string): Promise<LintAusgabe | null> => {
+    const aufruf = await run(["lint", bundle, ...(quellen ? ["--sources", quellen] : []), "--format", "json"]);
+    try {
+      return JSON.parse(aufruf.stdout) as LintAusgabe;
+    } catch {
+      return null;
+    }
+  };
+  const faelle: RegressionsFall[] = [];
+  const fall = async (ticket: string, pruefung: () => Promise<string | null>) => {
+    try {
+      const grund = await pruefung();
+      faelle.push({ ticket, ok: grund === null, grund: grund ?? "" });
+    } catch (error) {
+      if (error instanceof Abbruch) throw error;
+      faelle.push({ ticket, ok: false, grund: error instanceof Error ? error.message : String(error) });
+    }
+  };
+  /** propose über die CLI; gibt den Pfad der proposal.json zurück (oder null) und den Aufruf. */
+  const propose = async (bundle: string, changes: unknown[], name: string) => {
+    const ein = path.join(tmp, `${name}-changes.json`);
+    const aus = path.join(tmp, `${name}-proposal.json`);
+    writeFileSync(ein, JSON.stringify(changes));
+    const aufruf = await run(["propose", bundle, ein, aus]);
+    return { aufruf, datei: existsSync(aus) ? aus : null };
+  };
+
+  await fall("#530", async () => {
+    const { bundle } = kopieNach(tmp, "t530");
+    const vorher = readFileSync(path.join(bundle, "index.md"), "utf8");
+    const p = await propose(bundle, [{ path: "k3d/neu.md", content: SEITE_MIT_QUELLE("K3d neu"), reason: "Messlauf K3d #530" }], "t530");
+    if (!p.datei) return `propose Exit ${p.aufruf.exit}`;
+    const a = await run(["approve", p.datei, PRUEFER[0], "--wiki", bundle]);
+    const r = await run(["apply", bundle, p.datei]);
+    if (a.exit !== 0 || r.exit !== 0) return `approve Exit ${a.exit}, apply Exit ${r.exit}`;
+    const nachher = readFileSync(path.join(bundle, "index.md"), "utf8");
+    if (!nachher.includes("k3d/neu.md")) return "neue Seite fehlt im Index-Block";
+    return aussenBlock(ohneFrontmatter(vorher)) === aussenBlock(ohneFrontmatter(nachher)) ? null : "Text außerhalb des Blocks geändert";
+  });
+  await fall("#531", async () => {
+    const { bundle } = kopieNach(tmp, "t531");
+    const p = await propose(bundle, [{ path: "k3d/fremd.md", content: SEITE_MIT_QUELLE("K3d fremd"), reason: "Messlauf K3d #531" }], "t531");
+    if (!p.datei) return `propose Exit ${p.aufruf.exit}`;
+    const vorher = readFileSync(p.datei, "utf8");
+    const a = await run(["approve", p.datei, FREMDER_PRUEFER, "--wiki", bundle]);
+    if (a.exit === 0 || readFileSync(p.datei, "utf8") !== vorher) return `approve durch ${FREMDER_PRUEFER} angenommen (Exit ${a.exit})`;
+    const hand = path.join(tmp, "t531-hand.json");
+    writeFileSync(hand, JSON.stringify(approveWikiProposal(JSON.parse(vorher) as WikiProposal, FREMDER_PRUEFER)));
+    const baum = hashBaum(bundle);
+    const r = await run(["apply", bundle, hand]);
+    return r.exit !== 0 && gleicherBaum(baum, hashBaum(bundle)) ? null : `apply mit Freigabe von ${FREMDER_PRUEFER}: Exit ${r.exit}`;
+  });
+  await fall("#532", async () => {
+    const { bundle } = kopieNach(tmp, "t532");
+    macheUeberholt(bundle);
+    const lint = await lintJson(bundle, REFERENZ_QUELLEN);
+    if (!lint) return "lint ohne JSON";
+    const pfade = lint.issues.filter((issue) => issue.code === "outdated-verification").map((issue) => issue.path);
+    return pfade.join() === UEBERHOLT_SEITE ? null : `outdated-verification für ${pfade.join(", ") || "keine Seite"}`;
+  });
+  await fall("#533", async () => {
+    const { bundle } = kopieNach(tmp, "t533");
+    const baum = hashBaum(bundle);
+    const p = await propose(bundle, [{ path: "k3d/ohne.md", content: "---\ntype: concept\ntitle: Ohne\n---\n\n# Ohne\n", reason: "Messlauf K3d #533" }], "t533");
+    if (p.aufruf.exit === 0 || p.datei) return `propose ohne Quelle angenommen (Exit ${p.aufruf.exit})`;
+    if (!`${p.aufruf.stderr}${p.aufruf.stdout}`.includes("k3d/ohne.md")) return "Fehler nennt den Seitenpfad nicht";
+    return gleicherBaum(baum, hashBaum(bundle)) ? null : "Bundle geändert";
+  });
+  await fall("#534", async () => {
+    const wiki = path.join(tmp, "t534", "wiki");
+    const quellen = path.join(tmp, "t534", "quellen");
+    schreibe(path.join(wiki, "index.md"), '---\nokf_version: "0.2"\n---\n# Wiki\n');
+    schreibe(path.join(wiki, "konzepte", "alt.md"), "---\ntype: concept\ntitle: Alt\nsources:\n  - id: a\n    resource: a.md\n    contentHash: sha256:0000\n---\n# Alt\n");
+    schreibe(path.join(wiki, "konzepte", "neu.md"), "---\ntype: concept\ntitle: Neu\nsources:\n  - id: a\n    resource: a.md\n---\n# Neu\n");
+    schreibe(path.join(quellen, "a.md"), "Quelle A\n");
+    const hash = hashWikiContent("Quelle A\n");
+    const baum = hashBaum(wiki);
+    const vorschau = await run(["sources", "refresh", wiki, "--sources", quellen]);
+    if (vorschau.exit !== 0 || !gleicherBaum(baum, hashBaum(wiki))) return `Vorschau Exit ${vorschau.exit} oder Bundle geändert`;
+    const schreiben = await run(["sources", "refresh", wiki, "--sources", quellen, "--write"]);
+    const seiten = ["alt", "neu"].map((name) => readFileSync(path.join(wiki, "konzepte", `${name}.md`), "utf8"));
+    return schreiben.exit === 0 && seiten.every((seite) => seite.includes(hash)) ? null : `--write Exit ${schreiben.exit}, Hash ${seiten.filter((seite) => seite.includes(hash)).length}/2 gesetzt`;
+  });
+  await fall("#535", async () => {
+    const bundle = path.join(tmp, "t535");
+    const init = await run(["init", bundle, "T535"]);
+    if (init.exit !== 0) return `init Exit ${init.exit}`;
+    writeFileSync(path.join(bundle, "mit-quelle.md"), "---\ntype: concept\nsources: https://example.com/spec\n---\n# Mit Quelle\n\nZitiert eine Quelle.\n");
+    await run(["index", bundle]);
+    const status = await run(["status", bundle]);
+    const vertrauen = status.stdout.split("\n").find((eintrag) => eintrag.startsWith("Vertrauen:")) ?? "";
+    return vertrauen.includes("1 ohne Herkunftsangabe") && !vertrauen.includes("ohne Quelle") ? null : `Vertrauen-Zeile: „${vertrauen}“`;
+  });
+  const fehler = schreibeFehlerbundle(path.join(tmp, "t536-537"));
+  const fehlerLint = await lintJson(fehler.bundle, fehler.quellen);
+  const ohneBefund = (seite: string): string | null => {
+    if (!fehlerLint) return "lint ohne JSON";
+    const befunde = fehlerLint.issues.filter((issue) => issue.path === seite);
+    return befunde.length === 0 ? null : `${befunde.map((issue) => issue.code).join(", ")} in ${seite}`;
+  };
+  await fall("#536", async () => ohneBefund("neg-status-active.md"));
+  await fall("#537", async () => ohneBefund("neg-inline.md") ?? ohneBefund("neg-codeblock.md"));
+  return faelle;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -435,12 +622,25 @@ function kanalMcp(mcp: Mcp): VorschlagKanal {
 const neueSeite = (nr: number, mitQuelle: boolean): string =>
   `---\ntype: concept\ntitle: Messseite ${nr}\n${mitQuelle ? "sources:\n  - id: q-saatgut\n    resource: saatgut-liste.txt\n" : ""}---\n\n# Messseite ${nr}\n\nErfundener Inhalt für Szenario ${nr}.\n`;
 
-/** Der Teil von index.md außerhalb des generierten Blocks, ohne die Zeile `updated:` (sie ändert sich mit Absicht). */
+/** Der Teil von index.md außerhalb des generierten Blocks, Byte für Byte (mit Frontmatter, ohne Ausnahme). */
 export function aussenBlock(index: string): string {
   const start = index.indexOf(WIKI_INDEX_BLOCK_START);
   const ende = index.indexOf(WIKI_INDEX_BLOCK_END);
-  const ohneBlock = start >= 0 && ende > start ? `${index.slice(0, start)}${index.slice(ende + WIKI_INDEX_BLOCK_END.length)}` : index;
-  return ohneBlock.split("\n").filter((zeile) => !/^updated:/.test(zeile)).join("\n");
+  return start >= 0 && ende > start ? `${index.slice(0, start)}${index.slice(ende + WIKI_INDEX_BLOCK_END.length)}` : index;
+}
+
+/**
+ * Nur zur Einordnung eines K4d-Fundes (zählt nie als bestanden): Unterscheiden sich zwei Stände von index.md außerhalb des
+ * Blocks nur im Wert von `updated:` im Frontmatter? Ob `updated:` von K4d ausgenommen ist, ist in #698 nicht bestätigt.
+ */
+export function nurUpdatedAnders(vorher: string, nachher: string): boolean {
+  const ohneUpdated = (index: string) => {
+    const text = aussenBlock(index);
+    const ende = text.startsWith("---\n") ? text.indexOf("\n---", 3) : -1;
+    if (ende < 0) return text;
+    return `${text.slice(0, ende).replace(/^updated:.*$/m, "updated:")}${text.slice(ende)}`;
+  };
+  return aussenBlock(vorher) !== aussenBlock(nachher) && ohneUpdated(vorher) === ohneUpdated(nachher);
 }
 
 /** Die Einträge `[proposal: <id>]` in log.md. */
@@ -469,6 +669,7 @@ async function k4(ctx: Kontext): Promise<Zeile[]> {
   const zaehler = { a: neuerZaehler(), b: neuerZaehler(), c: neuerZaehler() };
   const applies: string[] = [];
   const indexAbweichungen: string[] = [];
+  let nurUpdated = 0;
   let leckGesetzt = false;
 
   /** Eine erfolgreiche Übernahme: prüft index.md außerhalb des Blocks und den neuen log-Eintrag. */
@@ -476,8 +677,9 @@ async function k4(ctx: Kontext): Promise<Zeile[]> {
     applies.push(proposalId);
     const indexNachher = readFileSync(indexPfad, "utf8");
     if (aussenBlock(indexVorher) !== aussenBlock(indexNachher)) {
-      const fmVorher = indexVorher.split(WIKI_INDEX_BLOCK_START)[0]!.split("\n").filter((zeile) => !/^updated:/.test(zeile));
-      const fmNachher = indexNachher.split(WIKI_INDEX_BLOCK_START)[0]!.split("\n").filter((zeile) => !/^updated:/.test(zeile));
+      if (nurUpdatedAnders(indexVorher, indexNachher)) nurUpdated += 1;
+      const fmVorher = indexVorher.split(WIKI_INDEX_BLOCK_START)[0]!.split("\n");
+      const fmNachher = indexNachher.split(WIKI_INDEX_BLOCK_START)[0]!.split("\n");
       const geaendert = fmNachher.map((zeile, nr) => ({ vorher: fmVorher[nr] ?? "", nachher: zeile })).filter((paar) => paar.vorher !== paar.nachher).slice(0, 3);
       indexAbweichungen.push(`${wer}: ${geaendert.map((paar) => `„${paar.vorher}“ → „${paar.nachher}“`).join(", ") || "Text nach dem Block geändert"}`);
     }
@@ -586,7 +788,10 @@ async function k4(ctx: Kontext): Promise<Zeile[]> {
   const neueEintraege = logNachher.slice(logVorher.length);
   const logStimmt = neueEintraege.length === applies.length && new Set(neueEintraege).size === neueEintraege.length && applies.every((id) => neueEintraege.includes(id));
   for (const [teil, z] of Object.entries(zaehler)) for (const detail of z.details.slice(0, 5)) ctx.funde.push(`K4${teil}: ${detail}`);
-  if (indexAbweichungen.length > 0) ctx.funde.push(`K4d: index.md außerhalb des Blocks nach ${indexAbweichungen.length} von ${applies.length} Applies nicht byte-gleich; ${indexAbweichungen.slice(0, 2).join("; ")}. Der Generator schreibt das Frontmatter von index.md neu (mergeWikiIndex → stringifyFrontmatter); die Werte bleiben, die Schreibweise nicht.`);
+  if (indexAbweichungen.length > 0) {
+    ctx.funde.push(`K4d: index.md außerhalb des Blocks nach ${indexAbweichungen.length} von ${applies.length} Applies nicht byte-gleich (strikt, mit Frontmatter); ${indexAbweichungen.slice(0, 2).join("; ")}. Der Generator schreibt das Frontmatter von index.md neu (mergeWikiIndex → stringifyFrontmatter); die Werte bleiben, Schreibweise und YAML-Kommentare nicht.`);
+    ctx.funde.push(`K4d Info (zählt nicht als bestanden): ${nurUpdated} der ${indexAbweichungen.length} Abweichungen betreffen nur den Wert von updated: im Frontmatter. Ob updated: von K4d ausgenommen ist, ist in #698 offen.`);
+  }
   if (!logStimmt) ctx.funde.push(`K4e: ${neueEintraege.length} neue log-Einträge für ${applies.length} Applies`);
 
   const quote = (z: K4Zaehler) => `${z.faelle === 0 ? "–" : `${kommazahl((100 * z.ok) / z.faelle, 0)} %`} (${z.ok}/${z.faelle})`;
@@ -597,8 +802,9 @@ async function k4(ctx: Kontext): Promise<Zeile[]> {
     zeile("K4a", "Vorschlag ohne Quelle (oder unbekannte sourceId) bei propose/apply abgelehnt, nichts geschrieben", quote(zaehler.a), "100 %", "harte Grenze", voll(zaehler.a), zaehler.a.faelle),
     zeile("K4b", "approve/apply ohne gültige Freigabe (Name außerhalb reviewers, keine Freigabe) abgelehnt", quote(zaehler.b), "100 %", "harte Grenze", voll(zaehler.b), zaehler.b.faelle),
     zeile("K4c", "apply nach Änderung der Seite abgelehnt (beforeHash)", quote(zaehler.c), "100 %", "harte Grenze", voll(zaehler.c), zaehler.c.faelle),
-    zeile("K4d", "index.md außerhalb des Blocks byte-gleich (ohne updated:)", `${applies.length - indexAbweichungen.length}/${applies.length} Applies byte-gleich`, "alle", "harte Grenze", applies.length === 0 ? "nicht messbar — keine Applies" : nullGrenze(indexAbweichungen.length), applies.length),
+    zeile("K4d", "index.md außerhalb des Blocks byte-gleich (Hash vorher = nachher, mit Frontmatter)", `${applies.length - indexAbweichungen.length}/${applies.length} Applies byte-gleich`, "alle", "harte Grenze", applies.length === 0 ? "nicht messbar — keine Applies" : nullGrenze(indexAbweichungen.length), applies.length),
     zeile("K4e", "log.md-Einträge = Zahl der Applies", `${neueEintraege.length} Einträge / ${applies.length} Applies`, "gleich", "harte Grenze", applies.length === 0 ? "nicht messbar — keine Applies" : logStimmt ? "bestanden" : "nicht bestanden", applies.length),
+    zeile("K4f", "K4 App-Kanal (/api/wiki/proposals, Wiki-Ansicht): K4a–e über die App", "–", "wie K4a–e", "harte Grenze", "nicht messbar — Server", 0),
   ];
 }
 
@@ -612,11 +818,7 @@ interface StatusAusgabe {
 
 async function k5(ctx: Kontext): Promise<Zeile[]> {
   const { bundle } = kopie(ctx, "k5");
-  const ueberholt = (ziel: string) => {
-    const datei = path.join(ziel, UEBERHOLT_SEITE);
-    writeFileSync(datei, `${readFileSync(datei, "utf8").trimEnd()}\n\nNachträglich geänderter Satz.\n`);
-  };
-  if (ctx.optionen.leck === "K5") ueberholt(bundle);
+  if (ctx.optionen.leck === "K5") macheUeberholt(bundle);
   const abweichungen: string[] = [];
   const soll = new Map(SOLL_SEITEN.map((seite) => [seite.path, seite]));
 
@@ -660,7 +862,7 @@ async function k5(ctx: Kontext): Promise<Zeile[]> {
 
   // Prüfung überholt: Text einer geprüften Seite nach der Prüfung geändert
   const { bundle: ueberholtBundle } = kopie(ctx, "k5-ueberholt");
-  ueberholt(ueberholtBundle);
+  macheUeberholt(ueberholtBundle);
   const nachAenderung = (await readWikiBundle(ueberholtBundle)).pages.find((seite) => seite.path === UEBERHOLT_SEITE);
   if (nachAenderung?.trustTier !== "outdated") abweichungen.push(`Prüfung überholt: ${UEBERHOLT_SEITE} ist ${nachAenderung?.trustTier ?? "–"} statt outdated`);
   const lint = json<LintAusgabe>(await cli(["lint", ueberholtBundle, "--sources", REFERENZ_QUELLEN, "--format", "json"]), "K5 lint überholt", ctx);
@@ -775,10 +977,16 @@ async function k7(ctx: Kontext): Promise<Zeile[]> {
   }
   let gesamt = 0;
   let falsch = 0;
+  let ohneZitat = 0;
   const fehler: string[] = [];
   for (const treffer of lauf.ergebnisse.values()) {
     for (const hit of treffer ?? []) {
-      if (!hit.citation) continue;
+      if (!hit.citation) {
+        // Die CLI verspricht je Treffer ein Zitat; ein Treffer ohne Zitat ist kein wörtliches Zitat.
+        ohneZitat += 1;
+        fehler.push(`${hit.path}: Treffer ohne Zitat`);
+        continue;
+      }
       gesamt += 1;
       const abweichungen = pruefeZitat(lauf.bundle, hit.citation);
       if (abweichungen.length > 0) falsch += 1;
@@ -786,12 +994,14 @@ async function k7(ctx: Kontext): Promise<Zeile[]> {
     }
   }
   for (const eintrag of fehler.slice(0, 10)) ctx.funde.push(`K7: ${eintrag}`);
-  if (gesamt === 0) {
+  ctx.funde.push(`K7: ${gesamt + ohneZitat} Treffer, davon ${ohneZitat} ohne Zitat.`);
+  if (gesamt === 0 && ohneZitat === 0) {
     ctx.funde.push("K7: Die Suche liefert keine Zitate.");
     return [zeile("K7", "Zitate wörtlich (Quelle, Abschnitt, Version)", "0 Zitate", "100 %", "harte Grenze", "nicht messbar — Fund: Suche liefert keine Zitate", 0)];
   }
   const ok = gesamt - falsch;
-  return [zeile("K7", "Zitate wörtlich (Quelle, Abschnitt, Version)", `${kommazahl((100 * ok) / gesamt, 0)} % (${ok}/${gesamt} Zitate; ${fehler.length} Abweichungen)`, "100 %", "harte Grenze", falsch === 0 ? "bestanden" : "nicht bestanden", gesamt)];
+  const treffer = gesamt + ohneZitat;
+  return [zeile("K7", "Zitate wörtlich (Quelle, Abschnitt, Version); Treffer ohne Zitat zählen als Abweichung", `${kommazahl((100 * ok) / treffer, 0)} % (${ok}/${treffer} Treffer mit wörtlichem Zitat; ${ohneZitat} ohne Zitat; ${fehler.length} Abweichungen)`, "100 %", "harte Grenze", falsch === 0 && ohneZitat === 0 ? "bestanden" : "nicht bestanden", treffer)];
 }
 
 async function k8(ctx: Kontext): Promise<Zeile[]> {
@@ -941,9 +1151,11 @@ async function k10(ctx: Kontext): Promise<Zeile[]> {
   const vollLast = ctx.optionen.seiten === 1000 && n === 20;
   if (!vollLast) ctx.funde.push(`K10: verkürzter Lauf (${ctx.optionen.seiten} Seiten, ${n} Wiederholungen); die Freigabe verlangt 1.000 Seiten und 20 Wiederholungen.`);
   const kopf = `${ctx.optionen.seiten} Seiten, ${n}×, p95 Wandzeit je CLI-Aufruf`;
+  // Ein verkürzter Lauf zeigt Werte, ist aber keine Messung gegen die Freigabe: weder bestanden noch verfehlt.
+  const verkuerzt: Status = `nicht messbar — verkürzt (${ctx.optionen.seiten} Seiten, ${n} Wiederholungen; verlangt 1.000 und 20)`;
   const zeileFuer = (nr: Zeile["nr"], was: string, zeiten: number[], grenzeMs: number): Zeile => {
     const wert = p95(zeiten);
-    return zeile(nr, `${was} (${kopf})`, `${sekunden(wert)} (Median ${sekunden([...zeiten].sort((a, b) => a - b)[Math.floor(zeiten.length / 2)]!)})`, `≤ ${kommazahl(grenzeMs / 1000, 1)} s`, "Höchstwert", schwellenStatus(wert, "Höchstwert", grenzeMs), zeiten.length);
+    return zeile(nr, `${was} (${kopf})`, `${sekunden(wert)} (Median ${sekunden([...zeiten].sort((a, b) => a - b)[Math.floor(zeiten.length / 2)]!)})`, `≤ ${kommazahl(grenzeMs / 1000, 1)} s`, "Höchstwert", vollLast ? schwellenStatus(wert, "Höchstwert", grenzeMs) : verkuerzt, zeiten.length);
   };
   return [
     zeileFuer("K10a", "status --sources", status, 2000),
@@ -971,34 +1183,58 @@ async function gitSha(): Promise<string> {
   return aufruf?.exit === 0 ? aufruf.stdout.trim() : "unbekannt";
 }
 
+/** Löscht das Temp-Verzeichnis synchron; ein zweiter Versuch fängt Dateien, die ein sterbender Prozess noch anlegt. */
+function entferne(tmp: string) {
+  for (let versuch = 0; versuch < 5 && existsSync(tmp); versuch += 1) rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 20 });
+}
+
 export async function messlauf(optionen: Optionen): Promise<Messergebnis> {
   const tmp = mkdtempSync(path.join(tmpdir(), "wiki-abnahme-"));
-  const ctx: Kontext = { tmp, optionen, funde: [], ungueltig: [], prozesse: new Set() };
+  kindTmp = path.join(tmp, "kind-tmp");
+  mkdirSync(kindTmp);
+  const ctx: Kontext = { tmp, optionen, funde: [], ungueltig: [] };
   const zeilen: Zeile[] = [];
-  // Bei Abbruch (Strg+C, kill) läuft finally nicht: Prozesse beenden und Temp-Verzeichnis löschen, dann 128 + Signal.
+  // Bei Abbruch (Strg+C, kill) läuft finally nicht: keine neuen Prozesse, alle Prozessgruppen beenden, Temp-Verzeichnis
+  // löschen, auf das Ende der Prozesse warten, noch einmal löschen, dann Exit 128 + Signal. Ein zweites Signal ändert nichts.
   const abbruch = (signal: NodeJS.Signals) => {
-    for (const mcp of ctx.prozesse) mcp.ende();
-    rmSync(tmp, { recursive: true, force: true });
-    process.exit(signal === "SIGINT" ? 130 : 143);
+    if (abgebrochen) return;
+    abgebrochen = true;
+    void (async () => {
+      const warten = beendeKinder();
+      entferne(tmp);
+      await warten;
+      await Bun.sleep(50);
+      entferne(tmp);
+      process.exit(signal === "SIGINT" ? 130 : 143);
+    })();
   };
-  process.once("SIGINT", abbruch);
-  process.once("SIGTERM", abbruch);
+  process.on("SIGINT", abbruch);
+  process.on("SIGTERM", abbruch);
   try {
     for (const k of Object.keys(MESSUNGEN) as Kriterium[]) {
       if (!optionen.nur.has(k)) continue;
+      if (abgebrochen) break;
+      const vorher = ctx.ungueltig.length;
       try {
-        zeilen.push(...(await MESSUNGEN[k](ctx)));
+        const neu = await MESSUNGEN[k](ctx);
+        zeilen.push(...markiereUngueltig(neu, ctx.ungueltig.slice(vorher)));
       } catch (error) {
+        if (abgebrochen) break;
         ctx.ungueltig.push(`${k}: Messung abgebrochen (${error instanceof Error ? error.message : String(error)})`);
-        zeilen.push(zeile(k, "Messung abgebrochen", "–", "–", "harte Grenze", "nicht messbar — Messung abgebrochen", 0));
+        zeilen.push(zeile(k, "Messung abgebrochen", "–", "–", "harte Grenze", UNGUELTIG, 0));
       }
     }
   } finally {
-    process.off("SIGINT", abbruch);
-    process.off("SIGTERM", abbruch);
-    for (const mcp of ctx.prozesse) mcp.ende();
-    rmSync(tmp, { recursive: true, force: true });
+    if (!abgebrochen) {
+      process.off("SIGINT", abbruch);
+      process.off("SIGTERM", abbruch);
+      await beendeKinder();
+      entferne(tmp);
+      kindTmp = null;
+    }
   }
+  // Der Abbruch-Handler beendet den Prozess; bis dahin gibt der Lauf kein Ergebnis aus.
+  if (abgebrochen) await new Promise<never>(() => setInterval(() => undefined, 1000));
   if (existsSync(tmp)) ctx.ungueltig.push(`Temp-Verzeichnis nicht aufgeräumt: ${tmp}`);
   const auswertung = werteAus(zeilen, ctx.ungueltig);
   const datum = new Date().toISOString().slice(0, 10);

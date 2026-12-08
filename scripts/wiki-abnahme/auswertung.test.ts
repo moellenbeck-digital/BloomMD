@@ -1,6 +1,6 @@
 /** Tests der Auswertung des Messlaufs `wiki:abnahme` (#698): Exitcode-Vorrang, p95, Schwellen, Tabelle, Argumente. */
 import { describe, expect, test } from "bun:test";
-import { AufrufFehler, KRITERIEN, LECK_KRITERIEN, ergebnisZeile, leseOptionen, nullGrenze, p95, schwellenStatus, tabelle, werteAus, type Zeile } from "./auswertung";
+import { AufrufFehler, KRITERIEN, LECK_KRITERIEN, UNGUELTIG, ergebnisZeile, leseOptionen, markiereUngueltig, nullGrenze, p95, schwellenStatus, tabelle, werteAus, type Zeile } from "./auswertung";
 
 const z = (nr: Zeile["nr"], art: Zeile["art"], status: Zeile["status"]): Zeile => ({ nr, messgroesse: "m", messwert: "w", schwelle: "s", art, status, laeufe: 1 });
 
@@ -21,9 +21,25 @@ describe("wiki:abnahme Auswertung (#698)", () => {
     expect(a.nichtMessbar.map((zeile) => zeile.nr)).toEqual(["K10d"]);
   });
 
-  test("ergebnisZeile nennt die verletzten Zeilen", () => {
+  test("ergebnisZeile nennt die verletzten Zeilen und die Zahl „nicht messbar“", () => {
     expect(ergebnisZeile(werteAus([z("K2a", "harte Grenze", "nicht bestanden"), z("K4d", "harte Grenze", "nicht bestanden")]))).toBe("Ergebnis: harte Grenze verletzt (K2a, K4d) (Exit 1)");
     expect(ergebnisZeile(werteAus([z("K8b", "Höchstwert", "nicht bestanden")]))).toBe("Ergebnis: Mindest-/Höchstwert verfehlt (K8b) (Exit 3)");
+    expect(ergebnisZeile(werteAus([z("K1", "harte Grenze", "bestanden"), z("K3b", "harte Grenze", "nicht messbar — E2E"), z("K10d", "Höchstwert", "nicht messbar — Server")]))).toBe("Ergebnis: bestanden (2 nicht messbar) (Exit 0)");
+  });
+
+  test("ungültige Messung: betroffene Zeilen „nicht messbar — Messung ungültig“, Exit 2 statt 1", () => {
+    // CLI abgestürzt, Ausgabe ohne JSON: K1 hätte sonst „nicht bestanden“ (Exit 1), K2 alle Befunde „fehlt“.
+    const zeilen = [z("K1", "harte Grenze", "nicht bestanden"), z("K2a", "harte Grenze", "nicht bestanden"), z("K2b", "harte Grenze", "bestanden"), z("K10a", "Höchstwert", "bestanden")];
+    const gruende = ["K1 lint: Ausgabe ist kein JSON (Exit 134, Absturz)", "K2 lint Fehlerbundle: Ausgabe ist kein JSON (Exit 134, Absturz)"];
+    const markiert = markiereUngueltig(zeilen, gruende);
+    expect(markiert.map((zeile) => zeile.status)).toEqual([UNGUELTIG, UNGUELTIG, UNGUELTIG, "bestanden"]);
+    const auswertung = werteAus(markiert, gruende);
+    expect(auswertung.exit).toBe(2);
+    expect(auswertung.hart).toEqual([]);
+    expect(ergebnisZeile(auswertung)).toBe("Ergebnis: Messung ungültig (3 nicht messbar) (Exit 2)");
+    // Ein Grund mit Teilnummer betrifft nur diese Zeile; K1 betrifft nicht K10.
+    expect(markiereUngueltig(zeilen, ["K2a: Fehlerbundle ohne Fall für x"]).map((zeile) => zeile.status)).toEqual(["nicht bestanden", UNGUELTIG, "bestanden", "bestanden"]);
+    expect(markiereUngueltig([z("K10a", "Höchstwert", "bestanden")], ["K1 lint: kein JSON"])[0]!.status).toBe("bestanden");
   });
 
   test("p95 nach Rang: bei 20 Werten der 19.", () => {
@@ -51,13 +67,14 @@ describe("wiki:abnahme Auswertung (#698)", () => {
   test("Argumente: Standard, --nur, --leck, Fehler", () => {
     const standard = leseOptionen([]);
     expect([...standard.nur]).toEqual([...KRITERIEN]);
-    expect(standard).toMatchObject({ leck: null, wiederholungen: 20, seiten: 1000 });
+    expect(standard).toMatchObject({ leck: null, wiederholungen: 20, seiten: 1000, releaseCli: null });
+    expect(leseOptionen(["--release-cli", import.meta.path]).releaseCli).toBe(import.meta.path);
     expect([...leseOptionen(["--nur", "k1,K5"]).nur]).toEqual(["K1", "K5"]);
     const leck = leseOptionen(["--nur", "K1", "--leck", "K9"]);
     expect(leck.leck).toBe("K9");
     expect(leck.nur.has("K9")).toBe(true);
     expect(LECK_KRITERIEN).not.toContain("K10");
-    for (const falsch of [["--nur", "K11"], ["--leck", "K10"], ["--leck"], ["--wiederholungen", "0"], ["--seiten", "x"], ["--unbekannt"]]) {
+    for (const falsch of [["--nur", "K11"], ["--leck", "K10"], ["--leck"], ["--wiederholungen", "0"], ["--seiten", "x"], ["--unbekannt"], ["--release-cli", "/gibt/es/nicht"], ["--release-cli"]]) {
       expect(() => leseOptionen(falsch)).toThrow(AufrufFehler);
     }
   });

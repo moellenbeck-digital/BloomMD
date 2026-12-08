@@ -1,6 +1,7 @@
 /** Tests der Doku-Regel K3 (#698): Befehle und Schalter aus der Doku gegen `bloommd-wiki --help`. */
 import { describe, expect, test } from "bun:test";
-import { findeAufrufe, leseHilfe, pruefeAufruf, type DokuAufruf } from "./doku-befehle";
+import path from "node:path";
+import { findeAufrufe, findeAufrufeTsx, leseHilfe, oberflaechenDateien, pruefeAufruf, type DokuAufruf } from "./doku-befehle";
 
 /** Erfundene Hilfe im Aufbau der echten (`Befehle:`, `Optionen:`, Agent-Abschnitt). */
 const HILFE = [
@@ -42,6 +43,22 @@ describe("wiki:abnahme Doku-Regel K3 (#698)", () => {
       [4, "bloommd-wiki lint ./wiki --format json"],
       [6, "bloommd-wiki status ./wiki"],
     ]);
+  });
+
+  test("findet Aufrufe in <code> und String-Literalen von .tsx, nicht im Kommentar", () => {
+    const tsx = [
+      "// bloommd-wiki publish steht nur im Kommentar",
+      '<p>Run <code className="x">bloommd-wiki init ./wiki</code> then <code>status</code>.</p>',
+      'const befehl = "bloommd-wiki lint ./wiki --schnell";',
+    ].join("\n");
+    expect(findeAufrufeTsx("a.tsx", tsx).map((eintrag) => [eintrag.zeile, eintrag.text])).toEqual([
+      [2, "bloommd-wiki init ./wiki"],
+      [3, "bloommd-wiki lint ./wiki --schnell"],
+    ]);
+  });
+
+  test("die Beta-Seite der App gehört zu den geprüften Oberflächen", () => {
+    expect(oberflaechenDateien(path.resolve(import.meta.dir, "../.."))).toContain("apps/app/src/app/beta/page.tsx");
   });
 
   test("bekannte Befehle und Schalter sind keine Abweichung", () => {

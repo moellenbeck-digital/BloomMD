@@ -1,8 +1,11 @@
 /**
- * Auswertung des Messlaufs `wiki:abnahme` (Ticket #698): Zeilen K1–K10, Exitcode, Tabelle, p95. Reine Funktionen, ohne
- * Prozesse und Dateien, damit `auswertung.test.ts` sie schnell prüft. Die Kriterien und Schwellen stehen in
+ * Auswertung des Messlaufs `wiki:abnahme` (Ticket #698): Zeilen K1–K10, Exitcode, Tabelle, p95. Reine Funktionen ohne
+ * Prozesse (nur `--release-cli` prüft, ob die Datei da ist), damit `auswertung.test.ts` sie schnell prüft. Die Kriterien und Schwellen stehen in
  * `docs/LLM-WIKI-ABNAHME.md` (freigegeben 08.12.2026, siehe #698).
  */
+
+import { existsSync, statSync } from "node:fs";
+import path from "node:path";
 
 /** Wie eine Schwelle wirkt: harte Grenze (Exit 1), Mindestwert oder Höchstwert (beide Exit 3). */
 export type Art = "harte Grenze" | "Mindestwert" | "Höchstwert";
@@ -77,11 +80,27 @@ export function tabelle(zeilen: readonly Zeile[]): string {
   return [kopf, ...zeilen.map((zeile) => `| ${zeile.nr} | ${zelle(zeile.messgroesse)} | ${zelle(zeile.messwert)} | ${zelle(zeile.schwelle)} | ${zeile.art} | ${zelle(zeile.status)} | ${zeile.laeufe} |`)].join("\n");
 }
 
-/** Die Schlusszeile des Laufs. */
+/** Die Schlusszeile des Laufs; sie nennt die Zahl der Zeilen „nicht messbar“, damit „bestanden“ nie mehr verspricht als gemessen. */
 export function ergebnisZeile(auswertung: Auswertung): string {
   const text = { 0: "bestanden", 1: "harte Grenze verletzt", 2: "Messung ungültig", 3: "Mindest-/Höchstwert verfehlt" }[auswertung.exit];
   const welche = auswertung.exit === 1 ? auswertung.hart : auswertung.exit === 3 ? auswertung.weich : [];
-  return `Ergebnis: ${text}${welche.length > 0 ? ` (${welche.map((zeile) => zeile.nr).join(", ")})` : ""} (Exit ${auswertung.exit})`;
+  const offen = auswertung.nichtMessbar.length;
+  return `Ergebnis: ${text}${welche.length > 0 ? ` (${welche.map((zeile) => zeile.nr).join(", ")})` : ""}${offen > 0 ? ` (${offen} nicht messbar)` : ""} (Exit ${auswertung.exit})`;
+}
+
+export const UNGUELTIG: Status = "nicht messbar — Messung ungültig";
+
+/**
+ * Eine ungültige Messung (CLI abgestürzt, Ausgabe ohne JSON, Gegenprobe gescheitert) ist kein Verstoß und kein Bestehen: Die
+ * Zeilen, die sie betrifft, werden „nicht messbar — Messung ungültig“, der Grund steht unter „Messung ungültig“ und der Lauf
+ * endet mit Exit 2. Ein Grund beginnt mit der Nummer, die er betrifft: `K3a: …` nur die Zeile K3a, `K4 …` alle Zeilen von K4.
+ */
+export function markiereUngueltig(zeilen: readonly Zeile[], gruende: readonly string[]): Zeile[] {
+  const betroffen = gruende.map((grund) => /^(K\d+[a-f]?)(?![\w])/.exec(grund)?.[1]).filter((nr): nr is string => Boolean(nr));
+  return zeilen.map((zeile) => {
+    const trifft = betroffen.some((nr) => nr === zeile.nr || nr === kriteriumVon(zeile.nr));
+    return trifft && !zeile.status.startsWith("nicht messbar") ? { ...zeile, status: UNGUELTIG } : zeile;
+  });
 }
 
 /** Aufruf des Messlaufs. */
@@ -97,13 +116,18 @@ export interface Optionen {
   wiederholungen: number;
   /** `--seiten <n>` für K10 (Standard 1000; die Freigabe verlangt 1000). */
   seiten: number;
+  /**
+   * `--release-cli <pfad>`: die zuletzt ausgegebene CLI (Release-Binary) für K3d. Ohne Angabe ist K3d „nicht messbar“; der Lauf
+   * lädt nichts aus dem Netz.
+   */
+  releaseCli: string | null;
 }
 
 export const LECK_KRITERIEN: readonly Kriterium[] = ["K1", "K2", "K4", "K5", "K6", "K7", "K9"];
 
 export class AufrufFehler extends Error {}
 
-const NUTZUNG = "Aufruf: bun run wiki:abnahme [--nur K1,K2,…] [--leck K1|K2|K4|K5|K6|K7|K9] [--wiederholungen n] [--seiten n]";
+const NUTZUNG = "Aufruf: bun run wiki:abnahme [--nur K1,K2,…] [--leck K1|K2|K4|K5|K6|K7|K9] [--wiederholungen n] [--seiten n] [--release-cli <pfad>]";
 
 function kriterium(text: string): Kriterium {
   const k = text.trim().toUpperCase();
@@ -119,7 +143,7 @@ function ganzzahl(text: string | undefined, name: string, min: number): number {
 
 /** Liest die Argumente. Falsche Argumente sind ein `AufrufFehler` (Exit 64, kein Temp-Verzeichnis), wie im Pilot. */
 export function leseOptionen(argv: readonly string[]): Optionen {
-  const optionen: Optionen = { nur: new Set(KRITERIEN), leck: null, wiederholungen: 20, seiten: 1000 };
+  const optionen: Optionen = { nur: new Set(KRITERIEN), leck: null, wiederholungen: 20, seiten: 1000, releaseCli: null };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     const wert = () => {
@@ -135,6 +159,11 @@ export function leseOptionen(argv: readonly string[]): Optionen {
       optionen.leck = k;
     } else if (arg === "--wiederholungen") optionen.wiederholungen = ganzzahl(wert(), arg, 1);
     else if (arg === "--seiten") optionen.seiten = ganzzahl(wert(), arg, 1);
+    else if (arg === "--release-cli") {
+      const pfad = path.resolve(wert());
+      if (!existsSync(pfad) || !statSync(pfad).isFile()) throw new AufrufFehler(`--release-cli: keine Datei unter „${pfad}“. ${NUTZUNG}`);
+      optionen.releaseCli = pfad;
+    }
     else throw new AufrufFehler(`unbekanntes Argument „${arg}“. ${NUTZUNG}`);
   }
   if (optionen.nur.size === 0) throw new AufrufFehler(`--nur braucht mindestens ein Kriterium. ${NUTZUNG}`);

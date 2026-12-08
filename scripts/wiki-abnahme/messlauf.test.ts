@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { knowledgeVersion } from "../../packages/core/src/agent-ledger";
 import { WIKI_INDEX_BLOCK_END, WIKI_INDEX_BLOCK_START } from "../../packages/core/src/wiki";
-import { abschnittVonZeile, aussenBlock, leseJunit, logEintraege, pruefeZitat, schreibeLastbundle } from "./messlauf";
+import { abschnittVonZeile, aussenBlock, leseJunit, logEintraege, nurUpdatedAnders, pruefeZitat, regressionsFaelle, schreibeLastbundle } from "./messlauf";
 
 const SKRIPT = path.join(import.meta.dir, "messlauf.ts");
 const tmp = mkdtempSync(path.join(tmpdir(), "wiki-abnahme-test-"));
@@ -46,10 +46,15 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     expect(pruefeZitat(bundle, { ...gut, source: "fehlt.md" })).toHaveLength(1);
   });
 
-  test("aussenBlock ignoriert Block und updated:, logEintraege liest die Proposal-Ids", () => {
-    const index = (block: string, updated: string, schluss = "Schluss") => `---\ntype: index\nupdated: ${updated}\n---\n\nVorwort\n${WIKI_INDEX_BLOCK_START}\n${block}\n${WIKI_INDEX_BLOCK_END}\n${schluss}\n`;
-    expect(aussenBlock(index("- a", "2026-01-01"))).toBe(aussenBlock(index("- a\n- b", "2026-12-08")));
+  test("aussenBlock ignoriert nur den Block (strikt, auch updated: zählt), logEintraege liest die Proposal-Ids", () => {
+    const index = (block: string, updated: string, schluss = "Schluss", kommentar = "") => `---\ntype: index\nupdated: ${updated}\n${kommentar}---\n\nVorwort\n${WIKI_INDEX_BLOCK_START}\n${block}\n${WIKI_INDEX_BLOCK_END}\n${schluss}\n`;
+    expect(aussenBlock(index("- a", "2026-01-01"))).toBe(aussenBlock(index("- a\n- b", "2026-01-01")));
+    expect(aussenBlock(index("- a", "2026-01-01"))).not.toBe(aussenBlock(index("- a", "2026-12-08")));
     expect(aussenBlock(index("- a", "2026-01-01"))).not.toBe(aussenBlock(index("- a", "2026-01-01", "Anders")));
+    // Einordnung (zählt nicht): nur der Wert von updated: im Frontmatter, nicht im Fließtext, nicht Kommentare.
+    expect(nurUpdatedAnders(index("- a", "2026-01-01"), index("- b", "2026-12-08"))).toBe(true);
+    expect(nurUpdatedAnders(index("- a", "2026-01-01", "updated: x"), index("- a", "2026-01-01", "updated: y"))).toBe(false);
+    expect(nurUpdatedAnders(index("- a", "2026-01-01", "S", "# Kommentar\n"), index("- a", "2026-12-08"))).toBe(false);
     expect(logEintraege("- Applied … [proposal: p-1]\n- x\n- Applied … [proposal: p-2]")).toEqual(["p-1", "p-2"]);
   });
 
@@ -82,7 +87,7 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     const gut = await lauf("--nur", "K1,K6");
     expect(gut.stdout).toContain("| K1 |");
     expect(gut.stdout).toContain("| K6a |");
-    expect(gut.stdout).toContain("Ergebnis: bestanden (Exit 0)");
+    expect(gut.stdout).toMatch(/Ergebnis: bestanden \(\d+ nicht messbar\) \(Exit 0\)/);
     expect(gut.exit).toBe(0);
     const leck = await lauf("--nur", "K1", "--leck", "K1");
     expect(leck.stdout).toContain("--leck K1");
@@ -91,11 +96,21 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     expect(tempReste()).toEqual(vorher);
   }, 60_000);
 
-  test("Prozess: K10 verkürzt meldet den verkürzten Lauf als Fund", async () => {
+  test("Prozess: K10 verkürzt ist „nicht messbar — verkürzt“, nie bestanden", async () => {
     const ergebnis = await lauf("--nur", "K10", "--seiten", "40", "--wiederholungen", "2");
     expect(ergebnis.stdout).toContain("verkürzter Lauf (40 Seiten, 2 Wiederholungen)");
-    expect(ergebnis.stdout).toContain("| K10d |");
+    for (const nr of ["K10a", "K10b", "K10c"]) expect(ergebnis.stdout).toMatch(new RegExp(`\\| ${nr} \\|[^\\n]*\\| nicht messbar — verkürzt \\(40 Seiten, 2 Wiederholungen`));
+    expect(ergebnis.stdout).not.toMatch(/\| K10[a-c] \|[^\n]*\| bestanden \|/);
+    expect(ergebnis.stdout).toContain("Ergebnis: bestanden (4 nicht messbar) (Exit 0)");
     expect(ergebnis.exit).toBe(0);
+  }, 60_000);
+
+  test("K3d-Regressionsfälle: 8/8 an der Quelle, 0/8 an einer kaputten CLI", async () => {
+    const quelle = await regressionsFaelle(path.join(tmp, "k3d-quelle"), [process.execPath, path.join(import.meta.dir, "../../packages/wiki-cli/src/cli.ts")]);
+    expect(quelle.map((fall) => fall.ticket)).toEqual(["#530", "#531", "#532", "#533", "#534", "#535", "#536", "#537"]);
+    expect(quelle.filter((fall) => !fall.ok)).toEqual([]);
+    const kaputt = await regressionsFaelle(path.join(tmp, "k3d-kaputt"), ["sh", "-c", "exit 3", "kaputt"]);
+    expect(kaputt.filter((fall) => fall.ok).map((fall) => fall.ticket)).toEqual([]);
   }, 60_000);
 
   test("Prozess: Abbruch mit SIGTERM räumt das Temp-Verzeichnis auf (Exit 143)", async () => {
@@ -110,6 +125,21 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     expect(readdirSync(eigenesTmp).length).toBe(1);
     proc.kill("SIGTERM");
     expect(await proc.exited).toBe(143);
+    expect(readdirSync(eigenesTmp)).toEqual([]);
+  }, 60_000);
+
+  test("Prozess: Abbruch mit SIGINT während K3 (Kindprozesse laufen) hinterlässt 0 Reste (Exit 130)", async () => {
+    const eigenesTmp = mkdtempSync(path.join(tmp, "abbruch-k3-"));
+    const proc = Bun.spawn([process.execPath, SKRIPT, "--nur", "K3"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, TMPDIR: eigenesTmp },
+    });
+    const ende = Date.now() + 20_000;
+    while (readdirSync(eigenesTmp).length === 0 && Date.now() < ende) await Bun.sleep(25);
+    await Bun.sleep(2_500);
+    proc.kill("SIGINT");
+    expect(await proc.exited).toBe(130);
     expect(readdirSync(eigenesTmp)).toEqual([]);
   }, 60_000);
 });

@@ -164,6 +164,10 @@
       "import": "./src/agent-loop.ts",
       "types": "./src/agent-loop.ts"
     },
+    "./embedding": {
+      "import": "./src/embedding.ts",
+      "types": "./src/embedding.ts"
+    },
     "./read-boundary": {
       "import": "./src/read-boundary.ts",
       "types": "./src/read-boundary.ts"

@@ -695,6 +695,44 @@ ersten Ticket zu prüfen.
 | W12-13 | Neubewertung durch Reranker | Zweite Stufe über die besten 20–50 | M–L | Messwerte T9–T11 | Nein |
 | W12-14 | Näherungsindex je Workspace | Partitionierung oder Teilindex nach 2.5, Punkt 3 | M | T16 verfehlt | Nein |
 
+#### Stand W12-4 (Ticket #692): Embedding-Adapter und Dienst
+
+Code: `packages/core/src/embedding.ts` (Export `@bloommd/core`, Unterpfad `@bloommd/core/embedding`), Tests in `embedding.test.ts`;
+Prüfbefehl `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`). Es gibt noch **keinen Aufrufer** in der App
+(Indexer W12-5, Abfrage W12-6); der Messlauf bleibt bei `ADAPTER_FEHLT` (W12-6/7), T9–T16 stehen weiter „nicht messbar“.
+
+**Schnittstelle `EmbeddingProvider`:** `modelId` (z. B. `bge-m3-int8:1024`, landet in `model_id` des Index), `dimension`, `batchSize`,
+`timeoutMs` und `embed(texts)`: ein Stapelaufruf, der lange Listen in Anfragen zu höchstens `batchSize` Texten teilt, je Anfrage mit eigenem
+Zeitlimit, Ergebnis in Eingabereihenfolge. Fehler sind `EmbeddingError` mit `code`: `timeout`, `unreachable`, `wrong_dimension`,
+`wrong_count`, dazu `service_error` (HTTP ≠ 2xx), `invalid_response`, `invalid_config`. Keine Fehlermeldung enthält Texte der Karte.
+
+**HTTP-Adapter:** `createHttpEmbeddingProvider` spricht `POST <URL>/v1/embeddings` (OpenAI-kompatibel; TEI, Infinity, später API-Modelle,
+W12-12), kein eigener Servercode. Konfiguration über Umgebungsvariablen:
+
+| Variable | Bedeutung | Voreinstellung |
+| --- | --- | --- |
+| `BLOOMMD_EMBEDDING_URL` | Basis-URL des Dienstes. **Ohne sie ist die Funktion aus** und meldet „Embedding-Dienst nicht konfiguriert“ | – |
+| `BLOOMMD_EMBEDDING_MODEL_ID` | Modell-ID im Index | `bge-m3-int8:1024` |
+| `BLOOMMD_EMBEDDING_DIMENSION` | muss `1024` sein (`vector(1024)`); anderer Wert: Fehler `wrong_dimension`, **keine Kürzung** | `1024` |
+| `BLOOMMD_EMBEDDING_TIMEOUT_MS` | Zeitlimit je Anfrage | `30000` |
+| `BLOOMMD_EMBEDDING_BATCH_SIZE` | Texte je Anfrage | `16` |
+| `BLOOMMD_EMBEDDING_REQUEST_MODEL` | Wert von `model` im Anfragekörper (Infinity: der bediente Name) | `BAAI/bge-m3` |
+
+Die Dimension wird beim Bau des Adapters gegen die Spalte geprüft und bei jeder Antwort gegen jeden Vektor; eine andere Länge wird nie
+gekürzt oder aufgefüllt. **Prüfbefehl:** zwei feste Sätze (DE, EN); Ausgabe Modell-ID, Dimension, Anzahl, Dauer, nie Vektorwerte. Exit 0 bei
+Erfolg; 1 bei Dienstfehler (u. a. „nicht erreichbar“, Zeitlimit, falsche Dimension oder Anzahl); 2 bei fehlender oder ungültiger Konfiguration.
+
+**Dienst lokal:** Compose-Profil `embedding` in `deploy/local/docker-compose.yml` (nicht im Standardstart; Vorbereitung des Modellverzeichnisses
+in `deploy/local/README.md`): Infinity 0.0.80 (CPU) mit der int8-Datei `onnx/model_quantized.onnx` aus `Xenova/bge-m3`, `--pooling-method cls`.
+
+**Speicher (Kriterium „≤ 1,5 GiB“ bleibt offen).** Gemessen als Prozess (kein Docker im Arbeits-Pod): Infinity 0.0.80 mit
+`--engine optimum --onnx-disable-optimize --no-model-warmup --batch-size 8`, dasselbe Modell. VmHWM aus `/proc/<pid>/status`, abgetastet alle
+2 s; 5 Anfragen mit je 32 Texten zu rund 1400 Zeichen. **Leerlauf nach dem Laden 1597 MiB (1,56 GiB); Spitze unter Last 1779 MiB (1,74 GiB)**,
+also über dem Ziel. Mit Graphoptimierung beim Start (Voreinstellung von Infinity) lag die Spitze über 2,9 GiB. Vermutete Ursache: Laufzeit
+(Python mit torch, transformers, optimum, FastAPI: gemessen ≈ 450 MiB ohne Modell) plus das Modell (≈ 1,15 GiB für die 570-MB-Datei). Ein
+Server ohne torch (z. B. TEI mit ONNX) ist **nicht gemessen**. Durchsatz in dieser Messung: ≈ 2 s je Text bei 4 geteilten Kernen (nur ein
+Anhaltswert, nicht der Zielwert des Clusters).
+
 #### Stand W12-6 (Ticket #694): `semanticSearch`
 
 Die Funktion `semanticSearch` (`apps/app/src/lib/semantic-search.ts`) setzt F1, F2, F3, F6, F7 und F9 sowie 4.3 um. Sie

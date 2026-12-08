@@ -209,6 +209,24 @@ export {
   type RankedNode,
 } from "./hybrid-ranking";
 export {
+  DEFAULT_EMBEDDING_BATCH_SIZE,
+  DEFAULT_EMBEDDING_MODEL_ID,
+  DEFAULT_EMBEDDING_REQUEST_MODEL,
+  DEFAULT_EMBEDDING_TIMEOUT_MS,
+  EMBEDDING_COLUMN_DIMENSION,
+  EMBEDDING_NOT_CONFIGURED,
+  EmbeddingError,
+  createHttpEmbeddingProvider,
+  embeddingConfigFromEnv,
+  embeddingHostLabel,
+  embeddingProviderFromEnv,
+  type EmbeddingErrorCode,
+  type EmbeddingFetch,
+  type EmbeddingFromEnv,
+  type EmbeddingProvider,
+  type HttpEmbeddingConfig,
+} from "./embedding";
+export {
   searchWorkspace,
   backlinksFor,
   type WorkspaceSearchQuery,

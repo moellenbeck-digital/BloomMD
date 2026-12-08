@@ -1,0 +1,101 @@
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { ConflictAuthor, MindMapDocument } from "@bloommd/core";
+
+/**
+ * The Yjs history of a room together with the stored document it belongs to (#261, #493).
+ *
+ * An offline client brings a state built on the room's history. The CRDT merge only keeps its edits
+ * when the room continues that same history. A room rebuilt from Markdown alone starts a new one:
+ * node ids are derived from the text again and the client is refused (`OfflineIdentityConflictError`).
+ */
+export interface RoomLineage {
+  state: Uint8Array;
+  /** `lineageFingerprint` of the document the history shows. */
+  content: string;
+  version: number | undefined;
+  /** Who last changed which node; names the device of a later conflict copy. */
+  authors: Array<[string, ConflictAuthor]>;
+}
+
+/**
+ * Fingerprint of what storage holds, without node ids and without the frontmatter (`updated` changes
+ * with every save). A file read again after a restart gets ids derived from its text, not the ids the
+ * room had (#493); references between nodes (parent, children, relations) count as positions.
+ */
+export function lineageFingerprint(document: MindMapDocument): string {
+  const positions = new Map<string, number>();
+  const visit = (id: string) => {
+    const node = document.nodes.get(id);
+    if (!node || positions.has(id)) return;
+    positions.set(id, positions.size);
+    for (const child of node.children) visit(child);
+  };
+  visit(document.rootId);
+  for (const id of [...document.nodes.keys()].sort()) visit(id);
+  const nodes = [...positions.keys()].map((id) => {
+    const { id: _id, ...node } = document.nodes.get(id)!;
+    return node;
+  });
+  const canonical = JSON.stringify(nodes, (_key, value: unknown) =>
+    typeof value === "string" && positions.has(value) ? `#${positions.get(value)}` : value);
+  return createHash("sha256").update(canonical).digest("hex");
+}
+
+export interface LineageStore {
+  save(roomKey: string, lineage: RoomLineage): Promise<void>;
+  /** The stored history of a room, or null if there is none. */
+  load(roomKey: string): Promise<RoomLineage | null>;
+}
+
+interface StoredLineage {
+  roomKey: string;
+  content: string;
+  version: number | null;
+  authors: Array<[string, ConflictAuthor]>;
+  state: string;
+}
+
+/**
+ * One file per room under `directory`, named by a hash of the room key (keys can hold ids and
+ * characters that do not belong in a path). Written after each successful save of the room, so a
+ * restart, even without a graceful shutdown, finds the history of the last saved state.
+ */
+export function createFileLineageStore(directory: string): LineageStore {
+  const fileOf = (roomKey: string) => join(directory, `${createHash("sha256").update(roomKey).digest("hex")}.json`);
+  return {
+    async save(roomKey, lineage) {
+      await mkdir(directory, { recursive: true });
+      const file = fileOf(roomKey);
+      const stored: StoredLineage = {
+        roomKey,
+        content: lineage.content,
+        version: lineage.version ?? null,
+        authors: lineage.authors,
+        state: Buffer.from(lineage.state).toString("base64"),
+      };
+      // Write and rename: a crash during the write leaves the previous history, never half a file.
+      const temporary = `${file}.${process.pid}.tmp`;
+      await writeFile(temporary, JSON.stringify(stored));
+      await rename(temporary, file);
+    },
+    async load(roomKey) {
+      let raw: string;
+      try {
+        raw = await readFile(fileOf(roomKey), "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      }
+      const stored = JSON.parse(raw) as StoredLineage;
+      if (stored.roomKey !== roomKey) return null;
+      return {
+        state: new Uint8Array(Buffer.from(stored.state, "base64")),
+        content: stored.content,
+        version: stored.version ?? undefined,
+        authors: Array.isArray(stored.authors) ? stored.authors : [],
+      };
+    },
+  };
+}

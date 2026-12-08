@@ -3,6 +3,8 @@ import { nextDevCommand } from "./playwright-server";
 
 const WEB_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_PORT ?? 3612);
 const SYNC_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT ?? 4612);
+// Control port of the restartable sync server (#493): `POST /restart` stops and starts the process.
+const SYNC_RESTART_CONTROL_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT ?? SYNC_PORT + 1);
 const baseURL = process.env.PLAYWRIGHT_OFFLINE_BASE_URL ?? `http://localhost:${WEB_PORT}`;
 const syncURL = process.env.PLAYWRIGHT_OFFLINE_SYNC_URL ?? `ws://localhost:${SYNC_PORT}`;
 // Credential of the internal restore call between app and sync server (#505); a test value, not a secret.
@@ -29,13 +31,15 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: "bun run --cwd ../../packages/sync start",
+      // The real sync server as a child process that a test can restart (e2e/sync-restart-server.ts).
+      command: "bun run e2e/sync-restart-server.ts",
       url: `http://localhost:${SYNC_PORT}/health`,
       reuseExistingServer: false,
       timeout: 120_000,
       env: {
         BLOOMMD_DIR: workspaceDir,
         SYNC_PORT: String(SYNC_PORT),
+        SYNC_RESTART_CONTROL_PORT: String(SYNC_RESTART_CONTROL_PORT),
         SYNC_PERSIST_DEBOUNCE: "250",
         SYNC_DESTROY_DELAY: "1000",
         SYNC_INTERNAL_KEY: INTERNAL_KEY,

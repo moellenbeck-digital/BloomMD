@@ -392,6 +392,19 @@ export async function waitForEmptyRoom(run: Run) {
 }
 
 /**
+ * Restarts the local sync server process (#493): SIGTERM, wait for the exit, start a new process,
+ * wait until it is healthy (`e2e/sync-restart-server.ts`). Only the local mode has a server to restart.
+ */
+export async function restartSyncServer(): Promise<{ restarts: number; exitCode: number | null; pid: number }> {
+  const syncPort = Number(process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT ?? 4612);
+  const controlPort = process.env.PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT ?? String(syncPort + 1);
+  const response = await fetch(`http://localhost:${controlPort}/restart`, { method: "POST" });
+  const body = (await response.json()) as { restarts: number; exitCode: number | null; pid: number; error?: string };
+  expect(response.ok, `sync server restart: ${body.error ?? response.status}`).toBe(true);
+  return body;
+}
+
+/**
  * Restores every stored version of the file one after the other (version history API) and returns the
  * node titles each of them yields. Needs the room to be empty, so the clients are closed first.
  *

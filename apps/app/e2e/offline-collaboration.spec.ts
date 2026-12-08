@@ -1,8 +1,8 @@
 import { test } from "@playwright/test";
 import {
-  addChild, conflictCopy, countOf, expectQueued, exportMarkdown, exportedHeadings, expect, fingerprint, finish, labels, node, openClient,
-  openDocument, readHistory, readLocalSnapshots, rename, restoreAllVersions, restoreVersion, serverTitles, startRun, unique, waitForEmptyRoom,
-  type Run,
+  addChild, conflictCopy, countOf, expectQueued, exportMarkdown, exportedHeadings, expect, fingerprint, finish, labels, LOCAL_PROJECT, node,
+  openClient, openDocument, readHistory, readLocalSnapshots, rename, restartSyncServer, restoreAllVersions, restoreVersion, serverTitles,
+  startRun, unique, waitForEmptyRoom, type Client, type Run,
 } from "./offline-helpers";
 
 // @t261 — W1: two clients edit the same Markdown file separately offline, reconnect, and nothing is
@@ -100,7 +100,8 @@ test("@t261 two clients edit offline, conflict is visible and resolvable, nothin
       expect(conflictSnapshot.server).toContain("## Alpha-A");
       expect(conflictSnapshot.server).toContain("## Delta");
       expect(conflictSnapshot.client).toContain("## Alpha-B");
-      expect(snapshots[0]!.server).toContain("## Alpha ");
+      // The heading line exactly: "## Alpha" without a suffix (not "## Alpha-A").
+      expect(snapshots[0]!.server).toMatch(/^## Alpha$/m);
       expect(snapshots[0]!.client).toContain("## Alpha-A");
     }
 
@@ -235,6 +236,116 @@ test("@t261 a conflict copy can be deleted instead: the node keeps its version",
       .toBe(true);
     const exported = await exportMarkdown(b.page);
     expect(exportedHeadings(exported)).toEqual(await labels(b.page));
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+// @t493 — the same offline conflict as @t261, but the sync server process is restarted while the
+// clients are offline (SIGTERM, new process, see e2e/sync-restart-server.ts). The new process only has
+// what the old one left on disk. Rule A must still apply: a detected conflict, nothing dropped, both
+// versions in the history. Needs a sync server of its own, so it only runs in the local mode.
+
+/** Both clients see B's state in the node, Delta and A's state as the copy; nobody got "changed externally". */
+async function expectRuleAAfterRestart(run: Run, a: Client, b: Client) {
+  for (const client of [a, b]) {
+    await expect(node(client.page, "Delta"), `Delta at ${client.label}`).toBeVisible();
+    await expect(node(client.page, "Alpha-B"), `Alpha-B at ${client.label}`).toBeVisible();
+    await expect(conflictCopy(client.page, "Alpha-A", "Gerät A"), `copy at ${client.label}`).toBeVisible();
+    await expect(client.page.getByTestId("sync-conflicts-toggle"), `conflict at ${client.label}`).toBeVisible();
+    await expect(client.page.getByText(/File changed externally/), `no refusal at ${client.label}`).toHaveCount(0);
+  }
+  await expect(node(b.page, "Alpha-A")).toHaveCount(0);
+  await expect
+    .poll(async () => {
+      const titles = await serverTitles(run);
+      return titles.includes("Alpha-B") && countOf(titles, (title) => title === "Delta") === 1
+        && countOf(titles, (title) => title.startsWith("Konflikt: Alpha-A (Gerät A, ")) === 1 && !titles.includes("Alpha-A");
+    }, { timeout: 20_000 })
+    .toBe(true);
+  // Both starting versions are in the history of the file: the server's (A's) and the device's (B's).
+  await expect.poll(async () => (await readHistory(run, run.alphaFile)).revisions.length, { timeout: 20_000 }).toBe(2);
+}
+
+test("@t493 sync server restarts between the reconnects: conflict detected, nothing lost, both versions restorable", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== LOCAL_PROJECT, "needs a local sync server to restart");
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+
+    await a.goOffline();
+    await b.goOffline();
+    await rename(a.page, "Alpha", "Alpha-A");
+    await addChild(a.page, run.rootTitle, "Delta");
+    await rename(b.page, "Alpha", "Alpha-B");
+    await expectQueued(a.page);
+    await expectQueued(b.page);
+
+    // A reconnects first; its edits reach the stored file.
+    await a.goOnline();
+    await expect.poll(async () => (await serverTitles(run!)).includes("Alpha-A"), { timeout: 20_000 }).toBe(true);
+    await expect(a.page.getByTestId("sync-offline-pending")).toHaveCount(0);
+
+    // The sync server process stops gracefully and a new one starts. A was connected and reconnects by itself.
+    const restarted = await restartSyncServer();
+    expect(restarted.exitCode).toBe(0);
+    await a.goOnline();
+    await expect(node(a.page, "Alpha-A")).toBeVisible();
+    await expect(a.page.getByTestId("sync-conflicts")).toHaveCount(0);
+
+    // B reconnects to the new process: its state stays in the node, A's becomes the conflict copy.
+    await b.goOnline();
+    await expectRuleAAfterRestart(run, a, b);
+    const snapshots = await readLocalSnapshots(run);
+    const conflictSnapshot = snapshots.find((snapshot) => snapshot.meta.conflictNodeIds.length > 0);
+    expect(conflictSnapshot?.meta.device).toBe("Gerät B");
+    expect(conflictSnapshot?.server).toContain("## Alpha-A");
+    expect(conflictSnapshot?.client).toContain("## Alpha-B");
+
+    // Both starting versions can be restored: A's (with Delta, no copy) and B's (its own edit only).
+    await a.close();
+    await b.close();
+    await waitForEmptyRoom(run);
+    const versions = await restoreAllVersions(run, run.alphaFile);
+    const hasConflictCopy = (titles: string[]) => titles.some((title) => title.startsWith("Konflikt"));
+    expect(
+      versions.some((titles) => titles.includes("Alpha-A") && titles.includes("Delta") && !titles.includes("Alpha-B") && !hasConflictCopy(titles)),
+      `server version in ${JSON.stringify(versions)}`,
+    ).toBe(true);
+    expect(
+      versions.some((titles) => titles.includes("Alpha-B") && !titles.includes("Alpha-A") && !titles.includes("Delta") && !hasConflictCopy(titles)),
+      `device version in ${JSON.stringify(versions)}`,
+    ).toBe(true);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t493 sync server restarts before any reconnect: both clients merge by rule A", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name !== LOCAL_PROJECT, "needs a local sync server to restart");
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+
+    await a.goOffline();
+    await b.goOffline();
+    await rename(a.page, "Alpha", "Alpha-A");
+    await addChild(a.page, run.rootTitle, "Delta");
+    await rename(b.page, "Alpha", "Alpha-B");
+    await expectQueued(a.page);
+    await expectQueued(b.page);
+
+    // Both are offline while the process stops and a new one starts.
+    expect((await restartSyncServer()).exitCode).toBe(0);
+
+    await a.goOnline();
+    await expect.poll(async () => (await serverTitles(run!)).includes("Alpha-A"), { timeout: 20_000 }).toBe(true);
+    await b.goOnline();
+    await expectRuleAAfterRestart(run, a, b);
   } finally {
     await finish(run, testInfo);
   }

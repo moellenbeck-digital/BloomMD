@@ -46,6 +46,28 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 Der Reconnect läuft über den normalen Yjs-Sync (State-Vector-Abgleich) und ist idempotent:
 erneute Zustellung erzeugt keine doppelten Knoten.
 
+## Neustart des Sync-Servers (#493)
+
+Ein Gerät, das offline war, bringt einen Stand mit, der auf der Yjs-Historie des Raums aufbaut. Regel A greift nur,
+wenn der Raum beim Wiederverbinden dieselbe Historie fortführt. Die Knoten-IDs stehen nicht im Markdown: Ein Raum, der
+nach einem Neustart nur aus der Datei gebaut wird, leitet sie neu aus dem Text ab und beginnt eine neue Historie. Hatte
+vor dem Neustart schon ein anderes Gerät seinen Merge gespeichert, passt der mitgebrachte Stand nicht mehr; der Server
+lehnte ihn mit 4014 ab („Datei extern verändert“), es entstand keine Konfliktkopie und kein Historien-Eintrag.
+
+Deshalb schreibt der Server nach jedem erfolgreichen Speichern eines Raums dessen Yjs-Historie und die Autoren der
+Knoten (Gerät der Konfliktkopie) in eine Datei: `<BLOOMMD_DIR>/.bloommd/sync-lineage/<sha256 des Raum-Schlüssels>.json`
+(`packages/sync/src/lineage.ts`). Geschrieben wird neben dem Speichern, je Raum nacheinander, über eine temporäre Datei
+und `rename`; ein Fehler beim Schreiben bricht das Speichern nicht ab (Telemetrie-Event `lineage.save`). Beim Öffnen eines
+Raums nach einem Neustart nimmt der Server diese Historie nur, wenn die gespeicherte Datei noch genau dem Inhalt
+entspricht, zu dem sie gehört (Fingerabdruck ohne Knoten-IDs, im DB-Modus zusätzlich die Version). Wurde die Datei
+in der Zwischenzeit von außen geändert, beginnt eine neue Historie und ein veralteter Offline-Stand wird wie bisher mit
+4014 abgelehnt. Ein Datenbank-Schema wird dafür nicht geändert.
+
+Grenzen: Im Cloud-/DB-Modus wirkt das nur, wenn `BLOOMMD_DIR` des Sync-Servers einen Neustart überlebt (Volume); sonst
+gilt das Verhalten vor #493. Bei einem Absturz zählt die Historie des letzten Speicherns, dessen Datei schon geschrieben
+war. Dateien von umbenannten oder gelöschten Räumen bleiben liegen (eine Datei je Raum, wird beim nächsten Speichern
+überschrieben).
+
 ## Snapshots und Wiederherstellung
 
 Vor dem Mischen legt der Server unter `<BLOOMMD_DIR>/.snapshots/<raum>/<id>/` ab: `server.md`
@@ -72,8 +94,11 @@ bun test packages/core/src/offline-conflict.test.ts
 bun test packages/sync/src/offline-merge.test.ts
 bun test packages/ui/src/sync/offline-queue.test.ts packages/ui/src/hooks/useMindMapStore.offline.test.ts
 
-# E2E @t261, lokal (eigener Sync-Server und Arbeitsordner, zwei Browser-Kontexte, Offline über Playwright)
+# E2E @t261 und @t493, lokal (eigener Sync-Server und Arbeitsordner, zwei Browser-Kontexte, Offline über Playwright)
 bun run --cwd apps/app test:e2e:offline
+# nur @t493: Der Sync-Server läuft als Kindprozess von apps/app/e2e/sync-restart-server.ts; der Test startet ihn
+# über `POST /restart` am Steuer-Port (SYNC_PORT + 1) wirklich neu (SIGTERM, neuer Prozess). Nur im lokalen Modus.
+bun run --cwd apps/app test:e2e:offline -- --grep @t493
 
 # E2E @t261 gegen ein laufendes System (Testsystem/Dev); startet nichts, nutzt nur UI und App-API
 cd apps/app
@@ -101,7 +126,7 @@ des Testers wird dabei nicht angefasst. Ein Neustart des Sync-Servers ist nicht 
 (Platte des Sync-Servers, `SYNC_SNAPSHOT_DIR`).
 
 **Lokal (`test:e2e:offline`):** Der Lauf setzt sich selbst zurück (`apps/app/playwright-offline-setup.ts` löscht den
-Arbeitsordner samt `.snapshots` und `.bloommd/backups`; die Ausgangsdateien legt der Test per API neu an). Manuell:
+Arbeitsordner samt `.snapshots`, `.bloommd/backups` und `.bloommd/sync-lineage`; die Ausgangsdateien legt der Test per API neu an). Manuell:
 
 1. Testraum, Snapshots und Backups (`.bloommd/backups`, Versionshistorie) löschen: `rm -rf .qa/playwright-offline-workspace` (enthält beides).
 2. Nichts kopieren: Ausgangs- und Vergleichsdatei erzeugt der Test.

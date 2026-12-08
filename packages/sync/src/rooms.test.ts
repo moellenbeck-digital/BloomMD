@@ -12,7 +12,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import { handleSyncMessage, releaseAwarenessClients } from "./sync-handler";
 import { MSG_RECONCILE } from "./offline-merge";
-import { documentToYDoc, listConflictCopies, parseFile, serializeForTransport, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
+import { documentToYDoc, listConflictCopies, parseFile, serializeForTransport, yAddNode, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
 import { KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "@bloommd/core/knowledge";
 import {
   SyncDocumentVersionConflictError,
@@ -23,7 +23,8 @@ import {
   type DocumentPersistence,
 } from "./persistence";
 import { AccountQuotaExceededError, QUOTA_EXCEEDED_CLOSE_CODE } from "@bloommd/core/account-quota";
-import type { RoomDescriptor, SyncServerConfig, WebSocketData } from "./types";
+import type { RoomDescriptor, SyncRoom, SyncServerConfig, WebSocketData } from "./types";
+import { createFileLineageStore, lineageFingerprint } from "./lineage";
 
 function createMockWs(roomName: string) {
   return {
@@ -1552,6 +1553,141 @@ describe("reopened room keeps its Yjs history (#261)", () => {
     expect(yDocToDocument(reopened.yDoc).nodes.size).toBeGreaterThan(0);
     expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.content.includes("Changed outside."))).toBe(true);
     expect(Y.encodeStateVector(reopened.yDoc)).not.toEqual(before);
+  });
+});
+
+describe("offline merge after a restart of the sync server (#493)", () => {
+  function reconcile(device: string, base: Uint8Array, local: Uint8Array): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MSG_RECONCILE);
+    encoding.writeVarString(encoder, device);
+    encoding.writeVarUint8Array(encoder, base);
+    encoding.writeVarUint8Array(encoder, local);
+    return encoding.toUint8Array(encoder);
+  }
+
+  function closingWs(closed: number[]) {
+    return { ...createMockWs("test.md"), close: (code: number) => closed.push(code) } as unknown as ServerWebSocket<WebSocketData>;
+  }
+
+  /** Both clients take the room's state, the room is saved, then both edit offline (the #261 case). */
+  async function offlineEdits(manager: RoomManager) {
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const base = Y.encodeStateAsUpdate(room.yDoc);
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    Y.applyUpdate(a, base);
+    Y.applyUpdate(b, base);
+    const childId = [...yDocToDocument(a).nodes.values()].find((node) => node.title === "Child A")!.id;
+    yRenameNode(a, childId, "Child A-A");
+    yAddNode(a, yDocToDocument(a).rootId, "Delta");
+    yRenameNode(b, childId, "Child A-B");
+    manager.removeClient(room, ws);
+    // The last client leaving starts a save; wait for it, so the next save holds the merge.
+    await manager.persistRoom(room);
+    return { base, a, b };
+  }
+
+  /** The history file is written beside the save; a crash test needs it on disk first. */
+  async function lineageOnDisk(room: SyncRoom) {
+    const store = createFileLineageStore(join(tempDir, ".bloommd", "sync-lineage"));
+    const expected = lineageFingerprint(yDocToDocument(room.yDoc));
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if ((await store.load(room.key))?.content === expected) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error("lineage file was not written");
+  }
+
+  function expectRuleA(document: ReturnType<typeof yDocToDocument>) {
+    const titles = [...document.nodes.values()].map((node) => node.title);
+    expect(titles.filter((title) => title === "Child A-B")).toHaveLength(1);
+    expect(titles.filter((title) => title === "Delta")).toHaveLength(1);
+    expect(titles).not.toContain("Child A-A");
+    expect(listConflictCopies(document).map((copy) => [copy.title, copy.device])).toEqual([["Child A-A", "Gerät A"]]);
+  }
+
+  test("restart between the reconnects of A and B: B's state stays in the node, A's becomes the copy", async () => {
+    // Several runs: the outcome of an unrelated history depends on random client ids.
+    for (let run = 0; run < 10; run++) {
+      await rm(join(tempDir, ".bloommd"), { recursive: true, force: true });
+      await writeFile(join(tempDir, "test.md"), SAMPLE_MD, "utf-8");
+      const before = newManager();
+      const { base, a, b } = await offlineEdits(before);
+      const room = await before.getOrCreateRoom("test.md");
+      handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), createMockWs("test.md"), room);
+      await before.persistRoom(room);
+      expect(await readFile(join(tempDir, "test.md"), "utf-8")).toContain("## Child A-A");
+      await before.shutdown();
+
+      const after = newManager();
+      const reopened = await after.getOrCreateRoom("test.md");
+      const closed: number[] = [];
+      handleSyncMessage(reopened.yDoc, reconcile("Gerät B", base, Y.encodeStateAsUpdate(b)), closingWs(closed), reopened);
+      expect(closed).toEqual([]);
+      expectRuleA(yDocToDocument(reopened.yDoc));
+      await after.persistRoom(reopened);
+      const stored = await readFile(join(tempDir, "test.md"), "utf-8");
+      expect(stored).toContain("## Child A-B");
+      expect(stored).toContain("## Konflikt: Child A-A (");
+      expect(stored).toContain("## Delta");
+      await after.shutdown();
+    }
+  });
+
+  test("restart before any reconnect: both clients merge by rule A", async () => {
+    for (let run = 0; run < 10; run++) {
+      await rm(join(tempDir, ".bloommd"), { recursive: true, force: true });
+      await writeFile(join(tempDir, "test.md"), SAMPLE_MD, "utf-8");
+      const before = newManager();
+      const { base, a, b } = await offlineEdits(before);
+      await before.shutdown();
+
+      const after = newManager();
+      const room = await after.getOrCreateRoom("test.md");
+      const closed: number[] = [];
+      handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), closingWs(closed), room);
+      handleSyncMessage(room.yDoc, reconcile("Gerät B", base, Y.encodeStateAsUpdate(b)), closingWs(closed), room);
+      expect(closed).toEqual([]);
+      expectRuleA(yDocToDocument(room.yDoc));
+      await after.shutdown();
+    }
+  });
+
+  test("a crash without shutdown keeps the history of the last save", async () => {
+    const before = newManager();
+    const { base, a, b } = await offlineEdits(before);
+    const room = await before.getOrCreateRoom("test.md");
+    handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), createMockWs("test.md"), room);
+    await before.persistRoom(room);
+    await lineageOnDisk(room);
+    // No shutdown: the new manager only has what the last save left on disk.
+    const after = newManager();
+    const reopened = await after.getOrCreateRoom("test.md");
+    const closed: number[] = [];
+    handleSyncMessage(reopened.yDoc, reconcile("Gerät B", base, Y.encodeStateAsUpdate(b)), closingWs(closed), reopened);
+    expect(closed).toEqual([]);
+    expectRuleA(yDocToDocument(reopened.yDoc));
+  });
+
+  test("a file changed while the server was down starts a new history; a stale client is refused, nothing is merged", async () => {
+    const before = newManager();
+    const { base, a } = await offlineEdits(before);
+    const room = await before.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yRenameNode(room.yDoc, [...yDocToDocument(room.yDoc).nodes.values()].find((node) => node.title === "Child A")!.id, "Child A-Server"));
+    await before.persistRoom(room);
+    await before.shutdown();
+    await writeFile(join(tempDir, "test.md"), SAMPLE_MD.replace("## Child A", "## Child A outside"), "utf-8");
+
+    const after = newManager();
+    const reopened = await after.getOrCreateRoom("test.md");
+    const stored = Y.encodeStateAsUpdate(reopened.yDoc);
+    const closed: number[] = [];
+    handleSyncMessage(reopened.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), closingWs(closed), reopened);
+    expect(closed).toEqual([4014]);
+    expect(Y.encodeStateAsUpdate(reopened.yDoc)).toEqual(stored);
   });
 });
 

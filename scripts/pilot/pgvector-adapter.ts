@@ -26,6 +26,7 @@
  * hat (die Chunk-Tabelle liest nur `semantic-search.ts`); sie verlassen den Messlauf nie.
  */
 import { mkdtempSync, rmSync } from "node:fs";
+import postgres from "../../apps/app/node_modules/postgres";
 import { arch, cpus, platform, tmpdir, totalmem } from "node:os";
 import path from "node:path";
 import { cloudAreaOf, cloudFilenameFromPath } from "../../packages/core/src/agent-ledger";
@@ -45,15 +46,29 @@ export class ModellFehler extends Error {}
 /** Die Datenbank-URL zeigt nicht sicher auf eine Wegwerf-Datenbank; der Adapter verbindet sich nicht. */
 export class PilotDatenbankFehler extends Error {}
 
-const LOOPBACK = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+/** Loopback-Hosts, die postgres.js 3.4.9 aus einer URL richtig liest (`[::1]` liest es als Host `[`, darum nicht dabei). */
+const LOOPBACK = new Set(["127.0.0.1", "localhost"]);
 /** `pilot` oder `test` als eigenes Wort im Datenbanknamen (`pilot`, `bloommd_test`, `pilot-689`), nicht als Teil (`contest`). */
 const WEGWERF_NAME = /(?:^|[_-])(?:pilot|test)(?:[_-]|$)/i;
 
 /**
  * Schutz vor einer falschen `BLOOMMD_PILOT_DATABASE_URL`: der Adapter migriert jede Datenbank, auf die sie zeigt, und schreibt
- * Nutzer, Workspaces und Token hinein. Erlaubt ist nur ein Loopback-Host (127.0.0.1, localhost, ::1) und ein Datenbankname mit
- * `pilot` oder `test` als eigenem Wort. Abfragen wie `?host=` (Socket oder anderer Host) und mehrere Hosts sind verboten.
- * Gibt den Grund zurück oder `null`. Geprüft wird nur die URL, ohne Verbindung: so bricht der Lauf ab, bevor etwas migriert wird.
+ * Nutzer, Workspaces und Token hinein. Erlaubt ist nur ein Loopback-Host (127.0.0.1, localhost) und ein Datenbankname mit
+ * `pilot` oder `test` als eigenem Wort. Gibt den Grund zurück oder `null`. Geprüft wird nur die URL, ohne Verbindung: so bricht
+ * der Lauf ab, bevor etwas migriert wird.
+ *
+ * postgres.js 3.4.9 liest die URL anders als `new URL`; alle drei Verbindungen des Adapters (eigene, App über `DATABASE_URL`,
+ * Sync-Persistenz) geben die Zeichenkette an postgres.js. Darum prüft die Funktion in drei Schritten:
+ * 1. Rohe Zeichenkette, vor `new URL`: Schema `postgres://` oder `postgresql://`, keine Abfrage (`?`), kein `#`, keine Leer-
+ *    oder Steuerzeichen, höchstens ein `@` vor dem Pfad (postgres.js trennt am ersten `@`, `new URL` am letzten), kein `,` in
+ *    der Host-Angabe (postgres.js liest das als mehrere Hosts). Jede
+ *    Abfrage ist verboten: postgres.js schickt unbekannte Parameter in die StartupMessage (`?database=` ersetzt den Namen aus dem
+ *    Pfad, `?hostaddr=`, `?options=`), und `sslmode` braucht eine Loopback-Datenbank nicht.
+ * 2. `new URL`: gültig, Host 127.0.0.1 oder localhost.
+ * 3. Was postgres.js selbst daraus liest (`postgres(url).options`, ohne Verbindung): genau ein Host, Loopback, kein Socket-Pfad,
+ *    Port und Datenbankname wie bei `new URL`, keine Verbindungsparameter außer `application_name`. Der Name wird an dem Wert
+ *    geprüft, den postgres.js schickt.
+ * Die Schritte 1 und 3 sind doppelt: Schritt 3 fängt, was eine andere Lesart von postgres.js an Schritt 1 vorbeibringt.
  *
  * Warum Name statt „Datenbank leer“: Der Adapter löscht nichts; ein zweiter Lauf auf derselben Pilot-Datenbank wäre sonst
  * gesperrt, und die Test-Datenbank der CI (`bloommd_test`) füllen auch die Integrationstests. Eine Leer-Prüfung müsste sich
@@ -61,17 +76,46 @@ const WEGWERF_NAME = /(?:^|[_-])(?:pilot|test)(?:[_-]|$)/i;
  * enthält; das schließt die Prüfung nicht aus.
  */
 export function pruefePilotDatenbank(datenbankUrl: string): string | null {
+  // Schritt 1: die rohe Zeichenkette, so wie postgres.js sie zerlegt, vor `new URL`.
+  if (!/^postgres(?:ql)?:\/\//i.test(datenbankUrl)) {
+    try {
+      new URL(datenbankUrl);
+    } catch {
+      return `${PILOT_DB_ENV} ist keine gültige URL.`;
+    }
+    return `${PILOT_DB_ENV} muss mit postgres:// beginnen.`;
+  }
+  if (/[?#]/.test(datenbankUrl)) return `${PILOT_DB_ENV} darf keine Abfrage-Parameter (?…) und kein # enthalten.`;
+  if (/[\s\\\u0000-\u001f\u007f]/.test(datenbankUrl)) return `${PILOT_DB_ENV} darf keine Leer- oder Steuerzeichen und keinen \\ enthalten.`;
+  const nachSchema = datenbankUrl.slice(datenbankUrl.indexOf("://") + 3);
+  const autoritaet = nachSchema.split("/")[0]!;
+  if (autoritaet.split("@").length > 2) return `${PILOT_DB_ENV} darf vor dem Host höchstens ein @ enthalten (@ im Passwort als %40 schreiben).`;
+  if (autoritaet.slice(autoritaet.lastIndexOf("@") + 1).includes(",")) return `${PILOT_DB_ENV} muss genau einen Host nennen (kein , in der Host-Angabe).`;
+
+  // Schritt 2: `new URL`.
   let url: URL;
   try {
     url = new URL(datenbankUrl);
   } catch {
     return `${PILOT_DB_ENV} ist keine gültige URL.`;
   }
-  if (url.protocol !== "postgres:" && url.protocol !== "postgresql:") return `${PILOT_DB_ENV} muss mit postgres:// beginnen.`;
-  if (!LOOPBACK.has(url.hostname.toLowerCase())) return `${PILOT_DB_ENV} muss auf 127.0.0.1, localhost oder ::1 zeigen (Wegwerf-Datenbank auf dieser Maschine).`;
-  if (url.searchParams.has("host") || url.searchParams.has("hostaddr")) return `${PILOT_DB_ENV} darf keinen Host in der Abfrage (?host=) nennen.`;
-  const name = decodeURIComponent(url.pathname.replace(/^\/+/, ""));
+
+  if (!LOOPBACK.has(url.hostname.toLowerCase())) return `${PILOT_DB_ENV} muss auf 127.0.0.1 oder localhost zeigen (Wegwerf-Datenbank auf dieser Maschine).`;
+
+  // Schritt 3: was postgres.js 3.4.9 tatsächlich nutzen würde. `postgres()` verbindet erst bei der ersten Abfrage.
+  const gelesen = postgres(datenbankUrl, { max: 1 });
+  const optionen = gelesen.options as unknown as { host: string[]; port: number[]; path: string | false; database: string; connection: Record<string, unknown> };
+  void gelesen.end({ timeout: 0 });
+  if (optionen.host.length !== 1 || !LOOPBACK.has(String(optionen.host[0]).toLowerCase()) || optionen.path) {
+    return `${PILOT_DB_ENV} muss genau einen Host nennen, 127.0.0.1 oder localhost (postgres.js liest ${JSON.stringify(optionen.host)}).`;
+  }
+  if (optionen.port[0] !== Number(url.port || 5432)) return `${PILOT_DB_ENV}: postgres.js liest Port ${optionen.port[0]}, die URL nennt ${url.port || 5432}.`;
+  const zusatz = Object.keys(optionen.connection).filter((key) => key !== "application_name");
+  if (zusatz.length > 0) return `${PILOT_DB_ENV} darf keine Verbindungsparameter setzen (${zusatz.join(", ")}).`;
+  // postgres.js schickt den Pfad unverändert (nicht dekodiert); ohne Pfad nähme es PGDATABASE oder den Nutzer.
+  const name = url.pathname.slice(1);
   if (!WEGWERF_NAME.test(name)) return `${PILOT_DB_ENV}: der Datenbankname muss „pilot“ oder „test“ als eigenes Wort enthalten (Wegwerf-Datenbank), nicht „${name || "(leer)"}“.`;
+  if (optionen.database !== name) return `${PILOT_DB_ENV}: postgres.js liest den Datenbanknamen „${optionen.database}“, die URL nennt „${name}“.`;
   return null;
 }
 
@@ -182,24 +226,35 @@ export async function bauePgvectorAdapter(optionen: PgvectorOptionen): Promise<P
   if (idsVorher) pruefeDienstModell(provider.modelId, idsVorher);
   const modelleVorher = idsVorher ? idsVorher.join(",") : null;
 
-  process.env.DATABASE_URL = optionen.datenbankUrl;
+  // Alle drei Verbindungen (sql, App über DATABASE_URL, Sync-Persistenz) bekommen genau diese geprüfte Zeichenkette.
+  const datenbankUrl = optionen.datenbankUrl;
+  process.env.DATABASE_URL = datenbankUrl;
   process.env.BLOOMMD_SYNC_SECRET = `pilot-sync-${zufall()}`;
   process.env.BLOOMMD_AUTH_SECRET = `pilot-auth-${zufall()}`;
   const db = await import("../../apps/app/src/lib/db");
   const backendModul = await import("../../apps/app/src/lib/semantic-backend");
   const { KnowledgeService } = await import("../../packages/wiki-cli/src/knowledge-service");
   const { CloudKnowledgeStore } = await import("../../packages/wiki-cli/src/knowledge-store");
-  const postgres = (await import("../../apps/app/node_modules/postgres")).default;
-  const sql = postgres(optionen.datenbankUrl, { max: 2 });
+  const sql = postgres(datenbankUrl, { max: 2 });
   const arbeit = mkdtempSync(path.join(tmpdir(), "bloommd-pilot-pgvector-"));
   let server: ReturnType<typeof Bun.serve> | null = null;
   // Sync-Server, Verbindung und Temp-Verzeichnis: beim Schließen und, wenn der Aufbau scheitert, sofort.
+  // Jeder Schritt einzeln: ein Fehler beim Aufräumen wird nur geloggt und verdeckt nie den ursprünglichen Fehler.
   const aufraeumen = async () => {
     try {
       await server?.stop(true);
+    } catch (error) {
+      log(`Aufräumen: Sync-Server ließ sich nicht stoppen (${error instanceof Error ? error.message : String(error)}).`);
+    }
+    try {
       await sql.end();
-    } finally {
+    } catch (error) {
+      log(`Aufräumen: Datenbankverbindung ließ sich nicht schließen (${error instanceof Error ? error.message : String(error)}).`);
+    }
+    try {
       rmSync(arbeit, { recursive: true, force: true });
+    } catch (error) {
+      log(`Aufräumen: ${arbeit} ließ sich nicht löschen (${error instanceof Error ? error.message : String(error)}).`);
     }
   };
   let gebaut = false;
@@ -210,8 +265,8 @@ export async function bauePgvectorAdapter(optionen: PgvectorOptionen): Promise<P
     const { createRoomManager } = await import("../../packages/sync/src/rooms");
     const { createSyncServer } = await import("../../packages/sync/src/server");
     const { createDatabasePersistence } = await import("../../packages/sync/src/persistence");
-    const config = { baseDir: path.join(arbeit, "sync"), port: 0, persistDebounceMs: 20, destroyDelayMs: 20, syncSecret: process.env.BLOOMMD_SYNC_SECRET, databaseUrl: optionen.datenbankUrl };
-    const roomManager = createRoomManager(config, createDatabasePersistence(optionen.datenbankUrl));
+    const config = { baseDir: path.join(arbeit, "sync"), port: 0, persistDebounceMs: 20, destroyDelayMs: 20, syncSecret: process.env.BLOOMMD_SYNC_SECRET, databaseUrl: datenbankUrl };
+    const roomManager = createRoomManager(config, createDatabasePersistence(datenbankUrl));
     const { app, websocket } = createSyncServer(roomManager, config);
     const syncServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.fetch, websocket });
     server = syncServer;

@@ -688,8 +688,14 @@ BLOOMMD_PILOT_DATABASE_URL=postgres://…@127.0.0.1:…/pilot bun run pilot:mess
 ```
 
 Ohne `BLOOMMD_PILOT_DATABASE_URL` oder ohne `BLOOMMD_EMBEDDING_URL` bricht `--semantisch` mit Exit 64 ab. Ebenso, wenn
-`BLOOMMD_PILOT_DATABASE_URL` nicht sicher auf eine Wegwerf-Datenbank zeigt (`pruefePilotDatenbank`): Host nur 127.0.0.1,
-localhost oder ::1, kein `?host=`, Datenbankname mit `pilot` oder `test` als eigenem Wort (`pilot`, `bloommd_test`). Die
+`BLOOMMD_PILOT_DATABASE_URL` nicht sicher auf eine Wegwerf-Datenbank zeigt (`pruefePilotDatenbank`): genau ein Host, nur
+127.0.0.1 oder localhost; keine Abfrage-Parameter (auch kein `sslmode`) und kein `#`; höchstens ein `@` (im Passwort als
+`%40`); Datenbankname mit `pilot` oder `test` als eigenem Wort (`pilot`, `bloommd_test`). Grund: postgres.js 3.4.9 liest
+die URL anders als `new URL`. Es schickt unbekannte Abfrage-Parameter an den Server (`?database=postgres` ersetzt den
+Namen aus dem Pfad), trennt die Benutzerdaten am ersten `@` statt am letzten und liest `,` als zweiten Host. Darum prüft
+die Funktion die rohe Zeichenkette und danach, was postgres.js selbst daraus liest (`postgres(url).options`, ohne
+Verbindung). `[::1]` geht nicht: postgres.js liest es als Host `[`. Alle drei Verbindungen des Adapters (eigene, App über
+`DATABASE_URL`, Sync-Persistenz) bekommen dieselbe geprüfte Zeichenkette. Die
 Prüfung liest nur die URL und läuft vor jeder Verbindung, denn der Adapter migriert die Datenbank und legt Nutzer,
 Workspaces und Token an. Sie prüft den Namen und nicht „Datenbank leer“: der Adapter löscht nichts, ein zweiter Lauf auf
 derselben Pilot-Datenbank bliebe sonst gesperrt, und die CI-Datenbank `bloommd_test` füllen auch andere Tests. Restrisiko:
@@ -718,8 +724,9 @@ abgewiesen“, E9). τ ist der fünftgrößte KP-Wert, auf drei Stellen **abgeru
 Danach prüft eine **Gegenprobe** τ über den echten Abfragepfad (`semanticSearch` mit Rechtefilter): alle KN ohne Treffer
 über τ, mindestens 5 KP mit Beleg in den Top 5. Erst dann gilt τ als eingefroren. Scheitert die Gegenprobe, ist τ leer
 und keine Abnahme läuft; der Grund nennt die KN mit Treffer nur mit ID (Tests: zu wenige KP; eine KN mit Treffer).
-Abrunden heißt: τ ist nie größer als der fünfte KP-Wert, auch wenn Gleitkomma einen Wert knapp unter die nächste Stufe legt. KP-01 verfehlt seinen Beleg; KN-08 hat den ähnlichsten Fund aller KN und bleibt unter τ. Rohwerte
-der Ähnlichkeit stehen nirgends (F9), nur τ.
+Abrunden heißt: τ ist nie größer als der fünfte KP-Wert, auch wenn Gleitkomma einen Wert knapp unter die nächste Stufe
+legt. KP-01 verfehlt seinen Beleg; KN-08 hat den ähnlichsten Fund aller KN und bleibt unter τ. Rohwerte der Ähnlichkeit
+stehen nirgends (F9), nur τ.
 
 **Embedding.** Index und Abfrage laufen über denselben Dienst (`deploy/local/embedding/server.py`, Image aus `b792b6c`,
 Modell BGE-M3 int8, Container mit 2 GiB und 2 CPU). Die Modell-ID `bge-m3-int8:1024` ist eine Einstellung des Adapters;

@@ -45,17 +45,34 @@ describe("pgvector-Adapter ohne Datenbank", () => {
   });
 
   test("Wegwerf-Datenbank: nur Loopback-Host und ein Name mit pilot oder test; sonst Aufruffehler vor jeder Verbindung", () => {
-    for (const ok of ["postgres://p:x@127.0.0.1:55432/pilot", "postgresql://p@localhost/bloommd_test", "postgres://p@[::1]:5432/pilot-689", "postgres://p@LOCALHOST/Test"]) {
+    for (const ok of ["postgres://p:x@127.0.0.1:55432/pilot", "postgresql://p@localhost/bloommd_test", "postgres://p@127.0.0.1:5432/pilot-689", "postgres://p@LOCALHOST/Test", "postgres://p:a%40b%2Cc@127.0.0.1/pilot"]) {
       expect([ok, pruefePilotDatenbank(ok)]).toEqual([ok, null]);
     }
     const falsch: Array<[string, string]> = [
-      ["postgres://p:x@db.example.org:5432/pilot", "127.0.0.1, localhost oder ::1"],
-      ["postgres://p:x@10.0.0.5/bloommd_test", "127.0.0.1, localhost oder ::1"],
+      ["postgres://p:x@db.example.org:5432/pilot", "127.0.0.1 oder localhost"],
+      ["postgres://p:x@192.0.2.10/bloommd_test", "127.0.0.1 oder localhost"],
       ["postgres://p:x@127.0.0.1:5432/bloommd", "„pilot“ oder „test“"],
       ["postgres://p:x@127.0.0.1:5432/contest", "„pilot“ oder „test“"],
       ["postgres://p:x@127.0.0.1:5432/", "„pilot“ oder „test“"],
-      ["postgres://p:x@127.0.0.1/pilot?host=db.example.org", "?host="],
-      ["postgres://p:x@127.0.0.1,db.example.org/pilot", "127.0.0.1, localhost oder ::1"],
+      // postgres.js 3.4.9 nimmt den Namen sonst aus dem Nutzer: leerer Pfad, Nutzer „pilot“.
+      ["postgres://pilot@127.0.0.1:5432", "nicht „(leer)“"],
+      // Prozentkodiert: postgres.js schickt „%70ilot“, nicht „pilot“.
+      ["postgres://p@127.0.0.1/%70ilot", "„pilot“ oder „test“"],
+      // B1: postgres.js schickt unbekannte Abfrage-Parameter in die StartupMessage; ?database= ersetzt den Namen aus dem Pfad.
+      ["postgres://p@127.0.0.1:55735/pilot?database=postgres", "keine Abfrage-Parameter"],
+      ["postgres://p@127.0.0.1:55735/pilot?database=bloommd", "keine Abfrage-Parameter"],
+      ["postgres://p@127.0.0.1/pilot?hostaddr=192.0.2.10", "keine Abfrage-Parameter"],
+      ["postgres://p:x@127.0.0.1/pilot?host=db.example.org", "keine Abfrage-Parameter"],
+      ["postgres://p@127.0.0.1/pilot?sslmode=disable", "keine Abfrage-Parameter"],
+      ["postgres://p@127.0.0.1/pilot#x", "kein #"],
+      // B2: postgres.js trennt am ersten @ (Host db.example.org), new URL am letzten (Host 127.0.0.1).
+      ["postgres://u@db.example.org,@127.0.0.1/pilot", "höchstens ein @"],
+      ["postgres://u:x@db.example.org@127.0.0.1/pilot", "höchstens ein @"],
+      ["postgres://p:x@127.0.0.1,db.example.org/pilot", "genau einen Host"],
+      ["postgres://p:x@127.0.0.1:5432,192.0.2.10:5432/pilot", "genau einen Host"],
+      // postgres.js 3.4.9 liest [::1] als Host „[“.
+      ["postgres://p@[::1]:5432/pilot", "127.0.0.1 oder localhost"],
+      ["postgres://p@127.0.0.1/pi lot", "Leer- oder Steuerzeichen"],
       ["mysql://p@127.0.0.1/pilot", "postgres://"],
       ["kein url", "keine gültige URL"],
     ];
@@ -71,7 +88,9 @@ describe("pgvector-Adapter ohne Datenbank", () => {
       return Response.json({ data: [{ id: "BAAI/bge-m3" }] });
     }) as unknown as typeof fetch;
     const vorher = process.env.DATABASE_URL;
-    await expect(bauePgvectorAdapter({ datenbankUrl: "postgres://p:x@db.example.org:5432/bloommd", embedding: hashProvider("bge-m3-int8:1024"), dienstUrl: "http://127.0.0.1:7997", fetch: zaehler })).rejects.toThrow(PilotDatenbankFehler);
+    for (const datenbankUrl of ["postgres://p:x@db.example.org:5432/bloommd", "postgres://p@127.0.0.1:9/pilot?database=bloommd", "postgres://u@db.example.org,@127.0.0.1:9/pilot"]) {
+      await expect(bauePgvectorAdapter({ datenbankUrl, embedding: hashProvider("bge-m3-int8:1024"), dienstUrl: "http://127.0.0.1:7997", fetch: zaehler })).rejects.toThrow(PilotDatenbankFehler);
+    }
     expect(gefragt).toBe(0);
     expect(process.env.DATABASE_URL).toBe(vorher);
   });

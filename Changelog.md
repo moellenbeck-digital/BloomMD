@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.22, Marketing 0.8.0-develop.22, Sync 0.8.0-develop.22] - 2026-12-08
+- Keine Änderungen für Anwender (Ticket 705: Dokumentation der Rechte-Stufen auf den Stand „kein“ nachgezogen; Tickets 714/706: Tests der E2E-Regression und Pilot-Auswertung für Semantische Suche, nur intern). / No user-facing changes (ticket 705: documentation of the permission levels brought up to date with `kein`; tickets 714/706: tests of the E2E regression and pilot evaluation for semantic search, internal only).
+
 ## [Web-App 0.8.0-develop.21, Marketing 0.8.0-develop.21, Sync 0.8.0-develop.21] - 2026-12-08
 - Rechte (Ticket 737): Ein Agent-Token ohne Zugriff auf einen Workspace hat jetzt `kein` statt `read`, und neue Agent-Rechte stehen auf `kein` statt `propose`. Die Doku nennt dazu nur noch die Stufen `kein`, `read`, `propose`, `write`. / Rights (ticket 737): An agent token without access to a workspace now gets `kein` instead of `read`, and new agent rights default to `kein` instead of `propose`. The docs list only the levels `kein`, `read`, `propose`, `write`.
 

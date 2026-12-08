@@ -106,7 +106,7 @@ Der Server bietet 19 Werkzeuge `bloommd_*`. Lesend (ohne Änderung):
 | `bloommd_changes` | Änderungsprotokoll des Agenten, mit `since` ab einem Zeitpunkt |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | Aufgaben, Entscheidungen, ablaufende Maps, Vorlagen, Anfragen |
 
-Schreibend, nach den Rechten des Agenten: `bloommd_create_map`, `bloommd_ingest`, `bloommd_update_map`,
+Schreibend, nach den Rechten des Agenten: `bloommd_create_map`, `bloommd_ingest`, `bloommd_team_init` (Team-Bereich anlegen), `bloommd_update_map`,
 `bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo` und `bloommd_share_link`.
 
 ### Einzelner Knoten, Rückverweise, Änderungen seit

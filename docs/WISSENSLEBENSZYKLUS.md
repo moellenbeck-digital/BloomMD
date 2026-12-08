@@ -437,9 +437,11 @@ der Aufbewahrungsgrund „Nachweis für den Beschluss vom 15.12.2026“ steht he
 ## 11. Automatische Änderungen
 
 Jede automatische oder agentische Änderung am Wissensbestand mit ihrem Review-Pfad. **Pfad** heißt: Vorschlag →
-Freigabe durch einen Menschen → Protokoll → Rücknahme. Quelle der Rechte: im Vault gilt **eine** Rechtedatei für alle
-Agenten; ohne Einstellung dürfen Agenten nur vorschlagen (`propose`), im Bereich `Learnings` ist `write` gesetzt
-(`LEARNINGS-ABLAGE.md:50-57`; `agent-cli.ts:22`).
+Freigabe durch einen Menschen → Protokoll → Rücknahme. Quelle der Rechte: im Vault gelten Rechte je Agent und Bereich
+(`.bloommd/agents.json`, #597); ohne Einstellung gilt `kein`, kein Zugriff (E4 = V2, #705; `vault-agents.ts:11-13`).
+`propose` gilt nur, wo es ausdrücklich gesetzt ist; `write` im Bereich `Learnings` setzt die Einrichtung je Agent
+(`--area Learnings/…=write`, [LEARNINGS-ABLAGE.md](LEARNINGS-ABLAGE.md), Abschnitt „Rechte“). Stand vor #597/#705:
+eine Rechtedatei für alle Agenten, ohne Einstellung `propose`.
 
 | # | Änderung | Vorschlag | Freigabe durch Menschen | Protokoll | Rücknahme | Für andere Räume |
 | --- | --- | --- | --- | --- | --- | --- |

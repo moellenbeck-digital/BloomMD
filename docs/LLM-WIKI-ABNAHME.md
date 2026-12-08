@@ -8,7 +8,7 @@ Dieses Dokument legt fest, wann das LLM-Wiki (`bloommd-wiki`, `packages/core/src
 „einwandfrei“ gilt, und wie das gemessen wird. Der Messlauf ist ein Befehl:
 
 ```bash
-bun run wiki:abnahme                          # alle Kriterien, ca. 20 s
+bun run wiki:abnahme                          # alle Kriterien, ca. 25 s
 bun run wiki:abnahme --nur K1,K4              # nur diese Kriterien
 bun run wiki:abnahme --nur K9 --leck K9       # Test der Messung: eine eingebaute Verletzung, Exit 1
 bun run wiki:abnahme --seiten 200 --wiederholungen 5   # K10 verkürzt: K10a–c „nicht messbar — verkürzt“, nie bestanden

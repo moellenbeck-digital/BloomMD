@@ -51,7 +51,7 @@ jobs:
         run: |
           set -euo pipefail
           errors=0
-          for f in e2e-regression-report e2e-regression-mass-failure e2e-regression-uppercase-host e2e-regression-checkout-paths; do
+          for f in e2e-regression-report e2e-regression-mass-failure e2e-regression-uppercase-host e2e-regression-checkout-paths e2e-regression-cut-retry; do
             echo "::group::$f"
             code=0
             E2E_REGRESSION_OUT_DIR="out/$f" bash scripts/qa/e2e-regression-run.sh --from-report "$FIXTURES/$f.json" > "out-$f.txt" 2>&1 || code=$?

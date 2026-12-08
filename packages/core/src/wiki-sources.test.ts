@@ -211,6 +211,51 @@ describe("missing-source", () => {
     const live = await readLiveWikiSources(dir, (await readWikiBundle(root)).pages);
     expect((await lintWikiBundle(root, live.sourceHashes, wikiSourceCheckOf(live))).map((issue) => issue.code)).toEqual(["missing-source"]);
   });
+
+  describe("`source:` as text (K2b, #750)", () => {
+    async function learningWith(sourceField: string, extraFile?: string): Promise<{ root: string; dir: string }> {
+      const root = await tempDir("bloommd-wiki-");
+      await initWikiBundle(root, "Wiki");
+      await writeFile(join(root, "concepts/p.md"), `---\ntype: concept\nid: p\n${sourceField}\n---\n# P\n`);
+      if (extraFile) await writeFile(join(root, "concepts/q.md"), extraFile);
+      await regenerateWikiIndex(root);
+      return { root, dir: await tempDir("bloommd-src-") };
+    }
+
+    test.each([
+      ["single text", 'source: "Versuch 3 im Beet B"'],
+      ["list of texts", 'source:\n  - "Versuch 3 im Beet B"\n  - "Ticket #698"'],
+      ["text that looks like a path", "source: notes/versuch-3.md"],
+    ])("%s is no file: no missing-source, still counted as cited", async (_name, field) => {
+      const { root, dir } = await learningWith(field);
+      const pages = (await readWikiBundle(root)).pages;
+      expect(collectWikiSourceResources(pages)).toEqual([]);
+      const live = await readLiveWikiSources(dir, pages);
+      expect(live.missing).toEqual([]);
+      const status = await getWikiStatus(root, live.sourceHashes, wikiSourceCheckOf(live));
+      expect(status.issues.map((issue) => issue.code)).not.toContain("missing-source");
+      expect(status.issues.map((issue) => issue.code)).not.toContain("missing-source-hash");
+      expect(status.missingSourceFileCount).toBe(0);
+      expect(status.sourceCount).toBeGreaterThan(0);
+      expect(pages[0]!.sources.length).toBeGreaterThan(0);
+    });
+
+    test("a text source stays out of the file checks even without a live check", async () => {
+      const { root } = await learningWith('source: "Versuch 3 im Beet B"');
+      const status = await getWikiStatus(root, {});
+      expect(status.issues.map((issue) => issue.code)).toEqual([]);
+    });
+
+    test("a vanished file in a `sources:` list next to a text-source page is still reported", async () => {
+      const { root, dir } = await learningWith(
+        'source: "Versuch 3 im Beet B"',
+        "---\ntype: concept\nid: q\nsources:\n  - resource: gone.md\n---\n# Q\n",
+      );
+      const live = await readLiveWikiSources(dir, (await readWikiBundle(root)).pages);
+      const issues = await lintWikiBundle(root, live.sourceHashes, wikiSourceCheckOf(live));
+      expect(issues.map((issue) => [issue.code, issue.path])).toEqual([["missing-source", "concepts/q.md"]]);
+    });
+  });
 });
 
 describe("live consumers", () => {

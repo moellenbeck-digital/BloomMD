@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.18, Marketing 0.8.0-develop.18, Sync 0.8.0-develop.18] - 2026-12-08
 - Keine Änderungen für Anwender (Ticket 692: Baustein der semantischen Suche, noch ohne Aufrufer: Schnittstelle `EmbeddingProvider` und HTTP-Adapter für einen Embedding-Dienst im Cluster in `packages/core`, Prüfbefehl `bun run pilot:embedding-probe`, Compose-Profil `embedding`, `docs/SEMANTISCHE-SUCHE.md` 6.1). / No user-facing changes (ticket 692: building block of the semantic search, no caller yet: `EmbeddingProvider` interface and HTTP adapter for an embedding service in the cluster in `packages/core`, check command `bun run pilot:embedding-probe`, Compose profile `embedding`, `docs/SEMANTISCHE-SUCHE.md` 6.1).
 
 ## [Web-App 0.8.0-develop.17, Marketing 0.8.0-develop.17, Sync 0.8.0-develop.17, Wiki-CLI 0.8.0-develop.17] - 2026-12-08

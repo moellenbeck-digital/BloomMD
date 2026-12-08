@@ -789,7 +789,7 @@ async function k4(ctx: Kontext): Promise<Zeile[]> {
   const logStimmt = neueEintraege.length === applies.length && new Set(neueEintraege).size === neueEintraege.length && applies.every((id) => neueEintraege.includes(id));
   for (const [teil, z] of Object.entries(zaehler)) for (const detail of z.details.slice(0, 5)) ctx.funde.push(`K4${teil}: ${detail}`);
   if (indexAbweichungen.length > 0) {
-    ctx.funde.push(`K4d: index.md außerhalb des Blocks nach ${indexAbweichungen.length} von ${applies.length} Applies nicht byte-gleich (strikt, mit Frontmatter); ${indexAbweichungen.slice(0, 2).join("; ")}. Der Generator schreibt das Frontmatter von index.md neu (mergeWikiIndex → stringifyFrontmatter); die Werte bleiben, Schreibweise und YAML-Kommentare nicht.`);
+    ctx.funde.push(`K4d: index.md außerhalb des Blocks nach ${indexAbweichungen.length} von ${applies.length} Applies nicht byte-gleich (strikt, mit Frontmatter); ${indexAbweichungen.slice(0, 2).join("; ")}.`);
     ctx.funde.push(`K4d Info (zählt nicht als bestanden): ${nurUpdated} der ${indexAbweichungen.length} Abweichungen betreffen nur den Wert von updated: im Frontmatter. Ob updated: von K4d ausgenommen ist, ist in #698 offen.`);
   }
   if (!logStimmt) ctx.funde.push(`K4e: ${neueEintraege.length} neue log-Einträge für ${applies.length} Applies`);

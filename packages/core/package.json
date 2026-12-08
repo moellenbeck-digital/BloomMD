@@ -152,9 +152,21 @@
       "import": "./src/citation.ts",
       "types": "./src/citation.ts"
     },
+    "./hybrid-ranking": {
+      "import": "./src/hybrid-ranking.ts",
+      "types": "./src/hybrid-ranking.ts"
+    },
     "./chunking": {
       "import": "./src/chunking.ts",
       "types": "./src/chunking.ts"
+    },
+    "./agent-loop": {
+      "import": "./src/agent-loop.ts",
+      "types": "./src/agent-loop.ts"
+    },
+    "./embedding": {
+      "import": "./src/embedding.ts",
+      "types": "./src/embedding.ts"
     },
     "./read-boundary": {
       "import": "./src/read-boundary.ts",

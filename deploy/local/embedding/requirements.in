@@ -1,0 +1,6 @@
+# Direct dependencies of server.py (#692). requirements.txt is generated from this file with hashes for every package:
+#   docker run --rm -v "$PWD:/w" -w /w python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 \
+#     sh -c 'pip install -q pip-tools && pip-compile --generate-hashes --strip-extras --no-emit-index-url --allow-unsafe -o requirements.txt requirements.in'
+numpy==2.5.5
+onnxruntime==1.32.0
+tokenizers==0.23.3

@@ -1,7 +1,7 @@
 # Rechte und Delegation: Scope und Vorschlag (Ticket #262)
 
 **Status: Scope-Dokument und Vorschlag. Keine Funktionszusage, kein Termin, kein Produktivcode.**
-Die Entscheidung in Abschnitt 3 ist ein Vorschlag und wartet auf die Owner-Entscheidung. Die Abnahmefälle in
+Abschnitt 3 war ein Vorschlag zur Owner-Entscheidung; entschieden ist E4 = V2 (siehe unten). Die Abnahmefälle in
 Abschnitt 5 sind zur Übernahme in [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347) vorgesehen.
 **Ist-Stand Vault (Ticket #597, 05.12.2026):** Im lokalen Vault gelten Rechte je Agent, mit Zustand `kein`, Rückfall und
 Zugriffsprotokoll; Abschnitt 4.2 beschreibt ihn, [LEARNINGS-ABLAGE.md](LEARNINGS-ABLAGE.md) die Einrichtung. Die
@@ -105,7 +105,10 @@ Regeln zur Matrix:
 
 ## 3. Entscheidung (Vorschlag)
 
-> **Vorschlag zur Owner-Entscheidung. Nicht beschlossen.**
+> **Entschieden: E4 = V2 ([#705](https://github.com/moellenbeck-digital/BloomMD/issues/705), 07.12.2026): Rechte je Agent
+> und Bereich, Rückfall `kein`** (Abschnitt 4.4). Der Vorschlag unten ist Vorgeschichte und überholt.
+
+> **Vorschlag zur Owner-Entscheidung (Stand 28.11.2026). Nicht beschlossen, überholt durch E4 = V2.**
 
 ### 3.1 Vorschlag
 
@@ -286,8 +289,8 @@ E2E `@t705`.
 
 Zur Übernahme in [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). Aufbau: zwei Workspaces
 (privat A, privat B), optional ein gemeinsamer Bereich. „Erwartet“ gilt für den Soll-Zustand aus Abschnitt 4.
-Fälle ohne Unterbereichsrecht (nur Workspace-Trennung) sind mit **[W]** markiert, sie gelten auch bei der
-vorgeschlagenen Trennung zuerst.
+Fälle ohne Unterbereichsrecht (nur Workspace-Trennung) sind mit **[W]** markiert. Sie gelten auch, wo Teams in
+getrennten Workspaces arbeiten; seit E4 = V2 (#705) gelten zusätzlich die Fälle mit Unterbereichsrecht.
 
 ### A. Negative Fälle (Zugriff muss scheitern)
 
@@ -332,7 +335,8 @@ vorgeschlagenen Trennung zuerst.
 1. **Widerrufsfrist:** Die Zeit zwischen Widerruf und wirksamem Entzug (laufende Aufgaben, Streams, Caches, Sync-Räume)
    wird **vor der Umsetzung** festgelegt. Eine Zahl wird hier nicht genannt; sie folgt aus der Messung der Wege
    aus Abschnitt 4 und der Owner-Entscheidung.
-2. **Owner-Entscheidung zu Abschnitt 3:** Workspace-/Vault-Trennung zuerst, oder Unterbereichsrechte jetzt?
+2. **Owner-Entscheidung zu Abschnitt 3:** **Entschieden (E4 = V2, #705): Unterbereichsrechte je Agent und Bereich.**
+   Vorgeschichte: Der Vorschlag lautete Workspace-/Vault-Trennung zuerst (Abschnitt 3.1).
 3. **Rückfall ohne Eintrag:** **Entschieden (E4 = V2, #705): `kein`**, in Cloud und Vault. Bestehende Zeilen mit `propose`
    bleiben, Altbestand ohne Zeile: Hinweis statt Datenmigration (Abschnitt 4.4). Vorgeschichte: Im Vault als Vorschlag
    umgesetzt (#597), für Cloud-Tokens blieb er `propose` (#598).
@@ -358,7 +362,7 @@ vorgeschlagenen Trennung zuerst.
 
 | Vorschlag | Inhalt |
 | --- | --- |
-| Rechtekern: Zustand `kein`, Rückfall und Schnittmenge | Typ, `accessFor`, Migration bestehender Tokens (nur wenn Abschnitt 3 Unterbereiche wählt) |
+| Rechtekern: Zustand `kein`, Rückfall und Schnittmenge | Typ, `accessFor`, Migration bestehender Tokens. Mit E4 = V2 gewählt; umgesetzt in #597 (Vault), #598 (Cloud) und #705 (Rückfall `kein`, Abschnitt 4.4) |
 | Eine Lesegrenze in der App-API | Direktabruf, Liste, Historie, Export hinter einer gemeinsamen Prüfung |
 | Rechtegefilterte Suche | Filter vor Index und Ranking, Auszug, Zitat (Abstimmung mit #260) |
 | Sync und Caches beim Widerruf | Verbindungen schließen, Räume verwerfen, Suchindex und Agentenkontext leeren |
@@ -384,7 +388,9 @@ vorgeschlagenen Trennung zuerst.
   a "no access" state for **reading** is missing. The GET handler
   (`apps/app/src/app/api/mindmaps/[filename]/route.ts:40-56`) checks no area; list, search, history, export, and sync
   tickets have no per-area read check either. Writes by agent tokens are gated (`agentGate`).
-- **Proposal (owner decision pending).** Separate workspaces or vaults first; sub-area rights only if a proven case
+- **Decision E4 = V2 (#705, 7 Dec 2026).** Rights per agent and area; without an own entry the state is `none`
+  (`kein`), in cloud and vault (section 4.4). The earlier proposal below is history.
+- **Proposal (superseded by E4 = V2).** Separate workspaces or vaults first; sub-area rights only if a proven case
   needs them. This also means a new `none` state, a deny-by-default fallback, a read filter on every path, and
   human area rights, which do not exist today.
 - **One server-side boundary.** Every access path (direct read, list, search, preview, citation, history, export, sync,

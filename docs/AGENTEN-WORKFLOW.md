@@ -70,8 +70,9 @@ Mensch entscheidet.
   Wiederholungssperre.
 - **Sie ist klein und umkehrbar.** Jede Aktion ändert höchstens zwei bis drei Frontmatter-Felder. Eine falsche
   Freigabe ist mit einer Rücknahme behoben (Abschnitt 8); nichts wird gelöscht.
-- **Sie braucht keine neue Rechte-Entscheidung.** Sie läuft mit dem Recht `propose` und der Freigabe durch den
-  Owner, also mit dem, was heute schon durchgesetzt wird (3.1).
+- **Sie braucht keine neue Rechte-Entscheidung.** Sie läuft mit einem **ausdrücklich gesetzten** Recht `propose` und
+  der Freigabe durch den Owner, also mit dem, was heute schon durchgesetzt wird (3.1). Ohne Eintrag gilt seit
+  E4 = V2 (#705) `kein`; der Token sieht dann nichts.
 - **Sie lässt sich ohne Modell prüfen.** Auslöser, Zustände, Rechte und Negativfälle sind deterministisch; nur der
   Beleg im Vorschlag kommt aus der Agentenlaufzeit.
 
@@ -86,7 +87,7 @@ Mensch entscheidet.
 | **Neuer Auslöser „bei Änderung“** | Ein Ablaufdatum läuft durch Zeitablauf ab, nicht durch eine Änderung (2.1). Folgeticket (Abschnitt 11) |
 | **Benachrichtigungskanäle** (E-Mail, Push, Chat) | Der Pilot nutzt, was es gibt (6.1); neue Kanäle sind ein eigenes Ticket |
 | **Mehrere Workspaces oder Vaults je Lauf** | Ein Lauf arbeitet in genau einem Workspace; Rechte und Budget gelten dort |
-| **Eigene Rechtegrenze** | Ob Workspace-Trennung oder Unterbereichsrechte gelten, entscheidet der Owner in [#262, Abschnitt 3](RECHTE-UND-DELEGATION.md#3-entscheidung-vorschlag) |
+| **Eigene Rechtegrenze** | Der Workflow nutzt die vorhandene Grenze. Entschieden ist E4 = V2 (#705): Unterbereichsrechte je Agent und Bereich, Rückfall `kein` ([#262, Abschnitt 3](RECHTE-UND-DELEGATION.md#3-entscheidung-vorschlag)) |
 | **Implementierung, Zeitplaner, Dienst** | Reine Doku |
 
 ### 1.4 Ist-Zustand im Code
@@ -190,7 +191,8 @@ Regeln:
 1. **Der Workflow-Agent hat höchstens `propose`.** `write` würde ohne Freigabe speichern
    (`apps/app/src/app/api/mindmaps/[filename]/route.ts:96-110`), `read` verbietet das Vorschlagen
    (`agent-gate.ts:63-65`). Der Token bekommt `propose` **ausdrücklich** nur für die Bereiche, die geprüft werden.
-   Der Standard des Tokens ist `read`, **nicht** der Rückfall `propose` (3.2).
+   Der Standard des Tokens ist ausdrücklich `read`. Ohne Eintrag gälte der Rückfall `kein` (E4 = V2, #705; 3.2);
+   der Agent sähe dann nichts.
 2. **Die Freigabe liegt beim Owner.** Heute entscheidet nur der Owner über Vorschläge von Agent-Tokens
    (`agent-review.ts:71`). Ob ein Bereichsverantwortlicher oder Editor freigeben darf, ist offen (11.1.2).
 3. **Der Agent verwaltet sich nicht selbst.** Agent-Tokens sind von der Verwaltung ausgeschlossen
@@ -205,14 +207,17 @@ Regeln:
 
 ### 3.2 Ist und Anschluss an #111 und #262
 
-- **Ist:** Die Rechte `read`/`propose`/`write` gelten für **Schreibwege** und für Undo
-  (`agent-gate.ts`, `agent-review.ts:141-147`). **Lesen ist nicht nach Bereich begrenzt**; ein Agent-Token liest jede
-  Map seines Workspace ([#262, Abschnitt 4, Zeile Direktabruf](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)).
-  Der Rückfall ohne Eintrag ist `propose` (`agent-ledger.ts:186-194`, `db.ts:5148-5150`).
-- **Folge für den Pilot:** Er läuft zuerst in einem Workspace, in dem **alle** Maps für den Agenten lesbar sein
-  dürfen (Workspace-Trennung, wie in #262, Abschnitt 3.1 vorgeschlagen). Den Bereichsfilter `area` setzt der Aufrufer
-  (`knowledge-service.ts:489-497`); er ist **keine** Rechtegrenze. Ein Pilot mit geschützten Unterbereichen setzt die
-  Lesegrenze aus #262 voraus.
+- **Ist:** Die Rechte `kein`/`read`/`propose`/`write` gelten je Agent und Bereich (E4 = V2, #705). Eine Lesegrenze je
+  Bereich gibt es seit #597 (Vault) und #598 (Cloud): Bei `kein` ist eine Map für den Agenten nicht vorhanden
+  ([#262, Abschnitte 4.2 und 4.3](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)). Der Rückfall ohne Eintrag ist
+  `kein` ([#262, Abschnitt 4.4](RECHTE-UND-DELEGATION.md#44-rückfall-kein-überall-entscheidung-e4--v2-ticket-705)). Stand vor #597/#598/#705: Lesen war nicht nach Bereich begrenzt, der Rückfall
+  war `propose` (`agent-ledger.ts:186-194`, `db.ts:5148-5150`, Zeilen dieses alten Stands).
+- **Folge für den Pilot:** Er kann in einem Workspace mit geschützten Unterbereichen laufen, wenn diese Bereiche für
+  den Token auf `kein` stehen. Der Token bekommt ausdrücklich Standard `read` und `propose` nur in den geprüften
+  Bereichen.
+  Den Bereichsfilter `area` setzt der Aufrufer (`knowledge-service.ts:489-497`); er ist **keine** Rechtegrenze. Die
+  Grenze setzen die Rechte des Tokens. Vorgeschichte: Vor #597/#598 sollte der Pilot nur in einem Workspace laufen, in
+  dem alle Maps für den Agenten lesbar sein dürfen (Workspace-Trennung, Vorschlag in #262, Abschnitt 3.1).
 - **Anschluss an #111:** Agent-Rechte je Bereich sind die Grundlage dieses Ablaufs; neu ist nur die **Vorgabe** an den
   Owner, den Workflow-Token auf `propose` und Standard `read` zu setzen, und die Prüfung dieser Einstellung vor dem
   ersten Echtlauf (5.1, Zeile „Ergebnis der Vorabprüfung“).
@@ -587,8 +592,8 @@ Agenten-Epic [#36](https://github.com/moellenbeck-digital/BloomMD/issues/36), Ag
   triggers (every call creates a new proposal), human escalation, per-map owners, an audit entry for the proposal
   itself, and a status filter in the stale list (maps already retired are listed; "today" is the UTC date).
 - **Rights.** The workflow agent holds `propose` at most (default `read`), never `write` (it would bypass approval).
-  Only the workspace owner approves, rejects, or undoes. Agent tokens cannot manage rights. Reading is not limited by
-  area today; the pilot starts in a workspace where all maps may be readable, until the read boundary of #262 exists.
+  Only the workspace owner approves, rejects, or undoes. Agent tokens cannot manage rights. Reading is limited by area
+  since #597 (vault) and #598 (cloud); without an entry the token has `kein` (no access, E4 = V2, #705).
 - **State machine.** `erkannt` → `geprüft` (dry run) → `vorgeschlagen` → `angewendet` / `abgelehnt` / `hinfällig` →
   `zurückgenommen`, plus `eskaliert` and `abgebrochen`. Each transition lists trigger, authorized actor, and audit
   entry (existing vs. needed).

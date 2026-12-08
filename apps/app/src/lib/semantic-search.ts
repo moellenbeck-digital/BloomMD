@@ -11,9 +11,14 @@
  * filtered afterwards. This file is the only place that reads `bloom_embedding_chunks` (a source test checks it).
  *
  * Nothing is cached: rights, token and the cards are read from the database on every call (F6). What leaves is a
- * document id, its path, the node id and the rank; never a similarity value and never a count (F9). "Blocked" and
- * "failed" are the same answer, an empty list (F7); nothing about the vector or a card is written to a log or an error (F8).
+ * document id, its path, the node id, the number and the hash of the best chunk (the citation path checks them against the
+ * living card, #695) and the rank; never a similarity value and never a count (F9). "Blocked" and "failed" are the same
+ * answer, an empty list (F7); nothing about the vector or a card is written to a log or an error (F8).
  * The question is embedded by the caller; this function only compares vectors.
+ *
+ * The minimum similarity tau (#695, docs/SEMANTISCHE-SUCHE.md 3.3, point 4) acts INSIDE the statement, as a condition on the
+ * distance under the same sort, never as a filter on the answer. Without a tau the answer is empty (fail closed): a question
+ * without a source would otherwise always get its "nearest neighbour". tau is calibrated in W12-9; until then it is a setting.
  */
 import { cloudAreaOf, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
 import { knowledgeStaleMark, type KnowledgeStaleMark } from "@bloommd/core/knowledge";
@@ -25,6 +30,23 @@ import type { SqlClient } from "./sql-client";
 export const EMBEDDING_DIMENSIONS = 1024;
 /** Nodes in the answer (the list S of docs/SEMANTISCHE-SUCHE.md 3.1, step 4). */
 export const SEMANTIC_SEARCH_LIMIT = 50;
+/** The environment variable that holds the minimum similarity tau (cosine similarity, -1 to 1). Unset: no semantic hits. */
+export const SEMANTIC_MIN_SIMILARITY_ENV = "BLOOMMD_SEMANTIC_MIN_SIMILARITY";
+
+/**
+ * The configured minimum similarity tau, or null when it is not set or not a number from -1 to 1. Null means "no semantic
+ * side": the caller must not search without it. Calibrated in W12-9, never guessed here.
+ */
+export function semanticMinSimilarity(env: Record<string, string | undefined> = process.env): number | null {
+  const raw = env[SEMANTIC_MIN_SIMILARITY_ENV]?.trim();
+  if (!raw) return null;
+  const value = Number(raw);
+  return validMinSimilarity(value) ? value : null;
+}
+
+function validMinSimilarity(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= -1 && value <= 1;
+}
 
 /** Who asks: a person (member of the workspace) or an agent token acting for its owner (a member as well). */
 export type SemanticSearchActor = { kind: "member"; userId: string } | { kind: "agent"; userId: string; tokenId: string };
@@ -36,6 +58,11 @@ export interface SemanticSearchInput {
   vector: readonly number[];
   /** The model that made the question vector; only chunks of the same model are compared. */
   modelId: string;
+  /**
+   * Minimum cosine similarity tau, -1 to 1 (`semanticMinSimilarity()`). A chunk less similar than this is not a hit; the
+   * condition sits in the statement. Not set or not valid: the answer is empty.
+   */
+  minSimilarity?: number | null;
   /** Keep expired and `veraltet`/`ersetzt`/`verworfen` cards, marked (Z2). */
   includeStale?: boolean;
 }
@@ -45,6 +72,10 @@ export interface SemanticHit {
   /** The file name of the card. */
   path: string;
   nodeId: string;
+  /** Number of the best chunk of the node (`chunk_no`); with `contentHash` it lets the citation path check the living card. */
+  chunkNo: number;
+  /** `content_hash` of that chunk as the index stored it (`sha256:<hex>`). */
+  contentHash: string;
   /** 1 = nearest. No similarity value is ever returned. */
   rank: number;
   /** Only with `includeStale`, only on a card that is Z2. */
@@ -84,6 +115,8 @@ interface Prepared {
   tokenId: string | null;
   modelId: string;
   vector: string;
+  /** The largest cosine distance still allowed: `1 - tau`. */
+  maxDistance: number;
   documentIds: string[];
   paths: Map<string, { path: string; stale?: KnowledgeStaleMark }>;
 }
@@ -96,6 +129,9 @@ async function prepare(input: SemanticSearchInput, deps: SemanticSearchDeps): Pr
   const vector = vectorLiteral(input.vector);
   const modelId = typeof input.modelId === "string" ? input.modelId.trim() : "";
   if (!workspaceId || !userId || !vector || !modelId || modelId.length > 200) return null;
+  // No tau, no semantic side (fail closed): the nearest neighbour exists for every question, also for one without a source.
+  if (!validMinSimilarity(input.minSimilarity)) return null;
+  const maxDistance = 1 - input.minSimilarity;
   if (input.actor.kind === "agent" && !tokenId) return null;
   if (input.actor.kind !== "agent" && input.actor.kind !== "member") return null;
   if (!isDatabaseConfigured() && !deps.sql) return null;
@@ -131,13 +167,15 @@ async function prepare(input: SemanticSearchInput, deps: SemanticSearchDeps): Pr
     paths.set(row.id, { path: row.filename, ...(stale ? { stale } : {}) });
   }
   if (documentIds.length === 0) return null;
-  return { sql, workspaceId, userId, tokenId, modelId, vector, documentIds, paths };
+  return { sql, workspaceId, userId, tokenId, modelId, vector, maxDistance, documentIds, paths };
 }
 
 /**
  * THE vector statement (F2). The restriction to the released set (`c.document_id = any(...)`, live card, workspace,
  * membership, token) sits below the sort by distance; the outer query only sorts, cuts and renames. The distance exists
- * inside this statement and is not selected out of it (F9).
+ * inside this statement and is not selected out of it (F9). The minimum similarity (`(c.embedding <=> q) <= 1 - tau`) is a
+ * condition of the same statement, so a chunk below it never becomes a node of the answer, and the best chunk of a node is
+ * chosen among the chunks that pass it.
  */
 function statement(p: Prepared) {
   const { sql } = p;
@@ -147,10 +185,10 @@ function statement(p: Prepared) {
           and (t.workspace_ids is null or cardinality(t.workspace_ids) = 0 or d.workspace_id = any(t.workspace_ids))`
     : sql``;
   return sql`
-    select best.document_id, best.node_id
+    select best.document_id, best.node_id, best.chunk_no, best.content_hash
     from (
       select distinct on (c.document_id, c.node_id)
-        c.document_id, d.filename, c.node_id, c.embedding <=> ${p.vector}::vector as distance
+        c.document_id, d.filename, c.node_id, c.chunk_no, c.content_hash, c.embedding <=> ${p.vector}::vector as distance
       from bloom_embedding_chunks c
       join bloom_documents d on d.id = c.document_id and d.workspace_id = c.workspace_id
       join bloom_workspaces w on w.id = d.workspace_id
@@ -161,7 +199,8 @@ function statement(p: Prepared) {
         and c.document_id = any(${p.documentIds}::uuid[])
         and d.deleted_at is null
         and w.semantic_search_enabled
-      order by c.document_id, c.node_id, distance
+        and (c.embedding <=> ${p.vector}::vector) <= ${p.maxDistance}::float8
+      order by c.document_id, c.node_id, distance, c.chunk_no
     ) best
     order by best.distance, best.filename, best.node_id
     limit ${SEMANTIC_SEARCH_LIMIT}
@@ -184,13 +223,13 @@ export async function semanticSearch(input: SemanticSearchInput, deps: SemanticS
   try {
     const prepared = await prepare(input, deps);
     if (!prepared) return EMPTY();
-    const rows = (await statement(prepared)) as unknown as Array<{ document_id: string; node_id: string }>;
+    const rows = (await statement(prepared)) as unknown as Array<{ document_id: string; node_id: string; chunk_no: number; content_hash: string }>;
     const hits: SemanticHit[] = [];
     for (const row of rows) {
       // Only ids of the released set can come back (the statement has restricted to them); a missing entry is a bug, not a hit.
       const known = prepared.paths.get(row.document_id);
       if (!known) return EMPTY();
-      hits.push({ documentId: row.document_id, path: known.path, nodeId: row.node_id, rank: hits.length + 1, ...(known.stale ? { stale: known.stale } : {}) });
+      hits.push({ documentId: row.document_id, path: known.path, nodeId: row.node_id, chunkNo: Number(row.chunk_no), contentHash: row.content_hash, rank: hits.length + 1, ...(known.stale ? { stale: known.stale } : {}) });
     }
     return { hits };
   } catch (error) {

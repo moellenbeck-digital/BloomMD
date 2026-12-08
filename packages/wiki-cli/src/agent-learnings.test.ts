@@ -960,3 +960,49 @@ describe("help and usage", () => {
     expect(AGENT_USAGE).toContain("agent approve <ziel> <id>");
   });
 });
+
+describe("agent search --mode (@t695)", () => {
+  async function seeded() {
+    const root = await learningVault();
+    await learningFile(root, "Learnings/coder/Lockfile aktuell.md", { title: "Lockfile Version prüfen", tags: ["coder"], staleAfter: FUTURE, status: "bestätigt" });
+    await learningFile(root, "Learnings/tester/Lockfile Tester.md", { title: "Lockfile im Test", tags: ["tester"], staleAfter: FUTURE });
+    return root;
+  }
+
+  test("without --mode and with --mode keyword the output is the same, with no new key", async () => {
+    const root = await seeded();
+    const plain = await agent(["search", "Lockfile", "--vault", root, "--name", "tester"]);
+    const keyword = await agent(["search", "Lockfile", "--vault", root, "--name", "tester", "--mode", "keyword"]);
+    expect(keyword.code).toBe(EXIT.ok);
+    expect(keyword.out).toEqual(plain.out);
+    expect(Object.keys(plain.json)).toEqual(["treffer", "anzahl", "gesamt", "limit"]);
+  });
+
+  test("an invalid --mode is a usage error with the allowed values and no hit", async () => {
+    const root = await seeded();
+    const run = await agent(["search", "Lockfile", "--vault", root, "--name", "tester", "--mode", "fuzzy"]);
+    expect(run.code).toBe(EXIT.usage);
+    expect(run.err).toContain('Invalid mode "fuzzy". Allowed: keyword, semantic, hybrid.');
+    expect(run.json.fehler).toContain("Allowed: keyword, semantic, hybrid");
+    expect(run.json).not.toHaveProperty("treffer");
+    expect(run.json.aufruf).toContain("--mode <keyword|semantic|hybrid>");
+  });
+
+  test("in a vault there is no semantic side: hybrid gives the keyword hits and the hint, semantic none and the hint", async () => {
+    const root = await seeded();
+    const plain = await agent(["search", "Lockfile", "--vault", root, "--name", "tester"]);
+    const hybrid = await agent(["search", "Lockfile", "--vault", root, "--name", "tester", "--mode", "hybrid"]);
+    expect(hybrid.code).toBe(EXIT.ok);
+    expect(hybrid.json.hinweis).toBe("semantisch nicht verfügbar");
+    expect(hybrid.json.mode).toBe("hybrid");
+    expect(hybrid.json.treffer).toEqual(plain.json.treffer);
+    const semantic = await agent(["search", "Lockfile", "--vault", root, "--name", "tester", "--mode", "semantic"]);
+    expect(semantic.code).toBe(EXIT.ok);
+    expect(semantic.json).toEqual({ treffer: [], anzahl: 0, gesamt: 0, limit: 5, mode: "semantic", hinweis: "semantisch nicht verfügbar" });
+  });
+
+  test("--help names --mode", async () => {
+    const run = await agent(["search", "--help"]);
+    expect(run.out.join("\n")).toContain("--mode <m>");
+  });
+});

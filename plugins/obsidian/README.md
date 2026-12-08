@@ -86,8 +86,9 @@ the same rules as the `bloommd-wiki agent` commands.
   agent change or an approved proposal (after a confirmation, and only if nobody edited it since).
 - **Map marker:** nodes the agent changed since you last opened a map on this device carry a small
   purple dot.
-- **Rights:** the default and one rule per top-level folder: *read*, *propose* (changes wait for
-  you) or *write* (direct, with log and undo). Without a rule file the agent may only propose.
+- **Rights:** the default and one rule per top-level folder: *none* (no access, the agent sees
+  nothing), *read*, *propose* (changes wait for you) or *write* (direct, with log and undo). Without
+  a rule file the agent has no access (*none*, E4 = V2, #705).
 
 Only a person can approve: the agent has no tool for it. Nothing is sent anywhere by the plugin; the
 agent reads and writes the vault folder itself.

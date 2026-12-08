@@ -154,6 +154,14 @@ nutzt den Server, der seiner Rolle entspricht (Werkzeuge `bloommd_search`, `bloo
 `bloommd_update_map`, `bloommd_changes`, `bloommd_undo` u. a.). Für Skripte und den Adapter gibt es zusätzlich die
 Einzelbefehle mit JSON (siehe unten).
 
+Die lesenden und suchenden Werkzeuge (`bloommd_overview`, `bloommd_search`, `bloommd_stale`, `bloommd_gate_start`,
+`bloommd_get_map`, `bloommd_get_node`, `bloommd_backlinks`, `bloommd_workspace_index`, `bloommd_tasks`, `bloommd_decisions`,
+`bloommd_requests`, `bloommd_changes`) haben den optionalen Parameter **`loop`** (Schleifen-ID): Aufrufe mit derselben ID sind die
+Schritte einer Agent-Schleife (Standard höchstens 5, `agent mcp --schleife-max <n>`). Vor jedem Schritt prüft der Server die Rechte
+neu; Widerruf, Schlüsselwechsel, Ablauf, Identitätswechsel und die Höchstzahl weisen den Schritt ohne jeden Inhalt ab
+(„Schleife abgebrochen: Rechte widerrufen“ / „… Identität gewechselt“ / „… Höchstzahl erreicht“), und ein Abbruch bleibt. Ohne
+`loop` verhalten sich die Werkzeuge wie bisher. Einzelheiten: [SUCHE-UND-RAG-PILOT.md, 2.5](SUCHE-UND-RAG-PILOT.md#25-agent-schleife-mit-rechteprüfung-je-schritt-683).
+
 ## Einzelbefehle für Skripte und den Adapter
 
 Neben dem MCP gibt es unter `bloommd-wiki agent …` Einzelbefehle mit **JSON auf stdout** (Meldungen auf

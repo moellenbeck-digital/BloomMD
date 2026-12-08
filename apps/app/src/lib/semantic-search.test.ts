@@ -14,6 +14,8 @@ describe("semanticSearch (#694, F2 source check)", () => {
       const path = relative(repoRoot, file);
       if (/(^|\/)(node_modules|\.next|dist|build)\//.test(path) || /\.test\.tsx?$/.test(path)) continue;
       if (path === "apps/app/src/lib/semantic-search.ts") continue;
+      // The indexer (#693) keeps the index up to date; it reads ids, hashes and versions of ONE map to compare, never to answer a question.
+      if (path === "apps/app/src/lib/embedding-indexer.ts") continue;
       if (/\b(from|join)\s+(public\.)?bloom_embedding_chunks\b/i.test(readFileSync(file, "utf8"))) offenders.push(path);
     }
     expect(offenders).toEqual([]);

@@ -10,13 +10,14 @@ Produktionsbuild aus).
 
 ```bash
 cd apps/app
-PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 bunx playwright test -c playwright.testsystem.config.ts --grep @t<nr>
+PLAYWRIGHT_BASE_URL=http://<testsystem-host>:3000 bunx playwright test -c playwright.testsystem.config.ts --grep @t<nr>
 # oder: PLAYWRIGHT_BASE_URL=… bun run test:e2e:testsystem --grep @t<nr>
 ```
 
 Umgebungsvariablen:
 
 - `PLAYWRIGHT_BASE_URL` — **Pflicht**. Fehlt sie oder ist sie leer bzw. keine URL, bricht das Laden der Config sofort mit einer Meldung ab.
+  `<testsystem-host>` in den Beispielen ist ein Platzhalter. Den echten Hostnamen des Testsystems nennen die Umgebung bzw. das GitOps-Repo; er gehört nicht in dieses öffentliche Repo.
 - `PLAYWRIGHT_ARTIFACTS_DIR` — optional, Standard `./test-results-testsystem`. Darin liegen `results/` (Artefakte) und `report/` (HTML-Bericht).
 
 Ausgeschlossen sind (Projekt `chromium`):
@@ -27,7 +28,7 @@ Ausgeschlossen sind (Projekt `chromium`):
 | `wiki-proposals-t533.spec.ts` (#533) | braucht einen eigenen Server mit `BLOOMMD_WIKI_PROPOSALS_DIR`/`BLOOMMD_WIKI_DIR` auf Temp-Ordnern (`playwright.wiki-proposals-t533.config.ts`, `bun run test:e2e:wiki-proposals-t533`), nur K1–K3 (Review-Ansicht); K4–K7 stehen in `wiki-proposals-t533-cli.spec.ts` (ohne Server, läuft mit der Testsystem-Config, `--grep @t533`) |
 | `beta-gate.spec.ts` | braucht eigene Server-Umgebung (`playwright.beta.config.ts`) |
 | `open-signup.spec.ts` | braucht eigene Server-Umgebung (`playwright.open-signup.config.ts`) |
-| `trial-readonly-t378.spec.ts` | braucht eigene Server-Umgebung mit Postgres (`playwright.trial-readonly.config.ts`, `bun run test:e2e:trial-readonly`; `BLOOMMD_TRIAL_READONLY=1`, Testende und Tarif per SQL gesetzt); läuft nicht in der CI, da dem Job `full-e2e` die Datenbank fehlt |
+| `trial-readonly-t378.spec.ts` | braucht eigene Server-Umgebung mit Postgres (`playwright.trial-readonly.config.ts`, `bun run test:e2e:trial-readonly`; `BLOOMMD_TRIAL_READONLY=1`, Testende und Tarif per SQL gesetzt); läuft in der CI (Job `full-e2e`, eigene Wegwerf-Datenbank, `db:migrate`; siehe „Testkonto“ unten) |
 | `pilot-messlauf-t665.spec.ts` (#665 K1–K5) | keine Klickoberfläche, kein Server: führt `bun run pilot:messlauf` aus (MCP, Agenten-CLI und `bloommd-wiki workspace search` gegen Temp-Vaults, Dateimodus; Befehl `scripts/pilot/messlauf.ts`, Referenzsatz `scripts/pilot/referenzsatz.ts`) und prüft die Tabelle T1–T8, T1 = T2 = T7 = T8 = 0, Exit 0 und dass keine Testdaten übrig sind; zweiter Fall mit eingeschleustem Leck (`--leck AG-B=A`): T1 > 0, Exit 1, Fundstelle ohne Karteninhalt (`--grep @t665`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`; der volle Lauf dauert etwa 4 Minuten, deshalb über `scripts/team-lauf`). Die Logik (Leck-Erkennung, Auswertung, Referenzsatz) hat Unit-Tests in `scripts/pilot/*.test.ts` (`bun run test:qa`) |
 | `pilot-modellkontext-t685.spec.ts` (#685 K1–K6) | keine Klickoberfläche, kein Server: `bun run pilot:messlauf` mit Aufzeichnung des Modellkontexts (Kanal „Modellkontext“, S10 gemessen, T1 = 0, Exit 0, nichts übrig); mit `--leck AG-B=A` Exit 1 und Fund im Kanal „Modellkontext“ nur mit der Canary-Marke; ohne Schalter keine Aufzeichnungsdatei; Schalter plus `NODE_ENV=production`: keine Datei, Hinweis auf stderr; Datei 0600 ohne Schlüssel (`--grep @t685`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`; der volle Lauf dauert etwa 4 Minuten, deshalb über `scripts/team-lauf`). Unit-Tests: `packages/wiki-cli/src/modellkontext.test.ts`, `scripts/pilot/kontext.test.ts` |
 | `embedding-dienst-t692.spec.ts` (#692 K1–K3) | keine Klickoberfläche, kein Server der App: führt `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`, Adapter `packages/core/src/embedding.ts`) gegen den Embedding-Dienst aus und prüft Modell-ID `bge-m3-int8:1024`, Dimension 1024, Anzahl 2, Exit 0, keine Vektorwerte in der Ausgabe und dass nichts übrig bleibt. Aufruf: `--grep @t692`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`. Env: `PLAYWRIGHT_EMBEDDING_URL` (optional, Standard `http://embedding.bloommd-test.svc.cluster.local:7997`; lokal z. B. `http://127.0.0.1:7997`). **Voraussetzung: der Dienst ist ausgerollt und erreichbar** (im Testsystem vom Betrieb, lokal aus `deploy/local/embedding/`, siehe dessen README). Ist er es nicht, ist der Test rot und meldet „Dienst nicht erreichbar: <URL>“; er wird nie übersprungen. Ein zweiter Fall prüft diese Meldung gegen einen freien lokalen Port (ohne Dienst). Die Standard-Config (`playwright.config.ts`, CI-Job `full-e2e`) nimmt die Spec aus (`testIgnore`), weil dort kein Dienst läuft |
@@ -50,12 +51,81 @@ nutzt Playwright den erreichbaren Server unter `PLAYWRIGHT_BASE_URL` statt einen
 
 ```bash
 cd apps/app
-PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 bunx playwright test --project=chromium-mobile --grep @t66
+PLAYWRIGHT_BASE_URL=http://<testsystem-host>:3000 bunx playwright test --project=chromium-mobile --grep @t66
 ```
 
 `--grep @t66` wählt die Matrix; für `mobile-smoke.spec.ts` stattdessen den Dateinamen angeben.
 
 Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci.yml`).
+
+## Nächtliche Regression gegen das Testsystem (#687)
+
+Alle Fälle mit `@t<nr>` im Titel laufen jede Nacht gegen das Testsystem: `bun run test:e2e:testsystem --grep "@t[0-9]" --retries=1` mit dieser Config (339 Fälle). Ein Fall, der erst im zweiten Versuch besteht, zählt als flaky und erzeugt kein Issue.
+
+**Wo der Lauf stattfindet (Entscheidung Max 07.12., #687):** als CronJob im Cluster, intern gegen das Testsystem, jede Nacht um 03:00 Uhr Berliner Zeit. Das Repository ist öffentlich und das Testsystem läuft mit Auth-Bypass. Deshalb erreicht kein GitHub-Runner das Testsystem, und das Testsystem wird nicht öffentlich erreichbar gemacht. Den CronJob richtet der Betrieb GitOps-seitig ein. Dieses Repository enthält dafür nur den Einstieg `scripts/qa/e2e-regression-run.sh`, keine Cluster-Manifeste.
+
+`.github/workflows/e2e-regression.yml` („E2E regression (self-test)“, nur von Hand: Actions → Run workflow) ist ein **Selbsttest** der Skripte: Unit-Tests, Shell-Lint und Trockenläufe mit den Fixtures in `scripts/qa/fixtures` (Platzhalter-Host), dazu die Leck-Sperre. Er greift auf kein Testsystem zu, nutzt keine Secrets, hat nur `contents: read` und legt keine Issues an.
+
+### Befehl im Container
+
+Im Checkout dieses Repositorys (nach `bun install --frozen-lockfile`):
+
+```bash
+scripts/qa/e2e-regression-run.sh
+```
+
+Der Befehl prüft, ob `/api/config` mit HTTP 200 antwortet, startet die Suite, schreibt den geschwärzten Report und legt für rote Fälle Bug-Issues an. Er braucht keine GitHub-Actions-Umgebung. `--from-report <report.json>` überspringt Prüfung und Suite und verarbeitet einen vorhandenen Playwright-JSON-Report (Issue-Schritt erneut, Selbsttest).
+
+**Werkzeuge im Image:** bash, curl, Node (Version aus `.nvmrc`; der Playwright-Befehl läuft unter Node), Bun 1.4.4, die Workspace-Abhängigkeiten (`bun install --frozen-lockfile`), Chromium für Playwright mit Systempaketen (in `apps/app`: `./node_modules/.bin/playwright install --with-deps chromium`; das volle Chromium, nicht nur die Headless-Shell), `gh` (GitHub CLI; nur ohne Dry-run nötig: Im Dry-run ohne `gh` gelten die offenen Issues als nicht lesbar, und es wird angenommen, dass keine offen sind). `getent` (glibc) ist optional: Damit löst `scripts/qa/e2e-regression-ips.sh` die IP-Adressen des Testsystems auf, damit sie geschwärzt als `<E2E_TEST_SYSTEM_IPS>` erscheinen. Ohne `getent` werden sie wie jede andere IP-Adresse zu `<ip>`.
+
+**Umgebungsvariablen** (nur Namen; die Werte setzt der CronJob, sie stehen nicht im Repository):
+
+| Name | Pflicht | Bedeutung |
+| --- | --- | --- |
+| `PLAYWRIGHT_BASE_URL` | ja, auch mit `--from-report` | URL des Testsystems im Testmodus (siehe oben, „Gegen das Testsystem“). Fehlt sie oder ist sie leer: Exit 2. Auch mit `--from-report` Pflicht, weil die Schwärzung sonst den Host nicht kennt |
+| `E2E_REGRESSION_REPO` | ja, außer im Dry-run | Repository der Issues, `owner/name` |
+| `GH_TOKEN` | ja, außer im Dry-run | Token mit `issues: write` für dieses Repository. Kommt vom Betrieb (Secret im Cluster), liegt nicht im Repository |
+| `E2E_REGRESSION_OUT_DIR` | nein | Ausgabeordner, Standard `./e2e-regression`: `report.json`, `results/` (Screenshots, Traces), `public/` (`report.redacted.json`, `summary.md`) |
+| `E2E_REGRESSION_RUN_URL` | nein | Link oder Bezeichnung des Laufs in den Issues, Standard `Cluster-Lauf <UTC-Zeit>`. Darf nichts Internes enthalten; sonst greift die Leck-Sperre |
+| `E2E_REGRESSION_DRY_RUN` | nein | `1` = Issues nur ausgeben, nichts anlegen |
+| `PLAYWRIGHT_MARKETING_URL`, `PLAYWRIGHT_RESEND_API_KEY`, `PLAYWRIGHT_T274_DATABASE_URL`, `PLAYWRIGHT_T274_RESEND_FROM_EMAIL`, `PLAYWRIGHT_T274_MAIL_BASE` | nein | für einzelne Fälle (z. B. `@t274`); fehlen sie, überspringen sich diese Fälle mit Grund |
+| `PLAYWRIGHT_MAIL_OUTBOX` | nein | Pfad der Mail-Outbox-Datei des Testsystems (`@t277` K1–K5); nur sinnvoll, wenn die Datei im Container lesbar ist |
+
+Leere optionale Variablen setzt das Skript zurück. Das Skript selbst schreibt keine Werte ins Log, auch nicht die Basis-URL; es nennt nur „gesetzt“ oder „nicht gesetzt“. Die Playwright-Ausgabe (`list`-Reporter) kann die URL in Fehlermeldungen enthalten; deshalb bleibt das Log im Cluster. `PLAYWRIGHT_ARTIFACTS_DIR`, `PLAYWRIGHT_JSON_OUTPUT_NAME`, `E2E_TEST_SYSTEM_IPS` und `E2E_REGRESSION_ROOT` (Pfad des Checkouts) setzt das Skript selbst.
+
+**Zeitlimit:** setzt der CronJob. Bricht er den Lauf ab, entstehen keine Issues.
+
+**Exit-Codes:**
+
+| Code | Bedeutung |
+| --- | --- |
+| 0 | Suite grün (flaky zählt als grün), keine Issues |
+| 1 | rote Fälle; ihre Issues sind angelegt bzw. kommentiert (im Dry-run nur ausgegeben) |
+| 2 | Aufruf- oder Konfigurationsfehler (Variable oder Werkzeug fehlt, Ausgabeordner nicht nutzbar); nichts gelaufen |
+| 3 | Schwärzung oder Leck-Sperre hat angehalten; nichts veröffentlicht |
+| 4 | Infrastrukturfehler: Testsystem nicht erreichbar oder `/api/config` nicht 200, kein Report, oder nur Fehler außerhalb der Tests; keine Issues |
+| 5 | Issue-Schritt fehlgeschlagen (z. B. `gh`-Fehler, offene Issues nicht lesbar) |
+
+### Was öffentlich wird
+
+Nur die Bug-Issues im öffentlichen Repository, und nur geschwärzt. Log des Containers, Playwright-Rohdaten (`report.json`, HTML-Report, `results/` mit Screenshots und Traces) und `public/` bleiben im Cluster. Alles, was als Issue angelegt wird, läuft durch die Schwärzung, ohne Rücksicht auf Groß-/Kleinschreibung: Wert, Origin, Host mit Port und Hostname ohne Port der Basis-URL und der optionalen Variablen, Werte von `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY`, `*DATABASE_URL` → `<NAME>`; die IP-Adressen des Testsystems → `<E2E_TEST_SYSTEM_IPS>`, jede andere IPv4-/IPv6-Adresse → `<ip>`; absolute Pfade in Stacktraces werden repo-relativ (`<Checkout>/apps/app/e2e/x.spec.ts` → `apps/app/e2e/x.spec.ts`): der Checkout-Pfad aus `E2E_REGRESSION_ROOT`, der eines GitHub-Runners und jeder absolute Pfad bis zum ersten `apps/`, `packages/` oder `scripts/`; dazu ANSI-Codes entfernt und Fehlertexte gekürzt. `redact` schreibt `public/` nicht, wenn darin noch ein Secret-Wert, Host, Hostname, eine IP-Adresse oder ein absoluter Checkout-Pfad steht.
+
+### Issue-Regel
+
+- **Issues bei Rot:** `scripts/qa/e2e-regression-issues.ts` legt je rotem Fall (`failed`, `timedOut`, `interrupted`; flaky zählt nicht) ein Issue mit Label `bug` an: Titel „E2E-Regression: <Testname mit @t-Marke>“, im Text Datei:Zeile, gekürzter geschwärzter Fehler, Lauf und die Marke `<!-- e2e-regression-id: e2e-… -->`. Das gilt immer, für jeden roten Fall, bis zur Grenze von 20 neuen Issues je Lauf. Hat ein offenes `bug`-Issue dieselbe Marke oder denselben Titel, kommt ein Kommentar statt eines neuen Issues; Kommentare zählen nicht gegen die Grenze. Sind die offenen Issues nicht lesbar, legt das Skript nichts an (Exit 5).
+- **Leck-Sperre:** Vor jedem `gh issue create`/`gh issue comment` und vor der Dry-run-Ausgabe prüft das Skript Titel und Text auf Secret-Werte, Hosts, IP-Adressen und absolute Checkout-Pfade (ohne Rücksicht auf Groß-/Kleinschreibung). Erst werden alle Texte des Laufs geprüft, dann wird angelegt. Bei einem Treffer legt es nichts an, nennt nur Fall und Variablennamen (nie den Wert) und endet mit Exit 3.
+- **Sammel-Issue (zusätzlich, nie statt der Einzel-Issues):** „E2E-Regression: Sammel-Issue <Datum>“ (Label `bug`) entsteht, wenn (a) mehr als 20 neue Issues nötig wären: Es listet dann alle roten Fälle ohne eigenes Issue; oder (b) mehr als die Hälfte der gelaufenen Fälle rot ist und mindestens 20 Fälle gelaufen sind: Hinweis auf einen möglichen Ausfall des Testsystems. Es verlinkt die Einzel-Issues dieses Laufs (neu und kommentiert). Ist ein Sammel-Issue offen (Marke `<!-- e2e-regression-collective -->` oder Titelanfang), kommt ein Kommentar dorthin. Beispiele: 1 von 1 rot → 1 Einzel-Issue; 11 von 339 rot → 11 Einzel-Issues; 25 rot ohne offene Issues → 20 neue Einzel-Issues und ein Sammel-Issue mit den übrigen 5; 12 von 13 rot (unter 20 gelaufen) → 12 Einzel-Issues, kein Sammel-Issue.
+
+### Lokal prüfen (ohne Testsystem)
+
+```bash
+E2E_REGRESSION_DRY_RUN=1 PLAYWRIGHT_BASE_URL=http://app.e2e-target.example.test:3000 \
+  scripts/qa/e2e-regression-run.sh --from-report scripts/qa/fixtures/e2e-regression-report.json
+```
+
+Ergebnis: Exit 1, drei Einzel-Issues als Dry-run, `e2e-regression/public/` mit dem geschwärzten Report. Mit `scripts/qa/fixtures/e2e-regression-mass-failure.json` sind es 12 Einzel-Issues ohne Sammel-Issue, mit `scripts/qa/fixtures/e2e-regression-uppercase-host.json` (Host in Großschreibung und IP-Adressen) ein geschwärztes Einzel-Issue, mit `scripts/qa/fixtures/e2e-regression-checkout-paths.json` (Stacktraces aus fremden Checkouts) ein Einzel-Issue mit nur repo-relativen Pfaden. `gh` ist dafür nicht nötig. Die Fixtures nutzen den Platzhalter-Host `app.e2e-target.example.test` und IP-Adressen aus Dokumentationsbereichen. Unit-Tests der Skripte (`scripts/qa/e2e-regression-issues.test.ts`, `scripts/qa/e2e-regression-run.test.ts`) laufen in `bun run test:qa`.
+
+Nicht ausgewählt sind Fälle ohne `@t<nr>` im Titel und die Specs, die diese Config ausschließt (Tabelle oben).
 
 ## Blockiert-Marke: Folgebefunde (#526)
 
@@ -71,7 +141,7 @@ Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci
 
 `offline-first-sync-t551.spec.ts` (`@t551`) belegt dasselbe für die Metadaten eines Knotens (Ticket 551): Gerät 2 setzt Knoten B auf „Blockiert“ (dreimal) oder eine Frist an A, während Gerät 1 offline A umbenennt; nach dem ersten Sync zeigen beide Geräte die Metadaten von Gerät 2 ohne Konfliktkopie. Gegenprobe: Ändert nur Gerät 1 den Status, bleibt er. Gleiche Läufe wie `@t529` (`--grep @t551`).
 
-`trial-reminders-t274.spec.ts` (`@t274`) belegt die sichtbaren Kriterien des Testkontos (30 Tage ab Bestätigung, Hinweis-Mails nach 15 und 23 Tagen): echte Registrierung, echte Mails, der echte Job `db:trial-reminders`. Tag 15 und Tag 23 werden nicht abgewartet: Die Spec startet den Job als Kindprozess mit `--jetzt <Bestätigung + n Tage>` und `--konto <id>`; so wird nur das Konto der Spec angesehen, beansprucht und angeschrieben, nie ein anderes Konto einer geteilten Datenbank. Der Job bekommt eine eigene, kleine Umgebung (kein `.env`, `BLOOMMD_TRIAL_REMINDERS_EXISTING` aus, lokal kein Mailanbieter).
+`trial-reminders-t274.spec.ts` (`@t274`) belegt die sichtbaren Kriterien des Testkontos (30 Tage ab Bestätigung, Hinweis-Mails nach 15 und 23 Tagen, Bestandskonten, Sperre am Testende, Datenschutzseite; K1–K10): echte Registrierung, echte Mails, der echte Job `db:trial-reminders`. Tag 15 und Tag 23 werden nicht abgewartet: Die Spec startet den Job als Kindprozess mit `--jetzt <Bestätigung + n Tage>` und `--konto <id>`; so wird nur das Konto der Spec angesehen, beansprucht und angeschrieben, nie ein anderes Konto einer geteilten Datenbank. Der Job bekommt eine eigene, kleine Umgebung (kein `.env`, `BLOOMMD_TRIAL_REMINDERS_EXISTING` aus, lokal kein Mailanbieter).
 
 | K | Fall | Wie geprüft |
 | --- | --- | --- |
@@ -82,6 +152,9 @@ Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci
 | K5 | Job erneut: keine weitere Mail | Job dreimal wiederholt, Zahl der Mails und Zeilen in `bloom_trial_reminders` unverändert |
 | K6 | EN-Konto: englische Mail; DE-Konto: deutsche | Registrierung mit `lang=en`, Betreff und Text der Mail |
 | K7 | Bestandskonto (Schalter aus) und gelöschtes Konto: keine Mail | `trial_legacy` per SQL, Job am 30.12.2026 (`heldBackExisting: 1`); danach Löschung über `POST /api/account/delete`, Job findet nichts |
+| K8 | Bestandskonto mit `BLOOMMD_TRIAL_REMINDERS_EXISTING=1`: je genau ein Hinweis am 30.12.2026 und am 07.01.2027, am Vortag keiner | drittes Konto per SQL als Bestand markiert (`trial_ends_at` 14.01.2027); Job nur für diesen Lauf mit dem Schalter, `--jetzt` 29.12. 23:59:59 / 30.12. 00:00 / 06.01. 23:59:59 / 07.01. 00:00 UTC, je Termin ein zweiter Lauf ohne Mail; Betreff „endet in 15 Tagen“ / „in 7 Tagen“, Zeilen in `bloom_trial_reminders` |
+| K9 | Mit `BLOOMMD_TRIAL_READONLY=1`: neues Konto ab Tag 30 nur lesbar (Hinweis, Export geht), an Tag 29 schreibbar; Bestandskonto ebenso zum Testende 14.01.2027 00:00 UTC | nur lokale Config (Server mit Schalter). Es gibt keine Uhr-Übersteuerung: Bestätigung und Testende werden per SQL um die Uhr des Servers gelegt (Tag 29: Ende in 1 Tag, Tag 30: Ende vor 2 s); Schreibzugriff `POST /api/workspaces` (201 / 403 `TRIAL_EXPIRED`), `GET /api/workspaces`, `GET /api/account/export`, Hinweis `trial-expired-banner`. Der Augenblick 14.01.2027 00:00:00 UTC selbst wird mit `isTrialOver` (der Funktion der Sperre) an der Grenze belegt. Ohne Schalter nichts gesperrt: `tests/integration/trial-lock-entitlement-db.integration.test.ts` |
+| K10 | Die Datenschutzseite nennt die Hinweis-Mails (DE und EN, auch 30.12./07.01.) | `/datenschutz?lang=de` und `?lang=en` |
 
 Die Spec lässt den Job eine Sekunde nach dem Hinweis-Zeitpunkt laufen: Die Datenbank speichert Mikrosekunden, ein `Date` nur Millisekunden, und die Vorauswahl in SQL vergleicht genau.
 
@@ -92,13 +165,13 @@ cd apps/app
 PLAYWRIGHT_TRIAL_REMINDERS_DATABASE_URL=postgres://… bun run test:e2e:trial-reminders   # oder DATABASE_URL
 ```
 
-Eigener Server wie bei `open-signup` und `trial-readonly` (`playwright.trial-reminders.config.ts`, Port 3513, `PLAYWRIGHT_TRIAL_REMINDERS_PORT`; ohne Bypass, Mails in `MAIL_OUTBOX_PATH`). Die Datenbank muss migriert sein (`bun run db:migrate`) und ist eine Wegwerf-Datenbank: Die Spec löscht die Konten ihres Testpostfachs. Nicht Teil der CI (`full-e2e` hat keine Datenbank).
+Eigener Server wie bei `open-signup` und `trial-readonly` (`playwright.trial-reminders.config.ts`, Port 3513, `PLAYWRIGHT_TRIAL_REMINDERS_PORT`; ohne Bypass, Mails in `MAIL_OUTBOX_PATH`). Die Datenbank muss migriert sein (`bun run db:migrate`) und ist eine Wegwerf-Datenbank: Die Spec löscht die Konten ihres Testpostfachs. Läuft auch in der CI (Job `full-e2e`, Schritt „Run trial period and reminder end-to-end tests“): eigene Wegwerf-Datenbank `bloommd_trial_reminders` im Postgres-Dienst des Jobs, `db:migrate` davor, Mails nur in die Datei-Outbox (`RESEND_*` leer), Seitenstände fehlgeschlagener Fälle im Job-Log. `@t378` läuft dort im Schritt danach mit der Datenbank `bloommd_trial_readonly`.
 
 ### Gegen das Testsystem (Resend-Abruf)
 
 ```bash
 cd apps/app
-PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 PLAYWRIGHT_RESEND_API_KEY=… PLAYWRIGHT_T274_DATABASE_URL=postgres://…   bunx playwright test -c playwright.testsystem.config.ts --grep @t274
+PLAYWRIGHT_BASE_URL=http://<testsystem-host>:3000 PLAYWRIGHT_RESEND_API_KEY=… PLAYWRIGHT_T274_DATABASE_URL=postgres://…   bunx playwright test -c playwright.testsystem.config.ts --grep @t274
 ```
 
 - `PLAYWRIGHT_RESEND_API_KEY` — Key der Resend-Umgebung mit **Vollzugriff** (ein reiner Sende-Key kann nicht lesen). Er kommt aus der Umgebung des Testlaufs, steht nie im Code und wird nie ausgegeben. Die Spec liest damit `GET /emails` und `GET /emails/{id}` (Betreff und Text der Mails an ihr Testpostfach, höchstens 2 Anfragen je Sekunde) und gibt ihn dem Job zum Senden der Hinweis-Mails mit.
@@ -108,7 +181,7 @@ PLAYWRIGHT_BASE_URL=http://app.bloommd-test.svc.cluster.local:3000 PLAYWRIGHT_RE
 - Das Testsystem muss **ohne** `BLOOMMD_E2E_AUTH_BYPASS=1` laufen und seine Mails über Resend senden (nicht in eine Outbox-Datei schreiben): Mit Bypass legt die Anmeldung kein Konto an und sendet nichts; die Spec überspringt dann alle Tests mit diesem Grund.
 - Ohne `PLAYWRIGHT_T274_DATABASE_URL` oder ohne Key wird jeder Test mit klarem Grund übersprungen (Teil von `--grep @t274`, kein Fehler).
 
-Das Testkonto: Alle Konten eines Laufs teilen ein Postfach (`+label` zählt nicht zur kanonischen Adresse, #277), deshalb entstehen sie nacheinander: DE-Konto (K2–K5), dann gelöscht über die App, dann EN-Konto (K6, K7), am Ende ebenfalls gelöscht. Reste eines abgebrochenen Laufs entfernt der nächste Lauf am Anfang (`delete from bloom_users where email_canonical = …`, nur für das Testpostfach). Pro Lauf gehen 5 Mails raus (2 Bestätigungen, 3 Hinweise) und 2 Registrierungen zählen gegen das Limit je Postfach (6 je Stunde): höchstens drei Läufe pro Stunde. Das globale Mailbudget (60/Stunde) bleibt unangetastet; ist es aufgebraucht, meldet der Job `deferred` und die Spec schlägt mit dieser Zahl fehl.
+Das Testkonto: Alle Konten eines Laufs teilen ein Postfach (`+label` zählt nicht zur kanonischen Adresse, #277), deshalb entstehen sie nacheinander: DE-Konto (K2–K5), dann gelöscht über die App, dann EN-Konto (K6, K7), ebenfalls gelöscht, dann ein Konto für K8/K9, am Ende über die App gelöscht (K9). Reste eines abgebrochenen Laufs entfernt der nächste Lauf am Anfang (`delete from bloom_users where email_canonical = …`, nur für das Testpostfach). Pro Lauf gehen 8 Mails raus (3 Bestätigungen, 5 Hinweise) und 3 Registrierungen zählen gegen das Limit je Postfach (6 je Stunde): höchstens zwei Läufe pro Stunde. Das globale Mailbudget (60/Stunde) bleibt unangetastet; ist es aufgebraucht, meldet der Job `deferred` und die Spec schlägt mit dieser Zahl fehl.
 
 Kein Versand und kein POST gegen Produktion; `--apply` mit erfundener Uhrzeit nie gegen die Produktionsdatenbank.
 

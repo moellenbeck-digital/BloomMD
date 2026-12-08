@@ -10,7 +10,7 @@ import {
   parseFile,
   resolveMarkdownPath,
   sanitizeMarkdownFilename,
-  serializeToMarkdown,
+  serializeForTransport,
 } from "@bloommd/core";
 import { watchWorkspace } from "./workspace-watcher";
 import { createLocalMindmap } from "./create-local-mindmap";
@@ -1077,7 +1077,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           const doc = buildWorkspaceMindMap(
             docs.map((entry) => ({
               path: entry.filePath.split("/").pop() ?? entry.filePath,
-              markdown: serializeToMarkdown(entry),
+              markdown: serializeForTransport(entry),
             })),
             { title: "Workspace", source: mode.type === "remote" ? mode.url : undefined },
           );
@@ -1213,7 +1213,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
             plan: prepared.plan,
             confirmed: confirmedUploads,
             workspaceId,
-            readMarkdown: async (relativePath) => serializeToMarkdown(await folderStore.read(relativePath)),
+            readMarkdown: async (relativePath) => serializeForTransport(await folderStore.read(relativePath)),
             fingerprintOf: createFolderFileHasher(prepared.folderPath),
             cloud: {
               create: (filename, markdown) => prepared.apiStore.create(filename, markdown),
@@ -1333,7 +1333,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
             decision,
             local,
             cloudFilenames,
-            readMarkdown: async (relativePath) => serializeToMarkdown(await folderStore.read(relativePath)),
+            readMarkdown: async (relativePath) => serializeForTransport(await folderStore.read(relativePath)),
             fingerprintOf: createFolderFileHasher(folder.folderPath),
             cloud,
           });
@@ -1474,7 +1474,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           preamble: data.preamble,
           rawMarkdown: "",
         };
-        const markdown = serializeToMarkdown(doc);
+        const markdown = serializeForTransport(doc);
         return { markdown };
       },
 
@@ -1655,7 +1655,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           if (workspaceContext.workspace?.role === "viewer") throw new Error("WORKSPACE_READ_ONLY");
 
           const localDocument = await localStore.read(safeLocalFilename);
-          const markdown = serializeToMarkdown(localDocument);
+          const markdown = serializeForTransport(localDocument);
           const cloudDocument = await apiStore.create(safeCloudFilename, markdown);
           const documentId = cloudDocument.storage?.documentId;
           if (!documentId) {

@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyKnowledgeNodes, KnowledgeInputError, knowledgeNodeDetail, localIsoDay, newKnowledgeMap, outlineMarkdown, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, restampApprovedProposal, type KnowledgeNodeInput } from "./knowledge";
+import { applyKnowledgeNodesForTransport as applyKnowledgeNodes, KnowledgeInputError, knowledgeNodeDetail, localIsoDay, newKnowledgeMap, outlineMarkdown, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, restampApprovedProposal, type KnowledgeNodeInput } from "./knowledge";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { flattenHeadings, parseHeadingTree, renameHeading, updateHeadingMetadata } from "./obsidian-markdown";
-import { parseFile, serializeToMarkdown } from "./parser";
+import { parseFile, serializeToMarkdown, serializeForTransport } from "./parser";
 import { isUpdatedAtOnlyMetadata } from "./types";
 import { buildWorkspaceMindMap } from "./workspace-document";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
@@ -43,7 +43,7 @@ const engines = {
     const before = Y.encodeStateAsUpdate(doc);
     const change = applyKnowledgeNodesToYDoc(doc, inputs, DAY);
     const after = Y.encodeStateAsUpdate(doc);
-    return { ids: change.ids, stamps: webStamps(serializeToMarkdown(yDocToDocument(doc))), unchanged: Buffer.from(before).equals(Buffer.from(after)) };
+    return { ids: change.ids, stamps: webStamps(serializeForTransport(yDocToDocument(doc))), unchanged: Buffer.from(before).equals(Buffer.from(after)) };
   },
 };
 
@@ -110,7 +110,10 @@ describe("updatedAt in the Markdown file", () => {
     const written = applyKnowledgeNodes(base, [{ id: "aufg01", content: "Mehr." }], DAY).markdown;
     expect(written).toContain(`## Aufgaben <!-- bloommd:id=aufg01 --> ${meta(`{"kind":"topic","updatedAt":"${DAY}"}`)}`);
     expect(obsidianStamps(written)).toEqual(webStamps(written));
-    expect(webStamps(serializeToMarkdown(parseFile("plan.md", written)))).toEqual(webStamps(written));
+    const saved = serializeToMarkdown(parseFile("plan.md", written));
+    expect(saved).not.toContain("bloommd:id=");
+    expect(Object.values(webStamps(saved)).sort()).toEqual(Object.values(webStamps(written)).sort());
+    expect(obsidianStamps(saved)).toEqual(webStamps(saved));
     expect(updateHeadingMetadata(written, "aufg01", { kind: "topic", updatedAt: OLD, assignee: "weg" })).toContain(meta(`{"kind":"topic","updatedAt":"${OLD}"}`));
   });
 
@@ -277,6 +280,17 @@ describe("follow-up findings of #518 (#528)", () => {
     const APPROVED = "2026-12-04";
     const PROPOSED = "2026-12-01";
     const stamped = (markdown: string) => webStamps(markdown);
+
+    test("a plain Markdown rename keeps unchanged descendant stamps and stamps the renamed node", () => {
+      const before = `# Plan\n\n## Alt ${meta(`{"kind":"topic","updatedAt":"${OLD}"}`)}\n\nEindeutiger Inhalt.\n\n### Kind ${meta(`{"kind":"topic","updatedAt":"${OLD}"}`)}\n\nUnverändert.\n`;
+      const proposed = before.replace("## Alt", "## Neu");
+      const approved = restampApprovedProposal(before, proposed, APPROVED);
+      const nodes = flattenHeadings(parseHeadingTree(approved));
+      expect(nodes.find((node) => node.title === "Neu")!.metadata?.updatedAt).toBe(APPROVED);
+      expect(nodes.find((node) => node.title === "Kind")!.metadata?.updatedAt).toBe(OLD);
+      expect(approved).not.toContain("bloommd:id=");
+      expect(approved).toBe(proposed.replace(`"updatedAt":"${OLD}"`, `"updatedAt":"${APPROVED}"`));
+    });
 
     test("from the app (no stamp) shows the day of the approval on the changed nodes only", () => {
       // What a person's change in the app looks like: new text, no stamp brought along.

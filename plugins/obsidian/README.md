@@ -39,8 +39,8 @@ The wider BloomMD product is evolving as a local-first Markdown workspace: brows
 Read this before using the plugin in an important vault.
 
 - BloomMD writes to the note you are viewing. Try it on a copy first if the vault is sensitive.
-- BloomMD adds one HTML comment per heading, for example `## Goal <!-- bloommd:id=a1b2c3 -->`. These comments give nodes stable IDs and are invisible in Obsidian preview. Opening a map (or the navigator) only reads the note: the comments are written with your first edit in the map (or when you share the note), and until then the map uses the same IDs it will write.
-- Deleting a BloomMD ID does not break the note. BloomMD will generate a new one when needed.
+- BloomMD does not write node-ID comments. Legacy `bloommd:id` comments remain readable and are removed on the next map edit; merely opening a note never rewrites it.
+- Explicit node metadata and connections remain in Markdown. Connections use text addresses; missing or ambiguous targets stay unresolved instead of being assigned to another node. External renames/moves and duplicate headings can break references or ID-bound view/learning state. There is no new sidecar file.
 - Frontmatter, code blocks, HTML blocks, unrelated sections, and text outside headings are preserved.
 - Headings inside fenced code, indented code, and HTML blocks are ignored.
 - The plugin does not upload vault contents, file names, folder names, node text, Markdown, or layout data by default.
@@ -86,8 +86,9 @@ the same rules as the `bloommd-wiki agent` commands.
   agent change or an approved proposal (after a confirmation, and only if nobody edited it since).
 - **Map marker:** nodes the agent changed since you last opened a map on this device carry a small
   purple dot.
-- **Rights:** the default and one rule per top-level folder: *read*, *propose* (changes wait for
-  you) or *write* (direct, with log and undo). Without a rule file the agent may only propose.
+- **Rights:** the default and one rule per top-level folder: *none* (no access, the agent sees
+  nothing), *read*, *propose* (changes wait for you) or *write* (direct, with log and undo). Without
+  a rule file the agent has no access (*none*, E4 = V2, #705).
 
 Only a person can approve: the agent has no tool for it. Nothing is sent anywhere by the plugin; the
 agent reads and writes the vault folder itself.
@@ -202,7 +203,7 @@ Pencil or a finger, click them, or press `Space` to reveal the selected node and
   `.bloommd/learning/<key>.json`, so it syncs with the vault (for example iCloud) between Mac and
   iPad. The key is the note's frontmatter `id` when it has one, otherwise a hash of its path; a
   path-keyed file moves along when the note is renamed in Obsidian. Inside, ratings are keyed by
-  the nodes' `bloommd:id`, so renaming or moving a node keeps its progress. Every save merges node by
+  in-memory or text-derived node IDs. After reopening, renaming or moving a heading can prevent an old rating from being assigned; the saved rating remains in the progress file. Every save merges node by
   node with the file on disk (the newer rating wins), so sessions on two devices do not overwrite
   each other. **Obsidian Sync** does not sync hidden folders; progress then stays per device.
 - **Reset progress for the current map** in the settings clears its ratings and exam date on all

@@ -68,7 +68,7 @@ describe("owner as an alias of assignee when reading", () => {
     expect(saved).not.toContain('"owner"');
   });
 
-  test("maps without due and owner stay byte-identical through load and save", () => {
+  test("maps without due and owner keep their content while ID comments are removed", () => {
     const plain = [
       `# Plan <!-- bloommd:id=root01 -->`,
       "",
@@ -78,7 +78,7 @@ describe("owner as an alias of assignee when reading", () => {
       "",
     ].join("\n");
     // The desktop/web serializer adds its own frontmatter to a file without one; the body stays as written.
-    expect(serializeToMarkdown(parseFile("plan.md", plain)).endsWith(`---\n${plain}`)).toBe(true);
+    expect(serializeToMarkdown(parseFile("plan.md", plain)).endsWith(`---\n${plain.replace(/ <!-- bloommd:id=[^>]+ -->/g, "")}`)).toBe(true);
     const node = flattenHeadings(parseHeadingTree(plain)).find((candidate) => candidate.id === "a01")!;
     expect(updateHeadingMetadata(plain, "a01", node.metadata)).toBe(plain);
   });

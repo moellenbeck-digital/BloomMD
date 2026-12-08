@@ -127,5 +127,6 @@ export declare function transitionSharedDocumentState(state: SharedDocumentState
 export declare function hashSharedDocumentMarkdown(markdown: string): string;
 export declare function parseFile(filePath: string, raw: string): MindMapDocument;
 export declare function serializeToMarkdown(document: MindMapDocument): string;
+export declare function serializeForTransport(document: MindMapDocument): string;
 export declare function documentToYDoc(document: MindMapDocument, existingDoc?: Y.Doc, origin?: unknown): Y.Doc;
 export declare function yDocToDocument(document: Y.Doc): MindMapDocument;

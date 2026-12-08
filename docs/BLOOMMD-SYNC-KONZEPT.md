@@ -112,14 +112,15 @@ beiden kennt. Das gehört in die Dokumentation und in eine Warnung beim Einricht
 ### 4.1 Rechtemodell
 
 Aufsetzen auf dem Bestehenden: Pairing per Einmalcode mit Ablauf, Agent-Token nur gehasht gespeichert, jederzeit
-widerrufbar; Rechte `read`, `propose`, `write`, Standard `propose`, je Bereich (Ordnerpfad), längster Treffer gewinnt.
+widerrufbar; Rechte `kein`, `read`, `propose`, `write`, je Bereich (Ordnerpfad), längster Treffer gewinnt. Ohne Eintrag gilt
+`kein` (E4 = V2, #705); `propose` gilt nur, wenn es ausdrücklich gesetzt ist.
 
 Neu für den Vault-Sync:
 
 | Dimension | Vorschlag |
 |---|---|
 | Bereich | Ordnerpfade im Vault wie heute; Rechte vergibt nur der Owner |
-| Dateityp | Eigene Stufe je Typ: Markdown (`propose` als Standard), Anhänge (`read`, Schreiben nur als Vorschlag), Plugin-Einstellungen und `.obsidian`/`.bloommd` (für Agenten nie schreibbar) |
+| Dateityp | Eigene Stufe je Typ: Markdown (ohne Eintrag `kein`, E4 = V2, #705; `propose` nur ausdrücklich gesetzt), Anhänge (`read`, Schreiben nur als Vorschlag), Plugin-Einstellungen und `.obsidian`/`.bloommd` (für Agenten nie schreibbar) |
 | Identität | Der Agent ist ein eigener Teilnehmer, kein „Gerät des Owners“; eigener Abgleichsstand (Cursor), Herkunft in jeder Revision |
 | Widerruf | Token widerrufen = sofort keine Leseberechtigung mehr; bereits geholte Kopien lassen sich nicht zurückholen (bei Agenten auf eigener Hardware unvermeidbar, im Papier ausdrücklich nennen) |
 | Pairing | Wie heute: Agent verbindet sich ausgehend, der Server liefert ihm nur, wozu er berechtigt ist |

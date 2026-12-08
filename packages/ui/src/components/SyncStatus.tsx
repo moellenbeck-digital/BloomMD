@@ -87,6 +87,7 @@ export function SyncStatus() {
     "file-not-found": t.syncFailureFileNotFound,
     "room-capacity": t.syncFailureRoomCapacity,
     "quota-exceeded": t.syncFailureQuotaExceeded,
+    "document-conflict": t.syncFailureDocumentConflict,
     unauthorized: t.syncFailureUnauthorized,
     "ticket-refresh-failed": t.syncFailureTicketRefresh,
     "reconnect-exhausted": t.syncFailureExhausted,

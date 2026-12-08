@@ -32,6 +32,7 @@ import {
   copyHeadingBranch,
   deleteHeadingBranch,
   ensureHeadingIds,
+  removeHeadingIds,
   findHeading,
   findHeadingParent,
   metadataEquals,
@@ -623,8 +624,8 @@ export class BloomMDView extends ItemView {
       return;
     }
     if (this.writing || this.sourceFile?.path !== file.path) return;
-    // Ids the note lacks are given in memory only; the file is written by the first edit.
-    const markdown = assignHeadingIds(await this.app.vault.read(file)).markdown;
+    // Reconcile only unambiguous text matches; never persist the editing snapshot IDs.
+    const markdown = assignHeadingIds(await this.app.vault.read(file), this.lastKnownMarkdown).markdown;
     if (markdown === this.lastKnownMarkdown) return;
     this.lastKnownMarkdown = markdown;
     this.undoStack = [];
@@ -650,10 +651,10 @@ export class BloomMDView extends ItemView {
         let before = "";
         let after = "";
         await this.app.vault.process(this.sourceFile, (current) => {
-          // The map shows ids the file may not have yet; an edit starts from that view and writes them.
-          before = assignHeadingIds(current).markdown;
+          // Recreate the editing snapshot; only the resulting Markdown text reaches the vault.
+          before = assignHeadingIds(current, this.lastKnownMarkdown).markdown;
           after = ensureHeadingIds(transform(before)).markdown;
-          return after === before ? current : after;
+          return after === before ? current : removeHeadingIds(after);
         });
         if (before !== after) {
           this.undoStack.push({ before, after });
@@ -684,12 +685,12 @@ export class BloomMDView extends ItemView {
         const replacement = direction === "undo" ? entry.before : entry.after;
         const focusId = historyFocusId(expected, replacement, selectedId);
         const markdown = await this.app.vault.process(this.sourceFile, (current) => {
-          if (current !== expected) throw new Error("The note changed outside BloomMD. History restore was cancelled.");
-          return replacement;
+          if (removeHeadingIds(current) !== removeHeadingIds(expected)) throw new Error("The note changed outside BloomMD. History restore was cancelled.");
+          return removeHeadingIds(replacement);
         });
         source.pop();
         target.push(entry);
-        this.updateFromMarkdown(markdown);
+        this.updateFromMarkdown(replacement);
         return focusId;
       } catch (error) {
         this.showError(error);
@@ -701,7 +702,7 @@ export class BloomMDView extends ItemView {
   }
 
   private updateFromMarkdown(raw: string) {
-    const markdown = assignHeadingIds(raw).markdown;
+    const markdown = assignHeadingIds(raw, this.lastKnownMarkdown).markdown;
     this.lastKnownMarkdown = markdown;
     const tree = parseHeadingTree(markdown);
     this.headings = canvasHeadings(tree);
@@ -792,7 +793,7 @@ export class BloomMDView extends ItemView {
       return linked.markdown;
     };
     if (this.sourceFile?.path !== sourceFile.path) {
-      await this.app.vault.process(sourceFile, (markdown) => transform(assignHeadingIds(markdown).markdown));
+      await this.app.vault.process(sourceFile, (markdown) => removeHeadingIds(transform(assignHeadingIds(markdown).markdown)));
       return found;
     }
     if (transform(this.lastKnownMarkdown) === this.lastKnownMarkdown) return found;
@@ -1648,7 +1649,6 @@ export default class BloomMDPlugin extends Plugin implements NavigatorHost {
       new Notice("BloomMD: Store a collaboration access token in the BloomMD settings first.");
       return;
     }
-    await this.app.vault.process(file, (current) => ensureHeadingIds(current).markdown);
     try {
       const { ObsidianSharedDocumentSession, WorkspaceSyncClient } = await loadSharedDocumentRuntime();
       const client = new WorkspaceSyncClient({ baseUrl: this.settings.collaborationServerUrl, accessToken: token });
@@ -1870,9 +1870,9 @@ export default class BloomMDPlugin extends Plugin implements NavigatorHost {
 
   private vaultAdapter() {
     return {
-      readMarkdown: (file: { path: string }) => this.app.vault.read(this.requireMarkdownFile(file.path)),
+      readMarkdown: async (file: { path: string }) => assignHeadingIds(await this.app.vault.read(this.requireMarkdownFile(file.path))).markdown,
       writeMarkdown: async (file: { path: string }, markdown: string) => {
-        await this.app.vault.modify(this.requireMarkdownFile(file.path), markdown);
+        await this.app.vault.modify(this.requireMarkdownFile(file.path), removeHeadingIds(markdown));
       },
     };
   }

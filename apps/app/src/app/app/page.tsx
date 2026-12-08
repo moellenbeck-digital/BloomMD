@@ -66,6 +66,7 @@ import {
   parseConflictCopy,
   parseFile,
   serializeToMarkdown,
+  serializeForTransport,
   type MindMapDocument,
   type MindMapListEntry,
   type MindMapNode,
@@ -775,7 +776,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            markdown: serializeToMarkdown(doc),
+            markdown: serializeForTransport(doc),
             expectedVersion: doc.storage?.version,
           }),
         },
@@ -1476,7 +1477,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            markdown: serializeToMarkdown(doc),
+            markdown: serializeForTransport(doc),
             expectedVersion: doc.storage?.version,
           }),
         },

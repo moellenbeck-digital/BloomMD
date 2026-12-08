@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -21,10 +21,10 @@ import {
   issueNumberFromUrl,
   issueTitle,
   LeakError,
+  IP_LEAK,
   leaks,
   marker,
   marksOf,
-  type ParsedReport,
   PATH_LEAK,
   parseArgs,
   parseReport,
@@ -37,6 +37,7 @@ import {
   redactedReport,
   redactIps,
   redCases,
+  openIssueListArgs,
   ROOT_ENV,
   secretsFromEnv,
   secretVariants,
@@ -349,12 +350,12 @@ describe("cleaning", () => {
     const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "192.0.2.19 2001:db8:42::7\n" });
     expect(env.filter(([n]) => n === "E2E_TEST_SYSTEM_IPS").map(([, v]) => v)).toEqual(["192.0.2.19", "2001:db8:42::7"]);
     const text = "ECONNREFUSED 192.0.2.19:3000 and [2001:DB8:42::7]:3000; other 192.168.1.20, ::ffff:172.16.0.1, 2001:db8:0:0:0:0:0:1, fe80::1%eth0";
-    expect(redact(text, env)).toBe("ECONNREFUSED <E2E_TEST_SYSTEM_IPS>:3000 and [<E2E_TEST_SYSTEM_IPS>]:3000; other <ip>, <ip><ip>, <ip>, <ip>%eth0");
+    expect(redact(text, env)).toBe("ECONNREFUSED <E2E_TEST_SYSTEM_IPS>:3000 and [<E2E_TEST_SYSTEM_IPS>]:3000; other <ip>, <ip>, <ip>, <ip>%eth0");
     expect(redactIps("no ip: at 12:30:45, a.spec.ts:3:7, MAC aa:bb:cc:dd:ee:ff, std::vector, Playwright 1.62.1, version 1.2.3.4.5")).toBe(
       "no ip: at 12:30:45, a.spec.ts:3:7, MAC aa:bb:cc:dd:ee:ff, std::vector, Playwright 1.62.1, version 1.2.3.4.5",
     );
     expect(containsIp("host 10.0.0.1")).toBe(true);
-    expect(containsIp("::1")).toBe(true);
+    expect(containsIp("fe80::1")).toBe(true);
     expect(containsIp("12:30:45")).toBe(false);
   });
 
@@ -662,21 +663,26 @@ describe("checkout paths", () => {
   });
 
   test("relative paths, URLs and paths outside the repository stay as they are", () => {
-    const text = "apps/app/e2e/a.spec.ts:3 `scripts/qa/e2e-regression-run.sh` https://github.com/o/r/apps/x http://host/packages/y /usr/lib/node/x.js ~/apps/z";
+    const text = "apps/app/e2e/a.spec.ts:3 `scripts/qa/e2e-regression-run.sh` https://github.com/o/r/apps/x http://host/packages/y /lib/x.js ~/apps/z /maps/1";
     expect(stripCheckoutPaths(text)).toBe(text);
     expect(containsCheckoutPath(text)).toBe(false);
   });
 
-  test("the root of the run script is cut, also outside of apps/, packages/ and scripts/; short roots are ignored", () => {
-    const env = secretsFromEnv({ [ROOT_ENV]: "/opt/build/bloommd/" });
-    expect(env).toEqual([[ROOT_ENV, "/opt/build/bloommd"]]);
-    expect(redact("at /opt/build/bloommd/node_modules/pw/x.js:1:2 in /OPT/BUILD/BLOOMMD", env)).toBe("at node_modules/pw/x.js:1:2 in <E2E_REGRESSION_ROOT>");
-    expect(secretsFromEnv({ [ROOT_ENV]: "/app" })).toEqual([]);
+  test("the root of the run script is cut, also outside of apps/, packages/ and scripts/; `/` alone is ignored", () => {
+    const env = secretsFromEnv({ [ROOT_ENV]: "/ci/build/bloommd/" });
+    expect(env).toEqual([[ROOT_ENV, "/ci/build/bloommd"]]);
+    expect(redact("at /ci/build/bloommd/node_modules/pw/x.js:1:2 in /CI/BUILD/BLOOMMD", env)).toBe("at node_modules/pw/x.js:1:2 in <E2E_REGRESSION_ROOT>");
+    // A root under a system root is a path of its own as well: the folder alone becomes <pfad>.
+    const opt = secretsFromEnv({ [ROOT_ENV]: "/opt/build/bloommd/" });
+    expect(redact("at /opt/build/bloommd/node_modules/pw/x.js:1:2 in /OPT/BUILD/BLOOMMD", opt)).toBe("at node_modules/pw/x.js:1:2 in <pfad>");
+    expect(secretsFromEnv({ [ROOT_ENV]: "/" })).toEqual([]);
   });
 
   test("leak guard: an absolute checkout path left in a public text is a finding (no value printed)", () => {
     expect(leaks("at /workspace/bloommd/apps/app/e2e/x.spec.ts:1:2", [])).toEqual([PATH_LEAK]);
-    expect(leaks("at /opt/build/bloommd/node_modules/x.js", [[ROOT_ENV, "/opt/build/bloommd"]])).toEqual([ROOT_ENV]);
+    expect(leaks("in /ci/build/bloommd", [[ROOT_ENV, "/ci/build/bloommd"]])).toEqual([ROOT_ENV]);
+    expect(leaks("in /opt/build/bloommd", [[ROOT_ENV, "/opt/build/bloommd"]])).toEqual([ROOT_ENV, PATH_LEAK]);
+    expect(leaks("at /opt/build/bloommd/node_modules/x.js", [[ROOT_ENV, "/opt/build/bloommd"]])).toEqual([ROOT_ENV, PATH_LEAK]);
     expect(() => assertNoLeak("e2e-1", "Titel", "at /Users/foo/BloomMD/packages/core/src/a.ts:1:1", [])).toThrow("e2e-1: Titel oder Text enthält noch Checkout-Pfad; nichts angelegt.");
   });
 
@@ -785,6 +791,209 @@ describe("leak guard", () => {
     expect(r.err).toContain("::error title=E2E-Regression::Leck-Sperre: ");
     expect(r.err).toContain("PLAYWRIGHT_BASE_URL; nichts angelegt.");
     expect(r.out + r.err).not.toMatch(HOST_PATTERN);
+  });
+});
+
+// Low review hints from PR #706 (#714): one block per hint.
+describe("review hints #706 (#714)", () => {
+  const ipEnv = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "192.0.2.19 2001:db8:42::7" });
+
+  test("1: the Playwright project name is redacted in the issue text, so the leak guard does not stop the night", () => {
+    const c = { ...(redCases(parseReport(report))[0] as CaseResult), project: "testsystem-app.e2e-target.example.test-192.0.2.19" };
+    const body = issueBody(c, { ...ctx, secrets: ipEnv });
+    expect(body).toContain("- **Projekt:** testsystem-<PLAYWRIGHT_BASE_URL>-<E2E_TEST_SYSTEM_IPS>");
+    expect(body).not.toMatch(HOST_PATTERN);
+    expect(leaks(body, ipEnv)).toEqual([]);
+    expect(issueBody({ ...c, project: "" }, ctx)).toContain("- **Projekt:** (ohne)");
+  });
+
+  test("2: the duplicate check lists every open issue, not only those with the label bug", () => {
+    const args = openIssueListArgs("owner/name");
+    expect(args).not.toContain("--label");
+    expect(args).toEqual(["issue", "list", "--repo", "owner/name", "--state", "open", "--limit", "1000", "--json", "number,title,body"]);
+  });
+
+  test("2: CLI: an open issue of an earlier run without the label bug gets a comment, no duplicate", () => {
+    const parsed = parseReport(report);
+    const [first] = redCases(parsed) as [CaseResult];
+    // Fake gh: an issue list filtered by label bug is empty (the issue lost its label); without the filter it has it.
+    const dir = mkdtempSync(path.join(tmpdir(), "e2e-fake-gh-"));
+    writeFileSync(path.join(dir, "open.json"), JSON.stringify([{ number: 77, title: "umbenannt", body: `${marker(first)}\nalter Text` }]));
+    const gh = path.join(dir, "gh");
+    writeFileSync(gh, `#!/usr/bin/env bash\nfor a in "$@"; do [[ "$a" == "--label" ]] && { echo "[]"; exit 0; }; done\ncat "${path.join(dir, "open.json")}"\n`);
+    chmodSync(gh, 0o755);
+    const r = dryRun(FIXTURE, { PATH: `${dir}:${process.env.PATH ?? ""}` });
+    expect(r.code).toBe(0);
+    expect(r.out).toContain("[dry-run] Kommentar an #77: ");
+    expect(r.created).toBe(redCases(parsed).length - 1);
+  });
+
+  test("3: loopback, unspecified addresses and versions after a product name stay; other addresses go", () => {
+    const keep = "127.0.0.1:3000 [::1]:3000 0.0.0.0 :: ::ffff:127.0.0.1 HeadlessChrome/131.0.0.0 Safari/537.36 v1.2.3.4 999.1.2.3";
+    expect(redactIps(keep)).toBe(keep);
+    expect(containsIp(keep)).toBe(false);
+    // Titles of the real suite with addresses in them (@t299, @t209) are no leak.
+    expect(leaks("Fremder Host (127.0.0.1 statt localhost) @t299; IPv4-mapped IPv6 (::ffff:127.0.0.1) @t209", [])).toEqual([]);
+    expect(redactIps("http://10.0.0.1/x 172.16.0.1 fe80::1 128.0.0.1")).toBe("http://<ip>/x <ip> <ip> <ip>");
+  });
+
+  test("3: an IPv4-mapped IPv6 address becomes one <ip>, also for an IP of the test system", () => {
+    expect(redactIps("::ffff:10.0.0.1 and ::FFFF:172.16.0.1, 64:ff9b::192.0.2.33.")).toBe("<ip> and <ip>, <ip>.");
+    expect(redact("connect ::ffff:192.0.2.19:3000", ipEnv)).toBe("connect <E2E_TEST_SYSTEM_IPS>:3000");
+  });
+
+  test("3: an IP of the test system hits only as a whole address", () => {
+    const env = secretsFromEnv({ E2E_TEST_SYSTEM_IPS: "10.0.0.1 fd::1" });
+    expect(redact("10.0.0.1 10.0.0.12 110.0.0.1 fd::1 fd::12", env)).toBe("<E2E_TEST_SYSTEM_IPS> <ip> <ip> <E2E_TEST_SYSTEM_IPS> <ip>");
+    expect(leaks("10.0.0.12 was redacted elsewhere: <ip>", env)).toEqual(["IP-Adresse"]);
+    // Another address that contains the secret one is a finding of the pattern, not of the secret.
+    expect(leaks("route 110.0.0.15", env)).toEqual(["IP-Adresse"]);
+  });
+
+  test("4: CLI summary checks for leaks: a host in the heading prints nothing, exit 3", () => {
+    const run = (heading?: string) =>
+      Bun.spawnSync(["bun", SCRIPT, "summary", "--report", UPPER_FIXTURE, ...(heading ? ["--heading", heading] : [])], {
+        env: { PATH: process.env.PATH ?? "", PLAYWRIGHT_BASE_URL: BASE_URL },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+    const ok = run();
+    expect(ok.exitCode).toBe(0);
+    expect(ok.stdout.toString()).toContain("| rot | 1");
+    expect(ok.stdout.toString()).not.toMatch(HOST_PATTERN);
+    const leak = run("Lauf gegen APP.E2E-TARGET.EXAMPLE.TEST");
+    expect(leak.exitCode).toBe(3);
+    expect(leak.stdout.toString()).toBe("");
+    expect(leak.stderr.toString()).toContain("Leck-Sperre: Zusammenfassung enthält noch PLAYWRIGHT_BASE_URL; nichts ausgegeben.");
+    expect(leak.stderr.toString()).not.toMatch(HOST_PATTERN);
+  });
+
+  test("6: the checkout prefix is cut only in stack frames; URL paths in assertions stay", () => {
+    const text = "expect(page).toHaveURL('/docs/apps/x') failed\n    at /workspace/bloommd/apps/app/e2e/a.spec.ts:4:5";
+    expect(stripCheckoutPaths(text)).toBe("expect(page).toHaveURL('/docs/apps/x') failed\n    at apps/app/e2e/a.spec.ts:4:5");
+    expect(leaks(redact(text, secrets), secrets)).toEqual([]);
+    expect(containsCheckoutPath("goto(\"/team/packages/settings\")")).toBe(false);
+  });
+
+  test("7: a short root (WORKDIR /app) is cut in stack frames, not in URL paths, and is a finding when left", () => {
+    const env = secretsFromEnv({ [ROOT_ENV]: "/app" });
+    expect(env).toEqual([[ROOT_ENV, "/app"]]);
+    const text = "toHaveURL('/app/settings')\n    at /app/node_modules/playwright/lib/x.js:7:8\n    at file:///app/scripts/qa/h.ts:1:2";
+    expect(redact(text, env)).toBe("toHaveURL('/app/settings')\n    at node_modules/playwright/lib/x.js:7:8\n    at scripts/qa/h.ts:1:2");
+    expect(leaks("at /app/node_modules/x.js:1:2", env)).toEqual([PATH_LEAK]);
+    expect(leaks("toHaveURL('/app/settings') /apps/", env)).toEqual([]);
+  });
+
+  test("7: several roots (physical and logical path of a symlinked checkout), one per line", () => {
+    const env = secretsFromEnv({ [ROOT_ENV]: "/private/var/ci/bloommd\n/var/ci/bloommd/\n" });
+    expect(env).toEqual([
+      [ROOT_ENV, "/private/var/ci/bloommd"],
+      [ROOT_ENV, "/var/ci/bloommd"],
+    ]);
+    expect(redact("at /private/var/ci/bloommd/node_modules/a.js:1:2 at /var/ci/bloommd/node_modules/b.js:3:4", env)).toBe(
+      "at node_modules/a.js:1:2 at node_modules/b.js:3:4",
+    );
+  });
+
+  test("8: absolute file paths outside of apps/, packages/ and scripts/ become <pfad>/<file>; the leak guard sees them", () => {
+    const text = "ENOENT: open '/opt/bloommd/docs/README.md' at file:///srv/x/node_modules/pw/cli.js:3:4 /home/node/.cache/ms-playwright/x.tar.gz";
+    expect(stripCheckoutPaths(text)).toBe("ENOENT: open '<pfad>/README.md' at <pfad>/cli.js:3:4 <pfad>/x.tar.gz");
+    expect(leaks("ENOENT: open '/opt/bloommd/docs/README.md'", [])).toEqual([PATH_LEAK]);
+    expect(leaks(redact(text, []), [])).toEqual([]);
+    // App routes stay.
+    for (const keep of ["/maps/1", "/docs/apps/x", "/api/config", "/assets/app.js"]) expect(stripCheckoutPaths(keep)).toBe(keep);
+  });
+});
+
+describe("Korrekturrunde 1 (#716)", () => {
+  test("1: a folder path under a system root is cut to the repository everywhere, also without extension and line number", () => {
+    const text = "ENOENT: open '/home/ci-user/bloommd/apps/app/test-results/x'";
+    expect(stripCheckoutPaths(text)).toBe("ENOENT: open 'apps/app/test-results/x'");
+    expect(redact(text, [])).toBe("ENOENT: open 'apps/app/test-results/x'");
+    expect(leaks(text, [])).toEqual([PATH_LEAK]);
+    expect(leaks(redact(text, []), [])).toEqual([]);
+    for (const root of ["/Users/u/dev/BloomMD", "/opt/build/r", "/private/var/folders/ab/r", "/tmp/r", "/root/r", "/srv/r", "/workspace/r", "/builds/g/r", "/runner/_work/r/r"]) {
+      expect(stripCheckoutPaths(`mkdir ${root}/scripts/qa/out failed`)).toBe("mkdir scripts/qa/out failed");
+    }
+  });
+
+  test("1: other paths under a system root become <pfad>; a folder or user name never stays", () => {
+    expect(stripCheckoutPaths("EACCES: mkdir '/home/max.mustermann'")).toBe("EACCES: mkdir '<pfad>'");
+    expect(stripCheckoutPaths("cache in /home/node/.cache/ms-playwright, see /opt/a.js.")).toBe("cache in <pfad>, see <pfad>.");
+    expect(stripCheckoutPaths("at file:///tmp/pw-xyz/trace/index.html")).toBe("at <pfad>/index.html");
+    expect(leaks("cwd /var/lib/ci/work", [])).toEqual([PATH_LEAK]);
+    expect(leaks(redact("cwd /var/lib/ci/work", []), [])).toEqual([]);
+  });
+
+  test("1: app routes and URL paths stay as they are, also with apps/, packages/ or scripts/ in them", () => {
+    const keep = [
+      "expect(page).toHaveURL('/maps/1') failed",
+      "toHaveURL('/app/settings')",
+      "toHaveURL('/docs/apps/x')",
+      "goto(\"/login?next=/app\")",
+      "goto(\"/team/packages/settings\")",
+      "/wiki/scripts/x /share/t79 /api/config /account?lang=en",
+      "https://example.test/home/u/apps/x http://host/tmp/x",
+    ];
+    for (const text of keep) {
+      expect(stripCheckoutPaths(text)).toBe(text);
+      expect(leaks(text, [])).toEqual([]);
+    }
+  });
+
+  test("2: an IPv4 after any other `<word>/` is an address; only versions after a known product name stay", () => {
+    expect(redactIps("x/10.0.0.5")).toBe("x/<ip>");
+    expect(redactIps("GET /proxy/10.244.1.7 failed")).toBe("GET /proxy/<ip> failed");
+    expect(redactIps("path/192.168.1.5")).toBe("path/<ip>");
+    expect(leaks("GET /proxy/10.244.1.7 failed", [])).toEqual([IP_LEAK]);
+    const keep = "Mozilla/5.0 AppleWebKit/537.36 HeadlessChrome/131.0.0.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.86 Firefox/133.0 node/22.11.0 Playwright/1.62.1";
+    expect(redactIps(keep)).toBe(keep);
+    expect(leaks(keep, [])).toEqual([]);
+  });
+});
+
+describe("Korrekturrunde 2 (#716)", () => {
+  // Report form of Playwright 1.62.1 with --retries=1: attempt 1 ran into the test timeout, the global time limit
+  // cancelled the retry (skipped). Playwright counts the case as "1 failed" (status unexpected).
+  const cutRetry = JSON.parse(readFileSync(path.join(import.meta.dir, "fixtures/e2e-regression-cut-retry.json"), "utf8")) as PwReport;
+  const onlySkipped: PwReport = {
+    ...cutRetry,
+    suites: (cutRetry.suites ?? []).map((s) => ({ ...s, specs: (s.specs ?? []).filter((spec) => spec.title.startsWith("Nie gestartet")) })),
+  };
+
+  test("1: a red first attempt whose retry the time limit cancelled stays red, with the error of that attempt", () => {
+    expect(classify({ status: "unexpected", results: [{ status: "timedOut" }, { status: "skipped" }] })).toBe("timedOut");
+    expect(classify({ status: "unexpected", results: [{ status: "failed" }, { status: "skipped" }] })).toBe("failed");
+    expect(classify({ status: "skipped", results: [{ status: "failed" }, { status: "skipped" }] })).toBe("failed");
+    const parsed = parseReport(cutRetry);
+    const red = byTitle(parsed.cases, "Export dauert zu lange @t9101");
+    expect(red.outcome).toBe("timedOut");
+    expect(red.error).toContain("Test timeout of 30000ms exceeded.");
+    expect(redCases(parsed).map((c) => c.title)).toEqual(["Export dauert zu lange @t9101"]);
+  });
+
+  test("1: real skips stay skipped", () => {
+    expect(classify({ status: "skipped", results: [{ status: "skipped" }] })).toBe("skipped");
+    expect(classify({ status: "skipped", results: [{ status: "skipped" }, { status: "skipped" }] })).toBe("skipped");
+    expect(classify({ status: "expected", results: [{ status: "skipped" }] })).toBe("skipped");
+    expect(classify({ status: "unexpected", results: [{ status: "skipped" }] })).toBe("skipped");
+    expect(byTitle(parseReport(cutRetry).cases, "Nie gestartet @t9102").outcome).toBe("skipped");
+  });
+
+  test("2: the dry run files an issue with the timeout error for the cut retry, none for a run with only skips", () => {
+    const red = dryRun(writeReport(cutRetry));
+    expect(red.code).toBe(0);
+    expect(red.created).toBe(1);
+    expect(red.collective).toBe(0);
+    expect(red.out).toContain("E2E-Regression: Export dauert zu lange @t9101");
+    expect(red.out).toContain("Test timeout of 30000ms exceeded.");
+    expect(red.out).not.toContain("Nie gestartet");
+
+    const skipped = dryRun(writeReport(onlySkipped));
+    expect(skipped.code).toBe(0);
+    expect(skipped.out).toContain("Keine roten Fälle");
+    expect(skipped.created).toBe(0);
+    expect(skipped.collective).toBe(0);
   });
 });
 

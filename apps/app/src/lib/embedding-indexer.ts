@@ -57,6 +57,11 @@ interface ExistingChunk {
   document_version: string;
 }
 
+/** `instanceof` plus the name: the class may be loaded twice (workspace link and relative path), the error is the same. */
+export function isEmbeddingError(error: unknown): error is EmbeddingError {
+  return error instanceof EmbeddingError || (error instanceof Error && error.name === "EmbeddingError" && typeof (error as { code?: unknown }).code === "string");
+}
+
 const chunkKey = (nodeId: string, chunkNo: number) => `${nodeId}\u0000${chunkNo}`;
 
 /** The pgvector text form of a vector. Values are checked to be finite numbers, so nothing else can get into the literal. */
@@ -214,7 +219,7 @@ export async function processNextQueueRow(deps: IndexerDeps, skip: ReadonlySet<s
       return { ...claimed, ...outcome };
     });
   } catch (error) {
-    if (error instanceof EmbeddingError && state.claimed) return { ...state.claimed, status: "failed", code: error.code };
+    if (isEmbeddingError(error) && state.claimed) return { ...state.claimed, status: "failed", code: error.code };
     throw error;
   }
 }

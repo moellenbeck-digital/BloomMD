@@ -12,7 +12,7 @@
  */
 import { EMBEDDING_NOT_CONFIGURED, EmbeddingError, embeddingProviderFromEnv, type EmbeddingFetch, type EmbeddingProvider } from "@bloommd/core/embedding";
 import { getMarketSql, isDatabaseConfigured } from "./db";
-import { drainQueue, rebuildWorkspace, RebuildRefused, type IndexerDeps } from "./embedding-indexer";
+import { drainQueue, isEmbeddingError, rebuildWorkspace, RebuildRefused, type IndexerDeps } from "./embedding-indexer";
 import type { SqlClient } from "./sql-client";
 
 export const WORKER_POLL_MS_ENV = "BLOOMMD_EMBEDDING_WORKER_POLL_MS";
@@ -165,7 +165,7 @@ export async function runRebuildCommand(argv: readonly string[], deps: CommandDe
       stderr(error.message);
       return 2;
     }
-    if (error instanceof EmbeddingError) {
+    if (isEmbeddingError(error)) {
       stderr(`Neuaufbau abgebrochen, nichts gelöscht: Embedding-Dienst (${error.code}). Der Lauf kann wiederholt werden.`);
       return 1;
     }

@@ -215,6 +215,42 @@ erscheint nie ein Auszug einer alten Fassung als Beleg (T15).
 messen) und ist nur nötig bei Modell- oder Chunker-Wechsel oder nach Datenverlust des Index. Embeddings sind
 **abgeleitete Daten**: Sie lassen sich aus den Karten jederzeit neu erzeugen und sind nicht die Quelle der Wahrheit.
 
+#### Stand W12-5 (Ticket #693): Arbeiter und Neuaufbau
+
+Code: `apps/app/src/lib/embedding-indexer.ts` (Arbeiter, Neuaufbau), `embedding-indexer-cli.ts` (die beiden Befehle), Aufrufer in
+`apps/app/scripts/embedding-worker.ts` und `embedding-rebuild.ts`. Tests: `embedding-indexer-cli.test.ts` und
+`tests/integration/embedding-indexer-db.integration.test.ts` (Marke `@t693`, Postgres mit pgvector, Stub-Provider, der Aufrufe und Texte zählt, S17).
+Der Arbeiter bettet mit dem `EmbeddingProvider` aus 6.1 (W12-4) ein; ohne `BLOOMMD_EMBEDDING_URL` startet er nicht und sagt
+„Embedding-Dienst nicht konfiguriert“. Deployment des Arbeiters und Verdrahtung der Abfrage (W12-6/7) gehören nicht dazu.
+
+| Befehl | Verhalten |
+| --- | --- |
+| `bun run --cwd apps/app embedding:worker` | läuft dauerhaft; ist die Warteschlange leer, schaut er alle `BLOOMMD_EMBEDDING_WORKER_POLL_MS` (2000) wieder nach; SIGINT/SIGTERM beenden ihn. Ein Datenbankfehler beendet die Schleife nicht. |
+| `bun run --cwd apps/app embedding:worker --once` | arbeitet die Warteschlange ab und endet. Exit 0; 1, wenn eine Zeile an einem Dienstfehler liegen blieb; 2 ohne Datenbank, ohne Dienst oder mit falschem Aufruf. |
+| `bun run --cwd apps/app embedding:rebuild --workspace <id>` | geht alle lebenden Karten des Workspace mit derselben Logik durch und löscht danach die Chunks **anderer** `model_id` dieses Workspace. Bei Schalter aus (`semantic_search_enabled`) bricht er mit einer Meldung ab (Exit 2) und ändert nichts. Fällt der Dienst aus, bricht er ab (Exit 1) und löscht nichts: die alten Chunks bleiben nutzbar; der Befehl ist wiederholbar. |
+
+**Ablauf je Zeile** (eine Transaktion): Zeile mit `for update skip locked` holen (Reihenfolge `enqueued_at, id`), Sperre je Karte
+(`pg_advisory_xact_lock`, zwei Zeilen derselben Karte laufen nacheinander), lebende Karte lesen, mit `chunkMap` schneiden, Hashes mit den
+Zeilen derselben `model_id` vergleichen, nur neue oder geänderte Chunks einbetten (Stapel der Größe `batchSize`), dann schreiben: neue
+Chunks einfügen, bei unveränderten nur `document_version` setzen, weggefallene löschen, Queue-Zeile löschen. Geschrieben wird nur, wenn
+`bloom_documents.version` (gesperrt mit `for share`) noch der gelesenen entspricht; sonst wird alles verworfen und die alte Queue-Zeile
+entfernt, denn die neuere Version hat ihre eigene Zeile. Es bleibt also kein Chunk einer verworfenen Version.
+
+- **Sonderfälle.** Karte weich gelöscht, fehlt oder Schalter aus: Queue-Zeile weg, nichts eingebettet (Chunks einer weich gelöschten Karte
+  bleiben bis zum endgültigen Löschen, 2.3). `EmbeddingError` (auch falsche Länge oder Zahl der Vektoren): Rollback, die Zeile bleibt, die
+  Schleife nimmt in diesem Durchgang die nächste Zeile und holt die liegen gebliebene im nächsten nach.
+- **Vektor behalten.** Ein Chunk, dessen Hash in derselben Karte und Modell schon vorkommt (er wanderte, weil eine Zeile darüber
+  hinzukam und seine `heading-<Zeile>` sich änderte), übernimmt den Vektor und kostet keine Einbettung. Karten ohne `bloommd:id` werden
+  nicht vorher mit `ensureHeadingIds` versehen; die Zeilen-Kennungen werden hingenommen (Hinweis unter „Stand W12-3“, Regel 6).
+- **Umbenennen** ändert den Index nicht: gleiche Zeilen und Vektoren, nur `document_version` zieht mit der neuen Kartenversion mit
+  (null Einbettungen).
+- **Wiederholbar.** `embedding:rebuild` ein zweites Mal: 0 Einbettungsaufrufe, Zeilen und Vektoren unverändert. Nach einem Modellwechsel
+  (`BLOOMMD_EMBEDDING_MODEL_ID`) gibt es im Workspace nur noch Chunks der neuen `model_id`; andere Workspaces bleiben unberührt. Ändert sich
+  eine Karte während des Neuaufbaus, wird sie bis zu dreimal neu versucht, danach wartet ihre neuere Queue-Zeile auf den Arbeiter.
+- **Kein Kartentext im Log.** Ausgaben und Fehler nennen nur Queue-IDs, Karten-IDs, Zähler und Fehlercodes; keine Pfade, Titel oder Texte.
+- **Leseweg F2.** Der Arbeiter liest den Index nur, um eine Karte abzugleichen (Zeilen einer Karte); Abfragen für Antworten laufen weiter
+  allein über `semanticSearch` (der Quelltext-Test in `semantic-search.test.ts` nimmt `embedding-indexer.ts` ausdrücklich aus).
+
 ### 2.4 Lokale Vaults ohne Datenbank
 
 Der Learnings-Pilot (#116) nutzt einen lokalen Vault ohne Server. Dort gibt es weder Token-Rechte noch Postgres (0.2).
@@ -783,7 +819,7 @@ ersten Ticket zu prüfen.
 | **W12-2** | pgvector im Testsystem und in CI; Schema `bloom_embedding_chunks`, Warteschlange, Trigger; Schalter je Workspace (aus als Voreinstellung) | CI- und Compose-Image mit Erweiterung (gemeinsam), Migration, Fremdschlüssel nach 2.2, Test gegen Postgres (Fremdschlüssel weist fremden Workspace ab); **Betreiberauftrag**: Erweiterung auf dem Testsystem | **M (1 Tag)** + Betreiber | Entscheidung E2, E7 | **Ja** (Blocker) |
 | **W12-3** | Chunking und Zitatfelder | Reine Funktion in `packages/core`: Karte → Chunks je Knoten (`nodeId`, `chunk_no`), deterministisch, `content_hash`, Chunker-Version; Unit-Tests (Umlaute, Tabellen, lange Knoten, Doppelte IDs) | **M (1 Tag)** | – | **Ja** |
 | **W12-4** | Embedding-Dienst und Adapter | Schnittstelle `EmbeddingProvider` (Modell-ID, Dimension, Stapel, Zeitlimit, Fehler); lokaler Dienst (BGE-M3) im Cluster, nicht im App-Pod; Konfiguration; Test mit festem Stub | **M–L (1,5 Tage)** + Betrieb (Deployment) | E1 | **Ja** |
-| **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja** |
+| **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja**. **Stand: umgesetzt mit #693, siehe unter 2.3 „Stand W12-5“** |
 | **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad). **Stand: umgesetzt mit #694, siehe unten** |
 | **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3). **Stand: umgesetzt mit #695, siehe unter 3.4 „Stand W12-7“ und unten** |
 | **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13, T15 ab Indexer (#693), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |

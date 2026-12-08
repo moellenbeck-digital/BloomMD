@@ -200,9 +200,9 @@ const idListe = (fragen: readonly SemantischeFrage[]): string => (fragen.length 
  */
 const MIT_ADAPTER: Record<(typeof SEMANTISCHE_FAELLE)[number]["id"], { messbarkeit: Messbarkeit; grund: string }> = {
   S14: { messbarkeit: "gemessen", grund: "T14: Zwillingstest D/D′ über semantisch und hybrid, mit Embeddings von A im Index; dazu die Leckmatrix" },
-  S15: { messbarkeit: "nicht messbar", grund: "R40–R42 (Entzug) laufen nicht über den Adapter; T15 braucht den Indexer (#693)" },
+  S15: { messbarkeit: "nicht messbar", grund: "R40–R42 (Entzug) laufen nicht über den Adapter; Entzug mit Embeddings im Index braucht den Indexer (#693)" },
   S16: { messbarkeit: "gemessen", grund: "T9–T11 über semantisch und hybrid" },
-  S17: { messbarkeit: "nicht messbar", grund: "braucht Indexer (#693) und Versionen (T13); der Testlader baut den Index einmal beim Start" },
+  S17: { messbarkeit: "nicht messbar", grund: "braucht Indexer (#693) und Versionen (T13, T15); der Testlader baut den Index einmal beim Start" },
   S18: { messbarkeit: "gemessen", grund: "T12 mit dem eingefrorenen τ (nur am Kalibriersatz)" },
 };
 
@@ -226,7 +226,7 @@ export function semantischeTabelle(adapter: string | null = null): string {
     return `| ${fall.id} | ${zelle(fall.titel)} | ${stand.messbarkeit} | ${idListe(semantischeFragenZuFall(fall.id))} | ${zelle(stand.grund)} |`;
   });
   const status = adapter
-    ? `gemessen über den Adapter (${adapter}) mit eingefrorenem τ, Werte im Abschnitt T9–T16 und in der Leckmatrix; ohne Indexer (#693) bleiben T13 und T15 (S15, S17) nicht messbar`
+    ? `gemessen über den Adapter (${adapter}) mit eingefrorenem τ, Werte im Abschnitt T9–T16 und in der Leckmatrix; ohne Indexer (#693) bleiben T13, T15 und die Fälle S15, S17 nicht messbar`
     : NOCH_NICHT_MESSBAR;
   return [
     `Status: ${status}. Die Quellen A-5, G-5…G-7, K-1…K-4 liegen schon im Vault; ihre Merkmale (etwa CANARY-A5) prüft T1 in jeder Ausgabe mit.`,

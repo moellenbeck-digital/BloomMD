@@ -56,6 +56,10 @@
       "import": "./src/knowledge.ts",
       "types": "./src/knowledge.ts"
     },
+    "./knowledge-release": {
+      "import": "./src/knowledge-release.ts",
+      "types": "./src/knowledge-release.ts"
+    },
     "./knowledge-yjs": {
       "import": "./src/knowledge-yjs.ts",
       "types": "./src/knowledge-yjs.ts"

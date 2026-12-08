@@ -21,7 +21,7 @@ Abgelegt wird als normales Markdown:
 ## Einrichten
 
 1. `bloommd-wiki` installieren (Release-Binary oder aus dem Quellcode).
-2. Rechte festlegen – ohne Einstellung darf der Agent nur **vorschlagen**:
+2. Rechte festlegen – ohne Einstellung hat der Agent **keinen Zugriff** (`kein`):
 
    ```bash
    bloommd-wiki agent setup "~/…/Obsidian Vault" --access write --area Arbeit=propose
@@ -29,6 +29,7 @@ Abgelegt wird als normales Markdown:
 
    | Recht | Bedeutung |
    |---|---|
+   | `kein` | keinerlei Zugriff: die Map existiert für den Agenten nicht (Standard ohne Eintrag) |
    | `read` | nur lesen und suchen |
    | `propose` | Änderungen landen als Vorschlag; erst du übernimmst sie |
    | `write` | der Agent schreibt direkt, mit Protokoll und Rückgängig |
@@ -399,7 +400,7 @@ ein Hinweis.
 - **History** (Verlauf): wer hat wann was geändert. **Undo** stellt den Stand vor einer Änderung
   des Agenten oder einem übernommenen Vorschlag wieder her – nach Rückfrage und nur, wenn die
   Notiz seitdem niemand bearbeitet hat.
-- **Rights** (Rechte): Standard und je Ordner der obersten Ebene `read`, `propose` oder `write`,
+- **Rights** (Rechte): Standard und je Ordner der obersten Ebene `kein`, `read`, `propose` oder `write`,
   genau wie `bloommd-wiki agent setup`. Unterbereiche wie `Learnings/dev-team` setzt
   `agent setup --area …`. Für deinen eigenen Agenten ist `write` üblich.
 
@@ -520,7 +521,7 @@ findest dort **Agent-Zugriff**:
   angemeldeten Namen. `agent approve|reject` mit deinem Token läuft über denselben Serverweg; `--reviewer`
   ist dort nicht nötig.
 - **Rechte** je Agent-Token: Standardrecht und Rechte je Bereich (auch Unterbereiche).
-  Ohne Eintrag darf der Agent nur vorschlagen.
+  Ohne Eintrag hat der Agent keinen Zugriff (`kein`).
 - **Protokoll** der Änderungen mit **Rückgängig**.
 
 Die Rechte gelten sofort. Ein abgelaufenes oder widerrufenes Token wird auf jedem Weg beim nächsten Aufruf
@@ -529,7 +530,7 @@ bis sie geschlossen wird). Ein Token mit Scope `read` schreibt nirgends, auch ke
 Vorschläge, Protokoll und Rückgängig sind Werkzeuge des Workspace-Besitzers; ein Agent-Token erreicht sie nicht
 und kann sich nicht selbst freigeben. Das Protokoll nennt zu jeder Änderung den Agenten, das Werkzeug und – wenn
 der Agent sie nennt – Quelle und Grund; die Oberfläche zeigt sie an. Was der Server
-im Einzelnen prüft: `read` lehnt jede Änderung mit einer Meldung ab, die den Bereich nennt; `propose`
+im Einzelnen prüft: `kein` behandelt die Map, als gäbe es sie nicht (wie eine unbekannte Map: nicht in der Liste, beim Lesen und Ändern „nicht gefunden“); `read` lehnt jede Änderung mit einer Meldung ab, die den Bereich nennt; `propose`
 legt nur einen Vorschlag an; `write` schreibt direkt und protokolliert. Auch Umbenennen, Löschen,
 Lese-Links und die Live-Bearbeitung brauchen `write` im Bereich.
 
@@ -538,7 +539,7 @@ Lese-Links und die Live-Bearbeitung brauchen `write` im Bereich.
 Früher lagen die Rechte eines Cloud-Workspace als `agent.json` unter
 `~/.bloommd/agent-cloud/<host>-<workspace>/`. Beim ersten Start mit Cloud-Ziel weist `bloommd-wiki`
 einmal darauf hin. **Lokale Rechte werden nie stillschweigend übernommen:** Bis du entscheidest, gilt
-das Recht des Servers (ohne Eintrag: `propose`).
+das Recht des Servers (ohne Eintrag: `kein`).
 
 ```bash
 bloommd-wiki agent migrate --cloud https://… --workspace <id> --agent OpenClaw           # zeigt nur, was gilt

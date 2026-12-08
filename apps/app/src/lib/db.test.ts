@@ -546,7 +546,13 @@ describe("agent token rights, proposals and log", () => {
     process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
     const normalize = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
     const file = readFileSync(join(import.meta.dir, "../../db/009_agent_token_rights.sql"), "utf8");
+    // db/009 keeps its historical `default 'propose'` (db/022 changes it on existing databases); the inline schema creates new
+    // databases with `default 'kein'` right away (E4 = V2, #705, #737). Everything else must match exactly.
+    const oldDefault = "default_access text not null default 'propose'";
+    const newDefault = "default_access text not null default 'kein'";
     const expected = file.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").split(";").map(normalize).filter(Boolean);
+    expect(expected.filter((statement) => statement.includes(oldDefault))).toHaveLength(1);
+    const expectedNow = expected.map((statement) => statement.replace(oldDefault, newDefault));
     const statements: string[] = [];
     const sql = ((parts: TemplateStringsArray) => {
       statements.push(normalize(parts.join("?")));
@@ -555,8 +561,10 @@ describe("agent token rights, proposals and log", () => {
     __setMarketSqlForTest(sql);
     await migrateMarketSchema();
     expect(expected.length).toBe(7);
+    expect(statements.filter((statement) => statement.includes("create table if not exists bloom_agent_token_rights") && statement.includes(newDefault))).toHaveLength(1);
+    expect(statements.some((statement) => statement.includes(oldDefault))).toBe(false);
     // A semicolon inside an SQL comment once broke the inline copy; every statement must match exactly.
-    for (const statement of expected) expect(statements).toContain(statement);
+    for (const statement of expectedNow) expect(statements).toContain(statement);
   });
 
   test("E4 = V2 (#705): db/022 and the schema db:migrate applies set the column default of the rights to kein, once, without touching rows", async () => {

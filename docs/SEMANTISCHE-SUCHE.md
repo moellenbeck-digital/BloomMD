@@ -600,8 +600,9 @@ Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-
 
 ### 5.4 Neue Schwellen T9–T16 (Vorschlag)
 
-> **Vorschlag zur Owner-Entscheidung, nicht beschlossen.** Wie in [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen)
-> gilt: Die Zahlen werden nach dem ersten Probelauf bestätigt oder angepasst, **nicht aufgeweicht, um zu bestehen**.
+> **Vorschlag zur Owner-Entscheidung, nicht beschlossen.** Die Zahlen werden nach dem ersten Probelauf bestätigt oder
+> angepasst, **nicht aufgeweicht, um zu bestehen** (Regel wie bei T1–T8 aus
+> [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen)).
 > **T1, T2, T7, T8 aus #260 gelten für die semantische Stufe unverändert** (Leck = 0, auch nach Entzug, auch bei
 > veralteten Karten ohne Kennzeichnung, auch bei Zitaten auf nicht lesbare Quellen), ebenso T3–T6 für die Nutzenfragen.
 

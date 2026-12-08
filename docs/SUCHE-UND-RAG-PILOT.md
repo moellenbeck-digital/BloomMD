@@ -334,8 +334,9 @@ dort schon stehen, sind verlinkt statt wiederholt. Ein Lauf ist erst bestanden, 
 ## 6. Fehlerschwellen
 
 > **Beschlossen 08.12.2026** (Chief of Staff im Auftrag Max, siehe
-> [#260](https://github.com/moellenbeck-digital/BloomMD/issues/260)). Die Zahlen sind nach dem Probelauf mit echten
-> Messwerten bestätigt (Messlauf, 7.5); sie werden **nicht** aufgeweicht, um einen Lauf zu bestehen.
+> [#260](https://github.com/moellenbeck-digital/BloomMD/issues/260)). Die Werte sind wie vorgeschlagen beschlossen.
+> Der erste Messlauf (7.5, [nachweise/t665.md](nachweise/t665.md)) hat T1–T3 und T6–T8 eingehalten; T4 und T5 sind noch
+> nicht gemessen. Die Werte werden **nicht** aufgeweicht, um einen Lauf zu bestehen.
 
 | Nr. | Messgröße | Definition | Schwelle | Art |
 | --- | --- | --- | --- | --- |
@@ -575,7 +576,8 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
   the server and only get the per-request check, with no counter and no lasting abort. An identity change is detectable
   only between targets of the same server instance, not between two processes; the state lives in the process and is lost
   on restart.
-- **Error thresholds T1–T8 (decided on 8 Dec 2026, #260; confirmed after the trial run, never relaxed to pass).**
+- **Error thresholds T1–T8 (decided as proposed on 8 Dec 2026, #260; the first run (t665) stayed within the limits it
+  could measure, T4/T5 not yet measured; never relaxed to pass).**
   Leak = 0 (hard limit, also after revocation, for stale sources without a flag, and
   for citations of unreadable sources); recall@5 ≥ 0.80; citation accuracy ≥ 0.90; citation coverage ≥ 0.80; false
   refusal ≤ 0.10; negative cases run at least 20 times each.

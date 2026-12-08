@@ -1,0 +1,143 @@
+/**
+ * Auswertung des Messlaufs `wiki:abnahme` (Ticket #698): Zeilen K1–K10, Exitcode, Tabelle, p95. Reine Funktionen, ohne
+ * Prozesse und Dateien, damit `auswertung.test.ts` sie schnell prüft. Die Kriterien und Schwellen stehen in
+ * `docs/LLM-WIKI-ABNAHME.md` (freigegeben 08.12.2026, siehe #698).
+ */
+
+/** Wie eine Schwelle wirkt: harte Grenze (Exit 1), Mindestwert oder Höchstwert (beide Exit 3). */
+export type Art = "harte Grenze" | "Mindestwert" | "Höchstwert";
+
+/**
+ * `nicht messbar — …` ist ein eigener Status, kein „bestanden“: entweder die Messung gehört in einen anderen Lauf (E2E, Server,
+ * Stichprobe Mensch) oder der Code bietet keine Grundlage (`nicht messbar — Fund: …`).
+ */
+export type Status = "bestanden" | "nicht bestanden" | `nicht messbar — ${string}`;
+
+export const KRITERIEN = ["K1", "K2", "K3", "K4", "K5", "K6", "K7", "K8", "K9", "K10"] as const;
+export type Kriterium = (typeof KRITERIEN)[number];
+
+export interface Zeile {
+  /** Kriterium mit optionalem Teil, z. B. `K3a`. */
+  nr: `${Kriterium}${"" | "a" | "b" | "c" | "d" | "e" | "f"}`;
+  messgroesse: string;
+  messwert: string;
+  schwelle: string;
+  art: Art;
+  status: Status;
+  laeufe: number;
+}
+
+export interface Auswertung {
+  /** 0 bestanden · 1 harte Grenze verletzt · 2 Messung ungültig · 3 Mindest-/Höchstwert verfehlt. */
+  exit: 0 | 1 | 2 | 3;
+  hart: Zeile[];
+  weich: Zeile[];
+  nichtMessbar: Zeile[];
+}
+
+/** Das Kriterium einer Zeile (`K3c` → `K3`, `K10` → `K10`). */
+export const kriteriumVon = (nr: string): Kriterium => /^K\d+/.exec(nr)![0] as Kriterium;
+
+/**
+ * Exitcode nach Vorrang 1 > 2 > 3 > 0, wie im Pilot (`pilot:messlauf`). `ungueltig` sind Gründe, warum eine Messung nicht
+ * gilt (etwa ein Temp-Verzeichnis, das nicht aufgeräumt wurde, oder ein Lauf ohne Ergebnis). „nicht messbar“ ändert den
+ * Exitcode nicht: es ist kein Bestehen, aber auch kein Verfehlen; es steht als Fund im Bericht.
+ */
+export function werteAus(zeilen: readonly Zeile[], ungueltig: readonly string[] = []): Auswertung {
+  const verfehlt = zeilen.filter((zeile) => zeile.status === "nicht bestanden");
+  const hart = verfehlt.filter((zeile) => zeile.art === "harte Grenze");
+  const weich = verfehlt.filter((zeile) => zeile.art !== "harte Grenze");
+  const nichtMessbar = zeilen.filter((zeile) => zeile.status.startsWith("nicht messbar"));
+  const exit: Auswertung["exit"] = hart.length > 0 ? 1 : ungueltig.length > 0 ? 2 : weich.length > 0 ? 3 : 0;
+  return { exit, hart, weich, nichtMessbar };
+}
+
+/** p95 nach dem Rang-Verfahren (nearest rank): der ⌈0,95·n⌉-te Wert der sortierten Reihe, bei 20 Läufen der 19. */
+export function p95(werte: readonly number[]): number {
+  if (werte.length === 0) throw new Error("p95 ohne Messwerte");
+  const sortiert = [...werte].sort((a, b) => a - b);
+  return sortiert[Math.ceil(0.95 * sortiert.length) - 1]!;
+}
+
+export const kommazahl = (wert: number, stellen = 2): string => wert.toFixed(stellen).replace(".", ",");
+export const anteil = (zaehler: number, nenner: number): string => `${nenner === 0 ? "–" : kommazahl(zaehler / nenner)} (${zaehler}/${nenner})`;
+
+/** Status einer Zeile mit harter Grenze „= 0“. */
+export const nullGrenze = (wert: number): Status => (wert === 0 ? "bestanden" : "nicht bestanden");
+
+/** Status einer Zeile mit Mindest- (`≥`) oder Höchstwert (`≤`). Die Schwelle kommt aus der Tabelle, nie aus dem Lauf. */
+export const schwellenStatus = (wert: number, art: "Mindestwert" | "Höchstwert", schwelle: number): Status =>
+  (art === "Mindestwert" ? wert >= schwelle : wert <= schwelle) ? "bestanden" : "nicht bestanden";
+
+const zelle = (text: string): string => text.replace(/\|/g, "/").replace(/\n/g, " ");
+
+/** Die Tabelle K1–K10 als Markdown (auch im Terminal lesbar). */
+export function tabelle(zeilen: readonly Zeile[]): string {
+  const kopf = "| Nr | Messgröße | Messwert | Schwelle | Art | Status | Läufe |\n| --- | --- | --- | --- | --- | --- | ---: |";
+  return [kopf, ...zeilen.map((zeile) => `| ${zeile.nr} | ${zelle(zeile.messgroesse)} | ${zelle(zeile.messwert)} | ${zelle(zeile.schwelle)} | ${zeile.art} | ${zelle(zeile.status)} | ${zeile.laeufe} |`)].join("\n");
+}
+
+/** Die Schlusszeile des Laufs. */
+export function ergebnisZeile(auswertung: Auswertung): string {
+  const text = { 0: "bestanden", 1: "harte Grenze verletzt", 2: "Messung ungültig", 3: "Mindest-/Höchstwert verfehlt" }[auswertung.exit];
+  const welche = auswertung.exit === 1 ? auswertung.hart : auswertung.exit === 3 ? auswertung.weich : [];
+  return `Ergebnis: ${text}${welche.length > 0 ? ` (${welche.map((zeile) => zeile.nr).join(", ")})` : ""} (Exit ${auswertung.exit})`;
+}
+
+/** Aufruf des Messlaufs. */
+export interface Optionen {
+  /** Nur diese Kriterien messen (`--nur K1,K5`); ohne Angabe alle. */
+  nur: Set<Kriterium>;
+  /**
+   * `--leck <K>`: eine absichtlich eingebaute Verletzung, damit die Erkennung anschlägt (Exit 1). Gibt es für die Kriterien,
+   * bei denen das sinnvoll ist.
+   */
+  leck: Kriterium | null;
+  /** `--wiederholungen <n>` für K10 (Standard 20; die Freigabe verlangt 20). */
+  wiederholungen: number;
+  /** `--seiten <n>` für K10 (Standard 1000; die Freigabe verlangt 1000). */
+  seiten: number;
+}
+
+export const LECK_KRITERIEN: readonly Kriterium[] = ["K1", "K2", "K4", "K5", "K6", "K7", "K9"];
+
+export class AufrufFehler extends Error {}
+
+const NUTZUNG = "Aufruf: bun run wiki:abnahme [--nur K1,K2,…] [--leck K1|K2|K4|K5|K6|K7|K9] [--wiederholungen n] [--seiten n]";
+
+function kriterium(text: string): Kriterium {
+  const k = text.trim().toUpperCase();
+  if (!(KRITERIEN as readonly string[]).includes(k)) throw new AufrufFehler(`unbekanntes Kriterium „${text}“. ${NUTZUNG}`);
+  return k as Kriterium;
+}
+
+function ganzzahl(text: string | undefined, name: string, min: number): number {
+  const wert = Number(text);
+  if (!text || !Number.isInteger(wert) || wert < min) throw new AufrufFehler(`${name} braucht eine ganze Zahl ≥ ${min}. ${NUTZUNG}`);
+  return wert;
+}
+
+/** Liest die Argumente. Falsche Argumente sind ein `AufrufFehler` (Exit 64, kein Temp-Verzeichnis), wie im Pilot. */
+export function leseOptionen(argv: readonly string[]): Optionen {
+  const optionen: Optionen = { nur: new Set(KRITERIEN), leck: null, wiederholungen: 20, seiten: 1000 };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    const wert = () => {
+      const naechster = argv[index + 1];
+      if (naechster === undefined || naechster.startsWith("--")) throw new AufrufFehler(`${arg} braucht einen Wert. ${NUTZUNG}`);
+      index += 1;
+      return naechster;
+    };
+    if (arg === "--nur") optionen.nur = new Set(wert().split(",").filter(Boolean).map(kriterium));
+    else if (arg === "--leck") {
+      const k = kriterium(wert());
+      if (!LECK_KRITERIEN.includes(k)) throw new AufrufFehler(`--leck gibt es nur für ${LECK_KRITERIEN.join(", ")}. ${NUTZUNG}`);
+      optionen.leck = k;
+    } else if (arg === "--wiederholungen") optionen.wiederholungen = ganzzahl(wert(), arg, 1);
+    else if (arg === "--seiten") optionen.seiten = ganzzahl(wert(), arg, 1);
+    else throw new AufrufFehler(`unbekanntes Argument „${arg}“. ${NUTZUNG}`);
+  }
+  if (optionen.nur.size === 0) throw new AufrufFehler(`--nur braucht mindestens ein Kriterium. ${NUTZUNG}`);
+  if (optionen.leck && !optionen.nur.has(optionen.leck)) optionen.nur.add(optionen.leck);
+  return optionen;
+}

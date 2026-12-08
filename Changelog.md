@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 698: Messlauf `bun run wiki:abnahme` für die Abnahmekriterien K1–K10 des LLM-Wikis mit erfundenem Referenz- und Fehlerbundle, Exitcodes 0/1/2/3, schnelle Tests in `test:qa`; `docs/LLM-WIKI-ABNAHME.md`, erster Lauf in `docs/nachweise/t698.md`). / No user-facing changes (ticket 698: measurement run `bun run wiki:abnahme` for the acceptance criteria K1–K10 of the LLM Wiki with an invented reference and error bundle, exit codes 0/1/2/3, fast tests in `test:qa`; `docs/LLM-WIKI-ABNAHME.md`, first run in `docs/nachweise/t698.md`).
 
 ## [Web-App 0.8.0-develop.21, Marketing 0.8.0-develop.21, Sync 0.8.0-develop.21] - 2026-12-08
 - Rechte (Ticket 737): Ein Agent-Token ohne Zugriff auf einen Workspace hat jetzt `kein` statt `read`, und neue Agent-Rechte stehen auf `kein` statt `propose`. Die Doku nennt dazu nur noch die Stufen `kein`, `read`, `propose`, `write`. / Rights (ticket 737): An agent token without access to a workspace now gets `kein` instead of `read`, and new agent rights default to `kein` instead of `propose`. The docs list only the levels `kein`, `read`, `propose`, `write`.

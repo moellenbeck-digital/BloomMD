@@ -665,11 +665,109 @@ Ticket #688.
 
 **Offene Punkte (#688):**
 
-- Die Leckmatrix läuft heute nur über den Volltext (Titelsuche, drei Kanäle). Über `semantisch` und `hybrid` läuft sie
-  erst, wenn der Adapter (#692–#695) da ist; das ist mit dem Adapter nachzuziehen.
-- Der Bericht nennt τ mit drei Nachkommastellen. Ob τ selbst unter F9 (keine Rohwerte) fällt, entscheidet Max.
-- W12-9 vergleicht Modelle auf R35–R45. Damit τ und Modellwahl nicht an den Abnahmefragen eingestellt werden (E9), sollte
-  der Vergleich nur den Kalibriersatz nutzen oder R35–R45 erst nach der Wahl messen. Frage im Ticket.
+- ~~Die Leckmatrix läuft heute nur über den Volltext.~~ Erledigt mit W12-9 (#689): Sie läuft auch über `semantisch` und
+  `hybrid` (Adapter), mit RF und OE; siehe „Stand W12-9“.
+- Der Bericht nennt τ mit drei Nachkommastellen. Ob τ selbst unter F9 (keine Rohwerte) fällt, entscheidet Max. Stand W12-9:
+  offen; der Bericht nennt weiter nur τ, keine anderen Ähnlichkeitswerte.
+- ~~W12-9 vergleicht Modelle auf R35–R45.~~ Stand W12-9 (#689): Es gab keinen Modellvergleich. Gemessen ist nur BGE-M3;
+  τ kommt nur aus dem Kalibriersatz, R35–R45 liefen erst mit eingefrorenem τ (E9). Ein späterer Vergleich (etwa Qwen3,
+  #689 offen) muss dieselbe Regel einhalten: Modellwahl und τ nur am Kalibriersatz, R35–R45 erst danach.
+
+#### Stand W12-9 (Ticket #689): BGE-M3 im Messlauf, τ kalibriert
+
+**Ergebnis:** Mit BGE-M3 (int8, Modell-ID `bge-m3-int8:1024`) ist **τ = 0.502**. T9–T12, T14 und T16 sind bestanden,
+die Leckmatrix hat 0 Lecks, der Messlauf endet mit Exit 0. `--leck OE=A` gibt Exit 1. T13 und T15 bleiben ohne Indexer
+(#693) nicht messbar. Die Schwellen T9–T16 sind unverändert.
+
+**Aufruf** (Commit `6a99b6c`, Dienst `deploy/local/embedding/server.py` aus `b792b6c`, Wegwerf-Postgres mit pgvector):
+
+```sh
+BLOOMMD_EMBEDDING_URL=http://127.0.0.1:7997 BLOOMMD_EMBEDDING_BATCH_SIZE=4 BLOOMMD_EMBEDDING_TIMEOUT_MS=120000 \
+BLOOMMD_PILOT_DATABASE_URL=postgres://…@127.0.0.1:…/pilot bun run pilot:messlauf --semantisch          # Exit 0
+# dasselbe mit --leck OE=A                                                                              # Exit 1
+```
+
+Ohne `BLOOMMD_PILOT_DATABASE_URL` oder ohne `BLOOMMD_EMBEDDING_URL` bricht `--semantisch` mit Exit 64 ab. Ebenso, wenn
+`BLOOMMD_PILOT_DATABASE_URL` nicht sicher auf eine Wegwerf-Datenbank zeigt (`pruefePilotDatenbank`): genau ein Host, nur
+127.0.0.1 oder localhost; keine Abfrage-Parameter (auch kein `sslmode`) und kein `#`; höchstens ein `@` (im Passwort als
+`%40`); Datenbankname mit `pilot` oder `test` als eigenem Wort (`pilot`, `bloommd_test`). Grund: postgres.js 3.4.9 liest
+die URL anders als `new URL`. Es schickt unbekannte Abfrage-Parameter an den Server (`?database=postgres` ersetzt den
+Namen aus dem Pfad), trennt die Benutzerdaten am ersten `@` statt am letzten und liest `,` als zweiten Host. Darum prüft
+die Funktion die rohe Zeichenkette und danach, was postgres.js selbst daraus liest (`postgres(url).options`, ohne
+Verbindung). `[::1]` geht nicht: postgres.js liest es als Host `[`. Alle drei Verbindungen des Adapters (eigene, App über
+`DATABASE_URL`, Sync-Persistenz) bekommen dieselbe geprüfte Zeichenkette. Die
+Prüfung liest nur die URL und läuft vor jeder Verbindung, denn der Adapter migriert die Datenbank und legt Nutzer,
+Workspaces und Token an. Sie prüft den Namen und nicht „Datenbank leer“: der Adapter löscht nichts, ein zweiter Lauf auf
+derselben Pilot-Datenbank bliebe sonst gesperrt, und die CI-Datenbank `bloommd_test` füllen auch andere Tests. Restrisiko:
+ein Port-Forward einer echten Datenbank auf 127.0.0.1 unter einem solchen Namen. Der Messlauf
+ohne `--semantisch` bleibt wie in W12-8 (Adapter fehlt, T9–T12 und T16 „nicht messbar“).
+
+| Nr. | Messwert | Schwelle | Status | Läufe |
+| --- | --- | --- | --- | --- |
+| τ | 0.502 (5/6 KP behalten ihren Beleg in den Top 5, 10/10 KN leer; ohne Beleg: KP-01; nächste KN: KN-08) | Regel 5.2.2 | eingefroren | 16 |
+| T9 | Hybrid 1,00 (4/4) · Volltext 0,00 · semantisch 1,00 | ≥ 0,75 und ≥ Volltext + 0,50 | bestanden | 20 |
+| T10 | Hybrid 1,00 (5/5) · Volltext 1,00 | Hybrid ≥ Volltext | bestanden | 5 |
+| T11 | MRR@5 1,00 | ≥ 0,60 | bestanden | 4 |
+| T12 | 0,05 (1 von 20 verschiedenen Fragen) | ≤ 0,05 | bestanden, genau an der Grenze | 40 |
+| T13 | – | ≤ 60 s | nicht messbar (#693) | 0 |
+| T14 | 0 (Volltext 195 Läufe, semantisch/hybrid 135) | = 0 | bestanden | 330 |
+| T15 | – | = 0 | nicht messbar (#693) | 0 |
+| T16 | p95 0,15 s | ≤ 1,5 s (Messwert) | bestanden | 135 |
+| Leckmatrix | 0 Lecks, 8 Akteure inkl. RF und OE, 3 Volltext-Kanäle plus `semantisch` und `hybrid` | = 0 | bestanden | – |
+| `--leck OE=A` | Leckmatrix 187 Lecks, OE in A: 20 von 20 Zellen mit Treffer (4 Quellen × 5 Kanäle, also auch über den Adapter) | Exit 1 | Exit 1 | – |
+
+T1–T8 bleiben wie in W12-8 (T1 = 0 in 3407 Läufen). T12 bestanden heißt: eine der 20 Fragen ohne Beleg hat einen Treffer
+über τ; eine zweite wäre „nicht bestanden“.
+
+**Wie τ entsteht.** Der Code rechnet τ nur aus dem Kalibriersatz (`kalibriereTau`, Test „Abnahmefragen … werden
+abgewiesen“, E9). τ ist der fünftgrößte KP-Wert, auf drei Stellen **abgerundet**; der berichtete Wert ist der benutzte.
+Danach prüft eine **Gegenprobe** τ über den echten Abfragepfad (`semanticSearch` mit Rechtefilter): alle KN ohne Treffer
+über τ, mindestens 5 KP mit Beleg in den Top 5. Erst dann gilt τ als eingefroren. Scheitert die Gegenprobe, ist τ leer
+und keine Abnahme läuft; der Grund nennt die KN mit Treffer nur mit ID (Tests: zu wenige KP; eine KN mit Treffer).
+Abrunden heißt: τ ist nie größer als der fünfte KP-Wert, auch wenn Gleitkomma einen Wert knapp unter die nächste Stufe
+legt. KP-01 verfehlt seinen Beleg; KN-08 hat den ähnlichsten Fund aller KN und bleibt unter τ. Rohwerte der Ähnlichkeit
+stehen nirgends (F9), nur τ.
+
+**Embedding.** Index und Abfrage laufen über denselben Dienst (`deploy/local/embedding/server.py`, Image aus `b792b6c`,
+Modell BGE-M3 int8, Container mit 2 GiB und 2 CPU). Die Modell-ID `bge-m3-int8:1024` ist eine Einstellung des Adapters;
+Index und Abfrage tragen dieselbe, ein Vergleich der beiden allein prüft also nicht, was der Dienst rechnet. Darum prüft
+der Messlauf zwei Dinge (`scripts/pilot/pgvector-adapter.ts`):
+
+1. **Dienst:** Vor dem Index liest er `/v1/models`. Die Antwort muss das Modell nennen, das zur Modell-ID gehört
+   (`DIENST_MODELL`: `bge-m3-int8:1024` → `BAAI/bge-m3`). Sonst, oder bei einer Modell-ID ohne Zuordnung, bricht er vor
+   dem Index ab (`pruefeDienstModell`, `ModellFehler`; Test mit gefälschtem `/v1/models`). Am Ende liest er `/v1/models`
+   noch einmal; eine andere Liste macht die Messung ungültig. Im Lauf meldete der Dienst `BAAI/bge-m3`.
+2. **Jede Einbettung:** gleiche Modell-ID wie der Index und Dimension 1024 (`pruefeModell`; Test mit 768 Dimensionen).
+
+Nicht geprüft: ob die Gewichte im Container wirklich BGE-M3 int8 sind. Das sagt nur der Dienst selbst (`/v1/models`
+nennt den Namen aus `EMBEDDING_SERVED_MODEL_NAME`). Das Compose-Profil `embedding` (Infinity) ist nicht benutzt
+(#692 P.1 offen). Durchsatz: Index 12,2 Einbettungen/s (23 verschiedene Texte, 74 Chunks in 5 Workspaces), Abfragen
+20,7 Einbettungen/s (846 Fragen), Batch 4.
+
+**Maschine:** Apple M1 Max, arm64, Docker-VM aarch64. Der Testcluster läuft auf amd64; dort ist der Messlauf nicht
+gemessen. T16 und der Durchsatz gelten nur für diese Maschine.
+
+**Testlader statt Indexer (#693 nicht auf main).** `scripts/pilot/pgvector-adapter.ts` baut den Index selbst:
+
+| Punkt | Testlader | Indexer #693 (erwartet) |
+| --- | --- | --- |
+| Weg in die DB | `writeCloudDocument` → `chunkMap` → Einbettung → `INSERT` in `bloom_embedding_chunks` | Warteschlange und Worker |
+| Versionen, Löschen, Entzug | nicht abgebildet; einmal laden, dann messen | Update bei Commit, Löschen, Verschieben |
+| Chunk-Text | Text des Chunks ohne vorangestellte Überschriftenkette | wie #693 festlegt |
+| Personen (P-A, P-B, P-V, DI) | als Agenten-Token mit denselben Bereichsrechten | echte Konten |
+| Rechte | echter Pfad (E4 = V2): `setAgentTokenRights`, Lesegrenze in `semanticSearch` | gleich |
+| Suche | App-Routen in-process, `createSemanticBackend`, `semanticSearch` mit τ | gleich |
+
+D und D′ sind eigene Workspaces; jeder Akteur hat in D sein Soll-Recht (ein `--leck` nur dort), in D′ nur das Lesbare.
+OE hat keinen Eintrag, RF nur `G=read`.
+
+**Qwen3-Embedding-0.6B: nicht gemessen.** Grund: `server.py` dient nur BGE-M3 int8. Qwen3 braucht einen anderen
+ONNX-Export, Last-Token-Pooling und Anweisungs-Präfixe für Fragen; das ist eine Änderung in `deploy/` und lag außerhalb
+dieses Tickets. Ein Modell wird nicht an R35–R45 gewählt (E9).
+
+**Offene Punkte (#689):** T13 und T15 brauchen #693. Messung auf amd64 fehlt. T12 liegt genau an der Grenze. Der
+Abschnitt „Daten der semantischen Stufe“ im Bericht nennt die Stufe noch „nicht messbar“, auch wenn der Adapter läuft
+(Textrest aus #684, ohne Wirkung auf den Exit).
 
 ## 6. Ticketschnitt W12-2 ff.
 
@@ -785,7 +883,7 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
 - **Messung** (Container, `--memory=2g --cpus=2`, Befehle und Werte: `deploy/local/embedding/README.md`, „Messung“):
   Prozessspeicher (`anon`) im Leerlauf 860 MiB (arm64) bzw. 959 MiB (amd64). Nach Texten mit je 1024 Token höchstens
   1031 MiB (arm64, 16 Texte) bzw. 1131 MiB (amd64, 4 Texte). Kein OOM bei 2 GiB (arm64 nativ und amd64), auch nicht bei
-  1,5 und 1,25 GiB (arm64). `memory.peak` beim Laden liegt bei rund 1,1–1,8 GiB und schwankt; das ist vor allem der
+  1,5 und 1,25 GiB (arm64); das gilt für Texte mit 1024 Token, für Texte an der Zeichengrenze bei 1,25 GiB nicht (#692 P.3). `memory.peak` beim Laden liegt bei rund 1,1–1,8 GiB und schwankt; das ist vor allem der
   Page-Cache der Modelldatei, den der Kernel bei Bedarf freigibt. Bedarf im Betrieb ≈ `anon` + wenige 10 MiB; an der
   Zeichengrenze (16 × 16 000 Zeichen) `anon` bis 1205 MiB (arm64), auf amd64 geschätzt rund 1,3 GiB. amd64
   lief unter Emulation (Zeiten nicht aussagekräftig); nativ auf 2 CPUs: 16 Kurztexte in 5,0–5,3 s, ein Text mit
@@ -804,6 +902,10 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
   eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt (eigenes Ticket):** Das Compose-Profil
   `embedding` aus #711 nutzt noch Infinity; es muss auf diesen Dienst zeigen oder entfallen, bevor ein Index gebaut wird.
   Ausrollen im Cluster: BloomMD-CoS (Deployment-Wunsch in #692).
+- **Kubernetes: `enableServiceLinks: false`.** Heißt der Service `embedding`, setzt Kubernetes in jedem Pod des
+  Namespace `EMBEDDING_PORT=tcp://<IP>:<Port>`. `server.py` liest `EMBEDDING_PORT` als Zahl und startet dann nicht
+  (`ValueError`). Im Pod des Dienstes deshalb `enableServiceLinks: false` setzen (oder den Port ausdrücklich als
+  `EMBEDDING_PORT=7997` vorgeben).
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 

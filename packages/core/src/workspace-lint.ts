@@ -12,7 +12,7 @@
 import { diffLines } from "./diff";
 import { checkKnowledgeOwnership, isKnowledgeMap } from "./knowledge";
 import { parseFrontmatter } from "./frontmatter";
-import { isTeamBereichMarkdown, isTeamTemplateId, TEAM_OVERVIEW_TITLE, TEAM_TEMPLATE_IDS, TEAM_VORLAGEN_FOLDER } from "./knowledge-templates";
+import { isTeamBereichMarkdown, isTeamTemplateId, TEAM_OVERVIEW_TITLE, TEAM_TEMPLATE_IDS, TEAM_VORLAGEN_FOLDER } from "./team-bereich";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { checkPdfLinks, type PdfLinkProblem } from "./pdf-links";
 import { buildWorkspaceGraph, type WorkspaceFileInput } from "./workspace-graph";

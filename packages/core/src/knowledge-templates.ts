@@ -5,6 +5,17 @@
  */
 import { parseFrontmatter } from "./frontmatter";
 import type { KnowledgeNodeInput } from "./knowledge";
+import {
+  isTeamBereichMarkdown,
+  isTeamTemplateId,
+  TEAM_BEREICH_TYPE,
+  TEAM_OVERVIEW_TITLE,
+  TEAM_TEMPLATE_IDS,
+  TEAM_VORLAGE_TYPE,
+  TEAM_VORLAGEN_FOLDER,
+  type TeamTemplateId,
+} from "./team-bereich";
+export { isTeamBereichMarkdown, isTeamTemplateId, TEAM_BEREICH_TYPE, TEAM_OVERVIEW_TITLE, TEAM_TEMPLATE_IDS, TEAM_VORLAGE_TYPE, TEAM_VORLAGEN_FOLDER, type TeamTemplateId };
 
 export interface KnowledgeTemplate {
   id: string;
@@ -266,26 +277,11 @@ export function templateFrontmatter(template: KnowledgeTemplate | null, options:
 
 // --- Team-Bereiche (Ticket #596) -------------------------------------------------------------
 
-/** Title of the overview map of a team area (`Team/<team>/Übersicht`). */
-export const TEAM_OVERVIEW_TITLE = "Übersicht";
-/** Sub-area of a team area that holds the four templates (`Team/<team>/Vorlagen/…`). */
-export const TEAM_VORLAGEN_FOLDER = "Vorlagen";
-/** Frontmatter `type` of the overview map; a folder with such an Übersicht is a team area for the lint. */
-export const TEAM_BEREICH_TYPE = "team-bereich";
-/** Frontmatter `type` of the four template maps in `Vorlagen/` (not `learning`: they are no real learnings). */
-export const TEAM_VORLAGE_TYPE = "team-vorlage";
-/** The area templates, in the order of the overview; their maps carry `template: <id>`. */
-export const TEAM_TEMPLATE_IDS = ["entscheidung", "runbook", "learning", "protokoll"] as const;
-export type TeamTemplateId = (typeof TEAM_TEMPLATE_IDS)[number];
 const TEAM_NAME_MAX = 64;
 
 /** A team name: only `a-z`, `0-9` and `-` (no `/`, no `..`, no spaces), at most 64 characters. */
 export function isTeamName(value: string): boolean {
   return value.length > 0 && value.length <= TEAM_NAME_MAX && /^[a-z0-9-]+$/.test(value);
-}
-
-export function isTeamTemplateId(value: unknown): value is TeamTemplateId {
-  return typeof value === "string" && (TEAM_TEMPLATE_IDS as readonly string[]).includes(value);
 }
 
 /** Default `review_by` period of a team template in days: entscheidung 365, runbook 180, learning 90, protokoll 365. */
@@ -310,16 +306,6 @@ export function readTeamReviewDays(markdown: string): Partial<Record<TeamTemplat
     if (isTeamTemplateId(key) && typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= 3650) result[key] = days;
   }
   return result;
-}
-
-/** The overview's frontmatter says `type: team-bereich`. */
-export function isTeamBereichMarkdown(markdown: string): boolean {
-  try {
-    const type = parseFrontmatter(markdown).data.type;
-    return typeof type === "string" && type.trim().toLowerCase() === TEAM_BEREICH_TYPE;
-  } catch {
-    return false;
-  }
 }
 
 /** Short prompts per skeleton node, written into the template maps of a team area (not into maps made from a template). */

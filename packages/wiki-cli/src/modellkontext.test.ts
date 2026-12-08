@@ -3,10 +3,11 @@
  * Dateimodus 0600, kein Schlüssel in der Datei, MCP und Agenten-CLI als Aufzeichnungsstellen.
  */
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, statSync, symlinkSync, unlinkSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import * as fsp from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { runAgentCli } from "./agent-cli";
 import { knowledgeServerOptions } from "./knowledge-mcp";
 import { MODELLKONTEXT_ENV, istProduktion, pruefeSchalter, vergesseHinweise, zeichneAuf, type ModellkontextEintrag } from "./modellkontext";
@@ -23,7 +24,16 @@ beforeEach(() => {
   for (const name of SCHALTER.filter((entry) => entry !== "NODE_ENV")) delete process.env[name];
   vergesseHinweise();
 });
-afterEach(() => {
+/** Temp-Verzeichnisse dieses Tests; afterEach räumt sie auch dann weg, wenn ein Test scheitert. */
+const aufzuraeumen: string[] = [];
+const merke = (ordner: string): string => {
+  aufzuraeumen.push(ordner);
+  return ordner;
+};
+/** Symlinks, FIFOs und getuid gibt es unter Windows nicht (oder nicht so). */
+const unterWindows = process.platform === "win32";
+afterEach(async () => {
+  for (const ordner of aufzuraeumen.splice(0)) await rm(ordner, { recursive: true, force: true });
   for (const name of SCHALTER) {
     if (gemerkt[name] === undefined) delete process.env[name];
     else process.env[name] = gemerkt[name];
@@ -32,7 +42,7 @@ afterEach(() => {
 
 /** Ein Temp-Vault mit einer lesbaren Learnings-Karte und einem Agenten mit Schlüssel. */
 async function vault(): Promise<{ root: string; key: string; temp: string; datei: string }> {
-  const temp = await mkdtemp(join(tmpdir(), "bloommd-modellkontext-"));
+  const temp = merke(await mkdtemp(join(tmpdir(), "bloommd-modellkontext-")));
   const root = join(temp, "vault");
   await mkdir(join(root, "Learnings/team"), { recursive: true });
   await writeFile(join(root, "Learnings/team/Plan.md"), map("Plan", WORT), "utf8");
@@ -51,17 +61,16 @@ const zeilen = async (datei: string): Promise<ModellkontextEintrag[]> => (await 
 
 describe("Schalter (#685)", () => {
   test("ohne Variable: aus, nichts angelegt, kein Hinweis", async () => {
-    const { root, key, datei, temp } = await vault();
+    const { root, key, datei } = await vault();
     const hinweise: string[] = [];
     expect(await pruefeSchalter({}, root)).toEqual({ aktiv: false, grund: "aus" });
     expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "x" }, { env: {}, stderr: (text) => hinweise.push(text) })).toBe(false);
     expect(existsSync(datei)).toBe(false);
     expect(hinweise).toEqual([]);
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("Variable gesetzt plus NODE_ENV=production: keine Datei, Hinweis auf stderr", async () => {
-    const { root, key, datei, temp } = await vault();
+    const { root, key, datei } = await vault();
     const hinweise: string[] = [];
     const env = { [MODELLKONTEXT_ENV]: datei, NODE_ENV: "production" } as NodeJS.ProcessEnv;
     expect(istProduktion(env)).toBe(true);
@@ -71,31 +80,27 @@ describe("Schalter (#685)", () => {
     // Ein Hinweis je Prozess genügt.
     await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "x" }, { env, stderr: (text) => hinweise.push(text) });
     expect(hinweise).toHaveLength(1);
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("Prod-Deployment (BLOOMMD_DEPLOYMENT=production) sperrt ebenso, in jeder Schreibweise", async () => {
-    const { root, datei, temp } = await vault();
+    const { root, datei } = await vault();
     for (const wert of ["production", "Production", " PRODUCTION "]) {
       const schalter = await pruefeSchalter({ [MODELLKONTEXT_ENV]: datei, BLOOMMD_DEPLOYMENT: wert } as NodeJS.ProcessEnv, root);
       expect(schalter).toMatchObject({ aktiv: false, grund: "produktion" });
     }
     expect(await pruefeSchalter({ [MODELLKONTEXT_ENV]: datei, NODE_ENV: "test" } as NodeJS.ProcessEnv, root)).toEqual({ aktiv: true, datei });
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("nur Temp-Vault: ein Vault außerhalb des Temp-Verzeichnisses wird nicht aufgezeichnet", async () => {
     const { datei, temp } = await vault();
     const schalter = await pruefeSchalter({ [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, "/home/nutzer/vault", temp);
     expect(schalter).toMatchObject({ aktiv: false, grund: "pfad" });
-    const fremd = await mkdtemp(join(tmpdir(), "bloommd-fremd-"));
+    const fremd = merke(await mkdtemp(join(tmpdir(), "bloommd-fremd-")));
     const ausserhalb = await pruefeSchalter({ [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, fremd, temp);
     expect(ausserhalb).toMatchObject({ aktiv: false, grund: "vault" });
-    await rm(fremd, { recursive: true, force: true });
-    await rm(temp, { recursive: true, force: true });
   });
 
-  test("Zieldatei: absoluter Pfad im Temp-Verzeichnis, kein Symlink", async () => {
+  test.skipIf(unterWindows)("Zieldatei: absoluter Pfad im Temp-Verzeichnis, kein Symlink", async () => {
     const { root, temp } = await vault();
     for (const ziel of ["kontext.jsonl", "/etc/modellkontext.jsonl", join(temp, "..", "x.jsonl")]) {
       expect(await pruefeSchalter({ [MODELLKONTEXT_ENV]: ziel } as NodeJS.ProcessEnv, root, temp), ziel).toMatchObject({ aktiv: false, grund: "pfad" });
@@ -103,13 +108,12 @@ describe("Schalter (#685)", () => {
     await writeFile(join(temp, "ziel.txt"), "x", "utf8");
     await symlink(join(temp, "ziel.txt"), join(temp, "link.jsonl"));
     expect(await pruefeSchalter({ [MODELLKONTEXT_ENV]: join(temp, "link.jsonl") } as NodeJS.ProcessEnv, root, temp)).toMatchObject({ aktiv: false, grund: "pfad" });
-    await rm(temp, { recursive: true, force: true });
   });
 });
 
 describe("Aufzeichnung (#685)", () => {
   test("Eintrag: Akteur, Schlüssel-ID (nie der Schlüssel), Werkzeug, Kanal, vollständiger Text; Datei nur für den Besitzer", async () => {
-    const { root, key, datei, temp } = await vault();
+    const { root, key, datei } = await vault();
     const env = { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv;
     const text = JSON.stringify({ hits: [{ snippet: "x".repeat(5000) }] }, null, 2);
     expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", suche: "Quark", fehler: false, text }, { env, now: () => new Date("2026-12-07T08:00:00Z") })).toBe(true);
@@ -121,21 +125,19 @@ describe("Aufzeichnung (#685)", () => {
     expect(erste).toMatchObject({ at: "2026-12-07T08:00:00.000Z", akteur: "AG-T", kanal: "mcp", werkzeug: "bloommd_search", suche: "Quark", fehler: false, ergebnis: text });
     expect(erste!.schluesselId).toMatch(/^[0-9a-f]{12}$/);
     expect(zweite).toMatchObject({ akteur: "AG-T", kanal: "agenten-cli", fehler: true });
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("ein unbekannter Schlüssel steht als „(unbekannter Schlüssel)“, nie mit dem Schlüssel", async () => {
-    const { root, datei, temp } = await vault();
+    const { root, datei } = await vault();
     const falsch = "bmk_" + "A".repeat(43);
     await zeichneAuf({ vaultRoot: root, key: falsch, kanal: "mcp", werkzeug: "bloommd_overview", fehler: false, text: "{}" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv });
     const [eintrag] = await zeilen(datei);
     expect(eintrag!.akteur).toBe("(unbekannter Schlüssel)");
     expect(await readFile(datei, "utf8")).not.toContain(falsch);
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("Agenten-CLI: agent search zeichnet die gedruckte Ausgabe auf, ohne Schalter nichts", async () => {
-    const { root, key, datei, temp } = await vault();
+    const { root, key, datei } = await vault();
     const out: string[] = [];
     const original = console.log;
     console.log = (...values: unknown[]) => void out.push(values.join(" "));
@@ -157,11 +159,10 @@ describe("Aufzeichnung (#685)", () => {
     expect(fehler).toMatchObject({ kanal: "agenten-cli", fehler: true });
     expect(fehler!.ergebnis).toContain("Suchtext fehlt");
     expect(await readFile(datei, "utf8")).not.toContain(key);
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("Agenten-CLI in Produktion: Ausgabe unverändert, keine Datei, Hinweis auf stderr", async () => {
-    const { root, key, datei, temp } = await vault();
+    const { root, key, datei } = await vault();
     const hinweise: string[] = [];
     const schreiben = process.stderr.write.bind(process.stderr);
     process.stderr.write = ((text: string | Uint8Array) => {
@@ -183,11 +184,10 @@ describe("Aufzeichnung (#685)", () => {
     expect(out.join("")).toContain("Plan.md");
     expect(existsSync(datei)).toBe(false);
     expect(hinweise.join("")).toContain(`${MODELLKONTEXT_ENV} ist gesetzt, wird in Produktion`);
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("MCP: das Werkzeugergebnis (und ein Fehlertext) wird so aufgezeichnet, wie der Agent es bekommt; die Cloud nie", async () => {
-    const { root, key, datei, temp } = await vault();
+    const { root, key, datei } = await vault();
     const env = { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv;
     const service = await agentVaultService(root, "Messlauf", key);
     const optionen = knowledgeServerOptions({ vault: service }, "test", (call) => zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: call.tool, suche: call.query, fehler: call.failed, text: call.text }, { env }));
@@ -207,10 +207,9 @@ describe("Aufzeichnung (#685)", () => {
     expect(eintraege[0]!.ergebnis).toBe(antwort[0]!);
     expect(eintraege[0]).toMatchObject({ akteur: "AG-T", suche: WORT });
     expect(await readFile(datei, "utf8")).not.toContain(key);
-    await rm(temp, { recursive: true, force: true });
   });
 
-  test("Wettlauf: wird das Ziel zwischen Prüfung und Schreiben ein Symlink, bleibt die fremde Datei unverändert", async () => {
+  test.skipIf(unterWindows)("Wettlauf: wird das Ziel zwischen Prüfung und Schreiben ein Symlink, bleibt die fremde Datei unverändert", async () => {
     const { root, key, datei, temp } = await vault();
     const fremd = join(temp, "fremd.txt");
     await writeFile(fremd, "FREMD\n", "utf8");
@@ -226,11 +225,10 @@ describe("Aufzeichnung (#685)", () => {
     expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "GEHEIM" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, stderr: (text) => hinweise.push(text), now })).toBe(false);
     expect(readFileSync(fremd, "utf8")).toBe("FREMD\n");
     expect(hinweise.join("")).toContain("Aufzeichnung des Modellkontexts fehlgeschlagen");
-    await rm(temp, { recursive: true, force: true });
   });
 
-  test("Wettlauf: eine FIFO als Ziel blockiert die Aufzeichnung nicht", async () => {
-    const { root, key, datei, temp } = await vault();
+  test.skipIf(unterWindows)("Wettlauf: eine FIFO als Ziel blockiert die Aufzeichnung nicht", async () => {
+    const { root, key, datei } = await vault();
     await writeFile(datei, "", { mode: 0o600 });
     const now = () => {
       unlinkSync(datei);
@@ -238,11 +236,10 @@ describe("Aufzeichnung (#685)", () => {
       return new Date("2026-12-08T08:00:00Z");
     };
     expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "GEHEIM" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, stderr: () => undefined, now })).toBe(false);
-    await rm(temp, { recursive: true, force: true });
   }, 5000);
 
-  test("Datei eines anderen Eigentümers: nichts geschrieben, Meldung auf stderr", async () => {
-    const { root, key, datei, temp } = await vault();
+  test.skipIf(unterWindows)("Datei eines anderen Eigentümers: nichts geschrieben, Meldung auf stderr", async () => {
+    const { root, key, datei } = await vault();
     await writeFile(datei, "", "utf8");
     await chmod(datei, 0o644);
     const echt = process.getuid!();
@@ -256,17 +253,15 @@ describe("Aufzeichnung (#685)", () => {
     expect(await readFile(datei, "utf8")).toBe("");
     expect(statSync(datei).mode & 0o777).toBe(0o644);
     expect(hinweise.join("")).toContain("Aufzeichnung des Modellkontexts fehlgeschlagen");
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("vorhandene Datei mit Modus 0644 hat danach 0600", async () => {
-    const { root, key, datei, temp } = await vault();
+    const { root, key, datei } = await vault();
     await writeFile(datei, "", "utf8");
     await chmod(datei, 0o644);
     expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "x" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv })).toBe(true);
     expect(statSync(datei).mode & 0o777).toBe(0o600);
     expect(await zeilen(datei)).toHaveLength(1);
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("fehlendes Elternverzeichnis wird mit 0700 angelegt, aber erst nach den Sperren", async () => {
@@ -277,9 +272,8 @@ describe("Aufzeichnung (#685)", () => {
     const still = { stderr: () => undefined };
     // Sperre 2 (Produktion) und Sperre 3 (Vault außerhalb des Temp-Verzeichnisses): nichts angelegt.
     expect(await zeichneAuf(aufruf, { ...still, env: { [MODELLKONTEXT_ENV]: datei, NODE_ENV: "production" } as NodeJS.ProcessEnv })).toBe(false);
-    const fremd = await mkdtemp(join(tmpdir(), "bloommd-fremd-"));
+    const fremd = merke(await mkdtemp(join(tmpdir(), "bloommd-fremd-")));
     expect(await zeichneAuf({ ...aufruf, vaultRoot: fremd }, { ...still, env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, temp })).toBe(false);
-    await rm(fremd, { recursive: true, force: true });
     expect(existsSync(join(temp, "lauf"))).toBe(false);
     // Freigegeben: Verzeichnisse mit 0700, Datei mit 0600.
     expect(await pruefeSchalter({ [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, root)).toMatchObject({ aktiv: true });
@@ -288,24 +282,179 @@ describe("Aufzeichnung (#685)", () => {
     expect(statSync(join(temp, "lauf")).mode & 0o777).toBe(0o700);
     expect(statSync(ordner).mode & 0o777).toBe(0o700);
     expect(statSync(datei).mode & 0o777).toBe(0o600);
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("ein Pfad außerhalb des Temp-Verzeichnisses legt kein Verzeichnis an", async () => {
     const { root, key, temp } = await vault();
-    const fremd = await mkdtemp(join(tmpdir(), "bloommd-fremd-"));
+    const fremd = merke(await mkdtemp(join(tmpdir(), "bloommd-fremd-")));
     const datei = join(fremd, "neu", "kontext.jsonl");
     expect(await zeichneAuf({ vaultRoot: root, key, kanal: "mcp", werkzeug: "bloommd_search", fehler: false, text: "x" }, { env: { [MODELLKONTEXT_ENV]: datei } as NodeJS.ProcessEnv, stderr: () => undefined, temp })).toBe(false);
     expect(existsSync(join(fremd, "neu"))).toBe(false);
-    await rm(fremd, { recursive: true, force: true });
-    await rm(temp, { recursive: true, force: true });
   });
 
   test("ohne Rückruf bleibt der MCP-Server wie bisher", async () => {
-    const { root, key, temp } = await vault();
+    const { root, key } = await vault();
     const optionen = knowledgeServerOptions({ vault: await agentVaultService(root, "x", key) }, "test");
     const wert = (await optionen.call("bloommd_search", { query: WORT, target: "vault" })) as { hits: unknown[] };
     expect(wert.hits.length).toBeGreaterThan(0);
-    await rm(temp, { recursive: true, force: true });
+  });
+});
+
+describe("Korrekturrunde 1 (#685): Symlink, Zwischenverzeichnis, Hardlink", () => {
+  const aufruf = (root: string, key: string) => ({ vaultRoot: root, key, kanal: "mcp" as const, werkzeug: "bloommd_search", fehler: false, text: "GEHEIM" });
+  const env = (datei: string) => ({ [MODELLKONTEXT_ENV]: datei }) as NodeJS.ProcessEnv;
+  const still = { stderr: () => undefined };
+  /** Ruft `tausch` einmal auf, wenn `realpath` mit `ziel` aufgerufen wird (vor dem echten Aufruf), sonst unverändert. */
+  const tauscheBeiRealpath = (ziel: string, tausch: () => void, nachher = false) => {
+    const echt = fsp.realpath;
+    let getauscht = false;
+    return spyOn(fsp, "realpath").mockImplementation((async (pfad: string, ...rest: unknown[]) => {
+      if (pfad === ziel && !getauscht && !nachher) {
+        getauscht = true;
+        tausch();
+      }
+      const ergebnis = await (echt as (p: string, ...r: unknown[]) => Promise<string>)(pfad, ...rest);
+      if (pfad === ziel && !getauscht && nachher) {
+        getauscht = true;
+        tausch();
+      }
+      return ergebnis;
+    }) as typeof fsp.realpath);
+  };
+
+  test("datei ist das aufgelöste Elternverzeichnis plus der gesetzte Dateiname", async () => {
+    const { root, temp } = await vault();
+    await mkdir(join(temp, "echt"));
+    await writeFile(join(temp, "echt", "kontext.jsonl"), "", { mode: 0o600 });
+    const schalter = await pruefeSchalter(env(join(temp, "echt", "kontext.jsonl")), root);
+    expect(schalter).toEqual({ aktiv: true, datei: join(await realpath(temp), "echt", "kontext.jsonl") });
+  });
+
+  test.skipIf(unterWindows)("Tausch vor der Prüfung: Symlink auf Fremddatei wird zur regulären Datei, während realpath läuft; Fremddatei bleibt", async () => {
+    const { root, key, datei, temp } = await vault();
+    const fremd = join(temp, "fremd.txt");
+    await writeFile(fremd, "FREMD\n", "utf8");
+    await symlink(fremd, datei);
+    // Der Tausch kommt, nachdem realpath das Ziel aufgelöst hat und bevor lstat es prüft: Symlink weg, reguläre Datei hin.
+    const tausch = () => {
+      unlinkSync(datei);
+      writeFileSync(datei, "", { mode: 0o600 });
+    };
+    let spion = tauscheBeiRealpath(datei, tausch, true);
+    let schalter;
+    try {
+      schalter = await pruefeSchalter(env(datei), root);
+    } finally {
+      spion.mockRestore();
+    }
+    // Entweder abgelehnt, oder `datei` trägt den gesetzten Namen (nie den der Fremddatei).
+    expect(schalter.aktiv ? basename(schalter.datei) : "abgelehnt").toBeOneOf(["abgelehnt", "kontext.jsonl"]);
+    unlinkSync(datei);
+    symlinkSync(fremd, datei);
+    spion = tauscheBeiRealpath(datei, tausch, true);
+    try {
+      await zeichneAuf(aufruf(root, key), { ...still, env: env(datei) });
+    } finally {
+      spion.mockRestore();
+    }
+    expect(readFileSync(fremd, "utf8")).toBe("FREMD\n");
+  });
+
+  test.skipIf(unterWindows)("hängender Symlink als Zwischenverzeichnis: abgelehnt, nichts angelegt", async () => {
+    const { root, key, temp } = await vault();
+    await symlink(join(temp, "nirgends"), join(temp, "lauf"));
+    const datei = join(temp, "lauf", "neu", "kontext.jsonl");
+    expect(await pruefeSchalter(env(datei), root)).toMatchObject({ aktiv: false, grund: "pfad" });
+    expect(await zeichneAuf(aufruf(root, key), { ...still, env: env(datei) })).toBe(false);
+    expect(existsSync(join(temp, "nirgends"))).toBe(false);
+  });
+
+  test.skipIf(unterWindows)("hängender Symlink als Ziel: abgelehnt, nichts angelegt", async () => {
+    const { root, key, datei, temp } = await vault();
+    await symlink(join(temp, "nirgends.jsonl"), datei);
+    expect(await pruefeSchalter(env(datei), root)).toMatchObject({ aktiv: false, grund: "pfad" });
+    expect(await zeichneAuf(aufruf(root, key), { ...still, env: env(datei) })).toBe(false);
+    expect(existsSync(join(temp, "nirgends.jsonl"))).toBe(false);
+  });
+
+  test.skipIf(unterWindows)("fehlendes Zwischenverzeichnis wird nach der Prüfung als Symlink angelegt: nichts geschrieben", async () => {
+    const { root, key, temp } = await vault();
+    const datei = join(temp, "lauf", "neu", "kontext.jsonl");
+    const anderswo = join(temp, "anderswo");
+    const now = () => {
+      mkdirSync(anderswo);
+      symlinkSync(anderswo, join(temp, "lauf"));
+      return new Date("2026-12-08T08:00:00Z");
+    };
+    expect(await zeichneAuf(aufruf(root, key), { ...still, env: env(datei), now })).toBe(false);
+    expect(existsSync(join(anderswo, "neu"))).toBe(false);
+  });
+
+  test.skipIf(unterWindows)("Verzeichnis im Pfad gehört einem anderen Nutzer: nichts angelegt, nichts geschrieben", async () => {
+    const { root, key, temp } = await vault();
+    await mkdir(join(temp, "lauf"));
+    const datei = join(temp, "lauf", "kontext.jsonl");
+    const getuid = spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
+    try {
+      expect(await zeichneAuf(aufruf(root, key), { ...still, env: env(datei) })).toBe(false);
+    } finally {
+      getuid.mockRestore();
+    }
+    expect(existsSync(datei)).toBe(false);
+  });
+
+  test.skipIf(unterWindows)("nach dem Öffnen gegen eine andere Datei getauscht (dev/ino): nichts geschrieben", async () => {
+    const { root, key, datei, temp } = await vault();
+    await writeFile(datei, "", { mode: 0o600 });
+    const andere = join(temp, "andere.jsonl");
+    await writeFile(andere, "ANDERE\n", { mode: 0o600 });
+    const spion = tauscheBeiRealpath(datei, () => renameSync(andere, datei));
+    try {
+      expect(await zeichneAuf(aufruf(root, key), { ...still, env: env(datei) })).toBe(false);
+    } finally {
+      spion.mockRestore();
+    }
+    expect(readFileSync(datei, "utf8")).toBe("ANDERE\n");
+  });
+
+  test.skipIf(unterWindows)("nach dem Öffnen gegen einen Symlink auf eine Fremddatei getauscht: nichts geschrieben", async () => {
+    const { root, key, datei, temp } = await vault();
+    await writeFile(datei, "", { mode: 0o600 });
+    const fremd = join(temp, "fremd.txt");
+    await writeFile(fremd, "FREMD\n", "utf8");
+    const spion = tauscheBeiRealpath(datei, () => {
+      unlinkSync(datei);
+      symlinkSync(fremd, datei);
+    });
+    try {
+      expect(await zeichneAuf(aufruf(root, key), { ...still, env: env(datei) })).toBe(false);
+    } finally {
+      spion.mockRestore();
+    }
+    expect(readFileSync(fremd, "utf8")).toBe("FREMD\n");
+  });
+
+  test("Hardlink als Ziel: abgelehnt, Fremddatei unverändert", async () => {
+    const { root, key, datei, temp } = await vault();
+    const fremd = join(temp, "fremd.txt");
+    await writeFile(fremd, "FREMD\n", { mode: 0o600 });
+    linkSync(fremd, datei);
+    expect(await pruefeSchalter(env(datei), root)).toMatchObject({ aktiv: false, grund: "pfad" });
+    expect(await zeichneAuf(aufruf(root, key), { ...still, env: env(datei) })).toBe(false);
+    expect(readFileSync(fremd, "utf8")).toBe("FREMD\n");
+  });
+
+  test("Hardlink nach der Prüfung: am Handle abgelehnt, Fremddatei unverändert", async () => {
+    const { root, key, datei, temp } = await vault();
+    const fremd = join(temp, "fremd.txt");
+    await writeFile(fremd, "FREMD\n", { mode: 0o600 });
+    await writeFile(datei, "", { mode: 0o600 });
+    const now = () => {
+      unlinkSync(datei);
+      linkSync(fremd, datei);
+      return new Date("2026-12-08T08:00:00Z");
+    };
+    expect(await zeichneAuf(aufruf(root, key), { ...still, env: env(datei), now })).toBe(false);
+    expect(readFileSync(fremd, "utf8")).toBe("FREMD\n");
   });
 });

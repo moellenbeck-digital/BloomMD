@@ -373,7 +373,7 @@ describe("bloommd_tasks and bloommd_decisions: filter, citation and parameter ch
 
   test("an unknown parameter is refused and the error names the allowed ones", async () => {
     const { call } = await withDecisions();
-    await expect(call("bloommd_decisions", { state: "proposed" })).rejects.toThrow('Unknown parameter "state" for bloommd_decisions. Allowed: area, decision, target.');
+    await expect(call("bloommd_decisions", { state: "proposed" })).rejects.toThrow('Unknown parameter "state" for bloommd_decisions. Allowed: area, decision, loop, target.');
     await expect(call("bloommd_decisions", { includeDone: true })).rejects.toThrow(/Unknown parameter "includeDone"/);
     for (const key of ["state", "limit", "reason", "source", "toString"]) {
       await expect(call("bloommd_tasks", { [key]: "x" })).rejects.toThrow(`Unknown parameter "${key}" for bloommd_tasks.`);

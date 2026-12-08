@@ -58,7 +58,7 @@ aus dem es entstand.
 | Stichwortsuche (Volltext) | Prozessintern, ohne Index: Dateien rein, Treffer raus; Gewichtung Titel 100, Pfad 40, Inhalt 10, Sortierung nach Wert und Pfad | `packages/core/src/workspace-search.ts:71,104,108,113,126-127` |
 | Wissenssuche über Karten | `KnowledgeService.search` liest die Liste des Stores, jede Karte einzeln, filtert Status/Tag/Bereich und abgelaufene oder als `veraltet`/`ersetzt`/`verworfen` markierte Karten | `packages/wiki-cli/src/knowledge-service.ts:511,518,522,527`, `packages/core/src/knowledge.ts:928` |
 | Zwei Stores hinter einer Schnittstelle | `KnowledgeStore` mit `VaultKnowledgeStore` (Dateien, kein Server) und `CloudKnowledgeStore` (HTTP-Schnittstelle der App) | `packages/wiki-cli/src/knowledge-store.ts:47,115,139,249,265,275` |
-| Rechte Agent | `read`/`propose`/`write`, je Bereich, längster passender Bereich gewinnt; Bereich aus dem Dateinamen; ohne Eintrag `propose`; der Gate liest die Rechte bei **jedem** Aufruf aus der Datenbank | `packages/core/src/agent-ledger.ts:138,186-193,205`, `apps/app/src/lib/agent-gate.ts:39-45` |
+| Rechte Agent | `kein`/`read`/`propose`/`write` (`kein` = kein Zugriff, auch kein Lesen), je Bereich, längster passender Bereich gewinnt; Bereich aus dem Dateinamen; ohne Eintrag `kein` (E4 = V2, #705, [RECHTE-UND-DELEGATION.md, 4.4](RECHTE-UND-DELEGATION.md#44-rückfall-kein-überall-entscheidung-e4--v2-ticket-705)); der Gate liest die Rechte bei **jedem** Aufruf aus der Datenbank | `packages/core/src/agent-ledger.ts:138,186-193,205`, `apps/app/src/lib/agent-gate.ts:39-45` (Zeilen: Stand vor #705); `kein` als Rückfall: `agent-ledger.ts` (`accessFor`, `checkAccessConfig`), `apps/app/src/lib/db.ts` (`agentAccessOrKein`) |
 | Rechte Token und Mitglied | Token-Ticket: nicht widerrufen, nicht abgelaufen, an den Workspace gebunden (bei jeder Verbindung); Laden nur für Mitglieder; Speichern, Anlegen, Umbenennen, Löschen nur für `owner`/`editor` | `packages/sync/src/persistence.ts:170-190,214-230,246,355,392,424` |
 | Rechte für Lesen und Suche | **Vorhanden seit #668 (Stichwortsuche)**, nachgeführt auf `bd6ada5`: `searchWorkspace` und `KnowledgeService.search` fragen die vorhandene Lesegrenze (#597/#598) je Anfrage neu über `ReadBoundary`, vor der Kandidatenbildung; Zitatpfad (#667) und Z2 (#666/#674) gehören dazu. Für die **semantische** Stufe fehlt sie weiter: ein Index in der Datenbank kennt weder Akteur noch Grenze (Abschnitt 4.2, F1) | [#260, 1.4](SUCHE-UND-RAG-PILOT.md#14-ist-zustand-der-suche) (Stand `bd6ada5`); frühere Fassung (`759731d`): `workspace-search.ts:14-24`, `knowledge-service.ts:511-538` |
 | Referenzsatz und Messlauf | **Vorhanden seit #665/#676:** `bun run pilot:messlauf` misst T1–T8 im Dateimodus (Variante V2, drei Kanäle, 35 Fragen R1–R34 samt Varianten, S1–S13 teils messbar); Quelle `scripts/pilot/referenzsatz.ts`. Seit #685 zeichnet der Messlauf den Modellkontext der Suchseite auf (MCP-Ergebnisse, Agenten-CLI; 7.6). Nicht Teil: Cloud-Variante V1, semantische Stufe, Zwillingstest D/D′, Kontext der Agentenlaufzeit | [SUCHE-UND-RAG-PILOT.md, 7.5](SUCHE-UND-RAG-PILOT.md#75-messlauf-seit-665), [nachweise/t665.md](nachweise/t665.md), `scripts/pilot/referenzsatz.ts` |
@@ -695,6 +695,44 @@ ersten Ticket zu prüfen.
 | W12-13 | Neubewertung durch Reranker | Zweite Stufe über die besten 20–50 | M–L | Messwerte T9–T11 | Nein |
 | W12-14 | Näherungsindex je Workspace | Partitionierung oder Teilindex nach 2.5, Punkt 3 | M | T16 verfehlt | Nein |
 
+#### Stand W12-4 (Ticket #692): Embedding-Adapter und Dienst
+
+Code: `packages/core/src/embedding.ts` (Export `@bloommd/core`, Unterpfad `@bloommd/core/embedding`), Tests in `embedding.test.ts`;
+Prüfbefehl `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`). Es gibt noch **keinen Aufrufer** in der App
+(Indexer W12-5, Abfrage W12-6); der Messlauf bleibt bei `ADAPTER_FEHLT` (W12-6/7), T9–T16 stehen weiter „nicht messbar“.
+
+**Schnittstelle `EmbeddingProvider`:** `modelId` (z. B. `bge-m3-int8:1024`, landet in `model_id` des Index), `dimension`, `batchSize`,
+`timeoutMs` und `embed(texts)`: ein Stapelaufruf, der lange Listen in Anfragen zu höchstens `batchSize` Texten teilt, je Anfrage mit eigenem
+Zeitlimit, Ergebnis in Eingabereihenfolge. Fehler sind `EmbeddingError` mit `code`: `timeout`, `unreachable`, `wrong_dimension`,
+`wrong_count`, dazu `service_error` (HTTP ≠ 2xx), `invalid_response`, `invalid_config`. Keine Fehlermeldung enthält Texte der Karte.
+
+**HTTP-Adapter:** `createHttpEmbeddingProvider` spricht `POST <URL>/v1/embeddings` (OpenAI-kompatibel; TEI, Infinity, später API-Modelle,
+W12-12), kein eigener Servercode. Konfiguration über Umgebungsvariablen:
+
+| Variable | Bedeutung | Voreinstellung |
+| --- | --- | --- |
+| `BLOOMMD_EMBEDDING_URL` | Basis-URL des Dienstes. **Ohne sie ist die Funktion aus** und meldet „Embedding-Dienst nicht konfiguriert“ | – |
+| `BLOOMMD_EMBEDDING_MODEL_ID` | Modell-ID im Index | `bge-m3-int8:1024` |
+| `BLOOMMD_EMBEDDING_DIMENSION` | muss `1024` sein (`vector(1024)`); anderer Wert: Fehler `wrong_dimension`, **keine Kürzung** | `1024` |
+| `BLOOMMD_EMBEDDING_TIMEOUT_MS` | Zeitlimit je Anfrage | `30000` |
+| `BLOOMMD_EMBEDDING_BATCH_SIZE` | Texte je Anfrage | `16` |
+| `BLOOMMD_EMBEDDING_REQUEST_MODEL` | Wert von `model` im Anfragekörper (Infinity: der bediente Name) | `BAAI/bge-m3` |
+
+Die Dimension wird beim Bau des Adapters gegen die Spalte geprüft und bei jeder Antwort gegen jeden Vektor; eine andere Länge wird nie
+gekürzt oder aufgefüllt. **Prüfbefehl:** zwei feste Sätze (DE, EN); Ausgabe Modell-ID, Dimension, Anzahl, Dauer, nie Vektorwerte. Exit 0 bei
+Erfolg; 1 bei Dienstfehler (u. a. „nicht erreichbar“, Zeitlimit, falsche Dimension oder Anzahl); 2 bei fehlender oder ungültiger Konfiguration.
+
+**Dienst lokal:** Compose-Profil `embedding` in `deploy/local/docker-compose.yml` (nicht im Standardstart; Vorbereitung des Modellverzeichnisses
+in `deploy/local/README.md`): Infinity 0.0.80 (CPU) mit der int8-Datei `onnx/model_quantized.onnx` aus `Xenova/bge-m3`, `--pooling-method cls`.
+
+**Speicher (Kriterium „≤ 1,5 GiB“ bleibt offen).** Gemessen als Prozess (kein Docker im Arbeits-Pod): Infinity 0.0.80 mit
+`--engine optimum --onnx-disable-optimize --no-model-warmup --batch-size 8`, dasselbe Modell. VmHWM aus `/proc/<pid>/status`, abgetastet alle
+2 s; 5 Anfragen mit je 32 Texten zu rund 1400 Zeichen. **Leerlauf nach dem Laden 1597 MiB (1,56 GiB); Spitze unter Last 1779 MiB (1,74 GiB)**,
+also über dem Ziel. Mit Graphoptimierung beim Start (Voreinstellung von Infinity) lag die Spitze über 2,9 GiB. Vermutete Ursache: Laufzeit
+(Python mit torch, transformers, optimum, FastAPI: gemessen ≈ 450 MiB ohne Modell) plus das Modell (≈ 1,15 GiB für die 570-MB-Datei). Ein
+Server ohne torch (z. B. TEI mit ONNX) ist **nicht gemessen**. Durchsatz in dieser Messung: ≈ 2 s je Text bei 4 geteilten Kernen (nur ein
+Anhaltswert, nicht der Zielwert des Clusters).
+
 #### Stand W12-6 (Ticket #694): `semanticSearch`
 
 Die Funktion `semanticSearch` (`apps/app/src/lib/semantic-search.ts`) setzt F1, F2, F3, F6, F7 und F9 sowie 4.3 um. Sie
@@ -733,6 +771,39 @@ Konfigurationswert in der SQL-Anweisung (ohne τ bleibt die semantische Seite le
 zweite Rechteprüfung vor der Ausgabe (F5) und der Parameter `mode` (`keyword` | `semantic` | `hybrid`) in `bloommd_search` und in
 `agent search`. Entschieden: Die Einbettung der Frage wird als Funktion übergeben, kein eigener Provider (kommt mit W12-4/#692).
 **Offen:** Embedding-Dienst und Indexer, damit es Chunks gibt; τ (W12-9); die Verdrahtung von `createSemanticBackend` im Server.
+
+#### Stand W12-4 (Ticket #692): Embedding-Dienst im Container mit 2 GiB
+
+Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Geändert hat sich der **Dienst** dahinter.
+
+- **Ursache des OOM:** Das Infinity-Image (`michaelf34/infinity:0.0.80-cpu`) enthält `onnxruntime-openvino`; Infinity
+  wählt auf CPU dann den `OpenVINOExecutionProvider`. Der braucht beim Laden des int8-Modells mehr als 3 GiB
+  (`OOMKilled` bei `--memory=3g`). Mit dem `CPUExecutionProvider` lädt dasselbe Modell mit `memory.peak` 1476 MiB.
+- **Lösung:** ein schlanker Dienst ohne torch (`deploy/local/embedding/`: onnxruntime CPU, tokenizers, numpy; MIT,
+  Apache-2.0, BSD-3-Clause u. a., alle frei). Gleiches Modell (Xenova/bge-m3 int8, sha256 `0826f8c1…b77d`), gleicher Endpunkt
+  `POST /v1/embeddings`, Modell-ID `bge-m3-int8:1024`, Dimension 1024. Ein Text je Modelllauf (deterministisch).
+- **Messung** (Container, `--memory=2g --cpus=2`, Befehle und Werte: `deploy/local/embedding/README.md`, „Messung“):
+  Prozessspeicher (`anon`) im Leerlauf 860 MiB (arm64) bzw. 959 MiB (amd64). Nach Texten mit je 1024 Token höchstens
+  1031 MiB (arm64, 16 Texte) bzw. 1131 MiB (amd64, 4 Texte). Kein OOM bei 2 GiB (arm64 nativ und amd64), auch nicht bei
+  1,5 und 1,25 GiB (arm64). `memory.peak` beim Laden liegt bei rund 1,1–1,8 GiB und schwankt; das ist vor allem der
+  Page-Cache der Modelldatei, den der Kernel bei Bedarf freigibt. Bedarf im Betrieb ≈ `anon` + wenige 10 MiB; an der
+  Zeichengrenze (16 × 16 000 Zeichen) `anon` bis 1205 MiB (arm64), auf amd64 geschätzt rund 1,3 GiB. amd64
+  lief unter Emulation (Zeiten nicht aussagekräftig); nativ auf 2 CPUs: 16 Kurztexte in 5,0–5,3 s, ein Text mit
+  1024 Token in etwa 6,2 s.
+- **Betrieb:** Fehlerantworten schließen die Verbindung, das Log enthält nie Text, höchstens 4 Anfragen warten auf das
+  Modell (weitere: 503 mit `Retry-After`). Eine Anfrage muss in 30 s ganz ankommen, erst dann belegt sie einen Platz;
+  langsame Clients blockieren das Modell nicht. Höchstens 16 Texte je Anfrage und 16 000 Zeichen je Text (sonst 413).
+  Geprüft mit `deploy/local/embedding/http-probe.py`. onnxruntime 1.32 sendet unter Linux sonst Telemetrie an Microsoft; der Dienst
+  schaltet sie mit `ORT_DISABLE_TELEMETRY=1` ab (per `tcpdump` geprüft). Im Cluster zusätzlich kein Egress.
+- **App-Umgebung:** `BLOOMMD_EMBEDDING_BATCH_SIZE=4`, `BLOOMMD_EMBEDDING_TIMEOUT_MS=120000` (4 Texte mit 1024 Token
+  brauchen rund 25 s; bis zu 4 Anfragen warten nacheinander). Kein Code.
+- **Vektoren nicht mischen:** Dieser Dienst rechnet einen Text je Lauf mit `ORT_ENABLE_BASIC`; Infinity rechnet im
+  Batch mit Padding und anderer Optimierung. Die Vektoren weichen ab (Kosinus um 0,98), obwohl die Modell-ID
+  `bge-m3-int8:1024` gleich ist. Ein Index darf nur Vektoren aus einem der beiden Dienste enthalten (§1.4).
+- **Reihenfolge:** unabhängig von #711 mergebar (nur `deploy/local/embedding/` und dieser Abschnitt). Der Satz „kein
+  eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt (eigenes Ticket):** Das Compose-Profil
+  `embedding` aus #711 nutzt noch Infinity; es muss auf diesen Dienst zeigen oder entfallen, bevor ein Index gebaut wird.
+  Ausrollen im Cluster: BloomMD-CoS (Deployment-Wunsch in #692).
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 

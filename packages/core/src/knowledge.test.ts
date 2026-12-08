@@ -49,8 +49,8 @@ describe("newKnowledgeMap", () => {
 });
 
 describe("templates", () => {
-  test("only the learning template adds frontmatter; the others stay as they were", () => {
-    expect(KNOWLEDGE_TEMPLATES.filter((template) => template.frontmatter).map((template) => template.id)).toEqual(["learning"]);
+  test("only the learning template and the team templates add frontmatter; the others stay as they were", () => {
+    expect(KNOWLEDGE_TEMPLATES.filter((template) => template.frontmatter).map((template) => template.id)).toEqual(["learning", "entscheidung", "runbook", "protokoll"]);
     for (const id of ["meeting", "conversation", "discussion", "lesson", "project", "weekly"]) {
       expect(templateFrontmatter(knowledgeTemplate(id), { date: "2026-10-26", scope: "BloomMD" })).toEqual({});
     }

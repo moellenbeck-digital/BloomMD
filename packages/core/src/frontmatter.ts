@@ -30,6 +30,78 @@ export function stringifyFrontmatter(content: string, data: Record<string, unkno
   return `---\n${yaml}\n---\n${content}`;
 }
 
+const FRONTMATTER_PARTS_RE = /^(﻿?---[ \t]*\r?\n)([\s\S]*?)(\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$))/;
+const TOP_LEVEL_KEY_RE = /^([A-Za-z0-9_][\w.-]*)[ \t]*:(?=[ \t]|$)/;
+
+/** One-line YAML for a scalar: plain when safe, quoted by js-yaml otherwise. */
+function formatScalar(value: string): string {
+  const yaml = dump(value, { schema: JSON_SCHEMA, lineWidth: -1 }).trimEnd();
+  return yaml.includes("\n") ? JSON.stringify(value) : yaml;
+}
+
+/** The new text of one key line, or null when the whole entry has to be replaced (block scalar, flow value, anchor …). */
+function patchKeyLine(line: string, value: string): string | null {
+  const cr = line.endsWith("\r") ? "\r" : "";
+  const match = /^([A-Za-z0-9_][\w.-]*[ \t]*:)([ \t]*)(.*)$/.exec(cr ? line.slice(0, -1) : line);
+  if (!match) return null;
+  const head = match[1]!;
+  const space = match[2]!;
+  const rest = match[3]!;
+  if (rest.startsWith('"')) {
+    const quoted = /^"((?:[^"\\]|\\.)*)"(.*)$/.exec(rest);
+    return quoted ? `${head}${space}"${JSON.stringify(value).slice(1, -1)}"${quoted[2]}${cr}` : null;
+  }
+  if (rest.startsWith("'")) {
+    const quoted = /^'((?:[^']|'')*)'(.*)$/.exec(rest);
+    return quoted && !value.includes("\n") ? `${head}${space}'${value.replace(/'/g, "''")}'${quoted[2]}${cr}` : null;
+  }
+  if (rest === "" || rest.startsWith("#")) return `${head} ${formatScalar(value)}${rest ? ` ${rest}` : ""}${cr}`;
+  if (/^[|>&!\[{*]/.test(rest)) return null;
+  const plain = /^(.*?)([ \t]+#.*)?$/.exec(rest);
+  return `${head}${space}${formatScalar(value)}${plain?.[2] ?? ""}${cr}`;
+}
+
+/**
+ * Sets scalar top-level fields in the frontmatter of `raw` by editing lines, not by re-serializing: a present field gets
+ * only its value replaced (quote style, spacing and a trailing comment stay), a missing field is appended as a new line.
+ * All other lines (comments, order, indentation, line endings) stay byte-for-byte. Returns the frontmatter block only
+ * (including the closing line and its line break); the body is `parseFrontmatter(raw).content`. Without a block, a new one
+ * is created. The caller must check the result (`parseFrontmatter`), because exotic YAML (flow mappings, quoted keys) is
+ * not patchable line by line.
+ */
+export function patchFrontmatterBlock(raw: string, fields: ReadonlyArray<readonly [string, string]>, eol: string): string {
+  const parts = FRONTMATTER_PARTS_RE.exec(raw);
+  if (!parts) {
+    return `---${eol}${fields.map(([key, value]) => `${key}: ${formatScalar(value)}${eol}`).join("")}---${eol}`;
+  }
+  const whole = parts[0];
+  const opening = parts[1]!;
+  const inner = parts[2]!;
+  const closing = parts[3]!;
+  if (fields.length === 0) return whole;
+  const lines = inner.split("\n");
+  const appended: string[] = [];
+  for (const [key, value] of fields) {
+    const start = lines.findIndex((line) => TOP_LEVEL_KEY_RE.exec(line)?.[1] === key);
+    if (start < 0) {
+      appended.push(`${key}: ${formatScalar(value)}`);
+      continue;
+    }
+    const open = /^[^:]*:[ \t]*(?:#.*)?\r?$/.test(lines[start]!);
+    let end = start + 1;
+    while (end < lines.length && (/^[ \t]+\S/.test(lines[end]!) || (open && /^-(?:[ \t]|\r?$)/.test(lines[end]!)))) end += 1;
+    const patched = end === start + 1 ? patchKeyLine(lines[start]!, value) : null;
+    const cr = lines[start]!.endsWith("\r") ? "\r" : "";
+    lines.splice(start, end - start, patched ?? `${key}: ${formatScalar(value)}${cr}`);
+  }
+  // The line break before the closing line belongs to `closing`; new lines need their own break before them.
+  const crlf = eol === "\r\n";
+  if (appended.length > 0 && crlf && !lines[lines.length - 1]!.endsWith("\r")) lines[lines.length - 1] += "\r";
+  const added = appended.map((line, nr) => (crlf && nr < appended.length - 1 ? `${line}\r` : line));
+  const tail = /\n$/.test(closing) ? closing : `${closing}${eol}`;
+  return `${opening}${[...lines, ...added].join("\n")}${tail}`;
+}
+
 export function normalizeFrontmatter(data: Record<string, unknown>, filePath: string): MindMapFrontmatter {
   const { title, id, created, updated, tags, layout, ...custom } = data;
   const now = new Date().toISOString();

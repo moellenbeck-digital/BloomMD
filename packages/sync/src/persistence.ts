@@ -110,6 +110,12 @@ export interface DocumentPersistence {
     at: number,
     expectedVersion?: number,
   ): Promise<number | undefined>;
+  /**
+   * Confirms a history write whose outcome is unknown (a timeout, a connection lost after the
+   * commit). Returns the document's version only when it stands at `expectedVersion + count` and
+   * holds the `count` revisions of that write (no author, saved at `at`); otherwise null.
+   */
+  confirmHistory?(descriptor: RoomDescriptor, expectedVersion: number, count: number, at: number): Promise<number | null>;
 }
 
 export function createFilePersistence(config: SyncServerConfig): DocumentPersistence {
@@ -436,6 +442,34 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
       const row = rows[0] as { version: string | number } | undefined;
       if (!row) throw new SyncDocumentVersionConflictError();
       return Number(row.version);
+    },
+    async confirmHistory(descriptor, expectedVersion, count, at) {
+      if (!descriptor.documentId || !descriptor.workspaceId || !descriptor.userId) {
+        throw new Error("Cloud sync requires document, workspace, and user ids.");
+      }
+      const rows = await sql`
+        select d.version
+        from bloom_documents d
+        join bloom_workspace_members m on m.workspace_id = d.workspace_id
+        where d.id = ${descriptor.documentId}
+          and d.workspace_id = ${descriptor.workspaceId}
+          and d.version = ${expectedVersion + count}
+          and d.deleted_at is null
+          and m.user_id = ${descriptor.userId}
+          and m.role in ('owner', 'editor')
+          and (
+            select count(*)
+            from bloom_document_revisions r
+            where r.document_id = d.id
+              and r.version >= ${expectedVersion}
+              and r.version < ${expectedVersion + count}
+              and r.saved_by is null
+              and r.saved_at = to_timestamp(${at}::double precision / 1000)
+          ) = ${count}
+        limit 1
+      `;
+      const row = rows[0] as { version: string | number } | undefined;
+      return row ? Number(row.version) : null;
     },
     async create(descriptor, document) {
       if (!descriptor.workspaceId || !descriptor.userId) {

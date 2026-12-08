@@ -70,6 +70,13 @@ Oberfläche zeigen. Jedes Speichern in der Cloud legt den ersetzten Stand ohnehi
 - Eine Fassung, die genau dem gespeicherten Stand entspricht, schreibt er nicht selbst: Das Speichern des
   Merge-Ergebnisses legt sie als Revision ab. Im Normalfall ist das der Stand des Servers; der Server schreibt
   dann nur die Fassung des Geräts. Ergebnis in beiden Fällen: genau zwei neue Einträge je Konflikt.
+  Reihenfolge im Normalfall: Die Fassung des Geräts ist der ältere Eintrag, der Stand des Servers der neuere
+  (anders als im Datei-Modus; Unit-Test `rooms.test.ts`, „a merge with a conflict adds exactly …“).
+- Der Historien-Eintrag und seine Nachprüfung haben je dieselbe Zeitgrenze wie ein Speichern
+  (`SYNC_PERSIST_SAVE_TIMEOUT_MS`). Ein hängender Aufruf hält das Speichern des Merges also höchstens doppelt so
+  lange auf. Scheitert der Eintrag oder läuft die Zeit ab,
+  liest der Server die Version des Dokuments neu: Stehen die Einträge nachweislich in der Datenbank, übernimmt
+  der Raum die neue Version, sonst behält er die alte. Der Merge wird in beiden Fällen gespeichert.
 - Die Einträge haben fortlaufende Versionsnummern. Die Version des Dokuments steigt je Eintrag um eins (eine
   Anweisung, geprüft gegen die erwartete Version wie beim Speichern). Autor ist leer (`saved_by` null), Zeitpunkt
   ist der Zeitpunkt des Merges.

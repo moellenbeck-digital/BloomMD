@@ -129,8 +129,11 @@ export function handleReconcileMessage(
       }
       if (state.history && plan.conflicts.length > 0) {
         // Both starting versions also go into the note's version history, where the user restores
-        // them. Server first: the device's version is the newer entry. Not awaited (the merge is
-        // synchronous) and, like the snapshot, never a reason to lose the merge.
+        // them. They are passed server first. In folder mode both are written in that order, so the
+        // device's version is the newer entry. In cloud mode the version storage already holds is
+        // left to the save of the merge (rooms.ts, writeHistory): normally that is the server's
+        // version, which then becomes the newer entry. Not awaited (the merge is synchronous) and,
+        // like the snapshot, never a reason to lose the merge.
         const history = state.history;
         const versions = [plan.serverDocument, plan.localDocument];
         state.historyPending = (state.historyPending ?? Promise.resolve())

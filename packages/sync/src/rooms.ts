@@ -705,6 +705,11 @@ export function createRoomManager(
    * In cloud mode the write moves the document's version on, so it runs between saves: it waits for
    * a running save, and a save that starts meanwhile waits for it. A room whose last save did not
    * reach storage writes nothing: the error goes to the merge's telemetry and the merge stays.
+   * The write and its confirmation each have the save's timeout, so a hanging call holds the next
+   * save up for twice that at most. A write that fails or times out may still have committed: the
+   * room then asks storage and takes the new version only when the entries are proved written, else
+   * it keeps its version. Not covered: a hanging write that commits only after the confirmation; the
+   * next save then meets a version conflict, as a save with the same timing would.
    */
   async function writeHistory(room: SyncRoom, descriptor: RoomDescriptor, versions: readonly MindMapDocument[], at: number): Promise<void> {
     const addHistory = persistence.addHistory;
@@ -723,8 +728,17 @@ export function createRoomManager(
     const persisted = room.version != null ? persistedContents.get(room) : undefined;
     const entries = persisted === undefined ? versions : versions.filter((version) => documentContent(version) !== persisted);
     if (entries.length === 0) return;
+    const timeoutMs = config.persistenceSaveTimeoutMs ?? 15_000;
     const write = (async () => {
-      const version = await addHistory(descriptor, entries, at, room.version);
+      const expectedVersion = room.version;
+      let version: number | null | undefined;
+      try {
+        version = await withPersistenceTimeout(clock, addHistory(descriptor, entries, at, expectedVersion), timeoutMs, () => undefined);
+      } catch (error) {
+        version = await confirmHistoryWrite(descriptor, error, expectedVersion, entries.length, at, timeoutMs);
+        if (version == null) throw error;
+        telemetry.event({ operation: "offline.history", outcome: "recovered", roomKey: room.key, correlationId: room.correlationId, error });
+      }
       if (version == null || room.version == null || version === room.version) return;
       room.version = version;
       const meta = room.yDoc.getMap("meta");
@@ -745,6 +759,28 @@ export function createRoomManager(
       if (room.clients.size === 0 && rooms.get(room.key) === room && !room.persistTimer && !persistencePromises.has(room)) {
         scheduleDestroy(room);
       }
+    }
+  }
+
+  /**
+   * After a history write with an unknown outcome: the document's new version when storage proves the
+   * entries written, else null. A refused version wrote nothing, and without a cursor there is no
+   * version to take over; neither asks storage. A failing confirmation counts as not proved.
+   */
+  async function confirmHistoryWrite(
+    descriptor: RoomDescriptor,
+    error: unknown,
+    expectedVersion: number | undefined,
+    count: number,
+    at: number,
+    timeoutMs: number,
+  ): Promise<number | null> {
+    const confirmHistory = persistence.confirmHistory;
+    if (!confirmHistory || expectedVersion == null || error instanceof SyncDocumentVersionConflictError) return null;
+    try {
+      return await withPersistenceTimeout(clock, confirmHistory(descriptor, expectedVersion, count, at), timeoutMs, () => undefined);
+    } catch {
+      return null;
     }
   }
 

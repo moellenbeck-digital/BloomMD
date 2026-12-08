@@ -236,6 +236,30 @@ describe("database persistence: versions into the history (#492)", () => {
     expect(queryCount).toBe(1);
   });
 
+  test("confirms a history write only by the document's version and the write's own revisions", async () => {
+    queryCount = 0;
+    queryTexts = [];
+    queryParams = [];
+    queryResults = [[{ version: 9 }], []];
+    const persistence = createDatabasePersistence("postgres://test.invalid/bloommd");
+    const at = Date.UTC(2026, 11, 8, 10, 0);
+
+    expect(await persistence.confirmHistory!(descriptor, 7, 2, at)).toBe(9);
+    expect(await persistence.confirmHistory!(descriptor, 7, 2, at)).toBeNull();
+    expect(queryCount).toBe(2);
+    const statement = queryTexts[0]!.replace(/\s+/g, " ");
+    expect(statement).toContain("and d.version = ?");
+    expect(statement).toContain("m.role in ('owner', 'editor')");
+    expect(statement).toContain("r.saved_by is null");
+    expect(statement).toContain("r.saved_at = to_timestamp(?::double precision / 1000)");
+    expect(statement).not.toContain("update ");
+    const params = queryParams[0]!;
+    expect(params).toContain(9);
+    expect(params).toContain(7);
+    expect(params).toContain(at);
+    expect(params).toContain(2);
+  });
+
   test("without the room's version nothing is written", async () => {
     queryCount = 0;
     const persistence = createDatabasePersistence("postgres://test.invalid/bloommd");

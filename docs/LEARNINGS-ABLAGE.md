@@ -238,6 +238,20 @@ bloommd-wiki agent gate finish $V --task 600 --nichts-neues "Nur eine Konfigurat
 # Token aus BLOOMMD_TOKEN; der Server urteilt mit Log und Rechten des Tokens (Route gate-finish, Migration 020) und zeigt den Vermerk
 # unter „Agenten verwalten“. Prüfregeln: evaluateGateFinish (packages/core/src/agent-gate-finish.ts), dieselben für Vault und Server.
 
+# Freigabestatus (#636, MCP: bloommd_release_list|request|grant|decline): nur freigegebenes Wissen gilt als verlässlich, gate start liefert nichts
+# anderes (freigabe: freigegeben, oder eine Map ohne freigabe mit status bestätigt und gültigem verified). gate finish stellt die neuen oder
+# geänderten Wissens-Maps des Agenten auf zur-freigabe (Antwortfeld zur_freigabe). Was in einem Bereich wartet (je Map autor, darfFreigeben, sonst grund):
+bloommd-wiki agent freigabe liste $V --area Learnings/dev-team
+# Freigabe beantragen (zur-freigabe), freigeben, ablehnen. Freigeben und Ablehnen nur durch einen Prüfer: der Agent steht unter reviewers im Kopf der
+# index.md des Bereichs (die nächste Liste nach oben gilt auch für Unterbereiche) und hat dort write; nie der Autor der Map (autor); ohne Liste kein Agent.
+bloommd-wiki agent freigabe beantragen $V "Learnings/dev-team/Idee.md"
+bloommd-wiki agent freigabe freigeben $V "Learnings/dev-team/Idee.md"
+# {"ok":true,"path":"Learnings/dev-team/Idee.md","freigabe":"freigegeben","mode":"written","freigegeben_von":"reviewer","freigegeben_am":"2026-12-08",…}
+# Abgelehnt (Exitcode 1, Map unverändert): {"ok":false,"code":"selbstfreigabe"|"kein_pruefer"|"nur_menschen"|"kein_recht","message":"…"}
+bloommd-wiki agent freigabe ablehnen $V "Learnings/dev-team/Idee.md"
+# Eine Textänderung (Hash wie #532) setzt freigegeben auf zur-freigabe zurück und entfernt freigegeben_von/-am; eine Änderung nur im Frontmatter nicht.
+# App: /freigabe (Konto, „Wissen freigeben“), API GET/POST /api/knowledge-release; Regeln: packages/core/src/knowledge-release.ts.
+
 # Nur Bestätigtes suchen (freie Suche): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
 # Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem; der Suchtext darf dann fehlen.
 bloommd-wiki agent search "lockfile" --status bestätigt --vault $V --name coder

@@ -47,6 +47,9 @@ async function remove(request: APIRequestContext, files: string[]) {
 }
 
 test.describe("Freigabe in der App (#636)", () => {
+  // The first visit compiles the page under `next dev`: a cold start needs more than the default 30 s.
+  test.setTimeout(120_000);
+
   test("@t636 K8 ein Mensch gibt über die Liste frei; danach verschwindet die Map aus der Liste", async ({ page }) => {
     const request = page.request;
     await login(request);
@@ -55,7 +58,7 @@ test.describe("Freigabe in der App (#636)", () => {
     try {
       await page.goto("/freigabe");
       const item = page.getByTestId("release-item").filter({ hasText: title });
-      await expect(item).toHaveCount(1);
+      await expect(item).toHaveCount(1, { timeout: 90_000 });
       await expect(item.getByTestId("release-approve")).toBeEnabled();
       await item.getByTestId("release-approve").click();
       await expect(page.getByTestId("release-notice")).toBeVisible();
@@ -78,7 +81,7 @@ test.describe("Freigabe in der App (#636)", () => {
     try {
       await page.goto("/freigabe");
       const item = page.getByTestId("release-item").filter({ hasText: title });
-      await expect(item).toHaveCount(1);
+      await expect(item).toHaveCount(1, { timeout: 90_000 });
       await item.getByTestId("release-reject").click();
       await expect(page.getByTestId("release-notice")).toBeVisible();
       await expect(page.getByTestId("release-item").filter({ hasText: title })).toHaveCount(0);
@@ -96,7 +99,7 @@ test.describe("Freigabe in der App (#636)", () => {
     try {
       await page.goto("/freigabe");
       const item = page.getByTestId("release-item").filter({ hasText: title });
-      await expect(item).toHaveCount(1);
+      await expect(item).toHaveCount(1, { timeout: 90_000 });
       await expect(item.getByTestId("release-approve")).toBeDisabled();
       await expect(item.getByTestId("release-reason")).toBeVisible();
       const refused = await request.post("/api/knowledge-release", { headers: HEADERS, data: { filename: file, action: "freigeben" } });

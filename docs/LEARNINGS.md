@@ -118,7 +118,7 @@ Kein Learning wird von allein `bestätigt`: Der Chief of Staff (CoS) entscheidet
 Bestätigtes. Er ist ein Produktbefehl: `bloommd-wiki agent gate start <ziel> --task <id> --area <bereich>` (MCP:
 `bloommd_gate_start`) prüft das Recht des Agenten im Bereich, liefert das bestätigte, nicht abgelaufene Wissen des
 Bereichs samt Unterbereichen (Pfad, Titel, Version, `review_by`) und schreibt einen Startvermerk ins Protokoll
-(Voraussetzung für `gate finish`). Nach der Arbeit ruft der Agent `bloommd-wiki agent gate finish <ziel> --task <id>`
+(Voraussetzung für `gate finish`; seit #636 nur freigegebenes Wissen, siehe „Freigabestatus“). Nach der Arbeit ruft der Agent `bloommd-wiki agent gate finish <ziel> --task <id>`
 (MCP: `bloommd_gate_finish`) auf: Es verlangt ein neues oder geändertes Learning (Wissens-Map mit `owner`, `review_by`
 und `source`) oder ein begründetes `--nichts-neues "<Grund>"`, prüft das Recht und endet grün (Exitcode 0) oder rot
 (Exitcode 1, Befunde als JSON); der Abschlussvermerk steht im Protokoll neben dem Startvermerk.
@@ -156,6 +156,39 @@ zehn Minuten Aufmerksamkeit je Woche kosten. Ohne Befund ist die Ausgabe genau `
 
 Statuswechsel sind Änderungen wie jede andere: `bloommd_update_map` bzw. Bearbeitung der Datei, mit Protokoll
 und Undo.
+
+### Freigabestatus (#636)
+
+Nur freigegebenes Wissen gilt als verlässlich. Jede Wissens-Map trägt im Frontmatter `freigabe`:
+
+| `freigabe` | Bedeutung |
+|---|---|
+| `entwurf` | noch nicht zur Prüfung gestellt |
+| `zur-freigabe` | wartet auf einen Prüfer |
+| `freigegeben` | von einem Prüfer freigegeben (`freigegeben_von`, `freigegeben_am`) |
+| `abgelehnt` | von einem Prüfer abgelehnt |
+
+- **Bestand ohne `freigabe`:** Eine Map mit `status: bestätigt` und gültigem `verified` (der Inhalts-Hash aus #532 passt zum
+  Text) gilt als `freigegeben`, jede andere als `entwurf`. Es gibt keine Massenmigration. Eine Bestätigung ohne `content_hash`
+  kann nicht zeigen, dass der Text der geprüfte ist, und zählt deshalb nicht. Die Funktion `effectiveKnowledgeRelease`
+  (`packages/core/src/knowledge-release.ts`) ist die einzige Stelle, die das entscheidet.
+- **Prüfer:** Freigeben und Ablehnen darf nur, wer unter `reviewers` im Kopf der `index.md` des Bereichs steht (Parser
+  `parseWikiReviewers` aus #531). Für einen Unterbereich gilt die nächste Liste nach oben; die oberste Ebene zählt mit. Gibt es
+  keine Liste, geben nur Menschen frei (Sitzung in der App), nie Agenten. Der Agent braucht außerdem das Recht `write` im Bereich.
+- **Nie der Autor:** Wer die Map erzeugt oder ihren Text zuletzt geändert hat (Frontmatter `autor`, vom Dienst bei jeder
+  inhaltlichen Änderung gesetzt), gibt sie nicht frei, auch wenn er auf der Liste steht. Der Befehl wird mit einem
+  maschinenlesbaren `code` abgelehnt, die Map bleibt unverändert: `selbstfreigabe`, `kein_pruefer`, `nur_menschen`, `kein_recht`.
+- **Textänderung hebt die Freigabe auf:** Ändert sich der Text einer freigegebenen Map (Hash wie in #532, ohne Frontmatter), steht
+  sie wieder auf `zur-freigabe`, `freigegeben_von` und `freigegeben_am` entfallen. Eine Änderung nur im Frontmatter ändert
+  nichts. Die Freigabe ist zusätzlich mit `freigegeben_hash` an den Text gebunden: Wird die Datei von Hand bearbeitet, gilt die
+  Map sofort als `zur-freigabe`.
+- **Gate:** `gate start` liefert nur Maps, die effektiv `freigegeben` und nicht abgelaufen sind. `gate finish` stellt die neuen
+  oder geänderten Wissens-Maps des Agenten auf `zur-freigabe` (Antwortfeld `zur_freigabe`); ein Vorschlag bleibt beim Menschen,
+  der ihn prüft.
+- **Bedienen:** `bloommd-wiki agent freigabe liste|beantragen|freigeben|ablehnen <ziel> …` und die MCP-Werkzeuge
+  `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` (Vault und Cloud). In der
+  App zeigt `/freigabe` (Konto, „Wissen freigeben“) die Maps, die auf Freigabe warten, je Bereich; ein berechtigter Mensch gibt dort
+  frei oder lehnt ab.
 
 ## Felder setzen, finden und prüfen (Wissens-MCP)
 

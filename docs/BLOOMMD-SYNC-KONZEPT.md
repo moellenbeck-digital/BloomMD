@@ -128,7 +128,8 @@ Neu für den Vault-Sync:
 ### 4.2 Vorschläge oder direkte Änderungen
 
 **Empfehlung: Standard bleibt Vorschlag. Direktschreiben ist ein ausdrücklich vergebenes Recht je Bereich
-(z. B. Lern- und Wiki-Ordner), nie für Anhänge und Einstellungen.** Vorschläge bleiben, wie heute, an eine
+(z. B. Lern- und Wiki-Ordner), nie für Anhänge und Einstellungen.** „Standard“ heißt hier: das ausdrücklich gesetzte
+Grundrecht `propose`; ohne Eintrag gilt `kein` (E4 = V2, #705; Abschnitt 4.1). Vorschläge bleiben, wie heute, an eine
 Basisrevision gebunden und werden „veraltet“, wenn sich die Datei danach ändert. Ein Vorschlag erscheint auf
 anderen Geräten erst nach Freigabe als normale Änderung; bis dahin liegt er serverseitig (Ablageort im Vault
 statt Server: **offen**, Entscheidung 6).
@@ -230,8 +231,9 @@ Jede Frage muss ein Mensch beantworten. Die Empfehlung steht jeweils zuerst.
    später. Alternative: ganze Datendatei (verworfen, siehe Abschnitt 2).
 6. **Wo liegen offene Agent-Vorschläge?** Empfehlung: serverseitig wie heute, Anzeige in allen Clients.
    Alternative: als Dateien im Vault-Bereich `.bloommd` (sichtbarer, aber Teil des Abgleichs).
-7. **Standardrecht für Agenten und Direktschreiben.** Empfehlung: `propose` überall, `write` nur je Bereich,
-   nie für Anhänge und Einstellungen (Abschnitt 4.2). Alternative: `write` für Lern- und Wiki-Ordner als
+7. **Standardrecht für Agenten und Direktschreiben.** Empfehlung: `propose` überall als **ausdrücklich gesetztes**
+   Grundrecht (`agent setup --access propose`, Cloud `default_access`), `write` nur je Bereich, nie für Anhänge und
+   Einstellungen (Abschnitt 4.2). Ohne gesetztes Grundrecht gilt `kein` (E4 = V2, #705; Abschnitt 4.1). Alternative: `write` für Lern- und Wiki-Ordner als
    Voreinstellung.
 8. **Ende-zu-Ende-Verschlüsselung.** Empfehlung: Version 1 ohne, Protokoll vorbereitet, E2EE opt-in später.
    Alternativen: E2EE von Anfang an (Agenten nur lokal); nie.

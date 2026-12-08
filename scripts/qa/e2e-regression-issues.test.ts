@@ -787,3 +787,21 @@ describe("leak guard", () => {
     expect(r.out + r.err).not.toMatch(HOST_PATTERN);
   });
 });
+
+describe("embedding service URL (@t692)", () => {
+  const EMBEDDING_URL = "http://embedding.e2e-target.example.test:7997";
+  const raw =
+    `Error: Dienst nicht erreichbar: ${EMBEDDING_URL} (Voraussetzung: Embedding-Dienst ausgerollt). ` +
+    "Probe: Embedding-Dienst nicht erreichbar (embedding.e2e-target.example.test:7997)";
+
+  test("PLAYWRIGHT_EMBEDDING_URL counts as a secret: the host is redacted and the leak guard knows it", () => {
+    const env = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, PLAYWRIGHT_EMBEDDING_URL: EMBEDDING_URL });
+    expect(env.map(([name]) => name)).toContain("PLAYWRIGHT_EMBEDDING_URL");
+    const cleaned = cleanError(raw, env);
+    expect(cleaned).not.toMatch(/embedding\.e2e-target/i);
+    expect(cleaned).toContain("<PLAYWRIGHT_EMBEDDING_URL>");
+    expect(leaks(cleaned, env)).toEqual([]);
+    expect(leaks(raw, env)).toContain("PLAYWRIGHT_EMBEDDING_URL");
+    expect(() => assertNoLeak("e2e-t692", "Titel", raw, env)).toThrow(/PLAYWRIGHT_EMBEDDING_URL/);
+  });
+});

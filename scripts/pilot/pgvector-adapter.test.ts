@@ -7,7 +7,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { EmbeddingProvider } from "../../packages/core/src/embedding";
 import { testDatabaseUrl } from "../../tests/integration/db-test-url";
-import { ModellFehler, bauePgvectorAdapter, embeddingAusUmgebung, kosinus, lesestand, pruefeModell, rechteInD, sollRechte, type PgvectorAdapter } from "./pgvector-adapter";
+import { existsSync, readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { ModellFehler, PilotDatenbankFehler, bauePgvectorAdapter, embeddingAusUmgebung, kosinus, lesestand, pruefeDienstModell, pruefeModell, pruefePilotDatenbank, rechteInD, sollRechte, type PgvectorAdapter } from "./pgvector-adapter";
 import { QUELLEN, quellenPfad, type BereichId } from "./referenzsatz";
 import { OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, type MatrixAkteur } from "./semantisch";
 
@@ -37,9 +39,69 @@ describe("pgvector-Adapter ohne Datenbank", () => {
 
   test("Umgebung: ohne Wegwerf-Datenbank oder ohne Dienst kein Adapter, mit beidem das Standardmodell bge-m3-int8:1024", () => {
     expect(embeddingAusUmgebung({ BLOOMMD_EMBEDDING_URL: "http://127.0.0.1:7997" })).toEqual({ grund: expect.stringContaining("BLOOMMD_PILOT_DATABASE_URL") });
-    expect(embeddingAusUmgebung({ BLOOMMD_PILOT_DATABASE_URL: "postgres://x@127.0.0.1/p" })).toEqual({ grund: expect.stringContaining("Embedding-Dienst") });
-    const ok = embeddingAusUmgebung({ BLOOMMD_PILOT_DATABASE_URL: "postgres://x@127.0.0.1/p", BLOOMMD_EMBEDDING_URL: "http://127.0.0.1:7997" });
+    expect(embeddingAusUmgebung({ BLOOMMD_PILOT_DATABASE_URL: "postgres://x@127.0.0.1/pilot" })).toEqual({ grund: expect.stringContaining("Embedding-Dienst") });
+    const ok = embeddingAusUmgebung({ BLOOMMD_PILOT_DATABASE_URL: "postgres://x@127.0.0.1/pilot", BLOOMMD_EMBEDDING_URL: "http://127.0.0.1:7997" });
     expect("provider" in ok && [ok.provider.modelId, ok.provider.dimension]).toEqual(["bge-m3-int8:1024", 1024]);
+  });
+
+  test("Wegwerf-Datenbank: nur Loopback-Host und ein Name mit pilot oder test; sonst Aufruffehler vor jeder Verbindung", () => {
+    for (const ok of ["postgres://p:x@127.0.0.1:55432/pilot", "postgresql://p@localhost/bloommd_test", "postgres://p@[::1]:5432/pilot-689", "postgres://p@LOCALHOST/Test"]) {
+      expect([ok, pruefePilotDatenbank(ok)]).toEqual([ok, null]);
+    }
+    const falsch: Array<[string, string]> = [
+      ["postgres://p:x@db.example.org:5432/pilot", "127.0.0.1, localhost oder ::1"],
+      ["postgres://p:x@10.0.0.5/bloommd_test", "127.0.0.1, localhost oder ::1"],
+      ["postgres://p:x@127.0.0.1:5432/bloommd", "„pilot“ oder „test“"],
+      ["postgres://p:x@127.0.0.1:5432/contest", "„pilot“ oder „test“"],
+      ["postgres://p:x@127.0.0.1:5432/", "„pilot“ oder „test“"],
+      ["postgres://p:x@127.0.0.1/pilot?host=db.example.org", "?host="],
+      ["postgres://p:x@127.0.0.1,db.example.org/pilot", "127.0.0.1, localhost oder ::1"],
+      ["mysql://p@127.0.0.1/pilot", "postgres://"],
+      ["kein url", "keine gültige URL"],
+    ];
+    for (const [url, grund] of falsch) expect([url, pruefePilotDatenbank(url)]).toEqual([url, expect.stringContaining(grund)]);
+    // Im Messlauf ist es ein Aufruffehler (Exit 64): embeddingAusUmgebung gibt einen Grund statt eines Adapters.
+    expect(embeddingAusUmgebung({ BLOOMMD_PILOT_DATABASE_URL: "postgres://p@127.0.0.1/bloommd", BLOOMMD_EMBEDDING_URL: "http://127.0.0.1:7997" })).toEqual({ grund: expect.stringContaining("„pilot“ oder „test“") });
+  });
+
+  test("bauePgvectorAdapter bricht bei falscher Datenbank ab, bevor es den Dienst oder die Datenbank anfasst", async () => {
+    let gefragt = 0;
+    const zaehler = (async () => {
+      gefragt += 1;
+      return Response.json({ data: [{ id: "BAAI/bge-m3" }] });
+    }) as unknown as typeof fetch;
+    const vorher = process.env.DATABASE_URL;
+    await expect(bauePgvectorAdapter({ datenbankUrl: "postgres://p:x@db.example.org:5432/bloommd", embedding: hashProvider("bge-m3-int8:1024"), dienstUrl: "http://127.0.0.1:7997", fetch: zaehler })).rejects.toThrow(PilotDatenbankFehler);
+    expect(gefragt).toBe(0);
+    expect(process.env.DATABASE_URL).toBe(vorher);
+  });
+
+  test("Dienstmodell: /v1/models muss zu bge-m3-int8:1024 BAAI/bge-m3 melden, sonst ModellFehler", () => {
+    expect(() => pruefeDienstModell("bge-m3-int8:1024", ["BAAI/bge-m3"])).not.toThrow();
+    expect(() => pruefeDienstModell("bge-m3-int8:1024", ["BAAI/bge-m3", "x"])).not.toThrow();
+    expect(() => pruefeDienstModell("bge-m3-int8:1024", ["Qwen/Qwen3-Embedding-0.6B"])).toThrow(ModellFehler);
+    expect(() => pruefeDienstModell("bge-m3-int8:1024", [])).toThrow(ModellFehler);
+    // Unbekannte Modell-ID: nichts zu prüfen ist kein Bestehen.
+    expect(() => pruefeDienstModell("qwen3-embedding-0.6b:1024", ["Qwen/Qwen3-Embedding-0.6B"])).toThrow(ModellFehler);
+  });
+
+  test("gefälschter Dienst (anderes Modell unter /v1/models): Abbruch mit ModellFehler vor dem Index, die Datenbank bleibt unberührt", async () => {
+    const urls: string[] = [];
+    const falsch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      return Response.json({ object: "list", data: [{ id: "Qwen/Qwen3-Embedding-0.6B", object: "model" }] });
+    }) as unknown as typeof fetch;
+    const vorher = process.env.DATABASE_URL;
+    let eingebettet = 0;
+    const provider = hashProvider("bge-m3-int8:1024");
+    const zaehlend = { ...provider, embed: async (texts: readonly string[]) => ((eingebettet += texts.length), provider.embed(texts)) };
+    // Port 9 (discard): käme der Adapter bis zur Datenbank, scheiterte er mit einem anderen Fehler.
+    const fehler = await bauePgvectorAdapter({ datenbankUrl: "postgres://p:x@127.0.0.1:9/pilot", embedding: zaehlend, dienstUrl: "http://127.0.0.1:7997/", fetch: falsch }).catch((error: unknown) => error);
+    expect(fehler).toBeInstanceOf(ModellFehler);
+    expect(String((fehler as Error).message)).toContain("nicht BAAI/bge-m3");
+    expect(urls).toEqual(["http://127.0.0.1:7997/v1/models"]);
+    expect(eingebettet).toBe(0);
+    expect(process.env.DATABASE_URL).toBe(vorher);
   });
 
   test("Kosinus", () => {
@@ -128,4 +190,36 @@ describe.skipIf(!url)("pgvector-Adapter über den echten Pfad (Postgres mit pgve
       provider.embed = echt;
     }
   });
+});
+
+describe.skipIf(!url)("pgvector-Adapter: Dienstprüfung und Aufräumen (Postgres mit pgvector) @t689", () => {
+  const tempDirs = () => readdirSync(tmpdir()).filter((name) => name.startsWith("bloommd-pilot-pgvector-")).sort();
+  const dienst = (ids: string[]) => (async () => Response.json({ data: ids.map((id) => ({ id })) })) as unknown as typeof fetch;
+
+  test("passender Dienst (BAAI/bge-m3): Adapter steht, Bericht nennt das geprüfte Modell; ein Modellwechsel bis zum Schließen ist ein ModellFehler", async () => {
+    let ids = ["BAAI/bge-m3"];
+    const fetcher = (async () => Response.json({ data: ids.map((id) => ({ id })) })) as unknown as typeof fetch;
+    const adapter = await bauePgvectorAdapter({ datenbankUrl: url!, embedding: hashProvider("bge-m3-int8:1024"), dienstUrl: "http://127.0.0.1:7997", fetch: fetcher });
+    expect(adapter.bericht!().join("\n")).toContain("/v1/models BAAI/bge-m3 (geprüft: BAAI/bge-m3)");
+    ids = ["Qwen/Qwen3-Embedding-0.6B"];
+    await expect(adapter.schliesse()).rejects.toThrow(ModellFehler);
+  }, 120_000);
+
+  test("scheitert der Aufbau mitten im Index, räumt er Temp-Verzeichnis und Sync-Server auf und wirft den Fehler weiter", async () => {
+    const vorher = tempDirs();
+    const provider = hashProvider();
+    let aufrufe = 0;
+    const brichtAb: EmbeddingProvider = { ...provider, embed: async (texts) => {
+      aufrufe += 1;
+      if (aufrufe > 1) throw new Error("Dienst weg");
+      return provider.embed(texts);
+    } };
+    await expect(bauePgvectorAdapter({ datenbankUrl: url!, embedding: brichtAb, fetch: dienst([]) })).rejects.toThrow("Dienst weg");
+    expect(aufrufe).toBe(2);
+    expect(tempDirs()).toEqual(vorher);
+    // Der Sync-Server lauschte auf BLOOMMD_SYNC_INTERNAL_URL; nach dem Abbruch antwortet dort niemand mehr.
+    const syncUrl = process.env.BLOOMMD_SYNC_INTERNAL_URL!;
+    await expect(fetch(`${syncUrl}/health`)).rejects.toThrow();
+    expect(existsSync(tmpdir())).toBe(true);
+  }, 120_000);
 });

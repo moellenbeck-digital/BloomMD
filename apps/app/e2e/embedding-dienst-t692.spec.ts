@@ -9,7 +9,8 @@
  *     danach leeren Ordner).
  *
  * Keine Klickoberfläche, kein Server der App (Muster `pilot-messlauf-t665.spec.ts`): der Test ruft die Probe gegen die URL aus
- * `PLAYWRIGHT_EMBEDDING_URL` auf (Standard: `http://embedding.bloommd-test.svc.cluster.local:7997`, der Dienst im Testsystem).
+ * `PLAYWRIGHT_EMBEDDING_URL` auf (Pflicht, z. B. `http://<embedding-host>:7997`; `<embedding-host>` ist ein Platzhalter, den echten
+ * Wert nennen die Umgebung bzw. das GitOps-Repo). Fehlt die Variable, ist K1 rot mit klarer Meldung (kein `test.skip`).
  * Voraussetzung ist ein ausgerollter, erreichbarer Dienst; sonst scheitert der Test (kein `test.skip`). Lokal startet der Dienst
  * aus `deploy/local/embedding/` (siehe dessen README).
  */
@@ -22,11 +23,32 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
-const STANDARD_URL = "http://embedding.bloommd-test.svc.cluster.local:7997";
-
-/** URL des Dienstes: `PLAYWRIGHT_EMBEDDING_URL`, leer oder fehlend heißt Standard (Testsystem). */
+/**
+ * URL des Dienstes aus `PLAYWRIGHT_EMBEDDING_URL` (Pflicht). Fehlt sie, ist sie leer oder keine http(s)-URL, wirft die Funktion mit
+ * Meldung (analog zu `PLAYWRIGHT_BASE_URL` in `playwright.testsystem.config.ts`). Aufgerufen im Fall K1, nicht beim Laden der Datei,
+ * damit `--list` und der Kontrollfall K2 auch ohne die Variable laufen.
+ */
 function dienstUrl(env: Readonly<Record<string, string | undefined>> = process.env): string {
-  return env.PLAYWRIGHT_EMBEDDING_URL?.trim() || STANDARD_URL;
+  const url = env.PLAYWRIGHT_EMBEDDING_URL?.trim();
+  if (!url) {
+    throw new Error(
+      "PLAYWRIGHT_EMBEDDING_URL is not set. embedding-dienst-t692.spec.ts needs the URL of a running embedding service. " +
+        "Example: PLAYWRIGHT_EMBEDDING_URL=http://<embedding-host>:7997 bunx playwright test -c playwright.testsystem.config.ts --grep @t692 " +
+        "(see apps/app/e2e/README.md)",
+    );
+  }
+  // Without a scheme (`host:7997`) `new URL` reads the host as the scheme; so only http: and https: count. The value is
+  // never printed: it names the internal host.
+  let protocol = "";
+  try {
+    protocol = new URL(url).protocol;
+  } catch {
+    // Not a URL at all: same message as a wrong scheme below.
+  }
+  if (protocol !== "http:" && protocol !== "https:") {
+    throw new Error("PLAYWRIGHT_EMBEDDING_URL is not a valid http(s) URL. Expected e.g. http://<embedding-host>:7997 (see apps/app/e2e/README.md)");
+  }
+  return url;
 }
 
 interface Probe {
@@ -84,6 +106,24 @@ test.describe("Embedding-Dienst", () => {
 
     // K3: nichts übrig.
     expect(run.uebrig).toEqual([]);
+  });
+
+  test("@t692 K1 Vorbedingung: ohne oder mit leerer bzw. ungültiger PLAYWRIGHT_EMBEDDING_URL bricht der Fall mit verständlicher Meldung ab", () => {
+    for (const env of [{}, { PLAYWRIGHT_EMBEDDING_URL: "" }, { PLAYWRIGHT_EMBEDDING_URL: "   " }]) {
+      expect(() => dienstUrl(env)).toThrow(/PLAYWRIGHT_EMBEDDING_URL is not set\..*http:\/\/<embedding-host>:7997.*see apps\/app\/e2e\/README\.md/);
+    }
+    for (const value of ["kein-url", "embedding.example.test:7997", "ftp://embedding.example.test:7997"]) {
+      let message = "";
+      try {
+        dienstUrl({ PLAYWRIGHT_EMBEDDING_URL: value });
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toMatch(/PLAYWRIGHT_EMBEDDING_URL is not a valid http\(s\) URL\..*http:\/\/<embedding-host>:7997/);
+      // The message never repeats the value (it would name the host).
+      expect(message).not.toContain(value);
+    }
+    expect(dienstUrl({ PLAYWRIGHT_EMBEDDING_URL: " http://127.0.0.1:7997 " })).toBe("http://127.0.0.1:7997");
   });
 
   test("@t692 K2 Kontrolle: ohne lauschenden Port meldet die Probe „nicht erreichbar“ mit Host und Port, Exit 1, nichts übrig", async () => {

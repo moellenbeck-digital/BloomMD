@@ -1,8 +1,10 @@
 # Semantische Suche: Entwurf (Ticket #648, W12-1)
 
 **Status: Entwurf. Keine Funktionszusage, kein Produktivcode, keine Migration, kein Termin außer den genannten
-Planungsgrenzen.** Alle Empfehlungen, Schwellen und Aufwände sind Vorschläge und warten auf die Entscheidung des
-Owners (Abschnitt 7). Dieses Dokument legt keine Tickets an und ändert kein Ticket.
+Planungsgrenzen.** Entscheidungsstand: Der Owner hat am 07.12.2026 E1–E11 freigegeben, E4 als V2, mit Auflagen zu
+E6 und E9 ([Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)).
+Abschnitt 7 nennt Optionen und Empfehlungen; E4 und die Auflage E9 stehen dort. Aufwände und Zeitplan (Abschnitt 6)
+bleiben Schätzungen. Dieses Dokument legt keine Tickets an und ändert kein Ticket.
 
 Stand der Code-Aussagen: **Commit `759731d`** (`main`, 05.12.2026), nachgeführt am 06.12.2026 auf `bd6ada5` für die
 Lesegrenze, den Zitatpfad, Z2 und den Messlauf (Abschnitt 0.1, Zeilen „Rechte für Lesen und Suche“ und „Referenzsatz
@@ -325,7 +327,8 @@ Stufe kommen drei Festlegungen dazu:
 
 Die reine Funktion `chunkMap` in `packages/core/src/chunking.ts` (Export aus `@bloommd/core`, Unterpfad
 `@bloommd/core/chunking`) setzt 2.2, 2.3 und 3.4 um. Sie kennt weder Datenbank noch Modell noch Netz; sie ist vom
-Embedding-Modell und vom Index unabhängig, solange E1/E2 offen sind. Es gibt noch **keinen Aufrufer** (Indexer W12-5,
+Embedding-Modell und vom Index unabhängig. Das gilt auch nach der Entscheidung zu E1 und E2 (07.12.2026, Abschnitt 7):
+Ein Wechsel von Modell oder Index ändert den Chunker nicht. Es gibt noch **keinen Aufrufer** (Indexer W12-5,
 Zitatpfad W12-7).
 
 **Eingabe und Ausgabe.** Eingabe: `{ path, version, markdown }` oder `{ path, version, nodes, preamble? }` mit bereits
@@ -723,7 +726,8 @@ gekürzt oder aufgefüllt. **Prüfbefehl:** zwei feste Sätze (DE, EN); Ausgabe 
 Erfolg; 1 bei Dienstfehler (u. a. „nicht erreichbar“, Zeitlimit, falsche Dimension oder Anzahl); 2 bei fehlender oder ungültiger Konfiguration.
 
 **Dienst lokal:** Compose-Profil `embedding` in `deploy/local/docker-compose.yml` (nicht im Standardstart; Vorbereitung des Modellverzeichnisses
-in `deploy/local/README.md`): Infinity 0.0.80 (CPU) mit der int8-Datei `onnx/model_quantized.onnx` aus `Xenova/bge-m3`, `--pooling-method cls`.
+in `deploy/local/README.md`). Seit #740 startet es den Dienst aus `deploy/local/embedding/` (Stand W12-4 unten), nicht mehr Infinity.
+Die Messung im nächsten Absatz gilt für Infinity 0.0.80 (CPU) mit der int8-Datei `onnx/model_quantized.onnx` aus `Xenova/bge-m3`, `--pooling-method cls`.
 
 **Speicher (Kriterium „≤ 1,5 GiB“ bleibt offen).** Gemessen als Prozess (kein Docker im Arbeits-Pod): Infinity 0.0.80 mit
 `--engine optimum --onnx-disable-optimize --no-model-warmup --batch-size 8`, dasselbe Modell. VmHWM aus `/proc/<pid>/status`, abgetastet alle
@@ -785,7 +789,8 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
 - **Messung** (Container, `--memory=2g --cpus=2`, Befehle und Werte: `deploy/local/embedding/README.md`, „Messung“):
   Prozessspeicher (`anon`) im Leerlauf 860 MiB (arm64) bzw. 959 MiB (amd64). Nach Texten mit je 1024 Token höchstens
   1031 MiB (arm64, 16 Texte) bzw. 1131 MiB (amd64, 4 Texte). Kein OOM bei 2 GiB (arm64 nativ und amd64), auch nicht bei
-  1,5 und 1,25 GiB (arm64). `memory.peak` beim Laden liegt bei rund 1,1–1,8 GiB und schwankt; das ist vor allem der
+  1,5 und 1,25 GiB (arm64, Laden und Texte mit 1024 Token); für Texte an der Zeichengrenze (`EMBEDDING_MAX_CHARS`)
+  reicht 1,25 GiB nicht sicher (Deployment-Wunsch in #692). `memory.peak` beim Laden liegt bei rund 1,1–1,8 GiB und schwankt; das ist vor allem der
   Page-Cache der Modelldatei, den der Kernel bei Bedarf freigibt. Bedarf im Betrieb ≈ `anon` + wenige 10 MiB; an der
   Zeichengrenze (16 × 16 000 Zeichen) `anon` bis 1205 MiB (arm64), auf amd64 geschätzt rund 1,3 GiB. amd64
   lief unter Emulation (Zeiten nicht aussagekräftig); nativ auf 2 CPUs: 16 Kurztexte in 5,0–5,3 s, ein Text mit
@@ -801,8 +806,8 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
   Batch mit Padding und anderer Optimierung. Die Vektoren weichen ab (Kosinus um 0,98), obwohl die Modell-ID
   `bge-m3-int8:1024` gleich ist. Ein Index darf nur Vektoren aus einem der beiden Dienste enthalten (§1.4).
 - **Reihenfolge:** unabhängig von #711 mergebar (nur `deploy/local/embedding/` und dieser Abschnitt). Der Satz „kein
-  eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt (eigenes Ticket):** Das Compose-Profil
-  `embedding` aus #711 nutzt noch Infinity; es muss auf diesen Dienst zeigen oder entfallen, bevor ein Index gebaut wird.
+  eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt erledigt (#740):** Das Compose-Profil
+  `embedding` aus #711 nutzte Infinity; es zeigt jetzt auf diesen Dienst. Damit kommt `bge-m3-int8:1024` lokal nur noch aus einem Dienst.
   Ausrollen im Cluster: BloomMD-CoS (Deployment-Wunsch in #692).
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026

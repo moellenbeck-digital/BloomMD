@@ -1,7 +1,7 @@
 import type * as Y from "yjs";
 import type { ServerWebSocket } from "bun";
 import * as decoding from "lib0/decoding";
-import { planOfflineMerge, serializeToMarkdown, UNKNOWN_DEVICE } from "@bloommd/core";
+import { planOfflineMerge, serializeToMarkdown, UNKNOWN_DEVICE, OfflineIdentityConflictError, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE } from "@bloommd/core";
 import type { OfflineRoomState, SyncRoom, WebSocketData } from "./types";
 import type { SyncTelemetry } from "./observability";
 
@@ -147,6 +147,11 @@ export function handleReconcileMessage(
       correlationId,
     });
   } catch (error) {
+    if (error instanceof OfflineIdentityConflictError) {
+      (state.rejected ??= new WeakSet()).add(ws);
+      state.reconciled?.delete(ws);
+      ws.close(OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE, "document-conflict");
+    }
     telemetry?.increment("sync_messages_dropped_total");
     telemetry?.event({ operation: "offline.merge", outcome: "error", roomKey: room.key, correlationId, error });
   }

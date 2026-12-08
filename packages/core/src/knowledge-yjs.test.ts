@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyKnowledgeNodes, localIsoDay, KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "./knowledge";
+import { applyKnowledgeNodesForTransport as applyKnowledgeNodes, localIsoDay, KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "./knowledge";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
@@ -30,7 +30,7 @@ describe("applyKnowledgeNodesToYDoc", () => {
     expect(result.nodes.get(change.ids.d!)?.metadata).toEqual({ kind: "decision", decision: "accepted", relations: [{ target: change.ids.t!, label: "für" }], updatedAt: localIsoDay() });
     // The live document serializes to Markdown every BloomMD app reads.
     const markdown = serializeToMarkdown(result);
-    expect(parseFile("projekt.md", markdown).nodes.get(change.ids.t!)?.metadata?.due).toBe("2026-10-20");
+    expect([...parseFile("projekt.md", markdown).nodes.values()].find((node) => node.title === task.title)?.metadata?.due).toBe("2026-10-20");
   });
 
   test("validates everything before touching the live document", () => {

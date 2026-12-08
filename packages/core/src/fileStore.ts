@@ -1,3 +1,4 @@
+import { reconcileDocumentIds } from "./reconcile-document";
 import { constants } from "node:fs";
 import { access, copyFile, mkdir, readdir, readFile, stat, writeFile, unlink  } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -44,7 +45,8 @@ export class FileStore {
     }
     this.parsedFiles.delete(filename);
     try {
-      const document = parseFile(filePath, raw);
+      const parsed = parseFile(filePath, raw);
+      const document = cached && "document" in cached.result ? reconcileDocumentIds(parsed, cached.result.document) : parsed;
       this.parsedFiles.set(filename, { raw, result: { document } });
       return document;
     } catch (error) {
@@ -195,6 +197,12 @@ export class FileStore {
     const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
     await this.backupExistingFile(filePath);
     await writeFile(filePath, markdown, "utf-8");
+    const filename = relative(resolve(this.baseDir), filePath).split("\\").join("/");
+    // This exact write, unlike an external change, proves identity even for identical duplicates.
+    const saved = structuredClone(doc);
+    saved.rawMarkdown = markdown;
+    saved.frontmatter.updated = parseFile(filePath, markdown).frontmatter.updated;
+    this.parsedFiles.set(filename, { raw: markdown, result: { document: saved } });
   }
 
   async delete(filename: string): Promise<void> {

@@ -2271,7 +2271,10 @@ function CanvasInner(props: CanvasProps) {
           collapsed: collapsed.has(heading.id),
           externalLinkCount: externalLinks(heading.content).length,
           wikiLinkCount: wikiLinks(heading.content).length,
-          unresolvedLinks: backlinkModel.unresolved.filter((link) => link.source === heading.id),
+          unresolvedLinks: [
+            ...backlinkModel.unresolved.filter((link) => link.source === heading.id),
+            ...(heading.metadata?.relations ?? []).filter((relation) => !headingsById.has(relation.target)).map((relation) => ({ source: heading.id, link: relation.label ?? "Connection", reason: "broken" as const })),
+          ],
           // Study mode always shows content once revealed; that is what one studies.
           showContent: props.showNodeContent || study,
           studyHidden: study && sessionSet.has(heading.id) && !revealed.has(heading.id),

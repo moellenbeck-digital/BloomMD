@@ -63,8 +63,7 @@ eine temporäre Datei und `rename`; ein Fehler beim Schreiben bricht das Speiche
 Datei noch genau dem Inhalt entspricht, zu dem sie gehört (Fingerabdruck ohne Knoten-IDs). Wurde die Datei in der
 Zwischenzeit von außen geändert, beginnt eine neue Historie und ein veralteter Offline-Stand wird wie bisher mit 4014
 abgelehnt. Ist die Historie beschädigt oder zeigt sie ein anderes Dokument, öffnet der Raum aus dem Markdown wie ohne
-Historie (Telemetrie-Event `lineage.load`, ohne Inhalte). Beim Löschen eines Dokuments über den Sync-Server wird die
-Datei mitgelöscht, beim Umbenennen mitbewegt. `shutdown` wartet auf laufende Schreibvorgänge höchstens bis zum Ende der
+Historie (Telemetrie-Event `lineage.load`, ohne Inhalte). `shutdown` wartet auf laufende Schreibvorgänge höchstens bis zum Ende der
 Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`), sonst Telemetrie-Event `shutdown.lineage`.
 
 **Cloud-/DB-Modus: nicht umgesetzt.** Mit Datenbank schreibt und liest der Server keine Historien-Datei: Sie wäre eine
@@ -73,9 +72,13 @@ ohne dauerhaftes Volume ohnehin wirkungslos. Dort gilt nach einem Neustart weite
 braucht eine Tabelle und eine Migration; der Entwurf steht als Kommentar in #493 und braucht eine Entscheidung.
 
 Grenzen (Datei-Modus): Bei einem Absturz zählt die Historie des letzten Speicherns, dessen Datei schon geschrieben war.
-Wird eine Datei außerhalb des Sync-Servers umbenannt oder gelöscht (Finder, Obsidian), bleibt ihre Historien-Datei
-liegen; sie wird nicht mehr genutzt, weil kein Raum mehr zu ihrem Schlüssel passt. Jede Speicherung schreibt den ganzen
-Yjs-Zustand des Raums neu (keine Obergrenze).
+Wird eine Notiz gelöscht oder umbenannt, bleibt ihre Historien-Datei liegen, mit dem ganzen Inhalt und den Gerätenamen
+(lokal im Datenverzeichnis). Das gilt für Löschen und Umbenennen in BloomMD (die App ändert die Datei im Datei-Modus
+direkt, nicht über den Sync-Server) und außerhalb (Finder, Obsidian). Das Aufräumen ist ein Folgethema. Der Code in
+`rooms.ts` (`settleLineageFile`) räumt nur auf, wenn das Löschen oder Umbenennen über den Sync-Server läuft; das kommt
+im Datei-Modus heute nicht vor. Eine liegengebliebene Historie schadet nicht: Entsteht später eine Datei mit demselben
+Namen (also demselben Schlüssel), nimmt der Server die alte Historie nur, wenn der Fingerabdruck zum neuen Inhalt passt;
+sonst beginnt eine neue Historie. Jede Speicherung schreibt den ganzen Yjs-Zustand des Raums neu (keine Obergrenze).
 
 ## Snapshots und Wiederherstellung
 

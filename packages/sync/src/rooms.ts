@@ -238,7 +238,11 @@ export function createRoomManager(
     }
   }
 
-  /** Waits for a running history write of a room, then removes or moves its file (folder mode). */
+  /**
+   * Waits for a running history write of a room, then removes or moves its file (folder mode).
+   * Only takes effect when a delete or rename runs through the sync server. In folder mode the app
+   * deletes and renames files directly, so the history file stays behind there (follow-up).
+   */
   async function settleLineageFile(key: string, newKey: string | null): Promise<void> {
     lineages.delete(key);
     if (!lineageStore) return;

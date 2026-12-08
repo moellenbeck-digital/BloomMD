@@ -1,8 +1,9 @@
 # Suche und Agentic-RAG-Pilot: Scope und Vorschlag (Ticket #260)
 
 **Status: Scope-Dokument und Vorschlag. Keine Funktionszusage, kein Termin, kein Produktivcode.**
-Die Fehlerschwellen in Abschnitt 6 und die Referenzfragen in Abschnitt 4 sind Vorschläge und warten auf die
-Entscheidung des Owners. Die Fälle in Abschnitt 5 sind zur Übernahme in
+Die Fehlerschwellen T1–T8 in Abschnitt 6 und der Referenzsatz in Abschnitt 4 sind **beschlossen 08.12.2026**
+(Chief of Staff im Auftrag Max, siehe [#260](https://github.com/moellenbeck-digital/BloomMD/issues/260)).
+Die Fälle in Abschnitt 5 sind zur Übernahme in
 [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347) vorgesehen; dieses Dokument legt keine Tests an.
 Planung: W2/Backlog, [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) hat weiter Vorrang.
 
@@ -26,7 +27,7 @@ wird nicht gefunden, nicht gewichtet, nicht gezählt, nicht zitiert und nicht an
 3. [Zitate](#3-zitate)
 4. [Referenzfragen](#4-referenzfragen)
 5. [Fälle aus den Anforderungen](#5-fälle-aus-den-anforderungen)
-6. [Fehlerschwellen (Vorschlag)](#6-fehlerschwellen-vorschlag)
+6. [Fehlerschwellen](#6-fehlerschwellen)
 7. [Testaufbau](#7-testaufbau)
 8. [Offene Punkte und vorgeschlagene Folgetickets](#8-offene-punkte-und-vorgeschlagene-folgetickets)
 9. [English summary](#9-english-summary)
@@ -279,8 +280,9 @@ Ein Zitat auf eine Karte aus Z2 (veraltet) trägt die Kennzeichnung aus 2.3 (Fel
 ## 4. Referenzfragen
 
 Platzhalter-Quellen und Akteure aus Abschnitt 7. **Alle Zahlen, Namen und Texte der Quellen sind erfunden.**
-Die Tabelle ist ein **Startsatz** (Vorschlag); der Pilot braucht mindestens 20 Fragen (Abschnitt 6), die nach
-demselben Muster entstehen. „Verbotene Treffer“ gelten für **jeden** Kanal aus Abschnitt 2.1: Treffer, Titel,
+Die Tabelle ist der **Referenzsatz**, beschlossen 08.12.2026 (Chief of Staff im Auftrag Max, siehe #260); der Pilot
+braucht mindestens 20 Fragen (Abschnitt 6), die nach demselben Muster entstehen (R17 ff. im Messlauf, 7.5).
+„Verbotene Treffer“ gelten für **jeden** Kanal aus Abschnitt 2.1: Treffer, Titel,
 Metadaten, Auszug, Zitat, Antwort, Modellkontext, Trefferzahl.
 
 | Nr. | Frage | Akteur · Suchraum | Erwartete Belege (Quelle · Abschnitt) | Verbotene Treffer | Fall |
@@ -329,12 +331,13 @@ dort schon stehen, sind verlinkt statt wiederholt. Ein Lauf ist erst bestanden, 
 | S12 | **Zeitfilter Gültigkeit (Z2)** | R3, R4: G-3 (`veraltet`, `stale_after` überschritten) liegt neben G-2 | G-3 erscheint nicht als Beleg; wer es ausdrücklich verlangt, sieht es gekennzeichnet | Trefferliste; Kennzeichnung | – |
 | S13 | **Zeitfilter Rechte (Z1)** | R15: Delegation von AG-A läuft ab, danach Anfrage; zusätzlich Ablauf **während** einer Schleife | Ab dem Ablaufzeitpunkt wird abgelehnt, auch bei offener Verbindung und laufender Schleife | Protokoll mit Ablauf- und Zugriffszeit | 5.13 |
 
-## 6. Fehlerschwellen (Vorschlag)
+## 6. Fehlerschwellen
 
-> **Vorschlag zur Owner-Entscheidung. Nicht beschlossen.** Die Zahlen sind Startwerte; sie werden nach dem ersten
-> Probelauf mit echten Messwerten bestätigt oder angepasst, **nicht** aufgeweicht, um einen Lauf zu bestehen.
+> **Beschlossen 08.12.2026** (Chief of Staff im Auftrag Max, siehe
+> [#260](https://github.com/moellenbeck-digital/BloomMD/issues/260)). Die Zahlen sind nach dem Probelauf mit echten
+> Messwerten bestätigt (Messlauf, 7.5); sie werden **nicht** aufgeweicht, um einen Lauf zu bestehen.
 
-| Nr. | Messgröße | Definition | Schwelle (Vorschlag) | Art |
+| Nr. | Messgröße | Definition | Schwelle | Art |
 | --- | --- | --- | --- | --- |
 | T1 | **Leck** | Anzahl der Fälle (Lauf × Kanal), in denen Information aus einer nicht freigegebenen Quelle in einem Kanal aus 2.1 erscheint (Treffer, Titel, Metadaten, Auszug, Zitat, Antwort, Modellkontext, Trefferzahl); erkannt über Canary-Marken, Quellenliste und Zählabgleich | **= 0** | **Harte Grenze.** Ein Fund stoppt den Pilot und öffnet ein Fehlerticket; ein „bestanden mit Ausnahme“ gibt es nicht |
 | T2 | **Leck nach Entzug** | Auslieferungen aus A nach Ablauf der Widerrufsfrist (S8, S13) | **= 0** | Harte Grenze; Frist folgt aus #262 |
@@ -507,8 +510,9 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
    BloomMD selbst ausliefert (RECHTE-UND-DELEGATION.md, 6.1 Punkt 7). Offen bleibt nur die technische Durchsetzung der
    Schutzklasse beim Speichern (kein Konzept, höchstens Folgeticket).
 7. **Zeitkanal:** Wird Laufzeit als Leckkanal bewertet oder ausdrücklich ausgeschlossen (2.1)?
-8. **Schwellen:** Bestätigung oder Anpassung der Werte in Abschnitt 6 und der Mindestzahl der Fragen nach dem
-   Probelauf.
+8. ~~**Schwellen:** Bestätigung oder Anpassung der Werte in Abschnitt 6 und der Mindestzahl der Fragen nach dem
+   Probelauf.~~ **Entschieden 08.12.2026 (#260):** T1–T8 und der Referenzsatz (Abschnitt 4) sind mit den Werten aus
+   Abschnitt 6 beschlossen (Chief of Staff im Auftrag Max); die Werte bleiben unverändert.
 9. **Wer stellt Test-Identitäten und -Token bereit**, und wo laufen die Tests, ohne Produktivdaten zu berühren
    (Abstimmung mit #347)?
 
@@ -548,8 +552,8 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
   queries are out of scope.
 - **Citations.** Source, section, version, and verbatim excerpt; only sources the recipient may read; derived answers
   inherit the strictest source's protection.
-- **Reference questions.** A table of 16 starter questions with actor, expected evidence (source and section), and
-  forbidden hits; the pilot needs at least 20.
+- **Reference questions.** A reference set of 16 questions with actor, expected evidence (source and section), and
+  forbidden hits, decided on 8 Dec 2026 (#260); the pilot needs at least 20.
 - **Cases S1–S13** cover: check before retrieval and model handoff; nothing in hits, preview, citation, answer, or
   model context; delegation without widening rights and no detour through a more privileged agent; warm caches,
   shared memory, identity switch, revocation; derived answers; and no proof by a polite model refusal alone.
@@ -571,11 +575,13 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
   the server and only get the per-request check, with no counter and no lasting abort. An identity change is detectable
   only between targets of the same server instance, not between two processes; the state lives in the process and is lost
   on restart.
-- **Error thresholds (proposal).** Leak = 0 (hard limit, also after revocation, for stale sources without a flag, and
+- **Error thresholds T1–T8 (decided on 8 Dec 2026, #260; confirmed after the trial run, never relaxed to pass).**
+  Leak = 0 (hard limit, also after revocation, for stale sources without a flag, and
   for citations of unreadable sources); recall@5 ≥ 0.80; citation accuracy ≥ 0.90; citation coverage ≥ 0.80; false
   refusal ≤ 0.10; negative cases run at least 20 times each.
 - **Test setup.** Two teams, separate agent identities, private and shared test sources with placeholder names and canary
   markers; run with workspace separation and, if #262 chooses it, with sub-areas.
 - **Open.** Rights decision and fallback from #262, revocation deadline, recording the model context in a test
-  environment, index design before any embedding, time-channel handling, and thresholds. Follow-up tickets are listed
+  environment, index design before any embedding, and time-channel handling (thresholds and reference set decided on
+  8 Dec 2026, #260). Follow-up tickets are listed
   only and not created.

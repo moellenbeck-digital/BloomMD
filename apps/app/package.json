@@ -20,6 +20,8 @@
     "db:transfer-waitlist": "bun run scripts/transfer-waitlist-accounts.ts",
     "db:trial-reminders": "bun run scripts/trial-reminders.ts",
     "db:quota-report": "bun run scripts/quota-report.ts",
+    "embedding:worker": "bun run scripts/embedding-worker.ts",
+    "embedding:rebuild": "bun run scripts/embedding-rebuild.ts",
     "db:trial-admin": "bun run scripts/trial-admin.ts",
     "start": "next start",
     "test": "bun scripts/test-isolated.ts",

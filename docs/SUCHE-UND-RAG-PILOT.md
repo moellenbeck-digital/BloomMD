@@ -360,6 +360,11 @@ Regeln zur Messung:
 4. **Beide Rechte-Varianten** (7.3) laufen mit denselben Schwellen.
 5. **Kein Messwert wird aus dem Antworttext allein gebildet,** wo ein Kanal prüfbar ist (Fall S10).
 
+**LLM-Wiki (#698):** Für das Wiki (`bloommd-wiki`, Bundle mit `index.md`) gelten eigene Kriterien K1–K10, freigegeben
+08.12.2026, mit demselben Aufbau (harte Grenzen = 0, Mindest-/Höchstwerte, „nicht messbar“ als eigener Status, Exitcodes
+0/1/2/3). K8 übernimmt T3 (Recall@5 ≥ 0,80), T4 (≥ 0,90, Stichprobe Mensch) und T6 (≤ 0,10) für die Wiki-Suche. Messlauf
+`bun run wiki:abnahme`: [`LLM-WIKI-ABNAHME.md`](LLM-WIKI-ABNAHME.md). T9–T16 bleiben in #688.
+
 ## 7. Testaufbau
 
 Zwei Teams, getrennte Agentenidentitäten, private und gemeinsame Testquellen. **Nur Platzhalternamen; keine echten

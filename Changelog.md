@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 698: Messlauf `bun run wiki:abnahme` für die Abnahmekriterien K1–K10 des LLM-Wikis mit erfundenem Referenz- und Fehlerbundle, Exitcodes 0/1/2/3, K3d gegen die ausgegebene CLI über `--release-cli <pfad>`, schnelle Tests in `test:qa`; `docs/LLM-WIKI-ABNAHME.md`, erster Lauf in `docs/nachweise/t698.md`). / No user-facing changes (ticket 698: measurement run `bun run wiki:abnahme` for the acceptance criteria K1–K10 of the LLM Wiki with an invented reference and error bundle, exit codes 0/1/2/3, K3d against the released CLI via `--release-cli <path>`, fast tests in `test:qa`; `docs/LLM-WIKI-ABNAHME.md`, first run in `docs/nachweise/t698.md`).
 
 ## [Web-App 0.8.0-develop.22, Marketing 0.8.0-develop.22, Sync 0.8.0-develop.22] - 2026-12-08
 - Keine Änderungen für Anwender (Ticket 705: Dokumentation der Rechte-Stufen auf den Stand „kein“ nachgezogen; Tickets 714/706: Tests der E2E-Regression und Pilot-Auswertung für Semantische Suche, nur intern). / No user-facing changes (ticket 705: documentation of the permission levels brought up to date with `kein`; tickets 714/706: tests of the E2E regression and pilot evaluation for semantic search, internal only).

@@ -548,8 +548,10 @@ Oberfläche (Vorschlagsliste, Freigabe, Rücknahme des Owners) prüft der Tester
 7. **Vorschau von Frontmatter-Änderungen:** Zeigt `outlineDiff` sie dem Owner? Wenn nicht, sieht der Owner bei einem
    reinen Frontmatter-Vorschlag eine leere Differenz (1.4). Vor der Umsetzung prüfen.
 8. **Vorschläge widerrufener Token:** Bleiben sie freigebbar (Ist) oder werden sie `hinfällig` (9.8)?
-9. **Lesen nach Bereich:** Bis die Lesegrenze aus #262 steht, gilt der Pilot nur im Workspace ohne geschützte Bereiche
-   (3.2).
+9. **Lesen nach Bereich:** Erledigt. Die Lesegrenze steht seit #597 (Vault) und #598 (Cloud); ohne Eintrag gilt
+   `kein` (E4 = V2, #705). Der Pilot darf in einem Workspace mit geschützten Bereichen laufen, wenn diese für den
+   Token auf `kein` stehen (3.2). Überholt: „Bis die Lesegrenze aus #262 steht, gilt der Pilot nur im Workspace ohne
+   geschützte Bereiche.“
 10. **Rücknahme-Speicher:** 300 Einträge je Token, Inhalt vor der Änderung in der Datenbank. Genügt das für ein
     tägliches Takt-Workflow, oder verdrängt er die Rücknahme älterer Änderungen (8.2)?
 11. **Vorschläge ohne Verfallsdatum:** Heute laufen Vorschläge nicht ab (`bloom_agent_token_proposals` hat keine

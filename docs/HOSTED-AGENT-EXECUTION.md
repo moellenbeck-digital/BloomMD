@@ -280,7 +280,7 @@ Each safeguard names the measure, where it is enforced, and how to check it. "To
 
 ### 6.1 Roles and rights
 
-Workspace roles are `owner`, `editor` and `viewer` (`bloom_workspace_members`). Agent-token rights are `read`, `propose`, `write` per area; without a row an agent only proposes.
+Workspace roles are `owner`, `editor` and `viewer` (`bloom_workspace_members`). Agent-token rights are `kein`, `read`, `propose`, `write` per area; without a row an agent has `kein`, no access (E4 = V2, #705). An explicitly set default right counts as a row.
 
 | Action | Owner | Editor | Viewer | Agent / runner |
 |---|---|---|---|---|
@@ -299,7 +299,7 @@ The viewer row follows the existing rule that viewers are read-only. The owner-o
 
 ### 6.2 Rules
 
-1. **Rights cap.** A hosted agent's rights are capped at `propose` in every area. The platform mints the hosted identity with that cap; no API changes it to `write` (G8). With no right set for an area, the agent only proposes; with `read`, it gets context but may not even propose there.
+1. **Rights cap.** A hosted agent's rights are capped at `propose` in every area. The platform mints the hosted identity with that cap; no API changes it to `write` (G8). The cap is an upper limit, not a default: with no right set for an area (and no explicitly set default right), the agent has `kein` there and gets nothing (E4 = V2, #705); with `read`, it gets context but may not even propose there; `propose` applies only where it is set explicitly.
 2. **Area scope.** A job runs in the area of its document and uses the longest-matching-area rule of `accessFor`. A job whose target is in a `read` area is refused at assignment.
 3. **Approval is a human act in the workspace.** Whoever approves must be a member with owner or editor role at the moment of approval, resolved from the database. The reviewer name comes from the session. Where the two existing surfaces differ today (workspace-agent proposals: editor or owner; token proposals: owner only), hosted proposals use the stricter owner-only rule for areas an owner marks sensitive and editor-or-owner otherwise. Whether to require a second person (four-eyes) is an open question.
 4. **Wiki proposals are workspace-scoped.** The current Wiki proposal routes authorize by session alone and operate on one deployment-wide folder (G1). Hosted Wiki proposals must live in a per-workspace store and be authorized by membership and role. Existing self-hosted behaviour can stay unchanged behind its own configuration.

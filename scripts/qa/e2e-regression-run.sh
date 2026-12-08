@@ -13,6 +13,7 @@
 #
 # Env (names only; values come from the CronJob, never from the repository):
 #   PLAYWRIGHT_BASE_URL     required: URL of the test system (test mode, see README)
+#   PLAYWRIGHT_EMBEDDING_URL  required for @t692: URL of the embedding service (without it that case is red)
 #   E2E_REGRESSION_REPO     owner/name of the repository the issues go to (required unless dry run)
 #   GH_TOKEN                token with `issues: write` (required unless dry run)
 #   E2E_REGRESSION_OUT_DIR  output directory, default ./e2e-regression (report.json, results/, report/, public/)
@@ -115,7 +116,7 @@ else
 fi
 
 # IP addresses of the test system, so the redaction names them <E2E_TEST_SYSTEM_IPS> (any other IP becomes <ip>).
-E2E_TEST_SYSTEM_IPS="$(bash "$ROOT/scripts/qa/e2e-regression-ips.sh" "$base_url" "${PLAYWRIGHT_MARKETING_URL:-}" \
+E2E_TEST_SYSTEM_IPS="$(bash "$ROOT/scripts/qa/e2e-regression-ips.sh" "$base_url" "${PLAYWRIGHT_EMBEDDING_URL:-}" "${PLAYWRIGHT_MARKETING_URL:-}" \
   "${PLAYWRIGHT_T274_DATABASE_URL:-}" "${PLAYWRIGHT_T274_MAIL_BASE:-}" | tr '\n' ' ')"
 export E2E_TEST_SYSTEM_IPS
 

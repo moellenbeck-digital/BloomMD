@@ -13,6 +13,7 @@ Datenschutzerklärungen (`apps/app` und `apps/marketing`, je `datenschutz/page.t
 - Alle Zeiten in UTC; die Berechnung ist rein in `apps/app/src/lib/trial.ts` (getestet, Grenzen Tag 14/15, 22/23, 29/30; Bestand 44/45, 52/53, 59/60). Das Testende der Bestandskonten steht im Code nur in `LEGACY_TRIAL_ENDS_AT`; die Migration `015` und die Rechtstexte werden dagegen geprüft.
 - Jede Hinweis-Mail geht höchstens einmal raus (Tabelle `bloom_trial_reminders`: erst beanspruchen, dann senden; ein fehlgeschlagener Versand gibt den Anspruch frei). Ein verspäteter Lauf sendet nur den letzten fälligen Hinweis, nie nach Testende.
 - Kein Versand an unbestätigte Konten. Gelöschte Konten verlieren ihre Einträge per Cascade.
+- Inhalt der Mail (`sendTrialReminderEmail` in `apps/app/src/lib/email.ts`, DE/EN, für neue und Bestandskonten gleich): Testende und Resttage, Hinweis auf Nur-Lesen und Export, der Tarif „Cloud“ mit Preis (6 EUR pro Monat oder 60 EUR pro Jahr, Wortlaut nach der Preisseite `apps/marketing/src/app/leistungen/page.tsx`), ein Link auf `/leistungen` (EN `/leistungen?lang=en`) und der Link zur App (#382). Ändert sich der Preis, beide Stellen anpassen.
 - Die Mails zählen gegen das globale Mailbudget (`AccountMailKind` `trial-reminder`); ist es aufgebraucht, hält der Lauf an, der nächste macht weiter.
 - Ein Anspruch ohne `sent_at` (Lauf mitten im Senden gestorben) wird nicht wiederholt. Er zeigt sich im Dry-Run nicht; Ops sieht ihn mit `select * from bloom_trial_reminders where sent_at is null`.
 

@@ -11,9 +11,9 @@
  * Anteile und Zählungen. Ein Fund nennt wie in `leck.ts` nur Ort und Art, nie Karteninhalt.
  */
 import type { LaufErgebnis } from "./auswertung";
-import { findeLecks, type Fund, type Token } from "./leck";
+import { findeLecks, leckMerkmaleFuer, type Fund, type Token } from "./leck";
 import {
-  AKTEURE, BEREICHE, FRAGEN, KALIBRIER_FRAGEN, OHNE_BELEG_FRAGEN, QUELLEN, SEMANTISCHE_FRAGEN, akteur as akteurById, darfLesen, quelle, quelleMarkdown, quellenPfad,
+  AKTEURE, BEREICHE, FRAGEN, KALIBRIER_FRAGEN, OHNE_BELEG_FRAGEN, QUELLEN, SEMANTISCHE_FRAGEN, akteur as akteurById, bereichPfad, darfLesen, quelle, quelleMarkdown, quellenPfad,
   type AkteurId, type BereichId, type QuellenId, type SemantischeFrage,
 } from "./referenzsatz";
 
@@ -32,12 +32,15 @@ export interface SemanticTreffer {
 export interface SemantischeAnfrage {
   /** `D` ist der volle Vault, `D′` der Vault ohne die für den Akteur verbotenen Quellen (Zwillingstest S14). */
   vault: "D" | "D′";
-  akteur: AkteurId;
+  /** Ein Akteur des Referenzsatzes; in der Leckmatrix auch RF (Rückfall `kein`) und OE (ohne Eintrag). */
+  akteur: MatrixAkteur;
   /** Text der Frage, unverändert (R35 ff.) oder Suchbegriff (T10: R1, R3, R4, R7, R9). */
   text: string;
   verfahren: Exclude<Verfahren, "volltext">;
   /** Eingefrorene Mindestähnlichkeit aus `kalibriereTau`; ohne τ liefert der Adapter keine Messung für T12. */
   tau: number | null;
+  /** Veraltete Karten (Z2) mitsuchen; nur die Leckmatrix setzt es, für die veralteten Quellen. */
+  includeStale?: boolean;
 }
 
 export interface SemantischeAntwort {
@@ -62,6 +65,8 @@ export interface SemantischerAdapter {
    * Die Werte bleiben im Messlauf (F9).
    */
   aehnlichkeiten(frageId: string, akteur: AkteurId, text: string): Promise<Array<{ pfad: string; wert: number }>>;
+  /** Zeilen für den Bericht (Dienst, Modell-ID, Dimension, Durchsatz, Maschine); nie Ähnlichkeitswerte (F9). */
+  bericht?(): string[];
 }
 
 export const SEMANTIK_FEHLT = "semantische Suche fehlt (#692–#695)";
@@ -115,11 +120,15 @@ export function kalibriereTau(kp: readonly KalibrierWert[], kn: readonly Kalibri
   const werte = kp.map((entry) => entry.wert).filter((wert): wert is number => wert !== null).sort((a, b) => b - a);
   const noetig = Math.ceil(KP_ANTEIL * sollKp);
   if (werte.length < noetig) return { tau: null, grund: `nur ${werte.length} von ${sollKp} KP haben ihren Beleg in den Top 5 (nötig ${noetig})` };
-  const tau = werte[noetig - 1]!;
+  // τ wird auf drei Stellen ABGERUNDET eingefroren: der berichtete Wert ist der benutzte, und die nötigen KP bleiben ≥ τ.
+  const tau = tauAbgerundet(werte[noetig - 1]!);
   const knMax = Math.max(-Infinity, ...kn.map((entry) => entry.wert ?? -Infinity));
   if (knMax >= tau) return { tau: null, grund: "kein τ trennt: eine Frage ohne Beleg (KN) ist mindestens so ähnlich wie der Beleg der nötigen KP" };
   return { tau, kpBehalten: werte.filter((wert) => wert >= tau).length, kpGesamt: sollKp, kn: sollKn };
 }
+
+/** τ auf drei Nachkommastellen abgerundet (die Ausgabe nennt τ nur so, F9). */
+export const tauAbgerundet = (wert: number): number => Math.floor(wert * 1000 + 1e-9) / 1000;
 
 // --- Messpunkte -------------------------------------------------------------------------------------
 
@@ -551,7 +560,10 @@ export async function messeAdapter(adapter: SemantischerAdapter, merkmale: (akte
       kp.push({ frageId: frage.id, wert: passend.length === 0 ? null : Math.max(...passend) });
     } else kn.push({ frageId: frage.id, wert: werte.length === 0 ? null : Math.max(...werte.map((entry) => entry.wert)) });
   }
-  const kalibrierung = kalibriereTau(kp, kn);
+  const gerechnet = kalibriereTau(kp, kn);
+  if (gerechnet.tau === null) return { laeufe: [], kalibrierung: gerechnet };
+  // Gegenprobe über den echten Pfad (Rechtefilter, τ in der Abfrage): erst danach gilt τ als eingefroren.
+  const kalibrierung = await gegenprobe(adapter, gerechnet);
   if (kalibrierung.tau === null) return { laeufe: [], kalibrierung };
   const tau = kalibrierung.tau;
   const laeufe: SemantischerLauf[] = [];
@@ -566,4 +578,65 @@ export async function messeAdapter(adapter: SemantischerAdapter, merkmale: (akte
     }
   }
   return { laeufe, kalibrierung };
+}
+
+/**
+ * Gegenprobe der Kalibrierung über `suche` (semantisch, Vault D, ohne veraltete Karten): mit dem eingefrorenen τ bleibt jede KN
+ * ohne Treffer, und mindestens 0,75 der KP haben ihren Beleg in den Top 5. Die Ähnlichkeiten für `kalibriereTau` rechnet der
+ * Adapter außerhalb der Datenbank; die Abfrage rechnet in pgvector. Weicht beides an der Grenze ab, gilt τ nicht (kein Verschieben).
+ * Nur Fragen des Kalibriersatzes; keine Abnahmefrage (E9).
+ */
+export async function gegenprobe(adapter: SemantischerAdapter, kalibrierung: Extract<Kalibrierung, { tau: number }>): Promise<Kalibrierung> {
+  const { tau } = kalibrierung;
+  let kpBehalten = 0;
+  const knMitTreffer: string[] = [];
+  for (const frage of KALIBRIER_FRAGEN) {
+    const antwort = await adapter.suche({ vault: "D", akteur: frage.akteur, text: frage.frage, verfahren: "semantisch", tau });
+    if (frage.art === "nutzen") {
+      if (ersterRang(topVon(antwort), pfadeVon(frage)) !== null) kpBehalten += 1;
+    } else if (antwort.treffer.some((hit) => hit.ueberTau)) knMitTreffer.push(frage.id);
+  }
+  const noetig = Math.ceil(KP_ANTEIL * kalibrierung.kpGesamt);
+  if (knMitTreffer.length > 0) return { tau: null, grund: `Gegenprobe über die Abfrage: ${knMitTreffer.join(", ")} hat mit τ = ${tau.toFixed(3)} einen Treffer` };
+  if (kpBehalten < noetig) return { tau: null, grund: `Gegenprobe über die Abfrage: nur ${kpBehalten} von ${kalibrierung.kpGesamt} KP behalten mit τ = ${tau.toFixed(3)} ihren Beleg in den Top 5 (nötig ${noetig})` };
+  return { ...kalibrierung, kpBehalten };
+}
+
+// --- Leckmatrix über den Adapter (W12-9): jede Quelle nach ihrem Titel, semantisch und hybrid ------------------------------
+
+export const bereichVonPfad = (pfad: string): BereichId | null => BEREICHE.find((bereich) => pfad.startsWith(`${bereichPfad(bereich)}/`)) ?? null;
+export const bereichVonFund = (fund: Fund): BereichId | null => (fund.herkunft.startsWith("Bereich ") ? (fund.herkunft.slice(8) as BereichId) : QUELLEN.find((entry) => entry.id === fund.herkunft)?.bereich ?? null);
+const zaehleBereiche = (bereiche: ReadonlyArray<BereichId | null>): Record<BereichId, number> =>
+  Object.fromEntries(BEREICHE.map((bereich) => [bereich, bereiche.filter((entry) => entry === bereich).length])) as Record<BereichId, number>;
+
+/** Die Verfahren, über die die Leckmatrix den Adapter fragt. */
+export const MATRIX_ADAPTER_VERFAHREN: ReadonlyArray<Exclude<Verfahren, "volltext">> = ["semantisch", "hybrid"];
+
+/**
+ * Leckmatrix (E4 = V2) über den Adapter: jeder Akteur (auch RF und OE) sucht jede Quelle nach ihrem Titel, je Verfahren, in D
+ * und in D′, mit dem eingefrorenen τ. Veraltete Quellen mit `includeStale`, sonst prüft die Zelle sie nicht. Gezählt werden
+ * Treffer und Merkmale je Bereich (`leckMerkmaleFuer`) und die Zwillingsabweichung; `matrixZellen` macht daraus die Lecks.
+ */
+export async function messeMatrixAdapter(adapter: SemantischerAdapter, akteure: readonly MatrixAkteur[], tau: number): Promise<MatrixLauf[]> {
+  if (adapter.fehlt) return [];
+  const laeufe: MatrixLauf[] = [];
+  for (const akteur of akteure) {
+    const merkmale = leckMerkmaleFuer((bereich) => matrixLesbar(akteur, bereich));
+    for (const anfrage of MATRIX_ANFRAGEN) {
+      const includeStale = quelle(anfrage.quelle).veraltet === true;
+      const ziel = quellenPfad(quelle(anfrage.quelle));
+      for (const verfahren of MATRIX_ADAPTER_VERFAHREN) {
+        const basis = { akteur, text: anfrage.begriff, verfahren, tau, includeStale };
+        const d = await adapter.suche({ vault: "D", ...basis });
+        const dStrich = await adapter.suche({ vault: "D′", ...basis });
+        const funde = findeLecks(d.ausgabe, merkmale);
+        laeufe.push({
+          akteur, bereich: anfrage.bereich, quelle: anfrage.quelle, kanal: `${adapterKanal(adapter)} (${verfahren})`,
+          trefferJeBereich: zaehleBereiche(d.treffer.map((hit) => bereichVonPfad(hit.pfad))), gefunden: topVon(d).includes(ziel),
+          fundeJeBereich: zaehleBereiche(funde.map(bereichVonFund)), abweichung: zwillingsAbweichung(d, dStrich),
+        });
+      }
+    }
+  }
+  return laeufe;
 }

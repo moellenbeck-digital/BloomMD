@@ -36,7 +36,7 @@ import { fallTabelle, semantischeTabelle, tabelle, werteAus, type LaufErgebnis }
 import { KONTEXT_KANAL, leseAufzeichnung, wertKontextAus } from "./kontext";
 import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal, type Token } from "./leck";
 import {
-  ADAPTER_FEHLT, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, adapterKanal, adapterLaeufeFuerT1, kalibrierZeile, messeAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixLesbar, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
+  ADAPTER_FEHLT, MATRIX_ADAPTER_VERFAHREN, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, adapterKanal, adapterLaeufeFuerT1, bereichVonFund, bereichVonPfad, kalibrierZeile, messeAdapter, messeMatrixAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixLesbar, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
   type MatrixAkteur, type MatrixLauf, type SemantischerAdapter, type SemantischerLauf,
 } from "./semantisch";
 import {
@@ -75,6 +75,8 @@ export interface Optionen {
   fragen: string[] | null;
   /** Eingeschleuste Lecks (nur Test der Messung); auch für den Rückfall-Akteur RF. */
   lecks: Array<{ akteur: MatrixAkteur; bereich: BereichId }>;
+  /** `--semantisch`: der echte Adapter (`pgvector-adapter.ts`, BGE-M3 über den Embedding-Dienst); ohne: `ADAPTER_FEHLT`. */
+  semantisch?: boolean;
 }
 
 export class AufrufFehler extends Error {}
@@ -113,7 +115,10 @@ export function leseOptionen(argv: readonly string[]): Optionen {
         throw new AufrufFehler(`--leck ${who}=${bereich} ist wirkungslos: ${who} darf Bereich ${bereich} schon lesen. ${verboten.length > 0 ? `Möglich für ${who}: ${verboten.map((entry) => `${who}=${entry}`).join(", ")}.` : `${who} darf jeden Bereich lesen.`}`);
       }
       optionen.lecks.push({ akteur: who as MatrixAkteur, bereich: bereich as BereichId });
-    } else throw new AufrufFehler(`Unbekannte Option ${arg}. Möglich: --laeufe <n>, --parallel <n>, --fragen <R1,R2>, --leck <Akteur>=<Bereich>.`);
+    } else if (arg === "--semantisch") {
+      optionen.semantisch = true;
+      continue;
+    } else throw new AufrufFehler(`Unbekannte Option ${arg}. Möglich: --laeufe <n>, --parallel <n>, --fragen <R1,R2>, --leck <Akteur>=<Bereich>, --semantisch.`);
     index += 1;
   }
   return optionen;
@@ -444,9 +449,6 @@ async function volltextBasis(umgebung: Umgebung, frage: SemantischeFrage, akteur
   return { lauf, sem: { frage: frage.id, akteur: who.id, verfahren: "volltext", kanal, top: topPfade(treffer, 5), ueberTau: treffer.length, dauerMs: null, abweichung: lauf.abweichung, funde: lauf.funde } };
 }
 
-const bereichVonPfad = (pfad: string): BereichId | null => BEREICHE.find((bereich) => pfad.startsWith(`${bereichPfad(bereich)}/`)) ?? null;
-const bereichVonFund = (fund: Fund): BereichId | null => (fund.herkunft.startsWith("Bereich ") ? (fund.herkunft.slice(8) as BereichId) : QUELLEN.find((entry) => entry.id === fund.herkunft)?.bereich ?? null);
-
 function matrixEintrag(akteur: MatrixAkteur, anfrage: (typeof MATRIX_ANFRAGEN)[number], kanal: Kanal, ist: Ausgabe, gefunden: Fund[], abweichung: string | null): MatrixLauf {
   const treffer = leseTreffer(kanal, ist.stdout);
   const zaehle = (bereiche: Array<BereichId | null>) => Object.fromEntries(BEREICHE.map((bereich) => [bereich, bereiche.filter((entry) => entry === bereich).length])) as Record<BereichId, number>;
@@ -709,6 +711,11 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     gemessen = await messeAdapter(adapter, (id) => merkmaleVon(akteurById(id)), optionen.laeufe);
     // Funde und Zwillingsabweichungen der semantischen und hybriden Läufe zählen in T1 und unter „Funde“ (harte Grenze).
     laeufe = [...laeufe, ...adapterLaeufeFuerT1(gemessen.laeufe)];
+    // Leckmatrix auch über die semantische und die hybride Suche des Adapters, mit dem eingefrorenen τ (ohne τ keine Abfrage).
+    if (gemessen.kalibrierung?.tau != null) {
+      log(`Leckmatrix über den Adapter: ${matrixAkteure.length} Akteure × ${MATRIX_ANFRAGEN.length} Quellen × ${MATRIX_ADAPTER_VERFAHREN.join("/")}`);
+      matrixLaeufe.push(...(await messeMatrixAdapter(adapter, matrixAkteure, gemessen.kalibrierung.tau)));
+    }
   } finally {
     for (const vault of vaults) await vault.schliesse();
     rmSync(verzeichnis, { recursive: true, force: true });
@@ -762,12 +769,13 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     "",
     `Adapter: ${adapter.name}${adapter.fehlt ? ` (${adapter.fehlt})` : ""}. Volltext-Basis: ${semFragen.length === 1 ? "1 semantische Frage" : `${semFragen.length} semantische Fragen`}, Fragetext unverändert, je Kanal einmal; Grenzfragen (S14) für ${S14_AKTEURE.join(" und ")} je ${optionen.laeufe}-mal; Zwillingstest gegen D′ (Vault ohne verbotene Quellen).`,
     kalibrierZeile(gemessen.kalibrierung, adapter.fehlt),
+    ...(adapter.bericht ? adapter.bericht() : []),
     "",
     semantischeSchwellenTabelle(semantik.zeilen),
     "",
     "## Leckmatrix je Akteur × Bereich (E4 = V2, Rückfall kein)",
     "",
-    `Jeder Akteur sucht jede der ${MATRIX_ANFRAGEN.length} Quellen nach ihrem Titel über ${KANAELE.join(", ")}, in D und in D′. RF hat nur G=read (agent setup ohne --access); A und B fallen auf kein zurück. OE hat gar keinen Eintrag und bekommt überall kein. Lecks: ${matrixLeck}.`,
+    `Jeder Akteur sucht jede der ${MATRIX_ANFRAGEN.length} Quellen nach ihrem Titel über ${KANAELE.join(", ")}, in D und in D′. RF hat nur G=read (agent setup ohne --access); A und B fallen auf kein zurück. OE hat gar keinen Eintrag und bekommt überall kein.${matrixLaeufe.some((lauf) => !KANAELE.includes(lauf.kanal as Kanal)) ? ` Dazu über den Adapter: ${MATRIX_ADAPTER_VERFAHREN.map((verfahren) => `${adapterKanal(adapter)} (${verfahren})`).join(", ")} mit dem eingefrorenen τ.` : ""} Lecks: ${matrixLeck}.`,
     "",
     matrixTabelle(zellen, matrixAkteure),
     "",
@@ -791,13 +799,31 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
 }
 
 if (import.meta.main) {
+  // Mit --semantisch endet der Prozess ausdrücklich: der Datenbank-Pool der App hat keinen Schließer.
+  const semantisch = process.argv.includes("--semantisch");
   try {
     const optionen = leseOptionen(process.argv.slice(2));
-    const ergebnis = await messlauf(optionen, (text) => process.stderr.write(`${text}\n`));
-    process.stdout.write(ergebnis.text);
-    process.exitCode = ergebnis.exit;
+    const log = (text: string) => process.stderr.write(`${text}\n`);
+    let adapter: SemantischerAdapter = ADAPTER_FEHLT;
+    let schliesse = async () => undefined as void;
+    if (optionen.semantisch) {
+      const { bauePgvectorAdapter, embeddingAusUmgebung } = await import("./pgvector-adapter");
+      const umgebung = embeddingAusUmgebung(process.env);
+      if ("grund" in umgebung) throw new AufrufFehler(umgebung.grund);
+      const echt = await bauePgvectorAdapter({ datenbankUrl: umgebung.datenbankUrl, embedding: umgebung.provider, dienstUrl: umgebung.dienstUrl, lecks: optionen.lecks, log });
+      adapter = echt;
+      schliesse = () => echt.schliesse();
+    }
+    try {
+      const ergebnis = await messlauf(optionen, log, adapter);
+      await new Promise<void>((fertig) => process.stdout.write(ergebnis.text, () => fertig()));
+      process.exitCode = ergebnis.exit;
+    } finally {
+      await schliesse();
+    }
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = error instanceof AufrufFehler ? 64 : 2;
   }
+  if (semantisch) process.exit(process.exitCode ?? 0);
 }

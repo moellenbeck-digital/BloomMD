@@ -1,6 +1,7 @@
 import { expect as baseExpect, type Browser, type BrowserContext, type Locator, type Page, type TestInfo, type WebSocketRoute } from "@playwright/test";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { latestLink } from "./fixtures/mail-outbox";
 
 // Shared helpers of the offline conflict E2E specs: @t261 (`offline-collaboration.spec.ts`) and @t346
 // (`offline-t346.spec.ts`). Extracted unchanged from the @t261 spec so that both run on the same code.
@@ -171,7 +172,12 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
     await page.getByLabel("Email").fill(run.email);
     await page.getByLabel("Password").fill(PASSWORD);
     await page.getByTestId("signup-consent").check();
+    // Real auth refuses a form sent faster than a person could (human form signal, at least 800 ms after it opened).
+    await page.waitForTimeout(1_500);
     await page.getByRole("button", { name: "Create account" }).click();
+    await page.waitForURL((url) => url.pathname === "/app" || url.pathname === "/login", { timeout: 30_000 });
+    // Real auth (local cloud run, #492): the account is confirmed through the mail outbox, then logged in.
+    if (new URL(page.url()).pathname === "/login") await confirmAndLogin(page, run.email);
     await expect(page).toHaveURL((url) => url.pathname === "/app");
     await expect(page.getByTestId("mindmap-canvas")).toBeVisible({ timeout: 90_000 });
     run.origin = new URL(page.url()).origin;
@@ -228,6 +234,17 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
     },
     close: () => context.close(),
   };
+}
+
+/** Opens the confirmation link of the signup mail (outbox file of the E2E test mode) and logs the account in. */
+async function confirmAndLogin(page: Page, email: string) {
+  await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `confirmation mail to ${email}`, timeout: 15_000 }).not.toBeNull();
+  await page.goto(latestLink(email, "/api/auth/verify-email")!);
+  const origin = new URL(page.url()).origin;
+  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  expect(response.status(), "login").toBe(303);
+  expect(decodeURIComponent(response.headers().location ?? ""), "login redirect").not.toContain("error");
+  await page.goto("/app?lang=en");
 }
 
 /**

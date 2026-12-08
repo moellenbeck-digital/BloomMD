@@ -60,8 +60,26 @@ zusätzlich in die vorhandene Versionshistorie der Datei (`.bloommd/backups/…`
 zuerst der Stand des Servers, danach (neuer) der Stand des wiederverbindenden Geräts. Die Historie ist über
 `GET`/`POST /api/mindmaps/<datei>/history` und die Versionshistorie der Oberfläche erreichbar und wird dort
 wiederhergestellt. Ohne Basis oder ohne Änderung entsteht kein Eintrag; erneute Zustellung erzeugt keine weiteren.
-Scheitert das Schreiben, geht der Merge nicht verloren (Telemetrie-Event `offline.history`). Im Cloud-/DB-Modus
-gilt das nicht (dort eigene Revisionen). Das Wiederherstellen schreibt die Datei; ein noch offener Sync-Raum würde den
+Scheitert das Schreiben, geht der Merge nicht verloren (Telemetrie-Event `offline.history`).
+
+**Versionshistorie (Cloud-/DB-Modus, #492):** Dieselben zwei Fassungen landen in den Revisionen des Dokuments
+(`bloom_document_revisions`, Grenze `NOTE_HISTORY_LIMIT`), also in derselben Liste, die `GET /history` und die
+Oberfläche zeigen. Jedes Speichern in der Cloud legt den ersetzten Stand ohnehin als Revision ab. Darum gilt:
+- Der Sync-Server wartet, bis ein laufendes Speichern des Raums fertig ist. Ist das letzte Speichern nicht
+  bestätigt (Raum im Fehlerzustand), schreibt er nichts und meldet `offline.history`.
+- Eine Fassung, die genau dem gespeicherten Stand entspricht, schreibt er nicht selbst: Das Speichern des
+  Merge-Ergebnisses legt sie als Revision ab. Im Normalfall ist das der Stand des Servers; der Server schreibt
+  dann nur die Fassung des Geräts. Ergebnis in beiden Fällen: genau zwei neue Einträge je Konflikt.
+- Die Einträge haben fortlaufende Versionsnummern. Die Version des Dokuments steigt je Eintrag um eins (eine
+  Anweisung, geprüft gegen die erwartete Version wie beim Speichern). Autor ist leer (`saved_by` null), Zeitpunkt
+  ist der Zeitpunkt des Merges.
+- Erneute Zustellung ändert den Raum nicht und schreibt nichts.
+- Der Server gibt seine eigenen Schreibvorgänge am Raum (neue Version nach dem Speichern oder nach dem
+  Historien-Eintrag) an alle Clients weiter. Sie zählen nicht als Änderung und lösen kein Speichern aus. Ohne
+  diese Weitergabe hielte ein Gerät, das online bleibt, die Konfliktkopie als ausstehend zurück: Sie setzt
+  die Yjs-Uhr des Servers fort (Unit-Test `rooms.test.ts`, „server makes after a save“).
+
+Das Wiederherstellen schreibt die Datei; ein noch offener Sync-Raum würde den
 alten Stand behalten, daher vorher alle Clients schließen und warten, bis der Raum leer ist.
 
 ## Testbefehle
@@ -75,13 +93,19 @@ bun test packages/ui/src/sync/offline-queue.test.ts packages/ui/src/hooks/useMin
 # E2E @t261, lokal (eigener Sync-Server und Arbeitsordner, zwei Browser-Kontexte, Offline über Playwright)
 bun run --cwd apps/app test:e2e:offline
 
+# E2E @t261 im Cloud-Modus, lokal (#492): eigener Sync-Server und App auf einer migrierten Wegwerf-Postgres,
+# echte Anmeldung über die Mail-Outbox (kein Sitzungs-Bypass)
+PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL=<Postgres-URL> bun run --cwd apps/app test:e2e:offline-cloud
+
 # E2E @t261 gegen ein laufendes System (Testsystem/Dev); startet nichts, nutzt nur UI und App-API
 cd apps/app
 PLAYWRIGHT_BASE_URL=<URL des Systems> bunx playwright test -c playwright.testsystem.config.ts --grep @t261
 bunx playwright test -c playwright.testsystem.config.ts --grep @t261 --list   # muss > 0 Tests melden
 ```
 
-Dieselbe Spec läuft in beiden Modi und stellt über die Versionshistorie wieder her. Unterschiede: Lokal werden zusätzlich die Snapshots des Sync-Servers aus dem
+Dieselbe Spec läuft in allen Modi und stellt über die Versionshistorie wieder her. In jedem Modus erwartet sie
+genau zwei neue Historien-Einträge durch den Konflikt, keine weiteren nach erneuter Zustellung, und unter den
+wiederhergestellten Fassungen den Stand des Servers und den Stand des Geräts. Unterschiede: Lokal (Datei und Cloud) werden zusätzlich die Snapshots des Sync-Servers aus dem
 Arbeitsordner gelesen. Am Testsystem sind Platte und Snapshots des Sync-Servers nicht erreichbar; dort
 zeigen Inhalt, Vergleichsdatei, Markdown-Export (UI) und Wiederherstellung über die App-API
 (`GET`/`POST /api/mindmaps/<datei>/history`, Versionsverlauf): Der Test stellt nach dem Lauf alle gespeicherten

@@ -143,6 +143,10 @@ export function createRoomManager(
   // gets the metric semantics without unexpectedly writing room lifecycle events to its stdout.
   const telemetry = config.telemetry ?? createSyncTelemetry({ write: () => undefined });
   const persistencePromises = new WeakMap<SyncRoom, Promise<void>>();
+  /** A running history write of a room (#492); it settles without an error. */
+  const historyWrites = new WeakMap<SyncRoom, Promise<void>>();
+  /** The content (`documentContent`) of what storage holds for a cloud room, as of the last load or save. */
+  const persistedContents = new WeakMap<SyncRoom, string>();
   const recoveryAttempts = new WeakMap<SyncRoom, number>();
   const keyLocks = new Map<string, Promise<void>>();
   const lineages = new Map<string, RememberedLineage>();
@@ -251,7 +255,7 @@ export function createRoomManager(
         devices: new Map(),
         authors: new Map(),
         snapshots: snapshotStore,
-        history: persistence.addHistory ? (_filename, versions, at) => persistence.addHistory!(descriptor, versions, at) : null,
+        history: persistence.addHistory ? (_filename, versions, at) => writeHistory(room, descriptor, versions, at) : null,
         now: () => clock.now(),
       },
       persistTimer: null,
@@ -262,10 +266,17 @@ export function createRoomManager(
       persistenceOperation: null,
       lastPersistError: null,
     };
+    if (room.version != null) persistedContents.set(room, documentContent(doc));
 
     // On every Y.Doc update: broadcast to other clients + schedule persistence
     yDoc.on("update", (update: Uint8Array, origin: unknown) => {
-      if (origin === PERSISTENCE_ORIGIN) return;
+      if (origin === PERSISTENCE_ORIGIN) {
+        // Not an edit: no new revision, no save. It is still relayed: every later change the server
+        // makes itself (a conflict copy) continues this doc's clock, and a client that missed this
+        // update would hold that change back as pending until it reconnects.
+        broadcastUpdate(update, room, null);
+        return;
+      }
       room.revision += 1;
       const sender =
         origin instanceof Object && "readyState" in origin
@@ -339,7 +350,7 @@ export function createRoomManager(
 
   function assertRoomIsSafeForSnapshot(room: SyncRoom): void {
     if (room.clients.size > 0) throw new SyncRoomBusyError("active");
-    if (room.isPersisting || room.persistTimer) throw new SyncRoomBusyError("pending");
+    if (room.isPersisting || room.persistTimer || historyWrites.has(room)) throw new SyncRoomBusyError("pending");
     if (room.lastPersistError) throw new SyncRoomBusyError("degraded");
   }
 
@@ -515,6 +526,7 @@ export function createRoomManager(
         let persistedVersion = expectedVersion;
         if (room) {
           if (room.clients.size > 0) throw new SyncRoomBusyError("active");
+          await historyWrites.get(room);
           if (room.lastPersistError) throw new SyncRoomBusyError("degraded");
           if (room.version != null && expectedVersion != null && room.version !== expectedVersion) {
             throw new SyncDocumentVersionConflictError();
@@ -564,7 +576,7 @@ export function createRoomManager(
     if (draining) return;
     if (room.destroyTimer) clock.clearTimeout(room.destroyTimer);
     room.destroyTimer = clock.setTimeout(() => {
-      if (room.clients.size === 0 && !room.lastPersistError) {
+      if (room.clients.size === 0 && !room.lastPersistError && !historyWrites.has(room)) {
         rememberLineage(room);
         destroyRoom(room.key);
       }
@@ -606,6 +618,10 @@ export function createRoomManager(
     refreshGauges();
 
     const task = (async () => {
+      // A history write moves the version on; the save must start from the version it left. Only
+      // then is there a wait, so a save otherwise takes the room's state at once, as before.
+      const pendingHistory = historyWrites.get(room);
+      if (pendingHistory) await pendingHistory;
       const startedAt = clock.now();
       const wasDegraded = room.lastPersistError !== null;
       const revision = room.revision;
@@ -639,6 +655,7 @@ export function createRoomManager(
             }
           : doc;
         const saved = await persistWithRetry(room, persistenceDocument, operation);
+        if (room.version != null) persistedContents.set(room, documentContent(persistenceDocument));
         if (saved.storage) {
           room.version = saved.storage.version;
           room.yDoc.transact(() => {
@@ -681,6 +698,54 @@ export function createRoomManager(
     })();
     persistencePromises.set(room, task);
     return task;
+  }
+
+  /**
+   * Writes the starting versions of an offline merge into the note's version history (#261, #492).
+   * In cloud mode the write moves the document's version on, so it runs between saves: it waits for
+   * a running save, and a save that starts meanwhile waits for it. A room whose last save did not
+   * reach storage writes nothing: the error goes to the merge's telemetry and the merge stays.
+   */
+  async function writeHistory(room: SyncRoom, descriptor: RoomDescriptor, versions: readonly MindMapDocument[], at: number): Promise<void> {
+    const addHistory = persistence.addHistory;
+    if (!addHistory) return;
+    for (;;) {
+      const running = persistencePromises.get(room) ?? historyWrites.get(room);
+      if (!running) break;
+      await running.catch(() => undefined);
+    }
+    if (room.version != null && (room.lastPersistError !== null || room.persistenceOperation !== null)) {
+      throw new Error("Version history not written: the room's last save is not confirmed.");
+    }
+    // Every cloud save keeps the state it replaces as a revision. A version with the content storage
+    // holds now is therefore left out: the save of the merge stores it (the frontmatter's `updated`
+    // differs on every write, so only the content is compared). Folder saves keep no backups.
+    const persisted = room.version != null ? persistedContents.get(room) : undefined;
+    const entries = persisted === undefined ? versions : versions.filter((version) => documentContent(version) !== persisted);
+    if (entries.length === 0) return;
+    const write = (async () => {
+      const version = await addHistory(descriptor, entries, at, room.version);
+      if (version == null || room.version == null || version === room.version) return;
+      room.version = version;
+      const meta = room.yDoc.getMap("meta");
+      const current = meta.get("storage");
+      const storage = current && typeof current === "object"
+        ? { ...(current as Record<string, unknown>), version }
+        : { mode: "database", documentId: room.documentId, workspaceId: room.workspaceId, version };
+      room.yDoc.transact(() => {
+        meta.set("storage", storage);
+      }, PERSISTENCE_ORIGIN);
+    })();
+    historyWrites.set(room, write.then(() => undefined, () => undefined));
+    try {
+      await write;
+    } finally {
+      historyWrites.delete(room);
+      // A room left alone meanwhile was not closed while the write ran (a pending save closes it itself).
+      if (room.clients.size === 0 && rooms.get(room.key) === room && !room.persistTimer && !persistencePromises.has(room)) {
+        scheduleDestroy(room);
+      }
+    }
   }
 
   function rejectRoomForQuota(room: SyncRoom): void {

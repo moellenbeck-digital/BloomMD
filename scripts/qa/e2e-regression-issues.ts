@@ -256,6 +256,7 @@ export function truncate(text: string, maxChars = 1500, maxLines = 40): string {
 
 const SECRET_ENV_NAMES = [
   "PLAYWRIGHT_BASE_URL",
+  "PLAYWRIGHT_EMBEDDING_URL",
   "PLAYWRIGHT_MARKETING_URL",
   "PLAYWRIGHT_RESEND_API_KEY",
   "PLAYWRIGHT_T274_DATABASE_URL",

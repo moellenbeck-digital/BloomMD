@@ -39,7 +39,8 @@ export default defineConfig({
   testDir: "./e2e",
   testMatch: /offline-collaboration\.spec\.ts/,
   // Reset (see docs/offline-konflikt.md): deletes the test workspace with its snapshots; the spec creates its documents itself.
-  globalSetup: "./playwright-offline-setup.ts",
+  // Then it warms the routes of the cloud run: a cold `next dev` would compile them during the first test.
+  globalSetup: "./playwright-offline-cloud-setup.ts",
   timeout: 180_000,
   expect: { timeout: 12_000 },
   fullyParallel: false,

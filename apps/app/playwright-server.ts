@@ -21,8 +21,29 @@ export const E2E_ROUTE_WARMUP_PATHS = [
   "/api/mindmaps/__e2e-route-warmup__.md",
 ] as const;
 
-export async function warmNextDevRoutes(baseUrl: string): Promise<void> {
-  for (const path of E2E_ROUTE_WARMUP_PATHS) {
+/**
+ * Routes of the offline conflict E2E in cloud mode (#492, `playwright.offline-cloud.config.ts`): real auth,
+ * workspace panels and the sync ticket. A cold `next dev --webpack` compiles each of them on first use; without
+ * warming, the first test hits them while other routes are still compiling and client A can stay on "Loading...".
+ * A GET compiles a POST-only route too (it answers 405); without a session the API routes answer 401.
+ */
+const E2E_WARMUP_WORKSPACE = "00000000-0000-0000-0000-000000000000";
+export const OFFLINE_CLOUD_ROUTE_WARMUP_PATHS = [
+  ...E2E_ROUTE_WARMUP_PATHS,
+  "/api/config",
+  "/api/auth/signup",
+  "/api/auth/verify-email",
+  "/api/auth/login",
+  "/api/sync-ticket",
+  "/api/mindmaps/__e2e-route-warmup__.md/history",
+  `/api/workspaces/${E2E_WARMUP_WORKSPACE}/agents`,
+  `/api/workspaces/${E2E_WARMUP_WORKSPACE}/agent-tasks`,
+  `/api/workspaces/${E2E_WARMUP_WORKSPACE}/agent-events`,
+  "/api/account/delete",
+] as const;
+
+export async function warmNextDevRoutes(baseUrl: string, paths: readonly string[] = E2E_ROUTE_WARMUP_PATHS): Promise<void> {
+  for (const path of paths) {
     const response = await fetch(new URL(path, baseUrl));
     await response.arrayBuffer();
   }

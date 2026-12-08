@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { E2E_ROUTE_WARMUP_PATHS, nextServerCommand, warmNextDevRoutes } from "./playwright-server";
+import { E2E_ROUTE_WARMUP_PATHS, OFFLINE_CLOUD_ROUTE_WARMUP_PATHS, nextServerCommand, warmNextDevRoutes } from "./playwright-server";
 
 const originalFetch = globalThis.fetch;
 
@@ -30,5 +30,21 @@ describe("Playwright Next server", () => {
     await warmNextDevRoutes("http://localhost:3211");
 
     expect(requests).toEqual(E2E_ROUTE_WARMUP_PATHS.map((path) => `http://localhost:3211${path}`));
+  });
+
+  test("warms the auth, sync ticket, history and workspace routes of the offline cloud run (#492)", async () => {
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: URL | RequestInfo) => {
+      requests.push(new URL(String(input)).pathname);
+      return new Response("ready");
+    }) as typeof fetch;
+
+    await warmNextDevRoutes("http://localhost:3614", OFFLINE_CLOUD_ROUTE_WARMUP_PATHS);
+
+    expect(requests).toEqual([...OFFLINE_CLOUD_ROUTE_WARMUP_PATHS]);
+    for (const path of ["/app", "/login", "/signup", "/api/config", "/api/auth/login", "/api/sync-ticket", "/api/mindmaps/__e2e-route-warmup__.md/history"]) {
+      expect(requests).toContain(path);
+    }
+    expect(requests.some((path) => /^\/api\/workspaces\/[^/]+\/agent-events$/.test(path))).toBe(true);
   });
 });

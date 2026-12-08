@@ -44,9 +44,11 @@ den Ordner.
 
 - **Geschrieben wird in die Notiz, die du ansiehst.** Probiere das Plugin in einem wichtigen Vault
   zuerst an einer Kopie aus.
-- **Pro Überschrift ein unsichtbarer Kommentar**, zum Beispiel `## Ziel <!-- bloommd:id=a1b2c3 -->`.
-  Er gibt dem Knoten eine stabile ID und ist in der Obsidian-Vorschau nicht zu sehen. Löschst du ihn,
-  erzeugt BloomMD bei Bedarf eine neue ID.
+- **Keine Knoten-ID-Kommentare.** Alte `bloommd:id`-Kommentare werden weiterhin gelesen und beim
+  nächsten Bearbeiten der Map entfernt. Das bloße Öffnen verändert die Datei nicht.
+- **Zusatzdaten bleiben:** Knotentypen und Querverbindungen bleiben im Markdown. Verknüpfungen
+  verwenden Textadressen; fehlende oder mehrdeutige Ziele werden nicht automatisch neu zugeordnet.
+  Es entsteht keine neue Begleitdatei.
 - **Unverändert bleiben** Frontmatter, Codeblöcke, HTML-Blöcke und Text außerhalb von Überschriften.
   Überschriften in Codeblöcken zählen nicht als Knoten.
 - **Lokal gespeichert, nicht im Markdown:** Knotenpositionen, Ansicht und eingeklappte Zweige liegen in
@@ -181,8 +183,9 @@ zum nächsten.
   2,5 (4 → 10 → 25 → 63 Tage, höchstens 180); eine schlechtere Bewertung setzt es zurück.
 - **Gespeichert** wird der Fortschritt nicht in der Notiz, sondern im Vault unter
   `.bloommd/learning/` – er wandert also mit dem Vault (z. B. über iCloud) zwischen Mac und iPad.
-  Bewertungen hängen an der Knoten-ID; Umbenennen von Knoten oder Notiz verliert nichts, und zwei
-  Geräte überschreiben sich nicht gegenseitig. Obsidian Sync überträgt versteckte Ordner nicht.
+  Bewertungen hängen an internen, teilweise aus Text abgeleiteten Knoten-IDs. Nach erneutem Öffnen
+  können umbenannte oder verschobene Überschriften ihre bisherige Zuordnung verlieren; gespeicherte
+  Bewertungen bleiben in der Fortschrittsdatei. Zwei Geräte führen ihre Bewertungen zusammen. Obsidian Sync überträgt versteckte Ordner nicht.
 - Alles stellst du unter **Einstellungen → BloomMD → Learning** ein, dort lässt sich der Fortschritt der
   geöffneten Map auch zurücksetzen.
 

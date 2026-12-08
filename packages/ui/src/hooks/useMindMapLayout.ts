@@ -2,7 +2,7 @@ import dagre from "dagre";
 import { workspaceNodeKind } from "../utils/workspaceSource";
 import type { Node, Edge } from "@xyflow/react";
 import type { MindMapDocument, MindMapNodeMetadata } from "@bloommd/core/browser";
-import { extractLinksFromMarkdown, extractMapLinksFromMarkdown, extractPdfLinksFromMarkdown } from "../utils/links";
+import { extractLinksFromMarkdown, extractMapLinksFromMarkdown, extractPdfLinksFromMarkdown, resolveMapLinkInDocument } from "../utils/links";
 
 export type EdgeMode = "hierarchy" | "links" | "backlinks" | "all";
 export type EdgeRelation = "hierarchy" | "link" | "backlink";
@@ -127,8 +127,9 @@ export function layoutMindMap(doc: MindMapDocument, edgeMode: EdgeMode = "hierar
     }
     for (const link of extractMapLinksFromMarkdown(node.content)) {
       const linkFile = link.targetFile?.replace(/\.md$/i, "") ?? null;
-      if (link.targetNodeId && (!linkFile || linkFile === currentFilename)) {
-        targets.add(link.targetNodeId);
+      if (!isWorkspaceDocument && (!linkFile || linkFile === currentFilename)) {
+        const resolved = resolveMapLinkInDocument({ ...link, targetFile: null }, doc.filePath, doc.nodes.values());
+        if (resolved.status === "resolved") targets.add(resolved.nodeId);
       }
     }
 

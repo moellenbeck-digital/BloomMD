@@ -112,6 +112,34 @@ describe("mode (@t695)", () => {
 });
 
 describe("hybrid: fusion and citation path (@t695)", () => {
+  test("plain Markdown shares derived handles across keyword hits, chunks and citations; renamed headings reject stale hits", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bloommd-plain-hybrid-"));
+    const path = "Plain.md";
+    const markdown = "# Plain\n\n## Quelle\n\nGemeinwort steht hier als belegbarer Inhalt.\n";
+    await writeFile(join(root, path), markdown, "utf8");
+    const plain = open(root);
+    const keyword = (await plain.search(COMMON)).hits.find((hit) => hit.kind === "node")!;
+    expect(keyword.title).toBe("Quelle");
+    const backend = stub([await indexed(plain, path, keyword.nodeId)]);
+    const answer = await open(root, backend).search(COMMON, { mode: "hybrid" });
+    expect(answer.hits).toHaveLength(1);
+    expect(answer.hits[0]).toMatchObject({
+      nodeId: keyword.nodeId,
+      foundBy: "beides",
+      citation: { section: { heading: "Quelle", nodeId: keyword.nodeId }, excerpt: "Gemeinwort steht hier als belegbarer Inhalt." },
+    });
+    expect((await plain.store.read(path)).markdown).toBe(markdown);
+
+    // An external heading rename changes the handle: an old index must not quote the wrong section.
+    await writeFile(join(root, path), markdown.replace("## Quelle", "## Neue Quelle"), "utf8");
+    const reopened = open(root, backend);
+    expect((await reopened.search(COMMON, { mode: "semantic" })).hits).toEqual([]);
+    const refreshed = (await reopened.search(COMMON, { mode: "hybrid" })).hits;
+    expect(refreshed).toHaveLength(1);
+    expect(refreshed[0]).toMatchObject({ title: "Neue Quelle", foundBy: "lexikalisch" });
+    expect(refreshed[0]!.nodeId).not.toBe(keyword.nodeId);
+  });
+
   test("a node in both lists comes before nodes that are in one list only at the same height; foundBy and rank are set; no score leaves", async () => {
     const root = await vault();
     const plain = open(root);

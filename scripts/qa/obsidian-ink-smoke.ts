@@ -161,6 +161,19 @@ function expect(condition: boolean, message: string): void {
   if (!condition) throw new Error(message);
 }
 
+/** Inspect the persisted text address, not the in-memory ID used by the editor. */
+function expectStoredConnection(markdown: string, source: string, target: string, label?: string): void {
+  const heading = markdown.split(/\r?\n/).find((line) => /^#{1,6}\s/.test(line) && line.replace(/^#{1,6}\s+/, "").split(" <!--")[0] === source);
+  const json = heading?.match(/<!-- bloommd:meta=(\{.*\}) -->/)?.[1];
+  expect(Boolean(json), `No metadata on ${source}.`);
+  const metadata = JSON.parse(json!) as { relations?: Array<{ target: string; label?: string }> };
+  expect(Boolean(metadata.relations?.some((relation) => {
+    if (!relation.target.startsWith("heading:") || relation.label !== label) return false;
+    const address = JSON.parse(relation.target.slice("heading:".length)) as { title: string; parents: string[] };
+    return address.title === target && Array.isArray(address.parents);
+  })), `No persisted connection ${source} → ${target}${label ? ` (${label})` : ""}.`);
+}
+
 type Point = [x: number, y: number, pressure: number];
 
 async function penStroke(cdp: CDPSession, page: Page, points: Point[]): Promise<void> {
@@ -605,7 +618,7 @@ async function main(): Promise<void> {
       await toolbar.getByRole("button", { name: "New node from selection" }).click();
       await page!.waitForTimeout(1_500);
       const state = await vaultState(page!);
-      const heading = /^(#{2,}) Arbeit <!-- bloommd:id=[0-9a-f]+ -->[\s\S]*?!\[\[([^\]]+ ink[^\]]*\.svg)\]\]/m.exec(state.markdown);
+      const heading = /^(#{2,}) Arbeit[^\S\r\n]*\r?\n[\s\S]*?!\[\[([^\]]+ ink[^\]]*\.svg)\]\]/m.exec(state.markdown);
       expect(Boolean(heading), "No new child node \"Arbeit\" with its own drawing in the Markdown.");
       expect(state.svgs.length >= 2, "The new node has no drawing file.");
       const original = storedInk(state.svgs.find((entry) => !entry.path.endsWith(`${heading![2]}`) && entry.content.includes('"strokes"'))!.content);
@@ -674,7 +687,7 @@ async function main(): Promise<void> {
       const label = (await page!.locator(".bloommd-relation-label").first().innerText()).trim();
       expect(label === "belegt durch", `Edge label is "${label}".`);
       const markdown = (await vaultState(page!)).markdown;
-      expect(/### Map[^\n]*"relations":\[\{"target":"[0-9a-f]+","label":"belegt durch"\}\]/.test(markdown), "Connection is not stored in the Map node metadata.");
+      expectStoredConnection(markdown, "Map", "Quellen", "belegt durch");
       return "dashed edge Map → Quellen labelled \"belegt durch\", stored in Markdown";
     });
 
@@ -1005,7 +1018,7 @@ async function main(): Promise<void> {
       await page!.locator(".bloommd-map-notice", { hasText: "Connected Recording Check → Markdown" }).waitFor();
       await page!.waitForTimeout(1_200);
       const markdown = (await vaultState(page!)).markdown;
-      expect(/## Recording Check[^\n]*"relations":\[\{"target":"[0-9a-f]+"\}\]/.test(markdown), "The connection is not stored on Recording Check.");
+      expectStoredConnection(markdown, "Recording Check", "Markdown");
       expect(storedInk((await mapInkFile())!.content).strokes.length === 1, "The connecting stroke was kept as ink.");
       // Clicking tools and Done must not leave ink behind.
       const bar = page!.getByRole("toolbar", { name: "Map drawing tools" });
@@ -1094,8 +1107,7 @@ async function main(): Promise<void> {
         await page!.getByRole("button", { name: "Open app" }).click();
         for (let attempt = 0; attempt < 20 && received.length === 0; attempt += 1) await sleep(150);
         const message = JSON.parse(received.join("").trim()) as { type: string; target: string; nodeId?: string };
-        const markdown = (await vaultState(page!)).markdown;
-        const quellenId = /^## Quellen <!-- bloommd:id=([A-Za-z0-9_-]+) -->/m.exec(markdown)?.[1];
+        const quellenId = await nodeByTitle("Quellen").getAttribute("data-id");
         expect(message.type === "open", `Unexpected handoff ${JSON.stringify(message)}.`);
         expect(message.target === path.join(vault, DEMO_NOTE), `Handed over ${message.target}.`);
         expect(Boolean(quellenId) && message.nodeId === quellenId, `Node ${message.nodeId} instead of Quellen (${quellenId}).`);

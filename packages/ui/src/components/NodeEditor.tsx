@@ -144,7 +144,7 @@ const NodeHandwriting = lazy(() => import("./NodeHandwriting").then((module) => 
 
 export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const inkAttachments = useContext(InkAttachmentsContext);
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const platform = usePlatform();
   const nodeKindOptions = getNodeKindOptions(t);
   const selectedNodeId = useMindMapStore((s) => s.selectedNodeId);
@@ -354,9 +354,9 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
             if (filename === currentFilename && node.id === selectedNodeId) continue;
             const links = extractMapLinksFromMarkdown(node.content);
             const linksToSelected = links.some((link) => {
-              if (link.targetNodeId !== selectedNodeId) return false;
-              if (!link.targetFile) return filename === currentFilename;
-              return link.targetFile === currentFilename;
+              if ((link.targetFile ?? filename) !== currentFilename) return false;
+              const resolved = resolveMapLinkInDocument(link, currentFilename, activeDocument.nodes.values());
+              return resolved.status === "resolved" && resolved.nodeId === selectedNodeId;
             });
             if (linksToSelected) {
               nextBacklinks.push({
@@ -400,6 +400,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   }, [document, loadMapDocument, loadMapList, selectedNode, selectedNodeId]);
 
   const metadata = selectedNode?.metadata;
+  const unresolvedRelations = metadata?.relations?.filter((relation) => !document?.nodes.has(relation.target)) ?? [];
   const kind = metadata?.kind ?? "topic";
   const blockedByTitle = metadata?.blockedBy ? document?.nodes.get(metadata.blockedBy)?.title : undefined;
   const resourcePath = selectedNode ? metadataDraft.file.trim() || metadata?.file || selectedNode.content.trim() : "";
@@ -659,6 +660,11 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
               <p className="mt-0.5 text-xs leading-5 text-[var(--color-ink-muted)]">{selectedKindOption.hint}</p>
             </div>
           </div>
+          {unresolvedRelations.length > 0 && (
+            <p role="status" data-testid="unresolved-node-references" className="text-xs text-[var(--color-ink-muted)]">
+              {locale === "de" ? `${unresolvedRelations.length} Verknüpfung(en) ungeklärt: Das Ziel fehlt oder ist nicht eindeutig. Es wurde kein Ersatz zugeordnet.` : `${unresolvedRelations.length} unresolved connection(s): The target is missing or ambiguous. No replacement was assigned.`}
+            </p>
+          )}
           {resourceIssue && (
             <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs leading-5 text-red-800" data-testid="node-resource-issue">
               <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />

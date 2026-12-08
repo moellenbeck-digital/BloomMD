@@ -1,3 +1,4 @@
+import { derivedNodeIds, matchTextNodes, completeNodeIdMapping, textAnchors, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, type TextNode } from "./node-identity";
 import { clipText, isUpdatedAtOnlyMetadata, metadataCommentJson, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
 
 // One import and a plain export: the Obsidian mirror rewrites only one `from "./types"`.
@@ -93,7 +94,7 @@ function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick
   const { status, blockedBy } = value;
   if (status === "open" || status === "in_progress" || status === "done") return { status };
   if (status !== "blocked") return {};
-  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: clipText(blockedBy.trim()) } : {}) };
+  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: decodeTextAnchor(blockedBy) ? blockedBy : clipText(blockedBy.trim()) } : {}) };
 }
 
 /** `owner` is read as an alias of `assignee`; the stored field stays `assignee` (the explicit one wins). Duplicated in both Markdown parsers, see parseRelations. */
@@ -305,6 +306,16 @@ export function parseHeadingTree(markdown: string): MarkdownHeadingNode[] {
     stack.push(node);
   });
 
+  const flat = headingTextNodes(roots);
+  const legacyIds = new Set(parsed.flatMap((heading) => heading.persistedId ? [heading.persistedId] : []));
+  const ids = derivedNodeIds(flat, legacyIds);
+  for (const node of flattenHeadings(roots)) node.id = ids.get(node.id)!;
+  const textNodes = headingTextNodes(roots);
+  const decode = (target: string) => {
+    const anchor = decodeTextAnchor(target);
+    return anchor ? resolveTextAnchor(anchor, textNodes) ?? target : target;
+  };
+  for (const node of flattenHeadings(roots)) if (node.metadata) node.metadata = mapHeadingTargets(node.metadata, decode);
   return roots;
 }
 
@@ -431,7 +442,9 @@ export function metadataEquals(left: MarkdownNodeMetadata | undefined, right: Ma
 }
 
 export function editHeading(markdown: string, id: string, title: string, content: string): string {
-  return updateHeadingContent(renameHeading(markdown, id, title), id, content);
+  const snapshot = materializeHeadingIds(markdown);
+  const edited = updateHeadingContent(renameHeading(snapshot, id, title), id, content);
+  return markdown.includes("<!-- bloommd:id=") ? edited : removeHeadingIds(edited);
 }
 
 export function addChildHeading(markdown: string, parentId: string, title = "New node"): string {
@@ -585,4 +598,97 @@ export function copyHeadingBranch(markdown: string, sourceId: string, targetPare
   }
   lines.splice(target.sectionEndLine, 0, ...branch);
   return lines.join(eol);
+}
+
+/** A flat text-only view shared by the ID matcher and reference addresses. */
+function headingTextNodes(roots: MarkdownHeadingNode[]): TextNode[] {
+  const nodes: TextNode[] = [];
+  function visit(node: MarkdownHeadingNode, parentId: string | null) {
+    nodes.push({ id: node.id, title: node.title, content: node.content, parentId });
+    node.children.forEach((child) => visit(child, node.id));
+  }
+  roots.forEach((node) => visit(node, null));
+  return nodes;
+}
+
+function mapHeadingTargets(metadata: MarkdownNodeMetadata, map: (id: string) => string): MarkdownNodeMetadata {
+  return { ...metadata,
+    ...(metadata.relations ? { relations: metadata.relations.map((relation) => ({ ...relation, target: map(relation.target) })) } : {}),
+    ...(metadata.targetNodeId && !metadata.file ? { targetNodeId: map(metadata.targetNodeId) } : {}),
+    ...(metadata.blockedBy ? { blockedBy: map(metadata.blockedBy) } : {}),
+  };
+}
+
+/** An in-memory editing snapshot. Never write its ID comments to the vault. */
+export function materializeHeadingIds(markdown: string, previous?: string): string {
+  // An unchanged file is the only safe positional identity proof, including identical duplicates.
+  if (previous !== undefined && removeHeadingIds(previous) === removeHeadingIds(markdown)) return previous;
+  const roots = parseHeadingTree(markdown);
+  const flat = headingTextNodes(roots);
+  let matches = previous ? matchTextNodes(headingTextNodes(parseHeadingTree(previous)), flat) : new Map<string, string>();
+  const { lines, eol } = splitMarkdown(markdown);
+  for (const node of flattenHeadings(roots)) {
+    if (extractBloomId(lines[node.startLine] ?? "") === node.id) matches.set(node.id, node.id);
+  }
+  matches = completeNodeIdMapping(flat, matches);
+  for (const node of flattenHeadings(roots)) {
+    let line = lines[node.startLine] ?? "";
+    const id = matches.get(node.id) ?? node.id;
+    if (extractBloomId(line) !== id) {
+      line = line.replace(/\s*<!--\s*bloommd:id=[\s\S]*?-->/gi, "");
+      line = `${line.trimEnd()} <!-- bloommd:id=${id} -->`;
+    }
+    line = rewriteMetadataTargetsInLine(line, (target) => {
+      const anchor = decodeTextAnchor(target);
+      const resolved = anchor ? resolveTextAnchor(anchor, flat) ?? target : target;
+      return matches.get(resolved) ?? resolved;
+    });
+    lines[node.startLine] = line;
+  }
+  return lines.join(eol);
+}
+
+/** Only heading ID comments are removed: examples inside fenced code and prose are untouched. */
+export function removeHeadingIds(markdown: string): string {
+  const roots = parseHeadingTree(markdown);
+  const flat = headingTextNodes(roots);
+  const byId = new Map(flat.map((node) => [node.id, node]));
+  const anchors = textAnchors(flat);
+  const encode = (target: string) => {
+    const node = byId.get(target);
+    return node ? encodeTextAnchor(anchors.get(node.id)!) : target;
+  };
+  const { lines, eol } = splitMarkdown(markdown);
+  for (const node of flattenHeadings(roots)) {
+    let line = (lines[node.startLine] ?? "").replace(/\s*<!--\s*bloommd:id=[\s\S]*?-->/gi, "");
+    line = rewriteMetadataTargetsInLine(line, encode);
+    lines[node.startLine] = line;
+  }
+  return lines.join(eol);
+}
+
+/** Change only reference addresses; unknown metadata and formatting otherwise stay untouched. */
+function rewriteMetadataTargetsInLine(line: string, map: (target: string) => string): string {
+  return line.replace(/<!--\s*bloommd:meta=(\{[\s\S]*?\})\s*-->/g, (comment, json: string) => {
+    try {
+      const value: Record<string, unknown> = JSON.parse(json);
+      let changed = false;
+      const target = (value: string) => { const next = map(value); changed ||= next !== value; return next; };
+      if (Array.isArray(value.relations)) value.relations = value.relations.map((entry: unknown) => {
+        if (!entry || typeof entry !== "object") return entry;
+        const relation = entry as Record<string, unknown>;
+        return typeof relation.target === "string" ? { ...relation, target: target(relation.target) } : entry;
+      });
+      if (typeof value.targetNodeId === "string" && !value.file) value.targetNodeId = target(value.targetNodeId);
+      if (typeof value.blockedBy === "string") value.blockedBy = target(value.blockedBy);
+      return changed ? `<!-- bloommd:meta=${JSON.stringify(value).replace(/-->/g, "--\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")} -->` : comment;
+    } catch (error) {
+      console.warn("BloomMD: left malformed reference metadata unchanged", error);
+      return comment;
+    }
+  });
+}
+
+export function referenceLabel(target: string): string {
+  return decodeTextAnchor(target)?.title ?? target;
 }

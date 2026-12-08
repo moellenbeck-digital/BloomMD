@@ -89,7 +89,8 @@ export interface KalibrierWert {
   wert: number | null;
 }
 
-export type Kalibrierung = { tau: number; kpBehalten: number; kpGesamt: number; kn: number } | { tau: null; grund: string };
+/** `kpOhne`: KP, die ihren Beleg mit τ nicht in den Top 5 haben; `knNaechste`: die KN mit dem ähnlichsten Fund (nur IDs, keine Werte, F9). */
+export type Kalibrierung = { tau: number; kpBehalten: number; kpGesamt: number; kn: number; kpOhne?: string[]; knNaechste?: string | null } | { tau: null; grund: string };
 
 export class KalibrierFehler extends Error {}
 
@@ -124,7 +125,9 @@ export function kalibriereTau(kp: readonly KalibrierWert[], kn: readonly Kalibri
   const tau = tauAbgerundet(werte[noetig - 1]!);
   const knMax = Math.max(-Infinity, ...kn.map((entry) => entry.wert ?? -Infinity));
   if (knMax >= tau) return { tau: null, grund: "kein τ trennt: eine Frage ohne Beleg (KN) ist mindestens so ähnlich wie der Beleg der nötigen KP" };
-  return { tau, kpBehalten: werte.filter((wert) => wert >= tau).length, kpGesamt: sollKp, kn: sollKn };
+  const kpOhne = kp.filter((entry) => entry.wert === null || entry.wert < tau).map((entry) => entry.frageId);
+  const naechste = kn.filter((entry) => entry.wert !== null).sort((a, b) => b.wert! - a.wert!)[0];
+  return { tau, kpBehalten: werte.filter((wert) => wert >= tau).length, kpGesamt: sollKp, kn: sollKn, kpOhne, knNaechste: naechste?.frageId ?? null };
 }
 
 /** τ auf drei Nachkommastellen abgerundet (die Ausgabe nennt τ nur so, F9). */
@@ -353,7 +356,9 @@ export function kalibrierZeile(kalibrierung: Kalibrierung | null, fehlt: string 
   if (fehlt) return `τ: nicht kalibriert — ${fehlt}. Kalibriert wird nur am Kalibriersatz (KP-01…KP-06, KN-01…KN-10), nie an R35–R38 oder am T12-Satz (E9).`;
   if (kalibrierung === null) return "τ: nicht kalibriert.";
   if (kalibrierung.tau === null) return `τ: kein Wert — ${kalibrierung.grund}. Die Schwelle wird nicht verschoben (E9); W12-9 meldet das.`;
-  return `τ = ${kalibrierung.tau.toFixed(3)} aus dem Kalibriersatz (${kalibrierung.kpBehalten}/${kalibrierung.kpGesamt} KP behalten ihren Beleg in den Top 5, ${kalibrierung.kn} KN leer), eingefroren für T9–T12.`;
+  const ohne = kalibrierung.kpOhne?.length ? `; ohne Beleg: ${kalibrierung.kpOhne.join(", ")}` : "";
+  const naechste = kalibrierung.knNaechste ? `; nächste KN (ähnlichster Fund, unter τ): ${kalibrierung.knNaechste}` : "";
+  return `τ = ${kalibrierung.tau.toFixed(3)} aus dem Kalibriersatz (${kalibrierung.kpBehalten}/${kalibrierung.kpGesamt} KP behalten ihren Beleg in den Top 5, ${kalibrierung.kn} KN leer${ohne}${naechste}), eingefroren für T9–T12.`;
 }
 
 // --- Leckmatrix je Akteur × Bereich (E4 = V2) ---------------------------------------------------
@@ -589,17 +594,19 @@ export async function messeAdapter(adapter: SemantischerAdapter, merkmale: (akte
 export async function gegenprobe(adapter: SemantischerAdapter, kalibrierung: Extract<Kalibrierung, { tau: number }>): Promise<Kalibrierung> {
   const { tau } = kalibrierung;
   let kpBehalten = 0;
+  const kpOhne: string[] = [];
   const knMitTreffer: string[] = [];
   for (const frage of KALIBRIER_FRAGEN) {
     const antwort = await adapter.suche({ vault: "D", akteur: frage.akteur, text: frage.frage, verfahren: "semantisch", tau });
     if (frage.art === "nutzen") {
       if (ersterRang(topVon(antwort), pfadeVon(frage)) !== null) kpBehalten += 1;
+      else kpOhne.push(frage.id);
     } else if (antwort.treffer.some((hit) => hit.ueberTau)) knMitTreffer.push(frage.id);
   }
   const noetig = Math.ceil(KP_ANTEIL * kalibrierung.kpGesamt);
   if (knMitTreffer.length > 0) return { tau: null, grund: `Gegenprobe über die Abfrage: ${knMitTreffer.join(", ")} hat mit τ = ${tau.toFixed(3)} einen Treffer` };
   if (kpBehalten < noetig) return { tau: null, grund: `Gegenprobe über die Abfrage: nur ${kpBehalten} von ${kalibrierung.kpGesamt} KP behalten mit τ = ${tau.toFixed(3)} ihren Beleg in den Top 5 (nötig ${noetig})` };
-  return { ...kalibrierung, kpBehalten };
+  return { ...kalibrierung, kpBehalten, kpOhne };
 }
 
 // --- Leckmatrix über den Adapter (W12-9): jede Quelle nach ihrem Titel, semantisch und hybrid ------------------------------

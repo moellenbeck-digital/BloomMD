@@ -7,7 +7,7 @@ import { werteAus } from "./auswertung";
 import { leckMerkmale } from "./leck";
 import { AKTEURE, FRAGEN, KALIBRIER_FRAGEN, OHNE_BELEG_FRAGEN, SEMANTISCHE_FRAGEN, akteur, quelle, quellenPfad, type AkteurId, type QuellenId } from "./referenzsatz";
 import {
-  ADAPTER_FEHLT, KalibrierFehler, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEMANTIK_FEHLT, SEM_KOMBINATIONEN, SEM_MESSFRAGEN, adapterKanal, adapterLaeufeFuerT1, alleImRang, ersterRang, kalibriereTau, matrixLecks, matrixTabelle,
+  ADAPTER_FEHLT, KalibrierFehler, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEMANTIK_FEHLT, SEM_KOMBINATIONEN, SEM_MESSFRAGEN, adapterKanal, adapterLaeufeFuerT1, alleImRang, ersterRang, kalibriereTau, kalibrierZeile, matrixLecks, matrixTabelle,
   matrixLesbar, matrixZellen, messeAdapter, messeMatrixAdapter, p95, semAkteure, tauAbgerundet, t14Kombinationen, verbotenTextMerkmale, werteSemantischAus, zwillingsAbweichung,
   type KalibrierWert, type MatrixAkteur, type MatrixLauf, type SemEingabe, type SemantischeAnfrage, type SemantischeAntwort, type SemantischerAdapter, type SemantischerLauf,
 } from "./semantisch";
@@ -22,7 +22,17 @@ describe("τ nur am Kalibriersatz (§3.3 Punkt 4, E9)", () => {
   test("τ ist der größte Wert, bei dem ≥ 0,75 der KP ihren Beleg behalten und alle KN leer bleiben", () => {
     // 6 KP: nötig sind ceil(0,75 · 6) = 5; der fünftgrößte Wert ist 0,6.
     const ergebnis = kalibriereTau(kp([0.9, 0.8, 0.7, 0.65, 0.6, 0.3]), kn(0.4));
-    expect(ergebnis).toEqual({ tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: 10 });
+    expect(ergebnis).toEqual({ tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: 10, kpOhne: [KP[5]!.id], knNaechste: KN[0]!.id });
+  });
+
+  test("der Bericht nennt die KP ohne Beleg und die nächste KN nur mit ID, ohne Ähnlichkeitswert (F9)", () => {
+    const werte = KN.map((frage, index) => ({ frageId: frage.id, wert: index === 3 ? 0.45 : 0.1 }));
+    const ergebnis = kalibriereTau(kp([0.9, 0.8, 0.7, 0.65, 0.61287, null]), werte);
+    expect(ergebnis).toMatchObject({ tau: 0.612, kpOhne: [KP[5]!.id], knNaechste: KN[3]!.id });
+    const zeile = kalibrierZeile(ergebnis, null);
+    expect(zeile).toContain(`ohne Beleg: ${KP[5]!.id}`);
+    expect(zeile).toContain(KN[3]!.id);
+    expect(zeile).not.toMatch(/0[.,]45|0[.,]61287|0[.,]1\b/);
   });
 
   test("kein τ, wenn eine KN mindestens so ähnlich ist: die Schwelle wird nicht verschoben", () => {

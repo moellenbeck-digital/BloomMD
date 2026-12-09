@@ -160,7 +160,7 @@ test.describe("Rechte je Agent im Vault", () => {
     }
   });
 
-  test("@t597 K5 Alte agent.json: Rechte bleiben exakt, ein Aufruf ohne Schlüssel verhält sich wie vorher", () => {
+  test("@t597 @t760 K5 Alte agent.json: Rechte bleiben exakt, ein Aufruf ohne Schlüssel verhält sich wie vorher", () => {
     const { dir, v } = team();
     try {
       // Altes Setup: eine agent.json (von `setup` ohne --agent) und kein Schlüssel.
@@ -184,7 +184,13 @@ test.describe("Rechte je Agent im Vault", () => {
       ok(cli(["agent", "setup", fresh, "--agent", "Neu", "--access", "kein"]));
       expect(readFileSync(path.join(fresh, ".bloommd/agent.json"), "utf8")).toBe(legacy);
       expect(JSON.parse(ok(cli(["agent", "rights", fresh])).stdout).ohneSchluessel).toEqual({ access: "read", areas: { Arbeit: "write", Schule: "propose" }, quelle: "agent.json" });
-      expect(JSON.parse(mcp(fresh, undefined, "bloommd_update_map", { path: "Arbeit/Notiz.md", nodes: [{ parent: "n01", title: "Weiter" }] }).text).mode).toBe("written");
+      // Seit #559 steht keine `bloommd:id=` mehr in der Datei: Die Alt-ID `n01` gilt nur für den ersten Schreibvorgang, danach
+      // gilt die aus Text und Struktur abgeleitete ID, die `bloommd_get_map` nennt. Die Rechte (Schreiben im Bereich Arbeit) bleiben.
+      const outline = JSON.parse(mcp(fresh, undefined, "bloommd_get_map", { path: "Arbeit/Notiz.md" }).text) as { nodes: { id: string; title: string }[] };
+      const parent = outline.nodes.find((node) => node.title === "Arbeitswort")?.id;
+      expect(parent, "Knoten „Arbeitswort“ in der Übersicht").toBeTruthy();
+      expect(JSON.parse(mcp(fresh, undefined, "bloommd_update_map", { path: "Arbeit/Notiz.md", nodes: [{ parent, title: "Weiter" }] }).text).mode).toBe("written");
+      expect(disk(fresh, "Arbeit/Notiz.md")).toContain("Weiter");
 
       // Ohne Altdatei und ohne Schlüssel gilt kein.
       const none = mcp(v, undefined, "bloommd_get_map", { path: "Arbeit/Notiz.md" });

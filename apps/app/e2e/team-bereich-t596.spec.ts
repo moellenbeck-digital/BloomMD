@@ -9,7 +9,8 @@
  *     nennt sie als Tabelle; je Bereich überschreibbar mit `review_by_tage` im Frontmatter der Übersicht.
  *  K3 Ein zweiter Aufruf ändert nichts (alle fünf „übersprungen“); eine von Hand geänderte Übersicht wird nie überschrieben.
  *  K4 Ungültiger Teamname (`Ops`, `a/b`, `..`, Leerzeichen): Exit 2, nichts angelegt.
- *  K5 MCP `bloommd_team_init` liefert dasselbe wie die CLI (gleiche Pfade, gleiche Inhalte bis auf Daten und Änderungs-IDs);
+ *  K5 MCP `bloommd_team_init` liefert dasselbe wie die CLI (gleiche Pfade, gleiche Inhalte bis auf Daten, Änderungs-IDs und `autor`;
+ *     `autor` trägt seit #636 den jeweiligen Schreiber: MCP-Agent `T596`, CLI `Owner (CLI)`);
  *     mit dem Recht `propose` entstehen nur Vorschläge, nichts wird geschrieben.
  *  K6 Maps, die danach mit `bloommd_create_map` (Vorlage `runbook` usw., Bereich `Team/<team>`) entstehen, erben `owner`,
  *     `review_by` (heute + Frist der Vorlage, mit Override aus der Übersicht) und `template`.
@@ -226,7 +227,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
     });
   });
 
-  test("@t596 K5 MCP bloommd_team_init gleich der CLI; mit propose nur Vorschläge, mit read abgelehnt", () => {
+  test("@t596 @t760 K5 MCP bloommd_team_init gleich der CLI; mit propose nur Vorschläge, mit read abgelehnt", () => {
     withVault(({ v, key }) => {
       const viaMcp = mcp(v, key, "bloommd_team_init", { team: "ops", owner: "Eigner" });
       expect(viaMcp.isError, viaMcp.text).toBe(false);
@@ -235,13 +236,17 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
       expect(mcpResult.angelegt).toEqual(expected);
       expect(mcpResult.vorgeschlagen).toEqual([]);
       expect(mcpResult.owner).toBe("Eigner");
-      // Knoten-IDs sind je Aufruf zufällig; sonst müssen die Dateien gleich sein
-      const norm = (markdown: string) => markdown.replace(/bloommd:id=[0-9a-f]+/g, "bloommd:id=X");
-      const mcpFiles = expected.map((rel) => norm(read(path.join(v, rel))));
+      // Knoten-IDs sind je Aufruf zufällig; `autor` nennt den Schreiber (#636) und ist je Weg verschieden; sonst müssen die Dateien gleich sein
+      const norm = (markdown: string) => markdown.replace(/bloommd:id=[0-9a-f]+/g, "bloommd:id=X").replace(/^autor: .*$/m, "autor: <Schreiber>");
+      const mcpRaw = expected.map((rel) => read(path.join(v, rel)));
+      for (const markdown of mcpRaw) expect(front(markdown, "autor"), "MCP schreibt als Agent T596").toBe("T596");
+      const mcpFiles = mcpRaw.map(norm);
       // dieselbe Struktur über die CLI in einem zweiten Vault: gleiche Dateien, gleiche Inhalte
       withVault(({ v: other }) => {
         ok(cli(["agent", "team", "init", other, "ops", "--owner", "Eigner"]));
-        expect(expected.map((rel) => norm(read(path.join(other, rel))))).toEqual(mcpFiles);
+        const cliRaw = expected.map((rel) => read(path.join(other, rel)));
+        for (const markdown of cliRaw) expect(front(markdown, "autor"), "CLI schreibt als Eigentümer").toBe("Owner (CLI)");
+        expect(cliRaw.map(norm)).toEqual(mcpFiles);
       });
       // zweiter MCP-Aufruf: nichts Neues
       const again = JSON.parse(mcp(v, key, "bloommd_team_init", { team: "ops" }).text) as { angelegt: string[]; uebersprungen: string[] };

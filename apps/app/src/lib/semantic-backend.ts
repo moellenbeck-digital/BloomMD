@@ -12,6 +12,8 @@
  * so. Nothing of a question, a vector or a card is logged here (F8).
  */
 import type { SemanticBackend, SemanticBackendAnswer } from "@bloommd/core/hybrid-ranking";
+import { isAgentTokenIdentity } from "./agent-gate";
+import type { ApiRequestIdentity } from "./auth";
 import { getMarketSql, normalizeUuid } from "./db";
 import { semanticMinSimilarity, semanticSearch, type SemanticSearchActor, type SemanticSearchDeps } from "./semantic-search";
 
@@ -20,19 +22,36 @@ export type QuestionEmbedder = (text: string) => Promise<{ modelId: string; vect
 
 export interface SemanticBackendConfig {
   workspaceId: string;
-  actor: SemanticSearchActor;
+  /**
+   * Who asks, as the request authenticated them. The actor is derived from it here and nowhere else
+   * (`semanticActorFromIdentity`): there is no way to hand in an actor from outside, so an agent token can never search as a member.
+   */
+  identity: ApiRequestIdentity;
   /** The embedding of the question. Not given: there is no semantic side. */
   embed?: QuestionEmbedder | null;
   /** tau; `undefined` reads the setting, `null` is "not set". Not set: there is no semantic side. */
   minSimilarity?: number | null;
 }
 
+/**
+ * The actor of a request, derived from its identity only: an agent token is an agent (bound to its token, so its rights entry
+ * decides, none = `kein`), everyone else with a user is a member. No user, or an agent token that cannot be tied to its
+ * token and user (a token with an agent name but without token id or user id), gives null: then there is no semantic side.
+ */
+export function semanticActorFromIdentity(identity: ApiRequestIdentity | null | undefined): SemanticSearchActor | null {
+  if (!identity) return null;
+  if (isAgentTokenIdentity(identity)) return { kind: "agent", userId: identity.userId, tokenId: identity.tokenId };
+  // Fail closed: a token that says it is an agent but is incomplete must never fall through to the unrestricted member boundary.
+  if (identity.authKind === "access-token" && identity.agentName) return null;
+  return identity.userId ? { kind: "member", userId: identity.userId } : null;
+}
+
 const UNAVAILABLE: SemanticBackendAnswer = { available: false, modelId: "", hits: [] };
 
 /** Is the semantic search switched on for the workspace the actor belongs to? (The switch is no secret from a member.) */
-async function switchedOn(config: SemanticBackendConfig, deps: SemanticSearchDeps): Promise<boolean> {
+async function switchedOn(config: SemanticBackendConfig, actor: SemanticSearchActor, deps: SemanticSearchDeps): Promise<boolean> {
   const workspaceId = normalizeUuid(config.workspaceId);
-  const userId = normalizeUuid(config.actor?.userId);
+  const userId = normalizeUuid(actor.userId);
   if (!workspaceId || !userId) return false;
   const sql = deps.sql ?? (await getMarketSql());
   const rows = (await sql`
@@ -48,13 +67,15 @@ export function createSemanticBackend(config: SemanticBackendConfig, deps: Seman
   return {
     async search(query, options) {
       try {
+        const actor = semanticActorFromIdentity(config.identity);
+        if (!actor) return UNAVAILABLE;
         const minSimilarity = config.minSimilarity === undefined ? semanticMinSimilarity() : config.minSimilarity;
         if (!config.embed || typeof minSimilarity !== "number" || !Number.isFinite(minSimilarity) || minSimilarity < -1 || minSimilarity > 1 || !query.trim()) return UNAVAILABLE;
-        if (!(await switchedOn(config, deps))) return UNAVAILABLE;
+        if (!(await switchedOn(config, actor, deps))) return UNAVAILABLE;
         const question = await config.embed(query);
         if (!question || typeof question.modelId !== "string" || !question.modelId.trim() || !Array.isArray(question.vector)) return UNAVAILABLE;
         const answer = await semanticSearch(
-          { workspaceId: config.workspaceId, actor: config.actor, vector: question.vector, modelId: question.modelId, minSimilarity, includeStale: options.includeStale },
+          { workspaceId: config.workspaceId, actor, vector: question.vector, modelId: question.modelId, minSimilarity, includeStale: options.includeStale },
           deps,
         );
         return {

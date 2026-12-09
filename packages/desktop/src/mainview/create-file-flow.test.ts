@@ -484,3 +484,96 @@ test("autosave does not overwrite a conflicting external edit", async () => {
   const current = ui.useMindMapStore.getState().document!;
   expect(current.nodes.get(current.rootId)!.content).toBe("Must survive switching");
 });
+
+function toggleAutosave() {
+  if (!byId("toolbar-autosave")) click("toolbar-help-menu");
+  click("toolbar-autosave");
+}
+const statusText = () => byId("autosave-status")!.textContent;
+
+test("@t556 Autosave is on by default and the status says so", async () => {
+  click("toolbar-help-menu");
+  expect(byId("toolbar-autosave")!.getAttribute("role")).toBe("menuitemcheckbox");
+  expect(byId("toolbar-autosave")!.getAttribute("aria-checked")).toBe("true");
+  expect(container.querySelector("#autosave-setting-hint")?.textContent).toContain("Schreibpause");
+  click("toolbar-help-menu");
+  await createFile();
+  await waitFor(() => Boolean(createdFilename) && !isWorkspaceMindMap(ui.useMindMapStore.getState().document));
+  expect(statusText()).toBe("Gespeichert · Autosave an");
+});
+
+test("@t556 Autosave off: no timed save, the status reports unsaved changes, manual save still writes", async () => {
+  await editNewFile();
+  toggleAutosave();
+  expect(byId("toolbar-autosave")!.getAttribute("aria-checked")).toBe("false");
+  expect(statusText()).toBe("Ungespeicherte Änderungen · Autosave aus");
+  await new Promise((resolve) => setTimeout(resolve, 1150));
+  expect(saves).toBe(0);
+  expect(statusText()).toBe("Ungespeicherte Änderungen · Autosave aus");
+  expect(ui.useMindMapStore.getState().editRevision).toBeGreaterThan(ui.useMindMapStore.getState().savedRevision);
+  click("toolbar-save");
+  await waitFor(() => saves === 1);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+  await waitFor(() => statusText() === "Gespeichert · Autosave aus");
+});
+
+test("@t556 Autosave preference survives an App remount; turning it on saves pending edits and the status follows", async () => {
+  toggleAutosave();
+  flushSync(() => root!.unmount());
+  ui.useMindMapStore.getState().setDocument(null);
+  root = createRoot(container);
+  flushSync(() => root!.render(React.createElement(App)));
+  await waitFor(() => isWorkspaceMindMap(ui.useMindMapStore.getState().document) && Boolean(byId("toolbar-new")));
+  click("toolbar-help-menu");
+  expect(byId("toolbar-autosave")!.getAttribute("aria-checked")).toBe("false");
+  click("toolbar-help-menu");
+  await editNewFile();
+  expect(statusText()).toBe("Ungespeicherte Änderungen · Autosave aus");
+  toggleAutosave();
+  expect(byId("toolbar-autosave")!.getAttribute("aria-checked")).toBe("true");
+  await waitFor(() => saves === 1);
+  await waitFor(() => statusText() === "Gespeichert · Autosave an");
+});
+
+test("@t556 Autosave off still saves before the document is left (overview, other file)", async () => {
+  await editNewFile();
+  toggleAutosave();
+  click("toolbar-help-menu");
+  click("workspace-breadcrumb");
+  await waitFor(() => isWorkspaceMindMap(ui.useMindMapStore.getState().document));
+  expect(saves).toBe(1);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+});
+
+test("@t556 Autosave off cannot bypass the save guard when switching to a server", async () => {
+  toggleAutosave();
+  click("toolbar-help-menu");
+  await editNewFile();
+  saveFailure = true;
+  selectConnection("Testserver");
+  await waitFor(() => Boolean(byId("autosave-error")) && !container.querySelector('[inert]'));
+  expect(connections).toBe(0);
+  expect(ui.useMindMapStore.getState().document!.nodes.get(ui.useMindMapStore.getState().document!.rootId)!.content).toBe("Must survive switching");
+});
+
+test("@t556 Autosave off retains the early safety save when leaving the window", async () => {
+  toggleAutosave();
+  click("toolbar-help-menu");
+  await editNewFile();
+  window.dispatchEvent(new win.Event("blur") as unknown as Event);
+  await waitFor(() => saves === 1);
+});
+
+test("@t556 Autosave off does not switch off cloud saving: no switch and no autosave label for a server", async () => {
+  toggleAutosave();
+  click("toolbar-help-menu");
+  selectConnection("Testserver");
+  await waitFor(() => connected && Boolean(ui.useMindMapStore.getState().document) && !isWorkspaceMindMap(ui.useMindMapStore.getState().document) && !byId("connection-switcher-menu") && !container.querySelector('[inert]'));
+  click("toolbar-help-menu");
+  expect(byId("toolbar-autosave")).toBeNull();
+  click("toolbar-help-menu");
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Cloud edit"));
+  expect(statusText()).not.toContain("Autosave");
+  await waitFor(() => saves === 1);
+  expect(saveDestinations).toEqual([true]);
+});

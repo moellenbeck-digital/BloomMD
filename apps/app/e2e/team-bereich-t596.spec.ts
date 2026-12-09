@@ -22,7 +22,8 @@
  *     `test-wiki` meldet dort genau die „Notiz ohne Vorlage“.
  *
  * Nicht prüfbar am Testsystem: `team init` in der Cloud (Kriterium „in Vault und Cloud“). Es braucht einen Cloud-Server mit
- * Token und Datenbank; im Repo ist der Cloud-Weg nur über Fake-Store-Tests belegt (`packages/wiki-cli/src/team-bereich.test.ts`).
+ * Token und Datenbank. Der Beleg steht in `team-init-cloud-t743.spec.ts` (CI-Job `full-e2e`, #743) und, mit Fake-Store,
+ * in `packages/wiki-cli/src/team-bereich.test.ts`.
  * Die Tests laufen mit der Testsystem-Config und beliebiger `PLAYWRIGHT_BASE_URL`.
  *
  * Keine Klickoberfläche, kein Server: Die Fälle laufen über die Agenten-CLI, den MCP-Server (`agent mcp --vault`) und

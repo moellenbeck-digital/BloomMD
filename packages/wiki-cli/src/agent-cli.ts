@@ -106,10 +106,13 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         kind, status (open, in_progress, blocked, done), blockedBy (nur bei blocked), decision, due, assignee (oder owner als Alias), note, citation, url, relations und/oder children (neue
         Knoten, ans Ende des Knotens); nicht genannte Felder bleiben. "-" liest das JSON von stdin.
         Gleiche Rechte und gleiches Protokoll wie bloommd_update_node: Vorschlag oder direkt.
-  agent team init <ziel> <team> [--owner <name>]
+  agent team init <ziel> <team> [--owner <name>] [--reviewer <id>]...
                                             Team-Bereich Team/<team>/ anlegen: Übersicht (type team-bereich, owner,
                                             Fristen) und die Vorlagen Entscheidung, Runbook, Learning, Protokoll
-                                            unter Team/<team>/Vorlagen/. <team> nur a-z, 0-9 und - (sonst Exitcode 2,
+                                            unter Team/<team>/Vorlagen/, dazu Team/<team>/index.md mit der
+                                            Prüferliste reviewers (leer: reviewers: []; --reviewer <id>, mehrfach
+                                            angebbar, trägt die Agenten ein, die dort freigeben dürfen, siehe
+                                            agent freigabe). <team> nur a-z, 0-9 und - (sonst Exitcode 2,
                                             nichts angelegt); ohne --owner ist der Owner der Teamname. Vorhandene Maps
                                             werden nie überschrieben: Ausgabe nennt angelegt, vorgeschlagen und
                                             uebersprungen (Exitcode 0). Rechte wie bei bloommd_create_map (propose:
@@ -157,6 +160,18 @@ function flagValue(args: string[], name: string): string | undefined {
   const value = args[index + 1];
   if (value === undefined || value.startsWith("--") || !value.trim()) throw new AgentUsageError(`${name} braucht einen Wert.`);
   return value;
+}
+
+/** Every value of a flag that may be given several times; a missing value is a usage error. */
+function flagValues(args: string[], name: string): string[] {
+  const values: string[] = [];
+  args.forEach((value, index) => {
+    if (value !== name) return;
+    const next = args[index + 1];
+    if (next === undefined || next.startsWith("--") || !next.trim()) throw new AgentUsageError(`${name} braucht einen Wert.`);
+    values.push(next);
+  });
+  return values;
 }
 
 /** A real calendar day written as YYYY-MM-DD. */
@@ -359,13 +374,14 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       return 0;
     }
     case "team": {
-      if (params[0] !== "init") throw new AgentUsageError("Unbekannter Befehl: agent team. Möglich: agent team init <ziel> <team> [--owner <name>].");
+      if (params[0] !== "init") throw new AgentUsageError("Unbekannter Befehl: agent team. Möglich: agent team init <ziel> <team> [--owner <name>] [--reviewer <id>]....");
       const { service, args: [team] } = await ownerTarget(rest, params.slice(1));
-      if (!team) throw new AgentUsageError("Teamname fehlt: agent team init <ziel> <team> [--owner <name>].");
+      if (!team) throw new AgentUsageError("Teamname fehlt: agent team init <ziel> <team> [--owner <name>] [--reviewer <id>]....");
       if (!isTeamName(team)) throw new AgentUsageError(`Teamname "${team}" ist nicht erlaubt: nur a-z, 0-9 und - (kein /, kein .., keine Leerzeichen), höchstens 64 Zeichen. Nichts angelegt.`);
       const owner = flagValue(rest, "--owner");
+      const reviewers = flagValues(rest, "--reviewer");
       try {
-        console.log(JSON.stringify({ ok: true, ...(await service.teamInit({ team, owner })) }, null, 2));
+        console.log(JSON.stringify({ ok: true, ...(await service.teamInit({ team, owner, reviewers })) }, null, 2));
       } catch (error) {
         if (isKnowledgeInputError(error)) throw new AgentUsageError(error.message);
         throw error;

@@ -4,7 +4,7 @@
  * Bisher war der Cloud-Weg von `team init` nur mit einem Fake-Store belegt (`packages/wiki-cli/src/team-bereich.test.ts`); der Kopfkommentar von
  * `team-bereich-t596.spec.ts` nannte das „nicht prüfbar“. Hier läuft die echte CLI gegen die echte App mit echtem Auth, echter Datenbank und
  * einem echten Token (CI-Job `full-e2e`, Config `playwright.agent-gate-t599.config.ts`):
- *  - Besitzer-Token: legt Übersicht und vier Vorlagen an (`angelegt`), setzt `owner` und `type`; der zweite Aufruf überspringt alle fünf
+ *  - Besitzer-Token: legt Übersicht, vier Vorlagen und `index.md` an (`angelegt`), setzt `owner` und `type`; der zweite Aufruf überspringt alle sechs
  *    (`übersprungen`), es entstehen keine Doppelten.
  *  - Agent-Token mit `propose` im Bereich Team: nichts landet in der Karte, es entstehen Vorschläge (`vorgeschlagen`, mit `proposalId`).
  *  - Ungültiger Teamname: Exitcode 2 (Bedienfehler), nichts angelegt.
@@ -19,7 +19,7 @@ import { WIKI_CLI } from "./learnings-w0-paths";
 
 const PASSWORD = "Testpass12345";
 const API_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${process.env.PLAYWRIGHT_AGENT_GATE_PORT ?? "3599"}`;
-const AREAS = ["Übersicht", "Entscheidung", "Runbook", "Learning", "Protokoll"];
+const AREAS = ["Übersicht", "Entscheidung", "Runbook", "Learning", "Protokoll", "index"];
 
 interface Run {
   code: number;
@@ -93,7 +93,7 @@ test.describe("team init (Cloud)", () => {
       const rights = await owner.put(`/api/workspaces/${workspaceId}/agent-rights`, { ...json(), data: { tokenId: agentToken.id, access: "kein", areas: { Team: "propose" } } });
       expect(rights.status(), await rights.text()).toBe(200);
 
-      // 1. Besitzer: fünf Karten angelegt, owner und type stehen in der Karte der Cloud.
+      // 1. Besitzer: sechs Karten angelegt, owner und type stehen in der Karte der Cloud.
       expect(await filenames(owner, workspaceId), "Workspace vor team init").toEqual([]);
       const first = teamInit(ownerToken.token, workspaceId, team, "--owner", "ops-lead");
       expect(first.code, first.stdout + first.stderr).toBe(0);

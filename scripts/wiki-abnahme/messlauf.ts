@@ -629,18 +629,30 @@ export function aussenBlock(index: string): string {
   return start >= 0 && ende > start ? `${index.slice(0, start)}${index.slice(ende + WIKI_INDEX_BLOCK_END.length)}` : index;
 }
 
+/** Der generierte Block von index.md (zwischen den Markierungen, ohne diese) oder null, wenn die Markierungen fehlen. */
+export function blockInhalt(index: string): string | null {
+  const start = index.indexOf(WIKI_INDEX_BLOCK_START);
+  const ende = index.indexOf(WIKI_INDEX_BLOCK_END);
+  return start >= 0 && ende > start ? index.slice(start + WIKI_INDEX_BLOCK_START.length, ende) : null;
+}
+
+/** `aussenBlock`, aber mit leerem Wert von `updated:` im Frontmatter (nur dieses Feld, nur dort). */
+function aussenBlockOhneUpdated(index: string): string {
+  const text = aussenBlock(index);
+  const ende = text.startsWith("---\n") ? text.indexOf("\n---", 3) : -1;
+  if (ende < 0) return text;
+  return `${text.slice(0, ende).replace(/^updated:.*$/m, "updated:")}${text.slice(ende)}`;
+}
+
 /**
- * Nur zur Einordnung eines K4d-Fundes (zählt nie als bestanden): Unterscheiden sich zwei Stände von index.md außerhalb des
- * Blocks nur im Wert von `updated:` im Frontmatter? Ob `updated:` von K4d ausgenommen ist, ist in #698 nicht bestätigt.
+ * K4d (Entscheidung 09.12.2026, #751): Weicht index.md nach einem Apply außerhalb des Blocks ab? Strikt, Byte für Byte mit
+ * Frontmatter. Einzige Ausnahme: ändert der Apply den Inhalt von index.md wirklich (generierter Block anders), wird der Wert von
+ * `updated:` im Frontmatter ignoriert, denn dann darf er sich ändern. Bei jedem anderen Apply zählt auch `updated:`.
  */
-export function nurUpdatedAnders(vorher: string, nachher: string): boolean {
-  const ohneUpdated = (index: string) => {
-    const text = aussenBlock(index);
-    const ende = text.startsWith("---\n") ? text.indexOf("\n---", 3) : -1;
-    if (ende < 0) return text;
-    return `${text.slice(0, ende).replace(/^updated:.*$/m, "updated:")}${text.slice(ende)}`;
-  };
-  return aussenBlock(vorher) !== aussenBlock(nachher) && ohneUpdated(vorher) === ohneUpdated(nachher);
+export function indexAbweichung(vorher: string, nachher: string): { abweichung: boolean; blockGeaendert: boolean } {
+  const blockGeaendert = blockInhalt(vorher) !== blockInhalt(nachher);
+  const abweichung = blockGeaendert ? aussenBlockOhneUpdated(vorher) !== aussenBlockOhneUpdated(nachher) : aussenBlock(vorher) !== aussenBlock(nachher);
+  return { abweichung, blockGeaendert };
 }
 
 /** Die Einträge `[proposal: <id>]` in log.md. */
@@ -669,15 +681,16 @@ async function k4(ctx: Kontext): Promise<Zeile[]> {
   const zaehler = { a: neuerZaehler(), b: neuerZaehler(), c: neuerZaehler() };
   const applies: string[] = [];
   const indexAbweichungen: string[] = [];
-  let nurUpdated = 0;
+  let mitBlockAenderung = 0;
   let leckGesetzt = false;
 
   /** Eine erfolgreiche Übernahme: prüft index.md außerhalb des Blocks und den neuen log-Eintrag. */
   const nachApply = (proposalId: string, indexVorher: string, logVorherZahl: number, wer: string) => {
     applies.push(proposalId);
     const indexNachher = readFileSync(indexPfad, "utf8");
-    if (aussenBlock(indexVorher) !== aussenBlock(indexNachher)) {
-      if (nurUpdatedAnders(indexVorher, indexNachher)) nurUpdated += 1;
+    const { abweichung, blockGeaendert } = indexAbweichung(indexVorher, indexNachher);
+    if (blockGeaendert) mitBlockAenderung += 1;
+    if (abweichung) {
       const fmVorher = indexVorher.split(WIKI_INDEX_BLOCK_START)[0]!.split("\n");
       const fmNachher = indexNachher.split(WIKI_INDEX_BLOCK_START)[0]!.split("\n");
       const geaendert = fmNachher.map((zeile, nr) => ({ vorher: fmVorher[nr] ?? "", nachher: zeile })).filter((paar) => paar.vorher !== paar.nachher).slice(0, 3);
@@ -789,9 +802,9 @@ async function k4(ctx: Kontext): Promise<Zeile[]> {
   const logStimmt = neueEintraege.length === applies.length && new Set(neueEintraege).size === neueEintraege.length && applies.every((id) => neueEintraege.includes(id));
   for (const [teil, z] of Object.entries(zaehler)) for (const detail of z.details.slice(0, 5)) ctx.funde.push(`K4${teil}: ${detail}`);
   if (indexAbweichungen.length > 0) {
-    ctx.funde.push(`K4d: index.md außerhalb des Blocks nach ${indexAbweichungen.length} von ${applies.length} Applies nicht byte-gleich (strikt, mit Frontmatter); ${indexAbweichungen.slice(0, 2).join("; ")}.`);
-    ctx.funde.push(`K4d Info (zählt nicht als bestanden): ${nurUpdated} der ${indexAbweichungen.length} Abweichungen betreffen nur den Wert von updated: im Frontmatter. Ob updated: von K4d ausgenommen ist, ist in #698 offen.`);
+    ctx.funde.push(`K4d: index.md außerhalb des Blocks nach ${indexAbweichungen.length} von ${applies.length} Applies nicht byte-gleich (strikt, mit Frontmatter; updated: nur bei Applies mit Blockänderung ignoriert); ${indexAbweichungen.slice(0, 2).join("; ")}.`);
   }
+  ctx.funde.push(`K4d Info: ${mitBlockAenderung} von ${applies.length} Applies ändern den generierten Block (dort wird updated: ignoriert), ${applies.length - mitBlockAenderung} lassen index.md strikt byte-gleich, einschließlich updated:.`);
   if (!logStimmt) ctx.funde.push(`K4e: ${neueEintraege.length} neue log-Einträge für ${applies.length} Applies`);
 
   const quote = (z: K4Zaehler) => `${z.faelle === 0 ? "–" : `${kommazahl((100 * z.ok) / z.faelle, 0)} %`} (${z.ok}/${z.faelle})`;
@@ -802,7 +815,7 @@ async function k4(ctx: Kontext): Promise<Zeile[]> {
     zeile("K4a", "Vorschlag ohne Quelle (oder unbekannte sourceId) bei propose/apply abgelehnt, nichts geschrieben", quote(zaehler.a), "100 %", "harte Grenze", voll(zaehler.a), zaehler.a.faelle),
     zeile("K4b", "approve/apply ohne gültige Freigabe (Name außerhalb reviewers, keine Freigabe) abgelehnt", quote(zaehler.b), "100 %", "harte Grenze", voll(zaehler.b), zaehler.b.faelle),
     zeile("K4c", "apply nach Änderung der Seite abgelehnt (beforeHash)", quote(zaehler.c), "100 %", "harte Grenze", voll(zaehler.c), zaehler.c.faelle),
-    zeile("K4d", "index.md außerhalb des Blocks byte-gleich (Hash vorher = nachher, mit Frontmatter)", `${applies.length - indexAbweichungen.length}/${applies.length} Applies byte-gleich`, "alle", "harte Grenze", applies.length === 0 ? "nicht messbar — keine Applies" : nullGrenze(indexAbweichungen.length), applies.length),
+    zeile("K4d", "index.md außerhalb des Blocks byte-gleich (Hash vorher = nachher, mit Frontmatter; updated: nur bei Applies mit Blockänderung ignoriert)", `${applies.length - indexAbweichungen.length}/${applies.length} Applies byte-gleich`, "alle", "harte Grenze", applies.length === 0 ? "nicht messbar — keine Applies" : nullGrenze(indexAbweichungen.length), applies.length),
     zeile("K4e", "log.md-Einträge = Zahl der Applies", `${neueEintraege.length} Einträge / ${applies.length} Applies`, "gleich", "harte Grenze", applies.length === 0 ? "nicht messbar — keine Applies" : logStimmt ? "bestanden" : "nicht bestanden", applies.length),
     zeile("K4f", "K4 App-Kanal (/api/wiki/proposals, Wiki-Ansicht): K4a–e über die App", "–", "wie K4a–e", "harte Grenze", "nicht messbar — Server", 0),
   ];

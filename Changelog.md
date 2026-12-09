@@ -2,6 +2,7 @@
 
 ## In Entwicklung
 
+- Wissen (Ticket 751): Ein Apply, der die Seitenliste von `index.md` nicht ändert (z. B. Bearbeitung einer bestehenden Seite ohne neuen Titel oder Link), lässt `index.md` byte-gleich und setzt `updated:` nicht neu. Nur wenn der Apply `index.md` wirklich ändert, wird `updated:` gesetzt; Kommentare, Anführungszeichen und Zeilenenden bleiben erhalten. Der Messlauf K4d ignoriert `updated:` nur bei Applies mit geändertem Block.
 - Keine Änderungen für Anwender (Ticket 665: Doku des Messlaufs nachgezogen: §6 Regel 4 nennt nur noch Variante V2, `docs/nachweise/t665.md` nennt den Stand auf `main` und die Auslegung „Testsystem = Temp-Vault“). / No user-facing changes (ticket 665: documentation of the measurement run updated: §6 rule 4 names variant V2 only, `docs/nachweise/t665.md` names the state on `main` and the reading "test system = temp vault").
 
 ## [Web-App 0.8.0-develop.24, Marketing 0.8.0-develop.24, Sync 0.8.0-develop.24] - 2026-12-09

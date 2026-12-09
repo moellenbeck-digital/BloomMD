@@ -300,13 +300,19 @@ function yamlString(value: string): string {
   return JSON.stringify(value);
 }
 
+/** A flow list `[a, b]`: plain names stay unquoted (as written by hand), anything else is a JSON string. */
+function yamlList(values: string[]): string {
+  return `[${values.map((value) => (/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(value) ? value : yamlString(value))).join(", ")}]`;
+}
+
 const RESERVED_FRONTMATTER = new Set(["title", "created", "area", "tags", "source"]);
 
 /**
  * A new, empty map: frontmatter plus the root heading. `frontmatter` adds string fields from a
- * template (e.g. `type`, `status`, `stale_after`); it cannot replace the fields written here.
+ * template (e.g. `type`, `status`, `stale_after`); it cannot replace the fields written here. A field may also be a
+ * list of strings (`reviewers: [a, b]`).
  */
-export function newKnowledgeMap(options: { title: string; area?: string; tags?: string[]; source?: string; date?: string; frontmatter?: Record<string, string> }): string {
+export function newKnowledgeMap(options: { title: string; area?: string; tags?: string[]; source?: string; date?: string; frontmatter?: Record<string, string | string[]> }): string {
   assertKnowledgeTitle(options.title);
   const title = options.title.trim();
   if (!title) throw new KnowledgeInputError("A map needs a title.");
@@ -318,7 +324,7 @@ export function newKnowledgeMap(options: { title: string; area?: string; tags?: 
   if (options.source) lines.push(`source: ${yamlString(options.source.replace(/[\r\n]+/g, " ").slice(0, 300))}`);
   for (const [key, value] of Object.entries(options.frontmatter ?? {})) {
     if (!/^[a-z][a-z0-9_]*$/.test(key) || RESERVED_FRONTMATTER.has(key)) throw new KnowledgeInputError(`Frontmatter field "${key}" is not allowed.`);
-    lines.push(`${key}: ${yamlString(value)}`);
+    lines.push(`${key}: ${typeof value === "string" ? yamlString(value) : yamlList(value)}`);
   }
   lines.push("---", "", `# ${title}`, "");
   const markdown = ensureHeadingIds(lines.join("\n")).markdown;

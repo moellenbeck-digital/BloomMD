@@ -13,15 +13,15 @@ The example moves the teams `dev-team`, `ops` and `chief-of-staff`. `<vault>` st
 
 ## 1. Create the areas
 
-One command per team creates the overview and the four templates decision, runbook, learning and minutes:
+One command per team creates the overview, the four templates decision, runbook, learning and minutes, and the file `index.md` with the reviewer list:
 
 ```bash
 bloommd-wiki agent team init <vault> dev-team
-bloommd-wiki agent team init <vault> ops
+bloommd-wiki agent team init <vault> ops --reviewer ops-reviewer
 bloommd-wiki agent team init <vault> chief-of-staff --owner "team-lead"
 ```
 
-The team name uses only `a-z`, `0-9` and `-`. Without `--owner` the owner is the team name. A second call changes nothing: existing maps are never overwritten, the output lists them as `übersprungen` (skipped).
+The team name uses only `a-z`, `0-9` and `-`. Without `--owner` the owner is the team name. With `--reviewer <id>` you enter the reviewers in the `reviewers` list of `index.md`; the option can be repeated (`--reviewer ops-reviewer --reviewer max`), without it the file says `reviewers: []`. A second call changes nothing: existing maps, including an existing `index.md` (with or without `--reviewer`), are never overwritten, the output lists them as `übersprungen` (skipped).
 
 A map made from a template gets `owner`, `template` and `review_by` automatically. The period is fixed per template: decision 365, runbook 180, learning 90 and minutes 365 days; override it per area with `review_by_tage` in the head of the overview.
 
@@ -72,14 +72,16 @@ bloommd-wiki agent gate finish <vault> --task T-101
 
 In MCP the tools are `bloommd_gate_start` and `bloommd_gate_finish`. `gate start` returns **released** maps only. If an agent asks for an area it has no right to, the command answers "kein Zugriff" (no access) with exit code 1. `gate finish` sets new or changed knowledge maps to `freigabe: zur-freigabe` (awaiting release).
 
-Only **reviewers** may release. Create a file `Team/ops/index.md` in the area that names them, and give the reviewers the right `write` in the area:
+Only **reviewers** may release. They are listed in `Team/ops/index.md`; `team init` created the file in step 1 with `--reviewer`. Also give the reviewers the right `write` in the area. The file looks like this:
 
 ```markdown
 ---
-title: Index
+title: "index"
 reviewers: [ops-reviewer]
 ---
 ```
+
+`team init` never changes an existing `index.md`; to add another reviewer, edit the file itself.
 
 ```bash
 bloommd-wiki agent freigabe liste <vault> --area Team/ops

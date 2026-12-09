@@ -89,6 +89,11 @@ export interface WikiSourceProvenance {
   usageCount?: number;
   lastModified?: string;
   retrievedAt?: string;
+  /**
+   * The source is a plain description from the frontmatter field `source` (ticket, run, experiment),
+   * not a file: it counts as citation but is never scanned, hashed or reported as missing.
+   */
+  text?: true;
 }
 
 export interface WikiUsageWindow {
@@ -271,7 +276,7 @@ function parseSourceField(value: unknown): WikiSourceProvenance[] {
   const values = Array.isArray(value) ? value : [value];
   return values.flatMap((entry) => {
     const text = str(entry);
-    return text ? [{ id: text, resource: text }] : [];
+    return text ? [{ id: text, resource: text, text: true as const }] : [];
   });
 }
 
@@ -524,6 +529,10 @@ export function mergeWikiIndex(existing: string | null, pageLinks: string[], opt
 export async function regenerateWikiIndex(rootDir: string): Promise<string> {
   const bundle = await readWikiBundle(rootDir);
   const links = bundle.pages.map((page) => `- [${page.title}](./${page.path})`);
+  // `updated` only changes when the apply changes index.md (#751): compute the result without it first; if that is
+  // byte-equal to the existing file, nothing is written. Otherwise (block or missing required fields) `updated` is set.
+  const unchanged = mergeWikiIndex(bundle.index, links);
+  if (bundle.index !== null && unchanged === bundle.index) return bundle.index;
   const output = mergeWikiIndex(bundle.index, links, { updated: new Date().toISOString() });
   await writeAtomic(join(resolve(rootDir), "index.md"), output);
   return output;
@@ -677,6 +686,8 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
       }
     }
     for (const source of page.sources) {
+      // A text description (`source:`) is no file: nothing to scan, hash or miss.
+      if (source.text) continue;
       // A vanished file is its own state, distinct from "no hash available", and applies to every
       // cited local source, with or without a contentHash.
       if (missingSources.has(source.resource) || missingSources.has(source.id)) {

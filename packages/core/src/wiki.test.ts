@@ -350,9 +350,9 @@ Body.
 describe("Citations from the frontmatter field `source` (#433)", () => {
   const page = (frontmatter: string) => parseWikiPage("learning.md", `---\ntype: learning\ntitle: Learning\nstatus: neu\n${frontmatter}---\n\n# Learning\n`);
 
-  test("a learning with `source` yields one citation with the value as id and resource", () => {
+  test("a learning with `source` yields one citation with the value as id and resource, marked as text (no file)", () => {
     const parsed = page('source: "BloomMD, Ticket #304, PR #306, 2026-11-06"\n');
-    expect(parsed.sources).toEqual([{ id: "BloomMD, Ticket #304, PR #306, 2026-11-06", resource: "BloomMD, Ticket #304, PR #306, 2026-11-06" }]);
+    expect(parsed.sources).toEqual([{ id: "BloomMD, Ticket #304, PR #306, 2026-11-06", resource: "BloomMD, Ticket #304, PR #306, 2026-11-06", text: true }]);
   });
 
   test("a list in `source` yields one citation per text; blanks and non-texts are skipped", () => {

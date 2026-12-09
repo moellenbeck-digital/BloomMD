@@ -36,8 +36,11 @@ process.env.PLAYWRIGHT_MARKETING_URL = marketingURL;
 export default defineConfig({
   testDir: "./e2e",
   testMatch: /account-abuse-protection\.spec\.ts/,
-  timeout: 60_000,
+  // K1 walks signup, confirmation, login, /app and /account in one go. In CI `next dev` (webpack) compiles each of those
+  // routes on first hit; even with the warm-up below the run needs headroom (#277: K1 took 54-72 s against 60 s).
+  timeout: 120_000,
   expect: { timeout: 10_000 },
+  globalSetup: "./playwright-account-abuse-setup.ts",
   fullyParallel: false,
   retries: 0,
   workers: 1,

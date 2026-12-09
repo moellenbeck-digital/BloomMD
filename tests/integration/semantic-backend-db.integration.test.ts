@@ -41,7 +41,7 @@ describe.skipIf(!url)("createSemanticBackend: the actor is derived from the iden
     const document = await db.writeCloudDocument({ userId: aliceId, workspaceId, filename, markdown: "# Karte\n\nText\n", frontmatter: {} });
     await sql`
       insert into bloom_embedding_chunks (workspace_id, document_id, document_version, node_id, chunk_no, content_hash, model_id, embedding)
-      values (${workspaceId}, ${document.id}, 1, n1, 0, hash, ${MODEL}, ${`[${at(distance).join(",")}]`}::vector)
+      values (${workspaceId}, ${document.id}, 1, 'n1', 0, 'hash', ${MODEL}, ${`[${at(distance).join(",")}]`}::vector)
     `;
   };
   const newToken = async (name: string, agentName: string | null) =>

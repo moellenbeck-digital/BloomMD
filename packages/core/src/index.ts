@@ -182,7 +182,7 @@ export {
 } from "./workspace-index";
 export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
 export { AgentLoopGuard, AgentLoopRefusedError, AGENT_LOOP_DEFAULT_MAX_STEPS, AGENT_LOOP_MESSAGES, type AgentLoopLook, type AgentLoopRefusal, type AgentLoopRefusalReason, type AgentLoopSource } from "./agent-loop";
-export { lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
+export { fileCitation, frontmatterCitation, lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
 export {
   CHUNKER_VERSION,
   CHUNK_OVERLAP_CHARS,

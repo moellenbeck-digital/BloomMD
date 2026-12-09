@@ -74,7 +74,7 @@ import {
 } from "@bloommd/core/knowledge-release";
 import { KnowledgeReviewersError, resolveKnowledgeReviewers } from "@bloommd/core/knowledge-reviewers";
 import { backlinksFor } from "@bloommd/core/workspace-search";
-import { nodeCitations, type Citation } from "@bloommd/core/citation";
+import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
@@ -193,7 +193,8 @@ export interface SearchHit {
   /**
    * The citation of a node hit (#667): path, section (heading and node id), the version of the map
    * (the one `bloommd_get_map` shows) and the passage word for word. Only for a map the caller may
-   * read; frontmatter and map hits have none.
+   * read. A frontmatter hit (#770) has one too (empty section, the matched frontmatter line as excerpt); a `map` hit has none
+   * (an empty query has no passage to quote).
    */
   citation?: Citation;
   /** Only in `semantic` and `hybrid`: the place of the hit in the answer (1 = best). */
@@ -755,11 +756,15 @@ export class KnowledgeService {
         hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust });
         continue;
       }
-      const inFrontmatter = searchKnowledgeFrontmatter(frontmatter, query, document.markdown);
-      if (inFrontmatter) hits.push({ path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust });
-      // The citation comes from the document that was just read — its version is the one of `getMap`, no second read.
-      const cite = nodeCitations(boundary, document);
       const terms = knowledgeSearchTerms(query);
+      // The citation comes from the document that was just read — its version is the one of `getMap`, no second read.
+      const inFrontmatter = searchKnowledgeFrontmatter(frontmatter, query, document.markdown);
+      if (inFrontmatter) {
+        // #770: the frontmatter hit is quoted like the others (same build, same boundary): empty section, the matched line as excerpt.
+        const citation = frontmatterCitation(boundary, document, terms, inFrontmatter.field);
+        hits.push({ path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...(citation ? { citation } : {}) });
+      }
+      const cite = nodeCitations(boundary, document);
       for (const hit of searchKnowledge(document.markdown, query, Math.max(0, limit - hits.length))) {
         const citation = cite(hit.nodeId, terms);
         hits.push({ path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) });
@@ -804,7 +809,7 @@ export class KnowledgeService {
     for (const hit of lexical) {
       const known = lexicalByNode.get(key(hit));
       // The node hit (it has the citation) wins over a frontmatter or map hit of the same unit.
-      if (!known || (hit.citation && !known.citation)) lexicalByNode.set(key(hit), hit);
+      if (!known || (hit.citation && !known.citation) || (hit.kind === "node" && known.kind !== "node")) lexicalByNode.set(key(hit), hit);
     }
     const semanticByNode = new Map<string, SemanticBackendHit>();
     for (const hit of semantic) if (!semanticByNode.has(key(hit))) semanticByNode.set(key(hit), hit);
@@ -849,7 +854,8 @@ export class KnowledgeService {
       }
       if (keywordHit) {
         // The keyword hit keeps its own citation (#667); a node that only the card level has (frontmatter) takes the quote of the chunk.
-        const citation = keywordHit.citation ?? cited?.citation;
+        // A frontmatter hit keeps the quote of the chunk where there is one (#695, unchanged by #770); else its own.
+        const citation = (keywordHit.kind === "frontmatter" ? (cited?.citation ?? keywordHit.citation) : keywordHit.citation ?? cited?.citation);
         if (!semanticHit || !cited) foundBy = "lexikalisch";
         hits.push({ ...keywordHit, ...(citation ? { citation } : {}), rank: hits.length + 1, foundBy });
       } else if (cited) {

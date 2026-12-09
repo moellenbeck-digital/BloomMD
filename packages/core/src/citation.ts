@@ -33,7 +33,7 @@ export interface Citation {
   version: string;
   /** A passage, word for word from the node (or the file). */
   excerpt: string;
-  /** 1-based line of the passage; only the file search knows it. */
+  /** 1-based line of the passage; only the file search knows it (not a node, not a frontmatter citation). */
   line?: number;
   /**
    * Only the semantic stage sets it (ticket #679, docs/SEMANTISCHE-SUCHE.md 3.4): the 0-based number of the
@@ -105,6 +105,65 @@ export function nodeCitations(boundary: ReadBoundary, document: CitableDocument)
     if (!excerpt) excerpt = node.title;
     return { source: document.path, section: { heading: node.title, nodeId: node.id }, version: document.version, excerpt, ...(stale ? { stale } : {}) };
   };
+}
+
+/** The lines between the two `---` fences of the frontmatter, or null for a file without one. */
+function frontmatterLines(markdown: string): string[] | null {
+  const lines = markdown.replace(/^﻿/, "").replace(/\r\n/g, "\n").split("\n");
+  if (lines[0]?.trimEnd() !== "---") return null;
+  const end = lines.findIndex((line, index) => index > 0 && /^(---|\.\.\.)\s*$/.test(line));
+  return end < 0 ? null : lines.slice(1, end);
+}
+
+/**
+ * The frontmatter line a search hit stands for: the line of `field` (with the lines that continue it: a list, a folded
+ * value) that contains one of the `needles`; else the line of the field itself. Null when the file has no such field.
+ */
+function frontmatterLineOf(lines: string[], field: string | undefined, needles: string[]): string | null {
+  const hasNeedle = (line: string) => needles.some((needle) => line.toLowerCase().includes(needle));
+  if (!field) return lines.find(hasNeedle) ?? null;
+  const key = new RegExp(`^[\\s"']*${field}["']?\\s*:`);
+  const start = lines.findIndex((line) => key.test(line));
+  if (start < 0) return null;
+  const region = [lines[start]!];
+  for (const line of lines.slice(start + 1)) {
+    if (!/^(\s+\S|-\s)/.test(line)) break;
+    region.push(line);
+  }
+  return region.find(hasNeedle) ?? region[0]!;
+}
+
+/**
+ * The citation of a frontmatter hit (ticket #770). Same build and same reading limit as the others: asked against the
+ * boundary once more, so a path that may not be read has none. The section is empty (heading and node id), like for a
+ * passage above the first heading. The excerpt is the frontmatter line that matched, word for word (`terms` are the
+ * lower-cased words of the query, `field` the field the search reported). Null for a path the boundary does not allow and
+ * when the frontmatter has no such line.
+ */
+export function frontmatterCitation(boundary: ReadBoundary, document: CitableDocument, terms: string[], field?: string): Citation | null {
+  if (!boundary.canRead(document.path)) return null;
+  const lines = frontmatterLines(document.markdown);
+  if (!lines) return null;
+  const needles = terms.map((term) => term.toLowerCase()).filter(Boolean);
+  const line = frontmatterLineOf(lines, field, needles)?.trim();
+  if (!line) return null;
+  const match = earliest(line, needles);
+  const excerpt = line.length > MAX_EXCERPT && match ? windowAround(line, match.at, match.length) : line.slice(0, MAX_EXCERPT).trim();
+  if (!excerpt) return null;
+  const stale = knowledgeStaleMark(document.markdown, boundary.now);
+  return { source: document.path, section: { heading: "", nodeId: "" }, version: document.version, excerpt, ...(stale ? { stale } : {}) };
+}
+
+/**
+ * The citation of a file hit that has no passage to quote (a file without any heading whose title or path matched, ticket
+ * #770): empty section, the `excerpt` given (the title) as the passage. Null for a path the boundary does not allow.
+ */
+export function fileCitation(boundary: ReadBoundary, document: CitableDocument, excerpt: string): Citation | null {
+  if (!boundary.canRead(document.path)) return null;
+  const text = excerpt.trim();
+  if (!text) return null;
+  const stale = knowledgeStaleMark(document.markdown, boundary.now);
+  return { source: document.path, section: { heading: "", nodeId: "" }, version: document.version, excerpt: text, ...(stale ? { stale } : {}) };
 }
 
 /** The nearest heading at or above the 1-based `line`. */

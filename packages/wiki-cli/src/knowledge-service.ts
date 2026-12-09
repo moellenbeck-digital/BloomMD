@@ -187,6 +187,8 @@ export interface SearchHit {
   review_by?: string;
   owner?: string;
   expired?: boolean;
+  /** Path of the successor map (#743); on every hit of a map that names one, node, frontmatter and map hits alike. */
+  replaced_by?: string;
   ageDays?: number;
   /**
    * The citation of a node hit (#667): path, section (heading and node id), the version of the map
@@ -422,13 +424,14 @@ function today(now = new Date()): string {
 }
 
 /** Frontmatter fields shown on every search hit: only those the map has. */
-function trustFields(lifecycle: ReturnType<typeof knowledgeLifecycle>) {
+function trustFields(lifecycle: ReturnType<typeof knowledgeLifecycle>, frontmatter: { replaced_by?: string }) {
   return {
     ...(lifecycle.status ? { status: lifecycle.status } : {}),
     ...(lifecycle.stale_after ? { stale_after: lifecycle.stale_after } : {}),
     ...(lifecycle.review_by ? { review_by: lifecycle.review_by } : {}),
     ...(lifecycle.owner ? { owner: lifecycle.owner } : {}),
     ...(lifecycle.expired !== undefined ? { expired: lifecycle.expired } : {}),
+    ...(frontmatter.replaced_by ? { replaced_by: frontmatter.replaced_by } : {}),
     ...(lifecycle.ageDays !== undefined ? { ageDays: lifecycle.ageDays } : {}),
   };
 }
@@ -746,7 +749,7 @@ export class KnowledgeService {
       if (!matchesKnowledgeFilter(frontmatter, filter) || moreTags.some((tag) => !matchesKnowledgeFilter(frontmatter, { tag }))) continue;
       const lifecycle = knowledgeLifecycle(frontmatter, day);
       if (!options.includeStale && filter.status === undefined && isKnowledgeRetired(lifecycle)) continue;
-      const trust = trustFields(lifecycle);
+      const trust = trustFields(lifecycle, frontmatter);
       if (!query.trim()) {
         const snippet = [frontmatter.status && `status: ${frontmatter.status}`, frontmatter.scope && `scope: ${frontmatter.scope}`, frontmatter.tags.length > 0 && `tags: ${frontmatter.tags.join(", ")}`].filter(Boolean).join("; ");
         hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust });
@@ -841,7 +844,7 @@ export class KnowledgeService {
           (includeStale || filter.status !== undefined || !isKnowledgeRetired(lifecycle));
         if (citation && passes) {
           const text = citation.excerpt;
-          cited = { path: document.path, nodeId: citation.section.nodeId, kind: "node", title: citation.section.heading || frontmatter.title || document.path, snippet: Array.from(text).slice(0, 200).join(""), ...trustFields(lifecycle), citation };
+          cited = { path: document.path, nodeId: citation.section.nodeId, kind: "node", title: citation.section.heading || frontmatter.title || document.path, snippet: Array.from(text).slice(0, 200).join(""), ...trustFields(lifecycle, frontmatter), citation };
         }
       }
       if (keywordHit) {

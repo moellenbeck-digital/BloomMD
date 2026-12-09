@@ -28,6 +28,8 @@ export interface GateMap extends GateMapRef {
   review_by: string | null;
   /** Day of the latest confirmation (`verified.at`); null when there is none. */
   verified_at: string | null;
+  /** Only released maps are handed out (#636): the effective release state. */
+  freigabe: "freigegeben";
 }
 
 export interface GateStartResult {
@@ -125,6 +127,8 @@ export interface GateFinishResult extends GateFinishEvaluation {
   /** The start note this finish belongs to; null without one (finding `kein_startvermerk`). */
   startId: string | null;
   at: string;
+  /** Knowledge maps the finish put on `zur-freigabe` (#636), by path. */
+  zur_freigabe?: string[];
 }
 
 /** The comparable form of an agent name (as `findGateStart` compares). */

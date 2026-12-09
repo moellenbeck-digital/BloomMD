@@ -766,7 +766,7 @@ function verifiedLines(entries: Array<Record<string, unknown>>): string[] {
  * Returns the changed field names in the order written.
  */
 export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFrontmatterInput): { markdown: string; fields: string[] } {
-  const edits: Array<{ key: string; lines: string[]; removeOnly?: boolean }> = [];
+  const edits: FrontmatterEdit[] = [];
   if (input.status !== undefined) edits.push({ key: "status", lines: [`status: ${yamlString(input.status)}`] });
   if (input.stale_after !== undefined) edits.push({ key: "stale_after", lines: [`stale_after: ${yamlString(input.stale_after)}`] });
   if (input.owner !== undefined) edits.push({ key: "owner", lines: [`owner: ${yamlString(input.owner)}`] });
@@ -781,6 +781,13 @@ export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFron
     // The sign-off is bound to the text as it is now (`markdown` already carries any node changes of the same call).
     edits.push({ key: "verified", lines: verifiedLines([...existingVerified(markdown), { by: input.verified.by, at: input.verified.at, content_hash: hashWikiBody(markdown) }]) });
   }
+  return applyFrontmatterEdits(markdown, edits);
+}
+
+type FrontmatterEdit = { key: string; lines: string[]; removeOnly?: boolean };
+
+/** Applies edits to the frontmatter block line by line (replace in place, append, or remove); see `applyKnowledgeFrontmatter`. */
+export function applyFrontmatterEdits(markdown: string, edits: FrontmatterEdit[]): { markdown: string; fields: string[] } {
   if (edits.length === 0) return { markdown, fields: [] };
 
   const match = FRONTMATTER_BLOCK_RE.exec(markdown);

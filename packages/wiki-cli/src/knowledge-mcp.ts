@@ -33,6 +33,7 @@ export const LOOP_TOOLS: ReadonlySet<string> = new Set([
   "bloommd_search",
   "bloommd_stale",
   "bloommd_gate_start",
+  "bloommd_release_list",
   "bloommd_get_map",
   "bloommd_get_node",
   "bloommd_backlinks",
@@ -137,7 +138,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     title: "Gate vor der Arbeit",
     // Not read-only: it writes the start note into the log.
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: "Preflight before you work on a task: call it first. Checks your right for the area, returns the confirmed (status bestätigt), not yet expired maps of the area and its sub-areas (newest confirmation first, at most limit; per map path, title, version, review_by) and writes a start note (agent, task, area, time, maps read) into the log; gate finish needs it. access is your right in the area (read, propose or write). With no right (kein) the call is refused with \"kein Zugriff\": no knowledge, no start note, and the refusal is logged; the answer is the same whether the area exists or not. No match gives maps: [] and the start note is still written. task and area are one line of at most 200 characters.",
+    description: "Preflight before you work on a task: call it first. Checks your right for the area, returns the released (freigabe: freigegeben, or an existing map without freigabe that is bestätigt with a valid sign-off), not yet expired maps of the area and its sub-areas (newest confirmation first, at most limit; per map path, title, version, review_by) and writes a start note (agent, task, area, time, maps read) into the log; gate finish needs it. access is your right in the area (read, propose or write). With no right (kein) the call is refused with \"kein Zugriff\": no knowledge, no start note, and the refusal is logged; the answer is the same whether the area exists or not. No match gives maps: [] and the start note is still written. task and area are one line of at most 200 characters.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -166,6 +167,34 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
       },
       required: ["task"],
     },
+  },
+  {
+    name: "bloommd_release_list",
+    title: "Wartet auf Freigabe",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    description: "Knowledge maps that wait for their release (freigabe: zur-freigabe) in an area and its sub-areas, by path: per map path, title, area, version, autor (who wrote it last) and darfFreigeben (whether you may release or reject it now; otherwise grund: selbstfreigabe, kein_pruefer, nur_menschen or kein_recht). Only maps in areas you may see are listed. area is optional (default: everything you may see).",
+    inputSchema: { type: "object", additionalProperties: false, properties: { area: { type: "string", maxLength: 200 }, ...loopProperty, ...targetProperty } },
+  },
+  {
+    name: "bloommd_release_request",
+    title: "Freigabe beantragen",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: "Request the release of a knowledge map: sets freigabe: zur-freigabe, so the map appears in bloommd_release_list and waits for a reviewer. Only released maps count as reliable (bloommd_gate_start hands out nothing else). A map that already waits or is released for its text stays as it is (unchanged: true). bloommd_gate_finish does this for the maps you wrote.",
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, version: { type: "string" }, reason: { type: "string" }, ...targetProperty }, required: ["path"] },
+  },
+  {
+    name: "bloommd_release_grant",
+    title: "Map freigeben",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: "Release a knowledge map (freigabe: freigegeben with freigegeben_von and freigegeben_am). Only a reviewer may: you must be listed under reviewers in the head of the index.md of the map's area (the nearest list above counts for sub-areas) and need the right write there. Without a list no agent may release, only people in the app. You never release a map you wrote or last changed yourself. A refusal comes back as ok: false with code selbstfreigabe, kein_pruefer, nur_menschen or kein_recht; the map stays unchanged. A change of the text of a released map sets it back to zur-freigabe.",
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, version: { type: "string" }, reason: { type: "string" }, ...targetProperty }, required: ["path"] },
+  },
+  {
+    name: "bloommd_release_decline",
+    title: "Map ablehnen",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: "Reject a knowledge map (freigabe: abgelehnt): it stays out of bloommd_gate_start. Same rules as bloommd_release_grant (reviewer of the area, not the author, right write; refusal as ok: false with code).",
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, version: { type: "string" }, reason: { type: "string" }, ...targetProperty }, required: ["path"] },
   },
   {
     name: "bloommd_get_map",
@@ -389,7 +418,7 @@ export const KNOWLEDGE_INSTRUCTIONS = [
   "4. Private material (school, own conversations) goes to target vault; work and team material to target cloud when it is configured.",
   "5. Raw text (transcript, chat, note): structure it yourself, then bloommd_ingest files it as a map from a template with the original word for word as the source node; never put credentials or personal data in it.",
   "If a change comes back as 'proposed', the owner reviews it; tell them. Never try to approve proposals yourself.",
-  "Before you work on a task: bloommd_gate_start (task, area) first. It checks your right for the area, returns the confirmed, not expired knowledge of the area and writes the start note that gate finish needs. After the work: bloommd_gate_finish (same task) checks that you added or updated knowledge (owner, review_by, source set) or gave a reason why there is nothing new.",
+  "Before you work on a task: bloommd_gate_start (task, area) first. It checks your right for the area, returns the released, not expired knowledge of the area (only released maps count as reliable) and writes the start note that gate finish needs. After the work: bloommd_gate_finish (same task) checks that you added or updated knowledge (owner, review_by, source set) or gave a reason why there is nothing new, and puts the knowledge maps you wrote on freigabe: zur-freigabe. A reviewer releases them (bloommd_release_grant); you never release a map you wrote yourself.",
   "Reading: bloommd_get_node returns one node (parent, child ids, relations, map version); bloommd_backlinks lists the maps and nodes that link to a map or note; bloommd_workspace_index reports link health over all readable maps (broken links, stale anchors or targets, duplicate node ids) and, with path, the backlinks of one map's headings; bloommd_changes with since lists your changes from a date or time on.",
   "Trust fields (status, stale_after, owner, review_by, verified, scope, replaced_by) can be set with bloommd_create_map and bloommd_update_map; verified appends. Every knowledge map names its owner and review_by (stale_after is the old name of review_by); extending review_by needs a source as evidence. bloommd_stale lists maps that are expired (review_by passed) or about to expire (withoutOwner: maps without owner), so they can be re-checked, renewed or retired; with nodesUpdatedBefore or nodesOlderThanDays also single nodes not changed by an agent since then (check their source before relying on them).",
   "The owner can leave requests on map nodes: check bloommd_requests regularly, read the map, and answer each with bloommd_answer_request (optionally with nodes for that map).",
@@ -522,6 +551,10 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
         }
         case "bloommd_gate_start": return service.gateStart({ task: args.task, area: args.area, limit: args.limit });
         case "bloommd_gate_finish": return service.gateFinish({ task: args.task, nothingNew: args.nothingNew });
+        case "bloommd_release_list": return service.releaseQueue(string(args, "area") ?? "");
+        case "bloommd_release_request": return service.requestRelease({ path: string(args, "path", true)!, version: string(args, "version"), ...meta });
+        case "bloommd_release_grant": return service.decideRelease({ path: string(args, "path", true)!, action: "freigeben", version: string(args, "version"), ...meta });
+        case "bloommd_release_decline": return service.decideRelease({ path: string(args, "path", true)!, action: "ablehnen", version: string(args, "version"), ...meta });
         case "bloommd_get_map": return service.getMap(string(args, "path", true)!);
         case "bloommd_get_node": return service.getNode(string(args, "path", true)!, string(args, "nodeId", true)!);
         case "bloommd_backlinks": return service.backlinks(string(args, "path", true)!);

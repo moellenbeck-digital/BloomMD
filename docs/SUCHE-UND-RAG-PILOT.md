@@ -71,7 +71,7 @@ Eingegrenzt wird er so:
 | **Relevanz-Feedback** (Daumen hoch/runter, Lernen aus Klicks) | Feedback aus Treffern würde Information über geschützte Dokumente in ein gemeinsames Signal tragen |
 | **Aktualitäts- und Vertrauensgewichtung im Ranking** | Der Pilot kennt nur den harten Zeitfilter (2.3), keine Gewichtung |
 | **Suche in alten Versionen oder „Stand vom“** | Verlauf folgt [#262, Abschnitt 4, Zeile Historie](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze) |
-| **Neue Rechte-Entscheidung** | Ob Workspace-Trennung oder Unterbereichsrechte gelten, entscheidet der Owner in #262, Abschnitt 3. Der Pilot läuft mit beiden Varianten (7.3) |
+| **Neue Rechte-Entscheidung** | Ob Workspace-Trennung oder Unterbereichsrechte gelten, entscheidet der Owner in #262, Abschnitt 3. Entschieden: E4 = V2 (#705), der Pilot läuft mit Variante V2 (7.3) |
 | **Implementierung, Index, Embedding-Dienst** | Reine Doku |
 
 ### 1.4 Ist-Zustand der Suche

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HTTP checks for the embedding service (#692): limits, error answers, slow clients, no request data in answers or log.
+"""HTTP checks for the embedding service (#692, #743): limits, error answers, slow clients (slow headers, aborted requests), no request data, client address or traceback in answers or log.
 
 Usage (service started with a short socket timeout, so the slow-client check runs fast):
   docker run -d --name emb-http --memory=2g --cpus=2 --read-only --tmpfs /tmp -p 127.0.0.1:7997:7997 \
@@ -16,7 +16,9 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import re
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -141,6 +143,42 @@ def main() -> int:
     status, _, body, closed = raw(args, f"GARBAGE {MARKER} HTTP/9\r\n\r\n".encode())
     check("broken request line", MARKER.encode() not in body and (closed or status is None), f"status {status}, closed {closed}")
 
+    # Slow headers (#743): the header block never ends, a byte arrives every second (so the timeout of a single receive never
+    # fires; only the deadline of the whole request can end this). The service must close the connection within the
+    # socket timeout + 10 s without an answer; it must not write a traceback or the client address to its log (checked below
+    # with --container). The cut-off request line is the same without the trickle.
+    for name, head, trickle_bytes in (
+        ("slow header, one byte per second", b"POST /v1/embeddings HTTP/1.1\r\nhost: probe\r\n", True),
+        ("slow header, request line cut off", b"POST /v1/embedd", False),
+    ):
+        with connect(args) as sock:
+            sock.sendall(head)
+            started = time.monotonic()
+            data: bytes | None = None
+            sock.settimeout(1)
+            while time.monotonic() - started < args.socket_timeout + 10:
+                try:
+                    if trickle_bytes:
+                        sock.sendall(b"x")
+                    data = sock.recv(65536)  # b"" = closed by the server; bytes = an answer
+                    break
+                except socket.timeout:
+                    continue
+                except (ConnectionResetError, BrokenPipeError):
+                    data = b""
+                    break
+            waited = time.monotonic() - started
+        check(f"{name}: closed without answer within socket timeout + 10 s", data == b"" and waited < args.socket_timeout + 10,
+              f"{'no close' if data is None else f'{len(data)} bytes'} after {waited:.0f} s")
+
+    # A client that aborts (TCP reset) in the middle of the body must not leave a traceback or its address in the log.
+    for _ in range(3):
+        sock = connect(args)
+        sock.sendall(b"POST /v1/embeddings HTTP/1.1\r\nhost: probe\r\ncontent-length: 1000\r\n\r\n{")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        sock.close()
+    time.sleep(1)
+
     # Slow clients (one byte per second, body never complete) must not block the model and must be closed in time.
     slow: list[socket.socket] = []
     stop = threading.Event()
@@ -199,6 +237,11 @@ def main() -> int:
         text = log.stdout + log.stderr
         check("log without request data", log.returncode == 0 and MARKER not in text and "GARBAGE" not in text,
               f"{len(text.splitlines())} lines")
+        # #743: a closed or aborted connection is one short line; no traceback, no client address (IPv4, IPv6 or a tuple).
+        text_no_bind = "\n".join(line for line in text.splitlines() if "listening on" not in line)  # the bind address is no client
+        address = re.search(r"\(\s*['\"][0-9a-fA-F:.]+['\"]\s*,\s*\d+|\b\d{1,3}(?:\.\d{1,3}){3}\b(?!\.\d)", text_no_bind)
+        check("log without traceback or client address", log.returncode == 0 and "Traceback" not in text and not address,
+              f"traceback {'Traceback' in text}, address {address.group(0) if address else None}")
 
     print("PASS" if not FAILED else f"FAIL ({len(FAILED)}): " + ", ".join(FAILED))
     return 0 if not FAILED else 1

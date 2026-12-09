@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+- Keine Änderungen für Anwender (Ticket 665: Doku des Messlaufs nachgezogen: §6 Regel 4 nennt nur noch Variante V2, `docs/nachweise/t665.md` nennt den Stand auf `main` und die Auslegung „Testsystem = Temp-Vault“). / No user-facing changes (ticket 665: documentation of the measurement run updated: §6 rule 4 names variant V2 only, `docs/nachweise/t665.md` names the state on `main` and the reading "test system = temp vault").
+
 ## [Web-App 0.8.0-develop.24, Marketing 0.8.0-develop.24, Sync 0.8.0-develop.24] - 2026-12-09
 - Keine Änderungen für Anwender (Ticket 277: Oberflächentests des Missbrauchsschutzes Testaccount mit eigener Playwright-Konfiguration `test:e2e:account-abuse`, eigener CI-Job). / No user-facing changes (ticket 277: UI tests for the trial-account abuse protection with their own Playwright config `test:e2e:account-abuse` and a separate CI job).
 - Keine Änderungen für Anwender (Ticket 694: Baustein der semantischen Suche, noch nicht angeschlossen: Der Akteur der semantischen Seite wird nur noch aus der Identität der Anfrage abgeleitet, ein Agent-Token kann nie als Mitglied suchen und bleibt an seine Bereichsrechte gebunden; `docs/SEMANTISCHE-SUCHE.md` 3.1). / No user-facing changes (ticket 694: building block of the semantic search, not connected yet: the actor of the semantic side is derived from the identity of the request only, an agent token can never search as a member and stays bound to its area rights; `docs/SEMANTISCHE-SUCHE.md` 3.1).

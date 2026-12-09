@@ -48,6 +48,16 @@ describe("replaced_by auf jedem Treffer (#743, Punkt 2)", () => {
     expect(node?.citation?.stale?.replaced_by).toBe("Offen/Neu.md");
   });
 
+  test("ein Agent ohne Leserecht im Bereich der ersetzten Karte bekommt keinen Treffer und keinen Nachfolger-Pfad (kein Leck)", async () => {
+    const root = await vault();
+    const blind = new KnowledgeService(new VaultKnowledgeStore(root), "B", { identity: async () => ({ agent: "B", rights: { access: "read", areas: { Offen: "kein" } } }) });
+    for (const query of ["altwort", "Gemeinwort", ""]) {
+      const { hits } = await blind.search(query, { includeStale: true, status: query === "" ? "ersetzt" : undefined, now: NOW });
+      expect(JSON.stringify(hits), `Anfrage "${query}"`).not.toContain("Offen/Neu.md");
+      expect(hits.some((hit) => hit.path === "Offen/Alt.md"), `Anfrage "${query}"`).toBe(false);
+    }
+  });
+
   test("eine Karte ohne Nachfolger bekommt kein replaced_by", async () => {
     const root = await vault();
     const { hits } = await person(root).search("Gemeinwort", { includeStale: true, now: NOW });

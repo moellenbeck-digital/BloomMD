@@ -153,7 +153,7 @@ describe.skipIf(!url)("remaining read-limit cases of section 5 @t745 (Postgres, 
     const postgres = (await import("../../apps/app/node_modules/postgres")).default;
     sql = postgres(url!, { max: 2 });
     await db.migrateMarketSchema();
-    await sql`delete from bloom_rate_limits where action in ('agent-rights-manage')`;
+    await sql`delete from bloom_rate_limits where action in ('agent-rights-manage', 'sync-ticket')`;
 
     const { createRoomManager } = await import("../../packages/sync/src/rooms");
     const { createSyncServer } = await import("../../packages/sync/src/server");

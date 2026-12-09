@@ -279,7 +279,8 @@ jobs:
       )
     # 30 -> 40: the agent-gate cloud run (#600) adds a dev-server start and a migrated database.
     # 40 -> 55: the trial suites (#274, #378) add two more dev-server starts, each with its own migrated database.
-    timeout-minutes: 55
+    # 55 -> 65: the abuse-protection suite (#277) adds an app and a marketing dev-server start and a migrated database.
+    timeout-minutes: 65
     env:
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
       BLOOMMD_REQUIRE_AUTH: "1"
@@ -531,7 +532,7 @@ jobs:
           PGPASSWORD: bloommd-ci-only
         run: |
           set -euo pipefail
-          for db in bloommd_trial_reminders bloommd_trial_readonly; do
+          for db in bloommd_trial_reminders bloommd_trial_readonly bloommd_account_abuse; do
             psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database $db"
             DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/$db" bun run --cwd apps/app db:migrate
           done
@@ -560,6 +561,26 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
+      # Abuse protection for the free trial account (#277 K1-K6): one confirmed trial account per mailbox, same message and
+      # no mail for a second address, upper case like lower case, another address unaffected, privacy policy section in
+      # DE and EN on app and marketing. Real auth, own migrated database, mails only into the file outbox (the config sets
+      # PLAYWRIGHT_MAIL_OUTBOX itself and starts the marketing site for K6). A skipped case proves nothing, so the run
+      # must report exactly six passed tests.
+      - name: Run account abuse protection end-to-end tests (@t277 K1-K6)
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_ACCOUNT_ABUSE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_account_abuse
+          RESEND_API_KEY: ""
+          RESEND_FROM_EMAIL: ""
+        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
+        run: |
+          set -o pipefail
+          bun run test:e2e:account-abuse 2>&1 | tee "$RUNNER_TEMP/account-abuse.log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          grep -Eq "^ +6 passed" "$RUNNER_TEMP/account-abuse.log" || { echo "::error title=account abuse::expected 6 passed (K1-K6), none skipped"; exit 1; }
 
   release-artifacts:
     runs-on: ubuntu-latest

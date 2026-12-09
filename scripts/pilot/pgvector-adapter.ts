@@ -394,7 +394,7 @@ export async function bauePgvectorAdapter(optionen: PgvectorOptionen): Promise<P
       const zugang = token.get(anfrage.akteur);
       if (!zugang) throw new Error(`Kein Token für ${anfrage.akteur}.`);
       const workspaceId = anfrage.vault === "D" ? dId : dStrich.get(lesestand(anfrage.akteur))!;
-      const semantic = backendModul.createSemanticBackend({ workspaceId, actor: { kind: "agent", userId: eigentuemer, tokenId: zugang.id }, embed, minSimilarity: anfrage.tau });
+      const semantic = backendModul.createSemanticBackend({ workspaceId, identity: { authKind: "access-token", userId: eigentuemer, tokenId: zugang.id, agentName: anfrage.akteur }, embed, minSimilarity: anfrage.tau });
       const service = dienstFuer(workspaceId, zugang.token, anfrage.akteur, semantic);
       modellFehler = null;
       const begonnen = performance.now();

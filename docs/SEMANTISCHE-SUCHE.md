@@ -448,7 +448,10 @@ es gibt noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693
 - **Was `semanticSearch` zusätzlich liefert.** `chunkNo` und `contentHash` des besten Chunks je Knoten (Zeilen von
   `bloom_embedding_chunks`, keine Ähnlichkeit), damit der Zitatpfad den Chunk gegen den lebenden Text prüfen kann.
 - **Semantische Seite für den Dienst.** `createSemanticBackend` (`apps/app/src/lib/semantic-backend.ts`) verbindet Einbettung,
-  τ und `semanticSearch` für **einen** Akteur und Workspace. Ohne Einbettung, ohne τ, ohne Schalter des Workspace, bei leerer
+  τ und `semanticSearch` für **einen** Akteur und Workspace. Der Akteur wird **nur** aus der Identität der Anfrage abgeleitet
+  (`semanticActorFromIdentity`: Agent-Token → `agent` mit seinen Rechten, `kein` ohne Eintrag; sonst Person → `member`; ohne Nutzer
+  oder mit unvollständigem Agent-Token → keine semantische Seite). Die Konfiguration nimmt `identity`, keinen `actor`: ein
+  Agent-Token kann nicht als Mitglied suchen (#694, Nacharbeit „member-Umweg“). Ohne Einbettung, ohne τ, ohne Schalter des Workspace, bei leerer
   Frage oder bei einem Fehler meldet sie „nicht verfügbar“. `KnowledgeService` bekommt sie optional (`options.semantic`); ein
   Vault hat keine.
 - **Zitatpfad.** Nach der Zusammenführung durchlaufen nur die besten `limit` Knoten (Standard 5, höchstens 50) den Pfad. Für einen

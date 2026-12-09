@@ -10,7 +10,7 @@
  */
 
 import { knowledgeVersion } from "./agent-ledger";
-import { lineCitation, type Citation } from "./citation";
+import { fileCitation, lineCitation, type Citation } from "./citation";
 import { knowledgeStaleMark, type KnowledgeStaleMark } from "./knowledge";
 import type { ReadBoundary } from "./read-boundary";
 import { buildWorkspaceGraph, fileNodeId, type WorkspaceFileInput } from "./workspace-graph";
@@ -171,10 +171,12 @@ export function searchWorkspace(allFiles: WorkspaceFileInput[], query: Workspace
   }
 
   candidates.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-  return (query.limit ? candidates.slice(0, query.limit) : candidates).map(({ file, citedLine, ...hit }) => ({
-    ...hit,
-    citation: citedLine === null ? null : lineCitation(query.readBoundary, { path: file.path, markdown: file.markdown, version: knowledgeVersion(file.markdown) }, citedLine, hit.line === citedLine ? needle : undefined),
-  }));
+  return (query.limit ? candidates.slice(0, query.limit) : candidates).map(({ file, citedLine, ...hit }) => {
+    const document = { path: file.path, markdown: file.markdown, version: knowledgeVersion(file.markdown) };
+    // A file without any heading, hit by title or path only, has no line to quote (#770): the title is the passage, the section is empty.
+    const citation = citedLine === null ? fileCitation(query.readBoundary, document, hit.title) : lineCitation(query.readBoundary, document, citedLine, hit.line === citedLine ? needle : undefined);
+    return { ...hit, citation };
+  });
 }
 
 export interface BacklinkEntry {

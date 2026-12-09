@@ -7,7 +7,7 @@
  *     überschreibt), `review_by` gesetzt.
  *  K2 Standardfrist je Vorlage: Entscheidung 365, Runbook 180, Learning 90, Protokoll 365 Tage (statt fest 90); die Übersicht
  *     nennt sie als Tabelle; je Bereich überschreibbar mit `review_by_tage` im Frontmatter der Übersicht.
- *  K3 Ein zweiter Aufruf ändert nichts (alle fünf „übersprungen“); eine von Hand geänderte Übersicht wird nie überschrieben.
+ *  K3 Ein zweiter Aufruf ändert nichts (alle sechs „übersprungen“, auch `index.md`); eine von Hand geänderte Übersicht wird nie überschrieben.
  *  K4 Ungültiger Teamname (`Ops`, `a/b`, `..`, Leerzeichen): Exit 2, nichts angelegt.
  *  K5 MCP `bloommd_team_init` liefert dasselbe wie die CLI (gleiche Pfade, gleiche Inhalte bis auf Daten, Änderungs-IDs und `autor`;
  *     `autor` trägt seit #636 den jeweiligen Schreiber: MCP-Agent `T596`, CLI `Owner (CLI)`);
@@ -143,7 +143,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
     withVault(({ v }) => {
       const result = initJson(ok(cli(["agent", "team", "init", v, "ops"])));
       expect(result).toMatchObject({ ok: true, team: "ops", area: "Team/ops", owner: "ops" });
-      expect(statusOf(result, "angelegt")).toEqual(["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`)]);
+      expect(statusOf(result, "angelegt")).toEqual(["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`), "Team/ops/index.md"]);
       expect(statusOf(result, "übersprungen")).toEqual([]);
 
       const overview = read(areaFile(v, "ops", "Übersicht.md"));
@@ -198,7 +198,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
   test("@t596 K3 zweiter Aufruf ändert nichts, eine bearbeitete Übersicht bleibt", () => {
     withVault(({ v }) => {
       ok(cli(["agent", "team", "init", v, "ops"]));
-      const files = ["Übersicht.md", ...TITLES.map((title) => `Vorlagen/${title}.md`)];
+      const files = ["Übersicht.md", ...TITLES.map((title) => `Vorlagen/${title}.md`), "index.md"];
       const before = files.map((rel) => read(areaFile(v, "ops", rel)));
       const again = initJson(ok(cli(["agent", "team", "init", v, "ops", "--owner", "anderer"])));
       expect(statusOf(again, "übersprungen")).toEqual(files.map((rel) => `Team/ops/${rel}`));
@@ -211,7 +211,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
       rmSync(areaFile(v, "ops", "Vorlagen/Runbook.md"));
       const repaired = initJson(ok(cli(["agent", "team", "init", v, "ops"])));
       expect(statusOf(repaired, "angelegt")).toEqual(["Team/ops/Vorlagen/Runbook.md"]);
-      expect(statusOf(repaired, "übersprungen")).toHaveLength(4);
+      expect(statusOf(repaired, "übersprungen")).toHaveLength(5);
       expect(read(areaFile(v, "ops", "Übersicht.md"))).toBe(edited);
     });
   });
@@ -232,7 +232,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
       const viaMcp = mcp(v, key, "bloommd_team_init", { team: "ops", owner: "Eigner" });
       expect(viaMcp.isError, viaMcp.text).toBe(false);
       const mcpResult = JSON.parse(viaMcp.text) as { angelegt: string[]; vorgeschlagen: string[]; uebersprungen: string[]; owner: string };
-      const expected = ["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`)];
+      const expected = ["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`), "Team/ops/index.md"];
       expect(mcpResult.angelegt).toEqual(expected);
       expect(mcpResult.vorgeschlagen).toEqual([]);
       expect(mcpResult.owner).toBe("Eigner");
@@ -259,7 +259,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
       expect(proposed.isError, proposed.text).toBe(false);
       const result = JSON.parse(proposed.text) as { angelegt: string[]; vorgeschlagen: string[] };
       expect(result.angelegt).toEqual([]);
-      expect(result.vorgeschlagen).toHaveLength(5);
+      expect(result.vorgeschlagen).toHaveLength(6);
       expect(existsSync(path.join(v, "Team"))).toBe(false);
     }, "propose");
 

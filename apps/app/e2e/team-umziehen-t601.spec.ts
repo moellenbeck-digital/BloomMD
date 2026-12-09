@@ -124,9 +124,9 @@ function umzug() {
   const v = path.join(dir, "vault");
   mkdirSync(v, { recursive: true });
   ok(cli(["agent", "setup", v, "--access", "write"]));
-  for (const team of TEAMS) ok(cli(["agent", "team", "init", v, team]));
+  // Die Prüferliste von `ops` kommt aus `team init --reviewer` (#779), nicht mehr von Hand.
+  for (const team of TEAMS) ok(cli(["agent", "team", "init", v, team, ...(team === "ops" ? ["--reviewer", "ops-reviewer"] : [])]));
   write(v, COS_MAP, `---\ntitle: Strategie\nowner: chief-of-staff\n---\n\n# Strategie\n\n## Plan\n\nText ${SECRET}\n`);
-  write(v, "Team/ops/index.md", "---\ntitle: Index\nreviewers: [ops-reviewer]\n---\n# Index\n");
   const ops = agent(v, "ops", { "Team/ops": "write" });
   const reviewer = agent(v, "ops-reviewer", { "Team/ops": "write" });
   const cos = agent(v, "cos", { "Team/chief-of-staff": "write" });
@@ -152,7 +152,8 @@ test.describe("Team umziehen: Bereiche, Rechte, Gate, Freigabe", () => {
       for (const team of TEAMS) {
         const result = JSON.parse(ok(cli(["agent", "team", "init", v, team])).stdout) as { area: string; maps: Array<{ path: string; status: string }> };
         expect(result.area).toBe(`Team/${team}`);
-        expect(result.maps.map((map) => map.status)).toEqual(["angelegt", "angelegt", "angelegt", "angelegt", "angelegt"]);
+        expect(result.maps.map((map) => map.status)).toEqual(["angelegt", "angelegt", "angelegt", "angelegt", "angelegt", "angelegt"]);
+        expect(read(v, `Team/${team}/index.md`)).toMatch(/^reviewers: \[\]$/m);
         const overview = read(v, `Team/${team}/Übersicht.md`);
         expect(front(overview, "type")).toBe("team-bereich");
         expect(front(overview, "owner")).toBe(team);
@@ -161,7 +162,7 @@ test.describe("Team umziehen: Bereiche, Rechte, Gate, Freigabe", () => {
       const before = TEAMS.map((team) => read(v, `Team/${team}/Übersicht.md`));
       for (const team of TEAMS) {
         const again = JSON.parse(ok(cli(["agent", "team", "init", v, team])).stdout) as { maps: Array<{ status: string }> };
-        expect(again.maps.map((map) => map.status)).toEqual(["übersprungen", "übersprungen", "übersprungen", "übersprungen", "übersprungen"]);
+        expect(again.maps.map((map) => map.status)).toEqual(["übersprungen", "übersprungen", "übersprungen", "übersprungen", "übersprungen", "übersprungen"]);
       }
       expect(TEAMS.map((team) => read(v, `Team/${team}/Übersicht.md`))).toEqual(before);
       expect(errors(lint(v).findings)).toEqual([]);
@@ -330,7 +331,7 @@ test.describe("Team umziehen: Bereiche, Rechte, Gate, Freigabe", () => {
     for (const page of pages) {
       const markdown = readFileSync(path.join(REPO_ROOT, page.file), "utf8");
       expect(markdown, page.file).toMatch(page.title);
-      for (const needle of ["agent team init", "agent stale", "agent set", "agent setup", "agent gate start", "agent gate finish", "agent freigabe", "agent log", "reviewers", "template: learning"]) {
+      for (const needle of ["agent team init", "agent stale", "agent set", "agent setup", "agent gate start", "agent gate finish", "agent freigabe", "agent log", "reviewers", "--reviewer", "template: learning"]) {
         expect(markdown, `${page.file}: ${needle}`).toContain(needle);
       }
     }

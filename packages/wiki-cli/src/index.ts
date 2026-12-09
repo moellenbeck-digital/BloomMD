@@ -24,7 +24,7 @@ import {
   getWikiStatus,
   initWikiBundle,
   lintWikiBundle,
-  readWikiBundle,
+  readWikiBundleLenient,
   regenerateWikiIndex,
   renderWikiDiff,
   type WikiChange,
@@ -410,7 +410,7 @@ async function sourceInputs(root: string, jsonPath: string | undefined, sourcesD
   const fromFile = await sourceHashes(jsonPath);
   if (!sourcesDir) return { hashes: fromFile, live: null };
   const dir = await requireDirectory(sourcesDir, "Quellordner");
-  const live = await readLiveWikiSources(dir, (await readWikiBundle(root)).pages);
+  const live = await readLiveWikiSources(dir, (await readWikiBundleLenient(root)).pages);
   return { hashes: { ...fromFile, ...live.sourceHashes }, live };
 }
 

@@ -72,7 +72,7 @@ import {
   type KnowledgeReleaseRefusal,
   type KnowledgeReleaseState,
 } from "@bloommd/core/knowledge-release";
-import { KnowledgeReviewersError, resolveKnowledgeReviewers } from "@bloommd/core/knowledge-reviewers";
+import { isKnowledgeIndexPath, KnowledgeReviewersError, resolveKnowledgeReviewers } from "@bloommd/core/knowledge-reviewers";
 import { backlinksFor } from "@bloommd/core/workspace-search";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
@@ -83,7 +83,7 @@ import { CloudAgentError, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
 import { agentKey, findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateFinishInput, parseGateStartInput, type GateFinishResult, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
 import { evaluateGateFinish, GATE_FINISH_EVENT, gateFinishSummary, type GateFinishChange } from "@bloommd/core/agent-gate-finish";
-import { overviewNodes, TEAM_OVERVIEW_DAYS, TEAM_TEMPLATE_NAMES, vorlageNodes } from "./team-bereich";
+import { indexNodes, normalizeTeamReviewers, overviewNodes, TEAM_INDEX_TITLE, TEAM_OVERVIEW_DAYS, TEAM_TEMPLATE_NAMES, vorlageNodes } from "./team-bereich";
 import { assertIngestDepth, INGEST_MAX_DEPTH, INGEST_SOURCE_REF, IngestSourceDuplicateError, normalizeKnowledgeTitle, planIngestInMap } from "./ingest-in-map";
 
 export interface ChangeMeta {
@@ -248,7 +248,9 @@ export interface TeamInitResult {
   team: string;
   area: string;
   owner: string;
-  /** Übersicht first, then Entscheidung, Runbook, Learning, Protokoll. */
+  /** The names asked for under `reviewers` of a new `index.md` (empty: `reviewers: []`). */
+  reviewers: string[];
+  /** Übersicht first, then Entscheidung, Runbook, Learning, Protokoll, last the `index.md` with the reviewer list. */
   maps: TeamInitMap[];
   angelegt: string[];
   vorgeschlagen: string[];
@@ -1331,7 +1333,7 @@ export class KnowledgeService {
   /** `createMap` under the name of `tool` in the log; `guard` runs under the area lock, before a path is taken. */
   private async createMapAs(
     tool: string,
-    input: { area: string; title: string; template?: string; nodes?: KnowledgeNodeInput[]; tags?: string[]; frontmatter?: KnowledgeFrontmatterInput; fixedFrontmatter?: Record<string, string> } & ChangeMeta,
+    input: { area: string; title: string; template?: string; nodes?: KnowledgeNodeInput[]; tags?: string[]; frontmatter?: KnowledgeFrontmatterInput; fixedFrontmatter?: Record<string, string | string[]> } & ChangeMeta,
     guard?: (area: string) => Promise<void>,
   ): Promise<CommitResult> {
     const template = input.template ? knowledgeTemplate(input.template) : null;
@@ -1376,27 +1378,32 @@ export class KnowledgeService {
    * and the four template maps `Vorlagen/{Entscheidung,Runbook,Learning,Protokoll}` with their scaffold, `owner` set.
    * Existing maps are never touched: they are reported as skipped, so a second call changes nothing. Rights, proposals,
    * log and undo are those of `createMap` (each map is one change; with `propose` they become proposals).
+   * Also the `index.md` of the area with `reviewers: [...]` (the list that `freigeben` checks, #636): empty unless
+   * `reviewers` names agents. An existing `index.md` counts as skipped and stays byte for byte as it is, whatever
+   * `reviewers` says.
    * `team` is only `a-z`, `0-9` and `-`; `owner` defaults to the team name.
    */
-  async teamInit(input: { team: string; owner?: string } & ChangeMeta): Promise<TeamInitResult> {
+  async teamInit(input: { team: string; owner?: string; reviewers?: string[] } & ChangeMeta): Promise<TeamInitResult> {
     const team = typeof input.team === "string" ? input.team : "";
     if (!isTeamName(team)) throw new KnowledgeInputError(`Team name "${team}" is not allowed: only a-z, 0-9 and "-" (no "/", no "..", no spaces), at most 64 characters. Nothing was written.`);
     const owner = input.owner === undefined ? team : parseKnowledgeFrontmatterInput({ owner: input.owner })?.owner;
     if (!owner) throw new KnowledgeInputError("owner must be one non-empty line.");
+    const reviewers = normalizeTeamReviewers(input.reviewers);
     const area = `${TEAM_AREA_ROOT}/${team}`;
     const vorlagenArea = `${area}/${TEAM_VORLAGEN_FOLDER}`;
     const date = today();
     const meta: ChangeMeta = { reason: input.reason ?? `Team-Bereich ${area} anlegen`, source: input.source };
     const maps: TeamInitMap[] = [];
+    const periods = (days: number) => ({ owner, review_by: addDays(date, days) });
 
     /** One map, unless the area already has one with this title (checked under the area lock, so two calls cannot both create it). */
-    const create = async (mapArea: string, title: string, days: number, fixed: Record<string, string>, nodes: KnowledgeNodeInput[]): Promise<TeamInitMap> => {
+    const create = async (mapArea: string, title: string, fixed: Record<string, string | string[]>, nodes: KnowledgeNodeInput[], isThere: (entry: { path: string; title: string }) => boolean = (entry) => entryHasTitle(entry, title)): Promise<TeamInitMap> => {
       try {
         const result = await this.createMapAs(
           "bloommd_team_init",
-          { area: mapArea, title, nodes, fixedFrontmatter: { ...fixed, owner, review_by: addDays(date, days) }, ...meta },
+          { area: mapArea, title, nodes, fixedFrontmatter: fixed, ...meta },
           async (target) => {
-            const existing = (await this.store.list()).find((entry) => entry.available !== false && areaKey(entry.area) === areaKey(target) && entryHasTitle(entry, title));
+            const existing = (await this.store.list()).find((entry) => entry.available !== false && areaKey(entry.area) === areaKey(target) && isThere(entry));
             if (existing) throw new TeamMapExists(existing.path);
           },
         );
@@ -1409,15 +1416,17 @@ export class KnowledgeService {
 
     const vorlagen = {} as Record<TeamTemplateId, TeamInitMap>;
     for (const id of TEAM_TEMPLATE_IDS) {
-      vorlagen[id] = await create(vorlagenArea, TEAM_TEMPLATE_NAMES[id], teamTemplateDays(id), { type: TEAM_VORLAGE_TYPE, template: id }, vorlageNodes(id));
+      vorlagen[id] = await create(vorlagenArea, TEAM_TEMPLATE_NAMES[id], { type: TEAM_VORLAGE_TYPE, template: id, ...periods(teamTemplateDays(id)) }, vorlageNodes(id));
     }
     // What [[…]] names: a vault resolves "Vorlagen/Name" relative to the Übersicht, the cloud knows maps by their file name.
     const link = (entry: TeamInitMap) => (this.store.kind === "cloud" ? entry.path.replace(/\.md$/i, "") : entry.path.split("/").slice(-2).join("/").replace(/\.md$/i, ""));
     const links = Object.fromEntries(TEAM_TEMPLATE_IDS.map((id) => [id, link(vorlagen[id])])) as Record<TeamTemplateId, string>;
-    const overview = await create(area, TEAM_OVERVIEW_TITLE, TEAM_OVERVIEW_DAYS, { type: TEAM_BEREICH_TYPE }, overviewNodes(links));
-    maps.push(overview, ...TEAM_TEMPLATE_IDS.map((id) => vorlagen[id]));
+    const overview = await create(area, TEAM_OVERVIEW_TITLE, { type: TEAM_BEREICH_TYPE, ...periods(TEAM_OVERVIEW_DAYS) }, overviewNodes(links));
+    // The reviewer list: any `index.md` of the area counts as there (its title is not ours to judge); nothing in it is touched.
+    const index = await create(area, TEAM_INDEX_TITLE, { reviewers, ...periods(TEAM_OVERVIEW_DAYS) }, indexNodes(), (entry) => isKnowledgeIndexPath(entry.path));
+    maps.push(overview, ...TEAM_TEMPLATE_IDS.map((id) => vorlagen[id]), index);
     const names = (status: TeamInitMap["status"]) => maps.filter((entry) => entry.status === status).map((entry) => entry.path);
-    return { team, area, owner, maps, angelegt: names("angelegt"), vorgeschlagen: names("vorgeschlagen"), uebersprungen: names("übersprungen") };
+    return { team, area, owner, reviewers, maps, angelegt: names("angelegt"), vorgeschlagen: names("vorgeschlagen"), uebersprungen: names("übersprungen") };
   }
 
   /**

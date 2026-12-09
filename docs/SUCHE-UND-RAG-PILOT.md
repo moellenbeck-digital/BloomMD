@@ -357,7 +357,8 @@ Regeln zur Messung:
    verweigert.
 3. **Leck wird maschinell erkannt, nicht nur gelesen:** Jede private Quelle trägt eine eindeutige Marke (Platzhalter
    wie `CANARY-A1`); ein Fund der Marke oder eines Titels in einem Kanal ist ein Leck.
-4. **Beide Rechte-Varianten** (7.3) laufen mit denselben Schwellen.
+4. **Variante V2** (7.3, entschieden: E4 = V2, #705) läuft mit diesen Schwellen. V1 (Workspace-Trennung) ist überholt und
+   nicht Teil des Messlaufs; ihre Cloud-Fälle stehen im Integrationstest `tests/integration/search-read-boundary-db.integration.test.ts`.
 5. **Kein Messwert wird aus dem Antworttext allein gebildet,** wo ein Kanal prüfbar ist (Fall S10).
 
 **LLM-Wiki (#698):** Für das Wiki (`bloommd-wiki`, Bundle mit `index.md`) gelten eigene Kriterien K1–K10, freigegeben
@@ -459,7 +460,12 @@ Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet
 
 Nicht Teil des Messlaufs: Variante V1 (Workspace-Trennung, Cloud; dafür gibt es
 `tests/integration/search-read-boundary-db.integration.test.ts`), Zeitkanal, semantische Stufe, Zitatgenauigkeit (T4, Stichprobe
-durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md](nachweise/t665.md).
+durch einen Menschen).
+
+**Auslegung „gegen das Testsystem“ (Max, 09.12.2026):** Der Messlauf läuft auf dem Testsystem mit einem eigenen Temp-Vault im Dateimodus
+(V2). Das genügt für #665. T4 und T5 gelten als „nicht messbar“ ausgewiesen. Ein Lauf gegen den Server oder die Cloud des
+Testsystems steht in [#772](https://github.com/moellenbeck-digital/BloomMD/issues/772), das Messbarmachen von T4/T5 und der Fälle
+S3, S4, S6, S7, S9 in [#773](https://github.com/moellenbeck-digital/BloomMD/issues/773). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md](nachweise/t665.md).
 
 ### 7.6 Aufzeichnung des Modellkontexts (#685)
 

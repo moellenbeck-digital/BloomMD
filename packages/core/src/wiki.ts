@@ -524,6 +524,10 @@ export function mergeWikiIndex(existing: string | null, pageLinks: string[], opt
 export async function regenerateWikiIndex(rootDir: string): Promise<string> {
   const bundle = await readWikiBundle(rootDir);
   const links = bundle.pages.map((page) => `- [${page.title}](./${page.path})`);
+  // `updated` only changes when the apply changes index.md (#751): compute the result without it first; if that is
+  // byte-equal to the existing file, nothing is written. Otherwise (block or missing required fields) `updated` is set.
+  const unchanged = mergeWikiIndex(bundle.index, links);
+  if (bundle.index !== null && unchanged === bundle.index) return bundle.index;
   const output = mergeWikiIndex(bundle.index, links, { updated: new Date().toISOString() });
   await writeAtomic(join(resolve(rootDir), "index.md"), output);
   return output;

@@ -12,6 +12,7 @@ export interface Translations {
   saved: string;
   automaticSaving: string;
   autosaveEnabled: string;
+  unsavedChanges: string;
   autosaveDisabled: string;
   autosaveSafetyHint: string;
   saveFailed: string;
@@ -612,6 +613,7 @@ export const translations: Record<Locale, Translations> = {
     saved: "Gespeichert",
     automaticSaving: "Automatisch speichern",
     autosaveEnabled: "Autosave an",
+    unsavedChanges: "Ungespeicherte Änderungen",
     autosaveDisabled: "Autosave aus",
     autosaveSafetyHint: "Speichert nach einer Schreibpause. Beim Wechseln oder Verlassen des Fensters wird weiterhin gesichert. Cloud-Sync bleibt aktiv.",
     saveFailed: "Speichern fehlgeschlagen",
@@ -1203,6 +1205,7 @@ export const translations: Record<Locale, Translations> = {
     saved: "Saved",
     automaticSaving: "Save automatically",
     autosaveEnabled: "Autosave on",
+    unsavedChanges: "Unsaved changes",
     autosaveDisabled: "Autosave off",
     autosaveSafetyHint: "Saves after a pause in typing. Switching or leaving the window still saves your changes. Cloud sync stays active.",
     saveFailed: "Save failed",

@@ -6,7 +6,9 @@ import { installEarlySave } from "./early-save";
 export const DESKTOP_AUTOSAVE_KEY = "bloommd.desktop.autosave";
 
 /** One writer for autosave, explicit save and navigation. A failed write never permits navigation. */
-export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<void>) {
+export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<void>, options: { switchable?: boolean } = {}) {
+  // Only local files have a timer-driven autosave to switch off. Cloud live sync is not a local autosave.
+  const switchable = options.switchable ?? true;
   const [enabled, setEnabledState] = useState(() => {
     try { return localStorage.getItem(DESKTOP_AUTOSAVE_KEY) !== "false"; }
     catch (cause) {
@@ -107,16 +109,16 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
   }, []);
 
   useEffect(() => {
-    if (!enabled || revision <= savedRevision || moving.current) return;
+    if ((switchable && !enabled) || revision <= savedRevision || moving.current) return;
     const timer = setTimeout(() => {
       void flush().catch((cause: unknown) => console.error("[BloomMD] Autosave failed:", cause));
     }, 1000);
     return () => clearTimeout(timer);
-  }, [enabled, revision, savedRevision, yDoc, transitioning, flush]);
+  }, [switchable, enabled, revision, savedRevision, yDoc, transitioning, flush]);
 
   useEffect(() => {
     setError(null);
   }, [yDoc]);
 
-  return { enabled, setEnabled, flush, saveBeforeClose, transition, transitioning, saving, error, dirty: revision > savedRevision };
+  return { enabled, switchable, setEnabled, flush, saveBeforeClose, transition, transitioning, saving, error, dirty: revision > savedRevision };
 }

@@ -1,4 +1,5 @@
 import { useDesktopAutosave } from "./use-desktop-autosave";
+import { autosaveStatusText } from "./autosave-status-text";
 import { autosaveErrorText } from "./autosave-error-text";
 import { CloseFailureDialog } from "./CloseFailureDialog";
 import { handleCloseRequest, type CloseIntent } from "./close-request";
@@ -483,7 +484,7 @@ export function App() {
       persistedFileRef.current = { filePath: doc.filePath, content: persistedContent };
     }
   }, [activeRemoteWorkspace, connectionMode, locale, syncUrl, t.documentConflict, t.fileSaveFailed, t.workspaceReadOnly]);
-  const autosave = useDesktopAutosave(persistDocument);
+  const autosave = useDesktopAutosave(persistDocument, { switchable: connectionMode === "local" });
   const { flush: flushAutosave, saveBeforeClose, transition: saveBeforeTransition } = autosave;
 
   // Cmd+W / Cmd+Q (#552): the desktop process waits for this save before it closes or quits.
@@ -2009,8 +2010,7 @@ export function App() {
             </div>
             {!isWorkspaceMindMap(document) && (
               <span role="status" data-testid="autosave-status" className="text-xs text-[var(--color-ink-muted)]">
-                {autosave.error ? (locale === "de" ? "Nicht gespeichert" : "Not saved") : autosave.saving ? (locale === "de" ? "Speichert …" : "Saving …") : autosave.dirty ? (locale === "de" ? "Änderungen ausstehend" : "Changes pending") : t.saved}
-                {" · "}{autosave.enabled ? t.autosaveEnabled : t.autosaveDisabled}
+                {autosaveStatusText({ error: Boolean(autosave.error), saving: autosave.saving, dirty: autosave.dirty, enabled: autosave.enabled, switchable: autosave.switchable, locale, labels: t })}
               </span>
             )}
             {connectionMode === "remote" && <SyncStatus />}
@@ -2032,13 +2032,13 @@ export function App() {
         )}
         <div className="ml-auto flex items-center gap-1.5">
           <Toolbar
-            autosave={{ enabled: autosave.enabled, onChange: (enabled) => {
+            autosave={autosave.switchable ? { enabled: autosave.enabled, onChange: (enabled) => {
               try { autosave.setEnabled(enabled); }
               catch (error) {
                 console.error("[BloomMD] Autosave preference could not be saved:", error);
                 useMindMapStore.getState().setStatusMessage(locale === "de" ? "Die Autosave-Einstellung konnte nicht gespeichert werden." : "The autosave preference could not be saved.");
               }
-            } }}
+            } } : undefined}
             ref={toolbarRef}
             onReload={reload}
             onToggleHelp={() => setHelpOpen((o) => !o)}

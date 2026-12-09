@@ -212,7 +212,7 @@ describe("missing-source", () => {
     expect((await lintWikiBundle(root, live.sourceHashes, wikiSourceCheckOf(live))).map((issue) => issue.code)).toEqual(["missing-source"]);
   });
 
-  describe("`source:` as text (K2b, #750)", () => {
+  describe("@t750 `source:` as text (K2b, #750)", () => {
     async function learningWith(sourceField: string, extraFile?: string): Promise<{ root: string; dir: string }> {
       const root = await tempDir("bloommd-wiki-");
       await initWikiBundle(root, "Wiki");

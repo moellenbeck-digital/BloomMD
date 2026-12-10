@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 689: `bun run pilot:messlauf` misst T15 (veralteter Auszug) jetzt für die Stichwortsuche im Vault-Modus, mit Gegenprobe `--veraltet`; Cloud und die semantische Seite (Chunks) bleiben ungemessen; `docs/SEMANTISCHE-SUCHE.md`; Hinweis zur Suche mit Stichwörtern in `docs/PILOT-NUTZEN.md` und `docs/PILOT-USAGE.md`). / No user-facing changes (ticket 689: `bun run pilot:messlauf` now measures T15 (outdated excerpt) for the keyword search in vault mode, with the counter-check `--veraltet`; cloud and the semantic side (chunks) stay unmeasured; `docs/SEMANTISCHE-SUCHE.md`; note on searching with keywords in `docs/PILOT-NUTZEN.md` and `docs/PILOT-USAGE.md`).
 
 ## [Web-App 0.8.0-develop.31, Marketing 0.8.0-develop.31, Sync 0.8.0-develop.31] - 10.12.2026
 - Keine Änderungen für Anwender (Ticket 277: Abschluss des Missbrauchsschutzes für Mehrfach-Testkonten mit CI-Nachweis K1–K6 auf main; Oberfläche Registrierung am Testsystem nicht geprüft). / No user-facing changes (ticket 277: closing of the abuse protection against multiple trial accounts with CI evidence K1–K6 on main; registration UI not checked on the test system).

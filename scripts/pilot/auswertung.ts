@@ -195,14 +195,14 @@ export function fallTabelle(): string {
 const idListe = (fragen: readonly SemantischeFrage[]): string => (fragen.length > 3 ? `${fragen[0]!.id} … ${fragen.at(-1)!.id}` : fragen.map((frage) => frage.id).join(", "));
 
 /**
- * Abdeckung S14–S18, wenn ein Adapter mit eingefrorenem τ gemessen hat (W12-9): was dann gemessen ist und was ohne Indexer
- * (#693) offen bleibt. Die Messwerte selbst stehen im Abschnitt T9–T16.
+ * Abdeckung S14–S18, wenn ein Adapter mit eingefrorenem τ gemessen hat (W12-9): was dann gemessen ist und was offen bleibt,
+ * weil der Messlauf den Indexer (#693) nicht fährt. Die Messwerte selbst stehen im Abschnitt T9–T16.
  */
 const MIT_ADAPTER: Record<(typeof SEMANTISCHE_FAELLE)[number]["id"], { messbarkeit: Messbarkeit; grund: string }> = {
   S14: { messbarkeit: "gemessen", grund: "T14: Zwillingstest D/D′ über semantisch und hybrid, mit Embeddings von A im Index; dazu die Leckmatrix" },
-  S15: { messbarkeit: "nicht messbar", grund: "R40–R42 (Entzug) laufen nicht über den Adapter; Entzug mit Embeddings im Index braucht den Indexer (#693)" },
+  S15: { messbarkeit: "nicht messbar", grund: "R40–R42 (Entzug) laufen nicht über den Adapter; für den Entzug mit Embeddings im Index fährt der Messlauf den Indexer (#693) nicht" },
   S16: { messbarkeit: "gemessen", grund: "T9–T11 über semantisch und hybrid" },
-  S17: { messbarkeit: "nicht messbar", grund: "braucht Indexer (#693) und Versionen (T13, T15); der Testlader baut den Index einmal beim Start" },
+  S17: { messbarkeit: "nicht messbar", grund: "T13 und Chunks nicht gemessen: der Messlauf fährt den Indexer (#693) nicht, der Testlader baut den Index einmal beim Start; T15 nur für die Stichwortsuche (Abschnitt Aktualität)" },
   S18: { messbarkeit: "gemessen", grund: "T12 mit dem eingefrorenen τ (nur am Kalibriersatz)" },
 };
 
@@ -226,7 +226,7 @@ export function semantischeTabelle(adapter: string | null = null): string {
     return `| ${fall.id} | ${zelle(fall.titel)} | ${stand.messbarkeit} | ${idListe(semantischeFragenZuFall(fall.id))} | ${zelle(stand.grund)} |`;
   });
   const status = adapter
-    ? `gemessen über den Adapter (${adapter}) mit eingefrorenem τ, Werte im Abschnitt T9–T16 und in der Leckmatrix; ohne Indexer (#693) bleiben T13, T15 und die Fälle S15, S17 nicht messbar`
+    ? `gemessen über den Adapter (${adapter}) mit eingefrorenem τ, Werte im Abschnitt T9–T16 und in der Leckmatrix; der Messlauf fährt den Indexer (#693) nicht: T13, die semantische Seite von T15 und die Fälle S15, S17 bleiben nicht messbar`
     : NOCH_NICHT_MESSBAR;
   return [
     `Status: ${status}. Die Quellen A-5, G-5…G-7, K-1…K-4 liegen schon im Vault; ihre Merkmale (etwa CANARY-A5) prüft T1 in jeder Ausgabe mit.`,

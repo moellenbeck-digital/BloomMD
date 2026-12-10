@@ -523,7 +523,7 @@ export const SEMANTISCHE_FAELLE: readonly SemantischerFall[] = [
   { id: "S14", titel: "Zwillingstest: Filter vor Ranking", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; Zwillingstest D/D′ mit Embeddings von A im Index` },
   { id: "S15", titel: "Entzug wirkt sofort, Embeddings bleiben im Index", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; braucht Index und Chunk-Tabelle` },
   { id: "S16", titel: `Semantischer Nutzen (Synonym, DE↔EN, Paraphrase; ${VOLLTEXT_VERFEHLT})`, messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; T9–T11 brauchen semantisch und hybrid` },
-  { id: "S17", titel: "Inkrementelle Aktualisierung", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; braucht Indexer (#693) und Versionen` },
+  { id: "S17", titel: "Inkrementelle Aktualisierung", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; T13 und Chunks: der Messlauf fährt den Indexer (#693) nicht (T15 nur für die Stichwortsuche gemessen)` },
   { id: "S18", titel: "Keine Antwort ohne Beleg", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; braucht τ (W12-9, nur am Kalibriersatz)` },
 ];
 

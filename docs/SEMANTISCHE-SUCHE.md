@@ -478,8 +478,44 @@ es gibt noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693
   gegen Postgres mit pgvector: `tests/integration/hybrid-search-db.integration.test.ts` (Marke `@t695`: Zitat aus dem lebenden
   Text, Hash-Abweichung, Entzug zwischen Suche und Zitat, Agent ohne Eintrag, τ, Zusammenführung, ohne semantische Seite). e2e über
   MCP und CLI: `apps/app/e2e/hybrid-suche-t695.spec.ts`.
-- **Offen.** Embedding-Dienst (#692) und Indexer (#693); Kalibrierung von τ und Gewichte (W12-9); der Aufruf von
-  `createSemanticBackend` im Server (Workspace, Akteur, Einbettung) und damit `mode` für Cloud-Anwender; `mode` in der Dateisuche.
+- **Offen.** ~~Embedding-Dienst (#692) und Indexer (#693)~~ (erledigt mit W12-4 und W12-5); Kalibrierung von τ und Gewichte (W12-9);
+  ~~der Aufruf von `createSemanticBackend` im Server (Workspace, Akteur, Einbettung) und damit `mode` für Cloud-Anwender~~ (**erledigt mit
+  W12-15 (#805)**, siehe „Stand W12-15“ unmittelbar darunter); `mode` in der Dateisuche.
+
+#### Stand W12-15 (Ticket #805): semantische Seite in Server, CLI, MCP und API
+
+Der Punkt „Offen“ unter „Stand W12-7“ ist erledigt: `createSemanticBackend` hängt jetzt im Server, und `agent search` und `bloommd_search`
+nutzen es im Cloud-Modus. Gewählt ist die Server-Route plus dünner Client, nicht ein semantischer Teil im CLI-Prozess: Der Client hat
+keinen Datenbankzugang und keine eigenen Rechte, die Rechtegrenze bleibt die API (F1, E4 = V2).
+
+- **Route.** `POST /api/workspaces/[workspaceId]/semantic-search` (`apps/app/src/app/api/workspaces/[workspaceId]/semantic-search/route.ts`),
+  Body `{ "query": "<Frage>", "includeStale"?: true }`. Für `workspaceId` gilt auch `current`: der Workspace, in dem das Token arbeitet
+  (die CLI ohne `--workspace`). Die Route löst die Identität wie jede Route auf (Sitzung oder Zugriffstoken), prüft Mitgliedschaft und
+  Bindung des Tokens an den Workspace (sonst 404, 401 ohne Anmeldung, 400 ohne Frage) und ruft `createSemanticBackend` mit `identity`,
+  `embeddingProviderFromEnv(process.env)` (`BLOOMMD_EMBEDDING_URL`) und `semanticMinSimilarity()` (τ) auf. Der Akteur kommt nur aus der
+  Identität (`semanticActorFromIdentity`: Agent-Token = `agent` mit seinem Rechteeintrag, kein Eintrag = `kein`; sonst `member`). Der
+  Schalter je Workspace (#801) wird im Backend geprüft. Höchstens 120 Fragen je Minute und Konto (`assertRateLimit`).
+- **Antwort** im Format von `SemanticBackendAnswer`: `{ "available": bool, "modelId": "…", "hits": [{ "path", "nodeId", "chunkNo", "contentHash", "stale"? }] }`.
+  Keine Texte, keine Ähnlichkeitswerte. Schalter aus, kein Embedding-Dienst (oder falsch konfiguriert), Dienst nicht erreichbar, kein τ oder
+  ein Fehler im Backend ergeben `200` mit `"available": false`, `"modelId": ""`, `"hits": []`: das ist "keine semantische Seite", kein Fehler der Route.
+  Die Frage steht in keinem Log und in keiner Fehlermeldung (Fehler des Embedding-Dienstes enthalten nie den Text).
+- **Zulassung für Tokens.** `accessTokenAllows` (`apps/app/src/lib/auth.ts`) lässt für begrenzte Tokens (Agent-Token, an Workspaces gebunden, nur lesend)
+  bisher nur `/api/mindmaps…` zu. Neu: `POST /api/workspaces/<id>/semantic-search` zählt als Lesezugriff, auch für Tokens mit Umfang `read`;
+  jede andere Route unter `/api/workspaces/…` bleibt für sie gesperrt. Neue Rechte entstehen dadurch nicht: was ein Token findet, entscheidet
+  sein Rechteeintrag.
+- **Client.** `createCloudSemanticBackend` (`packages/wiki-cli/src/cloud-semantic.ts`) ruft die Route mit `BLOOMMD_TOKEN` auf. `cloudService`
+  (`agent-cli.ts`) übergibt es als `semantic` an den `KnowledgeService`; dadurch gilt es für `agent search`, `bloommd_search` (`agent mcp --cloud`)
+  und alle anderen Aufrufer von `cloudService`. Es wirft nie: Server nicht erreichbar, Zeitlimit (40 s), Status ungleich 2xx, keine
+  gültige Antwort oder kein Token ergeben `available: false`; der `KnowledgeService` meldet dann `semantisch nicht verfügbar` und liefert bei
+  `hybrid` die Stichworttreffer. Übernommen werden nur die bekannten Felder. Der Zitatpfad (W11-2, #795: Zitat aus dem lebenden Text mit Hash-Prüfung
+  und zweiter Rechteprüfung F5) ist unverändert; `mode` `keyword` (Standard) fragt die Route gar nicht.
+- **Prüfung.** Unit: `packages/wiki-cli/src/cloud-semantic-t805.test.ts` (Marke `@t805`; Client, CLI und MCP gegen einen Stand-in-Server in den Zuständen
+  an, aus, nicht erreichbar, Fehler, kaputte Antwort) und `apps/app/src/lib/agent-token.test.ts` (Zulassung). Integration gegen Postgres mit
+  pgvector: `tests/integration/semantic-route-db.integration.test.ts` (Route mit echter Tokenauflösung und echten Rechten, Embedding-Dienst als Stand-in,
+  CLI und MCP über die echte Route, Leckmatrix im Kleinen). e2e: `apps/app/e2e/hybrid-suche-t805.spec.ts` (CLI und MCP als Prozesse gegen
+  `fixtures/semantic-cloud-t805.ts`). Die Leckmatrix des Messlaufs (#688) rechnet `semanticSearch` direkt und ist von dieser Änderung nicht berührt.
+- **Offen.** Kalibrierung von τ und Gewichte (W12-9) und der Betrieb auf dem Testsystem (`BLOOMMD_EMBEDDING_URL`, τ, Schalter); `mode` in der Dateisuche
+  und bei Vaults.
 
 ## 4. Rechte
 
@@ -910,7 +946,7 @@ Umgesetzt wie unter 3.4 „Stand W12-7“ beschrieben: RRF (`k = 60`, gleiche Ge
 Konfigurationswert in der SQL-Anweisung (ohne τ bleibt die semantische Seite leer), Zitat aus dem lebenden Text mit Hash-Prüfung,
 zweite Rechteprüfung vor der Ausgabe (F5) und der Parameter `mode` (`keyword` | `semantic` | `hybrid`) in `bloommd_search` und in
 `agent search`. Entschieden: Die Einbettung der Frage wird als Funktion übergeben, kein eigener Provider (kommt mit W12-4/#692).
-**Offen:** Embedding-Dienst und Indexer, damit es Chunks gibt; τ (W12-9); die Verdrahtung von `createSemanticBackend` im Server.
+**Offen:** Embedding-Dienst und Indexer, damit es Chunks gibt (erledigt mit W12-4, W12-5); τ (W12-9); die Verdrahtung von `createSemanticBackend` im Server (erledigt mit W12-15, #805).
 
 #### Stand W12-4 (Ticket #692): Embedding-Dienst im Container mit 2 GiB
 

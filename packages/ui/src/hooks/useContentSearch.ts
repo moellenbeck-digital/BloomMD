@@ -13,6 +13,8 @@ export interface ContentHit {
   mapTitle: string;
   /** Empty when only the frontmatter matched. */
   nodeTitle: string;
+  /** Which of the matching nodes with this title, in the order of the text (0 = the first). */
+  occurrence: number;
   snippet: string;
 }
 
@@ -48,10 +50,19 @@ async function loadMaps(files: PlatformAdapter["files"], active: () => boolean):
   return { maps: maps.filter((map) => map !== undefined), incomplete };
 }
 
-/** The node of the opened map a hit stands for. Ids are not stable across reads, title and word are. */
-export function findHitNode(document: MindMapDocument, nodeTitle: string, query: string): string | undefined {
+/** The node of the opened map a hit stands for. Ids are not stable across reads; title, word and position are. */
+export function findHitNode(document: MindMapDocument, nodeTitle: string, occurrence: number, query: string): string | undefined {
   const terms = knowledgeSearchTerms(query);
-  return [...document.nodes.values()].find((node) => node.title === nodeTitle && terms.some((term) => `${node.title}\n${node.content}`.toLowerCase().includes(term)))?.id;
+  const matches: string[] = [];
+  // The order of `serializeToMarkdown`, the text the hit comes from.
+  const visit = (id: string) => {
+    const node = document.nodes.get(id);
+    if (!node) return;
+    if (node.title === nodeTitle && terms.some((term) => `${node.title}\n${node.content}`.toLowerCase().includes(term))) matches.push(id);
+    node.children.forEach(visit);
+  };
+  for (const node of document.nodes.values()) if (node.parentId === null) visit(node.id);
+  return matches[occurrence] ?? matches[0];
 }
 
 export function useContentSearch({ enabled, query, files, openDocument }: { enabled: boolean; query: string; files: PlatformAdapter["files"]; openDocument: MindMapDocument | null }): { hits: ContentHit[]; pending: boolean; incomplete: boolean } {
@@ -94,8 +105,8 @@ export function useContentSearch({ enabled, query, files, openDocument }: { enab
     const sources = [...(open ? [{ filename: null, title: open.title, markdown: open.markdown }] : []), ...others];
     return sources.flatMap(({ filename, title, markdown }) => {
       const nodes = searchKnowledge(markdown, query, HITS_PER_MAP);
-      if (nodes.length === 0) return knowledgeMatchesQuery(markdown, query) ? [{ filename, mapTitle: title, nodeTitle: "", snippet: "" }] : [];
-      return nodes.map((node) => ({ filename, mapTitle: title, nodeTitle: node.title, snippet: node.snippet }));
+      if (nodes.length === 0) return knowledgeMatchesQuery(markdown, query) ? [{ filename, mapTitle: title, nodeTitle: "", occurrence: 0, snippet: "" }] : [];
+      return nodes.map((node, index) => ({ filename, mapTitle: title, nodeTitle: node.title, occurrence: nodes.slice(0, index).filter((other) => other.title === node.title).length, snippet: node.snippet }));
     });
   }, [loaded, open, query, wanted]);
 

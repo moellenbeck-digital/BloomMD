@@ -23,6 +23,7 @@ const { CommandPalette } = await import("./CommandPalette");
 const FILES: Record<string, string> = {
   "reisen.md": "# Reisen\n\n## Dienstreisen\n\n<!-- bloommd:meta={\"color\":\"red\"} -->\n\nFahrkarten bucht das Sekretariat. Der Schlüssel liegt am Empfang.\n",
   "urlaub.md": "# Urlaub\n\n## Antrag\n\nDen Urlaubsantrag unterschreibt die Leitung.\n",
+  "zoo.md": "# Zoo\n\n## Nord\n\n### Notizen\n\nZebra eins.\n\n## Süd\n\n### Notizen\n\nZebra zwei.\n",
 };
 const mapFor = (filename: string) => parseFile(filename, `---\ntitle: ${filename.replace(".md", "")}\n---\n\n${FILES[filename]!}`);
 
@@ -106,7 +107,7 @@ test("a map the server refuses yields nothing and is reported", async () => {
 });
 
 test("each map is read once per opening", () => {
-  expect(reads.sort()).toEqual(["gesperrt.md", "reisen.md", "urlaub.md"]);
+  expect(reads.sort()).toEqual(["gesperrt.md", "reisen.md", "urlaub.md", "zoo.md"]);
 });
 
 test("choosing a hit opens the map and selects the node", async () => {
@@ -117,6 +118,46 @@ test("choosing a hit opens the map and selects the node", async () => {
   expect(opened).toEqual(["reisen.md"]);
   const { document, selectedNodeId } = useMindMapStore.getState();
   expect(document!.nodes.get(selectedNodeId!)?.title).toBe("Dienstreisen");
+});
+
+test("of two nodes with the same title the chosen one is selected", async () => {
+  // First from the unopened map, then again with that map open.
+  for (let round = 0; round < 2; round++) {
+    useMindMapStore.getState().setSelectedNodeId(null);
+    await type("");
+    await type("Zebra");
+    const hits = [...win.document.querySelectorAll('[data-testid="command-palette-item-content"]')] as unknown as HTMLElement[];
+    expect(hits).toHaveLength(2);
+    await React.act(async () => hits[1]!.click());
+    await settle();
+    const { document, selectedNodeId } = useMindMapStore.getState();
+    expect(document!.nodes.get(selectedNodeId!)?.content).toContain("Zebra zwei");
+  }
+});
+
+test("opening the palette again reads nothing before a search word", async () => {
+  await type("Urlaubsantrag");
+  await render(false);
+  reads.length = 0;
+  await render(true);
+  await settle();
+  expect(reads).toEqual([]);
+});
+
+test("looking at nodes only and back does not read the maps again", async () => {
+  await type("Urlaubsantrag");
+  reads.length = 0;
+  const scope = (label: string) => React.act(async () => {
+    ([...win.document.querySelectorAll("button[aria-pressed]")].find((button) => button.textContent === label) as unknown as HTMLElement).click();
+  });
+  await scope("Knoten");
+  await settle();
+  expect(contentHits()).toHaveLength(0);
+  expect(status()).toBe("");
+  await scope("Alles");
+  await settle();
+  expect(contentHits()).toHaveLength(1);
+  expect(reads).toEqual([]);
 });
 
 test("without searchContents no map is read", async () => {

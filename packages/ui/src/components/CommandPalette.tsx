@@ -33,7 +33,7 @@ type PaletteItem =
   | { id: string; category: string; title: string; subtitle: string; kind: "action"; icon: typeof Plus; run: () => void | Promise<void>; keepOpen?: boolean }
   | { id: string; category: string; title: string; subtitle: string; kind: "mindmap"; filename: string }
   | { id: string; category: string; title: string; subtitle: string; kind: "node"; nodeId: string; linkCount: number }
-  | { id: string; category: string; title: string; subtitle: string; kind: "content"; filename: string | null; nodeTitle: string };
+  | { id: string; category: string; title: string; subtitle: string; kind: "content"; filename: string | null; nodeTitle: string; occurrence: number };
 
 export function CommandPalette({
   nodesOnly = false,
@@ -81,7 +81,11 @@ export function CommandPalette({
         console.error("[BloomMD] File list could not be loaded:", error);
         setFiles([]);
       });
-    return () => window.clearTimeout(focusTimer);
+    return () => {
+      window.clearTimeout(focusTimer);
+      // Otherwise the next opening starts with the old search word and reads all maps unasked.
+      setQuery("");
+    };
   }, [open, platform, initialScope, nodesOnly]);
 
   const openMindmap = useCallback(
@@ -258,7 +262,8 @@ export function CommandPalette({
     return [...actions, ...mindmaps, ...nodes];
   }, [createTemplateMindmap, document, exportBibliography, files, onClose, onExport, onImport, onNew, onOpenHistory, onReload, onSave, readOnly, t]);
 
-  const content = useContentSearch({ enabled: open && searchContents && !nodesOnly && scope === "all", query, files: platform.files, openDocument: document });
+  // "Nodes only" hides the contents without dropping what was already read for this opening.
+  const content = useContentSearch({ enabled: open && searchContents && !nodesOnly, query: scope === "all" ? query : "", files: platform.files, openDocument: document });
 
   const filteredItems = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -281,6 +286,7 @@ export function CommandPalette({
         kind: "content",
         filename: hit.filename,
         nodeTitle: hit.nodeTitle,
+        occurrence: hit.occurrence,
       }));
     return [...named, ...found];
   }, [content.hits, items, query, scope, nodesOnly, t]);
@@ -311,7 +317,7 @@ export function CommandPalette({
         const opened = useMindMapStore.getState().document;
         // The host may refuse to leave the open map (unsaved changes): then nothing is selected in it.
         if (!opened || (item.filename !== null && opened === before)) return;
-        const nodeId = findHitNode(opened, item.nodeTitle, query);
+        const nodeId = findHitNode(opened, item.nodeTitle, item.occurrence, query);
         if (nodeId) useMindMapStore.getState().revealNode(nodeId);
         return;
       } else {

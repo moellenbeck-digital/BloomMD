@@ -27,6 +27,8 @@ const SYNC_SECRET = "semantic-route-sync-secret-with-enough-entropy";
 const BASE = "https://app.bloommd.test";
 const MODEL = "test-model:1024";
 const HINT = "semantisch nicht verfügbar";
+/** #821: eine ausformulierte Frage ohne Treffer bekommt zusätzlich den Stichwort-Hinweis, der alte bleibt davor stehen. */
+const HINT_QUESTION = `${HINT} · Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)`;
 const QUESTION = "Wer bezahlt meine Bahnfahrt zum Kunden?";
 const CANARY = "Gehaltsgeheimnis-805";
 
@@ -325,7 +327,7 @@ describe.skipIf(!url)("semantic backend in server, CLI and MCP @t805 (Postgres w
     const off = await cli(bot.token, ws, word, "hybrid");
     expect(off.answer.hinweis).toBe(HINT);
     expect(off.answer.treffer.map((hit) => hit.pfad).sort()).toEqual(keyword.answer.treffer.map((hit) => hit.pfad).sort());
-    expect((await cli(bot.token, ws, QUESTION, "semantic")).answer).toMatchObject({ treffer: [], anzahl: 0, hinweis: HINT });
+    expect((await cli(bot.token, ws, QUESTION, "semantic")).answer).toMatchObject({ treffer: [], anzahl: 0, hinweis: HINT_QUESTION });
     // Switch on, service gone: the same.
     await switchTo(ws, true);
     const keep = process.env.BLOOMMD_EMBEDDING_URL;
@@ -336,7 +338,7 @@ describe.skipIf(!url)("semantic backend in server, CLI and MCP @t805 (Postgres w
       expect(gone.code).toBe(0);
       expect(gone.answer.hinweis).toBe(HINT);
       expect(gone.answer.treffer.map((hit) => hit.pfad).sort()).toEqual(keyword.answer.treffer.map((hit) => hit.pfad).sort());
-      expect((await cli(bot.token, ws, QUESTION, "semantic")).answer).toMatchObject({ treffer: [], hinweis: HINT });
+      expect((await cli(bot.token, ws, QUESTION, "semantic")).answer).toMatchObject({ treffer: [], hinweis: HINT_QUESTION });
     } finally {
       process.env.BLOOMMD_EMBEDDING_URL = keep;
     }
@@ -370,13 +372,13 @@ describe.skipIf(!url)("semantic backend in server, CLI and MCP @t805 (Postgres w
     const keyword = await mcp(bot.token, ws, { query: word });
     await switchTo(ws, false);
     expect(await mcp(bot.token, ws, { query: word, mode: "hybrid" })).toEqual({ ...keyword, mode: "hybrid", hint: HINT });
-    expect(await mcp(bot.token, ws, { query: QUESTION, mode: "semantic" })).toEqual({ query: QUESTION, mode: "semantic", hits: [], hint: HINT });
+    expect(await mcp(bot.token, ws, { query: QUESTION, mode: "semantic" })).toEqual({ query: QUESTION, mode: "semantic", hits: [], hint: HINT_QUESTION });
     await switchTo(ws, true);
     const keep = process.env.BLOOMMD_EMBEDDING_URL;
     process.env.BLOOMMD_EMBEDDING_URL = "http://127.0.0.1:1";
     try {
       expect(await mcp(bot.token, ws, { query: word, mode: "hybrid" })).toEqual({ ...keyword, mode: "hybrid", hint: HINT });
-      expect(await mcp(bot.token, ws, { query: QUESTION, mode: "semantic" })).toEqual({ query: QUESTION, mode: "semantic", hits: [], hint: HINT });
+      expect(await mcp(bot.token, ws, { query: QUESTION, mode: "semantic" })).toEqual({ query: QUESTION, mode: "semantic", hits: [], hint: HINT_QUESTION });
     } finally {
       process.env.BLOOMMD_EMBEDDING_URL = keep;
     }

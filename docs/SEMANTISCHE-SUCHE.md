@@ -948,6 +948,72 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
   (`ValueError`). Im Pod des Dienstes deshalb `enableServiceLinks: false` setzen (oder den Port ausdrücklich als
   `EMBEDDING_PORT=7997` vorgeben).
 
+#### Stand W12-10 (Ticket #800): Betrieb
+
+Code: `apps/app/src/lib/embedding-report.ts` (Bericht, Warnregeln, Probeaufruf), Aufrufer `apps/app/scripts/embedding-report.ts`;
+Fehlerzähler in `embedding-indexer.ts` und `db.ts` (Datei `apps/app/db/023_embedding_operations.sql`). Tests: `embedding-report.test.ts`,
+`production-config.test.ts`, `db.test.ts` und `tests/integration/embedding-operations-db.integration.test.ts` (Marke `@t800`, Postgres mit
+pgvector, Stub-Provider). Vorbild für Form und Ton ist `db:quota-report` ([QUOTA.md](QUOTA.md), „Kostenobergrenze / Monitoring für Ops“).
+Es gibt bewusst **kein Dashboard und keinen Metrik-Endpunkt**: ein nur lesender Befehl, den Ops nach Bedarf oder per Zeitplan aufruft.
+
+**Fehler je Queue-Zeile.** `bloom_embedding_queue` hat zwei neue Spalten: `failed_attempts` (Zähler der Fehlversuche, Standard 0) und
+`last_error_code` (Code des letzten Fehlers, z. B. `timeout`, `unreachable`, `service_error`, `quota_reached`; nur der Code, nie ein Text).
+Scheitert der Arbeiter an einer Zeile, bleibt sie liegen und der Zähler steigt um 1; beim nächsten Erfolg wird die Zeile wie bisher
+gelöscht (Zähler und Code verschwinden mit ihr). Die Migration ist idempotent (`add column if not exists`) und steht in `db.ts` und
+in `db/023_embedding_operations.sql`.
+
+**Befehl** (nur lesend; schreibt, löscht und sendet nichts):
+
+```bash
+bun run --cwd apps/app embedding:report
+```
+
+Ausgabe: **eine JSON-Zeile**, nur Kennungen, Zähler, Größen und Codes; keine Kartentexte, Titel, Pfade oder Adressen (auch nicht die des Dienstes).
+
+```json
+{"queue":{"depth":3,"oldestAgeSeconds":42,"failedRows":1,"blockedByQuota":0,"errorCodes":[{"code":"timeout","count":1}],"lagWarnSeconds":900},
+ "service":{"configured":true,"ok":true,"latencyMs":58,"httpStatus":200,"errorCode":null},
+ "index":{"chunks":1840,"tableBytes":13500416},
+ "perWorkspace":[{"workspaceId":"<uuid>","semanticSearchEnabled":true,"chunks":1840,"queueRows":3,"quotaLimit":null,"overQuota":false}],
+ "warnings":[]}
+```
+
+| Feld | Bedeutung |
+| --- | --- |
+| `queue.depth` | Zeilen in der Warteschlange (alle). |
+| `queue.oldestAgeSeconds` | Alter der ältesten Zeile in Sekunden (Verzug); `null` bei leerer Warteschlange. Zeilen, die nur an der Chunk-Grenze warten, zählen nicht mit. |
+| `queue.failedRows` | Zeilen mit mindestens einem Fehlversuch (ohne die an der Chunk-Grenze). |
+| `queue.errorCodes` | die häufigsten letzten Fehlercodes mit Anzahl (höchstens 5). |
+| `queue.blockedByQuota` | Zeilen, die wegen der Chunk-Grenze liegen bleiben (`quota_reached`). |
+| `queue.lagWarnSeconds` | die wirksame Schwelle (siehe `BLOOMMD_EMBEDDING_LAG_WARN_S`). |
+| `service` | ein Probeaufruf mit festem Kurztext an `BLOOMMD_EMBEDDING_URL`: `ok`, `latencyMs`, `httpStatus` (falls der Dienst geantwortet hat), `errorCode` (`timeout`, `unreachable`, `service_error`, …). Ohne URL: `{"configured":false}`, kein Abbruch, keine Warnung. |
+| `index` | `chunks` gesamt, `tableBytes` = Größe von `bloom_embedding_chunks` samt Indexen und TOAST (`pg_total_relation_size`). |
+| `perWorkspace` | je Workspace mit Schalter, Chunks oder offenen Queue-Zeilen: `workspaceId`, `semanticSearchEnabled` (`semantic_search_enabled`), `chunks`, `queueRows`, `quotaLimit` (`null` = keine Grenze), `overQuota` (Chunks ≥ Grenze). |
+
+**Warnungen** (`warnings`, feste Reihenfolge):
+
+| Code | Wann | Was Ops tut |
+| --- | --- | --- |
+| `queue_lag` | älteste Zeile älter als `BLOOMMD_EMBEDDING_LAG_WARN_S` (Standard 900 Sekunden) | Arbeiter läuft nicht oder kommt nicht nach: Prozess und `embedding:worker`-Log prüfen. |
+| `queue_errors` | mindestens eine Zeile mit Fehlversuch | `queue.errorCodes` lesen; meist hängt es am Dienst (`service_down`). |
+| `service_down` | Dienst konfiguriert, Probeaufruf scheitert | Dienst im Cluster prüfen (6.1, „Stand W12-4“). Die Zeilen bleiben liegen und werden nachgeholt. |
+| `quota_reached` | mindestens ein Workspace mit `overQuota` | Grenze bewusst setzen oder anheben; siehe unten. |
+
+**Exitcodes:** 0 ohne Warnung; 1 mit Warnungen (die JSON-Zeile erscheint trotzdem); 2 ohne `DATABASE_URL`, bei Argumenten oder bei einer
+nicht-numerischen Einstellung (die JSON-Zeile fehlt dann).
+
+**Schalter** (alle optional):
+
+| Variable | Wirkung |
+| --- | --- |
+| `BLOOMMD_EMBEDDING_QUOTA_CHUNKS` | Grenze in Chunks je Workspace. Nicht gesetzt, leer oder `0` = **keine Grenze** (Standard; Entscheidung E8 (a): im Pilot zählen Embeddings weder gegen die Konto-Quote noch gegen eine Grenze). Ist sie gesetzt und im Workspace erreicht (Chunks ≥ Grenze), bettet der Arbeiter dort nichts Neues ein: Die Queue-Zeile bleibt mit `last_error_code = quota_reached`, der Dienst wird dafür nicht aufgerufen, andere Workspaces laufen weiter, vorhandene Chunks bleiben nutzbar (die Suche liefert sie weiter, ältere Stände bleiben stehen). Karten, die nur Chunks entfernen oder umbenannt wurden, schreiben nichts Neues und laufen durch. Die Grenze ist weich: zwei Karten desselben Workspace, die gleichzeitig bearbeitet werden, können sie um höchstens eine Karte überschreiten. Wird sie angehoben oder entfernt, holt der Arbeiter die liegen gebliebenen Zeilen von selbst nach. Der Arbeiter, `embedding:rebuild` und `embedding:report` lesen dieselbe Variable; ein nicht-numerischer Wert beendet sie mit Exit 2, `release:check` lehnt ihn ab. |
+| `BLOOMMD_EMBEDDING_LAG_WARN_S` | Schwelle für `queue_lag` in Sekunden (positive ganze Zahl, Standard 900). |
+
+**Empfehlung zum Takt für Ops:** `embedding:report` alle 5 Minuten (der Probeaufruf kostet einen Vektor), Exit 1 als Alarm. Die
+Schwelle von 900 Sekunden ist ein Vielfaches des Abfragetakts des Arbeiters (2 s) und der Dauer einer üblichen Karte; wer den
+Arbeiter nur zeitweise laufen lässt, hebt sie an. `quota_reached` ist keine Störung, sondern die Folge einer bewusst gesetzten Grenze.
+Das Embedding-Volumen gehört nicht zur Konto-Quote: `db:quota-report` ändert sich durch Embeddings nicht (Hinweis in [QUOTA.md](QUOTA.md)).
+
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 
 Annahme: Entscheidung des Owners am **Mi 09.12.2026 um 12:00 Uhr**; ein Coder in Folge; Arbeitstage ab Do 10.12.
@@ -1052,3 +1118,13 @@ the existing keyword search is the baseline.
 - **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
   location and data, capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay.
   Recommendations are in section 7.
+- **Operations (W12-10, #800).** `bun run --cwd apps/app embedding:report` is a read-only command in the style of
+  `db:quota-report`: one JSON line with the queue (depth, age of the oldest row, rows with failed attempts, most frequent error
+  codes), one probe call of the embedding service (`ok`, latency, HTTP status or error code; `configured: false` without
+  `BLOOMMD_EMBEDDING_URL`), the index (chunks, table size) and per workspace the switch, chunks, open queue rows, limit and
+  `overQuota`. Warnings: `queue_lag` (oldest row older than `BLOOMMD_EMBEDDING_LAG_WARN_S`, default 900), `queue_errors`,
+  `service_down`, `quota_reached`. Exit 0 without warnings, 1 with warnings, 2 without a database or on a wrong call. No card
+  text, title, path or address is ever printed. Each queue row keeps a failure counter and the last error code. E8 stays (a):
+  `BLOOMMD_EMBEDDING_QUOTA_CHUNKS` (chunks per workspace) is unset or `0` by default (no limit; embeddings do not count against
+  the account quota); when set and reached, the worker embeds nothing new for that workspace, the row stays with
+  `quota_reached`, other workspaces go on and existing chunks stay usable. Section: "Stand W12-10 (Ticket #800): Betrieb".

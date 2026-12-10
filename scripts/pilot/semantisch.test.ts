@@ -22,7 +22,7 @@ describe("τ nur am Kalibriersatz (§3.3 Punkt 4, E9)", () => {
   test("τ ist der größte Wert, bei dem ≥ 0,75 der KP ihren Beleg behalten und alle KN leer bleiben", () => {
     // 6 KP: nötig sind ceil(0,75 · 6) = 5; der fünftgrößte Wert ist 0,6.
     const ergebnis = kalibriereTau(kp([0.9, 0.8, 0.7, 0.65, 0.6, 0.3]), kn(0.4));
-    expect(ergebnis).toEqual({ tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: 10, kpOhne: [KP[5]!.id], knNaechste: KN[0]!.id });
+    expect(ergebnis).toEqual({ tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: KN.length, kpOhne: [KP[5]!.id], knNaechste: KN[0]!.id });
   });
 
   test("der Bericht nennt die KP ohne Beleg und die nächste KN nur mit ID, ohne Ähnlichkeitswert (F9)", () => {

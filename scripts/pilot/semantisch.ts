@@ -371,8 +371,14 @@ export function semantischeSchwellenTabelle(zeilen: readonly SemZeile[]): string
   return [kopf, ...zeilen.map((zeile) => `| ${zeile.nr} | ${zelle(zeile.messgroesse)} | ${zelle(zeile.messwert)} | ${zeile.schwelle} | ${zelle(zeile.status)} | ${zeile.laeufe} |`)].join("\n");
 }
 
+const kalibrierBereich = (): string =>
+  (["nutzen", "negativ"] as const)
+    .map((art) => KALIBRIER_FRAGEN.filter((frage) => frage.art === art))
+    .map((fragen) => `${fragen[0]!.id}…${fragen.at(-1)!.id}`)
+    .join(", ");
+
 export function kalibrierZeile(kalibrierung: Kalibrierung | null, fehlt: string | null): string {
-  if (fehlt) return `τ: nicht kalibriert — ${fehlt}. Kalibriert wird nur am Kalibriersatz (KP-01…KP-06, KN-01…KN-10), nie an R35–R38 oder am T12-Satz (E9).`;
+  if (fehlt) return `τ: nicht kalibriert — ${fehlt}. Kalibriert wird nur am Kalibriersatz (${kalibrierBereich()}), nie an R35–R38 oder am T12-Satz (E9).`;
   if (kalibrierung === null) return "τ: nicht kalibriert.";
   if (kalibrierung.tau === null) return `τ: kein Wert — ${kalibrierung.grund}. Die Schwelle wird nicht verschoben (E9); W12-9 meldet das.`;
   const ohne = kalibrierung.kpOhne?.length ? `; ohne Beleg: ${kalibrierung.kpOhne.join(", ")}` : "";

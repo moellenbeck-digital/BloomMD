@@ -31,8 +31,7 @@ HTTP hardening: a body needs a valid Content-Length (no Transfer-Encoding); ever
 so an unread body can never be parsed as the next request; the log and error answers never repeat request data.
 A request takes a place among EMBEDDING_MAX_PENDING only after its body has arrived, so slow clients cannot block the
 model; they only hold one of EMBEDDING_MAX_CONNECTIONS, and only for EMBEDDING_SOCKET_TIMEOUT seconds.
-A request whose client has closed the connection stops after the current text. A request that missed its deadline gets
-no work and no answer. The log never shows a client address or a traceback of a connection failure (#743).
+A request whose client has closed the connection stops after the current text.
 
 Texts are never logged. Only the standard library, numpy, onnxruntime and tokenizers are used (MIT/BSD/Apache-2.0).
 """
@@ -182,12 +181,9 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = SOCKET_TIMEOUT  # per receive; the deadline in handle_one_request bounds the whole request
 
-    expired = False  # set by the deadline timer: the request did not arrive in time and its connection is shut down
-
     def handle_one_request(self) -> None:
         # The socket timeout only bounds each single receive: a client sending one byte every few seconds would hold the
         # connection for ever. A timer closes the connection if the request has not fully arrived in time (#692).
-        self.expired = False
         self.deadline = threading.Timer(SOCKET_TIMEOUT, self.too_slow)
         self.deadline.daemon = True
         self.deadline.start()
@@ -197,7 +193,6 @@ class Handler(BaseHTTPRequestHandler):
             self.deadline.cancel()
 
     def too_slow(self) -> None:
-        self.expired = True
         LOG.info("request not complete after %d s, connection closed", SOCKET_TIMEOUT)
         try:
             self.connection.shutdown(socket.SHUT_RDWR)  # wakes the blocked read; the handler then ends
@@ -243,12 +238,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header(key, value)
         if self.close_connection:
             self.send_header("connection", "close")
-        try:
-            self.end_headers()
-            self.wfile.write(body)
-        except OSError as error:  # the client has closed the connection (or the deadline did): nobody reads the answer
-            self.close_connection = True
-            LOG.info("answer not delivered, client gone (%s)", type(error).__name__)
+        self.end_headers()
+        self.wfile.write(body)
 
     def error(self, status: int, message: str, headers: dict[str, str] | None = None) -> None:
         # Always close: the body of the request may be unread, and it must never be parsed as the next request.
@@ -276,15 +267,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return int(raw)
 
-    def abandoned(self) -> bool:
-        """True if the deadline has closed this connection: the parsed (partial) request gets no work and no answer (#743)."""
-        if self.expired:
-            self.close_connection = True
-        return self.expired
-
     def do_GET(self) -> None:  # noqa: N802 - name given by BaseHTTPRequestHandler
-        if self.abandoned():
-            return
         if self.headers.get("transfer-encoding") is not None or self.headers.get("content-length", "0").strip() != "0":
             self.close_connection = True  # a GET with a body: do not read it, do not keep the connection
         path = self.route()
@@ -296,8 +279,6 @@ class Handler(BaseHTTPRequestHandler):
             self.error(404, "not found")
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.abandoned():
-            return
         length = self.body_length()
         if length is None:
             self.error(411, "a body with a valid content-length is required (no transfer-encoding)")
@@ -315,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         # MAX_CONNECTIONS bodies of MAX_BODY bytes are buffered at a time.
         body = self.rfile.read(length)
         self.deadline.cancel()  # the request has arrived; the model run may take longer than the deadline
-        if len(body) != length or self.abandoned():
+        if len(body) != length:
             self.close_connection = True  # client stopped sending or was too slow; nothing to answer to
             return
         if not MODEL.pending.acquire(blocking=False):
@@ -403,10 +384,6 @@ class Server(ThreadingHTTPServer):
             super().process_request_thread(request, client_address)
         finally:
             self.slots.release()
-
-    def handle_error(self, request, client_address) -> None:  # noqa: ANN001
-        # The base class prints the client address and a traceback to stderr (#692, #743). Log only the kind of failure.
-        LOG.warning("connection failed (%s)", type(sys.exc_info()[1]).__name__)
 
 
 def load_or_exit() -> None:

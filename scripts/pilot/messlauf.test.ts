@@ -76,15 +76,15 @@ describe("Messlauf Ende zu Ende (#688)", () => {
     expect(oe.length).toBeGreaterThan(0);
     expect(oe.every((lauf) => Object.values(lauf.trefferJeBereich).every((n) => n === 0) && Object.values(lauf.fundeJeBereich).every((n) => n === 0) && lauf.abweichung === null)).toBe(true);
     // T15 (#689): auch bei einer Teilmenge gemessen, mit echten Auszügen in jedem Kanal vor und nach der Änderung.
-    expect(ergebnis.text).toContain("| T15 | Veralteter Auszug (S17), nur Stichwortsuche | 0 (nur Stichwortsuche; Chunks nicht gemessen) | = 0 | bestanden | 5 |");
+    expect(ergebnis.text).toContain("| T15 | Veralteter Auszug (S17), nur Stichwortsuche | 0 (nur Stichwortsuche, Vault-Modus; Cloud und Chunks nicht gemessen) | = 0 | bestanden | 5 |");
     for (const kanal of T15_KANAELE) expect(ergebnis.text).toMatch(new RegExp(`^\\| ${kanal} \\| [1-9]\\d* \\| [1-9]\\d* \\| \\d+ \\| 0 \\|$`, "m"));
-    expect(ergebnis.text).toContain("**Nicht gemessen:** die semantische Seite");
+    expect(ergebnis.text).toContain("**Vault-Modus; Cloud und Chunks nicht gemessen.**");
   }, 180_000);
 
   test("--veraltet (Gegenprobe zu T15): die alten Antworten nach der Änderung fallen in der Prüfung auf, Exit 1", async () => {
     const ergebnis = await messlauf(leseOptionen(["--laeufe", "1", "--fragen", "R1", "--veraltet"]));
     expect(ergebnis.exit).toBe(1);
-    expect(ergebnis.text).toMatch(/^\| T15 \| .* \| [1-9]\d* Verstöße \(Stichwortsuche\) \| = 0 \| nicht bestanden \|/m);
+    expect(ergebnis.text).toMatch(/^\| T15 \| .* \| [1-9]\d* Verstöße \(nur Stichwortsuche, Vault-Modus; Cloud und Chunks nicht gemessen\) \| = 0 \| nicht bestanden \|/m);
     for (const kanal of T15_KANAELE) expect(ergebnis.text).toContain(`- nachher, ${kanal}: `);
     expect(ergebnis.text).toContain("Hinweis: veralteten Auszug eingeschleust (nur Test der Messung)");
     // Nur T15 schlägt an, nicht die Leck-Prüfung.

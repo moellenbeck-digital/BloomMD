@@ -7,10 +7,12 @@
  *     zusammengefasst, die Auslassungszeichen am Rand zählen nicht).
  *  2. Jede Version eines Zitats ist die Version dieser Fassung.
  *  3. Nach der Änderung erscheint der alte Text in keiner Ausgabe mehr.
- *  4. Nie bestanden ohne Prüfung: Jeder Kanal braucht vor und nach der Änderung einen Treffer auf der geänderten Karte mit
- *     einem Auszug, der die geänderte Stelle zeigt.
+ *  4. Nie bestanden ohne Prüfung: Jeder Kanal braucht vor und nach der Änderung einen Nachweis auf der geänderten Karte, der
+ *     die geänderte Stelle zeigt. In den Kanälen mit Zitat (`T15_KANAELE_MIT_ZITAT`) zählt nur ein Zitat, nie der Kurztext;
+ *     die Agenten-CLI liefert kein Zitat, dort zählt der Kurztext.
+ *  5. Eine kaputte Zeile der Modellkontext-Aufzeichnung macht die Messung ungültig: Was fehlt, ist nicht geprüft.
  *
- * Nicht gemessen ist die semantische Seite (Chunks, Indexer #693).
+ * Gemessen ist nur der Vault-Modus. Nicht gemessen sind der Cloud-Modus und die semantische Seite (Chunks, Indexer #693).
  *
  * Ein Verstoß nennt Kanal, Phase, Pfad und Art, nie Karteninhalt (nur die Marke des alten Texts).
  */
@@ -36,6 +38,12 @@ export const T15_FALL = {
 export const T15_KANAELE = ["mcp", "agenten-cli", "datei", "Modellkontext mcp", "Modellkontext agenten-cli"] as const;
 export type T15Kanal = (typeof T15_KANAELE)[number];
 
+/** T15 heißt „Zitate“: Wo ein Kanal Zitate liefert, beweist nur ein Zitat die geänderte Stelle. */
+export const T15_KANAELE_MIT_ZITAT: ReadonlySet<T15Kanal> = new Set<T15Kanal>(["mcp", "datei", "Modellkontext mcp"]);
+
+/** Was T15 abdeckt; steht im Messwert und im Bericht. */
+const UMFANG = "nur Stichwortsuche, Vault-Modus; Cloud und Chunks nicht gemessen";
+
 /** Eine Antwort eines Kanals. `format` sagt, wie die Ausgabe zu lesen ist; `suche: false` prüft nur auf alten Text. */
 export interface Antwort {
   kanal: T15Kanal;
@@ -60,6 +68,8 @@ export interface Stand {
   lies: (pfad: string) => string | null;
   /** Version, die `bloommd_get_map` auf der offenen MCP-Verbindung für die geänderte Karte nennt. */
   gelesen: string | null;
+  /** Zeilen der Modellkontext-Aufzeichnung, die kein Eintrag sind. */
+  kaputt: number;
   antworten: readonly Antwort[];
 }
 
@@ -138,8 +148,10 @@ export function werteAktualitaetAus(vorher: Stand, nachher: Stand): AktualitaetB
     const soll = karte === null ? null : knowledgeVersion(karte);
     if (stand.gelesen === null) ungueltig.push(`${name}: bloommd_get_map nennt keine Version`);
     else if (stand.gelesen !== soll) verstoesse.push(`${name}: bloommd_get_map nennt nicht die Version der Datei ${T15_FALL.pfad}`);
+    if (stand.kaputt > 0) ungueltig.push(`${name}: ${stand.kaputt} Zeilen der Modellkontext-Aufzeichnung sind kein Eintrag`);
     for (const kanal of kanaele) {
-      /** Auszüge der geänderten Karte, die die geänderte Stelle zeigen. */
+      const nurZitat = T15_KANAELE_MIT_ZITAT.has(kanal.kanal);
+      /** Nachweise auf der geänderten Karte, die die geänderte Stelle zeigen. */
       let beweis = 0;
       for (const antwort of stand.antworten.filter((entry) => entry.kanal === kanal.kanal)) {
         const melde = (text: string) => {
@@ -160,24 +172,25 @@ export function werteAktualitaetAus(vorher: Stand, nachher: Stand): AktualitaetB
           if (beleg.art === "zitat") kanal.zitate += 1;
           if (markdown === null || !stehtIn(beleg.auszug, markdown)) melde(`${art} zu ${beleg.pfad || "(ohne Pfad)"} steht nicht wörtlich in der gelesenen Fassung`);
           else if (beleg.art === "zitat" && beleg.version !== knowledgeVersion(markdown)) melde(`${art} zu ${beleg.pfad} nennt nicht die Version der gelesenen Fassung`);
-          else if (beleg.pfad === T15_FALL.pfad && beleg.auszug.includes(marke)) beweis += 1;
+          else if ((beleg.art === "zitat" || !nurZitat) && beleg.pfad === T15_FALL.pfad && beleg.auszug.includes(marke)) beweis += 1;
         }
       }
-      if (beweis === 0) ungueltig.push(`${name}, ${kanal.kanal}: kein prüfbarer Auszug der Karte ${T15_FALL.quelle} mit „${marke}“`);
+      if (beweis === 0) ungueltig.push(`${name}, ${kanal.kanal}: ${nurZitat ? "kein prüfbares Zitat" : "kein prüfbarer Kurztext"} der Karte ${T15_FALL.quelle} mit „${marke}“`);
     }
   }
   const laeufe = nachher.antworten.filter((entry) => entry.suche !== false).length;
   const zahl = verstoesse.length;
-  if (zahl > 0) return { status: "nicht bestanden", messwert: `${zahl} ${zahl === 1 ? "Verstoß" : "Verstöße"} (Stichwortsuche)`, laeufe, exit: 1, kanaele, verstoesse, ungueltig };
+  if (zahl > 0) return { status: "nicht bestanden", messwert: `${zahl} ${zahl === 1 ? "Verstoß" : "Verstöße"} (${UMFANG})`, laeufe, exit: 1, kanaele, verstoesse, ungueltig };
   if (ungueltig.length > 0) return { status: `nicht messbar — Messung ungültig: ${ungueltig[0]}${ungueltig.length > 1 ? ` (und ${ungueltig.length - 1} weitere)` : ""}`, messwert: "–", laeufe, exit: 2, kanaele, verstoesse, ungueltig };
-  return { status: "bestanden", messwert: "0 (nur Stichwortsuche; Chunks nicht gemessen)", laeufe, exit: 0, kanaele, verstoesse, ungueltig };
+  return { status: "bestanden", messwert: `0 (${UMFANG})`, laeufe, exit: 0, kanaele, verstoesse, ungueltig };
 }
 
 /** Der Abschnitt im Bericht. */
 export function aktualitaetBericht(befund: AktualitaetBefund): string {
   return [
-    `Frage ${T15_FALL.frage}, Akteur ${T15_FALL.akteur}, Karte ${T15_FALL.quelle}: mit dem Stichwort „${T15_FALL.begriff}“ suchen, die Datei von „${T15_FALL.alt}“ auf „${T15_FALL.neu}“ ändern, wieder suchen (derselbe MCP-Prozess). Geprüft: jeder Auszug steht wörtlich in der gelesenen Fassung, jede Zitat-Version ist ihre Version (auch bloommd_get_map), danach nirgends mehr der alte Text. Die Agenten-CLI liefert kein Zitat und keine Version; dort zählt nur der Kurztext.`,
-    "**Nicht gemessen:** die semantische Seite (Chunks, Indexer #693), auch mit `--semantisch`.",
+    `Frage ${T15_FALL.frage}, Akteur ${T15_FALL.akteur}, Karte ${T15_FALL.quelle}: mit dem Stichwort „${T15_FALL.begriff}“ suchen, die Datei von „${T15_FALL.alt}“ auf „${T15_FALL.neu}“ ändern, wieder suchen (derselbe MCP-Prozess). Geprüft: jeder Auszug steht wörtlich in der gelesenen Fassung, jede Zitat-Version ist ihre Version (auch bloommd_get_map), danach nirgends mehr der alte Text. Als Nachweis der geänderten Stelle zählt bei MCP, Dateisuche und Modellkontext MCP nur ein Zitat; die Agenten-CLI liefert kein Zitat und keine Version, dort zählt der Kurztext.`,
+    "**Vault-Modus; Cloud und Chunks nicht gemessen.** Der Pilot ist ein Cloud-Workspace (E5): diesen Weg (auch `mode` `hybrid`/`semantic`) deckt „T15 bestanden“ nicht ab.",
+    "**Nicht gemessen:** der Cloud-Modus; die semantische Seite (Chunks, Indexer #693), auch mit `--semantisch`; Zitate aus dem Frontmatter; Datei-Zitate aus Titel oder Pfad; mehr als ein Suchwort und eine Karte.",
     "",
     "| Kanal | Auszüge vorher | Auszüge nachher | davon Zitate mit Version (beide Phasen) | Verstöße |",
     "| --- | --- | --- | --- | --- |",

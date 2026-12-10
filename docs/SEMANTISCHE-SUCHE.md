@@ -704,7 +704,8 @@ den Abnahmefragen eingestellt (3.3, Punkt 4).
 `bun run pilot:messlauf` (Dateimodus, V2, nur erfundene Quellen, E5) misst zusätzlich zu T1–T8 die semantische Stufe.
 Code: `scripts/pilot/semantisch.ts` (Auswertung, τ, Leckmatrix, Adapter), Tests in `scripts/pilot/semantisch.test.ts`.
 Exit wie bisher: 1 bei harter Grenze (T1, T2, T7, T8, T14, T15, Leckmatrix), 3 bei verfehltem Mindest- oder Höchstwert
-(T3, T6, T9–T12), sonst 0. „Nicht messbar“ ändert den Exit nicht. T16 ist nur ein Messwert.
+(T3, T6, T9–T12), sonst 0. „Nicht messbar“ ändert den Exit nicht (**Ausnahme T15:** „nicht messbar — Messung ungültig“ ergibt
+Exit 2, #689). T16 ist nur ein Messwert.
 
 **Was heute gemessen wird (ohne semantische Suche):**
 
@@ -749,16 +750,24 @@ R43 taugt dafür nicht: Die Stichwortsuche verlangt alle Wörter und findet dami
 
 | Kanal | Was geliefert wird | Was geprüft wird |
 | --- | --- | --- |
-| `bloommd_search` (MCP) und Dateisuche | Auszug, Zitat mit Version | Auszug steht wörtlich in der gelesenen Fassung, Version ist ihre Version; nach der Änderung kein alter Text |
+| `bloommd_search` (MCP) und Dateisuche | Kurztext, Zitat mit Version | Zitat und Kurztext stehen wörtlich in der gelesenen Fassung, Zitat-Version ist ihre Version; nach der Änderung kein alter Text |
 | Agenten-CLI | nur Kurztext, **kein Zitat, keine Version** | Kurztext steht in der gelesenen Fassung; nach der Änderung kein alter Text |
 | Modellkontext (MCP, Agenten-CLI) | die aufgezeichneten Antworten | wie der jeweilige Kanal; auch Aufrufe, die keine Suche sind |
 
 Dazu muss `bloommd_get_map` die Version der gelesenen Datei nennen. „Bestanden“ gilt nur, wenn **jeder** dieser fünf
-Kanäle vorher und nachher mindestens einen geprüften Auszug der geänderten Stelle zeigt; sonst „nicht messbar“ mit Grund
-und Exit 2 (Messung ungültig). Ein Verstoß ergibt „nicht bestanden“ und Exit 1. Test der Messung: `--veraltet` gibt
-derselben Prüfung nach der Änderung die Antworten von vorher; erwartet: Exit 1. Die Suche ist deterministisch, jeder Kanal
-läuft je Phase einmal. **Nicht gemessen:** Chunks und Indexer (auch mit `--semantisch`), Cloud-Modus, Änderungen über
-BloomMD-Schreibwege, Umbenennen und Löschen.
+Kanäle vorher und nachher einen geprüften Nachweis der geänderten Stelle auf der Karte G-5 zeigt. Bei MCP, Dateisuche und
+Modellkontext MCP ist das ein **Zitat**, dessen Auszug die geänderte Stelle enthält; ein Kurztext oder ein Zitat nur mit
+der Überschrift zählt nicht. Die Agenten-CLI liefert kein Zitat; dort (auch im Modellkontext) zählt der Kurztext. Fehlt
+der Nachweis oder enthält die Modellkontext-Aufzeichnung eine kaputte Zeile, ist das „nicht messbar“ mit Grund und Exit 2
+(Messung ungültig). Ein Verstoß ergibt „nicht bestanden“ und Exit 1. Test der Messung: `--veraltet` gibt derselben Prüfung
+nach der Änderung die Antworten von vorher; erwartet: Exit 1. Die Suche ist deterministisch, jeder Kanal läuft je Phase
+einmal.
+
+**Vault-Modus; Cloud und Chunks nicht gemessen.** Der Pilot ist ein Cloud-Workspace (E5), und
+[PILOT-USAGE.md §2.1](PILOT-USAGE.md) führt dort zu `mode` `hybrid`/`semantic`: diesen Weg deckt „T15 bestanden“ nicht
+ab. **Nicht gemessen** sind außerdem: Chunks und Indexer (auch mit `--semantisch`), Zitate aus dem Frontmatter,
+Datei-Zitate aus Titel oder Pfad, mehr als ein Suchwort und eine Karte, Änderungen über BloomMD-Schreibwege, Umbenennen
+und Löschen.
 
 **Stand Folge zu #688:** Funde und Abweichungen der Adapter-Läufe (`semantisch`, `hybrid`) zählen in T1 und unter „Funde“ (Exit 1); T14 ist nur „bestanden“, wenn jede Kombination Frage × Akteur × Verfahren × Kanal gelaufen ist, sonst „nicht messbar — nur n von m“ (die Kanäle gibt der Adapter fest vor, nicht die angekommenen Läufe); Adapter-Läufe zählen nicht in T7; unbekannte IDs in `--fragen` und ein `--leck` auf einen schon lesbaren Bereich sind Aufruffehler (Exit 64, kein Temp-Verzeichnis).
 
@@ -1102,7 +1111,9 @@ verfügbaren: **kein Puffer.**
    (ca. 11 Tage zusammen). Ohne zweite Person läuft am 22.12. **nur der Teil des Messlaufs**, der ohne Zwillingstest und
    ohne Modellkontext-Aufzeichnung auskommt; **S10 und S14 sind dann nicht belegt**, und T1 gilt als **nicht gemessen**.
 3. **Fallback bei Verzug: W12-7 entfällt.** Der Pilot läuft mit **getrennten** Trefferlisten (Volltext und semantisch)
-   ohne Zusammenführung; T10 und T11 sind dann nicht messbar.
+   ohne Zusammenführung; T10 und T11 sind dann nicht messbar. **Nachtrag 10.12.2026
+   ([#689](https://github.com/moellenbeck-digital/BloomMD/issues/689)):** E11 greift, und der Fallback ist rein
+   lexikalisch. Die semantische Suche bleibt gebaut, aber ausgeschaltet (kein τ); getrennte Listen gibt es im Pilot nicht.
 4. **Nicht im Pilot:** Modellvergleich mit Qwen3 (W12-9 nur BGE-M3), API-Referenz, Überwachung und Quota (W12-10), lokale
    Vaults (W12-11), API-Option (W12-12), Reranker (W12-13), Näherungsindex (W12-14), Suche über mehrere Workspaces und
    Graphsuche (außerhalb, [#260, 1.3](SUCHE-UND-RAG-PILOT.md#13-was-nicht-dazugehört)).
@@ -1127,7 +1138,7 @@ Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 
 | **E8** | Zählen Embeddings gegen die Quota? | (a) im Pilot nein, danach neu entscheiden; (b) ja, Faktor ca. 3; (c) nie | **(a)** (Entscheidung in W12-10) |
 | **E9** | Schwellen T9–T16 und τ-Kalibrierung | (a) wie Vorschlag, nach Probelauf bestätigen; (b) ändern | **(a)**; keine Lockerung, um zu bestehen. **Auflage Max 07.12.2026** (#684, #688): τ nur am Kalibriersatz (5.2.2), getrennt vom Abnahmesatz; T12 mit 20 verschiedenen Fragen ohne Beleg (5.2.1) |
 | **E10** | Wann darf ein API-Modell zugeschaltet werden? | (a) nie; (b) je Workspace per Opt-in mit Auftragsverarbeitungsvertrag nach dem Pilot; (c) sofort | **(b)** (W12-12), **nicht** im Pilot |
-| **E11** | Fallback bei Zeitverzug | (a) Pilot ohne Hybrid (W12-7 entfällt); (b) Messlauf verschieben | **(a)**, solange T1/T2/T14/T15 gemessen werden; sonst **(b)** |
+| **E11** | Fallback bei Zeitverzug | (a) Pilot ohne Hybrid (W12-7 entfällt); (b) Messlauf verschieben | **(a)**, solange T1/T2/T14/T15 gemessen werden; sonst **(b)**. **Nachtrag 10.12.2026 ([#689](https://github.com/moellenbeck-digital/BloomMD/issues/689)):** E11 greift, Pilot rein lexikalisch, Semantik aus |
 
 ## 8. English summary
 

@@ -451,7 +451,7 @@ async function entzug(umgebung: Umgebung, basis: string, frage: EntzugFrage): Pr
 async function aktualitaet(basis: string, veraltet: boolean): Promise<AktualitaetBefund> {
   const who = akteurById(T15_FALL.akteur);
   const vault = await baueVault(basis, "aktualitaet", BEREICHE, [who], [], true);
-  const aufzeichnung = () => (existsSync(vault.aufzeichnung!) ? leseAufzeichnung(readFileSync(vault.aufzeichnung!, "utf8")).eintraege : []);
+  const aufzeichnung = () => (existsSync(vault.aufzeichnung!) ? leseAufzeichnung(readFileSync(vault.aufzeichnung!, "utf8")) : { eintraege: [], kaputt: 0 });
   const lies = () => {
     const dateien = new Map(QUELLEN.map((entry) => [quellenPfad(entry), readFileSync(path.join(vault.root, quellenPfad(entry)), "utf8")]));
     return (pfad: string) => dateien.get(pfad) ?? null;
@@ -473,12 +473,12 @@ async function aktualitaet(basis: string, veraltet: boolean): Promise<Aktualitae
       } catch {
         // Eine unlesbare Antwort bleibt ohne Version; die Auswertung macht die Messung damit ungültig.
       }
-      const eintraege = aufzeichnung();
+      const { eintraege, kaputt } = aufzeichnung();
       for (const eintrag of eintraege.slice(gelesenBis)) {
         antworten.push({ kanal: `Modellkontext ${eintrag.kanal}`, format: eintrag.kanal, ausgabe: eintrag.ergebnis, fehler: eintrag.fehler, suche: eintrag.suche !== undefined });
       }
       gelesenBis = eintraege.length;
-      return { lies: lies(), gelesen, antworten };
+      return { lies: lies(), gelesen, kaputt, antworten };
     };
     const vorher = await phase();
     const datei = path.join(vault.root, T15_FALL.pfad);

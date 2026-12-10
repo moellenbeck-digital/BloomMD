@@ -25,6 +25,7 @@ function antwort(kanal: T15Kanal, text: string, version: string): Antwort {
 const stand = (markdown: string, marke: string, antworten?: Antwort[]): Stand => ({
   lies: (pfad) => (pfad === T15_FALL.pfad ? markdown : null),
   gelesen: knowledgeVersion(markdown),
+  kaputt: 0,
   antworten: antworten ?? T15_KANAELE.map((kanal) => antwort(kanal, auszug(marke), knowledgeVersion(markdown))),
 });
 const vorher = () => stand(ALT, T15_FALL.alt);
@@ -36,7 +37,7 @@ describe("T15: Regeln für veraltete Auszüge", () => {
   test("alle Auszüge und Versionen passen zur gelesenen Fassung: bestanden, ausdrücklich nur Stichwortsuche", () => {
     const befund = werteAktualitaetAus(vorher(), nachher());
     expect(befund).toMatchObject({ status: "bestanden", exit: 0, laeufe: T15_KANAELE.length, verstoesse: [], ungueltig: [] });
-    expect(befund.messwert).toContain("Chunks nicht gemessen");
+    expect(befund.messwert).toBe("0 (nur Stichwortsuche, Vault-Modus; Cloud und Chunks nicht gemessen)");
   });
 
   test("die alte Antwort nach der Änderung: nicht bestanden in jedem Kanal", () => {
@@ -79,12 +80,49 @@ describe("T15: Regeln für veraltete Auszüge", () => {
     // Ein Kanal ohne Treffer, vor oder nach der Änderung.
     for (const befund of [werteAktualitaetAus(vorher(), nachherMit(nichts)), werteAktualitaetAus({ ...vorher(), antworten: vorher().antworten.map((entry) => (entry.kanal === "datei" ? nichts : entry)) }, nachher())]) {
       expect(befund.exit).toBe(2);
-      expect(befund.ungueltig[0]).toContain("datei: kein prüfbarer Auszug");
+      expect(befund.ungueltig[0]).toContain("datei: kein prüfbares Zitat");
     }
     expect(werteAktualitaetAus(vorher(), nachherMit({ ...antwort("mcp", auszug(T15_FALL.neu), knowledgeVersion(NEU)), fehler: true })).exit).toBe(2);
     expect(werteAktualitaetAus(vorher(), nachherMit({ ...nichts, ausgabe: "kein JSON" })).exit).toBe(2);
     // Die Karte wurde nicht geändert.
     expect(werteAktualitaetAus(vorher(), vorher()).status).not.toBe("bestanden");
+  });
+
+  const MIT_ZITAT = ["mcp", "datei", "Modellkontext mcp"] as const;
+  /** Dieselbe Antwort, das Zitat jedes Treffers entfernt oder auf einen anderen Auszug gesetzt; der Kurztext bleibt. */
+  const zitatGeaendert = (entry: Antwort, excerpt: string | null): Antwort => {
+    const parsed = JSON.parse(entry.ausgabe);
+    for (const treffer of entry.format === "datei" ? parsed : parsed.hits) {
+      if (excerpt === null) delete treffer.citation;
+      else treffer.citation.excerpt = excerpt;
+    }
+    return { ...entry, ausgabe: JSON.stringify(parsed) };
+  };
+  const ohneZitatIn = (phase: Stand, kanal: T15Kanal, excerpt: string | null = null): Stand => ({
+    ...phase,
+    antworten: phase.antworten.map((entry) => (entry.kanal === kanal ? zitatGeaendert(entry, excerpt) : entry)),
+  });
+  const keinZitat = (phase: string, kanal: T15Kanal, marke: string) => `${phase}, ${kanal}: kein prüfbares Zitat der Karte G-5 mit „${marke}“`;
+
+  test.each(MIT_ZITAT)("%s ohne Zitat: der Kurztext allein ist kein Nachweis (Exit 2)", (kanal) => {
+    const befund = werteAktualitaetAus(ohneZitatIn(vorher(), kanal), ohneZitatIn(nachher(), kanal));
+    expect(befund).toMatchObject({ exit: 2, verstoesse: [], ungueltig: [keinZitat("vorher", kanal, T15_FALL.alt), keinZitat("nachher", kanal, T15_FALL.neu)] });
+    expect(befund.status).toStartWith("nicht messbar — Messung ungültig: ");
+  });
+
+  test.each(MIT_ZITAT)("%s: Zitat nur nach der Änderung weg (Exit 2)", (kanal) => {
+    const befund = werteAktualitaetAus(vorher(), ohneZitatIn(nachher(), kanal));
+    expect(befund).toMatchObject({ exit: 2, verstoesse: [], ungueltig: [keinZitat("nachher", kanal, T15_FALL.neu)] });
+  });
+
+  test.each(MIT_ZITAT)("%s: Zitat zeigt nur die Überschrift (Exit 2)", (kanal) => {
+    const befund = werteAktualitaetAus(ohneZitatIn(vorher(), kanal, "Zugtickets"), ohneZitatIn(nachher(), kanal, "Zugtickets"));
+    expect(befund).toMatchObject({ exit: 2, verstoesse: [], ungueltig: [keinZitat("vorher", kanal, T15_FALL.alt), keinZitat("nachher", kanal, T15_FALL.neu)] });
+  });
+
+  test("kaputte Zeilen der Modellkontext-Aufzeichnung machen die Messung ungültig (Exit 2)", () => {
+    const befund = werteAktualitaetAus(vorher(), { ...nachher(), kaputt: 1 });
+    expect(befund).toMatchObject({ exit: 2, ungueltig: ["nachher: 1 Zeilen der Modellkontext-Aufzeichnung sind kein Eintrag"] });
   });
 
   test("ein Auszug, der die geänderte Stelle nicht zeigt, ist kein Beweis", () => {

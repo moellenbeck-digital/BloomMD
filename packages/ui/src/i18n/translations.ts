@@ -49,6 +49,9 @@ export interface Translations {
   commandPlaceholder: string;
   categoryCommands: string;
   categoryNodes: string;
+  categoryContent: string;
+  searchContentsPending: string;
+  searchContentsIncomplete: string;
   searchNodes: string;
   showSelectedNode: string;
   searchEverything: string;
@@ -650,6 +653,9 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Mindmap, Node oder Aktion suchen...",
     categoryCommands: "Aktionen",
     categoryNodes: "Knoten",
+    categoryContent: "Inhalt",
+    searchContentsPending: "Karteninhalte werden durchsucht …",
+    searchContentsIncomplete: "Nicht alle Karteninhalte konnten durchsucht werden.",
     searchNodes: "Knoten suchen",
     showSelectedNode: "Ausgewählten Knoten zeigen",
     searchEverything: "Alles",
@@ -1243,6 +1249,9 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Search mindmap, node, or action...",
     categoryCommands: "Actions",
     categoryNodes: "Nodes",
+    categoryContent: "Content",
+    searchContentsPending: "Searching map contents …",
+    searchContentsIncomplete: "Not all map contents could be searched.",
     searchNodes: "Find nodes",
     showSelectedNode: "Show selected node",
     searchEverything: "All",

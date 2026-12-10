@@ -26,14 +26,14 @@ The pilot starts on 22.12.2026 and, per decision E11 (addendum 10.12.2026, [#689
 
 **a) Search with keywords.** 2–3 words, not a full question, no punctuation. **Every** word of the input must occur in the same map (part of a word is enough, order and case do not matter), so a full-sentence question usually finds nothing. The input is split at spaces only: a comma or question mark stays part of the word and would have to appear like that in the map.
 
-This rule applies to the agent's search. The command palette of the app (Ctrl+K, Cmd+K on a Mac) only searches map names and the node titles of the open map, with the whole input as one string. It does not find map contents ([#835](https://github.com/moellenbeck-digital/BloomMD/issues/835)).
+The same rule applies to map contents in the web app: the command palette (Ctrl+K, Cmd+K on a Mac) also finds text of maps that are not open; a hit opens the map at the node. Map names and node titles of the open map are still searched with the whole input as one string. The desktop and mobile apps do not search map contents.
 
 - Right: `Fahrkarten Dienstreisen` (German test data)
 - Wrong: `Welche Fahrkarten zahlt die Firma?` (full question) and `Fahrkarten, Dienstreisen` (comma)
 
 Anyone who asks a question and gets 0 hits sees the hint "Search with keywords (2–3 words, not a full question)": in the app (command palette, Ctrl+K) below "No results found.", in the CLI as the field `hinweis`, in the MCP as the field `hint`. An input counts as a question with a "?" or more than 3 words. The file search `bloommd-wiki workspace search` looks for the whole input as one contiguous string: enter a single word or a literal phrase there.
 
-**In the pilot the agent searches through MCP:** tool `bloommd_search` with `query`. The CLI command `bloommd-wiki agent search` only searches the area `Learnings` and shows no citation in keyword mode ([#837](https://github.com/moellenbeck-digital/BloomMD/issues/837)).
+**In the pilot the agent searches through MCP:** tool `bloommd_search` with `query`. The CLI does the same with `bloommd-wiki agent search "<keywords>" --alle-bereiche`: it searches every area the agent may read and shows a `citation` per hit. Without `--alle-bereiche` the command only searches the area `Learnings`.
 
 **As of 10.12.2026:** the published CLI 0.4.5 does not yet return `citation` or the hint `hint`/`hinweis` through MCP ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)). The pilot needs a newer version.
 

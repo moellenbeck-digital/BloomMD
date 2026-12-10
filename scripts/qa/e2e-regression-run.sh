@@ -143,7 +143,7 @@ fi
 
 # IP addresses of the test system, so the redaction names them <E2E_TEST_SYSTEM_IPS> (any other IP becomes <ip>).
 E2E_TEST_SYSTEM_IPS="$(bash "$ROOT/scripts/qa/e2e-regression-ips.sh" "$base_url" "${PLAYWRIGHT_EMBEDDING_URL:-}" "${PLAYWRIGHT_MARKETING_URL:-}" \
-  "${PLAYWRIGHT_T274_DATABASE_URL:-}" "${PLAYWRIGHT_T274_MAIL_BASE:-}" "${PLAYWRIGHT_MAIL_OUTBOX:-}" | tr '\n' ' ')"
+  "${PLAYWRIGHT_T274_DATABASE_URL:-}" "${PLAYWRIGHT_T274_MAIL_BASE:-}" | tr '\n' ' ')"
 export E2E_TEST_SYSTEM_IPS
 
 # Redacted copy (report.redacted.json, summary.md): refuses to write when a secret, host or IP address remains.

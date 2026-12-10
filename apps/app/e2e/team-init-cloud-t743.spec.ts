@@ -14,7 +14,7 @@
  */
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { spawnSync } from "node:child_process";
-import { outboxLink } from "./fixtures/mail-outbox";
+import { latestLink } from "./fixtures/mail-outbox";
 import { WIKI_CLI } from "./learnings-w0-paths";
 
 const PASSWORD = "Testpass12345";
@@ -56,9 +56,6 @@ async function filenames(owner: APIRequestContext, workspaceId: string): Promise
   return ((await response.json()) as { files?: Array<{ filename: string }> }).files?.map((file) => file.filename) ?? [];
 }
 
-// Signup, mail, CLI calls and the browser check in one case: more than the 30 s of the test system config.
-test.describe.configure({ timeout: 300_000 });
-
 test.describe("team init (Cloud)", () => {
   test("@t743 team init in der Cloud: Besitzer legt an und überspringt beim zweiten Aufruf, Agent mit propose erzeugt nur Vorschläge, ungültiger Name legt nichts an", async ({ page, request }) => {
     const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -69,8 +66,8 @@ test.describe("team init (Cloud)", () => {
     const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN }, form: { name: "T743 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
     expect(signup.status()).toBe(303);
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
-    await expect.poll(() => outboxLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
-    await page.goto((await outboxLink(email, "/api/auth/verify-email"))!);
+    await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
 
     await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
     const loggedIn = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });

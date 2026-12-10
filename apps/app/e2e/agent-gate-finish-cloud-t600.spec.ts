@@ -17,7 +17,7 @@
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
-import { outboxLink } from "./fixtures/mail-outbox";
+import { latestLink } from "./fixtures/mail-outbox";
 import { WIKI_CLI } from "./learnings-w0-paths";
 
 const PASSWORD = "Testpass12345";
@@ -53,9 +53,6 @@ async function login(page: Page, email: string) {
 
 const json = (_request: APIRequestContext) => ({ headers: { Origin: API_ORIGIN, "Content-Type": "application/json" } });
 
-// Signup, mail, CLI calls and the browser check in one case: more than the 30 s of the test system config.
-test.describe.configure({ timeout: 300_000 });
-
 test.describe("agent gate finish (Cloud)", () => {
   test("@t600 K8 Cloud: Abschlussvermerk mit Ergebnis unter „Agenten verwalten“ → Protokoll; rot ohne Wissen, grün nach Vorschlag und mit Grund, rot ohne Startvermerk", async ({ page, request }) => {
     const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -70,8 +67,8 @@ test.describe("agent gate finish (Cloud)", () => {
     expect(signup.status()).toBe(303);
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
     // Das Konto wird über den Link der Bestätigungsmail (Outbox-Datei) freigeschaltet.
-    await expect.poll(() => outboxLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
-    await page.goto((await outboxLink(email, "/api/auth/verify-email"))!);
+    await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
 
     await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
     await login(page, email);

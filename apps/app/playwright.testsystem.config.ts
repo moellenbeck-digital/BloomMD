@@ -9,9 +9,7 @@ import { defineConfig, devices } from "@playwright/test";
  * `BLOOMMD_E2E_TEST_MODE=1`, `BLOOMMD_LOCAL_DEPLOYMENT=1`; in a production build the bypass needs all three).
  *
  * Env: `PLAYWRIGHT_BASE_URL` (required), `PLAYWRIGHT_ARTIFACTS_DIR` (optional, default
- * `./test-results-testsystem`; results go to `results/`, the HTML report to `report/`), `PLAYWRIGHT_MAIL_OUTBOX`
- * (optional, file path or http(s) URL of the mail outbox; only for an instance WITHOUT auth bypass, it adds the cloud
- * cases of #599, #600 and #743).
+ * `./test-results-testsystem`; results go to `results/`, the HTML report to `report/`).
  *
  * Over plain http the browser is started with `--unsafely-treat-insecure-origin-as-secure=<origin of PLAYWRIGHT_BASE_URL>`
  * so the page is a secure context (see `insecureOriginArgs` below).
@@ -42,13 +40,6 @@ const insecureOriginArgs = baseURL.toLowerCase().startsWith("http:") ? [`--unsaf
 
 const artifactsDir = path.resolve(process.env.PLAYWRIGHT_ARTIFACTS_DIR?.trim() || "./test-results-testsystem");
 
-// The cloud cases of the agent gate and `team init` sign up their own account and follow the link in the confirmation
-// mail, so they need an instance with real auth (no bypass) and a readable outbox. Without `PLAYWRIGHT_MAIL_OUTBOX`
-// they are left out (#776).
-const cloudAgentSpecs = process.env.PLAYWRIGHT_MAIL_OUTBOX?.trim()
-  ? []
-  : [/agent-gate-start-cloud-t599\.spec\.ts/, /agent-gate-finish-cloud-t600\.spec\.ts/, /team-init-cloud-t743\.spec\.ts/];
-
 export default defineConfig({
   testDir: "./e2e",
   // A project-level testIgnore replaces the top-level one, so the exclusions live in the project below.
@@ -74,7 +65,7 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
       // Suites that need their own server env/ports (see their own configs), plus the mobile smoke suite.
-      testIgnore: [/mobile-(smoke|matrix)\.spec\.ts/, /wiki(?:-timelapse-demo)?\.spec\.ts/, /wiki-proposals-t533\.spec\.ts/, /learnings-w0-t(?:345|432|433|435)\.spec\.ts/, /offline-t346\.spec\.ts/, /beta-gate\.spec\.ts/, /open-signup\.spec\.ts/, /trial-readonly-t378\.spec\.ts/, ...cloudAgentSpecs, /(^|\/)collaboration\.spec\.ts$/, /visual-regression\.spec\.ts/, /plausible-tracking-local\.spec\.ts/],
+      testIgnore: [/mobile-(smoke|matrix)\.spec\.ts/, /wiki(?:-timelapse-demo)?\.spec\.ts/, /wiki-proposals-t533\.spec\.ts/, /learnings-w0-t(?:345|432|433|435)\.spec\.ts/, /offline-t346\.spec\.ts/, /beta-gate\.spec\.ts/, /open-signup\.spec\.ts/, /trial-readonly-t378\.spec\.ts/, /agent-gate-start-cloud-t599\.spec\.ts/, /agent-gate-finish-cloud-t600\.spec\.ts/, /team-init-cloud-t743\.spec\.ts/, /(^|\/)collaboration\.spec\.ts$/, /visual-regression\.spec\.ts/, /plausible-tracking-local\.spec\.ts/],
     },
   ],
 });

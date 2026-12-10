@@ -83,7 +83,7 @@ Liegt kein Knoten über der Mindestähnlichkeit τ (`BLOOMMD_SEMANTIC_MIN_SIMILA
 
 Arbeiter, Konfiguration und Schalter auf dem Testsystem setzt der Betreiber. Alle Befehle laufen im Repository mit `DATABASE_URL`.
 
-1. **Voraussetzungen:** `BLOOMMD_EMBEDDING_URL` (Embedding-Dienst) gesetzt, τ in `BLOOMMD_SEMANTIC_MIN_SIMILARITY`, der Arbeiter läuft: `bun run --cwd apps/app embedding:worker` (einmalig: `bun run --cwd apps/app embedding:worker --once`).
+1. **Voraussetzungen:** `BLOOMMD_EMBEDDING_URL` (Embedding-Dienst) gesetzt, τ in `BLOOMMD_SEMANTIC_MIN_SIMILARITY`, der Arbeiter läuft: `bun run --cwd apps/app embedding:worker` (einmalig: `bun run --cwd apps/app embedding:worker --once`). **Stand 10.12.2026:** Es gibt derzeit kein regelkonformes τ ([SEMANTISCHE-SUCHE.md](SEMANTISCHE-SUCHE.md), „Nachkalibrierung 10.12.2026“, #689). Frühere Werte nicht einsetzen.
 2. **Einschalten:**
 
    ```bash

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  addChildHeading,
+  addSiblingHeading,
   copyHeadingBranch,
   editHeading,
   ensureHeadingIds,
@@ -97,5 +99,42 @@ describe("concept map metadata in Obsidian notes", () => {
   test("drops malformed relations but keeps the rest", () => {
     const markdown = "# W <!-- bloommd:id=w --> <!-- bloommd:meta={\"kind\":\"topic\",\"note\":\" \",\"relations\":[{\"target\":7},{\"target\":\"a\"}]} -->\n";
     expect(parseHeadingTree(markdown)[0]?.metadata).toEqual({ kind: "topic", relations: [{ target: "a" }] });
+  });
+});
+
+describe("Obsidian Markdown ohne sicheren Kontext (#563)", () => {
+  test("ensureHeadingIds vergibt 12-stellige Hex-IDs auch ohne crypto.randomUUID", () => {
+    const original = Object.getOwnPropertyDescriptor(Crypto.prototype, "randomUUID");
+    Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: undefined });
+    try {
+      const { markdown, changed } = ensureHeadingIds("# Root\n\n## A\n\n## B\n");
+      expect(changed).toBe(true);
+      const ids = [...markdown.matchAll(/bloommd:id=([^ ]+) -->/g)].map((match) => match[1]!);
+      expect(ids).toHaveLength(3);
+      for (const id of ids) expect(id).toMatch(/^[0-9a-f]{12}$/);
+      expect(new Set(ids).size).toBe(3);
+    } finally {
+      delete (globalThis.crypto as { randomUUID?: unknown }).randomUUID;
+      if (original) Object.defineProperty(Crypto.prototype, "randomUUID", original);
+    }
+  });
+
+  test("Kind, Geschwister und Kopie bekommen ohne crypto.randomUUID neue 12-stellige IDs", () => {
+    const start = ensureHeadingIds("# Root\n\n## A\n").markdown;
+    Object.defineProperty(globalThis.crypto, "randomUUID", { configurable: true, value: undefined });
+    try {
+      const rootId = nodeId(start, "Root");
+      const aId = nodeId(start, "A");
+      const withChild = addChildHeading(start, rootId, "Kind");
+      const withSibling = addSiblingHeading(withChild, aId, "Geschwister");
+      const withCopy = copyHeadingBranch(withSibling, aId, rootId);
+      const markdown = withCopy;
+      const ids = [...markdown.matchAll(/bloommd:id=([^ ]+) -->/g)].map((match) => match[1]!);
+      expect(ids.length).toBeGreaterThanOrEqual(5);
+      for (const id of ids) expect(id).toMatch(/^[0-9a-f]{12}$/);
+      expect(new Set(ids).size).toBe(ids.length);
+    } finally {
+      delete (globalThis.crypto as { randomUUID?: unknown }).randomUUID;
+    }
   });
 });

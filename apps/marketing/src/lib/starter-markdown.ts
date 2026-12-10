@@ -1,6 +1,7 @@
+import { shortId } from "@bloommd/core/ids";
 export function createStarterMarkdown() {
   const now = new Date().toISOString();
-  const id = crypto.randomUUID().slice(0, 8);
+  const id = shortId();
 
   return [
     "---",

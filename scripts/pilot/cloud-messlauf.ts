@@ -636,7 +636,12 @@ async function befuelle(kontext: Kontext, bereiche: readonly BereichId[]): Promi
   const quellen = new Map(QUELLEN.filter((entry) => bereiche.includes(entry.bereich)).map((entry) => [cloudName(entry), entry]));
   const karten = async (liste: Pick<CloudKnowledgeStore, "list">) => (await liste.list()).map((karte) => karte.path).filter((name) => name.toLowerCase() !== START_MAP);
   const reihenfolge = (await karten(kontext.store)).filter((name) => quellen.has(name)).reverse();
-  for (const name of await karten(store)) {
+  const vorhanden = await karten(store);
+  // Checked again right before deleting: only reference cards are ever removed, even if D′ changed during the run.
+  const referenz = new Set(QUELLEN.map((entry) => cloudName(entry).toLowerCase()));
+  const fremd = vorhanden.filter((name) => !referenz.has(name.toLowerCase())).length;
+  if (fremd > 0) throw new Abbruch(`Vergleichs-Workspace: ${fremd} fremde Karte(n) aufgetaucht; nichts gelöscht.`);
+  for (const name of vorhanden) {
     kontext.abbruch();
     const response = await cloudRequest(ziel, `/api/mindmaps/${encodeURIComponent(name)}`, { method: "DELETE" });
     if (!response.ok) throw new Abbruch(`Vergleichs-Workspace: eine Karte ließ sich nicht entfernen (HTTP ${response.status}).`);

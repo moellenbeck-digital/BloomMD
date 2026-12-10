@@ -1259,10 +1259,16 @@ aufrufen (höchstens 10 neue Tokens je Stunde):
 
 ```js
 const ids = ["<pilot-workspace-id>", "<vergleichs-workspace-id>"]; // ohne --vergleich nur die erste
-const neu = async (body) => (await (await fetch("/api/account/access-tokens", { method: "POST",
-  headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceIds: ids, ...body }) })).json()).token;
-await neu({ name: "pilot P-A", agentName: "P-A", scope: "read", expiresInDays: 7 });        // ebenso P-B, P-V, AG-A, AG-B, DI
-await neu({ name: "pilot owner", scope: "write", expiresInDays: 1 });                        // Owner: ohne Agenten-Name
+const neu = async (body) => {
+  const res = await fetch("/api/account/access-tokens", { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceIds: ids, ...body }) });
+  const daten = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${daten.error ?? "kein Fehlertext"}`);
+  return daten.token;
+};
+// copy() legt den Wert in die Zwischenablage, statt ihn anzuzeigen. Je Aufruf einzeln ausführen und sofort verwenden.
+copy(await neu({ name: "pilot P-A", agentName: "P-A", scope: "read", expiresInDays: 7 }));  // ebenso P-B, P-V, AG-A, AG-B, DI
+copy(await neu({ name: "pilot owner", scope: "write", expiresInDays: 1 }));                  // Owner: ohne Agenten-Name
 ```
 
 So ist auch das Owner-Token auf diese Workspaces begrenzt (anders als das Desktop-Token der Oberfläche). Werte nicht speichern oder

@@ -582,6 +582,27 @@ describe("cloud-messlauf --vergleich (D gegen D′, #801)", () => {
     });
   }
 
+  test("a foreign map that appears in D′ during the run is not deleted: abort", async () => {
+    let neu = true;
+    const app: ReturnType<typeof fakeApp> = fakeApp({
+      // A role searches in D′: the first fill is done, the next one is still to come.
+      fault: ({ twin, who, path }) => {
+        if (twin && who !== "owner" && path === "/api/mindmaps" && neu) {
+          neu = false;
+          app.twinMaps.set("Notizen.md", { markdown: "# Notizen\n", version: 1, stamp: 1 });
+        }
+        return undefined;
+      },
+    });
+    const result = await app.start(MIT);
+    expect(result.code).toBe(2);
+    expect(result.output).toContain("fremde Karte(n) aufgetaucht");
+    expect(app.twinMaps.has("Notizen.md")).toBe(true);
+    expect(app.writes.some((entry) => entry.startsWith("D′ DELETE") && entry.includes("Notizen"))).toBe(false);
+    clean(result.output);
+    app.atStart();
+  }, 60_000);
+
   test("a server that gives a role too much: the comparison sees it (exit 1)", async () => {
     // The server starts to give AG-B everything after the checks (rights answer and reads alike).
     let zuViel = false;

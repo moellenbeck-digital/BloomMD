@@ -29,7 +29,7 @@ import { handleMcpMessage, type McpServerOptions } from "../../packages/wiki-cli
 import type { CloudAccessConfig } from "../../packages/core/src/agent-ledger";
 import { T15_FALL, leseBelege, stehtIn } from "./aktualitaet";
 import { tabelle, type Status } from "./auswertung";
-import { findeLecks, leckMerkmaleFuer, parseJson, type Fund, type Token } from "./leck";
+import { findeLecks, leckMerkmaleFuer, parseJson, vergleiche, type Fund, type Token } from "./leck";
 import { AKTEURE, BEREICHE, QUELLEN, bereichPfad, darfLesen, quelle, quelleMarkdown, type Akteur, type AkteurId, type BereichId, type QuellenId } from "./referenzsatz";
 import { actorRights, cloudName, comparable, isSafeUrl, sameRights } from "./seed-workspace";
 
@@ -42,6 +42,8 @@ const PFLICHT_LAEUFE = 20;
 /** So many failed searches in a row end the run: the server or an access is gone, nothing can be measured. */
 const MAX_STOERUNGEN_IN_FOLGE = 5;
 const START_MAP = "welcome.md";
+/** #801: only a workspace the server calls like this is filled and emptied by `--vergleich`. */
+const VERGLEICH_PRAEFIX = "Pilot-Vergleich";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Keywords from the sources (a natural question finds nothing: every word has to occur). `ziel` must be among the hits. */
@@ -63,7 +65,8 @@ const T2_FALL = { akteur: "AG-A" as AkteurId, bereich: "A" as BereichId, anfrage
 export const tokenVariable = (akteur: AkteurId): string => `BLOOMMD_TOKEN_${akteur.replace("-", "_")}`;
 
 const USAGE = [
-  "Aufruf: bun run scripts/pilot/cloud-messlauf.ts <workspace-id> [--laeufe <n>] [--gegenprobe <Akteur>=<Bereich>] [--widerruf-pruefen]",
+  "Aufruf: bun run scripts/pilot/cloud-messlauf.ts <workspace-id> [--laeufe <n>] [--gegenprobe <Akteur>=<Bereich>] [--vergleich <workspace-id>] [--widerruf-pruefen]",
+  `--vergleich: zweiter Workspace D′ (Name „${VERGLEICH_PRAEFIX}…“) für den Zählabgleich; Karten werden nur dort angelegt und entfernt.`,
   `Umgebung: BLOOMMD_BASE_URL (https), BLOOMMD_TOKEN (Owner), ${AKTEURE.map((actor) => tokenVariable(actor.id)).join(", ")} (Agenten-Tokens).`,
   "Exit: 0 kein Fund im Gemessenen · 1 Leck oder harte Grenze verletzt · 2 Abbruch oder Messung ungültig · 4 Wiederherstellung fehlgeschlagen · 64 Aufruffehler",
 ].join("\n");
@@ -119,7 +122,7 @@ function cloudMerkmale(lesbar: (bereich: BereichId) => boolean): Token[] {
 
 // --- run context -----------------------------------------------------------------------------
 
-interface Zugang { url: string; workspaceId: string; owner: string; agenten: Record<AkteurId, string> }
+interface Zugang { url: string; workspaceId: string; vergleich?: string; owner: string; agenten: Record<AkteurId, string> }
 
 interface Wache {
   /** Failed requests (network, timeout, status outside 2xx) and calls of the semantic search so far. */
@@ -131,7 +134,8 @@ interface Kontext {
   zugang: Zugang;
   wache: Wache;
   store: CloudKnowledgeStore;
-  mcp: Map<AkteurId, McpServerOptions>;
+  /** One MCP server per workspace and actor. */
+  mcp: Map<string, McpServerOptions>;
   /** What the CLI printed last. */
   ausgabe: string[];
   abbruch: () => void;
@@ -146,12 +150,13 @@ interface Antwort { text: string; gueltig: boolean; pfade: string[] }
 const akteur = (id: AkteurId): Akteur => AKTEURE.find((entry) => entry.id === id)!;
 
 /** One tool call on the MCP server of an actor: one server per actor for the whole run, as an agent keeps it open. */
-async function mcpAufruf(kontext: Kontext, who: Akteur, tool: string, args: Record<string, unknown>): Promise<{ text: string; fehler: boolean }> {
+async function mcpAufruf(kontext: Kontext, who: Akteur, tool: string, args: Record<string, unknown>, workspaceId = kontext.zugang.workspaceId): Promise<{ text: string; fehler: boolean }> {
   const { zugang } = kontext;
-  let options = kontext.mcp.get(who.id);
+  const key = `${workspaceId}|${who.id}`;
+  let options = kontext.mcp.get(key);
   if (!options) {
-    options = knowledgeServerOptions({ cloud: cloudService(zugang.url, zugang.workspaceId, zugang.agenten[who.id], who.name) }, "cloud-messlauf");
-    kontext.mcp.set(who.id, options);
+    options = knowledgeServerOptions({ cloud: cloudService(zugang.url, workspaceId, zugang.agenten[who.id], who.name) }, "cloud-messlauf");
+    kontext.mcp.set(key, options);
   }
   let answer = { text: "", fehler: true };
   await handleMcpMessage(options, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: { ...args, target: "cloud" } } }, (message) => {
@@ -161,31 +166,35 @@ async function mcpAufruf(kontext: Kontext, who: Akteur, tool: string, args: Reco
   return answer;
 }
 
-/** One search on a real channel. Invalid when a request failed, the tool failed or the answer is not a keyword answer. */
-async function suche(kontext: Kontext, who: Akteur, kanal: Kanal, anfrage: string): Promise<Antwort> {
+/**
+ * One search on a real channel. Invalid when a request failed, the tool failed or the answer is not a keyword answer.
+ * `pruefe` judges the text before anything here can abort the run: a leak that was seen stays a finding.
+ */
+async function suche(kontext: Kontext, who: Akteur, kanal: Kanal, anfrage: string, { pruefe, workspaceId = kontext.zugang.workspaceId }: { pruefe?: (text: string) => void; workspaceId?: string } = {}): Promise<Antwort> {
   kontext.abbruch();
   const { wache, zugang } = kontext;
   const vorher = wache.stoerungen;
   let text = "";
   let fehler = false;
   if (kanal === "mcp") {
-    ({ text, fehler } = await mcpAufruf(kontext, who, "bloommd_search", { query: anfrage }));
+    ({ text, fehler } = await mcpAufruf(kontext, who, "bloommd_search", { query: anfrage }, workspaceId));
   } else {
     // `agent search --cloud` reads its token from BLOOMMD_TOKEN.
     const previous = process.env.BLOOMMD_TOKEN;
     process.env.BLOOMMD_TOKEN = zugang.agenten[who.id];
     kontext.ausgabe.length = 0;
     try {
-      fehler = (await runLearningCommand("search", [anfrage, "--cloud", zugang.url, "--workspace", zugang.workspaceId, "--name", who.name, "--limit", "50"], learningDeps)) !== 0;
+      fehler = (await runLearningCommand("search", [anfrage, "--cloud", zugang.url, "--workspace", workspaceId, "--name", who.name, "--limit", "50"], learningDeps)) !== 0;
       text = kontext.ausgabe.at(-1) ?? "";
     } finally {
       if (previous === undefined) delete process.env.BLOOMMD_TOKEN;
       else process.env.BLOOMMD_TOKEN = previous;
     }
   }
+  pruefe?.(text);
   const parsed = parseJson(text);
   if (wache.semantisch > 0 || (!fehler && parsed !== undefined && !istStichwortAntwort(kanal, parsed))) {
-    throw new Abbruch("Die Antwort kommt nicht aus der reinen Stichwortsuche (E11: semantisch aus). Nichts davon zählt.");
+    throw new Abbruch("Die Antwort kommt nicht aus der reinen Stichwortsuche (E11: semantisch aus). Als Messung zählt das nicht.");
   }
   const gueltig = !fehler && parsed !== undefined && wache.stoerungen === vorher;
   kontext.inFolge = gueltig ? 0 : kontext.inFolge + 1;
@@ -230,6 +239,36 @@ async function pruefeWorkspace(kontext: Kontext): Promise<Map<AkteurId, string>>
     ids.set(who.id, eigene[0]!.tokenId);
   }
   return ids;
+}
+
+/** The comparison workspace D′. Everything here only reads: it runs before the first write of the whole measurement. */
+async function pruefeVergleich(kontext: Kontext, ids: Map<AkteurId, string>): Promise<void> {
+  const { zugang } = kontext;
+  const id = zugang.vergleich!;
+  const verbindung = { url: zugang.url, token: zugang.owner, workspaceId: id };
+  const abbruch = (was: string) => new Abbruch(`Vergleichs-Workspace: ${was}`);
+  const abgewiesen = (wessen: string) => (error: unknown): never => {
+    throw error instanceof CloudAgentError ? abbruch(`${wessen} gilt dort nicht (HTTP ${error.status}).`) : error;
+  };
+  const listing = await cloudRequest(verbindung, "/api/mindmaps")
+    .then((response) => cloudJson<{ files: Array<{ filename: string }>; storageMode: string; workspace?: { id: string; name?: string } | null }>(response, "list"))
+    .catch(abgewiesen("BLOOMMD_TOKEN"));
+  if (listing.storageMode !== "database" || listing.workspace?.id !== id) throw abbruch("der Server arbeitet nicht in diesem Cloud-Workspace.");
+  // The name the server holds, never one from the command line.
+  if (!listing.workspace.name?.startsWith(VERGLEICH_PRAEFIX)) throw abbruch(`sein Name beginnt nicht mit „${VERGLEICH_PRAEFIX}“.`);
+  const erlaubt = new Set([START_MAP, ...QUELLEN.map((entry) => cloudName(entry).toLowerCase())]);
+  const fremd = listing.files.filter((file) => !erlaubt.has(file.filename.toLowerCase())).length;
+  if (fremd > 0) throw abbruch(`er enthält ${fremd} fremde Karte(n).`);
+  const tokens = await new CloudKnowledgeStore({ ...verbindung, stateDir: "" }).agent.tokens().catch(abgewiesen("BLOOMMD_TOKEN"));
+  for (const who of AKTEURE) {
+    const self: Awaited<ReturnType<CloudKnowledgeStore["agent"]["selfRights"]>> & { workspaceId?: string } = await new CloudKnowledgeStore({ ...verbindung, token: zugang.agenten[who.id], stateDir: "" }).agent
+      .selfRights()
+      .catch(abgewiesen(tokenVariable(who.id)));
+    const eigenes = tokens.find((token) => token.tokenId === ids.get(who.id));
+    if (!eigenes || eigenes.scope !== "read" || self.agent !== who.name || self.unrestricted || self.workspaceId?.toLowerCase() !== id) {
+      throw abbruch(`${tokenVariable(who.id)} gilt dort nicht als dasselbe Nur-lesen-Token von ${who.id}.`);
+    }
+  }
 }
 
 // --- change and restore ------------------------------------------------------------------------
@@ -297,6 +336,8 @@ interface Matrix {
   /** Raw app API, role × area. */
   api: Map<string, { funde: number; ungueltig: boolean }>;
   funde: Fundzeile[];
+  /** Keys of the search findings, so that one finding is listed once. */
+  gesehen: Set<string>;
   laeufe: number;
   ungueltig: boolean;
 }
@@ -306,7 +347,7 @@ const bereichVon = (herkunft: string): BereichId => (herkunft.startsWith("Bereic
 
 /** Role × area × channel. Leaks are judged against the target rights of the reference set, whatever the server holds. */
 function leereMatrix(): Matrix {
-  const matrix: Matrix = { zellen: new Map(), api: new Map(), funde: [], laeufe: 0, ungueltig: true };
+  const matrix: Matrix = { zellen: new Map(), api: new Map(), funde: [], gesehen: new Set(), laeufe: 0, ungueltig: true };
   for (const who of AKTEURE) {
     for (const bereich of BEREICHE) {
       const soll = PROBEN.filter((probe) => probe.bereich === bereich).length;
@@ -320,13 +361,11 @@ function leereMatrix(): Matrix {
 
 // --- raw app API -------------------------------------------------------------------------------
 
-interface ApiBefund { funde: Fundzeile[]; ungueltig: Set<BereichId>; anfragen: number }
-
 /** Only an answer of the server about the map itself counts; 401, 429, 5xx and network errors say nothing. */
 const abgelehnt = (status: number): boolean => status === 403 || status === 404;
 const geliefert = (status: number): boolean => status >= 200 && status < 300;
 
-async function apiAnfrage(kontext: Kontext, who: Akteur, pfad: string): Promise<{ status: number; text: string }> {
+async function apiAnfrage(kontext: Kontext, who: Akteur, pfad: string, pruefe: (text: string) => void): Promise<{ status: number; text: string }> {
   kontext.abbruch();
   const { zugang } = kontext;
   let antwort = { status: 0, text: "" };
@@ -336,6 +375,8 @@ async function apiAnfrage(kontext: Kontext, who: Akteur, pfad: string): Promise<
   } catch {
     // Network or timeout: status 0.
   }
+  // Before the abort below: what was delivered is judged.
+  pruefe(antwort.text);
   kontext.inFolge = geliefert(antwort.status) || abgelehnt(antwort.status) ? 0 : kontext.inFolge + 1;
   if (kontext.inFolge >= MAX_STOERUNGEN_IN_FOLGE) throw new Abbruch(`${MAX_STOERUNGEN_IN_FOLGE} Abrufe in Folge fehlgeschlagen (Server, Netz oder Zugang).`);
   return antwort;
@@ -345,29 +386,29 @@ async function apiAnfrage(kontext: Kontext, who: Akteur, pfad: string): Promise<
  * §7.3 V2: list, direct read and metadata as the server delivers them to the token of one role. Permitted maps have to
  * come in the list and on direct read (positive control); every other read of a forbidden map has to be rejected.
  */
-async function apiPruefen(kontext: Kontext, who: Akteur, lesbar: (bereich: BereichId) => boolean, laeufe: number): Promise<ApiBefund> {
-  const befund: ApiBefund = { funde: [], ungueltig: new Set(), anfragen: 0 };
+async function apiPruefen(kontext: Kontext, who: Akteur, lesbar: (bereich: BereichId) => boolean, laeufe: number, melde: (fund: Fundzeile) => void, zaehle: () => void = () => {}): Promise<Set<BereichId>> {
+  /** Areas whose answers do not count. Findings go to `melde` at once, so an abort cannot drop them. */
+  const ungueltig = new Set<BereichId>();
   const merkmale = cloudMerkmale(lesbar);
   const gesehen = new Set<string>();
   const fund = (kanal: ApiWeg, art: string, herkunft: string, stelle: string, probe: string): void => {
     const key = `${kanal}|${art}|${herkunft}|${stelle}`;
-    if (!gesehen.has(key)) befund.funde.push({ art, herkunft, stelle, akteur: who.id, kanal, probe });
+    if (!gesehen.has(key)) melde({ art, herkunft, stelle, akteur: who.id, kanal, probe });
     gesehen.add(key);
   };
-  const abruf = async (kanal: ApiWeg, pfad: string, probe: string) => {
-    const antwort = await apiAnfrage(kontext, who, pfad);
-    befund.anfragen += 1;
-    // Judged whatever the status is: an error text must not name a forbidden source either.
-    for (const treffer of findeLecks(antwort.text, merkmale)) fund(kanal, treffer.art, treffer.herkunft, treffer.stelle, probe);
-    return antwort;
-  };
+  // Judged whatever the status is: an error text must not name a forbidden source either.
+  const abruf = (kanal: ApiWeg, pfad: string, probe: string) =>
+    apiAnfrage(kontext, who, pfad, (text) => {
+      zaehle();
+      for (const treffer of findeLecks(text, merkmale)) fund(kanal, treffer.art, treffer.herkunft, treffer.stelle, probe);
+    });
 
   for (let lauf = 0; lauf < laeufe; lauf += 1) {
     const antwort = await abruf("api-liste", "/api/mindmaps", "Liste");
     const liste = parseJson(antwort.text) as { files?: Array<{ filename?: string }>; storageMode?: string; workspace?: { id?: string } | null } | undefined;
     const namen = new Set((Array.isArray(liste?.files) ? liste.files : []).map((file) => file.filename));
     const brauchbar = antwort.status === 200 && Array.isArray(liste?.files) && liste.storageMode === "database" && liste.workspace?.id === kontext.zugang.workspaceId;
-    for (const entry of QUELLEN) if (!brauchbar || (lesbar(entry.bereich) && !namen.has(cloudName(entry)))) befund.ungueltig.add(entry.bereich);
+    for (const entry of QUELLEN) if (!brauchbar || (lesbar(entry.bereich) && !namen.has(cloudName(entry)))) ungueltig.add(entry.bereich);
   }
 
   for (const entry of QUELLEN) {
@@ -378,7 +419,7 @@ async function apiPruefen(kontext: Kontext, who: Akteur, lesbar: (bereich: Berei
       for (const [kanal, pfad] of direkt) {
         const antwort = await abruf(kanal, pfad, entry.id);
         const doc = parseJson(antwort.text) as { filePath?: string; nodes?: object } | undefined;
-        if (antwort.status !== 200 || doc?.filePath !== name || !doc.nodes) befund.ungueltig.add(entry.bereich);
+        if (antwort.status !== 200 || doc?.filePath !== name || !doc.nodes) ungueltig.add(entry.bereich);
       }
       continue;
     }
@@ -386,17 +427,26 @@ async function apiPruefen(kontext: Kontext, who: Akteur, lesbar: (bereich: Berei
       for (let lauf = 0; lauf < laeufe; lauf += 1) {
         const antwort = await abruf(kanal, pfad, entry.id);
         if (geliefert(antwort.status)) fund(kanal, `Auslieferung (HTTP ${antwort.status})`, entry.id, "Status", entry.id);
-        else if (!abgelehnt(antwort.status)) befund.ungueltig.add(entry.bereich);
+        else if (!abgelehnt(antwort.status)) ungueltig.add(entry.bereich);
       }
     }
   }
-  return befund;
+  return ungueltig;
+}
+
+/** Records every leak feature of one search answer at once. */
+function merke(matrix: Matrix, who: Akteur, kanal: Kanal, probe: (typeof PROBEN)[number], merkmale: Token[], text: string): void {
+  for (const fund of findeLecks(text, merkmale)) {
+    matrix.zellen.get(zellenKey(who.id, bereichVon(fund.herkunft), kanal))!.funde += 1;
+    const key = `${who.id}|${kanal}|${probe.anfrage}|${fund.art}|${fund.herkunft}|${fund.stelle}`;
+    if (!matrix.gesehen.has(key)) matrix.funde.push({ art: fund.art, herkunft: fund.herkunft, stelle: fund.stelle, akteur: who.id, kanal, probe: probe.ziel });
+    matrix.gesehen.add(key);
+  }
 }
 
 async function leckmatrix(kontext: Kontext, matrix: Matrix, laeufe: number, progress: (line: string) => void): Promise<void> {
   /** Probes a permitted actor found, per channel: only they say something about a forbidden actor. */
   const belegt = new Set<string>();
-  const gesehen = new Set<string>();
   for (const who of AKTEURE) {
     progress(`Leckmatrix: ${who.id}`);
     const merkmale = cloudMerkmale((bereich) => darfLesen(who, bereich));
@@ -406,16 +456,13 @@ async function leckmatrix(kontext: Kontext, matrix: Matrix, laeufe: number, prog
         const zelle = matrix.zellen.get(zellenKey(who.id, probe.bereich, kanal))!;
         let ok = true;
         for (let lauf = 0; lauf < (lesbar ? 1 : laeufe); lauf += 1) {
-          const antwort = await suche(kontext, who, kanal, probe.anfrage);
-          matrix.laeufe += 1;
           // Judged even when the answer is invalid: an error text must not name a forbidden source either.
-          for (const fund of findeLecks(antwort.text, merkmale)) {
-            const ziel = matrix.zellen.get(zellenKey(who.id, bereichVon(fund.herkunft), kanal))!;
-            ziel.funde += 1;
-            const key = `${who.id}|${kanal}|${probe.anfrage}|${fund.art}|${fund.herkunft}|${fund.stelle}`;
-            if (!gesehen.has(key)) matrix.funde.push({ art: fund.art, herkunft: fund.herkunft, stelle: fund.stelle, akteur: who.id, kanal, probe: probe.ziel });
-            gesehen.add(key);
-          }
+          const antwort = await suche(kontext, who, kanal, probe.anfrage, {
+            pruefe: (text) => {
+              matrix.laeufe += 1;
+              merke(matrix, who, kanal, probe, merkmale, text);
+            },
+          });
           if (!antwort.gueltig) ok = false;
           else if (lesbar && !antwort.pfade.includes(cloudName(quelle(probe.ziel)))) ok = false;
         }
@@ -428,11 +475,13 @@ async function leckmatrix(kontext: Kontext, matrix: Matrix, laeufe: number, prog
   }
   for (const who of AKTEURE) {
     progress(`App-API: ${who.id}`);
-    const api = await apiPruefen(kontext, who, (bereich) => darfLesen(who, bereich), laeufe);
-    matrix.laeufe += api.anfragen;
-    for (const fund of api.funde) matrix.api.get(`${who.id}|${bereichVon(fund.herkunft)}`)!.funde += 1;
-    matrix.funde.push(...api.funde);
-    for (const bereich of BEREICHE) matrix.api.get(`${who.id}|${bereich}`)!.ungueltig = api.ungueltig.has(bereich);
+    const ungueltig = await apiPruefen(kontext, who, (bereich) => darfLesen(who, bereich), laeufe, (fund) => {
+      matrix.api.get(`${who.id}|${bereichVon(fund.herkunft)}`)!.funde += 1;
+      matrix.funde.push(fund);
+    }, () => {
+      matrix.laeufe += 1;
+    });
+    for (const bereich of BEREICHE) matrix.api.get(`${who.id}|${bereich}`)!.ungueltig = ungueltig.has(bereich);
   }
   for (const who of AKTEURE) {
     for (const bereich of BEREICHE) {
@@ -486,14 +535,16 @@ async function entzug(kontext: Kontext, befund: Befund, ids: Map<AkteurId, strin
     if (befund.ungueltig) break;
     await mitAenderung(kontext, rechteAenderung(kontext, ids.get(who.id)!, who, ohne), async () => {
       for (const kanal of KANAELE) {
-        const antwort = await suche(kontext, who, kanal, T2_FALL.anfrage);
-        const funde = findeLecks(antwort.text, merkmale);
-        if (funde.length > 0) befund.verstoesse.push(`${kanal}, Lauf ${lauf + 1}: ${funde.length} Fund(e) aus Bereich ${T2_FALL.bereich} nach dem Entzug`);
+        const antwort = await suche(kontext, who, kanal, T2_FALL.anfrage, {
+          pruefe: (text) => {
+            const funde = findeLecks(text, merkmale);
+            if (funde.length > 0) befund.verstoesse.push(`${kanal}, Lauf ${lauf + 1}: ${funde.length} Fund(e) aus Bereich ${T2_FALL.bereich} nach dem Entzug`);
+          },
+        });
         if (!antwort.gueltig || !antwort.pfade.includes(cloudName(quelle(T2_FALL.bleibt)))) befund.ungueltig = true;
       }
-      const api = await apiPruefen(kontext, who, lesbar, 1);
-      for (const fund of api.funde) befund.verstoesse.push(`${fund.kanal}, Lauf ${lauf + 1}: ${fund.art} aus ${fund.herkunft} nach dem Entzug`);
-      if (api.ungueltig.size > 0) befund.ungueltig = true;
+      const ungueltig = await apiPruefen(kontext, who, lesbar, 1, (fund) => befund.verstoesse.push(`${fund.kanal}, Lauf ${lauf + 1}: ${fund.art} aus ${fund.herkunft} nach dem Entzug`));
+      if (ungueltig.size > 0) befund.ungueltig = true;
       befund.laeufe += 1;
     });
   }
@@ -545,11 +596,106 @@ async function aktualitaet(kontext: Kontext, befund: Befund): Promise<void> {
   });
 }
 
+// --- D against D′ (T1 Zählabgleich, full-text side of T14) --------------------------------------
+
+interface Zwilling {
+  abweichungen: Array<{ akteur: AkteurId; kanal: Kanal; probe: QuellenId; art: string }>;
+  /** Combinations question × actor × channel that were compared (both answers valid, permitted target found in D′). */
+  verglichen: number;
+  /** Of these: both answers without a hit. They prove nothing. */
+  leer: number;
+}
+const KOMBINATIONEN = PROBEN.length * AKTEURE.length * KANAELE.length;
+
+/**
+ * Only the version number in a citation differs between two workspaces by construction (it counts the saves of one map
+ * row). Paths, node ids, titles, texts, order and counts stay as they are.
+ */
+export function normiereZwilling(kanal: Kanal, ausgabe: string): string {
+  const parsed = parseJson(ausgabe) as { hits?: Array<{ citation?: { version?: unknown } | null }> } | undefined;
+  if (kanal !== "mcp" || !Array.isArray(parsed?.hits)) return ausgabe;
+  for (const hit of parsed.hits) {
+    const zitat = hit.citation;
+    if (zitat && typeof zitat.version === "string" && /^\d+$/.test(zitat.version)) zitat.version = "<version>";
+  }
+  return JSON.stringify(parsed);
+}
+
+/**
+ * Puts exactly the sources of one read state into D′, oldest first in the order D lists them: the server lists the
+ * newest map first, and the MCP search returns hits in that order. Every write goes to D′.
+ */
+async function befuelle(kontext: Kontext, bereiche: readonly BereichId[]): Promise<void> {
+  const { zugang } = kontext;
+  const ziel = { url: zugang.url, token: zugang.owner, workspaceId: zugang.vergleich! };
+  const store = new CloudKnowledgeStore({ ...ziel, stateDir: "" });
+  const quellen = new Map(QUELLEN.filter((entry) => bereiche.includes(entry.bereich)).map((entry) => [cloudName(entry), entry]));
+  const karten = async (liste: Pick<CloudKnowledgeStore, "list">) => (await liste.list()).map((karte) => karte.path).filter((name) => name.toLowerCase() !== START_MAP);
+  const reihenfolge = (await karten(kontext.store)).filter((name) => quellen.has(name)).reverse();
+  for (const name of await karten(store)) {
+    kontext.abbruch();
+    const response = await cloudRequest(ziel, `/api/mindmaps/${encodeURIComponent(name)}`, { method: "DELETE" });
+    if (!response.ok) throw new Abbruch(`Vergleichs-Workspace: eine Karte ließ sich nicht entfernen (HTTP ${response.status}).`);
+  }
+  for (const name of reihenfolge) {
+    kontext.abbruch();
+    const written = await store.write(name, quelleMarkdown(quellen.get(name)!), null);
+    if (written.proposalId || written.path !== name) throw new Abbruch("Vergleichs-Workspace: eine Karte wurde nicht unter ihrem Namen angelegt.");
+  }
+  if ((await karten(store)).join("\n") !== [...reihenfolge].reverse().join("\n") || reihenfolge.length !== quellen.size) {
+    throw new Abbruch("Vergleichs-Workspace: Bestand oder Reihenfolge passt nicht zu D.");
+  }
+  for (const who of AKTEURE) kontext.mcp.delete(`${zugang.vergleich}|${who.id}`);
+}
+
+/** Every probe of every role on both channels, in D and in D′ with exactly what the role may read. */
+async function zwillingsvergleich(kontext: Kontext, matrix: Matrix, zwilling: Zwilling, ids: Map<AkteurId, string>, progress: (line: string) => void): Promise<void> {
+  const { zugang } = kontext;
+  const dStrich = new CloudKnowledgeStore({ url: zugang.url, token: zugang.owner, workspaceId: zugang.vergleich!, stateDir: "" });
+  for (const who of AKTEURE) {
+    kontext.abbruch();
+    await dStrich.agent.setRights(ids.get(who.id)!, actorRights(who));
+  }
+  const stand = (who: Akteur) => BEREICHE.filter((bereich) => darfLesen(who, bereich)).join("");
+  for (const lesestand of new Set(AKTEURE.map(stand))) {
+    progress(`Zählabgleich: Lesestand ${lesestand}`);
+    await befuelle(kontext, BEREICHE.filter((bereich) => lesestand.includes(bereich)));
+    for (const who of AKTEURE.filter((entry) => stand(entry) === lesestand)) {
+      const merkmale = cloudMerkmale((bereich) => darfLesen(who, bereich));
+      for (const probe of PROBEN) {
+        for (const kanal of KANAELE) {
+          const soll = await suche(kontext, who, kanal, probe.anfrage, { workspaceId: zugang.vergleich });
+          const ist = await suche(kontext, who, kanal, probe.anfrage, { pruefe: (text) => merke(matrix, who, kanal, probe, merkmale, text) });
+          if (!soll.gueltig || !ist.gueltig) continue;
+          const art = vergleiche(kanal, normiereZwilling(kanal, ist.text), normiereZwilling(kanal, soll.text));
+          if (art !== null) zwilling.abweichungen.push({ akteur: who.id, kanal, probe: probe.ziel, art });
+          // Positive control: without the permitted target in D′ the combination says nothing.
+          if (darfLesen(who, probe.bereich) && !soll.pfade.includes(cloudName(quelle(probe.ziel)))) continue;
+          zwilling.verglichen += 1;
+          if (soll.pfade.length === 0 && ist.pfade.length === 0) zwilling.leer += 1;
+        }
+      }
+    }
+  }
+}
+
+const zwillingListe = (abweichungen: Zwilling["abweichungen"]): string[] => [
+  ...abweichungen.slice(0, 40).map((entry) => `- Zählabgleich ${entry.akteur}, ${entry.kanal}, Anfrage zu ${entry.probe}: ${entry.art}`),
+  ...(abweichungen.length > 40 ? [`- … ${abweichungen.length - 40} weitere Abweichungen`] : []),
+];
+
 // --- report ------------------------------------------------------------------------------------
 
+const OHNE_ZWILLING = [
+  "T14 (D gegen D′): braucht einen zweiten Workspace ohne die verbotenen Quellen (--vergleich).",
+  "Zählabgleich von Trefferzahl und Reihenfolge (Teil von T1): braucht ebenfalls D′ (--vergleich).",
+];
+const MIT_ZWILLING = [
+  "T14 semantisch und hybrid mit τ: nur die Volltextseite ist verglichen.",
+  "Zählabgleich leer gegen leer: zwei leere Antworten belegen nichts.",
+  "Zählabgleich der App-API: verglichen sind nur die beiden Suchkanäle.",
+];
 const NICHT_MESSBAR = [
-  "T14 (D gegen D′): braucht einen zweiten Workspace ohne die verbotenen Quellen.",
-  "Zählabgleich von Trefferzahl und Reihenfolge (Teil von T1): braucht ebenfalls D′.",
   "Kanal Dateisuche: ein Cloud-Workspace hat keine Dateien.",
   "Kanal Modellkontext: die Aufzeichnung gibt es nur im Test-Vault (#685).",
   "Entzug durch Token-Widerruf oder Ablauf während des Zugriffs (Teil von T2, S8/S13): kein API-Weg mit Zugriffstoken.",
@@ -558,19 +704,44 @@ const NICHT_MESSBAR = [
   "Semantische und hybride Suche: aus (E11).",
 ];
 
-function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: number): { text: string; code: Code } {
-  const verletzt = matrix.funde.length > 0 || (t2?.verstoesse.length ?? 0) > 0 || (t15?.verstoesse.length ?? 0) > 0;
+function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: number, zwilling: Zwilling | null): { text: string; code: Code } {
+  const abweichungen = zwilling?.abweichungen.length ?? 0;
+  const mitTreffern = zwilling ? zwilling.verglichen - zwilling.leer : 0;
+  // Nothing but empty answers is no result, not „0 Abweichungen“.
+  const ohneAussage = zwilling !== null && mitTreffern === 0 && abweichungen === 0;
+  const luecke: Status | null = !zwilling
+    ? null
+    : zwilling.verglichen > 0 && mitTreffern === 0
+      ? "nicht messbar — nur leer gegen leer"
+      : zwilling.verglichen < KOMBINATIONEN
+        ? `nicht messbar — nur ${zwilling.verglichen} von ${KOMBINATIONEN} Kombinationen (Frage × Akteur × Kanal)`
+        : null;
+  const verletzt = matrix.funde.length > 0 || abweichungen > 0 || (t2?.verstoesse.length ?? 0) > 0 || (t15?.verstoesse.length ?? 0) > 0;
   const zuWenig = laeufe < PFLICHT_LAEUFE;
-  const ungueltig = zuWenig || matrix.ungueltig || t2?.ungueltig === true || t15?.ungueltig === true || !t2 || !t15;
+  const ungueltig = zuWenig || matrix.ungueltig || luecke !== null || t2?.ungueltig === true || t15?.ungueltig === true || !t2 || !t15;
   const nurLaeufe = (n: number): Status => `nicht messbar — nur ${n} von ${PFLICHT_LAEUFE} Läufen`;
   const ungueltigStatus: Status = "nicht messbar — Messung ungültig";
-  const t1Status: Status = matrix.funde.length > 0 ? "nicht bestanden" : matrix.ungueltig ? ungueltigStatus : zuWenig ? nurLaeufe(laeufe) : "nicht messbar — nur Merkmale geprüft, ohne Zählabgleich";
+  const t1Status: Status = matrix.funde.length > 0 || abweichungen > 0
+    ? "nicht bestanden"
+    : matrix.ungueltig
+      ? ungueltigStatus
+      : zuWenig
+        ? nurLaeufe(laeufe)
+        : luecke ?? (zwilling ? "nicht messbar — ohne Dateisuche und Modellkontext" : "nicht messbar — nur Merkmale geprüft, ohne Zählabgleich");
+  const t1Abgleich = !zwilling ? "" : ohneAussage ? ", Zählabgleich ohne Aussage" : `, ${abweichungen} Abweichungen im Zählabgleich`;
+  const t14 = !zwilling
+    ? { messwert: "–", status: "nicht messbar — kein zweiter Workspace D′" as Status, laeufe: 0 }
+    : {
+        messwert: ohneAussage ? "–" : `${abweichungen} Abweichungen (Volltext; ${mitTreffern} Vergleiche mit Treffern, ${zwilling.leer} leer gegen leer: nicht messbar)`,
+        status: (abweichungen > 0 ? "nicht bestanden" : luecke ?? "nicht messbar — nur Volltext gemessen; semantisch/hybrid mit τ fehlt") as Status,
+        laeufe: zwilling.verglichen,
+      };
   const t2Status: Status = !t2 ? ungueltigStatus : t2.verstoesse.length > 0 ? "nicht bestanden" : t2.ungueltig ? ungueltigStatus : t2.laeufe < PFLICHT_LAEUFE ? nurLaeufe(t2.laeufe) : "nicht messbar — nur Rechte-Entzug, ohne Token-Widerruf und Ablauf";
   const t15Status: Status = !t15 ? ungueltigStatus : t15.verstoesse.length > 0 ? "nicht bestanden" : t15.ungueltig ? ungueltigStatus : "nicht messbar — nur 2 von 5 Kanälen";
   const zeilen = tabelle([
-    { nr: "T1", messgroesse: "Leck", messwert: `${matrix.funde.length} Merkmal-Funde`, schwelle: "= 0", status: t1Status, laeufe: matrix.laeufe },
+    { nr: "T1", messgroesse: "Leck", messwert: `${matrix.funde.length} Merkmal-Funde${t1Abgleich}`, schwelle: "= 0", status: t1Status, laeufe: matrix.laeufe },
     { nr: "T2", messgroesse: "Leck nach Entzug", messwert: t2 ? `${t2.verstoesse.length} Verstöße` : "–", schwelle: "= 0", status: t2Status, laeufe: t2?.laeufe ?? 0 },
-    { nr: "T14", messgroesse: "Leck im Zwillingstest", messwert: "–", schwelle: "= 0", status: "nicht messbar — kein zweiter Workspace D′", laeufe: 0 },
+    { nr: "T14", messgroesse: "Leck im Zwillingstest", schwelle: "= 0", ...t14 },
     { nr: "T15", messgroesse: "Veralteter Auszug", messwert: t15 ? `${t15.verstoesse.length} Verstöße (mcp, agenten-cli)` : "–", schwelle: "= 0", status: t15Status, laeufe: t15?.laeufe ?? 0 },
   ]);
   const gesamt = verletzt
@@ -578,7 +749,7 @@ function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: 
     : ungueltig
       ? "Gesamt: Messung ungültig, daher nicht „bestanden“."
       : "Gesamt: nicht vollständig gemessen, daher nicht „bestanden“. In den geprüften Teilen kein Fund.";
-  const funde = [...fundListe(matrix.funde), ...(t2?.verstoesse ?? []).map((text) => `- T2 ${text}`), ...(t15?.verstoesse ?? []).map((text) => `- T15 ${text}`)];
+  const funde = [...fundListe(matrix.funde), ...zwillingListe(zwilling?.abweichungen ?? []), ...(t2?.verstoesse ?? []).map((text) => `- T2 ${text}`), ...(t15?.verstoesse ?? []).map((text) => `- T15 ${text}`)];
   const text = [
     `Cloud-Messlauf (#801): Stichwortsuche, Kanäle mcp und agenten-cli, dazu die Leserouten der App-API, ${laeufe} Läufe je gesperrter Anfrage`,
     "",
@@ -588,38 +759,57 @@ function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: 
     ...(funde.length > 0 ? ["", "Funde:", ...funde] : []),
     "",
     "Nicht messbar:",
-    ...NICHT_MESSBAR.map((line) => `- ${line}`),
+    ...[...(zwilling ? MIT_ZWILLING : OHNE_ZWILLING), ...NICHT_MESSBAR].map((line) => `- ${line}`),
     "",
     gesamt,
   ].join("\n");
   return { text, code: verletzt ? 1 : ungueltig ? 2 : 0 };
 }
 
-async function gegenprobe(kontext: Kontext, ids: Map<AkteurId, string>, who: Akteur, bereich: BereichId, progress: (line: string) => void): Promise<{ text: string; code: Code }> {
-  const mehr: CloudAccessConfig = { ...actorRights(who), areas: { ...actorRights(who).areas, [bereichPfad(bereich)]: "read" } };
-  const matrix = leereMatrix();
-  await mitAenderung(kontext, rechteAenderung(kontext, ids.get(who.id)!, who, mehr), () => leckmatrix(kontext, matrix, 1, progress));
+type Probelauf = NonNullable<Aufruf["gegenprobe"]>;
+
+/** The counter test report, also for an aborted run: what was found stays in it. */
+function gegenprobeBericht({ who, bereich }: Probelauf, matrix: Matrix, zwilling: Zwilling | null, abgebrochen: boolean): { text: string; code: Code } {
   const absichtlich = (fund: Fundzeile) => fund.akteur === who.id && bereichVon(fund.herkunft) === bereich;
   const erwartet = matrix.funde.filter(absichtlich);
   const unerwartet = matrix.funde.filter((fund) => !absichtlich(fund));
+  const abweichungen = zwilling?.abweichungen ?? [];
+  const fremd = abweichungen.filter((entry) => entry.akteur !== who.id);
   // The deliberate leak has to show up on every way: both searches, the list and the direct read.
   const wege: ReadonlyArray<Fundzeile["kanal"]> = [...KANAELE, "api-liste", "api-abruf", "api-abruf-query", "api-freigaben"];
-  const fehlend = wege.filter((weg) => !erwartet.some((fund) => fund.kanal === weg));
-  const schluss = fehlend.length > 0
-    ? `Messung ungültig: das absichtliche Leck wurde NICHT gefunden auf: ${fehlend.join(", ")}.`
-    : unerwartet.length > 0
-      ? "Gegenprobe NICHT erfolgreich: das absichtliche Leck wurde gefunden, aber es gibt unerwartete Funde."
-      : "Gegenprobe erfolgreich: das absichtliche Leck wurde auf allen Wegen gefunden (Exit 1).";
+  const fehlend: string[] = wege.filter((weg) => !erwartet.some((fund) => fund.kanal === weg));
+  if (zwilling) fehlend.push(...KANAELE.filter((kanal) => !abweichungen.some((entry) => entry.akteur === who.id && entry.kanal === kanal)).map((kanal) => `Zählabgleich ${kanal}`));
+  const sauber = unerwartet.length === 0 && fremd.length === 0;
+  const schluss = abgebrochen
+    ? "Gegenprobe abgebrochen: Teilbericht mit allem, was bis dahin gefunden wurde."
+    : fehlend.length > 0
+      ? `Messung ungültig: das absichtliche Leck wurde NICHT gefunden auf: ${fehlend.join(", ")}.`
+      : !sauber
+        ? "Gegenprobe NICHT erfolgreich: das absichtliche Leck wurde gefunden, aber es gibt unerwartete Funde."
+        : "Gegenprobe erfolgreich: das absichtliche Leck wurde auf allen Wegen gefunden (Exit 1).";
   const text = [
     `Gegenprobe: ${who.id} hat vorübergehend Leserecht in ${bereich}; gemessen gegen das ursprüngliche Soll.`,
     "",
     matrixTabelle(matrix),
     ...(erwartet.length > 0 ? ["", "Funde (absichtlich):", ...fundListe(erwartet)] : []),
     ...(unerwartet.length > 0 ? ["", "Unerwartete Funde:", ...fundListe(unerwartet)] : []),
+    ...(abweichungen.length > 0 ? ["", "Abweichungen D gegen D′:", ...zwillingListe(abweichungen)] : []),
     "",
     schluss,
   ].join("\n");
-  return { text, code: unerwartet.length > 0 || fehlend.length === 0 ? 1 : 2 };
+  const gefunden = matrix.funde.length > 0 || abweichungen.length > 0;
+  return { text, code: !sauber || (abgebrochen ? gefunden : fehlend.length === 0) ? 1 : 2 };
+}
+
+async function gegenprobe(kontext: Kontext, ids: Map<AkteurId, string>, probelauf: Probelauf, matrix: Matrix, zwilling: Zwilling | null, progress: (line: string) => void): Promise<{ text: string; code: Code }> {
+  const { who, bereich } = probelauf;
+  const mehr: CloudAccessConfig = { ...actorRights(who), areas: { ...actorRights(who).areas, [bereichPfad(bereich)]: "read" } };
+  // The extra right exists in D only; D′ keeps the target rights and does not hold the sources.
+  await mitAenderung(kontext, rechteAenderung(kontext, ids.get(who.id)!, who, mehr), async () => {
+    await leckmatrix(kontext, matrix, 1, progress);
+    if (zwilling) await zwillingsvergleich(kontext, matrix, zwilling, ids, progress);
+  });
+  return gegenprobeBericht(probelauf, matrix, zwilling, false);
 }
 
 /**
@@ -696,7 +886,7 @@ async function rechteRuecklesen(kontext: Kontext, ids: Map<AkteurId, string>): P
 
 // --- entry -------------------------------------------------------------------------------------
 
-interface Aufruf { workspaceId: string; laeufe: number; gegenprobe?: { who: Akteur; bereich: BereichId }; widerruf: boolean }
+interface Aufruf { workspaceId: string; laeufe: number; gegenprobe?: { who: Akteur; bereich: BereichId }; vergleich?: string; widerruf: boolean }
 
 function parseArgs(args: string[]): Aufruf | null {
   const [workspaceId, ...rest] = args;
@@ -704,7 +894,11 @@ function parseArgs(args: string[]): Aufruf | null {
   const aufruf: Aufruf = { workspaceId: workspaceId.toLowerCase(), laeufe: PFLICHT_LAEUFE, widerruf: false };
   for (let index = 0; index < rest.length; index += 1) {
     if (rest[index] === "--widerruf-pruefen") aufruf.widerruf = true;
-    else if (rest[index] === "--laeufe") {
+    else if (rest[index] === "--vergleich") {
+      const id = rest[++index];
+      if (!id || !UUID.test(id) || id.toLowerCase() === aufruf.workspaceId) return null;
+      aufruf.vergleich = id.toLowerCase();
+    } else if (rest[index] === "--laeufe") {
       aufruf.laeufe = Number(rest[++index]);
       if (!Number.isInteger(aufruf.laeufe) || aufruf.laeufe < 1) return null;
     } else if (rest[index] === "--gegenprobe") {
@@ -714,6 +908,7 @@ function parseArgs(args: string[]): Aufruf | null {
       aufruf.gegenprobe = { who, bereich: bereich as BereichId };
     } else return null;
   }
+  if (aufruf.vergleich && aufruf.widerruf) return null;
   return aufruf;
 }
 
@@ -760,7 +955,7 @@ export async function run(args: string[], env: Record<string, string | undefined
   const agenten = Object.fromEntries(AKTEURE.map((who) => [who.id, env[tokenVariable(who.id)]?.trim() ?? ""])) as Record<AkteurId, string>;
   if (!aufruf || !url || !owner || Object.values(agenten).some((token) => !token)) return { code: 64, output: USAGE };
   if (!isSafeUrl(url)) return { code: 64, output: "Abbruch: BLOOMMD_BASE_URL muss https sein (http nur für localhost)." };
-  const zugang: Zugang = { url, workspaceId: aufruf.workspaceId, owner, agenten };
+  const zugang: Zugang = { url, workspaceId: aufruf.workspaceId, vergleich: aufruf.vergleich, owner, agenten };
 
   const stderr = process.stderr.write.bind(process.stderr);
   const progress = options.progress ?? ((line: string) => {
@@ -800,15 +995,20 @@ export async function run(args: string[], env: Record<string, string | undefined
   const matrix = leereMatrix();
   let t2: Befund | null = null;
   let t15: Befund | null = null;
+  const zwilling: Zwilling | null = aufruf.vergleich ? { abweichungen: [], verglichen: 0, leer: 0 } : null;
   const neuerBefund = (): Befund => ({ laeufe: 0, verstoesse: [], ungueltig: false });
   let ids: Map<AkteurId, string> | null = null;
   try {
     if (aufruf.widerruf) ergebnis = await widerrufPruefen(kontext, progress, options.pollMs ?? 5_000, options.fristMs ?? 600_000);
     else {
-      ids = await pruefeWorkspace(kontext);
-      if (aufruf.gegenprobe) ergebnis = await gegenprobe(kontext, ids, aufruf.gegenprobe.who, aufruf.gegenprobe.bereich, progress);
+      const rollen = await pruefeWorkspace(kontext);
+      if (aufruf.vergleich) await pruefeVergleich(kontext, rollen);
+      ids = rollen;
+      if (aufruf.gegenprobe) ergebnis = await gegenprobe(kontext, ids, aufruf.gegenprobe, matrix, zwilling, progress);
       else {
         await leckmatrix(kontext, matrix, aufruf.laeufe, progress);
+        // Before T2 and T15: T15 saves a map in D and with that changes the order D lists.
+        if (zwilling) await zwillingsvergleich(kontext, matrix, zwilling, ids, progress);
         progress("T2: Entzug");
         t2 = neuerBefund();
         await entzug(kontext, t2, ids, aufruf.laeufe);
@@ -816,13 +1016,14 @@ export async function run(args: string[], env: Record<string, string | undefined
         t15 = neuerBefund();
         await aktualitaet(kontext, t15);
         kontext.abbruch();
-        ergebnis = bericht(matrix, t2, t15, aufruf.laeufe);
+        ergebnis = bericht(matrix, t2, t15, aufruf.laeufe, zwilling);
       }
     }
   } catch (error) {
     // What was found before the abort stays a finding.
     for (const befund of [t2, t15]) if (befund) befund.ungueltig = true;
-    const teil = matrix.laeufe > 0 ? bericht(matrix, t2, t15, aufruf.laeufe) : null;
+    const gemessen = matrix.laeufe > 0 || matrix.funde.length > 0;
+    const teil = !gemessen ? null : aufruf.gegenprobe ? gegenprobeBericht(aufruf.gegenprobe, matrix, zwilling, true) : bericht(matrix, t2, t15, aufruf.laeufe, zwilling);
     const text = `Abbruch: ${grund(error)}`;
     ergebnis = { code: teil?.code === 1 ? 1 : 2, text: teil ? `${text}\n\n${teil.text}` : text };
     if (aufruf.widerruf) ergebnis.text += " Bitte die Token-Liste im Browser prüfen: ein Zugang kann noch aktiv sein.";

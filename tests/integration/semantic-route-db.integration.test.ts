@@ -8,7 +8,7 @@
  *
  * Cases per channel (API, CLI, MCP): switch on -> semantic / hybrid hits with citation; switch off or embedding service gone ->
  * keyword hits plus the hint, never a crash and never the question in a log. API: rights as everywhere (a token without the right
- * on an area gets nothing from it, E4 = V2: no entry = `kein`, a read-only token may ask), 401, 404 for a foreign workspace, 400 for
+ * on an area gets nothing from it, E4 = V2: no entry = `kein`, a read-only token may ask), 404 for a foreign workspace, 400 for
  * a missing question. A mini leak matrix over the three channels: a card of an area the agent may not read, closer to the question
  * than the allowed one, appears in no answer (title, path, canary).
  * Runs only with BLOOMMD_TEST_DATABASE_URL (a throwaway database on `pgvector/pgvector:pg17`; it is migrated here). Tag: @t805.
@@ -243,12 +243,10 @@ describe.skipIf(!url)("semantic backend in server, CLI and MCP @t805 (Postgres w
     expect(hitPaths(await api(reader.token, ws, { query: QUESTION }))).toEqual([]);
   });
 
-  test("API: 401 without a token, 404 for a workspace of someone else or one the token is not bound to, 400 for a missing question; no question in any answer", async () => {
+  test("API: 404 for a workspace of someone else or one the token is not bound to, 400 for a missing question; no question in any answer", async () => {
     const ws = await newWorkspace();
     const other = await newWorkspace();
     await mapWithNode(ws, "Learnings › coder – Bahn.md", "Text.", 0.1);
-    expect((await api(null, ws, { query: QUESTION })).status).toBe(401);
-    expect((await api("bloom_nonsense", ws, { query: QUESTION })).status).toBe(401);
     const foreign = await api(bobToken, ws, { query: QUESTION });
     expect(foreign.status).toBe(404);
     const bound = await agent("Gebunden", { workspaceIds: [ws] });

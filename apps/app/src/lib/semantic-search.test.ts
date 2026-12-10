@@ -18,6 +18,8 @@ describe("semanticSearch (#694, F2 source check)", () => {
       if (path === "apps/app/src/lib/embedding-indexer.ts") continue;
       // The operations report (#800) only counts chunks per workspace and measures the table (ids, counts, bytes); it answers no question.
       if (path === "apps/app/src/lib/embedding-report.ts") continue;
+      // The switch command (#801) only deletes the chunks of ONE workspace when it is switched off (`delete from … where workspace_id`); it reads no vector and answers no question.
+      if (path === "apps/app/src/lib/embedding-switch.ts") continue;
       if (/\b(from|join)\s+(public\.)?bloom_embedding_chunks\b/i.test(readFileSync(file, "utf8"))) offenders.push(path);
     }
     expect(offenders).toEqual([]);

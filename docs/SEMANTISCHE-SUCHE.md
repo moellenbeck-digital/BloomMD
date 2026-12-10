@@ -1,11 +1,11 @@
 # Semantische Suche: Entwurf (Ticket #648, W12-1)
 
-**Status: Entwurf. Keine Funktionszusage, kein Produktivcode, keine Migration, kein Termin außer den genannten
-Planungsgrenzen.** Entscheidungsstand: Der Owner hat am 07.12.2026 E1–E11 freigegeben, E4 als V2, mit Auflagen zu
+**Status: Entwurf. Keine Funktionszusage, kein Termin außer den genannten Planungsgrenzen.** Das Dokument selbst
+enthält keinen Produktivcode und keine Migration; Teile sind inzwischen umgesetzt, den Stand nennen die Abschnitte
+„Stand W12-…“. Entscheidungsstand: Der Owner hat am 07.12.2026 E1–E11 freigegeben, E4 als V2, mit Auflagen zu
 E6 und E9 ([Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)).
 Abschnitt 7 nennt Optionen und Empfehlungen; E4 und die Auflagen E6/E9 stehen dort. Aufwände und Zeitplan (Abschnitt 6)
-bleiben Schätzungen. Teile sind inzwischen umgesetzt; den Stand nennen die Abschnitte „Stand W12-…“. Dieses Dokument
-legt keine Tickets an und ändert kein Ticket.
+bleiben Schätzungen. Dieses Dokument legt keine Tickets an und ändert kein Ticket.
 
 Stand der Code-Aussagen: **Commit `759731d`** (`main`, 05.12.2026), nachgeführt am 06.12.2026 auf `bd6ada5` für die
 Lesegrenze, den Zitatpfad, Z2 und den Messlauf (Abschnitt 0.1, Zeilen „Rechte für Lesen und Suche“ und „Referenzsatz
@@ -438,7 +438,7 @@ Hash prüfen, bevor der Auszug gezeigt wird.
 #### Stand W12-7 (Ticket #695): Zusammenführung, Schwelle τ, Zitatpfad und `mode`
 
 Setzt 3.3 (E3 = RRF mit `k = 60`), 3.4 und F5 um. Die Einbettung der Frage kommt **von außen** (`(text) => { modelId, vector }`);
-es gibt noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693), also auch keinen Provider in diesem Ticket.
+beim Stand W12-7 gab es noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693), also auch keinen Provider in diesem Ticket.
 
 - **RRF.** Die reine Funktion `reciprocalRankFusion` (`packages/core/src/hybrid-ranking.ts`, Export aus `@bloommd/core`, Unterpfad
   `@bloommd/core/hybrid-ranking`) bildet `score = w_lex / (60 + rang_L) + w_sem / (60 + rang_S)`; `w_lex` und `w_sem` sind Parameter
@@ -978,8 +978,8 @@ ersten Ticket zu prüfen.
 #### Stand W12-4 (Ticket #692): Embedding-Adapter und Dienst
 
 Code: `packages/core/src/embedding.ts` (Export `@bloommd/core`, Unterpfad `@bloommd/core/embedding`), Tests in `embedding.test.ts`;
-Prüfbefehl `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`). Es gibt noch **keinen Aufrufer** in der App
-(Indexer W12-5, Abfrage W12-6); der Messlauf bleibt bei `ADAPTER_FEHLT` (W12-6/7), T9–T16 stehen weiter „nicht messbar“.
+Prüfbefehl `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`). Beim Stand W12-4 gab es noch keinen Aufrufer
+in der App (Indexer W12-5, Abfrage W12-6); der Messlauf blieb bei `ADAPTER_FEHLT` (W12-6/7), T9–T16 standen auf „nicht messbar“.
 
 **Schnittstelle `EmbeddingProvider`:** `modelId` (z. B. `bge-m3-int8:1024`, landet in `model_id` des Index), `dimension`, `batchSize`,
 `timeoutMs` und `embed(texts)`: ein Stapelaufruf, der lange Listen in Anfragen zu höchstens `batchSize` Texten teilt, je Anfrage mit eigenem
@@ -1380,7 +1380,7 @@ verfügbaren: **kein Puffer.**
 4. **Nicht im Pilot:** Modellvergleich mit Qwen3 (W12-9 nur BGE-M3), API-Referenz, Überwachung und Quota (W12-10), lokale
    Vaults (W12-11), API-Option (W12-12), Reranker (W12-13), Näherungsindex (W12-14), Suche über mehrere Workspaces und
    Graphsuche (außerhalb, [#260, 1.3](SUCHE-UND-RAG-PILOT.md#13-was-nicht-dazugehört)).
-5. **Abhängigkeiten außerhalb des Teams:** (a) Erweiterung `vector` auf dem Testsystem bis **Do 10.12.** (Betreiber); (b)
+5. **Abhängigkeiten außerhalb des Teams:** (a) Erweiterung `vector` auf dem Testsystem: **erledigt am 07.12.2026** (#691, 2.5); offen ist nur das Image der Produktion (Betreiber); (b)
    Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback: **gefallen, E4 = V2 mit Fallback `kein`** (#705); (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus; **entschieden mit E6 (a)**, Auflage: W12-8 bearbeitet Max mit seinen Agents.
 6. **Teil 1 bis 3 bis Sa 26.12.:** Dieses Dokument ist der Entwurf von Teil 3. Für die Auswertung des Piloten bleibt
    wegen der Feiertage ein Arbeitstag (Mi 23.12.); wer bis Sa 26.12. ein Ergebnis braucht, plant sie in den Messlauf ein.
@@ -1450,8 +1450,8 @@ the existing keyword search is the baseline.
   working days on the critical path against 9 available, no buffer; the measurement run falls on the evening of 22.12.
   and on 23.12., before the holidays); the evaluation harness needs a second person; W12-10
   to W12-14 (operations, local vaults, API option, reranker, approximate index) are not in the pilot. Fallback: drop the
-  hybrid step. Blocker: the `vector` extension on the test system by Thursday 10.12. The owner's decision (due
-  Wednesday 09.12.2026, 12:00) was taken on 07.12.2026: go for E1–E11, E4 = V2, conditions on E6 and E9.
+  hybrid step. The `vector` extension is available on the test system since 07.12.2026 (#691); the production
+  image is still open. The owner's decision (due Wednesday 09.12.2026, 12:00) was taken on 07.12.2026: go for E1–E11, E4 = V2, conditions on E6 and E9.
 - **Decisions (E1–E11, all decided 07.12.2026).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
   location and data, capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay.
   Recommendations are in section 7.

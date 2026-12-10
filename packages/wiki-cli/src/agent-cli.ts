@@ -9,6 +9,7 @@ import { isKnowledgeInputError, KNOWLEDGE_TASK_STATUSES } from "@bloommd/core/kn
 import { isTeamName } from "@bloommd/core/knowledge-templates";
 import { strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
+import { createCloudSemanticBackend } from "./cloud-semantic";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
 import { announceLegacyCloudState, describeRights, readLegacyCloudState, readMigrationMarker, takeOverRights, writeMigrationMarker } from "./cloud-migration";
 import { knowledgeServerOptions, type KnowledgeTargets } from "./knowledge-mcp";
@@ -223,8 +224,10 @@ export function cloudStateDir(url: string, workspace: string | undefined): strin
   return join(process.env.HOME?.trim() || homedir(), ".bloommd", "agent-cloud", `${host}-${workspace ?? "personal"}`);
 }
 
-function cloudService(url: string, workspace: string | undefined, token: string, name: string): KnowledgeService {
-  return new KnowledgeService(new CloudKnowledgeStore({ url, token, workspaceId: workspace, stateDir: cloudStateDir(url, workspace) }), name);
+export function cloudService(url: string, workspace: string | undefined, token: string, name: string): KnowledgeService {
+  // The semantic side (#805) is the server's: `agent search --mode semantic|hybrid` and `bloommd_search` ask it through the token, so the rights stay there.
+  const semantic = createCloudSemanticBackend({ url, token, workspaceId: workspace });
+  return new KnowledgeService(new CloudKnowledgeStore({ url, token, workspaceId: workspace, stateDir: cloudStateDir(url, workspace) }), name, { semantic });
 }
 
 /** The `--cloud … --workspace …` part of a command, for hints. */

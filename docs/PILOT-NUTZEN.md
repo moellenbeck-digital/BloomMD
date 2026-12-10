@@ -18,8 +18,8 @@ Der Parameter heißt `mode` (CLI: `--mode`) und kennt `keyword` (Standard), `sem
   bloommd-wiki agent search "Wer bezahlt meine Bahnfahrt zum Kunden?" --mode hybrid --cloud <url> --workspace <id> --name <agent> --limit 5
   ```
 
-- **MCP:** Werkzeug `bloommd_search` mit `query` und `mode: "hybrid"` (optional `limit`).
-- **API:** Es gibt keinen eigenen HTTP-Weg; `bloommd_search` (MCP) gilt im Pilot als die API.
+- **MCP** (`bloommd-wiki agent mcp --cloud <url> --workspace <id> --name <agent>`, Token aus `BLOOMMD_TOKEN`): Werkzeug `bloommd_search` mit `query` und `mode: "semantic"` oder `"hybrid"` (optional `limit`).
+- **API** (Ticket #805): `POST /api/workspaces/<id>/semantic-search` mit `Authorization: Bearer <Token>` und Body `{ "query": "<Frage>" }` liefert nur die semantische Seite: `{ "available": true, "modelId": "…", "hits": [{ "path", "nodeId", "chunkNo", "contentHash" }] }`, ohne Text und ohne Zitat. CLI und MCP rufen sie selbst auf und bilden daraus Rang, `foundBy` und Zitat; wer die Treffer-Liste mit Zitat will, nutzt CLI oder MCP. Gesucht wird nur, was das Token lesen darf; `"available": false` heißt: keine semantische Seite (siehe 2.3).
 
 ### 2.2 Treffer und Zitate
 
@@ -43,7 +43,7 @@ Liegt kein Knoten über der Mindestähnlichkeit τ (`BLOOMMD_SEMANTIC_MIN_SIMILA
 - Es zählen nur Karten, die der Anfragende lesen darf (Mitgliedschaft bzw. Bereichsrecht des Agent-Tokens; `kein` liefert weder Treffer noch Zitat). Die Antwort geht an den Anfragenden; Weitergabe oder Delegation an Dritte gehört nicht zum Pilot.
 - Neue oder geänderte Karten sind erst nach der Indexierung semantisch auffindbar (Ziel p95 ≤ 60 s); bis dahin nur über die Stichwortseite. Ein Chunk einer älteren Kartenversion wird nie geliefert.
 - Ohne τ bleibt die semantische Seite leer. Ein Vault hat keine semantische Suche.
-- Stand im Code: `createSemanticBackend` ist nur im Messlauf (`scripts/pilot/pgvector-adapter.ts`) angeschlossen, nicht im Server, in der CLI und im MCP. Bis das geschehen ist, antworten `hybrid` und `semantic` dort mit `semantisch nicht verfügbar`.
+- Stand im Code (Ticket #805, "Stand W12-15" in [SEMANTISCHE-SUCHE.md](SEMANTISCHE-SUCHE.md)): `createSemanticBackend` hängt im Server (Route `semantic-search`); CLI und MCP rufen sie im Cloud-Modus auf. Ein Vault hat keine semantische Seite. Ist der Schalter aus oder der Embedding-Dienst nicht erreichbar, antworten `hybrid` und `semantic` mit `semantisch nicht verfügbar`, ohne Absturz.
 - Es gibt keine Antwortbildung und keine Zitatquote; die Suche liefert nur Treffer mit Zitat.
 
 ## 3. Für den Betrieb

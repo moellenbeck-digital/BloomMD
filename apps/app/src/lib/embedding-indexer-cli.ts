@@ -12,7 +12,7 @@
  */
 import { EMBEDDING_NOT_CONFIGURED, EmbeddingError, embeddingProviderFromEnv, type EmbeddingFetch, type EmbeddingProvider } from "@bloommd/core/embedding";
 import { getMarketSql, isDatabaseConfigured } from "./db";
-import { drainQueue, isEmbeddingError, rebuildWorkspace, RebuildRefused, type IndexerDeps } from "./embedding-indexer";
+import { drainQueue, EMBEDDING_QUOTA_CHUNKS_ENV, embeddingQuotaFromEnv, isEmbeddingError, rebuildWorkspace, RebuildRefused, type IndexerDeps } from "./embedding-indexer";
 import type { SqlClient } from "./sql-client";
 
 export const WORKER_POLL_MS_ENV = "BLOOMMD_EMBEDDING_WORKER_POLL_MS";
@@ -50,6 +50,11 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
 async function setup(deps: CommandDeps): Promise<{ indexer: IndexerDeps } | { exit: 2 }> {
   const stderr = deps.stderr ?? ((line: string) => process.stderr.write(`${line}\n`));
   const stdout = deps.stdout ?? ((line: string) => process.stdout.write(`${line}\n`));
+  const quota = embeddingQuotaFromEnv(deps.env);
+  if (!quota.ok) {
+    stderr(`${EMBEDDING_QUOTA_CHUNKS_ENV} muss eine ganze Zahl ab 0 sein (0 oder leer = keine Grenze).`);
+    return { exit: 2 };
+  }
   let provider = deps.provider;
   if (!provider) {
     try {
@@ -75,7 +80,7 @@ async function setup(deps: CommandDeps): Promise<{ indexer: IndexerDeps } | { ex
     }
     sql = await getMarketSql();
   }
-  return { indexer: { sql, provider, log: stdout } };
+  return { indexer: { sql, provider, quotaChunks: quota.limit, log: stdout } };
 }
 
 function pollMs(env: CommandDeps["env"]): number | null {
@@ -166,7 +171,8 @@ export async function runRebuildCommand(argv: readonly string[], deps: CommandDe
       return 2;
     }
     if (isEmbeddingError(error)) {
-      stderr(`Neuaufbau abgebrochen, nichts gelöscht: Embedding-Dienst (${error.code}). Der Lauf kann wiederholt werden.`);
+      const reason = error.code === "quota_reached" ? `Grenze ${EMBEDDING_QUOTA_CHUNKS_ENV} erreicht (quota_reached)` : `Embedding-Dienst (${error.code})`;
+      stderr(`Neuaufbau abgebrochen, nichts gelöscht: ${reason}. Der Lauf kann wiederholt werden.`);
       return 1;
     }
     stderr(`Neuaufbau abgebrochen, nichts gelöscht: Datenbankfehler ${errorLabel(error)}.`);

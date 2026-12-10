@@ -21,9 +21,26 @@ const DOCUMENT_LOCK_SEED = 693;
 /** How often `embedding:rebuild` tries a map again that changed while it was read (the newer version is queued as well). */
 const REBUILD_ATTEMPTS = 3;
 
+export const EMBEDDING_QUOTA_CHUNKS_ENV = "BLOOMMD_EMBEDDING_QUOTA_CHUNKS";
+
+/**
+ * The chunk limit per workspace from the environment (#800, E8 a): unset, empty or `0` is no limit (`limit: null`, the pilot
+ * default: embeddings do not count against the account quota and are not capped); a positive integer is the limit;
+ * anything else is refused (`release:check` refuses it as well).
+ */
+export function embeddingQuotaFromEnv(env: Readonly<Record<string, string | undefined>>): { ok: true; limit: number | null } | { ok: false } {
+  const raw = env[EMBEDDING_QUOTA_CHUNKS_ENV]?.trim();
+  if (!raw) return { ok: true, limit: null };
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) return { ok: false };
+  const value = Number(raw);
+  return { ok: true, limit: value > 0 ? value : null };
+}
+
 export interface IndexerDeps {
   sql: SqlClient;
   provider: EmbeddingProvider;
+  /** Most chunks one workspace may hold (`BLOOMMD_EMBEDDING_QUOTA_CHUNKS`). `null`/unset: no limit. At the limit nothing new is embedded for that workspace. */
+  quotaChunks?: number | null;
   /** One line per event; ids and counts only, never text of a map. */
   log?: (line: string) => void;
 }
@@ -97,7 +114,7 @@ async function embedAll(provider: EmbeddingProvider, texts: readonly string[]): 
  * Takes the advisory lock of the map first, so a second worker (or a rebuild) on the same map waits instead of writing at
  * the same time; the lock ends with the transaction.
  */
-async function indexDocument(tx: SqlClient, provider: EmbeddingProvider, documentId: string): Promise<IndexOutcome> {
+async function indexDocument(tx: SqlClient, provider: EmbeddingProvider, documentId: string, quotaChunks: number | null = null): Promise<IndexOutcome> {
   await tx`select pg_advisory_xact_lock(hashtextextended(${documentId}::text, ${DOCUMENT_LOCK_SEED}))`;
 
   const documents = (await tx`
@@ -133,6 +150,15 @@ async function indexDocument(tx: SqlClient, provider: EmbeddingProvider, documen
     const same = existingByKey.get(chunkKey(chunk.nodeId, chunk.chunkNo));
     if (same && same.content_hash === chunk.hash) keptIds.push(same.id);
     else toWrite.push(chunk);
+  }
+
+  // Chunk limit of the workspace (#800): at the limit nothing new is embedded or written for it; the row stays with the code
+  // `quota_reached`, the chunks that exist stay usable. A soft limit: two maps of one workspace worked on at once can overshoot it by one map.
+  if (quotaChunks !== null && toWrite.length > 0) {
+    const held = (await tx`select count(*)::int as n from bloom_embedding_chunks where workspace_id = ${document.workspace_id}`) as unknown as Array<{ n: number }>;
+    if (Number(held[0]?.n ?? 0) >= quotaChunks) {
+      throw new EmbeddingError("quota_reached", "Der Workspace hat die Grenze für Embedding-Chunks erreicht (BLOOMMD_EMBEDDING_QUOTA_CHUNKS).");
+    }
   }
 
   // A chunk whose hash exists already in this map and model (it moved, e.g. a line was added above it) keeps that vector.
@@ -214,12 +240,23 @@ export async function processNextQueueRow(deps: IndexerDeps, skip: ReadonlySet<s
       if (!row) return { status: "empty" };
       const claimed = { queueId: row.queue_id, documentId: row.document_id };
       state.claimed = claimed;
-      const outcome = await indexDocument(tx, deps.provider, row.document_id);
+      const outcome = await indexDocument(tx, deps.provider, row.document_id, deps.quotaChunks ?? null);
       await tx`delete from bloom_embedding_queue where id = ${row.queue_id}::bigint`;
       return { ...claimed, ...outcome };
     });
   } catch (error) {
-    if (isEmbeddingError(error) && state.claimed) return { ...state.claimed, status: "failed", code: error.code };
+    if (isEmbeddingError(error) && state.claimed) {
+      // The transaction is rolled back, the row is there again: count the attempt and keep the code (a code, never the message; #800).
+      try {
+        await deps.sql`
+          update bloom_embedding_queue set failed_attempts = failed_attempts + 1, last_error_code = ${error.code}
+          where id = ${state.claimed.queueId}::bigint
+        `;
+      } catch {
+        // The counter is a hint for operations; a database hiccup here must not hide the failure from the loop.
+      }
+      return { ...state.claimed, status: "failed", code: error.code };
+    }
     throw error;
   }
 }
@@ -306,7 +343,7 @@ export async function rebuildWorkspace(deps: IndexerDeps, workspaceIdInput: stri
   for (const { id } of documents) {
     let outcome: IndexOutcome = { status: "discarded" };
     for (let attempt = 0; attempt < REBUILD_ATTEMPTS && outcome.status === "discarded"; attempt += 1) {
-      outcome = await sql.begin((transaction) => indexDocument(transaction as unknown as SqlClient, provider, id));
+      outcome = await sql.begin((transaction) => indexDocument(transaction as unknown as SqlClient, provider, id, deps.quotaChunks ?? null));
     }
     if (outcome.status === "indexed") {
       summary.indexed += 1;

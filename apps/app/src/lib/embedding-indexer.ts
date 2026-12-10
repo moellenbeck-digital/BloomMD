@@ -21,9 +21,16 @@ const DOCUMENT_LOCK_SEED = 693;
 /** How often `embedding:rebuild` tries a map again that changed while it was read (the newer version is queued as well). */
 const REBUILD_ATTEMPTS = 3;
 
+/** Gerüst für Ticket #800 (ohne Verhalten). */
+export function embeddingQuotaFromEnv(_env: Readonly<Record<string, string | undefined>>): { ok: true; limit: number | null } | { ok: false } {
+  throw new Error("nicht umgesetzt (#800)");
+}
+
 export interface IndexerDeps {
   sql: SqlClient;
   provider: EmbeddingProvider;
+  /** Gerüst für Ticket #800: noch ohne Wirkung. */
+  quotaChunks?: number | null;
   /** One line per event; ids and counts only, never text of a map. */
   log?: (line: string) => void;
 }

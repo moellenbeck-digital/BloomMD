@@ -66,7 +66,7 @@ describe("embedding:report: report and warning rules (#800, @t800)", () => {
   test("service_down when a configured service does not answer; not configured is no warning", () => {
     const down = buildEmbeddingReport({ data: data(), service: { configured: true, ok: false, latencyMs: 3, httpStatus: null, errorCode: "unreachable" }, quotaLimit: null, lagWarnSeconds: 900 });
     expect(down.warnings).toEqual(["service_down"]);
-    expect(down.service.ok).toBe(false);
+    expect(down.service).toMatchObject({ ok: false });
     const off = buildEmbeddingReport({ data: data(), service: { configured: false }, quotaLimit: null, lagWarnSeconds: 900 });
     expect(off.warnings).toEqual([]);
     expect(off.service).toEqual({ configured: false });

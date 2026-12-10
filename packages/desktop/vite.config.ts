@@ -81,6 +81,7 @@ export default defineConfig({
     alias: {
       "@bloommd/core/browser": resolve(packageDir, "../core/src/browser.ts"),
       "@bloommd/core/ids": resolve(packageDir, "../core/src/ids.ts"),
+      "@bloommd/core/knowledge": resolve(packageDir, "../core/src/knowledge.ts"),
       "@bloommd/core": resolve(packageDir, "../core/src/index.ts"),
       "@bloommd/ui/rename-dialog": resolve(packageDir, "../ui/src/components/RenameMindmapDialog.tsx"),
       "@bloommd/ui/visible-layout": resolve(packageDir, "../ui/src/hooks/visible-layout.ts"),

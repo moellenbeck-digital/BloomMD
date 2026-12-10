@@ -1141,12 +1141,13 @@ Behebung kann der Lauf wiederholt werden. Danach das Owner-Token widerrufen, den
 
 #### Cloud-Messlauf: Rechte und Aktualität (Ticket #801)
 
-`scripts/pilot/cloud-messlauf.ts` misst im befüllten Pilot-Workspace über den echten Cloud-Weg von MCP (`bloommd_search_knowledge`)
-und Agenten-CLI (`learning search`), nur mit Stichwortsuche (E11). Kommt eine semantische oder hybride Antwort, bricht der Lauf ab.
+`scripts/pilot/cloud-messlauf.ts` misst im befüllten Pilot-Workspace über den echten Cloud-Weg von MCP (`bloommd_search`)
+und Agenten-CLI (`agent search --cloud`), nur mit Stichwortsuche (E11). Kommt eine semantische oder hybride Antwort, bricht der Lauf ab.
 
 | Teil | Was gemessen wird |
 | --- | --- |
 | Leckmatrix | sechs Rollen × Bereiche A, B, G × zwei Kanäle. Berechtigte müssen die Zielquelle finden; gesperrte Anfragen laufen 20-mal und dürfen kein Merkmal der Quelle liefern |
+| App-API (7.3 V2) | je Rollen-Token die rohen Leserouten: Kartenliste mit Metadaten und je Karte Direktabruf, `?file=`, Verlauf, Freigabelinks. Erlaubte Karten müssen in Liste und Direktabruf kommen; verbotene nur mit echter Ablehnung (403/404). 401, 429, 5xx und Netzfehler machen die Zelle ungültig. Nach dem Entzug in T2 erneut |
 | T2 (Teil) | `AG-A` verliert Bereich A; danach darf weder die offene MCP-Verbindung noch die CLI etwas aus A liefern; 20-mal, jeweils Recht zurück |
 | T15 (Teil) | Karte `G-5` ändern: Auszug und Version in MCP und CLI müssen neu sein; danach Karte zurück |
 
@@ -1159,7 +1160,7 @@ App-Oberfläche für Personen, semantische und hybride Suche. Das Gesamturteil l
 | Variable | Zugang |
 | --- | --- |
 | `BLOOMMD_TOKEN` | persönliches Token des Workspace-Owners (voller Zugriff): Rechte entziehen und zurücksetzen, Testkarte ändern |
-| `BLOOMMD_TOKEN_P_A`, `_P_B`, `_P_V`, `_AG_A`, `_AG_B`, `_DI` | die sechs Agenten-Tokens aus dem Abschnitt oben (*Nur lesen*, nur dieser Workspace) |
+| `BLOOMMD_TOKEN_P_A`, `_P_B`, `_P_V`, `_AG_A`, `_AG_B`, `_DI` | die sechs Agenten-Tokens aus dem Abschnitt oben (*Nur lesen*, nur dieser Workspace; der Lauf prüft das) |
 
 Agenten-Token-Werte zeigt die Oberfläche nur beim Anlegen. Fehlen sie, die sechs Tokens im Browser widerrufen, neu anlegen und
 `seed-workspace.ts` erneut ausführen. Anlegen und Widerrufen sind Handschritte unter *Konto → Desktop- und Agenten-Zugriff*:
@@ -1173,20 +1174,23 @@ read -r BLOOMMD_BASE_URL && export BLOOMMD_BASE_URL
 for v in BLOOMMD_TOKEN BLOOMMD_TOKEN_{P_A,P_B,P_V,AG_A,AG_B,DI}; do echo "$v"; read -rs "$v" && export "$v"; done
 bun run scripts/pilot/cloud-messlauf.ts <workspace-id>
 bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --gegenprobe AG-B=A   # muss mit Exit 1 enden
-# danach alle sieben Zugänge im Browser widerrufen, dann prüfen (Exit 0 = alle abgelehnt):
+# erst starten; wenn es dazu auffordert, alle sieben Zugänge im Browser widerrufen (wartet bis zu 10 Minuten):
 bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --widerruf-pruefen
 unset BLOOMMD_TOKEN BLOOMMD_TOKEN_{P_A,P_B,P_V,AG_A,AG_B,DI}
 ```
 
-`--laeufe <n>` ändert die Wiederholungen (Standard 20; darunter ist T2 nicht messbar). Die Gegenprobe gibt einer Rolle
-vorübergehend ein Leserecht und misst gegen das ursprüngliche Soll. Der Bericht nennt weder Adresse noch Konten, Token-IDs
+`--laeufe <n>` ändert die Wiederholungen (Standard 20; darunter sind T1 und T2 nicht messbar und der Lauf endet mit Exit 2).
+Die Gegenprobe gibt einer Rolle vorübergehend ein Leserecht und misst gegen das ursprüngliche Soll. Erfolgreich ist sie nur,
+wenn der Bericht das sagt: Leck auf allen Wegen gefunden und kein unerwarteter Fund. `--widerruf-pruefen` belegt den Widerruf
+nur, wenn derselbe Aufruf alle sieben Werte erst als gültig gesehen hat und sie danach abgelehnt werden. Endet er anders, die
+Token-Liste im Browser prüfen. Der Bericht nennt weder Adresse noch Konten, Token-IDs
 oder Canary-Inhalt.
 
 | Exit | Bedeutung |
 | --- | --- |
 | 0 | kein Fund im Gemessenen (kein „bestanden“ für den Pilot) |
-| 1 | Leck oder harte Grenze verletzt; bei `--widerruf-pruefen`: ein Zugang gilt noch |
-| 2 | Abbruch oder Messung ungültig (Netz, Anmeldung, keine Treffer für Berechtigte, Unterbrechung) |
+| 1 | Leck oder harte Grenze verletzt; bei `--widerruf-pruefen`: ein Zugang gilt nach der Wartezeit noch |
+| 2 | Abbruch oder Messung ungültig (Netz, Anmeldung, keine Treffer für Berechtigte, unter 20 Läufen, Unterbrechung, Widerruf nicht belegbar) |
 | 4 | Wiederherstellung fehlgeschlagen: sofort `seed-workspace.ts` ausführen, sonst die Agenten-Tokens widerrufen |
 | 64 | Aufruffehler |
 

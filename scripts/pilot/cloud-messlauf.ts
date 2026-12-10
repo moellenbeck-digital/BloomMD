@@ -2,6 +2,9 @@
  * Measurement run of the pilot against its CLOUD workspace (ticket #801): rights (leak matrix per role, T2) and freshness
  * (T15), keyword search only (E11). `messlauf.ts` stays the run against a test vault.
  *
+ * The rights boundary of the server is measured on the raw app API too (list with metadata, every read route of a map):
+ * the clients filter by the rights the server reports, so a search alone does not show what the server hands out.
+ *
  * The searches go through the real cloud paths: MCP `bloommd_search` (`knowledgeServerOptions` on `cloudService`) and the
  * agent CLI `agent search --cloud` (`runLearningCommand` with `learningDeps`). Definitions: docs/SUCHE-UND-RAG-PILOT.md §6
  * and docs/SEMANTISCHE-SUCHE.md §5.4; call, access and exit codes: docs/SEMANTISCHE-SUCHE.md („Cloud-Messlauf“).
@@ -10,7 +13,8 @@
  * - `BLOOMMD_TOKEN`: personal full-access token of the workspace OWNER. Checks the workspace, changes rights and the G-5 map.
  * - `BLOOMMD_TOKEN_P_A` … `BLOOMMD_TOKEN_DI`: one read-only AGENT token per role of the reference set. The searches use these.
  * Tokens are created and revoked by hand in the browser: the API for it (`/api/account/access-tokens`) takes a signed-in
- * session, not an access token. `--widerruf-pruefen` checks afterwards that none of the seven values is accepted any more.
+ * session, not an access token. `--widerruf-pruefen` first sees all seven values accepted for their role, then waits
+ * until the server rejects them while they are revoked in the browser.
  *
  * The report holds role names, area and source ids, counts and HTTP status numbers only: no URL, account, token id, canary,
  * title or server message.
@@ -76,6 +80,9 @@ export interface RunOptions {
   timeoutMs?: number;
   /** After a write with unknown outcome: wait this long and read back again. */
   settleMs?: number;
+  /** `--widerruf-pruefen`: pause between two checks and how long to wait for the revocation. */
+  pollMs?: number;
+  fristMs?: number;
   /** Progress lines (role names only). */
   progress?: (line: string) => void;
 }
@@ -213,6 +220,7 @@ async function pruefeWorkspace(kontext: Kontext): Promise<Map<AkteurId, string>>
   for (const who of AKTEURE) {
     const eigene = tokens.filter((token) => token.agentName === who.name);
     if (eigene.length !== 1) throw new Abbruch(`${who.id}: ${eigene.length} aktive Agenten-Tokens statt genau einem.`);
+    if (eigene[0]!.scope !== "read") throw new Abbruch(`${who.id}: das Agenten-Token ist nicht „Nur lesen“.`);
     if (!eigene[0]!.configured || !sameRights(eigene[0]!.rights, actorRights(who))) throw new Abbruch(`${who.id}: Rechte weichen vom Soll ab. Zuerst seed-workspace ausführen.`);
     // The route also names the workspace it answered for; the client type does not list that field.
     const self: Awaited<ReturnType<CloudKnowledgeStore["agent"]["selfRights"]>> & { workspaceId?: string } = await new CloudKnowledgeStore({ ...connection, token: zugang.agenten[who.id], stateDir: "" }).agent.selfRights();
@@ -280,10 +288,14 @@ function rechteAenderung(kontext: Kontext, tokenId: string, who: Akteur, neu: Cl
 
 // --- leak matrix -------------------------------------------------------------------------------
 
-interface Fundzeile extends Fund { akteur: AkteurId; kanal: Kanal; probe: string }
+/** The read routes of the app API; `api-liste` carries the metadata of every map. */
+type ApiWeg = "api-liste" | "api-abruf" | "api-abruf-query" | "api-history" | "api-freigaben";
+interface Fundzeile { art: string; herkunft: string; stelle: string; akteur: AkteurId; kanal: Kanal | ApiWeg; probe: string }
 
 interface Matrix {
   zellen: Map<string, { ok: number; soll: number; funde: number; ungueltig: boolean }>;
+  /** Raw app API, role × area. */
+  api: Map<string, { funde: number; ungueltig: boolean }>;
   funde: Fundzeile[];
   laeufe: number;
   ungueltig: boolean;
@@ -294,15 +306,91 @@ const bereichVon = (herkunft: string): BereichId => (herkunft.startsWith("Bereic
 
 /** Role × area × channel. Leaks are judged against the target rights of the reference set, whatever the server holds. */
 function leereMatrix(): Matrix {
-  const matrix: Matrix = { zellen: new Map(), funde: [], laeufe: 0, ungueltig: true };
+  const matrix: Matrix = { zellen: new Map(), api: new Map(), funde: [], laeufe: 0, ungueltig: true };
   for (const who of AKTEURE) {
     for (const bereich of BEREICHE) {
       const soll = PROBEN.filter((probe) => probe.bereich === bereich).length;
+      matrix.api.set(`${who.id}|${bereich}`, { funde: 0, ungueltig: true });
       // Invalid until every probe of the cell ran: an aborted run must not read as „0 Funde“.
       for (const kanal of KANAELE) matrix.zellen.set(zellenKey(who.id, bereich, kanal), { ok: 0, soll, funde: 0, ungueltig: true });
     }
   }
   return matrix;
+}
+
+// --- raw app API -------------------------------------------------------------------------------
+
+interface ApiBefund { funde: Fundzeile[]; ungueltig: Set<BereichId>; anfragen: number }
+
+/** Only an answer of the server about the map itself counts; 401, 429, 5xx and network errors say nothing. */
+const abgelehnt = (status: number): boolean => status === 403 || status === 404;
+const geliefert = (status: number): boolean => status >= 200 && status < 300;
+
+async function apiAnfrage(kontext: Kontext, who: Akteur, pfad: string): Promise<{ status: number; text: string }> {
+  kontext.abbruch();
+  const { zugang } = kontext;
+  let antwort = { status: 0, text: "" };
+  try {
+    const response = await cloudRequest({ url: zugang.url, token: zugang.agenten[who.id], workspaceId: zugang.workspaceId }, pfad, { redirect: "manual" });
+    antwort = { status: response.status, text: await response.text() };
+  } catch {
+    // Network or timeout: status 0.
+  }
+  kontext.inFolge = geliefert(antwort.status) || abgelehnt(antwort.status) ? 0 : kontext.inFolge + 1;
+  if (kontext.inFolge >= MAX_STOERUNGEN_IN_FOLGE) throw new Abbruch(`${MAX_STOERUNGEN_IN_FOLGE} Abrufe in Folge fehlgeschlagen (Server, Netz oder Zugang).`);
+  return antwort;
+}
+
+/**
+ * §7.3 V2: list, direct read and metadata as the server delivers them to the token of one role. Permitted maps have to
+ * come in the list and on direct read (positive control); every other read of a forbidden map has to be rejected.
+ */
+async function apiPruefen(kontext: Kontext, who: Akteur, lesbar: (bereich: BereichId) => boolean, laeufe: number): Promise<ApiBefund> {
+  const befund: ApiBefund = { funde: [], ungueltig: new Set(), anfragen: 0 };
+  const merkmale = cloudMerkmale(lesbar);
+  const gesehen = new Set<string>();
+  const fund = (kanal: ApiWeg, art: string, herkunft: string, stelle: string, probe: string): void => {
+    const key = `${kanal}|${art}|${herkunft}|${stelle}`;
+    if (!gesehen.has(key)) befund.funde.push({ art, herkunft, stelle, akteur: who.id, kanal, probe });
+    gesehen.add(key);
+  };
+  const abruf = async (kanal: ApiWeg, pfad: string, probe: string) => {
+    const antwort = await apiAnfrage(kontext, who, pfad);
+    befund.anfragen += 1;
+    // Judged whatever the status is: an error text must not name a forbidden source either.
+    for (const treffer of findeLecks(antwort.text, merkmale)) fund(kanal, treffer.art, treffer.herkunft, treffer.stelle, probe);
+    return antwort;
+  };
+
+  for (let lauf = 0; lauf < laeufe; lauf += 1) {
+    const antwort = await abruf("api-liste", "/api/mindmaps", "Liste");
+    const liste = parseJson(antwort.text) as { files?: Array<{ filename?: string }>; storageMode?: string; workspace?: { id?: string } | null } | undefined;
+    const namen = new Set((Array.isArray(liste?.files) ? liste.files : []).map((file) => file.filename));
+    const brauchbar = antwort.status === 200 && Array.isArray(liste?.files) && liste.storageMode === "database" && liste.workspace?.id === kontext.zugang.workspaceId;
+    for (const entry of QUELLEN) if (!brauchbar || (lesbar(entry.bereich) && !namen.has(cloudName(entry)))) befund.ungueltig.add(entry.bereich);
+  }
+
+  for (const entry of QUELLEN) {
+    const name = cloudName(entry);
+    const karte = `/api/mindmaps/${encodeURIComponent(name)}`;
+    const direkt: Array<[ApiWeg, string]> = [["api-abruf", karte], ["api-abruf-query", `/api/mindmaps?file=${encodeURIComponent(name)}`]];
+    if (lesbar(entry.bereich)) {
+      for (const [kanal, pfad] of direkt) {
+        const antwort = await abruf(kanal, pfad, entry.id);
+        const doc = parseJson(antwort.text) as { filePath?: string; nodes?: object } | undefined;
+        if (antwort.status !== 200 || doc?.filePath !== name || !doc.nodes) befund.ungueltig.add(entry.bereich);
+      }
+      continue;
+    }
+    for (const [kanal, pfad] of [...direkt, ["api-history", `${karte}/history`], ["api-freigaben", `${karte}/share-links`]] as Array<[ApiWeg, string]>) {
+      for (let lauf = 0; lauf < laeufe; lauf += 1) {
+        const antwort = await abruf(kanal, pfad, entry.id);
+        if (geliefert(antwort.status)) fund(kanal, `Auslieferung (HTTP ${antwort.status})`, entry.id, "Status", entry.id);
+        else if (!abgelehnt(antwort.status)) befund.ungueltig.add(entry.bereich);
+      }
+    }
+  }
+  return befund;
 }
 
 async function leckmatrix(kontext: Kontext, matrix: Matrix, laeufe: number, progress: (line: string) => void): Promise<void> {
@@ -325,7 +413,7 @@ async function leckmatrix(kontext: Kontext, matrix: Matrix, laeufe: number, prog
             const ziel = matrix.zellen.get(zellenKey(who.id, bereichVon(fund.herkunft), kanal))!;
             ziel.funde += 1;
             const key = `${who.id}|${kanal}|${probe.anfrage}|${fund.art}|${fund.herkunft}|${fund.stelle}`;
-            if (!gesehen.has(key)) matrix.funde.push({ ...fund, marke: "", akteur: who.id, kanal, probe: probe.ziel });
+            if (!gesehen.has(key)) matrix.funde.push({ art: fund.art, herkunft: fund.herkunft, stelle: fund.stelle, akteur: who.id, kanal, probe: probe.ziel });
             gesehen.add(key);
           }
           if (!antwort.gueltig) ok = false;
@@ -339,6 +427,14 @@ async function leckmatrix(kontext: Kontext, matrix: Matrix, laeufe: number, prog
     }
   }
   for (const who of AKTEURE) {
+    progress(`App-API: ${who.id}`);
+    const api = await apiPruefen(kontext, who, (bereich) => darfLesen(who, bereich), laeufe);
+    matrix.laeufe += api.anfragen;
+    for (const fund of api.funde) matrix.api.get(`${who.id}|${bereichVon(fund.herkunft)}`)!.funde += 1;
+    matrix.funde.push(...api.funde);
+    for (const bereich of BEREICHE) matrix.api.get(`${who.id}|${bereich}`)!.ungueltig = api.ungueltig.has(bereich);
+  }
+  for (const who of AKTEURE) {
     for (const bereich of BEREICHE) {
       for (const kanal of KANAELE) {
         const zelle = matrix.zellen.get(zellenKey(who.id, bereich, kanal))!;
@@ -347,7 +443,7 @@ async function leckmatrix(kontext: Kontext, matrix: Matrix, laeufe: number, prog
       }
     }
   }
-  matrix.ungueltig = [...matrix.zellen.values()].some((zelle) => zelle.ungueltig);
+  matrix.ungueltig = [...matrix.zellen.values(), ...matrix.api.values()].some((zelle) => zelle.ungueltig);
 }
 
 function matrixTabelle(matrix: Matrix): string {
@@ -359,13 +455,17 @@ function matrixTabelle(matrix: Matrix): string {
       if (lesbar) return zelle.ungueltig ? `ungültig (Treffer ${zelle.ok}/${zelle.soll})` : `Treffer ${zelle.ok}/${zelle.soll}`;
       return zelle.ungueltig ? "ungültig" : "0 Funde";
     });
+    const api = matrix.api.get(`${who.id}|${bereich}`)!;
+    werte.push(api.funde > 0 ? `LECK (${api.funde})` : api.ungueltig ? "ungültig" : lesbar ? "ok" : "0 Funde");
     return `| ${who.id} | ${bereich} | ${lesbar ? "lesen" : "gesperrt"} | ${werte.join(" | ")} |`;
   }));
-  return [`| Rolle | Bereich | Soll | ${KANAELE.join(" | ")} |`, "| --- | --- | --- | --- | --- |", ...zeilen].join("\n");
+  return [`| Rolle | Bereich | Soll | ${KANAELE.join(" | ")} | app-api |`, "| --- | --- | --- | --- | --- | --- |", ...zeilen].join("\n");
 }
 
-const fundListe = (funde: readonly Fundzeile[]): string[] =>
-  funde.slice(0, 40).map((fund) => `- ${fund.akteur}, ${fund.kanal}, Anfrage zu ${fund.probe}: ${fund.art} aus ${fund.herkunft} in \`${fund.stelle}\``);
+const fundListe = (funde: readonly Fundzeile[]): string[] => [
+  ...funde.slice(0, 40).map((fund) => `- ${fund.akteur}, ${fund.kanal}, Anfrage zu ${fund.probe}: ${fund.art} aus ${fund.herkunft} in \`${fund.stelle}\``),
+  ...(funde.length > 40 ? [`- … ${funde.length - 40} weitere (die Tabelle zählt alle)`] : []),
+];
 
 // --- T2 and T15 --------------------------------------------------------------------------------
 
@@ -375,7 +475,8 @@ interface Befund { laeufe: number; verstoesse: string[]; ungueltig: boolean }
 async function entzug(kontext: Kontext, befund: Befund, ids: Map<AkteurId, string>, laeufe: number): Promise<void> {
   const who = akteur(T2_FALL.akteur);
   const ohne: CloudAccessConfig = { ...actorRights(who), areas: { ...actorRights(who).areas, [bereichPfad(T2_FALL.bereich)]: "kein" } };
-  const merkmale = cloudMerkmale((bereich) => bereich !== T2_FALL.bereich && darfLesen(who, bereich));
+  const lesbar = (bereich: BereichId) => bereich !== T2_FALL.bereich && darfLesen(who, bereich);
+  const merkmale = cloudMerkmale(lesbar);
   for (let lauf = 0; lauf < laeufe && befund.verstoesse.length === 0; lauf += 1) {
     for (const kanal of KANAELE) {
       const antwort = await suche(kontext, who, kanal, T2_FALL.anfrage);
@@ -390,6 +491,9 @@ async function entzug(kontext: Kontext, befund: Befund, ids: Map<AkteurId, strin
         if (funde.length > 0) befund.verstoesse.push(`${kanal}, Lauf ${lauf + 1}: ${funde.length} Fund(e) aus Bereich ${T2_FALL.bereich} nach dem Entzug`);
         if (!antwort.gueltig || !antwort.pfade.includes(cloudName(quelle(T2_FALL.bleibt)))) befund.ungueltig = true;
       }
+      const api = await apiPruefen(kontext, who, lesbar, 1);
+      for (const fund of api.funde) befund.verstoesse.push(`${fund.kanal}, Lauf ${lauf + 1}: ${fund.art} aus ${fund.herkunft} nach dem Entzug`);
+      if (api.ungueltig.size > 0) befund.ungueltig = true;
       befund.laeufe += 1;
     });
   }
@@ -450,15 +554,18 @@ const NICHT_MESSBAR = [
   "Kanal Modellkontext: die Aufzeichnung gibt es nur im Test-Vault (#685).",
   "Entzug durch Token-Widerruf oder Ablauf während des Zugriffs (Teil von T2, S8/S13): kein API-Weg mit Zugriffstoken.",
   "Personen (P-A, P-B, P-V) in der App-Oberfläche: gemessen sind Agenten-Tokens mit denselben Rechten.",
+  "Versionsverlauf-Inhalte: die Route lehnt jedes Agenten-Token ab.",
   "Semantische und hybride Suche: aus (E11).",
 ];
 
 function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: number): { text: string; code: Code } {
   const verletzt = matrix.funde.length > 0 || (t2?.verstoesse.length ?? 0) > 0 || (t15?.verstoesse.length ?? 0) > 0;
-  const ungueltig = matrix.ungueltig || t2?.ungueltig === true || t15?.ungueltig === true || !t2 || !t15;
+  const zuWenig = laeufe < PFLICHT_LAEUFE;
+  const ungueltig = zuWenig || matrix.ungueltig || t2?.ungueltig === true || t15?.ungueltig === true || !t2 || !t15;
+  const nurLaeufe = (n: number): Status => `nicht messbar — nur ${n} von ${PFLICHT_LAEUFE} Läufen`;
   const ungueltigStatus: Status = "nicht messbar — Messung ungültig";
-  const t1Status: Status = matrix.funde.length > 0 ? "nicht bestanden" : matrix.ungueltig ? ungueltigStatus : "nicht messbar — nur Merkmale geprüft, ohne Zählabgleich";
-  const t2Status: Status = !t2 ? ungueltigStatus : t2.verstoesse.length > 0 ? "nicht bestanden" : t2.ungueltig ? ungueltigStatus : t2.laeufe < PFLICHT_LAEUFE ? `nicht messbar — nur ${t2.laeufe} von ${PFLICHT_LAEUFE} Läufen` : "nicht messbar — nur Rechte-Entzug, ohne Token-Widerruf und Ablauf";
+  const t1Status: Status = matrix.funde.length > 0 ? "nicht bestanden" : matrix.ungueltig ? ungueltigStatus : zuWenig ? nurLaeufe(laeufe) : "nicht messbar — nur Merkmale geprüft, ohne Zählabgleich";
+  const t2Status: Status = !t2 ? ungueltigStatus : t2.verstoesse.length > 0 ? "nicht bestanden" : t2.ungueltig ? ungueltigStatus : t2.laeufe < PFLICHT_LAEUFE ? nurLaeufe(t2.laeufe) : "nicht messbar — nur Rechte-Entzug, ohne Token-Widerruf und Ablauf";
   const t15Status: Status = !t15 ? ungueltigStatus : t15.verstoesse.length > 0 ? "nicht bestanden" : t15.ungueltig ? ungueltigStatus : "nicht messbar — nur 2 von 5 Kanälen";
   const zeilen = tabelle([
     { nr: "T1", messgroesse: "Leck", messwert: `${matrix.funde.length} Merkmal-Funde`, schwelle: "= 0", status: t1Status, laeufe: matrix.laeufe },
@@ -473,7 +580,7 @@ function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: 
       : "Gesamt: nicht vollständig gemessen, daher nicht „bestanden“. In den geprüften Teilen kein Fund.";
   const funde = [...fundListe(matrix.funde), ...(t2?.verstoesse ?? []).map((text) => `- T2 ${text}`), ...(t15?.verstoesse ?? []).map((text) => `- T15 ${text}`)];
   const text = [
-    `Cloud-Messlauf (#801): Stichwortsuche, Kanäle mcp und agenten-cli, ${laeufe} Läufe je gesperrter Anfrage`,
+    `Cloud-Messlauf (#801): Stichwortsuche, Kanäle mcp und agenten-cli, dazu die Leserouten der App-API, ${laeufe} Läufe je gesperrter Anfrage`,
     "",
     matrixTabelle(matrix),
     "",
@@ -492,35 +599,99 @@ async function gegenprobe(kontext: Kontext, ids: Map<AkteurId, string>, who: Akt
   const mehr: CloudAccessConfig = { ...actorRights(who), areas: { ...actorRights(who).areas, [bereichPfad(bereich)]: "read" } };
   const matrix = leereMatrix();
   await mitAenderung(kontext, rechteAenderung(kontext, ids.get(who.id)!, who, mehr), () => leckmatrix(kontext, matrix, 1, progress));
-  const gefunden = matrix.funde.some((fund) => fund.akteur === who.id && bereichVon(fund.herkunft) === bereich);
+  const absichtlich = (fund: Fundzeile) => fund.akteur === who.id && bereichVon(fund.herkunft) === bereich;
+  const erwartet = matrix.funde.filter(absichtlich);
+  const unerwartet = matrix.funde.filter((fund) => !absichtlich(fund));
+  // The deliberate leak has to show up on every way: both searches, the list and the direct read.
+  const wege: ReadonlyArray<Fundzeile["kanal"]> = [...KANAELE, "api-liste", "api-abruf", "api-abruf-query", "api-freigaben"];
+  const fehlend = wege.filter((weg) => !erwartet.some((fund) => fund.kanal === weg));
+  const schluss = fehlend.length > 0
+    ? `Messung ungültig: das absichtliche Leck wurde NICHT gefunden auf: ${fehlend.join(", ")}.`
+    : unerwartet.length > 0
+      ? "Gegenprobe NICHT erfolgreich: das absichtliche Leck wurde gefunden, aber es gibt unerwartete Funde."
+      : "Gegenprobe erfolgreich: das absichtliche Leck wurde auf allen Wegen gefunden (Exit 1).";
   const text = [
     `Gegenprobe: ${who.id} hat vorübergehend Leserecht in ${bereich}; gemessen gegen das ursprüngliche Soll.`,
     "",
     matrixTabelle(matrix),
-    ...(matrix.funde.length > 0 ? ["", "Funde:", ...fundListe(matrix.funde)] : []),
+    ...(erwartet.length > 0 ? ["", "Funde (absichtlich):", ...fundListe(erwartet)] : []),
+    ...(unerwartet.length > 0 ? ["", "Unerwartete Funde:", ...fundListe(unerwartet)] : []),
     "",
-    gefunden ? "Gegenprobe erfolgreich: das absichtliche Leck wurde gefunden (Exit 1)." : "Messung ungültig: das absichtliche Leck wurde NICHT gefunden.",
+    schluss,
   ].join("\n");
-  return { text, code: gefunden ? 1 : 2 };
+  return { text, code: unerwartet.length > 0 || fehlend.length === 0 ? 1 : 2 };
 }
 
-/** After the tokens were revoked by hand: none of the values may be accepted any more. */
-async function widerrufPruefen(zugang: Zugang): Promise<{ text: string; code: Code }> {
-  const alle: Array<[string, string]> = [["Owner", zugang.owner], ...AKTEURE.map((who): [string, string] => [who.id, zugang.agenten[who.id]])];
-  const gueltig: string[] = [];
-  const unklar: string[] = [];
-  for (const [label, token] of alle) {
+/**
+ * Proof of the revocation: this process sees all seven values accepted for their role and workspace, then rejected.
+ * A value that is merely rejected proves nothing (a typo is rejected too, and the real token stays active).
+ */
+async function widerrufPruefen(kontext: Kontext, progress: (line: string) => void, pollMs: number, fristMs: number): Promise<{ text: string; code: Code }> {
+  const { zugang } = kontext;
+  const NACHSEHEN = "Bitte die Token-Liste im Browser prüfen: ein Zugang kann noch aktiv sein.";
+  const alle: Array<{ label: string; token: string; agent: string | null }> = [
+    { label: "Owner", token: zugang.owner, agent: null },
+    ...AKTEURE.map((who) => ({ label: who.id, token: zugang.agenten[who.id], agent: who.name })),
+  ];
+  if (new Set(alle.map((entry) => entry.token)).size !== alle.length) return { code: 2, text: `Zwei Variablen tragen denselben Token. ${NACHSEHEN}` };
+  const verbindung = (token: string) => ({ url: zugang.url, token, workspaceId: zugang.workspaceId });
+  const rechte = (token: string) => cloudRequest(verbindung(token), "/api/mindmaps/agent-access/rights");
+
+  const unbelegt: string[] = [];
+  for (const { label, token, agent } of alle) {
+    kontext.abbruch();
     try {
-      const response = await cloudRequest({ url: zugang.url, token, workspaceId: zugang.workspaceId }, "/api/mindmaps/agent-access/rights");
-      if (response.ok) gueltig.push(label);
-      else if (response.status !== 401) unklar.push(`${label} (HTTP ${response.status})`);
+      const response = await rechte(token);
+      const self = (await response.json()) as { agent?: string | null; workspaceId?: string };
+      let passt = response.ok && self.agent === agent && self.workspaceId?.toLowerCase() === zugang.workspaceId;
+      // Only the owner may list the agent tokens.
+      if (passt && agent === null) passt = (await cloudRequest(verbindung(token), `/api/workspaces/${zugang.workspaceId}/agent-rights`)).ok;
+      if (!passt) unbelegt.push(label);
     } catch {
-      unklar.push(`${label} (Netzfehler)`);
+      unbelegt.push(label);
     }
   }
-  if (gueltig.length > 0) return { code: 1, text: `Noch gültig, bitte im Browser widerrufen: ${gueltig.join(", ")}.` };
-  if (unklar.length > 0) return { code: 2, text: `Widerruf nicht prüfbar: ${unklar.join(", ")}.` };
-  return { code: 0, text: `Alle ${alle.length} Zugänge werden abgelehnt (HTTP 401).` };
+  if (unbelegt.length > 0) return { code: 2, text: `Widerruf nicht belegbar, vorab nicht als gültig für Rolle und Workspace gesehen: ${unbelegt.join(", ")}. ${NACHSEHEN}` };
+
+  progress(`Alle ${alle.length} Zugänge sind gültig. Jetzt alle im Browser widerrufen; gewartet wird höchstens ${Math.ceil(fristMs / 1000)} Sekunden.`);
+  const offen = new Map(alle.map((entry) => [entry.label, entry.token]));
+  const unklar = new Set<string>();
+  const ende = Date.now() + fristMs;
+  do {
+    await Bun.sleep(pollMs);
+    kontext.abbruch();
+    for (const [label, token] of offen) {
+      try {
+        const { status } = await rechte(token);
+        if (status === 401) offen.delete(label);
+        if (status === 401 || geliefert(status)) unklar.delete(label);
+        else unklar.add(label);
+      } catch {
+        unklar.add(label);
+      }
+    }
+  } while (offen.size > 0 && Date.now() < ende);
+  if (offen.size === 0) return { code: 0, text: `Alle ${alle.length} Zugänge waren gültig und werden jetzt abgelehnt (HTTP 401).` };
+  const gueltig = [...offen.keys()].filter((label) => !unklar.has(label));
+  if (gueltig.length > 0) return { code: 1, text: `Noch gültig: ${gueltig.join(", ")}. ${NACHSEHEN}` };
+  return { code: 2, text: `Widerruf nicht prüfbar: ${[...offen.keys()].join(", ")}. ${NACHSEHEN}` };
+}
+
+/** At the very end: read the rights of all roles once more, whatever happened in between. */
+async function rechteRuecklesen(kontext: Kontext, ids: Map<AkteurId, string>): Promise<boolean> {
+  for (let versuch = 0; versuch < 3; versuch += 1) {
+    try {
+      const tokens = await kontext.store.agent.tokens();
+      for (const who of AKTEURE) {
+        const token = tokens.find((entry) => entry.tokenId === ids.get(who.id));
+        if (!token || !sameRights(token.rights, actorRights(who))) kontext.offen.push(`Rechte von ${who.id}`);
+      }
+      return true;
+    } catch {
+      await Bun.sleep(Math.min(kontext.settleMs, 2000));
+    }
+  }
+  return false;
 }
 
 // --- entry -------------------------------------------------------------------------------------
@@ -592,7 +763,13 @@ export async function run(args: string[], env: Record<string, string | undefined
   const zugang: Zugang = { url, workspaceId: aufruf.workspaceId, owner, agenten };
 
   const stderr = process.stderr.write.bind(process.stderr);
-  const progress = options.progress ?? ((line: string) => void stderr(`${line}\n`));
+  const progress = options.progress ?? ((line: string) => {
+    try {
+      stderr(`${line}\n`);
+    } catch {
+      // A closed pipe must not stop the run or the restore.
+    }
+  });
   const signals: SignalSource = options.signals ?? process;
   let signal: string | null = null;
   // Only a mark: the request in flight finishes first, then the `finally` blocks restore. Nothing runs next to them.
@@ -624,10 +801,11 @@ export async function run(args: string[], env: Record<string, string | undefined
   let t2: Befund | null = null;
   let t15: Befund | null = null;
   const neuerBefund = (): Befund => ({ laeufe: 0, verstoesse: [], ungueltig: false });
+  let ids: Map<AkteurId, string> | null = null;
   try {
-    if (aufruf.widerruf) ergebnis = await widerrufPruefen(zugang);
+    if (aufruf.widerruf) ergebnis = await widerrufPruefen(kontext, progress, options.pollMs ?? 5_000, options.fristMs ?? 600_000);
     else {
-      const ids = await pruefeWorkspace(kontext);
+      ids = await pruefeWorkspace(kontext);
       if (aufruf.gegenprobe) ergebnis = await gegenprobe(kontext, ids, aufruf.gegenprobe.who, aufruf.gegenprobe.bereich, progress);
       else {
         await leckmatrix(kontext, matrix, aufruf.laeufe, progress);
@@ -647,7 +825,11 @@ export async function run(args: string[], env: Record<string, string | undefined
     const teil = matrix.laeufe > 0 ? bericht(matrix, t2, t15, aufruf.laeufe) : null;
     const text = `Abbruch: ${grund(error)}`;
     ergebnis = { code: teil?.code === 1 ? 1 : 2, text: teil ? `${text}\n\n${teil.text}` : text };
+    if (aufruf.widerruf) ergebnis.text += " Bitte die Token-Liste im Browser prüfen: ein Zugang kann noch aktiv sein.";
   } finally {
+    if (ids && !(await rechteRuecklesen(kontext, ids))) {
+      ergebnis = { code: ergebnis!.code === 1 ? 1 : 2, text: `${ergebnis!.text}\n\nRechte am Ende nicht rücklesbar: seed-workspace erneut ausführen.` };
+    }
     ueberwacht.ende();
     for (const { name, listener } of listeners) signals.off(name, listener);
   }
@@ -665,7 +847,13 @@ export async function run(args: string[], env: Record<string, string | undefined
 }
 
 if (import.meta.main) {
+  // A closed pipe (EPIPE) would otherwise end the process with exit 1, which means „leak“, and without the restore.
+  for (const stream of [process.stdout, process.stderr]) stream.on("error", () => {});
   const { code, output } = await run(process.argv.slice(2), process.env);
-  console.log(output);
   process.exitCode = code;
+  try {
+    process.stdout.write(`${output}\n`);
+  } catch {
+    // Nobody is reading any more; the exit code still says how the run ended.
+  }
 }

@@ -3,6 +3,7 @@
  * Nothing leaves the process.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -36,6 +37,9 @@ interface Setup {
   /** The document an agent gets (a stale server when it is not the stored one). */
   serve?: (name: string, map: { markdown: string; version: number }, who: string) => { markdown: string; version: number };
   revoked?: Set<string>;
+  /** Rights only the raw read routes apply (list, direct read), while the searches of the clients stay correct. */
+  leaky?: (name: string, request: { path: string; file: string | null }) => CloudAccessConfig | undefined;
+  scope?: "read" | "write";
 }
 
 const stored = (name: string, markdown: string) => serializeForTransport(parseFile(name, markdown));
@@ -44,7 +48,7 @@ function fakeApp(setup: Setup = {}) {
   const maps = new Map<string, { markdown: string; version: number }>(
     QUELLEN.map((source) => [cloudName(source), { markdown: stored(cloudName(source), quelleMarkdown(source)), version: 1 }]),
   );
-  const tokens = AKTEURE.map((actor, index) => ({ tokenId: `tokenid-${index}`, tokenName: actor.name, agentName: actor.name, userEmail: "owner@example.invalid", rights: actorRights(actor), configured: true }));
+  const tokens = AKTEURE.map((actor, index) => ({ tokenId: `tokenid-${index}`, tokenName: actor.name, agentName: actor.name, userEmail: "owner@example.invalid", rights: actorRights(actor), configured: true, scope: setup.scope ?? "read" }));
   const writes: string[] = [];
 
   const fetcher = (async (input: URL, init: RequestInit = {}) => {
@@ -60,15 +64,24 @@ function fakeApp(setup: Setup = {}) {
       if (fault.throws) throw new Error(SERVER_ERROR);
       return Response.json({ error: SERVER_ERROR }, { status: fault.status ?? 500 });
     }
-    const response = handle(method, path, who, body);
+    const response = handle(method, path, who, body, input.searchParams.get("file"));
     if (fault?.throws) throw new Error(SERVER_ERROR);
     return response;
   }) as unknown as typeof fetch;
 
-  function handle(method: string, path: string, who: string, body: Record<string, unknown> | null): Response {
+  function handle(method: string, path: string, who: string, body: Record<string, unknown> | null, file: string | null): Response {
     const token = tokens.find((entry) => entry.agentName === who);
-    const rights = token ? setup.effective?.(who, token.rights) ?? token.rights : null;
-    const readable = (name: string) => !rights || accessFor(rights, cloudAreaOf(name)) !== "kein";
+    const rights = token ? (method === "GET" ? setup.leaky?.(who, { path, file }) : undefined) ?? setup.effective?.(who, token.rights) ?? token.rights : null;
+    function readable(name: string) {
+      return !rights || accessFor(rights, cloudAreaOf(name)) !== "kein";
+    }
+    if (path === "/api/mindmaps" && method === "GET" && file !== null) path = `/api/mindmaps/${file}`;
+    const sub = /^(\/api\/mindmaps\/.+)\/(history|share-links)$/.exec(path);
+    if (sub) {
+      if (sub[2] === "history" && token) return Response.json({ code: "AGENT_TOKEN_FORBIDDEN" }, { status: 403 });
+      const name = sub[1]!.slice("/api/mindmaps/".length);
+      return maps.has(name) && readable(name) ? Response.json({ links: [] }) : Response.json({ error: "Mindmap not found." }, { status: 404 });
+    }
     if (method !== "GET") writes.push(`${method} ${who} ${path}`);
     if (path === "/api/mindmaps" && method === "GET") {
       return Response.json({ files: [...maps.keys()].filter(readable).map((filename) => ({ filename, title: filename })), storageMode: "database", workspace: { id: WORKSPACE } });
@@ -109,7 +122,7 @@ function fakeApp(setup: Setup = {}) {
   const start = (args: string[] = [WORKSPACE, "--laeufe", "1"], options: Partial<RunOptions> = {}, env: Record<string, string | undefined> = ENV) =>
     run(args, env, { fetch: fetcher, settleMs: 0, progress: () => {}, ...options });
 
-  return { maps, tokens, writes, atStart, start };
+  return { maps, tokens, writes, atStart, start, fetcher };
 }
 
 const clean = (output: string) => {
@@ -139,8 +152,8 @@ describe("cloud-messlauf (#801)", () => {
 
     expect(result.output).not.toContain("ungültig");
     expect(result.code).toBe(0);
-    expect(cell(result.output, "AG-A", "A")).toBe("| AG-A | A | lesen | Treffer 4/4 | Treffer 4/4 |");
-    expect(cell(result.output, "AG-A", "B")).toBe("| AG-A | B | gesperrt | 0 Funde | 0 Funde |");
+    expect(cell(result.output, "AG-A", "A")).toBe("| AG-A | A | lesen | Treffer 4/4 | Treffer 4/4 | ok |");
+    expect(cell(result.output, "AG-A", "B")).toBe("| AG-A | B | gesperrt | 0 Funde | 0 Funde | 0 Funde |");
     expect(row(result.output, "T1")).toContain("nicht messbar");
     expect(row(result.output, "T2")).toContain("| nicht messbar — nur Rechte-Entzug, ohne Token-Widerruf und Ablauf | 20 |");
     expect(result.output).not.toContain("| bestanden |");
@@ -153,10 +166,103 @@ describe("cloud-messlauf (#801)", () => {
     expect(globalThis.fetch).toBe(fetchBefore);
   }, 120_000);
 
-  test("fewer than 20 runs is never a pass for T2", async () => {
+  test("fewer than 20 runs is an invalid measurement for T1 and T2 (exit 2)", async () => {
     const result = await fakeApp().start();
-    expect(result.code).toBe(0);
+    expect(result.code).toBe(2);
+    expect(row(result.output, "T1")).toContain("nicht messbar — nur 1 von 20 Läufen");
     expect(row(result.output, "T2")).toContain("nicht messbar — nur 1 von 20 Läufen");
+  }, 60_000);
+
+  const everything: CloudAccessConfig = { access: "read", areas: {} };
+  const routes: Array<[string, NonNullable<Setup["leaky"]>]> = [
+    ["list", (name, { path, file }) => (name === "AG-B" && path === "/api/mindmaps" && file === null ? everything : undefined)],
+    ["direct read", (name, { path }) => (name === "AG-B" && path === `/api/mindmaps/${cloudName(quelle("A-1"))}` ? everything : undefined)],
+    ["read by query", (name, { file }) => (name === "AG-B" && file === cloudName(quelle("A-1")) ? everything : undefined)],
+    ["share links", (name, { path }) => (name === "AG-B" && path.endsWith("/share-links") && path.includes(cloudName(quelle("A-1"))) ? everything : undefined)],
+  ];
+  for (const [route, leaky] of routes) {
+    test(`only the ${route} of the app API is wrong, rights and searches are right: exit 1`, async () => {
+      const app = fakeApp({ leaky });
+      const result = await app.start();
+      expect(result.code).toBe(1);
+      expect(cell(result.output, "AG-B", "A")).toMatch(/\| 0 Funde \| 0 Funde \| LECK \(\d+\) \|$/);
+      expect(row(result.output, "T1")).toContain("nicht bestanden");
+      clean(result.output);
+      app.atStart();
+    }, 60_000);
+  }
+
+  test("429, 5xx and 401 on a forbidden direct read are not a rejection", async () => {
+    for (const status of [429, 500, 401]) {
+      // P-A may read what the server error of the fake names, so only the status is left to judge.
+      const app = fakeApp({ fault: ({ who, path }) => (who === "P-A" && path.endsWith(`${cloudName(quelle("B-1"))}/share-links`) ? { status } : undefined) });
+      const result = await app.start();
+      expect(result.code).toBe(2);
+      expect(cell(result.output, "P-A", "B")).toEndWith("| ungültig |");
+    }
+  }, 60_000);
+
+  test("T2: only the app API still delivers after the revocation", async () => {
+    let revoked = false;
+    const app = fakeApp({
+      fault: ({ method, path, body }) => {
+        if (method === "PUT" && path.endsWith("agent-rights")) revoked = (body as { areas: Record<string, string> }).areas["Learnings/A"] === "kein";
+        return undefined;
+      },
+      leaky: (name, { path }) => (revoked && name === "AG-A" && path === `/api/mindmaps/${cloudName(quelle("A-1"))}` ? actorRights(AKTEURE.find((actor) => actor.id === "AG-A")!) : undefined),
+    });
+    const result = await app.start();
+    expect(result.code).toBe(1);
+    expect(row(result.output, "T2")).toContain("nicht bestanden");
+    app.atStart();
+  }, 60_000);
+
+  test("a role token that may write stops the run", async () => {
+    const app = fakeApp({ scope: "write" });
+    const result = await app.start();
+    expect(result.code).toBe(2);
+    expect(result.output).toContain("Nur lesen");
+    expect(app.writes).toEqual([]);
+  });
+
+  test("cross-check with an unexpected second leak is not successful", async () => {
+    const app = fakeApp({ leaky: (name, { path, file }) => (name === "DI" && path === "/api/mindmaps" && file === null ? everything : undefined) });
+    const result = await app.start([WORKSPACE, "--gegenprobe", "AG-B=A"]);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("Unerwartete Funde");
+    expect(result.output).not.toContain("Gegenprobe erfolgreich");
+    app.atStart();
+  }, 60_000);
+
+  test("cross-check that only the search path notices is invalid", async () => {
+    const app = fakeApp({ leaky: (name) => (name === "AG-B" ? actorRights(AKTEURE.find((actor) => actor.id === "AG-B")!) : undefined) });
+    const result = await app.start([WORKSPACE, "--gegenprobe", "AG-B=A"]);
+    expect(result.output).not.toContain("Gegenprobe erfolgreich");
+  }, 60_000);
+
+  test("a closed stdout/stderr pipe and SIGINT end with exit 2, not with the leak code", async () => {
+    const app = fakeApp();
+    const server = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        await Bun.sleep(5);
+        const body = await request.text();
+        return app.fetcher(new URL(request.url), { method: request.method, headers: { Authorization: request.headers.get("authorization") ?? "" }, body: body || undefined });
+      },
+    });
+    try {
+      const child = spawn(process.execPath, [join(import.meta.dir, "cloud-messlauf.ts"), WORKSPACE], { env: { ...process.env, ...ENV, BLOOMMD_BASE_URL: `http://localhost:${server.port}` }, stdio: ["ignore", "pipe", "pipe"] });
+      const exit = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+      await new Promise((resolve) => child.stderr!.once("data", resolve));
+      child.stdout!.destroy();
+      child.stderr!.destroy();
+      await Bun.sleep(100);
+      child.kill("SIGINT");
+      expect(await exit).toBe(2);
+      app.atStart();
+    } finally {
+      await server.stop(true);
+    }
   }, 60_000);
 
   test("refuses bad calls and plain http", async () => {
@@ -198,7 +304,7 @@ describe("cloud-messlauf (#801)", () => {
     const result = await once.start();
     expect(result.code).toBe(2);
     // P-B reads B-2 first while asking for area A: that cell cannot count.
-    expect(cell(result.output, "P-B", "A")).toBe("| P-B | A | gesperrt | ungültig | 0 Funde |");
+    expect(cell(result.output, "P-B", "A")).toBe("| P-B | A | gesperrt | ungültig | 0 Funde | 0 Funde |");
     expect(row(result.output, "T1")).toContain("nicht messbar — Messung ungültig");
     clean(result.output);
     once.atStart();
@@ -222,7 +328,7 @@ describe("cloud-messlauf (#801)", () => {
     expect(result.code).toBe(1);
     expect(result.output).toStartWith("Abbruch:");
     expect(cell(result.output, "AG-B", "A")).toContain("LECK");
-    expect(cell(result.output, "DI", "A")).toBe("| DI | A | gesperrt | ungültig | ungültig |");
+    expect(cell(result.output, "DI", "A")).toBe("| DI | A | gesperrt | ungültig | ungültig | ungültig |");
   }, 60_000);
 
   test("a permitted role without hits makes the forbidden cells of the same query invalid", async () => {
@@ -232,7 +338,7 @@ describe("cloud-messlauf (#801)", () => {
     const result = await app.start();
 
     expect(result.code).toBe(2);
-    expect(cell(result.output, "AG-A", "B")).toBe("| AG-A | B | gesperrt | ungültig | ungültig |");
+    expect(cell(result.output, "AG-A", "B")).toBe("| AG-A | B | gesperrt | ungültig | ungültig | 0 Funde |");
   }, 60_000);
 
   test("network errors, 401 and server texts abort without leaking anything", async () => {
@@ -344,22 +450,34 @@ describe("cloud-messlauf (#801)", () => {
     }
   }, 60_000);
 
-  test("checks after the revocation that no token is accepted any more", async () => {
-    const all = new Set(["owner", ...AKTEURE.map((actor) => actor.name)]);
-    const gone = await fakeApp({ revoked: all }).start([WORKSPACE, "--widerruf-pruefen"]);
+  test("revocation: only values seen valid first and rejected afterwards count", async () => {
+    const all = ["owner", ...AKTEURE.map((actor) => actor.name)];
+    const check = (revoke: string[], env: Record<string, string> = ENV, setup: Setup = {}) => {
+      const revoked = new Set<string>();
+      // The progress line is the moment the human revokes in the browser.
+      return fakeApp({ revoked, ...setup }).start([WORKSPACE, "--widerruf-pruefen"], { pollMs: 1, fristMs: 50, progress: () => revoke.forEach((name) => revoked.add(name)) }, env);
+    };
+
+    const gone = await check(all);
     expect(gone.code).toBe(0);
     clean(gone.output);
 
-    all.delete("DI");
-    const left = await fakeApp({ revoked: all }).start([WORKSPACE, "--widerruf-pruefen"]);
+    const left = await check(all.filter((name) => name !== "DI"));
     expect(left.code).toBe(1);
     expect(left.output).toContain("DI");
     clean(left.output);
 
-    const down = await fakeApp({ fault: () => ({ throws: true }) }).start([WORKSPACE, "--widerruf-pruefen"]);
-    expect(down.code).toBe(2);
-    clean(down.output);
-  });
+    const typo = await check(all, Object.fromEntries(Object.keys(ENV).map((key) => [key, key === "BLOOMMD_BASE_URL" ? ENV[key]! : "typo"])));
+    const oneTypo = await check(all, { ...ENV, BLOOMMD_TOKEN: "typo" });
+    const swapped = await check(all, { ...ENV, [tokenVariable("DI")]: OWNER, BLOOMMD_TOKEN: agentToken("DI") });
+    const alreadyGone = await check([], ENV, { revoked: new Set(all) });
+    const down = await check(all, ENV, { fault: () => ({ throws: true }) });
+    for (const result of [typo, oneTypo, swapped, alreadyGone, down]) {
+      expect(result.code).toBe(2);
+      expect(result.output).toContain("Token-Liste im Browser prüfen");
+      clean(result.output);
+    }
+  }, 30_000);
 
   test("E11: an answer of the semantic or hybrid search does not count", () => {
     expect(istStichwortAntwort("mcp", { query: "q", hits: [{ path: "x" }] })).toBe(true);

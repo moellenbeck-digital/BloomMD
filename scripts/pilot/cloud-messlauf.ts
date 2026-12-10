@@ -16,6 +16,10 @@
  * session, not an access token. `--widerruf-pruefen` first sees all seven values accepted for their role, then waits
  * until the server rejects them while they are revoked in the browser.
  *
+ * `--vergleich <id>` (optional) adds the comparison workspace D′ (T1 count comparison, keyword side of T14): all seven
+ * tokens must be valid there too. Maps are created and deleted in D′ only, and only if the server names it „Pilot-Vergleich…“.
+ * The script creates no workspace or token and deletes no workspace.
+ *
  * The report holds role names, area and source ids, counts and HTTP status numbers only: no URL, account, token id, canary,
  * title or server message.
  */
@@ -29,7 +33,7 @@ import { handleMcpMessage, type McpServerOptions } from "../../packages/wiki-cli
 import type { CloudAccessConfig } from "../../packages/core/src/agent-ledger";
 import { T15_FALL, leseBelege, stehtIn } from "./aktualitaet";
 import { tabelle, type Status } from "./auswertung";
-import { findeLecks, leckMerkmaleFuer, parseJson, vergleiche, type Fund, type Token } from "./leck";
+import { findeLecks, leckMerkmaleFuer, parseJson, vergleiche, type Token } from "./leck";
 import { AKTEURE, BEREICHE, QUELLEN, bereichPfad, darfLesen, quelle, quelleMarkdown, type Akteur, type AkteurId, type BereichId, type QuellenId } from "./referenzsatz";
 import { actorRights, cloudName, comparable, isSafeUrl, sameRights } from "./seed-workspace";
 

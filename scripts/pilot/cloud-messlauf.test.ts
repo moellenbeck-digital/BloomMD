@@ -307,7 +307,7 @@ describe("cloud-messlauf (#801)", () => {
 
   test("stops before the first write on a foreign map, changed source, wrong rights or a swapped token", async () => {
     const foreign = fakeApp();
-    foreign.maps.set("Own note.md", { markdown: "# Own note\n", version: 1 });
+    foreign.maps.set("Own note.md", { markdown: "# Own note\n", version: 1, stamp: 1 });
     const changed = fakeApp();
     changed.maps.get(cloudName(quelle("G-2")))!.markdown += "\n## Neu\n\nText.\n";
     const rights = fakeApp();
@@ -647,7 +647,6 @@ describe("cloud-messlauf --vergleich (D gegen D′, #801)", () => {
 
 describe("cloud-messlauf: a finding survives an abort (#801)", () => {
   const everything: CloudAccessConfig = { access: "read", areas: {} };
-  const a1 = cloudName(quelle("A-1"));
 
   test("leak matrix: the app API leaks, then the server stops answering (exit 1)", async () => {
     let kaputt = false;

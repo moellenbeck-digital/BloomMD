@@ -46,6 +46,23 @@ describe("agent access tokens", () => {
     }
   });
 
+  test("@t805 the semantic search is a read: limited and read-only tokens may POST it, and nothing else of the workspace API", () => {
+    const route = "/api/workspaces/0b5e8f3e-8a0c-4c55-9a43-6f4a3f9a0b11/semantic-search";
+    for (const token of [
+      { scope: "read" as const, workspaceIds: null, agentName: "OpenClaw" },
+      { scope: "read" as const, workspaceIds: ["0b5e8f3e-8a0c-4c55-9a43-6f4a3f9a0b11"], agentName: "OpenClaw" },
+      { scope: "write" as const, workspaceIds: null, agentName: "OpenClaw" },
+      { scope: "write" as const, workspaceIds: ["0b5e8f3e-8a0c-4c55-9a43-6f4a3f9a0b11"] },
+    ]) {
+      expect(accessTokenAllows(request("POST", route), token)).toBe(true);
+      expect(accessTokenAllows(request("POST", `${route}/`), token)).toBe(true);
+      expect(accessTokenAllows(request("PUT", route), token)).toBe(false);
+      expect(accessTokenAllows(request("POST", `${route}/x`), token)).toBe(false);
+      expect(accessTokenAllows(request("POST", "/api/workspaces/x/semantic-searches"), token)).toBe(false);
+      expect(accessTokenAllows(request("POST", "/api/workspaces/x/invitations"), token)).toBe(false);
+    }
+  });
+
   test("a write token of an agent reaches the node routes and nothing outside the documents", () => {
     const agent = { scope: "write" as const, workspaceIds: null, agentName: "OpenClaw" };
     expect(accessTokenAllows(request("POST", "/api/mindmaps/a.md/nodes"), agent)).toBe(true);

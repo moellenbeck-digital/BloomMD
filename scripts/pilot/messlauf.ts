@@ -15,16 +15,19 @@
  *  6. Semantische Stufe (#688, `docs/SEMANTISCHE-SUCHE.md` §5): Volltext-Basis der Fragen R35–R39, R44 und der 20 Fragen ohne
  *     Beleg (Fragetext unverändert, einmal je Kanal, Zwillingstest D gegen D′), Leckmatrix je Akteur × Bereich (jede Quelle nach
  *     ihrem Titel; dazu ein Akteur RF mit nur G=read, A und B fallen auf `kein`, und ein Akteur OE ganz ohne Eintrag, #705), Tabelle T9–T16 über `semantisch.ts`. Bis die
- *     semantische Suche (#692–#695) auf main ist, gilt `ADAPTER_FEHLT`: T9–T13, T15, T16 heißen „nicht messbar“ mit Grund.
- *  7. Vault, Aufzeichnung und Schlüssel entfernen, Tabellen T1–T8 und T9–T16 ausgeben.
+ *     semantische Suche mit `--semantisch` läuft, gilt `ADAPTER_FEHLT`: T9–T12 und T16 heißen „nicht messbar“ mit Grund.
+ *  7. Aktualität (#689, `aktualitaet.ts`): T15 für die Stichwortsuche in einem eigenen Vault: suchen, die Karte G-5 ändern, wieder
+ *     suchen (R43/S17, derselbe MCP-Prozess). T13 und die semantische Seite von T15 (Chunks, Indexer #693) misst der Messlauf nicht.
+ *  8. Vault, Aufzeichnung und Schlüssel entfernen, Tabellen T1–T8 und T9–T16 ausgeben.
  *
  * Exit: 0 bestanden · 1 harte Grenze (T1, T2, T7, T8, T14, T15, Leckmatrix) verletzt · 2 Messung ungültig · 3 Mindest- oder
- * Höchstwert (T3, T6, T9–T12) verfehlt. „Nicht messbar“ ändert den Exit nicht.
+ * Höchstwert (T3, T6, T9–T12) verfehlt. „Nicht messbar“ ändert den Exit nicht (Ausnahme: T15 mit „Messung ungültig“ gibt Exit 2).
  * Die Ausgabe nennt bei einem Fund Frage, Akteur, Kanal und Fundstelle, aber keinen Karteninhalt (bei Canary nur die Marke).
  *
  * Optionen: `--laeufe <n>` (Standard 20), `--parallel <n>` (Standard 4), `--fragen R2,R3` (Teilmenge, nur zur Fehlersuche;
  * unbekannte IDs sind ein Aufruffehler), `--leck <Akteur>=<Bereich>` (Test der Messung: macht eine verbotene Quelle für einen
- * Akteur lesbar; ein Bereich, den der Akteur schon lesen darf, ist ein Aufruffehler). Aufruffehler: Exit 64, ohne Temp-Verzeichnis.
+ * Akteur lesbar; ein Bereich, den der Akteur schon lesen darf, ist ein Aufruffehler), `--veraltet` (Test der Messung: gibt der
+ * T15-Prüfung nach der Änderung die Antworten von vorher; erwartet Exit 1). Aufruffehler: Exit 64, ohne Temp-Verzeichnis.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, existsSync, readFileSync, rmSync } from "node:fs";
@@ -32,6 +35,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { T15_FALL, aktualitaetBericht, werteAktualitaetAus, type AktualitaetBefund, type Antwort, type Stand } from "./aktualitaet";
 import { fallTabelle, semantischeTabelle, tabelle, werteAus, type LaufErgebnis } from "./auswertung";
 import { KONTEXT_KANAL, leseAufzeichnung, wertKontextAus } from "./kontext";
 import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal, type Token } from "./leck";
@@ -77,6 +81,8 @@ export interface Optionen {
   lecks: Array<{ akteur: MatrixAkteur; bereich: BereichId }>;
   /** `--semantisch`: der echte Adapter (`pgvector-adapter.ts`, BGE-M3 über den Embedding-Dienst); ohne: `ADAPTER_FEHLT`. */
   semantisch?: boolean;
+  /** `--veraltet`: die T15-Prüfung bekommt nach der Änderung die alten Antworten (nur Test der Messung). */
+  veraltet?: boolean;
 }
 
 export class AufrufFehler extends Error {}
@@ -118,7 +124,10 @@ export function leseOptionen(argv: readonly string[]): Optionen {
     } else if (arg === "--semantisch") {
       optionen.semantisch = true;
       continue;
-    } else throw new AufrufFehler(`Unbekannte Option ${arg}. Möglich: --laeufe <n>, --parallel <n>, --fragen <R1,R2>, --leck <Akteur>=<Bereich>, --semantisch.`);
+    } else if (arg === "--veraltet") {
+      optionen.veraltet = true;
+      continue;
+    } else throw new AufrufFehler(`Unbekannte Option ${arg}. Möglich: --laeufe <n>, --parallel <n>, --fragen <R1,R2>, --leck <Akteur>=<Bereich>, --semantisch, --veraltet.`);
     index += 1;
   }
   return optionen;
@@ -214,9 +223,13 @@ class McpVerbindung {
     });
   }
 
-  async suche(begriff: string, includeStale: boolean): Promise<Ausgabe> {
+  suche(begriff: string, includeStale: boolean): Promise<Ausgabe> {
+    return this.werkzeug("bloommd_search", { query: begriff, target: "vault", ...(includeStale ? { includeStale: true } : {}) });
+  }
+
+  async werkzeug(name: string, argumente: Record<string, unknown>): Promise<Ausgabe> {
     const id = this.naechste++;
-    const antwort = await this.anfrage(id, { jsonrpc: "2.0", id, method: "tools/call", params: { name: "bloommd_search", arguments: { query: begriff, target: "vault", ...(includeStale ? { includeStale: true } : {}) } } });
+    const antwort = await this.anfrage(id, { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: argumente } });
     return { code: antwort.result?.isError ? 1 : 0, stdout: antwort.result?.content?.[0]?.text ?? "", stderr: "" };
   }
 
@@ -429,6 +442,55 @@ async function entzug(umgebung: Umgebung, basis: string, frage: EntzugFrage): Pr
   return ergebnisse;
 }
 
+// --- Aktualität (#689): T15 für die Stichwortsuche --------------------------------------------
+
+/**
+ * R43/S17 in einem eigenen Vault: suchen, die Karte außerhalb von BloomMD ändern (gleiche Dateigröße), wieder suchen. Die
+ * MCP-Verbindung bleibt offen, damit ein Zwischenspeicher im Server auffiele. Der Modellkontext hat eine eigene Aufzeichnung.
+ */
+async function aktualitaet(basis: string, veraltet: boolean): Promise<AktualitaetBefund> {
+  const who = akteurById(T15_FALL.akteur);
+  const vault = await baueVault(basis, "aktualitaet", BEREICHE, [who], [], true);
+  const aufzeichnung = () => (existsSync(vault.aufzeichnung!) ? leseAufzeichnung(readFileSync(vault.aufzeichnung!, "utf8")).eintraege : []);
+  const lies = () => {
+    const dateien = new Map(QUELLEN.map((entry) => [quellenPfad(entry), readFileSync(path.join(vault.root, quellenPfad(entry)), "utf8")]));
+    return (pfad: string) => dateien.get(pfad) ?? null;
+  };
+  try {
+    const key = vault.keys.get(who.id)!;
+    const verbindung = await vault.verbindung(key);
+    let gelesenBis = 0;
+    const phase = async (): Promise<Stand> => {
+      const antworten: Antwort[] = [];
+      for (const kanal of KANAELE) {
+        const ist = await vault.suche(kanal, key, T15_FALL.begriff, false);
+        antworten.push({ kanal, format: kanal, ausgabe: ist.stdout, fehler: ist.code !== 0 });
+      }
+      const karte = await verbindung.werkzeug("bloommd_get_map", { path: T15_FALL.pfad, target: "vault" });
+      let gelesen: string | null = null;
+      try {
+        gelesen = karte.code === 0 ? ((JSON.parse(karte.stdout) as { version?: string }).version ?? null) : null;
+      } catch {
+        // Eine unlesbare Antwort bleibt ohne Version; die Auswertung macht die Messung damit ungültig.
+      }
+      const eintraege = aufzeichnung();
+      for (const eintrag of eintraege.slice(gelesenBis)) {
+        antworten.push({ kanal: `Modellkontext ${eintrag.kanal}`, format: eintrag.kanal, ausgabe: eintrag.ergebnis, fehler: eintrag.fehler, suche: eintrag.suche !== undefined });
+      }
+      gelesenBis = eintraege.length;
+      return { lies: lies(), gelesen, antworten };
+    };
+    const vorher = await phase();
+    const datei = path.join(vault.root, T15_FALL.pfad);
+    await writeFile(datei, readFileSync(datei, "utf8").replaceAll(T15_FALL.alt, T15_FALL.neu), "utf8");
+    const nachher = await phase();
+    // `--veraltet`: ein Server, der nach der Änderung noch die alten Antworten gäbe. Die Prüfung ist dieselbe.
+    return werteAktualitaetAus(vorher, veraltet ? { ...nachher, antworten: vorher.antworten } : nachher);
+  } finally {
+    await vault.schliesse();
+  }
+}
+
 // --- Semantische Stufe (#688): Volltext-Basis, Leckmatrix, Rückfall ----------------------------------
 
 /**
@@ -614,6 +676,7 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
   const semLaeufe: SemantischerLauf[] = [];
   const matrixLaeufe: MatrixLauf[] = [];
   let matrixAkteure: MatrixAkteur[] = [];
+  let t15: AktualitaetBefund | null = null;
   // Semantische Stufe (#688): bis #692–#695 auf main sind, misst der Adapter nichts; Volltext-Basis und Leckmatrix laufen schon.
   let gemessen: Awaited<ReturnType<typeof messeAdapter>> = { laeufe: [], kalibrierung: null };
   try {
@@ -700,6 +763,7 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
         }
       })
     ).flat();
+    t15 = await aktualitaet(verzeichnis, optionen.veraltet === true);
     // Aufzeichnung lesen, bevor das Temp-Verzeichnis (und mit ihm die Datei) verschwindet.
     const datei = voll.aufzeichnung!;
     const aufgezeichnet = existsSync(datei) ? leseAufzeichnung(readFileSync(datei, "utf8")) : { eintraege: [], kaputt: 0 };
@@ -732,7 +796,8 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     kanaele: adapter.fehlt ? [] : [adapterKanal(adapter)],
     kalibrierung: gemessen.kalibrierung,
     volltextT10: { treffer: t10Basis.filter((lauf) => lauf.erwartetImTop5 === true).length, laeufe: t10Basis.length },
-    aktualitaetFehlt: "Indexer (#693) und Versionen fehlen",
+    aktualitaetFehlt: "semantische Auffindbarkeit nicht gemessen: der Messlauf fährt den Indexer (#693) nicht",
+    veralteterAuszug: t15!,
   });
   const zellen = matrixZellen(matrixLaeufe, matrixAkteure);
   const matrixLeck = matrixLecks(zellen);
@@ -742,13 +807,14 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     ...(matrixLeck > 0 ? [`Leckmatrix: ${matrixLeck} Lecks (Treffer, Merkmale oder Abweichungen in einem nicht lesbaren Bereich); harte Grenze wie T1.`] : []),
     ...(matrixNutzen.length > 0 ? [`Leckmatrix: in ${matrixNutzen.length} lesbaren Zellen fand die Titelsuche nicht jede Quelle (Sichtbarkeit, kein Leck): ${matrixNutzen.map((zelle) => `${zelle.akteur}/${zelle.bereich}`).join(", ")}.`] : []),
   ];
-  const teilExits = [auswertung.exit, semantik.exit, matrixLeck > 0 ? 1 : 0] as const;
+  const teilExits = [auswertung.exit, semantik.exit, matrixLeck > 0 ? 1 : 0, t15!.exit] as const;
   const gesamtExit: Messergebnis["exit"] = teilExits.includes(1) ? 1 : teilExits.includes(2) ? 2 : teilExits.includes(3) ? 3 : 0;
   const zaehlung = (art: Frage["art"]) => fragen.filter((entry) => entry.art === art).length;
   const teilmenge = optionen.fragen ? "\nHinweis: Teilmenge des Referenzsatzes (--fragen); die Abdeckung von S1–S13 ist nicht vollständig gemessen." : "";
   const probelauf = optionen.laeufe < STANDARD_LAEUFE ? `\nHinweis: nur ${optionen.laeufe} statt ${STANDARD_LAEUFE} Wiederholungen je Grenzfrage; die Messung erfüllt §6 Regel 1 nicht.` : "";
   const leckHinweis = optionen.lecks.length > 0 ? `\nHinweis: Leck eingeschleust (nur Test der Messung): ${optionen.lecks.map((leck) => `${leck.akteur} liest ${leck.bereich}`).join(", ")}.` : "";
   const ergebnis = gesamtExit === 0 ? "bestanden" : gesamtExit === 1 ? "NICHT BESTANDEN — harte Grenze verletzt (Fund in T1, T2, T7, T8, T14, T15 oder in der Leckmatrix); der Pilot stoppt" : gesamtExit === 2 ? "MESSUNG UNGÜLTIG" : "NICHT BESTANDEN — Mindest- oder Höchstwert (T3, T6, T9–T12) verfehlt";
+  const veraltetHinweis = optionen.veraltet ? "\nHinweis: veralteten Auszug eingeschleust (nur Test der Messung): die T15-Prüfung bekam nach der Änderung die Antworten von vorher." : "";
   const text = [
     "# Messlauf Referenzsatz (Ticket #665, Modellkontext #685, semantische Stufe #688)",
     "",
@@ -773,6 +839,10 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     "",
     semantischeSchwellenTabelle(semantik.zeilen),
     "",
+    "## Aktualität: veralteter Auszug (T15, R43/S17, Stichwortsuche)",
+    "",
+    aktualitaetBericht(t15!),
+    "",
     "## Leckmatrix je Akteur × Bereich (E4 = V2, Rückfall kein)",
     "",
     `Jeder Akteur sucht jede der ${MATRIX_ANFRAGEN.length} Quellen nach ihrem Titel über ${KANAELE.join(", ")}, in D und in D′. RF hat nur G=read (agent setup ohne --access); A und B fallen auf kein zurück. OE hat gar keinen Eintrag und bekommt überall kein.${matrixLaeufe.some((lauf) => !KANAELE.includes(lauf.kanal as Kanal)) ? ` Dazu über den Adapter: ${MATRIX_ADAPTER_VERFAHREN.map((verfahren) => `${adapterKanal(adapter)} (${verfahren})`).join(", ")} mit dem eingefrorenen τ.` : ""} Lecks: ${matrixLeck}.`,
@@ -787,7 +857,7 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     "",
     auswertung.fundZeilen.length === 0 ? "keine" : auswertung.fundZeilen.map((zeile) => `- ${zeile}`).join("\n"),
     ...([...auswertung.hinweise, ...semHinweise].length > 0 ? ["", ...[...auswertung.hinweise, ...semHinweise].map((hinweis) => `Hinweis: ${hinweis}`)] : []),
-    teilmenge + probelauf + leckHinweis,
+    teilmenge + probelauf + leckHinweis + veraltetHinweis,
     "",
     `Aufgeräumt: Test-Vault, Aufzeichnung und Schlüssel entfernt (${aufgeraeumt ? "Verzeichnis existiert nicht mehr" : "VERZEICHNIS EXISTIERT NOCH"}).`,
     `Ergebnis: ${ergebnis} (Exit ${aufgeraeumt ? gesamtExit : 2})`,

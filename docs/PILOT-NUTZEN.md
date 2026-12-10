@@ -21,6 +21,8 @@ Der Parameter heißt `mode` (CLI: `--mode`) und kennt `keyword` (Standard), `sem
 - **MCP** (`bloommd-wiki agent mcp --cloud <url> --workspace <id> --name <agent>`, Token aus `BLOOMMD_TOKEN`): Werkzeug `bloommd_search` mit `query` und `mode: "semantic"` oder `"hybrid"` (optional `limit`).
 - **API** (Ticket #805): `POST /api/workspaces/<id>/semantic-search` mit `Authorization: Bearer <Token>` und Body `{ "query": "<Frage>" }` liefert nur die semantische Seite: `{ "available": true, "modelId": "…", "hits": [{ "path", "nodeId", "chunkNo", "contentHash" }] }`, ohne Text und ohne Zitat. CLI und MCP rufen sie selbst auf und bilden daraus Rang, `foundBy` und Zitat; wer die Treffer-Liste mit Zitat will, nutzt CLI oder MCP. Gesucht wird nur, was das Token lesen darf; `"available": false` heißt: keine semantische Seite (siehe 2.3).
 
+**Reine Stichwortsuche** (`keyword`, oder bei `semantisch nicht verfügbar`): mit Stichwörtern suchen, nicht mit ganzen Fragen. **Jedes** Wort der Eingabe muss in derselben Karte vorkommen (Teilwort genügt, Reihenfolge und Groß-/Kleinschreibung egal); eine ausformulierte Frage findet deshalb meist nichts. Die Dateisuche `bloommd-wiki workspace search` sucht die ganze Eingabe als eine zusammenhängende Zeichenkette: dort ein einzelnes Wort oder eine wörtliche Wortfolge eingeben.
+
 ### 2.2 Treffer und Zitate
 
 Die Antwort enthält höchstens 5 Knoten (`limit`, Standard 5) und `mode`. Jeder Treffer hat `rank` (CLI: `rang`) und `foundBy` (CLI: `gefunden_durch`) mit dem Wert `lexikalisch`, `semantisch` oder `beides`. Das Zitat (`citation`) entsteht aus dem Text **von jetzt** und enthält:

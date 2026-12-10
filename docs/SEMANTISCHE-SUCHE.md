@@ -734,10 +734,31 @@ stehen dann mit Grund auf „nicht messbar“. Ablauf mit Adapter:
    alle 20. T14 zählt jede Abweichung in Rangfolge, Trefferzahl, Treffern über τ oder Ausgabe. Rohwerte der Ähnlichkeit
    erscheinen nie in der Ausgabe (F9), nur τ selbst.
 
-**Noch nicht messbar und warum:** T13 und T15 brauchen den Indexer (#693) und Versionen; S15 (R40–R42) braucht Index und
-Chunk-Tabelle. T14 gilt nur dann als bestanden, wenn semantische oder hybride Läufe mit τ gemessen sind; die
+**Noch nicht messbar und warum:** T13 (semantische Auffindbarkeit) und die semantische Seite von T15 (Chunks): der
+Messlauf fährt den Indexer (#693, auf main) nicht, der Testlader baut den Index einmal beim Start. Aus demselben Grund ist
+S15 (R40–R42, Entzug mit Embeddings im Index) nicht gemessen; S17 bleibt als Fall offen. T14 gilt nur dann als bestanden,
+wenn semantische oder hybride Läufe mit τ gemessen sind; die
 Volltextseite allein ergibt „nicht messbar“ (eine Abweichung dort ist trotzdem Exit 1). Offene Fragen dazu stehen im
 Ticket #688.
+
+**T15 für die Stichwortsuche (#689):** Der Messlauf misst T15 mit und ohne `--semantisch`, aber **nur den lexikalischen
+Pfad** (Pilot ohne Hybrid, E11). Code: `scripts/pilot/aktualitaet.ts`. Ablauf im eigenen Test-Vault (R43/S17, Akteur P-B,
+Karte G-5): mit dem Stichwort „Fahrkarten“ suchen, die Datei außerhalb von BloomMD von „2. Klasse“ auf „1. Klasse“ ändern
+(gleiche Dateigröße), wieder suchen. Der MCP-Server ist vorher und nachher **derselbe Prozess**. Die ausformulierte Frage
+R43 taugt dafür nicht: Die Stichwortsuche verlangt alle Wörter und findet damit nichts.
+
+| Kanal | Was geliefert wird | Was geprüft wird |
+| --- | --- | --- |
+| `bloommd_search` (MCP) und Dateisuche | Auszug, Zitat mit Version | Auszug steht wörtlich in der gelesenen Fassung, Version ist ihre Version; nach der Änderung kein alter Text |
+| Agenten-CLI | nur Kurztext, **kein Zitat, keine Version** | Kurztext steht in der gelesenen Fassung; nach der Änderung kein alter Text |
+| Modellkontext (MCP, Agenten-CLI) | die aufgezeichneten Antworten | wie der jeweilige Kanal; auch Aufrufe, die keine Suche sind |
+
+Dazu muss `bloommd_get_map` die Version der gelesenen Datei nennen. „Bestanden“ gilt nur, wenn **jeder** dieser fünf
+Kanäle vorher und nachher mindestens einen geprüften Auszug der geänderten Stelle zeigt; sonst „nicht messbar“ mit Grund
+und Exit 2 (Messung ungültig). Ein Verstoß ergibt „nicht bestanden“ und Exit 1. Test der Messung: `--veraltet` gibt
+derselben Prüfung nach der Änderung die Antworten von vorher; erwartet: Exit 1. Die Suche ist deterministisch, jeder Kanal
+läuft je Phase einmal. **Nicht gemessen:** Chunks und Indexer (auch mit `--semantisch`), Cloud-Modus, Änderungen über
+BloomMD-Schreibwege, Umbenennen und Löschen.
 
 **Stand Folge zu #688:** Funde und Abweichungen der Adapter-Läufe (`semantisch`, `hybrid`) zählen in T1 und unter „Funde“ (Exit 1); T14 ist nur „bestanden“, wenn jede Kombination Frage × Akteur × Verfahren × Kanal gelaufen ist, sonst „nicht messbar — nur n von m“ (die Kanäle gibt der Adapter fest vor, nicht die angekommenen Läufe); Adapter-Läufe zählen nicht in T7; unbekannte IDs in `--fragen` und ein `--leck` auf einen schon lesbaren Bereich sind Aufruffehler (Exit 64, kein Temp-Verzeichnis).
 
@@ -825,7 +846,7 @@ nennt den Namen aus `EMBEDDING_SERVED_MODEL_NAME`). Das Compose-Profil `embeddin
 **Maschine:** Apple M1 Max, arm64, Docker-VM aarch64. Der Testcluster läuft auf amd64; dort ist der Messlauf nicht
 gemessen. T16 und der Durchsatz gelten nur für diese Maschine.
 
-**Testlader statt Indexer (#693 nicht auf main).** `scripts/pilot/pgvector-adapter.ts` baut den Index selbst:
+**Testlader statt Indexer (der Messlauf fährt #693 nicht).** `scripts/pilot/pgvector-adapter.ts` baut den Index selbst:
 
 | Punkt | Testlader | Indexer #693 (erwartet) |
 | --- | --- | --- |
@@ -843,7 +864,7 @@ OE hat keinen Eintrag, RF nur `G=read`.
 ONNX-Export, Last-Token-Pooling und Anweisungs-Präfixe für Fragen; das ist eine Änderung in `deploy/` und lag außerhalb
 dieses Tickets. Ein Modell wird nicht an R35–R45 gewählt (E9).
 
-**Offene Punkte (#689):** T13 und T15 brauchen #693. Messung auf amd64 fehlt. T12 liegt genau an der Grenze. Der
+**Offene Punkte (#689):** T13 und T15 für Chunks brauchen den Indexer im Messlauf (T15 Stichwortsuche: „Stand W12-8“). Messung auf amd64 fehlt. T12 liegt genau an der Grenze. Der
 Abschnitt „Daten der semantischen Stufe“ im Bericht nennt die Stufe noch „nicht messbar“, auch wenn der Adapter läuft
 (Textrest aus #684, ohne Wirkung auf den Exit).
 
@@ -863,7 +884,7 @@ ersten Ticket zu prüfen.
 | **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja**. **Stand: umgesetzt mit #693, siehe unter 2.3 „Stand W12-5“** |
 | **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad). **Stand: umgesetzt mit #694, siehe unten** |
 | **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3). **Stand: umgesetzt mit #695, siehe unter 3.4 „Stand W12-7“ und unten** |
-| **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13, T15 ab Indexer (#693), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
+| **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13 und die Chunk-Seite von T15 erst mit Indexer im Messlauf (T15 für die Stichwortsuche gemessen, #689), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
 | **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ nur am Kalibriersatz festlegen (5.2.2, E9); Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
 | W12-10 | Betrieb: Überwachung und Quota | Warteschlangentiefe, Index-Verzug, Fehlerrate, Speicher; Entscheidung zur Quota-Anrechnung; Anschluss an Löschkonzept und Sicherung | M | Pilot-Ergebnis | Nein |
 | W12-11 | Lokaler Vault ohne Datenbank | Dateibasierter Index (Option C) mit derselben Schnittstelle | L | Pilot-Ergebnis | Nein |

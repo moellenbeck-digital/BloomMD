@@ -21,6 +21,8 @@ The parameter is called `mode` (CLI: `--mode`) and takes `keyword` (default), `s
 - **MCP** (`bloommd-wiki agent mcp --cloud <url> --workspace <id> --name <agent>`, token from `BLOOMMD_TOKEN`): tool `bloommd_search` with `query` and `mode: "semantic"` or `"hybrid"` (optional `limit`).
 - **API** (ticket #805): `POST /api/workspaces/<id>/semantic-search` with `Authorization: Bearer <token>` and body `{ "query": "<question>" }` returns the semantic side only: `{ "available": true, "modelId": "…", "hits": [{ "path", "nodeId", "chunkNo", "contentHash" }] }`, without text and without a citation. The CLI and the MCP call it themselves and build the rank, `foundBy` and the citation from it; for the hit list with citations use the CLI or the MCP. Only what the token may read is searched; `"available": false` means there is no semantic side (see 2.3).
 
+**Keyword search only** (`keyword`, or with `semantisch nicht verfügbar`): search with keywords, not with whole questions. **Every** word of the input must occur in the same map (part of a word is enough, order and case do not matter), so a full-sentence question usually finds nothing. The file search `bloommd-wiki workspace search` looks for the whole input as one contiguous string: enter a single word or a literal phrase there.
+
 ### 2.2 Hits and citations
 
 The answer holds at most 5 nodes (`limit`, default 5) and `mode`. Each hit has `rank` (CLI: `rang`) and `foundBy` (CLI: `gefunden_durch`) with the value `lexikalisch`, `semantisch` or `beides` (keyword, semantic, both). The citation (`citation`) is made from the text **of now** and holds:

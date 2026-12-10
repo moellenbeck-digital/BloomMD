@@ -44,6 +44,16 @@ function capture() {
 }
 
 describe("embedding:worker (#693, @t693)", () => {
+  test("a bad BLOOMMD_EMBEDDING_QUOTA_CHUNKS stops the worker with exit 2 before it touches anything (#800, @t800)", async () => {
+    const { provider } = stubProvider();
+    const { client, statements } = fakeSql();
+    const io = capture();
+    const exit = await runWorkerCommand(["--once"], { env: { BLOOMMD_EMBEDDING_QUOTA_CHUNKS: "many" }, provider, sql: client, stdout: io.stdout, stderr: io.stderr });
+    expect(exit).toBe(2);
+    expect(io.err.join("\n")).toContain("BLOOMMD_EMBEDDING_QUOTA_CHUNKS");
+    expect(statements).toEqual([]);
+  });
+
   test("without an embedding service the worker does not start and says so", async () => {
     const io = capture();
     const { client, statements } = fakeSql();

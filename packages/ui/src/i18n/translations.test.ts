@@ -16,6 +16,16 @@ describe("locale translation contract", () => {
     }
   });
 
+  test("no locale still calls the product a closed or invite-only beta (#829)", () => {
+    // Registration is open; same pattern as e2e/testaccount-texte.spec.ts in the app.
+    const closed = /geschlossen\w*\s+(M1[ -])?Beta|closed[ -](M1[ -])?beta|invite-only|erfordert eine Einladung|requires an invitation/i;
+    for (const locale of ["de", "en"] as Locale[]) {
+      for (const [key, value] of Object.entries(translations[locale])) {
+        expect(value, `${locale}.${key}`).not.toMatch(closed);
+      }
+    }
+  });
+
   test("desktop-sensitive copy is not accidentally shared between locales", () => {
     const keys = [
       "language",

@@ -14,7 +14,7 @@ function setup(viewReady = true) {
 }
 
 describe("close guard", () => {
-  test("asks the view before closing the window and closes only after a go-ahead", () => {
+  test("@t552 asks the view before closing the window and closes only after a go-ahead", () => {
     const { guard, calls } = setup();
     guard.requestClose();
     expect(calls).toEqual(["ask:close"]);
@@ -22,7 +22,7 @@ describe("close guard", () => {
     expect(calls).toEqual(["ask:close", "closeWindow"]);
   });
 
-  test("holds back a quit, asks the view and quits again after the go-ahead", () => {
+  test("@t552 holds back a quit, asks the view and quits again after the go-ahead", () => {
     const { guard, calls } = setup();
     expect(guard.allowsQuit()).toBe(false);
     expect(calls).toEqual(["ask:quit"]);
@@ -33,7 +33,7 @@ describe("close guard", () => {
     expect(calls).toEqual(["ask:quit", "quit"]);
   });
 
-  test("cancel keeps the window open and the next request asks again", () => {
+  test("@t552 cancel keeps the window open and the next request asks again", () => {
     const { guard, calls } = setup();
     guard.requestClose();
     guard.answer("close", false);
@@ -43,7 +43,7 @@ describe("close guard", () => {
     expect(calls).toEqual(["ask:close", "ask:close"]);
   });
 
-  test("closing the last window lets the follow-up quit pass without asking again", () => {
+  test("@t552 closing the last window lets the follow-up quit pass without asking again", () => {
     const { guard, calls } = setup();
     guard.requestClose();
     guard.answer("close", true);
@@ -51,7 +51,7 @@ describe("close guard", () => {
     expect(calls).toEqual(["ask:close", "closeWindow"]);
   });
 
-  test("ignores an answer for a replaced intent", () => {
+  test("@t552 ignores an answer for a replaced intent", () => {
     const { guard, calls } = setup();
     guard.requestClose();
     expect(guard.allowsQuit()).toBe(false);
@@ -61,13 +61,13 @@ describe("close guard", () => {
     expect(calls).toEqual(["ask:close", "ask:quit", "quit"]);
   });
 
-  test("ignores an answer without a request", () => {
+  test("@t552 ignores an answer without a request", () => {
     const { guard, calls } = setup();
     guard.answer("quit", true);
     expect(calls).toEqual([]);
   });
 
-  test("proceeds at once while the view cannot answer", () => {
+  test("@t552 proceeds at once while the view cannot answer", () => {
     const { guard, calls } = setup(false);
     expect(guard.allowsQuit()).toBe(true);
     guard.requestClose();

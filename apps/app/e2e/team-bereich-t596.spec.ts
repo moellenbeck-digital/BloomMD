@@ -7,9 +7,10 @@
  *     überschreibt), `review_by` gesetzt.
  *  K2 Standardfrist je Vorlage: Entscheidung 365, Runbook 180, Learning 90, Protokoll 365 Tage (statt fest 90); die Übersicht
  *     nennt sie als Tabelle; je Bereich überschreibbar mit `review_by_tage` im Frontmatter der Übersicht.
- *  K3 Ein zweiter Aufruf ändert nichts (alle fünf „übersprungen“); eine von Hand geänderte Übersicht wird nie überschrieben.
+ *  K3 Ein zweiter Aufruf ändert nichts (alle sechs „übersprungen“, auch `index.md`); eine von Hand geänderte Übersicht wird nie überschrieben.
  *  K4 Ungültiger Teamname (`Ops`, `a/b`, `..`, Leerzeichen): Exit 2, nichts angelegt.
- *  K5 MCP `bloommd_team_init` liefert dasselbe wie die CLI (gleiche Pfade, gleiche Inhalte bis auf Daten und Änderungs-IDs);
+ *  K5 MCP `bloommd_team_init` liefert dasselbe wie die CLI (gleiche Pfade, gleiche Inhalte bis auf Daten, Änderungs-IDs und `autor`;
+ *     `autor` trägt seit #636 den jeweiligen Schreiber: MCP-Agent `T596`, CLI `Owner (CLI)`);
  *     mit dem Recht `propose` entstehen nur Vorschläge, nichts wird geschrieben.
  *  K6 Maps, die danach mit `bloommd_create_map` (Vorlage `runbook` usw., Bereich `Team/<team>`) entstehen, erben `owner`,
  *     `review_by` (heute + Frist der Vorlage, mit Override aus der Übersicht) und `template`.
@@ -21,7 +22,8 @@
  *     `test-wiki` meldet dort genau die „Notiz ohne Vorlage“.
  *
  * Nicht prüfbar am Testsystem: `team init` in der Cloud (Kriterium „in Vault und Cloud“). Es braucht einen Cloud-Server mit
- * Token und Datenbank; im Repo ist der Cloud-Weg nur über Fake-Store-Tests belegt (`packages/wiki-cli/src/team-bereich.test.ts`).
+ * Token und Datenbank. Der Beleg steht in `team-init-cloud-t743.spec.ts` (CI-Job `full-e2e`, #743) und, mit Fake-Store,
+ * in `packages/wiki-cli/src/team-bereich.test.ts`.
  * Die Tests laufen mit der Testsystem-Config und beliebiger `PLAYWRIGHT_BASE_URL`.
  *
  * Keine Klickoberfläche, kein Server: Die Fälle laufen über die Agenten-CLI, den MCP-Server (`agent mcp --vault`) und
@@ -141,7 +143,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
     withVault(({ v }) => {
       const result = initJson(ok(cli(["agent", "team", "init", v, "ops"])));
       expect(result).toMatchObject({ ok: true, team: "ops", area: "Team/ops", owner: "ops" });
-      expect(statusOf(result, "angelegt")).toEqual(["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`)]);
+      expect(statusOf(result, "angelegt")).toEqual(["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`), "Team/ops/index.md"]);
       expect(statusOf(result, "übersprungen")).toEqual([]);
 
       const overview = read(areaFile(v, "ops", "Übersicht.md"));
@@ -196,7 +198,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
   test("@t596 K3 zweiter Aufruf ändert nichts, eine bearbeitete Übersicht bleibt", () => {
     withVault(({ v }) => {
       ok(cli(["agent", "team", "init", v, "ops"]));
-      const files = ["Übersicht.md", ...TITLES.map((title) => `Vorlagen/${title}.md`)];
+      const files = ["Übersicht.md", ...TITLES.map((title) => `Vorlagen/${title}.md`), "index.md"];
       const before = files.map((rel) => read(areaFile(v, "ops", rel)));
       const again = initJson(ok(cli(["agent", "team", "init", v, "ops", "--owner", "anderer"])));
       expect(statusOf(again, "übersprungen")).toEqual(files.map((rel) => `Team/ops/${rel}`));
@@ -209,7 +211,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
       rmSync(areaFile(v, "ops", "Vorlagen/Runbook.md"));
       const repaired = initJson(ok(cli(["agent", "team", "init", v, "ops"])));
       expect(statusOf(repaired, "angelegt")).toEqual(["Team/ops/Vorlagen/Runbook.md"]);
-      expect(statusOf(repaired, "übersprungen")).toHaveLength(4);
+      expect(statusOf(repaired, "übersprungen")).toHaveLength(5);
       expect(read(areaFile(v, "ops", "Übersicht.md"))).toBe(edited);
     });
   });
@@ -225,22 +227,26 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
     });
   });
 
-  test("@t596 K5 MCP bloommd_team_init gleich der CLI; mit propose nur Vorschläge, mit read abgelehnt", () => {
+  test("@t596 @t760 K5 MCP bloommd_team_init gleich der CLI; mit propose nur Vorschläge, mit read abgelehnt", () => {
     withVault(({ v, key }) => {
       const viaMcp = mcp(v, key, "bloommd_team_init", { team: "ops", owner: "Eigner" });
       expect(viaMcp.isError, viaMcp.text).toBe(false);
       const mcpResult = JSON.parse(viaMcp.text) as { angelegt: string[]; vorgeschlagen: string[]; uebersprungen: string[]; owner: string };
-      const expected = ["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`)];
+      const expected = ["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`), "Team/ops/index.md"];
       expect(mcpResult.angelegt).toEqual(expected);
       expect(mcpResult.vorgeschlagen).toEqual([]);
       expect(mcpResult.owner).toBe("Eigner");
-      // Knoten-IDs sind je Aufruf zufällig; sonst müssen die Dateien gleich sein
-      const norm = (markdown: string) => markdown.replace(/bloommd:id=[0-9a-f]+/g, "bloommd:id=X");
-      const mcpFiles = expected.map((rel) => norm(read(path.join(v, rel))));
+      // Knoten-IDs sind je Aufruf zufällig; `autor` nennt den Schreiber (#636) und ist je Weg verschieden; sonst müssen die Dateien gleich sein
+      const norm = (markdown: string) => markdown.replace(/bloommd:id=[0-9a-f]+/g, "bloommd:id=X").replace(/^autor: .*$/m, "autor: <Schreiber>");
+      const mcpRaw = expected.map((rel) => read(path.join(v, rel)));
+      for (const markdown of mcpRaw) expect(front(markdown, "autor"), "MCP schreibt als Agent T596").toBe("T596");
+      const mcpFiles = mcpRaw.map(norm);
       // dieselbe Struktur über die CLI in einem zweiten Vault: gleiche Dateien, gleiche Inhalte
       withVault(({ v: other }) => {
         ok(cli(["agent", "team", "init", other, "ops", "--owner", "Eigner"]));
-        expect(expected.map((rel) => norm(read(path.join(other, rel))))).toEqual(mcpFiles);
+        const cliRaw = expected.map((rel) => read(path.join(other, rel)));
+        for (const markdown of cliRaw) expect(front(markdown, "autor"), "CLI schreibt als Eigentümer").toBe("Owner (CLI)");
+        expect(cliRaw.map(norm)).toEqual(mcpFiles);
       });
       // zweiter MCP-Aufruf: nichts Neues
       const again = JSON.parse(mcp(v, key, "bloommd_team_init", { team: "ops" }).text) as { angelegt: string[]; uebersprungen: string[] };
@@ -253,7 +259,7 @@ test.describe("Team-Bereiche mit Vorlagen (Team/<team>)", () => {
       expect(proposed.isError, proposed.text).toBe(false);
       const result = JSON.parse(proposed.text) as { angelegt: string[]; vorgeschlagen: string[] };
       expect(result.angelegt).toEqual([]);
-      expect(result.vorgeschlagen).toHaveLength(5);
+      expect(result.vorgeschlagen).toHaveLength(6);
       expect(existsSync(path.join(v, "Team"))).toBe(false);
     }, "propose");
 

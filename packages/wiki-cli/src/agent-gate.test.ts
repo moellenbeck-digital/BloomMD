@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseFile } from "@bloommd/core/parser";
 import { knowledgeVersion } from "@bloommd/core/knowledge";
+import { hashWikiBody } from "@bloommd/core/wiki";
 import { agentVaultService, runAgentCli } from "./agent-cli";
 import { findGateStart, GateAccessDeniedError, parseGateStartInput } from "./agent-gate";
 import { knowledgeServerOptions } from "./knowledge-mcp";
@@ -19,12 +20,15 @@ const FUTURE = "2099-01-01";
 const PAST = "2000-01-01";
 
 function learning(title: string, fields: { status?: string; review_by?: string | null; stale_after?: string; verified?: string[] }): string {
+  const body = [`# ${title} <!-- bloommd:id=root -->`, "", `## Regel ${title} <!-- bloommd:id=n1 -->`, "", `Text ${title}`, ""].join("\n");
+  // A sign-off is bound to the text (#532); only that counts as released for an existing map (#636).
+  const hash = hashWikiBody(body);
   const lines = ["---", `title: ${title}`];
   if (fields.status) lines.push(`status: ${fields.status}`);
   if (fields.review_by) lines.push(`review_by: ${fields.review_by}`);
   if (fields.stale_after) lines.push(`stale_after: ${fields.stale_after}`);
-  if (fields.verified?.length) lines.push("verified:", ...fields.verified.flatMap((at) => ["  - by: tester", `    at: ${at}`]));
-  lines.push("---", `# ${title} <!-- bloommd:id=root -->`, "", `## Regel ${title} <!-- bloommd:id=n1 -->`, "", `Text ${title}`, "");
+  if (fields.verified?.length) lines.push("verified:", ...fields.verified.flatMap((at) => ["  - by: tester", `    at: ${at}`, `    content_hash: ${JSON.stringify(hash)}`]));
+  lines.push("---", body);
   return lines.join("\n");
 }
 
@@ -111,20 +115,19 @@ describe("agent gate start — vault", () => {
       "Learnings/dev-team/unter/Tief.md", // 2026-11-20 (sub-area)
       "Learnings/dev-team/Altes Datum.md", // 2026-11-15, stale_after as the old name of review_by
       "Learnings/dev-team/Alt.md", // 2026-10-01
-      "Learnings/dev-team/Ohne Bestätigung.md", // never confirmed: last
     ]);
-    expect(result.total).toBe(5);
+    // "Ohne Bestätigung" (bestätigt, but no sign-off) does not count as released (#636).
+    expect(result.total).toBe(4);
     const neu = result.maps[0];
-    expect(neu).toEqual({ path: "Learnings/dev-team/Neu.md", title: "Neu", version: knowledgeVersion(FILES["Learnings/dev-team/Neu.md"]!), review_by: FUTURE, verified_at: "2026-12-01" });
+    expect(neu).toEqual({ path: "Learnings/dev-team/Neu.md", title: "Neu", version: knowledgeVersion(FILES["Learnings/dev-team/Neu.md"]!), review_by: FUTURE, verified_at: "2026-12-01", freigabe: "freigegeben" });
     expect(result.maps[2]).toMatchObject({ review_by: FUTURE });
-    expect(result.maps[4]).toMatchObject({ verified_at: null });
   });
 
   test("K2: status neu and an expired review_by (also stale_after) are missing; so are other areas", async () => {
     const root = await vault();
     const key = await agent(root, "coder", ["Learnings/dev-team=read"]);
     const paths = json((await cli(["gate", "start", root, "--task", "T1", "--area", "Learnings/dev-team", "--limit", "50"], key)).out).maps.map((map: { path: string }) => map.path);
-    for (const missing of ["Status neu", "Abgelaufen", "Altes Datum abgelaufen"]) expect(paths).not.toContain(`Learnings/dev-team/${missing}.md`);
+    for (const missing of ["Status neu", "Abgelaufen", "Altes Datum abgelaufen", "Ohne Bestätigung"]) expect(paths).not.toContain(`Learnings/dev-team/${missing}.md`);
     expect(paths.some((path: string) => path.startsWith("Learnings/andere") || path.startsWith("Privat"))).toBe(false);
   });
 
@@ -134,7 +137,7 @@ describe("agent gate start — vault", () => {
     const result = json((await cli(["gate", "start", root, "--task", "T7", "--area", "Learnings/dev-team", "--limit", "2"], key)).out);
     expect(result.access).toBe("propose");
     expect(result.maps).toHaveLength(2);
-    expect(result.total).toBe(5);
+    expect(result.total).toBe(4);
     const log = json((await cli(["log", root])).out) as { changes: Array<Record<string, any>> };
     const note = log.changes.find((entry) => entry.event === "gate_start");
     expect(note).toMatchObject({ agent: "coder", task: "T7", area: "Learnings/dev-team", access: "propose", startId: result.startId, at: result.at });
@@ -223,8 +226,8 @@ describe("agent gate start — vault", () => {
     const key = await agent(root, "coder", ["Learnings/dev-team=read"]);
     const result = json((await cli(["gate", "start", root, "--task", "T1", "--area", "Learnings/dev-team", "--limit", "2"], key)).out);
     expect(result.maps.map((map: { path: string }) => map.path)).toEqual(["Learnings/dev-team/Neu.md", "Learnings/dev-team/unter/Tief.md"]);
-    expect(result.total).toBe(5);
-    expect(json((await cli(["gate", "start", root, "--task", "T1", "--area", "Learnings/dev-team"], key)).out).maps).toHaveLength(5);
+    expect(result.total).toBe(4);
+    expect(json((await cli(["gate", "start", root, "--task", "T1", "--area", "Learnings/dev-team"], key)).out).maps).toHaveLength(4);
   });
 
   test("the area is written as the agent likes: trimmed, any case", async () => {
@@ -232,7 +235,7 @@ describe("agent gate start — vault", () => {
     const key = await agent(root, "coder", ["Learnings/dev-team=read"]);
     const result = json((await cli(["gate", "start", root, "--task", "T1", "--area", " learnings / DEV-team "], key)).out);
     expect(result.area).toBe("learnings/DEV-team");
-    expect(result.maps).toHaveLength(5);
+    expect(result.maps).toHaveLength(4);
   });
 });
 

@@ -1,8 +1,9 @@
 "use client";
 
+import { shortId } from "@bloommd/core/ids";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Command, FileText, Search, CornerDownLeft, Plus, Save, Upload, Download, RefreshCw, LocateFixed, Link2, History, Quote, BookOpen, X } from "lucide-react";
-import { buildPdfCitationNode, parseFile, serializeToMarkdown, type MindMapListEntry } from "@bloommd/core/browser";
+import { buildPdfCitationNode, isQuestionLike, parseFile, serializeToMarkdown, type MindMapListEntry } from "@bloommd/core/browser";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { useLocale } from "../i18n/LocaleContext";
 import { usePlatform } from "../platform/PlatformContext";
@@ -92,7 +93,7 @@ export function CommandPalette({
   const createTemplateMindmap = useCallback(
     async (template: "research" | "project") => {
       const now = new Date().toISOString();
-      const id = crypto.randomUUID().slice(0, 8);
+      const id = shortId();
       const title = template === "research" ? t.researchPlan : t.projectPlan;
       const filename = `${template}-${Date.now()}.md`;
       const sections = template === "research"
@@ -447,6 +448,11 @@ export function CommandPalette({
             {filteredItems.length === 0 && (
               <div className="px-3 py-8 text-center text-sm text-[var(--color-ink-faint)]">
                 {t.noSearchResults}
+                {isQuestionLike(query) && (
+                  <p className="mt-1 text-xs text-[var(--color-ink-muted)]" data-testid="command-palette-keyword-hint">
+                    {t.searchKeywordHint}
+                  </p>
+                )}
               </div>
             )}
 

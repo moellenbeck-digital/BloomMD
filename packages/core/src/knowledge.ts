@@ -300,13 +300,19 @@ function yamlString(value: string): string {
   return JSON.stringify(value);
 }
 
+/** A flow list `[a, b]`: plain names stay unquoted (as written by hand), anything else is a JSON string. */
+function yamlList(values: string[]): string {
+  return `[${values.map((value) => (/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(value) ? value : yamlString(value))).join(", ")}]`;
+}
+
 const RESERVED_FRONTMATTER = new Set(["title", "created", "area", "tags", "source"]);
 
 /**
  * A new, empty map: frontmatter plus the root heading. `frontmatter` adds string fields from a
- * template (e.g. `type`, `status`, `stale_after`); it cannot replace the fields written here.
+ * template (e.g. `type`, `status`, `stale_after`); it cannot replace the fields written here. A field may also be a
+ * list of strings (`reviewers: [a, b]`).
  */
-export function newKnowledgeMap(options: { title: string; area?: string; tags?: string[]; source?: string; date?: string; frontmatter?: Record<string, string> }): string {
+export function newKnowledgeMap(options: { title: string; area?: string; tags?: string[]; source?: string; date?: string; frontmatter?: Record<string, string | string[]> }): string {
   assertKnowledgeTitle(options.title);
   const title = options.title.trim();
   if (!title) throw new KnowledgeInputError("A map needs a title.");
@@ -318,7 +324,7 @@ export function newKnowledgeMap(options: { title: string; area?: string; tags?: 
   if (options.source) lines.push(`source: ${yamlString(options.source.replace(/[\r\n]+/g, " ").slice(0, 300))}`);
   for (const [key, value] of Object.entries(options.frontmatter ?? {})) {
     if (!/^[a-z][a-z0-9_]*$/.test(key) || RESERVED_FRONTMATTER.has(key)) throw new KnowledgeInputError(`Frontmatter field "${key}" is not allowed.`);
-    lines.push(`${key}: ${yamlString(value)}`);
+    lines.push(`${key}: ${typeof value === "string" ? yamlString(value) : yamlList(value)}`);
   }
   lines.push("---", "", `# ${title}`, "");
   const markdown = ensureHeadingIds(lines.join("\n")).markdown;
@@ -766,7 +772,7 @@ function verifiedLines(entries: Array<Record<string, unknown>>): string[] {
  * Returns the changed field names in the order written.
  */
 export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFrontmatterInput): { markdown: string; fields: string[] } {
-  const edits: Array<{ key: string; lines: string[]; removeOnly?: boolean }> = [];
+  const edits: FrontmatterEdit[] = [];
   if (input.status !== undefined) edits.push({ key: "status", lines: [`status: ${yamlString(input.status)}`] });
   if (input.stale_after !== undefined) edits.push({ key: "stale_after", lines: [`stale_after: ${yamlString(input.stale_after)}`] });
   if (input.owner !== undefined) edits.push({ key: "owner", lines: [`owner: ${yamlString(input.owner)}`] });
@@ -781,6 +787,13 @@ export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFron
     // The sign-off is bound to the text as it is now (`markdown` already carries any node changes of the same call).
     edits.push({ key: "verified", lines: verifiedLines([...existingVerified(markdown), { by: input.verified.by, at: input.verified.at, content_hash: hashWikiBody(markdown) }]) });
   }
+  return applyFrontmatterEdits(markdown, edits);
+}
+
+type FrontmatterEdit = { key: string; lines: string[]; removeOnly?: boolean };
+
+/** Applies edits to the frontmatter block line by line (replace in place, append, or remove); see `applyKnowledgeFrontmatter`. */
+export function applyFrontmatterEdits(markdown: string, edits: FrontmatterEdit[]): { markdown: string; fields: string[] } {
   if (edits.length === 0) return { markdown, fields: [] };
 
   const match = FRONTMATTER_BLOCK_RE.exec(markdown);

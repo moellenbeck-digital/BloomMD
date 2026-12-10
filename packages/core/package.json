@@ -12,6 +12,10 @@
       "import": "./src/browser.ts",
       "types": "./src/browser.ts"
     },
+    "./ids": {
+      "import": "./src/ids.ts",
+      "types": "./src/ids.ts"
+    },
     "./asset-path": {
       "import": "./src/asset-path.ts",
       "types": "./src/asset-path.ts"
@@ -55,6 +59,14 @@
     "./knowledge": {
       "import": "./src/knowledge.ts",
       "types": "./src/knowledge.ts"
+    },
+    "./knowledge-reviewers": {
+      "import": "./src/knowledge-reviewers.ts",
+      "types": "./src/knowledge-reviewers.ts"
+    },
+    "./knowledge-release": {
+      "import": "./src/knowledge-release.ts",
+      "types": "./src/knowledge-release.ts"
     },
     "./knowledge-yjs": {
       "import": "./src/knowledge-yjs.ts",
@@ -155,6 +167,10 @@
     "./hybrid-ranking": {
       "import": "./src/hybrid-ranking.ts",
       "types": "./src/hybrid-ranking.ts"
+    },
+    "./search-hint": {
+      "import": "./src/search-hint.ts",
+      "types": "./src/search-hint.ts"
     },
     "./chunking": {
       "import": "./src/chunking.ts",

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { knowledgeVersion } from "./agent-ledger";
-import { lineCitation, nodeCitations } from "./citation";
+import { fileCitation, frontmatterCitation, lineCitation, nodeCitations } from "./citation";
 import { knowledgeNodeDetail, outlineMarkdown } from "./knowledge";
 import { readBoundaryFromRights, unrestrictedReadBoundary } from "./read-boundary";
 import { searchWorkspace } from "./workspace-search";
@@ -146,10 +146,23 @@ describe("searchWorkspace: citation of every hit (#667)", () => {
     expect(hit.citation).toMatchObject({ source: "Offen/Gemeinwort-Pfad.md", line: 1, excerpt: "# Pfadtreffer", section: { heading: "Pfadtreffer" } });
   });
 
-  test("a path hit of a file without any heading has no line to quote, so no citation", () => {
-    const [hit] = searchWorkspace([{ path: "Offen/Leer.md", markdown: "nur Text\n" }], { text: "leer", readBoundary: human() });
+  test("#770: a path hit of a file without any heading is cited with an empty section; the title is the excerpt", () => {
+    const markdown = "nur Text\n";
+    const [hit] = searchWorkspace([{ path: "Offen/Leer.md", markdown }], { text: "leer", readBoundary: human() });
     expect(hit!.matchedOn).not.toContain("content");
-    expect(hit!.citation).toBeNull();
+    expect(hit!.citation).toEqual({ source: "Offen/Leer.md", section: { heading: "", nodeId: "" }, version: knowledgeVersion(markdown), excerpt: "Leer" });
+  });
+
+  test("#770: a file without a heading: a body hit quotes the line, a title hit the title, a folder hit the title — never null", () => {
+    const files = [
+      { path: "Offen/Ohne-Kopf.md", markdown: "Erste Zeile.\nHier das Gemeinwort im Satz.\n" },
+      { path: "Offen/Gemeinwort-Datei.md", markdown: "Nichts davon im Text.\n" },
+    ];
+    const hits = searchWorkspace(files, { text: "gemeinwort", readBoundary: human() });
+    expect(hits).toHaveLength(2);
+    expect(hits.find((hit) => hit.path === "Offen/Ohne-Kopf.md")!.citation).toMatchObject({ section: { heading: "", nodeId: "" }, line: 2, excerpt: "Hier das Gemeinwort im Satz." });
+    expect(hits.find((hit) => hit.path === "Offen/Gemeinwort-Datei.md")!.citation).toMatchObject({ section: { heading: "", nodeId: "" }, excerpt: "Gemeinwort-Datei" });
+    for (const hit of searchWorkspace(files, { folder: "Offen", readBoundary: human() })) expect(hit.citation).not.toBeNull();
   });
 
   test("K3: an agent with kein for B gets no citation that names path, title, section or excerpt from B", () => {
@@ -222,5 +235,54 @@ describe("citation of a Z2 card (#666)", () => {
     const denied = { ...boundary, canRead: () => false };
     expect(nodeCitations(denied, document("Offen/Alt.md", staleMap("status: veraltet")))("n1", ["gemeinwort"])).toBeNull();
     expect(lineCitation(denied, document("Offen/Alt.md", staleMap("status: veraltet")), 9, "gemeinwort")).toBeNull();
+  });
+});
+
+/** Ticket #770: a frontmatter hit is quoted like the others — empty section, the matched line, the same boundary. */
+describe("frontmatterCitation (#770)", () => {
+  const FRONT = "---\ntitle: Karte\nstatus: veraltet\nscope: BloomMD, Quarkstrudel-Team\ntags:\n  - Bereich/Gemeinwort\n  - Anderes\nsource: Ticket 109\n---\n# Karte <!-- bloommd:id=root -->\n\n## Teil <!-- bloommd:id=n1 -->\n\nText.\n";
+
+  test("source, empty section, version of the map and the matched frontmatter line word for word", () => {
+    const doc = document("Offen/Karte.md", FRONT);
+    const scope = frontmatterCitation(human(), doc, ["quarkstrudel-team"], "scope")!;
+    expect(scope).toMatchObject({ source: "Offen/Karte.md", section: { heading: "", nodeId: "" }, version: doc.version, excerpt: "scope: BloomMD, Quarkstrudel-Team" });
+    expect(FRONT.split("\n")).toContain(scope.excerpt);
+    expect("line" in scope).toBe(false);
+  });
+
+  test("a tag in a YAML list: the line of that list item, not the line of another field", () => {
+    const tag = frontmatterCitation(human(), document("Offen/Karte.md", FRONT), ["gemeinwort"], "tags")!;
+    expect(tag.excerpt).toBe("- Bereich/Gemeinwort");
+    expect(FRONT.split("\n").map((line) => line.trim())).toContain(tag.excerpt);
+  });
+
+  test("CRLF and a leading BOM give the same line without a carriage return", () => {
+    const doc = document("Offen/Karte.md", `\uFEFF${FRONT.replace(/\n/g, "\r\n")}`);
+    expect(frontmatterCitation(human(), doc, ["ticket"], "source")!.excerpt).toBe("source: Ticket 109");
+  });
+
+  test("a card without frontmatter, or without the field, has no frontmatter citation", () => {
+    expect(frontmatterCitation(human(), document("Offen/Karte.md", "# X\n\nGemeinwort\n"), ["gemeinwort"], "scope")).toBeNull();
+    expect(frontmatterCitation(human(), document("Offen/Karte.md", FRONT), ["gemeinwort"], "owner")).toBeNull();
+  });
+
+  test("a path the boundary does not allow gets none — the reading limit asked once more", () => {
+    expect(frontmatterCitation(agent(), document("Aaa-Privat/Geheim.md", FRONT), ["quarkstrudel-team"], "scope")).toBeNull();
+    expect(frontmatterCitation(agent(), document("Offen/Karte.md", FRONT), ["quarkstrudel-team"], "scope")?.source).toBe("Offen/Karte.md");
+  });
+
+  test("the Z2 mark works like on the other citations", () => {
+    const boundary = { actor: "Test", now: new Date("2026-12-06T10:00:00Z"), canRead: () => true };
+    expect(frontmatterCitation(boundary, document("Offen/Karte.md", "---\nstatus: veraltet\n---\n# X\n"), ["veraltet"], "status")?.stale).toEqual({ status: "veraltet" });
+    expect("stale" in frontmatterCitation(boundary, document("Offen/Karte.md", "---\nscope: Gemeinwort\n---\n# X\n"), ["gemeinwort"], "scope")!).toBe(false);
+  });
+});
+
+describe("fileCitation (#770)", () => {
+  test("empty section, the given excerpt, the version of the file; none for a forbidden path or an empty excerpt", () => {
+    const doc = document("Offen/Leer.md", "nur Text\n");
+    expect(fileCitation(human(), doc, "Leer")).toEqual({ source: "Offen/Leer.md", section: { heading: "", nodeId: "" }, version: doc.version, excerpt: "Leer" });
+    expect(fileCitation(agent(), document("Aaa-Privat/Geheim.md", "x\n"), "Geheim")).toBeNull();
+    expect(fileCitation(human(), doc, "  ")).toBeNull();
   });
 });

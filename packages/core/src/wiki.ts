@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir, mkdir, rename, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
-import { parseFrontmatter, stringifyFrontmatter } from "./frontmatter";
+import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
 import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
 
 export { hashWikiBody };
@@ -89,6 +89,11 @@ export interface WikiSourceProvenance {
   usageCount?: number;
   lastModified?: string;
   retrievedAt?: string;
+  /**
+   * The source is a plain description from the frontmatter field `source` (ticket, run, experiment),
+   * not a file: it counts as citation but is never scanned, hashed or reported as missing.
+   */
+  text?: true;
 }
 
 export interface WikiUsageWindow {
@@ -121,6 +126,12 @@ export interface WikiBundle {
   pages: WikiPage[];
   index: string | null;
   log: string | null;
+}
+
+/** A page whose YAML frontmatter cannot be parsed; `message` names the error kind, never file content. */
+export interface WikiUnreadablePage {
+  path: string;
+  message: string;
 }
 
 export interface WikiLintIssue {
@@ -271,7 +282,7 @@ function parseSourceField(value: unknown): WikiSourceProvenance[] {
   const values = Array.isArray(value) ? value : [value];
   return values.flatMap((entry) => {
     const text = str(entry);
-    return text ? [{ id: text, resource: text }] : [];
+    return text ? [{ id: text, resource: text, text: true as const }] : [];
   });
 }
 
@@ -362,9 +373,28 @@ async function walkMarkdown(rootDir: string, currentDir = rootDir): Promise<stri
   return paths.sort((a, b) => a.localeCompare(b));
 }
 
-async function readPage(rootDir: string, path: string): Promise<WikiPage> {
+/** One line with the kind of YAML error and its position, without the snippet js-yaml adds to `message`. */
+function frontmatterErrorMessage(error: unknown): string {
+  const yaml = error as { reason?: unknown; mark?: { line?: unknown; column?: unknown } };
+  if (typeof yaml.reason === "string") {
+    const { line, column } = yaml.mark ?? {};
+    const where = typeof line === "number" && typeof column === "number" ? ` (Zeile ${line + 1}, Spalte ${column + 1} im Frontmatter)` : "";
+    return `YAML-Frontmatter nicht lesbar: ${yaml.reason.replace(/\s+/g, " ").trim()}${where}`;
+  }
+  return "YAML-Frontmatter nicht lesbar.";
+}
+
+async function readPage(rootDir: string, path: string, unreadable?: WikiUnreadablePage[]): Promise<WikiPage | null> {
   const raw = await readFile(absoluteWikiPath(rootDir, path), "utf8");
   if (Buffer.byteLength(raw, "utf8") > MAX_PAGE_BYTES) throw new Error(`Wiki page exceeds ${MAX_PAGE_BYTES} bytes: ${path}`);
+  if (unreadable) {
+    try {
+      parseFrontmatter(raw);
+    } catch (error) {
+      unreadable.push({ path, message: frontmatterErrorMessage(error) });
+      return null;
+    }
+  }
   return parseWikiPage(path, raw);
 }
 
@@ -403,6 +433,20 @@ export function parseWikiPage(path: string, raw: string): WikiPage {
 }
 
 export async function readWikiBundle(rootDir: string): Promise<WikiBundle> {
+  return readBundle(rootDir);
+}
+
+/**
+ * Like `readWikiBundle`, but a page with unparsable YAML frontmatter does not abort the read: it is
+ * left out of `pages` and listed in `unreadable`. For callers that report instead of fail (lint).
+ */
+export async function readWikiBundleLenient(rootDir: string): Promise<WikiBundle & { unreadable: WikiUnreadablePage[] }> {
+  const unreadable: WikiUnreadablePage[] = [];
+  const bundle = await readBundle(rootDir, unreadable);
+  return { ...bundle, unreadable };
+}
+
+async function readBundle(rootDir: string, unreadable?: WikiUnreadablePage[]): Promise<WikiBundle> {
   const root = resolve(rootDir);
   const paths = await walkMarkdown(root).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -412,7 +456,9 @@ export async function readWikiBundle(rootDir: string): Promise<WikiBundle> {
     readFile(join(root, "index.md"), "utf8").catch(() => null),
     readFile(join(root, "log.md"), "utf8").catch(() => null),
   ]);
-  const pages = await Promise.all(paths.filter((path) => path !== "index.md" && path !== "log.md").map((path) => readPage(root, path)));
+  const read = await Promise.all(paths.filter((path) => path !== "index.md" && path !== "log.md").map((path) => readPage(root, path, unreadable)));
+  const pages = read.filter((page): page is WikiPage => page !== null);
+  unreadable?.sort((a, b) => a.path.localeCompare(b.path));
   return { rootDir: root, pages, index, log };
 }
 
@@ -471,9 +517,12 @@ function firstHeadingTitle(body: string): string | null {
 
 /**
  * Merges the generated page list into an existing `index.md`. BloomMD owns only the region between
- * the `bloommd:index` markers; everything else (hand-written text, blocks of other tools, the order and
- * values of frontmatter fields) is kept. Only `updated` is refreshed. Throws when the markers are
- * unbalanced, so the caller never writes a changed file in that case.
+ * the `bloommd:index` markers; everything else (hand-written text, blocks of other tools) is kept byte-for-byte.
+ * An existing frontmatter is patched line by line, not re-serialized: only the value of `updated` is replaced (its quote
+ * style stays) and missing required fields (`type`, `title`, `okf_version`) are appended as new lines; comments, order,
+ * quotes, indentation and line endings of all other lines stay. Only a frontmatter that cannot be patched safely (the
+ * result must parse to the expected data) is rewritten as a whole. Without an existing file a new one is created.
+ * Throws when the markers are unbalanced, so the caller never writes a changed file in that case.
  */
 export function mergeWikiIndex(existing: string | null, pageLinks: string[], options: { title?: string; updated?: string } = {}): string {
   const eol = existing?.includes("\r\n") ? "\r\n" : "\n";
@@ -501,16 +550,30 @@ export function mergeWikiIndex(existing: string | null, pageLinks: string[], opt
     nextBody = `${body.slice(0, starts[0]!)}${block}${body.slice(ends[0]! + WIKI_INDEX_BLOCK_END.length)}`;
   }
 
-  if (!str(data.type)) data.type = "index";
-  if (!str(data.title)) data.title = title;
-  if (!str(data.okf_version)) data.okf_version = WIKI_BUNDLE_VERSION;
-  if (options.updated) data.updated = options.updated;
-  return stringifyFrontmatter(nextBody, data);
+  const fields: Array<[string, string]> = [];
+  if (!str(data.type)) fields.push(["type", "index"]);
+  if (!str(data.title)) fields.push(["title", title]);
+  if (!str(data.okf_version)) fields.push(["okf_version", WIKI_BUNDLE_VERSION]);
+  if (options.updated) fields.push(["updated", options.updated]);
+  const expected: Record<string, unknown> = { ...data };
+  for (const [key, value] of fields) expected[key] = value;
+  if (existing === null) return stringifyFrontmatter(nextBody, expected);
+  try {
+    const head = patchFrontmatterBlock(existing, fields, eol);
+    if (JSON.stringify(parseFrontmatter(head).data) === JSON.stringify(expected)) return `${head}${nextBody}`;
+  } catch {
+    // not patchable line by line: fall back to the whole rewrite below
+  }
+  return stringifyFrontmatter(nextBody, expected);
 }
 
 export async function regenerateWikiIndex(rootDir: string): Promise<string> {
   const bundle = await readWikiBundle(rootDir);
   const links = bundle.pages.map((page) => `- [${page.title}](./${page.path})`);
+  // `updated` only changes when the apply changes index.md (#751): compute the result without it first; if that is
+  // byte-equal to the existing file, nothing is written. Otherwise (block or missing required fields) `updated` is set.
+  const unchanged = mergeWikiIndex(bundle.index, links);
+  if (bundle.index !== null && unchanged === bundle.index) return bundle.index;
   const output = mergeWikiIndex(bundle.index, links, { updated: new Date().toISOString() });
   await writeAtomic(join(resolve(rootDir), "index.md"), output);
   return output;
@@ -605,8 +668,9 @@ export interface WikiSourceCheck {
 export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}): Promise<WikiLintIssue[]> {
   const missingSources = new Set(sourceCheck.missingSources ?? []);
   const unmonitoredSources = new Set(sourceCheck.unmonitoredSources ?? []);
-  const bundle = await readWikiBundle(rootDir);
+  const bundle = await readWikiBundleLenient(rootDir);
   const issues: WikiLintIssue[] = [];
+  for (const page of bundle.unreadable) issues.push({ code: "invalid-frontmatter", path: page.path, message: page.message });
   if (!bundle.index) issues.push({ code: "missing-reserved-file", path: "index.md", message: "Wiki bundle is missing index.md." });
   if (!bundle.log) issues.push({ code: "missing-reserved-file", path: "log.md", message: "Wiki bundle is missing log.md." });
   const ids = new Map<string, string>();
@@ -614,7 +678,14 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
   if (bundle.index) {
     for (const match of bundle.index.matchAll(/\]\(\.\/([^\s)]+)\)/g)) indexed.add(match[1] ?? "");
   }
-  const declaredVersion = bundle.index ? str(parseFrontmatter(bundle.index).data.okf_version) : null;
+  let declaredVersion: string | null = null;
+  if (bundle.index) {
+    try {
+      declaredVersion = str(parseFrontmatter(bundle.index).data.okf_version);
+    } catch (error) {
+      issues.push({ code: "invalid-frontmatter", path: "index.md", message: frontmatterErrorMessage(error) });
+    }
+  }
   if (declaredVersion && !SUPPORTED_OKF_VERSIONS.includes(declaredVersion as typeof SUPPORTED_OKF_VERSIONS[number])) {
     issues.push({
       code: "unknown-okf-version",
@@ -664,6 +735,8 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
       }
     }
     for (const source of page.sources) {
+      // A text description (`source:`) is no file: nothing to scan, hash or miss.
+      if (source.text) continue;
       // A vanished file is its own state, distinct from "no hash available", and applies to every
       // cited local source, with or without a contentHash.
       if (missingSources.has(source.resource) || missingSources.has(source.id)) {

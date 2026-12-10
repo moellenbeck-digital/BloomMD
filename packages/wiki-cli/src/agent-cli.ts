@@ -9,6 +9,7 @@ import { isKnowledgeInputError, KNOWLEDGE_TASK_STATUSES } from "@bloommd/core/kn
 import { isTeamName } from "@bloommd/core/knowledge-templates";
 import { strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
+import { createCloudSemanticBackend } from "./cloud-semantic";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
 import { announceLegacyCloudState, describeRights, readLegacyCloudState, readMigrationMarker, takeOverRights, writeMigrationMarker } from "./cloud-migration";
 import { knowledgeServerOptions, type KnowledgeTargets } from "./knowledge-mcp";
@@ -30,8 +31,8 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         und Identitätswechsel beenden sie endgültig, siehe docs/SUCHE-UND-RAG-PILOT.md).
   agent gate start <ziel> --task <id> --area <bereich> [--limit <n>]
         Preflight vor der Arbeit an einer Aufgabe (MCP: bloommd_gate_start). Prüft das Recht des Agenten im
-        Bereich (längster passender Bereich), liefert als JSON das bestätigte, nicht abgelaufene Wissen des
-        Bereichs und seiner Unterbereiche (höchstens n Maps, Standard ${GATE_LIMIT_DEFAULT}, 1–${GATE_LIMIT_MAX}; je Map Pfad, Titel, Version,
+        Bereich (längster passender Bereich), liefert als JSON das freigegebene (freigabe: freigegeben; eine Map ohne freigabe nur mit status bestätigt
+        und gültigem verified), nicht abgelaufene Wissen des Bereichs und seiner Unterbereiche (höchstens n Maps, Standard ${GATE_LIMIT_DEFAULT}, 1–${GATE_LIMIT_MAX}; je Map Pfad, Titel, Version,
         review_by; neueste Bestätigung zuerst) und schreibt einen Startvermerk (Agent, Aufgabe, Bereich, Zeit,
         gelesene Maps) ins Protokoll (agent log; mit --cloud auch im Browser unter „Agenten verwalten“).
         <ziel> ist der Vault-Ordner (Agent über BLOOMMD_AGENT_KEY) oder --cloud <url> [--workspace <id>]
@@ -45,10 +46,24 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         --nichts-neues nennt einen Grund (eine Zeile, höchstens ${GATE_NOTHING_NEW_MAX} Zeichen); jede geänderte
         Wissens-Map braucht owner, review_by (oder stale_after) und source (bei Vorschlägen gilt der
         vorgeschlagene Stand); das Recht im Bereich jeder geänderten Map muss jetzt mindestens propose sein.
-        Ausgabe: JSON mit ok, maps (geprüft) und findings (Befunde code kein_startvermerk, kein_wissen,
+        Ausgabe: JSON mit ok, maps (geprüft), zur_freigabe (die Wissens-Maps, die der Abschluss auf freigabe:
+        zur-freigabe gesetzt hat) und findings (Befunde code kein_startvermerk, kein_wissen,
         kein_recht, pflichtfeld mit path und field). Exitcode 0 = grün, 1 = rot (Befunde). Bei jedem Aufruf
         entsteht ein Abschlussvermerk im Protokoll (agent log; mit --cloud auch unter „Agenten verwalten“).
         Ziel wie bei gate start. --nichts-neues "" oder zu lang gilt als fehlender Grund (kein_wissen).
+  agent freigabe liste <ziel> [--area <bereich>]
+        Maps, die auf ihre Freigabe warten (freigabe: zur-freigabe; MCP: bloommd_release_list), im Bereich und seinen
+        Unterbereichen, nach Pfad: je Map Pfad, Titel, Bereich, Version, autor und darfFreigeben (darf dieser Agent sie
+        freigeben oder ablehnen; sonst grund). Ohne --area alles, was der Agent sehen darf.
+  agent freigabe beantragen <ziel> <pfad>      Freigabe beantragen: freigabe: zur-freigabe (MCP: bloommd_release_request).
+  agent freigabe freigeben <ziel> <pfad>       Map freigeben (MCP: bloommd_release_grant): freigabe: freigegeben mit freigegeben_von
+        und freigegeben_am. Nur Prüfer: der Agent steht unter reviewers im Kopf der index.md des Bereichs (die nächste Liste nach
+        oben gilt auch für Unterbereiche) und hat dort das Recht write. Nie der Autor der Map (autor), und ohne Liste gar kein Agent.
+  agent freigabe ablehnen <ziel> <pfad>        Map ablehnen (MCP: bloommd_release_decline): freigabe: abgelehnt, gleiche Regeln.
+        <ziel> wie bei gate start. Optional --grund "<text>" (Protokoll) und --version <v> (Map-Version aus bloommd_get_map).
+        Ausgabe: JSON. Eine Ablehnung des Befehls hat ok: false und einen maschinenlesbaren code (selbstfreigabe, kein_pruefer,
+        nur_menschen, kein_recht, keine_wissens_map), Exitcode 1; die Map bleibt unverändert. Ändert sich der Text einer freigegebenen
+        Map, steht sie wieder auf zur-freigabe (eine Änderung nur im Frontmatter ändert nichts). gate start liefert nur freigegebene Maps.
   agent setup <ziel> [--access <kein|read|propose|write>] [--area <Bereich>=<recht> …] [--agent <name|id>]
         Rechte des Agenten festlegen. Bereiche dürfen Unterbereiche sein (--area Learnings/dev-team=write);
         der längste passende Bereich gilt, ein Bereich ohne eigene Regel bekommt --access, ohne --access kein
@@ -92,10 +107,13 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         kind, status (open, in_progress, blocked, done), blockedBy (nur bei blocked), decision, due, assignee (oder owner als Alias), note, citation, url, relations und/oder children (neue
         Knoten, ans Ende des Knotens); nicht genannte Felder bleiben. "-" liest das JSON von stdin.
         Gleiche Rechte und gleiches Protokoll wie bloommd_update_node: Vorschlag oder direkt.
-  agent team init <ziel> <team> [--owner <name>]
+  agent team init <ziel> <team> [--owner <name>] [--reviewer <id>]...
                                             Team-Bereich Team/<team>/ anlegen: Übersicht (type team-bereich, owner,
                                             Fristen) und die Vorlagen Entscheidung, Runbook, Learning, Protokoll
-                                            unter Team/<team>/Vorlagen/. <team> nur a-z, 0-9 und - (sonst Exitcode 2,
+                                            unter Team/<team>/Vorlagen/, dazu Team/<team>/index.md mit der
+                                            Prüferliste reviewers (leer: reviewers: []; --reviewer <id>, mehrfach
+                                            angebbar, trägt die Agenten ein, die dort freigeben dürfen, siehe
+                                            agent freigabe). <team> nur a-z, 0-9 und - (sonst Exitcode 2,
                                             nichts angelegt); ohne --owner ist der Owner der Teamname. Vorhandene Maps
                                             werden nie überschrieben: Ausgabe nennt angelegt, vorgeschlagen und
                                             uebersprungen (Exitcode 0). Rechte wie bei bloommd_create_map (propose:
@@ -143,6 +161,18 @@ function flagValue(args: string[], name: string): string | undefined {
   const value = args[index + 1];
   if (value === undefined || value.startsWith("--") || !value.trim()) throw new AgentUsageError(`${name} braucht einen Wert.`);
   return value;
+}
+
+/** Every value of a flag that may be given several times; a missing value is a usage error. */
+function flagValues(args: string[], name: string): string[] {
+  const values: string[] = [];
+  args.forEach((value, index) => {
+    if (value !== name) return;
+    const next = args[index + 1];
+    if (next === undefined || next.startsWith("--") || !next.trim()) throw new AgentUsageError(`${name} braucht einen Wert.`);
+    values.push(next);
+  });
+  return values;
 }
 
 /** A real calendar day written as YYYY-MM-DD. */
@@ -194,8 +224,10 @@ export function cloudStateDir(url: string, workspace: string | undefined): strin
   return join(process.env.HOME?.trim() || homedir(), ".bloommd", "agent-cloud", `${host}-${workspace ?? "personal"}`);
 }
 
-function cloudService(url: string, workspace: string | undefined, token: string, name: string): KnowledgeService {
-  return new KnowledgeService(new CloudKnowledgeStore({ url, token, workspaceId: workspace, stateDir: cloudStateDir(url, workspace) }), name);
+export function cloudService(url: string, workspace: string | undefined, token: string, name: string): KnowledgeService {
+  // The semantic side (#805) is the server's: `agent search --mode semantic|hybrid` and `bloommd_search` ask it through the token, so the rights stay there.
+  const semantic = createCloudSemanticBackend({ url, token, workspaceId: workspace });
+  return new KnowledgeService(new CloudKnowledgeStore({ url, token, workspaceId: workspace, stateDir: cloudStateDir(url, workspace) }), name, { semantic });
 }
 
 /** The `--cloud … --workspace …` part of a command, for hints. */
@@ -307,6 +339,8 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
     }
     case "gate":
       return runGate(rest);
+    case "freigabe":
+      return runRelease(rest);
     case "setup": {
       const { service } = await ownerTarget(rest, params);
       if (service.store.kind === "cloud") {
@@ -343,13 +377,14 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       return 0;
     }
     case "team": {
-      if (params[0] !== "init") throw new AgentUsageError("Unbekannter Befehl: agent team. Möglich: agent team init <ziel> <team> [--owner <name>].");
+      if (params[0] !== "init") throw new AgentUsageError("Unbekannter Befehl: agent team. Möglich: agent team init <ziel> <team> [--owner <name>] [--reviewer <id>]....");
       const { service, args: [team] } = await ownerTarget(rest, params.slice(1));
-      if (!team) throw new AgentUsageError("Teamname fehlt: agent team init <ziel> <team> [--owner <name>].");
+      if (!team) throw new AgentUsageError("Teamname fehlt: agent team init <ziel> <team> [--owner <name>] [--reviewer <id>]....");
       if (!isTeamName(team)) throw new AgentUsageError(`Teamname "${team}" ist nicht erlaubt: nur a-z, 0-9 und - (kein /, kein .., keine Leerzeichen), höchstens 64 Zeichen. Nichts angelegt.`);
       const owner = flagValue(rest, "--owner");
+      const reviewers = flagValues(rest, "--reviewer");
       try {
-        console.log(JSON.stringify({ ok: true, ...(await service.teamInit({ team, owner })) }, null, 2));
+        console.log(JSON.stringify({ ok: true, ...(await service.teamInit({ team, owner, reviewers })) }, null, 2));
       } catch (error) {
         if (isKnowledgeInputError(error)) throw new AgentUsageError(error.message);
         throw error;
@@ -439,6 +474,56 @@ const GATE_FLAGS = {
   start: new Set(["--cloud", "--workspace", "--task", "--area", "--limit"]),
   finish: new Set(["--cloud", "--workspace", "--task", "--nichts-neues"]),
 };
+
+const RELEASE_ACTIONS = ["liste", "beantragen", "freigeben", "ablehnen"] as const;
+const RELEASE_FLAGS = new Set(["--cloud", "--workspace", "--area", "--grund", "--version"]);
+
+/** `agent freigabe liste|beantragen|freigeben|ablehnen <ziel> [<pfad>]` (#636): the release of knowledge maps, see `KnowledgeService.decideRelease`. */
+async function runRelease(args: string[]): Promise<number> {
+  const [sub, ...rest] = args;
+  if (!sub || !(RELEASE_ACTIONS as readonly string[]).includes(sub)) throw new AgentUsageError(`Unbekannter Befehl: agent freigabe ${sub ?? "(keiner)"}. Möglich: ${RELEASE_ACTIONS.join(", ")}.`);
+  const values = new Map<string, string>();
+  const positional: string[] = [];
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index]!;
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    if (!RELEASE_FLAGS.has(arg)) throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent freigabe ${sub}. Möglich: ${[...RELEASE_FLAGS].join(", ")}.`);
+    const value = rest[index + 1];
+    if (value === undefined || value.startsWith("--")) throw new AgentUsageError(`${arg} braucht einen Wert.`);
+    if (values.has(arg)) throw new AgentUsageError(`${arg} darf nur einmal vorkommen.`);
+    values.set(arg, value);
+    index += 1;
+  }
+  const cloud = values.get("--cloud");
+  if (values.has("--workspace") && !cloud) throw new AgentUsageError("--workspace gehört zu --cloud <url>.");
+  // Vault: <ziel> [<pfad>]; cloud: [<pfad>] (the target is --cloud).
+  const target = cloud ? undefined : positional[0];
+  const path = cloud ? positional[0] : positional[1];
+  if (!cloud && !target) throw new AgentUsageError("Ziel fehlt: Vault-Ordner oder --cloud <url> [--workspace <id>].");
+  if (positional.length > (cloud ? 0 : 1) + (sub === "liste" ? 0 : 1)) throw new AgentUsageError(`Zu viele Angaben für agent freigabe ${sub} (ein Ziel: Vault-Ordner oder --cloud <url>${sub === "liste" ? "" : ", dazu der Pfad der Map"}).`);
+  if (sub !== "liste" && !path) throw new AgentUsageError(`agent freigabe ${sub} braucht den Pfad der Map.`);
+  if (sub !== "liste" && values.has("--area")) throw new AgentUsageError("--area gehört nur zu agent freigabe liste.");
+  let service: KnowledgeService;
+  if (cloud) {
+    const token = process.env.BLOOMMD_TOKEN?.trim();
+    if (!token) throw new AgentUsageError("--cloud braucht ein Zugriffstoken in BLOOMMD_TOKEN (nie als Argument).");
+    service = cloudService(cloud, values.get("--workspace"), token, "Agent");
+    await announceLegacy(["--cloud", cloud, ...(values.has("--workspace") ? ["--workspace", values.get("--workspace")!] : [])], service);
+  } else {
+    service = await agentVaultService(target, "Agent");
+  }
+  const meta = { ...(values.has("--grund") ? { reason: values.get("--grund") } : {}), ...(values.has("--version") ? { version: values.get("--version") } : {}) };
+  const result = await accessScope(`agent freigabe ${sub}`, async () => {
+    if (sub === "liste") return service.releaseQueue(values.get("--area") ?? "");
+    if (sub === "beantragen") return service.requestRelease({ path: path!, ...meta });
+    return service.decideRelease({ path: path!, action: sub === "freigeben" ? "freigeben" : "ablehnen", ...meta });
+  });
+  console.log(JSON.stringify(result, null, 2));
+  return "ok" in result && result.ok === false ? 1 : 0;
+}
 
 /** `agent gate start|finish <ziel> …`: the gate before and after the work, see `KnowledgeService.gateStart` and `gateFinish`. */
 async function runGate(args: string[]): Promise<number> {

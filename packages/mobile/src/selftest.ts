@@ -4,6 +4,7 @@
  * and writes `selftest-result.json` into the app folder (Documents on iOS, the app's files on
  * Android) for the test runner to read.
  */
+import { randomUuid } from "@bloommd/core/ids";
 import { BloomFolder } from "@bloommd/capacitor-folder";
 import { parseFile, type MindMapDocument, type MindMapNode } from "@bloommd/core/browser";
 import { Encoding, Filesystem } from "@capacitor/filesystem";
@@ -412,7 +413,7 @@ export async function runSelfTest(
   await check("keychain: set, get, overwrite and remove a secret", async () => {
     const { BloomKeychain } = await import("@bloommd/capacitor-keychain");
     const key = "bloommd.selftest";
-    const secret = `bloom_pat_selftest_${crypto.randomUUID()}`;
+    const secret = `bloom_pat_selftest_${randomUuid()}`;
     await BloomKeychain.remove({ key }).catch((error: unknown) => {
       // errSecMissingEntitlement: unsigned simulator builds (CODE_SIGNING_ALLOWED=NO) have no keychain.
       const message = error instanceof Error ? error.message : String(error);

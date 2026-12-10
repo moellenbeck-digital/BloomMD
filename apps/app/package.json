@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/web-app",
-  "version": "0.8.0-develop.22",
+  "version": "0.8.0-develop.32",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",
@@ -20,6 +20,10 @@
     "db:transfer-waitlist": "bun run scripts/transfer-waitlist-accounts.ts",
     "db:trial-reminders": "bun run scripts/trial-reminders.ts",
     "db:quota-report": "bun run scripts/quota-report.ts",
+    "embedding:worker": "bun run scripts/embedding-worker.ts",
+    "embedding:rebuild": "bun run scripts/embedding-rebuild.ts",
+    "embedding:report": "bun run scripts/embedding-report.ts",
+    "embedding:switch": "bun run scripts/embedding-switch.ts",
     "db:trial-admin": "bun run scripts/trial-admin.ts",
     "start": "next start",
     "test": "bun scripts/test-isolated.ts",

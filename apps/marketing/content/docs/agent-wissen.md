@@ -102,8 +102,9 @@ Der Server bietet 19 Werkzeuge `bloommd_*`. Lesend (ohne Änderung):
 | `bloommd_get_node` | **ein** Knoten: Titel, Inhalt, Metadaten, Eltern, Kinder-IDs, Beziehungen und `version` der Map |
 | `bloommd_backlinks` | **Rückverweise**: Maps und Knoten, die auf eine Map oder Note verlinken |
 | `bloommd_workspace_index` | **Link-Gesundheit**: defekte Links, veraltete Anker und Ziele, doppelte Knoten-IDs; mit `path` die Rückverweise je Überschrift einer Map |
-| `bloommd_gate_start` | **Preflight vor der Arbeit**: `task`, `area`, `limit?`; prüft dein Recht im Bereich, liefert das bestätigte, nicht abgelaufene Wissen (Pfad, Titel, Version, `review_by`) und schreibt den Startvermerk ins Protokoll; bei `kein`: „kein Zugriff“ |
-| `bloommd_gate_finish` | **Gate nach der Arbeit**: `task`, `nothingNew?`; findet deinen Startvermerk zur Aufgabe und prüft die Maps, die du seitdem geschrieben oder vorgeschlagen hast: mindestens eine Wissens-Map oder ein Grund in `nothingNew`, je geänderter Wissens-Map `owner`, `review_by` und `source`, dein Recht im Bereich mindestens `propose`; Antwort `ok`, geprüfte `maps` und `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); schreibt den Abschlussvermerk ins Protokoll |
+| `bloommd_gate_start` | **Preflight vor der Arbeit**: `task`, `area`, `limit?`; prüft dein Recht im Bereich, liefert das freigegebene, nicht abgelaufene Wissen (Pfad, Titel, Version, `review_by`) und schreibt den Startvermerk ins Protokoll; bei `kein`: „kein Zugriff“ |
+| `bloommd_gate_finish` | **Gate nach der Arbeit**: `task`, `nothingNew?`; findet deinen Startvermerk zur Aufgabe und prüft die Maps, die du seitdem geschrieben oder vorgeschlagen hast: mindestens eine Wissens-Map oder ein Grund in `nothingNew`, je geänderter Wissens-Map `owner`, `review_by` und `source`, dein Recht im Bereich mindestens `propose`; Antwort `ok`, geprüfte `maps`, `zur_freigabe` und `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); stellt deine Wissens-Maps auf `zur-freigabe`; schreibt den Abschlussvermerk ins Protokoll |
+| `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **Freigabe**: Liste „wartet auf Freigabe“ je Bereich, Freigabe beantragen, freigeben, ablehnen (nur Prüfer der `reviewers`-Liste, nie der Autor; siehe „Freigabe“) |
 | `bloommd_changes` | Änderungsprotokoll des Agenten, mit `since` ab einem Zeitpunkt |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | Aufgaben, Entscheidungen, ablaufende Maps, Vorlagen, Anfragen |
 
@@ -482,6 +483,23 @@ Felder. `bloommd_search` findet zusätzlich Tags und Frontmatter-Werte und filte
 `scope`. Abgelaufene sowie als `veraltet`, `ersetzt` oder `verworfen` markierte Maps liefert die Suche nur mit
 `includeStale: true` (oder mit einem `status`-Filter). `bloommd_stale` listet die abgelaufenen Maps und auf
 Wunsch alte Knoten (siehe „Änderungsstand je Knoten“).
+
+### Freigabe: nur Freigegebenes gilt als verlässlich
+
+Jede Wissens-Map hat im Frontmatter einen Freigabestatus `freigabe`: `entwurf`, `zur-freigabe`, `freigegeben` oder `abgelehnt`
+(dazu `freigegeben_von` und `freigegeben_am`). Der Preflight `bloommd_gate_start` liefert nur freigegebene Maps. Eine bestehende Map
+ohne `freigabe` zählt als freigegeben, wenn sie `status: bestätigt` hat und ihre Bestätigung (`verified`) zum aktuellen Text passt; sonst ist sie ein Entwurf.
+
+- `bloommd_gate_finish` stellt deine neuen oder geänderten Wissens-Maps auf `zur-freigabe`; `bloommd_release_request` tut das für eine einzelne Map.
+- `bloommd_release_list` zeigt, was in einem Bereich auf Freigabe wartet (je Map `autor` und `darfFreigeben`).
+- `bloommd_release_grant` gibt frei, `bloommd_release_decline` lehnt ab. Das dürfen nur **Prüfer**: Du stehst unter `reviewers` im Kopf der `index.md` des Bereichs
+  (für Unterbereiche gilt die nächste Liste nach oben) und hast das Recht `write`. Gibt es keine Liste, geben nur Menschen in der App frei, kein Agent.
+- Du gibst nie eine Map frei, die du selbst geschrieben oder zuletzt inhaltlich geändert hast, auch wenn du auf der Liste stehst. Eine Ablehnung
+  kommt als `ok: false` mit `code` (`selbstfreigabe`, `kein_pruefer`, `nur_menschen`, `kein_recht`); die Map bleibt unverändert.
+- Ändert sich der **Text** einer freigegebenen Map, steht sie wieder auf `zur-freigabe`. Eine Änderung nur im Frontmatter ändert nichts.
+
+In der App zeigt die Seite `/freigabe` (im Konto unter „Wissen freigeben“) die wartenden Maps je Bereich; ein berechtigter Mensch gibt dort frei oder lehnt ab.
+Auf der Kommandozeile: `bloommd-wiki agent freigabe liste|beantragen|freigeben|ablehnen <ziel> [<pfad>]`.
 
 ## Kontrolle
 

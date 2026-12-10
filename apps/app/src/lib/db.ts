@@ -1114,6 +1114,10 @@ async function createMarketSchema() {
     create index if not exists bloom_embedding_queue_enqueued_idx
       on bloom_embedding_queue(enqueued_at, id)
   `;
+  // Operation of the semantic search (#800): a failed attempt is kept on its queue row as a counter and the last error code
+  // (a code only, never a message); the row is deleted on success as before.
+  await sql`alter table bloom_embedding_queue add column if not exists failed_attempts int not null default 0`;
+  await sql`alter table bloom_embedding_queue add column if not exists last_error_code text`;
   await sql`
     create or replace function bloom_embedding_enqueue() returns trigger language plpgsql as $$
     begin

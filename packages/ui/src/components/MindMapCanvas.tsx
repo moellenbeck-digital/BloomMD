@@ -1,5 +1,6 @@
 "use client";
 
+import { randomUuid } from "@bloommd/core/ids";
 import {
   ReactFlow,
   Background,
@@ -304,7 +305,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
 
   const saveLocalView = useCallback(() => {
     const next: SavedLocalView = {
-      id: crypto.randomUUID(),
+      id: randomUuid(),
       name: `View ${savedViews.length + 1}`,
       viewport: getViewport(),
       focusNodeId,

@@ -47,4 +47,16 @@ describe("Playwright Next server", () => {
     }
     expect(requests.some((path) => /^\/api\/workspaces\/[^/]+\/agent-events$/.test(path))).toBe(true);
   });
+
+  test("warms a caller-supplied route list instead of the default one", async () => {
+    const requests: string[] = [];
+    globalThis.fetch = (async (input: URL | RequestInfo) => {
+      requests.push(String(input));
+      return new Response("ready");
+    }) as typeof fetch;
+
+    await warmNextDevRoutes("http://localhost:3513", ["/account", "/api/auth/signup"]);
+
+    expect(requests).toEqual(["http://localhost:3513/account", "http://localhost:3513/api/auth/signup"]);
+  });
 });

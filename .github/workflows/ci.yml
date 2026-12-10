@@ -34,6 +34,7 @@ jobs:
     outputs:
       critical: ${{ steps.filter.outputs.critical }}
       release: ${{ steps.filter.outputs.release }}
+      embedding: ${{ steps.filter.outputs.embedding }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -62,6 +63,7 @@ jobs:
 
           critical=false
           release=false
+          embedding=false
 
           while IFS= read -r path; do
             [[ -z "$path" ]] && continue
@@ -75,16 +77,23 @@ jobs:
                 release=true
                 ;;
             esac
+            case "$path" in
+              deploy/local/embedding/**|.github/workflows/ci.yml)
+                embedding=true
+                ;;
+            esac
           done <<< "$changed_files"
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             [[ "$RUN_FULL_E2E" == "true" ]] && critical=true
             [[ "$RUN_RELEASE_ARTIFACTS" == "true" ]] && release=true
+            embedding=true
           fi
 
           echo "critical=$critical" >> "$GITHUB_OUTPUT"
           echo "release=$release" >> "$GITHUB_OUTPUT"
-          echo "critical=$critical release=$release"
+          echo "embedding=$embedding" >> "$GITHUB_OUTPUT"
+          echo "critical=$critical release=$release embedding=$embedding"
 
   verify:
     runs-on: ubuntu-latest
@@ -279,7 +288,8 @@ jobs:
       )
     # 30 -> 40: the agent-gate cloud run (#600) adds a dev-server start and a migrated database.
     # 40 -> 55: the trial suites (#274, #378) add two more dev-server starts, each with its own migrated database.
-    timeout-minutes: 55
+    # 55 -> 65: the abuse-protection suite (#277) adds an app and a marketing dev-server start and a migrated database.
+    timeout-minutes: 65
     env:
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
       BLOOMMD_REQUIRE_AUTH: "1"
@@ -531,7 +541,7 @@ jobs:
           PGPASSWORD: bloommd-ci-only
         run: |
           set -euo pipefail
-          for db in bloommd_trial_reminders bloommd_trial_readonly; do
+          for db in bloommd_trial_reminders bloommd_trial_readonly bloommd_account_abuse; do
             psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database $db"
             DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/$db" bun run --cwd apps/app db:migrate
           done
@@ -560,6 +570,26 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
+      # Abuse protection for the free trial account (#277 K1-K6): one confirmed trial account per mailbox, same message and
+      # no mail for a second address, upper case like lower case, another address unaffected, privacy policy section in
+      # DE and EN on app and marketing. Real auth, own migrated database, mails only into the file outbox (the config sets
+      # PLAYWRIGHT_MAIL_OUTBOX itself and starts the marketing site for K6). A skipped case proves nothing, so the run
+      # must report exactly six passed tests.
+      - name: Run account abuse protection end-to-end tests (@t277 K1-K6)
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_ACCOUNT_ABUSE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_account_abuse
+          RESEND_API_KEY: ""
+          RESEND_FROM_EMAIL: ""
+        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
+        run: |
+          set -o pipefail
+          bun run test:e2e:account-abuse 2>&1 | tee "$RUNNER_TEMP/account-abuse.log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          grep -Eq "^ +6 passed" "$RUNNER_TEMP/account-abuse.log" || { echo "::error title=account abuse::expected 6 passed (K1-K6), none skipped"; exit 1; }
       # @t261 in cloud mode (#492): the offline conflict spec against its own throwaway database. The Playwright config
       # (playwright.offline-cloud.config.ts) starts its own sync server and app on that database, with real auth.
       - name: Create and migrate offline cloud database
@@ -581,6 +611,65 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
+
+  embedding-probe:
+    # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of
+    # deploy/local/embedding/README.md, then http-probe.py against it.
+    runs-on: ubuntu-24.04
+    needs: changes
+    if: needs.changes.outputs.embedding == 'true'
+    timeout-minutes: 20
+    env:
+      # Revision and checksum as in deploy/local/embedding/README.md, "Modell vorbereiten".
+      MODEL_REVISION: 4de13258303883538bd53b696b452bf8099f0858
+      MODEL_SHA256: 0826f8c1ab9edf1801db86c61919d4d108e8bfc0b809ec823ad366882ff0b77d
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Cache the embedding model
+        id: model-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/bloommd/bge-m3-int8
+          key: bge-m3-int8-${{ env.MODEL_REVISION }}
+      - name: Download the embedding model
+        if: steps.model-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          model="$HOME/.cache/bloommd/bge-m3-int8"; mkdir -p "$model/onnx"
+          base="https://huggingface.co/Xenova/bge-m3/resolve/$MODEL_REVISION"
+          for file in config.json tokenizer.json tokenizer_config.json special_tokens_map.json onnx/model_quantized.onnx; do
+            curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 -o "$model/$file" "$base/$file"
+          done
+      - name: Verify the model checksum
+        run: echo "$MODEL_SHA256  $HOME/.cache/bloommd/bge-m3-int8/onnx/model_quantized.onnx" | sha256sum -c -
+      - name: Build the embedding image
+        run: docker build -t bloommd-embedding:ci deploy/local/embedding
+      - name: Start the embedding service
+        run: |
+          set -euo pipefail
+          docker run -d --name emb-http --memory=2g --cpus=2 --read-only --tmpfs /tmp -p 127.0.0.1:7997:7997 \
+            -e EMBEDDING_SOCKET_TIMEOUT=5 -v "$HOME/.cache/bloommd/bge-m3-int8:/models/bge-m3-int8:ro" bloommd-embedding:ci
+          for _ in $(seq 1 90); do
+            if curl -fsS --max-time 3 http://127.0.0.1:7997/health; then exit 0; fi
+            [[ "$(docker inspect -f '{{.State.Running}}' emb-http)" == "true" ]] || break
+            sleep 2
+          done
+          echo "::error title=embedding service::/health did not answer 200"
+          docker logs emb-http
+          exit 1
+      - name: Probe the HTTP behaviour
+        # The failed checks and the counts go into annotations as well (the job log is only readable when logged in).
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/embedding-probe.log"
+          code=0
+          python3 deploy/local/embedding/http-probe.py --socket-timeout 5 --container emb-http --busy 2>&1 | tee "$log" || code=$?
+          { grep '^FAIL' "$log" || true; } | head -15 | cut -c1-400 | while IFS= read -r line; do echo "::error title=embedding probe::${line}"; done
+          echo "::notice title=embedding probe::ok=$(grep -c '^ok ' "$log") FAIL=$(grep -c '^FAIL [^(]' "$log")"
+          exit "$code"
+      - name: Service log of a failed run
+        if: failure()
+        run: docker logs emb-http || true
 
   release-artifacts:
     runs-on: ubuntu-latest

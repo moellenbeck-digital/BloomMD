@@ -10,6 +10,11 @@ export interface Translations {
   newMindmap: string;
   save: string;
   saved: string;
+  automaticSaving: string;
+  autosaveEnabled: string;
+  unsavedChanges: string;
+  autosaveDisabled: string;
+  autosaveSafetyHint: string;
   saveFailed: string;
   reload: string;
   importMd: string;
@@ -38,6 +43,8 @@ export interface Translations {
   newMindmapPrompt: string;
   searchMindmaps: string;
   noSearchResults: string;
+  /** #821: Hinweis unter „Keine Treffer“ bei einer Frage (gleicher Text wie `KEYWORD_SEARCH_HINTS` in @bloommd/core; ein Test hält beide gleich, damit translations.ts ohne Core-Import klein bleibt). */
+  searchKeywordHint: string;
   commandPalette: string;
   commandPlaceholder: string;
   categoryCommands: string;
@@ -606,6 +613,11 @@ export const translations: Record<Locale, Translations> = {
     newMindmap: "Neue Mindmap",
     save: "Speichern",
     saved: "Gespeichert",
+    automaticSaving: "Automatisch speichern",
+    autosaveEnabled: "Autosave an",
+    unsavedChanges: "Ungespeicherte Änderungen",
+    autosaveDisabled: "Autosave aus",
+    autosaveSafetyHint: "Speichert nach einer Schreibpause. Beim Wechseln oder Verlassen des Fensters wird weiterhin gesichert. Cloud-Sync bleibt aktiv.",
     saveFailed: "Speichern fehlgeschlagen",
     reload: "Neu laden (von Festplatte)",
     importMd: "Markdown oder OPML importieren",
@@ -633,6 +645,7 @@ export const translations: Record<Locale, Translations> = {
     newMindmapPrompt: "Name der neuen Mindmap:",
     searchMindmaps: "Mindmaps suchen...",
     noSearchResults: "Keine Treffer gefunden.",
+    searchKeywordHint: "Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)",
     commandPalette: "Command Palette",
     commandPlaceholder: "Mindmap, Node oder Aktion suchen...",
     categoryCommands: "Aktionen",
@@ -1193,6 +1206,11 @@ export const translations: Record<Locale, Translations> = {
     newMindmap: "New Mindmap",
     save: "Save",
     saved: "Saved",
+    automaticSaving: "Save automatically",
+    autosaveEnabled: "Autosave on",
+    unsavedChanges: "Unsaved changes",
+    autosaveDisabled: "Autosave off",
+    autosaveSafetyHint: "Saves after a pause in typing. Switching or leaving the window still saves your changes. Cloud sync stays active.",
     saveFailed: "Save failed",
     reload: "Reload from disk",
     importMd: "Import Markdown or OPML",
@@ -1220,6 +1238,7 @@ export const translations: Record<Locale, Translations> = {
     newMindmapPrompt: "Name of new mindmap:",
     searchMindmaps: "Search mindmaps...",
     noSearchResults: "No results found.",
+    searchKeywordHint: "Search with keywords (2–3 words, not a full question)",
     commandPalette: "Command Palette",
     commandPlaceholder: "Search mindmap, node, or action...",
     categoryCommands: "Actions",

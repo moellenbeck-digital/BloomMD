@@ -110,7 +110,8 @@ const COMMANDS: Record<string, CommandSpec> = {
 ${TARGET_HELP}
 Ausgabe: {"treffer":[{"pfad","titel","status","rolle","tags","auszug","stale_after","abgelaufen"}],"anzahl","gesamt","limit"}
          Mit --mode semantic|hybrid zusätzlich "mode" und, wenn es keine semantische Suche gibt, "hinweis"; jeder Treffer hat "rang"
-         und "gefunden_durch" (lexikalisch, semantisch, beides)`,
+         und "gefunden_durch" (lexikalisch, semantisch, beides). Bei 0 Treffern und einer Frage (mit "?" oder mehr als 3 Wörter) steht
+         auch im Modus keyword "hinweis": „Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)“ (nach „semantisch nicht verfügbar“ mit " · " angehängt)`,
     values: ["--rolle", "--limit", "--komponente", "--status", "--mode", ...TARGET_FLAGS],
     many: ["--tag"],
     bools: ["--include-stale"],
@@ -558,7 +559,7 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
     const view = frontmatterView(path, frontmatter, day);
     treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}), ...(mode !== "keyword" && best.rank !== undefined ? { rang: best.rank, gefunden_durch: best.foundBy } : {}) });
   }
-  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode, ...(answer.hint ? { hinweis: answer.hint } : {}) } : {}) };
+  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode } : {}), ...(answer.hint ? { hinweis: answer.hint } : {}) };
 }
 
 async function read(service: KnowledgeService, parsed: Parsed, deps: LearningDeps) {

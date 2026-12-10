@@ -10,6 +10,8 @@ let changes: Array<Record<string, unknown>> = [];
 let maps: Record<string, string> = {};
 const events: Array<Record<string, any>> = [];
 const lookups: Array<Record<string, unknown>> = [];
+const stored: string[] = [];
+const storedFreigabe: string[] = [];
 
 mock.module("../../../../../lib/auth", () => ({ getApiRequestIdentity: async () => identity }));
 mock.module("../../../../../lib/mindmap-storage", () => ({
@@ -17,6 +19,10 @@ mock.module("../../../../../lib/mindmap-storage", () => ({
     read: async (filename: string) => {
       if (!(filename in maps)) throw new Error("Document not found.");
       return parseFile(filename, maps[filename]!);
+    },
+    write: async (doc: { filePath: string; frontmatter: Record<string, unknown> }) => {
+      stored.push(doc.filePath);
+      storedFreigabe.push(String(doc.frontmatter.freigabe));
     },
   }),
 }));
@@ -58,17 +64,21 @@ describe("POST /api/mindmaps/agent-access/gate-finish (#600)", () => {
     maps = { [NEU]: learning(COMPLETE) };
     events.length = 0;
     lookups.length = 0;
+    stored.length = 0;
+    storedFreigabe.length = 0;
   });
 
   test("K1: a changed knowledge map with owner, review_by and source is green; the checked map is in the answer and the finish note is stored", async () => {
     changes = [written()];
     const response = await post({ task: " T1 " });
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ finishId: "note-1", agent: "OpenClaw", startId: "start-1", at: "2026-12-05T12:00:00.000Z", ok: true, maps: [{ path: NEU, via: "written", wissen: true }], findings: [], nothingNew: null });
+    expect(await response.json()).toEqual({ finishId: "note-1", agent: "OpenClaw", startId: "start-1", at: "2026-12-05T12:00:00.000Z", ok: true, maps: [{ path: NEU, via: "written", wissen: true }], findings: [], nothingNew: null, zur_freigabe: [NEU] });
+    expect(stored).toEqual([NEU]);
+    expect(storedFreigabe).toEqual(["zur-freigabe"]);
     expect(lookups).toEqual([{ workspaceId: WORKSPACE, tokenId: "tok-1", task: "T1" }]);
     expect(events).toHaveLength(1);
     expect(events[0]!).toMatchObject({ tokenId: "tok-1", workspaceId: WORKSPACE, agentName: "OpenClaw", event: "gate_finish", area: "Learnings/dev-team", task: "T1", summary: "T1: grün, 1 Map(s) geprüft" });
-    expect(events[0]!.details).toEqual({ startId: "start-1", ok: true, maps: [{ path: NEU, via: "written", wissen: true }], findings: [], nothingNew: null });
+    expect(events[0]!.details).toEqual({ startId: "start-1", ok: true, maps: [{ path: NEU, via: "written", wissen: true }], findings: [], nothingNew: null, zur_freigabe: [NEU] });
   });
 
   test("K2: nothing changed and no reason is red with kein_wissen; K3: with a reason it is green and the reason is in the note", async () => {

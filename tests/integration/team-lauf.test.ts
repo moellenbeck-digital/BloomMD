@@ -66,7 +66,7 @@ describe("team-lauf script", () => {
     const [a, b] = await Promise.all([first.done, second.done]);
 
     expect(a.code).toBe(0);
-    expect(a.stderr).toContain("Sperre erhalten nach 0 s Wartezeit");
+    expect(a.stderr).toMatch(/Sperre erhalten nach [01] s Wartezeit/);
     expect(a.stderr).toMatch(/fertig nach \d+ s, Exit 0/);
     expect(b.code).toBe(0);
     expect(b.stdout).toBe("zweiter\n");

@@ -238,3 +238,44 @@ test("@t6 a broken OPML file shows a clear message and opens nothing", async () 
   expect(useMindMapStore.getState().document!.frontmatter.title).toBe("alt");
   expect(useMindMapStore.getState().statusMessage).toContain(translations.de.importOpmlFailed);
 });
+
+test("@t556 the autosave switch exists only when the host passes it: optional prop, no switch for Web and Obsidian", () => {
+  const win = new Window({ url: "https://bloommd.test/desktop" });
+  globalThis.window = win as unknown as Window & typeof globalThis.window;
+  globalThis.document = win.document as unknown as Document;
+  globalThis.localStorage = win.localStorage;
+  globalThis.HTMLElement = win.HTMLElement as unknown as typeof HTMLElement;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const open = () => {
+    flushSync(() => container.querySelector<HTMLButtonElement>('[data-testid="toolbar-help-menu"]')!.click());
+  };
+  flushSync(() => root!.render(<Toolbar onToggleHelp={() => {}} />));
+  open();
+  expect(container.querySelector('[data-testid="toolbar-autosave"]')).toBeNull();
+  expect(container.querySelector("#autosave-setting-hint")).toBeNull();
+  open();
+
+  const changes: boolean[] = [];
+  flushSync(() => root!.render(<Toolbar onToggleHelp={() => {}} autosave={{ enabled: true, onChange: (enabled) => changes.push(enabled) }} />));
+  open();
+  const toggle = container.querySelector<HTMLButtonElement>('[data-testid="toolbar-autosave"]')!;
+  expect(toggle.getAttribute("role")).toBe("menuitemcheckbox");
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(toggle.getAttribute("aria-describedby")).toBe("autosave-setting-hint");
+  expect(toggle.textContent).toContain(translations.de.automaticSaving);
+  expect(container.querySelector("#autosave-setting-hint")?.textContent).toBe(translations.de.autosaveSafetyHint);
+  flushSync(() => toggle.click());
+  expect(changes).toEqual([false]);
+});
+
+test("@t556 every autosave text exists in German and English", () => {
+  for (const locale of ["de", "en"] as const) {
+    for (const key of ["automaticSaving", "autosaveEnabled", "autosaveDisabled", "autosaveSafetyHint", "unsavedChanges"] as const) {
+      expect(translations[locale][key].length).toBeGreaterThan(3);
+    }
+  }
+  expect(translations.de.autosaveDisabled).toBe("Autosave aus");
+  expect(translations.en.autosaveDisabled).toBe("Autosave off");
+});

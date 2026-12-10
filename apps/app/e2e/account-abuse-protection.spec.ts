@@ -91,8 +91,14 @@ async function deleteAccount(page: Page, email: string, password = PASSWORD) {
   await page.getByText("Löschung vorbereiten").click();
   await page.locator('form[action="/api/account/delete"]').getByLabel("E-Mail").fill(email);
   await page.locator('form[action="/api/account/delete"]').getByLabel("Passwort").fill(password);
-  await page.getByRole("button", { name: "Account und Cloud-Daten löschen" }).click();
-  await expect(page).toHaveURL((url) => url.searchParams.get("account") === "deleted");
+  // Die Route antwortet mit 303 auf `/?account=deleted`; der Root leitet ohne Sitzung weiter und verliert die Query. Darum
+  // wird die Antwort der Route geprüft, nicht die Endadresse.
+  const [response] = await Promise.all([
+    page.waitForResponse((res) => res.url().includes("/api/account/delete") && res.request().method() === "POST"),
+    page.getByRole("button", { name: "Account und Cloud-Daten löschen" }).click(),
+  ]);
+  expect(response.status(), "Antwort von /api/account/delete").toBe(303);
+  expect(decodeURIComponent(response.headers().location ?? "")).toContain("account=deleted");
 }
 
 /** Testende nach der Bestätigung heute: heute + 30 Tage, Datum wie die Kontoseite (de-DE, UTC). */
@@ -194,9 +200,9 @@ test.describe("Missbrauchsschutz Testaccount @t277", () => {
       // Vor der Bestätigung: erneut senden liefert eine zweite Mail.
       const mailsBefore = mailsTo(other).length;
       await page.goto("/login");
-      await page.getByText("Bestätigung erneut senden").first().click();
+      await page.getByText("E-Mail erneut senden", { exact: true }).first().click();
       await page.getByLabel("Bestätigungs-E-Mail").fill(other);
-      await page.getByRole("button", { name: "Bestätigung erneut senden" }).click();
+      await page.getByRole("button", { name: "E-Mail erneut senden", exact: true }).click();
       await expect.poll(() => mailsTo(other).length, { message: "zweite Bestätigungsmail" }).toBeGreaterThan(mailsBefore);
 
       await confirm(page, other);

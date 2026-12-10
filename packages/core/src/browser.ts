@@ -244,3 +244,4 @@ export { workspaceLoadIssue, type WorkspaceLoadIssue } from "./workspace-load-is
 export { matchTextNodes, derivedNodeIds, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, textAnchor } from "./node-identity";
 
 export { reconcileDocumentIds } from "./reconcile-document";
+export { isQuestionLike, KEYWORD_SEARCH_HINTS, type KeywordSearchHintLocale } from "./search-hint";

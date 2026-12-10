@@ -49,7 +49,7 @@ describe("team init in a vault", () => {
     const { root, service } = await vault();
     const result = await service.teamInit({ team: "ops" });
     expect(result).toMatchObject({ team: "ops", area: "Team/ops", owner: "ops", vorgeschlagen: [], uebersprungen: [] });
-    expect(result.angelegt).toEqual(["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`)]);
+    expect(result.angelegt).toEqual(["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`), "Team/ops/index.md"]);
     const overview = await readFile(join(root, "Team/ops/Übersicht.md"), "utf8");
     expect(frontmatterOf(overview)).toMatchObject({ type: "team-bereich", owner: "ops", review_by: addDays(today(), 365), area: "Team/ops" });
     // the review periods and one link per template
@@ -80,16 +80,16 @@ describe("team init in a vault", () => {
   test("--owner sets the owner everywhere", async () => {
     const { root, service } = await vault();
     await service.teamInit({ team: "dev-team", owner: "dev-team-architect" });
-    for (const path of ["Team/dev-team/Übersicht.md", ...TITLES.map((title) => `Team/dev-team/Vorlagen/${title}.md`)]) {
+    for (const path of ["Team/dev-team/Übersicht.md", ...TITLES.map((title) => `Team/dev-team/Vorlagen/${title}.md`), "Team/dev-team/index.md"]) {
       expect(frontmatterOf(await readFile(join(root, path), "utf8")).owner).toBe("dev-team-architect");
     }
     await expect(service.teamInit({ team: "x", owner: "  " })).rejects.toThrow(/owner/);
   });
 
-  test("a second call changes nothing and reports all five as skipped", async () => {
+  test("a second call changes nothing and reports all six as skipped", async () => {
     const { root, service } = await vault();
     await service.teamInit({ team: "ops" });
-    const paths = ["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`)];
+    const paths = ["Team/ops/Übersicht.md", ...TITLES.map((title) => `Team/ops/Vorlagen/${title}.md`), "Team/ops/index.md"];
     const before = await Promise.all(paths.map((path) => readFile(join(root, path), "utf8")));
     const log = (await service.changes()).changes.length;
     const again = await service.teamInit({ team: "ops", owner: "anderer" });
@@ -107,7 +107,7 @@ describe("team init in a vault", () => {
     await (await import("node:fs/promises")).rm(join(root, "Team/ops/Vorlagen/Runbook.md"));
     const again = await service.teamInit({ team: "ops" });
     expect(again.angelegt).toEqual(["Team/ops/Vorlagen/Runbook.md"]);
-    expect(again.uebersprungen).toHaveLength(4);
+    expect(again.uebersprungen).toHaveLength(5);
     expect(await readFile(join(root, "Team/ops/Übersicht.md"), "utf8")).toBe(edited);
   });
 
@@ -120,10 +120,10 @@ describe("team init in a vault", () => {
   test("rights are those of create_map: propose keeps proposals, read refuses", async () => {
     const proposing = await vault("propose");
     const proposed = await proposing.service.teamInit({ team: "ops" });
-    expect(proposed.vorgeschlagen).toHaveLength(5);
+    expect(proposed.vorgeschlagen).toHaveLength(6);
     expect(proposed.angelegt).toEqual([]);
     expect((await readWorkspace(proposing.root)).files).toEqual([]);
-    expect((await proposing.service.proposals()).map((proposal) => proposal.tool)).toEqual(Array(5).fill("bloommd_team_init"));
+    expect((await proposing.service.proposals()).map((proposal) => proposal.tool)).toEqual(Array(6).fill("bloommd_team_init"));
     const reading = await vault("read");
     await expect(reading.service.teamInit({ team: "ops" })).rejects.toThrow(/may only read/);
     expect((await readWorkspace(reading.root)).files).toEqual([]);
@@ -133,7 +133,7 @@ describe("team init in a vault", () => {
     const { root, service } = await vault();
     await service.teamInit({ team: "ops" });
     const files = (await readWorkspace(root)).files;
-    expect(files).toHaveLength(5);
+    expect(files).toHaveLength(6);
     expect(lintWorkspace(files).findings).toEqual([]);
   });
 });
@@ -144,10 +144,10 @@ describe("agent team init (CLI)", () => {
     const first = await agent(["team", "init", root, "ops"]);
     expect(first.code).toBe(0);
     expect(first.json).toMatchObject({ ok: true, team: "ops", owner: "ops" });
-    expect(first.json.angelegt).toHaveLength(5);
+    expect(first.json.angelegt).toHaveLength(6);
     const second = await agent(["team", "init", root, "ops", "--owner", "x"]);
     expect(second.code).toBe(0);
-    expect(second.json.uebersprungen).toHaveLength(5);
+    expect(second.json.uebersprungen).toHaveLength(6);
     expect(second.json.angelegt).toEqual([]);
   });
 
@@ -254,9 +254,9 @@ describe("maps from an area template", () => {
     const { root, service } = await vault();
     const call = knowledgeServerOptions({ vault: service }, "test").call;
     const init = (await call("bloommd_team_init", { team: "ops", owner: "anna" })) as { angelegt: string[] };
-    expect(init.angelegt).toHaveLength(5);
+    expect(init.angelegt).toHaveLength(6);
     const again = (await call("bloommd_team_init", { team: "ops" })) as { uebersprungen: string[] };
-    expect(again.uebersprungen).toHaveLength(5);
+    expect(again.uebersprungen).toHaveLength(6);
     const created = (await call("bloommd_create_map", { area: "Team/ops", title: "Per MCP", template: "entscheidung" })) as { path: string };
     expect(await made(root, created.path)).toMatchObject({ owner: "anna", template: "entscheidung", review_by: addDays(today(), 365) });
     await expect(call("bloommd_team_init", { team: "Ops/x" })).rejects.toThrow(/not allowed/);
@@ -310,7 +310,7 @@ describe("team init against the cloud: names", () => {
     const fake = fakeCloud();
     const service = await cloud(fake);
     const result = await service.teamInit({ team: "ops" });
-    expect(result.angelegt).toEqual(["Team › ops – Übersicht.md", ...TITLES.map((title) => `Team › ops › Vorlagen – ${title}.md`)]);
+    expect(result.angelegt).toEqual(["Team › ops – Übersicht.md", ...TITLES.map((title) => `Team › ops › Vorlagen – ${title}.md`), "Team › ops – index.md"]);
     const listed = (await service.store.list()).map((entry) => [entry.path, entry.area]);
     expect(listed).toContainEqual(["Team › ops – Übersicht.md", "Team/ops"]);
     for (const title of TITLES) expect(listed).toContainEqual([`Team › ops › Vorlagen – ${title}.md`, "Team/ops/Vorlagen"]);
@@ -319,13 +319,13 @@ describe("team init against the cloud: names", () => {
     for (const markdown of fake.files.values()) expect(markdown).toContain('owner: "ops"');
   });
 
-  test("a second call skips all five and sends nothing", async () => {
+  test("a second call skips all six and sends nothing", async () => {
     const fake = fakeCloud();
     const service = await cloud(fake);
     await service.teamInit({ team: "ops" });
     const sent = fake.posts.length;
     const again = await service.teamInit({ team: "ops" });
-    expect(again.uebersprungen).toHaveLength(5);
+    expect(again.uebersprungen).toHaveLength(6);
     expect(again.angelegt).toEqual([]);
     expect(fake.posts.length).toBe(sent);
   });

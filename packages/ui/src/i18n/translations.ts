@@ -1,3 +1,5 @@
+import { KEYWORD_SEARCH_HINTS } from "@bloommd/core/search-hint";
+
 export type Locale = "de" | "en";
 
 export interface Translations {
@@ -43,6 +45,8 @@ export interface Translations {
   newMindmapPrompt: string;
   searchMindmaps: string;
   noSearchResults: string;
+  /** #821: Hinweis unter „Keine Treffer“ bei einer Frage (Text aus @bloommd/core/search-hint). */
+  searchKeywordHint: string;
   commandPalette: string;
   commandPlaceholder: string;
   categoryCommands: string;
@@ -643,6 +647,7 @@ export const translations: Record<Locale, Translations> = {
     newMindmapPrompt: "Name der neuen Mindmap:",
     searchMindmaps: "Mindmaps suchen...",
     noSearchResults: "Keine Treffer gefunden.",
+    searchKeywordHint: KEYWORD_SEARCH_HINTS.de,
     commandPalette: "Command Palette",
     commandPlaceholder: "Mindmap, Node oder Aktion suchen...",
     categoryCommands: "Aktionen",
@@ -1235,6 +1240,7 @@ export const translations: Record<Locale, Translations> = {
     newMindmapPrompt: "Name of new mindmap:",
     searchMindmaps: "Search mindmaps...",
     noSearchResults: "No results found.",
+    searchKeywordHint: KEYWORD_SEARCH_HINTS.en,
     commandPalette: "Command Palette",
     commandPlaceholder: "Search mindmap, node, or action...",
     categoryCommands: "Actions",

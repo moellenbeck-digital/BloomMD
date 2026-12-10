@@ -164,6 +164,10 @@
       "import": "./src/hybrid-ranking.ts",
       "types": "./src/hybrid-ranking.ts"
     },
+    "./search-hint": {
+      "import": "./src/search-hint.ts",
+      "types": "./src/search-hint.ts"
+    },
     "./chunking": {
       "import": "./src/chunking.ts",
       "types": "./src/chunking.ts"

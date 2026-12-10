@@ -5,6 +5,7 @@ import { Check, Clipboard, KeyRound, Trash2 } from "lucide-react";
 import type { AccessTokenRecord } from "../../lib/db";
 import { copyText } from "../../lib/copy-text";
 import type { AppLocale } from "../../lib/locale";
+import { agentTokenHint, createdTokenNotice } from "./token-copy";
 
 function date(value: string | null, locale: AppLocale) {
   return value ? new Intl.DateTimeFormat(locale === "de" ? "de-DE" : "en-US", { dateStyle: "medium" }).format(new Date(value)) : locale === "de" ? "nie" : "never";
@@ -18,10 +19,11 @@ interface TokenWorkspace {
 
 export function AccessTokens({ initialTokens, workspaces = [], locale }: { initialTokens: AccessTokenRecord[]; workspaces?: TokenWorkspace[]; locale: AppLocale }) {
   const copy = locale === "de"
-    ? { purpose: "Für", desktop: "BloomMD Desktop (voller Zugriff)", agent: "KI-Agent (z. B. OpenClaw)", agentName: "Name des Agenten", access: "Recht", readOnly: "Nur lesen", readWrite: "Lesen und schreiben", workspace: "Workspace", allWorkspaces: "Alle meine Workspaces", agentHint: "Agenten-Tokens gelten nur für Dokumente, nie für Konto, Mitglieder oder Abrechnung. Schreibzugriffe stehen mit dem Agenten-Namen im Audit-Log. Ein neuer Agent darf zunächst nur Änderungen vorschlagen; Rechte je Bereich und Freigaben verwaltest du im Workspace unter „Agenten verwalten“.", allowShare: "Darf Lese-Links erstellen (Inhalte ohne Konto teilen)", shareBadge: "darf teilen", agentBadge: "Agent", appBadge: "App", appHint: "BloomMD-App: per Anmeldung in der App verbunden. Widerrufen meldet das Gerät ab.", readBadge: "nur lesen", limitedBadge: "begrenzt auf Workspace", title: "Desktop- und Agenten-Zugriff", intro: "Erzeuge ein persönliches Token für die Desktop-App oder einen KI-Agenten. Es wird nur einmal vollständig angezeigt.", device: "Gerätename", validity: "Gültigkeit", days: "Tage", year: "Jahr", create: "Token erzeugen", paste: "Jetzt in BloomMD Desktop einfügen. Danach wird dieses Token nicht erneut angezeigt.", copy: "Token kopieren", copyFailed: "Kopieren war nicht möglich. Markiere das Token und kopiere es von Hand.", empty: "Noch keine Desktop-Tokens.", valid: "Gültig bis", revoked: "Abgelaufen oder widerrufen", lastUsed: "Zuletzt genutzt", revoke: "Widerrufen" }
-    : { purpose: "For", desktop: "BloomMD Desktop (full access)", agent: "AI agent (e.g. OpenClaw)", agentName: "Agent name", access: "Access", readOnly: "Read only", readWrite: "Read and write", workspace: "Workspace", allWorkspaces: "All my workspaces", agentHint: "Agent tokens only work for documents, never for account, members or billing. Writes appear in the audit log with the agent's name. A new agent may only propose changes at first; manage rights per area and approvals in the workspace under “Manage agents”.", allowShare: "May create read-only links (share content without an account)", shareBadge: "may share", agentBadge: "Agent", appBadge: "App", appHint: "BloomMD app: connected by signing in from the app. Revoking signs that device out.", readBadge: "read only", limitedBadge: "limited to workspace", title: "Desktop and agent access", intro: "Create a personal token for the Desktop app or an AI agent. It is shown in full only once.", device: "Device name", validity: "Validity", days: "days", year: "year", create: "Create token", paste: "Paste this into BloomMD Desktop now. The token will not be shown in full again.", copy: "Copy token", copyFailed: "Copying was not possible. Select the token and copy it by hand.", empty: "No Desktop tokens yet.", valid: "Valid until", revoked: "Expired or revoked", lastUsed: "Last used", revoke: "Revoke" };
+    ? { purpose: "Für", desktop: "BloomMD Desktop (voller Zugriff)", agent: "KI-Agent (z. B. OpenClaw)", agentName: "Name des Agenten", access: "Recht", readOnly: "Nur lesen", readWrite: "Lesen und schreiben", workspace: "Workspace", allWorkspaces: "Alle meine Workspaces", allowShare: "Darf Lese-Links erstellen (Inhalte ohne Konto teilen)", shareBadge: "darf teilen", agentBadge: "Agent", appBadge: "App", appHint: "BloomMD-App: per Anmeldung in der App verbunden. Widerrufen meldet das Gerät ab.", readBadge: "nur lesen", limitedBadge: "begrenzt auf Workspace", title: "Desktop- und Agenten-Zugriff", intro: "Erzeuge ein persönliches Token für die Desktop-App oder einen KI-Agenten. Es wird nur einmal vollständig angezeigt.", device: "Gerätename", validity: "Gültigkeit", days: "Tage", year: "Jahr", create: "Token erzeugen", copy: "Token kopieren", copyFailed: "Kopieren war nicht möglich. Markiere das Token und kopiere es von Hand.", empty: "Noch keine Desktop-Tokens.", valid: "Gültig bis", revoked: "Abgelaufen oder widerrufen", lastUsed: "Zuletzt genutzt", revoke: "Widerrufen" }
+    : { purpose: "For", desktop: "BloomMD Desktop (full access)", agent: "AI agent (e.g. OpenClaw)", agentName: "Agent name", access: "Access", readOnly: "Read only", readWrite: "Read and write", workspace: "Workspace", allWorkspaces: "All my workspaces", allowShare: "May create read-only links (share content without an account)", shareBadge: "may share", agentBadge: "Agent", appBadge: "App", appHint: "BloomMD app: connected by signing in from the app. Revoking signs that device out.", readBadge: "read only", limitedBadge: "limited to workspace", title: "Desktop and agent access", intro: "Create a personal token for the Desktop app or an AI agent. It is shown in full only once.", device: "Device name", validity: "Validity", days: "days", year: "year", create: "Create token", copy: "Copy token", copyFailed: "Copying was not possible. Select the token and copy it by hand.", empty: "No Desktop tokens yet.", valid: "Valid until", revoked: "Expired or revoked", lastUsed: "Last used", revoke: "Revoke" };
   const [tokens, setTokens] = useState(initialTokens);
   const [createdToken, setCreatedToken] = useState("");
+  const [createdAgentName, setCreatedAgentName] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
   const [error, setError] = useState("");
@@ -52,6 +54,7 @@ export function AccessTokens({ initialTokens, workspaces = [], locale }: { initi
       const data = await response.json() as Partial<AccessTokenRecord> & { token?: string; error?: string };
       if (!response.ok || !data.token || !data.id) throw new Error(data.error || (locale === "de" ? "Token konnte nicht erstellt werden." : "Token could not be created."));
       setCreatedToken(data.token);
+      setCreatedAgentName(data.agentName ?? null);
       setTokens((current) => [{
         id: data.id!,
         name: data.name!,
@@ -132,7 +135,7 @@ export function AccessTokens({ initialTokens, workspaces = [], locale }: { initi
               <input type="checkbox" name="allowShare" className="h-4 w-4 accent-[#FF6B35]" />
               {copy.allowShare}
             </label>
-            <p className="text-xs leading-5 text-[#666666] sm:col-span-3">{copy.agentHint}</p>
+            <p className="text-xs leading-5 text-[#666666] sm:col-span-3">{agentTokenHint(locale)}</p>
           </div>
         )}
         <label className="grid gap-1 text-sm font-medium">
@@ -152,7 +155,7 @@ export function AccessTokens({ initialTokens, workspaces = [], locale }: { initi
 
       {createdToken && (
         <div className="mt-4 rounded-md border border-amber-300 bg-amber-50 p-4">
-          <div className="text-sm font-semibold text-amber-900">{copy.paste}</div>
+          <div className="text-sm font-semibold text-amber-900">{createdTokenNotice(locale, createdAgentName)}</div>
           <div className="mt-3 flex gap-2">
             <code tabIndex={0} aria-label={locale === "de" ? "Neues persönliches Token" : "New personal access token"} className="min-w-0 flex-1 overflow-x-auto rounded border border-amber-200 bg-white px-3 py-2 text-xs">{createdToken}</code>
             <button type="button" aria-label={copy.copy} title={copy.copy} onClick={async () => { const ok = await copyText(createdToken); setCopied(ok); setCopyFailed(!ok); }} className="grid h-10 w-10 shrink-0 place-items-center rounded-md border border-amber-300 bg-white">

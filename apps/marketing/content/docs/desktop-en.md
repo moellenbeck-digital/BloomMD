@@ -67,6 +67,18 @@ Compare both versions before saving or reloading.
 When a file title matches a single top-level heading, the folder overview shows one file node
 with its children. The Markdown file remains unchanged.
 
+### Closing and quitting save your changes
+
+**Cmd+W**, the **Close Window** menu, **Cmd+Q** and the **Quit** menu save pending changes at once and close only afterwards;
+without pending changes there is no dialog. This also applies when you have switched automatic saving off. If saving fails, the
+window stays open and a dialog shows the error: **Cancel** keeps the window open and your change, **Close without saving** or
+**Quit without saving** discards it.
+
+**Known limitation — the title-bar close button:** The red close button in the title bar cannot be intercepted with the
+Electrobun version in use (1.18.1). BloomMD therefore saves early: as soon as the pointer leaves the view or the window loses
+focus. The window closes without asking here; if the early save fails, no dialog appears. To be safe, close with **Cmd+W** or
+**Cmd+Q**. The fix follows with [ticket #824](https://github.com/moellenbeck-digital/BloomMD/issues/824).
+
 ## Large local workspaces from 0.5.12
 
 Folders containing at least 100 Markdown files open as a compact file/folder overview.

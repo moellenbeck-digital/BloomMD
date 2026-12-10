@@ -6,6 +6,7 @@ import { parseGateFinishBody } from "../../../../../lib/agent-gate-finish";
 import { resolveAgentSelf } from "../../../../../lib/agent-self";
 import { getApiRequestIdentity } from "../../../../../lib/auth";
 import { findAgentGateStart, getAgentTokenRights, listAgentGateChanges, recordAgentGateEvent } from "../../../../../lib/db";
+import { releaseCandidates, submitForRelease } from "../../../../../lib/agent-gate-release";
 import { getMindmapStorage } from "../../../../../lib/mindmap-storage";
 
 /**
@@ -54,6 +55,17 @@ export async function POST(request: Request) {
     }
   }
   const evaluation = evaluateGateFinish({ started: start !== null, changes, nothingNew: input.nothingNew });
+  // New or changed knowledge maps wait for their release (#636).
+  let zurFreigabe: string[] = [];
+  const candidates = start ? releaseCandidates(changes, evaluation.maps) : [];
+  if (candidates.length > 0) {
+    try {
+      const identity = await getApiRequestIdentity(request);
+      zurFreigabe = await submitForRelease(await getMindmapStorage(request, identity ?? undefined), identity?.userId, candidates);
+    } catch (error) {
+      console.error("[BloomMD] Gate finish: release request failed:", error instanceof Error ? error.name : "unknown");
+    }
+  }
   const note = await recordAgentGateEvent({
     tokenId,
     workspaceId,
@@ -62,7 +74,7 @@ export async function POST(request: Request) {
     area: start?.area ?? "",
     task: input.task,
     summary: gateFinishSummary(input.task, evaluation),
-    details: { startId: start?.id ?? null, ok: evaluation.ok, maps: evaluation.maps, findings: evaluation.findings, nothingNew: evaluation.nothingNew },
+    details: { startId: start?.id ?? null, ok: evaluation.ok, maps: evaluation.maps, findings: evaluation.findings, nothingNew: evaluation.nothingNew, zur_freigabe: zurFreigabe },
   });
-  return NextResponse.json({ finishId: note.id, agent: agentName, startId: start?.id ?? null, at: note.createdAt, ...evaluation });
+  return NextResponse.json({ finishId: note.id, agent: agentName, startId: start?.id ?? null, at: note.createdAt, ...evaluation, zur_freigabe: zurFreigabe });
 }

@@ -72,6 +72,9 @@ Im Cluster zusätzlich: NetworkPolicy ohne Egress für diesen Dienst. Der Dienst
   langsamer Client belegt so höchstens eine Verbindung für 30 s, nie das Modell. Bis zu 32 Bodys zu je 2 MiB
   liegen dabei gleichzeitig im Speicher (64 MiB). Viele langsame Clients zusammen können alle 32 Verbindungen
   belegen; dagegen schützt nur das Netz: im Cluster eine NetworkPolicy, die Ingress nur von der App erlaubt.
+- Läuft die Frist ab oder bricht der Client die Verbindung ab (auch mit Reset, auch während der Rechnung), beendet der Dienst die
+  Anfrage still. Im Log steht nur der Fehlertyp (`connection failed (<Typ>)`, `client closed the connection`), nie die Client-IP
+  und nie ein Traceback (#743).
 - Schließt der Client die Verbindung, hört der Dienst nach dem laufenden Text auf und gibt das Modell frei.
 - Ladefehler beendet den Prozess (Exit 1), damit Kubernetes ihn neu startet.
 
@@ -102,7 +105,8 @@ BLOOMMD_EMBEDDING_URL=http://127.0.0.1:7997 bun run pilot:embedding-probe   # Be
 ```
 
 HTTP-Verhalten prüfen (Grenzen, Fehlerantworten ohne Echo, langsame Clients, Warteschlange, Log ohne Text; Exit 0 =
-bestanden). Mit kurzer Frist, damit die Prüfung der langsamen Clients schnell läuft:
+bestanden). Die Prüfung der langsamen Clients enthält Header, die über die Frist tröpfeln, eine abgeschnittene Anfragezeile und
+Verbindungsabbrüche mit Reset; danach steht im Log kein Traceback und keine Client-Adresse (#743). Mit kurzer Frist, damit die Prüfung schnell läuft:
 
 ```bash
 docker build -t bloommd-embedding:local deploy/local/embedding

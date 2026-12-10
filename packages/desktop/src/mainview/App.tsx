@@ -1,4 +1,6 @@
+import { shortId } from "@bloommd/core/ids";
 import { useDesktopAutosave } from "./use-desktop-autosave";
+import { autosaveStatusText } from "./autosave-status-text";
 import { autosaveErrorText } from "./autosave-error-text";
 import { CloseFailureDialog } from "./CloseFailureDialog";
 import { handleCloseRequest, type CloseIntent } from "./close-request";
@@ -483,7 +485,7 @@ export function App() {
       persistedFileRef.current = { filePath: doc.filePath, content: persistedContent };
     }
   }, [activeRemoteWorkspace, connectionMode, locale, syncUrl, t.documentConflict, t.fileSaveFailed, t.workspaceReadOnly]);
-  const autosave = useDesktopAutosave(persistDocument);
+  const autosave = useDesktopAutosave(persistDocument, { switchable: connectionMode === "local" });
   const { flush: flushAutosave, saveBeforeClose, transition: saveBeforeTransition } = autosave;
 
   // Cmd+W / Cmd+Q (#552): the desktop process waits for this save before it closes or quits.
@@ -1012,7 +1014,7 @@ export function App() {
     // A template that brings its own frontmatter keeps it; otherwise the usual BloomMD header is added.
     const markdown = /^---\r?\n/.test(body)
       ? body
-      : `---\ntitle: ${name}\nid: ${crypto.randomUUID().slice(0, 8)}\ncreated: "${now}"\nupdated: "${now}"\n---\n\n${body}`;
+      : `---\ntitle: ${name}\nid: ${shortId()}\ncreated: "${now}"\nupdated: "${now}"\n---\n\n${body}`;
     const result = await createAndOpenFile(path, markdown);
     if (!result) return;
     await refreshFileList();
@@ -1079,7 +1081,7 @@ export function App() {
     if (!assertRemoteWriteAccess()) return;
     const title = t.newMindmap;
     const slug = `mindmap-${Date.now()}`;
-    const id = crypto.randomUUID().slice(0, 8);
+    const id = shortId();
     const now = new Date().toISOString();
 
     const markdown = `---\ntitle: ${title}\nid: ${id}\ncreated: "${now}"\nupdated: "${now}"\nlayout:\n  direction: LR\n---\n\n# ${title}\n`;
@@ -2007,7 +2009,11 @@ export function App() {
               {canReturnToWorkspace && <button type="button" disabled={workspaceNavigationPending} onClick={() => void handleReturnToWorkspace()} className="mr-2 underline underline-offset-4" data-testid="workspace-breadcrumb">{t.backToWorkspace}</button>}
               <span className="font-[var(--font-display,Outfit,sans-serif)]" data-testid="document-title">{isWorkspaceMindMap(document) ? document.frontmatter.title : activeDocumentFilename ?? document.frontmatter.title}</span>
             </div>
-            {!isWorkspaceMindMap(document) && <span role="status" data-testid="autosave-status" className="text-xs text-[var(--color-ink-muted)]">{autosave.error ? (locale === "de" ? "Nicht gespeichert" : "Not saved") : autosave.saving ? (locale === "de" ? "Speichert …" : "Saving …") : autosave.dirty ? (locale === "de" ? "Änderungen ausstehend" : "Changes pending") : (locale === "de" ? "Gespeichert · Autosave an" : "Saved · Autosave on")}</span>}
+            {!isWorkspaceMindMap(document) && (
+              <span role="status" data-testid="autosave-status" className="text-xs text-[var(--color-ink-muted)]">
+                {autosaveStatusText({ error: Boolean(autosave.error), saving: autosave.saving, dirty: autosave.dirty, enabled: autosave.enabled, switchable: autosave.switchable, locale, labels: t })}
+              </span>
+            )}
             {connectionMode === "remote" && <SyncStatus />}
             {connectionMode === "local" && activeDocumentFilename && !isWorkspaceMindMap(document) && (
               <button
@@ -2027,6 +2033,13 @@ export function App() {
         )}
         <div className="ml-auto flex items-center gap-1.5">
           <Toolbar
+            autosave={autosave.switchable ? { enabled: autosave.enabled, onChange: (enabled) => {
+              try { autosave.setEnabled(enabled); }
+              catch (error) {
+                console.error("[BloomMD] Autosave preference could not be saved:", error);
+                useMindMapStore.getState().setStatusMessage(locale === "de" ? "Die Autosave-Einstellung konnte nicht gespeichert werden." : "The autosave preference could not be saved.");
+              }
+            } } : undefined}
             ref={toolbarRef}
             onReload={reload}
             onToggleHelp={() => setHelpOpen((o) => !o)}

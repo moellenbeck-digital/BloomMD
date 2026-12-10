@@ -21,8 +21,8 @@ export const E2E_ROUTE_WARMUP_PATHS = [
   "/api/mindmaps/__e2e-route-warmup__.md",
 ] as const;
 
-export async function warmNextDevRoutes(baseUrl: string): Promise<void> {
-  for (const path of E2E_ROUTE_WARMUP_PATHS) {
+export async function warmNextDevRoutes(baseUrl: string, paths: readonly string[] = E2E_ROUTE_WARMUP_PATHS): Promise<void> {
+  for (const path of paths) {
     const response = await fetch(new URL(path, baseUrl));
     await response.arrayBuffer();
   }

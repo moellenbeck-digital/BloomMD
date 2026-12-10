@@ -63,6 +63,13 @@ Ausgabe: **eine JSON-Zeile**, keine Adressen, keine Preise, keine Stripe-Anbindu
 
 `accounts` = alle Konten (auch ohne Dokumente), `totalBytes` = Summe aller Konten, `over80` = Konten ab 80 % der Grenze (enthält `over100`), `over100` = Konten bei oder über der Grenze, `perAccount` = Konten ab 80 % (mit `--alle` alle), größte zuerst. Der Bericht schreibt nichts, daher gibt es kein `--apply`. Er läuft nicht in `db:maintenance`; Ops plant ihn nach Bedarf. Die Obergrenze der Fixkosten ist damit: Konten × 100 MB als harte Grenze pro Konto (bei eingeschalteter Erzwingung), `totalBytes` als Ist.
 
+### Embeddings der semantischen Suche zählen im Pilot nicht (#800, E8 a)
+
+Der Verbrauch oben bleibt die UTF-8-Größe des Markdown. Die Vektoren der semantischen Suche (`bloom_embedding_chunks`) zählen im Pilot **nicht** gegen
+die Konto-Quote: `db:quota-report` und die Erzwingung ändern sich durch Embeddings nicht (Entscheidung E8 (a), danach neu entscheiden). Ops sieht den Platzbedarf
+je Workspace mit `bun run --cwd apps/app embedding:report`; eine eigene Grenze in Chunks je Workspace ist nur ein Umgebungsschalter
+(`BLOOMMD_EMBEDDING_QUOTA_CHUNKS`, Standard aus). Einzelheiten: [SEMANTISCHE-SUCHE.md](SEMANTISCHE-SUCHE.md), „Stand W12-10 (Ticket #800): Betrieb“.
+
 ## Einschalten (nach Admin-Go)
 
 1. Vorher `db:quota-report` laufen lassen: wie viele Konten wären bei 100 MB betroffen (`over100`)? Bestandskonten über der Grenze behalten alles, dürfen aber nichts vergrößern.

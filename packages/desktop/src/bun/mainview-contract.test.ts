@@ -375,7 +375,7 @@ describe("desktop mainview contract", () => {
     expect(main).not.toContain("form.set(\"markdown\"");
   });
 
-  test("holds back closing and quitting until the view has saved (#552)", async () => {
+  test("@t552 holds back closing and quitting until the view has saved (#552)", async () => {
     const bun = compact(await readFile(BUN_SOURCE, "utf8"));
     const app = compact(await readFile(APP_SOURCE, "utf8"));
     const hook = compact(await readFile(join(ROOT, "mainview", "use-desktop-autosave.ts"), "utf8"));

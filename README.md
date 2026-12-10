@@ -35,13 +35,15 @@ You can explore raw sources visually, connect concepts across maps, drag branche
 
 BloomMD is becoming the visual layer for the **LLM Wiki pattern**: raw sources stay immutable, an interconnected Markdown wiki becomes the queryable knowledge layer, and human-defined conventions form the schema. Agents may later maintain the wiki, but every change remains reviewable Markdown rather than hidden model memory.
 
-The hosted app currently runs as an **invitation-only closed beta**. The code supports open
-self-registration when `BLOOMMD_BETA_ACCESS` is off, but the production gate remains on until the
-approved rollout. Email confirmation, consent, and signup limits apply in either mode. The demo,
-templates, local Desktop builds, and local OKF/LLM-Wiki bundles need no BloomMD account. The
-separately released Obsidian plugin 0.7.1 is available on desktop, iPad, iPhone, and Android.
+The hosted app is a beta with **open self-registration** at
+[bloommd.app/signup](https://bloommd.app/signup): no invitation, and the waitlist has ended. A new
+account gets a free trial of 30 days from email confirmation; see
+[bloommd.io/leistungen](https://bloommd.io/leistungen) for the terms. Email confirmation, consent,
+and signup limits apply. The demo, templates, local Desktop builds, and local OKF/LLM-Wiki bundles
+need no BloomMD account. The separately released Obsidian plugin 0.7.1 is available on desktop,
+iPad, iPhone, and Android.
 
-**Available now:** invited Web/Cloud beta; local Desktop builds for macOS and Omarchy/Arch Linux;
+**Available now:** Web/Cloud beta with open self-registration; local Desktop builds for macOS and Omarchy/Arch Linux;
 local OKF/LLM-Wiki tools; Obsidian plugin beta on desktop and mobile. Collaboration remains a beta
 feature on one sync writer. **Not publicly available:** Windows Desktop beta, the standalone
 BloomMD mobile app in app stores, a general SaaS launch, billing, the template marketplace, the
@@ -203,8 +205,8 @@ By default, the plugin keeps vault contents local and does not put Markdown cont
 ## Web, Desktop, Wiki and Sync
 
 | Area | Technology | Beta status |
-|---|---|
-| Web | Next.js 16 App Router with Turbopack | Hosted beta: invitation only with the gate on, open self-registration with the gate off |
+|---|---|---|
+| Web | Next.js 16 App Router with Turbopack | Hosted beta: open self-registration with a free 30-day trial account |
 | Desktop | Electrobun v1 | Local beta builds for macOS and Omarchy/Arch Linux, no account required |
 | OKF / LLM-Wiki | BloomMD CLI, MCP transport, `@bloommd/core` | Local and offline-capable |
 | Sync | Bun WebSocket service, Yjs, Postgres persistence | Beta, one writer replica only |
@@ -281,7 +283,7 @@ bun run build:release-artifacts     # builds agent/wiki single binaries and arti
 bun run build:desktop-macos         # builds the stable macOS BloomMD.app and DMG
 bun run verify:desktop-macos        # verifies the stable macOS DMG and app bundle signature
 
-# Optional mobile package, not part of the closed beta support scope
+# Optional mobile package, not part of the beta support scope
 bun run --cwd packages/mobile build
 ```
 
@@ -374,15 +376,16 @@ Copy `apps/app/.env.example` to `apps/app/.env.local` for local product developm
 `apps/marketing/.env.example` to `apps/marketing/.env.local` for the public site. A local app demo
 can run with file storage and auth bypass defaults; the hosted beta needs a stricter environment.
 
-Required for the hosted closed beta:
+Required for the hosted beta:
 
 - `DATABASE_URL` with `sslmode=require` or `sslmode=verify-full`
 - `BLOOMMD_AUTH_SECRET`
 - `BLOOMMD_REQUIRE_AUTH=1`
-- `BLOOMMD_BETA_ACCESS=1` (closed-beta gate on: invitation only; any other value or unset: open
-  self-registration, then no invitation list is required)
-- `BLOOMMD_INTERNAL_INVITE_SECRET` for DB-backed beta invites (no longer used by the marketing app since the waitlist admin was removed)
-- optional fallback: `BLOOMMD_BETA_ALLOWED_EMAILS` or `BLOOMMD_BETA_INVITE_CODES`
+- `BLOOMMD_BETA_ACCESS=0` (open self-registration, as on the hosted app; `1` turns the invitation
+  gate on)
+- only with the gate on: `BLOOMMD_INTERNAL_INVITE_SECRET` for DB-backed invites (no longer used by
+  the marketing app since the waitlist admin was removed), or `BLOOMMD_BETA_ALLOWED_EMAILS` /
+  `BLOOMMD_BETA_INVITE_CODES`
 - optional: `BLOOMMD_TRUSTED_PROXY_HEADER` (name of the one header believed for the client address in
   rate limits, e.g. `cf-connecting-ip`; unset: last `x-forwarded-for` entry, right behind one proxy;
   `release:check` warns when unset and rejects an invalid name; the marketing app reads it too, for
@@ -592,7 +595,7 @@ app sends path-only pageviews and allowlisted, content-free demo events from
 Next.js images need to be built with the values present; changing only a runtime secret does not
 activate analytics in an already built browser bundle.
 
-Stripe credentials are intentionally not required for the closed beta. They are only demanded when
+Stripe credentials are intentionally not required for the beta. They are only demanded when
 `BLOOMMD_BILLING_ENABLED=1`; while the flag is off, checkout, portal and webhook routes answer
 `404`.
 

@@ -78,6 +78,7 @@ individuelle Wiederherstellungszusage und keine Restore-SLA. Fuer Tester gilt de
 
 - Sync läuft mit `SYNC_REPLICA_COUNT=1`. Mehr-Instanz-Koordination existiert nicht.
 - Der Desktop-File-Watcher beobachtet `.md`-Dateien rekursiv; sehr schnelle externe Schreibvorgaenge werden ueber `awaitWriteFinish` zusammengezogen.
+- Desktop (macOS): Der Schließknopf der Titelleiste lässt sich mit Electrobun 1.18.1 nicht abfangen; ungesicherte Änderungen sichert dort nur das frühe Speichern bei mouseleave/Fokusverlust, ohne Dialog bei Fehlschlag. Cmd+W, Cmd+Q und die Menüs „Fenster schließen“/„Beenden“ sichern vorher (#552). Upstream-Lösung: [#824](https://github.com/moellenbeck-digital/BloomMD/issues/824).
 
 Aktuelle Bugs und Plattformgrenzen werden im [BloomMD-Board](https://github.com/orgs/moellenbeck-digital/projects/3)
 gepflegt; historische M1-Befunde gelten nicht automatisch fuer die aktuellen Builds.

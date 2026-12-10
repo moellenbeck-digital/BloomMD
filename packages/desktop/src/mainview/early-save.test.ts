@@ -11,31 +11,31 @@ function setup() {
 }
 
 describe("installEarlySave", () => {
-  test("saves when the pointer leaves the document", () => {
+  test("@t552 saves when the pointer leaves the document", () => {
     const { win, saves } = setup();
     win.document.documentElement.dispatchEvent(new win.MouseEvent("mouseleave"));
     expect(saves()).toBe(1);
   });
 
-  test("saves when the pointer leaves the page (mouseout without related target)", () => {
+  test("@t552 saves when the pointer leaves the page (mouseout without related target)", () => {
     const { win, saves } = setup();
     win.document.dispatchEvent(new win.MouseEvent("mouseout"));
     expect(saves()).toBe(1);
   });
 
-  test("does not save when the pointer only moves between elements", () => {
+  test("@t552 does not save when the pointer only moves between elements", () => {
     const { win, saves } = setup();
     win.document.dispatchEvent(new win.MouseEvent("mouseout", { relatedTarget: win.document.body }));
     expect(saves()).toBe(0);
   });
 
-  test("saves when the window loses focus", () => {
+  test("@t552 saves when the window loses focus", () => {
     const { win, saves } = setup();
     win.dispatchEvent(new win.Event("blur"));
     expect(saves()).toBe(1);
   });
 
-  test("stops after dispose", () => {
+  test("@t552 stops after dispose", () => {
     const { win, saves, dispose } = setup();
     dispose();
     win.document.documentElement.dispatchEvent(new win.MouseEvent("mouseleave"));

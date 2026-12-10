@@ -1,8 +1,9 @@
+import { shortId } from "./ids";
 import * as Y from "yjs";
 import { HeadingDepthError, MAX_HEADING_LEVEL, type MindMapNodeMetadata } from "./types";
 
 function generateId(): string {
-  return crypto.randomUUID().slice(0, 8);
+  return shortId();
 }
 
 // ── Helpers ──

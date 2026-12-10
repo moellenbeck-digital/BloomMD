@@ -49,7 +49,7 @@ async function signedInAccount(page: Page, label: string) {
   });
   expect(signup.status()).toBe(303);
   await expect.poll(() => latestLink(email, "/api/auth/verify-email")).not.toBeNull();
-  await page.request.get(latestLink(email, "/api/auth/verify-email")!, { headers: { "X-Forwarded-For": address } });
+  await page.request.get((await latestLink(email, "/api/auth/verify-email"))!, { headers: { "X-Forwarded-For": address } });
 
   const login = await page.request.post("/api/auth/login", { headers, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(login.status()).toBe(303);

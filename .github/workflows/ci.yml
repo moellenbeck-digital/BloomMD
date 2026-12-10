@@ -288,7 +288,7 @@ jobs:
       )
     # 30 -> 40: the agent-gate cloud run (#600) adds a dev-server start and a migrated database.
     # 40 -> 55: the trial suites (#274, #378) add two more dev-server starts, each with its own migrated database.
-    # 55 -> 65: the abuse-protection suite (#277) adds an app and a marketing dev-server start and a migrated database.
+    # 55 -> 65: the abuse-protection suite (#277) adds an app build, an app and a marketing server start and a migrated database.
     timeout-minutes: 65
     env:
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
@@ -575,9 +575,24 @@ jobs:
       # DE and EN on app and marketing. Real auth, own migrated database, mails only into the file outbox (the config sets
       # PLAYWRIGHT_MAIL_OUTBOX itself and starts the marketing site for K6). A skipped case proves nothing, so the run
       # must report exactly six passed tests.
+      # This suite runs against a production build, not `next dev`: the dev server restarts itself once its heap passes
+      # 80 % of the limit, which closed the port in the middle of K5 (ERR_CONNECTION_REFUSED). `next start` has no such
+      # restart and compiles nothing on demand. NEXT_PUBLIC_* are baked in here and must match the ports of
+      # playwright.account-abuse.config.ts. The marketing server for K6 serves the marketing build from above.
+      - name: Build app production server for account abuse end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          BLOOMMD_REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3513
+          NEXT_PUBLIC_APP_URL: http://localhost:3513
+          NEXT_PUBLIC_MARKETING_URL: http://localhost:3514
+        run: bun run build
       - name: Run account abuse protection end-to-end tests (@t277 K1-K6)
         working-directory: apps/app
         env:
+          PLAYWRIGHT_SERVER_MODE: production
           PLAYWRIGHT_ACCOUNT_ABUSE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_account_abuse
           RESEND_API_KEY: ""
           RESEND_FROM_EMAIL: ""

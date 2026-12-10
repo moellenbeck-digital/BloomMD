@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import type { Root } from "react-dom/client";
-import { buildWorkspaceMindMap } from "@bloommd/core/browser";
+import { buildWorkspaceMindMap, KEYWORD_SEARCH_HINTS } from "@bloommd/core/browser";
 
 /** Ticket #821, test marker @t821: hint under "Keine Treffer gefunden." for an input written as a question (DE and EN). */
 const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
@@ -26,6 +26,7 @@ const { createRoot } = await import("react-dom/client");
 const { LocaleProvider } = await import("../i18n/LocaleContext");
 const { useMindMapStore } = await import("../hooks/useMindMapStore");
 const { CommandPalette } = await import("./CommandPalette");
+const { translations } = await import("../i18n/translations");
 
 const QUESTION = "Wer bezahlt meine Bahnfahrt zum Kunden?";
 
@@ -74,6 +75,11 @@ describe("command palette: keyword hint @t821", () => {
 
   const hint = () => container.querySelector("[data-testid='command-palette-keyword-hint']");
   const results = () => container.querySelector("#command-palette-results")!.textContent ?? "";
+
+  test("the texts of the app are the ones of the core constant", () => {
+    expect(translations.de.searchKeywordHint).toBe(KEYWORD_SEARCH_HINTS.de);
+    expect(translations.en.searchKeywordHint).toBe(KEYWORD_SEARCH_HINTS.en);
+  });
 
   test("a question with no hit: \"Keine Treffer gefunden.\" and the German hint below", async () => {
     await open("de");

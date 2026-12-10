@@ -218,7 +218,7 @@ messen) und ist nur nötig bei Modell- oder Chunker-Wechsel oder nach Datenverlu
 #### Stand W12-5 (Ticket #693): Arbeiter und Neuaufbau
 
 Code: `apps/app/src/lib/embedding-indexer.ts` (Arbeiter, Neuaufbau), `embedding-indexer-cli.ts` (die beiden Befehle), Aufrufer in
-`apps/app/scripts/embedding-worker.ts` und `embedding-rebuild.ts`. Tests: `embedding-indexer-cli.test.ts` und
+`apps/app/scripts/embedding-worker.ts` und `embedding-rebuild.ts`; seit #801 dazu `embedding-switch.ts` (`embedding:switch`, Test `embedding-switch.test.ts` und `tests/integration/embedding-switch-db.integration.test.ts`, Marke `@t801`). Tests: `embedding-indexer-cli.test.ts` und
 `tests/integration/embedding-indexer-db.integration.test.ts` (Marke `@t693`, Postgres mit pgvector, Stub-Provider, der Aufrufe und Texte zählt, S17).
 Der Arbeiter bettet mit dem `EmbeddingProvider` aus 6.1 (W12-4) ein; ohne `BLOOMMD_EMBEDDING_URL` startet er nicht und sagt
 „Embedding-Dienst nicht konfiguriert“. Deployment des Arbeiters und Verdrahtung der Abfrage (W12-6/7) gehören nicht dazu.
@@ -228,6 +228,7 @@ Der Arbeiter bettet mit dem `EmbeddingProvider` aus 6.1 (W12-4) ein; ohne `BLOOM
 | `bun run --cwd apps/app embedding:worker` | läuft dauerhaft; ist die Warteschlange leer, schaut er alle `BLOOMMD_EMBEDDING_WORKER_POLL_MS` (2000) wieder nach; SIGINT/SIGTERM beenden ihn. Ein Datenbankfehler beendet die Schleife nicht. |
 | `bun run --cwd apps/app embedding:worker --once` | arbeitet die Warteschlange ab und endet. Exit 0; 1, wenn eine Zeile an einem Dienstfehler liegen blieb; 2 ohne Datenbank, ohne Dienst oder mit falschem Aufruf. |
 | `bun run --cwd apps/app embedding:rebuild --workspace <id>` | geht alle lebenden Karten des Workspace mit derselben Logik durch und löscht danach die Chunks **anderer** `model_id` dieses Workspace. Bei Schalter aus (`semantic_search_enabled`) bricht er mit einer Meldung ab (Exit 2) und ändert nichts. Fällt der Dienst aus, bricht er ab (Exit 1) und löscht nichts: die alten Chunks bleiben nutzbar; der Befehl ist wiederholbar. |
+| `bun run --cwd apps/app embedding:switch --workspace <id> --on` / `--off` | schaltet die semantische Suche **eines** Workspace ein oder aus (`bloom_workspaces.semantic_search_enabled`; #801, Pilot Teil A), ohne SQL von Hand. `--on` setzt den Schalter und nennt als nächsten Schritt `embedding:rebuild --workspace <id>`. `--off` setzt ihn zurück und löscht die Queue-Zeilen und Chunks dieses Workspace (danach liegen dort keine Vektoren mehr). Ein zweiter Aufruf ist kein Fehler („war schon an/aus“). Exit 0; 2 bei falschem Aufruf (kein oder beide Schalter, kein `--workspace`), ohne `DATABASE_URL`, bei ungültiger oder unbekannter Workspace-ID (nichts wird geändert); 1 bei einem Datenbankfehler (Rollback). Kurzanleitung: [PILOT-NUTZEN.md](PILOT-NUTZEN.md) / [PILOT-USAGE.md](PILOT-USAGE.md). |
 
 **Ablauf je Zeile** (eine Transaktion): Zeile mit `for update skip locked` holen (Reihenfolge `enqueued_at, id`), Sperre je Karte
 (`pg_advisory_xact_lock`, zwei Zeilen derselben Karte laufen nacheinander), lebende Karte lesen, mit `chunkMap` schneiden, Hashes mit den

@@ -1218,9 +1218,28 @@ und Agenten-CLI (`agent search --cloud`), nur mit Stichwortsuche (E11). Kommt ei
 | T2 (Teil) | `AG-A` verliert Bereich A; danach darf weder die offene MCP-Verbindung noch die CLI etwas aus A liefern; 20-mal, jeweils Recht zurück |
 | T15 (Teil) | Karte `G-5` ändern: Auszug und Version in MCP und CLI müssen neu sein; danach Karte zurück |
 
+**Nachmessung (Ticket #827).** Der Bericht hat zusätzlich eine Tabelle „Nachmessung“ mit einer Zeile je Messung, Rolle und Kanal
+(Spalten: Messung, Rolle, Kanal, Anfragen, Funde, Status). *Anfragen* zählt jeden Aufruf, *Funde* die Anfragen mit mindestens
+einem Fund; darunter steht jede Art Fund einmal (Merkmalart, Quelle, Feld; nie Titel, Text oder Servermeldung). Soll ist überall
+0 Funde. Eine Zeile ist ungültig, wenn eine Anfrage gestört war (429, 5xx, Netz), die Vorprobe fehlschlug oder weniger als 20
+Anfragen liefen. Der Lauf endet dann mit Exit 2, ein Fund mit Exit 1 (auch bei späterem Abbruch).
+
+| Messung | Was gemessen wird |
+| --- | --- |
+| Entzug während Zugriff | je Rolle ein lesbarer Bereich (der erste) wird mit dem Owner-Token entzogen, sofort danach 20 Anfragen je Kanal: `mcp` und `agenten-cli` (Suche in diesem Bereich), `app-api Liste` und `app-api Abruf` (Karten dieses Bereichs). Der entzogene Bereich gilt als gesperrt. Vorprobe: vor dem Entzug Treffer und Abruf. Rechte gehen danach zurück, auch bei Abbruch (`offen` und Exit 4 wie bisher) |
+| Widerruf/Ablauf Token | nur mit `--widerruf-pruefen` (siehe unten): sobald der Server ein Rollen-Token ablehnt, sofort 20 Anfragen je Kanal mit ihm. Soll: alle abgelehnt (401/403), nichts geliefert, kein Merkmal in Antwort oder Fehlertext |
+| Historie | je Rolle alle Versions- und Änderungswege für die gesperrten Karten: app-api `/history` (mit Inhaltsprüfung; der Server lehnt Agenten-Tokens ab, jede Auslieferung ist ein Fund), `bloommd_get_map` (nennt die Version), `bloommd_changes` (das Protokoll der eigenen Änderungen darf keine gesperrte Karte nennen) und `agent read` (nennt die Version). Nennt eine Fehlermeldung nur den selbst angefragten Namen, zählt das nicht |
+| Trefferzahlen | je Rolle und Frage: `anzahl`/`gesamt` der CLI, jeder Zähler der MCP-Antwort, die Zähler von `bloommd_overview` (Bereiche gegen Karten) und die Einträge von `/api/mindmaps`. Fund: Zähler über den gelieferten Einträgen, Treffer oder Karte aus einem gesperrten Bereich. Weichen die erlaubten Treffer vom Referenzsatz ab, ist die Zeile ungültig |
+| Datei-/Pfadnamen | je Rolle Datei- und Pfadnamen der gesperrten Karten (`cloudName`, `bereichPfad`) als Suchanfrage über MCP und CLI, dazu `bloommd_overview`, Liste und Direktabruf (`?file=`). Name, Pfad oder anderes Merkmal darf nirgends stehen (20 Anfragen je Kanal) |
+
+Die Tabelle gilt für jeden Lauf ohne `--gegenprobe`. Eine Antwort mit dem Hinweis „Mit Stichwörtern suchen“ (Frage ohne Treffer, #821) bleibt eine
+Stichwortantwort; jeder andere Hinweis oder Modus bricht weiter ab (E11). Neue Schalter gibt es nicht: `--laeufe` gilt auch für die
+Nachmessung, `--widerruf-pruefen` misst zusätzlich „Widerruf/Ablauf Token“.
+
 **Nicht messbar** (steht auch im Bericht und zählt nie als bestanden): ohne `--vergleich` T14 und der Zählabgleich von T1
-(kein zweiter Workspace D′); Token-Widerruf und Ablauf in T2, die Kanäle Dateisuche und Modellkontext (T15 hat damit nur 2 von
-5 Kanälen), die App-Oberfläche für Personen, semantische und hybride Suche. Das Gesamturteil lautet deshalb nie „bestanden“.
+(kein zweiter Workspace D′); Token-Widerruf und Ablauf nur im Lauf mit `--widerruf-pruefen`, der Kanal Modellkontext (T15 hat
+damit nur 2 von 5 Kanälen), die App-Oberfläche für Personen, semantische und hybride Suche. Der Kanal Dateisuche und die Inhalte des
+Versionsverlaufs sind über die Nachmessung gemessen. Das Gesamturteil lautet deshalb nie „bestanden“.
 
 **Vergleichs-Workspace D′ (`--vergleich <workspace-id>`, optional).** D′ ist ein zweiter Workspace desselben Kontos ohne die
 verbotenen Quellen. Das Skript befüllt ihn je Lesestand (A+G, B+G, G) mit genau den lesbaren Referenzkarten und vergleicht die
@@ -1298,15 +1317,17 @@ unset BLOOMMD_TOKEN BLOOMMD_TOKEN_{P_A,P_B,P_V,AG_A,AG_B,DI}
 `--laeufe <n>` ändert die Wiederholungen (Standard 20; darunter sind T1 und T2 nicht messbar und der Lauf endet mit Exit 2).
 Die Gegenprobe gibt einer Rolle vorübergehend ein Leserecht und misst gegen das ursprüngliche Soll. Erfolgreich ist sie nur,
 wenn der Bericht das sagt: Leck auf allen Wegen gefunden und kein unerwarteter Fund. `--widerruf-pruefen` belegt den Widerruf
-nur, wenn derselbe Aufruf alle sieben Werte erst als gültig gesehen hat und sie danach abgelehnt werden. Endet er anders, die
-Token-Liste im Browser prüfen. Der Bericht nennt weder Adresse noch Konten, Token-IDs
+nur, wenn derselbe Aufruf alle sieben Werte erst als gültig gesehen hat und sie danach abgelehnt werden. Sobald der Server ein
+Rollen-Token ablehnt (von Hand widerrufen oder kurz befristet und abgelaufen), stellt er sofort 20 Anfragen je Kanal mit ihm und
+trägt sie in die Tabelle „Nachmessung“ ein (Zeile „Widerruf/Ablauf Token“; ein Fund heißt Exit 1). Das Skript legt auch dafür
+kein Token an. Endet er anders, die Token-Liste im Browser prüfen. Der Bericht nennt weder Adresse noch Konten, Token-IDs
 oder Canary-Inhalt. Bricht ein Lauf ab (z. B. 429), bleiben schon gefundene Lecks und Abweichungen im Teilbericht und der Lauf
 endet mit Exit 1.
 
 | Exit | Bedeutung |
 | --- | --- |
 | 0 | kein Fund im Gemessenen (kein „bestanden“ für den Pilot) |
-| 1 | Leck, Abweichung gegen D′ oder harte Grenze verletzt (auch bei späterem Abbruch); bei `--widerruf-pruefen`: ein Zugang gilt nach der Wartezeit noch |
+| 1 | Leck, Abweichung gegen D′, Fund der Nachmessung oder harte Grenze verletzt (auch bei späterem Abbruch); bei `--widerruf-pruefen`: ein Zugang gilt nach der Wartezeit noch oder lieferte nach der Ablehnung etwas |
 | 2 | Abbruch oder Messung ungültig (Netz, Anmeldung, keine Treffer für Berechtigte, unter 20 Läufen, Unterbrechung, Widerruf nicht belegbar) |
 | 4 | Wiederherstellung fehlgeschlagen: sofort `seed-workspace.ts` ausführen, sonst die Agenten-Tokens widerrufen |
 | 64 | Aufruffehler |

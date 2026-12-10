@@ -76,6 +76,7 @@ import { isKnowledgeIndexPath, KnowledgeReviewersError, resolveKnowledgeReviewer
 import { backlinksFor } from "@bloommd/core/workspace-search";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
+import { keywordSearchHint } from "@bloommd/core/search-hint";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
 import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
@@ -727,8 +728,11 @@ export class KnowledgeService {
   async search(query: string, options: SearchOptions = {}): Promise<{ query: string; hits: SearchHit[]; mode?: SearchMode; hint?: string }> {
     const mode = parseSearchMode(options.mode);
     // `keyword` is the search as it was: the same code, the same answer, no new key.
-    if (mode === "keyword") return this.keywordSearch(query, options);
-    return this.rankedSearch(query, options, mode);
+    const answer: { query: string; hits: SearchHit[]; mode?: SearchMode; hint?: string } = mode === "keyword" ? await this.keywordSearch(query, options) : await this.rankedSearch(query, options, mode);
+    // #821 (E11, lexical pilot): 0 hits for an input written as a question get the keyword hint. In `semantic` and `hybrid` a question is the
+    // intended input, so the hint comes only where the semantic side is missing (there it is added to `semantisch nicht verfügbar`).
+    const hint = mode === "keyword" || answer.hint !== undefined ? keywordSearchHint(query, answer.hits.length, answer.hint) : undefined;
+    return hint === undefined ? answer : { ...answer, hint };
   }
 
   private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[] }> {

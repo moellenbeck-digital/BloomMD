@@ -1,14 +1,43 @@
-# Using the pilot: semantic search
+# Using the pilot: keyword search (semantic search after the pilot)
 
-Short guide to the pilot of the semantic search (ticket #801; background: [SEMANTISCHE-SUCHE.md](SEMANTISCHE-SUCHE.md), pilot rules: [SUCHE-UND-RAG-PILOT.md](SUCHE-UND-RAG-PILOT.md), both in German). German version with the same structure: [PILOT-NUTZEN.md](PILOT-NUTZEN.md).
+Short guide to the pilot (tickets #801, #821). The pilot runs the keyword search only; the semantic search is switched off (E11, see below). Background: ticket #801; background: [SEMANTISCHE-SUCHE.md](SEMANTISCHE-SUCHE.md), pilot rules: [SUCHE-UND-RAG-PILOT.md](SUCHE-UND-RAG-PILOT.md), both in German). German version with the same structure: [PILOT-NUTZEN.md](PILOT-NUTZEN.md).
 
 ## 1. What the pilot is for
 
-The pilot checks whether search by meaning (embeddings, model BGE-M3 in our own cluster, no data leaves it) finds real evidence in addition to keyword search. It runs **with invented test sources only**, never with real content. The semantic search is a switch per workspace (`semantic_search_enabled`), off by default.
+The pilot starts on 22.12.2026 and, per decision E11 (addendum 10.12.2026, [#689](https://github.com/moellenbeck-digital/BloomMD/issues/689)), runs **purely lexically: only the keyword search is active, the semantic search is off.** It checks whether the keyword search finds real evidence with a citation and respects the rights. It runs **with invented test sources only**, never with real content. The search by meaning (embeddings, model BGE-M3 in our own cluster, no data leaves it) is built but stays off: a switch per workspace (`semantic_search_enabled`), off by default. Everything about it in this guide (2.1, 2.3, 2.4 and section 3) applies only **after the pilot / with the switch on**.
 
 ## 2. For users
 
-### 2.1 Asking a question (mode `hybrid`)
+### 2.0 In the pilot: keyword search (E11)
+
+**a) Search with keywords.** 2–3 words, not a full question, no punctuation. **Every** word of the input must occur in the same map (part of a word is enough, order and case do not matter), so a full-sentence question usually finds nothing. The input is split at spaces only: a comma or question mark stays part of the word and would have to appear like that in the map.
+
+- Right: `Fahrkarten Dienstreisen` (German test data)
+- Wrong: `Welche Fahrkarten zahlt die Firma?` (full question) and `Fahrkarten, Dienstreisen` (comma)
+
+Anyone who asks a question and gets 0 hits sees the hint "Search with keywords (2–3 words, not a full question)": in the app (command palette, Ctrl+K) below "No results found.", in the CLI as the field `hinweis`, in the MCP as the field `hint`. An input counts as a question with a "?" or more than 3 words. The file search `bloommd-wiki workspace search` looks for the whole input as one contiguous string: enter a single word or a literal phrase there.
+
+```bash
+bloommd-wiki agent search "Fahrkarten Dienstreisen" --cloud <url> --workspace <id> --name <agent> --limit 5
+```
+
+(MCP: tool `bloommd_search` with `query`; token from `BLOOMMD_TOKEN`.)
+
+**b) What a citation shows.** Every hit has a citation (`citation`) made from the text **of now**:
+
+- the **map** (`source`: path),
+- the **section** (`section`: heading and `nodeId`),
+- the **version** (the same as `bloommd_get_map`; if the map changes, the citation is outdated, not false),
+- the **excerpt** (`excerpt`) word for word as it stands in the map,
+- the **"outdated"** note (`stale`, with status and review date), only for maps that are expired or marked `veraltet`, `ersetzt` or `verworfen`.
+
+`rang` / `rank` and `gefunden_durch` / `foundBy` matter only in mode `hybrid`/`semantic`, so not in the pilot (details: 2.2).
+
+**c) Why an agent only sees its areas.** An agent only gets hits from areas its token may read (`kein` yields neither a hit nor a citation). If an expected hit is missing, it can be the right, not the content. The right for an area is granted by the workspace owner: ask them.
+
+**d) Reporting findings.** As an issue in the repository [moellenbeck-digital/BloomMD](https://github.com/moellenbeck-digital/BloomMD/issues) with: search text, tool (app, CLI or MCP), the expected map and the answer you got. No real content, no tokens (not in excerpts or logs either).
+
+### 2.1 After the pilot / with the switch on: asking a question (mode `hybrid`)
 
 The parameter is called `mode` (CLI: `--mode`) and takes `keyword` (default), `semantic` and `hybrid` (both, fused by rank). The question goes into the search text in your own words and must not be empty.
 
@@ -21,9 +50,11 @@ The parameter is called `mode` (CLI: `--mode`) and takes `keyword` (default), `s
 - **MCP** (`bloommd-wiki agent mcp --cloud <url> --workspace <id> --name <agent>`, token from `BLOOMMD_TOKEN`): tool `bloommd_search` with `query` and `mode: "semantic"` or `"hybrid"` (optional `limit`).
 - **API** (ticket #805): `POST /api/workspaces/<id>/semantic-search` with `Authorization: Bearer <token>` and body `{ "query": "<question>" }` returns the semantic side only: `{ "available": true, "modelId": "…", "hits": [{ "path", "nodeId", "chunkNo", "contentHash" }] }`, without text and without a citation. The CLI and the MCP call it themselves and build the rank, `foundBy` and the citation from it; for the hit list with citations use the CLI or the MCP. Only what the token may read is searched; `"available": false` means there is no semantic side (see 2.3).
 
-**Keyword search only** (`keyword`, or with `semantisch nicht verfügbar`): search with keywords, not with whole questions. **Every** word of the input must occur in the same map (part of a word is enough, order and case do not matter), so a full-sentence question usually finds nothing. Enter it **without punctuation**: the input is split at spaces only, so a comma or question mark stays part of the word and would have to appear like that in the map. Example (German test data): `Fahrkarten Dienstreisen`, not `Welche Fahrkarten zahlt die Firma?` and not `Fahrkarten, Dienstreisen`. The file search `bloommd-wiki workspace search` looks for the whole input as one contiguous string: enter a single word or a literal phrase there.
+**Keyword search only** (`keyword`, or with `semantisch nicht verfügbar`): the rule from 2.0 a applies (keywords, not a full question, no punctuation).
 
 ### 2.2 Hits and citations
+
+Details for 2.0 b. `rank` and `foundBy` exist only in the modes `hybrid` and `semantic`.
 
 The answer holds at most 5 nodes (`limit`, default 5) and `mode`. Each hit has `rank` (CLI: `rang`) and `foundBy` (CLI: `gefunden_durch`) with the value `lexikalisch`, `semantisch` or `beides` (keyword, semantic, both). The citation (`citation`) is made from the text **of now** and holds:
 
@@ -35,7 +66,7 @@ The answer holds at most 5 nodes (`limit`, default 5) and `mode`. Each hit has `
 
 Similarity values never appear.
 
-### 2.3 What "no evidence" means
+### 2.3 What "no evidence" means (after the pilot / with the switch on)
 
 If no node is above the minimum similarity τ (`BLOOMMD_SEMANTIC_MIN_SIMILARITY`), the answer is an **empty list** (`"hits": []`, CLI: `"treffer": []`): not found. There is no "nearest neighbour" as a fallback. Anyone who answers without evidence anyway is making it up. Different from that is the hint `semantisch nicht verfügbar` (CLI: `hinweis`): then the semantic side is off (switch off, no embedding service, no τ, or an error). `hybrid` then returns the keyword hits only, `semantic` an empty list.
 
@@ -48,7 +79,7 @@ If no node is above the minimum similarity τ (`BLOOMMD_SEMANTIC_MIN_SIMILARITY`
 - State of the code (ticket #805, "Stand W12-15" in [SEMANTISCHE-SUCHE.md](SEMANTISCHE-SUCHE.md)): `createSemanticBackend` is connected in the server (route `semantic-search`); the CLI and the MCP call it in cloud mode. A vault has no semantic side. If the switch is off or the embedding service cannot be reached, `hybrid` and `semantic` answer with `semantisch nicht verfügbar`, without a crash.
 - There is no answer generation and no citation quota; the search only returns hits with a citation.
 
-## 3. For operations
+## 3. For operations (semantic search: after the pilot / with the switch on)
 
 The operator sets up the worker, configuration and switch on the test system. All commands run in the repository with `DATABASE_URL`.
 

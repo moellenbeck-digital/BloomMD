@@ -209,6 +209,14 @@ export {
   type RankedNode,
 } from "./hybrid-ranking";
 export {
+  isQuestionLike,
+  keywordSearchHint,
+  KEYWORD_SEARCH_HINT,
+  KEYWORD_SEARCH_HINTS,
+  QUESTION_LIKE_MAX_WORDS,
+  type KeywordSearchHintLocale,
+} from "./search-hint";
+export {
   DEFAULT_EMBEDDING_BATCH_SIZE,
   DEFAULT_EMBEDDING_MODEL_ID,
   DEFAULT_EMBEDDING_REQUEST_MODEL,

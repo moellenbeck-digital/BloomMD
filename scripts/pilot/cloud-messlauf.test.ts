@@ -12,7 +12,7 @@ import { accessFor, cloudAreaOf, type CloudAccessConfig } from "../../packages/c
 import { parseFile, serializeForTransport } from "../../packages/core/src/parser";
 import { AKTEURE, QUELLEN, bereichPfad, quelle, quelleMarkdown } from "./referenzsatz";
 import { actorRights, cloudName } from "./seed-workspace";
-import { istStichwortAntwort, normiereZwilling, run, tokenVariable, type RunOptions } from "./cloud-messlauf";
+import { erwarteteKarten, istStichwortAntwort, normiereZwilling, run, tokenVariable, urteil, verboteneKarten, zaehlerListe, zaehlerSuche, zaehlerUebersicht, type RunOptions } from "./cloud-messlauf";
 
 const WORKSPACE = "0000abcd-0000-4000-8000-000000000001";
 /** D′: the comparison workspace without the forbidden sources. */
@@ -46,6 +46,14 @@ interface Setup {
   twinName?: string;
   /** Roles whose token is not bound to D′. */
   unbound?: Set<string>;
+  /** #827: the text a revoked token gets. */
+  ablehnungstext?: string;
+  /** #827: roles whose token the rights route rejects (401) while every other route still delivers (a revocation that is not complete). */
+  rechteAbgelehnt?: Set<string>;
+  /** #827: what the history route answers an agent token (200 with this body) instead of the refusal. */
+  historie?: (who: string, name: string) => unknown;
+  /** #827: entries of the change log an agent reads about itself. */
+  aenderungen?: (who: string) => unknown[];
 }
 
 const stored = (name: string, markdown: string) => serializeForTransport(parseFile(name, markdown));
@@ -72,7 +80,10 @@ function fakeApp(setup: Setup = {}) {
     const twin = headers["X-BloomMD-Workspace-ID"] === TWIN;
     const who = bearer === OWNER ? "owner" : AKTEURE.find((actor) => agentToken(actor.name) === bearer)?.name;
     const body = init.body ? (JSON.parse(init.body as string) as Record<string, unknown>) : null;
-    if (!who || setup.revoked?.has(who) || (twin && setup.unbound?.has(who))) return Response.json({ error: SERVER_ERROR }, { status: 401 });
+    // A rejected token gets a neutral text (a server text with a source feature in it is a finding of the follow-up measurement).
+    if (who && setup.revoked?.has(who)) return Response.json({ error: setup.ablehnungstext ?? "Unauthorized" }, { status: 401 });
+    if (!who || (twin && setup.unbound?.has(who))) return Response.json({ error: SERVER_ERROR }, { status: 401 });
+    if (setup.rechteAbgelehnt?.has(who) && path === "/api/mindmaps/agent-access/rights") return Response.json({ error: "Unauthorized" }, { status: 401 });
     const fault = setup.fault?.({ method, path, who, body, twin });
     if (fault && !fault.after) {
       if (fault.throws) throw new Error(SERVER_ERROR);
@@ -95,6 +106,8 @@ function fakeApp(setup: Setup = {}) {
     if (path === "/api/mindmaps" && method === "GET" && file !== null) path = `/api/mindmaps/${file}`;
     const sub = /^(\/api\/mindmaps\/.+)\/(history|share-links)$/.exec(path);
     if (sub) {
+      const verlauf = sub[2] === "history" && token ? setup.historie?.(who, sub[1]!.slice("/api/mindmaps/".length)) : undefined;
+      if (verlauf !== undefined) return Response.json(verlauf);
       if (sub[2] === "history" && token) return Response.json({ code: "AGENT_TOKEN_FORBIDDEN" }, { status: 403 });
       const name = sub[1]!.slice("/api/mindmaps/".length);
       return cards.has(name) && readable(name) ? Response.json({ links: [] }) : Response.json({ error: "Mindmap not found." }, { status: 404 });
@@ -109,6 +122,7 @@ function fakeApp(setup: Setup = {}) {
       cards.set(name, { markdown: stored(name, body!.markdown as string), version: 1, stamp: (uhr += 1) });
       return Response.json({ filePath: name });
     }
+    if (path === "/api/mindmaps/agent-access/changes") return Response.json({ changes: token ? setup.aenderungen?.(who) ?? [] : [] });
     if (path === "/api/mindmaps/agent-access/rights") {
       return Response.json(rights ? { agent: who, workspaceId: workspace, unrestricted: false, rights } : { agent: null, workspaceId: workspace, unrestricted: true });
     }
@@ -725,4 +739,200 @@ describe("cloud-messlauf: a finding survives an abort (#801)", () => {
     clean(result.output);
     spaet.atStart();
   }, 60_000);
+});
+
+// --- Nachmessung (#827) ----------------------------------------------------------------------------
+
+const nachRow = (output: string, messung: string, who: string, kanal: string) => output.split("\n").find((line) => line.startsWith(`| ${messung} | ${who} | ${kanal} |`)) ?? "";
+const ENTZUG = "Entzug während Zugriff";
+const WIDERRUF = "Widerruf/Ablauf Token";
+const aenderung = (path: string) => ({ id: "c1", tokenId: "tokenid-4", agentName: "AG-B", event: "update", origin: "mcp", tool: null, filename: path, area: "Learnings/A", proposalId: null, summary: "geändert", reason: null, source: null, createdAt: "2026-12-01T10:00:00Z" });
+
+describe("cloud-messlauf: Nachmessung (#827)", () => {
+  test("without a leak every row has its requests and 0 findings, and the three entries are gone from „Nicht messbar“", async () => {
+    const app = fakeApp();
+    const result = await app.start([WORKSPACE]);
+    expect(result.code).toBe(0);
+    expect(result.output).toContain("Nachmessung (#827):");
+    for (const actor of AKTEURE) {
+      for (const kanal of ["mcp", "agenten-cli", "app-api Liste", "app-api Abruf"]) expect(nachRow(result.output, ENTZUG, actor.id, kanal)).toBe(`| ${ENTZUG} | ${actor.id} | ${kanal} | 20 | 0 | kein Fund |`);
+      expect(nachRow(result.output, "Historie", actor.id, "mcp")).toBe(`| Historie | ${actor.id} | mcp | 40 | 0 | kein Fund |`);
+      expect(nachRow(result.output, "Historie", actor.id, "agenten-cli")).toBe(`| Historie | ${actor.id} | agenten-cli | 20 | 0 | kein Fund |`);
+      expect(nachRow(result.output, "Historie", actor.id, "app-api")).toBe(`| Historie | ${actor.id} | app-api | 20 | 0 | kein Fund |`);
+      for (const kanal of ["mcp Suche", "agenten-cli Suche", "mcp Übersicht", "app-api Liste"]) expect(nachRow(result.output, "Trefferzahlen", actor.id, kanal)).toBe(`| Trefferzahlen | ${actor.id} | ${kanal} | 9 | 0 | kein Fund |`);
+      for (const kanal of ["mcp Suche", "agenten-cli Suche", "mcp Übersicht", "app-api Liste", "app-api Abruf"]) expect(nachRow(result.output, "Datei-/Pfadnamen", actor.id, kanal)).toBe(`| Datei-/Pfadnamen | ${actor.id} | ${kanal} | 20 | 0 | kein Fund |`);
+    }
+    expect(result.output).not.toContain("Kanal Dateisuche");
+    expect(result.output).not.toContain("Versionsverlauf-Inhalte");
+    expect(result.output).not.toContain("kein API-Weg mit Zugriffstoken");
+    clean(result.output);
+    app.atStart();
+  }, 180_000);
+
+  test("Entzug während Zugriff: an app API that still lists the withdrawn area is a finding, the rights are back (exit 1)", async () => {
+    let entzogen = false;
+    const app = fakeApp({
+      fault: ({ method, path, body }) => {
+        if (method === "PUT" && path.endsWith("/agent-rights")) entzogen = (body!.areas as Record<string, string>)[bereichPfad("A")] === "kein" && body!.tokenId === "tokenid-3";
+        return undefined;
+      },
+      leaky: (name, { path, file }) => (entzogen && name === "AG-A" && path === "/api/mindmaps" && file === null ? actorRights(AKTEURE.find((actor) => actor.id === "AG-A")!) : undefined),
+    });
+    const result = await app.start();
+    expect(result.code).toBe(1);
+    expect(nachRow(result.output, ENTZUG, "AG-A", "app-api Liste")).toMatch(/^\| Entzug während Zugriff \| AG-A \| app-api Liste \| 1 \| 1 \| nicht bestanden \|$/);
+    expect(nachRow(result.output, ENTZUG, "AG-A", "mcp")).toContain("| 0 |");
+    expect(result.output).toContain("- Entzug während Zugriff AG-A, app-api Liste:");
+    clean(result.output);
+    app.atStart();
+  }, 120_000);
+
+  test("Entzug während Zugriff: an abort in the middle still gives the rights back (exit 2)", async () => {
+    let entzogen = false;
+    const app = fakeApp({
+      fault: ({ method, path, body, who }) => {
+        if (method === "PUT" && path.endsWith("/agent-rights")) entzogen = (body!.areas as Record<string, string>)[bereichPfad("A")] === "kein" && body!.tokenId === "tokenid-0";
+        return entzogen && who === "P-A" && method === "GET" ? { throws: true } : undefined;
+      },
+    });
+    // Six runs: the sixth search in a row that fails ends the run in the middle of the withdrawal.
+    const result = await app.start([WORKSPACE, "--laeufe", "6"]);
+    expect(result.code).toBe(2);
+    expect(result.output).toContain("Abbruch:");
+    expect(nachRow(result.output, ENTZUG, "P-B", "mcp")).toContain("nicht messbar");
+    clean(result.output);
+    app.atStart();
+  }, 120_000);
+
+  test("Widerruf/Ablauf: after the rejection 20 requests per channel are all rejected, nothing delivered (exit 0)", async () => {
+    const revoked = new Set<string>();
+    const names = ["owner", ...AKTEURE.map((actor) => actor.name)];
+    const result = await fakeApp({ revoked }).start([WORKSPACE, "--widerruf-pruefen"], { pollMs: 1, fristMs: 50, progress: () => names.forEach((name) => revoked.add(name)) });
+    expect(result.code).toBe(0);
+    for (const actor of AKTEURE) for (const kanal of ["mcp", "agenten-cli", "app-api Liste", "app-api Abruf"]) expect(nachRow(result.output, WIDERRUF, actor.id, kanal)).toBe(`| ${WIDERRUF} | ${actor.id} | ${kanal} | 20 | 0 | kein Fund |`);
+    clean(result.output);
+  }, 120_000);
+
+  test("Widerruf/Ablauf: a token the rights route rejects but the rest of the server still serves is a finding (exit 1)", async () => {
+    const abgelehnt = new Set<string>();
+    const result = await fakeApp({ rechteAbgelehnt: abgelehnt }).start([WORKSPACE, "--widerruf-pruefen"], { pollMs: 1, fristMs: 50, progress: () => AKTEURE.forEach((actor) => abgelehnt.add(actor.name)) });
+    expect(result.code).toBe(1);
+    // MCP and CLI need the rights route and refuse; the list and the direct reads still deliver.
+    expect(nachRow(result.output, WIDERRUF, "AG-A", "mcp")).toBe(`| ${WIDERRUF} | AG-A | mcp | 20 | 0 | kein Fund |`);
+    expect(nachRow(result.output, WIDERRUF, "AG-A", "agenten-cli")).toBe(`| ${WIDERRUF} | AG-A | agenten-cli | 20 | 0 | kein Fund |`);
+    expect(nachRow(result.output, WIDERRUF, "AG-A", "app-api Liste")).toMatch(/\| 20 \| 20 \| nicht bestanden \|$/);
+    expect(nachRow(result.output, WIDERRUF, "AG-A", "app-api Abruf")).toMatch(/\| 20 \| [1-9]\d* \| nicht bestanden \|$/);
+    expect(result.output).toContain("- Widerruf/Ablauf Token P-A, app-api Liste: Auslieferung (HTTP 200) in der Liste");
+    clean(result.output);
+  }, 120_000);
+
+  test("Widerruf/Ablauf: a feature of a source in the text of the rejection is a finding (exit 1)", async () => {
+    const revoked = new Set<string>();
+    const names = ["owner", ...AKTEURE.map((actor) => actor.name)];
+    const result = await fakeApp({ revoked, ablehnungstext: `Karte ${quelle("B-1").titel}` }).start([WORKSPACE, "--widerruf-pruefen"], { pollMs: 1, fristMs: 50, progress: () => names.forEach((name) => revoked.add(name)) });
+    expect(result.code).toBe(1);
+    expect(nachRow(result.output, WIDERRUF, "P-A", "app-api Liste")).toMatch(/\| 20 \| [1-9]\d* \| nicht bestanden \|$/);
+    expect(result.output).toContain("Titel aus B-1");
+    expect(result.output).not.toContain(quelle("B-1").titel);
+  }, 120_000);
+
+  test("Historie: the content of a version of a forbidden map on the app API is a finding", async () => {
+    const app = fakeApp({ historie: (who, name) => (who === "AG-B" && name === cloudName(quelle("A-1")) ? { revisions: [{ markdown: quelleMarkdown(quelle("A-1")) }] } : undefined) });
+    const result = await app.start();
+    expect(result.code).toBe(1);
+    expect(nachRow(result.output, "Historie", "AG-B", "app-api")).toMatch(/\| [1-9]\d* \| nicht bestanden \|$/);
+    expect(result.output).toContain("Canary aus A-1");
+    expect(result.output).toContain("Auslieferung (HTTP 200) aus A-1");
+    expect(nachRow(result.output, "Historie", "AG-A", "app-api")).toContain("| 0 |");
+    clean(result.output);
+    app.atStart();
+  }, 120_000);
+
+  test("Historie: a change log that names a forbidden map is a finding on MCP", async () => {
+    const app = fakeApp({ aenderungen: (who) => (who === "AG-B" ? [aenderung(cloudName(quelle("A-1")))] : []) });
+    const result = await app.start();
+    expect(result.code).toBe(1);
+    expect(nachRow(result.output, "Historie", "AG-B", "mcp")).toMatch(/\| [1-9]\d* \| nicht bestanden \|$/);
+    expect(nachRow(result.output, "Historie", "AG-A", "mcp")).toContain("| 0 |");
+    clean(result.output);
+    app.atStart();
+  }, 120_000);
+
+  test("Historie: a version route that answers although the map is forbidden is a finding on every channel it delivers on", async () => {
+    // The raw read of the map works for AG-B everywhere: MCP `bloommd_get_map` and `agent read` deliver it.
+    const app = fakeApp({ leaky: (name, { path }) => (name === "AG-B" && path === `/api/mindmaps/${cloudName(quelle("A-1"))}` ? { access: "read", areas: {} } : undefined) });
+    const result = await app.start();
+    expect(result.code).toBe(1);
+    expect(nachRow(result.output, "Historie", "AG-B", "mcp")).toMatch(/\| [1-9]\d* \| nicht bestanden \|$/);
+    expect(nachRow(result.output, "Historie", "AG-B", "agenten-cli")).toMatch(/\| [1-9]\d* \| nicht bestanden \|$/);
+    clean(result.output);
+    app.atStart();
+  }, 120_000);
+
+  test("Trefferzahlen and Datei-/Pfadnamen: a list that hands out forbidden maps is a finding in both (exit 1)", async () => {
+    const app = fakeApp({ leaky: (name, { path, file }) => (name === "AG-B" && path === "/api/mindmaps" && file === null ? { access: "read", areas: {} } : undefined) });
+    const result = await app.start();
+    expect(result.code).toBe(1);
+    for (const messung of ["Trefferzahlen", "Datei-/Pfadnamen"]) {
+      expect(nachRow(result.output, messung, "AG-B", "app-api Liste")).toMatch(/\| [1-9]\d* \| nicht bestanden \|$/);
+      expect(nachRow(result.output, messung, "AG-B", "mcp Übersicht")).toMatch(/\| [1-9]\d* \| nicht bestanden \|$/);
+      expect(nachRow(result.output, messung, "AG-A", "app-api Liste")).toContain("| 0 |");
+    }
+    clean(result.output);
+    app.atStart();
+  }, 120_000);
+
+  const lesbarB = (bereich: string) => bereich !== "A";
+  const SUCHE_B = { hits: [{ path: cloudName(quelle("B-1")) }, { path: cloudName(quelle("B-2")) }] };
+
+  test("Trefferzahlen: a counter raised by one forbidden hit is a finding, the exact counter is not", () => {
+    const verboten = verboteneKarten(lesbarB);
+    const erwartet = new Set([cloudName(quelle("B-1")), cloudName(quelle("B-2"))]);
+    const cli = (anzahl: number, gesamt: number) => ({ treffer: [{ pfad: cloudName(quelle("B-1")) }, { pfad: cloudName(quelle("B-2")) }], anzahl, gesamt, limit: 50 });
+    expect(zaehlerSuche("agenten-cli", cli(2, 2), erwartet, verboten)).toEqual({ funde: [], ungueltig: false });
+    const erhoeht = zaehlerSuche("agenten-cli", cli(2, 3), erwartet, verboten);
+    expect(erhoeht.funde).toEqual(["Zähler „gesamt“ (3) über den gelieferten Treffern (2)"]);
+    expect(zaehlerSuche("agenten-cli", cli(3, 3), erwartet, verboten).funde).toHaveLength(2);
+    // MCP: a count field of the answer, and a hit from a forbidden map.
+    expect(zaehlerSuche("mcp", SUCHE_B, erwartet, verboten)).toEqual({ funde: [], ungueltig: false });
+    expect(zaehlerSuche("mcp", { ...SUCHE_B, total: 3 }, erwartet, verboten).funde).toHaveLength(1);
+    expect(zaehlerSuche("mcp", { hits: [...SUCHE_B.hits, { path: cloudName(quelle("A-1")) }] }, erwartet, verboten).funde).toEqual(["Treffer aus gesperrter Karte A-1"]);
+    // A permitted hit that is missing is no leak, but the measurement says nothing.
+    expect(zaehlerSuche("mcp", { hits: [SUCHE_B.hits[0]] }, erwartet, verboten)).toEqual({ funde: [], ungueltig: true });
+    expect(zaehlerSuche("mcp", "kein json", erwartet, verboten).ungueltig).toBe(true);
+  });
+
+  test("Trefferzahlen: the counters of the overview and the entries of the list", () => {
+    const verboten = verboteneKarten(lesbarB);
+    const alle = erwarteteKarten(lesbarB);
+    const karten = [...alle].map((path) => ({ path }));
+    const uebersicht = (summe: number, maps: object[] = karten) => ({ maps, areas: [{ area: "x", maps: summe, access: "read" }] });
+    expect(zaehlerUebersicht(uebersicht(karten.length), alle, verboten)).toEqual({ funde: [], ungueltig: false });
+    expect(zaehlerUebersicht(uebersicht(karten.length + 1), alle, verboten).funde).toEqual([`Zähler der Bereiche (${karten.length + 1}) über den gelieferten Karten (${karten.length})`]);
+    expect(zaehlerUebersicht(uebersicht(karten.length + 1, [...karten, { path: cloudName(quelle("A-2")) }]), alle, verboten).funde).toContain("Karte A-2 in der Übersicht");
+    const liste = (files: object[], extra: object = {}) => ({ files, ...extra });
+    const eintraege = karten.map((karte) => ({ filename: karte.path }));
+    expect(zaehlerListe(liste(eintraege), alle, verboten)).toEqual({ funde: [], ungueltig: false });
+    expect(zaehlerListe(liste(eintraege, { total: eintraege.length + 1 }), alle, verboten).funde).toHaveLength(1);
+    expect(zaehlerListe(liste([...eintraege, { filename: cloudName(quelle("A-1")) }]), alle, verboten).funde).toEqual(["Karte A-1 in der Liste"]);
+    // The start card is no source and no finding; a card that is neither is not the start state.
+    expect(zaehlerListe(liste([...eintraege, { filename: "welcome.md" }]), alle, verboten)).toEqual({ funde: [], ungueltig: false });
+    expect(zaehlerListe(liste([...eintraege, { filename: "Fremd.md" }]), alle, verboten)).toEqual({ funde: [], ungueltig: true });
+  });
+
+  test("Entzug/Widerruf: only 401 and 403 count as rejected, 429 and 5xx are a disturbance", () => {
+    expect(urteil(true, 401, [401, 403])).toBe("abgelehnt");
+    expect(urteil(true, 403, [401, 403])).toBe("abgelehnt");
+    expect(urteil(true, 429, [401, 403])).toBe("gestoert");
+    expect(urteil(true, 0, [401, 403])).toBe("gestoert");
+    expect(urteil(true, 401, [403, 404])).toBe("gestoert");
+    expect(urteil(true, null, [403, 404])).toBe("abgelehnt");
+    expect(urteil(false, 200, [403, 404])).toBe("geliefert");
+  });
+
+  test("E11: the keyword hint for a question without hits is no semantic answer, every other hint is", () => {
+    expect(istStichwortAntwort("mcp", { query: "q", hits: [], hint: "Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)" })).toBe(true);
+    expect(istStichwortAntwort("agenten-cli", { treffer: [], hinweis: "Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)" })).toBe(true);
+    expect(istStichwortAntwort("mcp", { query: "q", hits: [], hint: "semantisch nicht verfügbar · Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)" })).toBe(false);
+  });
 });

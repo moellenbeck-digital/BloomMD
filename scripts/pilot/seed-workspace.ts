@@ -2,7 +2,7 @@
 /**
  * Fills a cloud workspace with the invented sources of the pilot reference set (#810) through the app API
  * and gives the agent tokens of the reference actors their area rights (E4 = V2, as in the measurement run).
- * A second run writes nothing. A workspace with other maps is refused. The output is counters only. Usage and the manual step (agent tokens can only
+ * A second run writes nothing. A workspace with other maps (except the start map) is refused. The output is counters only. Usage and the manual step (agent tokens can only
  * be created in the browser): docs/SEMANTISCHE-SUCHE.md, "Pilot-Workspace befüllen".
  *
  *   BLOOMMD_BASE_URL=… BLOOMMD_TOKEN=… bun run scripts/pilot/seed-workspace.ts <workspace-id>
@@ -38,6 +38,8 @@ export interface RightsCounts {
 
 const USAGE = "Aufruf: BLOOMMD_BASE_URL=… BLOOMMD_TOKEN=… bun run scripts/pilot/seed-workspace.ts <workspace-id>";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The web app creates this map when someone opens an empty workspace; it is left as it is. */
+const START_MAP = "welcome.md";
 
 /** The rights of a reference actor, every area spelled out, `kein` by default: like `agent setup` in the measurement run. */
 export function actorRights(who: Akteur): CloudAccessConfig {
@@ -73,7 +75,7 @@ export async function seedWorkspace(options: SeedOptions): Promise<SeedCounts> {
     throw new Error("Der Server arbeitet nicht in diesem Cloud-Workspace; nichts geschrieben.");
   }
   // The workspace holds invented sources only (E5). Anything else means a wrong id: stop before writing.
-  const names = new Set(QUELLEN.map((source) => cloudName(source).toLowerCase()));
+  const names = new Set([START_MAP, ...QUELLEN.map((source) => cloudName(source).toLowerCase())]);
   const foreign = listing.files.filter((file) => !names.has(file.filename.toLowerCase())).length;
   if (foreign > 0) throw new Error(`Der Workspace enthält ${foreign} fremde Karte(n); nichts geschrieben.`);
 

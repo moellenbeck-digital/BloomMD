@@ -123,6 +123,16 @@ describe("seed-workspace (#810)", () => {
     expect(app.writes).toEqual([]);
   });
 
+  test("accepts the start map of the web app and leaves it alone", async () => {
+    const app = fakeApp();
+    app.maps.set("welcome.md", { markdown: "# Welcome\n", version: 1 });
+    const result = await app.seed();
+
+    expect(result.code).toBe(0);
+    expect(counts(result.output)).toMatchObject({ neu: QUELLEN.length, geaendert: 0, unveraendert: 0 });
+    expect(app.maps.get("welcome.md")).toEqual({ markdown: "# Welcome\n", version: 1 });
+  });
+
   test("two tokens for one actor stop the run before the first write", async () => {
     const app = fakeApp({ agents: ["AG-A", "AG-A"] });
 

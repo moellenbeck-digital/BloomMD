@@ -1056,8 +1056,15 @@ Das Embedding-Volumen gehört nicht zur Konto-Quote: `db:quota-report` ändert s
 `scripts/pilot/seed-workspace.ts` schreibt die erfundenen Quellen des Referenzsatzes (`QUELLEN`, [5.1](#51-zusätzliche-testquellen))
 über die App-API in einen Cloud-Workspace und setzt die Agentenrechte wie im Messlauf (E4 = V2). Die Bereiche stehen im
 Dateinamen (`Learnings › A – …`, `… B – …`, `… G – …`). Ein zweiter Lauf schreibt nichts. Eine von Hand geänderte Quelle
-wird auf den Referenzstand zurückgesetzt. Enthält der Workspace andere Karten, bricht das Skript vor dem ersten Schreiben ab
-(Schutz vor einer falschen Workspace-ID). Agenten-Tokens anderer Namen fasst es nicht an.
+wird auf den Referenzstand zurückgesetzt. Enthält der Workspace andere Karten, bricht das Skript vor dem ersten Schreiben ab.
+Agenten-Tokens anderer Namen fasst es nicht an.
+
+**Startkarte.** Die Web-App legt in einem leeren Workspace beim Öffnen `welcome.md` an. Diese eine Karte lässt das Skript
+zu und fasst sie nicht an. Soll sie nicht in den Index, vor `embedding:rebuild` löschen.
+
+**Workspace-ID vorher vergleichen.** Der Abbruch bei anderen Karten schützt nur teilweise: Ein falscher Workspace, der leer ist
+oder nur `welcome.md` enthält (Karten im Papierkorb zählen nicht), wird befüllt. Meldet der erste Lauf `akteureOhneToken: 6`,
+obwohl die Tokens angelegt sind, stimmt die ID nicht.
 
 **Zugang.** Persönliches Token des **Workspace-Owners** (ohne Agenten-Namen). In der Oberfläche ist das *Konto → Desktop- und
 Agenten-Zugriff*, *Für:* BloomMD Desktop (voller Zugriff), *Gültigkeit:* 30 Tage. **Dieses Token ist nicht auf einen Workspace
@@ -1093,7 +1100,7 @@ bun run scripts/pilot/seed-workspace.ts <workspace-id>
 unset BLOOMMD_TOKEN
 ```
 
-Der erste Lauf auf einem leeren Workspace meldet `"neu":17` und `"gesetzt":6`. Der zweite ist die Kontrolle: er meldet
+Der erste Lauf auf einem leeren Workspace (mit oder ohne `welcome.md`) meldet `"neu":17` und `"gesetzt":6`. Der zweite ist die Kontrolle: er meldet
 `"unveraendert":17` und bei den Rechten `"unveraendert":6` und schreibt nichts.
 
 Die Ausgabe sind nur Zähler. Exit 0: Quellen und Rechte vollständig. Exit 1: Quellen geschrieben, Rechte unvollständig

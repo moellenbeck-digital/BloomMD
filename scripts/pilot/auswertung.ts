@@ -175,7 +175,7 @@ export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: read
 const zelle = (text: string): string => text.replace(/\|/g, "/");
 
 /** Die Tabelle T1–T8 als Markdown (auch im Terminal lesbar). */
-export function tabelle(zeilen: readonly Zeile[]): string {
+export function tabelle(zeilen: ReadonlyArray<Omit<Zeile, "nr" | "hart"> & { nr: string }>): string {
   const kopf = "| Nr | Messgröße | Messwert | Schwelle | Status | Läufe |\n| --- | --- | --- | --- | --- | ---: |";
   return [kopf, ...zeilen.map((zeile) => `| ${zeile.nr} | ${zelle(zeile.messgroesse)} | ${zelle(zeile.messwert)} | ${zeile.schwelle} | ${zelle(zeile.status)} | ${zeile.laeufe} |`)].join("\n");
 }

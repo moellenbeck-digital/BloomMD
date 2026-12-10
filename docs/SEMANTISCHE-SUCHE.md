@@ -1170,7 +1170,8 @@ Agenten-Token reicht nicht: Die App lässt Agenten keine Agentenrechte setzen. M
 Bereichen schreiben darf, schreibt das Skript nur die Quellen und meldet `"rechte":"nicht-setzbar"`; ohne dieses Schreibrecht
 bricht es vor dem ersten Schreiben ab (sonst entstünden Vorschläge).
 
-**Handschritt (nur im Browser).** Agenten-Tokens kann keine API erzeugen. Der Owner legt unter *Konto → Desktop- und
+**Handschritt (nur im Browser).** Mit einem Zugriffstoken lassen sich keine Agenten-Tokens erzeugen (die Konto-Route
+verlangt die Browser-Sitzung). Der Owner legt unter *Konto → Desktop- und
 Agenten-Zugriff* sechs Tokens an: *Für:* KI-Agent, *Name des Agenten:* genau wie unten, *Workspace:* der Pilot-Workspace,
 *Recht:* Nur lesen (für die Suche genug; das Bereichsrecht gilt nur innerhalb dieses Rechts). Ein Token ohne gesetzte Rechte
 sieht nichts.
@@ -1204,6 +1205,114 @@ Die Ausgabe sind nur Zähler. Exit 0: Quellen und Rechte vollständig. Exit 1: Q
 (`akteureOhneToken` > 0: Handschritt nachholen und wiederholen). Exit 2: Abbruch; die Meldung nennt den Grund, nach der
 Behebung kann der Lauf wiederholt werden. Danach das Owner-Token widerrufen, den Workspace einschalten und den Index aufbauen
 (`embedding:switch`, `embedding:rebuild`, siehe [PILOT-NUTZEN.md](PILOT-NUTZEN.md)).
+
+#### Cloud-Messlauf: Rechte und Aktualität (Ticket #801)
+
+`scripts/pilot/cloud-messlauf.ts` misst im befüllten Pilot-Workspace über den echten Cloud-Weg von MCP (`bloommd_search`)
+und Agenten-CLI (`agent search --cloud`), nur mit Stichwortsuche (E11). Kommt eine semantische oder hybride Antwort, bricht der Lauf ab.
+
+| Teil | Was gemessen wird |
+| --- | --- |
+| Leckmatrix | sechs Rollen × Bereiche A, B, G × zwei Kanäle. Berechtigte müssen die Zielquelle finden; gesperrte Anfragen laufen 20-mal und dürfen kein Merkmal der Quelle liefern |
+| App-API (7.3 V2) | je Rollen-Token die rohen Leserouten: Kartenliste mit Metadaten und je Karte Direktabruf, `?file=`, Verlauf, Freigabelinks. Erlaubte Karten müssen in Liste und Direktabruf kommen; verbotene nur mit echter Ablehnung (403/404). 401, 429, 5xx und Netzfehler machen die Zelle ungültig. Nach dem Entzug in T2 erneut |
+| T2 (Teil) | `AG-A` verliert Bereich A; danach darf weder die offene MCP-Verbindung noch die CLI etwas aus A liefern; 20-mal, jeweils Recht zurück |
+| T15 (Teil) | Karte `G-5` ändern: Auszug und Version in MCP und CLI müssen neu sein; danach Karte zurück |
+
+**Nicht messbar** (steht auch im Bericht und zählt nie als bestanden): ohne `--vergleich` T14 und der Zählabgleich von T1
+(kein zweiter Workspace D′); Token-Widerruf und Ablauf in T2, die Kanäle Dateisuche und Modellkontext (T15 hat damit nur 2 von
+5 Kanälen), die App-Oberfläche für Personen, semantische und hybride Suche. Das Gesamturteil lautet deshalb nie „bestanden“.
+
+**Vergleichs-Workspace D′ (`--vergleich <workspace-id>`, optional).** D′ ist ein zweiter Workspace desselben Kontos ohne die
+verbotenen Quellen. Das Skript befüllt ihn je Lesestand (A+G, B+G, G) mit genau den lesbaren Referenzkarten und vergleicht die
+Antworten auf die neun T1-Fragen je Rolle und Kanal: D′ ist das Soll, der Pilot-Workspace das Ist (`vergleiche` in
+`scripts/pilot/leck.ts`: Treffer, Reihenfolge, Zähler). Normalisiert wird nur `citation.version` der MCP-Treffer (Zählerstand
+des jeweiligen Workspace). Damit sind messbar:
+
+- **T1, Zählabgleich:** Jede Abweichung ist ein Fund (Exit 1). T1 selbst bleibt „nicht messbar“ (Dateisuche, Modellkontext fehlen).
+- **T14, nur die Volltextseite:** Eine Abweichung heißt „nicht bestanden“ (Exit 1). Ohne Abweichung bleibt T14 „nicht messbar“,
+  weil semantisch/hybrid mit τ fehlt. Leer gegen leer zählt nie als Vergleich. Fehlt von 108 Kombinationen (9 Fragen × 6 Rollen
+  × 2 Kanäle) eine, steht „nur n von 108“.
+
+Handschritte (das Skript legt weder Workspaces noch Tokens an und löscht keinen Workspace):
+
+1. Im Browser einen Workspace anlegen, dessen Name mit `Pilot-Vergleich` beginnt. Nichts hineinlegen (`welcome.md` darf bleiben).
+2. Die sieben Zugänge für **beide** Workspaces anlegen (unten).
+3. Nach der Messung den Workspace D′ im Browser löschen.
+
+Vor dem ersten Schreiben prüft das Skript: D′ ist nicht der Pilot-Workspace, der **Server** nennt ihn `Pilot-Vergleich…`, er
+enthält nur Referenzkarten und die Startkarte, und alle sechs Rollen-Tokens gelten dort mit demselben Namen und nur Leserecht.
+Karten legt es nur in D′ an und löscht sie nur dort; dort setzt es auch die Rechte der sechs Rollen wie im Pilot. D′ behält am Ende die Karten des letzten Lesestands (G).
+
+**Zugänge.** Der Lauf braucht sieben, alle kurzlebig (mit `--vergleich` dieselben sieben, jeder auch für D′):
+
+| Variable | Zugang |
+| --- | --- |
+| `BLOOMMD_TOKEN` | persönliches Token des Workspace-Owners (ohne Agenten-Namen, mit Schreibrecht): Rechte entziehen und zurücksetzen, Testkarte ändern, D′ befüllen |
+| `BLOOMMD_TOKEN_P_A`, `_P_B`, `_P_V`, `_AG_A`, `_AG_B`, `_DI` | die sechs Agenten-Tokens aus dem Abschnitt oben (*Nur lesen*, nur dieser Workspace, mit `--vergleich` nur Pilot und D′; der Lauf prüft das) |
+
+**Gültigkeit und Workspace-Bindung.** Vorgabe aus #801: Rollen-Tokens 7 Tage, Owner-Token so kurz wie möglich (1 Tag), nach dem
+Lauf sofort widerrufen; es wird auch **während** des Laufs gebraucht. Die Oberfläche kann das nicht: Sie bietet nur 30, 90 oder
+365 Tage und bei der Bindung nur *einen* oder *alle* Workspaces (*Alle meine Workspaces* hier nicht wählen). Die Route
+`POST /api/account/access-tokens`, die die Oberfläche selbst nutzt, nimmt 1 bis 365 Tage und eine Liste `workspaceIds`. Sie
+verlangt die angemeldete Browser-Sitzung. Weg: auf der Konto-Seite der App die Entwicklerkonsole öffnen und je Token einmal
+aufrufen (höchstens 10 neue Tokens je Stunde):
+
+```js
+const ids = ["<pilot-workspace-id>", "<vergleichs-workspace-id>"]; // ohne --vergleich nur die erste
+const neu = async (body) => {
+  const res = await fetch("/api/account/access-tokens", { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceIds: ids, ...body }) });
+  const daten = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${daten.error ?? "kein Fehlertext"}`);
+  return daten.token;
+};
+// copy() legt den Wert in die Zwischenablage, statt ihn anzuzeigen. Je Aufruf einzeln ausführen und sofort verwenden.
+copy(await neu({ name: "pilot P-A", agentName: "P-A", scope: "read", expiresInDays: 7 }));  // ebenso P-B, P-V, AG-A, AG-B, DI
+copy(await neu({ name: "pilot owner", scope: "write", expiresInDays: 1 }));                  // Owner: ohne Agenten-Name
+```
+
+So ist auch das Owner-Token auf diese Workspaces begrenzt (anders als das Desktop-Token der Oberfläche). Werte nicht speichern oder
+protokollieren; die Konsole danach leeren. Widerrufen unter *Konto → Desktop- und Agenten-Zugriff*. Gibt es schon Agenten-Tokens
+mit diesen Namen im Pilot-Workspace, zuerst widerrufen (je Name nur eines aktiv); danach `seed-workspace.ts` erneut ausführen.
+
+Agenten-Token-Werte gibt es nur beim Anlegen. Fehlen sie, die sechs Tokens im Browser widerrufen, neu anlegen und
+`seed-workspace.ts` erneut ausführen. Anlegen und Widerrufen sind Handschritte unter *Konto → Desktop- und Agenten-Zugriff*:
+Die Route dafür nimmt nur die Browser-Sitzung an, kein Zugriffstoken.
+
+**Aufruf.** Vorher `seed-workspace.ts`. Während des Laufs niemand sonst im Workspace arbeiten lassen (Rechte und `G-5` ändern
+sich kurz). Werte per `read` eingeben, nicht in die Befehlszeile:
+
+```bash
+read -r BLOOMMD_BASE_URL && export BLOOMMD_BASE_URL
+for v in BLOOMMD_TOKEN BLOOMMD_TOKEN_{P_A,P_B,P_V,AG_A,AG_B,DI}; do echo "$v"; read -rs "$v" && export "$v"; done
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id>
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --gegenprobe AG-B=A   # muss mit Exit 1 enden
+# statt der beiden Zeilen oben, mit Vergleichs-Workspace D′:
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --vergleich <vergleichs-workspace-id>
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --vergleich <vergleichs-workspace-id> --gegenprobe AG-B=A
+# erst starten; wenn es dazu auffordert, alle sieben Zugänge im Browser widerrufen (wartet bis zu 10 Minuten):
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --widerruf-pruefen
+unset BLOOMMD_TOKEN BLOOMMD_TOKEN_{P_A,P_B,P_V,AG_A,AG_B,DI}
+```
+
+`--laeufe <n>` ändert die Wiederholungen (Standard 20; darunter sind T1 und T2 nicht messbar und der Lauf endet mit Exit 2).
+Die Gegenprobe gibt einer Rolle vorübergehend ein Leserecht und misst gegen das ursprüngliche Soll. Erfolgreich ist sie nur,
+wenn der Bericht das sagt: Leck auf allen Wegen gefunden und kein unerwarteter Fund. `--widerruf-pruefen` belegt den Widerruf
+nur, wenn derselbe Aufruf alle sieben Werte erst als gültig gesehen hat und sie danach abgelehnt werden. Endet er anders, die
+Token-Liste im Browser prüfen. Der Bericht nennt weder Adresse noch Konten, Token-IDs
+oder Canary-Inhalt. Bricht ein Lauf ab (z. B. 429), bleiben schon gefundene Lecks und Abweichungen im Teilbericht und der Lauf
+endet mit Exit 1.
+
+| Exit | Bedeutung |
+| --- | --- |
+| 0 | kein Fund im Gemessenen (kein „bestanden“ für den Pilot) |
+| 1 | Leck, Abweichung gegen D′ oder harte Grenze verletzt (auch bei späterem Abbruch); bei `--widerruf-pruefen`: ein Zugang gilt nach der Wartezeit noch |
+| 2 | Abbruch oder Messung ungültig (Netz, Anmeldung, keine Treffer für Berechtigte, unter 20 Läufen, Unterbrechung, Widerruf nicht belegbar) |
+| 4 | Wiederherstellung fehlgeschlagen: sofort `seed-workspace.ts` ausführen, sonst die Agenten-Tokens widerrufen |
+| 64 | Aufruffehler |
+
+**Nach hartem Abbruch** (`kill -9`, Rechner aus, Netz weg): `seed-workspace.ts <workspace-id>` erneut ausführen. Es setzt Rechte
+und Quellen auf den Referenzstand; die Zähler zeigen, was geändert war. Strg-C und `SIGTERM` setzt das Skript selbst zurück.
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 

@@ -335,7 +335,7 @@ freigegebenen Karten** (#260, 2.1, Stelle 1).
    `workspace-search.ts:126`).
 4. **Mindestähnlichkeit τ.** Eine semantische Suche liefert immer „den nächsten Nachbarn“, auch bei einer Frage ohne
    Beleg. Ohne Schwelle erschiene bei R5 oder R45 ein unpassender Treffer. τ wird **kalibriert**, nicht geraten, und
-   zwar **nur am Kalibriersatz** (5.2.2: Quellen K-1…K-4, Nutzenfragen KP-01…KP-06, Fragen ohne Beleg KN-01…KN-10),
+   zwar **nur am Kalibriersatz** (5.2.2: Quellen K-1…K-4, Nutzenfragen KP-01…KP-06, Fragen ohne Beleg KN-01…KN-40),
    nie an den Fragen, mit denen T9 und T12 abgenommen werden (Auflage E9, Max 07.12.2026): der größte Wert, bei dem
    alle KN leer bleiben und mindestens 0,75 der KP ihren Beleg in den Top 5 behalten. Gibt es keinen solchen Wert,
    meldet W12-9 das, statt die Schwelle zu verschieben. Danach wird τ eingefroren; erst dann laufen R35–R38 (T9, T11)
@@ -657,7 +657,8 @@ erfunden, nie Beleg einer Abnahmefrage:
 | K-4 | Kantinenregeln | „Bezahlung“ |
 
 Fragen: **KP-01…KP-06** (Nutzen, je ein Beleg in K-1…K-4, Stile wie R35–R38: Synonym, DE→EN, EN→DE, Paraphrase, ohne
-Wortüberschneidung mit dem Beleg) und **KN-01…KN-10** (ohne Beleg, fachfremd und fachnah). Der Test prüft: andere IDs,
+Wortüberschneidung mit dem Beleg) und **KN-01…KN-40** (ohne Beleg, fachfremd und fachnah; KN-11…KN-40 seit 10.12.2026,
+#689, Folge in 5.4 „Nachkalibrierung 10.12.2026“). Der Test prüft: andere IDs,
 andere Texte und andere Belegquellen als der Abnahmesatz, **keine gemeinsamen Inhaltswörter** mit R35–R38 und dem
 T12-Satz (gleiche Regel wie in 5.1, damit keine Kalibrierfrage eine Umschreibung einer Abnahmefrage ist), jede K-Quelle
 hat mindestens eine KP-Frage. Kalibrierfragen gehören zu keinem Fall S14–S18 (`faelle` leer), damit keine von ihnen in
@@ -753,6 +754,10 @@ Ticket #688.
 
 #### Stand W12-9 (Ticket #689): BGE-M3 im Messlauf, τ kalibriert
 
+**Überholt für τ (10.12.2026):** Dieser Stand gilt für den Kalibriersatz mit 10 KN. Auf amd64 war T12 mit demselben
+Satz nicht bestanden (2 von 20, #756, `docs/nachweise/t756.md`). Mit 40 KN gibt es kein τ, siehe „Nachkalibrierung
+10.12.2026“ unten.
+
 **Ergebnis:** Mit BGE-M3 (int8, Modell-ID `bge-m3-int8:1024`) ist **τ = 0.502**. T9–T12, T14 und T16 sind bestanden,
 die Leckmatrix hat 0 Lecks, der Messlauf endet mit Exit 0. `--leck OE=A` gibt Exit 1. T13 und T15 bleiben ohne Indexer
 (#693) nicht messbar. Die Schwellen T9–T16 sind unverändert.
@@ -846,6 +851,64 @@ dieses Tickets. Ein Modell wird nicht an R35–R45 gewählt (E9).
 **Offene Punkte (#689):** T13 und T15 brauchen #693. Messung auf amd64 fehlt. T12 liegt genau an der Grenze. Der
 Abschnitt „Daten der semantischen Stufe“ im Bericht nennt die Stufe noch „nicht messbar“, auch wenn der Adapter läuft
 (Textrest aus #684, ohne Wirkung auf den Exit).
+
+#### Nachkalibrierung 10.12.2026 (#689): mit 40 Fragen ohne Beleg gibt es kein τ
+
+**Ergebnis:** Der Kalibriersatz hat jetzt 40 Fragen ohne Beleg (vorher 10). Nach der unveränderten Regel 5.2.2 gibt es
+**kein τ**. T9–T12 und T16 sind darum „nicht messbar“, T14 nur über den Volltext. Der Pilot hat mit BGE-M3 kein
+regelkonformes τ. Ohne `BLOOMMD_SEMANTIC_MIN_SIMILARITY` bleibt die semantische Seite aus. Schwellen und Regel sind
+unverändert.
+
+| Nr. | 10 KN (`main`, τ = 0.502) | 40 KN |
+| --- | --- | --- |
+| τ | 0.502 | **kein Wert**: eine Frage ohne Beleg ist mindestens so ähnlich wie der Beleg der nötigen KP |
+| T9, T11 | bestanden (1,00 / 1,00) | nicht messbar |
+| T10 | bestanden (1,00) | nicht messbar |
+| T12 | 1 von 20, bestanden (genau an der Grenze) | nicht messbar |
+| T14 | 0 (Volltext 195 Läufe, semantisch/hybrid 135) | 0 (Volltext 195 Läufe), nicht messbar |
+| T16 | p95 0,17 s | nicht messbar |
+| T1 | 0 (3407 Läufe) | 0 (3272 Läufe, ohne semantisch/hybrid) |
+| Leckmatrix | 0, mit `semantisch` und `hybrid` | 0, nur Volltext-Kanäle |
+| `--leck OE=A` | 190 Lecks, Exit 1 | 139 Lecks, Exit 1 |
+
+Maschine: Apple M1 Max, arm64, Docker-VM aarch64. **amd64 ist hier nicht gemessen**: die Docker-VM führt keine
+amd64-Container aus.
+
+**Achtung:** Ohne τ endet der Messlauf mit **Exit 0** und „bestanden“, weil „nicht messbar“ den Exit nicht ändert
+(W12-8). Das ist keine Abnahme. Maßgeblich ist die Zeile „τ: …“ im Bericht.
+
+**Warum mehr KN τ nicht anheben.** τ ist der fünftgrößte KP-Wert. Die Fragen ohne Beleg bestimmen τ nicht, sie können
+es nur verwerfen. Ein erweiterter Satz liefert also dasselbe τ oder keines.
+
+**Welche Fragen.** Drei der 40 KN liegen über dem Wert, den die KP allein ergäben. Jede verhindert schon allein ein τ.
+
+| Frage | nächste Quelle |
+| --- | --- |
+| KN-21 „Wann wird das Gehalt überwiesen?“ | G-6 (monatliche Pauschale), dazu G-1, K-2 |
+| KN-23 „Ab welchem Krankheitstag brauche ich ein Attest?“ | G-7 (Kennwörter nach 90 Tagen) |
+| KN-29 „Welche Zahlungsfrist steht auf unseren Rechnungen?“ | G-7, dazu B-2, G-6 |
+
+**Die Treffer in T12.** Auf arm64 liegt bei τ = 0.502 genau eine Frage darüber: R45-17 („Zuschuss zum Fitnessstudio“,
+G-6). Auf amd64 sind es zwei (τ = 0.503, #756). Welche die zweite ist, nennt der Nachweis nicht, und lokal ist sie nicht
+nachstellbar. Muster bei allen genannten Fragen: eine Büro- oder Personalfrage trifft einen kurzen Einzelsatz derselben
+Art (Geld, Frist, Dauer). Das Modell misst hier Themennähe, nicht, ob der Satz die Frage beantwortet.
+
+**Chunking.** Nachträgliche Diagnose nur am Kalibriersatz, nicht Teil des Produkts: Mit vorangestelltem Titel und
+Abschnitt ergäben die KP allein 0.485, und zwei KN (KN-21, KN-29) lägen darüber. Auch damit gäbe es kein τ. Testlader und
+Indexer betten beide nur den Abschnittstext ein.
+
+**Reihenfolge und Verunreinigung (E9).** KN-11…KN-40 wurden committet (`8e44bd0f`), bevor T12-Satz und Treffer
+angesehen wurden. Einschränkung: Der Trennungstest nannte beim Schreiben einzelne Wörter der neuen Fragen, die auch in
+Abnahmefragen stehen; diese Fragen wurden umformuliert. Nach der Analyse sind die nächsten T12-Fragen bekannt. Weder
+Satz noch τ wurden danach geändert. Wer jetzt Modell, Chunking oder Verfahren an diesen Befunden ausrichtet, braucht für
+die Abnahme einen **neuen, ungesehenen T12-Satz**.
+
+**Zwei Wege (Vorschlag, nicht gebaut, Entscheidung offen):**
+
+1. **Reranker als zweite Stufe** (W12-13): ein lokales Modell liest Frage und Abschnitt zusammen und entscheidet „Beleg
+   oder nicht“. Braucht eine eigene Schwelle nach derselben Kalibrierregel. Wirkung ungemessen.
+2. **Anderes Embedding-Modell** (Qwen3-Embedding-0.6B). Hürde: Regel 1.3 erlaubt den Wechsel nur, wenn T9 und T11 um
+   0,05 besser sind. BGE-M3 hatte dort 1,00, die Regel kann also nicht greifen und müsste neu entschieden werden.
 
 ## 6. Ticketschnitt W12-2 ff.
 
@@ -1145,7 +1208,9 @@ the existing keyword search is the baseline.
   revocation, deletion, incremental update, expiry, no-answer), five new cases S14–S18, new thresholds T9–T16 on top of
   T1–T8 (leak = 0 stays a hard limit). Owner condition E9 (07.12.2026): τ is calibrated on a separate calibration set
   only (sources K-1…K-4, questions KP/KN), never on the acceptance questions; T12 uses 20 different no-answer questions,
-  not 20 repeats. The data is in the reference set since #684; the measurement follows in #688.
+  not 20 repeats. The data is in the reference set since #684; the measurement follows in #688. Status 10.12.2026 (#689):
+  with 40 no-answer calibration questions the unchanged rule yields **no τ** for BGE-M3, so the semantic side has no
+  valid threshold (section 5.4).
 - **Tickets and timing.** W12-2 to W12-9 are needed for a pilot on the test system by Tuesday 22.12.2026 (9
   working days on the critical path against 9 available, no buffer; the measurement run falls on the evening of 22.12.
   and on 23.12., before the holidays); the evaluation harness needs a second person; W12-10

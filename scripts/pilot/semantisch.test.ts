@@ -84,7 +84,7 @@ describe("Ränge und Kennzahlen", () => {
 const ABNAHME = SEMANTISCHE_FRAGEN.filter((frage) => frage.satz === "abnahme-t9");
 const lauf = (teil: Partial<SemantischerLauf> & Pick<SemantischerLauf, "frage" | "verfahren">): SemantischerLauf => ({ akteur: "P-B", kanal: "adapter stub", top: [], ueberTau: 0, dauerMs: 200, abweichung: null, funde: [], ...teil });
 const volltextNull = ABNAHME.flatMap((frage) => ["mcp", "agenten-cli", "datei"].map((kanal) => lauf({ frage: frage.id, verfahren: "volltext", kanal, dauerMs: null })));
-const eingabe = (teil: Partial<SemEingabe>): SemEingabe => ({ laeufe: [], fehlt: null, kanaele: ["adapter stub"], kalibrierung: { tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: 10 }, volltextT10: { treffer: 5, laeufe: 5 }, aktualitaetFehlt: "Indexer (#693) und Versionen fehlen", ...teil });
+const eingabe = (teil: Partial<SemEingabe>): SemEingabe => ({ laeufe: [], fehlt: null, kanaele: ["adapter stub"], kalibrierung: { tau: 0.6, kpBehalten: 5, kpGesamt: 6, kn: 10 }, volltextT10: { treffer: 5, laeufe: 5 }, aktualitaetFehlt: "Indexer läuft nicht", ...teil });
 const belegeVon = (id: string): string[] => ([...SEMANTISCHE_FRAGEN, ...OHNE_BELEG_FRAGEN].find((frage) => frage.id === id) ?? FRAGEN.find((frage) => frage.id === id))!.erwartet.map((beleg) => pfad(beleg.quelle));
 /** Jede Kombination Frage × Akteur × Verfahren, die der Adapter misst, einmal mit allen Belegen im Rang (Kanal „adapter stub“). */
 const perfekt = (): SemantischerLauf[] => [
@@ -97,11 +97,19 @@ describe("Auswertung T9–T16 (§5.4, keine Lockerung)", () => {
   test("ohne semantische Suche: T9–T13, T15, T16 nicht messbar mit Grund, Exit unverändert 0; Volltext-Wert steht da", () => {
     const ergebnis = werteSemantischAus(eingabe({ laeufe: volltextNull, fehlt: SEMANTIK_FEHLT, kalibrierung: null }));
     for (const nr of ["T9", "T10", "T11", "T12", "T16"]) expect(zeile(ergebnis, nr).status).toBe(`nicht messbar — ${SEMANTIK_FEHLT}`);
-    expect(zeile(ergebnis, "T13").status).toContain("Indexer (#693)");
-    expect(zeile(ergebnis, "T15").status).toContain("Indexer (#693)");
+    expect(zeile(ergebnis, "T13").status).toBe("nicht messbar — Indexer läuft nicht");
+    expect(zeile(ergebnis, "T15").status).toBe("nicht messbar — Indexer läuft nicht");
     expect(zeile(ergebnis, "T14").status).toContain("nur Volltext gemessen");
     expect(zeile(ergebnis, "T9").messwert).toContain("Volltext 0,00 (0/4)");
     expect(ergebnis.exit).toBe(0);
+  });
+
+  test("T15 der Stichwortsuche steht als solche in der Zeile; ein Verstoß ist harte Grenze (Exit 1), T13 bleibt offen", () => {
+    const gut = werteSemantischAus(eingabe({ veralteterAuszug: { messwert: "0", status: "bestanden", laeufe: 5 } }));
+    expect(zeile(gut, "T15")).toMatchObject({ messgroesse: "Veralteter Auszug (S17), nur Stichwortsuche", status: "bestanden", laeufe: 5, schwelle: "= 0", art: "harte Grenze" });
+    expect(zeile(gut, "T13").status).toContain("nicht messbar");
+    expect(gut.exit).toBe(0);
+    expect(werteSemantischAus(eingabe({ veralteterAuszug: { messwert: "1 Verstoß", status: "nicht bestanden", laeufe: 5 } })).exit).toBe(1);
   });
 
   test("Stub mit allen Belegen im Rang: T9–T12, T14, T16 bestanden", () => {

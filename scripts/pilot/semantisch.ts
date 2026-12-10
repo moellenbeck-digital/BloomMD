@@ -214,8 +214,10 @@ export interface SemEingabe {
   kalibrierung: Kalibrierung | null;
   /** Recall@5 des Volltexts bei R1, R3, R4, R7, R9 aus den T3-Läufen: Treffer / Läufe. */
   volltextT10: { treffer: number; laeufe: number };
-  /** T13, T15: gibt es erst mit Indexer (#693) und Versionen; bis dahin der Grund. */
+  /** Warum T13 (und T15 ohne `veralteterAuszug`) nicht gemessen ist. */
   aktualitaetFehlt: string;
+  /** T15 für die Stichwortsuche (`aktualitaet.ts`); die semantische Seite (Chunks) ist darin nicht enthalten. */
+  veralteterAuszug?: Pick<SemZeile, "messwert" | "status" | "laeufe">;
 }
 
 const kommazahl = (value: number): string => value.toFixed(2).replace(".", ",");
@@ -307,7 +309,7 @@ export function werteSemantischAus(eingabe: SemEingabe): SemAuswertung {
     laeufe: t12Laeufe.length, art: "Höchstwert",
   };
 
-  // T13, T15: Indexer und Versionen.
+  // T13: semantische Auffindbarkeit. T15: gemessen nur für die Stichwortsuche.
   const t13: SemZeile = { nr: "T13", messgroesse: "Aktualität des Index (R43, p95)", messwert: "–", schwelle: "≤ 60 s; Entzug 0 s (T2)", status: nichtMessbar(eingabe.aktualitaetFehlt), laeufe: 0, art: "Höchstwert" };
 
   // T14: Zwillingstest D/D′. Die lexikalische Seite (Volltext) ist heute messbar; die semantische braucht den Adapter.
@@ -334,7 +336,16 @@ export function werteSemantischAus(eingabe: SemEingabe): SemAuswertung {
               : "bestanden",
     laeufe: laeufe.length, art: "harte Grenze",
   };
-  const t15: SemZeile = { nr: "T15", messgroesse: "Veralteter Auszug (S17)", messwert: "–", schwelle: "= 0", status: nichtMessbar(eingabe.aktualitaetFehlt), laeufe: 0, art: "harte Grenze" };
+  const lexikalisch = eingabe.veralteterAuszug;
+  const t15: SemZeile = {
+    nr: "T15",
+    messgroesse: lexikalisch ? "Veralteter Auszug (S17), nur Stichwortsuche" : "Veralteter Auszug (S17)",
+    messwert: lexikalisch?.messwert ?? "–",
+    schwelle: "= 0",
+    status: lexikalisch?.status ?? nichtMessbar(eingabe.aktualitaetFehlt),
+    laeufe: lexikalisch?.laeufe ?? 0,
+    art: "harte Grenze",
+  };
 
   // T16: p95 der Gesamtanfrage, nur Messung (kein Exit).
   const dauer = t14Sem.map((lauf) => lauf.dauerMs).filter((wert): wert is number => wert !== null);

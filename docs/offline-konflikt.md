@@ -32,6 +32,9 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 - Im Knoten gewinnt der zuletzt beim Server angekommene Stand; der andere bleibt als
   „Konflikt: …“-Kopie erhalten.
 - Nicht überlappende Änderungen werden ohne Hinweis gemischt.
+- Ein neu angelegter Knoten bleibt auch dann in der Karte, wenn der CRDT-Merge den Eintrag seines
+  Elternknotens von der anderen Seite nimmt (`yRelistNodes`). Grenze: Verschieben, Umsortieren und
+  Löschen können in diesem Fall weiterhin verloren gehen.
 - Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Nichts wird still verworfen.
 
 ## Bausteine

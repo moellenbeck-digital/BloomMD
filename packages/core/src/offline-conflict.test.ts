@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
-import { yAddNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
+import { yAddNode, yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { yUpdateContentDiff } from "./yjs-content-sync";
 import {
@@ -515,5 +515,105 @@ describe("a node the client did not change keeps the room's text (#529)", () => 
         expect(alpha.content).toBe("Erledigt");
       }
     });
+  });
+});
+
+/**
+ * The CRDT merge takes one seed's node entry as a whole, with its child list. In cloud mode room and
+ * clients seed the same file under different ids (the app's document carries `storage.permission`),
+ * so a node one side added can drop out of its parent's list and vanish from the map (#492).
+ */
+describe("offline merge between two seeds of the same file", () => {
+  const seedId = (doc: Y.Doc) => [...Y.decodeStateVector(Y.encodeStateVector(doc)).keys()][0]!;
+
+  /** Two seeds of the file that differ only in `storage`; `high` wins the CRDT merge over `low`. */
+  function twoSeeds(): { low: Y.Doc; high: Y.Doc } {
+    const seed = (version: number) => documentToYDoc({
+      ...parseFile("offline.md", MARKDOWN),
+      storage: { mode: "database" as const, documentId: "doc", workspaceId: "ws", version },
+    });
+    const first = seed(1);
+    let version = 2;
+    let second = seed(version);
+    while (seedId(second) === seedId(first)) second = seed(++version);
+    return seedId(first) < seedId(second) ? { low: first, high: second } : { low: second, high: first };
+  }
+
+  const rootChildren = (doc: Y.Doc) => {
+    const document = yDocToDocument(doc);
+    return document.nodes.get("root")!.children.map((id) => document.nodes.get(id)?.title);
+  };
+
+  const merge = (server: Y.Doc, base: Uint8Array, local: Y.Doc) =>
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(local), device: "Gerät A", at: AT_A }).commit();
+
+  test("a node the device added offline stays when the room's seed wins", () => {
+    const { low, high } = twoSeeds();
+    const device = replica(low);
+    const base = Y.encodeStateAsUpdate(device);
+    const server = replica(low);
+    // Another client's seed reaches the room while the device is offline.
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(high));
+    yRenameNode(device, "alpha", "Alpha-A");
+    yAddNode(device, "root", "Delta", "", 1);
+
+    merge(server, base, device);
+
+    expect(rootChildren(server)).toEqual(["Alpha-A", "Delta", "Beta", "Gamma"]);
+    sync(server, device);
+    expect(rootChildren(device)).toEqual(["Alpha-A", "Delta", "Beta", "Gamma"]);
+  });
+
+  test("a node the room added stays when the device's seed wins", () => {
+    const { low, high } = twoSeeds();
+    const server = replica(low);
+    yAddNode(server, "root", "Delta");
+    // The device went offline before the room's history reached it: it only knows its own seed.
+    const device = replica(high);
+    const base = Y.encodeStateAsUpdate(device);
+    yRenameNode(device, "alpha", "Alpha-B");
+
+    merge(server, base, device);
+
+    expect(rootChildren(server)).toEqual(["Alpha-B", "Beta", "Gamma", "Delta"]);
+  });
+
+  test("an added branch is listed once, also when it is delivered again", () => {
+    const { low, high } = twoSeeds();
+    const device = replica(low);
+    const base = Y.encodeStateAsUpdate(device);
+    const server = replica(low);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(high));
+    const delta = yAddNode(device, "root", "Delta");
+    const epsilon = yAddNode(device, delta, "Epsilon");
+
+    merge(server, base, device);
+    merge(server, base, device);
+
+    expect(rootChildren(server)).toEqual(["Alpha", "Beta", "Gamma", "Delta"]);
+    expect(yDocToDocument(server).nodes.get(delta)!.children).toEqual([epsilon]);
+  });
+
+  test("a node the room deleted is not listed again", () => {
+    const { high } = twoSeeds();
+    const server = replica(high);
+    server.clientID = 1;
+    const delta = yAddNode(server, "root", "Delta");
+    // A client that opened the map after the addition built every entry anew, under a lower id than `high`.
+    let later: Y.Doc;
+    let version = 10;
+    do {
+      const document = yDocToDocument(server);
+      later = documentToYDoc({ ...document, storage: { ...document.storage!, version: version++ } });
+    } while (seedId(later) >= seedId(high));
+    const device = replica(server);
+    Y.applyUpdate(device, Y.encodeStateAsUpdate(later));
+    const base = Y.encodeStateAsUpdate(device);
+    yDeleteNode(server, delta);
+    yRenameNode(device, "alpha", "Alpha-B");
+
+    merge(server, base, device);
+
+    expect(rootChildren(server)).toEqual(["Alpha-B", "Beta", "Gamma"]);
   });
 });

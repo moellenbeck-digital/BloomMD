@@ -209,6 +209,33 @@ export function yResolveConflict(yDoc: Y.Doc, copyId: string, resolution: "adopt
   return true;
 }
 
+/**
+ * The CRDT merge takes one side's node entry as a whole, with its child list. A node the other side
+ * added is then still stored but listed nowhere: it vanishes from the map and from the saved file.
+ * Lists it again under its parent, at the place the side that has it shows it. `sources` are both
+ * sides before the merge; a node one of them deleted since `base` stays gone (#492).
+ */
+function yRelistNodes(yDoc: Y.Doc, sources: readonly MindMapDocument[], base: MindMapDocument | null, origin?: unknown): void {
+  const merged = yDocToDocument(yDoc).nodes;
+  const listed = new Set([...merged.values()].flatMap((node) => node.children));
+  const deleted = (id: string) => !!base?.nodes.has(id) && sources.some((source) => !source.nodes.has(id));
+  yDoc.transact(() => {
+    for (const source of sources) {
+      for (const parent of source.nodes.values()) {
+        const children = yDoc.getMap<Y.Map<unknown>>("nodes").get(parent.id)?.get("children") as Y.Array<string> | undefined;
+        if (!children) continue;
+        parent.children.forEach((id, index) => {
+          if (listed.has(id) || merged.get(id)?.parentId !== parent.id || deleted(id)) return;
+          const current = children.toArray();
+          const before = parent.children.slice(0, index).reverse().find((sibling) => current.includes(sibling));
+          children.insert(before ? current.indexOf(before) + 1 : 0, [id]);
+          listed.add(id);
+        });
+      }
+    }
+  }, origin);
+}
+
 export interface OfflineMergeInput {
   /** Full Yjs state both sides last agreed on; null when the client never synced before. */
   base: Uint8Array | null;
@@ -326,6 +353,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       const previousAuthors = new Map(conflicts.map((conflict) => [conflict.nodeId, authorOf(conflict.nodeId)]));
 
       Y.applyUpdate(server, input.local, origin);
+      yRelistNodes(server, [serverDocument, localDocument], baseDocument, origin);
       for (const conflict of conflicts) {
         server.transact(() => {
           const current = yDocToDocument(server).nodes.get(conflict.nodeId);

@@ -15,13 +15,19 @@ interface OutboxMail {
   text: string;
 }
 
-export function readMails(to?: string): OutboxMail[] {
-  if (!existsSync(MAIL_OUTBOX_PATH)) return [];
-  return readFileSync(MAIL_OUTBOX_PATH, "utf8")
-    .split("\n")
+function parseMails(raw: string, to?: string): OutboxMail[] {
+  const lines = raw.split("\n");
+  // A reader may catch the writer in the middle of the last line; every complete mail ends with a newline.
+  lines.pop();
+  return lines
     .filter(Boolean)
     .map((line) => JSON.parse(line) as OutboxMail)
     .filter((mail) => !to || mail.to.toLowerCase() === to.toLowerCase());
+}
+
+export function readMails(to?: string): OutboxMail[] {
+  if (!existsSync(MAIL_OUTBOX_PATH)) return [];
+  return parseMails(readFileSync(MAIL_OUTBOX_PATH, "utf8"), to);
 }
 
 /**
@@ -30,8 +36,11 @@ export function readMails(to?: string): OutboxMail[] {
  * the public app domain, and the test must stay on its own origin.
  */
 export function latestLink(to: string, pathPart: string): string | null {
-  const mails = readMails(to).reverse();
-  for (const mail of mails) {
+  return newestLink(readMails(to), pathPart);
+}
+
+function newestLink(mails: OutboxMail[], pathPart: string): string | null {
+  for (const mail of [...mails].reverse()) {
     const link = mail.text.split(/\s+/).find((word) => /^https?:\/\//.test(word) && word.includes(pathPart));
     if (link) {
       const url = new URL(link);
@@ -39,4 +48,25 @@ export function latestLink(to: string, pathPart: string): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Mails for the specs that also run against a test system. `PLAYWRIGHT_MAIL_OUTBOX` names the outbox: a file path, or
+ * an http(s) URL that serves the same JSON lines (404 while the app has not written a mail yet). Without it the local
+ * file above is read. Error messages never contain the value: it names an internal host.
+ */
+export async function outboxMails(to?: string): Promise<OutboxMail[]> {
+  const source = process.env.PLAYWRIGHT_MAIL_OUTBOX?.trim() || MAIL_OUTBOX_PATH;
+  if (!/^https?:\/\//i.test(source)) return existsSync(source) ? parseMails(readFileSync(source, "utf8"), to) : [];
+  const response = await fetch(source, { cache: "no-store", signal: AbortSignal.timeout(10_000) }).catch((error: unknown) => {
+    throw new Error(`PLAYWRIGHT_MAIL_OUTBOX ist nicht erreichbar (${error instanceof Error ? error.name : "Fehler"})`);
+  });
+  if (response.status === 404) return [];
+  if (!response.ok) throw new Error(`PLAYWRIGHT_MAIL_OUTBOX antwortet mit HTTP ${response.status}`);
+  return parseMails(await response.text(), to);
+}
+
+/** Like `latestLink`, read through `outboxMails`. */
+export async function outboxLink(to: string, pathPart: string): Promise<string | null> {
+  return newestLink(await outboxMails(to), pathPart);
 }

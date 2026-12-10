@@ -12,7 +12,7 @@
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
-import { latestLink } from "./fixtures/mail-outbox";
+import { outboxLink } from "./fixtures/mail-outbox";
 import { WIKI_CLI } from "./learnings-w0-paths";
 
 const PASSWORD = "Testpass12345";
@@ -44,6 +44,9 @@ async function login(page: Page, email: string) {
 
 const json = (_request: APIRequestContext) => ({ headers: { Origin: API_ORIGIN, "Content-Type": "application/json" } });
 
+// Signup, mail, CLI calls and the browser check in one case: more than the 30 s of the test system config.
+test.describe.configure({ timeout: 300_000 });
+
 test.describe("agent gate start (Cloud)", () => {
   test("@t599 K6 Cloud: „Start der Arbeit“ bei read, „Start der Arbeit abgelehnt“ bei kein, sichtbar unter „Agenten verwalten“ → Protokoll", async ({ page, request }) => {
     const run = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
@@ -56,8 +59,8 @@ test.describe("agent gate start (Cloud)", () => {
     expect(signup.status()).toBe(303);
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
     // Das Konto wird über den Link der Bestätigungsmail (Outbox-Datei) freigeschaltet.
-    await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
-    await page.goto(latestLink(email, "/api/auth/verify-email")!);
+    await expect.poll(() => outboxLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.goto((await outboxLink(email, "/api/auth/verify-email"))!);
 
     await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
     await login(page, email);
@@ -112,7 +115,9 @@ test.describe("agent gate start (Cloud)", () => {
     } finally {
       // Aufräumen mit eigener Frist, damit ein Fehler im Test nicht hinter dem Test-Timeout verschwindet.
       if (tokenId) await owner.delete("/api/account/access-tokens", { ...json(request), data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
-      await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      // Soft: a leftover account on the test system must be visible, without hiding the error of the case itself.
+      expect.soft(decodeURIComponent(removed?.headers().location ?? ""), "Aufräumen: Konto gelöscht (Limit: 5 Löschungen je Stunde und IP)").toContain("account=deleted");
     }
   });
 });

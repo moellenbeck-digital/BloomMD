@@ -20,6 +20,24 @@ Umgebungsvariablen:
   `<testsystem-host>` in den Beispielen ist ein Platzhalter. Den echten Hostnamen des Testsystems nennen die Umgebung bzw. das GitOps-Repo; er gehört nicht in dieses öffentliche Repo.
 - `PLAYWRIGHT_ARTIFACTS_DIR` — optional, Standard `./test-results-testsystem`. Darin liegen `results/` (Artefakte) und `report/` (HTML-Bericht).
 
+### Cloud-Fälle mit Anmeldung (`@t599`, `@t600`, `@t743`, `@t277`)
+
+Diese Fälle legen ein eigenes Konto an und folgen dem Link in der Bestätigungsmail. Sie brauchen deshalb eine zweite Instanz:
+
+- echte Anmeldung (**kein** `BLOOMMD_E2E_AUTH_BYPASS`), mit Postgres-Datenbank (migriert) und Sync-Dienst,
+- `BLOOMMD_E2E_TEST_MODE=1` und `BLOOMMD_E2E_MAIL_OUTBOX=<datei>`: Die App schreibt Mails in die Datei statt sie zu senden,
+- die Datei für den Testlauf lesbar: als Pfad oder per http(s) (JSON-Zeilen; 404, solange es keine Mail gibt).
+
+```bash
+cd apps/app
+PLAYWRIGHT_BASE_URL=https://<instanz-mit-anmeldung> PLAYWRIGHT_MAIL_OUTBOX=https://<outbox-adresse> \
+  bunx playwright test -c playwright.testsystem.config.ts --grep "@t599|@t600|@t743"
+```
+
+**Limits der Instanz** (je IP des Testlaufs): 10 Anmeldungen je 15 Minuten, 5 Konto-Löschungen je Stunde. Alle Fälle in **einem** Aufruf überschreiten sie und werden rot („Zu viele Versuche“). Deshalb getrennt starten, mit einer Stunde Abstand: erst `--grep "@t599|@t600|@t743"` (3 Konten), dann `--grep @t277`.
+
+Die Outbox enthält Anmelde-Links: nur aus dem internen Testnetz erreichbar machen, nie öffentlich. `@t277` K6 liest zusätzlich die Marketing-Seite (`PLAYWRIGHT_MARKETING_URL`). Die Cloud-Fälle räumen Konto und Token selbst weg; `@t277` lässt unbestätigte Konten zurück, die die App nach 7 Tagen löscht.
+
 Ausgeschlossen sind (Projekt `chromium`):
 
 | Spec | Grund |
@@ -35,9 +53,9 @@ Ausgeschlossen sind (Projekt `chromium`):
 | `suche-lesegrenze-t668.spec.ts` (#668 K1–K6) | keine Klickoberfläche, kein Server: Agenten-CLI, MCP und `bloommd-wiki workspace search` gegen Temp-Vaults (`--grep @t668`, Testsystem-Config, Dateimodus). Die Cloud-Fälle stehen in `tests/integration/search-read-boundary-db.integration.test.ts` (Postgres, CI) |
 | `zitat-lesegrenze-t667.spec.ts` (#667 K1–K5) | keine Klickoberfläche, kein Server: MCP (`agent mcp --vault`) und `bloommd-wiki workspace search` gegen Temp-Vaults (`--grep @t667`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`, Dateimodus). Die Cloud-Fälle stehen in `tests/integration/search-read-boundary-db.integration.test.ts` (Postgres, CI) |
 | `zeitfilter-t666.spec.ts` (#666 K1–K6) | keine Klickoberfläche, kein Server: MCP (`agent mcp --vault`) und `bloommd-wiki workspace search` (mit `--include-stale`) gegen Temp-Vaults (`--grep @t666`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`, Dateimodus). Das Werkzeug `workspace_search` bedient kein MCP-Server dieses Repos; es ist in `packages/core/src/workspace-agent.test.ts` belegt |
-| `agent-gate-start-cloud-t599.spec.ts` (#599 K6) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (Konto per Bestätigungsmail, `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig. K1–K5 und K7 (Agenten-CLI/MCP gegen Temp-Vault) laufen dort mit `--grep @t599` |
-| `agent-gate-finish-cloud-t600.spec.ts` (#600 K8) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (Konto per Bestätigungsmail, `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig, läuft in der CI im Job `full-e2e`. K1–K7, K9, Z1 und Z2 (Agenten-CLI/MCP gegen Temp-Vault) laufen dort mit `--grep @t600` |
-| `team-init-cloud-t743.spec.ts` (#743) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (`playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig, läuft in der CI im Job `full-e2e`. Am Testsystem gibt es damit keinen `@t743`-Fall mehr (`--grep @t743` findet nichts) |
+| `agent-gate-start-cloud-t599.spec.ts` (#599 K6) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox (Konto per Bestätigungsmail); lokal und in der CI (Job `full-e2e`): `bun run test:e2e:agent-gate` (`playwright.agent-gate-t599.config.ts`). **Nur ohne `PLAYWRIGHT_MAIL_OUTBOX` ausgeschlossen**, siehe unten „Cloud-Fälle mit Anmeldung“. K1–K5 und K7 (Agenten-CLI/MCP gegen Temp-Vault) laufen immer mit `--grep @t599` |
+| `agent-gate-finish-cloud-t600.spec.ts` (#600 K8) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox (Konto per Bestätigungsmail); lokal und in der CI (Job `full-e2e`): `bun run test:e2e:agent-gate` (`playwright.agent-gate-t599.config.ts`). **Nur ohne `PLAYWRIGHT_MAIL_OUTBOX` ausgeschlossen**, siehe unten „Cloud-Fälle mit Anmeldung“. K1–K7, K9, Z1 und Z2 (Agenten-CLI/MCP gegen Temp-Vault) laufen immer mit `--grep @t600` |
+| `team-init-cloud-t743.spec.ts` (#743) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox (Konto per Bestätigungsmail); lokal und in der CI (Job `full-e2e`): `bun run test:e2e:agent-gate` (`playwright.agent-gate-t599.config.ts`). **Nur ohne `PLAYWRIGHT_MAIL_OUTBOX` ausgeschlossen**, siehe unten „Cloud-Fälle mit Anmeldung“. Ohne die Variable findet `--grep @t743` am Testsystem nichts |
 | `account-abuse-protection.spec.ts` (#277) | läuft gegen ein System per `PLAYWRIGHT_BASE_URL` (Testsystem-Config, `--grep @t277`; `PLAYWRIGHT_MAIL_OUTBOX` für K1–K5) oder lokal mit eigenem Server und Postgres: `bun run test:e2e:account-abuse` (`playwright.account-abuse.config.ts`, Mail-Outbox als Datei); ohne `PLAYWRIGHT_BASE_URL` bricht er ab, in der Standard-Config also nicht mitlaufen lassen |
 | `collaboration.spec.ts` | braucht eigene Server-Umgebung (`playwright.collaboration.config.ts`) |
 | `visual-regression.spec.ts` | eigene Config und Snapshots (`playwright.visual.config.ts`) |
@@ -90,7 +108,7 @@ Der Befehl prüft, ob `/api/config` mit HTTP 200 antwortet, startet die Suite, s
 | `E2E_REGRESSION_RUN_URL` | nein | Link oder Bezeichnung des Laufs in den Issues, Standard `Cluster-Lauf <UTC-Zeit>`. Darf nichts Internes enthalten; sonst greift die Leck-Sperre |
 | `E2E_REGRESSION_DRY_RUN` | nein | `1` = Issues nur ausgeben, nichts anlegen |
 | `PLAYWRIGHT_MARKETING_URL`, `PLAYWRIGHT_RESEND_API_KEY`, `PLAYWRIGHT_T274_DATABASE_URL`, `PLAYWRIGHT_T274_RESEND_FROM_EMAIL`, `PLAYWRIGHT_T274_MAIL_BASE` | nein | für einzelne Fälle (z. B. `@t274`); fehlen sie, überspringen sich diese Fälle mit Grund |
-| `PLAYWRIGHT_MAIL_OUTBOX` | nein | Pfad der Mail-Outbox-Datei des Testsystems (`@t277` K1–K5); nur sinnvoll, wenn die Datei im Container lesbar ist |
+| `PLAYWRIGHT_MAIL_OUTBOX` | nein | Datei-Pfad oder http(s)-Adresse der Mail-Outbox (`@t277` K1–K5, Cloud-Fälle `@t599`, `@t600`, `@t743`). Nur setzen, wenn `PLAYWRIGHT_BASE_URL` ein System **ohne** Auth-Bypass ist, sonst werden diese Fälle rot. Die Adresse samt Host wird geschwärzt |
 
 Leere optionale Variablen setzt das Skript zurück. Das Skript selbst schreibt keine Werte ins Log, auch nicht die Basis-URL; es nennt nur „gesetzt“ oder „nicht gesetzt“. Die Playwright-Ausgabe (`list`-Reporter) kann die URL in Fehlermeldungen enthalten; deshalb bleibt das Log im Cluster. `PLAYWRIGHT_ARTIFACTS_DIR`, `PLAYWRIGHT_JSON_OUTPUT_NAME`, `E2E_TEST_SYSTEM_IPS` und `E2E_REGRESSION_ROOT` setzt das Skript selbst. `E2E_REGRESSION_ROOT` ist der Pfad des Checkouts; liegt der Checkout hinter einem Symlink, stehen zwei Zeilen darin: der physische Pfad (so steht er in Stacktraces) und der logische.
 

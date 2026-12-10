@@ -751,14 +751,13 @@ R43 taugt dafür nicht: Die Stichwortsuche verlangt alle Wörter und findet dami
 
 | Kanal | Was geliefert wird | Was geprüft wird |
 | --- | --- | --- |
-| `bloommd_search` (MCP) und Dateisuche | Kurztext, Zitat mit Version | Zitat und Kurztext stehen wörtlich in der gelesenen Fassung, Zitat-Version ist ihre Version; nach der Änderung kein alter Text |
-| Agenten-CLI | nur Kurztext, **kein Zitat, keine Version** | Kurztext steht in der gelesenen Fassung; nach der Änderung kein alter Text |
+| `bloommd_search` (MCP), Agenten-CLI und Dateisuche | Kurztext, Zitat mit Version | Zitat und Kurztext stehen wörtlich in der gelesenen Fassung, Zitat-Version ist ihre Version; nach der Änderung kein alter Text |
 | Modellkontext (MCP, Agenten-CLI) | die aufgezeichneten Antworten | wie der jeweilige Kanal; auch Aufrufe, die keine Suche sind |
 
 Dazu muss `bloommd_get_map` die Version der gelesenen Datei nennen. „Bestanden“ gilt nur, wenn **jeder** dieser fünf
-Kanäle vorher und nachher einen geprüften Nachweis der geänderten Stelle auf der Karte G-5 zeigt. Bei MCP, Dateisuche und
-Modellkontext MCP ist das ein **Zitat**, dessen Auszug die geänderte Stelle enthält; ein Kurztext oder ein Zitat nur mit
-der Überschrift zählt nicht. Die Agenten-CLI liefert kein Zitat; dort (auch im Modellkontext) zählt der Kurztext. Fehlt
+Kanäle vorher und nachher einen geprüften Nachweis der geänderten Stelle auf der Karte G-5 zeigt. Das ist in jedem Kanal
+ein **Zitat**, dessen Auszug die geänderte Stelle enthält; ein Kurztext oder ein Zitat nur mit der Überschrift zählt
+nicht. Die Agenten-CLI liefert das Zitat seit #837, ältere Läufe haben dort nur den Kurztext geprüft. Fehlt
 der Nachweis oder enthält die Modellkontext-Aufzeichnung eine kaputte Zeile, ist das „nicht messbar“ mit Grund und Exit 2
 (Messung ungültig). Ein Verstoß ergibt „nicht bestanden“ und Exit 1. Test der Messung: `--veraltet` gibt derselben Prüfung
 nach der Änderung die Antworten von vorher; erwartet: Exit 1. Die Suche ist deterministisch, jeder Kanal läuft je Phase

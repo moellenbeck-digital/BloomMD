@@ -93,8 +93,8 @@ const TARGET_HELP = `  --vault <ordner>   Vault (z. B. /data/learnings) — oder
 
 const COMMANDS: Record<string, CommandSpec> = {
   search: {
-    usage: "agent search <text> [--rolle <r>] [--tag <t>] [--komponente <c>] [--status <s>] [--include-stale] [--limit <n>] [--mode <keyword|semantic|hybrid>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
-    help: `Sucht Learnings (Bereich Learnings) und gibt die Treffer als JSON aus.
+    usage: "agent search <text> [--rolle <r>] [--tag <t>] [--komponente <c>] [--status <s>] [--include-stale] [--alle-bereiche] [--limit <n>] [--mode <keyword|semantic|hybrid>] (--vault <ordner> | --cloud <url> [--workspace <id>])",
+    help: `Sucht Learnings (Bereich Learnings), mit --alle-bereiche alle Maps, die der Agent lesen darf, und gibt die Treffer als JSON aus.
   <text>             Suchtext; darf fehlen, wenn --rolle, --tag, --komponente oder --status gesetzt ist
   --rolle <r>        nur Learnings mit diesem Rollen-Tag (architect, coder, tester, chief …)
   --tag <t>          nur Learnings mit diesem Tag (zusätzlich zu --rolle)
@@ -103,18 +103,21 @@ const COMMANDS: Record<string, CommandSpec> = {
                      bestaetigt = bestätigt). Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem.
                      Ohne --status bleibt die Suche wie sie ist (der Standard ist nicht „nur bestätigt“)
   --include-stale    auch abgelaufene (stale_after) und veraltete/ersetzte/verworfene Learnings
+  --alle-bereiche    alle Bereiche durchsuchen, die der Agent lesen darf (wie bloommd_search), nicht nur Learnings.
+                     agent read, append, decide und set bleiben auf Learnings; andere Maps liest bloommd_get_map (MCP)
   --limit <n>        höchstens n Treffer (Standard ${DEFAULT_SEARCH_LIMIT}, höchstens ${MAX_SEARCH_LIMIT})
   --mode <m>         keyword (Standard: die Suche wie bisher), semantic (nach Bedeutung) oder hybrid (beides, nach Rang
                      zusammengeführt; höchstens ${HYBRID_DEFAULT_LIMIT} Treffer mit Zitat). Ohne semantische Suche (Vault, für den
                      Workspace aus) liefert hybrid die Stichworttreffer, semantic keine, beide mit dem Hinweis „semantisch nicht verfügbar“
 ${TARGET_HELP}
-Ausgabe: {"treffer":[{"pfad","titel","status","rolle","tags","auszug","stale_after","abgelaufen"}],"anzahl","gesamt","limit"}
+Ausgabe: {"treffer":[{"pfad","titel","status","rolle","tags","auszug","stale_after","abgelaufen","citation"}],"anzahl","gesamt","limit"}
+         "citation" wie bei bloommd_search: source (Pfad), section (heading, nodeId), version, excerpt (wörtlich); fehlt ohne Suchtext.
          Mit --mode semantic|hybrid zusätzlich "mode" und, wenn es keine semantische Suche gibt, "hinweis"; jeder Treffer hat "rang"
          und "gefunden_durch" (lexikalisch, semantisch, beides). Bei 0 Treffern und einer Frage (mit "?" oder mehr als 3 Wörter) steht
          auch im Modus keyword "hinweis": „Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)“ (nach „semantisch nicht verfügbar“ mit " · " angehängt)`,
     values: ["--rolle", "--limit", "--komponente", "--status", "--mode", ...TARGET_FLAGS],
     many: ["--tag"],
-    bools: ["--include-stale"],
+    bools: ["--include-stale", "--alle-bereiche"],
     positional: { min: 0, max: 1 },
   },
   read: {
@@ -390,7 +393,7 @@ function roleOf(path: string, tags: string[]): string | null {
   const tagged = tags.find((tag) => ROLES.includes(tag.toLowerCase()));
   if (tagged) return tagged.toLowerCase();
   const parts = path.split("/");
-  return parts.length > 2 ? parts[1]!.toLowerCase() : null;
+  return parts.length > 2 && areaCovers(LEARNINGS_AREA, parts[0]!) ? parts[1]!.toLowerCase() : null;
 }
 
 const excerpt = (text: string, length = 160): string => (text.length > length ? `${text.slice(0, length - 1)}…` : text);
@@ -544,7 +547,10 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
   // An invalid mode is refused by the service with the allowed values; the answer is the usage error, no hit.
   const modeArg = one(parsed, "--mode");
   const mode = parseSearchMode(modeArg);
-  const answer = await service.search(text, { area: LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), limit: mode === "keyword" ? 500 : limit, now, mode });
+  // #837: only on request beyond Learnings — adapter and `agent read` rely on the default. Which maps count is the read boundary's decision.
+  const all = parsed.bools.has("--alle-bereiche");
+  // The keyword search stops after `limit` node hits, in listing order: across all areas a cap would drop whole maps.
+  const answer = await service.search(text, { area: all ? undefined : LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), limit: mode === "keyword" ? (all ? Number.MAX_SAFE_INTEGER : 500) : limit, now, mode });
   const { hits } = answer;
   // One entry per map: maps with a hit in title or frontmatter first, then the ones with more hits.
   const byMap = new Map<string, typeof hits>();
@@ -556,8 +562,10 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
   for (const [path, mapHits] of ranked.slice(0, limit)) {
     const frontmatter = readKnowledgeFrontmatter((await service.store.read(path)).markdown);
     const best = mapHits.find((hit) => hit.kind === "node") ?? mapHits[0]!;
+    // The quote belongs to the hit `auszug` shows; the service builds it, only for a map the agent may read (#667, #770).
+    const citation = best.citation ?? mapHits.find((hit) => hit.citation)?.citation;
     const view = frontmatterView(path, frontmatter, day);
-    treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}), ...(mode !== "keyword" && best.rank !== undefined ? { rang: best.rank, gefunden_durch: best.foundBy } : {}) });
+    treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}), ...(citation ? { citation } : {}), ...(mode !== "keyword" && best.rank !== undefined ? { rang: best.rank, gefunden_durch: best.foundBy } : {}) });
   }
   return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode } : {}), ...(answer.hint ? { hinweis: answer.hint } : {}) };
 }

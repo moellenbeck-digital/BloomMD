@@ -137,7 +137,10 @@ Single commands for the learnings of a vault (`--vault <folder>`) or a cloud wor
 [--workspace <id>]`, token in `BLOOMMD_TOKEN`), with **JSON on stdout** and messages on stderr. They are the
 basis of the future adapter `wissen/bloommd` in `md-agents`. They run through the same service as the knowledge
 MCP: the rights of the agent (kein, read, propose, write per area; without an own right `kein`), the change log and undo apply, and nothing here can
-approve a proposal (a person does that with `agent approve`). All commands work in the area `Learnings` only.
+approve a proposal (a person does that with `agent approve`). All commands work in the area
+`Learnings` only, with one exception: `agent search --alle-bereiche` searches every
+area the agent may read (like `bloommd_search`). Every hit of a search text carries the `citation` of `bloommd_search`
+(`source`, `section`, `version`, `excerpt`). `agent read` stays in `Learnings`.
 `create` and `append` need `--ticket <id>` (at most 3 writes per ticket id, counted in `.bloommd/ticket-writes/`
 of the vault) and `--name <agent>`.
 
@@ -145,7 +148,8 @@ of the vault) and `--name <agent>`.
 # search: valid learnings only (not veraltet/ersetzt/verworfen, not expired); --include-stale adds the rest; --limit defaults to 5;
 # --status <s> is an exact status filter (any case, bestaetigt = bestätigt) that wins over that exclusion and lets the text be missing
 bloommd-wiki agent search "lockfile" --vault /data/learnings --name coder --rolle coder --tag bun --komponente Dockerfile
-# {"treffer":[{"pfad":"Learnings/coder/Bun-Version.md","titel":"…","status":"neu","rolle":"coder","tags":["coder"],"auszug":"…","stale_after":"2027-01-25","abgelaufen":false}],"anzahl":1,"gesamt":1,"limit":5}
+# {"treffer":[{"pfad":"Learnings/coder/Bun-Version.md","titel":"…","status":"neu","rolle":"coder","tags":["coder"],"auszug":"…","stale_after":"2027-01-25","abgelaufen":false,"citation":{"source":"…","section":{"heading":"…","nodeId":"…"},"version":"…","excerpt":"…"}}],"anzahl":1,"gesamt":1,"limit":5}
+# --alle-bereiche searches every area the agent may read, not only Learnings
 
 # read: frontmatter, content (Markdown without frontmatter) and version
 bloommd-wiki agent read "Learnings/coder/Bun-Version.md" --vault /data/learnings

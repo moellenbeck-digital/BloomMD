@@ -2,7 +2,7 @@
 /**
  * Fills a cloud workspace with the invented sources of the pilot reference set (#810) through the app API
  * and gives the agent tokens of the reference actors their area rights (E4 = V2, as in the measurement run).
- * A second run writes nothing. The output is counters only. Usage and the manual step (agent tokens can only
+ * A second run writes nothing. A workspace with other maps is refused. The output is counters only. Usage and the manual step (agent tokens can only
  * be created in the browser): docs/SEMANTISCHE-SUCHE.md, "Pilot-Workspace befüllen".
  *
  *   BLOOMMD_BASE_URL=… BLOOMMD_TOKEN=… bun run scripts/pilot/seed-workspace.ts <workspace-id>
@@ -13,9 +13,9 @@ import { accessFor, cloudFilenameFromPath, type CloudAccessConfig } from "../../
 import { parseFrontmatter } from "../../packages/core/src/frontmatter";
 import { parseFile, serializeForTransport } from "../../packages/core/src/parser";
 import { sanitizeMarkdownFilename } from "../../packages/core/src/paths";
-import { cloudJson, cloudRequest, type CloudAgentToken, type CloudOptions } from "../../packages/wiki-cli/src/cloud-agent";
+import { CloudAgentError, cloudJson, cloudRequest, type CloudAgentToken, type CloudOptions } from "../../packages/wiki-cli/src/cloud-agent";
 import { CloudKnowledgeStore } from "../../packages/wiki-cli/src/knowledge-store";
-import { AKTEURE, BEREICHE, QUELLEN, bereichPfad, quelleMarkdown, quellenPfad, sollRecht, type Akteur } from "./referenzsatz";
+import { AKTEURE, BEREICHE, QUELLEN, bereichPfad, quelleMarkdown, quellenPfad, sollRecht, type Akteur, type Quelle } from "./referenzsatz";
 
 export type SeedOptions = Pick<CloudOptions, "url" | "token" | "fetch"> & { workspaceId: string };
 
@@ -24,8 +24,6 @@ export interface SeedCounts {
   neu: number;
   geaendert: number;
   unveraendert: number;
-  /** Maps in the workspace that are not part of the reference set; they are never touched. */
-  fremdeKarten: number;
   /** "nicht-setzbar": the token may not manage agent rights (agent token, or not the workspace owner). */
   rechte: RightsCounts | "nicht-setzbar";
 }
@@ -60,32 +58,53 @@ function comparable(markdown: string): string {
   return JSON.stringify([Object.entries(own).sort(([a], [b]) => a.localeCompare(b)), body]);
 }
 
+/** The cloud has no folders: "Learnings/A/x.md" is stored as "Learnings › A – x.md". */
+const cloudName = (source: Quelle) => sanitizeMarkdownFilename(cloudFilenameFromPath(quellenPfad(source)));
+
 export async function seedWorkspace(options: SeedOptions): Promise<SeedCounts> {
   // Without a valid id the server falls back to the personal workspace of the token.
   if (!UUID.test(options.workspaceId)) throw new Error("Die Workspace-ID ist keine UUID.");
-  const store = new CloudKnowledgeStore({ ...options, stateDir: "" });
-  const get = async <T>(path: string, what: string): Promise<T> => cloudJson<T>(await cloudRequest(options, path), what);
+  const workspaceId = options.workspaceId.toLowerCase();
+  const connection = { ...options, workspaceId };
+  const store = new CloudKnowledgeStore({ ...connection, stateDir: "" });
 
-  const listing = await get<{ files: Array<{ filename: string }>; storageMode: string; workspace?: { id: string } | null }>("/api/mindmaps", "Kartenliste nicht lesbar");
-  if (listing.storageMode !== "database" || listing.workspace?.id.toLowerCase() !== options.workspaceId.toLowerCase()) {
+  const listing = await cloudJson<{ files: Array<{ filename: string }>; storageMode: string; workspace?: { id: string } | null }>(await cloudRequest(connection, "/api/mindmaps"), "Kartenliste nicht lesbar");
+  if (listing.storageMode !== "database" || listing.workspace?.id !== workspaceId) {
     throw new Error("Der Server arbeitet nicht in diesem Cloud-Workspace; nichts geschrieben.");
   }
+  // The workspace holds invented sources only (E5). Anything else means a wrong id: stop before writing.
+  const names = new Set(QUELLEN.map((source) => cloudName(source).toLowerCase()));
+  const foreign = listing.files.filter((file) => !names.has(file.filename.toLowerCase())).length;
+  if (foreign > 0) throw new Error(`Der Workspace enthält ${foreign} fremde Karte(n); nichts geschrieben.`);
 
   // An agent token would turn writes into proposals (a new pile on every run): only with `write` everywhere.
-  const self = await get<{ agent: string | null; rights?: CloudAccessConfig }>("/api/mindmaps/agent-access/rights", "Eigene Rechte nicht lesbar");
+  const self = await store.agent.selfRights();
   if (self.agent !== null && !BEREICHE.every((area) => self.rights && accessFor(self.rights, bereichPfad(area)) === "write")) {
     throw new Error("Agent-Token ohne Schreibrecht in allen Bereichen; nichts geschrieben.");
   }
 
-  const counts: SeedCounts = { quellen: QUELLEN.length, neu: 0, geaendert: 0, unveraendert: 0, fremdeKarten: 0, rechte: "nicht-setzbar" };
+  // Read the agent tokens before the first write, so that an ambiguous name stops the run early.
+  let tokens: CloudAgentToken[] | null = null;
+  if (self.agent === null) {
+    tokens = await store.agent.tokens().catch((error: unknown) => {
+      if (error instanceof CloudAgentError && error.status === 403) return null;
+      throw error;
+    });
+  }
+  const actorTokens = (tokens ?? []).flatMap((token) => {
+    const who = AKTEURE.find((actor) => actor.name === token.agentName);
+    return who ? [{ token, who }] : [];
+  });
+  const withToken = new Set(actorTokens.map(({ who }) => who.id));
+  if (withToken.size !== actorTokens.length) throw new Error("Ein Referenz-Agent hat mehrere aktive Tokens; nichts geschrieben.");
+
+  const counts: SeedCounts = { quellen: QUELLEN.length, neu: 0, geaendert: 0, unveraendert: 0, rechte: "nicht-setzbar" };
 
   const existing = new Map(listing.files.map((file) => [file.filename.toLowerCase(), file.filename]));
   for (const source of QUELLEN) {
-    // The cloud has no folders: "Learnings/A/x.md" is stored as "Learnings › A – x.md".
-    const name = sanitizeMarkdownFilename(cloudFilenameFromPath(quellenPfad(source)));
+    const name = cloudName(source);
     const markdown = quelleMarkdown(source);
     const found = existing.get(name.toLowerCase());
-    existing.delete(name.toLowerCase());
     const current = found ? await store.read(found) : null;
     if (current && comparable(current.markdown) === comparable(markdown)) {
       counts.unveraendert += 1;
@@ -93,36 +112,30 @@ export async function seedWorkspace(options: SeedOptions): Promise<SeedCounts> {
     }
     const written = await store.write(found ?? name, markdown, current?.version ?? null);
     if (written.proposalId) throw new Error("Der Server hat nur einen Vorschlag angelegt; Abbruch.");
-    // A taken but invisible name (for example in the trash) gets a suffix; a rerun would add another copy.
+    // The server adds a suffix when the name was taken in the meantime (a second run at the same time).
     if (written.path !== (found ?? name)) throw new Error(`Karte unter anderem Namen angelegt (Quelle ${source.id}); bitte prüfen.`);
     counts[current ? "geaendert" : "neu"] += 1;
   }
-  counts.fremdeKarten = existing.size;
 
-  if (self.agent !== null) return counts;
-  const rightsPath = `/api/workspaces/${options.workspaceId}/agent-rights`;
-  const response = await cloudRequest(options, rightsPath);
-  if (response.status === 403) return counts;
-  const { tokens } = await cloudJson<{ tokens: CloudAgentToken[] }>(response, "Agentenrechte nicht lesbar");
-  const rechte: RightsCounts = { gesetzt: 0, unveraendert: 0, akteureOhneToken: 0, fremdeTokens: 0 };
-  const withToken = new Set<string>();
-  for (const token of tokens) {
-    const who = AKTEURE.find((actor) => actor.name === token.agentName);
-    if (!who) {
-      rechte.fremdeTokens += 1;
-      continue;
-    }
-    withToken.add(who.id);
+  if (!tokens) return counts;
+  const rechte: RightsCounts = { gesetzt: 0, unveraendert: 0, akteureOhneToken: AKTEURE.length - withToken.size, fremdeTokens: tokens.length - actorTokens.length };
+  for (const { token, who } of actorTokens) {
     const rights = actorRights(who);
     if (token.configured && sameRights(token.rights, rights)) {
       rechte.unveraendert += 1;
       continue;
     }
-    await cloudJson(await cloudRequest(options, rightsPath, { method: "PUT", body: JSON.stringify({ tokenId: token.tokenId, ...rights }) }), "Agentenrechte nicht gespeichert");
+    await store.agent.setRights(token.tokenId, rights);
     rechte.gesetzt += 1;
   }
-  rechte.akteureOhneToken = AKTEURE.length - withToken.size;
   return { ...counts, rechte };
+}
+
+/** The token must not travel unencrypted; plain http is only for a local instance. */
+function isSafeUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const { protocol, hostname } = new URL(value);
+  return protocol === "https:" || (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname));
 }
 
 export async function run(args: string[], env: Record<string, string | undefined>, fetcher?: typeof fetch): Promise<{ code: 0 | 1 | 2; output: string }> {
@@ -130,6 +143,7 @@ export async function run(args: string[], env: Record<string, string | undefined
   const url = env.BLOOMMD_BASE_URL;
   const token = env.BLOOMMD_TOKEN;
   if (!workspaceId || rest.length > 0 || !url || !token) return { code: 2, output: USAGE };
+  if (!isSafeUrl(url)) return { code: 2, output: "Abbruch: BLOOMMD_BASE_URL muss https sein (http nur für localhost)." };
   try {
     const counts = await seedWorkspace({ url, token, workspaceId, fetch: fetcher });
     const complete = counts.rechte !== "nicht-setzbar" && counts.rechte.akteureOhneToken === 0;

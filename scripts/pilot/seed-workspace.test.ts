@@ -1,23 +1,25 @@
 /** Dry run of seed-workspace.ts against a fake of the app API; nothing leaves the process. */
 import { describe, expect, test } from "bun:test";
 import { accessFor, cloudAreaOf, cloudFilenameFromPath, type CloudAccessConfig } from "../../packages/core/src/agent-ledger";
-import { parseFile } from "../../packages/core/src/parser";
+import { parseFile, serializeForTransport } from "../../packages/core/src/parser";
 import { sanitizeMarkdownFilename } from "../../packages/core/src/paths";
 import { AKTEURE, BEREICHE, QUELLEN, bereichPfad, sollRecht } from "./referenzsatz";
 import { run, type SeedCounts } from "./seed-workspace";
 
-const WORKSPACE = "00000000-0000-4000-8000-000000000001";
-const ENV = { BLOOMMD_BASE_URL: "http://app.invalid", BLOOMMD_TOKEN: "test-token-value" };
+const WORKSPACE = "0000abcd-0000-4000-8000-000000000001";
+const ENV = { BLOOMMD_BASE_URL: "https://app.invalid", BLOOMMD_TOKEN: "test-token-value" };
 
 interface FakeToken { tokenId: string; agentName: string; userEmail: string; rights: CloudAccessConfig; configured: boolean }
 
-function fakeApp(setup: { agents?: string[]; self?: { agent: string; rights: CloudAccessConfig }; owner?: boolean; workspaceId?: string; storageMode?: string } = {}) {
+function fakeApp(setup: { agents?: string[]; self?: { agent: string; rights: CloudAccessConfig }; owner?: boolean; workspaceId?: string; storageMode?: string; onCreate?: "proposal" | "renamed" } = {}) {
   const maps = new Map<string, { markdown: string; version: number }>();
   const tokens: FakeToken[] = (setup.agents ?? AKTEURE.map((actor) => actor.name)).map((agentName, index) => ({
-    tokenId: `t${index}`, agentName, userEmail: "owner@example.invalid", rights: { access: "propose", areas: {} }, configured: false,
+    tokenId: `t${index}`, agentName, userEmail: "owner@example.invalid", rights: { access: "kein", areas: {} }, configured: false,
   }));
   const writes: string[] = [];
   const json = (body: unknown, status = 200) => Response.json(body, { status });
+  // Like the sync server: what is stored is the parsed map, not the sent text.
+  const stored = (name: string, markdown: string) => serializeForTransport(parseFile(name, markdown));
 
   const fetcher = (async (input: URL, init: RequestInit = {}) => {
     const method = init.method ?? "GET";
@@ -35,10 +37,11 @@ function fakeApp(setup: { agents?: string[]; self?: { agent: string; rights: Clo
     }
     if (path === "/api/mindmaps/agent-access/rights") return json(setup.self ?? { agent: null, unrestricted: true });
     if (path === "/api/mindmaps" && method === "POST") {
-      const name = sanitizeMarkdownFilename(cloudFilenameFromPath(body.filename));
-      if (maps.has(name)) return json({ error: "taken" }, 409);
-      // Like the server: parsing adds id and dates to the stored map.
-      maps.set(name, { markdown: body.markdown, version: 1 });
+      if (setup.onCreate === "proposal") return json({ mode: "proposed", proposalId: "p1" }, 202);
+      let name = sanitizeMarkdownFilename(cloudFilenameFromPath(body.filename));
+      // Like the server: a taken name is not an error, the new map gets a suffix.
+      if (maps.has(name) || setup.onCreate === "renamed") name = name.replace(/\.md$/, "-0a1b2c3d.md");
+      maps.set(name, { markdown: stored(name, body.markdown), version: 1 });
       return json({ filePath: name }, 201);
     }
     if (path.startsWith("/api/mindmaps/")) {
@@ -47,7 +50,7 @@ function fakeApp(setup: { agents?: string[]; self?: { agent: string; rights: Clo
       if (!map) return json({ error: "Mindmap not found." }, 404);
       if (method === "PUT") {
         if (body.expectedVersion !== map.version) return json({ error: "conflict" }, 409);
-        maps.set(name, { markdown: body.markdown, version: map.version + 1 });
+        maps.set(name, { markdown: stored(name, body.markdown), version: map.version + 1 });
         return json({ filePath: name });
       }
       const doc = parseFile(name, map.markdown);
@@ -76,7 +79,7 @@ describe("seed-workspace (#810)", () => {
 
     expect(first.code).toBe(0);
     expect(counts(first.output)).toEqual({
-      quellen: QUELLEN.length, neu: QUELLEN.length, geaendert: 0, unveraendert: 0, fremdeKarten: 0,
+      quellen: QUELLEN.length, neu: QUELLEN.length, geaendert: 0, unveraendert: 0,
       rechte: { gesetzt: AKTEURE.length, unveraendert: 0, akteureOhneToken: 0, fremdeTokens: 1 },
     });
     expect([...app.maps.keys()].map(cloudAreaOf).sort()).toEqual(QUELLEN.map((source) => bereichPfad(source.bereich)).sort());
@@ -99,18 +102,41 @@ describe("seed-workspace (#810)", () => {
     expect(counts(second.output)).toMatchObject({ neu: 0, geaendert: 0, unveraendert: QUELLEN.length, rechte: { gesetzt: 0, unveraendert: AKTEURE.length } });
   });
 
-  test("restores a changed source and leaves foreign maps alone", async () => {
+  test("restores a changed source", async () => {
     const app = fakeApp();
     await app.seed();
     const [name, map] = [...app.maps][0]!;
     app.maps.set(name, { markdown: `${map.markdown}\n## Added by hand\n\nText.\n`, version: 5 });
-    app.maps.set("Own note.md", { markdown: "# Own note\n", version: 1 });
     app.writes.length = 0;
     const result = await app.seed();
 
     expect(app.writes).toEqual([`PUT /api/mindmaps/${name}`]);
-    expect(counts(result.output)).toMatchObject({ geaendert: 1, unveraendert: QUELLEN.length - 1, fremdeKarten: 1 });
-    expect(app.maps.get("Own note.md")!.version).toBe(1);
+    expect(counts(result.output)).toMatchObject({ geaendert: 1, unveraendert: QUELLEN.length - 1 });
+  });
+
+  test("refuses a workspace with other maps and writes nothing", async () => {
+    const app = fakeApp();
+    app.maps.set("Own note.md", { markdown: "# Own note\n", version: 1 });
+    const result = await app.seed();
+
+    expect(result).toEqual({ code: 2, output: "Abbruch: Der Workspace enthält 1 fremde Karte(n); nichts geschrieben." });
+    expect(app.writes).toEqual([]);
+  });
+
+  test("two tokens for one actor stop the run before the first write", async () => {
+    const app = fakeApp({ agents: ["AG-A", "AG-A"] });
+
+    expect((await app.seed()).code).toBe(2);
+    expect(app.writes).toEqual([]);
+  });
+
+  test("stops at the first proposal or renamed map", async () => {
+    for (const onCreate of ["proposal", "renamed"] as const) {
+      const app = fakeApp({ onCreate });
+
+      expect((await app.seed()).code).toBe(2);
+      expect(app.writes).toEqual(["POST /api/mindmaps"]);
+    }
   });
 
   test("a removed `veraltet` mark counts as a change", async () => {
@@ -152,7 +178,16 @@ describe("seed-workspace (#810)", () => {
     for (const [args, env] of [[["personal"], ENV], [[], ENV], [[WORKSPACE], { BLOOMMD_BASE_URL: ENV.BLOOMMD_BASE_URL }]] as const) {
       expect((await app.seed([...args], env)).code).toBe(2);
     }
+    for (const url of ["http://app.invalid", "ftp://localhost", "not a url"]) {
+      expect((await app.seed([WORKSPACE], { ...ENV, BLOOMMD_BASE_URL: url })).code).toBe(2);
+    }
     expect(app.writes).toEqual([]);
+  });
+
+  test("accepts a local instance and an upper-case id", async () => {
+    const result = await fakeApp().seed([WORKSPACE.toUpperCase()], { ...ENV, BLOOMMD_BASE_URL: "http://localhost:3000" });
+
+    expect(result.code).toBe(0);
   });
 
   test("prints counters only", async () => {

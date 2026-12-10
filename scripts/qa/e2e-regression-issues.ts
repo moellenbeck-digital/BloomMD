@@ -335,13 +335,21 @@ const SPACED_NAME = new RegExp(
   "gm",
 );
 
+/** Joins the words of each name, so the path patterns see one segment. */
+function joinSpacedNames(text: string): string {
+  // Repeat: a later name matches only after the spaces before it in the same path are gone.
+  const joined = text.replace(SPACED_NAME, (name) => name.replaceAll(" ", "_"));
+  return joined === text ? text : joinSpacedNames(joined);
+}
+
 /** `<pfad>` or `<pfad>/<file>` for one path under a system root; trailing sentence punctuation stays. */
-function foreignPath(match: string): string {
+function foreignPath(match: string, offset: number, text: string): string {
   const trail = /[.,;!?]+$/.exec(match)?.[0] ?? "";
   const path = match.slice(0, match.length - trail.length).replace(/^file:\/\//i, "");
   const segments = path.split("/").filter(Boolean);
   const file = segments[segments.length - 1] ?? "";
-  const keep = segments.length >= 3 && FILE_NAME.test(file);
+  const isFolder = text[offset + match.length] === "/";
+  const keep = !isFolder && segments.length >= 3 && FILE_NAME.test(file);
   return `${FOREIGN_PATH_PLACEHOLDER}${keep ? `/${file}` : ""}${trail}`;
 }
 
@@ -363,9 +371,7 @@ export function stripCheckoutPaths(text: string, secrets: Array<[string, string]
     if (name === ROOT_ENV) out = out.replace(rootPattern(root), "");
   }
   return (
-    out
-      // Join the words of one name, so the patterns below see one segment.
-      .replace(SPACED_NAME, (name) => name.replaceAll(" ", "_"))
+    joinSpacedNames(out)
       // Checkout path of a GitHub runner, also for files outside of apps/, packages/ and scripts/.
       .replace(/\/home\/runner\/work\/[^/\s]+\/[^/\s]+\//g, "")
       .replace(CHECKOUT_PREFIX, "")

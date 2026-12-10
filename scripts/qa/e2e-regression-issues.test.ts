@@ -929,6 +929,11 @@ describe("Korrekturrunde 1 (#716)", () => {
     expect(stripCheckoutPaths("open /Users/Max Mustermann/x.txt failed")).toBe("open <pfad>/x.txt failed");
     expect(stripCheckoutPaths("EACCES: mkdir '/home/Max Mustermann'")).toBe("EACCES: mkdir '<pfad>'");
     expect(stripCheckoutPaths("cwd /Users/Max Mustermann")).toBe("cwd <pfad>");
+    // Several names with spaces in one path.
+    expect(stripCheckoutPaths("open /Users/Max Mustermann/My Projects/Kunde Meier/x.txt")).toBe("open <pfad>/x.txt");
+    expect(stripCheckoutPaths("open /Volumes/Macintosh HD/Users/Max Mustermann/x.txt")).toBe("open <pfad>/x.txt");
+    // A folder with a dot before the closing `/` is no file name.
+    expect(stripCheckoutPaths("ls /Users/max/Max Mustermann.backup/")).toBe("ls <pfad>/");
     expect(stripCheckoutPaths("log /Users/max/Library/Application Support/BloomMD/a.log")).toBe("log <pfad>/a.log");
     expect(stripCheckoutPaths("at /Users/Max Mustermann/dev/BloomMD/apps/app/e2e/x.spec.ts:3:4")).toBe("at apps/app/e2e/x.spec.ts:3:4");
     // Words after a path are message text, not part of a name.

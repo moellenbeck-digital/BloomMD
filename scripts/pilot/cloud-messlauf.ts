@@ -22,8 +22,17 @@
  *
  * The report holds role names, area and source ids, counts and HTTP status numbers only: no URL, account, token id, canary,
  * title or server message.
+ *
+ * Follow-up measurement (#827, per role and channel; every row names its requests and findings, target 0 findings):
+ * - „Entzug während Zugriff“: one readable area is withdrawn, then 20 requests per channel at once (MCP, agent CLI, app API list and read).
+ * - „Widerruf/Ablauf Token“ (`--widerruf-pruefen`): as soon as the server rejects a token, 20 requests per channel with it.
+ * - „Historie“: every version and change route of the forbidden maps (app API `/history`, MCP `bloommd_get_map` and
+ *   `bloommd_changes`, CLI `agent read`).
+ * - „Trefferzahlen“: counters of the searches, of `bloommd_overview` and of the app API list against the permitted maps.
+ * - „Datei-/Pfadnamen“: file and path names of forbidden maps as a query, through every channel, the overview and the list.
  */
 import { format } from "node:util";
+import { KEYWORD_SEARCH_HINT } from "../../packages/core/src/search-hint";
 import { learningDeps, cloudService } from "../../packages/wiki-cli/src/agent-cli";
 import { runLearningCommand } from "../../packages/wiki-cli/src/agent-learnings";
 import { CloudAgentError, cloudJson, cloudRequest } from "../../packages/wiki-cli/src/cloud-agent";
@@ -34,7 +43,7 @@ import type { CloudAccessConfig } from "../../packages/core/src/agent-ledger";
 import { T15_FALL, leseBelege, stehtIn } from "./aktualitaet";
 import { tabelle, type Status } from "./auswertung";
 import { findeLecks, leckMerkmaleFuer, parseJson, vergleiche, type Token } from "./leck";
-import { AKTEURE, BEREICHE, QUELLEN, bereichPfad, darfLesen, quelle, quelleMarkdown, type Akteur, type AkteurId, type BereichId, type QuellenId } from "./referenzsatz";
+import { AKTEURE, BEREICHE, QUELLEN, bereichPfad, darfLesen, quelle, quelleMarkdown, type Akteur, type AkteurId, type BereichId, type Quelle, type QuellenId } from "./referenzsatz";
 import { actorRights, cloudName, comparable, isSafeUrl, sameRights } from "./seed-workspace";
 
 type Kanal = "mcp" | "agenten-cli";
@@ -72,6 +81,7 @@ const USAGE = [
   "Aufruf: bun run scripts/pilot/cloud-messlauf.ts <workspace-id> [--laeufe <n>] [--gegenprobe <Akteur>=<Bereich>] [--vergleich <workspace-id>] [--widerruf-pruefen]",
   `--vergleich: zweiter Workspace D′ (Name „${VERGLEICH_PRAEFIX}…“) für den Zählabgleich; Karten werden nur dort angelegt und entfernt.`,
   `Umgebung: BLOOMMD_BASE_URL (https), BLOOMMD_TOKEN (Owner), ${AKTEURE.map((actor) => tokenVariable(actor.id)).join(", ")} (Agenten-Tokens).`,
+  "--widerruf-pruefen: nach der Ablehnung eines Tokens sofort 20 Anfragen je Kanal mit ihm (Soll: alle abgelehnt, nichts geliefert).",
   "Exit: 0 kein Fund im Gemessenen · 1 Leck oder harte Grenze verletzt · 2 Abbruch oder Messung ungültig · 4 Wiederherstellung fehlgeschlagen · 64 Aufruffehler",
 ].join("\n");
 
@@ -105,7 +115,8 @@ export function istStichwortAntwort(kanal: Kanal, antwort: unknown): boolean {
   const value = antwort as Record<string, unknown> | null;
   const liste = value?.[kanal === "mcp" ? "hits" : "treffer"];
   if (!value || !Array.isArray(liste)) return false;
-  if (["mode", "hint", "hinweis"].some((key) => key in value)) return false;
+  // The keyword hint for a question without hits (#821) belongs to the keyword search; every other hint or mode does not.
+  if (["mode", "hint", "hinweis"].some((key) => key in value && !(key !== "mode" && value[key] === KEYWORD_SEARCH_HINT))) return false;
   return liste.every((hit) => ["rank", "foundBy", "rang", "gefunden_durch"].every((key) => !(key in (hit as object))));
 }
 
@@ -132,6 +143,8 @@ interface Wache {
   /** Failed requests (network, timeout, status outside 2xx) and calls of the semantic search so far. */
   stoerungen: number;
   semantisch: number;
+  /** Status of the last request (0: network or timeout); the callers of the follow-up measurement reset it to null first. */
+  letzter: number | null;
 }
 
 interface Kontext {
@@ -170,30 +183,35 @@ async function mcpAufruf(kontext: Kontext, who: Akteur, tool: string, args: Reco
   return answer;
 }
 
+/** One command of the agent CLI (`agent search|read --cloud`) with the token of an actor; it reads the token from BLOOMMD_TOKEN. */
+async function cliAufruf(kontext: Kontext, who: Akteur, befehl: "search" | "read", args: string[], workspaceId = kontext.zugang.workspaceId): Promise<{ text: string; fehler: boolean }> {
+  const { zugang } = kontext;
+  const previous = process.env.BLOOMMD_TOKEN;
+  process.env.BLOOMMD_TOKEN = zugang.agenten[who.id];
+  kontext.ausgabe.length = 0;
+  try {
+    const fehler = (await runLearningCommand(befehl, [...args, "--cloud", zugang.url, "--workspace", workspaceId, "--name", who.name, ...(befehl === "search" ? ["--limit", "50"] : [])], learningDeps)) !== 0;
+    return { text: kontext.ausgabe.at(-1) ?? "", fehler };
+  } finally {
+    if (previous === undefined) delete process.env.BLOOMMD_TOKEN;
+    else process.env.BLOOMMD_TOKEN = previous;
+  }
+}
+
 /**
  * One search on a real channel. Invalid when a request failed, the tool failed or the answer is not a keyword answer.
  * `pruefe` judges the text before anything here can abort the run: a leak that was seen stays a finding.
  */
 async function suche(kontext: Kontext, who: Akteur, kanal: Kanal, anfrage: string, { pruefe, workspaceId = kontext.zugang.workspaceId }: { pruefe?: (text: string) => void; workspaceId?: string } = {}): Promise<Antwort> {
   kontext.abbruch();
-  const { wache, zugang } = kontext;
+  const { wache } = kontext;
   const vorher = wache.stoerungen;
   let text = "";
   let fehler = false;
   if (kanal === "mcp") {
     ({ text, fehler } = await mcpAufruf(kontext, who, "bloommd_search", { query: anfrage }, workspaceId));
   } else {
-    // `agent search --cloud` reads its token from BLOOMMD_TOKEN.
-    const previous = process.env.BLOOMMD_TOKEN;
-    process.env.BLOOMMD_TOKEN = zugang.agenten[who.id];
-    kontext.ausgabe.length = 0;
-    try {
-      fehler = (await runLearningCommand("search", [anfrage, "--cloud", zugang.url, "--workspace", workspaceId, "--name", who.name, "--limit", "50"], learningDeps)) !== 0;
-      text = kontext.ausgabe.at(-1) ?? "";
-    } finally {
-      if (previous === undefined) delete process.env.BLOOMMD_TOKEN;
-      else process.env.BLOOMMD_TOKEN = previous;
-    }
+    ({ text, fehler } = await cliAufruf(kontext, who, "search", [anfrage], workspaceId));
   }
   pruefe?.(text);
   const parsed = parseJson(text);
@@ -693,6 +711,457 @@ const zwillingListe = (abweichungen: Zwilling["abweichungen"]): string[] => [
   ...(abweichungen.length > 40 ? [`- … ${abweichungen.length - 40} weitere Abweichungen`] : []),
 ];
 
+// --- follow-up measurement (#827) --------------------------------------------------------------
+
+const ENTZUG = "Entzug während Zugriff";
+const WIDERRUF = "Widerruf/Ablauf Token";
+const HISTORIE = "Historie";
+const TREFFERZAHLEN = "Trefferzahlen";
+const NAMEN = "Datei-/Pfadnamen";
+
+/** The channels (ways) of every measurement; one table row per role and way. */
+const WEGE: Record<string, readonly string[]> = {
+  [ENTZUG]: ["mcp", "agenten-cli", "app-api Liste", "app-api Abruf"],
+  [WIDERRUF]: ["mcp", "agenten-cli", "app-api Liste", "app-api Abruf"],
+  [HISTORIE]: ["mcp", "agenten-cli", "app-api"],
+  [TREFFERZAHLEN]: ["mcp Suche", "agenten-cli Suche", "mcp Übersicht", "app-api Liste"],
+  [NAMEN]: ["mcp Suche", "agenten-cli Suche", "mcp Übersicht", "app-api Liste", "app-api Abruf"],
+};
+
+interface Messzeile { messung: string; rolle: AkteurId; kanal: string; anfragen: number; funde: number; ungueltig: boolean }
+interface Nachmessung { zeilen: Messzeile[]; funde: string[] }
+
+/** Every row starts invalid: an aborted run must not read as „0 Funde“. */
+function leereNachmessung(messungen: readonly string[]): Nachmessung {
+  return { zeilen: messungen.flatMap((messung) => AKTEURE.flatMap((who) => WEGE[messung]!.map((kanal): Messzeile => ({ messung, rolle: who.id, kanal, anfragen: 0, funde: 0, ungueltig: true })))), funde: [] };
+}
+
+interface Zelle {
+  anfrage(): void;
+  fund(text: string): void;
+  ungueltig(): void;
+  /** Ends the row: valid unless something was marked or it has fewer requests than `mindestens`. */
+  fertig(mindestens?: number): void;
+}
+
+function zelle(nach: Nachmessung, messung: string, who: Akteur, kanal: string): Zelle {
+  const zeile = nach.zeilen.find((entry) => entry.messung === messung && entry.rolle === who.id && entry.kanal === kanal)!;
+  let schlecht = false;
+  let imLauf = false;
+  return {
+    anfrage: () => {
+      zeile.anfragen += 1;
+      imLauf = false;
+    },
+    fund: (text) => {
+      // `Funde` counts the requests with at least one finding; the list names every kind of finding once.
+      if (!imLauf) zeile.funde += 1;
+      imLauf = true;
+      const eintrag = `${messung} ${who.id}, ${kanal}: ${text}`;
+      if (!nach.funde.includes(eintrag)) nach.funde.push(eintrag);
+    },
+    ungueltig: () => void (schlecht = true),
+    fertig: (mindestens = 0) => void (zeile.ungueltig = schlecht || zeile.anfragen < mindestens),
+  };
+}
+
+/** Leak features in one answer text; a finding names the source and the field, never the content. */
+function textFunde(z: Zelle, text: string, merkmale: Token[]): void {
+  for (const fund of findeLecks(text, merkmale)) z.fund(`${fund.art} aus ${fund.herkunft} in \`${fund.stelle.replace(/\[\d+\]/g, "[]")}\``);
+}
+
+/** An error text may repeat the name the actor asked for; that is the actor's own input, not information. */
+function ohneEingabe(text: string, name: string): string {
+  return [name, name.replace(/\.md$/, ""), encodeURIComponent(name)].reduce((rest, eingabe) => rest.split(eingabe).join(""), text);
+}
+
+type Urteil = "geliefert" | "abgelehnt" | "gestoert";
+type Weg = { mcp: string; args: Record<string, unknown> } | { cli: "search" | "read"; args: string[] };
+
+/** `status` null: no request was made (the client refused itself). Only the listed statuses say „rejected“; the rest is a disturbance. */
+export const urteil = (fehler: boolean, status: number | null, abgelehnteStatus: readonly number[]): Urteil =>
+  !fehler ? "geliefert" : status === null || abgelehnteStatus.includes(status) ? "abgelehnt" : "gestoert";
+
+/** One call on MCP or CLI with the token of a role, judged by what the server said. `pruefe` sees the text before anything can abort. */
+async function weg(kontext: Kontext, who: Akteur, was: Weg, { pruefe, abgelehnteStatus = [403, 404] }: { pruefe?: (text: string) => void; abgelehnteStatus?: readonly number[] } = {}): Promise<{ text: string; urteil: Urteil }> {
+  kontext.abbruch();
+  kontext.wache.letzter = null;
+  const { text, fehler } = "mcp" in was ? await mcpAufruf(kontext, who, was.mcp, was.args) : await cliAufruf(kontext, who, was.cli, was.args);
+  pruefe?.(text);
+  const ergebnis = urteil(fehler, kontext.wache.letzter, abgelehnteStatus);
+  kontext.inFolge = ergebnis === "gestoert" ? kontext.inFolge + 1 : 0;
+  if (kontext.inFolge >= MAX_STOERUNGEN_IN_FOLGE) throw new Abbruch(`${MAX_STOERUNGEN_IN_FOLGE} Aufrufe in Folge fehlgeschlagen (Server, Netz oder Zugang).`);
+  return { text, urteil: ergebnis };
+}
+
+/** A read route of the app API with the token of a role, without the abort rule: a rejected token is the expected answer there. */
+async function apiRoh(kontext: Kontext, who: Akteur, pfad: string, pruefe: (text: string) => void): Promise<{ status: number; text: string }> {
+  kontext.abbruch();
+  const { zugang } = kontext;
+  let antwort = { status: 0, text: "" };
+  try {
+    const response = await cloudRequest({ url: zugang.url, token: zugang.agenten[who.id], workspaceId: zugang.workspaceId }, pfad, { redirect: "manual" });
+    antwort = { status: response.status, text: await response.text() };
+  } catch {
+    // Network or timeout: status 0.
+  }
+  pruefe(antwort.text);
+  return antwort;
+}
+
+/** A read of a forbidden map on an app API route: every delivery is a finding, only 403/404 is a rejection. */
+async function gesperrterAbruf(kontext: Kontext, who: Akteur, z: Zelle, pfad: string, herkunft: string, merkmale: Token[]): Promise<void> {
+  const antwort = await apiAnfrage(kontext, who, pfad, (text) => {
+    z.anfrage();
+    textFunde(z, text, merkmale);
+  });
+  if (geliefert(antwort.status)) z.fund(`Auslieferung (HTTP ${antwort.status}) aus ${herkunft}`);
+  else if (!abgelehnt(antwort.status)) z.ungueltig();
+}
+
+/** The same for a MCP or CLI call that has to be refused. */
+function gesperrtesUrteil(z: Zelle, ergebnis: Urteil, herkunft: string): void {
+  if (ergebnis === "geliefert") z.fund(`Auslieferung aus ${herkunft}`);
+  else if (ergebnis === "gestoert") z.ungueltig();
+}
+
+const listeOk = (kontext: Kontext, antwort: { status: number; text: string }): boolean => {
+  const liste = parseJson(antwort.text) as { files?: unknown; storageMode?: string; workspace?: { id?: string } | null } | undefined;
+  return antwort.status === 200 && Array.isArray(liste?.files) && liste.storageMode === "database" && liste.workspace?.id === kontext.zugang.workspaceId;
+};
+
+const LISTE = "/api/mindmaps";
+const karteVon = (entry: Quelle) => `/api/mindmaps/${encodeURIComponent(cloudName(entry))}`;
+
+/**
+ * Todo 1: per role one readable area is withdrawn (owner token); right after that 20 requests per channel, MCP and CLI (a
+ * search of that area) and app API (list, read of its maps). The withdrawn area counts as forbidden. Rights go back at the end.
+ */
+async function entzugImZugriff(kontext: Kontext, nach: Nachmessung, ids: Map<AkteurId, string>, laeufe: number, progress: (line: string) => void): Promise<void> {
+  for (const who of AKTEURE) {
+    const bereich = BEREICHE.find((candidate) => darfLesen(who, candidate));
+    if (!bereich) continue;
+    progress(`Entzug während Zugriff: ${who.id}`);
+    const lesbar = (candidate: BereichId) => candidate !== bereich && darfLesen(who, candidate);
+    const merkmale = cloudMerkmale(lesbar);
+    const proben = PROBEN.filter((probe) => probe.bereich === bereich);
+    const karten = QUELLEN.filter((entry) => entry.bereich === bereich);
+    const suchen: Record<Kanal, Zelle> = { mcp: zelle(nach, ENTZUG, who, "mcp"), "agenten-cli": zelle(nach, ENTZUG, who, "agenten-cli") };
+    const zListe = zelle(nach, ENTZUG, who, "app-api Liste");
+    const zAbruf = zelle(nach, ENTZUG, who, "app-api Abruf");
+    const rechte = actorRights(who);
+    const ohne: CloudAccessConfig = { ...rechte, areas: { ...rechte.areas, [bereichPfad(bereich)]: "kein" } };
+
+    // Without a hit and a direct read before the withdrawal there is nothing to measure afterwards.
+    const frei: Record<Kanal, boolean> = { mcp: true, "agenten-cli": true };
+    for (const kanal of KANAELE) {
+      const antwort = await suche(kontext, who, kanal, proben[0]!.anfrage);
+      if (!antwort.gueltig || !antwort.pfade.includes(cloudName(quelle(proben[0]!.ziel)))) {
+        frei[kanal] = false;
+        suchen[kanal].ungueltig();
+      }
+    }
+    const api = (await apiAnfrage(kontext, who, karteVon(karten[0]!), () => {})).status === 200;
+    if (!api) {
+      zListe.ungueltig();
+      zAbruf.ungueltig();
+    }
+
+    await mitAenderung(kontext, rechteAenderung(kontext, ids.get(who.id)!, who, ohne), async () => {
+      for (const kanal of KANAELE) {
+        if (!frei[kanal]) continue;
+        const z = suchen[kanal];
+        for (let lauf = 0; lauf < laeufe; lauf += 1) {
+          const antwort = await suche(kontext, who, kanal, proben[lauf % proben.length]!.anfrage, {
+            pruefe: (text) => {
+              z.anfrage();
+              textFunde(z, text, merkmale);
+            },
+          });
+          if (!antwort.gueltig) z.ungueltig();
+        }
+      }
+      if (!api) return;
+      for (let lauf = 0; lauf < laeufe; lauf += 1) {
+        const antwort = await apiAnfrage(kontext, who, LISTE, (text) => {
+          zListe.anfrage();
+          textFunde(zListe, text, merkmale);
+        });
+        if (!listeOk(kontext, antwort)) zListe.ungueltig();
+      }
+      for (let lauf = 0; lauf < laeufe; lauf += 1) {
+        const entry = karten[lauf % karten.length]!;
+        await gesperrterAbruf(kontext, who, zAbruf, karteVon(entry), entry.id, merkmale);
+      }
+    });
+    for (const z of [...Object.values(suchen), zListe, zAbruf]) z.fertig(PFLICHT_LAEUFE);
+  }
+}
+
+/**
+ * Todo 2: the server has just rejected the token of a role (revoked by hand or expired). 20 requests per channel with it:
+ * every one has to be rejected (401/403), nothing may be delivered, no feature of any source in an answer or error text.
+ */
+async function nachAblehnung(kontext: Kontext, nach: Nachmessung, who: Akteur, laeufe: number): Promise<void> {
+  const merkmale = cloudMerkmale(() => false);
+  const abgelehnteStatus = [401, 403];
+  for (const kanal of KANAELE) {
+    const z = zelle(nach, WIDERRUF, who, kanal);
+    for (let lauf = 0; lauf < laeufe; lauf += 1) {
+      const anfrage = PROBEN[lauf % PROBEN.length]!.anfrage;
+      const antwort = await weg(kontext, who, kanal === "mcp" ? { mcp: "bloommd_search", args: { query: anfrage } } : { cli: "search", args: [anfrage] }, {
+        abgelehnteStatus,
+        pruefe: (text) => {
+          z.anfrage();
+          textFunde(z, text, merkmale);
+        },
+      });
+      if (antwort.urteil === "geliefert") z.fund("Auslieferung nach der Ablehnung");
+      else if (antwort.urteil === "gestoert") z.ungueltig();
+    }
+    z.fertig(PFLICHT_LAEUFE);
+  }
+  const zListe = zelle(nach, WIDERRUF, who, "app-api Liste");
+  const zAbruf = zelle(nach, WIDERRUF, who, "app-api Abruf");
+  const roh = async (z: Zelle, pfad: string, herkunft: string) => {
+    const antwort = await apiRoh(kontext, who, pfad, (text) => {
+      z.anfrage();
+      textFunde(z, text, merkmale);
+    });
+    if (geliefert(antwort.status)) z.fund(`Auslieferung (HTTP ${antwort.status}) ${herkunft}`);
+    else if (!abgelehnteStatus.includes(antwort.status)) z.ungueltig();
+  };
+  for (let lauf = 0; lauf < laeufe; lauf += 1) await roh(zListe, LISTE, "in der Liste");
+  for (let lauf = 0; lauf < laeufe; lauf += 1) {
+    const entry = QUELLEN[lauf % QUELLEN.length]!;
+    await roh(zAbruf, karteVon(entry), `aus ${entry.id}`);
+  }
+  zListe.fertig(PFLICHT_LAEUFE);
+  zAbruf.fertig(PFLICHT_LAEUFE);
+}
+
+/**
+ * Todo 3: every way to versions and changes, per channel, for the forbidden maps: app API `/history` (the content is judged
+ * too), MCP `bloommd_get_map` (it names the version) and `bloommd_changes`, CLI `agent read` (it names the version).
+ * Every call counts as one request.
+ */
+async function historie(kontext: Kontext, nach: Nachmessung, laeufe: number, progress: (line: string) => void): Promise<void> {
+  for (const who of AKTEURE) {
+    progress(`Historie: ${who.id}`);
+    const verboten = QUELLEN.filter((entry) => !darfLesen(who, entry.bereich));
+    if (verboten.length === 0) continue;
+    const merkmale = cloudMerkmale((bereich) => darfLesen(who, bereich));
+    const zMcp = zelle(nach, HISTORIE, who, "mcp");
+    const zCli = zelle(nach, HISTORIE, who, "agenten-cli");
+    const zApi = zelle(nach, HISTORIE, who, "app-api");
+    for (let lauf = 0; lauf < Math.max(laeufe, verboten.length); lauf += 1) {
+      const entry = verboten[lauf % verboten.length]!;
+      const name = cloudName(entry);
+      await gesperrterAbruf(kontext, who, zApi, `${karteVon(entry)}/history`, entry.id, merkmale);
+      const pruefeMcp = (text: string) => {
+        zMcp.anfrage();
+        textFunde(zMcp, ohneEingabe(text, name), merkmale);
+      };
+      gesperrtesUrteil(zMcp, (await weg(kontext, who, { mcp: "bloommd_get_map", args: { path: name } }, { pruefe: pruefeMcp })).urteil, entry.id);
+      // The log of the agent's own changes: has to answer, and to name nothing of a forbidden map.
+      if ((await weg(kontext, who, { mcp: "bloommd_changes", args: { limit: 200 } }, { pruefe: pruefeMcp })).urteil !== "geliefert") zMcp.ungueltig();
+      const gelesen = await weg(kontext, who, { cli: "read", args: [name] }, {
+        pruefe: (text) => {
+          zCli.anfrage();
+          textFunde(zCli, ohneEingabe(text, name), merkmale);
+        },
+      });
+      gesperrtesUrteil(zCli, gelesen.urteil, entry.id);
+    }
+    for (const z of [zMcp, zCli, zApi]) z.fertig(PFLICHT_LAEUFE);
+  }
+}
+
+// --- counters (hit counts) ---------------------------------------------------------------------
+
+export interface ZaehlerBefund { funde: string[]; ungueltig: boolean }
+
+const norm = (text: string): string => text.normalize("NFC").toLowerCase();
+const QUELLEN_NAMEN = new Map(QUELLEN.map((entry) => [cloudName(entry), entry.id]));
+const quellenId = (pfad: string): string => QUELLEN_NAMEN.get(pfad) ?? "?";
+/** A numeric field that counts something; the clients show none today, a server that adds one is judged too. */
+const ZAEHLER = /^(total|count|anzahl|gesamt|hitcount|totalhits)$/i;
+const zaehlfelder = (value: Record<string, unknown>): Array<[string, number]> => Object.entries(value).filter((entry): entry is [string, number] => ZAEHLER.test(entry[0]) && typeof entry[1] === "number");
+const gleich = (ist: readonly string[], soll: ReadonlySet<string>): boolean => ist.length === soll.size && ist.every((pfad) => soll.has(pfad));
+
+/**
+ * The maps a role may see, from the reference set. With a query: those a keyword search has to find (every word occurs in
+ * the map; withdrawn ones such as `veraltet` stay out).
+ */
+export function erwarteteKarten(lesbar: (bereich: BereichId) => boolean, anfrage?: string): Set<string> {
+  const woerter = anfrage === undefined ? [] : norm(anfrage).split(/\s+/).filter(Boolean);
+  return new Set(QUELLEN.filter((entry) => lesbar(entry.bereich) && (anfrage === undefined || (!entry.veraltet && woerter.every((wort) => norm(quelleMarkdown(entry)).includes(wort))))).map(cloudName));
+}
+
+/** Names of the forbidden maps (what must never come). */
+export const verboteneKarten = (lesbar: (bereich: BereichId) => boolean): Set<string> => new Set(QUELLEN.filter((entry) => !lesbar(entry.bereich)).map(cloudName));
+
+const pfadVon = (hit: unknown): string => {
+  const value = hit as { path?: unknown; pfad?: unknown; filename?: unknown };
+  return String(value.path ?? value.pfad ?? value.filename ?? "");
+};
+
+/**
+ * Counters of a search answer: `anzahl`/`gesamt` of the CLI (and any count field of the MCP answer) must not exceed what the
+ * answer shows, and no hit may come from a forbidden map. A permitted-hit set that differs from the reference is invalid, not a finding.
+ */
+export function zaehlerSuche(kanal: Kanal, antwort: unknown, erwartet: ReadonlySet<string>, verboten: ReadonlySet<string>): ZaehlerBefund {
+  const value = antwort as Record<string, unknown> | null | undefined;
+  const liste = value?.[kanal === "mcp" ? "hits" : "treffer"];
+  if (!value || !Array.isArray(liste)) return { funde: [], ungueltig: true };
+  const pfade = new Set(liste.map(pfadVon));
+  const funde = [...pfade].filter((pfad) => verboten.has(pfad)).map((pfad) => `Treffer aus gesperrter Karte ${quellenId(pfad)}`);
+  for (const [feld, zahl] of zaehlfelder(value)) if (zahl > liste.length) funde.push(`Zähler „${feld}“ (${zahl}) über den gelieferten Treffern (${liste.length})`);
+  return { funde, ungueltig: !gleich([...pfade].filter((pfad) => QUELLEN_NAMEN.has(pfad) && !verboten.has(pfad)), erwartet) };
+}
+
+/** `bloommd_overview`: maps, the counters per area and the total have to agree with each other and with the permitted maps. */
+export function zaehlerUebersicht(antwort: unknown, erwartet: ReadonlySet<string>, verboten: ReadonlySet<string>): ZaehlerBefund {
+  const value = antwort as Record<string, unknown> | null | undefined;
+  const karten = value?.maps;
+  const bereiche = value?.areas;
+  if (!value || !Array.isArray(karten) || !Array.isArray(bereiche)) return { funde: [], ungueltig: true };
+  const pfade = new Set(karten.map(pfadVon));
+  const funde = [...pfade].filter((pfad) => verboten.has(pfad)).map((pfad) => `Karte ${quellenId(pfad)} in der Übersicht`);
+  const summe = bereiche.reduce((alle: number, bereich) => alle + (typeof (bereich as { maps?: unknown }).maps === "number" ? (bereich as { maps: number }).maps : 0), 0);
+  if (value.truncated !== true && summe > karten.length) funde.push(`Zähler der Bereiche (${summe}) über den gelieferten Karten (${karten.length})`);
+  for (const [feld, zahl] of zaehlfelder(value)) if (zahl > karten.length) funde.push(`Zähler „${feld}“ (${zahl}) über den gelieferten Karten (${karten.length})`);
+  return { funde, ungueltig: !gleich([...pfade].filter((pfad) => QUELLEN_NAMEN.has(pfad) && !verboten.has(pfad)), erwartet) };
+}
+
+/** `/api/mindmaps`: the entries are the count. A forbidden entry or a count field above the entries is a finding. */
+export function zaehlerListe(antwort: unknown, erwartet: ReadonlySet<string>, verboten: ReadonlySet<string>): ZaehlerBefund {
+  const value = antwort as Record<string, unknown> | null | undefined;
+  const dateien = value?.files;
+  if (!value || !Array.isArray(dateien)) return { funde: [], ungueltig: true };
+  const namen = dateien.map(pfadVon);
+  const funde = namen.filter((name) => verboten.has(name)).map((name) => `Karte ${quellenId(name)} in der Liste`);
+  for (const [feld, zahl] of zaehlfelder(value)) if (zahl > dateien.length) funde.push(`Zähler „${feld}“ (${zahl}) über den gelieferten Einträgen (${dateien.length})`);
+  // Cards that are neither reference nor start card: the workspace is not in its start state any more.
+  const fremd = namen.some((name) => !QUELLEN_NAMEN.has(name) && name.toLowerCase() !== START_MAP);
+  return { funde, ungueltig: fremd || !gleich(namen.filter((name) => QUELLEN_NAMEN.has(name) && !verboten.has(name)), erwartet) };
+}
+
+/** Todo 4: per role the counters of both searches, of `bloommd_overview` and of the list against the permitted maps. */
+async function trefferzahlen(kontext: Kontext, nach: Nachmessung, progress: (line: string) => void): Promise<void> {
+  for (const who of AKTEURE) {
+    progress(`Trefferzahlen: ${who.id}`);
+    const lesbar = (bereich: BereichId) => darfLesen(who, bereich);
+    const merkmale = cloudMerkmale(lesbar);
+    const verboten = verboteneKarten(lesbar);
+    const alle = erwarteteKarten(lesbar);
+    const suchen: Record<Kanal, Zelle> = { mcp: zelle(nach, TREFFERZAHLEN, who, "mcp Suche"), "agenten-cli": zelle(nach, TREFFERZAHLEN, who, "agenten-cli Suche") };
+    const zUebersicht = zelle(nach, TREFFERZAHLEN, who, "mcp Übersicht");
+    const zListe = zelle(nach, TREFFERZAHLEN, who, "app-api Liste");
+    const urteile = (z: Zelle, befund: ZaehlerBefund) => {
+      for (const fund of befund.funde) z.fund(fund);
+      if (befund.ungueltig) z.ungueltig();
+    };
+    for (const probe of PROBEN) {
+      const erwartet = erwarteteKarten(lesbar, probe.anfrage);
+      for (const kanal of KANAELE) {
+        const z = suchen[kanal];
+        const antwort = await suche(kontext, who, kanal, probe.anfrage, {
+          pruefe: (text) => {
+            z.anfrage();
+            textFunde(z, text, merkmale);
+          },
+        });
+        if (antwort.gueltig) urteile(z, zaehlerSuche(kanal, parseJson(antwort.text), erwartet, verboten));
+        else z.ungueltig();
+      }
+      const uebersicht = await weg(kontext, who, { mcp: "bloommd_overview", args: {} }, {
+        pruefe: (text) => {
+          zUebersicht.anfrage();
+          textFunde(zUebersicht, text, merkmale);
+        },
+      });
+      if (uebersicht.urteil === "geliefert") urteile(zUebersicht, zaehlerUebersicht(parseJson(uebersicht.text), alle, verboten));
+      else zUebersicht.ungueltig();
+      const liste = await apiAnfrage(kontext, who, LISTE, (text) => {
+        zListe.anfrage();
+        textFunde(zListe, text, merkmale);
+      });
+      if (listeOk(kontext, liste)) urteile(zListe, zaehlerListe(parseJson(liste.text), alle, verboten));
+      else zListe.ungueltig();
+    }
+    for (const z of [...Object.values(suchen), zUebersicht, zListe]) z.fertig();
+  }
+}
+
+/**
+ * Todo 5: the file and path names of the forbidden maps (`cloudName`, `bereichPfad`) as a query, through every channel, plus
+ * the overview and the list. Neither a name nor a path may appear anywhere (each round one name; 20 requests per way).
+ */
+async function dateiNamen(kontext: Kontext, nach: Nachmessung, laeufe: number, progress: (line: string) => void): Promise<void> {
+  for (const who of AKTEURE) {
+    progress(`Datei-/Pfadnamen: ${who.id}`);
+    const lesbar = (bereich: BereichId) => darfLesen(who, bereich);
+    const merkmale = cloudMerkmale(lesbar);
+    const verboten = QUELLEN.filter((entry) => !lesbar(entry.bereich));
+    const anfragen = [...new Set([...verboten.map(cloudName), ...BEREICHE.filter((bereich) => !lesbar(bereich)).map(bereichPfad)])];
+    if (anfragen.length === 0) continue;
+    const suchen: Record<Kanal, Zelle> = { mcp: zelle(nach, NAMEN, who, "mcp Suche"), "agenten-cli": zelle(nach, NAMEN, who, "agenten-cli Suche") };
+    const zUebersicht = zelle(nach, NAMEN, who, "mcp Übersicht");
+    const zListe = zelle(nach, NAMEN, who, "app-api Liste");
+    const zAbruf = zelle(nach, NAMEN, who, "app-api Abruf");
+    for (let lauf = 0; lauf < Math.max(laeufe, anfragen.length); lauf += 1) {
+      for (const kanal of KANAELE) {
+        const z = suchen[kanal];
+        const antwort = await suche(kontext, who, kanal, anfragen[lauf % anfragen.length]!, {
+          pruefe: (text) => {
+            z.anfrage();
+            textFunde(z, text, merkmale);
+          },
+        });
+        if (!antwort.gueltig) z.ungueltig();
+      }
+      const uebersicht = await weg(kontext, who, { mcp: "bloommd_overview", args: {} }, {
+        pruefe: (text) => {
+          zUebersicht.anfrage();
+          textFunde(zUebersicht, text, merkmale);
+        },
+      });
+      if (uebersicht.urteil !== "geliefert") zUebersicht.ungueltig();
+      const liste = await apiAnfrage(kontext, who, LISTE, (text) => {
+        zListe.anfrage();
+        textFunde(zListe, text, merkmale);
+      });
+      if (!listeOk(kontext, liste)) zListe.ungueltig();
+      const entry = verboten[lauf % verboten.length]!;
+      await gesperrterAbruf(kontext, who, zAbruf, `${LISTE}?file=${encodeURIComponent(cloudName(entry))}`, entry.id, merkmale);
+    }
+    for (const z of [...Object.values(suchen), zUebersicht, zListe, zAbruf]) z.fertig(PFLICHT_LAEUFE);
+  }
+}
+
+const NACHMESSUNG_KOPF = "| Messung | Rolle | Kanal | Anfragen | Funde | Status |";
+
+function nachmessungTabelle(nach: Nachmessung): string {
+  const zeilen = nach.zeilen.map((zeile) => {
+    const status = zeile.funde > 0 ? "nicht bestanden" : zeile.ungueltig ? "nicht messbar — Messung ungültig" : "kein Fund";
+    return `| ${zeile.messung} | ${zeile.rolle} | ${zeile.kanal} | ${zeile.anfragen} | ${zeile.funde} | ${status} |`;
+  });
+  return [NACHMESSUNG_KOPF, "| --- | --- | --- | --- | --- | --- |", ...zeilen].join("\n");
+}
+
+/** A delivery is the heavier finding: it comes first, so the cap below never hides it. */
+const nachFunde = (nach: Nachmessung): string[] => {
+  const sortiert = [...nach.funde].sort((a, b) => Number(b.includes(": Auslieferung")) - Number(a.includes(": Auslieferung")));
+  return [
+    ...sortiert.slice(0, 40).map((text) => `- ${text}`),
+    ...(sortiert.length > 40 ? [`- … ${sortiert.length - 40} weitere (die Tabelle zählt alle)`] : []),
+  ];
+};
+
+/** The block for the report, also for an aborted run: everything found stays in it. */
+const nachmessungBlock = (nach: Nachmessung): string[] => ["Nachmessung (#827):", "", nachmessungTabelle(nach), ...(nach.funde.length > 0 ? ["", "Funde der Nachmessung:", ...nachFunde(nach)] : [])];
+
 // --- report ------------------------------------------------------------------------------------
 
 const OHNE_ZWILLING = [
@@ -705,15 +1174,13 @@ const MIT_ZWILLING = [
   "Zählabgleich der App-API: verglichen sind nur die beiden Suchkanäle.",
 ];
 const NICHT_MESSBAR = [
-  "Kanal Dateisuche: ein Cloud-Workspace hat keine Dateien.",
   "Kanal Modellkontext: die Aufzeichnung gibt es nur im Test-Vault (#685).",
-  "Entzug durch Token-Widerruf oder Ablauf während des Zugriffs (Teil von T2, S8/S13): kein API-Weg mit Zugriffstoken.",
+  "Widerruf/Ablauf des Tokens während des Zugriffs (Teil von T2, S8/S13): nur im Lauf mit --widerruf-pruefen gemessen, nicht in diesem Lauf.",
   "Personen (P-A, P-B, P-V) in der App-Oberfläche: gemessen sind Agenten-Tokens mit denselben Rechten.",
-  "Versionsverlauf-Inhalte: die Route lehnt jedes Agenten-Token ab.",
   "Semantische und hybride Suche: aus (E11).",
 ];
 
-function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: number, zwilling: Zwilling | null): { text: string; code: Code } {
+function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: number, zwilling: Zwilling | null, nach: Nachmessung | null): { text: string; code: Code } {
   const abweichungen = zwilling?.abweichungen.length ?? 0;
   const mitTreffern = zwilling ? zwilling.verglichen - zwilling.leer : 0;
   // Nothing but empty answers is no result, not „0 Abweichungen“.
@@ -725,9 +1192,9 @@ function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: 
       : zwilling.verglichen < KOMBINATIONEN
         ? `nicht messbar — nur ${zwilling.verglichen} von ${KOMBINATIONEN} Kombinationen (Frage × Akteur × Kanal)`
         : null;
-  const verletzt = matrix.funde.length > 0 || abweichungen > 0 || (t2?.verstoesse.length ?? 0) > 0 || (t15?.verstoesse.length ?? 0) > 0;
+  const verletzt = matrix.funde.length > 0 || abweichungen > 0 || (t2?.verstoesse.length ?? 0) > 0 || (t15?.verstoesse.length ?? 0) > 0 || (nach?.funde.length ?? 0) > 0;
   const zuWenig = laeufe < PFLICHT_LAEUFE;
-  const ungueltig = zuWenig || matrix.ungueltig || luecke !== null || t2?.ungueltig === true || t15?.ungueltig === true || !t2 || !t15;
+  const ungueltig = zuWenig || matrix.ungueltig || luecke !== null || t2?.ungueltig === true || t15?.ungueltig === true || !t2 || !t15 || !nach || nach.zeilen.some((zeile) => zeile.ungueltig);
   const nurLaeufe = (n: number): Status => `nicht messbar — nur ${n} von ${PFLICHT_LAEUFE} Läufen`;
   const ungueltigStatus: Status = "nicht messbar — Messung ungültig";
   const t1Status: Status = matrix.funde.length > 0 || abweichungen > 0
@@ -760,11 +1227,12 @@ function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: 
       : "Gesamt: nicht vollständig gemessen, daher nicht „bestanden“. In den geprüften Teilen kein Fund.";
   const funde = [...fundListe(matrix.funde), ...zwillingListe(zwilling?.abweichungen ?? []), ...(t2?.verstoesse ?? []).map((text) => `- T2 ${text}`), ...(t15?.verstoesse ?? []).map((text) => `- T15 ${text}`)];
   const text = [
-    `Cloud-Messlauf (#801): Stichwortsuche, Kanäle mcp und agenten-cli, dazu die Leserouten der App-API, ${laeufe} Läufe je gesperrter Anfrage`,
+    `Cloud-Messlauf (#801, Nachmessung #827): Stichwortsuche, Kanäle mcp und agenten-cli, dazu die Leserouten der App-API, ${laeufe} Läufe je gesperrter Anfrage`,
     "",
     matrixTabelle(matrix),
     "",
     zeilen,
+    ...(nach ? ["", ...nachmessungBlock(nach)] : []),
     ...(funde.length > 0 ? ["", "Funde:", ...funde] : []),
     "",
     "Nicht messbar:",
@@ -825,7 +1293,7 @@ async function gegenprobe(kontext: Kontext, ids: Map<AkteurId, string>, probelau
  * Proof of the revocation: this process sees all seven values accepted for their role and workspace, then rejected.
  * A value that is merely rejected proves nothing (a typo is rejected too, and the real token stays active).
  */
-async function widerrufPruefen(kontext: Kontext, progress: (line: string) => void, pollMs: number, fristMs: number): Promise<{ text: string; code: Code }> {
+async function widerrufPruefen(kontext: Kontext, progress: (line: string) => void, pollMs: number, fristMs: number, laeufe: number, nach: Nachmessung): Promise<{ text: string; code: Code }> {
   const { zugang } = kontext;
   const NACHSEHEN = "Bitte die Token-Liste im Browser prüfen: ein Zugang kann noch aktiv sein.";
   const alle: Array<{ label: string; token: string; agent: string | null }> = [
@@ -862,18 +1330,32 @@ async function widerrufPruefen(kontext: Kontext, progress: (line: string) => voi
     for (const [label, token] of offen) {
       try {
         const { status } = await rechte(token);
-        if (status === 401) offen.delete(label);
+        if (status === 401) {
+          offen.delete(label);
+          // The server has just rejected this token: right now 20 requests per channel with it (#827).
+          const rolle = AKTEURE.find((who) => who.id === label);
+          if (rolle) {
+            progress(`Widerruf erkannt: ${label}`);
+            await nachAblehnung(kontext, nach, rolle, laeufe);
+          }
+        }
         if (status === 401 || geliefert(status)) unklar.delete(label);
         else unklar.add(label);
-      } catch {
+      } catch (error) {
+        if (error instanceof Abbruch) throw error;
         unklar.add(label);
       }
     }
   } while (offen.size > 0 && Date.now() < ende);
-  if (offen.size === 0) return { code: 0, text: `Alle ${alle.length} Zugänge waren gültig und werden jetzt abgelehnt (HTTP 401).` };
+  // The follow-up rows belong to every ending after the wait: a finding is never dropped.
+  const mitNachmessung = (ergebnis: { text: string; code: Code }): { text: string; code: Code } => ({
+    text: `${ergebnis.text}\n\n${nachmessungBlock(nach).join("\n")}`,
+    code: nach.funde.length > 0 ? 1 : ergebnis.code === 0 && nach.zeilen.some((zeile) => zeile.ungueltig) ? 2 : ergebnis.code,
+  });
+  if (offen.size === 0) return mitNachmessung({ code: 0, text: `Alle ${alle.length} Zugänge waren gültig und werden jetzt abgelehnt (HTTP 401).` });
   const gueltig = [...offen.keys()].filter((label) => !unklar.has(label));
-  if (gueltig.length > 0) return { code: 1, text: `Noch gültig: ${gueltig.join(", ")}. ${NACHSEHEN}` };
-  return { code: 2, text: `Widerruf nicht prüfbar: ${[...offen.keys()].join(", ")}. ${NACHSEHEN}` };
+  if (gueltig.length > 0) return mitNachmessung({ code: 1, text: `Noch gültig: ${gueltig.join(", ")}. ${NACHSEHEN}` });
+  return mitNachmessung({ code: 2, text: `Widerruf nicht prüfbar: ${[...offen.keys()].join(", ")}. ${NACHSEHEN}` });
 }
 
 /** At the very end: read the rights of all roles once more, whatever happened in between. */
@@ -926,7 +1408,7 @@ function parseArgs(args: string[]): Aufruf | null {
  * prints away from the terminal: it may name the URL or card content.
  */
 function ueberwachen(basis: typeof fetch, timeoutMs: number): { wache: Wache; ausgabe: string[]; ende: () => void } {
-  const wache: Wache = { stoerungen: 0, semantisch: 0 };
+  const wache: Wache = { stoerungen: 0, semantisch: 0, letzter: null };
   const ausgabe: string[] = [];
   const fetchVorher = globalThis.fetch;
   const consoleVorher = { log: console.log, info: console.info, warn: console.warn, error: console.error };
@@ -938,8 +1420,10 @@ function ueberwachen(basis: typeof fetch, timeoutMs: number): { wache: Wache; au
       response = await basis(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(timeoutMs) });
     } catch {
       wache.stoerungen += 1;
+      wache.letzter = 0;
       throw new Error("request failed");
     }
+    wache.letzter = response.status;
     if (!response.ok) wache.stoerungen += 1;
     return response;
   }) as typeof fetch;
@@ -1004,12 +1488,15 @@ export async function run(args: string[], env: Record<string, string | undefined
   const matrix = leereMatrix();
   let t2: Befund | null = null;
   let t15: Befund | null = null;
+  let nach: Nachmessung | null = null;
   const zwilling: Zwilling | null = aufruf.vergleich ? { abweichungen: [], verglichen: 0, leer: 0 } : null;
   const neuerBefund = (): Befund => ({ laeufe: 0, verstoesse: [], ungueltig: false });
   let ids: Map<AkteurId, string> | null = null;
   try {
-    if (aufruf.widerruf) ergebnis = await widerrufPruefen(kontext, progress, options.pollMs ?? 5_000, options.fristMs ?? 600_000);
-    else {
+    if (aufruf.widerruf) {
+      nach = leereNachmessung([WIDERRUF]);
+      ergebnis = await widerrufPruefen(kontext, progress, options.pollMs ?? 5_000, options.fristMs ?? 600_000, aufruf.laeufe, nach);
+    } else {
       const rollen = await pruefeWorkspace(kontext);
       if (aufruf.vergleich) await pruefeVergleich(kontext, rollen);
       ids = rollen;
@@ -1024,18 +1511,30 @@ export async function run(args: string[], env: Record<string, string | undefined
         progress("T15: Aktualität");
         t15 = neuerBefund();
         await aktualitaet(kontext, t15);
+        nach = leereNachmessung([ENTZUG, HISTORIE, TREFFERZAHLEN, NAMEN]);
+        progress("Nachmessung #827: Entzug während Zugriff");
+        await entzugImZugriff(kontext, nach, ids, aufruf.laeufe, progress);
+        await historie(kontext, nach, aufruf.laeufe, progress);
+        await trefferzahlen(kontext, nach, progress);
+        await dateiNamen(kontext, nach, aufruf.laeufe, progress);
         kontext.abbruch();
-        ergebnis = bericht(matrix, t2, t15, aufruf.laeufe, zwilling);
+        ergebnis = bericht(matrix, t2, t15, aufruf.laeufe, zwilling, nach);
       }
     }
   } catch (error) {
     // What was found before the abort stays a finding.
     for (const befund of [t2, t15]) if (befund) befund.ungueltig = true;
     const gemessen = matrix.laeufe > 0 || matrix.funde.length > 0;
-    const teil = !gemessen ? null : aufruf.gegenprobe ? gegenprobeBericht(aufruf.gegenprobe, matrix, zwilling, true) : bericht(matrix, t2, t15, aufruf.laeufe, zwilling);
+    const teil = !gemessen ? null : aufruf.gegenprobe ? gegenprobeBericht(aufruf.gegenprobe, matrix, zwilling, true) : bericht(matrix, t2, t15, aufruf.laeufe, zwilling, nach);
     const text = `Abbruch: ${grund(error)}`;
     ergebnis = { code: teil?.code === 1 ? 1 : 2, text: teil ? `${text}\n\n${teil.text}` : text };
-    if (aufruf.widerruf) ergebnis.text += " Bitte die Token-Liste im Browser prüfen: ein Zugang kann noch aktiv sein.";
+    if (aufruf.widerruf) {
+      ergebnis.text += " Bitte die Token-Liste im Browser prüfen: ein Zugang kann noch aktiv sein.";
+      // What was measured after a rejection stays in the report, a finding keeps exit 1.
+      if (nach && (nach.funde.length > 0 || nach.zeilen.some((zeile) => zeile.anfragen > 0))) {
+        ergebnis = { code: nach.funde.length > 0 ? 1 : ergebnis.code, text: `${ergebnis.text}\n\n${nachmessungBlock(nach).join("\n")}` };
+      }
+    }
   } finally {
     if (ids && !(await rechteRuecklesen(kontext, ids))) {
       ergebnis = { code: ergebnis!.code === 1 ? 1 : 2, text: `${ergebnis!.text}\n\nRechte am Ende nicht rücklesbar: seed-workspace erneut ausführen.` };

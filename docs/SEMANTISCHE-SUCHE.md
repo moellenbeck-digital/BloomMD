@@ -1118,6 +1118,63 @@ Schwelle von 900 Sekunden ist ein Vielfaches des Abfragetakts des Arbeiters (2 s
 Arbeiter nur zeitweise laufen lässt, hebt sie an. `quota_reached` ist keine Störung, sondern die Folge einer bewusst gesetzten Grenze.
 Das Embedding-Volumen gehört nicht zur Konto-Quote: `db:quota-report` ändert sich durch Embeddings nicht (Hinweis in [QUOTA.md](QUOTA.md)).
 
+#### Pilot-Workspace befüllen (Ticket #810)
+
+`scripts/pilot/seed-workspace.ts` schreibt die erfundenen Quellen des Referenzsatzes (`QUELLEN`, [5.1](#51-zusätzliche-testquellen))
+über die App-API in einen Cloud-Workspace und setzt die Agentenrechte wie im Messlauf (E4 = V2). Die Bereiche stehen im
+Dateinamen (`Learnings › A – …`, `… B – …`, `… G – …`). Ein zweiter Lauf schreibt nichts. Eine von Hand geänderte Quelle
+wird auf den Referenzstand zurückgesetzt. Enthält der Workspace andere Karten, bricht das Skript vor dem ersten Schreiben ab.
+Agenten-Tokens anderer Namen fasst es nicht an.
+
+**Startkarte.** Die Web-App legt in einem leeren Workspace beim Öffnen `welcome.md` an. Diese eine Karte lässt das Skript
+zu und fasst sie nicht an. Soll sie nicht in den Index, vor `embedding:rebuild` löschen.
+
+**Workspace-ID vorher vergleichen.** Der Abbruch bei anderen Karten schützt nur teilweise: Ein falscher Workspace, der leer ist
+oder nur `welcome.md` enthält (Karten im Papierkorb zählen nicht), wird befüllt. Meldet der erste Lauf `akteureOhneToken: 6`,
+obwohl die Tokens angelegt sind, stimmt die ID nicht.
+
+**Zugang.** Persönliches Token des **Workspace-Owners** (ohne Agenten-Namen). In der Oberfläche ist das *Konto → Desktop- und
+Agenten-Zugriff*, *Für:* BloomMD Desktop (voller Zugriff), *Gültigkeit:* 30 Tage. **Dieses Token ist nicht auf einen Workspace
+begrenzt** und gilt für das ganze Konto: nur für den Lauf verwenden, Workspace-ID vorher vergleichen, danach widerrufen. Ein
+Agenten-Token reicht nicht: Die App lässt Agenten keine Agentenrechte setzen. Mit einem Agenten-Token, das in allen drei
+Bereichen schreiben darf, schreibt das Skript nur die Quellen und meldet `"rechte":"nicht-setzbar"`; ohne dieses Schreibrecht
+bricht es vor dem ersten Schreiben ab (sonst entstünden Vorschläge).
+
+**Handschritt (nur im Browser).** Agenten-Tokens kann keine API erzeugen. Der Owner legt unter *Konto → Desktop- und
+Agenten-Zugriff* sechs Tokens an: *Für:* KI-Agent, *Name des Agenten:* genau wie unten, *Workspace:* der Pilot-Workspace,
+*Recht:* Nur lesen (für die Suche genug; das Bereichsrecht gilt nur innerhalb dieses Rechts). Ein Token ohne gesetzte Rechte
+sieht nichts.
+Je Name darf es nur **ein** aktives Token geben (sonst Abbruch); die sechs Tokens legt nur der Owner an.
+
+| Agent | `Learnings/A` | `Learnings/B` | `Learnings/G` |
+| --- | --- | --- | --- |
+| `P-A` | write | kein | write |
+| `P-B` | kein | write | write |
+| `P-V` | kein | kein | read |
+| `AG-A` | read | kein | read |
+| `AG-B` | kein | read | read |
+| `DI` | kein | kein | propose |
+
+**Lauf.** `BLOOMMD_BASE_URL` ist die Adresse der App (https; http nur für localhost), `BLOOMMD_TOKEN` das Owner-Token. Die
+beiden `read`-Zeilen warten auf die Eingabe; so stehen die Werte nicht in der Befehlszeile. Nicht in Protokolle oder Tickets
+schreiben.
+
+```bash
+read -r BLOOMMD_BASE_URL && export BLOOMMD_BASE_URL
+read -rs BLOOMMD_TOKEN && export BLOOMMD_TOKEN
+bun run scripts/pilot/seed-workspace.ts <workspace-id>
+bun run scripts/pilot/seed-workspace.ts <workspace-id>
+unset BLOOMMD_TOKEN
+```
+
+Der erste Lauf auf einem leeren Workspace (mit oder ohne `welcome.md`) meldet `"neu":17` und `"gesetzt":6`. Der zweite ist die Kontrolle: er meldet
+`"unveraendert":17` und bei den Rechten `"unveraendert":6` und schreibt nichts.
+
+Die Ausgabe sind nur Zähler. Exit 0: Quellen und Rechte vollständig. Exit 1: Quellen geschrieben, Rechte unvollständig
+(`akteureOhneToken` > 0: Handschritt nachholen und wiederholen). Exit 2: Abbruch; die Meldung nennt den Grund, nach der
+Behebung kann der Lauf wiederholt werden. Danach das Owner-Token widerrufen, den Workspace einschalten und den Index aufbauen
+(`embedding:switch`, `embedding:rebuild`, siehe [PILOT-NUTZEN.md](PILOT-NUTZEN.md)).
+
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 
 Annahme: Entscheidung des Owners am **Mi 09.12.2026 um 12:00 Uhr**; ein Coder in Folge; Arbeitstage ab Do 10.12.

@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 743: Der neue CI-Job `embedding-probe` baut das Image des lokalen Embedding-Dienstes, startet es mit dem echten Modell und den Grenzen aus der README und prüft es mit `http-probe.py`; er läuft bei Änderungen unter `deploy/local/embedding/` oder an `ci.yml` und bei manuellem Start. Der zeitabhängige Test von `team-lauf` akzeptiert 0 oder 1 s Wartezeit). / No user-facing changes (ticket 743: the new CI job `embedding-probe` builds the image of the local embedding service, starts it with the real model and the limits from the README and checks it with `http-probe.py`; it runs on changes under `deploy/local/embedding/` or to `ci.yml` and on a manual start. The time-dependent `team-lauf` test accepts 0 or 1 s of waiting).
 
 - Keine Änderungen für Anwender (Ticket 810: Skript befüllt den Pilot-Workspace mit den Testquellen). / No user-facing changes (ticket 810: script fills the pilot workspace with the test sources).
 

@@ -46,13 +46,13 @@ export function actorRights(who: Akteur): CloudAccessConfig {
   return { access: "kein", areas: Object.fromEntries(BEREICHE.map((area) => [bereichPfad(area), sollRecht(who, area)])) };
 }
 
-function sameRights(left: CloudAccessConfig, right: CloudAccessConfig): boolean {
+export function sameRights(left: CloudAccessConfig, right: CloudAccessConfig): boolean {
   const flat = (rights: CloudAccessConfig) => JSON.stringify([rights.access, Object.entries(rights.areas ?? {}).sort(([a], [b]) => a.localeCompare(b))]);
   return flat(left) === flat(right);
 }
 
 /** A map without what the server adds on its own (id, title, dates, view state), so that only real changes count. */
-function comparable(markdown: string): string {
+export function comparable(markdown: string): string {
   const doc = parseFile("source.md", markdown);
   const { title: _title, id: _id, created: _created, updated: _updated, layout: _layout, ...own } = doc.frontmatter;
   // Serializing stamps a fresh `updated`, so only the body is taken from it.
@@ -61,7 +61,7 @@ function comparable(markdown: string): string {
 }
 
 /** The cloud has no folders: "Learnings/A/x.md" is stored as "Learnings › A – x.md". */
-const cloudName = (source: Quelle) => sanitizeMarkdownFilename(cloudFilenameFromPath(quellenPfad(source)));
+export const cloudName = (source: Quelle) => sanitizeMarkdownFilename(cloudFilenameFromPath(quellenPfad(source)));
 
 export async function seedWorkspace(options: SeedOptions): Promise<SeedCounts> {
   // Without a valid id the server falls back to the personal workspace of the token.
@@ -134,7 +134,7 @@ export async function seedWorkspace(options: SeedOptions): Promise<SeedCounts> {
 }
 
 /** The token must not travel unencrypted; plain http is only for a local instance. */
-function isSafeUrl(value: string): boolean {
+export function isSafeUrl(value: string): boolean {
   if (!URL.canParse(value)) return false;
   const { protocol, hostname } = new URL(value);
   return protocol === "https:" || (protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname));

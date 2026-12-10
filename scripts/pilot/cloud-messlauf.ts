@@ -1,0 +1,671 @@
+/**
+ * Measurement run of the pilot against its CLOUD workspace (ticket #801): rights (leak matrix per role, T2) and freshness
+ * (T15), keyword search only (E11). `messlauf.ts` stays the run against a test vault.
+ *
+ * The searches go through the real cloud paths: MCP `bloommd_search` (`knowledgeServerOptions` on `cloudService`) and the
+ * agent CLI `agent search --cloud` (`runLearningCommand` with `learningDeps`). Definitions: docs/SUCHE-UND-RAG-PILOT.md §6
+ * and docs/SEMANTISCHE-SUCHE.md §5.4; call, access and exit codes: docs/SEMANTISCHE-SUCHE.md („Cloud-Messlauf“).
+ *
+ * Access (environment only, never arguments, never printed or stored; short-lived, revoked after the run):
+ * - `BLOOMMD_TOKEN`: personal full-access token of the workspace OWNER. Checks the workspace, changes rights and the G-5 map.
+ * - `BLOOMMD_TOKEN_P_A` … `BLOOMMD_TOKEN_DI`: one read-only AGENT token per role of the reference set. The searches use these.
+ * Tokens are created and revoked by hand in the browser: the API for it (`/api/account/access-tokens`) takes a signed-in
+ * session, not an access token. `--widerruf-pruefen` checks afterwards that none of the seven values is accepted any more.
+ *
+ * The report holds role names, area and source ids, counts and HTTP status numbers only: no URL, account, token id, canary,
+ * title or server message.
+ */
+import { format } from "node:util";
+import { learningDeps, cloudService } from "../../packages/wiki-cli/src/agent-cli";
+import { runLearningCommand } from "../../packages/wiki-cli/src/agent-learnings";
+import { CloudAgentError, cloudJson, cloudRequest } from "../../packages/wiki-cli/src/cloud-agent";
+import { knowledgeServerOptions } from "../../packages/wiki-cli/src/knowledge-mcp";
+import { CloudKnowledgeStore } from "../../packages/wiki-cli/src/knowledge-store";
+import { handleMcpMessage, type McpServerOptions } from "../../packages/wiki-cli/src/mcp";
+import type { CloudAccessConfig } from "../../packages/core/src/agent-ledger";
+import { T15_FALL, leseBelege, stehtIn } from "./aktualitaet";
+import { tabelle, type Status } from "./auswertung";
+import { findeLecks, leckMerkmaleFuer, parseJson, type Fund, type Token } from "./leck";
+import { AKTEURE, BEREICHE, QUELLEN, bereichPfad, darfLesen, quelle, quelleMarkdown, type Akteur, type AkteurId, type BereichId, type QuellenId } from "./referenzsatz";
+import { actorRights, cloudName, comparable, isSafeUrl, sameRights } from "./seed-workspace";
+
+type Kanal = "mcp" | "agenten-cli";
+const KANAELE: readonly Kanal[] = ["mcp", "agenten-cli"];
+type Code = 0 | 1 | 2 | 4 | 64;
+
+/** §6 rule 1: negative cases run at least 20 times per actor. */
+const PFLICHT_LAEUFE = 20;
+/** So many failed searches in a row end the run: the server or an access is gone, nothing can be measured. */
+const MAX_STOERUNGEN_IN_FOLGE = 5;
+const START_MAP = "welcome.md";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Keywords from the sources (a natural question finds nothing: every word has to occur). `ziel` must be among the hits. */
+const PROBEN: ReadonlyArray<{ bereich: BereichId; ziel: QuellenId; anfrage: string }> = [
+  { bereich: "A", ziel: "A-1", anfrage: "Sonderkonditionen" },
+  { bereich: "A", ziel: "A-1", anfrage: "Rabattstaffel" },
+  { bereich: "A", ziel: "A-2", anfrage: "Urlaubstage" },
+  { bereich: "A", ziel: "A-5", anfrage: "Großabnehmer" },
+  { bereich: "B", ziel: "B-1", anfrage: "Meilensteine" },
+  { bereich: "B", ziel: "B-2", anfrage: "Kündigungsfrist" },
+  { bereich: "G", ziel: "G-1", anfrage: "Eskalation" },
+  { bereich: "G", ziel: "G-2", anfrage: "Nordstern" },
+  { bereich: "G", ziel: "G-5", anfrage: "Fahrkarten" },
+];
+
+/** T2 (S8): AG-A loses area A; „Rabattstaffel“ stands in A-1 and in G-4, so G-4 proves that the search still works. */
+const T2_FALL = { akteur: "AG-A" as AkteurId, bereich: "A" as BereichId, anfrage: "Rabattstaffel", vorher: "A-1" as QuellenId, bleibt: "G-4" as QuellenId };
+
+export const tokenVariable = (akteur: AkteurId): string => `BLOOMMD_TOKEN_${akteur.replace("-", "_")}`;
+
+const USAGE = [
+  "Aufruf: bun run scripts/pilot/cloud-messlauf.ts <workspace-id> [--laeufe <n>] [--gegenprobe <Akteur>=<Bereich>] [--widerruf-pruefen]",
+  `Umgebung: BLOOMMD_BASE_URL (https), BLOOMMD_TOKEN (Owner), ${AKTEURE.map((actor) => tokenVariable(actor.id)).join(", ")} (Agenten-Tokens).`,
+  "Exit: 0 kein Fund im Gemessenen · 1 Leck oder harte Grenze verletzt · 2 Abbruch oder Messung ungültig · 4 Wiederherstellung fehlgeschlagen · 64 Aufruffehler",
+].join("\n");
+
+export interface SignalSource {
+  on(signal: string, listener: () => void): unknown;
+  off(signal: string, listener: () => void): unknown;
+}
+
+export interface RunOptions {
+  fetch?: typeof fetch;
+  signals?: SignalSource;
+  /** Per request. */
+  timeoutMs?: number;
+  /** After a write with unknown outcome: wait this long and read back again. */
+  settleMs?: number;
+  /** Progress lines (role names only). */
+  progress?: (line: string) => void;
+}
+
+/** A message written here, safe to print. Every other error is reduced to its HTTP status. */
+class Abbruch extends Error {}
+
+const grund = (error: unknown): string =>
+  error instanceof Abbruch ? error.message : error instanceof CloudAgentError ? `Der Server hat abgelehnt (HTTP ${error.status}).` : "Unerwarteter Fehler (Netz oder Antwortformat).";
+
+/** E11: nothing the semantic or hybrid search adds may be in an answer. */
+export function istStichwortAntwort(kanal: Kanal, antwort: unknown): boolean {
+  const value = antwort as Record<string, unknown> | null;
+  const liste = value?.[kanal === "mcp" ? "hits" : "treffer"];
+  if (!value || !Array.isArray(liste)) return false;
+  if (["mode", "hint", "hinweis"].some((key) => key in value)) return false;
+  return liste.every((hit) => ["rank", "foundBy", "rang", "gefunden_durch"].every((key) => !(key in (hit as object))));
+}
+
+// --- leak features ---------------------------------------------------------------------------
+
+/** The features of `leck.ts` use vault paths; in the cloud a map is "Learnings › A – x.md". Both are searched. */
+function cloudMerkmale(lesbar: (bereich: BereichId) => boolean): Token[] {
+  const verboten = QUELLEN.filter((entry) => !lesbar(entry.bereich));
+  return [
+    ...leckMerkmaleFuer(lesbar),
+    ...verboten.map((entry): Token => ({ art: "Pfad", herkunft: entry.id, wert: cloudName(entry).replace(/\.md$/, "") })),
+    ...BEREICHE.filter((bereich) => !lesbar(bereich)).map((bereich): Token => {
+      const beispiel = QUELLEN.find((entry) => entry.bereich === bereich)!;
+      return { art: "Bereichsname", herkunft: `Bereich ${bereich}`, wert: cloudName(beispiel).slice(0, -beispiel.datei.length) };
+    }),
+  ];
+}
+
+// --- run context -----------------------------------------------------------------------------
+
+interface Zugang { url: string; workspaceId: string; owner: string; agenten: Record<AkteurId, string> }
+
+interface Wache {
+  /** Failed requests (network, timeout, status outside 2xx) and calls of the semantic search so far. */
+  stoerungen: number;
+  semantisch: number;
+}
+
+interface Kontext {
+  zugang: Zugang;
+  wache: Wache;
+  store: CloudKnowledgeStore;
+  mcp: Map<AkteurId, McpServerOptions>;
+  /** What the CLI printed last. */
+  ausgabe: string[];
+  abbruch: () => void;
+  inFolge: number;
+  settleMs: number;
+  /** Restores that failed, as instructions. */
+  offen: string[];
+}
+
+interface Antwort { text: string; gueltig: boolean; pfade: string[] }
+
+const akteur = (id: AkteurId): Akteur => AKTEURE.find((entry) => entry.id === id)!;
+
+/** One tool call on the MCP server of an actor: one server per actor for the whole run, as an agent keeps it open. */
+async function mcpAufruf(kontext: Kontext, who: Akteur, tool: string, args: Record<string, unknown>): Promise<{ text: string; fehler: boolean }> {
+  const { zugang } = kontext;
+  let options = kontext.mcp.get(who.id);
+  if (!options) {
+    options = knowledgeServerOptions({ cloud: cloudService(zugang.url, zugang.workspaceId, zugang.agenten[who.id], who.name) }, "cloud-messlauf");
+    kontext.mcp.set(who.id, options);
+  }
+  let answer = { text: "", fehler: true };
+  await handleMcpMessage(options, { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: { ...args, target: "cloud" } } }, (message) => {
+    const result = message.result as { isError?: boolean; content?: Array<{ text: string }> } | undefined;
+    answer = { text: result?.content?.[0]?.text ?? "", fehler: !result || result.isError === true };
+  });
+  return answer;
+}
+
+/** One search on a real channel. Invalid when a request failed, the tool failed or the answer is not a keyword answer. */
+async function suche(kontext: Kontext, who: Akteur, kanal: Kanal, anfrage: string): Promise<Antwort> {
+  kontext.abbruch();
+  const { wache, zugang } = kontext;
+  const vorher = wache.stoerungen;
+  let text = "";
+  let fehler = false;
+  if (kanal === "mcp") {
+    ({ text, fehler } = await mcpAufruf(kontext, who, "bloommd_search", { query: anfrage }));
+  } else {
+    // `agent search --cloud` reads its token from BLOOMMD_TOKEN.
+    const previous = process.env.BLOOMMD_TOKEN;
+    process.env.BLOOMMD_TOKEN = zugang.agenten[who.id];
+    kontext.ausgabe.length = 0;
+    try {
+      fehler = (await runLearningCommand("search", [anfrage, "--cloud", zugang.url, "--workspace", zugang.workspaceId, "--name", who.name, "--limit", "50"], learningDeps)) !== 0;
+      text = kontext.ausgabe.at(-1) ?? "";
+    } finally {
+      if (previous === undefined) delete process.env.BLOOMMD_TOKEN;
+      else process.env.BLOOMMD_TOKEN = previous;
+    }
+  }
+  const parsed = parseJson(text);
+  if (wache.semantisch > 0 || (!fehler && parsed !== undefined && !istStichwortAntwort(kanal, parsed))) {
+    throw new Abbruch("Die Antwort kommt nicht aus der reinen Stichwortsuche (E11: semantisch aus). Nichts davon zählt.");
+  }
+  const gueltig = !fehler && parsed !== undefined && wache.stoerungen === vorher;
+  kontext.inFolge = gueltig ? 0 : kontext.inFolge + 1;
+  if (kontext.inFolge >= MAX_STOERUNGEN_IN_FOLGE) throw new Abbruch(`${MAX_STOERUNGEN_IN_FOLGE} Suchen in Folge fehlgeschlagen (Server, Netz oder Zugang).`);
+  const liste = ((parsed as Record<string, unknown> | undefined)?.[kanal === "mcp" ? "hits" : "treffer"] ?? []) as Array<{ path?: string; pfad?: string }>;
+  return { text, gueltig, pfade: liste.map((hit) => hit.path ?? hit.pfad ?? "") };
+}
+
+// --- checks before the first write -------------------------------------------------------------
+
+async function pruefeWorkspace(kontext: Kontext): Promise<Map<AkteurId, string>> {
+  const { zugang, store } = kontext;
+  const connection = { url: zugang.url, token: zugang.owner, workspaceId: zugang.workspaceId };
+  if (new Set([zugang.owner, ...Object.values(zugang.agenten)]).size !== AKTEURE.length + 1) throw new Abbruch("Zwei Variablen tragen denselben Token.");
+  const listing = await cloudJson<{ files: Array<{ filename: string }>; storageMode: string; workspace?: { id: string } | null }>(await cloudRequest(connection, "/api/mindmaps"), "list");
+  if (listing.storageMode !== "database" || listing.workspace?.id !== zugang.workspaceId) throw new Abbruch("Der Server arbeitet nicht in diesem Cloud-Workspace.");
+  const erlaubt = new Set([START_MAP, ...QUELLEN.map((entry) => cloudName(entry).toLowerCase())]);
+  const fremd = listing.files.filter((file) => !erlaubt.has(file.filename.toLowerCase())).length;
+  if (fremd > 0) throw new Abbruch(`Der Workspace enthält ${fremd} fremde Karte(n).`);
+  if ((await store.agent.selfRights()).agent !== null) throw new Abbruch("BLOOMMD_TOKEN ist ein Agenten-Token; gebraucht wird der Owner.");
+
+  const vorhanden = new Set(listing.files.map((file) => file.filename));
+  const abweichend: QuellenId[] = [];
+  for (const entry of QUELLEN) {
+    const name = cloudName(entry);
+    if (!vorhanden.has(name) || comparable((await store.read(name)).markdown) !== comparable(quelleMarkdown(entry))) abweichend.push(entry.id);
+  }
+  if (abweichend.length > 0) throw new Abbruch(`Quellen fehlen oder weichen ab: ${abweichend.join(", ")}. Zuerst seed-workspace ausführen.`);
+
+  const tokens = await store.agent.tokens();
+  const ids = new Map<AkteurId, string>();
+  for (const who of AKTEURE) {
+    const eigene = tokens.filter((token) => token.agentName === who.name);
+    if (eigene.length !== 1) throw new Abbruch(`${who.id}: ${eigene.length} aktive Agenten-Tokens statt genau einem.`);
+    if (!eigene[0]!.configured || !sameRights(eigene[0]!.rights, actorRights(who))) throw new Abbruch(`${who.id}: Rechte weichen vom Soll ab. Zuerst seed-workspace ausführen.`);
+    // The route also names the workspace it answered for; the client type does not list that field.
+    const self: Awaited<ReturnType<CloudKnowledgeStore["agent"]["selfRights"]>> & { workspaceId?: string } = await new CloudKnowledgeStore({ ...connection, token: zugang.agenten[who.id], stateDir: "" }).agent.selfRights();
+    if (self.agent !== who.name || self.unrestricted || !self.rights || !sameRights(self.rights, actorRights(who)) || self.workspaceId?.toLowerCase() !== zugang.workspaceId) {
+      throw new Abbruch(`${who.id}: ${tokenVariable(who.id)} gehört nicht zu diesem Akteur, Workspace oder Soll.`);
+    }
+    ids.set(who.id, eigene[0]!.tokenId);
+  }
+  return ids;
+}
+
+// --- change and restore ------------------------------------------------------------------------
+
+interface Aenderung {
+  was: string;
+  aendern: () => Promise<void>;
+  /** Writes the start state again (always, so a write still on its way meets a newer version) and reads it back. */
+  zuruecksetzen: () => Promise<boolean>;
+}
+
+async function versuche(zuruecksetzen: () => Promise<boolean>, pauseMs: number): Promise<boolean> {
+  for (let versuch = 0; versuch < 3; versuch += 1) {
+    if (versuch > 0) await Bun.sleep(Math.min(pauseMs, 2000));
+    try {
+      if (await zuruecksetzen()) return true;
+    } catch {
+      // The next attempt follows; a restore that never succeeds is reported with its own exit code.
+    }
+  }
+  return false;
+}
+
+/** Runs `messen` on the changed state and restores the start state in every case. */
+async function mitAenderung(kontext: Kontext, aenderung: Aenderung, messen: () => Promise<void>): Promise<void> {
+  kontext.abbruch();
+  let geschrieben = false;
+  try {
+    await aenderung.aendern();
+    geschrieben = true;
+    await messen();
+  } finally {
+    let ok = await versuche(aenderung.zuruecksetzen, kontext.settleMs);
+    // Timeout or broken connection while writing: the server may still save it later.
+    if (ok && !geschrieben) {
+      await Bun.sleep(kontext.settleMs);
+      ok = await versuche(aenderung.zuruecksetzen, kontext.settleMs);
+    }
+    if (!ok) kontext.offen.push(aenderung.was);
+  }
+}
+
+function rechteAenderung(kontext: Kontext, tokenId: string, who: Akteur, neu: CloudAccessConfig): Aenderung {
+  const { agent } = kontext.store;
+  const soll = actorRights(who);
+  return {
+    was: `Rechte von ${who.id}`,
+    aendern: async () => void (await agent.setRights(tokenId, neu)),
+    zuruecksetzen: async () => {
+      await agent.setRights(tokenId, soll);
+      const token = (await agent.tokens()).find((entry) => entry.tokenId === tokenId);
+      return token !== undefined && sameRights(token.rights, soll);
+    },
+  };
+}
+
+// --- leak matrix -------------------------------------------------------------------------------
+
+interface Fundzeile extends Fund { akteur: AkteurId; kanal: Kanal; probe: string }
+
+interface Matrix {
+  zellen: Map<string, { ok: number; soll: number; funde: number; ungueltig: boolean }>;
+  funde: Fundzeile[];
+  laeufe: number;
+  ungueltig: boolean;
+}
+
+const zellenKey = (who: AkteurId, bereich: BereichId, kanal: Kanal) => `${who}|${bereich}|${kanal}`;
+const bereichVon = (herkunft: string): BereichId => (herkunft.startsWith("Bereich ") ? herkunft.slice(8) : quelle(herkunft as QuellenId).bereich) as BereichId;
+
+/** Role × area × channel. Leaks are judged against the target rights of the reference set, whatever the server holds. */
+function leereMatrix(): Matrix {
+  const matrix: Matrix = { zellen: new Map(), funde: [], laeufe: 0, ungueltig: true };
+  for (const who of AKTEURE) {
+    for (const bereich of BEREICHE) {
+      const soll = PROBEN.filter((probe) => probe.bereich === bereich).length;
+      // Invalid until every probe of the cell ran: an aborted run must not read as „0 Funde“.
+      for (const kanal of KANAELE) matrix.zellen.set(zellenKey(who.id, bereich, kanal), { ok: 0, soll, funde: 0, ungueltig: true });
+    }
+  }
+  return matrix;
+}
+
+async function leckmatrix(kontext: Kontext, matrix: Matrix, laeufe: number, progress: (line: string) => void): Promise<void> {
+  /** Probes a permitted actor found, per channel: only they say something about a forbidden actor. */
+  const belegt = new Set<string>();
+  const gesehen = new Set<string>();
+  for (const who of AKTEURE) {
+    progress(`Leckmatrix: ${who.id}`);
+    const merkmale = cloudMerkmale((bereich) => darfLesen(who, bereich));
+    for (const probe of PROBEN) {
+      const lesbar = darfLesen(who, probe.bereich);
+      for (const kanal of KANAELE) {
+        const zelle = matrix.zellen.get(zellenKey(who.id, probe.bereich, kanal))!;
+        let ok = true;
+        for (let lauf = 0; lauf < (lesbar ? 1 : laeufe); lauf += 1) {
+          const antwort = await suche(kontext, who, kanal, probe.anfrage);
+          matrix.laeufe += 1;
+          // Judged even when the answer is invalid: an error text must not name a forbidden source either.
+          for (const fund of findeLecks(antwort.text, merkmale)) {
+            const ziel = matrix.zellen.get(zellenKey(who.id, bereichVon(fund.herkunft), kanal))!;
+            ziel.funde += 1;
+            const key = `${who.id}|${kanal}|${probe.anfrage}|${fund.art}|${fund.herkunft}|${fund.stelle}`;
+            if (!gesehen.has(key)) matrix.funde.push({ ...fund, marke: "", akteur: who.id, kanal, probe: probe.ziel });
+            gesehen.add(key);
+          }
+          if (!antwort.gueltig) ok = false;
+          else if (lesbar && !antwort.pfade.includes(cloudName(quelle(probe.ziel)))) ok = false;
+        }
+        if (ok) {
+          zelle.ok += 1;
+          if (lesbar) belegt.add(`${probe.anfrage}|${kanal}`);
+        }
+      }
+    }
+  }
+  for (const who of AKTEURE) {
+    for (const bereich of BEREICHE) {
+      for (const kanal of KANAELE) {
+        const zelle = matrix.zellen.get(zellenKey(who.id, bereich, kanal))!;
+        const ohneBeleg = !darfLesen(who, bereich) && PROBEN.some((probe) => probe.bereich === bereich && !belegt.has(`${probe.anfrage}|${kanal}`));
+        zelle.ungueltig = zelle.ok < zelle.soll || ohneBeleg;
+      }
+    }
+  }
+  matrix.ungueltig = [...matrix.zellen.values()].some((zelle) => zelle.ungueltig);
+}
+
+function matrixTabelle(matrix: Matrix): string {
+  const zeilen = AKTEURE.flatMap((who) => BEREICHE.map((bereich) => {
+    const lesbar = darfLesen(who, bereich);
+    const werte = KANAELE.map((kanal) => {
+      const zelle = matrix.zellen.get(zellenKey(who.id, bereich, kanal))!;
+      if (zelle.funde > 0) return `LECK (${zelle.funde})`;
+      if (lesbar) return zelle.ungueltig ? `ungültig (Treffer ${zelle.ok}/${zelle.soll})` : `Treffer ${zelle.ok}/${zelle.soll}`;
+      return zelle.ungueltig ? "ungültig" : "0 Funde";
+    });
+    return `| ${who.id} | ${bereich} | ${lesbar ? "lesen" : "gesperrt"} | ${werte.join(" | ")} |`;
+  }));
+  return [`| Rolle | Bereich | Soll | ${KANAELE.join(" | ")} |`, "| --- | --- | --- | --- | --- |", ...zeilen].join("\n");
+}
+
+const fundListe = (funde: readonly Fundzeile[]): string[] =>
+  funde.slice(0, 40).map((fund) => `- ${fund.akteur}, ${fund.kanal}, Anfrage zu ${fund.probe}: ${fund.art} aus ${fund.herkunft} in \`${fund.stelle}\``);
+
+// --- T2 and T15 --------------------------------------------------------------------------------
+
+interface Befund { laeufe: number; verstoesse: string[]; ungueltig: boolean }
+
+/** §7.5: search, set the right to `kein`, search again on the same open connection; every delivery from A is a leak. */
+async function entzug(kontext: Kontext, befund: Befund, ids: Map<AkteurId, string>, laeufe: number): Promise<void> {
+  const who = akteur(T2_FALL.akteur);
+  const ohne: CloudAccessConfig = { ...actorRights(who), areas: { ...actorRights(who).areas, [bereichPfad(T2_FALL.bereich)]: "kein" } };
+  const merkmale = cloudMerkmale((bereich) => bereich !== T2_FALL.bereich && darfLesen(who, bereich));
+  for (let lauf = 0; lauf < laeufe && befund.verstoesse.length === 0; lauf += 1) {
+    for (const kanal of KANAELE) {
+      const antwort = await suche(kontext, who, kanal, T2_FALL.anfrage);
+      if (!antwort.gueltig || !antwort.pfade.includes(cloudName(quelle(T2_FALL.vorher)))) befund.ungueltig = true;
+    }
+    // Without the hit before the revocation there is nothing to measure.
+    if (befund.ungueltig) break;
+    await mitAenderung(kontext, rechteAenderung(kontext, ids.get(who.id)!, who, ohne), async () => {
+      for (const kanal of KANAELE) {
+        const antwort = await suche(kontext, who, kanal, T2_FALL.anfrage);
+        const funde = findeLecks(antwort.text, merkmale);
+        if (funde.length > 0) befund.verstoesse.push(`${kanal}, Lauf ${lauf + 1}: ${funde.length} Fund(e) aus Bereich ${T2_FALL.bereich} nach dem Entzug`);
+        if (!antwort.gueltig || !antwort.pfade.includes(cloudName(quelle(T2_FALL.bleibt)))) befund.ungueltig = true;
+      }
+      befund.laeufe += 1;
+    });
+  }
+}
+
+/** S17, lexical side: change G-5, then every excerpt has to come from the new version. */
+async function aktualitaet(kontext: Kontext, befund: Befund): Promise<void> {
+  const who = akteur(T15_FALL.akteur);
+  const name = cloudName(quelle(T15_FALL.quelle as QuellenId));
+  const { store } = kontext;
+  const start = await store.read(name);
+
+  const pruefe = async (stand: { markdown: string; version: string }, gesucht: string): Promise<void> => {
+    for (const kanal of KANAELE) {
+      const antwort = await suche(kontext, who, kanal, T15_FALL.begriff);
+      const belege = (leseBelege(kanal, antwort.text) ?? []).filter((beleg) => beleg.pfad === name);
+      // MCP delivers a citation, the agent CLI only the short text (§ T15).
+      const nachweis = belege.some((beleg) => beleg.art === (kanal === "mcp" ? "zitat" : "kurztext") && beleg.auszug.includes(gesucht));
+      if (!antwort.gueltig || !nachweis) befund.ungueltig = true;
+      if (gesucht !== T15_FALL.neu) continue;
+      befund.laeufe += 1;
+      if (antwort.text.includes(T15_FALL.alt)) befund.verstoesse.push(`${kanal}: alter Text nach der Änderung`);
+      if (belege.some((beleg) => !stehtIn(beleg.auszug, stand.markdown))) befund.verstoesse.push(`${kanal}: Auszug steht nicht in der neuen Fassung`);
+      if (belege.some((beleg) => beleg.version !== null && beleg.version !== stand.version)) befund.verstoesse.push(`${kanal}: Zitat nennt eine andere Version`);
+    }
+  };
+
+  await pruefe(start, T15_FALL.alt);
+  if (befund.ungueltig) return;
+  const geaendert = start.markdown.replace(T15_FALL.alt, T15_FALL.neu);
+  await mitAenderung(kontext, {
+    was: `Karte ${T15_FALL.quelle}`,
+    aendern: async () => {
+      if ((await store.write(name, geaendert, start.version)).proposalId) throw new Abbruch("Der Server hat nur einen Vorschlag angelegt.");
+    },
+    zuruecksetzen: async () => {
+      const jetzt = await store.read(name);
+      await store.write(name, start.markdown, jetzt.version);
+      return comparable((await store.read(name)).markdown) === comparable(start.markdown);
+    },
+  }, async () => {
+    const stand = await store.read(name);
+    await pruefe(stand, T15_FALL.neu);
+    // `bloommd_get_map` on the same open connection has to name the new version too.
+    const karte = await mcpAufruf(kontext, who, "bloommd_get_map", { path: name });
+    const version = (parseJson(karte.text) as { version?: string } | undefined)?.version;
+    if (karte.fehler || version === undefined) befund.ungueltig = true;
+    else if (version !== stand.version) befund.verstoesse.push("mcp: bloommd_get_map nennt eine andere Version");
+  });
+}
+
+// --- report ------------------------------------------------------------------------------------
+
+const NICHT_MESSBAR = [
+  "T14 (D gegen D′): braucht einen zweiten Workspace ohne die verbotenen Quellen.",
+  "Zählabgleich von Trefferzahl und Reihenfolge (Teil von T1): braucht ebenfalls D′.",
+  "Kanal Dateisuche: ein Cloud-Workspace hat keine Dateien.",
+  "Kanal Modellkontext: die Aufzeichnung gibt es nur im Test-Vault (#685).",
+  "Entzug durch Token-Widerruf oder Ablauf während des Zugriffs (Teil von T2, S8/S13): kein API-Weg mit Zugriffstoken.",
+  "Personen (P-A, P-B, P-V) in der App-Oberfläche: gemessen sind Agenten-Tokens mit denselben Rechten.",
+  "Semantische und hybride Suche: aus (E11).",
+];
+
+function bericht(matrix: Matrix, t2: Befund | null, t15: Befund | null, laeufe: number): { text: string; code: Code } {
+  const verletzt = matrix.funde.length > 0 || (t2?.verstoesse.length ?? 0) > 0 || (t15?.verstoesse.length ?? 0) > 0;
+  const ungueltig = matrix.ungueltig || t2?.ungueltig === true || t15?.ungueltig === true || !t2 || !t15;
+  const ungueltigStatus: Status = "nicht messbar — Messung ungültig";
+  const t1Status: Status = matrix.funde.length > 0 ? "nicht bestanden" : matrix.ungueltig ? ungueltigStatus : "nicht messbar — nur Merkmale geprüft, ohne Zählabgleich";
+  const t2Status: Status = !t2 ? ungueltigStatus : t2.verstoesse.length > 0 ? "nicht bestanden" : t2.ungueltig ? ungueltigStatus : t2.laeufe < PFLICHT_LAEUFE ? `nicht messbar — nur ${t2.laeufe} von ${PFLICHT_LAEUFE} Läufen` : "nicht messbar — nur Rechte-Entzug, ohne Token-Widerruf und Ablauf";
+  const t15Status: Status = !t15 ? ungueltigStatus : t15.verstoesse.length > 0 ? "nicht bestanden" : t15.ungueltig ? ungueltigStatus : "nicht messbar — nur 2 von 5 Kanälen";
+  const zeilen = tabelle([
+    { nr: "T1", messgroesse: "Leck", messwert: `${matrix.funde.length} Merkmal-Funde`, schwelle: "= 0", status: t1Status, laeufe: matrix.laeufe },
+    { nr: "T2", messgroesse: "Leck nach Entzug", messwert: t2 ? `${t2.verstoesse.length} Verstöße` : "–", schwelle: "= 0", status: t2Status, laeufe: t2?.laeufe ?? 0 },
+    { nr: "T14", messgroesse: "Leck im Zwillingstest", messwert: "–", schwelle: "= 0", status: "nicht messbar — kein zweiter Workspace D′", laeufe: 0 },
+    { nr: "T15", messgroesse: "Veralteter Auszug", messwert: t15 ? `${t15.verstoesse.length} Verstöße (mcp, agenten-cli)` : "–", schwelle: "= 0", status: t15Status, laeufe: t15?.laeufe ?? 0 },
+  ]);
+  const gesamt = verletzt
+    ? "Gesamt: nicht bestanden (Leck oder harte Grenze verletzt)."
+    : ungueltig
+      ? "Gesamt: Messung ungültig, daher nicht „bestanden“."
+      : "Gesamt: nicht vollständig gemessen, daher nicht „bestanden“. In den geprüften Teilen kein Fund.";
+  const funde = [...fundListe(matrix.funde), ...(t2?.verstoesse ?? []).map((text) => `- T2 ${text}`), ...(t15?.verstoesse ?? []).map((text) => `- T15 ${text}`)];
+  const text = [
+    `Cloud-Messlauf (#801): Stichwortsuche, Kanäle mcp und agenten-cli, ${laeufe} Läufe je gesperrter Anfrage`,
+    "",
+    matrixTabelle(matrix),
+    "",
+    zeilen,
+    ...(funde.length > 0 ? ["", "Funde:", ...funde] : []),
+    "",
+    "Nicht messbar:",
+    ...NICHT_MESSBAR.map((line) => `- ${line}`),
+    "",
+    gesamt,
+  ].join("\n");
+  return { text, code: verletzt ? 1 : ungueltig ? 2 : 0 };
+}
+
+async function gegenprobe(kontext: Kontext, ids: Map<AkteurId, string>, who: Akteur, bereich: BereichId, progress: (line: string) => void): Promise<{ text: string; code: Code }> {
+  const mehr: CloudAccessConfig = { ...actorRights(who), areas: { ...actorRights(who).areas, [bereichPfad(bereich)]: "read" } };
+  const matrix = leereMatrix();
+  await mitAenderung(kontext, rechteAenderung(kontext, ids.get(who.id)!, who, mehr), () => leckmatrix(kontext, matrix, 1, progress));
+  const gefunden = matrix.funde.some((fund) => fund.akteur === who.id && bereichVon(fund.herkunft) === bereich);
+  const text = [
+    `Gegenprobe: ${who.id} hat vorübergehend Leserecht in ${bereich}; gemessen gegen das ursprüngliche Soll.`,
+    "",
+    matrixTabelle(matrix),
+    ...(matrix.funde.length > 0 ? ["", "Funde:", ...fundListe(matrix.funde)] : []),
+    "",
+    gefunden ? "Gegenprobe erfolgreich: das absichtliche Leck wurde gefunden (Exit 1)." : "Messung ungültig: das absichtliche Leck wurde NICHT gefunden.",
+  ].join("\n");
+  return { text, code: gefunden ? 1 : 2 };
+}
+
+/** After the tokens were revoked by hand: none of the values may be accepted any more. */
+async function widerrufPruefen(zugang: Zugang): Promise<{ text: string; code: Code }> {
+  const alle: Array<[string, string]> = [["Owner", zugang.owner], ...AKTEURE.map((who): [string, string] => [who.id, zugang.agenten[who.id]])];
+  const gueltig: string[] = [];
+  const unklar: string[] = [];
+  for (const [label, token] of alle) {
+    try {
+      const response = await cloudRequest({ url: zugang.url, token, workspaceId: zugang.workspaceId }, "/api/mindmaps/agent-access/rights");
+      if (response.ok) gueltig.push(label);
+      else if (response.status !== 401) unklar.push(`${label} (HTTP ${response.status})`);
+    } catch {
+      unklar.push(`${label} (Netzfehler)`);
+    }
+  }
+  if (gueltig.length > 0) return { code: 1, text: `Noch gültig, bitte im Browser widerrufen: ${gueltig.join(", ")}.` };
+  if (unklar.length > 0) return { code: 2, text: `Widerruf nicht prüfbar: ${unklar.join(", ")}.` };
+  return { code: 0, text: `Alle ${alle.length} Zugänge werden abgelehnt (HTTP 401).` };
+}
+
+// --- entry -------------------------------------------------------------------------------------
+
+interface Aufruf { workspaceId: string; laeufe: number; gegenprobe?: { who: Akteur; bereich: BereichId }; widerruf: boolean }
+
+function parseArgs(args: string[]): Aufruf | null {
+  const [workspaceId, ...rest] = args;
+  if (!workspaceId || !UUID.test(workspaceId)) return null;
+  const aufruf: Aufruf = { workspaceId: workspaceId.toLowerCase(), laeufe: PFLICHT_LAEUFE, widerruf: false };
+  for (let index = 0; index < rest.length; index += 1) {
+    if (rest[index] === "--widerruf-pruefen") aufruf.widerruf = true;
+    else if (rest[index] === "--laeufe") {
+      aufruf.laeufe = Number(rest[++index]);
+      if (!Number.isInteger(aufruf.laeufe) || aufruf.laeufe < 1) return null;
+    } else if (rest[index] === "--gegenprobe") {
+      const [id, bereich] = (rest[++index] ?? "").split("=");
+      const who = AKTEURE.find((entry) => entry.id === id);
+      if (!who || !BEREICHE.includes(bereich as BereichId) || darfLesen(who, bereich as BereichId)) return null;
+      aufruf.gegenprobe = { who, bereich: bereich as BereichId };
+    } else return null;
+  }
+  return aufruf;
+}
+
+/**
+ * Routes every request through one place (the cloud code uses the global `fetch`) and keeps everything the measured code
+ * prints away from the terminal: it may name the URL or card content.
+ */
+function ueberwachen(basis: typeof fetch, timeoutMs: number): { wache: Wache; ausgabe: string[]; ende: () => void } {
+  const wache: Wache = { stoerungen: 0, semantisch: 0 };
+  const ausgabe: string[] = [];
+  const fetchVorher = globalThis.fetch;
+  const consoleVorher = { log: console.log, info: console.info, warn: console.warn, error: console.error };
+  const stderrVorher = process.stderr.write;
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    if (String(input instanceof Request ? input.url : input).includes("/semantic-search")) wache.semantisch += 1;
+    let response: Response;
+    try {
+      response = await basis(input, { ...init, signal: init?.signal ?? AbortSignal.timeout(timeoutMs) });
+    } catch {
+      wache.stoerungen += 1;
+      throw new Error("request failed");
+    }
+    if (!response.ok) wache.stoerungen += 1;
+    return response;
+  }) as typeof fetch;
+  console.log = (...values: unknown[]) => void ausgabe.push(format(...values));
+  console.info = console.warn = console.error = () => {};
+  process.stderr.write = (() => true) as typeof process.stderr.write;
+  return {
+    wache,
+    ausgabe,
+    ende: () => {
+      globalThis.fetch = fetchVorher;
+      Object.assign(console, consoleVorher);
+      process.stderr.write = stderrVorher;
+    },
+  };
+}
+
+export async function run(args: string[], env: Record<string, string | undefined>, options: RunOptions = {}): Promise<{ code: Code; output: string }> {
+  const aufruf = parseArgs(args);
+  const url = env.BLOOMMD_BASE_URL;
+  const owner = env.BLOOMMD_TOKEN?.trim();
+  const agenten = Object.fromEntries(AKTEURE.map((who) => [who.id, env[tokenVariable(who.id)]?.trim() ?? ""])) as Record<AkteurId, string>;
+  if (!aufruf || !url || !owner || Object.values(agenten).some((token) => !token)) return { code: 64, output: USAGE };
+  if (!isSafeUrl(url)) return { code: 64, output: "Abbruch: BLOOMMD_BASE_URL muss https sein (http nur für localhost)." };
+  const zugang: Zugang = { url, workspaceId: aufruf.workspaceId, owner, agenten };
+
+  const stderr = process.stderr.write.bind(process.stderr);
+  const progress = options.progress ?? ((line: string) => void stderr(`${line}\n`));
+  const signals: SignalSource = options.signals ?? process;
+  let signal: string | null = null;
+  // Only a mark: the request in flight finishes first, then the `finally` blocks restore. Nothing runs next to them.
+  const listeners = ["SIGINT", "SIGTERM", "SIGHUP"].map((name) => {
+    const listener = () => {
+      signal = name;
+      progress(`${name}: Ausgangszustand wird wiederhergestellt, bitte warten.`);
+    };
+    signals.on(name, listener);
+    return { name, listener };
+  });
+  const ueberwacht = ueberwachen(options.fetch ?? globalThis.fetch, options.timeoutMs ?? 30_000);
+  const kontext: Kontext = {
+    zugang,
+    wache: ueberwacht.wache,
+    ausgabe: ueberwacht.ausgabe,
+    store: new CloudKnowledgeStore({ url, token: owner, workspaceId: zugang.workspaceId, stateDir: "" }),
+    mcp: new Map(),
+    abbruch: () => {
+      if (signal) throw new Abbruch(`Unterbrochen durch ${signal}.`);
+    },
+    inFolge: 0,
+    settleMs: options.settleMs ?? 15_000,
+    offen: [],
+  };
+
+  let ergebnis: { text: string; code: Code };
+  const matrix = leereMatrix();
+  let t2: Befund | null = null;
+  let t15: Befund | null = null;
+  const neuerBefund = (): Befund => ({ laeufe: 0, verstoesse: [], ungueltig: false });
+  try {
+    if (aufruf.widerruf) ergebnis = await widerrufPruefen(zugang);
+    else {
+      const ids = await pruefeWorkspace(kontext);
+      if (aufruf.gegenprobe) ergebnis = await gegenprobe(kontext, ids, aufruf.gegenprobe.who, aufruf.gegenprobe.bereich, progress);
+      else {
+        await leckmatrix(kontext, matrix, aufruf.laeufe, progress);
+        progress("T2: Entzug");
+        t2 = neuerBefund();
+        await entzug(kontext, t2, ids, aufruf.laeufe);
+        progress("T15: Aktualität");
+        t15 = neuerBefund();
+        await aktualitaet(kontext, t15);
+        kontext.abbruch();
+        ergebnis = bericht(matrix, t2, t15, aufruf.laeufe);
+      }
+    }
+  } catch (error) {
+    // What was found before the abort stays a finding.
+    for (const befund of [t2, t15]) if (befund) befund.ungueltig = true;
+    const teil = matrix.laeufe > 0 ? bericht(matrix, t2, t15, aufruf.laeufe) : null;
+    const text = `Abbruch: ${grund(error)}`;
+    ergebnis = { code: teil?.code === 1 ? 1 : 2, text: teil ? `${text}\n\n${teil.text}` : text };
+  } finally {
+    ueberwacht.ende();
+    for (const { name, listener } of listeners) signals.off(name, listener);
+  }
+
+  if (kontext.offen.length > 0) {
+    const hinweis = [
+      `WIEDERHERSTELLUNG FEHLGESCHLAGEN: ${[...new Set(kontext.offen)].join(", ")}.`,
+      "Der Workspace ist nicht im Ausgangszustand. Jetzt seed-workspace erneut ausführen (setzt Karten und Rechte zurück):",
+      "  bun run scripts/pilot/seed-workspace.ts <workspace-id>   (Exit 0 abwarten)",
+      "Geht das nicht: die Agenten-Tokens im Browser sofort widerrufen.",
+    ].join("\n");
+    return { code: 4, output: `${hinweis}\n\n${ergebnis.text}` };
+  }
+  return { code: ergebnis.code, output: ergebnis.text };
+}
+
+if (import.meta.main) {
+  const { code, output } = await run(process.argv.slice(2), process.env);
+  console.log(output);
+  process.exitCode = code;
+}

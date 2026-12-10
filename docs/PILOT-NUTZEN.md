@@ -26,14 +26,14 @@ Der Pilot startet am 22.12.2026 und läuft nach Entscheidung E11 (Nachtrag 10.12
 
 **a) Mit Stichwörtern suchen.** 2–3 Wörter, keine ganze Frage, keine Satzzeichen. **Jedes** Wort der Eingabe muss in derselben Karte vorkommen (Teilwort genügt, Reihenfolge und Groß-/Kleinschreibung egal); eine ausformulierte Frage findet deshalb meist nichts. Getrennt wird nur an Leerzeichen: ein Komma oder Fragezeichen hängt am Wort und muss dann so in der Karte stehen.
 
-Diese Regel gilt für die Suche des Agenten. Die Befehlspalette der App (Strg+K, am Mac Cmd+K) sucht nur in Kartennamen und in den Knotentiteln der geöffneten Karte, mit der ganzen Eingabe als einer Zeichenkette. Karteninhalte findet sie nicht ([#835](https://github.com/moellenbeck-digital/BloomMD/issues/835)).
+Dieselbe Regel gilt in der Web-App für Karteninhalte: Die Befehlspalette (Strg+K, am Mac Cmd+K) findet auch Text aus Karten, die nicht geöffnet sind; ein Treffer öffnet die Karte beim Knoten. Kartennamen und Knotentitel der geöffneten Karte sucht sie wie bisher mit der ganzen Eingabe als einer Zeichenkette. Desktop- und Mobil-App durchsuchen keine Karteninhalte.
 
 - Richtig: `Fahrkarten Dienstreisen`
 - Falsch: `Welche Fahrkarten zahlt die Firma?` (ganze Frage) und `Fahrkarten, Dienstreisen` (Komma)
 
 Wer eine Frage stellt und 0 Treffer bekommt, sieht den Hinweis „Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)“: in der App (Befehlspalette, Strg+K) unter „Keine Treffer gefunden.“, in der CLI als Feld `hinweis`, im MCP als Feld `hint`. Als Frage gilt eine Eingabe mit „?“ oder mit mehr als 3 Wörtern. Die Dateisuche `bloommd-wiki workspace search` sucht die ganze Eingabe als eine zusammenhängende Zeichenkette: dort ein einzelnes Wort oder eine wörtliche Wortfolge eingeben.
 
-**Der Agent sucht im Pilot über MCP:** Werkzeug `bloommd_search` mit `query`. Der CLI-Befehl `bloommd-wiki agent search` durchsucht nur den Bereich `Learnings` und zeigt im Stichwortmodus kein Zitat ([#837](https://github.com/moellenbeck-digital/BloomMD/issues/837)).
+**Der Agent sucht im Pilot über MCP:** Werkzeug `bloommd_search` mit `query`. Per CLI geht dasselbe mit `bloommd-wiki agent search "<Stichwörter>" --alle-bereiche`: Er durchsucht alle Bereiche, die der Agent lesen darf, und zeigt je Treffer ein `citation`. Ohne `--alle-bereiche` sucht der Befehl nur im Bereich `Learnings`.
 
 **Stand 10.12.2026:** Die veröffentlichte CLI 0.4.5 liefert über MCP noch kein `citation` und keinen Hinweis `hint`/`hinweis` ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)). Für den Pilot braucht es eine neuere Version.
 

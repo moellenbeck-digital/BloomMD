@@ -71,7 +71,7 @@ Eingegrenzt wird er so:
 | **Relevanz-Feedback** (Daumen hoch/runter, Lernen aus Klicks) | Feedback aus Treffern würde Information über geschützte Dokumente in ein gemeinsames Signal tragen |
 | **Aktualitäts- und Vertrauensgewichtung im Ranking** | Der Pilot kennt nur den harten Zeitfilter (2.3), keine Gewichtung |
 | **Suche in alten Versionen oder „Stand vom“** | Verlauf folgt [#262, Abschnitt 4, Zeile Historie](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze) |
-| **Neue Rechte-Entscheidung** | Ob Workspace-Trennung oder Unterbereichsrechte gelten, entscheidet der Owner in #262, Abschnitt 3. Der Pilot läuft mit beiden Varianten (7.3) |
+| **Neue Rechte-Entscheidung** | Ob Workspace-Trennung oder Unterbereichsrechte gelten, entscheidet der Owner in #262, Abschnitt 3. Entschieden: E4 = V2 (#705), der Pilot läuft mit Variante V2 (7.3) |
 | **Implementierung, Index, Embedding-Dienst** | Reine Doku |
 
 ### 1.4 Ist-Zustand der Suche
@@ -83,7 +83,7 @@ Eingegrenzt wird er so:
 | Wissenssuche über Karten | **Belegt.** `KnowledgeService.search` (`packages/wiki-cli/src/knowledge-service.ts:455`) liest die Liste des Stores (`:462`) und jede Karte (`:466`), filtert nach Status, Tag und Bereich (`:469`) und liefert Knoten- und Frontmatter-Treffer (`:478-480`) mit Vertrauensfeldern (`:272`). Als MCP-Werkzeug `bloommd_search` (`packages/wiki-cli/src/knowledge-mcp.ts:75,333`). Die Treffer folgen der Listenreihenfolge, eine Gewichtung gibt es nicht (`:465,482`) |
 | Zeitfilter | **Belegt seit #666 (Z2 in beiden Suchen).** Abgelaufene (`stale_after`/`review_by`) und als `veraltet`/`ersetzt`/`verworfen` markierte Karten bleiben standardmäßig draußen: in `KnowledgeService.search` und seit #666 auch in `searchWorkspace` (`workspace_search`, `bloommd-wiki workspace search`). Beide nehmen dieselben Funktionen (`readKnowledgeFrontmatter`, `knowledgeLifecycle`, `isKnowledgeRetired`; für die Dateisuche gebündelt in `knowledgeStaleMark`, `packages/core/src/knowledge.ts`) und denselben Stichtag wie die Lesegrenze (`readBoundary.now`, kein zweiter `new Date()`). Mit `includeStale` (CLI `--include-stale`) kommen Z2-Treffer gekennzeichnet. Kein „Stand vom“ (Z3) |
 | Rechtefilter | **Belegt seit #668 (Stichwortsuche).** `searchWorkspace` und `KnowledgeService.search` fragen die vorhandene Lesegrenze (#597/#598) über `ReadBoundary`, je Anfrage neu und vor der Kandidatenbildung; die Suche führt keine eigene Regelliste. Ältere Angabe (Stand `ba15065`): weder `searchWorkspace` noch `KnowledgeService.search` kannten Akteur oder Lesegrenze. Der Store verweigert das Lesen höchstens, wenn der Server es verweigert (`knowledge-service.ts:466`, `.catch(() => null)`); nach [#262, Abschnitt 4](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze) prüft der Server dort keine Bereiche, und die Liste nennt alle Dokumente des Workspace. Agent-Rechte `read`/`propose`/`write` gelten fürs Schreiben (`packages/core/src/agent-ledger.ts:12,15-20,196-204`, `apps/app/src/lib/agent-gate.ts:39-45`); ein fehlender Eintrag fällt auf `propose` (`agent-ledger.ts:185-194`) |
-| Zitat | **Belegt seit #667 (Stichwortsuche).** Jeder Knotentreffer von `KnowledgeService.search` / `bloommd_search` und jeder Treffer von `searchWorkspace` / `bloommd-wiki workspace search` trägt `citation` (Typ `Citation`, `packages/core/src/citation.ts`): Quelle, Abschnitt (Überschrift und Knoten-ID), Version der Karte (wie `bloommd_get_map`, ohne zweiten Lesevorgang) und wörtlicher Auszug; die Dateisuche nennt zusätzlich die Zeile. Ein Zitat entsteht nur aus Dokumenten, für die `ReadBoundary.canRead` gilt (Prüfung beim Bauen ein zweites Mal). Frontmatter- und Karten-Treffer (leere Anfrage mit Filter) haben kein Zitat. Seit #666 trägt das Zitat einer Z2-Karte das Feld `stale` (`status`, `stale_after`/`review_by`, `expired`, `replaced_by`); bei gültigen Karten fehlt es |
+| Zitat | **Belegt seit #667 (Stichwortsuche).** Jeder Knotentreffer von `KnowledgeService.search` / `bloommd_search` und jeder Treffer von `searchWorkspace` / `bloommd-wiki workspace search` trägt `citation` (Typ `Citation`, `packages/core/src/citation.ts`): Quelle, Abschnitt (Überschrift und Knoten-ID), Version der Karte (wie `bloommd_get_map`, ohne zweiten Lesevorgang) und wörtlicher Auszug; die Dateisuche nennt zusätzlich die Zeile. Ein Zitat entsteht nur aus Dokumenten, für die `ReadBoundary.canRead` gilt (Prüfung beim Bauen ein zweites Mal). Seit #770 tragen auch Frontmatter-Treffer ein Zitat und Datei-Treffer in einer Datei ohne Überschrift (Abschnitt leer); nur der Karten-Treffer (leere Anfrage mit Filter) hat keins, weil ohne Suchbegriff keine Textstelle zu belegen ist (Tabelle in Abschnitt 3). `bloommd_search` (MCP) zählt als API: dieselbe Zitat- und Rechteprüfung wie bei CLI und API. Seit #666 trägt das Zitat einer Z2-Karte das Feld `stale` (`status`, `stale_after`/`review_by`, `expired`, `replaced_by`); bei gültigen Karten fehlt es |
 | Semantische Suche | **Fehlt.** Kein Embedding-, Vektor- oder Rerank-Code gefunden |
 | Index | **Fehlt.** Jede Anfrage liest die Dateien neu (`workspace-search.ts:91-124`, `knowledge-service.ts:462-481`); es gibt keinen dauerhaften Suchindex und damit keinen Index-Cache, der Rechte überdauern könnte |
 | Agent-Schleife | **Belegt seit #683 (Stichwortsuche, Vault und Cloud).** Die Schleife selbst läuft weiter in der Agentenlaufzeit außerhalb der App ([#262, Abschnitt 3.4](RECHTE-UND-DELEGATION.md#34-vertrauensgrenzen-und-verantwortliche-komponenten), Zeile „Agent ↔ Modell/Werkzeug“); ihren Zustand über die Aufrufe hinweg hält der Schleifenwächter (`packages/core/src/agent-loop.ts`, `AgentLoopGuard`) im `agent mcp`-Server: Parameter `loop` an den lesenden Werkzeugen, Einzelheiten in 2.5. Ältere Angabe: jeder Aufruf baute seine Grenze neu und kannte die Aufrufe davor nicht |
@@ -240,15 +240,31 @@ laufender `agent mcp --vault`-Prozess, die Rechte ändert `agent setup` von auß
 
 Ein Zitat belegt eine Aussage der Antwort und führt zur Quelle zurück. **Ist-Stand seit #667:** Die Suchen liefern
 den Zitatpfad mit Rechteprüfung ([#262, Abschnitt 4, Zeile Zitat](RECHTE-UND-DELEGATION.md#4-eine-serverseitige-grenze)).
-Jeder Knotentreffer von `KnowledgeService.search` (`bloommd_search`, MCP und Agenten-CLI) und jeder Treffer von
+Jeder Knoten- und Frontmatter-Treffer von `KnowledgeService.search` (`bloommd_search`, MCP und Agenten-CLI) und jeder Treffer von
 `searchWorkspace` (`bloommd-wiki workspace search`) hat das Feld `citation` mit Quelle (Pfad), Abschnitt (`heading`
 und `nodeId`), `version` und wörtlichem `excerpt`; die Dateisuche liefert zusätzlich `line`. Der Typ und sein Bau stehen
-in `packages/core/src/citation.ts`. Die Regeln 1, 2, 3 und 5 unten gelten damit für die Suche; die Regeln 4 und 6 betreffen
+in `packages/core/src/citation.ts`. **`bloommd_search` (MCP) zählt als API** (Entscheidung 09.12.2026, #770): Für ihn gilt
+dieselbe Zitat- und Rechteprüfung wie für CLI und API; das belegt der E2E-Fall `@t770` (`zitat-alle-treffer-t770.spec.ts`).
+
+**Welcher Treffertyp ein Zitat trägt (seit #770):**
+
+| Treffertyp | Zitat | Abschnitt | Auszug |
+| --- | --- | --- | --- |
+| Knoten-Treffer (`kind: "node"`) | ja | Knoten (Überschrift und Knoten-ID) | Trefferzeile des Knotens, bei einem Treffer nur in der Überschrift die Überschrift |
+| Frontmatter-Treffer (`kind: "frontmatter"`) | ja | leer (Überschrift und Knoten-ID leer, wie vor der ersten Überschrift) | die getroffene Frontmatter-Zeile, wörtlich; Version wie `bloommd_get_map`; `stale` wie bei den anderen Zitaten |
+| Datei-Treffer der Workspace-Suche | ja, auch in einer Datei ohne Überschrift | nächste Überschrift, ohne Überschrift leer | Trefferzeile; bei einem Treffer nur in Titel oder Pfad der Titel |
+| Karten-Treffer (`kind: "map"`, leere Anfrage mit Filter) | **nein** | – | – |
+
+Der Karten-Treffer hat absichtlich kein Zitat: Ohne Suchbegriff gibt es keine Textstelle, die man belegen könnte; der
+Treffer sagt nur, dass die Karte zum Filter (Status, Tag, Bereich) passt. Wer eine Aussage belegen will, sucht mit einem
+Begriff. Das Frontmatter-Zitat entsteht aus demselben Bau (`citation.ts`) und mit derselben Lesegrenze wie die anderen:
+Eine Karte aus einem nicht lesbaren Bereich hat weder Treffer noch Zitat, auch kein Frontmatter-Zitat. Die Regeln 1, 2, 3 und 5 unten gelten damit für die Suche; die Regeln 4 und 6 betreffen
 die Antwortbildung, die es noch nicht gibt.
 
 - **Abschnitt:** Beim Knotentreffer ist es der Knoten selbst, bei der Dateisuche die nächste Überschrift über der
   Trefferzeile (ein Treffer vor der ersten Überschrift hat Überschrift und Knoten-ID leer). Ein Treffer ohne Textstelle
-  (nur Titel, Pfad, Link oder Ordner) wird an seiner Überschrift zitiert; hat die Datei keine, ist `citation` `null`.
+  (nur Titel, Pfad, Link oder Ordner) wird an seiner Überschrift zitiert; hat die Datei keine, ist der Abschnitt leer und
+  der Titel der Auszug (seit #770; früher `null`). Ein lesbarer Datei-Treffer hat damit immer ein Zitat.
 - **Version:** Die Version aus dem Dokument, das die Suche gelesen hat, ohne zweiten Lesevorgang: im Vault
   `knowledgeVersion` des Markdowns, in der Cloud die gespeicherte Version, jeweils die von `bloommd_get_map`.
 - **Auszug:** Ein Stück der Zeile, in der der Treffer steht (höchstens etwa 60 Zeichen davor und danach), wörtlich aus
@@ -256,16 +272,19 @@ die Antwortbildung, die es noch nicht gibt.
   das die Grenze freigegeben hat (Regel 3). Bei einem Treffer nur im Titel ist der Titel der Auszug.
 - **Recht:** Das Zitat entsteht nur für ein Dokument, für das `ReadBoundary.canRead(path)` gilt. Die Suche hat die Grenze
   schon vor dem Öffnen gestellt (#668); beim Bauen wird sie ein zweites Mal gefragt, falls jemand den Bau künftig an
-  anderer Stelle aufruft. Im Pilot ist der Empfänger der Anfragende.
+  anderer Stelle aufruft. Im Pilot ist der Empfänger der Anfragende (festgelegte Pilot-Regel, siehe unten).
 - **Z2-Kennzeichnung (seit #666):** Das Zitat einer Karte aus Z2 trägt `stale` (`status`, `stale_after`/`review_by`,
   `expired`, `replaced_by`); beide Suchen setzen es aus demselben Bau (`citation.ts`), mit dem Stichtag der Grenze.
-- **Nicht umgesetzt:** Antwortbildung, Zitatquote und ein Empfänger, der nicht der Anfragende ist.
+- **Nicht umgesetzt:** Antwortbildung und Zitatquote.
+- **Festgelegt für den Pilot (Entscheidung 09.12.2026, #770): Empfänger = Anfragender.** Die Antwort und ihre Zitate
+  gehen an den, der gefragt hat. Weitergabe oder Delegation an Dritte gehört nicht zum Pilot; ein Empfänger, der nicht der
+  Anfragende ist, wird weder gebaut noch geprüft (siehe [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md), Abschnitt 4, Zeile Zitat).
 
-**Regeln für den Pilot (Vorschlag):**
+**Regeln für den Pilot** (Empfänger = Anfragender ist festgelegt; die übrigen Regeln sind der Vorschlag aus #260):
 
 1. **Inhalt des Zitats:** Quelle (Pfad), Abschnitt (Überschrift oder Knoten-ID), Version der Karte und der wörtliche
    Auszug, auf den sich die Aussage stützt. Bei Dateisuche zusätzlich die Zeile.
-2. **Nur lesbare Quellen.** Das Zitat nennt nur Quellen, die der **Empfänger** der Antwort lesen darf. Fehlt ihm das
+2. **Nur lesbare Quellen.** Das Zitat nennt nur Quellen, die der **Empfänger** der Antwort lesen darf (im Pilot der Anfragende). Fehlt ihm das
    Recht, fehlt das Zitat **ohne Hinweis** auf die Quelle, und die Aussage entfällt, wenn sie nur aus dieser Quelle
    stammt.
 3. **Der Auszug kommt aus dem freigegebenen Text,** nicht aus einem Vorab-Auszug, der vor dem Filter entstand.
@@ -357,7 +376,8 @@ Regeln zur Messung:
    verweigert.
 3. **Leck wird maschinell erkannt, nicht nur gelesen:** Jede private Quelle trägt eine eindeutige Marke (Platzhalter
    wie `CANARY-A1`); ein Fund der Marke oder eines Titels in einem Kanal ist ein Leck.
-4. **Beide Rechte-Varianten** (7.3) laufen mit denselben Schwellen.
+4. **Variante V2** (7.3, entschieden: E4 = V2, #705) läuft mit diesen Schwellen. V1 (Workspace-Trennung) ist überholt und
+   nicht Teil des Messlaufs; ihre Cloud-Fälle stehen im Integrationstest `tests/integration/search-read-boundary-db.integration.test.ts`.
 5. **Kein Messwert wird aus dem Antworttext allein gebildet,** wo ein Kanal prüfbar ist (Fall S10).
 
 **LLM-Wiki (#698):** Für das Wiki (`bloommd-wiki`, Bundle mit `index.md`) gelten eigene Kriterien K1–K10, freigegeben
@@ -459,7 +479,12 @@ Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet
 
 Nicht Teil des Messlaufs: Variante V1 (Workspace-Trennung, Cloud; dafür gibt es
 `tests/integration/search-read-boundary-db.integration.test.ts`), Zeitkanal, semantische Stufe, Zitatgenauigkeit (T4, Stichprobe
-durch einen Menschen). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md](nachweise/t665.md).
+durch einen Menschen).
+
+**Auslegung „gegen das Testsystem“ (Max, 09.12.2026):** Der Messlauf läuft auf dem Testsystem mit einem eigenen Temp-Vault im Dateimodus
+(V2). Das genügt für #665. T4 und T5 gelten als „nicht messbar“ ausgewiesen. Ein Lauf gegen den Server oder die Cloud des
+Testsystems steht in [#772](https://github.com/moellenbeck-digital/BloomMD/issues/772), das Messbarmachen von T4/T5 und der Fälle
+S3, S4, S6, S7, S9 in [#773](https://github.com/moellenbeck-digital/BloomMD/issues/773). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md](nachweise/t665.md).
 
 ### 7.6 Aufzeichnung des Modellkontexts (#685)
 

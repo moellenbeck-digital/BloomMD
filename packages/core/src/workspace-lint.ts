@@ -172,7 +172,8 @@ export function teamTemplateFindings(files: WorkspaceFileInput[]): LintFinding[]
     const folder = folders.find((candidate) => inTeamBereich(path, [candidate]));
     if (folder === undefined) continue;
     const relative = path.slice(normalizeFolder(folder).length + 1);
-    if (relative.normalize("NFC") === overview || relative.startsWith(`${TEAM_VORLAGEN_FOLDER}/`)) continue;
+    // The `index.md` at the top of the area holds the reviewer list (`reviewers`, #636): a setting, not a map from a template.
+    if (relative.normalize("NFC") === overview || relative.toLowerCase() === "index.md" || relative.startsWith(`${TEAM_VORLAGEN_FOLDER}/`)) continue;
     let template: unknown;
     try {
       template = parseFrontmatter(file.markdown).data.template;

@@ -296,3 +296,34 @@ describe("account quota switch in the production config (#380)", () => {
     expect(productionConfigWarnings(on).some((warning) => warning.includes("BLOOMMD_ACCOUNT_QUOTA is 1"))).toBe(true);
   });
 });
+
+describe("embedding operations switches in the production config (#800, @t800)", () => {
+  test("BLOOMMD_EMBEDDING_QUOTA_CHUNKS is optional: unset, empty and a non-negative integer pass", () => {
+    for (const value of [undefined, "", "0", "1", "5000"]) {
+      const env = appEnv();
+      if (value !== undefined) env.BLOOMMD_EMBEDDING_QUOTA_CHUNKS = value;
+      expect(productionConfigErrors(env)).toEqual([]);
+    }
+  });
+
+  test("BLOOMMD_EMBEDDING_QUOTA_CHUNKS refuses values that are not a number", () => {
+    for (const invalid of ["abc", "-1", "1.5", "1e3", "10 000", "unlimited"]) {
+      const env = appEnv();
+      env.BLOOMMD_EMBEDDING_QUOTA_CHUNKS = invalid;
+      expect(productionConfigErrors(env)).toContain("BLOOMMD_EMBEDDING_QUOTA_CHUNKS must be a non-negative integer when set (0 = no limit).");
+    }
+  });
+
+  test("BLOOMMD_EMBEDDING_LAG_WARN_S must be a positive integer when set", () => {
+    for (const value of [undefined, "", "900", "60"]) {
+      const env = appEnv();
+      if (value !== undefined) env.BLOOMMD_EMBEDDING_LAG_WARN_S = value;
+      expect(productionConfigErrors(env)).toEqual([]);
+    }
+    for (const invalid of ["0", "soon", "-5", "1.5"]) {
+      const env = appEnv();
+      env.BLOOMMD_EMBEDDING_LAG_WARN_S = invalid;
+      expect(productionConfigErrors(env)).toContain("BLOOMMD_EMBEDDING_LAG_WARN_S must be a positive integer when set.");
+    }
+  });
+});

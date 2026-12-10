@@ -12,19 +12,19 @@ function setup(save: () => Promise<void>) {
 }
 
 describe("handleCloseRequest", () => {
-  test("saves first and only then lets the window close", async () => {
+  test("@t552 saves first and only then lets the window close", async () => {
     const { calls, run } = setup(async () => {});
     await run("close");
     expect(calls).toEqual(["save", "answer:close:true"]);
   });
 
-  test("lets the app quit after a successful save", async () => {
+  test("@t552 lets the app quit after a successful save", async () => {
     const { calls, run } = setup(async () => {});
     await run("quit");
     expect(calls).toEqual(["save", "answer:quit:true"]);
   });
 
-  test("a failed save shows the failure and does not answer", async () => {
+  test("@t552 a failed save shows the failure and does not answer", async () => {
     const { calls, run } = setup(async () => { throw new Error("Datei konnte nicht gespeichert werden"); });
     await run("quit");
     expect(calls).toEqual(["save", "failure:Datei konnte nicht gespeichert werden"]);

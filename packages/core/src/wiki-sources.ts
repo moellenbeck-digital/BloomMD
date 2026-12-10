@@ -84,9 +84,9 @@ export function isWikiSourceUnmonitored(resource: string): boolean {
   return HTTP.test(resource.trim());
 }
 
-/** Unique, sorted resources of every source the given pages cite. */
+/** Unique, sorted file resources of every source the given pages cite. Text descriptions (`source:`) are no files and left out. */
 export function collectWikiSourceResources(pages: ReadonlyArray<Pick<WikiPage, "sources">>): string[] {
-  return [...new Set(pages.flatMap((page) => page.sources.map((source) => source.resource)))].sort(byCodeUnit);
+  return [...new Set(pages.flatMap((page) => page.sources.filter((source) => !source.text).map((source) => source.resource)))].sort(byCodeUnit);
 }
 
 /** Source resource → pages citing it. Both lists are sorted. */
@@ -94,6 +94,7 @@ export function buildWikiSourcePageIndex(pages: ReadonlyArray<Pick<WikiPage, "pa
   const index = new Map<string, Set<string>>();
   for (const page of pages) {
     for (const source of page.sources) {
+      if (source.text) continue;
       const cited = index.get(source.resource) ?? new Set<string>();
       cited.add(page.path);
       index.set(source.resource, cited);
@@ -259,7 +260,8 @@ export async function readLiveWikiSources(
 /** How a single citation stands against the live check; what the UI shows as "Quelle geändert" / "Quelle fehlt". */
 export type WikiCitationSourceState = "ok" | "changed" | "missing" | "unmonitored" | "unverified" | "no-hash";
 
-export function citationSourceState(source: Pick<WikiSourceProvenance, "resource" | "id" | "contentHash">, live: WikiLiveSources): WikiCitationSourceState {
+export function citationSourceState(source: Pick<WikiSourceProvenance, "resource" | "id" | "contentHash" | "text">, live: WikiLiveSources): WikiCitationSourceState {
+  if (source.text) return "unmonitored";
   if (live.missing.includes(source.resource)) return "missing";
   if (live.unmonitored.includes(source.resource)) return "unmonitored";
   const current = live.sourceHashes[source.resource];

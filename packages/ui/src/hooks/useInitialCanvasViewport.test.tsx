@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { act } from "react";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import type { Node, Viewport } from "@xyflow/react";
@@ -36,11 +37,14 @@ function measured(nodes: Node[]) {
 function show(name: string, nodes: Node[], overview = false, pending = false, virtualized = false) {
   flushSync(() => root.render(<Harness name={name} nodes={nodes} overview={overview} pending={pending} virtualized={virtualized} />));
 }
+// Runs the queued timer callbacks inside act(): it drains the microtasks (the fit promise) and
+// applies the state update that follows, instead of racing a macrotask against React's scheduler.
 async function frame() {
   const pending = [...frames.values()]; frames.clear();
-  pending.forEach((callback) => callback(0));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  flushSync(() => {});
+  const env = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+  env.IS_REACT_ACT_ENVIRONMENT = true;
+  try { await act(async () => { pending.forEach((callback) => callback(0)); }); }
+  finally { env.IS_REACT_ACT_ENVIRONMENT = false; }
 }
 
 beforeEach(() => {

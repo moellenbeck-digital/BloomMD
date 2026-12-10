@@ -3,7 +3,7 @@
  * citation `bloommd_search` shows. Without the option the search stays in `Learnings` (adapter wissen/bloommd, `agent read`).
  */
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentVaultService, learningDeps } from "./agent-cli";
@@ -16,6 +16,7 @@ const map = (title: string, body: string) => `# ${title} <!-- bloommd:id=root --
 /** `Aaa-Gesperrt` sorts first in the listing: if it took part, it would show up first. */
 async function vault(withLocked: boolean) {
   const root = await mkdtemp(join(tmpdir(), "bloommd-t837-"));
+  vaults.push(root);
   const put = async (area: string, name: string, body: string) => {
     await mkdir(join(root, area), { recursive: true });
     await writeFile(join(root, area, `${name}.md`), map(name, body), "utf8");
@@ -27,8 +28,10 @@ async function vault(withLocked: boolean) {
   return { root, key };
 }
 
+const vaults: string[] = [];
 const savedKey = process.env[AGENT_KEY_ENV];
-afterEach(() => {
+afterEach(async () => {
+  await Promise.all(vaults.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   if (savedKey === undefined) delete process.env[AGENT_KEY_ENV];
   else process.env[AGENT_KEY_ENV] = savedKey;
 });
@@ -83,6 +86,17 @@ describe("agent search --alle-bereiche (#837)", () => {
     expect(out.treffer.map((hit) => hit.pfad)).toEqual(["Learnings/coder/Bahn.md"]);
     expect(out.treffer[0]!.citation.source).toBe("Learnings/coder/Bahn.md");
     expect(out.gesamt).toBe(1);
+  });
+
+  test("hybrid without a semantic side loses no map either", async () => {
+    const { root, key } = await vault(false);
+    const nodes = Array.from({ length: 8 }, (_, index) => `## Sammelwort ${index} <!-- bloommd:id=n${index} -->\n`).join("\n");
+    await writeFile(join(root, "Finanzen/2026/Aaa-Gross.md"), `# Gross <!-- bloommd:id=root -->\n\n${nodes}`, "utf8");
+    await writeFile(join(root, "Learnings/coder/Zuletzt.md"), map("Zuletzt", "Sammelwort am Ende."), "utf8");
+    process.env[AGENT_KEY_ENV] = key;
+    const { out } = await run(["Sammelwort", "--vault", root, "--alle-bereiche", "--mode", "hybrid"]);
+    expect(out.treffer.map((hit) => hit.pfad).sort()).toEqual(["Finanzen/2026/Aaa-Gross.md", "Learnings/coder/Zuletzt.md"]);
+    expect(out.gesamt).toBe(2);
   });
 
   test("maps beyond 500 node hits are not lost", async () => {

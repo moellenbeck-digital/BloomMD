@@ -550,7 +550,8 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
   // #837: only on request beyond Learnings — adapter and `agent read` rely on the default. Which maps count is the read boundary's decision.
   const all = parsed.bools.has("--alle-bereiche");
   // The keyword search stops after `limit` node hits, in listing order: across all areas a cap would drop whole maps.
-  const answer = await service.search(text, { area: all ? undefined : LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), limit: mode === "keyword" ? (all ? Number.MAX_SAFE_INTEGER : 500) : limit, now, mode });
+  // `fallbackLimit` is the same for `hybrid` without a semantic side, which answers with the keyword hits.
+  const answer = await service.search(text, { area: all ? undefined : LEARNINGS_AREA, tags, scope: komponente, status, includeStale: parsed.bools.has("--include-stale"), limit: mode === "keyword" ? (all ? Number.MAX_SAFE_INTEGER : 500) : limit, ...(all ? { fallbackLimit: Number.MAX_SAFE_INTEGER } : {}), now, mode });
   const { hits } = answer;
   // One entry per map: maps with a hit in title or frontmatter first, then the ones with more hits.
   const byMap = new Map<string, typeof hits>();
@@ -563,7 +564,7 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
     const frontmatter = readKnowledgeFrontmatter((await service.store.read(path)).markdown);
     const best = mapHits.find((hit) => hit.kind === "node") ?? mapHits[0]!;
     // The quote belongs to the hit `auszug` shows; the service builds it, only for a map the agent may read (#667, #770).
-    const citation = best.citation ?? mapHits.find((hit) => hit.citation)?.citation;
+    const citation = best.citation;
     const view = frontmatterView(path, frontmatter, day);
     treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}), ...(citation ? { citation } : {}), ...(mode !== "keyword" && best.rank !== undefined ? { rang: best.rank, gefunden_durch: best.foundBy } : {}) });
   }

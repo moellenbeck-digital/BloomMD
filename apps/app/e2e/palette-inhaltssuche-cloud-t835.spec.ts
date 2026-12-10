@@ -18,7 +18,7 @@ async function signIn(page: Page, email: string) {
   const signup = await page.request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN }, form: { name: "T835", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
   expect(signup.status()).toBe(303);
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
-  await page.goto(latestLink(email, "/api/auth/verify-email")!);
+  await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
   const loggedIn = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(loggedIn.status()).toBe(303);
   await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));

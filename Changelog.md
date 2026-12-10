@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 - Keine Änderungen für Anwender (Ticket 689: `bun run pilot:messlauf` misst T15 (veralteter Auszug) jetzt für die Stichwortsuche im Vault-Modus, mit Gegenprobe `--veraltet`; Cloud und die semantische Seite (Chunks) bleiben ungemessen; `docs/SEMANTISCHE-SUCHE.md`; Hinweis zur Suche mit Stichwörtern in `docs/PILOT-NUTZEN.md` und `docs/PILOT-USAGE.md`). / No user-facing changes (ticket 689: `bun run pilot:messlauf` now measures T15 (outdated excerpt) for the keyword search in vault mode, with the counter-check `--veraltet`; cloud and the semantic side (chunks) stay unmeasured; `docs/SEMANTISCHE-SUCHE.md`; note on searching with keywords in `docs/PILOT-NUTZEN.md` and `docs/PILOT-USAGE.md`).
+
+## [Web-App 0.8.0-develop.30, Marketing 0.8.0-develop.30, Sync 0.8.0-develop.30] - 2026-12-10
 - Keine Änderungen für Anwender (Ticket 812, Nacharbeit: Neuer Oberflächentest `initial-fit-t812.spec.ts` (`@t812`) belegt, dass beim Öffnen einer Map alle Knoten einmal ins Bild eingepasst werden und dass Hinzufügen oder Umbenennen eines Knotens die Ansicht nicht verschiebt; ein Beobachter am Viewport protokolliert jede Transform-Änderung, ohne feste Wartezeit). / No user-facing changes (ticket 812, follow-up: new UI test `initial-fit-t812.spec.ts` (`@t812`) proves that opening a map fits all nodes into view once and that adding or renaming a node does not move the view; an observer on the viewport records every transform change, with no fixed wait).
 
 ## [Web-App 0.8.0-develop.29, Marketing 0.8.0-develop.29, Sync 0.8.0-develop.29, Wiki-CLI 0.8.0-develop.29] - 2026-12-10

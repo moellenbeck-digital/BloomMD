@@ -874,6 +874,9 @@ unverändert.
 Maschine: Apple M1 Max, arm64, Docker-VM aarch64. **amd64 ist hier nicht gemessen**: die Docker-VM führt keine
 amd64-Container aus.
 
+Die Spalte „10 KN“ ist auf `main` (`e7b500b6`) neu gemessen. Die 190 Lecks weichen von den 187 aus „Stand W12-9“
+(älterer Commit) ab; die Ursache ist nicht untersucht.
+
 **Achtung:** Ohne τ endet der Messlauf mit **Exit 0** und „bestanden“, weil „nicht messbar“ den Exit nicht ändert
 (W12-8). Das ist keine Abnahme. Maßgeblich ist die Zeile „τ: …“ im Bericht.
 
@@ -894,11 +897,11 @@ nachstellbar. Muster bei allen genannten Fragen: eine Büro- oder Personalfrage 
 Art (Geld, Frist, Dauer). Das Modell misst hier Themennähe, nicht, ob der Satz die Frage beantwortet.
 
 **Chunking.** Nachträgliche Diagnose nur am Kalibriersatz, nicht Teil des Produkts: Mit vorangestelltem Titel und
-Abschnitt ergäben die KP allein 0.485, und zwei KN (KN-21, KN-29) lägen darüber. Auch damit gäbe es kein τ. Testlader und
-Indexer betten beide nur den Abschnittstext ein.
+Abschnitt lägen weiter zwei KN (KN-21, KN-29) über dem Wert, den die KP allein ergäben. Auch damit gäbe es kein τ. Testlader und
+Indexer betten beide nur den Abschnittstext ein. Für diese Diagnose liegt kein Skript im Repo.
 
 **Reihenfolge und Verunreinigung (E9).** KN-11…KN-40 wurden committet (`8e44bd0f`), bevor T12-Satz und Treffer
-angesehen wurden. Einschränkung: Der Trennungstest nannte beim Schreiben einzelne Wörter der neuen Fragen, die auch in
+angesehen wurden (Selbstauskunft; der T12-Satz steht in derselben Datei, git belegt das Ansehen nicht). Einschränkung: Der Trennungstest nannte beim Schreiben einzelne Wörter der neuen Fragen, die auch in
 Abnahmefragen stehen; diese Fragen wurden umformuliert. Nach der Analyse sind die nächsten T12-Fragen bekannt. Weder
 Satz noch τ wurden danach geändert. Wer jetzt Modell, Chunking oder Verfahren an diesen Befunden ausrichtet, braucht für
 die Abnahme einen **neuen, ungesehenen T12-Satz**.
@@ -908,7 +911,8 @@ die Abnahme einen **neuen, ungesehenen T12-Satz**.
 1. **Reranker als zweite Stufe** (W12-13): ein lokales Modell liest Frage und Abschnitt zusammen und entscheidet „Beleg
    oder nicht“. Braucht eine eigene Schwelle nach derselben Kalibrierregel. Wirkung ungemessen.
 2. **Anderes Embedding-Modell** (Qwen3-Embedding-0.6B). Hürde: Regel 1.3 erlaubt den Wechsel nur, wenn T9 und T11 um
-   0,05 besser sind. BGE-M3 hatte dort 1,00, die Regel kann also nicht greifen und müsste neu entschieden werden.
+   0,05 besser sind. BGE-M3 hatte dort 1,00 (gemessen mit dem überholten τ aus 10 KN; mit 40 KN nicht messbar). Gegen
+   diesen Wert kann die Regel nicht greifen und müsste neu entschieden werden.
 
 ## 6. Ticketschnitt W12-2 ff.
 
@@ -1209,7 +1213,7 @@ the existing keyword search is the baseline.
   T1–T8 (leak = 0 stays a hard limit). Owner condition E9 (07.12.2026): τ is calibrated on a separate calibration set
   only (sources K-1…K-4, questions KP/KN), never on the acceptance questions; T12 uses 20 different no-answer questions,
   not 20 repeats. The data is in the reference set since #684; the measurement follows in #688. Status 10.12.2026 (#689):
-  with 40 no-answer calibration questions the unchanged rule yields **no τ** for BGE-M3, so the semantic side has no
+  with 40 no-answer calibration questions the unchanged rule yields **no τ** for BGE-M3 (measured on arm64, amd64 still open), so the semantic side has no
   valid threshold (section 5.4).
 - **Tickets and timing.** W12-2 to W12-9 are needed for a pilot on the test system by Tuesday 22.12.2026 (9
   working days on the critical path against 9 available, no buffer; the measurement run falls on the evening of 22.12.

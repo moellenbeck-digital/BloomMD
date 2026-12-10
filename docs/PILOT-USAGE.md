@@ -50,7 +50,7 @@ If no node is above the minimum similarity τ (`BLOOMMD_SEMANTIC_MIN_SIMILARITY`
 
 The operator sets up the worker, configuration and switch on the test system. All commands run in the repository with `DATABASE_URL`.
 
-1. **Prerequisites:** `BLOOMMD_EMBEDDING_URL` (embedding service) is set, τ is in `BLOOMMD_SEMANTIC_MIN_SIMILARITY`, the worker runs: `bun run --cwd apps/app embedding:worker` (once: `bun run --cwd apps/app embedding:worker --once`).
+1. **Prerequisites:** `BLOOMMD_EMBEDDING_URL` (embedding service) is set, τ is in `BLOOMMD_SEMANTIC_MIN_SIMILARITY`, the worker runs: `bun run --cwd apps/app embedding:worker` (once: `bun run --cwd apps/app embedding:worker --once`). **Status 10.12.2026:** there is currently no τ that satisfies the rule ([SEMANTISCHE-SUCHE.md](SEMANTISCHE-SUCHE.md), „Nachkalibrierung 10.12.2026“, #689). Do not use earlier values.
 2. **Switch on:**
 
    ```bash

@@ -1,7 +1,10 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.29, Marketing 0.8.0-develop.29, Sync 0.8.0-develop.29, Wiki-CLI 0.8.0-develop.29] - 2026-12-10
 - Keine Änderungen für Anwender (Ticket 743: Der neue CI-Job `embedding-probe` baut das Image des lokalen Embedding-Dienstes, startet es mit dem echten Modell und den Grenzen aus der README und prüft es mit `http-probe.py`; er läuft bei Änderungen unter `deploy/local/embedding/` oder an `ci.yml` und bei manuellem Start. Der zeitabhängige Test von `team-lauf` akzeptiert 0 oder 1 s Wartezeit). / No user-facing changes (ticket 743: the new CI job `embedding-probe` builds the image of the local embedding service, starts it with the real model and the limits from the README and checks it with `http-probe.py`; it runs on changes under `deploy/local/embedding/` or to `ci.yml` and on a manual start. The time-dependent `team-lauf` test accepts 0 or 1 s of waiting).
+- Keine Änderungen für Anwender (Ticket 812: Der Unit-Test `useInitialCanvasViewport` wartet auf den Abschluss der Zustandsänderungen statt auf einen Makrotask und ist damit nicht mehr flaky). / No user-facing changes (ticket 812: the unit test `useInitialCanvasViewport` waits for the state changes to finish instead of a macrotask and is no longer flaky).
 
 ## [Web-App 0.8.0-develop.28, Marketing 0.8.0-develop.28, Sync 0.8.0-develop.28, Wiki-CLI 0.8.0-develop.28] - 2026-12-10
 - Keine Änderungen für Anwender (Ticket 799: Die Testsystem-Config `playwright.testsystem.config.ts` nimmt den Cloud-Fall `@t743` (`team-init-cloud-t743.spec.ts`) aus, weil er eine eigene App, Postgres und eine Mail-Outbox braucht; er läuft weiter in der CI im Job `full-e2e`, am Testsystem gibt es keinen `@t743`-Fall mehr). / No user-facing changes (ticket 799: the test system config `playwright.testsystem.config.ts` excludes the cloud case `@t743` (`team-init-cloud-t743.spec.ts`) because it needs its own app, Postgres and a mail outbox; it still runs in CI in the `full-e2e` job, the test system has no `@t743` case any more).

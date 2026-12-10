@@ -75,8 +75,8 @@ Server-Modus verbunden sein.
 
 ## Feedback beim Testen
 
-Nutze für Probleme den Feedback-Button in der App. Ein Screenshot ist Pflicht, weil wir Sync-,
-Ordner- und Panel-Probleme schneller zuordnen können. Wenn die App gar nicht erreichbar ist,
+Nutze für Probleme den Feedback-Button in der App. Ein Screenshot ist freiwillig, hilft uns aber, Sync-,
+Ordner- und Panel-Probleme schneller zuzuordnen. Wenn die App gar nicht erreichbar ist,
 schreibe an `feedback@bloommd.io`.
 
 Bitte lade keine echten Zugangsdaten, Tokens oder personenbezogenen Daten Dritter hoch. Ein kleines

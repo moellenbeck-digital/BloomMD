@@ -2822,6 +2822,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         onReload={() => void reload()}
         onOpenHistory={historyAvailable ? () => void openHistory() : undefined}
         onOpenMindmap={openMindmap}
+        searchContents
       />
       {historyOpen && document && (
         <NoteHistoryDialog

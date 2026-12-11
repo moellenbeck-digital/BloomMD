@@ -100,7 +100,7 @@ test("owner can inspect members, invite an editor, and remove the member", async
   members = [...members, invited];
   await page.getByTestId("workspace-manager-toggle").click();
   await page.getByTestId("workspace-manager-toggle").click();
-  await expect(page.getByTitle(invited.email)).toBeVisible();
+  await expect(page.getByTitle(invited.email, { exact: true })).toBeVisible();
   page.on("dialog", (dialog) => void dialog.accept());
   await page.getByRole("button", { name: `${invited.email} ausladen` }).click();
   await expect(page.getByText("Mitglied ausgeladen.")).toBeVisible();

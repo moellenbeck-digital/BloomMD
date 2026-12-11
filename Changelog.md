@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.34, Marketing 0.8.0-develop.34, Sync 0.8.0-develop.34] - 11.12.2026
+- Keine Änderungen für Anwender (Ticket 829: nur Doku, README und BETA-SCOPE auf offene Registrierung umgestellt). / No user-facing changes (ticket 829: docs only, README and BETA-SCOPE updated to open registration).
+
 ## [Web-App 0.8.0-develop.33, Marketing 0.8.0-develop.33, Sync 0.8.0-develop.33] - 11.12.2026
 - Keine Änderungen für Anwender (Ticket 776: nur Tests und Doku: Cloud-Fälle @t599, @t600 und @t277 gegen die Auth-Instanz; @t599 nur K6, Einzelläufe wegen Login-Limit). / No user-facing changes (ticket 776: tests and docs only: cloud cases @t599, @t600 and @t277 against the auth instance; @t599 only K6, single runs because of the login limit).
 

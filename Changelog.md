@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.35, Marketing 0.8.0-develop.35, Sync 0.8.0-develop.35] - 11.12.2026
+- Keine Änderungen für Anwender (Tickets 263 und 268: nur Doku, Scope und Vorschlag für Sicherheit und Governance sowie für Betrieb und Administration aus dem Nutzungsszenario). / No user-facing changes (tickets 263 and 268: docs only, scope and proposal for security and governance and for operations and administration, derived from the usage scenario).
+
 ## [Web-App 0.8.0-develop.34, Marketing 0.8.0-develop.34, Sync 0.8.0-develop.34] - 11.12.2026
 - Keine Änderungen für Anwender (Ticket 829: nur Doku, README und BETA-SCOPE auf offene Registrierung umgestellt). / No user-facing changes (ticket 829: docs only, README and BETA-SCOPE updated to open registration).
 

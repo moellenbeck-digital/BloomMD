@@ -6,11 +6,22 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/../.." && pwd)"
 state="${BLOOMMD_TESTENV_DIR:-$HOME/.cache/bloommd-testenv}"
 project="${BLOOMMD_TESTENV_PROJECT:-bloommd-testenv}"
-need_mib="${TESTENV_MIN_FREE_MIB:-3000}"
+need_mib="${TESTENV_MIN_FREE_MIB:-4000}"
 
 compose() {
   docker compose -p "$project" --env-file "$state/env" \
     -f "$repo/deploy/local/docker-compose.yml" -f "$repo/deploy/local/docker-compose.testenv.yml" --profile full "$@"
+}
+
+# Only public images are pulled. An anonymous config for this script keeps Docker from asking the system
+# keychain, which blocks runs without a person at the screen. The user's own Docker config is not touched.
+anonymous_docker() {
+  local host
+  host=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+  mkdir -p "$state/docker"
+  # The empty `auths` entry stops the CLI from falling back to the keychain helper on its own.
+  printf '{"auths":{"example.invalid":{}},"cliPluginsExtraDirs":["%s"]}\n' "${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins" >"$state/docker/config.json"
+  export DOCKER_HOST="${DOCKER_HOST:-$host}" DOCKER_CONFIG="$state/docker"
 }
 
 free_port() {
@@ -73,6 +84,7 @@ NEXT_PUBLIC_SITE_URL=http://localhost:$web
 NEXT_PUBLIC_APP_URL=http://localhost:$web
 SYNC_ALLOWED_ORIGINS=http://localhost:$web,http://127.0.0.1:$web
 TEXT
+  anonymous_docker
   compose up -d --build --wait postgres sync web
   compose exec -T web bun run deploy/local/testenv/seed-app.ts
   rm -rf "$state/vault"

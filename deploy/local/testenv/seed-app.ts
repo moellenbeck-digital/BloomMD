@@ -1,4 +1,4 @@
-/** Test data of the throwaway environment: one verified account, one workspace, two maps. Runs in the web container. */
+/** Test data of the throwaway environment: one verified account, two maps in its personal workspace. Runs in the web container. */
 import { createPasswordUser, markEmailVerified } from "../../../apps/app/src/lib/db";
 import { issueSession, sessionCookieName } from "../../../apps/app/src/lib/auth";
 import { hashPassword } from "../../../apps/app/src/lib/passwordAuth";
@@ -13,18 +13,13 @@ await markEmailVerified(user.id);
 const session = await issueSession({ provider: "password", userId: user.id, email: user.email, name: user.name ?? undefined });
 const headers = { Origin: origin, Cookie: `${sessionCookieName()}=${session}`, "Content-Type": "application/json" };
 
-async function post(path: string, body: unknown, extra: Record<string, string> = {}) {
-  const response = await fetch(`http://127.0.0.1:3000${path}`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify(body) });
-  if (!response.ok) throw new Error(`POST ${path} failed with ${response.status}: ${await response.text()}`);
-  return response.json();
-}
-
-const { workspace } = (await post("/api/workspaces", { name: "Testumgebung" })) as { workspace: { id: string } };
+// Without a workspace header the maps land in the personal workspace, which the app opens first.
 for (const [filename, markdown] of [
   ["Projekte – Gartenhaus.md", "# Gartenhaus\n\n## Fundament\n\nPunktfundament, Material ist bestellt.\n\n## Dach\n\nNoch offen.\n"],
   ["Projekte – Sommerfest.md", "# Sommerfest\n\n## Ort\n\nHof, Ersatzort ist die Scheune.\n"],
 ] as const) {
-  await post("/api/mindmaps", { filename, markdown }, { "X-BloomMD-Workspace-ID": workspace.id });
+  const response = await fetch("http://127.0.0.1:3000/api/mindmaps", { method: "POST", headers, body: JSON.stringify({ filename, markdown }) });
+  if (!response.ok) throw new Error(`POST /api/mindmaps failed with ${response.status}: ${await response.text()}`);
 }
-console.log("Testdaten angelegt: 1 Konto, 1 Workspace, 2 Maps.");
+console.log("Testdaten angelegt: 1 Konto, 2 Maps.");
 process.exit(0);

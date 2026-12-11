@@ -1,7 +1,7 @@
 # Overlay for the throwaway test environment (deploy/local/testenv.sh). Do not start it by hand.
 #
 # The app runs as `next dev` in the workspace stage: no production build in Docker (which no memory limit
-# can hold back on a shared VM), and the dev server stays inside `mem_limit`.
+# can hold back on a shared VM), and the dev server stays inside `mem_limit` (opening /app peaks near 2.8 GB; 2.5 GB was killed).
 
 services:
   postgres:
@@ -32,8 +32,8 @@ services:
       target: workspace
     command: ["bun", "run", "--cwd", "apps/app", "next", "dev", "--turbopack", "-H", "0.0.0.0", "-p", "3000"]
     restart: "no"
-    mem_limit: ${TESTENV_WEB_MEMORY:-2560m}
-    memswap_limit: ${TESTENV_WEB_MEMORY:-2560m}
+    mem_limit: ${TESTENV_WEB_MEMORY:-3584m}
+    memswap_limit: ${TESTENV_WEB_MEMORY:-3584m}
     depends_on:
       migrate:
         condition: service_completed_successfully

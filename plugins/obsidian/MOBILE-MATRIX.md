@@ -99,3 +99,28 @@ Tested package SHA-256:
 - styles.css: fc7669bff60fd03fc290ca797d831b329e6960df6628d8731b8506ec4aaf7974
 
 Verified plugin version: 0.8.1
+
+## 0.8.2 Blocked status
+
+0.8.2 fixes data loss: 0.8.1 dropped the task status `blocked` and its reason `blockedBy` when
+saving through the plugin. Because of this, 0.8.2 is released without a device test on a real iPad
+(decision by the Chief of Staff on behalf of the owner, 2026-12-08, issue #574).
+
+Replacement evidence instead of the manual iPad matrix:
+- CI check "Mobile touch views" (`.github/workflows/mobile.yml`) passed on main at commit
+  f2077df20944f610c8ecef6f2f7827628b844d8e (run 48662340605). This check measures the shared
+  touch views (iPhone SE, iPad portrait, Pixel 5 profiles); it does not load the plugin in Obsidian.
+- Plugin test chain `bun run test` and `bun run build` passed at f2077df2 on 2026-12-10, including
+  `canvas runtime: blocked tasks` (`blocked` and `blockedBy` are kept after saving).
+
+Not done: the manual iPad matrix and the automated Obsidian mobile emulation
+(`bun run qa:obsidian-ink-smoke`) for 0.8.2. The owner repeats the device test later; a finding
+becomes a new issue.
+
+Built package SHA-256 (canonical build at f2077df2, before the mirror sync):
+- main.js: eb6165f3bc28d8786718de7f5ddb4bf4d069d1650c2d26412b9b1f76573cac22
+- manifest.json: a7df3fd6588b657f170b97833f8a1d6ad5d6b5d6fe15e30b61c0a93ec76afe5e
+- styles.css: 0b4e0fb2b5c8029b6762a837511494653abf90cc158f68e332dc728ea7551e45
+
+Verified by CI touch views, not on a device (2026-12-10).
+Verified plugin version: 0.8.2

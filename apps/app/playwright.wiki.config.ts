@@ -27,6 +27,7 @@ export default defineConfig({
   fullyParallel: false,
   retries: process.env.CI ? 2 : 0,
   workers: 1,
+  globalSetup: "./playwright-wiki-setup.ts",
   reporter: [["list"]],
   use: {
     baseURL,

@@ -643,6 +643,10 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       if (JSON.stringify(meta.get("storage") ?? null) !== JSON.stringify(currentStorage)) {
         meta.set("storage", currentStorage ? structuredClone(currentStorage) : null);
       }
+      // A rename keeps the document id, and with it the queue. The queued edits bring content; which
+      // file is open stays as it is, or the old name would be connected and written again (#798).
+      const openFilePath = get().document?.filePath ?? doc.filePath;
+      if (meta.get("filePath") !== openFilePath) meta.set("filePath", openFilePath);
       get().setDocument(yDocToDocument(restored), restored);
       set({ offlinePending: true });
       launch(restored, { ...offline, base: record.base });

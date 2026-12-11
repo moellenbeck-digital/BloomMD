@@ -1,5 +1,6 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rename, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as Y from "yjs";
@@ -1679,5 +1680,49 @@ Offen.
     documentToYDoc(parseFile("cloud.md", CLOUD_MD), client);
     Y.applyUpdate(server, Y.encodeStateAsUpdate(client));
     expect(server.getMap("meta").get("storage")).toBeNull();
+  });
+});
+
+describe("file storage writes to the room's own file (#798)", () => {
+  // The browser sets `meta.filePath` to the bare filename after a rename.
+  async function editWithClientPath(manager: RoomManager, clientPath: string) {
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const rootId = room.yDoc.getMap("meta").get("rootId") as string;
+    room.yDoc.getMap("meta").set("filePath", clientPath);
+    (room.yDoc.getMap("nodeContents").get(rootId) as Y.Text).insert(0, "Edited after rename. ");
+    manager.removeClient(room, ws);
+    await manager.persistRoom(room).catch(() => undefined);
+    return room;
+  }
+
+  test("saves and releases a room whose client sent a relative file path", async () => {
+    const manager = newManager();
+    const room = await editWithClientPath(manager, "test.md");
+
+    expect(room.lastPersistError).toBeFalsy();
+    expect(await readFile(join(tempDir, "test.md"), "utf-8")).toContain("Edited after rename.");
+
+    await clock.advanceBy(config.destroyDelayMs);
+    expect(manager.getRooms().has("test.md")).toBe(false);
+  });
+
+  test("does not write a second time after the last client left, so a renamed file stays gone", async () => {
+    const manager = newManager();
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const rootId = room.yDoc.getMap("meta").get("rootId") as string;
+    (room.yDoc.getMap("nodeContents").get(rootId) as Y.Text).insert(0, "Edited before leaving. ");
+
+    manager.removeClient(room, ws);
+    while (!(await readFile(join(tempDir, "test.md"), "utf-8")).includes("Edited before leaving.")) await Bun.sleep(5);
+    await Bun.sleep(20);
+    await rename(join(tempDir, "test.md"), join(tempDir, "renamed.md"));
+    await clock.advanceBy(config.persistDebounceMs);
+    await Bun.sleep(50);
+
+    expect(existsSync(join(tempDir, "test.md"))).toBe(false);
   });
 });

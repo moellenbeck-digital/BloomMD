@@ -1501,11 +1501,12 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
       const store = useMindMapStore.getState();
       const isActiveFile = currentFileRef.current === oldFilename;
       const activeDocument = isActiveFile ? store.document : null;
-      const reconnectRemote =
+      const inSyncRoom =
         isActiveFile &&
-        activeDocument?.storage?.mode === "database" &&
         Boolean(syncUrl) &&
         (store.syncProvider !== null || store.syncStatus !== "disconnected");
+      const reconnectRemote =
+        inSyncRoom && activeDocument?.storage?.mode === "database";
       let targetDocument = activeDocument;
       let renamedInactiveDocument: MindMapDocument | null = null;
       let previousTitle: string | undefined;
@@ -1562,6 +1563,9 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
             useMindMapStore.getState().setStorageMetadata(latest.storage);
         } else {
           await persistRenamedDocument();
+          // A file's room is addressed by its filename. Leave it before the rename: whatever it
+          // received afterwards would be saved under the old name (#798).
+          if (inSyncRoom) await store.disconnectSync();
         }
 
         const response = await fetch(
@@ -1648,7 +1652,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
           ? copy.fileRenameConflict
           : copy.fileRenameFailed;
         showNotice(message, activeDocument?.rootId);
-        if (reconnectRemote && activeDocument) {
+        if (inSyncRoom && activeDocument) {
           try {
             await connectDocumentSync(
               activeDocument,

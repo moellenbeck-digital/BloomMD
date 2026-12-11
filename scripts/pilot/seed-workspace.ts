@@ -2,13 +2,14 @@
 /**
  * Fills a cloud workspace with the invented sources of the pilot reference set (#810) through the app API
  * and gives the agent tokens of the reference actors their area rights (E4 = V2, as in the measurement run).
- * A second run writes nothing. A workspace with other maps (except the start map) is refused. The output is counters only. Usage and the manual step (agent tokens can only
+ * A second run writes nothing. A workspace with other maps (except the unchanged start map) is refused. The output is counters only. Usage and the manual step (agent tokens can only
  * be created in the browser): docs/SEMANTISCHE-SUCHE.md, "Pilot-Workspace befüllen".
  *
  *   BLOOMMD_BASE_URL=… BLOOMMD_TOKEN=… bun run scripts/pilot/seed-workspace.ts <workspace-id>
  *
  * Exit 0: sources and rights are complete. 1: sources are written, rights are not complete. 2: aborted.
  */
+import { createStarterMarkdown } from "../../apps/app/src/lib/starter-markdown";
 import { accessFor, cloudFilenameFromPath, type CloudAccessConfig } from "../../packages/core/src/agent-ledger";
 import { parseFrontmatter } from "../../packages/core/src/frontmatter";
 import { parseFile, serializeForTransport } from "../../packages/core/src/parser";
@@ -38,7 +39,7 @@ export interface RightsCounts {
 
 const USAGE = "Aufruf: BLOOMMD_BASE_URL=… BLOOMMD_TOKEN=… bun run scripts/pilot/seed-workspace.ts <workspace-id>";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** The web app creates this map when someone opens an empty workspace; it is left as it is. */
+/** The web app creates this map when someone opens an empty workspace; unchanged it is accepted and left as it is. */
 const START_MAP = "welcome.md";
 
 /** The rights of a reference actor, every area spelled out, `kein` by default: like `agent setup` in the measurement run. */
@@ -78,6 +79,11 @@ export async function seedWorkspace(options: SeedOptions): Promise<SeedCounts> {
   const names = new Set([START_MAP, ...QUELLEN.map((source) => cloudName(source).toLowerCase())]);
   const foreign = listing.files.filter((file) => !names.has(file.filename.toLowerCase())).length;
   if (foreign > 0) throw new Error(`Der Workspace enthält ${foreign} fremde Karte(n); nichts geschrieben.`);
+  // The name alone says nothing: with own content it is somebody's map, so the id is likely wrong (#820).
+  const start = listing.files.find((file) => file.filename.toLowerCase() === START_MAP);
+  if (start && comparable((await store.read(start.filename)).markdown) !== comparable(createStarterMarkdown())) {
+    throw new Error(`${START_MAP} ist nicht die unveränderte Startkarte; nichts geschrieben.`);
+  }
 
   // An agent token would turn writes into proposals (a new pile on every run): only with `write` everywhere.
   const self = await store.agent.selfRights();

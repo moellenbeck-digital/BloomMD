@@ -1164,11 +1164,15 @@ wird auf den Referenzstand zurückgesetzt. Enthält der Workspace andere Karten,
 Agenten-Tokens anderer Namen fasst es nicht an.
 
 **Startkarte.** Die Web-App legt in einem leeren Workspace beim Öffnen `welcome.md` an. Diese eine Karte lässt das Skript
-zu und fasst sie nicht an. Soll sie nicht in den Index, vor `embedding:rebuild` löschen.
+nur unverändert zu und fasst sie nicht an. Hat sie anderen Inhalt, bricht es vor dem ersten Schreiben ab: zuerst die
+Workspace-ID prüfen; stimmt sie, `welcome.md` löschen und den Lauf wiederholen. Soll die unveränderte Karte nicht in den
+Index, vor `embedding:rebuild` löschen.
 
 **Workspace-ID vorher vergleichen.** Der Abbruch bei anderen Karten schützt nur teilweise: Ein falscher Workspace, der leer ist
-oder nur `welcome.md` enthält (Karten im Papierkorb zählen nicht), wird befüllt. Meldet der erste Lauf `akteureOhneToken: 6`,
-obwohl die Tokens angelegt sind, stimmt die ID nicht.
+oder nur die unveränderte `welcome.md` enthält (Karten im Papierkorb zählen nicht), wird befüllt. Meldet der erste Lauf
+`akteureOhneToken: 6`, obwohl die Tokens angelegt sind, stimmt die ID nicht. Dann im falschen Workspace die 17 Karten löschen,
+deren Name mit `Learnings › ` beginnt (sie stammen aus diesem Lauf; Rechte hat er dort nicht gesetzt), und mit der richtigen
+ID wiederholen.
 
 **Zugang.** Persönliches Token des **Workspace-Owners** (ohne Agenten-Namen). In der Oberfläche ist das *Konto → Desktop- und
 Agenten-Zugriff*, *Für:* BloomMD Desktop (voller Zugriff), *Gültigkeit:* 30 Tage. **Dieses Token ist nicht auf einen Workspace

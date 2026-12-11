@@ -1,4 +1,4 @@
-# CLI-Release 0.4.6: vorbereitet, nicht veröffentlicht (Ticket 836)
+# CLI-Release 0.4.6: veröffentlicht am 11.12.2026 (Ticket 836)
 
 Zweck: Die ladbare CLI soll bei `bloommd_search` ein `citation` liefern und bei einer Frage ohne Treffer den Hinweis.
 `cli-v0.4.5` kann beides nicht.
@@ -138,8 +138,3 @@ Lokal auf `main` (`8a1b767d`) zusammen mit PR #846, Version 0.4.6, ohne Tag und 
 | Bereich ohne Recht mit demselben Suchwort | kein Treffer |
 
 Nicht geprüft: Linux x86_64 (prüft der Workflow), Cloud-Modus mit der Binary.
-
-## Offen nach dem Release
-
-- Die Doku-Seiten „command-line-tools“ und „okf-wiki“ sowie die News zum Obsidian-Plugin 0.7.0 nennen noch
-  „nach 0.4.4 nicht veröffentlicht“. Eigenes kleines Doku-Ticket.

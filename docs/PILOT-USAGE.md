@@ -35,7 +35,7 @@ Anyone who asks a question and gets 0 hits sees the hint "Search with keywords (
 
 **In the pilot the agent searches through MCP:** tool `bloommd_search` with `query`. The CLI does the same with `bloommd-wiki agent search "<keywords>" --alle-bereiche`: it searches every area the agent may read and shows a `citation` per hit. Without `--alle-bereiche` the command only searches the area `Learnings`.
 
-**As of 10.12.2026:** the published CLI 0.4.5 does not yet return `citation` or the hint `hint`/`hinweis` through MCP ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)). The pilot needs a newer version.
+**As of 11.12.2026:** the pilot needs CLI 0.4.6 or later. Older versions do not return `citation` or the hint `hint`/`hinweis` through MCP ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)).
 
 **b) What a citation shows.** Every hit of `bloommd_search` has a citation (`citation`) made from the text **of now**:
 

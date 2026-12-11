@@ -11,7 +11,7 @@ addresses. Explicit metadata and connections remain in the file. See the
 
 ## Commands
 
-The current release is `cli-v0.4.5`. Newer changes on `main` ship with the next release.
+The current release is `cli-v0.4.6`. Newer changes on `main` ship with the next release.
 
 ```bash
 # Wiki lifecycle

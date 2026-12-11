@@ -35,7 +35,7 @@ Wer eine Frage stellt und 0 Treffer bekommt, sieht den Hinweis „Mit Stichwört
 
 **Der Agent sucht im Pilot über MCP:** Werkzeug `bloommd_search` mit `query`. Per CLI geht dasselbe mit `bloommd-wiki agent search "<Stichwörter>" --alle-bereiche`: Er durchsucht alle Bereiche, die der Agent lesen darf, und zeigt je Treffer ein `citation`. Ohne `--alle-bereiche` sucht der Befehl nur im Bereich `Learnings`.
 
-**Stand 10.12.2026:** Die veröffentlichte CLI 0.4.5 liefert über MCP noch kein `citation` und keinen Hinweis `hint`/`hinweis` ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)). Für den Pilot braucht es eine neuere Version.
+**Stand 11.12.2026:** Für den Pilot braucht es mindestens die CLI 0.4.6. Ältere Versionen liefern über MCP kein `citation` und keinen Hinweis `hint`/`hinweis` ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)).
 
 **b) Was ein Zitat zeigt.** Jeder Treffer von `bloommd_search` hat ein Zitat (`citation`) aus dem Text **von jetzt**:
 

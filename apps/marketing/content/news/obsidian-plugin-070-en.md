@@ -28,7 +28,7 @@ In study mode you reveal nodes and rate how well you know them. The map shows yo
 
 Agents such as OpenClaw that maintain notes through `bloommd-wiki agent mcp` now file their proposals in the new **BloomMD agent** panel. You see each change as an outline diff, approve or reject it, and can undo approved changes. You set the rights per folder yourself.
 
-**Not yet released:** `bloommd-wiki agent mcp` ships with the next version after 0.4.4. The current release `cli-v0.4.4` does not include the command yet.
+`bloommd-wiki agent mcp` is available since `cli-v0.4.5`.
 
 ## Still MIT-licensed
 

@@ -1708,6 +1708,14 @@ describe("file storage writes to the room's own file (#798)", () => {
     expect(manager.getRooms().has("test.md")).toBe(false);
   });
 
+  test("takes no document snapshots", async () => {
+    const manager = newManager();
+    const descriptor: RoomDescriptor = { key: "test.md", filename: "test.md", workspaceId: "w", userId: "u" };
+
+    await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Replacement"))).rejects.toThrow("not supported");
+    expect(await readFile(join(tempDir, "test.md"), "utf-8")).toBe(SAMPLE_MD);
+  });
+
   test("does not write a second time after the last client left, so a renamed file stays gone", async () => {
     const manager = newManager();
     const room = await manager.getOrCreateRoom("test.md");

@@ -353,6 +353,7 @@ export function createRoomManager(
     correlationId?: string,
   ): Promise<MindMapDocument> {
     assertAcceptingWork();
+    if (persistence.snapshots === false) throw new Error("Document snapshots are not supported by this persistence.");
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {

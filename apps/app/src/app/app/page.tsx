@@ -1507,6 +1507,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         (store.syncProvider !== null || store.syncStatus !== "disconnected");
       const reconnectRemote =
         inSyncRoom && activeDocument?.storage?.mode === "database";
+      let leftRoom = false;
       let targetDocument = activeDocument;
       let renamedInactiveDocument: MindMapDocument | null = null;
       let previousTitle: string | undefined;
@@ -1555,6 +1556,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
           // Closing the room first lets the sync server flush the title change before the filename
           // mutation. Refresh only the storage metadata afterwards; the local Y.Doc remains active.
           await store.disconnectSync();
+          leftRoom = true;
           const latest = await loadMindmap(
             oldFilename,
             activeDocument?.storage?.workspaceId ?? cloudWorkspace?.id,
@@ -1565,7 +1567,10 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
           await persistRenamedDocument();
           // A file's room is addressed by its filename. Leave it before the rename: whatever it
           // received afterwards would be saved under the old name (#798).
-          if (inSyncRoom) await store.disconnectSync();
+          if (inSyncRoom) {
+            await store.disconnectSync();
+            leftRoom = true;
+          }
         }
 
         const response = await fetch(
@@ -1652,7 +1657,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
           ? copy.fileRenameConflict
           : copy.fileRenameFailed;
         showNotice(message, activeDocument?.rootId);
-        if (inSyncRoom && activeDocument) {
+        if (leftRoom && activeDocument) {
           try {
             await connectDocumentSync(
               activeDocument,

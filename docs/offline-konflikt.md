@@ -36,12 +36,17 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   (`yRepairTree`). Der CRDT-Merge nimmt jeden Knoteneintrag samt Kinderliste von nur einer Seite;
   die Einträge passen dann nicht immer zusammen. Ein neu angelegter Knoten, der so in keiner Liste
   steht, wird wieder eingetragen. Gelöschte Knoten werden nicht wieder eingetragen.
+- Der Merge bricht nicht am Platz für eine Kopie oder einen Knoten ab. Markdown hat nur sechs
+  Überschriftsebenen: Was tiefer läge, steht stattdessen weiter oben, hinter dem Zweig, zu dem es
+  gehört (Konfliktkopien wie neu angelegte Knoten). Ist der Elternknoten eines Knotens im Konflikt
+  nicht mehr da, steht der Knoten mit seiner Kopie unter dem nächsten sichtbaren Vorfahren, sonst
+  unter der Wurzel.
 - Grenzen: Verschieben, Umsortieren und Löschen einer Seite können weiterhin verloren gehen. Beispiel:
   Eine neue „Gruppe“ bleibt dann leer, der hineingeschobene Knoten steht noch am alten Platz.
-  Unsichtbar bleiben auch ein Knoten, dessen Elternknoten nicht angezeigt wird, und einer, der tiefer
-  als Überschriftsebene 6 läge. Ohne gemeinsame Basis wird nur wieder eingetragen, was der Raum
-  zeigte; ein nur auf dem Gerät angelegter Knoten kann dann fehlen. Selten bricht der Merge ab, wenn
-  eine Konfliktkopie tiefer als Ebene 6 läge; dann können Konfliktkopien fehlen.
+  Unsichtbar bleibt auch ein Knoten ohne Konflikt, dessen Elternknoten nicht angezeigt wird. Ohne
+  gemeinsame Basis wird sonst nur wieder eingetragen, was der Raum zeigte; ein nur auf dem Gerät
+  angelegter Knoten kann dann fehlen. Ist die Wurzel selbst eine Überschrift der Ebene 6, liest die
+  gespeicherte Datei ihre Kopie als Knoten neben der Wurzel.
 - Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Nichts wird still verworfen.
 
 ## Bausteine

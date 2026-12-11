@@ -37,9 +37,9 @@ function replica(...sources: Y.Doc[]): Y.Doc {
 }
 
 /** Two seeds of the file that differ only in `storage`; `high` wins the CRDT merge over `low`. */
-function twoSeeds(): { low: Y.Doc; high: Y.Doc } {
+function twoSeeds(markdown = MARKDOWN): { low: Y.Doc; high: Y.Doc } {
   const seed = (version: number) => documentToYDoc({
-    ...parseFile("offline.md", MARKDOWN),
+    ...parseFile("offline.md", markdown),
     storage: { mode: "database" as const, documentId: "doc", workspaceId: "ws", version },
   });
   const seedId = (doc: Y.Doc) => [...Y.decodeStateVector(Y.encodeStateVector(doc)).keys()][0]!;
@@ -52,8 +52,8 @@ function twoSeeds(): { low: Y.Doc; high: Y.Doc } {
 
 const SEEDS = twoSeeds();
 
-function sides(seeding: Seeding): { server: Y.Doc; device: Y.Doc } {
-  const { low, high } = SEEDS;
+function sides(seeding: Seeding, seeds = SEEDS): { server: Y.Doc; device: Y.Doc } {
+  const { low, high } = seeds;
   const server = seeding === "room wins" ? replica(low, high) : replica(low);
   const device = replica(seeding === "device wins" ? high : low);
   server.clientID = 11;
@@ -63,8 +63,8 @@ function sides(seeding: Seeding): { server: Y.Doc; device: Y.Doc } {
 
 function merge(server: Y.Doc, base: Uint8Array | null, device: Y.Doc) {
   const plan = planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: Date.UTC(2026, 10, 20) });
-  plan.commit();
-  return plan;
+  const { conflictCopyIds } = plan.commit();
+  return { ...plan, conflictCopyIds };
 }
 
 /** `title(child,child)` of what the map shows. Throws on a node that is shown twice. */
@@ -115,6 +115,40 @@ function expectTree(document: MindMapDocument) {
 /** The saved file has the same structure as the map. */
 function expectSameFile(document: MindMapDocument) {
   expect(outline(parseFile("offline.md", serializeToMarkdown(document)))).toBe(outline(document));
+}
+
+/** Root(1) > A(2) > B(3) > C(4) > D(5): whatever goes below D is at level six, the deepest heading. */
+const DEEP = `---
+title: Offline
+id: offline-2
+created: 2026-11-20
+updated: 2026-11-20
+---
+
+# Wurzel <!-- bloommd:id=root -->
+
+## A <!-- bloommd:id=a -->
+
+### B <!-- bloommd:id=b -->
+
+#### C <!-- bloommd:id=c -->
+
+##### D <!-- bloommd:id=d -->
+
+## X <!-- bloommd:id=x -->
+
+## Y <!-- bloommd:id=y -->
+
+## Z <!-- bloommd:id=z -->
+`;
+
+/** The saved file, read again, holds every node of the map: same title, same text, at most level six. */
+function expectAllInFile(document: MindMapDocument) {
+  const file = parseFile("offline.md", serializeToMarkdown(document));
+  const texts = (map: MindMapDocument, ids: Iterable<string>) =>
+    [...ids].map((id) => JSON.stringify([map.nodes.get(id)!.title, map.nodes.get(id)!.content.trim()])).sort();
+  expect(texts(file, file.nodes.keys())).toEqual(texts(document, shown(document)));
+  for (const id of shown(document)) expect(document.nodes.get(id)!.level).toBeLessThanOrEqual(6);
 }
 
 describe("offline merge keeps a tree (#492)", () => {
@@ -256,12 +290,13 @@ function randomEdits(doc: Y.Doc, random: (below: number) => number, name: string
 }
 
 describe("offline merge, random move/add/delete sequences (#492)", () => {
-  for (const seeding of ["room wins", "device wins", "one seed"] as const) {
-    test(`${seeding}: always a tree, nothing lost beyond the plain CRDT merge`, () => {
+  const documents = [["flat", SEEDS], ["deep", twoSeeds(DEEP)]] as const;
+  for (const [name, seeds] of documents) for (const seeding of ["room wins", "device wins", "one seed"] as const) {
+    test(`${name} document, ${seeding}: never stops halfway, always a tree, nothing lost beyond the plain CRDT merge`, () => {
       const random = randomSource(492);
       let checked = 0;
       for (let run = 0; run < 600; run++) {
-        const { server, device } = sides(seeding);
+        const { server, device } = sides(seeding, seeds);
         const base = Y.encodeStateAsUpdate(device);
         randomEdits(device, random, "d");
         randomEdits(server, random, "s");
@@ -276,10 +311,8 @@ describe("offline merge, random move/add/delete sequences (#492)", () => {
         try {
           plan = merge(server, used, device);
         } catch (error) {
+          // The only refusal, made before anything is written. Every other error fails the test.
           if (error instanceof OfflineIdentityConflictError) continue;
-          // Known and not part of this rule (same on main): without a base, the copy of a conflict
-          // cannot be placed when the other side deleted the node's new parent.
-          if (!used && /^Node not found/.test((error as Error).message)) continue;
           throw error;
         }
         if (!plan.changed) continue;
@@ -287,17 +320,31 @@ describe("offline merge, random move/add/delete sequences (#492)", () => {
 
         const document = yDocToDocument(server);
         expectTree(document);
-        expect(() => serializeToMarkdown(document)).not.toThrow();
+        expectAllInFile(document);
         const result = shown(document);
+        // Every conflict whose node is still there: the node shows the device's text, a copy the room's.
+        const conflicts = plan.conflicts.filter((conflict) => plainDocument.nodes.has(conflict.nodeId));
+        expect(plan.conflictCopyIds).toHaveLength(conflicts.length);
+        for (const conflict of conflicts) {
+          expect(result.has(conflict.nodeId)).toBe(true);
+          expect(document.nodes.get(conflict.nodeId)!.title).toBe(conflict.local.title);
+          const copy = plan.conflictCopyIds.map((id) => document.nodes.get(id)!).find((node) => node.metadata!.relations![0]!.target === conflict.nodeId)!;
+          expect(result.has(copy.id)).toBe(true);
+          expect(copy.title).toStartWith(`Konflikt: ${conflict.server.title} (`);
+        }
         expect([...plain].filter((id) => !result.has(id))).toEqual([]);
         // With a base: nothing a side deleted comes back. Without one: only what the room showed.
         const revived = [...result].filter((id) => !plain.has(id) && (used
           ? baseDocument.nodes.has(id) && before.some((side) => !side.nodes.has(id))
           : plainDocument.nodes.has(id) && !shown(before[0]!).has(id)));
         expect(revived).toEqual([]);
-        // What is listed again goes below the parent its entry names.
+        // What is listed again goes below the parent its entry names, unless that one is not shown,
+        // has no heading level left below it, or hangs below the node itself (crossed moves).
         for (const id of result) {
-          if (!plain.has(id) && plainDocument.nodes.has(id)) expect(document.nodes.get(id)!.parentId).toBe(plainDocument.nodes.get(id)!.parentId);
+          if (plain.has(id) || !plainDocument.nodes.has(id)) continue;
+          const named = plainDocument.nodes.get(id)!.parentId!;
+          const below = (at: string | null | undefined): boolean => !!at && (at === id || below(document.nodes.get(at)!.parentId));
+          if (result.has(named) && document.nodes.get(named)!.level < 6 && !below(named)) expect(document.nodes.get(id)!.parentId).toBe(named);
         }
         // Two seeds never mix one list with another side's levels, so the file mirrors the map.
         if (seeding !== "one seed") expectSameFile(document);
@@ -316,4 +363,94 @@ describe("offline merge, random move/add/delete sequences (#492)", () => {
       expect(checked).toBeGreaterThan(200);
     }, 60_000);
   }
+});
+
+const titlesShown = (document: MindMapDocument) => [...shown(document)].map((id) => document.nodes.get(id)!.title);
+const copyOf = (title: string) => expect.stringMatching(new RegExp(`^Konflikt: ${title} \\(`));
+
+function deepSides(markdown = DEEP) {
+  const server = documentToYDoc(parseFile("offline.md", markdown));
+  const device = replica(server);
+  server.clientID = 11;
+  device.clientID = 12;
+  return { server, device, base: Y.encodeStateAsUpdate(device) };
+}
+
+describe("offline merge never stops halfway (#492)", () => {
+  test("a conflict below a node at level six: all copies are made, both versions are in the file", () => {
+    const { server, device, base } = deepSides();
+    // The device moves Y into X, the room moves X down to level six.
+    yMoveNode(device, "y", "x");
+    yMoveNode(server, "x", "d");
+    for (const id of ["x", "y", "z"]) {
+      yRenameNode(device, id, `${id}-Gerät`);
+      yRenameNode(server, id, `${id}-Raum`);
+    }
+
+    merge(server, base, device);
+
+    const document = yDocToDocument(server);
+    expectTree(document);
+    expectAllInFile(document);
+    for (const id of ["x", "y", "z"]) {
+      expect(titlesShown(document)).toContain(`${id}-Gerät`);
+      expect(titlesShown(document)).toContainEqual(copyOf(`${id}-Raum`));
+    }
+  });
+
+  for (const seeding of ["room wins", "device wins"] as const) {
+    test(`a subtree added below a node the room moved to level six stays, ${seeding}`, () => {
+      const { server, device } = sides(seeding, twoSeeds(DEEP));
+      const base = Y.encodeStateAsUpdate(device);
+      const one = yAddNode(device, "x", "Eins");
+      const two = yAddNode(device, one, "Zwei");
+      yAddNode(device, two, "Drei");
+      yAddNode(device, one, "Vier");
+      yMoveNode(server, "x", "d");
+      yRenameNode(device, "z", "z-Gerät");
+      yRenameNode(server, "z", "z-Raum");
+
+      merge(server, base, device);
+
+      const document = yDocToDocument(server);
+      expectTree(document);
+      expectAllInFile(document);
+      // Which side's entry of X the CRDT takes decides where they hang, never whether they are there.
+      for (const title of ["Eins", "Zwei", "Drei", "Vier", "z-Gerät"]) expect(titlesShown(document)).toContain(title);
+      expect(titlesShown(document)).toContainEqual(copyOf("z-Raum"));
+    });
+  }
+
+  test("a conflict on a root that is a level six heading gets its copy", () => {
+    const { server, device, base } = deepSides(DEEP.replace(/# Wurzel[\s\S]*$/, "###### Wurzel <!-- bloommd:id=root -->\n"));
+    yRenameNode(device, "root", "Wurzel-Gerät");
+    yRenameNode(server, "root", "Wurzel-Raum");
+
+    merge(server, base, device);
+
+    const document = yDocToDocument(server);
+    expectAllInFile(document);
+    expect(titlesShown(document)).toContain("Wurzel-Gerät");
+    expect(titlesShown(document)).toContainEqual(copyOf("Wurzel-Raum"));
+  });
+
+  test("without a base, a conflict on a node moved below a deleted parent keeps both versions", () => {
+    const { server, device } = deepSides();
+    yMoveNode(device, "y", "x");
+    yDeleteNode(server, "x");
+    for (const id of ["y", "z"]) {
+      yRenameNode(device, id, `${id}-Gerät`);
+      yRenameNode(server, id, `${id}-Raum`);
+    }
+
+    merge(server, null, device);
+
+    const document = yDocToDocument(server);
+    expectTree(document);
+    expectAllInFile(document);
+    for (const id of ["y", "z"]) {
+      expect(titlesShown(document)).toContain(`${id}-Gerät`);
+      expect(titlesShown(document)).toContainEqual(copyOf(`${id}-Raum`));
+    }
+  });
 });

@@ -1,6 +1,7 @@
 import * as Y from "yjs";
-import { yDocToDocument } from "./yjs-bridge";
-import { yAddNode, yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
+import { shortId } from "./ids";
+import { yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
+import { yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { yUpdateContentDiff } from "./yjs-content-sync";
 import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMapNodeMetadata } from "./types";
 
@@ -159,29 +160,63 @@ export function listConflictCopies(doc: MindMapDocument): ConflictCopyInfo[] {
   return copies;
 }
 
-/** Adds the copy as the next sibling of the original; below the root for a conflict on the root. */
+/**
+ * Where a node can go below `parent` within Markdown's six heading levels: `host` is `parent`, or,
+ * if that is at level six, the closest ancestor with room; the node then goes behind `after`.
+ */
+function slotBelow(
+  parent: string,
+  levelOf: (id: string) => number,
+  parentOf: (id: string) => string | null | undefined,
+): { host: string; after?: string } {
+  let host = parent;
+  let after: string | undefined;
+  for (let up = parentOf(host); levelOf(host) >= MAX_HEADING_LEVEL && up; up = parentOf(host)) {
+    after = host;
+    host = up;
+  }
+  return { host, after };
+}
+
+/**
+ * Adds the copy as the next sibling of the original; below the root for a conflict on the root.
+ * It never fails for want of a place (#492): below a node at heading level six it goes further up,
+ * and below the root if the original's parent is gone.
+ */
 export function yCreateConflictCopy(
   yDoc: Y.Doc,
   conflict: Pick<NodeConflict, "nodeId" | "server">,
   author: ConflictAuthor,
   origin?: unknown,
 ): string {
-  let copyId = "";
+  const copyId = shortId();
   yDoc.transact(() => {
     const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
-    const original = yNodes.get(conflict.nodeId);
-    const parentId = (original?.get("parentId") as string | null | undefined) ?? conflict.nodeId;
-    const parent = yNodes.get(parentId);
-    const siblings = (parent?.get("children") as Y.Array<string> | undefined)?.toArray() ?? [];
-    const position = original?.get("parentId") ? siblings.indexOf(conflict.nodeId) + 1 : undefined;
-    copyId = yAddNode(
-      yDoc,
-      parentId,
-      conflictCopyTitle(conflict.server.title, author.device, formatConflictTime(author.at)),
-      conflict.server.content,
-      position,
-      { kind: "topic", relations: [{ target: conflict.nodeId, label: CONFLICT_RELATION_LABEL }], ...(conflict.server.updatedAt ? { updatedAt: conflict.server.updatedAt } : {}) },
-    );
+    const levelOf = (id: string) => yNodes.get(id)!.get("level") as number;
+    const parentOf = (id: string) => {
+      const parent = yNodes.get(id)?.get("parentId") as string | null | undefined;
+      return parent && yNodes.has(parent) ? parent : null;
+    };
+    const parent = parentOf(conflict.nodeId);
+    const isTop = yNodes.has(conflict.nodeId) && !yNodes.get(conflict.nodeId)!.get("parentId");
+    const slot = parent
+      ? slotBelow(parent, levelOf, parentOf)
+      : { host: isTop ? conflict.nodeId : (yDoc.getMap("meta").get("rootId") as string), after: undefined };
+    const after = slot.after ?? (parent ? conflict.nodeId : undefined);
+    // A sibling takes the level of the node before it, so the file reads it as a sibling too.
+    const level = Math.min(after ? levelOf(after) : levelOf(slot.host) + 1, MAX_HEADING_LEVEL);
+    yReplaceNodeEntry(yDoc, copyId, {
+      id: copyId,
+      parentId: slot.host,
+      level,
+      title: conflictCopyTitle(conflict.server.title, author.device, formatConflictTime(author.at)),
+      content: conflict.server.content,
+      children: [],
+      metadata: { kind: "topic", relations: [{ target: conflict.nodeId, label: CONFLICT_RELATION_LABEL }], ...(conflict.server.updatedAt ? { updatedAt: conflict.server.updatedAt } : {}) },
+    });
+    const children = yNodes.get(slot.host)!.get("children") as Y.Array<string>;
+    const index = after ? children.toArray().indexOf(after) : -1;
+    children.insert(index < 0 ? children.length : index + 1, [copyId]);
   }, origin);
   return copyId;
 }
@@ -231,8 +266,17 @@ function shownNodes({ nodes, rootId }: MindMapDocument): Map<string, string | nu
  * 2. A node `sources` (both sides before the merge) showed and the merge does not is listed under
  *    the parent its entry names. One that was deleted since `base` stays gone.
  * 3. Every other listing is removed.
+ *
+ * A node that would be deeper than heading level six goes further up instead (see `slotBelow`).
+ * The nodes in `keep` (those in conflict) are listed even if their parent is not shown.
  */
-function yRepairTree(yDoc: Y.Doc, sources: readonly MindMapDocument[], base: MindMapDocument | null, origin?: unknown): void {
+function yRepairTree(
+  yDoc: Y.Doc,
+  sources: readonly MindMapDocument[],
+  base: MindMapDocument | null,
+  keep: readonly string[],
+  origin?: unknown,
+): void {
   const document = yDocToDocument(yDoc);
   const { nodes, rootId } = document;
   if (!nodes.has(rootId)) return;
@@ -257,20 +301,57 @@ function yRepairTree(yDoc: Y.Doc, sources: readonly MindMapDocument[], base: Min
       missing.set(named, [...(missing.get(named) ?? []), { source, id }]);
     }
   }
-  const added: { source: MindMapDocument; id: string; parent: string; level: number }[] = [];
+  const added: { source: MindMapDocument; id: string; parent: string; level: number; after?: string }[] = [];
   const levels = new Map([...nodes].map(([id, node]) => [id, node.level]));
-  // A Map visits entries that are set while it is iterated, so added nodes get their children too.
-  for (const [parent] of parents) {
-    for (const { source, id } of missing.get(parent) ?? []) {
-      // Keep a skipped heading level the side had; never go deeper than Markdown allows.
-      const there = source.nodes.get(id)!;
-      const step = there.parentId === parent ? there.level - source.nodes.get(parent)!.level : 1;
-      const level = levels.get(parent)! + Math.max(step, 1);
-      if (parents.has(id) || level > MAX_HEADING_LEVEL) continue;
-      parents.set(id, parent);
-      levels.set(id, level);
-      added.push({ source, id, parent, level });
+  const place = (source: MindMapDocument, id: string, below: string) => {
+    // Keep a skipped heading level the side had; never go deeper than Markdown allows.
+    const there = source.nodes.get(id)!;
+    const from = there.parentId === below ? source.nodes.get(below) : undefined;
+    const step = from ? Math.max(there.level - from.level, 1) : 1;
+    const { host, after } = slotBelow(below, (node) => levels.get(node)!, (node) => parents.get(node));
+    const level = Math.min(after ? levels.get(after)! : levels.get(host)! + step, MAX_HEADING_LEVEL);
+    parents.set(id, host);
+    levels.set(id, level);
+    added.push({ source, id, parent: host, level, after });
+  };
+  // Nodes pushed while the queue is iterated are visited too, so added nodes get their children.
+  const grow = (queue: string[]) => {
+    for (const parent of queue) {
+      for (const { source, id } of missing.get(parent) ?? []) {
+        if (parents.has(id)) continue;
+        place(source, id, parent);
+        queue.push(id);
+      }
     }
+  };
+  grow([...parents.keys()]);
+  const pending = new Set(keep.filter((id) => nodes.has(id)));
+  // Whether a branch above the node is still to be listed.
+  const waits = (id: string): boolean => {
+    const seen = new Set([id]);
+    for (let up = nodes.get(id)!.parentId; up && !seen.has(up); up = nodes.get(up)?.parentId ?? null) {
+      if (pending.has(up) && !parents.has(up)) return true;
+      seen.add(up);
+    }
+    return false;
+  };
+  while (pending.size > 0) {
+    // The upper branch first; if all wait for each other, their entries form a circle.
+    const id = [...pending].find((candidate) => !waits(candidate)) ?? [...pending][0]!;
+    pending.delete(id);
+    const source = sources.find((side) => side.nodes.has(id));
+    if (!source || parents.has(id)) continue;
+    // The closest shown ancestor any side knows, else the root.
+    let below: string | undefined;
+    for (const side of [document, ...sources]) {
+      const seen = new Set<string>();
+      for (let up = side.nodes.get(id)?.parentId; up && !below && !seen.has(up); up = side.nodes.get(up)?.parentId) {
+        seen.add(up);
+        if (parents.has(up)) below = up;
+      }
+    }
+    place(source, id, below ?? rootId);
+    grow([id]);
   }
 
   yDoc.transact(() => {
@@ -295,11 +376,19 @@ function yRepairTree(yDoc: Y.Doc, sources: readonly MindMapDocument[], base: Min
     for (const [id, parent] of parents) {
       if (parent && nodes.get(id)!.parentId !== parent) yNodes.get(id)!.set("parentId", parent);
     }
-    for (const { source, id, parent, level } of added) {
+    // Nodes that moved up go behind the branch they came from, in the order they were found.
+    const lastBehind = new Map<string, string>();
+    for (const { source, id, parent, level, after } of added) {
       if (nodes.get(id)!.level !== level) yNodes.get(id)!.set("level", level);
       const children = childrenOf(parent);
       const current = children.toArray();
       if (current.includes(id)) continue;
+      if (after) {
+        const index = current.indexOf(lastBehind.get(after) ?? after);
+        lastBehind.set(after, id);
+        children.insert(index < 0 ? current.length : index + 1, [id]);
+        continue;
+      }
       const siblings = source.nodes.get(parent)?.children ?? [];
       const before = siblings.slice(0, Math.max(siblings.indexOf(id), 0)).reverse().find((sibling) => current.includes(sibling));
       children.insert(before ? current.indexOf(before) + 1 : 0, [id]);
@@ -422,10 +511,13 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       const authorOf = (id: string): ConflictAuthor =>
         input.authors?.get(id) ?? { device: UNKNOWN_DEVICE, at: input.at };
       const previousAuthors = new Map(conflicts.map((conflict) => [conflict.nodeId, authorOf(conflict.nodeId)]));
+      const conflictIds = new Set(conflicts.map((conflict) => conflict.nodeId));
+      // Both versions of a conflict stay in the map, so its node has to be shown.
+      const keep = [...shownNodes(serverDocument).keys(), ...shownNodes(localDocument).keys()].filter((id) => conflictIds.has(id));
 
       Y.applyUpdate(server, input.local, origin);
       // Without a base a node only the client has may as well be one the room deleted: not listed.
-      yRepairTree(server, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, origin);
+      yRepairTree(server, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, keep, origin);
       for (const conflict of conflicts) {
         server.transact(() => {
           const current = yDocToDocument(server).nodes.get(conflict.nodeId);
@@ -441,7 +533,6 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       // The CRDT merge alone can leave an edit hidden when the room and the client built the node
       // entry independently. A node the client changed and the room did not is not a conflict, so
       // the room has to show the client's text; write it if the merge did not.
-      const conflictIds = new Set(conflicts.map((conflict) => conflict.nodeId));
       /**
        * #551: the CRDT merge takes the whole node entry of one side, so metadata can fall back too.
        * Only one side changed it: that side's set is what the node shows (the client's own change is

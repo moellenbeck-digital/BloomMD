@@ -84,6 +84,7 @@ export {
   FILE_NODE_PREFIX,
   FOLDER_NODE_PREFIX,
   type WorkspaceGraph,
+  type WorkspaceGraphOptions,
   type WorkspaceNode,
   type WorkspaceNodeKind,
   type WorkspaceEdge,

@@ -668,15 +668,34 @@ export class KnowledgeService {
     return { path: document.path, version: document.version, area: this.areaOf(document.path), node: knowledgeNodeDetail(document.markdown, nodeId) };
   }
 
-  /** Every map the agent can read, except `skip`; one the store refuses to read is left out, never reported. */
-  private async readableMaps(skip?: string): Promise<Array<{ path: string; markdown: string }>> {
+  /**
+   * Every map the agent can read, except `skip`; one the store refuses to read is left out, never reported.
+   * `unread` holds those of them the rights do allow (a failed request): link resolution must not
+   * treat a title as unique because one of its maps is missing for the moment.
+   */
+  private async readableMaps(skip?: string): Promise<{ files: Array<{ path: string; markdown: string }>; unread: string[] }> {
     const files: Array<{ path: string; markdown: string }> = [];
+    const failed: string[] = [];
+    // The cloud finds a file name in any case, so the requested spelling may differ from the listed one.
+    const same = (path: string) => (this.store.kind === "cloud" ? path.toLowerCase() === skip?.toLowerCase() : path === skip);
     for (const map of await this.store.list()) {
-      if (map.available === false || map.path === skip) continue;
+      if (map.available === false || same(map.path)) continue;
       const document = await this.store.read(map.path).catch(() => null);
       if (document) files.push({ path: document.path, markdown: document.markdown });
+      else failed.push(map.path);
     }
-    return files;
+    if (this.store.kind !== "cloud" || failed.length === 0) return { files, unread: [] };
+    const boundary = await this.readBoundary();
+    return { files, unread: failed.filter((path) => boundary.canRead(path)) };
+  }
+
+  /** The target (when one is asked for) and all other readable maps, with how links between them resolve. */
+  private async linkedMaps(target: { path: string; markdown: string } | null) {
+    const others = await this.readableMaps(target?.path);
+    return {
+      files: target ? [{ path: target.path, markdown: target.markdown }, ...others.files] : others.files,
+      links: { cloudTitles: this.store.kind === "cloud", unreadPaths: others.unread },
+    };
   }
 
   /**
@@ -688,8 +707,8 @@ export class KnowledgeService {
    */
   async workspaceIndex(path?: string, options: { today?: string } = {}) {
     const target = path ? await this.store.read(path) : null;
-    const files = target ? [{ path: target.path, markdown: target.markdown }, ...(await this.readableMaps(target.path))] : await this.readableMaps();
-    const index = buildWorkspaceIndex(files, options);
+    const { files, links } = await this.linkedMaps(target);
+    const index = buildWorkspaceIndex(files, { ...options, ...links });
     const withArea = <T extends { path: string }>(entry: T) => ({ ...entry, area: this.areaOf(entry.path) });
     if (!target) return { today: index.today, summary: index.summary, findings: index.findings.map(withArea) };
     const document = index.documents.find((entry) => entry.path === target.path);
@@ -711,9 +730,9 @@ export class KnowledgeService {
    */
   async backlinks(path: string) {
     const target = await this.store.read(path);
-    const files = [{ path: target.path, markdown: target.markdown }, ...(await this.readableMaps(target.path))];
+    const { files, links } = await this.linkedMaps(target);
     const markdownOf = new Map(files.map((file) => [file.path, file.markdown]));
-    const backlinks = backlinksFor(files, target.path).map((entry) => {
+    const backlinks = backlinksFor(files, target.path, links).map((entry) => {
       const node = knowledgeNodeAtLine(markdownOf.get(entry.path) ?? "", entry.line);
       return { path: entry.path, area: this.areaOf(entry.path), title: entry.title, nodeId: node?.id ?? "", nodeTitle: node?.title ?? "", line: entry.line, link: entry.raw };
     });

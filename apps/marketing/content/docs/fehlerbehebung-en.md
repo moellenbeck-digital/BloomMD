@@ -211,6 +211,6 @@ pasted Markdown**.
 
 ## If none of this fits
 
-Use the Feedback button in the app; a screenshot is required. If the app is not reachable, write to
+Use the Feedback button in the app; a screenshot helps. If the app is not reachable, write to
 `feedback@bloommd.io` with the version, the wording of the message, and the steps that led to the
 error. Do not upload private Markdown content, credentials, or third-party personal data.

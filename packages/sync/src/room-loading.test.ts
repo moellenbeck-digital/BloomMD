@@ -70,7 +70,15 @@ const arrive = () => Bun.sleep(100);
 
 type Mode = "file" | "database";
 
-function startServer(mode: Mode, config: Partial<SyncServerConfig> = {}) {
+interface Access {
+  /** Right named in the ticket (database mode). */
+  permission?: "read" | "write";
+  /** How long each access check takes, one entry per call: the connect first, then one per message. */
+  authorizeDelaysMs?: number[];
+}
+
+function startServer(mode: Mode, config: Partial<SyncServerConfig> = {}, access: Access = {}) {
+  const authorizeDelays = [...(access.authorizeDelaysMs ?? [])];
   const dir = mkdtempSync(join(tmpdir(), "bloommd-room-loading-"));
   writeFileSync(join(dir, "laden.md"), MARKDOWN);
   let load = deferred();
@@ -95,7 +103,11 @@ function startServer(mode: Mode, config: Partial<SyncServerConfig> = {}) {
         },
       }
     : {
-        authorize: async () => "write",
+        async authorize() {
+          const delay = authorizeDelays.shift();
+          if (delay) await Bun.sleep(delay);
+          return "write";
+        },
         async load() {
           loadStarted.resolve();
           await load.promise;
@@ -128,7 +140,7 @@ function startServer(mode: Mode, config: Partial<SyncServerConfig> = {}) {
   const url = mode === "file"
     ? `${base}/ws/laden.md`
     : `${base}/ws/doc-1?ticket=${signSyncTicket(
-        { userId: "user-1", workspaceId: "ws-1", documentId: "doc-1", filename: "laden.md", permission: "write", exp: Date.now() + 60_000 },
+        { userId: "user-1", workspaceId: "ws-1", documentId: "doc-1", filename: "laden.md", permission: access.permission ?? "write", exp: Date.now() + 60_000 },
         SECRET,
       )}`;
   const key = mode === "file" ? "laden.md" : "doc-1";
@@ -139,6 +151,8 @@ function startServer(mode: Mode, config: Partial<SyncServerConfig> = {}) {
     manager,
     loadStarted: () => loadStarted.promise,
     finishLoading: () => load.resolve(),
+    /** Access checks from now on take this long. */
+    slowDownAccessChecks: (ms: number) => { authorizeDelays.splice(0, authorizeDelays.length, ...Array<number>(20).fill(ms)); },
     /** The next load waits again. */
     holdNextLoad: () => { load = deferred(); loadStarted = deferred(); },
     failLoading: () => { loadError = new Error("load failed"); load.resolve(); },
@@ -161,11 +175,19 @@ async function connectClient(url: string, doc: Y.Doc) {
   const ws = new WebSocket(url);
   ws.binaryType = "arraybuffer";
   cleanups.push(() => ws.close());
-  const state = { synced: false, closeCode: null as number | null };
+  /** `answers`: the node titles each SyncStep2 of the server carries on its own. */
+  const state = { synced: false, closeCode: null as number | null, answers: [] as string[][] };
   ws.onmessage = (event) => {
     const decoder = decoding.createDecoder(new Uint8Array(event.data as ArrayBuffer));
     if (decoding.readVarUint(decoder) !== MSG_SYNC) return;
-    if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2) state.synced = true;
+    if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2) {
+      state.synced = true;
+      const alone = new Y.Doc();
+      const copy = decoding.createDecoder(new Uint8Array(event.data as ArrayBuffer));
+      decoding.readVarUint(copy);
+      syncProtocol.readSyncMessage(copy, encoding.createEncoder(), alone, "remote");
+      state.answers.push([...yDocToDocument(alone).nodes.values()].map((node) => node.title));
+    }
     const reply = encoding.createEncoder();
     encoding.writeVarUint(reply, MSG_SYNC);
     syncProtocol.readSyncMessage(decoder, reply, doc, "remote");
@@ -180,6 +202,8 @@ async function connectClient(url: string, doc: Y.Doc) {
     ws,
     state,
     sendStep1: () => ws.send(frame(MSG_SYNC, (encoder) => syncProtocol.writeSyncStep1(encoder, doc))),
+    /** Asks for the whole document, so the answer shows the room at the moment it was written. */
+    askForEverything: () => ws.send(frame(MSG_SYNC, (encoder) => syncProtocol.writeSyncStep1(encoder, new Y.Doc()))),
     /** Local edit, forwarded as an ordinary update like the browser does. */
     edit(change: () => void) {
       const forward = (update: Uint8Array, origin: unknown) => {
@@ -270,23 +294,6 @@ describe.each(["file", "database"] as const)("messages that arrive while the roo
     expect(server.titles()).toEqual(EDITED);
   });
 
-  test("keeps the order when more arrives while the early messages are still being applied", async () => {
-    const server = startServer(mode);
-    const doc = await returningClient(server);
-
-    const client = await connectClient(server.url, doc);
-    await server.loadStarted();
-    client.sendStep1();
-    client.edit(() => yRenameNode(doc, "alpha", "erstens"));
-    await arrive();
-    server.finishLoading();
-    client.edit(() => yRenameNode(doc, "alpha", "zweitens"));
-
-    await waitFor(() => client.state.synced, "the answer to the client's SyncStep1");
-    await arrive();
-    expect(server.titles()).toContain("zweitens");
-  });
-
   test("applies what was sent when the client leaves before the room is loaded, and releases the room", async () => {
     const server = startServer(mode);
     const doc = await returningClient(server);
@@ -332,6 +339,96 @@ describe.each(["file", "database"] as const)("messages that arrive while the roo
     await waitFor(() => client.state.closeCode !== null, "the close");
     expect(client.state.closeCode).toBe(4004);
     expect(server.room()).toBeUndefined();
+    expect(server.saved).toEqual([]);
+  });
+
+  test("closes the connection when too many messages arrive while loading", async () => {
+    const server = startServer(mode);
+    const client = await connectClient(server.url, clientDoc(server.filePath));
+    await server.loadStarted();
+    for (let index = 0; index <= 1000; index += 1) client.ws.send(new Uint8Array(1));
+
+    await waitFor(() => client.state.closeCode !== null, "the close");
+    expect(client.state.closeCode).toBe(1013);
+  });
+});
+
+/**
+ * The order matters: the offline reconcile has to be applied before the handshake is answered. The
+ * access check of the database mode is slow here, and slower for the earlier messages, so anything
+ * that is not queued behind them would overtake.
+ */
+describe("order of the messages that arrived while the room loaded", () => {
+  test("applies early messages in the order they were sent", async () => {
+    const server = startServer("database", {}, { authorizeDelaysMs: [0, 60, 40, 0] });
+    const doc = clientDoc(server.filePath);
+    const base = Y.encodeStateAsUpdate(doc);
+    renameAndAdd(doc);
+
+    const client = await connectClient(server.url, doc);
+    await server.loadStarted();
+    client.reconcile(base);
+    client.askForEverything();
+    await arrive();
+    server.finishLoading();
+
+    await waitFor(() => client.state.answers.length > 0, "the answer");
+    expect(client.state.answers[0]).toContain("Alpha umbenannt");
+  });
+
+  test("queues a later message behind the early ones that are still waiting", async () => {
+    const server = startServer("database", {}, { authorizeDelaysMs: [0, 150, 150, 0] });
+    const doc = clientDoc(server.filePath);
+    const base = Y.encodeStateAsUpdate(doc);
+    renameAndAdd(doc);
+
+    const client = await connectClient(server.url, doc);
+    await server.loadStarted();
+    client.reconcile(base);
+    await arrive();
+    server.finishLoading();
+    await Bun.sleep(30);
+    client.askForEverything();
+
+    await waitFor(() => client.state.answers.length > 0, "the answer");
+    expect(client.state.answers[0]).toContain("Alpha umbenannt");
+  });
+
+  test("applies what still waits when the client leaves after the room is loaded", async () => {
+    const server = startServer("database");
+    const doc = await returningClient(server);
+
+    const client = await connectClient(server.url, doc);
+    await server.loadStarted();
+    server.finishLoading();
+    await waitFor(() => server.room()?.clients.size === 1, "the connection");
+    // Longer than the 20 ms after which an empty room is released.
+    server.slowDownAccessChecks(150);
+    client.edit(() => yRenameNode(doc, "alpha", "kurz vor dem Schließen"));
+    client.ws.close();
+
+    await waitFor(() => server.saved.some((text) => text.includes("kurz vor dem Schließen")), "the save");
+  });
+});
+
+describe("rights while the room loads", () => {
+  test("applies no early change of a read-only connection", async () => {
+    const server = startServer("database", {}, { permission: "read" });
+    const doc = clientDoc(server.filePath);
+    const base = Y.encodeStateAsUpdate(doc);
+    renameAndAdd(doc);
+
+    const client = await connectClient(server.url, doc);
+    await server.loadStarted();
+    client.reconcile(base);
+    client.edit(() => yRenameNode(doc, "beta", "Beta nur lesend"));
+    client.askForEverything();
+    await arrive();
+    server.finishLoading();
+
+    await waitFor(() => client.state.answers.length > 0, "the answer");
+    await arrive();
+    expect(server.titles()).toEqual(["Alpha", "Beta", "Wurzel"]);
     expect(server.saved).toEqual([]);
   });
 });

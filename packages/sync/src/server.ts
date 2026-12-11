@@ -214,7 +214,10 @@ export type SyncMessageDisposition = "processed" | "ignored" | "revoked";
 const MAX_EARLY_MESSAGES = 1000;
 const MAX_EARLY_BYTES_FACTOR = 4;
 
-export function getSyncRoomOpenFailure(error: unknown): { code: 4004 | 4008; reason: "File not found" | "Room capacity reached" } {
+export function getSyncRoomOpenFailure(error: unknown): { code: 1012 | 1013 | 4004 | 4008; reason: "Service restarting" | "Room is busy" | "File not found" | "Room capacity reached" } {
+  // Both pass: the client keeps its unsent edits and connects again. 4004 would end the connection.
+  if (error instanceof SyncServerDrainingError) return { code: 1012, reason: "Service restarting" };
+  if (error instanceof SyncRoomBusyError) return { code: 1013, reason: "Room is busy" };
   if (error instanceof SyncRoomCapacityError) {
     return { code: 4008, reason: "Room capacity reached" };
   }
@@ -655,8 +658,8 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
         earlyBytes += message.length;
         const tooLarge = message.length > maxMessageBytes;
         if (tooLarge || early.length >= MAX_EARLY_MESSAGES || earlyBytes > maxMessageBytes * MAX_EARLY_BYTES_FACTOR) {
-          // Closing is safe, dropping single messages is not: the client has no answer to its
-          // handshake yet, so it still counts its edits as unsent and brings them again.
+          // Closing beats dropping single messages: the client has no answer to its handshake yet,
+          // so a client with an offline queue still counts its edits as unsent and brings them again.
           early = null;
           telemetry.increment("sync_messages_dropped_total");
           telemetry.event({ operation: "websocket.message", outcome: "dropped" });
@@ -751,7 +754,10 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
             leftWhileOpening = true;
             return;
           }
-          disconnectClient(raw);
+          // Messages still waiting for their turn are applied before the room may be released.
+          const queue = wsRoomMap.get(raw)?.queue;
+          if (queue) void queue.then(() => disconnectClient(raw));
+          else disconnectClient(raw);
         },
       };
     }),

@@ -2,7 +2,7 @@ import type * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import type { ServerWebSocket } from "bun";
 import type { SyncTelemetry } from "./observability";
-import type { ConflictAuthor } from "@bloommd/core";
+import type { ConflictAuthor, MindMapDocument } from "@bloommd/core";
 import type { SnapshotStore } from "./snapshots";
 
 export interface WebSocketData {
@@ -18,9 +18,9 @@ export interface OfflineRoomState {
   snapshots: SnapshotStore | null;
   /**
    * Puts the two starting versions of a merge with a conflict (server first, then device) into the
-   * file's version history; none in cloud mode.
+   * note's version history: backups of the file in folder mode, revisions in cloud mode (#492).
    */
-  history?: ((filename: string, versions: readonly string[], at: number) => Promise<void>) | null;
+  history?: ((filename: string, versions: readonly MindMapDocument[], at: number) => Promise<void>) | null;
   /** The history write of the latest merge; it never fails (an error is reported as telemetry). */
   historyPending?: Promise<void>;
   now: () => number;

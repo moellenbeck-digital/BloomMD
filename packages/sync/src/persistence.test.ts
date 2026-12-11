@@ -183,3 +183,87 @@ describe("database persistence account quota (#380)", () => {
     expect(queryCount).toBe(2);
   });
 });
+
+describe("database persistence: versions into the history (#492)", () => {
+  const descriptor = { key: "doc-1", filename: "test.md", documentId: "doc-1", workspaceId: "workspace-1", userId: "user-1" };
+
+  test("stores the versions as revisions at the next versions and moves the document on, in one statement", async () => {
+    queryCount = 0;
+    queryTexts = [];
+    queryParams = [];
+    queryResults = [[{ version: 9 }]];
+    const persistence = createDatabasePersistence("postgres://test.invalid/bloommd");
+    const at = Date.UTC(2026, 11, 8, 10, 0);
+
+    const version = await persistence.addHistory!(descriptor, [parseFile("test.md", "# Server"), parseFile("test.md", "# Gerät")], at, 7);
+
+    expect(version).toBe(9);
+    expect(queryCount).toBe(1);
+    const statement = queryTexts[0]!.replace(/\s+/g, " ");
+    // The document is locked at the version the room holds, by a writer of the workspace only.
+    expect(statement).toContain("for update of d");
+    expect(statement).toContain("and d.version = ?");
+    expect(statement).toContain("m.role in ('owner', 'editor')");
+    // In order, at the next free versions; the document moves on by as many, its content untouched.
+    expect(statement).toContain("with ordinality");
+    expect(statement).toContain("prev.version + entries.offset_by");
+    expect(statement).toContain("set version = version + (select count(*) from entries)");
+    expect(statement).not.toContain("set markdown");
+    // A pending save operation cannot be confirmed against the moved version.
+    expect(statement).toContain("sync_persistence_operation_id = null");
+    // The newest 20 stay, the new ones included.
+    expect(statement).toContain("delete from bloom_document_revisions");
+    expect(statement).toContain("ranked.rank > ? - (select count(*) from entries)");
+    const params = queryParams[0]!;
+    expect(params).toContain(7);
+    expect(params).toContain(20);
+    expect(params).toContain(at);
+    const markdowns = params.find((param) => Array.isArray(param)) as string[];
+    expect(markdowns).toHaveLength(2);
+    expect(markdowns[0]).toContain("# Server");
+    expect(markdowns[1]).toContain("# Gerät");
+    // Transport form, like every revision of a save: the node ids survive a restore.
+    expect(markdowns[0]).toContain("bloommd:id=");
+  });
+
+  test("a document at another version is refused", async () => {
+    queryCount = 0;
+    queryTexts = [];
+    queryResults = [[]];
+    const persistence = createDatabasePersistence("postgres://test.invalid/bloommd");
+    await expect(persistence.addHistory!(descriptor, [parseFile("test.md", "# Server")], Date.now(), 7))
+      .rejects.toBeInstanceOf(SyncDocumentVersionConflictError);
+    expect(queryCount).toBe(1);
+  });
+
+  test("confirms a history write only by the document's version and the write's own revisions", async () => {
+    queryCount = 0;
+    queryTexts = [];
+    queryParams = [];
+    queryResults = [[{ version: 9 }], []];
+    const persistence = createDatabasePersistence("postgres://test.invalid/bloommd");
+    const at = Date.UTC(2026, 11, 8, 10, 0);
+
+    expect(await persistence.confirmHistory!(descriptor, 7, 2, at)).toBe(9);
+    expect(await persistence.confirmHistory!(descriptor, 7, 2, at)).toBeNull();
+    expect(queryCount).toBe(2);
+    const statement = queryTexts[0]!.replace(/\s+/g, " ");
+    expect(statement).toContain("and d.version = ?");
+    expect(statement).toContain("m.role in ('owner', 'editor')");
+    expect(statement).toContain("r.saved_by is null");
+    expect(statement).toContain("r.saved_at = to_timestamp(?::double precision / 1000)");
+    expect(statement).not.toContain("update ");
+    const params = queryParams[0]!;
+    expect(params).toContain(9);
+    expect(params).toContain(7);
+    expect(params).toContain(at);
+    expect(params).toContain(2);
+  });
+
+  test("without the room's version nothing is written", async () => {
+    queryCount = 0;
+    const persistence = createDatabasePersistence("postgres://test.invalid/bloommd");
+    await expect(persistence.addHistory!(descriptor, [parseFile("test.md", "# Server")], Date.now())).rejects.toThrow("version is missing");
+    expect(queryCount).toBe(0);
+  });
+});

@@ -306,7 +306,7 @@ describe("offline merge on the server", () => {
     function withHistory(telemetry?: SyncTelemetry) {
       const s = scenario();
       const files = new FileStore({ baseDir: join(dir, "notes"), backupsEnabled: false });
-      s.room.offline!.history = (filename, versions, at) => files.addBackups(filename, versions, at);
+      s.room.offline!.history = (filename, versions, at) => files.addBackups(filename, versions.map(serializeToMarkdown), at);
       const merge = (device: string, ws: Ws, base: Uint8Array | null, doc: Y.Doc) => {
         handleSyncMessage(s.server, reconcileMessage(device, base, Y.encodeStateAsUpdate(doc)), ws, s.room, telemetry);
       };
@@ -382,7 +382,7 @@ describe("offline merge on the server", () => {
       expect(events.join("\n")).toContain("offline.history");
     });
 
-    test("a room without history writer (cloud) merges as before", async () => {
+    test("a room without history writer merges as before", async () => {
       const { server, base, room, wsA, wsB, a, b } = scenario();
       expect(room.offline!.history ?? null).toBeNull();
       handleSyncMessage(server, reconcileMessage("Gerät A", base, Y.encodeStateAsUpdate(a)), wsA, room);

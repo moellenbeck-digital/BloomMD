@@ -13,6 +13,8 @@ import {
 // Two modes, one spec:
 // - local (`playwright.offline.config.ts`, project `chromium-offline`): own sync server and workspace
 //   folder; the pre-merge snapshots are read from that folder.
+// - local cloud (`playwright.offline-cloud.config.ts`, project `chromium-offline-cloud`, #492): own sync
+//   server and app on a real database; the snapshots are written to the same local folder.
 // - test system (`playwright.testsystem.config.ts`): an already running system, nothing on its disk is
 //   reachable. The test creates its starting files itself (unique names per run) and checks content,
 //   comparison file, export and restore only through the UI and the app API (version history).
@@ -54,6 +56,8 @@ test("@t261 two clients edit offline, conflict is visible and resolvable, nothin
     await expect(a.page.getByTestId("sync-conflicts")).toHaveCount(0);
     await expect.poll(async () => (await serverTitles(run!)).includes("Alpha-A"), { timeout: 20_000 }).toBe(true);
     await expect(a.page.getByTestId("sync-offline-pending")).toHaveCount(0);
+    // History entries before the conflict: A's merge is stored, B has not delivered anything yet.
+    const historyBeforeConflict = (await readHistory(run, run.alphaFile)).revisions.length;
 
     // B reconnects second: its state stays in the node, A's becomes the conflict copy.
     await b.goOnline();
@@ -83,10 +87,10 @@ test("@t261 two clients edit offline, conflict is visible and resolvable, nothin
       .toBe(true);
 
     // Both starting versions are in the file's version history (the list the UI shows): the server's
-    // version and the device's, the device's as the newer entry. The comparison file has none.
-    await expect.poll(async () => (await readHistory(run!, run!.alphaFile)).revisions.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(2);
+    // version and the device's. The conflict adds exactly these two entries, in a folder and in the cloud
+    // (#492; there the server's version is the entry the merge's save stores). The comparison file has none.
+    await expect.poll(async () => (await readHistory(run!, run!.alphaFile)).revisions.length, { timeout: 20_000 }).toBe(historyBeforeConflict + 2);
     const historyAfterMerge = (await readHistory(run, run.alphaFile)).revisions.map((revision) => revision.id);
-    // Folders: exactly the two starting versions (cloud documents keep their own revisions, not checked here).
     const folderHistory = (await readHistory(run, run.alphaFile)).source === "local";
     if (folderHistory) expect(historyAfterMerge).toHaveLength(2);
     expect((await readHistory(run, run.compareFile)).revisions).toHaveLength(0);
@@ -100,7 +104,8 @@ test("@t261 two clients edit offline, conflict is visible and resolvable, nothin
       expect(conflictSnapshot.server).toContain("## Alpha-A");
       expect(conflictSnapshot.server).toContain("## Delta");
       expect(conflictSnapshot.client).toContain("## Alpha-B");
-      expect(snapshots[0]!.server).toContain("## Alpha ");
+      // The untouched heading as a whole line (not "Alpha-A" or "Alpha-B").
+      expect(snapshots[0]!.server).toMatch(/^## Alpha$/m);
       expect(snapshots[0]!.client).toContain("## Alpha-A");
     }
 
@@ -115,7 +120,7 @@ test("@t261 two clients edit offline, conflict is visible and resolvable, nothin
     expect(await labels(a.page)).toEqual(before);
     expect(await labels(b.page)).toEqual(before);
     if (run.local) expect((await readLocalSnapshots(run)).length).toBe(2);
-    if (folderHistory) expect((await readHistory(run, run.alphaFile)).revisions.map((revision) => revision.id)).toEqual(historyAfterMerge);
+    expect((await readHistory(run, run.alphaFile)).revisions.map((revision) => revision.id)).toEqual(historyAfterMerge);
     const afterRetries = await serverTitles(run);
     expect(countOf(afterRetries, (title) => title === "Delta")).toBe(1);
     expect(countOf(afterRetries, (title) => title.startsWith("Konflikt: Alpha-A"))).toBe(1);
@@ -171,16 +176,16 @@ test("@t261 two clients edit offline, conflict is visible and resolvable, nothin
       versions.some((titles) => titles.includes("Alpha-A") && titles.includes("Delta") && !titles.includes("Alpha-B") && !hasConflictCopy(titles)),
       `server version in ${JSON.stringify(versions)}`,
     ).toBe(true);
+    // ... and the state the reconnecting device (B) brought: its own edit only (in the cloud, too: #492).
+    const deviceVersion = versions.find((titles) => titles.includes("Alpha-B") && !titles.includes("Alpha-A") && !titles.includes("Delta") && !hasConflictCopy(titles));
+    expect(deviceVersion, `device version in ${JSON.stringify(versions)}`).toBeDefined();
     if (source === "cloud") {
-      // ... and the state with B's version in the node and A's version kept as the conflict copy.
+      // ... and the merged state with B's version in the node and A's version kept as the conflict copy.
       expect(
         versions.some((titles) => titles.includes("Alpha-B") && titles.some((title) => title.startsWith("Konflikt: Alpha-A (Gerät A, "))),
         `client version in ${JSON.stringify(versions)}`,
       ).toBe(true);
     } else {
-      // ... and the state the reconnecting device (B) brought: its own edit only.
-      const deviceVersion = versions.find((titles) => titles.includes("Alpha-B") && !titles.includes("Alpha-A") && !titles.includes("Delta") && !hasConflictCopy(titles));
-      expect(deviceVersion, `device version in ${JSON.stringify(versions)}`).toBeDefined();
       // Every restore put the version it replaced into the history: 2 + 2 entries now. The newest one is
       // the state the last restore replaced, the device's version; restoring it brings that state back.
       const history = await readHistory(run, run.alphaFile);

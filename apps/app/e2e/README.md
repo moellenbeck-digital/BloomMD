@@ -178,6 +178,8 @@ Nicht ausgewählt sind Fälle ohne `@t<nr>` im Titel und die Specs, die diese Co
 
 `offline-first-sync-t551.spec.ts` (`@t551`) belegt dasselbe für die Metadaten eines Knotens (Ticket 551): Gerät 2 setzt Knoten B auf „Blockiert“ (dreimal) oder eine Frist an A, während Gerät 1 offline A umbenennt; nach dem ersten Sync zeigen beide Geräte die Metadaten von Gerät 2 ohne Konfliktkopie. Gegenprobe: Ändert nur Gerät 1 den Status, bleibt er. Gleiche Läufe wie `@t529` (`--grep @t551`).
 
+`offline-collaboration.spec.ts` (`@t261`) läuft zusätzlich im Cloud-Modus (#492): `bun run --cwd apps/app test:e2e:offline-cloud` (Config `playwright.offline-cloud.config.ts`, eigener Sync-Server und App auf Ports 4614/3614, migrierte Wegwerf-Postgres aus `PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL` oder `DATABASE_URL`, echte Anmeldung über die Mail-Outbox statt Sitzungs-Bypass). Belegt: Ein Offline-Konflikt fügt der Versionshistorie genau zwei Einträge hinzu (Stand des Servers und Stand des Geräts), erneute Zustellung keine weiteren, und beide Fassungen lassen sich wiederherstellen.
+
 `trial-reminders-t274.spec.ts` (`@t274`) belegt die sichtbaren Kriterien des Testkontos (30 Tage ab Bestätigung, Hinweis-Mails nach 15 und 23 Tagen, Bestandskonten, Sperre am Testende, Datenschutzseite; K1–K10): echte Registrierung, echte Mails, der echte Job `db:trial-reminders`. Tag 15 und Tag 23 werden nicht abgewartet: Die Spec startet den Job als Kindprozess mit `--jetzt <Bestätigung + n Tage>` und `--konto <id>`; so wird nur das Konto der Spec angesehen, beansprucht und angeschrieben, nie ein anderes Konto einer geteilten Datenbank. Der Job bekommt eine eigene, kleine Umgebung (kein `.env`, `BLOOMMD_TRIAL_REMINDERS_EXISTING` aus, lokal kein Mailanbieter).
 
 | K | Fall | Wie geprüft |

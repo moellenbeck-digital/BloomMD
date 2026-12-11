@@ -590,6 +590,27 @@ jobs:
             exit "$code"
           }
           grep -Eq "^ +6 passed" "$RUNNER_TEMP/account-abuse.log" || { echo "::error title=account abuse::expected 6 passed (K1-K6), none skipped"; exit 1; }
+      # @t261 in cloud mode (#492): the offline conflict spec against its own throwaway database. The Playwright config
+      # (playwright.offline-cloud.config.ts) starts its own sync server and app on that database, with real auth.
+      - name: Create and migrate offline cloud database
+        env:
+          PGPASSWORD: bloommd-ci-only
+        run: |
+          set -euo pipefail
+          psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
+          DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
+      - name: Run offline conflict end-to-end tests in cloud mode (@t261, #492)
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud
+          RESEND_API_KEY: ""
+          RESEND_FROM_EMAIL: ""
+        run: |
+          bun run test:e2e:offline-cloud || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

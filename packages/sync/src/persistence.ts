@@ -4,6 +4,7 @@ import {
   NOTE_HISTORY_LIMIT,
   parseFile,
   serializeForTransport,
+  serializeToMarkdown,
   type MindMapDocument,
 } from "@bloommd/core";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, quotaBytes } from "@bloommd/core/account-quota";
@@ -98,10 +99,23 @@ export interface DocumentPersistence {
   rename?(descriptor: RoomDescriptor, newFilename: string, expectedVersion?: number): Promise<DocumentRenameResult>;
   delete?(descriptor: RoomDescriptor, expectedVersion?: number): Promise<void>;
   /**
-   * Puts versions into the note's version history (#261). Only the folder persistence has one that
-   * is written here; cloud documents keep their revisions in the database and offer none.
+   * Puts versions into the note's version history, oldest first (#261, #492). The folder writes them
+   * as backups next to the file. The database stores them as revisions of the document, which takes
+   * version numbers: the write needs the document's current version, moves it on by one per version
+   * and returns the new one.
    */
-  addHistory?(descriptor: RoomDescriptor, versions: readonly string[], at: number): Promise<void>;
+  addHistory?(
+    descriptor: RoomDescriptor,
+    versions: readonly MindMapDocument[],
+    at: number,
+    expectedVersion?: number,
+  ): Promise<number | undefined>;
+  /**
+   * Confirms a history write whose outcome is unknown (a timeout, a connection lost after the
+   * commit). Returns the document's version only when it stands at `expectedVersion + count` and
+   * holds the `count` revisions of that write (no author, saved at `at`); otherwise null.
+   */
+  confirmHistory?(descriptor: RoomDescriptor, expectedVersion: number, count: number, at: number): Promise<number | null>;
 }
 
 export function createFilePersistence(config: SyncServerConfig): DocumentPersistence {
@@ -113,7 +127,10 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
       await store.write(document);
       return document;
     },
-    addHistory: (descriptor, versions, at) => store.addBackups(descriptor.filename, versions, at),
+    async addHistory(descriptor, versions, at) {
+      await store.addBackups(descriptor.filename, versions.map(serializeToMarkdown), at);
+      return undefined;
+    },
   };
 }
 
@@ -356,6 +373,103 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
         version: Number(row.version),
       };
       return document;
+    },
+    async addHistory(descriptor, versions, at, expectedVersion) {
+      if (!descriptor.documentId || !descriptor.workspaceId || !descriptor.userId) {
+        throw new Error("Cloud sync requires document, workspace, and user ids.");
+      }
+      if (expectedVersion == null) throw new Error("Cloud document version is missing.");
+      const markdowns = versions.map(serializeForTransport);
+      // One statement, like a save: `prev` locks the document at the version the room holds (a
+      // concurrent write makes it empty, and with it everything below). Each version becomes a
+      // revision at the next free version number, the document moves on by as many (its content
+      // stays as it is) and `pruned` keeps the newest NOTE_HISTORY_LIMIT revisions together with the
+      // new ones. A revision has no author here: the versions are the inputs of a merge, not a save
+      // by one user.
+      const rows = await sql`
+        with prev as (
+          select d.id, d.workspace_id, d.version, d.markdown
+          from bloom_documents d
+          where d.id = ${descriptor.documentId}
+            and d.workspace_id = ${descriptor.workspaceId}
+            and d.version = ${expectedVersion}
+            and d.deleted_at is null
+            and exists (
+              select 1
+              from bloom_workspace_members m
+              where m.workspace_id = d.workspace_id
+                and m.user_id = ${descriptor.userId}
+                and m.role in ('owner', 'editor')
+            )
+          for update of d
+        ),
+        entries as (
+          select v.markdown, row_number() over (order by v.ord) - 1 as offset_by
+          from prev, jsonb_array_elements_text(${jsonb(markdowns)}) with ordinality as v(markdown, ord)
+        ),
+        updated as (
+          update bloom_documents
+          set version = version + (select count(*) from entries),
+              sync_persistence_operation_id = null,
+              sync_persistence_base_version = null
+          where id in (select id from prev)
+          returning version
+        ),
+        revision as (
+          insert into bloom_document_revisions (workspace_id, document_id, version, markdown, saved_by, saved_at)
+          select prev.workspace_id, prev.id, prev.version + entries.offset_by, entries.markdown, null,
+                 to_timestamp(${at}::double precision / 1000)
+          from prev, entries
+          returning id
+        ),
+        pruned as (
+          delete from bloom_document_revisions
+          where document_id = ${descriptor.documentId}
+            and exists (select 1 from entries)
+            and id in (
+              select ranked.id
+              from (
+                select id, row_number() over (order by version desc) as rank
+                from bloom_document_revisions
+                where document_id = ${descriptor.documentId}
+              ) ranked
+              where ranked.rank > ${NOTE_HISTORY_LIMIT} - (select count(*) from entries)
+            )
+          returning id
+        )
+        select version from updated
+      `;
+      const row = rows[0] as { version: string | number } | undefined;
+      if (!row) throw new SyncDocumentVersionConflictError();
+      return Number(row.version);
+    },
+    async confirmHistory(descriptor, expectedVersion, count, at) {
+      if (!descriptor.documentId || !descriptor.workspaceId || !descriptor.userId) {
+        throw new Error("Cloud sync requires document, workspace, and user ids.");
+      }
+      const rows = await sql`
+        select d.version
+        from bloom_documents d
+        join bloom_workspace_members m on m.workspace_id = d.workspace_id
+        where d.id = ${descriptor.documentId}
+          and d.workspace_id = ${descriptor.workspaceId}
+          and d.version = ${expectedVersion + count}
+          and d.deleted_at is null
+          and m.user_id = ${descriptor.userId}
+          and m.role in ('owner', 'editor')
+          and (
+            select count(*)
+            from bloom_document_revisions r
+            where r.document_id = d.id
+              and r.version >= ${expectedVersion}
+              and r.version < ${expectedVersion + count}
+              and r.saved_by is null
+              and r.saved_at = to_timestamp(${at}::double precision / 1000)
+          ) = ${count}
+        limit 1
+      `;
+      const row = rows[0] as { version: string | number } | undefined;
+      return row ? Number(row.version) : null;
     },
     async create(descriptor, document) {
       if (!descriptor.workspaceId || !descriptor.userId) {

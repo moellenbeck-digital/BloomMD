@@ -10,6 +10,7 @@ import { TestClock } from "./clock";
 import { createSyncTelemetry } from "./observability";
 import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
+import * as decoding from "lib0/decoding";
 import { handleSyncMessage, releaseAwarenessClients } from "./sync-handler";
 import { MSG_RECONCILE } from "./offline-merge";
 import { documentToYDoc, listConflictCopies, parseFile, serializeForTransport, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
@@ -1298,7 +1299,7 @@ describe("websocket updates reach storage", () => {
     expect(room.lastPersistError).toBeNull();
   });
 
-  test("keeps the version chain intact although the persisted version is not broadcast", async () => {
+  test("keeps the version chain intact and relays the persisted version", async () => {
     const { stored, persistence } = createVersionedStorage();
     const manager = createRoomManager(config, persistence, clock);
     managers.push(manager);
@@ -1309,8 +1310,8 @@ describe("websocket updates reach storage", () => {
     editFromClient(room, author, "\nfirst");
     await clock.advanceBy(config.persistDebounceMs);
     await settle();
-    // The PERSISTENCE_ORIGIN transaction (new storage.version) is filtered out of the broadcast.
-    expect(peer.received.length).toBe(1);
+    // The edit, then the PERSISTENCE_ORIGIN transaction (new storage.version): relayed, but not a new edit.
+    expect(peer.received.length).toBe(2);
     editFromClient(room, author, "\nsecond");
     await clock.advanceBy(config.persistDebounceMs);
     await settle();
@@ -1319,6 +1320,38 @@ describe("websocket updates reach storage", () => {
     expect(stored.version).toBe(3);
     expect(stored.rootContent).toContain("first");
     expect(stored.rootContent).toContain("second");
+  });
+
+  test("@t261 a peer that only gets the relayed updates applies a change the server makes after a save", async () => {
+    const { stored, persistence } = createVersionedStorage();
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom(descriptor);
+    const author = connectClient(manager, room);
+    const peer = connectClient(manager, room);
+    const applyReceived = () => {
+      for (const message of peer.received.splice(0)) {
+        const decoder = decoding.createDecoder(message);
+        expect(decoding.readVarUint(decoder)).toBe(0);
+        syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), peer.doc, "server");
+      }
+    };
+
+    editFromClient(room, author, "\nfirst");
+    await clock.advanceBy(config.persistDebounceMs);
+    await settle();
+    expect(stored.saves).toBe(1);
+    // A change the server makes itself (like an offline merge's conflict copy) continues the clock the
+    // save's storage update started. Without that update the peer would keep this one as pending.
+    const rootId = room.yDoc.getMap("meta").get("rootId") as string;
+    room.yDoc.transact(() => {
+      (room.yDoc.getMap("nodeContents").get(rootId) as Y.Text).insert(0, "server-made ");
+    }, author.ws);
+    applyReceived();
+
+    expect(peer.doc.store.pendingStructs).toBeNull();
+    expect((peer.doc.getMap("meta").get("storage") as { version?: number }).version).toBe(2);
+    expect((peer.doc.getMap("nodeContents").get(rootId) as Y.Text).toString()).toStartWith("server-made ");
   });
 
   test("saves a client update that arrives while the server is draining", async () => {
@@ -1679,5 +1712,333 @@ Offen.
     documentToYDoc(parseFile("cloud.md", CLOUD_MD), client);
     Y.applyUpdate(server, Y.encodeStateAsUpdate(client));
     expect(server.getMap("meta").get("storage")).toBeNull();
+  });
+});
+
+describe("conflict versions in the cloud version history (#492)", () => {
+  const CLOUD_MD = `---
+title: Cloud
+id: "cloud492"
+created: "2026-12-08T00:00:00Z"
+updated: "2026-12-08T00:00:00Z"
+---
+
+# Cloud <!-- bloommd:id=root -->
+
+## Alpha <!-- bloommd:id=alpha -->
+
+## Beta <!-- bloommd:id=beta -->
+`;
+  const descriptor: RoomDescriptor = { key: "doc-492", filename: "cloud.md", workspaceId: "ws-1", documentId: "doc-492", userId: "user-1", permission: "write" };
+
+  function reconcile(device: string, base: Uint8Array, local: Uint8Array): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MSG_RECONCILE);
+    encoding.writeVarString(encoder, device);
+    encoding.writeVarUint8Array(encoder, base);
+    encoding.writeVarUint8Array(encoder, local);
+    return encoding.toUint8Array(encoder);
+  }
+
+  /**
+   * Behaves like the database adapter: a save keeps the replaced state as a revision at its version,
+   * a history write stores each version as a revision at the next version and moves the document on;
+   * both refuse a version that is not the current one.
+   */
+  function databaseLikePersistence() {
+    const stored = { markdown: CLOUD_MD, version: 5 };
+    const revisions: Array<{ version: number; markdown: string; historyAt?: number }> = [];
+    const historyCalls: Array<{ expectedVersion: number | undefined; count: number }> = [];
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (d) => {
+        const document = parseFile(d.filename, stored.markdown);
+        document.storage = { mode: "database", documentId: "doc-492", workspaceId: "ws-1", version: stored.version };
+        return document;
+      },
+      save: async (_d, document) => {
+        if (document.storage?.version !== stored.version) throw new SyncDocumentVersionConflictError();
+        revisions.push({ version: stored.version, markdown: stored.markdown });
+        stored.markdown = serializeForTransport(document);
+        stored.version += 1;
+        return { ...document, storage: { mode: "database", documentId: "doc-492", workspaceId: "ws-1", version: stored.version } };
+      },
+      addHistory: async (_d, versions, at, expectedVersion) => {
+        historyCalls.push({ expectedVersion, count: versions.length });
+        if (expectedVersion !== stored.version) throw new SyncDocumentVersionConflictError();
+        for (const markdown of versions.map(serializeForTransport)) {
+          revisions.push({ version: stored.version, markdown, historyAt: at });
+          stored.version += 1;
+        }
+        return stored.version;
+      },
+      confirmHistory: async (_d, expectedVersion, count, at) => {
+        const written = revisions.filter((revision) => revision.historyAt === at && revision.version >= expectedVersion && revision.version < expectedVersion + count);
+        return stored.version === expectedVersion + count && written.length === count ? stored.version : null;
+      },
+    };
+    return { stored, revisions, historyCalls, persistence };
+  }
+
+  async function scenario(persistence: DocumentPersistence, overrides: Partial<typeof config> = {}) {
+    const manager = createRoomManager({ ...config, ...overrides }, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom(descriptor);
+    const base = Y.encodeStateAsUpdate(room.yDoc);
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    Y.applyUpdate(a, base);
+    Y.applyUpdate(b, base);
+    yRenameNode(a, "alpha", "Alpha-A");
+    yRenameNode(b, "alpha", "Alpha-B");
+    const wsA = createMockWs("doc-492");
+    const wsB = createMockWs("doc-492");
+    const merge = (device: string, ws: ServerWebSocket<WebSocketData>, doc: Y.Doc, telemetry?: ReturnType<typeof createSyncTelemetry>) => {
+      handleSyncMessage(room.yDoc, reconcile(device, base, Y.encodeStateAsUpdate(doc)), ws, room, telemetry);
+    };
+    const settle = async () => {
+      await (room.offline!.historyPending ?? Promise.resolve());
+      await manager.persistRoom(room);
+    };
+    return { manager, room, a, b, wsA, wsB, merge, settle };
+  }
+  const titlesOf = (markdown: string) => [...parseFile("cloud.md", markdown).nodes.values()].map((node) => node.title);
+
+  test("a merge with a conflict adds exactly the server's and the device's version; a save afterwards uses the new version", async () => {
+    const { stored, revisions, historyCalls, persistence } = databaseLikePersistence();
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    await settle();
+    // The first merge has no conflict: only the ordinary save keeps the old state.
+    expect(historyCalls).toHaveLength(0);
+    const before = revisions.length;
+
+    merge("Gerät B", wsB, b);
+    await settle();
+
+    // The server's version is what storage holds: the save of the merge keeps it, the history write
+    // adds the device's version only.
+    expect(historyCalls).toEqual([{ expectedVersion: 6, count: 1 }]);
+    const added = revisions.slice(before);
+    expect(added).toHaveLength(2);
+    const device = added.find((revision) => titlesOf(revision.markdown).includes("Alpha-B"))!;
+    const server = added.find((revision) => titlesOf(revision.markdown).includes("Alpha-A") && !titlesOf(revision.markdown).includes("Alpha-B"))!;
+    expect(device).toBeDefined();
+    expect(server).toBeDefined();
+    expect(titlesOf(device.markdown)).not.toContain("Alpha-A");
+    // Order in cloud mode: the save of the merge stores the server's version after the history write,
+    // so the device's version is the older entry (offline-merge.ts, docs/offline-konflikt.md).
+    expect(device.version).toBeLessThan(server.version);
+    // Version numbers stay unique and the room follows the document's version.
+    expect(new Set(revisions.map((revision) => revision.version)).size).toBe(revisions.length);
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(yDocToDocument(room.yDoc).storage?.version).toBe(stored.version);
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+  });
+
+  test("repeated delivery adds nothing", async () => {
+    const { revisions, historyCalls, persistence } = databaseLikePersistence();
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settle();
+    const after = revisions.length;
+    const revision = room.revision;
+    for (const [device, ws, doc] of [["Gerät B", wsB, b], ["Gerät A", wsA, a], ["Gerät B", wsB, b]] as const) merge(device, ws, doc);
+    await room.offline!.historyPending;
+    expect(historyCalls).toHaveLength(1);
+    expect(revisions).toHaveLength(after);
+    expect(room.revision).toBe(revision);
+  });
+
+  test("both versions are written when storage holds neither (the room had not saved yet)", async () => {
+    const { revisions, historyCalls, persistence } = databaseLikePersistence();
+    const { a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settle();
+    expect(historyCalls).toEqual([{ expectedVersion: 5, count: 2 }]);
+    const [server, device, original] = revisions;
+    expect(titlesOf(server!.markdown)).toContain("Alpha-A");
+    expect(titlesOf(device!.markdown)).toContain("Alpha-B");
+    // The ordinary save of the merge keeps what storage held before, as it always does.
+    expect(titlesOf(original!.markdown)).toContain("Alpha");
+    expect(revisions.map((entry) => entry.version)).toEqual([5, 6, 7]);
+  });
+
+  test("a failing history write does not stop the merge or the save; it is reported as telemetry", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    persistence.addHistory = async () => {
+      throw new Error("connection reset");
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await settle();
+    expect(events.join("\n")).toContain("offline.history");
+    expect(room.lastPersistError).toBeNull();
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+    expect(revisions).toHaveLength(1);
+  });
+
+  test("a hanging history write times out; the merge is saved anyway at the room's version", async () => {
+    const { stored, revisions, historyCalls, persistence } = databaseLikePersistence();
+    let releaseHistory: () => void = () => undefined;
+    persistence.addHistory = async (_d, versions, _at, expectedVersion) => {
+      historyCalls.push({ expectedVersion, count: versions.length });
+      await new Promise<void>((resolve) => { releaseHistory = resolve; });
+      return undefined;
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence, { persistenceSaveTimeoutMs: 25 });
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await Bun.sleep(5);
+    expect(historyCalls).toHaveLength(1);
+    const saving = manager.persistRoom(room);
+    await clock.advanceBy(25);
+    await room.offline!.historyPending;
+    await saving;
+    // Nothing was confirmed: the room kept its version, and the save of the merge used it.
+    expect(events.join("\n")).toContain("offline.history");
+    expect(events.join("\n")).toContain("PERSISTENCE_TIMEOUT");
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(stored.version).toBe(6);
+    expect(revisions).toHaveLength(1);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+    releaseHistory();
+  });
+
+  test("a history write that committed but lost its answer is confirmed; the next save succeeds", async () => {
+    const { stored, revisions, historyCalls, persistence } = databaseLikePersistence();
+    const addHistory = persistence.addHistory!.bind(persistence);
+    persistence.addHistory = async (d, versions, at, expectedVersion) => {
+      await addHistory(d, versions, at, expectedVersion);
+      throw new Error("connection reset");
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence, { telemetry });
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await settle();
+    expect(historyCalls).toEqual([{ expectedVersion: 5, count: 2 }]);
+    // The room took the version the write left: the save after it succeeds and is not a conflict.
+    expect(events.join("\n")).toContain('"outcome":"recovered"');
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(revisions.map((entry) => entry.version)).toEqual([5, 6, 7]);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+  });
+
+  test("a history write that failed before its commit keeps the room's version", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    let confirmCalls = 0;
+    const confirmHistory = persistence.confirmHistory!.bind(persistence);
+    persistence.confirmHistory = async (...args) => {
+      confirmCalls += 1;
+      return confirmHistory(...args);
+    };
+    persistence.addHistory = async () => {
+      throw new Error("connection reset");
+    };
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settle();
+    expect(confirmCalls).toBe(1);
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(revisions.map((entry) => entry.version)).toEqual([5]);
+  });
+
+  test("a history write waits for a running save", async () => {
+    const { stored, historyCalls, persistence } = databaseLikePersistence();
+    const save = persistence.save.bind(persistence);
+    let releaseSave: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { releaseSave = resolve; });
+    let holdNext = false;
+    persistence.save = async (d, document, operation) => {
+      if (holdNext) {
+        holdNext = false;
+        await held;
+      }
+      return save(d, document, operation);
+    };
+    const { manager, room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    holdNext = true;
+    const running = manager.persistRoom(room);
+    merge("Gerät B", wsB, b);
+    await Bun.sleep(5);
+    expect(historyCalls).toHaveLength(0);
+    releaseSave();
+    await running;
+    await settle();
+    expect(historyCalls).toEqual([{ expectedVersion: 6, count: 1 }]);
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+  });
+
+  test("a save that starts during a history write waits for it and uses the version it left", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    const addHistory = persistence.addHistory!.bind(persistence);
+    let releaseHistory: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { releaseHistory = resolve; });
+    persistence.addHistory = async (d, versions, at, expectedVersion) => {
+      await held;
+      return addHistory(d, versions, at, expectedVersion);
+    };
+    const savedVersions: number[] = [];
+    const save = persistence.save.bind(persistence);
+    persistence.save = async (d, document, operation) => {
+      savedVersions.push(document.storage!.version);
+      return save(d, document, operation);
+    };
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await Bun.sleep(5);
+    const saving = manager.persistRoom(room);
+    await Bun.sleep(5);
+    expect(savedVersions).toHaveLength(0);
+    releaseHistory();
+    await saving;
+    expect(savedVersions).toEqual([7]);
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(revisions.map((entry) => entry.version)).toEqual([5, 6, 7]);
+  });
+
+  test("a room whose last save failed writes no history and keeps the merge", async () => {
+    const { revisions, historyCalls, persistence } = databaseLikePersistence();
+    const save = persistence.save.bind(persistence);
+    let failSaves = true;
+    persistence.save = async (d, document, operation) => {
+      if (failSaves) throw new SyncDocumentVersionConflictError();
+      return save(d, document, operation);
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a, telemetry);
+    await manager.persistRoom(room).catch(() => undefined);
+    expect(room.lastPersistError).not.toBeNull();
+    merge("Gerät B", wsB, b, telemetry);
+    await room.offline!.historyPending;
+    expect(historyCalls).toHaveLength(0);
+    expect(events.join("\n")).toContain("offline.history");
+    expect(titlesOf(serializeForTransport(yDocToDocument(room.yDoc)))).toContain("Alpha-B");
+    failSaves = false;
+    expect(revisions).toHaveLength(0);
   });
 });

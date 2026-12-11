@@ -18,7 +18,7 @@ import { normalizeMarkdownPath } from "./path-rules";
 import { checkPdfLinks } from "./pdf-links";
 import { pdfLinkFinding, type LintSeverity } from "./workspace-lint";
 import { anchorKey, headingNodeId, headingSections } from "./workspace-document";
-import { buildWorkspaceGraph, fileNodeId, type ReferenceEdge, type WorkspaceFileInput } from "./workspace-graph";
+import { buildWorkspaceGraph, fileNodeId, type ReferenceEdge, type WorkspaceFileInput, type WorkspaceGraphOptions } from "./workspace-graph";
 
 export type WorkspaceIndexFindingCode =
   /** A link points at no file (same decision as `broken-link` in the lint). */
@@ -130,7 +130,7 @@ export interface WorkspaceIndex {
   today: string;
 }
 
-export interface WorkspaceIndexOptions {
+export interface WorkspaceIndexOptions extends WorkspaceGraphOptions {
   /** `YYYY-MM-DD`; defaults to the local day. Injected so `stale_after` can be tested. */
   today?: string;
   /** Workspace-relative paths of the non-Markdown files; without them PDF links are not checked. */
@@ -170,7 +170,7 @@ export function buildWorkspaceIndex(files: WorkspaceFileInput[], options: Worksp
   const inputs = files
     .map((file) => ({ path: normalizeMarkdownPath(file.path), markdown: file.markdown }))
     .sort((a, b) => a.path.localeCompare(b.path));
-  const graph = buildWorkspaceGraph(inputs);
+  const graph = buildWorkspaceGraph(inputs, undefined, options);
   const pathById = new Map(graph.nodes.map((node) => [node.id, node.path]));
 
   const documents: IndexDocumentNode[] = [];

@@ -123,6 +123,11 @@ Schreibend, nach den Rechten des Agenten: `bloommd_create_map`, `bloommd_ingest`
   `duplicate-node-id` mit allen Fundstellen); mit `path` die Map, ihre Überschriften und deren
   Rückverweise (Quelle, Quellüberschrift, Zeile, Link). Ein Link mit Anker zählt für die Überschrift,
   einer ohne Anker für die Map.
+- In der Cloud heißt eine Map `Bereich – Titel.md` (Unterbereich: `Bereich › Unterbereich – Titel.md`).
+  Rückverweise und Index lösen deshalb auch `[[Titel]]`, `[[Titel#Anker]]` und `[[Titel|Label]]` auf,
+  wenn genau eine lesbare Map diesen Titel trägt. Ein gleichnamiger Dateiname geht vor. Bei mehreren
+  gleichen Titeln meldet der Index `ambiguous-link`; dann den ganzen Namen verlinken
+  (`[[Bereich – Titel]]`). Im Vault bleibt es beim Dateinamen.
 - `bloommd_changes {since}` zeigt nur Änderungen ab einem ISO-Datum (`2026-10-27`, ab Tagesbeginn UTC)
   oder Zeitpunkt (`2026-10-27T08:30:00Z`; ohne Zeitzone gilt UTC). Ohne `since` bleibt alles wie bisher;
   `limit` begrenzt weiter. Ein ungültiges `since` wird abgelehnt.

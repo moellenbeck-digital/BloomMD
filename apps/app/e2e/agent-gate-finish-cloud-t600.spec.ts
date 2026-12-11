@@ -68,7 +68,7 @@ test.describe("agent gate finish (Cloud)", () => {
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
     // Das Konto wird über den Link der Bestätigungsmail (Outbox-Datei) freigeschaltet.
     await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
-    await page.goto(latestLink(email, "/api/auth/verify-email")!);
+    await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
 
     await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
     await login(page, email);

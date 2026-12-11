@@ -605,21 +605,6 @@ jobs:
             exit "$code"
           }
           grep -Eq "^ +6 passed" "$RUNNER_TEMP/account-abuse.log" || { echo "::error title=account abuse::expected 6 passed (K1-K6), none skipped"; exit 1; }
-      # TEMP-STABILITY-277: repeat proof for #277, removed before the merge.
-      - name: TEMP stability repeat of @t277 (3 more runs, 6 passed each)
-        working-directory: apps/app
-        env:
-          PLAYWRIGHT_SERVER_MODE: production
-          PLAYWRIGHT_ACCOUNT_ABUSE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_account_abuse
-          RESEND_API_KEY: ""
-          RESEND_FROM_EMAIL: ""
-        run: |
-          set -o pipefail
-          for i in 1 2 3; do
-            echo "=== repeat $i ==="
-            bun run test:e2e:account-abuse 2>&1 | tee "$RUNNER_TEMP/account-abuse-repeat-$i.log"
-            grep -Eq "^ +6 passed" "$RUNNER_TEMP/account-abuse-repeat-$i.log" || { echo "::error title=account abuse repeat::run $i expected 6 passed"; exit 1; }
-          done
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

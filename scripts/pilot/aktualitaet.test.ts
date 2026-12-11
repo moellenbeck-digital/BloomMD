@@ -18,7 +18,7 @@ function antwort(kanal: T15Kanal, text: string, version: string): Antwort {
   const ausgabe =
     format === "mcp" ? { hits: [{ path: T15_FALL.pfad, snippet: `Zugtickets ${text}`, citation }] }
     : format === "datei" ? [{ path: T15_FALL.pfad, excerpt: `${text}…`, citation }]
-    : { treffer: [{ pfad: T15_FALL.pfad, auszug: `Zugtickets ${text}…` }] };
+    : { treffer: [{ pfad: T15_FALL.pfad, auszug: `Zugtickets ${text}…`, citation }] };
   return { kanal, format, ausgabe: JSON.stringify(ausgabe), fehler: false };
 }
 
@@ -88,11 +88,10 @@ describe("T15: Regeln für veraltete Auszüge", () => {
     expect(werteAktualitaetAus(vorher(), vorher()).status).not.toBe("bestanden");
   });
 
-  const MIT_ZITAT = ["mcp", "datei", "Modellkontext mcp"] as const;
   /** Dieselbe Antwort, das Zitat jedes Treffers entfernt oder auf einen anderen Auszug gesetzt; der Kurztext bleibt. */
   const zitatGeaendert = (entry: Antwort, excerpt: string | null): Antwort => {
     const parsed = JSON.parse(entry.ausgabe);
-    for (const treffer of entry.format === "datei" ? parsed : parsed.hits) {
+    for (const treffer of entry.format === "datei" ? parsed : (parsed.hits ?? parsed.treffer)) {
       if (excerpt === null) delete treffer.citation;
       else treffer.citation.excerpt = excerpt;
     }
@@ -104,18 +103,18 @@ describe("T15: Regeln für veraltete Auszüge", () => {
   });
   const keinZitat = (phase: string, kanal: T15Kanal, marke: string) => `${phase}, ${kanal}: kein prüfbares Zitat der Karte G-5 mit „${marke}“`;
 
-  test.each(MIT_ZITAT)("%s ohne Zitat: der Kurztext allein ist kein Nachweis (Exit 2)", (kanal) => {
+  test.each(T15_KANAELE)("%s ohne Zitat: der Kurztext allein ist kein Nachweis (Exit 2)", (kanal) => {
     const befund = werteAktualitaetAus(ohneZitatIn(vorher(), kanal), ohneZitatIn(nachher(), kanal));
     expect(befund).toMatchObject({ exit: 2, verstoesse: [], ungueltig: [keinZitat("vorher", kanal, T15_FALL.alt), keinZitat("nachher", kanal, T15_FALL.neu)] });
     expect(befund.status).toStartWith("nicht messbar — Messung ungültig: ");
   });
 
-  test.each(MIT_ZITAT)("%s: Zitat nur nach der Änderung weg (Exit 2)", (kanal) => {
+  test.each(T15_KANAELE)("%s: Zitat nur nach der Änderung weg (Exit 2)", (kanal) => {
     const befund = werteAktualitaetAus(vorher(), ohneZitatIn(nachher(), kanal));
     expect(befund).toMatchObject({ exit: 2, verstoesse: [], ungueltig: [keinZitat("nachher", kanal, T15_FALL.neu)] });
   });
 
-  test.each(MIT_ZITAT)("%s: Zitat zeigt nur die Überschrift (Exit 2)", (kanal) => {
+  test.each(T15_KANAELE)("%s: Zitat zeigt nur die Überschrift (Exit 2)", (kanal) => {
     const befund = werteAktualitaetAus(ohneZitatIn(vorher(), kanal, "Zugtickets"), ohneZitatIn(nachher(), kanal, "Zugtickets"));
     expect(befund).toMatchObject({ exit: 2, verstoesse: [], ungueltig: [keinZitat("vorher", kanal, T15_FALL.alt), keinZitat("nachher", kanal, T15_FALL.neu)] });
   });

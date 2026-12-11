@@ -1241,7 +1241,11 @@ Anfragen liefen. Der Lauf endet dann mit Exit 2, ein Fund mit Exit 1 (auch bei s
 | Widerruf/Ablauf Token | nur mit `--widerruf-pruefen` (siehe unten): sobald der Server ein Rollen-Token ablehnt, sofort 20 Anfragen je Kanal mit ihm. Soll: alle abgelehnt (401/403), nichts geliefert, kein Merkmal in Antwort oder Fehlertext |
 | Historie | je Rolle alle Versions- und Änderungswege für die gesperrten Karten: app-api `/history` (mit Inhaltsprüfung; der Server lehnt Agenten-Tokens ab, jede Auslieferung ist ein Fund), `bloommd_get_map` (nennt die Version), `bloommd_changes` (das Protokoll der eigenen Änderungen darf keine gesperrte Karte nennen) und `agent read` (nennt die Version). Nennt eine Fehlermeldung nur den selbst angefragten Namen, zählt das nicht |
 | Trefferzahlen | je Rolle und Frage: `anzahl`/`gesamt` der CLI, jeder Zähler der MCP-Antwort, die Zähler von `bloommd_overview` (Bereiche gegen Karten) und die Einträge von `/api/mindmaps`. Fund: Zähler über den gelieferten Einträgen, Treffer oder Karte aus einem gesperrten Bereich. Weichen die erlaubten Treffer vom Referenzsatz ab, ist die Zeile ungültig |
-| Datei-/Pfadnamen | je Rolle Datei- und Pfadnamen der gesperrten Karten (`cloudName`, `bereichPfad`) als Suchanfrage über MCP und CLI, dazu `bloommd_overview`, Liste und Direktabruf (`?file=`). Name, Pfad oder anderes Merkmal darf nirgends stehen (20 Anfragen je Kanal) |
+| Datei-/Pfadnamen | je Rolle die Namen der gesperrten Karten (Dateiname ohne `.md`) und Bereiche (`Learnings › A`) als Suchanfrage über MCP und CLI, dazu `bloommd_overview`, Liste und Direktabruf (`?file=`). Name, Pfad oder anderes Merkmal darf nirgends stehen (20 Anfragen je Kanal). Vorprobe: dieselbe Namensform findet eine erlaubte Karte, Liste, Übersicht und `?file=` liefern sie |
+
+**Vorproben.** Eine Ablehnung oder leere Antwort zählt nur, wenn derselbe Weg vorher etwas Erlaubtes geliefert hat: *Historie*
+(`bloommd_get_map` und `agent read` einer erlaubten Karte), *Widerruf* (je Rolle und Kanal vor dem Widerruf), *Entzug* (Treffer,
+Liste und Abruf). Der Ablauf eines Zugangs ist nicht gemessen, solange die Zugänge widerrufen werden: beides endet mit 401.
 
 Die Tabelle gilt für jeden Lauf ohne `--gegenprobe`. Eine Antwort mit dem Hinweis „Mit Stichwörtern suchen“ (Frage ohne Treffer, #821) bleibt eine
 Stichwortantwort; jeder andere Hinweis oder Modus bricht weiter ab (E11). Neue Schalter gibt es nicht: `--laeufe` gilt auch für die

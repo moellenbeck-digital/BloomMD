@@ -492,8 +492,27 @@ jobs:
         run: bun run test:e2e:beta
       # Separate run: the Wiki suite needs a server with the public Wiki enabled, and the main run
       # asserts it stays disabled. Next also refuses a second `next dev` for one project.
+      # It runs against a production build, not `next dev` (#866): the dev server compiled /wiki on the first
+      # request, which exceeded the 30 s test timeout in every run (first test only passed on a retry).
+      # The build before this one is the closed-beta build with other NEXT_PUBLIC_* values baked in, and the
+      # next build overwrites .next, so this suite gets its own. NEXT_PUBLIC_* must match
+      # playwright.wiki.config.ts (port 3311); BLOOMMD_WIKI_PUBLIC and BLOOMMD_WIKI_DIR are read at runtime
+      # (/api/wiki is force-dynamic) and are set by that config, not here.
+      - name: Build app production server for Wiki end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_AUTH_BYPASS: "1"
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          BLOOMMD_REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3311
+          NEXT_PUBLIC_APP_URL: http://localhost:3311
+          NEXT_PUBLIC_MARKETING_URL: http://localhost:3211
+        run: bun run build
       - name: Run Wiki end-to-end tests
         working-directory: apps/app
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
         run: bun run test:e2e:wiki
       # Cloud mode of `agent gate start` / `agent gate finish` (#599 K6, #600 K8): real auth, a real agent token,
       # the migrated database above (migrations 019 and 020) and the sync server of that database. The Playwright

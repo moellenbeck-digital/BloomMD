@@ -7,7 +7,7 @@ Zeile „Sicherheit und Governance“) gegen **ein** konkretes Nutzungsszenario:
 Planung: W3/Backlog, [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) hat weiter Vorrang. Eine
 Rechtsbewertung ist nicht Teil dieses Dokuments.
 
-Stand der Code- und Doc-Aussagen: **Commit `a62d0e5`** (`main`, 11.12.2026). Jede Aussage zum Ist-Zustand nennt Datei
+Stand der Code- und Doc-Aussagen: **Commit `0196456`** (`main`, 11.12.2026). Jede Aussage zum Ist-Zustand nennt Datei
 und Zeile; ändert sich der Code, gilt die Zeile dieses Commits. „Belegt“ heißt: gefunden und gelesen (der Code wurde
 nicht ausgeführt). „Fehlt“ heißt: dort nicht gefunden, mit den Suchbegriffen im Text. Gesucht wurde, soweit nicht anders
 genannt, in `apps`, `packages` und `plugins` ohne Testdateien, E2E-Dateien und `node_modules`.
@@ -483,7 +483,7 @@ den Rahmen von #199.
 **Status: scope document, no commitment to build, no release promise, no date.** It rates eight security and governance
 controls from theme 5 of the [platform roadmap](WISSENSPLATTFORM-ROADMAP.md) against **one** scenario: the **internal
 pilot starting 22 December 2026** (hosted cloud workspace on the test system, team areas, agents with tokens, a local vault;
-invented test sources only, no real content). Code statements refer to commit `a62d0e5` (`main`, 11 December 2026); each
+invented test sources only, no real content). Code statements refer to commit `0196456` (`main`, 11 December 2026); each
 cites file and line or is marked *missing* with the search terms. Legal assessment is out of scope. #116 and #111 are
 unchanged.
 

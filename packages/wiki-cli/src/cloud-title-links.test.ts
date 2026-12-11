@@ -16,9 +16,11 @@ interface Server {
   failing?: string[];
   /** Areas the token loses right after the first list: still in that list, no longer readable. */
   revoked?: string[];
+  /** Directory of a server with file storage: it answers with the absolute path as `filePath`. */
+  root?: string;
 }
 
-function cloudService({ maps, hidden = [], failing = [], revoked = [] }: Server) {
+function cloudService({ maps, hidden = [], failing = [], revoked = [], root }: Server) {
   const lost: string[] = [];
   const rights = () => ({ access: "read" as const, areas: Object.fromEntries([...hidden, ...lost].map((area) => [area, "kein" as const])) });
   const readable = (name: string) => accessFor(rights(), cloudAreaOf(name)) !== "kein";
@@ -37,6 +39,7 @@ function cloudService({ maps, hidden = [], failing = [], revoked = [] }: Server)
     if (!name || !readable(name)) return new Response("{}", { status: 404 });
     if (failing.includes(name)) return new Response("{}", { status: 500 });
     const document = parseFile(name, maps[name]!);
+    if (root) document.filePath = `${root}${name}`;
     return Response.json({ ...document, nodes: Object.fromEntries(document.nodes), storage: { version: 1 } });
   }) as typeof globalThis.fetch;
   return new KnowledgeService(new CloudKnowledgeStore({ url: "https://app.bloommd.test", token: "t", workspaceId: "w1", stateDir: tmpdir(), fetch }), "Test");
@@ -143,6 +146,15 @@ describe("cloud title links", () => {
       const service = cloudService({ maps: base });
       expect(await service.backlinks(requested)).toEqual(await service.backlinks(RULE));
       expect(await service.workspaceIndex(requested, { today })).toEqual(await service.workspaceIndex(RULE, { today }));
+    });
+  }
+
+  for (const root of ["/srv/data/maps/", "C:\\data\\maps\\"]) {
+    test(`an absolute server path (${root}) is not used as the map name`, async () => {
+      const plain = await answers({ maps: base });
+      const absolute = await answers({ maps: base, root });
+      expect(absolute).toEqual(plain);
+      expect(JSON.stringify(absolute)).not.toContain("data");
     });
   }
 

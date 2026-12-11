@@ -693,7 +693,9 @@ export class KnowledgeService {
    */
   private async linkTarget(path: string) {
     const document = await this.store.read(path);
-    return { ...document, path: document.storedPath ?? document.path };
+    // A server with file storage answers with its absolute path; only a plain file name is a map name.
+    const name = document.storedPath;
+    return { ...document, path: name && !/[/\\]/.test(name) ? name : document.path };
   }
 
   /** The target (when one is asked for) and all other readable maps, with how links between them resolve. */

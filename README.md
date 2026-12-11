@@ -35,13 +35,15 @@ You can explore raw sources visually, connect concepts across maps, drag branche
 
 BloomMD is becoming the visual layer for the **LLM Wiki pattern**: raw sources stay immutable, an interconnected Markdown wiki becomes the queryable knowledge layer, and human-defined conventions form the schema. Agents may later maintain the wiki, but every change remains reviewable Markdown rather than hidden model memory.
 
-The hosted app currently runs as an **invitation-only closed beta**. The code supports open
-self-registration when `BLOOMMD_BETA_ACCESS` is off, but the production gate remains on until the
-approved rollout. Email confirmation, consent, and signup limits apply in either mode. The demo,
+The hosted app at [bloommd.app](https://bloommd.app) is open for **self-registration**: anyone can
+sign up and gets a free trial account that runs for 30 days from email confirmation. The waitlist
+has ended; the production gate has been off since 4 November 2026 (rollout #164) and remains only a
+configuration option (`BLOOMMD_BETA_ACCESS`). Email confirmation, consent, and signup limits apply
+in either mode. The demo,
 templates, local Desktop builds, and local OKF/LLM-Wiki bundles need no BloomMD account. The
 separately released Obsidian plugin 0.7.1 is available on desktop, iPad, iPhone, and Android.
 
-**Available now:** invited Web/Cloud beta; local Desktop builds for macOS and Omarchy/Arch Linux;
+**Available now:** open Web/Cloud beta with self-registration; local Desktop builds for macOS and Omarchy/Arch Linux;
 local OKF/LLM-Wiki tools; Obsidian plugin beta on desktop and mobile. Collaboration remains a beta
 feature on one sync writer. **Not publicly available:** Windows Desktop beta, the standalone
 BloomMD mobile app in app stores, a general SaaS launch, billing, the template marketplace, the
@@ -204,7 +206,7 @@ By default, the plugin keeps vault contents local and does not put Markdown cont
 
 | Area | Technology | Beta status |
 |---|---|
-| Web | Next.js 16 App Router with Turbopack | Hosted beta: invitation only with the gate on, open self-registration with the gate off |
+| Web | Next.js 16 App Router with Turbopack | Hosted beta: open self-registration in production; the optional `BLOOMMD_BETA_ACCESS=1` gate limits signup to invited accounts |
 | Desktop | Electrobun v1 | Local beta builds for macOS and Omarchy/Arch Linux, no account required |
 | OKF / LLM-Wiki | BloomMD CLI, MCP transport, `@bloommd/core` | Local and offline-capable |
 | Sync | Bun WebSocket service, Yjs, Postgres persistence | Beta, one writer replica only |

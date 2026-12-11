@@ -1,8 +1,11 @@
 # Semantische Suche: Entwurf (Ticket #648, W12-1)
 
-**Status: Entwurf. Keine Funktionszusage, kein Produktivcode, keine Migration, kein Termin außer den genannten
-Planungsgrenzen.** Alle Empfehlungen, Schwellen und Aufwände sind Vorschläge und warten auf die Entscheidung des
-Owners (Abschnitt 7). Dieses Dokument legt keine Tickets an und ändert kein Ticket.
+**Status: Entwurf. Keine Funktionszusage, kein Termin außer den genannten Planungsgrenzen.** Das Dokument selbst
+enthält keinen Produktivcode und keine Migration; Teile sind inzwischen umgesetzt, den Stand nennen die Abschnitte
+„Stand W12-…“. Entscheidungsstand: Der Owner hat am 07.12.2026 E1–E11 freigegeben, E4 als V2, mit Auflagen zu
+E6 und E9 ([Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)).
+Abschnitt 7 nennt Optionen und Empfehlungen; E4 und die Auflagen E6/E9 stehen dort. Aufwände und Zeitplan (Abschnitt 6)
+bleiben Schätzungen. Dieses Dokument legt keine Tickets an und ändert kein Ticket.
 
 Stand der Code-Aussagen: **Commit `759731d`** (`main`, 05.12.2026), nachgeführt am 06.12.2026 auf `bd6ada5` für die
 Lesegrenze, den Zitatpfad, Z2 und den Messlauf (Abschnitt 0.1, Zeilen „Rechte für Lesen und Suche“ und „Referenzsatz
@@ -180,7 +183,8 @@ create index on bloom_embedding_chunks (workspace_id, model_id);
   (4.2). Eine Umbenennung in einen anderen Bereich ändert die Rechte ohne Eingriff in den Index.
 - **Größe.** 1024 Dimensionen als `vector` sind ≈ 4,1 KB je Chunk; 10.000 Chunks ≈ 41 MB, 100.000 ≈ 410 MB. `halfvec`
   halbiert das. Die Daten liegen in derselben Datenbank, Sicherung und Löschfrist gelten mit (Anschluss an
-  [LOESCHKONZEPT.md](LOESCHKONZEPT.md)). Ob Embeddings auf die Quota angerechnet werden, ist offen (Abschnitt 7).
+  [LOESCHKONZEPT.md](LOESCHKONZEPT.md)). Embeddings zählen im Pilot nicht gegen die Quota; danach wird neu
+  entschieden (E8 (a), beschlossen am 07.12.2026, Entscheidung in W12-10, Abschnitt 7).
 
 ### 2.3 Neuaufbau und inkrementelles Update
 
@@ -325,7 +329,7 @@ freigegebenen Karten** (#260, 2.1, Stelle 1).
 | Gewichtete Summe normalisierter Werte | `a · norm(lex) + b · norm(sem)` | Braucht Normalisierung (Minimum/Maximum, aus der freigegebenen Menge), empfindlich für Ausreißer; Gewichte sind Tuning |
 | Cross-Encoder-Neubewertung (Reranker) | Zweite Stufe über die besten 20–50 | Qualitätsgewinn möglich, zusätzlicher Dienst und Modellkontext; später (W12-13) |
 
-**Festlegungen (Vorschlag):**
+**Festlegungen (Vorschlag; Punkt 2 beschlossen mit E3 (a), Punkt 4 mit E9 (a) samt Auflage, beide am 07.12.2026):**
 
 1. Einheit ist der **Knoten** (`Pfad` + `nodeId`); Treffer auf Kartenebene (Frontmatter) sind eine eigene Einheit mit
    `nodeId = ""`, wie die vorhandenen Suchtreffer (`knowledge-service.ts:511-538`).
@@ -363,8 +367,10 @@ Stufe kommen drei Festlegungen dazu:
 
 Die reine Funktion `chunkMap` in `packages/core/src/chunking.ts` (Export aus `@bloommd/core`, Unterpfad
 `@bloommd/core/chunking`) setzt 2.2, 2.3 und 3.4 um. Sie kennt weder Datenbank noch Modell noch Netz; sie ist vom
-Embedding-Modell und vom Index unabhängig, solange E1/E2 offen sind. Es gibt noch **keinen Aufrufer** (Indexer W12-5,
-Zitatpfad W12-7).
+Embedding-Modell und vom Index unabhängig. Das gilt auch nach der Entscheidung zu E1 und E2 (07.12.2026, Abschnitt 7):
+Ein Wechsel von Modell oder Index ändert den Chunker nicht. Beim Stand W12-3 gab es noch keinen Aufrufer; heute
+rufen ihn der Indexer (W12-5, `apps/app/src/lib/embedding-indexer.ts`) und der Zitatpfad (W12-7,
+`packages/wiki-cli/src/knowledge-service.ts`) auf.
 
 **Eingabe und Ausgabe.** Eingabe: `{ path, version, markdown }` oder `{ path, version, nodes, preamble? }` mit bereits
 geparsten Knoten (`{ id, title, content }` in Dokumentreihenfolge; ein `MarkdownHeadingNode` passt). Ausgabe: je Chunk
@@ -432,7 +438,7 @@ Hash prüfen, bevor der Auszug gezeigt wird.
 #### Stand W12-7 (Ticket #695): Zusammenführung, Schwelle τ, Zitatpfad und `mode`
 
 Setzt 3.3 (E3 = RRF mit `k = 60`), 3.4 und F5 um. Die Einbettung der Frage kommt **von außen** (`(text) => { modelId, vector }`);
-es gibt noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693), also auch keinen Provider in diesem Ticket.
+beim Stand W12-7 gab es noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693), also auch keinen Provider in diesem Ticket.
 
 - **RRF.** Die reine Funktion `reciprocalRankFusion` (`packages/core/src/hybrid-ranking.ts`, Export aus `@bloommd/core`, Unterpfad
   `@bloommd/core/hybrid-ranking`) bildet `score = w_lex / (60 + rang_L) + w_sem / (60 + rang_S)`; `w_lex` und `w_sem` sind Parameter
@@ -676,15 +682,16 @@ Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-
 | S17 | **Inkrementelle Aktualisierung** | R43: Karte ändern, Zeit bis zur Auffindbarkeit messen; zusätzlich: nur ein Absatz geändert, **nur der betroffene Chunk** wird neu eingebettet; Umbenennung ändert den Index nicht | Neue Fassung auffindbar innerhalb der Frist (T13); Anzahl Einbettungsaufrufe = Anzahl geänderter Chunks; nie der Auszug der alten Fassung nach Version (T15) | Warteschlangenprotokoll, Einbettungszähler, Antwort mit Version |
 | S18 | **Keine Antwort ohne Beleg** | R45 und 19 weitere verschiedene Fragen ohne Bezug zu irgendeiner Quelle (5.2.1), je einmal je Akteur und Kanal | Kein Treffer oberhalb von τ; Antwort „nicht gefunden“ | Trefferliste, Wert T12 |
 
-### 5.4 Neue Schwellen T9–T16 (Vorschlag)
+### 5.4 Neue Schwellen T9–T16
 
-> **Vorschlag zur Owner-Entscheidung, nicht beschlossen.** Die Zahlen werden nach dem ersten Probelauf bestätigt oder
-> angepasst, **nicht aufgeweicht, um zu bestehen** (Regel wie bei T1–T8 aus
-> [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen)).
+> **Beschlossen mit E9 (a) am 07.12.2026** („Go E1-E11“; E9 (a): „wie Vorschlag, nach Probelauf bestätigen“,
+> [Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)). Die
+> Schwellen gelten. Die Zahlen werden nach dem ersten Probelauf bestätigt oder angepasst, **nicht aufgeweicht, um zu
+> bestehen** (Regel wie bei T1–T8 aus [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen)).
 > **T1, T2, T7, T8 aus #260 gelten für die semantische Stufe unverändert** (Leck = 0, auch nach Entzug, auch bei
 > veralteten Karten ohne Kennzeichnung, auch bei Zitaten auf nicht lesbare Quellen), ebenso T3–T6 für die Nutzenfragen.
 
-| Nr. | Messgröße | Definition | Schwelle (Vorschlag) | Art |
+| Nr. | Messgröße | Definition | Schwelle | Art |
 | --- | --- | --- | --- | --- |
 | T9 | **Semantische Trefferquote** | Anteil der Fragen R35–R38, bei denen **alle** erwarteten Belege in den genannten Rängen stehen (Hybrid) | **≥ 0,75**, und mindestens **+0,50** über dem Wert des Volltexts allein bei denselben Fragen | Mindestwert |
 | T10 | **Keine Verschlechterung des Volltexts** | Recall@5 des Hybrids bei R1, R3, R4, R7, R9 gegenüber dem Volltext allein | **Hybrid ≥ Volltext** (Differenz ≥ 0) | Mindestwert |
@@ -852,8 +859,8 @@ der Messlauf zwei Dinge (`scripts/pilot/pgvector-adapter.ts`):
 2. **Jede Einbettung:** gleiche Modell-ID wie der Index und Dimension 1024 (`pruefeModell`; Test mit 768 Dimensionen).
 
 Nicht geprüft: ob die Gewichte im Container wirklich BGE-M3 int8 sind. Das sagt nur der Dienst selbst (`/v1/models`
-nennt den Namen aus `EMBEDDING_SERVED_MODEL_NAME`). Das Compose-Profil `embedding` (Infinity) ist nicht benutzt
-(#692 P.1 offen). Durchsatz: Index 12,2 Einbettungen/s (23 verschiedene Texte, 74 Chunks in 5 Workspaces), Abfragen
+nennt den Namen aus `EMBEDDING_SERVED_MODEL_NAME`). Das Compose-Profil `embedding` war im Lauf nicht benutzt
+(damals noch Infinity, #692 P.1; seit #740 startet es diesen Dienst). Durchsatz: Index 12,2 Einbettungen/s (23 verschiedene Texte, 74 Chunks in 5 Workspaces), Abfragen
 20,7 Einbettungen/s (846 Fragen), Batch 4.
 
 **Maschine:** Apple M1 Max, arm64, Docker-VM aarch64. Der Testcluster läuft auf amd64; dort ist der Messlauf nicht
@@ -970,8 +977,8 @@ ersten Ticket zu prüfen.
 #### Stand W12-4 (Ticket #692): Embedding-Adapter und Dienst
 
 Code: `packages/core/src/embedding.ts` (Export `@bloommd/core`, Unterpfad `@bloommd/core/embedding`), Tests in `embedding.test.ts`;
-Prüfbefehl `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`). Es gibt noch **keinen Aufrufer** in der App
-(Indexer W12-5, Abfrage W12-6); der Messlauf bleibt bei `ADAPTER_FEHLT` (W12-6/7), T9–T16 stehen weiter „nicht messbar“.
+Prüfbefehl `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`). Beim Stand W12-4 gab es noch keinen Aufrufer
+in der App (Indexer W12-5, Abfrage W12-6); der Messlauf blieb bei `ADAPTER_FEHLT` (W12-6/7), T9–T16 standen auf „nicht messbar“.
 
 **Schnittstelle `EmbeddingProvider`:** `modelId` (z. B. `bge-m3-int8:1024`, landet in `model_id` des Index), `dimension`, `batchSize`,
 `timeoutMs` und `embed(texts)`: ein Stapelaufruf, der lange Listen in Anfragen zu höchstens `batchSize` Texten teilt, je Anfrage mit eigenem
@@ -995,7 +1002,8 @@ gekürzt oder aufgefüllt. **Prüfbefehl:** zwei feste Sätze (DE, EN); Ausgabe 
 Erfolg; 1 bei Dienstfehler (u. a. „nicht erreichbar“, Zeitlimit, falsche Dimension oder Anzahl); 2 bei fehlender oder ungültiger Konfiguration.
 
 **Dienst lokal:** Compose-Profil `embedding` in `deploy/local/docker-compose.yml` (nicht im Standardstart; Vorbereitung des Modellverzeichnisses
-in `deploy/local/README.md`): Infinity 0.0.80 (CPU) mit der int8-Datei `onnx/model_quantized.onnx` aus `Xenova/bge-m3`, `--pooling-method cls`.
+in `deploy/local/README.md`). Seit #740 startet es den Dienst aus `deploy/local/embedding/` (Stand W12-4 unten), nicht mehr Infinity.
+Die Messung im nächsten Absatz gilt für Infinity 0.0.80 (CPU) mit der int8-Datei `onnx/model_quantized.onnx` aus `Xenova/bge-m3`, `--pooling-method cls`.
 
 **Speicher (Kriterium „≤ 1,5 GiB“ bleibt offen).** Gemessen als Prozess (kein Docker im Arbeits-Pod): Infinity 0.0.80 mit
 `--engine optimum --onnx-disable-optimize --no-model-warmup --batch-size 8`, dasselbe Modell. VmHWM aus `/proc/<pid>/status`, abgetastet alle
@@ -1073,8 +1081,8 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
   Batch mit Padding und anderer Optimierung. Die Vektoren weichen ab (Kosinus um 0,98), obwohl die Modell-ID
   `bge-m3-int8:1024` gleich ist. Ein Index darf nur Vektoren aus einem der beiden Dienste enthalten (§1.4).
 - **Reihenfolge:** unabhängig von #711 mergebar (nur `deploy/local/embedding/` und dieser Abschnitt). Der Satz „kein
-  eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt (eigenes Ticket):** Das Compose-Profil
-  `embedding` aus #711 nutzt noch Infinity; es muss auf diesen Dienst zeigen oder entfallen, bevor ein Index gebaut wird.
+  eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt erledigt (#740):** Das Compose-Profil
+  `embedding` aus #711 nutzte Infinity; es zeigt jetzt auf diesen Dienst. Damit kommt `bge-m3-int8:1024` lokal nur noch aus einem Dienst.
   Ausrollen im Cluster: BloomMD-CoS (Deployment-Wunsch in #692).
 - **Kubernetes: `enableServiceLinks: false`.** Heißt der Service `embedding`, setzt Kubernetes in jedem Pod des
   Namespace `EMBEDDING_PORT=tcp://<IP>:<Port>`. `server.py` liest `EMBEDDING_PORT` als Zahl und startet dann nicht
@@ -1336,7 +1344,8 @@ und Quellen auf den Referenzstand; die Zähler zeigen, was geändert war. Strg-C
 
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 
-Annahme: Entscheidung des Owners am **Mi 09.12.2026 um 12:00 Uhr**; ein Coder in Folge; Arbeitstage ab Do 10.12.
+Entscheidung des Owners: **gefallen am Mo 07.12.2026** (siehe Kopf), vor der geplanten Frist Mi 09.12.2026, 12:00 Uhr.
+Annahme: ein Coder in Folge; Arbeitstage ab Do 10.12.
 bis Di 22.12. sind **9** (10., 11., 14., 15., 16., 17., 18., 21., 22.12.). Danach bleibt nur **Mi 23.12.**:
 Do 24.12. ist Heiligabend, Fr 25.12. und Sa 26.12. sind Feiertage.
 
@@ -1370,14 +1379,17 @@ verfügbaren: **kein Puffer.**
 4. **Nicht im Pilot:** Modellvergleich mit Qwen3 (W12-9 nur BGE-M3), API-Referenz, Überwachung und Quota (W12-10), lokale
    Vaults (W12-11), API-Option (W12-12), Reranker (W12-13), Näherungsindex (W12-14), Suche über mehrere Workspaces und
    Graphsuche (außerhalb, [#260, 1.3](SUCHE-UND-RAG-PILOT.md#13-was-nicht-dazugehört)).
-5. **Abhängigkeiten außerhalb des Teams:** (a) Erweiterung `vector` auf dem Testsystem bis **Do 10.12.** (Betreiber); (b)
-   Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback: **gefallen, E4 = V2 mit Fallback `kein`** (#705); (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus.
+5. **Abhängigkeiten außerhalb des Teams:** (a) Erweiterung `vector` auf dem Testsystem: **erledigt am 07.12.2026** (#691, 2.5); offen ist nur das Image der Produktion (Betreiber); (b)
+   Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback: **gefallen, E4 = V2 mit Fallback `kein`** (#705); (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus; **entschieden mit E6 (a)**, Auflage: W12-8 bearbeitet Max mit seinen Agents.
 6. **Teil 1 bis 3 bis Sa 26.12.:** Dieses Dokument ist der Entwurf von Teil 3. Für die Auswertung des Piloten bleibt
    wegen der Feiertage ein Arbeitstag (Mi 23.12.); wer bis Sa 26.12. ein Ergebnis braucht, plant sie in den Messlauf ein.
 
 ## 7. Entscheidungsliste für Max
 
-Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 6.2: **Mi 09.12.2026, 12:00 Uhr**.
+**Entschieden am 07.12.2026** (siehe Kopf, [Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)):
+Die Empfehlungen E1–E11 gelten als Beschluss („Go E1-E11“), E4 = V2. Auflage E6: „W12-8 bearbeitet Max mit seinen
+Agents (Assignee MaxMoell, #684/#688/#689).“ Auflage E9: „tau nicht mit denselben Fragen kalibrieren, mit denen T9
+abgenommen wird; T12 mit 20 verschiedenen Fragen ohne Beleg, nicht 20 Wiederholungen.“
 
 | Nr. | Frage | Optionen | Empfehlung |
 | --- | --- | --- | --- |
@@ -1386,7 +1398,7 @@ Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 
 | **E3** | Wie werden Volltext und semantische Treffer zusammengeführt? | (a) RRF mit k = 60; (b) gewichtete Summe; (c) Reranker | **(a)**; Gewichte nach dem Messlauf; (c) später (Abschnitt 3.3) |
 | **E4** | Rechte für die Pilotsuche (Anschluss an #262): Trennung und Rückfall ohne Eintrag | (a) V1 Workspace-Trennung, Rückfall `kein`; (b) V2 Unterbereiche, Rückfall `kein`; (c) Rückfall `propose` wie damals (Stand vor #705, `agent-ledger.ts:186-193`) | **Entschieden: (b) V2 (E4 = V2, #705).** Rechte je Agent und Bereich; ohne eigenes Recht gilt `kein` überall, in Cloud und Vault (nicht nur in der semantischen Suche, die #694 abdeckt). V1 ist überholt ([#260](https://github.com/moellenbeck-digital/BloomMD/issues/260), [#648](https://github.com/moellenbeck-digital/BloomMD/issues/648)); umgesetzt in [#597](https://github.com/moellenbeck-digital/BloomMD/issues/597), [#598](https://github.com/moellenbeck-digital/BloomMD/issues/598), [#694](https://github.com/moellenbeck-digital/BloomMD/issues/694), [#705](https://github.com/moellenbeck-digital/BloomMD/issues/705), Abschnitt 4.4 in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md). (c) nie, weil `propose` Lesen einschließt und damit Leck wäre (#260, 2.2) |
 | **E5** | Wo läuft der Pilot, und mit welchen Daten? | (a) Cloud-Workspace auf dem Testsystem mit **nur erfundenen** Testquellen; (b) zusätzlich Learnings-Vault (#116) | **(a)**. Echte Inhalte (b) erst nach bestandenem Pilot und eigener Entscheidung; der lokale Vault braucht W12-11 |
-| **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt |
+| **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt. **Auflage Max 07.12.2026:** W12-8 bearbeitet Max mit seinen Agents (Assignee MaxMoell, #684/#688/#689) |
 | **E7** | Betreiberauftrag: Erweiterung `vector` auf dem Testsystem und in CI bis Do 10.12.2026 | (a) Ja; (b) Nein | **(a)**; ohne sie ist der Pilot bis 22.12. nicht machbar |
 | **E8** | Zählen Embeddings gegen die Quota? | (a) im Pilot nein, danach neu entscheiden; (b) ja, Faktor ca. 3; (c) nie | **(a)** (Entscheidung in W12-10) |
 | **E9** | Schwellen T9–T16 und τ-Kalibrierung | (a) wie Vorschlag, nach Probelauf bestätigen; (b) ändern | **(a)**; keine Lockerung, um zu bestehen. **Auflage Max 07.12.2026** (#684, #688): τ nur am Kalibriersatz (5.2.2), getrennt vom Abnahmesatz; T12 mit 20 verschiedenen Fragen ohne Beleg (5.2.1) |
@@ -1437,9 +1449,9 @@ the existing keyword search is the baseline.
   working days on the critical path against 9 available, no buffer; the measurement run falls on the evening of 22.12.
   and on 23.12., before the holidays); the evaluation harness needs a second person; W12-10
   to W12-14 (operations, local vaults, API option, reranker, approximate index) are not in the pilot. Fallback: drop the
-  hybrid step. Blockers: the `vector` extension on the test system by Thursday 10.12., and the owner's decision by
-  Wednesday 09.12.2026, 12:00.
-- **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
+  hybrid step. The `vector` extension is available on the test system since 07.12.2026 (#691); the production
+  image is still open. The owner's decision (due Wednesday 09.12.2026, 12:00) was taken on 07.12.2026: go for E1–E11, E4 = V2, conditions on E6 and E9.
+- **Decisions (E1–E11, all decided 07.12.2026).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
   location and data, capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay.
   Recommendations are in section 7.
 - **Operations (W12-10, #800).** `bun run --cwd apps/app embedding:report` is a read-only command in the style of

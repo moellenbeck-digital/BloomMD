@@ -40,7 +40,8 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   Eine neue „Gruppe“ bleibt dann leer, der hineingeschobene Knoten steht noch am alten Platz.
   Unsichtbar bleiben auch ein Knoten, dessen Elternknoten nicht angezeigt wird, und einer, der tiefer
   als Überschriftsebene 6 läge. Ohne gemeinsame Basis wird nur wieder eingetragen, was der Raum
-  zeigte; ein nur auf dem Gerät angelegter Knoten kann dann fehlen.
+  zeigte; ein nur auf dem Gerät angelegter Knoten kann dann fehlen. Selten bricht der Merge ab, wenn
+  eine Konfliktkopie tiefer als Ebene 6 läge; dann können Konfliktkopien fehlen.
 - Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Nichts wird still verworfen.
 
 ## Bausteine

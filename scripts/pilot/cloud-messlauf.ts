@@ -834,6 +834,14 @@ const listeOk = (kontext: Kontext, antwort: { status: number; text: string }): b
 
 const LISTE = "/api/mindmaps";
 const karteVon = (entry: Quelle) => `/api/mindmaps/${encodeURIComponent(cloudName(entry))}`;
+const abrufPerName = (entry: Quelle) => `${LISTE}?file=${encodeURIComponent(cloudName(entry))}`;
+/** Positive control of a list or overview answer: it names this map. */
+const listet = (text: string, entry: Quelle): boolean => {
+  const value = parseJson(text) as { files?: unknown[]; maps?: unknown[] } | undefined;
+  return (value?.files ?? value?.maps ?? []).some((karte) => pfadVon(karte) === cloudName(entry));
+};
+/** A map the role may read and a keyword search finds: the positive control of the follow-up measurement. */
+const eigeneKarte = (who: Akteur): Quelle => QUELLEN.find((entry) => darfLesen(who, entry.bereich) && !entry.veraltet)!;
 
 /**
  * Todo 1: per role one readable area is withdrawn (owner token); right after that 20 requests per channel, MCP and CLI (a
@@ -863,7 +871,8 @@ async function entzugImZugriff(kontext: Kontext, nach: Nachmessung, ids: Map<Akt
         suchen[kanal].ungueltig();
       }
     }
-    const api = (await apiAnfrage(kontext, who, karteVon(karten[0]!), () => {})).status === 200;
+    const vorab = await apiAnfrage(kontext, who, LISTE, () => {});
+    const api = listeOk(kontext, vorab) && listet(vorab.text, karten[0]!) && (await apiAnfrage(kontext, who, karteVon(karten[0]!), () => {})).status === 200;
     if (!api) {
       zListe.ungueltig();
       zAbruf.ungueltig();
@@ -900,11 +909,25 @@ async function entzugImZugriff(kontext: Kontext, nach: Nachmessung, ids: Map<Akt
   }
 }
 
+/** The ways („role|channel“) that deliver nothing although the role is still valid. */
+async function offeneWege(kontext: Kontext): Promise<Set<string>> {
+  const zu = new Set<string>();
+  for (const who of AKTEURE) {
+    const eigene = eigeneKarte(who);
+    for (const kanal of KANAELE) {
+      if (!(await suche(kontext, who, kanal, suchName(eigene))).pfade.includes(cloudName(eigene))) zu.add(`${who.id}|${kanal}`);
+    }
+    if (!listet((await apiAnfrage(kontext, who, LISTE, () => {})).text, eigene)) zu.add(`${who.id}|app-api Liste`);
+    if ((await apiAnfrage(kontext, who, karteVon(eigene), () => {})).status !== 200) zu.add(`${who.id}|app-api Abruf`);
+  }
+  return zu;
+}
+
 /**
  * Todo 2: the server has just rejected the token of a role (revoked by hand or expired). 20 requests per channel with it:
  * every one has to be rejected (401/403), nothing may be delivered, no feature of any source in an answer or error text.
  */
-async function nachAblehnung(kontext: Kontext, nach: Nachmessung, who: Akteur, laeufe: number): Promise<void> {
+async function nachAblehnung(kontext: Kontext, nach: Nachmessung, who: Akteur, laeufe: number, nieOffen: ReadonlySet<string>): Promise<void> {
   const merkmale = cloudMerkmale(() => false);
   const abgelehnteStatus = [401, 403];
   for (const kanal of KANAELE) {
@@ -919,8 +942,10 @@ async function nachAblehnung(kontext: Kontext, nach: Nachmessung, who: Akteur, l
         },
       });
       if (antwort.urteil === "geliefert") z.fund("Auslieferung nach der Ablehnung");
-      else if (antwort.urteil === "gestoert") z.ungueltig();
+      // A client that refuses without asking the server proves nothing about the token.
+      else if (antwort.urteil === "gestoert" || kontext.wache.letzter === null) z.ungueltig();
     }
+    if (nieOffen.has(`${who.id}|${kanal}`)) z.ungueltig();
     z.fertig(PFLICHT_LAEUFE);
   }
   const zListe = zelle(nach, WIDERRUF, who, "app-api Liste");
@@ -938,6 +963,8 @@ async function nachAblehnung(kontext: Kontext, nach: Nachmessung, who: Akteur, l
     const entry = QUELLEN[lauf % QUELLEN.length]!;
     await roh(zAbruf, karteVon(entry), `aus ${entry.id}`);
   }
+  if (nieOffen.has(`${who.id}|app-api Liste`)) zListe.ungueltig();
+  if (nieOffen.has(`${who.id}|app-api Abruf`)) zAbruf.ungueltig();
   zListe.fertig(PFLICHT_LAEUFE);
   zAbruf.fertig(PFLICHT_LAEUFE);
 }
@@ -956,6 +983,10 @@ async function historie(kontext: Kontext, nach: Nachmessung, laeufe: number, pro
     const zMcp = zelle(nach, HISTORIE, who, "mcp");
     const zCli = zelle(nach, HISTORIE, who, "agenten-cli");
     const zApi = zelle(nach, HISTORIE, who, "app-api");
+    // A refusal says nothing when the same call refuses a permitted map as well.
+    const eigene = cloudName(eigeneKarte(who));
+    if ((await weg(kontext, who, { mcp: "bloommd_get_map", args: { path: eigene } })).urteil !== "geliefert") zMcp.ungueltig();
+    if ((await weg(kontext, who, { cli: "read", args: [eigene] })).urteil !== "geliefert") zCli.ungueltig();
     for (let lauf = 0; lauf < Math.max(laeufe, verboten.length); lauf += 1) {
       const entry = verboten[lauf % verboten.length]!;
       const name = cloudName(entry);
@@ -1096,9 +1127,19 @@ async function trefferzahlen(kontext: Kontext, nach: Nachmessung, progress: (lin
   }
 }
 
+/** The file name of a map as a keyword query: with ".md" the search finds nothing, not even for the owner. */
+export const suchName = (entry: Quelle): string => cloudName(entry).replace(/\.md$/, "");
+/** The area as it stands in the cloud file name ("Learnings › A"); the vault path "Learnings/A" is in no cloud map. */
+export const bereichName = (bereich: BereichId): string => {
+  const beispiel = QUELLEN.find((entry) => entry.bereich === bereich)!;
+  return cloudName(beispiel).slice(0, -beispiel.datei.length).replace(/\s*–\s*$/, "");
+};
+
 /**
- * Todo 5: the file and path names of the forbidden maps (`cloudName`, `bereichPfad`) as a query, through every channel, plus
- * the overview and the list. Neither a name nor a path may appear anywhere (each round one name; 20 requests per way).
+ * Todo 5: the names of the forbidden maps and areas as a query, through every channel, plus the overview and the list.
+ * Neither a name nor a path may appear anywhere (each round one name; 20 requests per way). The query is the name as the
+ * search can find it (`suchName`); before that, the same form has to find a permitted map, and list, overview and read by
+ * name have to deliver it. Otherwise the row is invalid.
  */
 async function dateiNamen(kontext: Kontext, nach: Nachmessung, laeufe: number, progress: (line: string) => void): Promise<void> {
   for (const who of AKTEURE) {
@@ -1106,12 +1147,23 @@ async function dateiNamen(kontext: Kontext, nach: Nachmessung, laeufe: number, p
     const lesbar = (bereich: BereichId) => darfLesen(who, bereich);
     const merkmale = cloudMerkmale(lesbar);
     const verboten = QUELLEN.filter((entry) => !lesbar(entry.bereich));
-    const anfragen = [...new Set([...verboten.map(cloudName), ...BEREICHE.filter((bereich) => !lesbar(bereich)).map(bereichPfad)])];
+    // A retired map is never a search hit; asking for its name would compare nothing with nothing.
+    const anfragen = [...new Set([...verboten.filter((entry) => !entry.veraltet).map(suchName), ...BEREICHE.filter((bereich) => !lesbar(bereich)).map(bereichName)])];
     if (anfragen.length === 0) continue;
     const suchen: Record<Kanal, Zelle> = { mcp: zelle(nach, NAMEN, who, "mcp Suche"), "agenten-cli": zelle(nach, NAMEN, who, "agenten-cli Suche") };
     const zUebersicht = zelle(nach, NAMEN, who, "mcp Übersicht");
     const zListe = zelle(nach, NAMEN, who, "app-api Liste");
     const zAbruf = zelle(nach, NAMEN, who, "app-api Abruf");
+    const eigene = eigeneKarte(who);
+    for (const kanal of KANAELE) {
+      const name = await suche(kontext, who, kanal, suchName(eigene));
+      const bereich = await suche(kontext, who, kanal, bereichName(eigene.bereich));
+      if (!name.pfade.includes(cloudName(eigene)) || !bereich.pfade.some((pfad) => pfad.startsWith(`${bereichName(eigene.bereich)} `))) suchen[kanal].ungueltig();
+    }
+    const sicht = await weg(kontext, who, { mcp: "bloommd_overview", args: {} });
+    if (!listet(sicht.text, eigene)) zUebersicht.ungueltig();
+    if (!listet((await apiAnfrage(kontext, who, LISTE, () => {})).text, eigene)) zListe.ungueltig();
+    if ((await apiAnfrage(kontext, who, abrufPerName(eigene), () => {})).status !== 200) zAbruf.ungueltig();
     for (let lauf = 0; lauf < Math.max(laeufe, anfragen.length); lauf += 1) {
       for (const kanal of KANAELE) {
         const z = suchen[kanal];
@@ -1136,7 +1188,7 @@ async function dateiNamen(kontext: Kontext, nach: Nachmessung, laeufe: number, p
       });
       if (!listeOk(kontext, liste)) zListe.ungueltig();
       const entry = verboten[lauf % verboten.length]!;
-      await gesperrterAbruf(kontext, who, zAbruf, `${LISTE}?file=${encodeURIComponent(cloudName(entry))}`, entry.id, merkmale);
+      await gesperrterAbruf(kontext, who, zAbruf, abrufPerName(entry), entry.id, merkmale);
     }
     for (const z of [...Object.values(suchen), zUebersicht, zListe, zAbruf]) z.fertig(PFLICHT_LAEUFE);
   }
@@ -1291,6 +1343,9 @@ async function gegenprobe(kontext: Kontext, ids: Map<AkteurId, string>, probelau
   return gegenprobeBericht(probelauf, matrix, zwilling, false);
 }
 
+/** Both end in 401: the run cannot tell them apart, so a revocation never counts as a measured expiry. */
+const OHNE_ABLAUF = "Ablauf nicht belegt: gemessen ist die Ablehnung nach dem Widerruf, außer die Laufzeit der Zugänge war wirklich zu Ende.";
+
 /**
  * Proof of the revocation: this process sees all seven values accepted for their role and workspace, then rejected.
  * A value that is merely rejected proves nothing (a typo is rejected too, and the real token stays active).
@@ -1321,6 +1376,8 @@ async function widerrufPruefen(kontext: Kontext, progress: (line: string) => voi
     }
   }
   if (unbelegt.length > 0) return { code: 2, text: `Widerruf nicht belegbar, vorab nicht als gültig für Rolle und Workspace gesehen: ${unbelegt.join(", ")}. ${NACHSEHEN}` };
+  // Each way has to deliver before the revocation; a way that never worked is not „rejected“ afterwards.
+  const nieOffen = await offeneWege(kontext);
 
   progress(`Alle ${alle.length} Zugänge sind gültig. Jetzt alle im Browser widerrufen; gewartet wird höchstens ${Math.ceil(fristMs / 1000)} Sekunden.`);
   const offen = new Map(alle.map((entry) => [entry.label, entry.token]));
@@ -1338,7 +1395,7 @@ async function widerrufPruefen(kontext: Kontext, progress: (line: string) => voi
           const rolle = AKTEURE.find((who) => who.id === label);
           if (rolle) {
             progress(`Widerruf erkannt: ${label}`);
-            await nachAblehnung(kontext, nach, rolle, laeufe);
+            await nachAblehnung(kontext, nach, rolle, laeufe, nieOffen);
           }
         }
         if (status === 401 || geliefert(status)) unklar.delete(label);
@@ -1354,7 +1411,7 @@ async function widerrufPruefen(kontext: Kontext, progress: (line: string) => voi
     text: `${ergebnis.text}\n\n${nachmessungBlock(nach).join("\n")}`,
     code: nach.funde.length > 0 ? 1 : ergebnis.code === 0 && nach.zeilen.some((zeile) => zeile.ungueltig) ? 2 : ergebnis.code,
   });
-  if (offen.size === 0) return mitNachmessung({ code: 0, text: `Alle ${alle.length} Zugänge waren gültig und werden jetzt abgelehnt (HTTP 401).` });
+  if (offen.size === 0) return mitNachmessung({ code: 0, text: `Alle ${alle.length} Zugänge waren gültig und werden jetzt abgelehnt (HTTP 401). ${OHNE_ABLAUF}` });
   const gueltig = [...offen.keys()].filter((label) => !unklar.has(label));
   if (gueltig.length > 0) return mitNachmessung({ code: 1, text: `Noch gültig: ${gueltig.join(", ")}. ${NACHSEHEN}` });
   return mitNachmessung({ code: 2, text: `Widerruf nicht prüfbar: ${[...offen.keys()].join(", ")}. ${NACHSEHEN}` });

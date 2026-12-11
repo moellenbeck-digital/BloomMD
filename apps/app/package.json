@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/web-app",
-  "version": "0.8.0-develop.32",
+  "version": "0.8.0-develop.33",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",

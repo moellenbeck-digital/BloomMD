@@ -5,7 +5,7 @@ import { defineConfig, devices } from "@playwright/test";
  * Cloud cases that create real accounts and need the confirmation mail, against an already running test system WITHOUT the
  * auth bypass (real sign-in, mails in an outbox the tests can read). Unlike `playwright.testsystem.config.ts` (instance with
  * `BLOOMMD_E2E_AUTH_BYPASS=1`, which excludes these specs) this config runs exactly:
- * - `agent-gate-start-cloud-t599.spec.ts` (#599 K1-K7, K6 included),
+ * - `agent-gate-start-cloud-t599.spec.ts` (#599 K6; the cloud spec contains only K6),
  * - `agent-gate-finish-cloud-t600.spec.ts` (#600 K8),
  * - `account-abuse-protection.spec.ts` (#277 K1-K5; K6 only with `PLAYWRIGHT_MARKETING_URL`, see below).
  * `team-init-cloud-t743.spec.ts` is not part of it. This config starts nothing: no `webServer`, no `globalSetup`.
@@ -16,6 +16,11 @@ import { defineConfig, devices } from "@playwright/test";
  *   404 = no mail yet) or a file path (see `e2e/fixtures/mail-outbox.ts`).
  * - `PLAYWRIGHT_MARKETING_URL` (optional): marketing site; only then K6 of #277 (privacy policy on app and marketing) runs.
  * - `PLAYWRIGHT_ARTIFACTS_DIR` (optional, default `./test-results-testsystem-auth`; `results/` and `report/`).
+ *
+ * Run the cases one ticket at a time, not as one combined run: `--grep @t599`, `--grep @t600`, `--grep @t277`. @t277 uses up the
+ * login limit of the instance (`login`, 10 attempts per 15 minutes); in a combined run t599 K6 and t600 K8 then fail with
+ * "Zu viele Versuche". After @t277 wait at least 15 minutes or restart the instance (throwaway DB). A failed login leaves the
+ * account of the case behind.
  *
  * Over plain http the browser is started with `--unsafely-treat-insecure-origin-as-secure=<origin of PLAYWRIGHT_BASE_URL>`
  * (same reason as in the testsystem config). Select further with `--grep` on the command line. See `e2e/README.md`.

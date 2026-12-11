@@ -74,6 +74,7 @@ import {
 } from "@bloommd/core/knowledge-release";
 import { isKnowledgeIndexPath, KnowledgeReviewersError, resolveKnowledgeReviewers } from "@bloommd/core/knowledge-reviewers";
 import { backlinksFor } from "@bloommd/core/workspace-search";
+import { collectChangedMaps } from "./changed-maps";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
 import { keywordSearchHint } from "@bloommd/core/search-hint";
@@ -1605,7 +1606,7 @@ export class KnowledgeService {
         return { path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated };
       }
       const changeId = await this.remember({ origin: "agent", tool, path: document.path, before: document.markdown, afterVersion: applied.version, reason: input.reason, source: input.source });
-      await this.log({ event: "written", tool, path: document.path, changeId, summary: `${applied.created.length} node(s) created, ${applied.updated.length} updated`, created: applied.created, updated: applied.updated, reason: input.reason, source: input.source });
+      await this.log({ event: "written", version: applied.version, beforeVersion: document.version, tool, path: document.path, changeId, summary: `${applied.created.length} node(s) created, ${applied.updated.length} updated`, created: applied.created, updated: applied.updated, reason: input.reason, source: input.source });
       return { path: document.path, mode: "written", changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated };
     }
     return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
@@ -1673,9 +1674,10 @@ export class KnowledgeService {
       const proposalId = await this.propose({ tool, path, area, baseVersion, markdown: after, summary, ...meta });
       return { path, mode: "proposed", proposalId, ...change };
     }
+    const beforeChangedAt = before === null ? undefined : (await this.store.fileTimes?.(path))?.changedAt;
     const written = await this.store.write(path, after, baseVersion);
     const changeId = await this.remember({ origin: "agent", tool, path, before, afterVersion: written.version, ...meta });
-    await this.log({ event: "written", tool, path, changeId, summary, created: change.created, updated: change.updated, ...(fields.length > 0 ? { frontmatter: fields } : {}), reason: meta.reason, source: meta.source });
+    await this.log({ event: "written", version: written.version, beforeVersion: baseVersion, beforeChangedAt, tool, path, changeId, summary, created: change.created, updated: change.updated, ...(fields.length > 0 ? { frontmatter: fields } : {}), reason: meta.reason, source: meta.source });
     return { path, mode: "written", changeId, version: written.version, ...change };
   }
 
@@ -1698,6 +1700,20 @@ export class KnowledgeService {
     const link = await this.store.shareLink(path, expiresInDays);
     if (!this.cloud) await this.log({ event: "shared", path, expiresAt: link.expiresAt });
     return { path, ...link };
+  }
+
+  /**
+   * Maps that changed since `since`, whoever changed them, with the origin the change log shows
+   * (see `changed-maps.ts`). Only maps the caller may read; vault only.
+   */
+  async changedMaps(input: { since: string; area?: string; limit?: number; cursor?: string; now?: Date }) {
+    const fileTimes = this.store.fileTimes?.bind(this.store);
+    if (this.cloud || !fileTimes) throw new KnowledgeInputError("Changed maps are available for a vault only, not yet for a cloud workspace.");
+    const since = parseKnowledgeSince(input.since);
+    const boundary = await this.readBoundary(input.now);
+    const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && (input.area === undefined || inArea(map.area, input.area)));
+    const store = { fileTimes, read: (path: string) => this.store.read(path) };
+    return collectChangedMaps(store, this.ledger.files, maps, { since, limit: input.limit, cursor: input.cursor, now: boundary.now });
   }
 
   /**

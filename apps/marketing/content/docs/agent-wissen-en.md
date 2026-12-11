@@ -106,10 +106,27 @@ The server offers 19 tools `bloommd_*`. Reading (no changes):
 | `bloommd_gate_finish` | **gate after work**: `task`, `nothingNew?`; finds your start note for the task and checks the maps you wrote or proposed since: at least one knowledge map or a reason in `nothingNew`, `owner`, `review_by` and `source` on every changed knowledge map, your right in the area at least `propose`; answers `ok`, the checked `maps`, `zur_freigabe` and `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); puts your knowledge maps on `zur-freigabe`; writes the finish note to the log |
 | `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **release**: list of maps waiting for release per area, request release, release, reject (only reviewers on the `reviewers` list, never the author; see "Release") |
 | `bloommd_changes` | the agent's change log, with `since` from a point in time |
+| `bloommd_changed_maps` | **changed maps** since a point in time, also those changed by people (vault only, see below) |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | tasks, decisions, expiring maps, templates, requests |
 
 Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`, `bloommd_team_init` (create a team area), `bloommd_update_map`,
 `bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo` and `bloommd_share_link`.
+
+### Changed maps since
+
+`bloommd_changed_maps {since, area?, limit?, cursor?}` (CLI: `bloommd-wiki agent changed <folder> --since <iso>`)
+lists the maps that changed since `since`, oldest change first: `path`, `title`, `area`, `changedAt`,
+`modifiedAt`, `version` and `origin`:
+
+- `agent`: only agent writes through BloomMD.
+- `external`: none of them. A person, a sync or a tool that writes files directly.
+- `mixed`: both.
+- `unknown`: the change log does not allow a safe answer.
+
+With `cursor` in the answer there is another page (same `since`); the last page gives `nextSince` for the
+next run. `changedAt` can move without a text change, so `version` counts. Limits: vault only (not cloud),
+deleted maps are not listed, areas with `kein` never appear, and on a device without the change log
+(`.bloommd/`) agent changes show up as `external` or `unknown`.
 
 ### Single node, backlinks, changes since
 

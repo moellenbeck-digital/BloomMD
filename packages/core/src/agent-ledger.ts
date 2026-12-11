@@ -452,7 +452,7 @@ export class AgentLedger {
     const written = await store.write(proposal.path, approvedProposalMarkdown(proposal, current?.markdown ?? null), changed ? current?.version ?? null : proposal.baseVersion);
     const changeId = await this.remember({ origin: "approved", tool: `${proposal.tool} (approved by ${reviewer})`, path: proposal.path, before: current?.markdown ?? null, afterVersion: written.version, reason: proposal.reason, source: proposal.source });
     await this.files.remove(`proposals/${proposal.id}.json`);
-    await this.log({ event: "approved", path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
+    await this.log({ event: "approved", version: written.version, beforeVersion: current?.version ?? null, path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
     return { applied: proposal.id, changeId, path: proposal.path };
   }
 
@@ -491,14 +491,15 @@ export class AgentLedger {
         return { proposed: proposalId, changeId, path: current.path };
       }
     }
+    let restored: string | null = null;
     if (record.before === null) {
       if (!store.remove) throw new Error("Removing a created cloud map is not supported; delete it in BloomMD.");
       await store.remove(record.path);
     } else {
-      await store.write(record.path, record.before, current.version);
+      restored = (await store.write(record.path, record.before, current.version)).version;
     }
     await this.files.remove(`history/${changeId}.json`);
-    await this.log({ event: "undone", path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
+    await this.log({ event: "undone", version: restored, beforeVersion: current.version, path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
     return { undone: changeId, path: record.path };
   }
 

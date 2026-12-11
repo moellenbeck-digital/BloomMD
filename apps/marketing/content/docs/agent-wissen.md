@@ -106,10 +106,28 @@ Der Server bietet 19 Werkzeuge `bloommd_*`. Lesend (ohne Änderung):
 | `bloommd_gate_finish` | **Gate nach der Arbeit**: `task`, `nothingNew?`; findet deinen Startvermerk zur Aufgabe und prüft die Maps, die du seitdem geschrieben oder vorgeschlagen hast: mindestens eine Wissens-Map oder ein Grund in `nothingNew`, je geänderter Wissens-Map `owner`, `review_by` und `source`, dein Recht im Bereich mindestens `propose`; Antwort `ok`, geprüfte `maps`, `zur_freigabe` und `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); stellt deine Wissens-Maps auf `zur-freigabe`; schreibt den Abschlussvermerk ins Protokoll |
 | `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **Freigabe**: Liste „wartet auf Freigabe“ je Bereich, Freigabe beantragen, freigeben, ablehnen (nur Prüfer der `reviewers`-Liste, nie der Autor; siehe „Freigabe“) |
 | `bloommd_changes` | Änderungsprotokoll des Agenten, mit `since` ab einem Zeitpunkt |
+| `bloommd_changed_maps` | **Geänderte Maps** seit einem Zeitpunkt, auch von Menschen geänderte (nur Vault, siehe unten) |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | Aufgaben, Entscheidungen, ablaufende Maps, Vorlagen, Anfragen |
 
 Schreibend, nach den Rechten des Agenten: `bloommd_create_map`, `bloommd_ingest`, `bloommd_team_init` (Team-Bereich anlegen), `bloommd_update_map`,
 `bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo` und `bloommd_share_link`.
+
+### Geänderte Maps seit
+
+`bloommd_changed_maps {since, area?, limit?, cursor?}` (CLI: `bloommd-wiki agent changed <ordner> --since <iso>`)
+nennt die Maps, die sich seit `since` geändert haben, älteste Änderung zuerst: `path`, `title`, `area`,
+`changedAt`, `modifiedAt`, `version` und `origin`:
+
+- `agent`: nur Schreibzugriffe von Agenten über BloomMD.
+- `external`: keiner davon. Das war ein Mensch, ein Sync oder ein Werkzeug, das Dateien direkt schreibt.
+- `mixed`: beides.
+- `unknown`: Das Änderungsprotokoll reicht nicht, um es sicher zu sagen.
+
+Mit `cursor` in der Antwort folgt die nächste Seite (gleiches `since`), die letzte Seite nennt `nextSince`
+für den nächsten Lauf. `changedAt` kann sich ohne Textänderung bewegen, deshalb zählt `version`.
+Grenzen: nur Vault (nicht Cloud), gelöschte Maps fehlen, Bereiche mit `kein` erscheinen nicht, und auf
+einem Gerät ohne das Änderungsprotokoll (`.bloommd/`) erscheinen Agenten-Änderungen als `external` oder
+`unknown`.
 
 ### Einzelner Knoten, Rückverweise, Änderungen seit
 

@@ -24,7 +24,7 @@ Without a wiki or a checkpoint path, stop and say which setting is missing.
 ## Run
 
 1. Read the checkpoint: `{"since": "<iso>", "cursor": "<string, optional>", "seen": {"<map path>": "<version>"},
-   "retry": ["<map path>"]}`. If the file does not exist, set `since` to now minus the first window, with an
+   "pages": {"<map path>": "<wiki page>"}, "retry": ["<map path>"]}`. If the file does not exist, set `since` to now minus the first window, with an
    empty `seen` and `retry`. A checkpoint you cannot parse stops the run; do not overwrite it.
 2. Call `bloommd_changed_maps` with `since`, `limit: 15` and the stored `cursor`. If the tool is missing or says
    it is not available (cloud workspace), stop and report that; do not fall back to reading everything.
@@ -39,17 +39,20 @@ Without a wiki or a checkpoint path, stop and say which setting is missing.
    - **Project state**: tasks with status, due date and assignee, and explicit statements of where the project
      stands.
    Do not take secrets, passwords, tokens or personal data about customers. Do not guess, rank or complete.
-   A map with nothing of this is only recorded in `seen`.
-5. Write to the wiki, one page per map, titled `BloomMD: <map title>`:
+   A map with nothing of this gets no new page and is recorded in `seen`. If it already has a page (see
+   `pages`), first remove the statements there that it no longer makes (step 5).
+5. Write to the wiki, one page per map, titled `BloomMD: <map path without .md>`, and note it in `pages`:
    - Every statement carries its source: map path, node id, map version and `changedAt`.
    - With `origin` `mixed` or `unknown`, say on the page that an agent may have written part of it.
    - `external` does not prove a person wrote it; do not name an author the map does not name.
    - Update the page of the same map instead of adding a second one; remove statements the map no longer makes
      and say that a decision changed.
    - Folder wiki: keep your text between `<!-- bloommd-scribe:start -->` and `<!-- bloommd-scribe:end -->` and
-     leave everything outside untouched. File name: the map path with `/` replaced by `--`, prefixed `bloommd--`.
+     leave everything outside untouched. The page lives at `bloommd/<map path>` inside the wiki folder, with the
+     same subfolders as the vault, so two maps can never share a file.
    - `memory-wiki`: look with `wiki_search` first, then `wiki_apply` (`create_synthesis`) with the same title,
-     the map path and version as `sourceIds`.
+     the map path and version as `sourceIds`. Different paths can end up with the same page: a page whose sources
+     name another map is not yours, so add ` 2`, ` 3`, … to your title instead of overwriting it.
 6. Only after the pages are written, save the checkpoint:
    - `seen[path]` = version for every map you handled (also those without findings); drop handled paths from `retry`.
    - Answer had `cursor`: keep `since`, store that `cursor`. The next run continues there.

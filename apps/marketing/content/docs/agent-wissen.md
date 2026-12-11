@@ -121,7 +121,8 @@ nennt die Maps, die sich seit `since` geändert haben, älteste Änderung zuerst
 - `agent`: nur Schreibzugriffe von Agenten über BloomMD.
 - `external`: keiner davon. Das war ein Mensch, ein Sync oder ein Werkzeug, das Dateien direkt schreibt.
 - `mixed`: beides.
-- `unknown`: Das Änderungsprotokoll reicht nicht, um es sicher zu sagen.
+- `unknown`: Das Änderungsprotokoll reicht nicht, um es sicher zu sagen. Gleicher Text ist kein Beweis:
+  Kopiert, verschiebt oder stellt jemand wieder her, was ein Agent geschrieben hatte, ist das `unknown`.
 
 Mit `cursor` in der Antwort folgt die nächste Seite (gleiches `since`), die letzte Seite nennt `nextSince`
 für den nächsten Lauf. `changedAt` kann sich ohne Textänderung bewegen, deshalb zählt `version`.

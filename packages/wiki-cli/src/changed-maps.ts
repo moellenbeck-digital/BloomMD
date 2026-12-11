@@ -10,11 +10,14 @@ import type { KnowledgeFileTimes, KnowledgeMapEntry, KnowledgeStore } from "./kn
 export const CHANGED_MAPS_LIMIT = 200;
 /** `nextSince` reaches back this far: file times are coarser than the clock. Repeats keep their `version`. */
 export const CHANGED_MAPS_OVERLAP_MS = 2_000;
+/** A file that changed this much after the last logged agent write was touched by something else. Covers coarse file times. */
+export const AGENT_WRITE_SLACK_MS = 100;
 
 /**
  * Who made the changes of a map since `since`:
  * `agent` only agent writes through BloomMD, `external` none of them (a person, a sync or a tool that writes
- * files directly), `mixed` both, `unknown` the change log does not say.
+ * files directly), `mixed` both, `unknown` the change log does not say. Equal text is no proof: a person may
+ * have copied, moved or restored what an agent once wrote.
  */
 export type MapChangeOrigin = "agent" | "external" | "mixed" | "unknown";
 
@@ -42,7 +45,7 @@ export interface LoggedWrite {
 
 export interface AgentWriteLog {
   writes: Map<string, LoggedWrite[]>;
-  /** Every version an agent ever wrote, so a renamed or moved map is still recognised. */
+  /** Every version an agent ever wrote: such text elsewhere is `unknown`, not `external`. */
   versions: Set<string>;
   /** False when a line of the log could not be read. */
   complete: boolean;
@@ -92,16 +95,17 @@ export async function readAgentWriteLog(files: AgentStateFiles): Promise<AgentWr
   return log;
 }
 
-export function mapChangeOrigin(log: AgentWriteLog | null, path: string, version: string, since: number): MapChangeOrigin {
+export function mapChangeOrigin(log: AgentWriteLog | null, path: string, version: string, since: number, changedAt: number): MapChangeOrigin {
   if (!log) return "unknown";
-  const outside = log.complete ? "external" : "unknown";
+  const outside = log.complete && !log.versions.has(version) ? "external" : "unknown";
   const writes = log.writes.get(path) ?? [];
   const last = writes.at(-1);
-  if (!last) return log.versions.has(version) ? "agent" : outside;
+  if (!last) return outside;
   if (last.version === undefined) return "unknown";
   const first = writes.findIndex((write) => write.at >= since);
   if (version !== last.version) return first < 0 ? outside : "mixed";
-  if (first < 0) return "agent";
+  // The text of the last agent write, but the file changed apart from it: who put it there is not logged.
+  if (first < 0 || changedAt > last.at + AGENT_WRITE_SLACK_MS) return "unknown";
   let previous = writes[first - 1]?.version;
   for (let index = first; index < writes.length; index += 1) {
     const write = writes[index]!;
@@ -157,7 +161,7 @@ export async function collectChangedMaps(
       changedAt: new Date(times.changedAt).toISOString(),
       modifiedAt: new Date(times.modifiedAt).toISOString(),
       version,
-      origin: version === null ? "unknown" : mapChangeOrigin(log, map.path, version, since),
+      origin: version === null ? "unknown" : mapChangeOrigin(log, map.path, version, since, times.changedAt),
     });
   }
   const last = page.at(-1);

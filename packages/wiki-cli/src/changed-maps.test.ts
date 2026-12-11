@@ -82,7 +82,7 @@ describe("changed maps", () => {
     expect((await origins(since))["Projekte/Agent.md"]).toBe("mixed");
   });
 
-  test("an agent's undo and a renamed agent map stay agent, the owner's undo does not", async () => {
+  test("an agent's undo stays agent, the owner's undo does not, a renamed agent map is unknown", async () => {
     const since = await moment();
     const first = await agentAdds("Projekte/Agent.md", "Eins");
     await service.undo(first.changeId!);
@@ -93,7 +93,26 @@ describe("changed maps", () => {
     expect((await origins(since))["Projekte/Beide.md"]).toBe("mixed");
 
     await rename(join(root, "Projekte/Ruhig.md"), join(root, "Projekte/Umbenannt.md"));
-    expect((await origins(since))["Projekte/Umbenannt.md"]).toBe("agent");
+    expect((await origins(since))["Projekte/Umbenannt.md"]).toBe("unknown");
+  });
+
+  test("equal text proves nothing: a person's copy or restore of agent text is not agent", async () => {
+    await agentAdds("Projekte/Agent.md", "Eins");
+    const agentText = await readFile(join(root, "Projekte/Agent.md"), "utf8");
+    const since = await moment();
+    await person("Projekte/Kopie.md", agentText);
+    await personEdits("Projekte/Agent.md");
+    await writeFile(join(root, "Projekte/Agent.md"), agentText, "utf8");
+    expect(await origins(since)).toMatchObject({ "Projekte/Kopie.md": "unknown", "Projekte/Agent.md": "unknown" });
+
+    // The same restore after an agent write inside the window.
+    const again = await moment();
+    await agentAdds("Projekte/Beide.md", "Eins");
+    const written = await readFile(join(root, "Projekte/Beide.md"), "utf8");
+    await Bun.sleep(150);
+    await personEdits("Projekte/Beide.md");
+    await writeFile(join(root, "Projekte/Beide.md"), written, "utf8");
+    expect((await origins(again))["Projekte/Beide.md"]).toBe("unknown");
   });
 
   test("without a log, with a broken log or an entry without versions nothing is guessed", async () => {

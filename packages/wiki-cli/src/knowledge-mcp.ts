@@ -378,7 +378,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_changed_maps",
     title: "Geänderte Maps",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Which maps changed since a moment, whoever changed them (vault only), oldest change first: path, title, area, changedAt, modifiedAt, version (as in bloommd_get_map) and origin. origin: agent = only agent writes through BloomMD; external = none of them (a person, a sync or a tool writing files directly); mixed = both; unknown = the change log does not say. changedAt can move without a content change, so compare version with the one you saw last. With cursor in the answer, call again with the same since and that cursor; the last page gives nextSince for the next run. Deleted maps are not listed.",
+    description: "Which maps changed since a moment, whoever changed them (vault only), oldest change first: path, title, area, changedAt, modifiedAt, version (as in bloommd_get_map) and origin. origin: agent = only agent writes through BloomMD; external = none of them (a person, a sync or a tool writing files directly); mixed = both; unknown = the change log does not say (also a copy, move or restore of text an agent once wrote). changedAt can move without a content change, so compare version with the one you saw last. With cursor in the answer, call again with the same since and that cursor; the last page gives nextSince for the next run. Deleted maps are not listed.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

@@ -24,6 +24,19 @@ anonymous_docker() {
   export DOCKER_HOST="${DOCKER_HOST:-$host}" DOCKER_CONFIG="$state/docker"
 }
 
+# `down` deletes: only a folder this script created for this project, and only projects of the test environment.
+check_state() {
+  case "$project" in
+    bloommd-testenv | bloommd-testenv-*) ;;
+    *) echo "BLOOMMD_TESTENV_PROJECT muss mit bloommd-testenv beginnen. Nichts geändert." >&2; exit 2 ;;
+  esac
+  [ -e "$state" ] || return 0
+  if [ -f "$state/owner" ] && [ "$(cat "$state/owner")" = "$project" ]; then return 0; fi
+  if [ -d "$state" ] && [ -z "$(ls -A "$state")" ]; then return 0; fi
+  echo "$state gehört nicht zur Testumgebung $project. Nichts geändert." >&2
+  exit 1
+}
+
 free_port() {
   local port=$1
   while lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; do port=$((port + 1)); done
@@ -52,6 +65,7 @@ TEXT
 }
 
 up() {
+  check_state
   docker version --format '{{.Server.Version}}' >/dev/null 2>&1 || { echo "Docker läuft nicht." >&2; exit 1; }
   if [ -f "$state/seeded" ]; then
     echo "Die Testumgebung ist schon angelegt."
@@ -69,6 +83,7 @@ up() {
   if [ -f "$state/env" ]; then compose down --volumes --remove-orphans; fi
   mkdir -p "$state"
   chmod 700 "$state"
+  echo "$project" >"$state/owner"
   local web sync db
   web=$(free_port 33100)
   sync=$(free_port 33200)
@@ -94,20 +109,24 @@ TEXT
 }
 
 down() {
-  if [ -f "$state/env" ]; then
-    # Only this project: its containers, networks, volumes and images. No prune.
-    compose down --volumes --remove-orphans --rmi local
-    rm -rf "$state"
-    echo "Testumgebung gestoppt und entfernt."
-  else
+  check_state
+  if [ ! -f "$state/owner" ]; then
     echo "Keine Testumgebung angelegt."
+    return
   fi
+  # Only this project: its containers, networks, volumes and images. No prune.
+  if [ -f "$state/env" ]; then compose down --volumes --remove-orphans --rmi local; fi
+  # Only what this script created; anything else in the folder stays.
+  rm -rf "$state/docker" "$state/vault"
+  rm -f "$state/env" "$state/seeded" "$state/owner"
+  rmdir "$state" 2>/dev/null || echo "In $state liegen noch fremde Dateien; sie bleiben."
+  echo "Testumgebung gestoppt und entfernt."
 }
 
 case "${1:-}" in
   up) up ;;
   down) down ;;
-  status) [ -f "$state/env" ] && compose ps && info || echo "Keine Testumgebung angelegt." ;;
+  status) check_state; [ -f "$state/env" ] && compose ps && info || echo "Keine Testumgebung angelegt." ;;
   test) cd "$repo" && exec bun run deploy/local/testenv/scribe-e2e.ts ;;
   *) echo "Aufruf: $0 up | down | status | test" >&2; exit 2 ;;
 esac

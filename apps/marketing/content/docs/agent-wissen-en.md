@@ -121,7 +121,8 @@ lists the maps that changed since `since`, oldest change first: `path`, `title`,
 - `agent`: only agent writes through BloomMD.
 - `external`: none of them. A person, a sync or a tool that writes files directly.
 - `mixed`: both.
-- `unknown`: the change log does not allow a safe answer.
+- `unknown`: the change log does not allow a safe answer. Equal text is no proof: when someone copies,
+  moves or restores what an agent once wrote, it is `unknown`.
 
 With `cursor` in the answer there is another page (same `since`); the last page gives `nextSince` for the
 next run. `changedAt` can move without a text change, so `version` counts. Limits: vault only (not cloud),

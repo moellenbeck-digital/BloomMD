@@ -1,4 +1,4 @@
-# CLI-Release 0.4.6: vorbereitet, nicht veröffentlicht (Ticket 836)
+# CLI-Release 0.4.6: veröffentlicht am 11.12.2026 (Ticket 836)
 
 Zweck: Die ladbare CLI soll bei `bloommd_search` ein `citation` liefern und bei einer Frage ohne Treffer den Hinweis.
 `cli-v0.4.5` kann beides nicht.
@@ -31,8 +31,7 @@ Betroffen ist `bloommd-wiki`. `bloommd-agent` hat außer der Versionsnummer kein
 - `bloommd_search` und `agent search` liefern zu Treffern ein Zitat mit Quelle, Abschnitt, Version und Auszug (#667, #770).
 - Frage ohne Treffer: Hinweis „Mit Stichwörtern suchen“ (`hinweis` bzw. `hint`) (#821).
 - Die Suche prüft das Leserecht, bevor sie Treffer bildet (#668).
-- `agent search --alle-bereiche` durchsucht alle lesbaren Bereiche (#837). **Nur enthalten, wenn PR #846 vor dem
-  Release gemergt ist.** Sonst diese Zeile aus den Release-Notizen streichen.
+- `agent search --alle-bereiche` durchsucht alle lesbaren Bereiche (#837).
 - Semantischer und hybrider Modus sind angebunden und bleiben ohne Konfiguration aus (#695, #805).
 
 **Wissensablage**
@@ -138,8 +137,3 @@ Lokal auf `main` (`8a1b767d`) zusammen mit PR #846, Version 0.4.6, ohne Tag und 
 | Bereich ohne Recht mit demselben Suchwort | kein Treffer |
 
 Nicht geprüft: Linux x86_64 (prüft der Workflow), Cloud-Modus mit der Binary.
-
-## Offen nach dem Release
-
-- Die Doku-Seiten „command-line-tools“ und „okf-wiki“ sowie die News zum Obsidian-Plugin 0.7.0 nennen noch
-  „nach 0.4.4 nicht veröffentlicht“. Eigenes kleines Doku-Ticket.

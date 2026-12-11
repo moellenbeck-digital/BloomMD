@@ -5,6 +5,9 @@
  * Aus Sicht des Benutzers prüfbar:
  * - K2: Person A findet ein Wort aus dem Text ihrer Karte. Person B findet es nicht, und die Karte von A bleibt für B auch mit
  *   der Workspace-ID von A verschlossen.
+ *
+ * Die beiden Konten bleiben bestehen: Die Datenbank dieser Config ist ein Wegwerf-Stand, und Kontolöschungen sind je Stunde
+ * begrenzt. Das Kontingent des Laufs bleibt den Fällen, die ihr Aufräumen prüfen.
  */
 import { expect, test, type Page } from "@playwright/test";
 import { latestLink } from "./fixtures/mail-outbox";
@@ -30,10 +33,6 @@ async function search(page: Page, query: string) {
   await page.keyboard.press("Control+K");
   await expect(page.getByTestId("command-palette")).toBeVisible();
   await page.getByTestId("command-palette-input").fill(query);
-}
-
-async function deleteAccount(page: Page, email: string) {
-  await page.request.post("/api/account/delete", { headers: { Origin: API_ORIGIN }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
 }
 
 test("@t835 K2: die Befehlspalette findet nur Karteninhalte, die die Person sehen darf", async ({ page, browser }) => {
@@ -65,8 +64,6 @@ test("@t835 K2: die Befehlspalette findet nur Karteninhalte, die die Person sehe
     expect(foreign.ok()).toBe(false);
     expect(await foreign.text()).not.toContain(WORD);
   } finally {
-    await deleteAccount(page, emailA);
-    await deleteAccount(pageB, emailB);
     await contextB.close();
   }
 });

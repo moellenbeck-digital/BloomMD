@@ -52,7 +52,7 @@ Der Release-Commit liegt wie bei 0.4.5 **nur am Tag** und wird nicht nach `main`
 - `agent-runtime` auf `main` anzuheben, würde die Versionsprüfung des OpenClaw-Plugin-Releases verletzen
   (Plugin und Runtime müssen gleich sein).
 
-1. Gewünschte PRs mergen (#846 für `--alle-bereiche`). CI auf `main` ist grün.
+1. Gewünschte PRs mergen (#846 für `--alle-bereiche` ist gemergt und in `cli-v0.4.6` enthalten). CI auf `main` ist grün.
 2. In einem sauberen Checkout:
 
    ```bash
@@ -89,7 +89,7 @@ verschieben: auf `main` korrigieren und mit der nächsten Nummer (0.4.7) wiederh
 
    ```bash
    awk '/^## Release ausführen/{f=0} /^## Änderungen seit/{f=1} f' docs/RELEASE-CLI-0.4.6.md > /tmp/cli-0.4.6-notes.md
-   # Datei lesen und kürzen (Zeile zu #846), dann:
+   # Datei lesen (#846 ist gemergt: Zeile zu --alle-bereiche behalten, einen Vorbehalt dazu streichen), dann:
    gh release edit cli-v0.4.6 --notes-file /tmp/cli-0.4.6-notes.md
    ```
 

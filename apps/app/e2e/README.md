@@ -61,7 +61,7 @@ Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci
 
 ## Cloud-Fälle gegen die Auth-Instanz (#776)
 
-Die Fälle, die echte Konten anlegen und die Bestätigungsmail brauchen (`agent-gate-start-cloud-t599.spec.ts` @t599 K1–K7,
+Die Fälle, die echte Konten anlegen und die Bestätigungsmail brauchen (`agent-gate-start-cloud-t599.spec.ts` @t599 K6 (die Cloud-Spec enthält nur K6),
 `agent-gate-finish-cloud-t600.spec.ts` @t600 K8, `account-abuse-protection.spec.ts` @t277 K1–K5), laufen nicht gegen das
 normale Testsystem: Dort ist der Auth-Bypass aktiv, die Testsystem-Config schließt sie aus (Nachtlauf unverändert). Der Betrieb stellt dafür
 eine zweite Instanz mit echter Anmeldung bereit (App, Sync, Mail-Outbox nur per HTTP, nicht als Datei erreichbar).
@@ -73,7 +73,10 @@ cd apps/app
 PLAYWRIGHT_BASE_URL=http://<auth-instanz-host>:3000 \
 PLAYWRIGHT_MAIL_OUTBOX=http://<auth-instanz-host>:3000/_outbox/mail-outbox.jsonl \
   bun run test:e2e:testsystem-auth
-# nur ein Fall: … bun run test:e2e:testsystem-auth --grep @t599
+# je Ticket einzeln (kein Sammellauf):
+#   … bun run test:e2e:testsystem-auth --grep @t599
+#   … bun run test:e2e:testsystem-auth --grep @t600
+#   … bun run test:e2e:testsystem-auth --grep @t277
 ```
 
 Hostnamen und URLs der Instanz nennt der Betrieb bzw. das GitOps-Repo; sie gehören nicht in dieses Repo.
@@ -86,6 +89,8 @@ Hostnamen und URLs der Instanz nennt der Betrieb bzw. das GitOps-Repo; sie gehö
 
 Hinweise:
 
+- **Die Fälle je Ticket einzeln starten** (`--grep @t599`, `--grep @t600`, `--grep @t277`), nicht in einem Sammellauf über die ganze Config. @t277 verbraucht das Login-Limit der Instanz (`login`, 10 Versuche je 15 Minuten); danach scheitern @t599 K6 und @t600 K8 mit „Zu viele Versuche“. Abhilfe: nach @t277 mindestens 15 Minuten warten oder die Instanz neu starten (Wegwerf-DB).
+- Ein gescheiterter Login lässt das Konto des Falls zurück (der Fall kann es dann nicht mehr über `/account` löschen).
 - Die Datenbank der Instanz wird beim Pod-Neustart oder bei einem Dev-Release leer. Testkonten, Tokens und Mails sind danach weg; ein Lauf legt alles selbst an und braucht keinen Vorlauf.
 - Die Fälle räumen ihre bestätigten Konten selbst über `/account` auf. Unbestätigte Konten (@t277 K3 `d`) können sich nicht anmelden und daher nicht löschen; die App entfernt sie nach 7 Tagen (`purgeUnconfirmedAccounts`).
 - Die lokalen CI-Stufen bleiben: `bun run test:e2e:agent-gate` (@t599, @t600, @t743) und `bun run test:e2e:account-abuse` (@t277).

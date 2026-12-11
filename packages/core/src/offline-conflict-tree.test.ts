@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
 import { yAddNode, yDeleteNode, yMoveNode, yRenameNode } from "./yjs-operations";
-import { OfflineIdentityConflictError, planOfflineMerge } from "./offline-conflict";
+import { OfflineIdentityConflictError, planOfflineMerge, yCreateConflictCopy } from "./offline-conflict";
 import type { MindMapDocument } from "./types";
 
 /** The offline merge must leave a tree, whichever side's node entries the CRDT merge takes (#492). */
@@ -452,5 +452,45 @@ describe("offline merge never stops halfway (#492)", () => {
       expect(titlesShown(document)).toContain(`${id}-Gerät`);
       expect(titlesShown(document)).toContainEqual(copyOf(`${id}-Raum`));
     }
+  });
+
+  for (const withBase of [true, false]) {
+    test(`a conflict in two nodes that name each other as parent, ${withBase ? "with" : "without"} a base: both versions are shown`, () => {
+      const { server, device } = deepSides();
+      const e = yAddNode(server, "c", "E");
+      // Each of the two level five siblings is moved below the other at the same time: neither is listed.
+      const other = replica(server);
+      yMoveNode(server, "d", e);
+      yMoveNode(other, e, "d");
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(other));
+      expect(shown(yDocToDocument(server)).has("d")).toBe(false);
+      Y.applyUpdate(device, Y.encodeStateAsUpdate(server));
+      const base = withBase ? Y.encodeStateAsUpdate(device) : null;
+      yRenameNode(device, "d", "D-Gerät");
+      yRenameNode(server, "d", "D-Raum");
+
+      const { conflictCopyIds } = merge(server, base, device);
+
+      const document = yDocToDocument(server);
+      expect(conflictCopyIds).toHaveLength(1);
+      expectTree(document);
+      expectAllInFile(document);
+      expect(titlesShown(document)).toContain("D-Gerät");
+      expect(titlesShown(document)).toContainEqual(copyOf("D-Raum"));
+    });
+  }
+
+  test("a copy for a node that is its parent's parent is made", () => {
+    const { server } = deepSides();
+    const e = yAddNode(server, "c", "E");
+    const other = replica(server);
+    yMoveNode(server, "d", e);
+    yMoveNode(other, e, "d");
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(other));
+    const { title, content } = yDocToDocument(server).nodes.get("d")!;
+
+    const copy = yCreateConflictCopy(server, { nodeId: "d", server: { title, content } }, { device: "Gerät A", at: 0 });
+
+    expect(yDocToDocument(server).nodes.has(copy)).toBe(true);
   });
 });

@@ -163,6 +163,7 @@ export function listConflictCopies(doc: MindMapDocument): ConflictCopyInfo[] {
 /**
  * Where a node can go below `parent` within Markdown's six heading levels: `host` is `parent`, or,
  * if that is at level six, the closest ancestor with room; the node then goes behind `after`.
+ * The climb ends at a node it has seen: entries can name each other as parent.
  */
 function slotBelow(
   parent: string,
@@ -171,7 +172,9 @@ function slotBelow(
 ): { host: string; after?: string } {
   let host = parent;
   let after: string | undefined;
-  for (let up = parentOf(host); levelOf(host) >= MAX_HEADING_LEVEL && up; up = parentOf(host)) {
+  const seen = new Set([host]);
+  for (let up = parentOf(host); levelOf(host) >= MAX_HEADING_LEVEL && up && !seen.has(up); up = parentOf(host)) {
+    seen.add(up);
     after = host;
     host = up;
   }
@@ -512,8 +515,8 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
         input.authors?.get(id) ?? { device: UNKNOWN_DEVICE, at: input.at };
       const previousAuthors = new Map(conflicts.map((conflict) => [conflict.nodeId, authorOf(conflict.nodeId)]));
       const conflictIds = new Set(conflicts.map((conflict) => conflict.nodeId));
-      // Both versions of a conflict stay in the map, so its node has to be shown.
-      const keep = [...shownNodes(serverDocument).keys(), ...shownNodes(localDocument).keys()].filter((id) => conflictIds.has(id));
+      // Both versions of a conflict stay in the map, so its node has to be shown, even if neither side showed it.
+      const keep = [...conflictIds];
 
       Y.applyUpdate(server, input.local, origin);
       // Without a base a node only the client has may as well be one the room deleted: not listed.

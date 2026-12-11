@@ -16,7 +16,7 @@ The wider BloomMD product is evolving as a local-first Markdown workspace: brows
 - **Plugin:** public desktop beta for Obsidian.
 - **Supported Obsidian runtime:** desktop and mobile (beta). Mobile releases require a passed touch matrix for the exact version, see [MOBILE-MATRIX.md](MOBILE-MATRIX.md); shared mode stays desktop-only for now.
 - **Source of truth:** your Markdown files remain the source. BloomMD adds a visual layer; it does not create a proprietary workspace format.
-- **Product beta:** the BloomMD web/cloud and native desktop app are distributed separately through the closed beta at <https://bloommd.io>.
+- **Product beta:** the BloomMD web/cloud app and the native desktop app are in beta and distributed separately from this plugin, see <https://bloommd.io>. Registration for web/cloud is open.
 
 ## What It Does
 

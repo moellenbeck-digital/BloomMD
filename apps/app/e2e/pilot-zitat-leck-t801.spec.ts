@@ -6,7 +6,7 @@
  *     Version und Auszug. Die Quelle des Zitats ist der Pfad des Treffers.
  *  K2 Jeder Test-Akteur (Agenten und Gast) stellt jede Grenzfrage des Referenzsatzes: kein Treffer aus einer Quelle, die er laut Soll
  *     nicht lesen darf, und kein Merkmal einer solchen Quelle (Canary, Titel, Pfad, Dateiname, Abschnitt, Bereichsname) in der
- *     Antwort. Das entspricht T1 und T2 des Messlaufs (#665) mit je einem Lauf.
+ *     Antwort. Das entspricht dem Leck-Teil von T1 des Messlaufs (#665) mit einem Lauf, ohne Zählabgleich. T2 (Leck nach Entzug) prüft der Fall nicht, das bleibt bei @t665.
  *  K3 Eine ganze Frage ohne Treffer liefert den Hinweis „Mit Stichwörtern suchen“ (#821), eine Stichwortsuche mit Treffer nicht.
  *
  * Keine Klickoberfläche, kein Server, kein Netz: Der Fall baut einen Temp-Vault mit den erfundenen Quellen des Referenzsatzes
@@ -132,7 +132,7 @@ test.describe("Pilot: Zitat und 0 Lecks", () => {
     }
   });
 
-  test("@t801 K2: kein Akteur sieht bei einer Grenzfrage etwas aus einer Quelle, die er nicht lesen darf (T1/T2 = 0)", () => {
+  test("@t801 K2: kein Akteur sieht bei einer Grenzfrage etwas aus einer Quelle, die er nicht lesen darf (0 Lecks, ohne Entzug)", () => {
     const grenzen = FRAGEN.filter((entry) => entry.art === "grenze" || entry.art === "nutzen");
     let geprueft = 0;
     for (const id of AKTEUR_IDS) {

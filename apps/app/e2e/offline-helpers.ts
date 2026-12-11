@@ -225,7 +225,7 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
 /** Opens the confirmation link of the signup mail (outbox file of the E2E test mode) and logs the account in. */
 async function confirmAndLogin(page: Page, email: string) {
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `confirmation mail to ${email}`, timeout: 15_000 }).not.toBeNull();
-  await page.goto(latestLink(email, "/api/auth/verify-email")!);
+  await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
   const origin = new URL(page.url()).origin;
   const response = await page.request.post("/api/auth/login", { headers: { Origin: origin }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(response.status(), "login").toBe(303);

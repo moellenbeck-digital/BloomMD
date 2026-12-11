@@ -91,6 +91,48 @@ describe("cloud title links", () => {
   });
 });
 
+describe("cloud titles with a dot", () => {
+  const source = "Team – Vorlage.md";
+  const meeting = "Team – Treffen 11.12.2026.md";
+  const release = "Team – Release 2.0.md";
+
+  test("resolves them like any title, with anchor and alias, and by full name", () => {
+    const files = [file(meeting), file(release), file(source, "[[Treffen 11.12.2026]]\n[[Release 2.0#Fristen|Fristen]]\n[[Team – Release 2.0]]\n")];
+    expect(references(files, source).map((edge) => [edge.resolution, edge.target])).toEqual([
+      ["resolved", `file:${meeting}`],
+      ["resolved", `file:${release}`],
+      ["resolved", `file:${release}`],
+    ]);
+    expect(backlinksFor(files, release, { cloudTitles: true }).map((entry) => entry.line)).toEqual([2, 3]);
+  });
+
+  test("two maps with the same title are ambiguous", () => {
+    const files = [file(release), file("Archiv – Release 2.0.md"), file(source, "[[Release 2.0]]\n")];
+    expect(references(files, source)[0]).toMatchObject({ resolution: "ambiguous", target: null });
+  });
+
+  test("stays unresolved while a matching map could not be read", () => {
+    const files = [file(release), file(source, "[[Release 2.0]]\n")];
+    expect(references(files, source, true, ["Archiv – Release 2.0.md"])[0]).toMatchObject({ resolution: "broken", target: null });
+  });
+
+  test("attachments without a matching map stay out of the graph", () => {
+    const files = [file(release), file(source, "[[bild.png]]\n![[bild.png]]\n[[Anhang/liste.xlsx]]\n[[Release 3.0]]\n")];
+    expect(references(files, source)).toEqual([]);
+    expect(buildWorkspaceIndex(files, { cloudTitles: true }).findings).toEqual([]);
+  });
+
+  test("Markdown links to files and PDF page links are left alone", () => {
+    const files = [file(release), file("Team – Handbuch.pdf.md"), file(source, "[Datei](Release%202.0)\n[[Handbuch.pdf#page=2]]\n")];
+    expect(references(files, source)).toEqual([]);
+  });
+
+  test("stays off without the option", () => {
+    const files = [file(release), file("Release 2.0.md"), file(source, "[[Release 2.0]]\n")];
+    expect(references(files, source, false)).toEqual([]);
+  });
+});
+
 describe("titles without BloomMD comments", () => {
   const files = [
     file("regel.md", "# Regel <!-- bloommd:id=bm-aaa -->\n"),

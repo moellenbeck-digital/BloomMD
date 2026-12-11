@@ -676,10 +676,8 @@ export class KnowledgeService {
   private async readableMaps(skip?: string): Promise<{ files: Array<{ path: string; markdown: string }>; unread: string[] }> {
     const files: Array<{ path: string; markdown: string }> = [];
     const failed: string[] = [];
-    // The cloud finds a file name in any case, so the requested spelling may differ from the listed one.
-    const same = (path: string) => (this.store.kind === "cloud" ? path.toLowerCase() === skip?.toLowerCase() : path === skip);
     for (const map of await this.store.list()) {
-      if (map.available === false || same(map.path)) continue;
+      if (map.available === false || map.path === skip) continue;
       const document = await this.store.read(map.path).catch(() => null);
       if (document) files.push({ path: document.path, markdown: document.markdown });
       else failed.push(map.path);
@@ -687,6 +685,15 @@ export class KnowledgeService {
     if (this.store.kind !== "cloud" || failed.length === 0) return { files, unread: [] };
     const boundary = await this.readBoundary();
     return { files, unread: failed.filter((path) => boundary.canRead(path)) };
+  }
+
+  /**
+   * A map that links are resolved against, under the name the store has for it. The cloud also finds
+   * a name without `.md` or in another case; the read itself, and with it the rights, stays the same.
+   */
+  private async linkTarget(path: string) {
+    const document = await this.store.read(path);
+    return { ...document, path: document.storedPath ?? document.path };
   }
 
   /** The target (when one is asked for) and all other readable maps, with how links between them resolve. */
@@ -706,7 +713,7 @@ export class KnowledgeService {
    * belong to it (links written in it, a duplicate id first found in it). Maps the agent cannot read take no part, so they cannot leak through links.
    */
   async workspaceIndex(path?: string, options: { today?: string } = {}) {
-    const target = path ? await this.store.read(path) : null;
+    const target = path ? await this.linkTarget(path) : null;
     const { files, links } = await this.linkedMaps(target);
     const index = buildWorkspaceIndex(files, { ...options, ...links });
     const withArea = <T extends { path: string }>(entry: T) => ({ ...entry, area: this.areaOf(entry.path) });
@@ -729,7 +736,7 @@ export class KnowledgeService {
    * see, an unavailable file) never shows up as a source, so it cannot leak through its links.
    */
   async backlinks(path: string) {
-    const target = await this.store.read(path);
+    const target = await this.linkTarget(path);
     const { files, links } = await this.linkedMaps(target);
     const markdownOf = new Map(files.map((file) => [file.path, file.markdown]));
     const backlinks = backlinksFor(files, target.path, links).map((entry) => {

@@ -14,19 +14,26 @@ interface Server {
   hidden?: string[];
   /** Maps that are listed but whose read fails. */
   failing?: string[];
+  /** Areas the token loses right after the first list: still in that list, no longer readable. */
+  revoked?: string[];
 }
 
-function cloudService({ maps, hidden = [], failing = [] }: Server) {
-  const rights = { access: "read" as const, areas: Object.fromEntries(hidden.map((area) => [area, "kein" as const])) };
-  const readable = (name: string) => accessFor(rights, cloudAreaOf(name)) !== "kein";
+function cloudService({ maps, hidden = [], failing = [], revoked = [] }: Server) {
+  const lost: string[] = [];
+  const rights = () => ({ access: "read" as const, areas: Object.fromEntries([...hidden, ...lost].map((area) => [area, "kein" as const])) });
+  const readable = (name: string) => accessFor(rights(), cloudAreaOf(name)) !== "kein";
   const fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-    if (url.pathname === "/api/mindmaps/agent-access/rights") return Response.json({ unrestricted: false, rights, agent: "Test" });
+    if (url.pathname === "/api/mindmaps/agent-access/rights") return Response.json({ unrestricted: false, rights: rights(), agent: "Test" });
     if (url.pathname === "/api/mindmaps") {
-      return Response.json({ files: Object.keys(maps).filter(readable).map((filename) => ({ filename })) });
+      const files = Object.keys(maps).filter(readable).map((filename) => ({ filename }));
+      lost.push(...revoked);
+      return Response.json({ files });
     }
     const requested = decodeURIComponent(url.pathname.slice("/api/mindmaps/".length));
-    const name = Object.keys(maps).find((entry) => entry.toLowerCase() === requested.toLowerCase());
+    // Like the API: `.md` may be left out and the case may differ; the answer names the stored file.
+    const filename = /\.(md|markdown)$/i.test(requested) ? requested : `${requested}.md`;
+    const name = Object.keys(maps).find((entry) => entry.toLowerCase() === filename.toLowerCase());
     if (!name || !readable(name)) return new Response("{}", { status: 404 });
     if (failing.includes(name)) return new Response("{}", { status: 500 });
     const document = parseFile(name, maps[name]!);
@@ -107,6 +114,42 @@ describe("cloud title links", () => {
     expect(backlinks.backlinks).toEqual([]);
     expect(index.summary.links).toBe(0);
     expect(JSON.stringify(index)).not.toContain("Archiv");
+  });
+
+  test("a same title whose read right is revoked after the list does not count", async () => {
+    const today = "2026-01-15";
+    const maps = { ...base, "Archiv – Lieferregel.md": "# Lieferregel\n" };
+    const after = () => cloudService({ maps, revoked: ["Archiv"] });
+    const backlinks = await after().backlinks(RULE);
+    const index = await after().workspaceIndex(undefined, { today });
+    expect(backlinks).toEqual(await cloudService({ maps: base }).backlinks(RULE));
+    expect(index).toEqual(await cloudService({ maps: base }).workspaceIndex(undefined, { today }));
+    expect(index.summary.links).toBe(1);
+    expect(JSON.stringify({ backlinks, index })).not.toContain("Archiv");
+  });
+
+  test("titles with a dot are found in backlinks", async () => {
+    const release = "Team – Release 2.0.md";
+    const service = cloudService({ maps: { [release]: "# Release 2.0\n", "Team – Plan.md": "# Plan\n\n[[Release 2.0]]\n![[bild.png]]\n" } });
+    expect((await service.backlinks(release)).backlinks.map((entry) => entry.link)).toEqual(["[[Release 2.0]]"]);
+    const index = await service.workspaceIndex();
+    expect(index.summary.links).toBe(1);
+    expect(index.findings).toEqual([]);
+  });
+
+  for (const [label, requested] of [["without .md", "Team – Lieferregel"], ["without .md and in lower case", "team – lieferregel"]] as const) {
+    test(`a requested path ${label} answers like the stored one`, async () => {
+      const today = "2026-01-15";
+      const service = cloudService({ maps: base });
+      expect(await service.backlinks(requested)).toEqual(await service.backlinks(RULE));
+      expect(await service.workspaceIndex(requested, { today })).toEqual(await service.workspaceIndex(RULE, { today }));
+    });
+  }
+
+  test("leaving out .md does not open an unreadable map", async () => {
+    const service = cloudService({ maps: { ...base, "Intern – Preisliste.md": "# Preisliste\n" }, hidden: ["Intern"] });
+    await expect(service.backlinks("Intern – Preisliste")).rejects.toThrow();
+    await expect(service.workspaceIndex("Intern – Preisliste")).rejects.toThrow();
   });
 });
 

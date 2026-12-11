@@ -395,9 +395,14 @@ export function buildWorkspaceGraph(
       // simply is not part of a graph whose nodes are Markdown documents. Media references belong
       // to the preview layer instead.
       // A PDF link is a source reference: its `#page=n` is a page, not a heading anchor.
-      if (link.pdf || isAssetTarget(link.target)) continue;
+      if (link.pdf) continue;
+      const asset = isAssetTarget(link.target);
+      // A cloud title may contain a dot (`[[Release 2.0]]`), so a wiki link is an attachment only
+      // when no map carries that name or title. Markdown links name files and stay as they are.
+      if (asset && !(titles && link.raw.endsWith("]]"))) continue;
 
       const candidates = resolveTarget(link.target, file.path, byPath, byName, titles);
+      if (asset && candidates.length === 0 && !titles!.blocked.has(foldName(link.target.trim()))) continue;
 
       let resolution: LinkResolution;
       let targetId: string | null = null;

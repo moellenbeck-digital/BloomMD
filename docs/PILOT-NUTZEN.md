@@ -43,7 +43,7 @@ Wer eine Frage stellt und 0 Treffer bekommt, sieht den Hinweis „Mit Stichwört
 - der **Abschnitt** (`section`: Überschrift und `nodeId`),
 - die **Version** (dieselbe wie bei `bloommd_get_map`; ändert sich die Karte, ist das Zitat veraltet, nicht falsch),
 - der **wörtliche Auszug** (`excerpt`), wie er in der Karte steht,
-- der Hinweis **„veraltet“** (`stale`, mit Status und Prüfdatum), nur bei abgelaufenen oder als `veraltet`, `ersetzt` oder `verworfen` markierten Karten. Solche Karten erscheinen in der Agentensuche nur auf Wunsch: im MCP mit `includeStale: true`, in der CLI mit `--include-stale`.
+- der Hinweis **„veraltet“** (`stale`, mit Status und Prüfdatum), nur bei abgelaufenen oder als `veraltet`, `ersetzt` oder `verworfen` markierten Karten. Solche Karten erscheinen in der Agentensuche nur auf Wunsch: im MCP mit `includeStale: true`, in der CLI mit `--include-stale`, oder mit einem passenden Statusfilter (`status` bzw. `--status`).
 
 `rang` und `gefunden_durch` sind nur im Modus `hybrid`/`semantic` relevant, also im Pilot nicht (Einzelheiten: 2.2).
 

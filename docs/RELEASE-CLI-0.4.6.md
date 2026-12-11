@@ -90,7 +90,7 @@ verschieben: auf `main` korrigieren und mit der nächsten Nummer (0.4.7) wiederh
 
    ```bash
    awk '/^## Release ausführen/{f=0} /^## Änderungen seit/{f=1} f' docs/RELEASE-CLI-0.4.6.md > /tmp/cli-0.4.6-notes.md
-   # Datei lesen (#846 ist gemergt, die Zeile zu --alle-bereiche bleibt), dann:
+   # Datei lesen (#846 ist gemergt: Zeile zu --alle-bereiche behalten, einen Vorbehalt dazu streichen), dann:
    gh release edit cli-v0.4.6 --notes-file /tmp/cli-0.4.6-notes.md
    ```
 

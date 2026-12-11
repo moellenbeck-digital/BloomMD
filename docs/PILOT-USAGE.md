@@ -43,7 +43,7 @@ Anyone who asks a question and gets 0 hits sees the hint "Search with keywords (
 - the **section** (`section`: heading and `nodeId`),
 - the **version** (the same as `bloommd_get_map`; if the map changes, the citation is outdated, not false),
 - the **excerpt** (`excerpt`) word for word as it stands in the map,
-- the **"outdated"** note (`stale`, with status and review date), only for maps that are expired or marked `veraltet`, `ersetzt` or `verworfen`. The agent search returns such maps only on request: with `includeStale: true` in the MCP, with `--include-stale` in the CLI.
+- the **"outdated"** note (`stale`, with status and review date), only for maps that are expired or marked `veraltet`, `ersetzt` or `verworfen`. The agent search returns such maps only on request: with `includeStale: true` in the MCP, with `--include-stale` in the CLI, or with a matching status filter (`status` or `--status`).
 
 `rang` / `rank` and `gefunden_durch` / `foundBy` matter only in mode `hybrid`/`semantic`, so not in the pilot (details: 2.2).
 

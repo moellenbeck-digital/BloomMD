@@ -41,6 +41,7 @@ TEXT
 }
 
 up() {
+  docker version --format '{{.Server.Version}}' >/dev/null 2>&1 || { echo "Docker läuft nicht." >&2; exit 1; }
   if [ -f "$state/seeded" ]; then
     echo "Die Testumgebung ist schon angelegt."
     compose up -d --wait postgres sync web
@@ -53,6 +54,8 @@ up() {
     echo "Zu wenig Speicher in der Docker-VM: ${free} MiB frei, ${need_mib} MiB nötig. Nichts gestartet." >&2
     exit 1
   fi
+  # Left over from an aborted start: begin again with an empty database.
+  if [ -f "$state/env" ]; then compose down --volumes --remove-orphans; fi
   mkdir -p "$state"
   chmod 700 "$state"
   local web sync db

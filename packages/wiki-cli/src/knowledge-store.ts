@@ -30,6 +30,8 @@ export interface KnowledgeDocument {
   markdown: string;
   /** Opaque version for optimistic writes. */
   version: string;
+  /** Cloud reads only: the file name the server has, which may differ from the requested `path`. */
+  storedPath?: string;
 }
 
 /** What the agent says about a change (shown in the change log); it never decides about rights. */
@@ -312,7 +314,7 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     } as never);
     const version = body.storage?.version ?? 0;
     this.versions.set(path, version);
-    return { path, markdown, version: String(version) };
+    return { path, markdown, version: String(version), storedPath: body.filePath };
   }
 
   async write(path: string, markdown: string, expectedVersion: string | null, meta: KnowledgeWriteMeta = {}): Promise<KnowledgeWriteResult> {

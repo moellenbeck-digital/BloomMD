@@ -1,4 +1,4 @@
-# CLI-Release 0.4.6: vorbereitet, nicht veröffentlicht (Ticket 836)
+# CLI-Release 0.4.6: veröffentlicht am 11.12.2026 (Ticket 836)
 
 Zweck: Die ladbare CLI soll bei `bloommd_search` ein `citation` liefern und bei einer Frage ohne Treffer den Hinweis.
 `cli-v0.4.5` kann beides nicht.
@@ -31,8 +31,7 @@ Betroffen ist `bloommd-wiki`. `bloommd-agent` hat außer der Versionsnummer kein
 - `bloommd_search` und `agent search` liefern zu Treffern ein Zitat mit Quelle, Abschnitt, Version und Auszug (#667, #770).
 - Frage ohne Treffer: Hinweis „Mit Stichwörtern suchen“ (`hinweis` bzw. `hint`) (#821).
 - Die Suche prüft das Leserecht, bevor sie Treffer bildet (#668).
-- `agent search --alle-bereiche` durchsucht alle lesbaren Bereiche (#837). **Nur enthalten, wenn PR #846 vor dem
-  Release gemergt ist.** Sonst diese Zeile aus den Release-Notizen streichen.
+- `agent search --alle-bereiche` durchsucht alle lesbaren Bereiche (#837).
 - Semantischer und hybrider Modus sind angebunden und bleiben ohne Konfiguration aus (#695, #805).
 
 **Wissensablage**
@@ -53,7 +52,7 @@ Der Release-Commit liegt wie bei 0.4.5 **nur am Tag** und wird nicht nach `main`
 - `agent-runtime` auf `main` anzuheben, würde die Versionsprüfung des OpenClaw-Plugin-Releases verletzen
   (Plugin und Runtime müssen gleich sein).
 
-1. Gewünschte PRs mergen (#846 für `--alle-bereiche`). CI auf `main` ist grün.
+1. Gewünschte PRs mergen (#846 für `--alle-bereiche` ist gemergt und in `cli-v0.4.6` enthalten). CI auf `main` ist grün.
 2. In einem sauberen Checkout:
 
    ```bash
@@ -90,7 +89,7 @@ verschieben: auf `main` korrigieren und mit der nächsten Nummer (0.4.7) wiederh
 
    ```bash
    awk '/^## Release ausführen/{f=0} /^## Änderungen seit/{f=1} f' docs/RELEASE-CLI-0.4.6.md > /tmp/cli-0.4.6-notes.md
-   # Datei lesen und kürzen (Zeile zu #846), dann:
+   # Datei lesen (#846 ist gemergt: Zeile zu --alle-bereiche behalten, einen Vorbehalt dazu streichen), dann:
    gh release edit cli-v0.4.6 --notes-file /tmp/cli-0.4.6-notes.md
    ```
 
@@ -138,8 +137,3 @@ Lokal auf `main` (`8a1b767d`) zusammen mit PR #846, Version 0.4.6, ohne Tag und 
 | Bereich ohne Recht mit demselben Suchwort | kein Treffer |
 
 Nicht geprüft: Linux x86_64 (prüft der Workflow), Cloud-Modus mit der Binary.
-
-## Offen nach dem Release
-
-- Die Doku-Seiten „command-line-tools“ und „okf-wiki“ sowie die News zum Obsidian-Plugin 0.7.0 nennen noch
-  „nach 0.4.4 nicht veröffentlicht“. Eigenes kleines Doku-Ticket.

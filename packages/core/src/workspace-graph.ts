@@ -17,6 +17,7 @@
  * offline, and on the server.
  */
 
+import { cloudTitleOf, foldName } from "./agent-ledger";
 import { maskCode } from "./code-mask";
 import { parsePdfLinkTarget } from "./pdf-links";
 import { normalizeFolderPath, normalizeMarkdownPath } from "./path-rules";
@@ -205,7 +206,13 @@ function fileLabel(path: string): string {
  * Returns every candidate rather than picking one, so an ambiguous name is reported as ambiguous
  * instead of silently resolving to whichever file happened to sort first.
  */
-function resolveTarget(target: string, fromPath: string, byPath: Map<string, string>, byName: Map<string, string[]>): string[] {
+function resolveTarget(
+  target: string,
+  fromPath: string,
+  byPath: Map<string, string>,
+  byName: Map<string, string[]>,
+  titles: CloudTitleIndex | null,
+): string[] {
   const cleaned = target.trim().replace(/^\.\//, "");
   if (!cleaned) return [];
 
@@ -227,7 +234,49 @@ function resolveTarget(target: string, fromPath: string, byPath: Map<string, str
   // that happens to share the name.
   if (cleaned.includes("/")) return [];
   const name = fileLabel(cleaned).toLowerCase();
-  return byName.get(name) ?? [];
+  const named = byName.get(name) ?? [];
+  // Titles come last, and not for `./page`: that is written as a path.
+  if (named.length > 0 || !titles || target.includes("/")) return named;
+  const title = foldName(fileLabel(cleaned));
+  return titles.blocked.has(title) ? [] : (titles.byTitle.get(title) ?? []);
+}
+
+interface CloudTitleIndex {
+  byTitle: Map<string, string[]>;
+  /** Names and titles of maps that could not be read: a link to one of them cannot be decided. */
+  blocked: Set<string>;
+}
+
+/**
+ * Cloud maps are stored as `Area – Title.md`. The title is compared literally (case and Unicode
+ * form aside): characters replaced when the file was named are not replaced in the link, because
+ * different titles would then meet.
+ */
+function indexCloudTitles(paths: string[], unreadPaths: readonly string[]): CloudTitleIndex {
+  const byTitle = new Map<string, string[]>();
+  for (const path of paths) {
+    const title = cloudTitleOf(fileLabel(path));
+    if (!title) continue;
+    const key = foldName(title);
+    const bucket = byTitle.get(key);
+    if (bucket) bucket.push(path);
+    else byTitle.set(key, [path]);
+  }
+  const blocked = new Set<string>();
+  for (const path of unreadPaths) {
+    const name = fileLabel(path);
+    blocked.add(foldName(name));
+    const title = cloudTitleOf(name);
+    if (title) blocked.add(foldName(title));
+  }
+  return { byTitle, blocked };
+}
+
+export interface WorkspaceGraphOptions {
+  /** Cloud workspaces only: resolve a bare `[[Title]]` against files named `Area – Title.md`. */
+  cloudTitles?: boolean;
+  /** Listed files whose content could not be read. They take no part in the graph, but a title they share is not unique. */
+  unreadPaths?: readonly string[];
 }
 
 /**
@@ -269,7 +318,11 @@ export function fileNodeId(path: string): string {
  * hold nothing to show, and inventing nodes for them would make the map noisier than the folder
  * tree it is meant to clarify.
  */
-export function buildWorkspaceGraph(files: WorkspaceFileInput[], cache?: WorkspaceGraphCache): WorkspaceGraph {
+export function buildWorkspaceGraph(
+  files: WorkspaceFileInput[],
+  cache?: WorkspaceGraphCache,
+  options: WorkspaceGraphOptions = {},
+): WorkspaceGraph {
   const normalized: WorkspaceFileInput[] = [];
   for (const file of files) {
     // Reuses the same guard the file store applies, so a path that could escape the workspace
@@ -318,10 +371,14 @@ export function buildWorkspaceGraph(files: WorkspaceFileInput[], cache?: Workspa
     else byName.set(name, [file.path]);
   }
 
-  const indexSignature = JSON.stringify(normalized.map((file) => file.path));
+  const paths = normalized.map((file) => file.path);
+  const unreadPaths = options.cloudTitles ? [...(options.unreadPaths ?? [])].sort() : [];
+  const titles = options.cloudTitles ? indexCloudTitles(paths, unreadPaths) : null;
+  // Everything besides a file's own text that decides where its links lead.
+  const indexSignature = JSON.stringify([paths, titles !== null, unreadPaths]);
   if (cache) {
-    const paths = new Set(normalized.map((file) => file.path));
-    for (const path of cache.files.keys()) if (!paths.has(path)) cache.files.delete(path);
+    const present = new Set(paths);
+    for (const path of cache.files.keys()) if (!present.has(path)) cache.files.delete(path);
   }
   const backlinks = new Map<string, string[]>();
   const seenReference = new Set<string>();
@@ -338,9 +395,14 @@ export function buildWorkspaceGraph(files: WorkspaceFileInput[], cache?: Workspa
       // simply is not part of a graph whose nodes are Markdown documents. Media references belong
       // to the preview layer instead.
       // A PDF link is a source reference: its `#page=n` is a page, not a heading anchor.
-      if (link.pdf || isAssetTarget(link.target)) continue;
+      if (link.pdf) continue;
+      const asset = isAssetTarget(link.target);
+      // A cloud title may contain a dot (`[[Release 2.0]]`), so a wiki link is an attachment only
+      // when no map carries that name or title. Markdown links name files and stay as they are.
+      if (asset && !(titles && link.raw.endsWith("]]"))) continue;
 
-      const candidates = resolveTarget(link.target, file.path, byPath, byName);
+      const candidates = resolveTarget(link.target, file.path, byPath, byName, titles);
+      if (asset && candidates.length === 0 && !titles!.blocked.has(foldName(link.target.trim()))) continue;
 
       let resolution: LinkResolution;
       let targetId: string | null = null;

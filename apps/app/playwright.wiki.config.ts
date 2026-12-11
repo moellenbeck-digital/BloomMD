@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { nextDevCommand } from "./playwright-server";
+import { nextServerCommand } from "./playwright-server";
 
 /**
  * The Wiki suite runs on its own, with its own server.
@@ -13,7 +13,17 @@ import { nextDevCommand } from "./playwright-server";
  * 2. Next.js refuses to run a second `next dev` for the same project ("Another next dev server is
  *    already running"), so two servers in one config is not an option either.
  *
- * Run with: `bun run --cwd apps/app test:e2e:wiki`
+ * In CI the suite runs against a production build (`PLAYWRIGHT_SERVER_MODE=production`, `next start`),
+ * not `next dev` (#866). `next dev` compiles every route on its first request: the first test's
+ * `page.goto("/wiki")` sat inside that cold compile and hit the 30 s test timeout in every run, passing
+ * only on a retry. `next start` compiles nothing on demand. `BLOOMMD_WIKI_PUBLIC` and `BLOOMMD_WIKI_DIR`
+ * are read per request (`/api/wiki` is `force-dynamic`), so they stay runtime variables of this server;
+ * `NEXT_PUBLIC_*` are baked in at build time and must match PORT, hence the build step of its own in
+ * ci.yml (the build before it is the closed-beta one).
+ *
+ * Run with: `bun run --cwd apps/app test:e2e:wiki` (dev server, nothing to build first).
+ * Production mode, as in CI: `bun run --cwd apps/app build` with the variables of the CI build step,
+ * then `PLAYWRIGHT_SERVER_MODE=production bun run --cwd apps/app test:e2e:wiki`.
  */
 
 const PORT = Number(process.env.PLAYWRIGHT_WIKI_PORT ?? 3311);
@@ -35,7 +45,7 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   webServer: {
-    command: nextDevCommand(PORT),
+    command: nextServerCommand(PORT),
     url: `${baseURL}/api/wiki`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
@@ -43,6 +53,9 @@ export default defineConfig({
       NEXT_PUBLIC_SITE_URL: baseURL,
       BLOOMMD_REQUIRE_AUTH: "1",
       BLOOMMD_E2E_AUTH_BYPASS: "1",
+      // A production build honours the bypass only with both markers (see e2e-mode.ts); the dev server needs neither.
+      BLOOMMD_E2E_TEST_MODE: "1",
+      BLOOMMD_LOCAL_DEPLOYMENT: "1",
       // The fixture bundle carries a broken link, a missing local file and a remote image on
       // purpose: those are the cases worth asserting.
       BLOOMMD_WIKI_PUBLIC: "1",

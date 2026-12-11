@@ -158,6 +158,16 @@ export function cloudAreaOf(filename: string): string {
 }
 
 /**
+ * The title part of a cloud file name `Area › Sub – Title.md`: everything behind the first separator,
+ * matching how `cloudAreaOf` reads the area. `null` for a name without an area.
+ */
+export function cloudTitleOf(filename: string): string | null {
+  if (!cloudAreaOf(filename)) return null;
+  const title = filename.slice(filename.indexOf(CLOUD_TITLE_SEPARATOR) + CLOUD_TITLE_SEPARATOR.length);
+  return title.replace(/\.md$/i, "").trim() || null;
+}
+
+/**
  * A path-style name for the cloud ("Team/ops/Übersicht.md") in the stored spelling ("Team › ops – Übersicht.md"):
  * the segments before the last "/" are the area, the last one is the title. Empty segments and edge whitespace drop out;
  * a name without "/" stays as it is. Run it before sanitizeMarkdownFilename, which would turn "/" into "-" and lose the area.

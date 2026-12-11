@@ -33,9 +33,9 @@ The same rule applies to map contents in the web app: the command palette (Ctrl+
 
 Anyone who asks a question and gets 0 hits sees the hint "Search with keywords (2–3 words, not a full question)": in the app (command palette, Ctrl+K) below "No results found.", in the CLI as the field `hinweis`, in the MCP as the field `hint`. An input counts as a question with a "?" or more than 3 words. The file search `bloommd-wiki workspace search` looks for the whole input as one contiguous string: enter a single word or a literal phrase there.
 
-**In the pilot the agent searches through MCP:** tool `bloommd_search` with `query`. The CLI does the same with `bloommd-wiki agent search "<keywords>" --alle-bereiche`: it searches every area the agent may read and shows a `citation` per hit. Without `--alle-bereiche` the command only searches the area `Learnings`.
+**In the pilot the agent searches through MCP:** tool `bloommd_search` with `query`. The CLI does the same with `bloommd-wiki agent search "<keywords>" --alle-bereiche --cloud <url> --workspace <id> --name <agent>` (token from `BLOOMMD_TOKEN`): it searches every area the agent may read and shows a `citation` per hit. Without `--alle-bereiche` the command only searches the area `Learnings`.
 
-**As of 10.12.2026:** the published CLI 0.4.5 does not yet return `citation` or the hint `hint`/`hinweis` through MCP ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)). The pilot needs a newer version.
+**As of 11.12.2026:** the pilot needs CLI 0.4.6 or later. Older versions do not return `citation` or the hint `hint`/`hinweis` through MCP ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)).
 
 **b) What a citation shows.** Every hit of `bloommd_search` has a citation (`citation`) made from the text **of now**:
 
@@ -43,7 +43,7 @@ Anyone who asks a question and gets 0 hits sees the hint "Search with keywords (
 - the **section** (`section`: heading and `nodeId`),
 - the **version** (the same as `bloommd_get_map`; if the map changes, the citation is outdated, not false),
 - the **excerpt** (`excerpt`) word for word as it stands in the map,
-- the **"outdated"** note (`stale`, with status and review date), only for maps that are expired or marked `veraltet`, `ersetzt` or `verworfen`.
+- the **"outdated"** note (`stale`, with status and review date), only for maps that are expired or marked `veraltet`, `ersetzt` or `verworfen`. The agent search returns such maps only on request: with `includeStale: true` in the MCP, with `--include-stale` in the CLI, or with a matching status filter (`status` or `--status`).
 
 `rang` / `rank` and `gefunden_durch` / `foundBy` matter only in mode `hybrid`/`semantic`, so not in the pilot (details: 2.2).
 

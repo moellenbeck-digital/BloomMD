@@ -143,6 +143,11 @@ deleted maps are not listed, areas with `kein` never appear, and on a device wit
   `replaced_by`, `duplicate-node-id` with every place); with `path` the map, its headings and their
   backlinks (source, source heading, line, link). A link with an anchor counts for the heading, one
   without for the map.
+- In the cloud a map is named `Area – Title.md` (sub-area: `Area › Sub-area – Title.md`). Backlinks and
+  the index therefore also resolve `[[Title]]`, `[[Title#Anchor]]` and `[[Title|Label]]` when exactly
+  one readable map has that title. A matching file name comes first. With several equal titles the
+  index reports `ambiguous-link`; link the whole name then (`[[Area – Title]]`). In a vault only the
+  file name counts.
 - `bloommd_changes {since}` shows only changes from an ISO date (`2026-10-27`, start of the day in UTC)
   or point in time (`2026-10-27T08:30:00Z`; without a time zone UTC applies). Without `since` nothing
   changes; `limit` still caps the list. An invalid `since` is refused.

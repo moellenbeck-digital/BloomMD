@@ -42,6 +42,7 @@ export const LOOP_TOOLS: ReadonlySet<string> = new Set([
   "bloommd_decisions",
   "bloommd_requests",
   "bloommd_changes",
+  "bloommd_changed_maps",
 ]);
 
 const nodeSchema = {
@@ -374,6 +375,24 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     inputSchema: { type: "object", additionalProperties: false, properties: { limit: { type: "integer", minimum: 1, maximum: 200 }, since: { type: "string", description: "Only changes at or after this ISO date or date-time." }, ...loopProperty, ...targetProperty } },
   },
   {
+    name: "bloommd_changed_maps",
+    title: "Geänderte Maps",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    description: "Which maps changed since a moment, whoever changed them (vault only), oldest change first: path, title, area, changedAt, modifiedAt, version (as in bloommd_get_map) and origin. origin: agent = only agent writes through BloomMD; external = none of them (a person, a sync or a tool writing files directly); mixed = both; unknown = the change log does not say (also a copy, move or restore of text an agent once wrote). changedAt can move without a content change, so compare version with the one you saw last. With cursor in the answer, call again with the same since and that cursor; the last page gives nextSince for the next run. Deleted maps are not listed.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        since: { type: "string", description: "ISO date or date-time; without an offset UTC." },
+        area: { type: "string", description: "Only this area and its sub-areas." },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+        cursor: { type: "string", description: "From the previous page of the same since." },
+        ...loopProperty, ...targetProperty,
+      },
+      required: ["since"],
+    },
+  },
+  {
     name: "bloommd_undo",
     title: "Änderung zurücknehmen",
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
@@ -437,7 +456,7 @@ function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeIn
 }
 
 /** Query tools that refuse what their inputSchema does not allow: an ignored filter makes the result look filtered. */
-const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions", "bloommd_stale", "bloommd_gate_start", "bloommd_gate_finish"]);
+const STRICT_TOOLS = new Set(["bloommd_changed_maps", "bloommd_tasks", "bloommd_decisions", "bloommd_stale", "bloommd_gate_start", "bloommd_gate_finish"]);
 
 /**
  * Checks names, types (string, boolean, integer, array of enum values), enums and integer minimums of
@@ -608,7 +627,9 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
         });
         case "bloommd_decisions": return service.decisions(string(args, "area"), string(args, "decision") as "proposed" | "accepted" | "rejected" | undefined);
         case "bloommd_share_link": return service.shareLink(string(args, "path", true)!, typeof args.expiresInDays === "number" ? args.expiresInDays : 30);
-        case "bloommd_changes": return service.changes(typeof args.limit === "number" ? args.limit : 20, string(args, "since"));
+        case "bloommd_changed_maps":
+        return service.changedMaps({ since: string(args, "since", true)!, area: string(args, "area"), limit: typeof args.limit === "number" ? args.limit : undefined, cursor: string(args, "cursor") });
+      case "bloommd_changes": return service.changes(typeof args.limit === "number" ? args.limit : 20, string(args, "since"));
         case "bloommd_undo": return service.undo(string(args, "changeId", true)!, { asOwner: false });
         case "bloommd_requests": return service.requests(args.includeDone === true);
         case "bloommd_answer_request": return service.answerRequest({

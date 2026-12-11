@@ -93,6 +93,11 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
                                             --status open,in_progress,blocked,done zeigt nur diese
                                             (ohne den Schalter: alle nicht erledigten, auch blockierte).
                                             Ohne Treffer: "tasks": [], Exitcode 0
+  agent changed <ordner> --since <iso> [--area <bereich>] [--limit <n>] [--cursor <c>]
+  agent changed --vault <ordner> --since <iso> …
+                                            Seit <iso> geänderte Maps, egal von wem (nur Vault; JSON): Pfad, Titel,
+                                            Zeit, Version und Herkunft (agent, external, mixed, unknown).
+                                            Mit --vault begrenzt der Schlüssel in BLOOMMD_AGENT_KEY das Ergebnis.
   agent stale <ziel> [--days <n>] [--ohne-owner]
                                             Maps mit überschrittenem review_by (sonst stale_after), mit --days
                                             auch die der nächsten n Tage; --ohne-owner nennt zusätzlich die
@@ -182,6 +187,7 @@ function isIsoDate(value: string): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+const CHANGED_FLAGS = new Set(["--vault", "--since", "--area", "--limit", "--cursor"]);
 const TASKS_FLAGS = new Set(["--vault", "--cloud", "--workspace", "--owner", "--faellig-bis", "--auch-ohne-frist", "--status"]);
 
 function flags(args: string[], name: string): string[] {
@@ -189,7 +195,7 @@ function flags(args: string[], name: string): string[] {
 }
 
 function positional(args: string[]): string[] {
-  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--schleife-max", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis", "--status"]);
+  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--schleife-max", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis", "--status", "--since", "--cursor"]);
   return args.filter((value, index) => !value.startsWith("--") && !valued.has(args[index - 1] ?? ""));
 }
 
@@ -420,6 +426,18 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       // `--vault` is the agent's form (its key limits the result); the folder as first argument is the owner's view.
       const service = vault !== undefined ? await agentVaultService(vault, "Owner (CLI)") : (await ownerTarget(rest, params)).service;
       console.log(JSON.stringify(await accessScope("agent tasks", () => service.tasks({ owner, status, dueBefore: until, includeUndated: rest.includes("--auch-ohne-frist") })), null, 2));
+      return 0;
+    }
+    case "changed": {
+      const unknown = rest.find((arg) => arg.startsWith("--") && !CHANGED_FLAGS.has(arg));
+      if (unknown) throw new AgentUsageError(`Unbekannter Schalter "${unknown}" für agent changed. Möglich: ${[...CHANGED_FLAGS].join(", ")}.`);
+      const since = flagValue(rest, "--since");
+      if (since === undefined) throw new AgentUsageError("agent changed braucht --since <ISO-Datum oder -Zeit>.");
+      const limit = flagValue(rest, "--limit");
+      const vault = flagValue(rest, "--vault");
+      // As for `tasks`: `--vault` is the agent's form (its key limits the result), the folder is the owner's view.
+      const service = vault !== undefined ? await agentVaultService(vault, "Owner (CLI)") : vaultService(positional(rest)[0]);
+      console.log(JSON.stringify(await accessScope("agent changed", () => service.changedMaps({ since, area: flagValue(rest, "--area"), limit: limit === undefined ? undefined : Number(limit), cursor: flagValue(rest, "--cursor") })), null, 2));
       return 0;
     }
     case "stale": {

@@ -19,6 +19,12 @@ export interface KnowledgeMapEntry {
   available?: boolean;
 }
 
+/** File times in milliseconds. `changedAt` also moves when a sync or rename keeps an older modification time. */
+export interface KnowledgeFileTimes {
+  changedAt: number;
+  modifiedAt: number;
+}
+
 export interface KnowledgeDocument {
   path: string;
   markdown: string;
@@ -42,6 +48,8 @@ export interface KnowledgeWriteMeta {
  * entry in the server's change log.
  */
 export interface KnowledgeWriteResult extends KnowledgeDocument {
+  /** Vault: `changedAt` of the file right after this write, so a later write of the same text stays visible. */
+  fileChangedAt?: number;
   proposalId?: string;
   changeId?: string;
 }
@@ -54,6 +62,8 @@ export interface KnowledgeStore {
   write(path: string, markdown: string, expectedVersion: string | null, meta?: KnowledgeWriteMeta): Promise<KnowledgeWriteResult>;
   /** A free path for a new map of `title` in `area`. */
   freePath(area: string, title: string): Promise<string>;
+  /** When a map last changed, without opening it (vault only); null for a missing map. */
+  fileTimes?(path: string): Promise<KnowledgeFileTimes | null>;
   /** Deletes a map (vault only); without it, undoing a created map is refused. */
   remove?(path: string): Promise<void>;
   /** Where requests (and, for a vault, config, log, history and proposals) live on this machine. */
@@ -207,7 +217,13 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     return { path: safe, markdown, version: knowledgeVersion(markdown) };
   }
 
-  async write(path: string, markdown: string, expectedVersion: string | null): Promise<KnowledgeDocument> {
+  async fileTimes(path: string): Promise<KnowledgeFileTimes | null> {
+    const { full } = await this.resolve(path);
+    const info = await stat(full).catch(() => null);
+    return info ? { changedAt: Math.floor(Math.max(info.mtimeMs, info.ctimeMs)), modifiedAt: Math.floor(info.mtimeMs) } : null;
+  }
+
+  async write(path: string, markdown: string, expectedVersion: string | null): Promise<KnowledgeWriteResult> {
     const { safe, full } = await this.resolve(path);
     const exists = await stat(full).then(() => true, () => false);
     const current = exists ? await this.readText(safe, full) : null;
@@ -220,7 +236,8 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     await writeFile(temp, markdown, "utf8");
     await rename(temp, full);
     this.listings.clear();
-    return { path: safe, markdown, version: knowledgeVersion(markdown) };
+    const times = await this.fileTimes(safe).catch(() => null);
+    return { path: safe, markdown, version: knowledgeVersion(markdown), ...(times ? { fileChangedAt: times.changedAt } : {}) };
   }
 
   async freePath(area: string, title: string): Promise<string> {

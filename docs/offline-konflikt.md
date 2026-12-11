@@ -32,9 +32,15 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 - Im Knoten gewinnt der zuletzt beim Server angekommene Stand; der andere bleibt als
   „Konflikt: …“-Kopie erhalten.
 - Nicht überlappende Änderungen werden ohne Hinweis gemischt.
-- Ein neu angelegter Knoten bleibt auch dann in der Karte, wenn der CRDT-Merge den Eintrag seines
-  Elternknotens von der anderen Seite nimmt (`yRelistNodes`). Grenze: Verschieben, Umsortieren und
-  Löschen können in diesem Fall weiterhin verloren gehen.
+- Nach dem Merge ist die Karte ein Baum: jeder Knoten steht höchstens einmal, ohne Kreise
+  (`yRepairTree`). Der CRDT-Merge nimmt jeden Knoteneintrag samt Kinderliste von nur einer Seite;
+  die Einträge passen dann nicht immer zusammen. Ein neu angelegter Knoten, der so in keiner Liste
+  steht, wird wieder eingetragen. Gelöschte Knoten werden nicht wieder eingetragen.
+- Grenzen: Verschieben, Umsortieren und Löschen einer Seite können weiterhin verloren gehen. Beispiel:
+  Eine neue „Gruppe“ bleibt dann leer, der hineingeschobene Knoten steht noch am alten Platz.
+  Unsichtbar bleiben auch ein Knoten, dessen Elternknoten nicht angezeigt wird, und einer, der tiefer
+  als Überschriftsebene 6 läge. Ohne gemeinsame Basis wird nur wieder eingetragen, was der Raum
+  zeigte; ein nur auf dem Gerät angelegter Knoten kann dann fehlen.
 - Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Nichts wird still verworfen.
 
 ## Bausteine

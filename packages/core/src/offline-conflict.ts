@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { yDocToDocument } from "./yjs-bridge";
 import { yAddNode, yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { yUpdateContentDiff } from "./yjs-content-sync";
-import type { MindMapDocument, MindMapNode, MindMapNodeMetadata } from "./types";
+import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMapNodeMetadata } from "./types";
 
 /**
  * Conflict rule A for documents that were edited on a client while it was offline (#261).
@@ -209,29 +209,100 @@ export function yResolveConflict(yDoc: Y.Doc, copyId: string, resolution: "adopt
   return true;
 }
 
+/** Nodes a document shows, in document order, each with the first parent that lists it. */
+function shownNodes({ nodes, rootId }: MindMapDocument): Map<string, string | null> {
+  const shown = new Map<string, string | null>();
+  const visit = (id: string, parent: string | null) => {
+    const node = nodes.get(id);
+    if (!node || shown.has(id)) return;
+    shown.set(id, parent);
+    for (const child of node.children) visit(child, id);
+  };
+  visit(rootId, null);
+  return shown;
+}
+
 /**
- * The CRDT merge takes one side's node entry as a whole, with its child list. A node the other side
- * added is then still stored but listed nowhere: it vanishes from the map and from the saved file.
- * Lists it again under its parent, at the place the side that has it shows it. `sources` are both
- * sides before the merge; a node one of them deleted since `base` stays gone (#492).
+ * The CRDT merge takes one side's node entry as a whole, with its child list. Entries of both sides
+ * then do not fit together: a node the other side added is listed nowhere (it vanishes from the map
+ * and the file), another one can be listed twice. This makes the child lists a tree again (#492):
+ *
+ * 1. What the merge shows stays shown, in one place: the parent the node's entry names, if it lists it.
+ * 2. A node `sources` (both sides before the merge) showed and the merge does not is listed under
+ *    the parent its entry names. One that was deleted since `base` stays gone.
+ * 3. Every other listing is removed.
  */
-function yRelistNodes(yDoc: Y.Doc, sources: readonly MindMapDocument[], base: MindMapDocument | null, origin?: unknown): void {
-  const merged = yDocToDocument(yDoc).nodes;
-  const listed = new Set([...merged.values()].flatMap((node) => node.children));
-  const deleted = (id: string) => !!base?.nodes.has(id) && sources.some((source) => !source.nodes.has(id));
+function yRepairTree(yDoc: Y.Doc, sources: readonly MindMapDocument[], base: MindMapDocument | null, origin?: unknown): void {
+  const document = yDocToDocument(yDoc);
+  const { nodes, rootId } = document;
+  if (!nodes.has(rootId)) return;
+
+  const parents = shownNodes(document);
+  // `shownNodes` takes the first listing; the one the entry names goes first, unless that closes a circle.
+  const below = (id: string | null | undefined, ancestor: string): boolean =>
+    !!id && (id === ancestor || below(parents.get(id), ancestor));
+  for (const [id, parent] of parents) {
+    const named = nodes.get(id)!.parentId;
+    if (named && named !== parent && parents.has(named) && nodes.get(named)!.children.includes(id) && !below(named, id)) {
+      parents.set(id, named);
+    }
+  }
+
+  const missing = new Map<string, { source: MindMapDocument; id: string }[]>();
+  for (const source of sources) {
+    for (const id of shownNodes(source).keys()) {
+      const named = nodes.get(id)?.parentId;
+      const deleted = !!base?.nodes.has(id) && sources.some((side) => !side.nodes.has(id));
+      if (!named || parents.has(id) || deleted) continue;
+      missing.set(named, [...(missing.get(named) ?? []), { source, id }]);
+    }
+  }
+  const added: { source: MindMapDocument; id: string; parent: string; level: number }[] = [];
+  const levels = new Map([...nodes].map(([id, node]) => [id, node.level]));
+  // A Map visits entries that are set while it is iterated, so added nodes get their children too.
+  for (const [parent] of parents) {
+    for (const { source, id } of missing.get(parent) ?? []) {
+      // Keep a skipped heading level the side had; never go deeper than Markdown allows.
+      const there = source.nodes.get(id)!;
+      const step = there.parentId === parent ? there.level - source.nodes.get(parent)!.level : 1;
+      const level = levels.get(parent)! + Math.max(step, 1);
+      if (parents.has(id) || level > MAX_HEADING_LEVEL) continue;
+      parents.set(id, parent);
+      levels.set(id, level);
+      added.push({ source, id, parent, level });
+    }
+  }
+
   yDoc.transact(() => {
-    for (const source of sources) {
-      for (const parent of source.nodes.values()) {
-        const children = yDoc.getMap<Y.Map<unknown>>("nodes").get(parent.id)?.get("children") as Y.Array<string> | undefined;
-        if (!children) continue;
-        parent.children.forEach((id, index) => {
-          if (listed.has(id) || merged.get(id)?.parentId !== parent.id || deleted(id)) return;
-          const current = children.toArray();
-          const before = parent.children.slice(0, index).reverse().find((sibling) => current.includes(sibling));
-          children.insert(before ? current.indexOf(before) + 1 : 0, [id]);
-          listed.add(id);
-        });
-      }
+    const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
+    const childrenOf = (id: string) => yNodes.get(id)!.get("children") as Y.Array<string>;
+    // Entries nothing shows must not list a shown node either, nor each other in a circle.
+    const hidden = new Map<string, string>();
+    const circle = (id: string | undefined, child: string): boolean => !!id && (id === child || circle(hidden.get(id), child));
+    for (const [id, node] of nodes) {
+      const kept = new Set<string>();
+      const drop = node.children.map((child) => {
+        if (kept.has(child)) return true;
+        if (parents.get(child) !== id) {
+          if (parents.has(id) || parents.has(child) || !nodes.has(child) || hidden.has(child) || circle(id, child)) return true;
+          hidden.set(child, id);
+        }
+        kept.add(child);
+        return false;
+      });
+      for (let index = drop.length - 1; index >= 0; index--) if (drop[index]) childrenOf(id).delete(index, 1);
+    }
+    for (const [id, parent] of parents) {
+      if (parent && nodes.get(id)!.parentId !== parent) yNodes.get(id)!.set("parentId", parent);
+    }
+    for (const { source, id, parent, level } of added) {
+      if (nodes.get(id)!.level !== level) yNodes.get(id)!.set("level", level);
+      const children = childrenOf(parent);
+      const current = children.toArray();
+      if (current.includes(id)) continue;
+      const siblings = source.nodes.get(parent)?.children ?? [];
+      const before = siblings.slice(0, Math.max(siblings.indexOf(id), 0)).reverse().find((sibling) => current.includes(sibling));
+      children.insert(before ? current.indexOf(before) + 1 : 0, [id]);
     }
   }, origin);
 }
@@ -353,7 +424,8 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       const previousAuthors = new Map(conflicts.map((conflict) => [conflict.nodeId, authorOf(conflict.nodeId)]));
 
       Y.applyUpdate(server, input.local, origin);
-      yRelistNodes(server, [serverDocument, localDocument], baseDocument, origin);
+      // Without a base a node only the client has may as well be one the room deleted: not listed.
+      yRepairTree(server, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, origin);
       for (const conflict of conflicts) {
         server.transact(() => {
           const current = yDocToDocument(server).nodes.get(conflict.nodeId);

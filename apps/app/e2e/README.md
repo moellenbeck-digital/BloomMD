@@ -92,6 +92,8 @@ Hinweise:
 
 - **Die Fälle je Ticket einzeln starten** (`--grep @t599`, `--grep @t600`, `--grep @t277`), nicht in einem Sammellauf über die ganze Config. @t277 verbraucht das Login-Limit der Instanz (`login`, 10 Versuche je 15 Minuten); danach scheitern @t599 K6 und @t600 K8 mit „Zu viele Versuche“. Abhilfe: nach @t277 mindestens 15 Minuten warten oder die Instanz neu starten (Wegwerf-DB).
 - Ein gescheiterter Login lässt das Konto des Falls zurück (der Fall kann es dann nicht mehr über `/account` löschen).
+- Auch das Löschen ist begrenzt: 5 Konto-Löschungen je voller Stunde und IP. Ein Durchlauf aller drei Tickets braucht alle 5 (@t277: 3, @t599 und @t600: je 1). Eine Wiederholung kann ihre Konten deshalb erst in der nächsten vollen Stunde löschen.
+- Scheitert beim Aufräumen von @t599, @t600 oder @t743 das Löschen, meldet der Fall „Aufräumen: Konto gelöscht“.
 - Die Datenbank der Instanz wird beim Pod-Neustart oder bei einem Dev-Release leer. Testkonten, Tokens und Mails sind danach weg; ein Lauf legt alles selbst an und braucht keinen Vorlauf.
 - Die Fälle räumen ihre bestätigten Konten selbst über `/account` auf. Unbestätigte Konten (@t277 K3 `d`) können sich nicht anmelden und daher nicht löschen; die App entfernt sie nach 7 Tagen (`purgeUnconfirmedAccounts`).
 - Die lokalen CI-Stufen bleiben: `bun run test:e2e:agent-gate` (@t599, @t600, @t743) und `bun run test:e2e:account-abuse` (@t277).

@@ -4,8 +4,9 @@
 #   docker compose -f deploy/local/embedding/compose.yml up -d --build
 #   curl -fsS http://127.0.0.1:7997/health
 #
-# Separate file on purpose: the profile `embedding` in deploy/local/docker-compose.yml (PR #711) uses Infinity, which is
-# OOMKilled in a container with 2 or 3 GiB (README.md, "Ursache"). Limits here are the ones of the cluster request.
+# Standalone file for this service alone. The profile `embedding` in deploy/local/docker-compose.yml starts the same
+# service with the same limits (since #740; before, it used Infinity, which is OOMKilled in a container with 2 or 3 GiB,
+# README.md, "Ursache"). Limits here are the ones of the cluster request.
 name: bloommd-embedding
 
 services:

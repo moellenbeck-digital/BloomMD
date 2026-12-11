@@ -55,7 +55,8 @@ describe("changed maps", () => {
       "Projekte/Beide.md": "mixed",
       "Projekte/Neu.md": "agent",
     });
-    const [human] = answer.maps;
+    // Equal change times are ordered by path, so look the map up instead of relying on its position.
+    const human = answer.maps.find((map) => map.path === "Projekte/Mensch.md");
     expect(human).toMatchObject({ title: "Mensch", area: "Projekte" });
     expect(human!.version).toBe((await service.getMap("Projekte/Mensch.md")).version);
     expect(Date.parse(human!.changedAt)).toBeGreaterThanOrEqual(Date.parse(since));

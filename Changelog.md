@@ -1,7 +1,10 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.36, Marketing 0.8.0-develop.36, Sync 0.8.0-develop.36] - 11.12.2026
 - Suche (Ticket 837): `bloommd-wiki agent search` findet mit der neuen Option `--alle-bereiche` Maps in jedem Bereich, den der Agent lesen darf, nicht nur in `Learnings`. Jeder Treffer einer Suche mit Suchtext trägt jetzt `citation` (Quelle, Abschnitt, Version, wörtlicher Auszug) wie `bloommd_search`. Ohne die Option sucht der Befehl wie bisher nur in `Learnings`. / Search (ticket 837): with the new option `--alle-bereiche`, `bloommd-wiki agent search` finds maps in every area the agent may read, not only in `Learnings`. Every hit of a search text now carries `citation` (source, section, version, excerpt word for word) like `bloommd_search`. Without the option the command searches only `Learnings`, as before.
+- Keine Änderungen für Anwender (Ticket 277: nur CI und Tests). / No user-facing changes (ticket 277: CI and tests only).
 
 ## [Web-App 0.8.0-develop.35, Marketing 0.8.0-develop.35, Sync 0.8.0-develop.35] - 11.12.2026
 - Keine Änderungen für Anwender (Tickets 263 und 268: nur Doku, Scope und Vorschlag für Sicherheit und Governance sowie für Betrieb und Administration aus dem Nutzungsszenario). / No user-facing changes (tickets 263 and 268: docs only, scope and proposal for security and governance and for operations and administration, derived from the usage scenario).

@@ -112,6 +112,8 @@ export interface SearchOptions extends KnowledgeFilter {
   /** More tags, all of which a map must carry (in addition to `tag`); like a role plus a topic. */
   tags?: string[];
   limit?: number;
+  /** The `limit` of the keyword hits `hybrid` answers with when there is no semantic side; without it `limit` counts. */
+  fallbackLimit?: number;
   now?: Date;
   /**
    * `keyword` (default, the search as it always was), `semantic` or `hybrid` (#695). Anything else is refused. Without a
@@ -802,7 +804,7 @@ export class KnowledgeService {
     if (unavailable && mode === "semantic") return { query, mode, hits: [], hint: SEMANTIC_NOT_AVAILABLE_HINT };
     if (unavailable) {
       // Keyword hits only, as the keyword search gives them, and the hint that the other half is missing.
-      const keyword = await this.keywordSearch(query, options);
+      const keyword = await this.keywordSearch(query, { ...options, limit: options.fallbackLimit ?? options.limit });
       return { query, mode, hits: await this.stillReadable(keyword.hits), hint: SEMANTIC_NOT_AVAILABLE_HINT };
     }
 

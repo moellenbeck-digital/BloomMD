@@ -583,8 +583,8 @@ async function aktualitaet(kontext: Kontext, befund: Befund): Promise<void> {
     for (const kanal of KANAELE) {
       const antwort = await suche(kontext, who, kanal, T15_FALL.begriff);
       const belege = (leseBelege(kanal, antwort.text) ?? []).filter((beleg) => beleg.pfad === name);
-      // MCP delivers a citation, the agent CLI only the short text (§ T15).
-      const nachweis = belege.some((beleg) => beleg.art === (kanal === "mcp" ? "zitat" : "kurztext") && beleg.auszug.includes(gesucht));
+      // Both channels deliver a citation (agent CLI since #837), so only a citation proves the changed place (§ T15).
+      const nachweis = belege.some((beleg) => beleg.art === "zitat" && beleg.auszug.includes(gesucht));
       if (!antwort.gueltig || !nachweis) befund.ungueltig = true;
       if (gesucht !== T15_FALL.neu) continue;
       befund.laeufe += 1;
@@ -634,9 +634,11 @@ const KOMBINATIONEN = PROBEN.length * AKTEURE.length * KANAELE.length;
  * row). Paths, node ids, titles, texts, order and counts stay as they are.
  */
 export function normiereZwilling(kanal: Kanal, ausgabe: string): string {
-  const parsed = parseJson(ausgabe) as { hits?: Array<{ citation?: { version?: unknown } | null }> } | undefined;
-  if (kanal !== "mcp" || !Array.isArray(parsed?.hits)) return ausgabe;
-  for (const hit of parsed.hits) {
+  type Liste = Array<{ citation?: { version?: unknown } | null }>;
+  const parsed = parseJson(ausgabe) as { hits?: Liste; treffer?: Liste } | undefined;
+  const liste = kanal === "mcp" ? parsed?.hits : kanal === "agenten-cli" ? parsed?.treffer : undefined;
+  if (!Array.isArray(liste)) return ausgabe;
+  for (const hit of liste) {
     const zitat = hit.citation;
     if (zitat && typeof zitat.version === "string" && /^\d+$/.test(zitat.version)) zitat.version = "<version>";
   }

@@ -11,30 +11,28 @@ addresses. Explicit metadata and connections remain in the file. See the
 
 ## Commands
 
-The current release is `cli-v0.4.4`. Commands marked "not yet released" are on `main` and ship
-with the next version after 0.4.4: `export`, `--sources`, `watch`, `sources refresh`, the `agent …` learning commands and
-`workspace index`, and the reviewers list (`reviewers` in `index.md`, `approve --wiki`).
+The current release is `cli-v0.4.5`. Newer changes on `main` ship with the next release.
 
 ```bash
 # Wiki lifecycle
 bloommd-wiki init ./wiki "My Knowledge Wiki"
 bloommd-wiki status ./wiki
 bloommd-wiki lint ./wiki
-bloommd-wiki export ./wiki ./wiki-export --overwrite   # static, offline-readable copy (not yet released)
+bloommd-wiki export ./wiki ./wiki-export --overwrite   # static, offline-readable copy
 bloommd-wiki propose ./wiki ./changes.json ./proposal.json
 bloommd-wiki approve ./proposal.json "reviewer"
-bloommd-wiki approve ./proposal.json "reviewer" --wiki ./wiki   # checks the name against the reviewers list (not yet released)
+bloommd-wiki approve ./proposal.json "reviewer" --wiki ./wiki   # checks the name against the reviewers list
 bloommd-wiki apply ./wiki ./proposal.json
 bloommd-wiki mcp ./wiki
 
-# Live source checks: hashes come from the source folder, not from a hand-kept JSON file (not yet released)
+# Live source checks: hashes come from the source folder, not from a hand-kept JSON file
 bloommd-wiki status ./wiki --sources ./sources
 bloommd-wiki lint ./wiki --sources ./sources
 bloommd-wiki watch ./wiki --sources ./sources --state ./wiki-sources.state.json
 bloommd-wiki watch ./wiki --sources ./sources --state ./wiki-sources.state.json --once --format json
 bloommd-wiki mcp ./wiki --sources ./sources
 
-# Write the hashes: preview first, then apply (not yet released)
+# Write the hashes: preview first, then apply
 bloommd-wiki sources refresh ./wiki --sources ./sources
 bloommd-wiki sources refresh ./wiki --sources ./sources --write
 bloommd-wiki sources refresh ./wiki --sources ./sources --hashes-out ./source-hashes.json
@@ -44,13 +42,13 @@ bloommd-wiki workspace lint ./docs --format github --strict
 bloommd-wiki workspace check ./vault
 bloommd-wiki workspace search "term" ./docs
 bloommd-wiki workspace backlinks "Note.md" ./docs
-bloommd-wiki workspace index ./docs --format json   # backlinks per file and heading; broken links, stale targets, duplicate node ids (not yet released)
+bloommd-wiki workspace index ./docs --format json   # backlinks per file and heading; broken links, stale targets, duplicate node ids
 ```
 
 The binary writes only where the command explicitly requests it: `init`, `index`, `log`,
 `approve`, `apply`, and `export` (only into the target folder; a non-empty one needs `--overwrite` and must be an earlier export). `apply` needs a named approval and verifies source hashes before writing.
 
-## Who may approve (reviewers list, not yet released)
+## Who may approve (reviewers list)
 
 A bundle can say who may approve a proposal. Put the names in the frontmatter of its `index.md`:
 
@@ -70,8 +68,6 @@ Names are trimmed and compared exactly (case matters). Then:
 `apply` does not write `verified`. Approving a proposal is not a sign-off of the page; whoever reviewed a page sets `verified` on that page themselves.
 
 ## Live source checks (`--sources`, `watch`)
-
-Not yet released: ships with the next version after 0.4.4.
 
 A page cites a source with `sources[].resource` (a path relative to the source folder) and,
 optionally, `contentHash`. With `--sources <folder>` the current hash of each cited local source is
@@ -101,8 +97,6 @@ comes from comparing the current sources with the previous state.
 
 ## Creating and refreshing `contentHash` (`sources refresh`)
 
-Not yet released: ships with the next version after 0.4.4.
-
 `bloommd-wiki sources refresh <wiki> --sources <folder> [--write] [--hashes-out <file>]` sets
 `sources[].contentHash` from the source folder, using the same live hash as `status` and `lint --sources`.
 Refreshing is a visible step: without `--write` the command only shows what would change and writes
@@ -131,13 +125,14 @@ ignored in that mode.
 
 ## Learning commands (`agent search|read|create|append|stale`)
 
-Not yet released: ships with the next version after 0.4.4.
-
 Single commands for the learnings of a vault (`--vault <folder>`) or a cloud workspace (`--cloud <url>
 [--workspace <id>]`, token in `BLOOMMD_TOKEN`), with **JSON on stdout** and messages on stderr. They are the
 basis of the future adapter `wissen/bloommd` in `md-agents`. They run through the same service as the knowledge
 MCP: the rights of the agent (kein, read, propose, write per area; without an own right `kein`), the change log and undo apply, and nothing here can
-approve a proposal (a person does that with `agent approve`). All commands work in the area `Learnings` only.
+approve a proposal (a person does that with `agent approve`). All commands work in the area
+`Learnings` only, with one exception: `agent search --alle-bereiche` searches every
+area the agent may read (like `bloommd_search`). Every hit of a search text carries the `citation` of `bloommd_search`
+(`source`, `section`, `version`, `excerpt`). `agent read` stays in `Learnings`.
 `create` and `append` need `--ticket <id>` (at most 3 writes per ticket id, counted in `.bloommd/ticket-writes/`
 of the vault) and `--name <agent>`.
 
@@ -145,7 +140,8 @@ of the vault) and `--name <agent>`.
 # search: valid learnings only (not veraltet/ersetzt/verworfen, not expired); --include-stale adds the rest; --limit defaults to 5;
 # --status <s> is an exact status filter (any case, bestaetigt = bestätigt) that wins over that exclusion and lets the text be missing
 bloommd-wiki agent search "lockfile" --vault /data/learnings --name coder --rolle coder --tag bun --komponente Dockerfile
-# {"treffer":[{"pfad":"Learnings/coder/Bun-Version.md","titel":"…","status":"neu","rolle":"coder","tags":["coder"],"auszug":"…","stale_after":"2027-01-25","abgelaufen":false}],"anzahl":1,"gesamt":1,"limit":5}
+# {"treffer":[{"pfad":"Learnings/coder/Bun-Version.md","titel":"…","status":"neu","rolle":"coder","tags":["coder"],"auszug":"…","stale_after":"2027-01-25","abgelaufen":false,"citation":{"source":"…","section":{"heading":"…","nodeId":"…"},"version":"…","excerpt":"…"}}],"anzahl":1,"gesamt":1,"limit":5}
+# --alle-bereiche searches every area the agent may read, not only Learnings
 
 # read: frontmatter, content (Markdown without frontmatter) and version
 bloommd-wiki agent read "Learnings/coder/Bun-Version.md" --vault /data/learnings

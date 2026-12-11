@@ -1,6 +1,6 @@
 # Using the pilot: keyword search (semantic search after the pilot)
 
-Short guide to the pilot (tickets #801, #821). The pilot runs the keyword search only; the semantic search is switched off (E11, see below). Background: ticket #801; background: [SEMANTISCHE-SUCHE.md](SEMANTISCHE-SUCHE.md), pilot rules: [SUCHE-UND-RAG-PILOT.md](SUCHE-UND-RAG-PILOT.md), both in German). German version with the same structure: [PILOT-NUTZEN.md](PILOT-NUTZEN.md).
+Short guide to the pilot (tickets #801, #821). The pilot runs the keyword search only; the semantic search is switched off (E11, see below). Background: [SEMANTISCHE-SUCHE.md](SEMANTISCHE-SUCHE.md), pilot rules: [SUCHE-UND-RAG-PILOT.md](SUCHE-UND-RAG-PILOT.md) (both in German). German version with the same structure: [PILOT-NUTZEN.md](PILOT-NUTZEN.md).
 
 ## 1. What the pilot is for
 
@@ -8,22 +8,36 @@ The pilot starts on 22.12.2026 and, per decision E11 (addendum 10.12.2026, [#689
 
 ## 2. For users
 
+### Preparation: access for the person and the agent
+
+1. **Account and workspace.** Create an account (password: at least 10 characters, with letters and numbers), confirm the e-mail, sign in. Create a team workspace in the workspace selector at the top.
+2. **Upload maps with an area.** The area is part of the file name: `Area – Title.md` (en dash "–" with a space on both sides; sub-area: `A › B – Title.md`). Example: `Finanzen – Reisekosten.md`. Name the files like this and upload them with "Import Markdown or OPML". "New mindmap" creates a map without an area.
+3. **Create an agent token.** Account page, "Desktop and agent access": For "AI agent", access **"Read only"**, workspace **the pilot workspace** (the defaults are wider). Copy the token right away; it is shown only once.
+4. **Grant rights (owner).** A new agent sees nothing. In the app open "Assign OpenClaw", under "Agent access" use "Add area" for the token, enter the area exactly as in the file name, choose "Read only", "Save rights".
+5. **Download the CLI:** [guide](https://bloommd.io/docs/command-line-tools?lang=en). Check the version with `bloommd-wiki --version`.
+6. **Address and workspace id.** `<url>` is the address of the app without `/app`. `<id>` is in the address bar after `?workspace=` while the team workspace is selected. Always pass `--workspace`, otherwise the agent searches a different workspace.
+7. **Connect the agent (MCP).** Enter this command in the MCP client and pass the token as the environment variable `BLOOMMD_TOKEN` (never inside the command itself):
+
+   ```bash
+   bloommd-wiki agent mcp --cloud <url> --workspace <id> --name <agent>
+   ```
+
 ### 2.0 In the pilot: keyword search (E11)
 
 **a) Search with keywords.** 2–3 words, not a full question, no punctuation. **Every** word of the input must occur in the same map (part of a word is enough, order and case do not matter), so a full-sentence question usually finds nothing. The input is split at spaces only: a comma or question mark stays part of the word and would have to appear like that in the map.
+
+This rule applies to the agent's search. The command palette of the app (Ctrl+K, Cmd+K on a Mac) only searches map names and the node titles of the open map, with the whole input as one string. It does not find map contents ([#835](https://github.com/moellenbeck-digital/BloomMD/issues/835)).
 
 - Right: `Fahrkarten Dienstreisen` (German test data)
 - Wrong: `Welche Fahrkarten zahlt die Firma?` (full question) and `Fahrkarten, Dienstreisen` (comma)
 
 Anyone who asks a question and gets 0 hits sees the hint "Search with keywords (2–3 words, not a full question)": in the app (command palette, Ctrl+K) below "No results found.", in the CLI as the field `hinweis`, in the MCP as the field `hint`. An input counts as a question with a "?" or more than 3 words. The file search `bloommd-wiki workspace search` looks for the whole input as one contiguous string: enter a single word or a literal phrase there.
 
-```bash
-bloommd-wiki agent search "Fahrkarten Dienstreisen" --cloud <url> --workspace <id> --name <agent> --limit 5
-```
+**In the pilot the agent searches through MCP:** tool `bloommd_search` with `query`. The CLI command `bloommd-wiki agent search` only searches the area `Learnings` and shows no citation in keyword mode ([#837](https://github.com/moellenbeck-digital/BloomMD/issues/837)).
 
-(MCP: tool `bloommd_search` with `query`; token from `BLOOMMD_TOKEN`.)
+**As of 10.12.2026:** the published CLI 0.4.5 does not yet return `citation` or the hint `hint`/`hinweis` through MCP ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)). The pilot needs a newer version.
 
-**b) What a citation shows.** Every hit has a citation (`citation`) made from the text **of now**:
+**b) What a citation shows.** Every hit of `bloommd_search` has a citation (`citation`) made from the text **of now**:
 
 - the **map** (`source`: path),
 - the **section** (`section`: heading and `nodeId`),
@@ -33,9 +47,9 @@ bloommd-wiki agent search "Fahrkarten Dienstreisen" --cloud <url> --workspace <i
 
 `rang` / `rank` and `gefunden_durch` / `foundBy` matter only in mode `hybrid`/`semantic`, so not in the pilot (details: 2.2).
 
-**c) Why an agent only sees its areas.** An agent only gets hits from areas its token may read (`kein` yields neither a hit nor a citation). If an expected hit is missing, it can be the right, not the content. The right for an area is granted by the workspace owner: ask them.
+**c) Why an agent only sees its areas.** An agent only gets hits from areas its token may read (`kein` yields neither a hit nor a citation). If an expected hit is missing, it can be the right, not the content. The right for an area is granted by the workspace owner ("Assign OpenClaw", "Agent access"): ask them. A withdrawn right takes effect immediately.
 
-**d) Reporting findings.** As an issue in the repository [moellenbeck-digital/BloomMD](https://github.com/moellenbeck-digital/BloomMD/issues) with: search text, tool (app, CLI or MCP), the expected map and the answer you got. No real content, no tokens (not in excerpts or logs either).
+**d) Reporting findings.** In the app through "Help and settings", "Send feedback" (screenshot optional), or as an issue in the public repository [moellenbeck-digital/BloomMD](https://github.com/moellenbeck-digital/BloomMD/issues) with: search text, tool (app, CLI or MCP), the expected map and the answer you got. No real content, no tokens (not in excerpts or logs either).
 
 ### 2.1 After the pilot / with the switch on: asking a question (mode `hybrid`)
 

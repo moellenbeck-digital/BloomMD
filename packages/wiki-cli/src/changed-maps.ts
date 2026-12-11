@@ -10,8 +10,6 @@ import type { KnowledgeFileTimes, KnowledgeMapEntry, KnowledgeStore } from "./kn
 export const CHANGED_MAPS_LIMIT = 200;
 /** `nextSince` reaches back this far: file times are coarser than the clock. Repeats keep their `version`. */
 export const CHANGED_MAPS_OVERLAP_MS = 2_000;
-/** A file that changed this much after the last logged agent write was touched by something else. Covers coarse file times. */
-export const AGENT_WRITE_SLACK_MS = 100;
 
 /**
  * Who made the changes of a map since `since`:
@@ -37,6 +35,8 @@ export interface LoggedWrite {
   at: number;
   /** Version after the write; null: the write removed the map. */
   version?: string | null;
+  /** The file time the write left behind. */
+  fileChangedAt?: number;
   /** Version before the write; null: the map did not exist. */
   beforeVersion?: string | null;
   /** When the file had last changed before the write. */
@@ -76,6 +76,7 @@ export async function readAgentWriteLog(files: AgentStateFiles): Promise<AgentWr
     if (!path) continue;
     const write: LoggedWrite = { at: Date.parse(String(entry.at)), version: versionField(entry.version), beforeVersion: versionField(entry.beforeVersion) };
     if (typeof entry.beforeChangedAt === "number") write.beforeChangedAt = entry.beforeChangedAt;
+    if (typeof entry.fileChangedAt === "number") write.fileChangedAt = entry.fileChangedAt;
     // Entries from before the log carried versions: the undo record still knows them.
     const record = `${String(entry.changeId)}.json`;
     if (write.version === undefined && event !== "undone" && history.has(record)) {
@@ -104,8 +105,10 @@ export function mapChangeOrigin(log: AgentWriteLog | null, path: string, version
   if (last.version === undefined) return "unknown";
   const first = writes.findIndex((write) => write.at >= since);
   if (version !== last.version) return first < 0 ? outside : "mixed";
-  // The text of the last agent write, but the file changed apart from it: who put it there is not logged.
-  if (first < 0 || changedAt > last.at + AGENT_WRITE_SLACK_MS) return "unknown";
+  // The text of the last agent write is the agent's only in the very file state that write left behind: any
+  // later write, also of the same text, moves the file time. Without a logged file time nothing is proven.
+  if (last.fileChangedAt !== changedAt) return "unknown";
+  if (first < 0) return "agent";
   let previous = writes[first - 1]?.version;
   for (let index = first; index < writes.length; index += 1) {
     const write = writes[index]!;

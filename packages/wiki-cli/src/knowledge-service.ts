@@ -1677,7 +1677,7 @@ export class KnowledgeService {
     const beforeChangedAt = before === null ? undefined : (await this.store.fileTimes?.(path))?.changedAt;
     const written = await this.store.write(path, after, baseVersion);
     const changeId = await this.remember({ origin: "agent", tool, path, before, afterVersion: written.version, ...meta });
-    await this.log({ event: "written", version: written.version, beforeVersion: baseVersion, beforeChangedAt, tool, path, changeId, summary, created: change.created, updated: change.updated, ...(fields.length > 0 ? { frontmatter: fields } : {}), reason: meta.reason, source: meta.source });
+    await this.log({ event: "written", version: written.version, fileChangedAt: written.fileChangedAt, beforeVersion: baseVersion, beforeChangedAt, tool, path, changeId, summary, created: change.created, updated: change.updated, ...(fields.length > 0 ? { frontmatter: fields } : {}), reason: meta.reason, source: meta.source });
     return { path, mode: "written", changeId, version: written.version, ...change };
   }
 

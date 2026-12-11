@@ -123,6 +123,8 @@ nennt die Maps, die sich seit `since` geändert haben, älteste Änderung zuerst
 - `mixed`: beides.
 - `unknown`: Das Änderungsprotokoll reicht nicht, um es sicher zu sagen. Gleicher Text ist kein Beweis:
   Kopiert, verschiebt oder stellt jemand wieder her, was ein Agent geschrieben hatte, ist das `unknown`.
+  Das gilt auch, wenn die Dateizeit nicht mehr zum Protokoll passt (etwa nach einem Sync) oder der
+  Protokolleintrag keine Dateizeit hat (ältere Einträge, Freigaben aus dem Obsidian-Plugin).
 
 Mit `cursor` in der Antwort folgt die nächste Seite (gleiches `since`), die letzte Seite nennt `nextSince`
 für den nächsten Lauf. `changedAt` kann sich ohne Textänderung bewegen, deshalb zählt `version`.

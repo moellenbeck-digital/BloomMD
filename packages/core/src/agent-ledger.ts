@@ -106,7 +106,7 @@ export interface AgentDocuments {
   /** null when the document does not exist. */
   read(path: string): Promise<AgentDocument | null>;
   /** Writes when `expectedVersion` still matches (null = must not exist yet). */
-  write(path: string, markdown: string, expectedVersion: string | null): Promise<{ version: string }>;
+  write(path: string, markdown: string, expectedVersion: string | null): Promise<{ version: string; /** The file time this write left behind, for stores with files. */ fileChangedAt?: number }>;
   /** Deletes a document; without it, undoing a created document is refused. */
   remove?(path: string): Promise<void>;
 }
@@ -452,7 +452,7 @@ export class AgentLedger {
     const written = await store.write(proposal.path, approvedProposalMarkdown(proposal, current?.markdown ?? null), changed ? current?.version ?? null : proposal.baseVersion);
     const changeId = await this.remember({ origin: "approved", tool: `${proposal.tool} (approved by ${reviewer})`, path: proposal.path, before: current?.markdown ?? null, afterVersion: written.version, reason: proposal.reason, source: proposal.source });
     await this.files.remove(`proposals/${proposal.id}.json`);
-    await this.log({ event: "approved", version: written.version, beforeVersion: current?.version ?? null, path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
+    await this.log({ event: "approved", version: written.version, fileChangedAt: written.fileChangedAt, beforeVersion: current?.version ?? null, path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
     return { applied: proposal.id, changeId, path: proposal.path };
   }
 
@@ -492,14 +492,15 @@ export class AgentLedger {
       }
     }
     let restored: string | null = null;
+    let fileChangedAt: number | undefined;
     if (record.before === null) {
       if (!store.remove) throw new Error("Removing a created cloud map is not supported; delete it in BloomMD.");
       await store.remove(record.path);
     } else {
-      restored = (await store.write(record.path, record.before, current.version)).version;
+      ({ version: restored, fileChangedAt } = await store.write(record.path, record.before, current.version));
     }
     await this.files.remove(`history/${changeId}.json`);
-    await this.log({ event: "undone", version: restored, beforeVersion: current.version, path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
+    await this.log({ event: "undone", version: restored, fileChangedAt, beforeVersion: current.version, path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
     return { undone: changeId, path: record.path };
   }
 

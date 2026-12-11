@@ -109,7 +109,8 @@ describe("changed maps", () => {
     const again = await moment();
     await agentAdds("Projekte/Beide.md", "Eins");
     const written = await readFile(join(root, "Projekte/Beide.md"), "utf8");
-    await Bun.sleep(150);
+    // Immediately: there is no grace period. A few milliseconds pass so the file time can differ at all.
+    await Bun.sleep(20);
     await personEdits("Projekte/Beide.md");
     await writeFile(join(root, "Projekte/Beide.md"), written, "utf8");
     expect((await origins(again))["Projekte/Beide.md"]).toBe("unknown");
@@ -122,14 +123,14 @@ describe("changed maps", () => {
     await personEdits("Projekte/Mensch.md");
     const log = join(root, ".bloommd/agent-log.jsonl");
 
-    // Old entries carry no versions: the undo records fill them in.
+    // Old entries carry no versions and no file time: nothing proves the file is still the agent's.
     const stripped = (await readFile(log, "utf8")).trim().split("\n").map((line) => {
-      const { version: _version, beforeVersion: _before, beforeChangedAt: _at, ...entry } = JSON.parse(line) as Record<string, unknown>;
+      const { version: _version, beforeVersion: _before, beforeChangedAt: _at, fileChangedAt: _file, ...entry } = JSON.parse(line) as Record<string, unknown>;
       return JSON.stringify(entry);
     }).join("\n");
     await writeFile(log, `${stripped}\n`, "utf8");
     expect((await origins(since))["Projekte/Agent.md"]).toBe("unknown");
-    expect((await origins(since))["Projekte/Neu.md"]).toBe("agent");
+    expect((await origins(since))["Projekte/Neu.md"]).toBe("unknown");
     await rm(join(root, ".bloommd/history"), { recursive: true, force: true });
     expect((await origins(since))["Projekte/Agent.md"]).toBe("unknown");
 

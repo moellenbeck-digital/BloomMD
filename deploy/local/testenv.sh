@@ -7,6 +7,7 @@ repo="$(cd "$(dirname "$0")/../.." && pwd)"
 state="${BLOOMMD_TESTENV_DIR:-$HOME/.cache/bloommd-testenv}"
 project="${BLOOMMD_TESTENV_PROJECT:-bloommd-testenv}"
 need_mib="${TESTENV_MIN_FREE_MIB:-4000}"
+user_docker_config="${DOCKER_CONFIG:-$HOME/.docker}"
 
 compose() {
   docker compose -p "$project" --env-file "$state/env" \
@@ -16,12 +17,22 @@ compose() {
 # Only public images are pulled. An anonymous config for this script keeps Docker from asking the system
 # keychain, which blocks runs without a person at the screen. The user's own Docker config is not touched.
 anonymous_docker() {
-  local host
-  host=$(docker context inspect --format '{{.Endpoints.docker.Host}}')
+  # DOCKER_CONTEXT wins over DOCKER_HOST, so ask the context unless only DOCKER_HOST is set.
+  local host="${DOCKER_HOST:-}"
+  if [ -n "${DOCKER_CONTEXT:-}" ] || [ -z "$host" ]; then host=$(docker context inspect --format '{{.Endpoints.docker.Host}}'); fi
+  echo "$host" >"$state/host"
   mkdir -p "$state/docker"
   # The empty `auths` entry stops the CLI from falling back to the keychain helper on its own.
-  printf '{"auths":{"example.invalid":{}},"cliPluginsExtraDirs":["%s"]}\n' "${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins" >"$state/docker/config.json"
-  export DOCKER_HOST="${DOCKER_HOST:-$host}" DOCKER_CONFIG="$state/docker"
+  printf '{"auths":{"example.invalid":{}},"cliPluginsExtraDirs":["%s"]}\n' "$user_docker_config/cli-plugins" >"$state/docker/config.json"
+  pin_daemon
+}
+
+# Every later call goes to the daemon the environment was started on, whatever context is active by then.
+pin_daemon() {
+  [ -f "$state/host" ] || return 0
+  unset DOCKER_CONTEXT
+  DOCKER_HOST=$(cat "$state/host")
+  export DOCKER_HOST DOCKER_CONFIG="$state/docker"
 }
 
 # `down` deletes: only a folder this script created for this project, and only projects of the test environment.
@@ -66,6 +77,7 @@ TEXT
 
 up() {
   check_state
+  pin_daemon
   docker version --format '{{.Server.Version}}' >/dev/null 2>&1 || { echo "Docker läuft nicht." >&2; exit 1; }
   if [ -f "$state/seeded" ]; then
     echo "Die Testumgebung ist schon angelegt."
@@ -114,11 +126,12 @@ down() {
     echo "Keine Testumgebung angelegt."
     return
   fi
+  pin_daemon
   # Only this project: its containers, networks, volumes and images. No prune.
   if [ -f "$state/env" ]; then compose down --volumes --remove-orphans --rmi local; fi
   # Only what this script created; anything else in the folder stays.
   rm -rf "$state/docker" "$state/vault"
-  rm -f "$state/env" "$state/seeded" "$state/owner"
+  rm -f "$state/env" "$state/seeded" "$state/host" "$state/owner"
   rmdir "$state" 2>/dev/null || echo "In $state liegen noch fremde Dateien; sie bleiben."
   echo "Testumgebung gestoppt und entfernt."
 }
@@ -126,7 +139,7 @@ down() {
 case "${1:-}" in
   up) up ;;
   down) down ;;
-  status) check_state; [ -f "$state/env" ] && compose ps && info || echo "Keine Testumgebung angelegt." ;;
+  status) check_state; pin_daemon; [ -f "$state/env" ] && compose ps && info || echo "Keine Testumgebung angelegt." ;;
   test) cd "$repo" && exec bun run deploy/local/testenv/scribe-e2e.ts ;;
   *) echo "Aufruf: $0 up | down | status | test" >&2; exit 2 ;;
 esac

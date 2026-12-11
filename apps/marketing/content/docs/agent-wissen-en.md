@@ -122,7 +122,9 @@ lists the maps that changed since `since`, oldest change first: `path`, `title`,
 - `external`: none of them. A person, a sync or a tool that writes files directly.
 - `mixed`: both.
 - `unknown`: the change log does not allow a safe answer. Equal text is no proof: when someone copies,
-  moves or restores what an agent once wrote, it is `unknown`.
+  moves or restores what an agent once wrote, it is `unknown`. The same holds when the file time no longer
+  matches the log (after a sync, for example) or the log entry has no file time (older entries, approvals
+  from the Obsidian plugin).
 
 With `cursor` in the answer there is another page (same `since`); the last page gives `nextSince` for the
 next run. `changedAt` can move without a text change, so `version` counts. Limits: vault only (not cloud),

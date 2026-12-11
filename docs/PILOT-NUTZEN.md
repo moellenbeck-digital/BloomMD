@@ -33,7 +33,7 @@ Dieselbe Regel gilt in der Web-App für Karteninhalte: Die Befehlspalette (Strg+
 
 Wer eine Frage stellt und 0 Treffer bekommt, sieht den Hinweis „Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)“: in der App (Befehlspalette, Strg+K) unter „Keine Treffer gefunden.“, in der CLI als Feld `hinweis`, im MCP als Feld `hint`. Als Frage gilt eine Eingabe mit „?“ oder mit mehr als 3 Wörtern. Die Dateisuche `bloommd-wiki workspace search` sucht die ganze Eingabe als eine zusammenhängende Zeichenkette: dort ein einzelnes Wort oder eine wörtliche Wortfolge eingeben.
 
-**Der Agent sucht im Pilot über MCP:** Werkzeug `bloommd_search` mit `query`. Per CLI geht dasselbe mit `bloommd-wiki agent search "<Stichwörter>" --alle-bereiche`: Er durchsucht alle Bereiche, die der Agent lesen darf, und zeigt je Treffer ein `citation`. Ohne `--alle-bereiche` sucht der Befehl nur im Bereich `Learnings`.
+**Der Agent sucht im Pilot über MCP:** Werkzeug `bloommd_search` mit `query`. Per CLI geht dasselbe mit `bloommd-wiki agent search "<Stichwörter>" --alle-bereiche --cloud <url> --workspace <id> --name <agent>` (Token aus `BLOOMMD_TOKEN`): Er durchsucht alle Bereiche, die der Agent lesen darf, und zeigt je Treffer ein `citation`. Ohne `--alle-bereiche` sucht der Befehl nur im Bereich `Learnings`.
 
 **Stand 10.12.2026:** Die veröffentlichte CLI 0.4.5 liefert über MCP noch kein `citation` und keinen Hinweis `hint`/`hinweis` ([#836](https://github.com/moellenbeck-digital/BloomMD/issues/836)). Für den Pilot braucht es eine neuere Version.
 
@@ -43,7 +43,7 @@ Wer eine Frage stellt und 0 Treffer bekommt, sieht den Hinweis „Mit Stichwört
 - der **Abschnitt** (`section`: Überschrift und `nodeId`),
 - die **Version** (dieselbe wie bei `bloommd_get_map`; ändert sich die Karte, ist das Zitat veraltet, nicht falsch),
 - der **wörtliche Auszug** (`excerpt`), wie er in der Karte steht,
-- der Hinweis **„veraltet“** (`stale`, mit Status und Prüfdatum), nur bei abgelaufenen oder als `veraltet`, `ersetzt` oder `verworfen` markierten Karten.
+- der Hinweis **„veraltet“** (`stale`, mit Status und Prüfdatum), nur bei abgelaufenen oder als `veraltet`, `ersetzt` oder `verworfen` markierten Karten. Solche Karten erscheinen in der Agentensuche nur auf Wunsch: im MCP mit `includeStale: true`, in der CLI mit `--include-stale`.
 
 `rang` und `gefunden_durch` sind nur im Modus `hybrid`/`semantic` relevant, also im Pilot nicht (Einzelheiten: 2.2).
 

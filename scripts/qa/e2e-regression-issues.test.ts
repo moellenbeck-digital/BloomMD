@@ -925,6 +925,22 @@ describe("Korrekturrunde 1 (#716)", () => {
     expect(leaks(redact("cwd /var/lib/ci/work", []), [])).toEqual([]);
   });
 
+  test("1: names with spaces under a system root do not leave their second word behind (#740)", () => {
+    expect(stripCheckoutPaths("open /Users/Max Mustermann/x.txt failed")).toBe("open <pfad>/x.txt failed");
+    expect(stripCheckoutPaths("EACCES: mkdir '/home/Max Mustermann'")).toBe("EACCES: mkdir '<pfad>'");
+    expect(stripCheckoutPaths("cwd /Users/Max Mustermann")).toBe("cwd <pfad>");
+    // Several names with spaces in one path.
+    expect(stripCheckoutPaths("open /Users/Max Mustermann/My Projects/Kunde Meier/x.txt")).toBe("open <pfad>/x.txt");
+    expect(stripCheckoutPaths("open /Volumes/Macintosh HD/Users/Max Mustermann/x.txt")).toBe("open <pfad>/x.txt");
+    // A folder with a dot before the closing `/` is no file name.
+    expect(stripCheckoutPaths("ls /Users/max/Max Mustermann.backup/")).toBe("ls <pfad>/");
+    expect(stripCheckoutPaths("log /Users/max/Library/Application Support/BloomMD/a.log")).toBe("log <pfad>/a.log");
+    expect(stripCheckoutPaths("at /Users/Max Mustermann/dev/BloomMD/apps/app/e2e/x.spec.ts:3:4")).toBe("at apps/app/e2e/x.spec.ts:3:4");
+    // Words after a path are message text, not part of a name.
+    expect(stripCheckoutPaths("mkdir /home/node Permission denied")).toBe("mkdir <pfad> Permission denied");
+    expect(stripCheckoutPaths("spawn /usr/bin/git failed in src/x")).toBe("spawn <pfad> failed in src/x");
+  });
+
   test("1: app routes and URL paths stay as they are, also with apps/, packages/ or scripts/ in them", () => {
     const keep = [
       "expect(page).toHaveURL('/maps/1') failed",
@@ -945,6 +961,8 @@ describe("Korrekturrunde 1 (#716)", () => {
     expect(redactIps("x/10.0.0.5")).toBe("x/<ip>");
     expect(redactIps("GET /proxy/10.244.1.7 failed")).toBe("GET /proxy/<ip> failed");
     expect(redactIps("path/192.168.1.5")).toBe("path/<ip>");
+    // `node/` is a common URL segment, and Node versions have only three parts (#740).
+    expect(redactIps("GET /cluster/node/10.244.1.7 failed")).toBe("GET /cluster/node/<ip> failed");
     expect(leaks("GET /proxy/10.244.1.7 failed", [])).toEqual([IP_LEAK]);
     const keep = "Mozilla/5.0 AppleWebKit/537.36 HeadlessChrome/131.0.0.0 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.2903.86 Firefox/133.0 node/22.11.0 Playwright/1.62.1";
     expect(redactIps(keep)).toBe(keep);

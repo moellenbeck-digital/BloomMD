@@ -137,7 +137,8 @@ export function decisiveResult(test: PwTest): PwResult | undefined {
   const results = test.results ?? [];
   const last = results.at(-1);
   if (!last || last.status !== "skipped") return last;
-  const ran = results.findLast((r) => r.status !== "skipped");
+  // Not `findLast`: the repository compiles against ES2022.
+  const ran = [...results].reverse().find((r) => r.status !== "skipped");
   if (!ran) return last;
   const red = test.status === "unexpected" || RED_OUTCOMES.includes(ran.status as Outcome);
   return red ? ran : last;
@@ -323,13 +324,32 @@ export const FOREIGN_PATH_PLACEHOLDER = "<pfad>";
 // File name with extension (`README.md`, `x.tar.gz`, `.env.local`); a folder such as `.cache` is no file name.
 const FILE_NAME = /^\.?[^.]+\..*[A-Za-z0-9]$/;
 
+// Names with spaces (`/Users/Max Mustermann`, `Application Support`): further capitalised words belong to the segment
+// when a `/` follows, or, for the user folder itself, a quote or the end of the line. Anything else is message text.
+const MORE_WORDS = String.raw`(?: [A-ZÄÖÜ0-9][^\s/:'"\`()<>[\]]*)+`;
+const SPACED_NAME = new RegExp(
+  [
+    String.raw`(?<=${PATH_START}\/(?:Users|home)\/)${SEGMENT}${MORE_WORDS}(?=\/|['"\`]|$)`,
+    String.raw`(?<=${PATH_START}${SYSTEM_ROOT}(?:\/${SEGMENT})*\/)${SEGMENT}${MORE_WORDS}(?=\/)`,
+  ].join("|"),
+  "gm",
+);
+
+/** Joins the words of each name, so the path patterns see one segment. */
+function joinSpacedNames(text: string): string {
+  // Repeat: a later name matches only after the spaces before it in the same path are gone.
+  const joined = text.replace(SPACED_NAME, (name) => name.replaceAll(" ", "_"));
+  return joined === text ? text : joinSpacedNames(joined);
+}
+
 /** `<pfad>` or `<pfad>/<file>` for one path under a system root; trailing sentence punctuation stays. */
-function foreignPath(match: string): string {
+function foreignPath(match: string, offset: number, text: string): string {
   const trail = /[.,;!?]+$/.exec(match)?.[0] ?? "";
   const path = match.slice(0, match.length - trail.length).replace(/^file:\/\//i, "");
   const segments = path.split("/").filter(Boolean);
   const file = segments[segments.length - 1] ?? "";
-  const keep = segments.length >= 3 && FILE_NAME.test(file);
+  const isFolder = text[offset + match.length] === "/";
+  const keep = !isFolder && segments.length >= 3 && FILE_NAME.test(file);
   return `${FOREIGN_PATH_PLACEHOLDER}${keep ? `/${file}` : ""}${trail}`;
 }
 
@@ -351,7 +371,7 @@ export function stripCheckoutPaths(text: string, secrets: Array<[string, string]
     if (name === ROOT_ENV) out = out.replace(rootPattern(root), "");
   }
   return (
-    out
+    joinSpacedNames(out)
       // Checkout path of a GitHub runner, also for files outside of apps/, packages/ and scripts/.
       .replace(/\/home\/runner\/work\/[^/\s]+\/[^/\s]+\//g, "")
       .replace(CHECKOUT_PREFIX, "")
@@ -382,7 +402,6 @@ const VERSION_PRODUCTS = [
   "Edg",
   "Edge",
   "OPR",
-  "node",
   "Node\\.js",
   "bun",
   "deno",

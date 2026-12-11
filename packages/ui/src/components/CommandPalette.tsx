@@ -6,6 +6,7 @@ import { Command, FileText, Search, CornerDownLeft, Plus, Save, Upload, Download
 import { buildPdfCitationNode, isQuestionLike, parseFile, serializeToMarkdown, type MindMapListEntry } from "@bloommd/core/browser";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { useLocale } from "../i18n/LocaleContext";
+import { findHitNode, useContentSearch } from "../hooks/useContentSearch";
 import { usePlatform } from "../platform/PlatformContext";
 import { bibliographyFilename, bibliographyForDocument, downloadTextFile } from "../utils/bibliography";
 import { extractLinksFromMarkdown } from "../utils/links";
@@ -24,12 +25,15 @@ interface CommandPaletteProps {
   /** Opens the version history of the open note; the action is only listed when it is given. */
   onOpenHistory?: () => void;
   onOpenMindmap?: (filename: string) => void | Promise<void>;
+  /** Also search the text of all maps the host lists (#835). For hosts whose `read` is cheap enough for every map. */
+  searchContents?: boolean;
 }
 
 type PaletteItem =
   | { id: string; category: string; title: string; subtitle: string; kind: "action"; icon: typeof Plus; run: () => void | Promise<void>; keepOpen?: boolean }
   | { id: string; category: string; title: string; subtitle: string; kind: "mindmap"; filename: string }
-  | { id: string; category: string; title: string; subtitle: string; kind: "node"; nodeId: string; linkCount: number };
+  | { id: string; category: string; title: string; subtitle: string; kind: "node"; nodeId: string; linkCount: number }
+  | { id: string; category: string; title: string; subtitle: string; kind: "content"; filename: string | null; nodeTitle: string; occurrence: number };
 
 export function CommandPalette({
   nodesOnly = false,
@@ -43,6 +47,7 @@ export function CommandPalette({
   onReload,
   onOpenHistory,
   onOpenMindmap,
+  searchContents = false,
 }: CommandPaletteProps) {
   const { t } = useLocale();
   const [query, setQuery] = useState("");
@@ -76,7 +81,11 @@ export function CommandPalette({
         console.error("[BloomMD] File list could not be loaded:", error);
         setFiles([]);
       });
-    return () => window.clearTimeout(focusTimer);
+    return () => {
+      window.clearTimeout(focusTimer);
+      // Otherwise the next opening starts with the old search word and reads all maps unasked.
+      setQuery("");
+    };
   }, [open, platform, initialScope, nodesOnly]);
 
   const openMindmap = useCallback(
@@ -253,17 +262,34 @@ export function CommandPalette({
     return [...actions, ...mindmaps, ...nodes];
   }, [createTemplateMindmap, document, exportBibliography, files, onClose, onExport, onImport, onNew, onOpenHistory, onReload, onSave, readOnly, t]);
 
+  // "Nodes only" hides the contents without dropping what was already read for this opening.
+  const content = useContentSearch({ enabled: open && searchContents && !nodesOnly, query: scope === "all" ? query : "", files: platform.files, openDocument: document });
+
   const filteredItems = useMemo(() => {
     const normalized = query.trim().toLowerCase();
     const scoped = (nodesOnly || scope === "nodes") ? items.filter((item) => item.kind === "node") : items;
     if (!normalized) return scoped;
-    return scoped.filter((item) => {
+    const named = scoped.filter((item) => {
       return [item.title, item.subtitle, item.category]
         .join(" ")
         .toLowerCase()
         .includes(normalized);
     });
-  }, [items, query, scope, nodesOnly]);
+    const found: PaletteItem[] = content.hits
+      // Already listed above: a node of the open map by its title, or a map by its name when only that matched.
+      .filter((hit) => (hit.filename !== null && hit.nodeTitle !== "") || !(hit.nodeTitle || hit.mapTitle).toLowerCase().includes(normalized))
+      .map((hit, index) => ({
+        id: `content-${index}`,
+        category: t.categoryContent,
+        title: hit.nodeTitle || hit.mapTitle,
+        subtitle: [hit.mapTitle, hit.snippet].filter(Boolean).join(" · "),
+        kind: "content",
+        filename: hit.filename,
+        nodeTitle: hit.nodeTitle,
+        occurrence: hit.occurrence,
+      }));
+    return [...named, ...found];
+  }, [content.hits, items, query, scope, nodesOnly, t]);
   // A workspace may contain thousands of headings; keep opening/searching the palette responsive.
   const visibleItems = filteredItems.slice(0, 100);
 
@@ -284,6 +310,16 @@ export function CommandPalette({
         if (item.keepOpen) return;
       } else if (item.kind === "mindmap") {
         await openMindmap(item.filename);
+      } else if (item.kind === "content") {
+        const before = useMindMapStore.getState().document;
+        if (item.filename !== null) await openMindmap(item.filename);
+        onClose();
+        const opened = useMindMapStore.getState().document;
+        // The host may refuse to leave the open map (unsaved changes): then nothing is selected in it.
+        if (!opened || (item.filename !== null && opened === before)) return;
+        const nodeId = findHitNode(opened, item.nodeTitle, item.occurrence, query);
+        if (nodeId) useMindMapStore.getState().revealNode(nodeId);
+        return;
       } else {
         onClose();
         useMindMapStore.getState().revealNode(item.nodeId);
@@ -291,7 +327,7 @@ export function CommandPalette({
       }
       onClose();
     },
-    [onClose, openMindmap, setEditorVisible, setSelectedNodeId],
+    [onClose, openMindmap, query, setEditorVisible, setSelectedNodeId],
   );
 
   const onKeyDown = useCallback(
@@ -444,8 +480,14 @@ export function CommandPalette({
             </form>
           )}
 
+          {!pdfForm && (content.pending || content.incomplete) && (
+            <p role="status" className="px-4 pb-2 text-xs text-[var(--color-ink-muted)]" data-testid="command-palette-content-status">
+              {content.pending ? t.searchContentsPending : t.searchContentsIncomplete}
+            </p>
+          )}
+
           <div id="command-palette-results" role="listbox" className={pdfForm ? "hidden" : "max-h-[min(420px,55vh)] overflow-y-auto p-2"}>
-            {filteredItems.length === 0 && (
+            {filteredItems.length === 0 && !content.pending && (
               <div className="px-3 py-8 text-center text-sm text-[var(--color-ink-faint)]">
                 {t.noSearchResults}
                 {isQuestionLike(query) && (
@@ -462,7 +504,7 @@ export function CommandPalette({
               const Icon =
                 item.kind === "action"
                   ? item.icon
-                  : item.kind === "mindmap"
+                  : item.kind === "mindmap" || item.kind === "content"
                     ? FileText
                     : item.linkCount > 0
                       ? Link2

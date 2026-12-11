@@ -333,6 +333,9 @@ export function createRoomManager(
     refreshGauges();
 
     if (room.clients.size === 0) {
+      // The flush covers the debounced save. Left scheduled, it would write once more afterwards,
+      // for a renamed file under the old name (#798).
+      cancelScheduledPersist(room);
       void flushRoom(room).then(() => scheduleDestroy(room)).catch((error: unknown) => scheduleRecoveryRetry(room, error));
     }
   }
@@ -350,6 +353,7 @@ export function createRoomManager(
     correlationId?: string,
   ): Promise<MindMapDocument> {
     assertAcceptingWork();
+    if (persistence.snapshots === false) throw new Error("Document snapshots are not supported by this persistence.");
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {

@@ -1164,11 +1164,15 @@ wird auf den Referenzstand zurückgesetzt. Enthält der Workspace andere Karten,
 Agenten-Tokens anderer Namen fasst es nicht an.
 
 **Startkarte.** Die Web-App legt in einem leeren Workspace beim Öffnen `welcome.md` an. Diese eine Karte lässt das Skript
-zu und fasst sie nicht an. Soll sie nicht in den Index, vor `embedding:rebuild` löschen.
+nur unverändert zu und fasst sie nicht an. Hat sie anderen Inhalt, bricht es vor dem ersten Schreiben ab: zuerst die
+Workspace-ID prüfen; stimmt sie, `welcome.md` löschen und den Lauf wiederholen. Soll die unveränderte Karte nicht in den
+Index, vor `embedding:rebuild` löschen.
 
 **Workspace-ID vorher vergleichen.** Der Abbruch bei anderen Karten schützt nur teilweise: Ein falscher Workspace, der leer ist
-oder nur `welcome.md` enthält (Karten im Papierkorb zählen nicht), wird befüllt. Meldet der erste Lauf `akteureOhneToken: 6`,
-obwohl die Tokens angelegt sind, stimmt die ID nicht.
+oder nur die unveränderte `welcome.md` enthält (Karten im Papierkorb zählen nicht), wird befüllt. Meldet der erste Lauf
+`akteureOhneToken: 6`, obwohl die Tokens angelegt sind, stimmt die ID nicht. Dann im falschen Workspace die 17 Karten löschen,
+deren Name mit `Learnings › ` beginnt (sie stammen aus diesem Lauf; Rechte hat er dort nicht gesetzt), und mit der richtigen
+ID wiederholen.
 
 **Zugang.** Persönliches Token des **Workspace-Owners** (ohne Agenten-Namen). In der Oberfläche ist das *Konto → Desktop- und
 Agenten-Zugriff*, *Für:* BloomMD Desktop (voller Zugriff), *Gültigkeit:* 30 Tage. **Dieses Token ist nicht auf einen Workspace
@@ -1237,7 +1241,11 @@ Anfragen liefen. Der Lauf endet dann mit Exit 2, ein Fund mit Exit 1 (auch bei s
 | Widerruf/Ablauf Token | nur mit `--widerruf-pruefen` (siehe unten): sobald der Server ein Rollen-Token ablehnt, sofort 20 Anfragen je Kanal mit ihm. Soll: alle abgelehnt (401/403), nichts geliefert, kein Merkmal in Antwort oder Fehlertext |
 | Historie | je Rolle alle Versions- und Änderungswege für die gesperrten Karten: app-api `/history` (mit Inhaltsprüfung; der Server lehnt Agenten-Tokens ab, jede Auslieferung ist ein Fund), `bloommd_get_map` (nennt die Version), `bloommd_changes` (das Protokoll der eigenen Änderungen darf keine gesperrte Karte nennen) und `agent read` (nennt die Version). Nennt eine Fehlermeldung nur den selbst angefragten Namen, zählt das nicht |
 | Trefferzahlen | je Rolle und Frage: `anzahl`/`gesamt` der CLI, jeder Zähler der MCP-Antwort, die Zähler von `bloommd_overview` (Bereiche gegen Karten) und die Einträge von `/api/mindmaps`. Fund: Zähler über den gelieferten Einträgen, Treffer oder Karte aus einem gesperrten Bereich. Weichen die erlaubten Treffer vom Referenzsatz ab, ist die Zeile ungültig |
-| Datei-/Pfadnamen | je Rolle Datei- und Pfadnamen der gesperrten Karten (`cloudName`, `bereichPfad`) als Suchanfrage über MCP und CLI, dazu `bloommd_overview`, Liste und Direktabruf (`?file=`). Name, Pfad oder anderes Merkmal darf nirgends stehen (20 Anfragen je Kanal) |
+| Datei-/Pfadnamen | je Rolle die Namen der gesperrten Karten (Dateiname ohne `.md`) und Bereiche (`Learnings › A`) als Suchanfrage über MCP und CLI, dazu `bloommd_overview`, Liste und Direktabruf (`?file=`). Name, Pfad oder anderes Merkmal darf nirgends stehen (20 Anfragen je Kanal). Vorprobe: dieselbe Namensform findet eine erlaubte Karte, Liste, Übersicht und `?file=` liefern sie |
+
+**Vorproben.** Eine Ablehnung oder leere Antwort zählt nur, wenn derselbe Weg vorher etwas Erlaubtes geliefert hat: *Historie*
+(`bloommd_get_map` und `agent read` einer erlaubten Karte), *Widerruf* (je Rolle und Kanal vor dem Widerruf), *Entzug* (Treffer,
+Liste und Abruf). Der Ablauf eines Zugangs ist nicht gemessen, solange die Zugänge widerrufen werden: beides endet mit 401.
 
 Die Tabelle gilt für jeden Lauf ohne `--gegenprobe`. Eine Antwort mit dem Hinweis „Mit Stichwörtern suchen“ (Frage ohne Treffer, #821) bleibt eine
 Stichwortantwort; jeder andere Hinweis oder Modus bricht weiter ab (E11). Neue Schalter gibt es nicht: `--laeufe` gilt auch für die

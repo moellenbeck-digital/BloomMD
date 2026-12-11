@@ -49,6 +49,9 @@ export interface Translations {
   commandPlaceholder: string;
   categoryCommands: string;
   categoryNodes: string;
+  categoryContent: string;
+  searchContentsPending: string;
+  searchContentsIncomplete: string;
   searchNodes: string;
   showSelectedNode: string;
   searchEverything: string;
@@ -650,6 +653,9 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Mindmap, Node oder Aktion suchen...",
     categoryCommands: "Aktionen",
     categoryNodes: "Knoten",
+    categoryContent: "Inhalt",
+    searchContentsPending: "Karteninhalte werden durchsucht …",
+    searchContentsIncomplete: "Nicht alle Karteninhalte konnten durchsucht werden.",
     searchNodes: "Knoten suchen",
     showSelectedNode: "Ausgewählten Knoten zeigen",
     searchEverything: "Alles",
@@ -1085,7 +1091,7 @@ export const translations: Record<Locale, Translations> = {
     aboutTitle: "Über BloomMD",
     aboutClose: "Über-Dialog schließen",
     aboutTagline: "Markdown bleibt die Quelle. BloomMD macht Struktur sichtbar.",
-    aboutBetaBadge: "M1 · Closed Beta",
+    aboutBetaBadge: "M1 · Beta",
     aboutVersionLoading: "Build-Version wird geladen...",
     aboutLocalFirst: "Local-first · Markdown-first · macOS-first",
     aboutWebLocalFirst: "Local-first · Markdown-first · Web-App",
@@ -1100,11 +1106,11 @@ export const translations: Record<Locale, Translations> = {
     aboutDocumentation: "Dokumentation",
     aboutSupport: "Hilfe und Feedback",
     aboutBetaStatus: "M1-Beta-Status",
-    aboutBetaStatusDescription: "Der aktuelle Fokus der geschlossenen Beta – und was bewusst noch folgt.",
+    aboutBetaStatusDescription: "Der aktuelle Fokus der Beta – und was bewusst noch folgt.",
     aboutBetaMac: "macOS ist die primäre M1-Beta-Plattform.",
-    aboutBetaWeb: "Die Web-App ist Teil der geschlossenen M1-Beta und erfordert eine Einladung.",
+    aboutBetaWeb: "Die Web-App ist für die Registrierung offen und bleibt eine M1-Beta.",
     aboutBetaMobile: "Mobile (iOS/Android) ist außerhalb des M1-Beta-Supports.",
-    aboutBetaCollaboration: "Cloud-Sync und Zusammenarbeit werden als geschlossene Beta schrittweise erweitert.",
+    aboutBetaCollaboration: "Cloud-Sync und Zusammenarbeit sind Teil der Beta und werden schrittweise erweitert.",
     aboutBetaObsidian: "Obsidian-Integration und weitere Distribution folgen nach M1.",
     aboutBuildDetails: "Technische Build-Details",
     aboutBuildTag: "Git-Tag",
@@ -1243,6 +1249,9 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Search mindmap, node, or action...",
     categoryCommands: "Actions",
     categoryNodes: "Nodes",
+    categoryContent: "Content",
+    searchContentsPending: "Searching map contents …",
+    searchContentsIncomplete: "Not all map contents could be searched.",
     searchNodes: "Find nodes",
     showSelectedNode: "Show selected node",
     searchEverything: "All",
@@ -1678,7 +1687,7 @@ export const translations: Record<Locale, Translations> = {
     aboutTitle: "About BloomMD",
     aboutClose: "Close About dialog",
     aboutTagline: "Markdown remains the source. BloomMD makes structure visible.",
-    aboutBetaBadge: "M1 · Closed Beta",
+    aboutBetaBadge: "M1 · Beta",
     aboutVersionLoading: "Loading build version...",
     aboutLocalFirst: "Local-first · Markdown-first · macOS-first",
     aboutWebLocalFirst: "Local-first · Markdown-first · web app",
@@ -1693,11 +1702,11 @@ export const translations: Record<Locale, Translations> = {
     aboutDocumentation: "Documentation",
     aboutSupport: "Help and feedback",
     aboutBetaStatus: "M1 beta status",
-    aboutBetaStatusDescription: "The current focus of the closed beta – and what intentionally follows later.",
+    aboutBetaStatusDescription: "The current focus of the beta – and what intentionally follows later.",
     aboutBetaMac: "macOS is the primary M1 beta platform.",
-    aboutBetaWeb: "The web app is part of the closed M1 beta and requires an invitation.",
+    aboutBetaWeb: "The web app is open for registration and remains an M1 beta.",
     aboutBetaMobile: "Mobile (iOS/Android) is outside M1 beta support.",
-    aboutBetaCollaboration: "Cloud sync and collaboration are being expanded step by step as a closed beta.",
+    aboutBetaCollaboration: "Cloud sync and collaboration are part of the beta and are being expanded step by step.",
     aboutBetaObsidian: "Obsidian integration and further distribution follow after M1.",
     aboutBuildDetails: "Technical build details",
     aboutBuildTag: "Git tag",

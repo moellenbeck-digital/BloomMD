@@ -613,10 +613,14 @@ jobs:
           PLAYWRIGHT_ACCOUNT_ABUSE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_account_abuse
           RESEND_API_KEY: ""
           RESEND_FROM_EMAIL: ""
+          PGPASSWORD: bloommd-ci-only
         run: |
           set -o pipefail
           for i in 1 2 3; do
             echo "=== repeat $i ==="
+            # Login/mail limits live in the database: a fresh, migrated database per run, as in the first run.
+            psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "drop database bloommd_account_abuse with (force)" -c "create database bloommd_account_abuse"
+            DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_account_abuse" bun run db:migrate
             bun run test:e2e:account-abuse 2>&1 | tee "$RUNNER_TEMP/account-abuse-repeat-$i.log"
             grep -Eq "^ +6 passed" "$RUNNER_TEMP/account-abuse-repeat-$i.log" || { echo "::error title=account abuse repeat::run $i expected 6 passed"; exit 1; }
           done

@@ -31,8 +31,7 @@ Betroffen ist `bloommd-wiki`. `bloommd-agent` hat außer der Versionsnummer kein
 - `bloommd_search` und `agent search` liefern zu Treffern ein Zitat mit Quelle, Abschnitt, Version und Auszug (#667, #770).
 - Frage ohne Treffer: Hinweis „Mit Stichwörtern suchen“ (`hinweis` bzw. `hint`) (#821).
 - Die Suche prüft das Leserecht, bevor sie Treffer bildet (#668).
-- `agent search --alle-bereiche` durchsucht alle lesbaren Bereiche (#837). **Nur enthalten, wenn PR #846 vor dem
-  Release gemergt ist.** Sonst diese Zeile aus den Release-Notizen streichen.
+- `agent search --alle-bereiche` durchsucht alle lesbaren Bereiche (#837).
 - Semantischer und hybrider Modus sind angebunden und bleiben ohne Konfiguration aus (#695, #805).
 
 **Wissensablage**

@@ -56,6 +56,10 @@ function collectConsoleErrors(page: Page) {
   return errors;
 }
 
+// Ohne Browser-Flag `--unsafely-treat-insecure-origin-as-secure`, auch wenn die Config es setzt (#894): über
+// http auf einer IP ist die Seite dann wirklich kein sicherer Kontext.
+test.use({ launchOptions: { args: [] } });
+
 test.describe("App ohne sicheren Kontext @t563", () => {
   test("legt in einer Mindmap einen Knoten an, ohne crypto.randomUUID", async ({ page, request }) => {
     const email = uniqueEmail("t563-node");

@@ -20,6 +20,25 @@ Umgebungsvariablen:
   `<testsystem-host>` in den Beispielen ist ein Platzhalter. Den echten Hostnamen des Testsystems nennen die Umgebung bzw. das GitOps-Repo; er gehört nicht in dieses öffentliche Repo.
 - `PLAYWRIGHT_ARTIFACTS_DIR` — optional, Standard `./test-results-testsystem`. Darin liegen `results/` (Artefakte) und `report/` (HTML-Bericht).
 
+## Über http auf einer IP (#894)
+
+Der Proxy lässt HSTS und `upgrade-insecure-requests` nur bei nachweislich http weg. Lokal entsteht der Aufbau so
+(Produktionsbuild, kein Flag, kein Durchreicher; Build und Start über `scripts/team-lauf`):
+
+```bash
+IP=$(hostname -I | awk "{print \$1}")        # eine Adresse, die nicht localhost ist
+bun run build:app                              # Produktionsbuild, einmal
+cd apps/app
+BLOOMMD_REQUIRE_AUTH=1 BLOOMMD_AUTH_SECRET=<mind. 32 Zeichen> BLOOMMD_E2E_AUTH_BYPASS=1 BLOOMMD_E2E_TEST_MODE=1 BLOOMMD_LOCAL_DEPLOYMENT=1 \
+  NEXT_PUBLIC_APP_URL=http://$IP:3000 NEXT_PUBLIC_SITE_URL=http://$IP:3000 bunx next start -H 0.0.0.0 -p 3000 &
+PLAYWRIGHT_BASE_URL=http://$IP:3000 bunx playwright test --grep "@t894|@t563|@t564"   # Standard-Config: reuseExistingServer, kein Browser-Flag
+```
+
+`@t894` (`http-ip-header-t894.spec.ts`, App und Marketing) setzt `launchOptions.args` selbst zurück, damit auch die
+Testsystem-Config das Flag `--unsafely-treat-insecure-origin-as-secure` nicht wirksam macht; ohne http-IP-URL wird nur der
+Fall „echte http-IP“ übersprungen, die Fälle mit `x-forwarded-proto` laufen immer. `@t394` löst das Einfügen über ein
+synthetisches `paste`-Event aus und braucht `navigator.clipboard` nicht.
+
 Ausgeschlossen sind (Projekt `chromium`):
 
 | Spec | Grund |

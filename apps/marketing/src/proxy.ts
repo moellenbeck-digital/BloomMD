@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { applyTransportSecurityHeaders } from "./lib/security-headers";
 import { isRetiredWaitlistPath, waitlistSignupUrl } from "./lib/waitlist-redirect";
 
 const DESKTOP_UPDATE_PUBLIC_PREFIX = "/_desktop-updates/";
@@ -22,6 +23,11 @@ const PLAUSIBLE_PROXY_HEADER = "x-bloommd-plausible-proxy";
  * should apply to the public site as well.
  */
 export function proxy(request: NextRequest) {
+  // CSP and HSTS on every response of this proxy, depending on the protocol of the request (#894).
+  return applyTransportSecurityHeaders(handleRequest(request), request.headers.get("x-forwarded-proto"), request.nextUrl.protocol);
+}
+
+function handleRequest(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-bloommd-pathname", pathname);

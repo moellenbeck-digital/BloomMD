@@ -26,6 +26,10 @@ function collectConsoleErrors(page: Page) {
   return errors;
 }
 
+// Ohne Browser-Flag `--unsafely-treat-insecure-origin-as-secure`, auch wenn die Config es setzt (#894): über
+// http auf einer IP ist die Seite dann wirklich kein sicherer Kontext.
+test.use({ launchOptions: { args: [] } });
+
 test.describe("Marketing ohne sicheren Kontext @t563", () => {
   for (const path of ["/", "/en"]) {
     test(`Landing ${path} lädt vollständig, ohne crypto.randomUUID`, async ({ page }) => {

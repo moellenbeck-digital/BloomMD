@@ -529,6 +529,8 @@ export interface KnowledgeTask {
   overdue: boolean;
   /** Where the task comes from, as stored on its node. */
   citation?: string;
+  /** The relations stored on its node (a checkbox has none); `KnowledgeService.tasks` adds where each leads. */
+  relations?: Array<{ target: string; label?: string }>;
   /** Titles from the root down to the parent, for context. For a checkbox: down to its node. */
   context: string[];
 }
@@ -578,6 +580,7 @@ export function knowledgeTasks(markdown: string, includeDone = false, now = new 
           ...(meta.assignee ? { owner: meta.assignee, assignee: meta.assignee } : {}),
           overdue: status !== "done" && !!meta.due && meta.due < today,
           ...(meta.citation ? { citation: meta.citation } : {}),
+          ...(meta.relations?.length ? { relations: meta.relations.map((relation) => ({ ...relation })) } : {}),
           context: trail,
         });
       }

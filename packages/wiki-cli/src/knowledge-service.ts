@@ -25,6 +25,7 @@ import {
   knowledgeNodeDetail,
   knowledgeAssigneeMatches,
   knowledgeTasks,
+  type KnowledgeTask,
   type KnowledgeTaskStatus,
   knowledgeVersion,
   localIsoDay,
@@ -41,6 +42,7 @@ import {
   type KnowledgeFilter,
   type KnowledgeFrontmatterInput,
   type KnowledgeNodeInput,
+  type KnowledgeNodeView,
 } from "@bloommd/core/knowledge";
 import type { AgentLoopLook } from "@bloommd/core/agent-loop";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
@@ -509,9 +511,20 @@ export type ReleaseResult =
 
 /** Where a relation into another map leads, for the reader: see `KnowledgeService.getNode`. */
 export type CrossMapResolution =
-  | { state: "ok"; path: string; nodeId: string; title: string }
+  | { state: "ok"; path: string; nodeId: string; title: string; /** Only where asked for (`bloommd_tasks`) and only when the target is a task. */ status?: KnowledgeTaskStatus }
   | { state: "missing" }
   | { state: "unavailable" };
+
+/** A task of `KnowledgeService.tasks`: its relations, if it has any, with where each one leads. */
+export type ListedTask = { path: string; mapTitle: string } & Omit<KnowledgeTask, "relations"> & { relations?: Array<{ target: string; label?: string; resolved: CrossMapResolution }> };
+
+/** `ok` with the node `nodeId` among `nodes` of the map `path`, else `missing`; `status` only for a task node and when asked for. */
+function resolvedNode(path: string, nodes: readonly KnowledgeNodeView[], nodeId: string, withStatus: boolean): CrossMapResolution {
+  const node = nodes.find((entry) => entry.id === nodeId);
+  if (!node) return { state: "missing" };
+  const status = withStatus && node.metadata?.kind === "task" ? { status: node.metadata.status ?? ("open" as const) } : {};
+  return { state: "ok", path, nodeId: node.id, title: node.title, ...status };
+}
 
 /** The cross-map target of a stored relation; a hand-written malformed one (`#x`, `x#`) is no target. */
 function safeCrossMapTarget(target: string): CrossMapTarget | null {
@@ -702,12 +715,13 @@ export class KnowledgeService {
    * Where a relation target in another map leads, as far as the caller may know. A map in an area the caller
    * may not read is `unavailable` whether it exists or not, so nothing about it is revealed.
    */
-  private async resolveCrossMapTarget(target: CrossMapTarget, boundary: ReadBoundary): Promise<CrossMapResolution> {
+  private async resolveCrossMapTarget(target: CrossMapTarget, boundary: ReadBoundary, withStatus = false, outlineOf?: (path: string) => Promise<{ path: string; nodes: KnowledgeNodeView[] } | null>): Promise<CrossMapResolution> {
     if (!boundary.canRead(target.path)) return { state: "unavailable" };
-    const document = await this.linkTarget(target.path).catch(() => null);
-    if (!document) return { state: "missing" };
-    const node = outlineMarkdown(document.markdown).nodes.find((entry) => entry.id === target.nodeId);
-    return node ? { state: "ok", path: document.path, nodeId: node.id, title: node.title } : { state: "missing" };
+    const found = outlineOf
+      ? await outlineOf(target.path)
+      : await this.linkTarget(target.path).then((document) => ({ path: document.path, nodes: outlineMarkdown(document.markdown).nodes }), () => null);
+    if (!found) return { state: "missing" };
+    return resolvedNode(found.path, found.nodes, target.nodeId, withStatus);
   }
 
   /**
@@ -1084,11 +1098,20 @@ export class KnowledgeService {
     }
     const statuses = options.status ? new Set<KnowledgeTaskStatus>([...options.status, ...(options.includeDone ? ["done" as const] : [])]) : undefined;
     const includeDone = statuses ? statuses.has("done") : options.includeDone;
-    const result = [];
+    const result: Array<{ path: string; mapTitle: string } & KnowledgeTask> = [];
+    // Each map is read once per call, target maps included; the read boundary is fetched once, and only when a relation needs it.
+    const documents = new Map<string, { path: string; markdown: string }>();
+    const outlines = new Map<string, Promise<{ path: string; nodes: KnowledgeNodeView[] } | null>>();
+    const outlineOf = (path: string) => outlines.get(path) ?? outlines.set(path, (async () => {
+      const found = documents.get(path) ?? (await this.linkTarget(path).catch(() => null));
+      return found ? { path: found.path, nodes: outlineMarkdown(found.markdown).nodes } : null;
+    })()).get(path)!;
+    let boundary: Promise<ReadBoundary> | undefined;
     let undatedHidden = 0;
     for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area)))) {
       const document = await this.store.read(map.path).catch(() => null);
       if (!document) continue;
+      documents.set(map.path, document);
       for (const task of knowledgeTasks(document.markdown, includeDone, options.now)) {
         if (statuses && !statuses.has(task.status)) continue;
         if (wanted && !knowledgeAssigneeMatches(task.assignee, wanted)) continue;
@@ -1104,8 +1127,20 @@ export class KnowledgeService {
         result.push({ path: map.path, mapTitle: map.title, ...task });
       }
     }
+    // Relations last, for the tasks that are listed: by then every map of the area is read.
+    const resolveRelations = (task: (typeof result)[number]) => Promise.all((task.relations ?? []).map(async (relation) => {
+      const own = relation.target.includes("#") ? null : await outlineOf(task.path);
+      const target = own ? null : safeCrossMapTarget(relation.target);
+      const resolved: CrossMapResolution = own
+        ? resolvedNode(own.path, own.nodes, relation.target.trim(), true)
+        : target
+          ? await this.resolveCrossMapTarget(target, await (boundary ??= this.readBoundary(options.now)), true, outlineOf)
+          : { state: "missing" };
+      return { ...relation, resolved };
+    }));
+    const listed: ListedTask[] = await Promise.all(result.map(async (task): Promise<ListedTask> => (task.relations ? { ...task, relations: await resolveRelations(task) } : (task as ListedTask))));
     // Array.prototype.sort is stable, so equal due and path keep document order.
-    const tasks = result.sort((a, b) => compareTaskDue(a, b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    const tasks = listed.sort((a, b) => compareTaskDue(a, b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     return { tasks, ...(options.dueBefore && !options.includeUndated ? { undatedHidden } : {}) };
   }
 

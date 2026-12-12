@@ -24,8 +24,9 @@ function isHttpIp(url: string) {
   return parsed.protocol === "http:" && !loopback;
 }
 
+/** Quotes (`'self'`) are dropped so the directives read `default-src self`. */
 function directives(csp: string) {
-  return csp.split(";").map((part) => part.trim()).filter(Boolean);
+  return csp.split(";").map((part) => part.trim().replace(/'/g, "")).filter(Boolean);
 }
 
 test.describe("Marketing: CSP und HSTS nach Protokoll @t894", () => {
@@ -71,7 +72,7 @@ test.describe("Marketing: CSP und HSTS nach Protokoll @t894", () => {
     const csp = directives(response.headers()["content-security-policy"] ?? "");
     expect(csp).toContain("default-src self");
     // Only a production build has the directive; dev builds add unsafe-eval instead.
-    if (!csp.join("; ").includes("'unsafe-eval'")) expect(csp).toContain("upgrade-insecure-requests");
+    if (!csp.join("; ").includes("unsafe-eval")) expect(csp).toContain("upgrade-insecure-requests");
   });
 
   test("mit x-forwarded-proto: http fehlen beide, alle anderen Header bleiben", async ({ request }) => {
@@ -80,7 +81,7 @@ test.describe("Marketing: CSP und HSTS nach Protokoll @t894", () => {
     expect(response.headers()["strict-transport-security"]).toBeUndefined();
     const csp = directives(response.headers()["content-security-policy"] ?? "");
     expect(csp).not.toContain("upgrade-insecure-requests");
-    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("frame-ancestors none");
     expect(response.headers()["x-frame-options"]).toBe("DENY");
   });
 });

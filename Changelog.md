@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+- Keine Änderungen für Anwender (Ticket 893: nur Doku und Test, die Hilfeseite „Agent-Wissen“ nennt 27 statt 19 Werkzeuge; ein Test gleicht Zahl und Namen mit dem MCP-Server ab). / No user-facing changes (ticket 893: docs and test only, the “Agent knowledge” help page names 27 instead of 19 tools; a test checks count and names against the MCP server).
+
 ## [Web-App 0.8.0-develop.45, Marketing 0.8.0-develop.45, Sync 0.8.0-develop.45] - 12.12.2026
 - Konto (Ticket 382): Die Hinweis-Mail zum Testende nennt den Tarif „Cloud“ mit Preis (6 EUR pro Monat oder 60 EUR pro Jahr, Bezahlung über Stripe, 100 MB Speicher je Konto) und verlinkt die Preisseite `/leistungen`. Die Umsatzsteuer, soweit sie anfällt, weist der Checkout aus; buchbar ist der Tarif, sobald er im Konto angeboten wird. Gilt für neue und Bestandskonten.
 - Account (ticket 382): The trial reminder mail names the plan “Cloud” with its price (6 EUR per month or 60 EUR per year, payment through Stripe, 100 MB of storage per account) and links the pricing page `/leistungen?lang=en`. Value-added tax, where it applies, is shown in the checkout; the plan can be booked as soon as it is offered in the account. Applies to new and existing accounts.

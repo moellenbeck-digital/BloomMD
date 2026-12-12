@@ -561,17 +561,14 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
     await expect(page.getByTestId("mindmap-node")).toHaveCount(before);
   });
 
-  test("Kriterium 9: Map-Links, Anker-Links und PDF-Knoten (Typ pdf) funktionieren unverändert @t5", async ({ page, request }) => {
+  test("Kriterium 9 (lokaler Ordner): PDF-Knoten (Typ pdf) und Map-Link-Karten ohne PDF-Karte @t5", async ({ page, request }) => {
     await startFolderSession(page, request, folder, "quelle.md");
 
-    // [[Map]] und [[datei.md#id|Label]]: normale Map-Link-Karten, keine PDF-Karte, nicht als kaputt markiert.
+    // `[[Map]]` und `[[datei.md#id|Label]]` sind keine PDF-Links: Es erscheint keine PDF-Karte.
+    // Hinweis: Die Map-Link-Karten des Editors lösen ihr Ziel über die Maps des Kontos auf (`platform.files`),
+    // nicht über einen lokal geöffneten Ordner. Das war schon vor #5 so; geklickt wird deshalb im Cloud-Test unten.
     await openEditor(page, "Karte");
     await expect(page.getByTestId("pdf-link-resource")).toHaveCount(0);
-    await expect(page.getByTestId("broken-map-link")).toHaveCount(0);
-    await expect(page.getByTestId("map-link-resource")).toHaveCount(2);
-    await page.getByTestId("map-link-resource").nth(1).click();
-    await expect(page.getByLabel("Local workspace file")).toHaveValue("nachbar.md");
-    await expect(node(page, "Ziel")).toBeVisible();
 
     // PDF-Knoten (Typ pdf): Datei-Panel mit Vorschau, keine Quell-Link-Karte.
     await showFile(page, "quelle.md");
@@ -579,5 +576,60 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
     await expect(page.getByTestId("node-file-panel")).toBeVisible();
     await expect(page.getByTestId("node-pdf-preview")).toBeVisible();
     await expect(page.getByTestId("pdf-link-resource")).toHaveCount(0);
+  });
+
+  test("Kriterium 9 (Cloud-Maps): Klick auf [[nachbar.md#n-ziel|Ziel]] öffnet nachbar.md am Knoten n-ziel, nichts ist als kaputt markiert @t5", async ({ page, request }) => {
+    const email = uniqueEmail();
+    const stamp = Date.now();
+    const quelle = `t5-karte-${stamp}.md`;
+    const nachbar = `t5-nachbar-${stamp}.md`;
+    await createAccount(request, email);
+    try {
+      const maps: Array<[string, string]> = [
+        [
+          quelle,
+          fixtureMap(`T5 Karte ${stamp}`, [], ["## Karte <!-- bloommd:id=q-karte -->", "", `[[${nachbar}]]`, `[[${nachbar}#n-ziel|Ziel]]`]),
+        ],
+        [
+          nachbar,
+          [
+            "---",
+            `title: T5 Nachbar ${stamp}`,
+            `id: t5-nachbar-${stamp}`,
+            "---",
+            "",
+            `# T5 Nachbar ${stamp} <!-- bloommd:id=n-root -->`,
+            "",
+            "## Ziel <!-- bloommd:id=n-ziel -->",
+            "",
+            "Zielinhalt.",
+            "",
+          ].join("\n"),
+        ],
+      ];
+      for (const [filename, markdown] of maps) {
+        const response = await request.post("/api/mindmaps", { headers: SAME_ORIGIN_HEADERS, data: { filename, markdown } });
+        expect(response.ok()).toBe(true);
+      }
+      await suppressOnboarding(page);
+      await login(page, email);
+
+      await openPalette(page);
+      await page.getByTestId("command-palette-input").fill(`T5 Karte ${stamp}`);
+      await page.getByTestId("command-palette-item-mindmap").first().click();
+      await openEditor(page, "Karte");
+
+      await expect(page.getByTestId("pdf-link-resource")).toHaveCount(0);
+      await expect(page.getByTestId("broken-map-link")).toHaveCount(0);
+      await expect(page.getByTestId("map-link-resource")).toHaveCount(2);
+
+      await page.getByTestId("map-link-resource").nth(1).click();
+      await expect(node(page, "Ziel")).toHaveAttribute("data-selected", "true");
+      await expect(node(page, `T5 Nachbar ${stamp}`)).toBeVisible();
+    } finally {
+      for (const filename of [quelle, nachbar]) {
+        await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
+      }
+    }
   });
 });

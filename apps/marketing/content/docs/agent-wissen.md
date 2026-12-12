@@ -102,13 +102,35 @@ Der Server bietet 19 Werkzeuge `bloommd_*`. Lesend (ohne Änderung):
 | `bloommd_get_node` | **ein** Knoten: Titel, Inhalt, Metadaten, Eltern, Kinder-IDs, Beziehungen und `version` der Map |
 | `bloommd_backlinks` | **Rückverweise**: Maps und Knoten, die auf eine Map oder Note verlinken |
 | `bloommd_workspace_index` | **Link-Gesundheit**: defekte Links, veraltete Anker und Ziele, doppelte Knoten-IDs; mit `path` die Rückverweise je Überschrift einer Map |
-| `bloommd_gate_start` | **Preflight vor der Arbeit**: `task`, `area`, `limit?`; prüft dein Recht im Bereich, liefert das bestätigte, nicht abgelaufene Wissen (Pfad, Titel, Version, `review_by`) und schreibt den Startvermerk ins Protokoll; bei `kein`: „kein Zugriff“ |
-| `bloommd_gate_finish` | **Gate nach der Arbeit**: `task`, `nothingNew?`; findet deinen Startvermerk zur Aufgabe und prüft die Maps, die du seitdem geschrieben oder vorgeschlagen hast: mindestens eine Wissens-Map oder ein Grund in `nothingNew`, je geänderter Wissens-Map `owner`, `review_by` und `source`, dein Recht im Bereich mindestens `propose`; Antwort `ok`, geprüfte `maps` und `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); schreibt den Abschlussvermerk ins Protokoll |
+| `bloommd_gate_start` | **Preflight vor der Arbeit**: `task`, `area`, `limit?`; prüft dein Recht im Bereich, liefert das freigegebene, nicht abgelaufene Wissen (Pfad, Titel, Version, `review_by`) und schreibt den Startvermerk ins Protokoll; bei `kein`: „kein Zugriff“ |
+| `bloommd_gate_finish` | **Gate nach der Arbeit**: `task`, `nothingNew?`; findet deinen Startvermerk zur Aufgabe und prüft die Maps, die du seitdem geschrieben oder vorgeschlagen hast: mindestens eine Wissens-Map oder ein Grund in `nothingNew`, je geänderter Wissens-Map `owner`, `review_by` und `source`, dein Recht im Bereich mindestens `propose`; Antwort `ok`, geprüfte `maps`, `zur_freigabe` und `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); stellt deine Wissens-Maps auf `zur-freigabe`; schreibt den Abschlussvermerk ins Protokoll |
+| `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **Freigabe**: Liste „wartet auf Freigabe“ je Bereich, Freigabe beantragen, freigeben, ablehnen (nur Prüfer der `reviewers`-Liste, nie der Autor; siehe „Freigabe“) |
 | `bloommd_changes` | Änderungsprotokoll des Agenten, mit `since` ab einem Zeitpunkt |
+| `bloommd_changed_maps` | **Geänderte Maps** seit einem Zeitpunkt, auch von Menschen geänderte (nur Vault, siehe unten) |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | Aufgaben, Entscheidungen, ablaufende Maps, Vorlagen, Anfragen |
 
 Schreibend, nach den Rechten des Agenten: `bloommd_create_map`, `bloommd_ingest`, `bloommd_team_init` (Team-Bereich anlegen), `bloommd_update_map`,
 `bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo` und `bloommd_share_link`.
+
+### Geänderte Maps seit
+
+`bloommd_changed_maps {since, area?, limit?, cursor?}` (CLI: `bloommd-wiki agent changed <ordner> --since <iso>`)
+nennt die Maps, die sich seit `since` geändert haben, älteste Änderung zuerst: `path`, `title`, `area`,
+`changedAt`, `modifiedAt`, `version` und `origin`:
+
+- `agent`: nur Schreibzugriffe von Agenten über BloomMD.
+- `external`: keiner davon. Das war ein Mensch, ein Sync oder ein Werkzeug, das Dateien direkt schreibt.
+- `mixed`: beides.
+- `unknown`: Das Änderungsprotokoll reicht nicht, um es sicher zu sagen. Gleicher Text ist kein Beweis:
+  Kopiert, verschiebt oder stellt jemand wieder her, was ein Agent geschrieben hatte, ist das `unknown`.
+  Das gilt auch, wenn die Dateizeit nicht mehr zum Protokoll passt (etwa nach einem Sync) oder der
+  Protokolleintrag keine Dateizeit hat (ältere Einträge, Freigaben aus dem Obsidian-Plugin).
+
+Mit `cursor` in der Antwort folgt die nächste Seite (gleiches `since`), die letzte Seite nennt `nextSince`
+für den nächsten Lauf. `changedAt` kann sich ohne Textänderung bewegen, deshalb zählt `version`.
+Grenzen: nur Vault (nicht Cloud), gelöschte Maps fehlen, Bereiche mit `kein` erscheinen nicht, und auf
+einem Gerät ohne das Änderungsprotokoll (`.bloommd/`) erscheinen Agenten-Änderungen als `external` oder
+`unknown`.
 
 ### Einzelner Knoten, Rückverweise, Änderungen seit
 
@@ -122,6 +144,11 @@ Schreibend, nach den Rechten des Agenten: `bloommd_create_map`, `bloommd_ingest`
   `duplicate-node-id` mit allen Fundstellen); mit `path` die Map, ihre Überschriften und deren
   Rückverweise (Quelle, Quellüberschrift, Zeile, Link). Ein Link mit Anker zählt für die Überschrift,
   einer ohne Anker für die Map.
+- In der Cloud heißt eine Map `Bereich – Titel.md` (Unterbereich: `Bereich › Unterbereich – Titel.md`).
+  Rückverweise und Index lösen deshalb auch `[[Titel]]`, `[[Titel#Anker]]` und `[[Titel|Label]]` auf,
+  wenn genau eine lesbare Map diesen Titel trägt. Ein gleichnamiger Dateiname geht vor. Bei mehreren
+  gleichen Titeln meldet der Index `ambiguous-link`; dann den ganzen Namen verlinken
+  (`[[Bereich – Titel]]`). Im Vault bleibt es beim Dateinamen.
 - `bloommd_changes {since}` zeigt nur Änderungen ab einem ISO-Datum (`2026-10-27`, ab Tagesbeginn UTC)
   oder Zeitpunkt (`2026-10-27T08:30:00Z`; ohne Zeitzone gilt UTC). Ohne `since` bleibt alles wie bisher;
   `limit` begrenzt weiter. Ein ungültiges `since` wird abgelehnt.
@@ -482,6 +509,23 @@ Felder. `bloommd_search` findet zusätzlich Tags und Frontmatter-Werte und filte
 `scope`. Abgelaufene sowie als `veraltet`, `ersetzt` oder `verworfen` markierte Maps liefert die Suche nur mit
 `includeStale: true` (oder mit einem `status`-Filter). `bloommd_stale` listet die abgelaufenen Maps und auf
 Wunsch alte Knoten (siehe „Änderungsstand je Knoten“).
+
+### Freigabe: nur Freigegebenes gilt als verlässlich
+
+Jede Wissens-Map hat im Frontmatter einen Freigabestatus `freigabe`: `entwurf`, `zur-freigabe`, `freigegeben` oder `abgelehnt`
+(dazu `freigegeben_von` und `freigegeben_am`). Der Preflight `bloommd_gate_start` liefert nur freigegebene Maps. Eine bestehende Map
+ohne `freigabe` zählt als freigegeben, wenn sie `status: bestätigt` hat und ihre Bestätigung (`verified`) zum aktuellen Text passt; sonst ist sie ein Entwurf.
+
+- `bloommd_gate_finish` stellt deine neuen oder geänderten Wissens-Maps auf `zur-freigabe`; `bloommd_release_request` tut das für eine einzelne Map.
+- `bloommd_release_list` zeigt, was in einem Bereich auf Freigabe wartet (je Map `autor` und `darfFreigeben`).
+- `bloommd_release_grant` gibt frei, `bloommd_release_decline` lehnt ab. Das dürfen nur **Prüfer**: Du stehst unter `reviewers` im Kopf der `index.md` des Bereichs
+  (für Unterbereiche gilt die nächste Liste nach oben) und hast das Recht `write`. Gibt es keine Liste, geben nur Menschen in der App frei, kein Agent.
+- Du gibst nie eine Map frei, die du selbst geschrieben oder zuletzt inhaltlich geändert hast, auch wenn du auf der Liste stehst. Eine Ablehnung
+  kommt als `ok: false` mit `code` (`selbstfreigabe`, `kein_pruefer`, `nur_menschen`, `kein_recht`); die Map bleibt unverändert.
+- Ändert sich der **Text** einer freigegebenen Map, steht sie wieder auf `zur-freigabe`. Eine Änderung nur im Frontmatter ändert nichts.
+
+In der App zeigt die Seite `/freigabe` (im Konto unter „Wissen freigeben“) die wartenden Maps je Bereich; ein berechtigter Mensch gibt dort frei oder lehnt ab.
+Auf der Kommandozeile: `bloommd-wiki agent freigabe liste|beantragen|freigeben|ablehnen <ziel> [<pfad>]`.
 
 ## Kontrolle
 

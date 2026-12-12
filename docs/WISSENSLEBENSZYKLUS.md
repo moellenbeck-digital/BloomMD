@@ -169,6 +169,16 @@ außerhalb bleibt, wie sie ist.
 - *Vorlagen in `Vorlagen/`* tragen `type: team-vorlage` (nicht `learning`, sie sind keine echten Learnings), `template`,
   `owner` und `review_by` mit der Standardfrist ihrer Vorlage.
 
+### Freigabestatus (#636)
+
+Seit W9-8 trägt jede Wissens-Map zusätzlich einen Freigabestatus (`freigabe`: `entwurf`, `zur-freigabe`, `freigegeben`,
+`abgelehnt`; dazu `freigegeben_von` und `freigegeben_am`). Nur freigegebenes Wissen gilt als verlässlich: der Preflight `gate start`
+liefert nichts anderes, `gate finish` stellt neue oder geänderte Wissens-Maps auf `zur-freigabe`. Die Freigabe ist an den Text gebunden
+(Hash wie bei `verified`, #532): ändert sich der Text, fällt sie auf `zur-freigabe` zurück, eine Änderung nur im Frontmatter ändert nichts.
+Bestand ohne `freigabe` gilt als freigegeben, wenn `status: bestätigt` und `verified` zum Text passen, sonst als Entwurf. Freigeben und
+Ablehnen dürfen nur Prüfer (`reviewers` im Kopf der `index.md` des Bereichs, vererbt an Unterbereiche, Parser aus #531), nie der Autor der Map;
+ohne Liste nur Menschen in der App. Details und Bedienung: [LEARNINGS.md](LEARNINGS.md), Abschnitt „Freigabestatus“.
+
 ## 4. Verantwortliche
 
 **Bewertung: offen.**
@@ -536,6 +546,7 @@ each cites file and line or is marked *missing* with the search terms.
 | Detect new and stale content | transferable (stale) / learnings only (new) | `stale_after` works on any map; status `neu` and the weekly run are learnings-only |
 | Review and expiry date | transferable (field), period per team area (#596) | 90 days is a pilot value for learnings; since #596 a team area `Team/<team>/` has default periods per template (decision 365, runbook 180, learning 90, minutes 365 days), overridable with `review_by_tage` in its Übersicht. Since #595 the field is `review_by`; `stale_after` stays as an alias (no migration); extending `review_by` needs evidence that lands in the change log |
 | Owners | transferable (field) | since #596 `agent team init <target> <team>` / MCP `bloommd_team_init` creates `Team/<team>/` with an Übersicht (`type: team-bereich`) and four template maps (owner preset; vault and cloud); such a folder counts as team area for the lint by itself and a map there without a valid `template` is the error `team-map-without-template`; since #595 the frontmatter field `owner`; `bloommd lint --team-bereich <folder>` makes a missing or invalid `owner`/`review_by` an error inside the team area and a hint elsewhere; `agent stale --ohne-owner` / MCP `withoutOwner` list maps without owner |
+| Release state | transferable (field), since #636 | `freigabe` (`entwurf`, `zur-freigabe`, `freigegeben`, `abgelehnt`) with `freigegeben_von`/`freigegeben_am`; bound to the text hash like `verified` (#532), so a change of the text sets a released map back to `zur-freigabe`; only reviewers (`reviewers` in the area's `index.md`, inherited by sub-areas) release, never the author, and without a list only people in the app; `gate start` returns released maps only |
 | Duplicates | learnings only | title plus shared-tag heuristic; principle "report, do not delete" transfers |
 | Contradictions | open | no detection; handled by `ersetzt`/`verworfen` with reason |
 | Consolidation | transferable (manual) | successor plus `replaced_by`; no merge tool |

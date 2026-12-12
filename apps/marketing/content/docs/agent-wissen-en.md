@@ -102,13 +102,34 @@ The server offers 19 tools `bloommd_*`. Reading (no changes):
 | `bloommd_get_node` | **one** node: title, content, metadata, parent, child ids, relations and the map's `version` |
 | `bloommd_backlinks` | **backlinks**: maps and nodes that link to a map or note |
 | `bloommd_workspace_index` | **link health**: broken links, stale anchors and targets, duplicate node ids; with `path` the backlinks per heading of one map |
-| `bloommd_gate_start` | **preflight before work**: `task`, `area`, `limit?`; checks your right in the area, returns the confirmed, not yet expired knowledge (path, title, version, `review_by`) and writes the start note to the log; with `kein` (no access): "kein Zugriff" |
-| `bloommd_gate_finish` | **gate after work**: `task`, `nothingNew?`; finds your start note for the task and checks the maps you wrote or proposed since: at least one knowledge map or a reason in `nothingNew`, `owner`, `review_by` and `source` on every changed knowledge map, your right in the area at least `propose`; answers `ok`, the checked `maps` and `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); writes the finish note to the log |
+| `bloommd_gate_start` | **preflight before work**: `task`, `area`, `limit?`; checks your right in the area, returns the released, not yet expired knowledge (path, title, version, `review_by`) and writes the start note to the log; with `kein` (no access): "kein Zugriff" |
+| `bloommd_gate_finish` | **gate after work**: `task`, `nothingNew?`; finds your start note for the task and checks the maps you wrote or proposed since: at least one knowledge map or a reason in `nothingNew`, `owner`, `review_by` and `source` on every changed knowledge map, your right in the area at least `propose`; answers `ok`, the checked `maps`, `zur_freigabe` and `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); puts your knowledge maps on `zur-freigabe`; writes the finish note to the log |
+| `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **release**: list of maps waiting for release per area, request release, release, reject (only reviewers on the `reviewers` list, never the author; see "Release") |
 | `bloommd_changes` | the agent's change log, with `since` from a point in time |
+| `bloommd_changed_maps` | **changed maps** since a point in time, also those changed by people (vault only, see below) |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | tasks, decisions, expiring maps, templates, requests |
 
 Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`, `bloommd_team_init` (create a team area), `bloommd_update_map`,
 `bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo` and `bloommd_share_link`.
+
+### Changed maps since
+
+`bloommd_changed_maps {since, area?, limit?, cursor?}` (CLI: `bloommd-wiki agent changed <folder> --since <iso>`)
+lists the maps that changed since `since`, oldest change first: `path`, `title`, `area`, `changedAt`,
+`modifiedAt`, `version` and `origin`:
+
+- `agent`: only agent writes through BloomMD.
+- `external`: none of them. A person, a sync or a tool that writes files directly.
+- `mixed`: both.
+- `unknown`: the change log does not allow a safe answer. Equal text is no proof: when someone copies,
+  moves or restores what an agent once wrote, it is `unknown`. The same holds when the file time no longer
+  matches the log (after a sync, for example) or the log entry has no file time (older entries, approvals
+  from the Obsidian plugin).
+
+With `cursor` in the answer there is another page (same `since`); the last page gives `nextSince` for the
+next run. `changedAt` can move without a text change, so `version` counts. Limits: vault only (not cloud),
+deleted maps are not listed, areas with `kein` never appear, and on a device without the change log
+(`.bloommd/`) agent changes show up as `external` or `unknown`.
 
 ### Single node, backlinks, changes since
 
@@ -122,6 +143,11 @@ Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`
   `replaced_by`, `duplicate-node-id` with every place); with `path` the map, its headings and their
   backlinks (source, source heading, line, link). A link with an anchor counts for the heading, one
   without for the map.
+- In the cloud a map is named `Area – Title.md` (sub-area: `Area › Sub-area – Title.md`). Backlinks and
+  the index therefore also resolve `[[Title]]`, `[[Title#Anchor]]` and `[[Title|Label]]` when exactly
+  one readable map has that title. A matching file name comes first. With several equal titles the
+  index reports `ambiguous-link`; link the whole name then (`[[Area – Title]]`). In a vault only the
+  file name counts.
 - `bloommd_changes {since}` shows only changes from an ISO date (`2026-10-27`, start of the day in UTC)
   or point in time (`2026-10-27T08:30:00Z`; without a time zone UTC applies). Without `since` nothing
   changes; `limit` still caps the list. An invalid `since` is refused.
@@ -466,6 +492,23 @@ fields. `bloommd_search` also finds tags and frontmatter values and filters by `
 Expired maps and maps marked `veraltet`, `ersetzt` or `verworfen` are only returned with `includeStale: true` (or with a
 `status` filter). `bloommd_stale` lists the expired maps and, on request, old nodes (see "Last change per
 node").
+
+### Release: only released knowledge counts as reliable
+
+Every knowledge map carries a release state `freigabe` in its frontmatter: `entwurf` (draft), `zur-freigabe` (waiting for release), `freigegeben` (released) or `abgelehnt` (rejected),
+plus `freigegeben_von` and `freigegeben_am`. The preflight `bloommd_gate_start` returns released maps only. An existing map without `freigabe` counts as released when it has
+`status: bestätigt` and its sign-off (`verified`) matches the current text; otherwise it is a draft.
+
+- `bloommd_gate_finish` puts your new or changed knowledge maps on `zur-freigabe`; `bloommd_release_request` does that for a single map.
+- `bloommd_release_list` shows what waits for release in an area (per map `autor` and `darfFreigeben`).
+- `bloommd_release_grant` releases, `bloommd_release_decline` rejects. Only **reviewers** may: you are listed under `reviewers` in the head of the area's `index.md`
+  (sub-areas take the nearest list above) and have the right `write`. Without a list only people in the app release, never an agent.
+- You never release a map you wrote or last changed yourself, even when you are on the list. A refusal comes back as `ok: false` with a `code`
+  (`selbstfreigabe`, `kein_pruefer`, `nur_menschen`, `kein_recht`); the map stays unchanged.
+- When the **text** of a released map changes, it is back on `zur-freigabe`. A change in the frontmatter alone changes nothing.
+
+In the app the page `/freigabe` (in the account under "Release knowledge") lists the waiting maps per area; an authorised person releases or rejects them there.
+On the command line: `bloommd-wiki agent freigabe liste|beantragen|freigeben|ablehnen <target> [<path>]`.
 
 ## Control
 

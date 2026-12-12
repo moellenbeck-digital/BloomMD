@@ -624,6 +624,24 @@ describe("agent token rights, proposals and log", () => {
     expect(statements.some((statement) => statement.startsWith("alter table bloom_agent_token_changes drop constraint"))).toBe(false);
   });
 
+  test("db/023 and the schema db:migrate applies add the same failure columns to the embedding queue, idempotently (#800, @t800)", async () => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
+    const normalize = (text: string) => text.replace(/\s+/g, " ").trim();
+    const file = readFileSync(join(import.meta.dir, "../../db/023_embedding_operations.sql"), "utf8");
+    const fileStatements = file.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").split(";").map(normalize).filter(Boolean);
+    expect(fileStatements).toEqual([
+      "alter table bloom_embedding_queue add column if not exists failed_attempts int not null default 0",
+      "alter table bloom_embedding_queue add column if not exists last_error_code text",
+    ]);
+    const statements: string[] = [];
+    __setMarketSqlForTest(((parts: TemplateStringsArray) => {
+      statements.push(normalize(parts.join("?")));
+      return Promise.resolve([]);
+    }) as unknown as SqlClient);
+    await migrateMarketSchema();
+    for (const statement of fileStatements) expect(statements).toContain(statement);
+  });
+
   test("the migration file and the schema db:migrate applies create the same embedding index, queue, switch and trigger (#691)", async () => {
     process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
     const normalize = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
@@ -636,7 +654,8 @@ describe("agent token rights, proposals and log", () => {
     }) as unknown as SqlClient;
     __setMarketSqlForTest(sql);
     await migrateMarketSchema();
-    const inline = statements.filter((statement) => /vector|semantic_search_enabled|bloom_embedding|bloom_documents_embedding/.test(statement));
+    // The two columns of #800 have their own file (db/023) and their own test below.
+    const inline = statements.filter((statement) => /vector|semantic_search_enabled|bloom_embedding|bloom_documents_embedding/.test(statement) && !/failed_attempts|last_error_code/.test(statement));
     expect(inline).toHaveLength(9);
     // The trigger function holds semicolons inside $$ ... $$: split the file only outside of it.
     const fileStatements = normalize(code.replace(/\$\$([\s\S]*?)\$\$/g, (_, body: string) => `$$${body.replace(/;/g, "\u0000")}$$`))

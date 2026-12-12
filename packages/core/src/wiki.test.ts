@@ -24,6 +24,7 @@ import {
   readWikiReviewers,
   WikiReviewerError,
   readWikiBundle,
+  readWikiBundleLenient,
   SUPPORTED_OKF_VERSIONS,
   WIKI_BUNDLE_VERSION,
   type WikiChange,
@@ -137,6 +138,43 @@ test("does not flag safe external media as a missing local file", async () => {
   await writeFile(join(root, "concepts/external.md"), `---\ntype: concept\nid: external\n---\n# External\n\n![Diagram](https://cdn.example.com/diagram.png)\n`, "utf8");
   await regenerateWikiIndex(root);
   expect(await lintWikiBundle(root)).toEqual([]);
+});
+
+describe("Lint reports unparsable YAML frontmatter (#749)", () => {
+  test("flags the broken page, skips it and keeps checking the others", async () => {
+    const root = await makeBundle();
+    await writeFile(join(root, "kaputt.md"), "---\ntype: [concept\ntitle: Geheimer Titel\n---\n\n# Kaputt\n", "utf8");
+    await writeFile(join(root, "gueltig.md"), "---\ntype: concept\n---\n# Gueltig\n\n![Fehlt](assets/fehlt.png)\n", "utf8");
+    // regenerateWikiIndex reads the bundle strictly and would throw on kaputt.md, so index.md is written by hand.
+    await writeFile(join(root, "index.md"), '---\ntype: index\nokf_version: "0.2"\n---\n\n- [kaputt](./kaputt.md)\n- [gueltig](./gueltig.md)\n', "utf8");
+
+    const issues = await lintWikiBundle(root);
+    const invalid = issues.filter((issue) => issue.code === "invalid-frontmatter");
+    expect(invalid).toHaveLength(1);
+    expect(invalid[0]?.path).toBe("kaputt.md");
+    expect(invalid[0]?.message).not.toContain("\n");
+    expect(invalid[0]?.message).not.toContain("Geheimer Titel");
+    // The broken page is skipped: no follow-up findings for it. The valid page is still checked.
+    expect(issues.filter((issue) => issue.path === "kaputt.md").map((issue) => issue.code)).toEqual(["invalid-frontmatter"]);
+    expect(issues.some((issue) => issue.path === "gueltig.md" && issue.code === "broken-link")).toBe(true);
+    expect(issues).toHaveLength(2);
+  });
+
+  test("readWikiBundle still throws, the lenient read lists the page", async () => {
+    const root = await makeBundle();
+    await writeFile(join(root, "kaputt.md"), "---\ntype: [concept\n---\n# Kaputt\n", "utf8");
+    await expect(readWikiBundle(root)).rejects.toThrow();
+    const bundle = await readWikiBundleLenient(root);
+    expect(bundle.pages).toEqual([]);
+    expect(bundle.unreadable.map((page) => page.path)).toEqual(["kaputt.md"]);
+  });
+
+  test("a broken index.md is reported instead of aborting", async () => {
+    const root = await makeBundle();
+    await writeFile(join(root, "index.md"), "---\ntype: [index\n---\n# Index\n", "utf8");
+    const issues = await lintWikiBundle(root);
+    expect(issues.filter((issue) => issue.code === "invalid-frontmatter").map((issue) => issue.path)).toEqual(["index.md"]);
+  });
 });
 
 describe("Wiki proposals", () => {
@@ -350,9 +388,9 @@ Body.
 describe("Citations from the frontmatter field `source` (#433)", () => {
   const page = (frontmatter: string) => parseWikiPage("learning.md", `---\ntype: learning\ntitle: Learning\nstatus: neu\n${frontmatter}---\n\n# Learning\n`);
 
-  test("a learning with `source` yields one citation with the value as id and resource", () => {
+  test("a learning with `source` yields one citation with the value as id and resource, marked as text (no file)", () => {
     const parsed = page('source: "BloomMD, Ticket #304, PR #306, 2026-11-06"\n');
-    expect(parsed.sources).toEqual([{ id: "BloomMD, Ticket #304, PR #306, 2026-11-06", resource: "BloomMD, Ticket #304, PR #306, 2026-11-06" }]);
+    expect(parsed.sources).toEqual([{ id: "BloomMD, Ticket #304, PR #306, 2026-11-06", resource: "BloomMD, Ticket #304, PR #306, 2026-11-06", text: true }]);
   });
 
   test("a list in `source` yields one citation per text; blanks and non-texts are skipped", () => {

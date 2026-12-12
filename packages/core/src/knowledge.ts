@@ -22,6 +22,7 @@ import {
 import type { AgentAccess } from "./agent-ledger";
 import { clipText, isUpdatedAtOnlyMetadata } from "./types";
 import { parseFrontmatter } from "./frontmatter";
+import { parseCrossMapRelationTarget } from "./obsidian-markdown";
 import { hashWikiBody } from "./wiki-verification";
 import { knowledgeNodeFingerprint, localIsoDay, stampHeading } from "./knowledge-stamp";
 
@@ -53,8 +54,43 @@ export interface KnowledgeNodeInput {
   note?: string;
   citation?: string;
   url?: string;
-  /** Concept-map connections to other nodes of the same map (ids or refs). */
+  /**
+   * Concept-map connections. `target` is a node of the same map (id or ref) or, with a `#`, a node of
+   * another map: `<map-path>#<nodeId>` (path as in the tools: relative to the vault, in the cloud the
+   * file name). A cross-map target is stored as written; see `crossMapTarget`.
+   */
   relations?: Array<{ target: string; label?: string }>;
+}
+
+/** A relation target that points into another map: `<map-path>#<nodeId>`. */
+export interface CrossMapTarget {
+  /** The map path as written in the target. */
+  path: string;
+  nodeId: string;
+}
+
+/**
+ * Splits a relation target at its last `#` (a node id never contains one, a file name may).
+ * `null` for a target without `#`: that one names a node of the same map, as before. A `#` with
+ * an empty path or node id is an input error.
+ */
+export function crossMapTarget(target: string): CrossMapTarget | null {
+  if (!target.includes("#")) return null;
+  const parsed = parseCrossMapRelationTarget(target);
+  if (!parsed) throw new KnowledgeInputError(`Relation target "${target}" must be "<map path>#<node id>" (a target without # names a node of the same map).`);
+  return parsed;
+}
+
+/** The cross-map targets of the relations in `inputs`, in order, without duplicates. */
+export function crossMapTargets(inputs: readonly KnowledgeNodeInput[]): CrossMapTarget[] {
+  const seen = new Map<string, CrossMapTarget>();
+  for (const input of inputs) {
+    for (const relation of input.relations ?? []) {
+      const target = crossMapTarget(relation.target);
+      if (target) seen.set(`${target.path}#${target.nodeId}`, target);
+    }
+  }
+  return [...seen.values()];
 }
 
 export interface KnowledgeNodeView {
@@ -140,6 +176,7 @@ export function assertKnowledgeNodeInput(input: KnowledgeNodeInput): void {
   const owner = input.owner?.trim();
   if (assignee && owner && assignee !== owner) throw new KnowledgeInputError(`owner is an alias of assignee; got different values "${owner}" and "${assignee}".`);
   if (input.status) assertBlockedBy(input, input.status);
+  for (const relation of input.relations ?? []) crossMapTarget(relation.target);
 }
 
 /** `blockedBy` needs the status `blocked`; `status` is the one the node has after this input. */
@@ -300,13 +337,19 @@ function yamlString(value: string): string {
   return JSON.stringify(value);
 }
 
+/** A flow list `[a, b]`: plain names stay unquoted (as written by hand), anything else is a JSON string. */
+function yamlList(values: string[]): string {
+  return `[${values.map((value) => (/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(value) ? value : yamlString(value))).join(", ")}]`;
+}
+
 const RESERVED_FRONTMATTER = new Set(["title", "created", "area", "tags", "source"]);
 
 /**
  * A new, empty map: frontmatter plus the root heading. `frontmatter` adds string fields from a
- * template (e.g. `type`, `status`, `stale_after`); it cannot replace the fields written here.
+ * template (e.g. `type`, `status`, `stale_after`); it cannot replace the fields written here. A field may also be a
+ * list of strings (`reviewers: [a, b]`).
  */
-export function newKnowledgeMap(options: { title: string; area?: string; tags?: string[]; source?: string; date?: string; frontmatter?: Record<string, string> }): string {
+export function newKnowledgeMap(options: { title: string; area?: string; tags?: string[]; source?: string; date?: string; frontmatter?: Record<string, string | string[]> }): string {
   assertKnowledgeTitle(options.title);
   const title = options.title.trim();
   if (!title) throw new KnowledgeInputError("A map needs a title.");
@@ -318,7 +361,7 @@ export function newKnowledgeMap(options: { title: string; area?: string; tags?: 
   if (options.source) lines.push(`source: ${yamlString(options.source.replace(/[\r\n]+/g, " ").slice(0, 300))}`);
   for (const [key, value] of Object.entries(options.frontmatter ?? {})) {
     if (!/^[a-z][a-z0-9_]*$/.test(key) || RESERVED_FRONTMATTER.has(key)) throw new KnowledgeInputError(`Frontmatter field "${key}" is not allowed.`);
-    lines.push(`${key}: ${yamlString(value)}`);
+    lines.push(`${key}: ${typeof value === "string" ? yamlString(value) : yamlList(value)}`);
   }
   lines.push("---", "", `# ${title}`, "");
   const markdown = ensureHeadingIds(lines.join("\n")).markdown;
@@ -340,10 +383,12 @@ export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNo
   if (input.due !== undefined && input.due !== "" && !DATE_RE.test(input.due)) throw new Error(`Due date must be YYYY-MM-DD, got "${input.due}".`);
   const inferredKind: MarkdownNodeKind = input.kind
     ?? (input.decision ? "decision" : input.status || input.due || inputAssignee(input) ? "task" : current?.kind ?? "topic");
+  // A target into another map is stored as written; whether it exists is checked by the caller, who can read that map.
+  const resolveTarget = (target: string): string => (crossMapTarget(target) ? target.trim() : resolve(target));
   const relations = input.relations
     ? [
-        ...(current?.relations ?? []).filter((existing) => !input.relations!.some((next) => resolve(next.target) === existing.target)),
-        ...input.relations.map((relation) => ({ target: resolve(relation.target), ...(relation.label?.trim() ? { label: relation.label.trim() } : {}) })),
+        ...(current?.relations ?? []).filter((existing) => !input.relations!.some((next) => resolveTarget(next.target) === existing.target)),
+        ...input.relations.map((relation) => ({ target: resolveTarget(relation.target), ...(relation.label?.trim() ? { label: relation.label.trim() } : {}) })),
       ]
     : current?.relations;
   const status = input.status ?? current?.status;
@@ -483,6 +528,8 @@ export interface KnowledgeTask {
   overdue: boolean;
   /** Where the task comes from, as stored on its node. */
   citation?: string;
+  /** The relations stored on its node (a checkbox has none); `KnowledgeService.tasks` adds where each leads. */
+  relations?: Array<{ target: string; label?: string }>;
   /** Titles from the root down to the parent, for context. For a checkbox: down to its node. */
   context: string[];
 }
@@ -532,6 +579,7 @@ export function knowledgeTasks(markdown: string, includeDone = false, now = new 
           ...(meta.assignee ? { owner: meta.assignee, assignee: meta.assignee } : {}),
           overdue: status !== "done" && !!meta.due && meta.due < today,
           ...(meta.citation ? { citation: meta.citation } : {}),
+          ...(meta.relations?.length ? { relations: meta.relations.map((relation) => ({ ...relation })) } : {}),
           context: trail,
         });
       }
@@ -766,7 +814,7 @@ function verifiedLines(entries: Array<Record<string, unknown>>): string[] {
  * Returns the changed field names in the order written.
  */
 export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFrontmatterInput): { markdown: string; fields: string[] } {
-  const edits: Array<{ key: string; lines: string[]; removeOnly?: boolean }> = [];
+  const edits: FrontmatterEdit[] = [];
   if (input.status !== undefined) edits.push({ key: "status", lines: [`status: ${yamlString(input.status)}`] });
   if (input.stale_after !== undefined) edits.push({ key: "stale_after", lines: [`stale_after: ${yamlString(input.stale_after)}`] });
   if (input.owner !== undefined) edits.push({ key: "owner", lines: [`owner: ${yamlString(input.owner)}`] });
@@ -781,6 +829,13 @@ export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFron
     // The sign-off is bound to the text as it is now (`markdown` already carries any node changes of the same call).
     edits.push({ key: "verified", lines: verifiedLines([...existingVerified(markdown), { by: input.verified.by, at: input.verified.at, content_hash: hashWikiBody(markdown) }]) });
   }
+  return applyFrontmatterEdits(markdown, edits);
+}
+
+type FrontmatterEdit = { key: string; lines: string[]; removeOnly?: boolean };
+
+/** Applies edits to the frontmatter block line by line (replace in place, append, or remove); see `applyKnowledgeFrontmatter`. */
+export function applyFrontmatterEdits(markdown: string, edits: FrontmatterEdit[]): { markdown: string; fields: string[] } {
   if (edits.length === 0) return { markdown, fields: [] };
 
   const match = FRONTMATTER_BLOCK_RE.exec(markdown);

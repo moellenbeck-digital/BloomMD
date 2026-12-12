@@ -25,6 +25,7 @@
  */
 import { expect, test } from "@playwright/test";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -34,10 +35,13 @@ const FUTURE = "2099-01-01";
 const PAST = "2000-01-01";
 
 function learning(title: string, fields: { status: string; review_by?: string; verified?: string }): string {
+  const body = [`# ${title} <!-- bloommd:id=root01 -->`, "", `## Regel ${title} <!-- bloommd:id=n01 -->`, "", `Text ${title}`, ""].join("\n");
+  // Seit #636 gilt eine bestehende Map ohne `freigabe` nur mit gültigem verified als freigegeben: die Bestätigung ist an den Text gebunden (#532).
+  const hash = `sha256:${createHash("sha256").update(body).digest("hex")}`;
   const lines = ["---", `title: ${title}`, `status: ${fields.status}`];
   if (fields.review_by) lines.push(`review_by: ${fields.review_by}`);
-  if (fields.verified) lines.push("verified:", "  - by: chief-of-staff", `    at: ${fields.verified}`);
-  lines.push("---", `# ${title} <!-- bloommd:id=root01 -->`, "", `## Regel ${title} <!-- bloommd:id=n01 -->`, "", `Text ${title}`, "");
+  if (fields.verified) lines.push("verified:", "  - by: chief-of-staff", `    at: ${fields.verified}`, `    content_hash: ${JSON.stringify(hash)}`);
+  lines.push("---", body);
   return lines.join("\n");
 }
 

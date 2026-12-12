@@ -20,6 +20,25 @@ Umgebungsvariablen:
   `<testsystem-host>` in den Beispielen ist ein Platzhalter. Den echten Hostnamen des Testsystems nennen die Umgebung bzw. das GitOps-Repo; er gehört nicht in dieses öffentliche Repo.
 - `PLAYWRIGHT_ARTIFACTS_DIR` — optional, Standard `./test-results-testsystem`. Darin liegen `results/` (Artefakte) und `report/` (HTML-Bericht).
 
+## Über http auf einer IP (#894)
+
+Der Proxy lässt HSTS und `upgrade-insecure-requests` nur bei nachweislich http weg. Lokal entsteht der Aufbau so
+(Produktionsbuild, kein Flag, kein Durchreicher; Build und Start über `scripts/team-lauf`):
+
+```bash
+IP=$(hostname -I | awk "{print \$1}")        # eine Adresse, die nicht localhost ist
+bun run build:app                              # Produktionsbuild, einmal
+cd apps/app
+BLOOMMD_REQUIRE_AUTH=1 BLOOMMD_AUTH_SECRET=<mind. 32 Zeichen> BLOOMMD_E2E_AUTH_BYPASS=1 BLOOMMD_E2E_TEST_MODE=1 BLOOMMD_LOCAL_DEPLOYMENT=1 \
+  NEXT_PUBLIC_APP_URL=http://$IP:3000 NEXT_PUBLIC_SITE_URL=http://$IP:3000 bunx next start -H 0.0.0.0 -p 3000 &
+PLAYWRIGHT_BASE_URL=http://$IP:3000 bunx playwright test --grep "@t894|@t563|@t564"   # Standard-Config: reuseExistingServer, kein Browser-Flag
+```
+
+`@t894` (`http-ip-header-t894.spec.ts`, App und Marketing) setzt `launchOptions.args` selbst zurück, damit auch die
+Testsystem-Config das Flag `--unsafely-treat-insecure-origin-as-secure` nicht wirksam macht; ohne http-IP-URL wird nur der
+Fall „echte http-IP“ übersprungen, die Fälle mit `x-forwarded-proto` laufen immer. `@t394` löst das Einfügen über ein
+synthetisches `paste`-Event aus und braucht `navigator.clipboard` nicht.
+
 Ausgeschlossen sind (Projekt `chromium`):
 
 | Spec | Grund |
@@ -30,14 +49,17 @@ Ausgeschlossen sind (Projekt `chromium`):
 | `open-signup.spec.ts` | braucht eigene Server-Umgebung (`playwright.open-signup.config.ts`) |
 | `trial-readonly-t378.spec.ts` | braucht eigene Server-Umgebung mit Postgres (`playwright.trial-readonly.config.ts`, `bun run test:e2e:trial-readonly`; `BLOOMMD_TRIAL_READONLY=1`, Testende und Tarif per SQL gesetzt); läuft in der CI (Job `full-e2e`, eigene Wegwerf-Datenbank, `db:migrate`; siehe „Testkonto“ unten) |
 | `pilot-messlauf-t665.spec.ts` (#665 K1–K5) | keine Klickoberfläche, kein Server: führt `bun run pilot:messlauf` aus (MCP, Agenten-CLI und `bloommd-wiki workspace search` gegen Temp-Vaults, Dateimodus; Befehl `scripts/pilot/messlauf.ts`, Referenzsatz `scripts/pilot/referenzsatz.ts`) und prüft die Tabelle T1–T8, T1 = T2 = T7 = T8 = 0, Exit 0 und dass keine Testdaten übrig sind; zweiter Fall mit eingeschleustem Leck (`--leck AG-B=A`): T1 > 0, Exit 1, Fundstelle ohne Karteninhalt (`--grep @t665`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`; der volle Lauf dauert etwa 4 Minuten, deshalb über `scripts/team-lauf`). Die Logik (Leck-Erkennung, Auswertung, Referenzsatz) hat Unit-Tests in `scripts/pilot/*.test.ts` (`bun run test:qa`) |
+| `pilot-zitat-leck-t801.spec.ts` (#801 K1–K3, `@t801`) | keine Klickoberfläche, kein Server, kein Netz: Temp-Vault mit den erfundenen Quellen des Referenzsatzes, `agent setup` je Akteur (AG-A, AG-B, DI, P-V), `bloommd_search` über `agent mcp --vault`. Prüft Treffer mit vollständigem Zitat, 0 Lecks (Leck-Teil von T1, ein Lauf; T2 = Entzug bleibt bei @t665), die Gegenprobe (AG-B mit absichtlichem Leserecht auf A: die Prüfung findet das Leck) und den Hinweis „Mit Stichwörtern suchen“. Aufruf: `PLAYWRIGHT_BASE_URL=http://127.0.0.1:9 bunx playwright test -c playwright.testsystem.config.ts --grep @t801` (die Config verlangt die Variable, die Spec spricht die URL nie an). Der Cloud-Workspace des Pilots ist damit nicht geprüft (dafür braucht es Zugänge zum Testsystem); die Messung dort steht in den Berichten zu #827 |
 | `pilot-modellkontext-t685.spec.ts` (#685 K1–K6) | keine Klickoberfläche, kein Server: `bun run pilot:messlauf` mit Aufzeichnung des Modellkontexts (Kanal „Modellkontext“, S10 gemessen, T1 = 0, Exit 0, nichts übrig); mit `--leck AG-B=A` Exit 1 und Fund im Kanal „Modellkontext“ nur mit der Canary-Marke; ohne Schalter keine Aufzeichnungsdatei; Schalter plus `NODE_ENV=production`: keine Datei, Hinweis auf stderr; Datei 0600 ohne Schlüssel (`--grep @t685`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`; der volle Lauf dauert etwa 4 Minuten, deshalb über `scripts/team-lauf`). Unit-Tests: `packages/wiki-cli/src/modellkontext.test.ts`, `scripts/pilot/kontext.test.ts` |
 | `embedding-dienst-t692.spec.ts` (#692 K1–K3) | keine Klickoberfläche, kein Server der App: führt `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`, Adapter `packages/core/src/embedding.ts`) gegen den Embedding-Dienst aus und prüft Modell-ID `bge-m3-int8:1024`, Dimension 1024, Anzahl 2, Exit 0, keine Vektorwerte in der Ausgabe und dass nichts übrig bleibt. Aufruf: `--grep @t692`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`. Env: `PLAYWRIGHT_EMBEDDING_URL` — **Pflicht** für `@t692`, z. B. `http://<embedding-host>:7997` (Platzhalter; den echten Wert nennen die Umgebung bzw. das GitOps-Repo), lokal z. B. `http://127.0.0.1:7997`. Fehlt sie oder ist sie leer bzw. keine URL, ist K1 rot mit der Meldung „PLAYWRIGHT_EMBEDDING_URL is not set …“ (nie übersprungen); ein eigener Fall prüft diese Meldung. **Voraussetzung: der Dienst ist ausgerollt und erreichbar** (im Testsystem vom Betrieb, lokal aus `deploy/local/embedding/`, siehe dessen README). Ist er es nicht, ist der Test rot und meldet „Dienst nicht erreichbar: <URL>“; er wird nie übersprungen. Ein zweiter Fall prüft diese Meldung gegen einen freien lokalen Port (ohne Dienst). Die Standard-Config (`playwright.config.ts`, CI-Job `full-e2e`) nimmt die Spec aus (`testIgnore`), weil dort kein Dienst läuft |
-| `suche-lesegrenze-t668.spec.ts` (#668 K1–K6) | keine Klickoberfläche, kein Server: Agenten-CLI, MCP und `bloommd-wiki workspace search` gegen Temp-Vaults (`--grep @t668`, Testsystem-Config, Dateimodus). Die Cloud-Fälle stehen in `tests/integration/search-read-boundary-db.integration.test.ts` (Postgres, CI) |
+| `suche-lesegrenze-t668.spec.ts` (#668, 8 Fälle: K1, K2, K3, K3b, K4, K5, K6, K7) | keine Klickoberfläche, kein Server: Agenten-CLI, MCP und `bloommd-wiki workspace search` gegen Temp-Vaults (`--grep @t668`, Testsystem-Config, Dateimodus). Die Cloud-Fälle stehen in `tests/integration/search-read-boundary-db.integration.test.ts` (Postgres, CI) |
 | `zitat-lesegrenze-t667.spec.ts` (#667 K1–K5) | keine Klickoberfläche, kein Server: MCP (`agent mcp --vault`) und `bloommd-wiki workspace search` gegen Temp-Vaults (`--grep @t667`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`, Dateimodus). Die Cloud-Fälle stehen in `tests/integration/search-read-boundary-db.integration.test.ts` (Postgres, CI) |
 | `zeitfilter-t666.spec.ts` (#666 K1–K6) | keine Klickoberfläche, kein Server: MCP (`agent mcp --vault`) und `bloommd-wiki workspace search` (mit `--include-stale`) gegen Temp-Vaults (`--grep @t666`, Testsystem-Config mit beliebiger `PLAYWRIGHT_BASE_URL`, Dateimodus). Das Werkzeug `workspace_search` bedient kein MCP-Server dieses Repos; es ist in `packages/core/src/workspace-agent.test.ts` belegt |
-| `agent-gate-start-cloud-t599.spec.ts` (#599 K6) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (Konto per Bestätigungsmail, `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig. K1–K5 und K7 (Agenten-CLI/MCP gegen Temp-Vault) laufen dort mit `--grep @t599` |
-| `agent-gate-finish-cloud-t600.spec.ts` (#600 K8) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (Konto per Bestätigungsmail, `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig, läuft in der CI im Job `full-e2e`. K1–K7, K9, Z1 und Z2 (Agenten-CLI/MCP gegen Temp-Vault) laufen dort mit `--grep @t600` |
-| `account-abuse-protection.spec.ts` (#277) | läuft gegen ein System per `PLAYWRIGHT_BASE_URL` (Testsystem-Config, `--grep @t277`; `PLAYWRIGHT_MAIL_OUTBOX` für K1–K5) oder lokal mit eigenem Server und Postgres: `bun run test:e2e:account-abuse` (`playwright.account-abuse.config.ts`, Mail-Outbox als Datei); ohne `PLAYWRIGHT_BASE_URL` bricht er ab, in der Standard-Config also nicht mitlaufen lassen |
+| `agent-gate-start-cloud-t599.spec.ts` (#599 K6) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (Konto per Bestätigungsmail, `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig. K1–K5 und K7 (Agenten-CLI/MCP gegen Temp-Vault) laufen dort mit `--grep @t599`; gegen eine Instanz mit echter Anmeldung: `playwright.testsystem-auth.config.ts` (`bun run test:e2e:testsystem-auth`, Abschnitt „Cloud-Fälle gegen die Auth-Instanz“) |
+| `agent-gate-finish-cloud-t600.spec.ts` (#600 K8) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (Konto per Bestätigungsmail, `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig, läuft in der CI im Job `full-e2e`. K1–K7, K9, Z1 und Z2 (Agenten-CLI/MCP gegen Temp-Vault) laufen dort mit `--grep @t600`; gegen eine Instanz mit echter Anmeldung: `playwright.testsystem-auth.config.ts` (`bun run test:e2e:testsystem-auth`, Abschnitt „Cloud-Fälle gegen die Auth-Instanz“) |
+| `team-init-cloud-t743.spec.ts` (#743) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (`playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig, läuft in der CI im Job `full-e2e`. Am Testsystem gibt es damit keinen `@t743`-Fall mehr (`--grep @t743` findet nichts) |
+| `palette-inhaltssuche-cloud-t835.spec.ts` (#835 K2, `@t835`) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (echte Konten für die Rechtegrenze der Befehlspalette; `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); läuft in der CI im Job `full-e2e` |
+| `account-abuse-protection.spec.ts` (#277) | läuft gegen ein System per `PLAYWRIGHT_BASE_URL` (Testsystem-Config, `--grep @t277`; `PLAYWRIGHT_MAIL_OUTBOX` für K1–K5) oder lokal mit eigenem Server und Postgres: `bun run test:e2e:account-abuse` (`playwright.account-abuse.config.ts`, Mail-Outbox als Datei); ohne `PLAYWRIGHT_BASE_URL` bricht er ab, in der Standard-Config also nicht mitlaufen lassen; mit Auth-Instanz und HTTP-Outbox: `bun run test:e2e:testsystem-auth` (Abschnitt „Cloud-Fälle gegen die Auth-Instanz“) |
 | `collaboration.spec.ts` | braucht eigene Server-Umgebung (`playwright.collaboration.config.ts`) |
 | `visual-regression.spec.ts` | eigene Config und Snapshots (`playwright.visual.config.ts`) |
 | `plausible-tracking-local.spec.ts` | startet Gegenstelle und App selbst, braucht den Produktions-Build (`playwright.plausible.config.ts`, `bun run test:e2e:plausible`, CI-Schritt „Run Plausible tracking end-to-end tests“) |
@@ -57,6 +79,45 @@ PLAYWRIGHT_BASE_URL=http://<testsystem-host>:3000 bunx playwright test --project
 `--grep @t66` wählt die Matrix; für `mobile-smoke.spec.ts` stattdessen den Dateinamen angeben.
 
 Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci.yml`).
+
+## Cloud-Fälle gegen die Auth-Instanz (#776)
+
+Die Fälle, die echte Konten anlegen und die Bestätigungsmail brauchen (`agent-gate-start-cloud-t599.spec.ts` @t599 K6 (die Cloud-Spec enthält nur K6),
+`agent-gate-finish-cloud-t600.spec.ts` @t600 K8, `account-abuse-protection.spec.ts` @t277 K1–K5), laufen nicht gegen das
+normale Testsystem: Dort ist der Auth-Bypass aktiv, die Testsystem-Config schließt sie aus (Nachtlauf unverändert). Der Betrieb stellt dafür
+eine zweite Instanz mit echter Anmeldung bereit (App, Sync, Mail-Outbox nur per HTTP, nicht als Datei erreichbar).
+`playwright.testsystem-auth.config.ts` startet nichts, nimmt nur diese drei Specs (`team-init-cloud-t743.spec.ts` nicht) und verlangt beide Variablen;
+fehlt eine, bricht das Laden der Config mit einer Meldung ab.
+
+```bash
+cd apps/app
+PLAYWRIGHT_BASE_URL=http://<auth-instanz-host>:3000 \
+PLAYWRIGHT_MAIL_OUTBOX=http://<auth-instanz-host>:3000/_outbox/mail-outbox.jsonl \
+  bun run test:e2e:testsystem-auth
+# je Ticket einzeln (kein Sammellauf):
+#   … bun run test:e2e:testsystem-auth --grep @t599
+#   … bun run test:e2e:testsystem-auth --grep @t600
+#   … bun run test:e2e:testsystem-auth --grep @t277
+```
+
+Hostnamen und URLs der Instanz nennt der Betrieb bzw. das GitOps-Repo; sie gehören nicht in dieses Repo.
+
+- `PLAYWRIGHT_BASE_URL` — **Pflicht**: App der Auth-Instanz.
+- `PLAYWRIGHT_MAIL_OUTBOX` — **Pflicht**: `http(s)`-URL der Outbox (JSON-Zeilen `{to,subject,text}`; 404 = noch keine Mail) oder Dateipfad. Ohne Variable gilt in den lokalen Suiten der Temp-Pfad (`MAIL_OUTBOX_PATH`); Helfer `fixtures/mail-outbox.ts`.
+  Links aus Mails werden nur als Pfad plus Query auf `PLAYWRIGHT_BASE_URL` angewendet, nie auf den Host aus der Mail.
+- `PLAYWRIGHT_MARKETING_URL` — optional. Nur damit läuft K6 von @t277 (Datenschutzerklärung auf App und Marketing); die Auth-Instanz hat keine Marketing-Seite, sonst entfällt K6.
+- `PLAYWRIGHT_ARTIFACTS_DIR` — optional, Standard `./test-results-testsystem-auth`.
+
+Hinweise:
+
+- **Die Fälle je Ticket einzeln starten** (`--grep @t599`, `--grep @t600`, `--grep @t277`), nicht in einem Sammellauf über die ganze Config. @t277 verbraucht das Login-Limit der Instanz (`login`, 10 Versuche je 15 Minuten); danach scheitern @t599 K6 und @t600 K8 mit „Zu viele Versuche“. Abhilfe: nach @t277 mindestens 15 Minuten warten oder die Instanz neu starten (Wegwerf-DB).
+- Ein gescheiterter Login lässt das Konto des Falls zurück (der Fall kann es dann nicht mehr über `/account` löschen).
+- Auch das Löschen ist begrenzt: 5 Konto-Löschungen je voller Stunde und IP. Ein Durchlauf aller drei Tickets braucht alle 5 (@t277: 3, @t599 und @t600: je 1). Eine Wiederholung kann ihre Konten deshalb erst in der nächsten vollen Stunde löschen.
+- Scheitert beim Aufräumen von @t599, @t600 oder @t743 das Löschen, meldet der Fall „Aufräumen: Konto gelöscht“.
+- Die Datenbank der Instanz wird beim Pod-Neustart oder bei einem Dev-Release leer. Testkonten, Tokens und Mails sind danach weg; ein Lauf legt alles selbst an und braucht keinen Vorlauf.
+- Die Fälle räumen ihre bestätigten Konten selbst über `/account` auf. Unbestätigte Konten (@t277 K3 `d`) können sich nicht anmelden und daher nicht löschen; die App entfernt sie nach 7 Tagen (`purgeUnconfirmedAccounts`).
+- Die lokalen CI-Stufen bleiben: `bun run test:e2e:agent-gate` (@t599, @t600, @t743, @t835) und `bun run test:e2e:account-abuse` (@t277).
+- Neue Fälle im Lauf `test:e2e:agent-gate` löschen ihre Konten nur, wenn die Löschung Teil der Prüfung ist: Die Datenbank ist ein Wegwerf-Stand, und Kontolöschungen sind je Stunde begrenzt.
 
 ## Nächtliche Regression gegen das Testsystem (#687)
 
@@ -89,7 +150,7 @@ Der Befehl prüft, ob `/api/config` mit HTTP 200 antwortet, startet die Suite, s
 | `E2E_REGRESSION_RUN_URL` | nein | Link oder Bezeichnung des Laufs in den Issues, Standard `Cluster-Lauf <UTC-Zeit>`. Darf nichts Internes enthalten; sonst greift die Leck-Sperre |
 | `E2E_REGRESSION_DRY_RUN` | nein | `1` = Issues nur ausgeben, nichts anlegen |
 | `PLAYWRIGHT_MARKETING_URL`, `PLAYWRIGHT_RESEND_API_KEY`, `PLAYWRIGHT_T274_DATABASE_URL`, `PLAYWRIGHT_T274_RESEND_FROM_EMAIL`, `PLAYWRIGHT_T274_MAIL_BASE` | nein | für einzelne Fälle (z. B. `@t274`); fehlen sie, überspringen sich diese Fälle mit Grund |
-| `PLAYWRIGHT_MAIL_OUTBOX` | nein | Pfad der Mail-Outbox-Datei des Testsystems (`@t277` K1–K5); nur sinnvoll, wenn die Datei im Container lesbar ist |
+| `PLAYWRIGHT_MAIL_OUTBOX` | nein | Pfad der Mail-Outbox-Datei oder `http(s)`-URL der Outbox des Testsystems (`@t277` K1–K5); nur sinnvoll, wenn die Datei im Container lesbar ist |
 
 Leere optionale Variablen setzt das Skript zurück. Das Skript selbst schreibt keine Werte ins Log, auch nicht die Basis-URL; es nennt nur „gesetzt“ oder „nicht gesetzt“. Die Playwright-Ausgabe (`list`-Reporter) kann die URL in Fehlermeldungen enthalten; deshalb bleibt das Log im Cluster. `PLAYWRIGHT_ARTIFACTS_DIR`, `PLAYWRIGHT_JSON_OUTPUT_NAME`, `E2E_TEST_SYSTEM_IPS` und `E2E_REGRESSION_ROOT` setzt das Skript selbst. `E2E_REGRESSION_ROOT` ist der Pfad des Checkouts; liegt der Checkout hinter einem Symlink, stehen zwei Zeilen darin: der physische Pfad (so steht er in Stacktraces) und der logische.
 
@@ -108,7 +169,7 @@ Leere optionale Variablen setzt das Skript zurück. Das Skript selbst schreibt k
 
 ### Was öffentlich wird
 
-Nur die Bug-Issues im öffentlichen Repository, und nur geschwärzt. Log des Containers, Playwright-Rohdaten (`report.json`, HTML-Report, `results/` mit Screenshots und Traces) und `public/` bleiben im Cluster. Alles, was als Issue angelegt wird, läuft durch die Schwärzung, ohne Rücksicht auf Groß-/Kleinschreibung: Wert, Origin, Host mit Port und Hostname ohne Port der Basis-URL und der optionalen Variablen, Werte von `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY`, `*DATABASE_URL` → `<NAME>`; die IP-Adressen des Testsystems → `<E2E_TEST_SYSTEM_IPS>`, jede andere IPv4-/IPv6-Adresse → `<ip>`. Ausgenommen sind Loopback und unspezifizierte Adressen (`127.0.0.0/8`, `0.0.0.0`, `::1`, `::`) und Versionsnummern nach einem bekannten Produktnamen (`HeadlessChrome/131.0.0.0`, `Safari/537.36`, `node/22.11.0`, `v1.2.3.4`); nach jedem anderen Wort mit `/` ist es eine Adresse (`/proxy/10.244.1.7` → `/proxy/<ip>`). Absolute Pfade werden repo-relativ (`<Checkout>/apps/app/e2e/x.spec.ts` → `apps/app/e2e/x.spec.ts`): der Checkout-Pfad aus `E2E_REGRESSION_ROOT` und der eines GitHub-Runners überall; ein Pfad unter einer Systemwurzel (`/home`, `/Users`, `/opt`, `/private`, `/tmp`, `/var`, `/root`, `/srv`, `/workspace`, `/builds`, `/runner`, `/mnt`, `/usr`, `/etc`, `/data`, `/Volumes`, `/__w`) überall bis zum ersten `apps/`, `packages/` oder `scripts/`, auch ohne Dateiendung und Zeilennummer (`ENOENT: open '/home/<user>/<repo>/apps/app/test-results/x'` → `apps/app/test-results/x`); jeder andere absolute Pfad nur in Stacktrace-Zeilen (`…:<Zeile>`), damit App-Routen wie `/maps/1`, `/app/settings` oder `/docs/apps/x` stehen bleiben. Übrige Pfade unter einer Systemwurzel werden `<pfad>` bzw. `<pfad>/<Dateiname>` (nur bei Dateiendung und mindestens einem Ordner dazwischen, damit kein Benutzername stehen bleibt). Bekannte Grenze: Ein Pfad mit Leerzeichen wird nur bis zum ersten Leerzeichen geschwärzt (`/Users/Max Mustermann/x.txt` → `<pfad> Mustermann/x.txt`); der Rest bleibt stehen. Dazu ANSI-Codes entfernt und Fehlertexte gekürzt. `redact` schreibt `public/` nicht, wenn darin noch ein Secret-Wert, Host, Hostname, eine IP-Adresse oder ein absoluter Pfad steht; dieselbe Leck-Prüfung läuft vor jeder Ausgabe von `summary`.
+Nur die Bug-Issues im öffentlichen Repository, und nur geschwärzt. Log des Containers, Playwright-Rohdaten (`report.json`, HTML-Report, `results/` mit Screenshots und Traces) und `public/` bleiben im Cluster. Alles, was als Issue angelegt wird, läuft durch die Schwärzung, ohne Rücksicht auf Groß-/Kleinschreibung: Wert, Origin, Host mit Port und Hostname ohne Port der Basis-URL und der optionalen Variablen, Werte von `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_API_KEY`, `*DATABASE_URL` → `<NAME>`; die IP-Adressen des Testsystems → `<E2E_TEST_SYSTEM_IPS>`, jede andere IPv4-/IPv6-Adresse → `<ip>`. Ausgenommen sind Loopback und unspezifizierte Adressen (`127.0.0.0/8`, `0.0.0.0`, `::1`, `::`) und Versionsnummern nach einem bekannten Produktnamen (`HeadlessChrome/131.0.0.0`, `Safari/537.36`, `v1.2.3.4`); nach jedem anderen Wort mit `/` ist es eine Adresse (`/proxy/10.244.1.7` → `/proxy/<ip>`). Absolute Pfade werden repo-relativ (`<Checkout>/apps/app/e2e/x.spec.ts` → `apps/app/e2e/x.spec.ts`): der Checkout-Pfad aus `E2E_REGRESSION_ROOT` und der eines GitHub-Runners überall; ein Pfad unter einer Systemwurzel (`/home`, `/Users`, `/opt`, `/private`, `/tmp`, `/var`, `/root`, `/srv`, `/workspace`, `/builds`, `/runner`, `/mnt`, `/usr`, `/etc`, `/data`, `/Volumes`, `/__w`) überall bis zum ersten `apps/`, `packages/` oder `scripts/`, auch ohne Dateiendung und Zeilennummer (`ENOENT: open '/home/<user>/<repo>/apps/app/test-results/x'` → `apps/app/test-results/x`); jeder andere absolute Pfad nur in Stacktrace-Zeilen (`…:<Zeile>`), damit App-Routen wie `/maps/1`, `/app/settings` oder `/docs/apps/x` stehen bleiben. Übrige Pfade unter einer Systemwurzel werden `<pfad>` bzw. `<pfad>/<Dateiname>` (nur bei Dateiendung, ohne folgenden `/` und mit mindestens einem Ordner dazwischen, damit kein Benutzername stehen bleibt). Namen mit Leerzeichen zählen als ein Stück, wenn die weiteren Wörter groß oder mit Ziffer beginnen und ein `/` folgt (beim Benutzerordner auch ein Anführungszeichen oder das Zeilenende): `/Users/Max Mustermann/x.txt` → `<pfad>/x.txt`. Bekannte Grenze: Klein geschriebene weitere Wörter, Dateinamen mit Leerzeichen und ein Ordner am Pfadende mit folgendem Text werden nur bis zum ersten Leerzeichen geschwärzt. Dazu ANSI-Codes entfernt und Fehlertexte gekürzt. `redact` schreibt `public/` nicht, wenn darin noch ein Secret-Wert, Host, Hostname, eine IP-Adresse oder ein absoluter Pfad steht; dieselbe Leck-Prüfung läuft vor jeder Ausgabe von `summary`.
 
 ### Issue-Regel
 

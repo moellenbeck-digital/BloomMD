@@ -166,7 +166,8 @@ neu; Widerruf, Schlüsselwechsel, Ablauf, Identitätswechsel und die Höchstzahl
 
 Neben dem MCP gibt es unter `bloommd-wiki agent …` Einzelbefehle mit **JSON auf stdout** (Meldungen auf
 stderr). **Sie sind die Grundlage des künftigen Adapters `wissen/bloommd` in `md-agents`**: Der Adapter ruft sie
-auf, statt den MCP zu sprechen. Sie arbeiten nur im Bereich `Learnings`, mit denselben Rechten, demselben
+auf, statt den MCP zu sprechen. Sie arbeiten nur im Bereich `Learnings` (einzige Ausnahme:
+`agent search --alle-bereiche`, #837), mit denselben Rechten, demselben
 Protokoll und demselben Undo wie der MCP (den Agenten bestimmt `BLOOMMD_AGENT_KEY`, `--name` nennt nur die Rolle im Protokoll). Freigeben kann ein Agent nichts: Liegt das
 Recht auf `propose`, kommt `"modus":"vorgeschlagen"` mit einer Vorschlags-ID zurück, und ein Mensch gibt mit
 `agent approve` frei. Ziel ist `--vault /data/learnings` (oder `--cloud <url> [--workspace <id>]` mit
@@ -176,7 +177,12 @@ Recht auf `propose`, kommt `"modus":"vorgeschlagen"` mit einer Vorschlags-ID zur
 V=/data/learnings
 # Suchen: nur gültige Learnings (nicht veraltet/ersetzt/verworfen, nicht abgelaufen); --include-stale nimmt die übrigen mit
 bloommd-wiki agent search "lockfile" --vault $V --name coder --rolle coder --tag bun --komponente Dockerfile --limit 5
-# {"treffer":[{"pfad":"Learnings/coder/Bun-Version je Repo festhalten.md","titel":"Bun-Version je Repo festhalten","status":"neu","rolle":"coder","tags":["bereich/learnings/coder","coder"],"auszug":"Symptom Lockfile scheitert.","stale_after":"2027-01-25","abgelaufen":false}],"anzahl":1,"gesamt":1,"limit":5}
+# {"treffer":[{"pfad":"Learnings/coder/Bun-Version je Repo festhalten.md","titel":"Bun-Version je Repo festhalten","status":"neu","rolle":"coder","tags":["bereich/learnings/coder","coder"],"auszug":"Symptom Lockfile scheitert.","stale_after":"2027-01-25","abgelaufen":false,"citation":{"source":"Learnings/coder/Bun-Version je Repo festhalten.md","section":{"heading":"Symptom","nodeId":"…"},"version":"d7e468b17e7313d7","excerpt":"Symptom Lockfile scheitert."}}],"anzahl":1,"gesamt":1,"limit":5}
+# "citation" wie bei bloommd_search (Quelle, Abschnitt, Version, wörtlicher Auszug); ohne Suchtext fehlt es
+
+# Alle Bereiche, die der Agent lesen darf, nicht nur Learnings (#837). Ein gesperrter Bereich liefert weder Treffer noch
+# Zitat noch Zähler. "rolle" ist außerhalb von Learnings nur gesetzt, wenn die Map sie im Frontmatter oder in Tags trägt.
+bloommd-wiki agent search "Fahrkarten Dienstreisen" --alle-bereiche --vault $V --name coder
 
 # Lesen: Frontmatter, Inhalt (Markdown ohne Frontmatter) und Version
 bloommd-wiki agent read "Learnings/coder/Bun-Version je Repo festhalten.md" --vault $V
@@ -237,6 +243,20 @@ bloommd-wiki agent gate finish $V --task 600 --nichts-neues "Nur eine Konfigurat
 # entsteht bei jedem Aufruf, grün wie rot; agent log zeigt Start und Abschluss je Aufgabe. Cloud: --cloud <url> [--workspace <id>],
 # Token aus BLOOMMD_TOKEN; der Server urteilt mit Log und Rechten des Tokens (Route gate-finish, Migration 020) und zeigt den Vermerk
 # unter „Agenten verwalten“. Prüfregeln: evaluateGateFinish (packages/core/src/agent-gate-finish.ts), dieselben für Vault und Server.
+
+# Freigabestatus (#636, MCP: bloommd_release_list|request|grant|decline): nur freigegebenes Wissen gilt als verlässlich, gate start liefert nichts
+# anderes (freigabe: freigegeben, oder eine Map ohne freigabe mit status bestätigt und gültigem verified). gate finish stellt die neuen oder
+# geänderten Wissens-Maps des Agenten auf zur-freigabe (Antwortfeld zur_freigabe). Was in einem Bereich wartet (je Map autor, darfFreigeben, sonst grund):
+bloommd-wiki agent freigabe liste $V --area Learnings/dev-team
+# Freigabe beantragen (zur-freigabe), freigeben, ablehnen. Freigeben und Ablehnen nur durch einen Prüfer: der Agent steht unter reviewers im Kopf der
+# index.md des Bereichs (die nächste Liste nach oben gilt auch für Unterbereiche) und hat dort write; nie der Autor der Map (autor); ohne Liste kein Agent.
+bloommd-wiki agent freigabe beantragen $V "Learnings/dev-team/Idee.md"
+bloommd-wiki agent freigabe freigeben $V "Learnings/dev-team/Idee.md"
+# {"ok":true,"path":"Learnings/dev-team/Idee.md","freigabe":"freigegeben","mode":"written","freigegeben_von":"reviewer","freigegeben_am":"2026-12-08",…}
+# Abgelehnt (Exitcode 1, Map unverändert): {"ok":false,"code":"selbstfreigabe"|"kein_pruefer"|"nur_menschen"|"kein_recht","message":"…"}
+bloommd-wiki agent freigabe ablehnen $V "Learnings/dev-team/Idee.md"
+# Eine Textänderung (Hash wie #532) setzt freigegeben auf zur-freigabe zurück und entfernt freigegeben_von/-am; eine Änderung nur im Frontmatter nicht.
+# App: /freigabe (Konto, „Wissen freigeben“), API GET/POST /api/knowledge-release; Regeln: packages/core/src/knowledge-release.ts.
 
 # Nur Bestätigtes suchen (freie Suche): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
 # Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem; der Suchtext darf dann fehlen.

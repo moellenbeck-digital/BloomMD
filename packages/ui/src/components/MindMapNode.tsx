@@ -6,6 +6,7 @@ import { memo, useCallback, useState, useRef, useEffect } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
   AlertTriangle,
+  ArrowUpRight,
   BookOpen,
   CalendarDays,
   Bot,
@@ -34,6 +35,7 @@ import { withTaskStatus } from "@bloommd/core/browser";
 import type { MindMapNodeData } from "../hooks/useMindMapLayout";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { nodeResourceIssue } from "./node-panel-model";
+import { crossMapRelationCount } from "./cross-map-relations";
 import { getPresenceInitials, getPresenceLabel } from "../sync/presence";
 import { useLocale } from "../i18n/LocaleContext";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
@@ -135,6 +137,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const hasLinks = (nodeData.linkCount ?? 0) > 0;
   const isSelected = selected || selectedNodeId === id;
   const metadata = nodeData.metadata;
+  const crossMapCount = crossMapRelationCount(metadata?.relations);
   const blocked = metadata?.kind === "task" && metadata.status === "blocked";
   // `blockedBy` may name a node of this map; then its title says more than the id.
   const blocker = blocked && metadata.blockedBy ? document?.nodes.get(metadata.blockedBy)?.title ?? metadata.blockedBy : undefined;
@@ -479,6 +482,20 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         >
           <Link2 size={12} />
           <span>{nodeData.linkCount}</span>
+        </div>
+      )}
+
+      {crossMapCount > 0 && (
+        // Opposite the link badge: this node has relations into other maps (#522); the node panel lists them.
+        <div
+          data-testid="node-cross-map-badge"
+          className="pointer-events-none absolute -top-3 -left-3 flex h-6 min-w-6 items-center justify-center gap-0.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-1.5 text-[10px] font-semibold text-[#FF6B35] shadow-sm"
+          title={t.crossMapRelationBadge.replace("%count%", String(crossMapCount))}
+          aria-label={t.crossMapRelationBadge.replace("%count%", String(crossMapCount))}
+          role="img"
+        >
+          <ArrowUpRight size={12} aria-hidden="true" />
+          {crossMapCount > 1 && <span>{crossMapCount}</span>}
         </div>
       )}
 

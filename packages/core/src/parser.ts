@@ -1,4 +1,5 @@
 import { derivedNodeIds, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, textAnchors } from "./node-identity";
+import { shortId } from "./ids";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
@@ -12,7 +13,7 @@ const NODE_META_COMMENT_RE = /^<!--\s*bloommd:meta=(\{.*\})\s*-->$/;
 const NODE_KINDS = new Set<MindMapNodeKind>(["topic", "workspace", "folder", "portal", "web", "file", "pdf", "source", "task", "decision"]);
 
 function generateId(): string {
-  return crypto.randomUUID().slice(0, 8);
+  return shortId();
 }
 
 function extractInlineText(node: PhrasingContent): string {

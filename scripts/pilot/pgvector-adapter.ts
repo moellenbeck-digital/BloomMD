@@ -6,10 +6,10 @@
  * erfundenen Eigentümer, Workspaces, Agenten-Token und Karten an und schreibt Chunks in `bloom_embedding_chunks`. Darum prüft
  * er die URL vor jeder Verbindung (`pruefePilotDatenbank`): Host nur Loopback, Datenbankname mit `pilot` oder `test`.
  *
- * Testlader statt Indexer (#693 ist nicht auf main): jede Karte wird mit `chunkMap` (packages/core/src/chunking.ts) zerlegt,
+ * Testlader statt Indexer (der Messlauf fährt den Indexer aus #693 nicht): jede Karte wird mit `chunkMap` (packages/core/src/chunking.ts) zerlegt,
  * jeder Chunk mit dem Adapter aus packages/core/src/embedding.ts eingebettet und mit `chunkContentHash` geschrieben, so wie die
  * Zitatprüfung (#695) es erwartet. Anders als der spätere Indexer: einmal beim Start, ohne Warteschlange, ohne Versionswechsel,
- * ohne Löschen; T13 und T15 bleiben deshalb „nicht messbar“.
+ * ohne Löschen; T13 bleibt deshalb „nicht messbar“, T15 ist nur für die Stichwortsuche gemessen (`aktualitaet.ts`).
  *
  * Gesucht wird über `KnowledgeService.search` (mode `semantic` / `hybrid`) mit dem Agenten-Token des Akteurs über die echten
  * Routen der App (wie tests/integration/hybrid-search-db.integration.test.ts) und `createSemanticBackend` → `semanticSearch` mit
@@ -394,7 +394,7 @@ export async function bauePgvectorAdapter(optionen: PgvectorOptionen): Promise<P
       const zugang = token.get(anfrage.akteur);
       if (!zugang) throw new Error(`Kein Token für ${anfrage.akteur}.`);
       const workspaceId = anfrage.vault === "D" ? dId : dStrich.get(lesestand(anfrage.akteur))!;
-      const semantic = backendModul.createSemanticBackend({ workspaceId, actor: { kind: "agent", userId: eigentuemer, tokenId: zugang.id }, embed, minSimilarity: anfrage.tau });
+      const semantic = backendModul.createSemanticBackend({ workspaceId, identity: { authKind: "access-token", userId: eigentuemer, tokenId: zugang.id, agentName: anfrage.akteur }, embed, minSimilarity: anfrage.tau });
       const service = dienstFuer(workspaceId, zugang.token, anfrage.akteur, semantic);
       modellFehler = null;
       const begonnen = performance.now();

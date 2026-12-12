@@ -12,6 +12,11 @@
  *  K6 Umbenennen behält ein Metadatum mit rohem `-->`; ein geändertes `citation` an einem einfachen Topic wird gespeichert.
  *  K7 Doku `agent-wissen*.md` nennt für App-Vorschläge den Freigabetag, nicht mehr pauschal „Tag des Vorschlags“.
  *
+ * Seit #559/#560 schreibt der Speicherweg keine `bloommd:id=`-Kommentare mehr (`docs/markdown-identitaet.md`): ältere IDs sind
+ * nur im ersten Aufruf auflösbar, danach leitet der Parser sie aus Text und Struktur ab. Die Fälle, die nach einem Schreibvorgang
+ * die Datei lesen (K1, K2 Gegenprobe, K6), ordnen Stempel deshalb über den Titel zu (`stampsByTitle`) und legen für jeden weiteren
+ * Schreibvorgang mit Alt-ID eine frische Map an. Nachführung #760/#785–#787.
+ *
  * Keine Klickoberfläche, kein Server: K1, K2, K5, K6 laufen über die Agenten-CLI/MCP (`bloommd-wiki agent …`) gegen einen
  * Temp-Vault, K3, K4 über `planOfflineMerge` (Core, Yjs) in einem Bun-Skript, K7 über die Markdown-Quellen der Doku
  * (Muster `wiki-proposals-t533-cli.spec.ts`). Jeder Fall legt seine Daten selbst an und entfernt sie danach; die Spec läuft
@@ -71,6 +76,17 @@ function stamps(markdown: string): Record<string, string | undefined> {
   return out;
 }
 
+/** `updatedAt` je Überschrift-Titel aus dem Markdown (ohne Knoten-ID-Kommentare; Titel darf selbst „bloommd:meta=“ enthalten). */
+function stampsByTitle(markdown: string): Record<string, string | undefined> {
+  const out: Record<string, string | undefined> = {};
+  for (const line of markdown.split("\n")) {
+    const match = /^#{1,6}\s+(.*?)(?:\s*<!-- bloommd:meta=(.*) -->)?\s*$/.exec(line);
+    if (!match) continue;
+    out[match[1]!] = match[2] ? (JSON.parse(match[2]) as { updatedAt?: string }).updatedAt : undefined;
+  }
+  return out;
+}
+
 /** Führt ein Bun-Skript mit Zugriff auf Core und Yjs aus; es druckt als letzte Zeile ein JSON. */
 function runScript<T>(body: string): T {
   const dir = mkdtempSync(path.join(tmpdir(), "bloommd-e2e-t528-script-"));
@@ -122,28 +138,38 @@ const snap = (doc, id) => { const n = yDocToDocument(doc).nodes.get(id); return 
 `;
 
 test.describe("@t528 updatedAt: Folgebefunde (CLI, Core-Abgleich und Doku, ohne Server)", () => {
-  test("@t528 K1 Titel mit „bloommd:meta=“ als Text: beim Ändern und Anlegen gestempelt, Titel unverändert", () => {
+  test("@t528 @t760 K1 Titel mit „bloommd:meta=“ als Text: beim Ändern und Anlegen gestempelt, Titel unverändert", () => {
     const TITLE = "Notiz über bloommd:meta= im Text";
+    const NEW_TITLE = "Neu mit bloommd:meta= im Titel";
     const plain = `# Plan <!-- bloommd:id=root01 -->\n\n## ${TITLE} <!-- bloommd:id=titel01 -->\n\nAlt.\n`;
-    const { dir, v } = vault("write", { "Plan.md": plain });
+    const titles = (markdown: string) => runScript<string[]>(`console.log(JSON.stringify(flattenHeadings(parseHeadingTree(${JSON.stringify(markdown)})).map((n) => n.title)));`);
+    // Ändern (Alt-ID gilt nur im ersten Aufruf, daher je Vorgang eine frische Map)
+    const changed = vault("write", { "Plan.md": plain });
     try {
-      // Ändern
-      updateNode(v, "Plan.md", "titel01", { content: "Neu." });
-      let written = read(v, "Plan.md");
-      expect(stamps(written).titel01, "geänderter Knoten").toBe(TODAY);
-      expect(written).toContain(`## ${TITLE} <!-- bloommd:id=titel01 --> ${meta(`{"kind":"topic","updatedAt":"${TODAY}"}`)}`);
-      expect(stamps(written).root01, "Wurzel bleibt unberührt").toBeUndefined();
-      // Anlegen: neuer Knoten, dessen Titel den Text enthält
-      const created = updateNode(v, "Plan.md", "root01", { children: [{ title: "Neu mit bloommd:meta= im Titel" }] });
-      const newId = (JSON.parse(created.stdout) as { created: string[] }).created[0]!;
-      written = read(v, "Plan.md");
-      expect(stamps(written)[newId], "neuer Knoten").toBe(TODAY);
-      expect(written).toContain("## Neu mit bloommd:meta= im Titel <!-- bloommd:id=");
-      expect(written).not.toMatch(/## Neu mit bloommd:meta= im Titel\s*<!--\s*bloommd:meta=/);
+      updateNode(changed.v, "Plan.md", "titel01", { content: "Neu." });
+      const written = read(changed.v, "Plan.md");
+      expect(stampsByTitle(written)[TITLE], "geänderter Knoten").toBe(TODAY);
+      expect(written).toContain(`## ${TITLE} ${meta(`{"kind":"topic","updatedAt":"${TODAY}"}`)}`);
+      expect(stampsByTitle(written).Plan, "Wurzel bleibt unberührt").toBeUndefined();
+      expect(written, "keine Knoten-ID-Kommentare mehr (#559)").not.toContain("bloommd:id=");
       // Der Titel ist beim erneuten Lesen derselbe.
-      expect(runScript<string[]>(`console.log(JSON.stringify(flattenHeadings(parseHeadingTree(${JSON.stringify(written)})).map((n) => n.title)));`)).toContain(TITLE);
+      expect(titles(written)).toContain(TITLE);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(changed.dir, { recursive: true, force: true });
+    }
+    // Anlegen: neuer Knoten, dessen Titel den Text enthält
+    const created = vault("write", { "Plan.md": plain });
+    try {
+      const result = updateNode(created.v, "Plan.md", "root01", { children: [{ title: NEW_TITLE }] });
+      expect((JSON.parse(result.stdout) as { created: string[] }).created, "ein neuer Knoten").toHaveLength(1);
+      const written = read(created.v, "Plan.md");
+      expect(stampsByTitle(written)[NEW_TITLE], "neuer Knoten").toBe(TODAY);
+      expect(written).toContain(`## ${NEW_TITLE} ${meta(`{"kind":"topic","updatedAt":"${TODAY}"}`)}`);
+      expect(written.match(/<!-- bloommd:meta=/g), "genau ein Metadatum (nur der neue Knoten), der Titeltext wird nicht als Metadatum gelesen").toHaveLength(1);
+      expect(written, "keine Knoten-ID-Kommentare mehr (#559)").not.toContain("bloommd:id=");
+      expect(titles(written)).toEqual(expect.arrayContaining([TITLE, NEW_TITLE]));
+    } finally {
+      rmSync(created.dir, { recursive: true, force: true });
     }
   });
 
@@ -207,16 +233,17 @@ test.describe("@t528 updatedAt: Folgebefunde (CLI, Core-Abgleich und Doku, ohne 
     }
   });
 
-  test("@t528 K2 Gegenprobe: Agenten-Vorschlag mit Stempel behält den Tag des Vorschlags, auch bei später Freigabe", () => {
+  test("@t528 @t760 K2 Gegenprobe: Agenten-Vorschlag mit Stempel behält den Tag des Vorschlags, auch bei später Freigabe", () => {
     const { dir, v } = vault("propose", { "Plan.md": BASE_MAP });
     try {
       const file = propose(v);
       const proposal = JSON.parse(readFileSync(file, "utf8")) as { markdown: string };
-      expect(stamps(proposal.markdown).a1, "Vorbedingung: Agent stempelt im Vorschlag").toBe(TODAY);
+      // Der Vorschlag trägt (seit #559) keine Knoten-ID-Kommentare; der umbenannte Knoten wird über seinen Titel gefunden.
+      expect(stampsByTitle(proposal.markdown)["Alt umbenannt"], "Vorbedingung: Agent stempelt im Vorschlag").toBe(TODAY);
       proposal.markdown = proposal.markdown.replace(`"updatedAt":"${TODAY}"`, `"updatedAt":"2026-10-01"`);
       writeFileSync(file, JSON.stringify(proposal));
       approve(v, file);
-      expect(stamps(read(v, "Plan.md"))).toEqual({ root01: undefined, a1: "2026-10-01", s1: "2026-09-10" });
+      expect(stampsByTitle(read(v, "Plan.md"))).toEqual({ Plan: undefined, "Alt umbenannt": "2026-10-01", Stichtag: "2026-09-10" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -322,33 +349,42 @@ console.log(JSON.stringify({ conflictCopies: listConflictCopies(doc).length, con
     }
   });
 
-  test("@t528 K6 Umbenennen behält ein Metadatum mit rohem „-->“; geändertes citation an einfachem Topic wird gespeichert", () => {
+  test("@t528 @t760 K6 Umbenennen behält ein Metadatum mit rohem „-->“; geändertes citation an einfachem Topic wird gespeichert", () => {
     const raw = `{"kind":"topic","note":"Notiz","citation":"a --> b","updatedAt":"${OLD}"}`;
     const withArrow = `# Plan <!-- bloommd:id=root01 -->\n\n## Alt <!-- bloommd:id=pfeil01 --> ${meta(raw)}\n\n## Einfach <!-- bloommd:id=einf01 -->\n`;
-    const { dir, v } = vault("write", { "Plan.md": withArrow });
+    // Über das Agent-Tool (CLI); Alt-IDs gelten nur im ersten Aufruf, daher je Vorgang eine frische Map
+    const rename = vault("write", { "Plan.md": withArrow });
     try {
-      // Über das Agent-Tool (CLI)
-      updateNode(v, "Plan.md", "pfeil01", { title: "Neu" });
-      const renamed = read(v, "Plan.md");
-      expect(renamed).toContain("## Neu <!-- bloommd:id=pfeil01 --> <!-- bloommd:meta=");
-      const metaOfNode = JSON.parse(/## Neu <!-- bloommd:id=pfeil01 --> <!-- bloommd:meta=(.*) -->\n/.exec(renamed)![1]!) as Record<string, string>;
+      updateNode(rename.v, "Plan.md", "pfeil01", { title: "Neu" });
+      const renamed = read(rename.v, "Plan.md");
+      expect(renamed).toContain("## Neu <!-- bloommd:meta=");
+      expect(renamed, "keine Knoten-ID-Kommentare mehr (#559)").not.toContain("bloommd:id=");
+      const metaOfNode = JSON.parse(/## Neu <!-- bloommd:meta=(.*) -->\n/.exec(renamed)![1]!) as Record<string, string>;
       expect(metaOfNode).toMatchObject({ note: "Notiz", citation: "a --> b", updatedAt: TODAY });
-      // Über die Umbenennung der Obsidian-Schicht (renameHeading), roh
-      const direct = runScript<string>(`console.log(JSON.stringify(renameHeading(${JSON.stringify(withArrow)}, "pfeil01", "Neu")));`);
-      expect(direct).toContain(`## Neu <!-- bloommd:id=pfeil01 --> ${meta(raw)}`);
+    } finally {
+      rmSync(rename.dir, { recursive: true, force: true });
+    }
+    // Über die Umbenennung der Obsidian-Schicht (renameHeading), roh
+    const direct = runScript<string>(`console.log(JSON.stringify(renameHeading(${JSON.stringify(withArrow)}, "pfeil01", "Neu")));`);
+    expect(direct).toContain(`## Neu <!-- bloommd:id=pfeil01 --> ${meta(raw)}`);
 
-      // citation an einfachem Topic
-      updateNode(v, "Plan.md", "einf01", { citation: "Protokoll 4.12." });
-      let written = read(v, "Plan.md");
+    // citation an einfachem Topic
+    const citation = vault("write", { "Plan.md": withArrow });
+    try {
+      const first = updateNode(citation.v, "Plan.md", "einf01", { citation: "Protokoll 4.12." });
+      let written = read(citation.v, "Plan.md");
       expect(written).toContain('"citation":"Protokoll 4.12."');
-      const reread = runScript<{ id: string; metadata?: Record<string, string> }[]>(`console.log(JSON.stringify(flattenHeadings(parseHeadingTree(${JSON.stringify(written)})).map((n) => ({ id: n.id, metadata: n.metadata }))));`);
-      expect(reread.find((n) => n.id === "einf01")!.metadata).toEqual({ kind: "topic", citation: "Protokoll 4.12.", updatedAt: TODAY });
-      updateNode(v, "Plan.md", "einf01", { citation: "Neu." });
-      written = read(v, "Plan.md");
+      const reread = runScript<{ title: string; metadata?: Record<string, string> }[]>(`console.log(JSON.stringify(flattenHeadings(parseHeadingTree(${JSON.stringify(written)})).map((n) => ({ title: n.title, metadata: n.metadata }))));`);
+      expect(reread.find((n) => n.title === "Einfach")!.metadata).toEqual({ kind: "topic", citation: "Protokoll 4.12.", updatedAt: TODAY });
+      // Die Datei trägt keine Alt-ID mehr; der zweite Aufruf nimmt die abgeleitete ID aus der Antwort des ersten.
+      const derived = (JSON.parse(first.stdout) as { ids: Record<string, string> }).ids.einf01;
+      expect(derived, "Antwort nennt die abgeleitete ID").toBeTruthy();
+      updateNode(citation.v, "Plan.md", derived!, { citation: "Neu." });
+      written = read(citation.v, "Plan.md");
       expect(written).toContain('"citation":"Neu."');
       expect(written).not.toContain("Protokoll 4.12.");
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(citation.dir, { recursive: true, force: true });
     }
   });
 

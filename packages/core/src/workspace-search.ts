@@ -10,10 +10,11 @@
  */
 
 import { knowledgeVersion } from "./agent-ledger";
-import { lineCitation, type Citation } from "./citation";
+import { fileCitation, lineCitation, type Citation } from "./citation";
 import { knowledgeStaleMark, type KnowledgeStaleMark } from "./knowledge";
+import { stripBloomMdComments } from "./parser";
 import type { ReadBoundary } from "./read-boundary";
-import { buildWorkspaceGraph, fileNodeId, type WorkspaceFileInput } from "./workspace-graph";
+import { buildWorkspaceGraph, fileNodeId, type WorkspaceFileInput, type WorkspaceGraphOptions } from "./workspace-graph";
 
 export interface WorkspaceSearchQuery {
   /**
@@ -62,7 +63,8 @@ const TITLE_RE = /^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$/m;
 
 function titleOf(file: WorkspaceFileInput): string {
   const match = TITLE_RE.exec(file.markdown);
-  if (match?.[1]) return match[1].trim();
+  const heading = match?.[1] ? stripBloomMdComments(match[1]).trim() : "";
+  if (heading) return heading;
   const name = file.path.slice(file.path.lastIndexOf("/") + 1);
   return name.replace(/\.(md|markdown)$/i, "");
 }
@@ -171,10 +173,12 @@ export function searchWorkspace(allFiles: WorkspaceFileInput[], query: Workspace
   }
 
   candidates.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-  return (query.limit ? candidates.slice(0, query.limit) : candidates).map(({ file, citedLine, ...hit }) => ({
-    ...hit,
-    citation: citedLine === null ? null : lineCitation(query.readBoundary, { path: file.path, markdown: file.markdown, version: knowledgeVersion(file.markdown) }, citedLine, hit.line === citedLine ? needle : undefined),
-  }));
+  return (query.limit ? candidates.slice(0, query.limit) : candidates).map(({ file, citedLine, ...hit }) => {
+    const document = { path: file.path, markdown: file.markdown, version: knowledgeVersion(file.markdown) };
+    // A file without any heading, hit by title or path only, has no line to quote (#770): the title is the passage, the section is empty.
+    const citation = citedLine === null ? fileCitation(query.readBoundary, document, hit.title) : lineCitation(query.readBoundary, document, citedLine, hit.line === citedLine ? needle : undefined);
+    return { ...hit, citation };
+  });
 }
 
 export interface BacklinkEntry {
@@ -193,8 +197,8 @@ export interface BacklinkEntry {
  * that mention something, this returns the places that point at it — with the line, so the caller
  * can show the link rather than just the file.
  */
-export function backlinksFor(files: WorkspaceFileInput[], targetPath: string): BacklinkEntry[] {
-  const graph = buildWorkspaceGraph(files);
+export function backlinksFor(files: WorkspaceFileInput[], targetPath: string, options?: WorkspaceGraphOptions): BacklinkEntry[] {
+  const graph = buildWorkspaceGraph(files, undefined, options);
   const targetId = fileNodeId(targetPath);
   const titleByPath = new Map(files.map((file) => [file.path, titleOf(file)]));
   const pathById = new Map(graph.nodes.map((node) => [node.id, node.path]));

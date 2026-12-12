@@ -84,6 +84,7 @@ export {
   FILE_NODE_PREFIX,
   FOLDER_NODE_PREFIX,
   type WorkspaceGraph,
+  type WorkspaceGraphOptions,
   type WorkspaceNode,
   type WorkspaceNodeKind,
   type WorkspaceEdge,
@@ -196,10 +197,14 @@ export {
   metadataEquals,
   moveHeadingBranch,
   parseHeadingTree,
+  parseCrossMapRelationTarget,
   renameHeading,
+  resolveCrossMapNode,
   updateHeadingContent,
   updateHeadingMetadata,
   withTaskStatus,
+  type CrossMapRelationTarget,
+  type CrossMapResolution,
   type MarkdownHeadingNode,
   type MarkdownNodeKind,
   type MarkdownNodeMetadata,
@@ -244,3 +249,4 @@ export { workspaceLoadIssue, type WorkspaceLoadIssue } from "./workspace-load-is
 export { matchTextNodes, derivedNodeIds, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, textAnchor } from "./node-identity";
 
 export { reconcileDocumentIds } from "./reconcile-document";
+export { isQuestionLike, KEYWORD_SEARCH_HINTS, type KeywordSearchHintLocale } from "./search-hint";

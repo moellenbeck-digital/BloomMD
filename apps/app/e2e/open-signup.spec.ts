@@ -105,7 +105,7 @@ test.describe("open self-registration, access gate off", () => {
     // Without the consent checkbox the browser blocks the submit and nothing is sent.
     await expect(page).toHaveURL((url) => url.pathname === "/signup");
     expect(await consent.evaluate((input) => (input as HTMLInputElement).validity.valueMissing)).toBe(true);
-    expect(readMails(email)).toHaveLength(0);
+    expect(await readMails(email)).toHaveLength(0);
 
     await consent.check();
     await page.getByTestId("signup-submit").click();
@@ -120,7 +120,7 @@ test.describe("open self-registration, access gate off", () => {
     await expect(page).toHaveURL((url) => url.pathname === "/login");
 
     await expect.poll(() => latestLink(email, "/api/auth/verify-email")).not.toBeNull();
-    await page.goto(latestLink(email, "/api/auth/verify-email")!);
+    await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
     await expect(page).toHaveURL((url) => url.pathname === "/login" && url.searchParams.get("verified") === "1");
 
     await loginForm.getByLabel("E-Mail", { exact: true }).fill(email);
@@ -141,7 +141,7 @@ test.describe("open self-registration, access gate off", () => {
     await expect(page).toHaveURL((url) => url.pathname === "/login" && url.searchParams.get("reset") === "requested");
 
     await expect.poll(() => latestLink(email, "/reset-password")).not.toBeNull();
-    await page.goto(latestLink(email, "/reset-password")!);
+    await page.goto((await latestLink(email, "/reset-password"))!);
     await page.getByLabel("Neues Passwort").fill(NEW_PASSWORD);
     await page.getByRole("button", { name: "Passwort speichern" }).click();
     await expect(page).toHaveURL((url) => url.pathname === "/login" && url.searchParams.get("reset") === "complete");
@@ -169,7 +169,7 @@ test.describe("open self-registration, access gate off", () => {
       expect(location(response)).toContain("/signup");
       expect(location(response)).toContain("Bitte stimme der Datenschutzerklärung und den AGB zu.");
     }
-    expect(readMails(email)).toHaveLength(0);
+    expect(await readMails(email)).toHaveLength(0);
 
     const login = await loginRequest(request, { email, password: PASSWORD, address });
     expect(login.headers()["set-cookie"]).toBeUndefined();
@@ -223,7 +223,7 @@ test.describe("signup rate limits against mass registration", () => {
     expect(blocked.status()).toBe(303);
     expect(location(blocked)).toContain("Zu viele Versuche");
     expect(Number(blocked.headers()["retry-after"])).toBeGreaterThan(0);
-    expect(readMails(extraEmail)).toHaveLength(0);
+    expect(await readMails(extraEmail)).toHaveLength(0);
 
     const otherSource = await signupRequest(request, { email: uniqueEmail("bulk-other"), address: uniqueAddress() });
     expect(location(otherSource)).toContain("verification=sent");
@@ -239,7 +239,7 @@ test.describe("cleanup of unconfirmed accounts (#169)", () => {
       const response = await signupRequest(request, { email, address: uniqueAddress() });
       expect(location(response), email).toContain("verification=sent");
     }
-    const confirmation = await request.get(latestLink(oldConfirmed, "/api/auth/verify-email")!, { maxRedirects: 0 });
+    const confirmation = await request.get((await latestLink(oldConfirmed, "/api/auth/verify-email"))!, { maxRedirects: 0 });
     expect(location(confirmation)).toContain("verified=1");
 
     const count = (sql: ReturnType<typeof createSqlClient>, table: "bloom_users" | "bloom_auth_tokens", email: string) =>
@@ -290,7 +290,7 @@ test.describe("global cap for account mails (#169)", () => {
       if (location(response).includes("vorübergehend nicht verfügbar")) refused = { email, response };
       else {
         expect(location(response), `signup ${attempt + 1}`).toContain("verification=sent");
-        expect(readMails(email), `mail ${attempt + 1}`).toHaveLength(1);
+        expect(await readMails(email), `mail ${attempt + 1}`).toHaveLength(1);
         accepted += 1;
       }
     }
@@ -305,7 +305,7 @@ test.describe("global cap for account mails (#169)", () => {
     expect(response.headers()["set-cookie"]).toBeUndefined();
 
     // No mail and no account for the refused address: the outbox is empty and it cannot sign in.
-    expect(readMails(email)).toHaveLength(0);
+    expect(await readMails(email)).toHaveLength(0);
     const login = await loginRequest(request, { email, password: PASSWORD, address: uniqueAddress() });
     expect(login.headers()["set-cookie"]).toBeUndefined();
     expect(location(login)).toContain("E-Mail oder Passwort ist falsch.");

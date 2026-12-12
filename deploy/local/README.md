@@ -48,7 +48,8 @@ docker compose -f deploy/local/docker-compose.yml --profile full up -d
 ## Embedding-Dienst (Profil `embedding`, #692)
 
 Für die semantische Suche (docs/SEMANTISCHE-SUCHE.md §1.4, §6.1 W12-4). Nicht im Standardstart: nur mit `--profile embedding`.
-Infinity (CPU) liefert BGE-M3 als int8/ONNX hinter dem OpenAI-kompatiblen `POST /v1/embeddings`. Das Modell wird **einmal**
+Der schlanke Dienst aus `deploy/local/embedding/` (onnxruntime CPU, ohne torch, PR #717) liefert BGE-M3 als int8/ONNX hinter dem
+OpenAI-kompatiblen `POST /v1/embeddings`. Das Image baut Compose aus `deploy/local/embedding/Dockerfile`. Das Modell wird **einmal**
 in ein Verzeichnis gelegt und read-only eingehängt; der Container lädt nichts nach (das Repository `Xenova/bge-m3` hat
 alle Varianten, rund 20 GB, gebraucht wird nur die int8-Datei mit 570 MB):
 
@@ -59,7 +60,7 @@ for f in config.json tokenizer.json tokenizer_config.json special_tokens_map.jso
 curl -fsSL -o "$M/onnx/model_quantized.onnx" "$B/onnx/model_quantized.onnx"
 echo "0826f8c1ab9edf1801db86c61919d4d108e8bfc0b809ec823ad366882ff0b77d  $M/onnx/model_quantized.onnx" | sha256sum -c -
 export EMBEDDING_MODEL_DIR="$M"
-docker compose -f deploy/local/docker-compose.yml --profile embedding up -d embedding
+docker compose -f deploy/local/docker-compose.yml --profile embedding up -d --build embedding
 BLOOMMD_EMBEDDING_URL=http://127.0.0.1:7997 bun run pilot:embedding-probe
 ```
 
@@ -67,9 +68,12 @@ Erwartet: `Modell-ID: bge-m3-int8:1024`, `Dimension: 1024`, `Anzahl: 2`, Exit 0.
 Befehl „Embedding-Dienst nicht konfiguriert“. Variablen der App: `BLOOMMD_EMBEDDING_URL`, `_MODEL_ID`, `_DIMENSION`
 (nur 1024), `_TIMEOUT_MS`, `_BATCH_SIZE`, `_REQUEST_MODEL` (siehe `packages/core/src/embedding.ts`).
 
-Speicher: Der Dienst braucht im Leerlauf rund 1,6 GiB (Messung und Ursache im PR #711). Das Compose-Limit ist deshalb 2 GiB
-(`EMBEDDING_MEMORY_LIMIT`). Der Port ist an Loopback gebunden (`EMBEDDING_PORT`, Standard 7997). Das Profil ist beim Schreiben von #692
-nicht gestartet worden (kein Docker im Arbeits-Pod); dieselben Infinity-Optionen liefen als Prozess.
+Speicher (Messung in PR #717, `deploy/local/embedding/README.md`, „Messung“): Prozessspeicher (`anon`) im Leerlauf 860 MiB (arm64)
+bzw. 959 MiB (amd64); an der Zeichengrenze (16 × 16 000 Zeichen) bis 1205 MiB (arm64). Das Compose-Limit ist 2 GiB ohne Swap, 2 CPUs
+(`EMBEDDING_MEMORY_LIMIT`), wie im Cluster. Der Port ist an Loopback gebunden (`EMBEDDING_PORT`, Standard 7997).
+
+Bis #740 startete dieses Profil Infinity. Vektoren aus Infinity und aus diesem Dienst weichen ab, obwohl die Modell-ID
+`bge-m3-int8:1024` gleich ist; ein Index darf nur Vektoren aus einem Dienst enthalten (docs/SEMANTISCHE-SUCHE.md §6.1, W12-4).
 
 ## Ports
 

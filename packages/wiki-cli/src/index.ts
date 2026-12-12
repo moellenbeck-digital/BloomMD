@@ -24,7 +24,7 @@ import {
   getWikiStatus,
   initWikiBundle,
   lintWikiBundle,
-  readWikiBundle,
+  readWikiBundleLenient,
   regenerateWikiIndex,
   renderWikiDiff,
   type WikiChange,
@@ -329,7 +329,7 @@ async function runSearch(text: string, path: string, options: Options): Promise<
       if (hit.citation && !options.quiet) {
         const { source, section, version, excerpt, line } = hit.citation;
         const where = section.heading ? `${section.heading} (${section.nodeId})` : "(vor der ersten Überschrift)";
-        console.log(`    Zitat: ${source}:${line} · ${where} · Version ${version} · „${excerpt}“${staleMarkText(hit.citation.stale)}`);
+        console.log(`    Zitat: ${line === undefined ? source : `${source}:${line}`} · ${where} · Version ${version} · „${excerpt}“${staleMarkText(hit.citation.stale)}`);
       }
     }
     console.log("");
@@ -410,7 +410,7 @@ async function sourceInputs(root: string, jsonPath: string | undefined, sourcesD
   const fromFile = await sourceHashes(jsonPath);
   if (!sourcesDir) return { hashes: fromFile, live: null };
   const dir = await requireDirectory(sourcesDir, "Quellordner");
-  const live = await readLiveWikiSources(dir, (await readWikiBundle(root)).pages);
+  const live = await readLiveWikiSources(dir, (await readWikiBundleLenient(root)).pages);
   return { hashes: { ...fromFile, ...live.sourceHashes }, live };
 }
 

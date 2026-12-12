@@ -1,0 +1,115 @@
+import { describe, expect, test } from "bun:test";
+import { applyKnowledgeRelease, effectiveKnowledgeRelease, readKnowledgeRelease, stampKnowledgeAuthor } from "@bloommd/core/knowledge-release";
+import { decideHumanRelease, releaseAreaOf, releaseHuman, releaseQueue, type ReleaseFiles } from "./knowledge-release";
+
+const learning = (title: string, extra: string[] = []) => ["---", `title: ${title}`, "status: neu", "owner: team", "review_by: 2099-01-01", "source: Test", ...extra, "---", `# ${title}`, "", "Text.", ""].join("\n");
+const index = (reviewers: string[] | null) => ["---", "title: Index", ...(reviewers ? [`reviewers: [${reviewers.join(", ")}]`] : []), "---", "# Index", ""].join("\n");
+
+function filesOf(maps: Record<string, string>): ReleaseFiles {
+  return { list: async () => Object.keys(maps).map((filename) => ({ filename })), read: async (filename) => maps[filename] ?? null };
+}
+
+const max = { names: ["Max", "max@example.org"], display: "Max" };
+const waiting = (title: string, autor = "coder") => stampKnowledgeAuthor(applyKnowledgeRelease(learning(title), { kind: "beantragen" }), autor);
+
+describe("releaseHuman (#636)", () => {
+  test("a session and a deployment without sign-in are people; tokens and the instance key are not", () => {
+    expect(releaseHuman({ authKind: "session", name: "Max", email: "max@example.org" })).toEqual({ names: ["Max", "max@example.org"], display: "Max" });
+    expect(releaseHuman({ authKind: "session", email: "max@example.org" })?.display).toBe("max@example.org");
+    expect(releaseHuman({ authKind: "anonymous" })?.display).toBe("Lokal");
+    expect(releaseHuman({ authKind: "access-token", userId: "u", agentName: "coder", tokenId: "t" })).toBeNull();
+    expect(releaseHuman({ authKind: "instance-key" })).toBeNull();
+  });
+});
+
+describe("releaseAreaOf", () => {
+  test("cloud file names and folder paths", () => {
+    expect(releaseAreaOf("Learnings › dev-team – Idee.md")).toBe("Learnings/dev-team");
+    expect(releaseAreaOf("Learnings/dev-team/Idee.md")).toBe("Learnings/dev-team");
+    expect(releaseAreaOf("Idee.md")).toBe("");
+  });
+});
+
+describe("releaseQueue (#636)", () => {
+  const maps = {
+    "Learnings › dev-team – index.md": index(null),
+    "Learnings › dev-team – Wartet.md": waiting("Wartet"),
+    "Learnings › dev-team – Entwurf.md": learning("Entwurf"),
+    "Learnings › dev-team – Frei.md": applyKnowledgeRelease(learning("Frei"), { kind: "freigeben", by: "ada", at: "2026-12-08" }),
+    "Learnings › andere – Woanders.md": waiting("Woanders"),
+  };
+
+  test("lists only the maps on zur-freigabe in the area and below", async () => {
+    const queue = await releaseQueue(filesOf(maps), "Learnings/dev-team", max);
+    expect(queue.maps.map((map) => map.filename)).toEqual(["Learnings › dev-team – Wartet.md"]);
+    expect(queue).toMatchObject({ area: "Learnings/dev-team", total: 1, reviewer: "Max" });
+    expect((await releaseQueue(filesOf(maps), "", max)).total).toBe(2);
+  });
+
+  test("without a list a person may release; the author is named", async () => {
+    const entry = (await releaseQueue(filesOf(maps), "Learnings/dev-team", max)).maps[0]!;
+    expect(entry).toMatchObject({ autor: "coder", darfFreigeben: true, area: "Learnings/dev-team", title: "Wartet" });
+  });
+
+  test("with a list the person must be on it", async () => {
+    const withList = { ...maps, "Learnings › dev-team – index.md": index(["ada"]) };
+    expect((await releaseQueue(filesOf(withList), "Learnings/dev-team", max)).maps[0]).toMatchObject({ darfFreigeben: false, grund: "kein_pruefer" });
+    expect((await releaseQueue(filesOf(withList), "Learnings/dev-team", { names: ["ada"], display: "ada" })).maps[0]).toMatchObject({ darfFreigeben: true });
+  });
+
+  test("a person who wrote the map may not release it", async () => {
+    const own = { "Learnings › dev-team – Meine.md": waiting("Meine", "Max") };
+    expect((await releaseQueue(filesOf(own), "", max)).maps[0]).toMatchObject({ darfFreigeben: false, grund: "selbstfreigabe" });
+  });
+
+  test("an invalid list lets nobody release", async () => {
+    const broken = { ...maps, "Learnings › dev-team – index.md": "---\nreviewers: 5\n---\n# Index\n" };
+    expect((await releaseQueue(filesOf(broken), "Learnings/dev-team", max)).maps[0]).toMatchObject({ darfFreigeben: false });
+  });
+
+  test("a list in the index of a parent area holds below it", async () => {
+    const parent = { "Learnings – index.md": index(["Max"]), "Learnings › dev-team › unter – Tief.md": waiting("Tief") };
+    expect((await releaseQueue(filesOf(parent), "Learnings", max)).maps[0]).toMatchObject({ darfFreigeben: true });
+    expect((await releaseQueue(filesOf(parent), "Learnings", { names: ["Anna"], display: "Anna" })).maps[0]).toMatchObject({ darfFreigeben: false, grund: "kein_pruefer" });
+  });
+});
+
+describe("decideHumanRelease (#636)", () => {
+  const maps = { "Learnings › dev-team – Wartet.md": waiting("Wartet"), "Learnings › dev-team – Notiz.md": "# Notiz\n\nText.\n" };
+  const name = "Learnings › dev-team – Wartet.md";
+
+  test("freigeben writes the release for the text with the person and the day", async () => {
+    const result = await decideHumanRelease(filesOf(maps), name, "freigeben", max, "2026-12-08");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(readKnowledgeRelease(result.markdown)).toMatchObject({ freigabe: "freigegeben", freigegeben_von: "Max", freigegeben_am: "2026-12-08", autor: "coder" });
+    expect(effectiveKnowledgeRelease(result.markdown)).toBe("freigegeben");
+  });
+
+  test("ablehnen sets abgelehnt", async () => {
+    const result = await decideHumanRelease(filesOf(maps), name, "ablehnen", max, "2026-12-08");
+    expect(result.ok && readKnowledgeRelease(result.markdown).freigabe).toBe("abgelehnt");
+  });
+
+  test("the author and a person not on the list are refused with a code", async () => {
+    const own = { [name]: waiting("Wartet", "Max") };
+    expect(await decideHumanRelease(filesOf(own), name, "freigeben", max, "2026-12-08")).toMatchObject({ ok: false, status: 403, code: "selbstfreigabe" });
+    const listed = { ...maps, "Learnings › dev-team – index.md": index(["ada"]) };
+    expect(await decideHumanRelease(filesOf(listed), name, "freigeben", max, "2026-12-08")).toMatchObject({ ok: false, status: 403, code: "kein_pruefer" });
+  });
+
+  test("a missing map, a plain note and an invalid list", async () => {
+    expect(await decideHumanRelease(filesOf(maps), "Gibt es nicht.md", "freigeben", max, "2026-12-08")).toMatchObject({ ok: false, status: 404 });
+    expect(await decideHumanRelease(filesOf(maps), "Learnings › dev-team – Notiz.md", "freigeben", max, "2026-12-08")).toMatchObject({ ok: false, status: 400, code: "keine_wissens_map" });
+    const broken = { ...maps, "Learnings › dev-team – index.md": "---\nreviewers: 5\n---\n# Index\n" };
+    expect(await decideHumanRelease(filesOf(broken), name, "freigeben", max, "2026-12-08")).toMatchObject({ ok: false, status: 409, code: "ungueltige_liste" });
+  });
+
+  test("beantragen puts a draft on zur-freigabe and leaves a waiting or released map as it is", async () => {
+    const draft = { [name]: learning("Wartet") };
+    const result = await decideHumanRelease(filesOf(draft), name, "beantragen", max, "2026-12-08");
+    expect(result.ok && result.freigabe).toBe("zur-freigabe");
+    const again = await decideHumanRelease(filesOf(maps), name, "beantragen", max, "2026-12-08");
+    expect(again).toMatchObject({ ok: true, unchanged: true });
+  });
+});

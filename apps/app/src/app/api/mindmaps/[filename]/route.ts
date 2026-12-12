@@ -78,7 +78,14 @@ export async function PUT(request: Request, { params }: RouteParams) {
   try {
     assertSameOriginForIdentity(request, identity);
     const { filename } = await params;
-    const store = await getMindmapStorage(request, identity);
+    // A workspace the caller cannot resolve is answered like in GET (404, no hint whether it exists), not as a failed save.
+    let store: Awaited<ReturnType<typeof getMindmapStorage>>;
+    try {
+      store = await getMindmapStorage(request, identity);
+    } catch (err) {
+      console.error("[BloomMD] Mindmap workspace resolution failed:", err instanceof Error ? err.name : "unknown");
+      return workspaceErrorResponse(err, "Mindmap not found.");
+    }
     const { markdown, expectedVersion, overwrite, agentMeta } = await readJsonBody<{ markdown?: string; expectedVersion?: number; overwrite?: boolean; agentMeta?: unknown }>(request, 11 * 1024 * 1024);
     if (!markdown) return NextResponse.json({ error: "markdown field is required" }, { status: 400 });
     const current = await store.read(filename);

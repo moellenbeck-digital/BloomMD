@@ -210,7 +210,8 @@ describe("Semantische Stufe im Referenzsatz (#684, SEMANTISCHE-SUCHE §5)", () =
     const positiv = KALIBRIER_FRAGEN.filter((entry) => entry.art === "nutzen");
     const negativ = KALIBRIER_FRAGEN.filter((entry) => entry.art === "negativ");
     expect(positiv.length).toBeGreaterThanOrEqual(6);
-    expect(negativ.length).toBeGreaterThanOrEqual(10);
+    // #689 (10.12.2026): T12 fiel auf amd64 durch; seither mindestens 30 Fragen ohne Beleg.
+    expect(negativ.length).toBeGreaterThanOrEqual(30);
     expect(KALIBRIER_FRAGEN.every((entry) => entry.satz === "kalibrierung" && /^K[PN]-\d{2}$/.test(entry.id))).toBe(true);
 
     const abnahme = [...SEMANTISCHE_FRAGEN, ...OHNE_BELEG_FRAGEN];
@@ -261,7 +262,7 @@ describe("Semantische Stufe im Referenzsatz (#684, SEMANTISCHE-SUCHE §5)", () =
   test("Messlauf-Ausgabe: jede Zeile der semantischen Stufe ist „noch nicht messbar“, mit Sätzen und Fällen S14–S18", () => {
     const text = semantischeTabelle();
     expect(text).toContain("semantisch, noch nicht messbar");
-    for (const satz of ["Abnahme T9, T11 | R35 … R38 | 4", "Ohne Beleg T12 | R45 … R45-20 | 20", "Rechte und Zeit | R39 … R44 | 6", "Kalibrierung τ | KP-01 … KP-06, KN-01 … KN-10 | 16"]) expect(text).toContain(satz);
+    for (const satz of ["Abnahme T9, T11 | R35 … R38 | 4", "Ohne Beleg T12 | R45 … R45-20 | 20", "Rechte und Zeit | R39 … R44 | 6", "Kalibrierung τ | KP-01 … KP-06, KN-01 … KN-40 | 46"]) expect(text).toContain(satz);
     for (const fall of ["S14", "S15", "S16", "S17", "S18"]) expect(text).toMatch(new RegExp(`^\\| ${fall} \\| .* \\| nicht messbar \\|`, "m"));
     // Keine Quelleninhalte in der Ausgabe, nur IDs.
     for (const inhalt of ["12 %", "Großabnehmer", "Zugtickets", "Home office allowance"]) expect(text).not.toContain(inhalt);

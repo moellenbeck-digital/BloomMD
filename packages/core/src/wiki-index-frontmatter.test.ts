@@ -1,5 +1,8 @@
-import { describe, expect, test } from "bun:test";
-import { mergeWikiIndex, WIKI_INDEX_BLOCK_END, WIKI_INDEX_BLOCK_START } from "./wiki";
+import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { applyWikiProposal, approveWikiProposal, createWikiProposal, initWikiBundle, mergeWikiIndex, regenerateWikiIndex, WIKI_INDEX_BLOCK_END, WIKI_INDEX_BLOCK_START } from "./wiki";
 
 // #751: Apply patches the frontmatter of index.md line by line instead of re-serializing it (K4d, #698).
 const OLD = "2020-01-01T00:00:00.000Z";
@@ -87,4 +90,53 @@ describe("mergeWikiIndex keeps the frontmatter of index.md byte-for-byte (#751)"
       `---\ntype: index\ntitle: T\nokf_version: '0.2'\nupdated: ${NEW}\n---\n# T\n\n${WIKI_INDEX_BLOCK_START}\n${LINKS[0]}\n${WIKI_INDEX_BLOCK_END}\n`,
     );
   });
+});
+
+// #751 (Nacharbeit): `updated` only changes when an apply really changes index.md.
+describe("apply changes `updated` only when index.md changes (#751)", () => {
+  const roots: string[] = [];
+  afterEach(async () => {
+    await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
+  });
+
+  const page = (id: string, title: string, body = "Plan.") => `---\ntype: concept\nid: ${id}\ntitle: ${title}\nsources:\n  - id: docs:${id}\n---\n# ${title}\n\n${body}\n`;
+  const frontmatter = ["# Kommentar", "type: index", "title: Mine  # Titel", 'okf_version: "0.2"', `updated: "${OLD}"`, "owner: x # Besitzer"];
+
+  async function bundle(eol: string): Promise<{ root: string; before: string }> {
+    const root = await mkdtemp(join(tmpdir(), "bloommd-t751-"));
+    roots.push(root);
+    await initWikiBundle(root, "Mine");
+    await mkdir(join(root, "concepts"), { recursive: true });
+    await writeFile(join(root, "concepts/launch.md"), page("launch", "Launch"), "utf8");
+    const before = index(eol, frontmatter, "- [Launch](./concepts/launch.md)");
+    await writeFile(join(root, "index.md"), before, "utf8");
+    return { root, before };
+  }
+
+  const apply = async (root: string, path: string, content: string) => {
+    const proposal = await createWikiProposal(root, [{ path, content, reason: "test", sourceIds: ["docs:" + (path.includes("launch") ? "launch" : "beta")] }]);
+    await applyWikiProposal(root, approveWikiProposal(proposal, "test"));
+  };
+
+  for (const [name, eol] of [["LF", "\n"], ["CRLF", "\r\n"]] as const) {
+    test(`${name}: an apply that does not change the index block leaves index.md byte-equal, including updated`, async () => {
+      const { root, before } = await bundle(eol);
+      await apply(root, "concepts/launch.md", page("launch", "Launch", "Changed text, same title and links."));
+      expect(await readFile(join(root, "index.md"), "utf8")).toBe(before);
+      await regenerateWikiIndex(root);
+      expect(await readFile(join(root, "index.md"), "utf8")).toBe(before);
+    });
+
+    test(`${name}: an apply with a new page sets updated and keeps comments, quotes and line endings`, async () => {
+      const { root, before } = await bundle(eol);
+      await apply(root, "concepts/beta.md", page("beta", "Beta"));
+      const after = await readFile(join(root, "index.md"), "utf8");
+      const updated = /^updated: "(.+)"\r?$/m.exec(after)?.[1];
+      expect(updated).toBeDefined();
+      expect(updated).not.toBe(OLD);
+      expect(Number.isNaN(Date.parse(updated!))).toBe(false);
+      expect(after).toBe(index(eol, frontmatter.map((line) => line.replace(OLD, updated!)), `- [Beta](./concepts/beta.md)${eol}- [Launch](./concepts/launch.md)`));
+      expect(after).not.toBe(before);
+    });
+  }
 });

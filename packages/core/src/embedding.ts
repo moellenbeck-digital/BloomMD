@@ -36,14 +36,19 @@ export type EmbeddingErrorCode =
   | "wrong_count"
   | "service_error"
   | "invalid_response"
-  | "invalid_config";
+  | "invalid_config"
+  /** Not raised by the service: the worker refuses to embed for a workspace that reached `BLOOMMD_EMBEDDING_QUOTA_CHUNKS` (#800). */
+  | "quota_reached";
 
 export class EmbeddingError extends Error {
   readonly code: EmbeddingErrorCode;
-  constructor(code: EmbeddingErrorCode, message: string, options?: { cause?: unknown }) {
+  /** HTTP status of the answer of the service, when there was one (`embedding:report`, #800). */
+  readonly httpStatus?: number;
+  constructor(code: EmbeddingErrorCode, message: string, options?: { cause?: unknown; httpStatus?: number }) {
     super(message, options);
     this.name = "EmbeddingError";
     this.code = code;
+    if (options?.httpStatus !== undefined) this.httpStatus = options.httpStatus;
   }
 }
 
@@ -172,7 +177,7 @@ export function createHttpEmbeddingProvider(config: HttpEmbeddingConfig, fetchIm
           signal: controller.signal,
         });
         if (!response.ok) {
-          throw new EmbeddingError("service_error", `Embedding-Dienst ${host} antwortet mit HTTP ${response.status}`);
+          throw new EmbeddingError("service_error", `Embedding-Dienst ${host} antwortet mit HTTP ${response.status}`, { httpStatus: response.status });
         }
         body = await response.json();
       } catch (error) {

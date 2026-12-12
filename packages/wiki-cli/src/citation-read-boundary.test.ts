@@ -4,7 +4,7 @@
  * Same set-up as `search-read-boundary.test.ts` (#668): the service runs over a store that lists and reads EVERYTHING, so it is the
  * boundary of the search and of the citation that is under test, not the filtering of `GuardedVaultStore` in front of it.
  */
-import { nodeCitations } from "@bloommd/core/citation";
+import { frontmatterCitation, nodeCitations } from "@bloommd/core/citation";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -74,15 +74,49 @@ describe("bloommd_search: citation of a node hit (#667 K1)", () => {
     }
   });
 
-  test("frontmatter and map hits have no citation", async () => {
+  test("frontmatter hit has a citation (#770), map hit has none", async () => {
     const root = await vault();
     const service = personService(root);
+    // A map hit (empty query with a filter) has no passage to quote.
     const byStatus = await service.search("", { status: "veraltet" });
     expect(byStatus.hits.length).toBeGreaterThan(0);
-    for (const hit of byStatus.hits) expect(hit).not.toHaveProperty("citation");
+    for (const hit of byStatus.hits) {
+      expect(hit.kind).toBe("map");
+      expect(hit).not.toHaveProperty("citation");
+    }
+    // A frontmatter hit is quoted: source, empty section, the version of `getMap`, the matched line word for word.
     const byFront = await service.search("veraltet", { includeStale: true });
-    expect(byFront.hits.some((hit) => hit.kind === "frontmatter")).toBe(true);
-    for (const hit of byFront.hits.filter((entry) => entry.kind === "frontmatter")) expect(hit).not.toHaveProperty("citation");
+    const front = byFront.hits.filter((entry) => entry.kind === "frontmatter");
+    expect(front.length).toBeGreaterThan(0);
+    for (const hit of front) {
+      const citation = hit.citation!;
+      expect(citation.source).toBe(hit.path);
+      expect(citation.section).toEqual({ heading: "", nodeId: "" });
+      expect(citation.version).toBe((await service.getMap(hit.path)).version);
+      expect(citation.excerpt).toBe("status: veraltet");
+      expect(await readFile(join(root, hit.path), "utf8")).toContain(`\n${citation.excerpt}\n`);
+      // The Z2 mark works as on the other citations (an expired, veraltet card).
+      expect(citation.stale).toMatchObject({ status: "veraltet", expired: true });
+    }
+  });
+
+  test("a frontmatter hit in an area the agent may not read gets no citation, and no hit (#770)", async () => {
+    const root = await vault();
+    await writeFile(join(root, "Aaa-Privat/Front.md"), `---\nscope: ${SECRET}-Bereich\n---\n${map("Front", "Abschnitt")}`, "utf8");
+    await writeFile(join(root, "Offen/Front.md"), `---\nscope: ${SECRET}-Bereich\n---\n${map("Front", "Abschnitt")}`, "utf8");
+    const key = await agentKey(root);
+    const hidden = await (await agentVaultService(root, "B", key)).search(SECRET, { includeStale: true });
+    expect(hidden.hits.map((hit) => hit.path)).toEqual(["Offen/Front.md"]);
+    expect(hidden.hits[0]!.citation).toMatchObject({ source: "Offen/Front.md", excerpt: `scope: ${SECRET}-Bereich` });
+    expect(JSON.stringify(hidden)).not.toContain("Aaa-Privat");
+    // Gegenprobe: a person is quoted from B as well.
+    const person = await personService(root).search(SECRET, { includeStale: true });
+    expect(person.hits.filter((hit) => hit.kind === "frontmatter").map((hit) => hit.citation?.source).sort()).toEqual(["Aaa-Privat/Front.md", "Offen/Front.md"]);
+    // The citation is built against the boundary a second time: a hidden map gets none.
+    const boundary = await agentService(root, key).readBoundary();
+    const store = new VaultKnowledgeStore(root);
+    expect(frontmatterCitation(boundary, await store.read("Aaa-Privat/Front.md"), [SECRET.toLowerCase()], "scope")).toBeNull();
+    expect(frontmatterCitation(boundary, await store.read("Offen/Front.md"), [SECRET.toLowerCase()], "scope")?.source).toBe("Offen/Front.md");
   });
 
   test("the version comes from the document read for the search: one read per map, no second one", async () => {

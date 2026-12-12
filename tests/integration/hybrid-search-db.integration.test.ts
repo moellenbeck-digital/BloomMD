@@ -96,10 +96,12 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     }) as typeof fetch;
     return new KnowledgeService(new CloudKnowledgeStore({ url: BASE, token, workspaceId, stateDir, fetch: fetcher }), label, semantic ? { semantic } : {});
   };
-  const backend = (workspaceId: string, actor: import("../../apps/app/src/lib/semantic-search").SemanticSearchActor, minSimilarity: number | null = 0.5, options: { embed?: typeof embed | null } = {}) =>
-    backendModule.createSemanticBackend({ workspaceId, actor, embed: options.embed === undefined ? embed : options.embed, minSimilarity });
+  const backend = (workspaceId: string, identity: import("../../apps/app/src/lib/auth").ApiRequestIdentity, minSimilarity: number | null = 0.5, options: { embed?: typeof embed | null } = {}) =>
+    backendModule.createSemanticBackend({ workspaceId, identity, embed: options.embed === undefined ? embed : options.embed, minSimilarity });
+  /** The identities of the requests (#694): the backend derives its actor from them and from nothing else. */
+  const memberIdentity = (): import("../../apps/app/src/lib/auth").ApiRequestIdentity => ({ authKind: "session", userId: aliceId });
+  const agentIdentity = (tokenId: string): import("../../apps/app/src/lib/auth").ApiRequestIdentity => ({ authKind: "access-token", userId: aliceId, tokenId, agentName: "Bot" });
   const asMember = () => ({ kind: "member", userId: aliceId }) as const;
-  const asAgent = (tokenId: string) => ({ kind: "agent", userId: aliceId, tokenId }) as const;
   const paths = (answer: { hits: Array<{ path: string; nodeId: string }> }) => answer.hits.map((hit) => `${hit.path}#${hit.nodeId}`);
 
   beforeAll(async () => {
@@ -149,7 +151,7 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     const ws = await newWorkspace();
     const text = "Rabatte staffeln sich nach Abnahmemenge, ohne ein Wort der Frage.";
     await mapWithNode(ws, "G – Rabattstaffel.md", text, 0.1);
-    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, asMember()));
+    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, memberIdentity()));
     const answer = await service.search("Was kostet es bei großen Mengen?", { mode: "semantic" });
     expect(answer.mode).toBe("semantic");
     expect(paths(answer)).toEqual(["G – Rabattstaffel.md#n1"]);
@@ -171,7 +173,7 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
   test("hash mismatch: the card changed after it was indexed, so the semantic hit is gone and the old text is not quoted", async () => {
     const ws = await newWorkspace();
     const { markdown } = await mapWithNode(ws, "G – Reisekosten.md", "Alter Text der Reiseregel.", 0.1);
-    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, asMember()));
+    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, memberIdentity()));
     expect(paths(await service.search("Reise", { mode: "semantic" }))).toEqual(["G – Reisekosten.md#n1"]);
     // The text of the node changes; the index still holds the old chunk (the indexer is behind).
     await card(ws, "G – Reisekosten.md", markdown.replace("Alter Text", "Neuer Text"));
@@ -186,7 +188,7 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     await mapWithNode(ws, "B – Gehalt.md", "Die Gehaltsliste steht hier.", 0.05);
     const bot = await agent("Entzug");
     await setRights(ws, bot.id, "read");
-    const inner = backend(ws, asAgent(bot.id));
+    const inner = backend(ws, agentIdentity(bot.id));
     let armed = false;
     // The semantic search ran with the right in place; then the owner sets B to `kein`, before the quote is cut.
     const revoking: SemanticBackend = {
@@ -219,7 +221,7 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     const ws = await newWorkspace();
     await mapWithNode(ws, "G – Offen.md", "Gemeinwort im Text.", 0.1);
     const bot = await agent("Ohne Eintrag");
-    const service = serviceOf(ws, bot.token, "Ohne Eintrag", backend(ws, asAgent(bot.id)));
+    const service = serviceOf(ws, bot.token, "Ohne Eintrag", backend(ws, agentIdentity(bot.id)));
     expect(JSON.stringify(await service.search("Gemeinwort", { mode: "semantic" }))).toBe(EMPTY("Gemeinwort", "semantic"));
     expect(JSON.stringify(await service.search("Gemeinwort", { mode: "hybrid" }))).toBe(EMPTY("Gemeinwort", "hybrid"));
     expect((await service.search("Gemeinwort")).hits).toEqual([]);
@@ -234,7 +236,7 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     await mapWithNode(ws, "G – Nah.md", "Sehr nah.", 0.1);
     await mapWithNode(ws, "G – Mittel.md", "Mittel weit.", 1);
     await mapWithNode(ws, "G – Fern.md", "Weit weg.", 3);
-    const ask = (minSimilarity: number | null) => serviceOf(ws, ownerToken, "Alice", backend(ws, asMember(), minSimilarity)).search("Frage", { mode: "semantic" });
+    const ask = (minSimilarity: number | null) => serviceOf(ws, ownerToken, "Alice", backend(ws, memberIdentity(), minSimilarity)).search("Frage", { mode: "semantic" });
     expect(paths(await ask(0.9))).toEqual(["G – Nah.md#n1"]);
     expect(paths(await ask(0.5))).toEqual(["G – Nah.md#n1", "G – Mittel.md#n1"]);
     expect(paths(await ask(0.1))).toEqual(["G – Nah.md#n1", "G – Mittel.md#n1", "G – Fern.md#n1"]);
@@ -272,7 +274,7 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     await mapWithNode(ws, "G – Nur Vektor.md", "Ganz andere Wörter, aber nah an der Frage.", 0.1);
     // Only keyword: not indexed.
     await card(ws, "G – Nur Wort.md", markdownOf("Nur Wort", [{ id: "n1", heading: "Abschnitt Nur Wort", text: `Auch ${word} steht hier.` }]));
-    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, asMember()));
+    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, memberIdentity()));
     const answer = await service.search(word, { mode: "hybrid" });
     expect(answer.hint).toBeUndefined();
     expect(paths(answer)[0]).toBe("G – Beides.md#n1");
@@ -294,7 +296,7 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     await card(off, "G – Karte.md", markdownOf("Karte", [{ id: "n1", heading: "Abschnitt", text: `Hier ${word}.` }]));
     const keyword = await serviceOf(off, ownerToken, "Alice").search(word);
     expect(keyword.hits.length).toBeGreaterThan(0);
-    for (const semantic of [backend(off, asMember()), backend(off, asMember(), 0.5, { embed: null })]) {
+    for (const semantic of [backend(off, memberIdentity()), backend(off, memberIdentity(), 0.5, { embed: null })]) {
       const service = serviceOf(off, ownerToken, "Alice", semantic);
       const hybrid = await service.search(word, { mode: "hybrid" });
       expect(hybrid).toEqual({ ...keyword, mode: "hybrid", hint: "semantisch nicht verfügbar" });
@@ -303,10 +305,10 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     // A switched-on workspace but no embedding passed in: the same.
     const on = await newWorkspace();
     await card(on, "G – Karte.md", markdownOf("Karte", [{ id: "n1", heading: "Abschnitt", text: `Hier ${word}.` }]));
-    const noEmbed = serviceOf(on, ownerToken, "Alice", backend(on, asMember(), 0.5, { embed: null }));
+    const noEmbed = serviceOf(on, ownerToken, "Alice", backend(on, memberIdentity(), 0.5, { embed: null }));
     expect((await noEmbed.search(word, { mode: "semantic" })).hint).toBe("semantisch nicht verfügbar");
     // An embedding that fails is "no semantic side" as well, and nothing of the question is logged.
-    const failing = serviceOf(on, ownerToken, "Alice", backend(on, asMember(), 0.5, { embed: async () => { throw new Error("embedding down"); } }));
+    const failing = serviceOf(on, ownerToken, "Alice", backend(on, memberIdentity(), 0.5, { embed: async () => { throw new Error("embedding down"); } }));
     expect((await failing.search(word, { mode: "hybrid" })).hint).toBe("semantisch nicht verfügbar");
   });
 
@@ -328,7 +330,7 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     // A valid card as the control: it is found in every case, so an empty answer is not a broken setup.
     await mapWithNode(ws, "G – Gueltig.md", `Hier steht ${word} in einer gültigen Karte.`, 0.2);
 
-    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, asMember()));
+    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, memberIdentity()));
     for (const mode of ["semantic", "hybrid"] as const) {
       const without = await service.search(word, { mode });
       expect({ mode, paths: paths(without) }).toEqual({ mode, paths: ["G – Gueltig.md#n1"] });
@@ -352,7 +354,7 @@ describe.skipIf(!url)("hybrid search and citation path @t695 (Postgres with pgve
     const ws = await newWorkspace();
     const word = `Gleich${run}`;
     await mapWithNode(ws, "G – Karte.md", `Hier ${word}.`, 0.1);
-    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, asMember()));
+    const service = serviceOf(ws, ownerToken, "Alice", backend(ws, memberIdentity()));
     const plain = await service.search(word);
     expect(JSON.stringify(await service.search(word, { mode: "keyword" }))).toBe(JSON.stringify(plain));
     expect(Object.keys(plain)).toEqual(["query", "hits"]);

@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { knowledgeVersion } from "../../packages/core/src/agent-ledger";
 import { WIKI_INDEX_BLOCK_END, WIKI_INDEX_BLOCK_START } from "../../packages/core/src/wiki";
-import { abschnittVonZeile, aussenBlock, leseJunit, logEintraege, nurUpdatedAnders, pruefeZitat, regressionsFaelle, schreibeLastbundle } from "./messlauf";
+import { abschnittVonZeile, aussenBlock, indexAbweichung, leseJunit, logEintraege, pruefeZitat, regressionsFaelle, schreibeLastbundle } from "./messlauf";
 
 const SKRIPT = path.join(import.meta.dir, "messlauf.ts");
 const tmp = mkdtempSync(path.join(tmpdir(), "wiki-abnahme-test-"));
@@ -51,10 +51,12 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     expect(aussenBlock(index("- a", "2026-01-01"))).toBe(aussenBlock(index("- a\n- b", "2026-01-01")));
     expect(aussenBlock(index("- a", "2026-01-01"))).not.toBe(aussenBlock(index("- a", "2026-12-08")));
     expect(aussenBlock(index("- a", "2026-01-01"))).not.toBe(aussenBlock(index("- a", "2026-01-01", "Anders")));
-    // Einordnung (zählt nicht): nur der Wert von updated: im Frontmatter, nicht im Fließtext, nicht Kommentare.
-    expect(nurUpdatedAnders(index("- a", "2026-01-01"), index("- b", "2026-12-08"))).toBe(true);
-    expect(nurUpdatedAnders(index("- a", "2026-01-01", "updated: x"), index("- a", "2026-01-01", "updated: y"))).toBe(false);
-    expect(nurUpdatedAnders(index("- a", "2026-01-01", "S", "# Kommentar\n"), index("- a", "2026-12-08"))).toBe(false);
+    // K4d (#751): updated: wird nur bei geändertem Block ignoriert; sonst strikt. Fließtext und Kommentare zählen immer.
+    expect(indexAbweichung(index("- a", "2026-01-01"), index("- b", "2026-12-08"))).toEqual({ abweichung: false, blockGeaendert: true });
+    expect(indexAbweichung(index("- a", "2026-01-01"), index("- a", "2026-12-08"))).toEqual({ abweichung: true, blockGeaendert: false });
+    expect(indexAbweichung(index("- a", "2026-01-01"), index("- a", "2026-01-01"))).toEqual({ abweichung: false, blockGeaendert: false });
+    expect(indexAbweichung(index("- a", "2026-01-01", "updated: x"), index("- b", "2026-01-01", "updated: y")).abweichung).toBe(true);
+    expect(indexAbweichung(index("- a", "2026-01-01", "S", "# Kommentar\n"), index("- b", "2026-12-08")).abweichung).toBe(true);
     expect(logEintraege("- Applied … [proposal: p-1]\n- x\n- Applied … [proposal: p-2]")).toEqual(["p-1", "p-2"]);
   });
 

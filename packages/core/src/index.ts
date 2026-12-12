@@ -112,6 +112,7 @@ export {
   FILE_NODE_PREFIX,
   FOLDER_NODE_PREFIX,
   type WorkspaceGraph,
+  type WorkspaceGraphOptions,
   type WorkspaceNode,
   type WorkspaceNodeKind,
   type WorkspaceEdge,
@@ -182,7 +183,7 @@ export {
 } from "./workspace-index";
 export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
 export { AgentLoopGuard, AgentLoopRefusedError, AGENT_LOOP_DEFAULT_MAX_STEPS, AGENT_LOOP_MESSAGES, type AgentLoopLook, type AgentLoopRefusal, type AgentLoopRefusalReason, type AgentLoopSource } from "./agent-loop";
-export { lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
+export { fileCitation, frontmatterCitation, lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
 export {
   CHUNKER_VERSION,
   CHUNK_OVERLAP_CHARS,
@@ -208,6 +209,14 @@ export {
   type FusionOptions,
   type RankedNode,
 } from "./hybrid-ranking";
+export {
+  isQuestionLike,
+  keywordSearchHint,
+  KEYWORD_SEARCH_HINT,
+  KEYWORD_SEARCH_HINTS,
+  QUESTION_LIKE_MAX_WORDS,
+  type KeywordSearchHintLocale,
+} from "./search-hint";
 export {
   DEFAULT_EMBEDDING_BATCH_SIZE,
   DEFAULT_EMBEDDING_MODEL_ID,

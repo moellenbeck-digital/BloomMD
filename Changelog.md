@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.41, Marketing 0.8.0-develop.41, Sync 0.8.0-develop.41, wiki-cli 0.8.0-develop.41] - 12.12.2026
 - Agenten (Ticket 881, Stufe 2): `bloommd_tasks` und `bloommd-wiki agent tasks` geben bei jeder Aufgabe mit Relationen (`relations`) auch das aufgelöste Ziel aus: `ok` mit Pfad, Knoten-ID und Titel, dazu der Status (open, in_progress, blocked, done), wenn das Ziel eine Aufgabe ist; `missing`, wenn Map oder Knoten fehlen; `unavailable` ohne Titel und Status, wenn der Agent die Ziel-Map nicht lesen darf. Relationen innerhalb derselben Map werden ebenfalls aufgelöst. Aufgaben ohne Relationen bleiben unverändert. / Agents (ticket 881, stage 2): `bloommd_tasks` and `bloommd-wiki agent tasks` now give every task that has relations (`relations`) the resolved target: `ok` with path, node id and title, plus the status (open, in_progress, blocked, done) when the target is a task; `missing` when the map or node is gone; `unavailable` without title and status when the agent may not read the target map. Relations within the same map are resolved too. Tasks without relations stay unchanged.
 
 ## [Web-App 0.8.0-develop.40, Marketing 0.8.0-develop.40, Sync 0.8.0-develop.40] - 12.12.2026

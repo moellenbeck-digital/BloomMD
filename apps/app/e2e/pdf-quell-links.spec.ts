@@ -231,6 +231,13 @@ async function selectNode(page: Page, label: string) {
   await node(page, label).click();
 }
 
+/** Knoten wählen und den Knoteneditor öffnen; Quell-Link-Karten und Datei-Panels liegen im Editor. */
+async function openEditor(page: Page, label: string) {
+  await selectNode(page, label);
+  await page.getByTestId("node-action-open-editor").click();
+  await expect(page.getByTestId("node-editor")).toBeVisible();
+}
+
 async function opened(page: Page) {
   return page.evaluate(() => (window as unknown as { __opened: Array<{ url: string }> }).__opened.map((entry) => entry.url));
 }
@@ -296,7 +303,7 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
 
   test("Kriterium 1: Karte mit Dateiname, Seite und Zitat; Klick öffnet das PDF bei Seite 3, ohne eine Map zu laden @t5", async ({ page, request }) => {
     await startFolderSession(page, request, folder, "quelle.md");
-    await selectNode(page, "Beleg");
+    await openEditor(page, "Beleg");
 
     const card = page.getByTestId("pdf-link-resource");
     await expect(card).toHaveCount(1);
@@ -318,7 +325,7 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
   test("Kriterium 2: Link mit Label zeigt das Label, ohne oder mit ungültiger Seite gilt Seite 1 @t5", async ({ page, request }) => {
     await startFolderSession(page, request, folder, "quelle.md");
 
-    await selectNode(page, "Mit Label");
+    await openEditor(page, "Mit Label");
     const labelCard = page.getByTestId("pdf-link-resource");
     await expect(labelCard).toHaveCount(1);
     await expect(labelCard.getByTestId("pdf-link-open")).toContainText("Label");
@@ -331,7 +338,7 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
     ];
     let count = 0;
     for (const [label, fragment] of expectedPage) {
-      await selectNode(page, label);
+      await openEditor(page, label);
       const card = page.getByTestId("pdf-link-resource");
       await expect(card).toHaveCount(1);
       await expect(card.getByTestId("pdf-link-page")).toContainText("Seite 1");
@@ -345,7 +352,7 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
 
   test("Kriterium 3: fehlende PDF-Datei ergibt eine verständliche Meldung statt stillem Fehlschlag @t5", async ({ page, request }) => {
     await startFolderSession(page, request, folder, "quelle.md");
-    await selectNode(page, "Fehlt");
+    await openEditor(page, "Fehlt");
 
     const card = page.getByTestId("pdf-link-resource");
     await expect(card).toHaveCount(1);
@@ -556,7 +563,7 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
     await startFolderSession(page, request, folder, "quelle.md");
 
     // [[Map]] und [[datei.md#id|Label]]: normale Map-Link-Karten, keine PDF-Karte, nicht als kaputt markiert.
-    await selectNode(page, "Karte");
+    await openEditor(page, "Karte");
     await expect(page.getByTestId("pdf-link-resource")).toHaveCount(0);
     await expect(page.getByTestId("broken-map-link")).toHaveCount(0);
     await expect(page.getByTestId("map-link-resource")).toHaveCount(2);
@@ -566,7 +573,7 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
 
     // PDF-Knoten (Typ pdf): Datei-Panel mit Vorschau, keine Quell-Link-Karte.
     await showFile(page, "quelle.md");
-    await selectNode(page, "Papier");
+    await openEditor(page, "Papier");
     await expect(page.getByTestId("node-file-panel")).toBeVisible();
     await expect(page.getByTestId("node-pdf-preview")).toBeVisible();
     await expect(page.getByTestId("pdf-link-resource")).toHaveCount(0);

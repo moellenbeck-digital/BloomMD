@@ -67,7 +67,7 @@ const nodeSchema = {
     url: { type: "string" },
     relations: {
       type: "array",
-      description: "Concept-map connections to other nodes of the same map.",
+      description: "Concept-map connections. target is a node of the same map (id, or a ref from this call) or, with a #, a node of another map: \"<map path>#<nodeId>\" (path as in the other tools: relative to the vault, in the cloud the file name; nodeId from bloommd_get_map). A target in another map is refused, with nothing written, when that map or node does not exist or the map is not readable for you (same message as for a missing map). Renaming or moving the target map does not update the relation: bloommd_workspace_index reports it as broken-relation.",
       items: { type: "object", additionalProperties: false, properties: { target: { type: "string" }, label: { type: "string" } }, required: ["target"] },
     },
   },
@@ -208,7 +208,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_get_node",
     title: "Knoten lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "ONE node of a map: title, content, metadata, parent, child ids and relations, plus the map's version for safe updates (bloommd_update_node), and updatedAt when known (day of the last agent change; the node may be newer). An unknown nodeId is refused. Use bloommd_get_map for the whole outline.",
+    description: "ONE node of a map: title, content, metadata, parent, child ids and relations, plus the map's version for safe updates (bloommd_update_node), and updatedAt when known (day of the last agent change; the node may be newer). An unknown nodeId is refused. A relation into another map (\"<map path>#<nodeId>\") comes back with resolved: state ok (path, nodeId and title of the target), missing (the map or node does not exist any more) or unavailable (the map is not readable for you; no title, no status). Use bloommd_get_map for the whole outline.",
     inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Node id from bloommd_get_map or bloommd_search." }, ...loopProperty, ...targetProperty }, required: ["path", "nodeId"] },
   },
   {
@@ -222,7 +222,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_workspace_index",
     title: "Workspace-Index",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Link health over all maps the agent can read. Without path: summary and findings — broken and ambiguous links, links to a heading that does not exist (stale-anchor), links to a map that is veraltet/ersetzt/verworfen or past stale_after with its replaced_by (stale-document), and a bloommd:id that occurs more than once (duplicate-node-id) with every place. With path: that map's document node, its headings (level, line, anchor, id) with their backlinks (a link with an anchor counts for the heading, one without for the map; per backlink source map, source heading, line, link as written) and the findings that belong to it (links written in it, a duplicate id first found in it).",
+    description: "Link health over all maps the agent can read. Without path: summary and findings — broken and ambiguous links, links to a heading that does not exist (stale-anchor), links to a map that is veraltet/ersetzt/verworfen or past stale_after with its replaced_by (stale-document), a bloommd:id that occurs more than once (duplicate-node-id) with every place, and a relation into another map (\"<map path>#<nodeId>\") whose map or node does not exist (broken-relation: source map and node, target as written; a target in a map you may not read is not reported). With path: that map's document node, its headings (level, line, anchor, id) with their backlinks (a link with an anchor counts for the heading, one without for the map; per backlink source map, source heading, line, link as written) and the findings that belong to it (links and relations written in it, a duplicate id first found in it).",
     inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "Only this map: nodes with backlinks and its findings." }, ...loopProperty, ...targetProperty } },
   },
   {
@@ -438,7 +438,7 @@ export const KNOWLEDGE_INSTRUCTIONS = [
   "5. Raw text (transcript, chat, note): structure it yourself, then bloommd_ingest files it as a map from a template with the original word for word as the source node; never put credentials or personal data in it.",
   "If a change comes back as 'proposed', the owner reviews it; tell them. Never try to approve proposals yourself.",
   "Before you work on a task: bloommd_gate_start (task, area) first. It checks your right for the area, returns the released, not expired knowledge of the area (only released maps count as reliable) and writes the start note that gate finish needs. After the work: bloommd_gate_finish (same task) checks that you added or updated knowledge (owner, review_by, source set) or gave a reason why there is nothing new, and puts the knowledge maps you wrote on freigabe: zur-freigabe. A reviewer releases them (bloommd_release_grant); you never release a map you wrote yourself.",
-  "Reading: bloommd_get_node returns one node (parent, child ids, relations, map version); bloommd_backlinks lists the maps and nodes that link to a map or note; bloommd_workspace_index reports link health over all readable maps (broken links, stale anchors or targets, duplicate node ids) and, with path, the backlinks of one map's headings; bloommd_changes with since lists your changes from a date or time on.",
+  "Reading: bloommd_get_node returns one node (parent, child ids, relations, map version); bloommd_backlinks lists the maps and nodes that link to a map or note; bloommd_workspace_index reports link health over all readable maps (broken links, stale anchors or targets, duplicate node ids, broken relations into other maps) and, with path, the backlinks of one map's headings; bloommd_changes with since lists your changes from a date or time on.",
   "Trust fields (status, stale_after, owner, review_by, verified, scope, replaced_by) can be set with bloommd_create_map and bloommd_update_map; verified appends. Every knowledge map names its owner and review_by (stale_after is the old name of review_by); extending review_by needs a source as evidence. bloommd_stale lists maps that are expired (review_by passed) or about to expire (withoutOwner: maps without owner), so they can be re-checked, renewed or retired; with nodesUpdatedBefore or nodesOlderThanDays also single nodes not changed by an agent since then (check their source before relying on them).",
   "The owner can leave requests on map nodes: check bloommd_requests regularly, read the map, and answer each with bloommd_answer_request (optionally with nodes for that map).",
 ].join("\n");

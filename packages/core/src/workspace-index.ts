@@ -12,7 +12,8 @@
  * `--strict` on top of it) does not start reporting new codes.
  */
 
-import { isKnowledgeRetired, knowledgeLifecycle, localIsoDay, readKnowledgeFrontmatter } from "./knowledge";
+import { crossMapTarget, isKnowledgeRetired, knowledgeLifecycle, localIsoDay, readKnowledgeFrontmatter } from "./knowledge";
+import { flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
 import { parseFile } from "./parser";
 import { normalizeMarkdownPath } from "./path-rules";
 import { checkPdfLinks } from "./pdf-links";
@@ -34,7 +35,9 @@ export type WorkspaceIndexFindingCode =
   /** The same `bloommd:id` appears more than once, in one file or across files. */
   | "duplicate-node-id"
   /** Set by a reader (CLI) for a file it could not load; the index itself never reads files. */
-  | "unreadable-file";
+  | "unreadable-file"
+  /** A concept-map relation `<map>#<nodeId>` points at a map or node that does not exist (any more). */
+  | "broken-relation";
 
 export interface WorkspaceIndexFinding {
   code: WorkspaceIndexFindingCode;
@@ -48,6 +51,10 @@ export interface WorkspaceIndexFinding {
   detail: string | null;
   /** Every place involved, for findings that are about more than one (duplicate ids). */
   locations?: Array<{ path: string; line: number }>;
+  /** `broken-relation`: the node that carries the relation (its map is `path`). */
+  source?: { nodeId: string; nodeTitle: string };
+  /** `broken-relation`: the relation target exactly as written (`<map>#<nodeId>`). */
+  target?: string;
 }
 
 /** One place that links to a document or heading. */
@@ -135,6 +142,11 @@ export interface WorkspaceIndexOptions extends WorkspaceGraphOptions {
   today?: string;
   /** Workspace-relative paths of the non-Markdown files; without them PDF links are not checked. */
   resources?: string[];
+  /**
+   * Maps the caller may not read: a relation into one of them cannot be judged here (the map is not
+   * in `files`), so it is not reported. Compared like relation targets (see `relationTargetKey`).
+   */
+  unreadableRelationTargets?: (path: string) => boolean;
 }
 
 const ID_COMMENT_RE = /<!--\s*bloommd:id=([A-Za-z0-9_-]+)\s*-->/;
@@ -160,6 +172,66 @@ function anchorRequest(anchor: string): { kind: "heading"; key: string } | { kin
   if (anchor.startsWith("^")) return { kind: "block" };
   const segments = anchor.split("#");
   return { kind: "heading", key: anchorKey(segments[segments.length - 1] ?? anchor) };
+}
+
+/**
+ * How a relation target names a map: like `normalizeMarkdownPath` (the extension may be left out),
+ * compared without case and Unicode form. `null` for a path that cannot name a map.
+ */
+export function relationTargetKey(path: string): string | null {
+  try {
+    return normalizeMarkdownPath(path).normalize("NFC").toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `broken-relation` findings: every relation `<map>#<nodeId>` (written by a tool or by hand) whose
+ * map is not among `files` or has no such node. A target in a map the caller may not read is skipped.
+ */
+function brokenRelationFindings(files: Array<{ path: string; markdown: string }>, unreadable: ((path: string) => boolean) | undefined): WorkspaceIndexFinding[] {
+  const nodeIds = new Map<string, Set<string>>();
+  const idsOf = (key: string, markdown: string) => {
+    let ids = nodeIds.get(key);
+    if (!ids) nodeIds.set(key, (ids = new Set(flattenHeadings(parseHeadingTree(markdown)).map((node) => node.id))));
+    return ids;
+  };
+  const byKey = new Map<string, { path: string; markdown: string }>();
+  for (const file of files) {
+    const key = relationTargetKey(file.path);
+    if (key) byKey.set(key, file);
+  }
+  const findings: WorkspaceIndexFinding[] = [];
+  for (const file of files) {
+    if (!file.markdown.includes("#")) continue;
+    for (const node of flattenHeadings(parseHeadingTree(file.markdown))) {
+      for (const relation of node.metadata?.relations ?? []) {
+        let target: ReturnType<typeof crossMapTarget>;
+        try {
+          target = crossMapTarget(relation.target);
+        } catch {
+          target = null; // a hand-written "#x" or "x#": not a cross-map target we can judge
+        }
+        if (!target || unreadable?.(target.path)) continue;
+        const key = relationTargetKey(target.path) ?? "";
+        const targetFile = byKey.get(key);
+        const missing = !targetFile ? "Map fehlt" : !idsOf(key, targetFile.markdown).has(target.nodeId) ? "Knoten fehlt" : null;
+        if (!missing) continue;
+        findings.push({
+          code: "broken-relation",
+          severity: "warning",
+          path: file.path,
+          line: node.startLine + 1,
+          message: `Relation „${relation.target}" in „${node.title}" zeigt ins Leere (${missing}).`,
+          detail: `Quelle: ${file.path}#${node.id}; Ziel: ${relation.target}`,
+          source: { nodeId: node.id, nodeTitle: node.title },
+          target: relation.target,
+        });
+      }
+    }
+  }
+  return findings;
 }
 
 /** Builds the index. `files` are workspace-relative paths with their Markdown text. */
@@ -345,6 +417,8 @@ export function buildWorkspaceIndex(files: WorkspaceFileInput[], options: Worksp
       });
     }
   }
+
+  findings.push(...brokenRelationFindings(inputs, options.unreadableRelationTargets));
 
   if (options.resources) {
     for (const problem of checkPdfLinks(inputs, options.resources)) {

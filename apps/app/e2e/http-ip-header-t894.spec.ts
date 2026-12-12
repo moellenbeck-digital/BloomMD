@@ -27,8 +27,9 @@ function isHttpIp(url: string) {
   return parsed.protocol === "http:" && !loopback;
 }
 
+/** Quotes (`'self'`) are dropped so the directives read `default-src self`. */
 function directives(csp: string) {
-  return csp.split(";").map((part) => part.trim()).filter(Boolean);
+  return csp.split(";").map((part) => part.trim().replace(/'/g, "")).filter(Boolean);
 }
 
 /** Dev builds add `unsafe-eval`; only production has `upgrade-insecure-requests` at all. */

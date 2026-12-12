@@ -2,7 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.44, Marketing 0.8.0-develop.44, Sync 0.8.0-develop.44, wiki-cli 0.8.0-develop.44] - 12.12.2026
 - Zugriff über http auf eine IP-Adresse (Ticket 894): Wird ein Produktionsbuild von App oder Marketing über http aufgerufen (z. B. `http://10.0.0.5:3000`), laden Seite und Skripte wieder. Dafür lässt der Server `Strict-Transport-Security` und `upgrade-insecure-requests` nur dann weg, wenn die Anfrage nachweislich über http kam (`x-forwarded-proto: http`, oder ohne diesen Header das Protokoll `http:`); im Zweifel bleiben beide gesetzt. Über https ändert sich nichts. / Access over http on an IP address (ticket 894): when a production build of the app or marketing is opened over http (e.g. `http://10.0.0.5:3000`), the page and its scripts load again. The server omits `Strict-Transport-Security` and `upgrade-insecure-requests` only when the request provably came over http (`x-forwarded-proto: http`, or without that header the protocol `http:`); in doubt both stay set. Nothing changes over https.
+- Speichern in fremdem Workspace (Ticket 895): Schreibt jemand per Schnittstelle in eine Map eines fremden Workspace, kommt jetzt eine Antwort mit 404 (nicht gefunden) statt eines Serverfehlers (500). / Saving into a foreign workspace (ticket 895): if someone writes to a map of a foreign workspace via the API, the response is now 404 (not found) instead of a server error (500).
 
 ## [Web-App 0.8.0-develop.43, Marketing 0.8.0-develop.43, Sync 0.8.0-develop.43, wiki-cli 0.8.0-develop.43] - 12.12.2026
 - Keine Änderungen für Anwender (Ticket 88: nur Bericht `docs/nachweise/t88.md` zu Plattform-Artefakten und Dateiübergabe sowie ein Vertragstest auf die Dateizuordnungen von Desktop, iOS und Android). / No user-facing changes (ticket 88: report `docs/nachweise/t88.md` on platform artifacts and file handoff, plus a contract test for the desktop, iOS and Android file associations).

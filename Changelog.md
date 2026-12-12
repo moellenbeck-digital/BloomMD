@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.40, Marketing 0.8.0-develop.40, Sync 0.8.0-develop.40] - 12.12.2026
 - Agenten (Ticket 522, Stufe 1): Eine Relation kann auf einen Knoten in einer anderen Map zeigen (`target: "<Map-Pfad>#<Knoten-ID>"`). Beim Schreiben (`bloommd_update_node`, `bloommd_update_map`, `bloommd_create_map`, `bloommd_ingest`, `bloommd_answer_request`) wird geprüft, ob Map und Knoten existieren und der Agent die Map lesen darf; sonst wird nichts geschrieben, und eine unlesbare Map meldet dasselbe wie eine fehlende. `bloommd_get_node` löst das Ziel auf (Pfad, Knoten-ID, Titel; `missing` oder `unavailable` ohne Titel), `bloommd_workspace_index` meldet ein gebrochenes Ziel (`broken-relation`), etwa nach dem Umbenennen oder Verschieben der Ziel-Map. Die Relation bleibt beim Speichern in App, Obsidian und Sync unverändert. / Agents (ticket 522, stage 1): A relation can point at a node in another map (`target: "<map path>#<node id>"`). Writing (`bloommd_update_node`, `bloommd_update_map`, `bloommd_create_map`, `bloommd_ingest`, `bloommd_answer_request`) checks that the map and node exist and that the agent may read the map; otherwise nothing is written, and an unreadable map gets the same message as a missing one. `bloommd_get_node` resolves the target (path, node id, title; `missing` or `unavailable` without title), `bloommd_workspace_index` reports a broken target (`broken-relation`), for example after the target map was renamed or moved. The relation stays unchanged when saved in the app, Obsidian or sync.
 
 ## [Web-App 0.8.0-develop.39, Marketing 0.8.0-develop.39, Sync 0.8.0-develop.39] - 12.12.2026

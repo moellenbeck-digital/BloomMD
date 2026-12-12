@@ -22,6 +22,7 @@ import {
 import type { AgentAccess } from "./agent-ledger";
 import { clipText, isUpdatedAtOnlyMetadata } from "./types";
 import { parseFrontmatter } from "./frontmatter";
+import { parseCrossMapRelationTarget } from "./obsidian-markdown";
 import { hashWikiBody } from "./wiki-verification";
 import { knowledgeNodeFingerprint, localIsoDay, stampHeading } from "./knowledge-stamp";
 
@@ -74,12 +75,10 @@ export interface CrossMapTarget {
  * an empty path or node id is an input error.
  */
 export function crossMapTarget(target: string): CrossMapTarget | null {
-  const at = target.lastIndexOf("#");
-  if (at < 0) return null;
-  const path = target.slice(0, at).trim();
-  const nodeId = target.slice(at + 1).trim();
-  if (!path || !nodeId) throw new KnowledgeInputError(`Relation target "${target}" must be "<map path>#<node id>" (a target without # names a node of the same map).`);
-  return { path, nodeId };
+  if (!target.includes("#")) return null;
+  const parsed = parseCrossMapRelationTarget(target);
+  if (!parsed) throw new KnowledgeInputError(`Relation target "${target}" must be "<map path>#<node id>" (a target without # names a node of the same map).`);
+  return parsed;
 }
 
 /** The cross-map targets of the relations in `inputs`, in order, without duplicates. */

@@ -25,7 +25,8 @@ import {
   Trash2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { clipText, withTaskStatus, type MindMapDocument, type MindMapListEntry, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata } from "@bloommd/core/browser";
+import { clipText, parseCrossMapRelationTarget, withTaskStatus, type MindMapDocument, type MindMapListEntry, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata } from "@bloommd/core/browser";
+import { resolveCrossMapRelations, type CrossMapRelationEntry } from "./cross-map-relations";
 import {
   MDXEditor,
   headingsPlugin,
@@ -159,6 +160,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const editorRef = useRef<MDXEditorMethods>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [backlinks, setBacklinks] = useState<BacklinkEntry[]>([]);
+  const [crossMapRelations, setCrossMapRelations] = useState<CrossMapRelationEntry[]>([]);
   const [mapOptions, setMapOptions] = useState<MindMapListEntry[]>([]);
   const [brokenMapLinks, setBrokenMapLinks] = useState<Set<string>>(new Set());
   const [metadataDraft, setMetadataDraft] = useState<MetadataDraft>({ url: "", file: "", targetNodeId: "", citation: "", due: "", assignee: "", blockedBy: "" });
@@ -321,6 +323,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   useEffect(() => {
     if (!document || !selectedNodeId) {
       setBacklinks([]);
+      setCrossMapRelations([]);
       setBrokenMapLinks(new Set());
       return;
     }
@@ -329,6 +332,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
     const activeDocument = document;
     const currentFilename = filenameFor(activeDocument);
     const outgoingLinks = selectedNode ? extractMapLinksFromMarkdown(selectedNode.content) : [];
+    const activeRelations = selectedNode?.metadata?.relations;
 
     async function loadLinkGraph() {
       try {
@@ -383,11 +387,13 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
 
         if (!cancelled) {
           setBacklinks(nextBacklinks);
+          setCrossMapRelations(resolveCrossMapRelations(activeRelations, files, docs));
           setBrokenMapLinks(broken);
         }
       } catch {
         if (!cancelled) {
           setBacklinks([]);
+          setCrossMapRelations([]);
           setBrokenMapLinks(new Set());
         }
       }
@@ -400,7 +406,8 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   }, [document, loadMapDocument, loadMapList, selectedNode, selectedNodeId]);
 
   const metadata = selectedNode?.metadata;
-  const unresolvedRelations = metadata?.relations?.filter((relation) => !document?.nodes.has(relation.target)) ?? [];
+  // A relation into another map (`<map>#<id>`) is shown with its own entry (found, missing or not available), not counted here.
+  const unresolvedRelations = metadata?.relations?.filter((relation) => !parseCrossMapRelationTarget(relation.target) && !document?.nodes.has(relation.target)) ?? [];
   const kind = metadata?.kind ?? "topic";
   const blockedByTitle = metadata?.blockedBy ? document?.nodes.get(metadata.blockedBy)?.title : undefined;
   const resourcePath = selectedNode ? metadataDraft.file.trim() || metadata?.file || selectedNode.content.trim() : "";
@@ -842,7 +849,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         </Suspense>
       )}
 
-      {(linkResources.length > 0 || mapLinkResources.length > 0 || pdfLinkResources.length > 0 || backlinks.length > 0 || workspaceReferences.length > 0) && (
+      {(linkResources.length > 0 || mapLinkResources.length > 0 || pdfLinkResources.length > 0 || backlinks.length > 0 || crossMapRelations.length > 0 || workspaceReferences.length > 0) && (
         <details open className="border-b border-[var(--color-border)] bg-[var(--color-surface)]">
           <summary className="cursor-pointer list-none px-5 py-3 pointer-coarse:py-[14px] text-xs font-semibold uppercase tracking-wide text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]">{t.linksAndReferences}</summary>
           <div
@@ -998,6 +1005,48 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
                   </span>
                 </button>
               ))}
+              {crossMapRelations.map((entry) => {
+                const found = entry.resolution.state === "ok" ? entry.resolution : null;
+                const body = (
+                  <>
+                    <Link2 size={16} className="shrink-0 text-[#FF6B35]" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-[var(--color-ink)]">
+                        {found ? found.title : entry.resolution.state === "missing" ? t.crossMapTargetMissing : t.crossMapTargetUnavailable}
+                      </span>
+                      <span className="block truncate text-xs text-[var(--color-ink-faint)]">
+                        {found ? t.crossMapRelationFrom.replace("%title%", entry.mapTitle ?? found.path) : entry.resolution.state === "missing" ? entry.raw : ""}
+                        {entry.label ? `${found || entry.resolution.state === "missing" ? " · " : ""}${entry.label}` : ""}
+                      </span>
+                    </span>
+                  </>
+                );
+                if (!found) {
+                  // No title for a map the reader may not open, and nothing to navigate to for a missing target.
+                  return (
+                    <div
+                      key={entry.raw}
+                      className="flex min-w-0 items-center gap-2 rounded-md border border-dashed border-[var(--color-border)] bg-[var(--color-surface-raised)] px-3 py-2 text-left opacity-80"
+                      data-testid="node-cross-map-relation"
+                      data-state={entry.resolution.state}
+                    >
+                      {body}
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    key={entry.raw}
+                    type="button"
+                    onClick={() => void openBacklink({ filename: entry.filename ?? found.path, mapTitle: entry.mapTitle ?? found.path, nodeId: found.nodeId, nodeTitle: found.title })}
+                    className="flex min-w-0 items-center gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-3 py-2 text-left hover:bg-[var(--color-surface-sunken)]"
+                    data-testid="node-cross-map-relation"
+                    data-state="ok"
+                  >
+                    {body}
+                  </button>
+                );
+              })}
               {workspaceReferences.map((entry) => (
                 <button
                   key={entry.reference.id}

@@ -2,6 +2,7 @@
  * The agent-facing knowledge operations on top of a store: access rules per area, a change log,
  * undo, and proposals that only a person can apply (never the agent itself).
  */
+import { resolveCrossMapNode } from "@bloommd/core/obsidian-markdown";
 import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, newAgentId, normalizeAreaPath, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
@@ -520,10 +521,11 @@ export type ListedTask = { path: string; mapTitle: string } & Omit<KnowledgeTask
 
 /** `ok` with the node `nodeId` among `nodes` of the map `path`, else `missing`; `status` only for a task node and when asked for. */
 function resolvedNode(path: string, nodes: readonly KnowledgeNodeView[], nodeId: string, withStatus: boolean): CrossMapResolution {
+  const found = resolveCrossMapNode(path, nodes, nodeId);
+  if (found.state !== "ok") return found;
   const node = nodes.find((entry) => entry.id === nodeId);
-  if (!node) return { state: "missing" };
-  const status = withStatus && node.metadata?.kind === "task" ? { status: node.metadata.status ?? ("open" as const) } : {};
-  return { state: "ok", path, nodeId: node.id, title: node.title, ...status };
+  const status = withStatus && node?.metadata?.kind === "task" ? { status: node.metadata.status ?? ("open" as const) } : {};
+  return { ...found, ...status };
 }
 
 /** The cross-map target of a stored relation; a hand-written malformed one (`#x`, `x#`) is no target. */

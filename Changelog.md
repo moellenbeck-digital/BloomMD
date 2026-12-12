@@ -2,6 +2,7 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.46, Marketing 0.8.0-develop.46, Sync 0.8.0-develop.46] - 12.12.2026
 - Keine Änderungen für Anwender (Ticket 893: nur Doku und Test, die Hilfeseite „Agent-Wissen“ nennt 27 statt 19 Werkzeuge; ein Test gleicht Zahl und Namen mit dem MCP-Server ab). / No user-facing changes (ticket 893: docs and test only, the “Agent knowledge” help page names 27 instead of 19 tools; a test checks count and names against the MCP server).
 
 ## [Web-App 0.8.0-develop.45, Marketing 0.8.0-develop.45, Sync 0.8.0-develop.45] - 12.12.2026

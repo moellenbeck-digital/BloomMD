@@ -6,6 +6,9 @@ import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, newAgentId
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
+  crossMapTarget,
+  crossMapTargets,
+  type CrossMapTarget,
   effectiveReviewBy,
   isKnowledgeMap,
   compareTaskDue,
@@ -504,6 +507,21 @@ export type ReleaseResult =
   | { ok: true; path: string; freigabe: KnowledgeReleaseState; unchanged?: true; mode?: "written" | "proposed"; changeId?: string; proposalId?: string; version?: string; freigegeben_von?: string; freigegeben_am?: string }
   | { ok: false; path: string; code: KnowledgeReleaseRefusal; message: string };
 
+/** Where a relation into another map leads, for the reader: see `KnowledgeService.getNode`. */
+export type CrossMapResolution =
+  | { state: "ok"; path: string; nodeId: string; title: string }
+  | { state: "missing" }
+  | { state: "unavailable" };
+
+/** The cross-map target of a stored relation; a hand-written malformed one (`#x`, `x#`) is no target. */
+function safeCrossMapTarget(target: string): CrossMapTarget | null {
+  try {
+    return crossMapTarget(target);
+  } catch {
+    return null;
+  }
+}
+
 function notKnowledgeMap(path: string): ReleaseResult {
   return { ok: false, path, code: "keine_wissens_map", message: "Die Map ist keine Wissens-Map (kein Vertrauensfeld wie status, owner oder verified)." };
 }
@@ -663,10 +681,54 @@ export class KnowledgeService {
     return { path: document.path, version: document.version, area: this.areaOf(document.path), ...outlineMarkdown(document.markdown) };
   }
 
-  /** One node with title, content, metadata, parent, child ids and relations, plus the map's version for safe updates. */
+  /**
+   * One node with title, content, metadata, parent, child ids and relations, plus the map's version for safe updates.
+   * A relation into another map (`<map>#<nodeId>`) is resolved: `ok` with path, nodeId and title, `missing` (the map or
+   * the node is gone) or `unavailable` (the map is in an area the caller may not read; no title, no status).
+   */
   async getNode(path: string, nodeId: string) {
     const document = await this.store.read(path);
-    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: knowledgeNodeDetail(document.markdown, nodeId) };
+    const node = knowledgeNodeDetail(document.markdown, nodeId);
+    const boundary = node.relations.some((relation) => relation.target.includes("#")) ? await this.readBoundary() : null;
+    const relations = await Promise.all(node.relations.map(async (relation) => {
+      const target = boundary ? safeCrossMapTarget(relation.target) : null;
+      if (!target || !boundary) return relation;
+      return { ...relation, resolved: await this.resolveCrossMapTarget(target, boundary) };
+    }));
+    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: { ...node, relations } };
+  }
+
+  /**
+   * Where a relation target in another map leads, as far as the caller may know. A map in an area the caller
+   * may not read is `unavailable` whether it exists or not, so nothing about it is revealed.
+   */
+  private async resolveCrossMapTarget(target: CrossMapTarget, boundary: ReadBoundary): Promise<CrossMapResolution> {
+    if (!boundary.canRead(target.path)) return { state: "unavailable" };
+    const document = await this.linkTarget(target.path).catch(() => null);
+    if (!document) return { state: "missing" };
+    const node = outlineMarkdown(document.markdown).nodes.find((entry) => entry.id === target.nodeId);
+    return node ? { state: "ok", path: document.path, nodeId: node.id, title: node.title } : { state: "missing" };
+  }
+
+  /**
+   * Refuses, before anything is written, a relation into another map (`<map>#<nodeId>`) whose map or node does not exist
+   * or whose map the caller may not read. An unreadable map gets the very message of a missing one.
+   */
+  private async assertRelationTargets(inputs: readonly KnowledgeNodeInput[] | undefined): Promise<void> {
+    const targets = crossMapTargets(inputs ?? []);
+    if (targets.length === 0) return;
+    const boundary = await this.readBoundary();
+    for (const target of targets) {
+      const written = `${target.path}#${target.nodeId}`;
+      const resolved = await this.resolveCrossMapTarget(target, boundary);
+      if (resolved.state === "ok") continue;
+      if (resolved.state === "unavailable" || (await this.mapMissing(target.path))) throw new KnowledgeInputError(`Relation target "${written}": the map "${target.path}" does not exist.`);
+      throw new KnowledgeInputError(`Relation target "${written}": the node "${target.nodeId}" does not exist in that map.`);
+    }
+  }
+
+  private async mapMissing(path: string): Promise<boolean> {
+    return !(await this.linkTarget(path).catch(() => null));
   }
 
   /**
@@ -718,7 +780,9 @@ export class KnowledgeService {
   async workspaceIndex(path?: string, options: { today?: string } = {}) {
     const target = path ? await this.linkTarget(path) : null;
     const { files, links } = await this.linkedMaps(target);
-    const index = buildWorkspaceIndex(files, { ...options, ...links });
+    // A relation into a map the caller may not read cannot be judged (the map is not among the files): it is not reported.
+    const boundary = await this.readBoundary();
+    const index = buildWorkspaceIndex(files, { ...options, ...links, unreadableRelationTargets: (relationPath) => !boundary.canRead(relationPath) });
     const withArea = <T extends { path: string }>(entry: T) => ({ ...entry, area: this.areaOf(entry.path) });
     if (!target) return { today: index.today, summary: index.summary, findings: index.findings.map(withArea) };
     const document = index.documents.find((entry) => entry.path === target.path);
@@ -1385,6 +1449,7 @@ export class KnowledgeService {
       templateFields = { ...rest, template: template.id, owner: team.owner, ...(callerStaleAfter ? {} : { review_by: addDays(date, team.days[template.id] ?? teamTemplateDays(template.id)) }) };
     }
     const base = newKnowledgeMap({ title: input.title, area, tags: input.tags, source: input.source, date, frontmatter: { ...templateFields, ...input.fixedFrontmatter } });
+    await this.assertRelationTargets(input.nodes);
     // Nodes first, then the trust fields: a `verified` entry is bound to the text it ends up with.
     const withNodes = applyKnowledgeNodes(base, [...(template?.skeleton ?? []), ...(input.nodes ?? [])]);
     const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(withNodes.markdown, input.frontmatter) : { markdown: withNodes.markdown, fields: [] };
@@ -1619,6 +1684,7 @@ export class KnowledgeService {
     }
     assertReviewByEvidence(document.markdown, input.frontmatter, input.source);
     const nodes = input.nodes ?? [];
+    await this.assertRelationTargets(nodes);
     // Without nodes the map is left byte for byte as it is (applying nothing would still add heading ids).
     const nodeChange = nodes.length > 0 ? applyKnowledgeNodes(document.markdown, nodes) : { markdown: document.markdown, ids: {}, created: [], updated: [] };
     const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(nodeChange.markdown, input.frontmatter) : { markdown: nodeChange.markdown, fields: [] };
@@ -1654,7 +1720,8 @@ export class KnowledgeService {
       if (input.version && input.version !== document.version) {
         throw new Error(`${input.path} changed since version ${input.version} (now ${document.version}). Read it again with bloommd_get_map.`);
       }
-      // Fails for an unknown node before anything is sent or written.
+      // Fails for an unknown node or relation target before anything is sent or written.
+      await this.assertRelationTargets(nodes);
       const change = applyKnowledgeNodes(document.markdown, nodes);
       const tool = "bloommd_update_node";
       if (this.cloud && this.store.patchNode) {

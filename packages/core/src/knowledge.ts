@@ -53,8 +53,45 @@ export interface KnowledgeNodeInput {
   note?: string;
   citation?: string;
   url?: string;
-  /** Concept-map connections to other nodes of the same map (ids or refs). */
+  /**
+   * Concept-map connections. `target` is a node of the same map (id or ref) or, with a `#`, a node of
+   * another map: `<map-path>#<nodeId>` (path as in the tools: relative to the vault, in the cloud the
+   * file name). A cross-map target is stored as written; see `crossMapTarget`.
+   */
   relations?: Array<{ target: string; label?: string }>;
+}
+
+/** A relation target that points into another map: `<map-path>#<nodeId>`. */
+export interface CrossMapTarget {
+  /** The map path as written in the target. */
+  path: string;
+  nodeId: string;
+}
+
+/**
+ * Splits a relation target at its last `#` (a node id never contains one, a file name may).
+ * `null` for a target without `#`: that one names a node of the same map, as before. A `#` with
+ * an empty path or node id is an input error.
+ */
+export function crossMapTarget(target: string): CrossMapTarget | null {
+  const at = target.lastIndexOf("#");
+  if (at < 0) return null;
+  const path = target.slice(0, at).trim();
+  const nodeId = target.slice(at + 1).trim();
+  if (!path || !nodeId) throw new KnowledgeInputError(`Relation target "${target}" must be "<map path>#<node id>" (a target without # names a node of the same map).`);
+  return { path, nodeId };
+}
+
+/** The cross-map targets of the relations in `inputs`, in order, without duplicates. */
+export function crossMapTargets(inputs: readonly KnowledgeNodeInput[]): CrossMapTarget[] {
+  const seen = new Map<string, CrossMapTarget>();
+  for (const input of inputs) {
+    for (const relation of input.relations ?? []) {
+      const target = crossMapTarget(relation.target);
+      if (target) seen.set(`${target.path}#${target.nodeId}`, target);
+    }
+  }
+  return [...seen.values()];
 }
 
 export interface KnowledgeNodeView {
@@ -140,6 +177,7 @@ export function assertKnowledgeNodeInput(input: KnowledgeNodeInput): void {
   const owner = input.owner?.trim();
   if (assignee && owner && assignee !== owner) throw new KnowledgeInputError(`owner is an alias of assignee; got different values "${owner}" and "${assignee}".`);
   if (input.status) assertBlockedBy(input, input.status);
+  for (const relation of input.relations ?? []) crossMapTarget(relation.target);
 }
 
 /** `blockedBy` needs the status `blocked`; `status` is the one the node has after this input. */
@@ -346,10 +384,12 @@ export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNo
   if (input.due !== undefined && input.due !== "" && !DATE_RE.test(input.due)) throw new Error(`Due date must be YYYY-MM-DD, got "${input.due}".`);
   const inferredKind: MarkdownNodeKind = input.kind
     ?? (input.decision ? "decision" : input.status || input.due || inputAssignee(input) ? "task" : current?.kind ?? "topic");
+  // A target into another map is stored as written; whether it exists is checked by the caller, who can read that map.
+  const resolveTarget = (target: string): string => (crossMapTarget(target) ? target.trim() : resolve(target));
   const relations = input.relations
     ? [
-        ...(current?.relations ?? []).filter((existing) => !input.relations!.some((next) => resolve(next.target) === existing.target)),
-        ...input.relations.map((relation) => ({ target: resolve(relation.target), ...(relation.label?.trim() ? { label: relation.label.trim() } : {}) })),
+        ...(current?.relations ?? []).filter((existing) => !input.relations!.some((next) => resolveTarget(next.target) === existing.target)),
+        ...input.relations.map((relation) => ({ target: resolveTarget(relation.target), ...(relation.label?.trim() ? { label: relation.label.trim() } : {}) })),
       ]
     : current?.relations;
   const status = input.status ?? current?.status;

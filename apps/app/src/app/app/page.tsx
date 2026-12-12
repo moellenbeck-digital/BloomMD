@@ -1012,6 +1012,21 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
     [],
   );
 
+  /** The Markdown files of the folder opened from disk, for the literature list (#5). */
+  const loadLocalMapFiles = useCallback(async (): Promise<WorkspaceFileInput[]> => {
+    const workspace = browserWorkspaceRef.current;
+    if (!workspace) return [];
+    const loaded: WorkspaceFileInput[] = [];
+    for (const entry of browserWorkspaceFiles.slice(0, 500)) {
+      try {
+        loaded.push({ path: entry.path, markdown: await workspace.read(entry.path) });
+      } catch {
+        loaded.push({ path: entry.path, markdown: "" });
+      }
+    }
+    return loaded;
+  }, [browserWorkspaceFiles]);
+
   /**
    * Reads the whole workspace so cross-file links can be extracted.
    *
@@ -2823,6 +2838,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         onOpenHistory={historyAvailable ? () => void openHistory() : undefined}
         onOpenMindmap={openMindmap}
         searchContents
+        loadLocalMaps={browserWorkspaceFiles.length > 0 ? loadLocalMapFiles : undefined}
       />
       {historyOpen && document && (
         <NoteHistoryDialog

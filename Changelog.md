@@ -2,6 +2,7 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.43, Marketing 0.8.0-develop.43, Sync 0.8.0-develop.43, wiki-cli 0.8.0-develop.43] - 12.12.2026
 - Keine Änderungen für Anwender (Ticket 88: nur Bericht `docs/nachweise/t88.md` zu Plattform-Artefakten und Dateiübergabe sowie ein Vertragstest auf die Dateizuordnungen von Desktop, iOS und Android). / No user-facing changes (ticket 88: report `docs/nachweise/t88.md` on platform artifacts and file handoff, plus a contract test for the desktop, iOS and Android file associations).
 
 ## [Web-App 0.8.0-develop.42, Marketing 0.8.0-develop.42, Sync 0.8.0-develop.42, wiki-cli 0.8.0-develop.42] - 12.12.2026

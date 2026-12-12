@@ -173,6 +173,10 @@ export interface Translations {
   bibliographyHint: string;
   bibliographyEmpty: string;
   backlinkFrom: string;
+  crossMapRelationFrom: string;
+  crossMapTargetMissing: string;
+  crossMapTargetUnavailable: string;
+  crossMapRelationBadge: string;
   workspaceReference: string;
   content: string;
   fileContentDescription: string;
@@ -776,6 +780,10 @@ export const translations: Record<Locale, Translations> = {
     bibliographyHint: "citekey dieser Map und der verlinkten Maps",
     bibliographyEmpty: "Keine Zitierschlüssel (citekey im Frontmatter) in dieser Map und den verlinkten Maps gefunden.",
     backlinkFrom: "Backlink von %title%",
+    crossMapRelationFrom: "aus %title%",
+    crossMapTargetMissing: "Ziel fehlt",
+    crossMapTargetUnavailable: "nicht verfügbar",
+    crossMapRelationBadge: "%count% Verweis(e) in andere Maps",
     workspaceReference: "Workspace-Referenz",
     content: "Inhalt",
     fileContentDescription: "Dieser Node steht für eine Datei. Bearbeitbare Inhalte liegen in den daraus abgeleiteten Abschnitts-Nodes.",
@@ -1372,6 +1380,10 @@ export const translations: Record<Locale, Translations> = {
     bibliographyHint: "citekey of this map and the maps it links to",
     bibliographyEmpty: "No citation keys (citekey in the frontmatter) found in this map or the maps it links to.",
     backlinkFrom: "Backlink from %title%",
+    crossMapRelationFrom: "from %title%",
+    crossMapTargetMissing: "Target missing",
+    crossMapTargetUnavailable: "not available",
+    crossMapRelationBadge: "%count% reference(s) to other maps",
     workspaceReference: "Workspace reference",
     content: "Content",
     fileContentDescription: "This node represents a file. Editable content lives in the derived section nodes.",

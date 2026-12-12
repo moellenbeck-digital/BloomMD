@@ -89,6 +89,37 @@ function parseRelations(value: unknown): { relations: MindMapNodeRelation[] } | 
   return relations.length > 0 ? { relations } : {};
 }
 
+/** A relation target that points into another map: `<map-path>#<nodeId>` (stage 1 of #522, see `crossMapTarget` in knowledge.ts). */
+export interface CrossMapRelationTarget {
+  path: string;
+  nodeId: string;
+}
+
+/**
+ * Splits a relation target at its last `#` (a node id never contains one, a file name may). `null` for a target of the
+ * same map (no `#`) and for a hand-written malformed one (`#x`, `x#`), which no reader can judge. The single place that
+ * knows the target format; `crossMapTarget` in knowledge.ts throws on the malformed input, this one only displays.
+ */
+export function parseCrossMapRelationTarget(target: string): CrossMapRelationTarget | null {
+  const at = target.lastIndexOf("#");
+  if (at < 0) return null;
+  const path = target.slice(0, at).trim();
+  const nodeId = target.slice(at + 1).trim();
+  return path && nodeId ? { path, nodeId } : null;
+}
+
+/** Where a relation into another map leads, for the reader. `unavailable` reveals nothing (no title) about a map the reader may not open. */
+export type CrossMapResolution =
+  | { state: "ok"; path: string; nodeId: string; title: string }
+  | { state: "missing" }
+  | { state: "unavailable" };
+
+/** The node `nodeId` among `nodes` of the map `path`: `ok` with its current title, else `missing`. Nothing is followed when a map or node is renamed. */
+export function resolveCrossMapNode(path: string, nodes: Iterable<{ id: string; title: string }>, nodeId: string): CrossMapResolution {
+  for (const node of nodes) if (node.id === nodeId) return { state: "ok", path, nodeId: node.id, title: node.title };
+  return { state: "missing" };
+}
+
 /** A known task status, and `blockedBy` only together with `blocked`. Duplicated in both Markdown parsers, see parseRelations. */
 function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick<MindMapNodeMetadata, "status" | "blockedBy"> {
   const { status, blockedBy } = value;

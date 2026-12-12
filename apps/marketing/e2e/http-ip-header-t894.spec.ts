@@ -15,6 +15,9 @@ import { expect, test } from "@playwright/test";
 const BASE_URL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${process.env.PLAYWRIGHT_PORT ?? "3211"}`;
 const HSTS = "max-age=63072000; includeSubDomains; preload";
 
+/** Test system: nginx sidecar `csp-proxy` drops the directive on purpose. Set `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY=<reason>`; only that assertion is skipped. */
+const CSP_REWRITTEN_BY_PROXY = process.env.PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY?.trim();
+
 test.use({ launchOptions: { args: [] } });
 
 function isHttpIp(url: string) {
@@ -71,8 +74,11 @@ test.describe("Marketing: CSP und HSTS nach Protokoll @t894", () => {
     expect(response.headers()["strict-transport-security"]).toBe(HSTS);
     const csp = directives(response.headers()["content-security-policy"] ?? "");
     expect(csp).toContain("default-src self");
-    // Only a production build has the directive; dev builds add unsafe-eval instead.
-    if (!csp.join("; ").includes("unsafe-eval")) expect(csp).toContain("upgrade-insecure-requests");
+    // Skipped visibly instead of silently green: a dev server has no such directive (unsafe-eval instead), and behind a
+    // CSP-rewriting proxy the header says nothing about the app. A production build always asserts it.
+    test.skip(csp.join("; ").includes("unsafe-eval"), "dev server (unsafe-eval in the CSP): upgrade-insecure-requests only exists in a production build");
+    test.skip(Boolean(CSP_REWRITTEN_BY_PROXY), `CSP is rewritten in front of the app: ${CSP_REWRITTEN_BY_PROXY}`);
+    expect(csp).toContain("upgrade-insecure-requests");
   });
 
   test("mit x-forwarded-proto: http fehlen beide, alle anderen Header bleiben", async ({ request }) => {

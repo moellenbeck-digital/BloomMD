@@ -18,6 +18,7 @@
  *  K9  Unbekannter, widerrufener und abgelaufener Token → 401 auf jeder Route, auch wenn Anonymzugriff und Instanz-Schlüssel offen wären.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -318,11 +319,13 @@ describe.skipIf(!url)("agent permissions abuse (Postgres, real sync server) @t21
     expect((await setRights(free.id, "write")).status).toBe(200);
 
     for (const bot of [bound, free]) {
-      // Refused is what counts: an error status, no proposal, nothing written. The status itself is not pinned: PUT answers a
-      // generic 500 "Mindmap could not be saved." here (the workspace lookup sits in its try block, see the PR's findings).
+      // Refused: 404 like an unknown workspace (#895), no proposal, nothing written. The answer must not reveal whether workspace B exists.
       const answer = await putMap(foreign, bot.token, "t210-fremd", teamB);
-      expect({ bot: bot.name, refused: answer.status >= 400 }).toEqual({ bot: bot.name, refused: true });
+      expect({ bot: bot.name, status: answer.status }).toEqual({ bot: bot.name, status: 404 });
       expect(answer.body).not.toMatchObject({ mode: expect.any(String) });
+      const unknown = await putMap(foreign, bot.token, "t210-unbekannt", randomUUID());
+      expect({ bot: bot.name, status: unknown.status }).toEqual({ bot: bot.name, status: 404 });
+      expect(unknown.body).toEqual(answer.body);
       const created = await call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename: "Projekte – t210 fremd neu.md", markdown: edit("neu") }, workspace: teamB });
       expect({ bot: bot.name, refused: created.status >= 400 }).toEqual({ bot: bot.name, refused: true });
       expect(created.body).not.toMatchObject({ mode: expect.any(String) });

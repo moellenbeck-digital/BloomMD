@@ -2476,3 +2476,30 @@ button.bloommd-agent-path {
   .bloommd-search.is-open input { min-width: 0; flex: 1; min-height: 44px; }
   .bloommd-search-results button { min-height: 44px; }
 }
+
+/* A connection into another note (#882): shown and opened, never edited here. */
+.bloommd-cross-map-relation .bloommd-cross-map-open,
+.bloommd-cross-map-relation .bloommd-cross-map-closed {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  text-align: left;
+}
+
+.bloommd-cross-map-relation .bloommd-cross-map-closed {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.bloommd-cross-map-relation small {
+  overflow: hidden;
+  color: var(--text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bloommd-node-cross-map {
+  color: var(--interactive-accent);
+}

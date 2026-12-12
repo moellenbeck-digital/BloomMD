@@ -7,7 +7,9 @@ import {
   ensureHeadingIds,
   flattenHeadings,
   moveHeadingBranch,
+  parseCrossMapRelationTarget,
   parseHeadingTree,
+  resolveCrossMapNode,
   updateHeadingMetadata,
 } from "./browser";
 
@@ -136,5 +138,21 @@ describe("Obsidian Markdown ohne sicheren Kontext (#563)", () => {
     } finally {
       delete (globalThis.crypto as { randomUUID?: unknown }).randomUUID;
     }
+  });
+});
+
+describe("relation target into another map (#882)", () => {
+  test("parseCrossMapRelationTarget splits at the last # and returns null where nothing can be judged", () => {
+    expect(parseCrossMapRelationTarget("Arbeit/Ziel.md#erg01")).toEqual({ path: "Arbeit/Ziel.md", nodeId: "erg01" });
+    expect(parseCrossMapRelationTarget("C# Notizen.md#erg01")).toEqual({ path: "C# Notizen.md", nodeId: "erg01" });
+    expect(parseCrossMapRelationTarget("erg01")).toBeNull();
+    expect(parseCrossMapRelationTarget("#erg01")).toBeNull();
+    expect(parseCrossMapRelationTarget("Ziel.md#")).toBeNull();
+  });
+
+  test("resolveCrossMapNode gives the current title of the node, or missing", () => {
+    const nodes = [{ id: "a", title: "Alt" }, { id: "b", title: "Neu" }];
+    expect(resolveCrossMapNode("Ziel.md", nodes, "b")).toEqual({ state: "ok", path: "Ziel.md", nodeId: "b", title: "Neu" });
+    expect(resolveCrossMapNode("Ziel.md", nodes, "c")).toEqual({ state: "missing" });
   });
 });

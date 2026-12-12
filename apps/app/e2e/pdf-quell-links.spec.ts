@@ -375,9 +375,11 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
     await expect(health).toContainText("PDF-Datei nicht im Workspace: gibtsnicht.pdf");
     // Der vorhandene PDF-Link taucht in keinem Befund auf, weder als Map- noch als Anker-Link.
     await expect(health).not.toContainText("smith.pdf");
-    // Auch kein Befund zu `gibtsnicht.pdf` außer der einen „PDF-Datei nicht im Workspace“-Meldung.
-    const text = (await health.innerText()).split("gibtsnicht.pdf").length - 1;
-    expect(text).toBe(1);
+    // Genau eine Meldung zur fehlenden Datei. Gezählt wird die Meldung, nicht der Dateiname: Die Meldung
+    // nennt ihn absichtlich zweimal („…: gibtsnicht.pdf ([[gibtsnicht.pdf#page=2]])“, Datei und Link wie geschrieben).
+    const text = await health.innerText();
+    expect(text.split("PDF-Datei nicht im Workspace").length - 1).toBe(1);
+    expect(text.split("PDF-Datei nicht im Workspace: gibtsnicht.pdf").length - 1).toBe(1);
   });
 
   test("Kriterium 5: citekey bleibt nach Speichern und erneutem Öffnen erhalten, ungültiger Schlüssel wird gemeldet @t5", async ({ page, request }) => {

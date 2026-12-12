@@ -32,10 +32,17 @@ function directives(csp: string) {
   return csp.split(";").map((part) => part.trim().replace(/'/g, "")).filter(Boolean);
 }
 
-/** Dev builds add `unsafe-eval`; only production has `upgrade-insecure-requests` at all. */
-function isProductionCsp(csp: string) {
-  return !csp.includes("unsafe-eval");
+/** Dev servers add `unsafe-eval`; only a production build has `upgrade-insecure-requests` at all. */
+function isDevServerCsp(csp: string) {
+  return csp.includes("unsafe-eval");
 }
+
+/**
+ * Systems with a CSP-rewriting proxy in front (the test system: nginx sidecar `csp-proxy` drops the directive on
+ * purpose because it is reached over http inside the cluster). Set `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY=<reason>`;
+ * only the `upgrade-insecure-requests` assertion is skipped, HSTS and every other check still run.
+ */
+const CSP_REWRITTEN_BY_PROXY = process.env.PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY?.trim();
 
 function uniqueEmail(label: string) {
   return `e2e-${label}-${Date.now()}-${Math.random().toString(36).slice(2)}@bloommd.local`;
@@ -105,7 +112,11 @@ test.describe("CSP und HSTS nach Protokoll @t894", () => {
     expect(response.headers()["strict-transport-security"]).toBe(HSTS);
     const csp = directives(response.headers()["content-security-policy"] ?? "");
     expect(csp).toContain("default-src self");
-    if (isProductionCsp(csp.join("; "))) expect(csp).toContain("upgrade-insecure-requests");
+    // Sichtbar übersprungen statt stillschweigend grün: ein Dev-Server kennt die Direktive nicht, und hinter einem
+    // CSP-umschreibenden Proxy sagt der Header nichts über die App. Ein Produktionsbuild prüft immer.
+    test.skip(isDevServerCsp(csp.join("; ")), "Dev-Server (unsafe-eval in der CSP): upgrade-insecure-requests gibt es nur im Produktionsbuild (PLAYWRIGHT_SERVER_MODE=production)");
+    test.skip(Boolean(CSP_REWRITTEN_BY_PROXY), `CSP wird vor der App umgeschrieben: ${CSP_REWRITTEN_BY_PROXY}`);
+    expect(csp).toContain("upgrade-insecure-requests");
   });
 
   test("mit x-forwarded-proto: http fehlen beide, alle anderen Header bleiben", async ({ request }) => {

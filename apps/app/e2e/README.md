@@ -39,6 +39,12 @@ Testsystem-Config das Flag `--unsafely-treat-insecure-origin-as-secure` nicht wi
 Fall „echte http-IP“ übersprungen, die Fälle mit `x-forwarded-proto` laufen immer. `@t394` löst das Einfügen über ein
 synthetisches `paste`-Event aus und braucht `navigator.clipboard` nicht.
 
+Der https-Fall (`x-forwarded-proto: https`) prüft `upgrade-insecure-requests` an jedem Produktionsbuild (`PLAYWRIGHT_SERVER_MODE=production`
+oder `next start`). Ein Dev-Server kennt die Direktive nicht (die CSP hat dort `unsafe-eval`): der Fall wird sichtbar übersprungen,
+nicht stillschweigend grün. Hinter einem Proxy, der die CSP umschreibt (Testsystem: nginx-Sidecar `csp-proxy`), setzt
+`PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY=<Grund>` nur diese eine Prüfung aus; HSTS und alle übrigen Header werden weiter geprüft.
+Belegt ist die Direktive dort durch die Unit-Tests `src/proxy.test.ts` (App, Marketing).
+
 Ausgeschlossen sind (Projekt `chromium`):
 
 | Spec | Grund |

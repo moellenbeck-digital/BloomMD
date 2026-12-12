@@ -78,30 +78,45 @@ async function post(request: APIRequestContext, filename: string, markdown: stri
   expect(response.ok(), `create ${filename}: ${response.status()}`).toBe(true);
 }
 
+type StoredNode = { id: string; title: string; metadata?: { relations?: Array<{ target: string; label?: string }> } };
+
+/**
+ * Die App speichert keine Knoten-ID-Kommentare (#560): beim Lesen leitet sie die IDs ab (`text-…`). Eine Relation muss deshalb
+ * auf die ID zeigen, die die API für den Knoten liefert; die ID des Ziels wird nach dem Anlegen der Ziel-Karte gelesen.
+ */
+async function nodesOf(request: APIRequestContext, filename: string): Promise<StoredNode[]> {
+  const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
+  expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
+  const doc = (await response.json()) as { nodes: Record<string, StoredNode> };
+  return Object.values(doc.nodes);
+}
+
+async function nodeIdOf(request: APIRequestContext, filename: string, title: string): Promise<string> {
+  const found = (await nodesOf(request, filename)).filter((node) => node.title === title);
+  expect(found, `Knoten „${title}“ in ${filename}`).toHaveLength(1);
+  return found[0]!.id;
+}
+
 /** Zwei Karten: „Quelle“ (Knoten „Plan“ mit Relation, „Fehlt“ mit Relation ins Leere, „Ohne Relation“) und „Ziel“ (Knoten „Ergebnis“). */
 async function createMaps(request: APIRequestContext, caseId: string): Promise<Maps> {
   const source = `e2e-t882-${caseId}-quelle-${runId}.md`;
   const goal = `e2e-t882-${caseId}-ziel-${runId}.md`;
-  const relation = { target: `${goal}#t882-ergebnis`, label: LABEL };
-  const missingRelation = { target: `${goal}#t882-gibt-es-nicht` };
   const meta = (relations: unknown[]) => `<!-- bloommd:meta=${JSON.stringify({ kind: "topic", relations })} -->`;
-  await post(
-    request,
-    goal,
-    [...frontmatter(GOAL_TITLE, goal), `# ${GOAL_TITLE} <!-- bloommd:id=t882-ziel-root -->`, "", `## ${RESULT} <!-- bloommd:id=t882-ergebnis -->`, ""].join("\n"),
-  );
+  await post(request, goal, [...frontmatter(GOAL_TITLE, goal), `# ${GOAL_TITLE}`, "", `## ${RESULT}`, ""].join("\n"));
+  const relation = { target: `${goal}#${await nodeIdOf(request, goal, RESULT)}`, label: LABEL };
+  const missingRelation = { target: `${goal}#t882-gibt-es-nicht` };
   await post(
     request,
     source,
     [
       ...frontmatter(SOURCE_TITLE, source),
-      `# ${SOURCE_TITLE} <!-- bloommd:id=t882-quelle-root -->`,
+      `# ${SOURCE_TITLE}`,
       "",
-      `## ${PLAN} <!-- bloommd:id=t882-plan --> ${meta([relation])}`,
+      `## ${PLAN} ${meta([relation])}`,
       "",
-      `## Fehlt <!-- bloommd:id=t882-fehlt --> ${meta([missingRelation])}`,
+      `## Fehlt ${meta([missingRelation])}`,
       "",
-      `## ${OTHER} <!-- bloommd:id=t882-ohne -->`,
+      `## ${OTHER}`,
       "",
     ].join("\n"),
   );
@@ -146,11 +161,9 @@ async function withMaps(page: Page, request: APIRequestContext, caseId: string, 
 
 const entry = (page: Page) => page.getByTestId("node-cross-map-relation");
 
-async function storedPlan(request: APIRequestContext, filename: string) {
-  const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
-  expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
-  const doc = (await response.json()) as { nodes: Record<string, { title: string; metadata?: { relations?: Array<{ target: string; label?: string }> } }> };
-  return doc.nodes["t882-plan"]!;
+async function storedPlan(request: APIRequestContext, filename: string, title = PLAN) {
+  const found = (await nodesOf(request, filename)).filter((node) => node.title === title);
+  return found[0] ?? { id: "", title: "(nicht gefunden)" };
 }
 
 test.describe("Relationen über Map-Grenzen: Anzeige in der App (#882)", () => {
@@ -209,9 +222,9 @@ test.describe("Relationen über Map-Grenzen: Anzeige in der App (#882)", () => {
       await input.press("Enter");
       await expect(nodeOf(page, "Plan neu")).toBeVisible();
       await expect
-        .poll(async () => (await storedPlan(request, maps.source)).title, { timeout: 30_000 })
+        .poll(async () => (await storedPlan(request, maps.source, "Plan neu")).title, { timeout: 30_000 })
         .toBe("Plan neu");
-      const after = await storedPlan(request, maps.source);
+      const after = await storedPlan(request, maps.source, "Plan neu");
       expect(after.metadata?.relations, "gespeicherte Relation nach dem Umbenennen").toEqual([maps.relation]);
       expect(JSON.stringify(after.metadata?.relations)).toBe(JSON.stringify([maps.relation]));
     });
@@ -229,11 +242,9 @@ test.describe("Relationen über Map-Grenzen: Anzeige in der App (#882)", () => {
       await input.fill("Ergebnis neu");
       await input.press("Enter");
       await expect(nodeOf(page, "Ergebnis neu")).toBeVisible();
-      const goalResponse = async () => {
-        const response = await request.get(`/api/mindmaps/${encodeURIComponent(maps.goal)}`, { headers: SAME_ORIGIN_HEADERS });
-        return (await response.json()) as { nodes: Record<string, { title: string }> };
-      };
-      await expect.poll(async () => (await goalResponse()).nodes["t882-ergebnis"]?.title, { timeout: 30_000 }).toBe("Ergebnis neu");
+      await expect
+        .poll(async () => (await nodesOf(request, maps.goal)).some((node) => node.title === "Ergebnis neu"), { timeout: 30_000 })
+        .toBe(true);
 
       // Zurück zur Quelle: der Eintrag zeigt den neuen Titel, die Relation steht unverändert da.
       await page.locator(`[data-testid="mindmap-tab"][data-filename="${maps.source}"]`).click();

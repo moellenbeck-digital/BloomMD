@@ -218,3 +218,59 @@ describe("proxy: first-party Plausible routes (#299)", () => {
     }
   });
 });
+
+describe("proxy: transport-security headers by protocol (#894)", () => {
+  const hsts = "max-age=63072000; includeSubDomains; preload";
+  const originalEnv = process.env.NODE_ENV;
+  const env = process.env as Record<string, string | undefined>;
+  beforeEach(() => {
+    env.NODE_ENV = "production";
+  });
+  afterEach(() => {
+    env.NODE_ENV = originalEnv;
+  });
+
+  function at(url: string, headers: Record<string, string> = {}) {
+    return new NextRequest(url, { method: "GET", headers });
+  }
+  const upgrades = (response: Response) => (response.headers.get("content-security-policy") ?? "").split("; ").includes("upgrade-insecure-requests");
+
+  test("https keeps HSTS and upgrade-insecure-requests", async () => {
+    const response = await proxy(at("https://app.bloommd.test/login"));
+    expect(response.headers.get("strict-transport-security")).toBe(hsts);
+    expect(upgrades(response)).toBe(true);
+  });
+
+  test("plain http without a forwarded header drops both, every other CSP directive stays", async () => {
+    const response = await proxy(at("http://10.1.2.3:3000/login"));
+    expect(response.headers.get("strict-transport-security")).toBeNull();
+    expect(upgrades(response)).toBe(false);
+    const csp = response.headers.get("content-security-policy") ?? "";
+    for (const directive of ["default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "form-action 'self'", "manifest-src 'self'"]) {
+      expect(csp).toContain(directive);
+    }
+    expect(response.headers.get("x-robots-tag")).toBe("noindex, nofollow");
+  });
+
+  test("x-forwarded-proto decides over the request protocol", async () => {
+    const behindTls = await proxy(at("http://10.1.2.3:3000/login", { "x-forwarded-proto": "https" }));
+    expect(behindTls.headers.get("strict-transport-security")).toBe(hsts);
+    expect(upgrades(behindTls)).toBe(true);
+    const forwardedHttp = await proxy(at("https://app.bloommd.test/login", { "x-forwarded-proto": "http" }));
+    expect(forwardedHttp.headers.get("strict-transport-security")).toBeNull();
+    expect(upgrades(forwardedHttp)).toBe(false);
+  });
+
+  test("in doubt (empty or mixed forwarded value) both stay set", async () => {
+    for (const value of ["", "http, https"]) {
+      const response = await proxy(at("http://10.1.2.3:3000/login", { "x-forwarded-proto": value }));
+      expect(response.headers.get("strict-transport-security")).toBe(hsts);
+      expect(upgrades(response)).toBe(true);
+    }
+  });
+
+  test("HSTS also rides on early responses of the proxy over https, not over http", async () => {
+    expect((await proxy(at("https://app.bloommd.test/_next/static/x.js.map"))).headers.get("strict-transport-security")).toBe(hsts);
+    expect((await proxy(at("http://10.1.2.3:3000/_next/static/x.js.map"))).headers.get("strict-transport-security")).toBeNull();
+  });
+});

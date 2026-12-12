@@ -12,6 +12,10 @@
       "import": "./src/browser.ts",
       "types": "./src/browser.ts"
     },
+    "./transport-security": {
+      "import": "./src/transport-security.ts",
+      "types": "./src/transport-security.ts"
+    },
     "./ids": {
       "import": "./src/ids.ts",
       "types": "./src/ids.ts"

@@ -1,20 +1,21 @@
 # BloomMD Beta — aktueller Umfang
 
-Stand: 2. November 2026 · Historischer M1-Beschluss: [Archiv #43](https://github.com/moellenbeck-digital/BloomMD-archiv/issues/43)
+Stand: 11. Dezember 2026 · Historischer M1-Beschluss: [Archiv #43](https://github.com/moellenbeck-digital/BloomMD-archiv/issues/43)
 
 Dieses Dokument beschreibt den aktuell veröffentlichten Beta-Umfang. Der Produktionsstand und die
-Funktionen auf `main` können sich unterscheiden: Die gehostete App verlangt derzeit noch eine
-Einladung, obwohl die offene Registrierung im Code vorbereitet ist. Die Umstellung erfolgt erst mit
-dem freigegebenen [Produktions-Rollout #164](https://github.com/moellenbeck-digital/BloomMD/issues/164).
+Funktionen auf `main` können sich unterscheiden: Die gehostete App ist seit dem 4. November 2026
+für die offene Selbst-Registrierung freigegeben (kostenloser Testaccount, 30 Tage ab E-Mail-Bestätigung);
+die Warteliste ist beendet. Umgesetzt wurde das mit dem
+[Produktions-Rollout #164](https://github.com/moellenbeck-digital/BloomMD/issues/164).
 README, Website und Tester-Kommunikation verwenden dieselbe Sprache, damit niemand etwas erwartet,
-das noch nicht ausgeliefert ist.
+das nicht ausgeliefert ist.
 
 ## Enthalten
 
 | Bereich | Was Tester erwarten dürfen |
 |---|---|
 | **Desktop-App** | **Der empfohlene Weg.** Arbeitet direkt auf einem lokalen Ordner, rendert den Ordner als Workspace-Mindmap mit Datei-, Ordner- und Heading-Nodes plus Querverweis-Edges, erkennt externe Änderungen über File Watching und öffnet konkrete `.md`-Dateien per Datei-Node. Braucht **keinen** Account und **keine** Cloud. |
-| **Web-App** | Dieselbe Oberfläche im Browser. Der produktive Cloud-Zugang ist derzeit auf Einladungen beschränkt; nach Freigabe von #164 kann das vorbereitete offene Signup aktiviert werden. Command Palette, Fokus-, Outline- und Präsentationsmodus, gespeicherte Views. |
+| **Web-App** | Dieselbe Oberfläche im Browser. Der Cloud-Zugang ist seit dem 4. November 2026 (Rollout #164) offen: Selbst-Registrierung mit kostenlosem Testaccount (30 Tage ab E-Mail-Bestätigung), ohne Einladung und ohne Warteliste. Command Palette, Fokus-, Outline- und Präsentationsmodus, gespeicherte Views. |
 | **OKF / LLM-Wiki** | Wissensbündel im Open Knowledge Format v0.2 lesen und schreiben, Trust-Signale (`sources`, `generated`, `verified`, `status`, `stale_after`), deterministisches `status`/`lint`, und der Proposal-Workflow `propose → approve → apply` über CLI und MCP. Läuft lokal, ohne Modell und ohne Netzwerk. |
 | **Kollaboration** | Realtime-Sync über Yjs mit Presence, dokumentgebundenen Tickets und Rollenprüfung. **Als Beta gekennzeichnet**, eine Instanz, nicht beworben. |
 | **Obsidian-Plugin** | Die öffentlich verteilte Plugin-Beta 0.7.1 läuft auf Desktop, iPad, iPhone und Android. Sie bearbeitet lokale Vault-Notizen als Maps, ohne BloomMD-Konto. Das ist von der eigenständigen Mobile-App getrennt. |
@@ -24,7 +25,7 @@ das noch nicht ausgeliefert ist.
 | Bereich | Warum |
 |---|---|
 | **Eigenständige Mobile-App in App Stores** | Der Capacitor-Build ist in Entwicklung; ein öffentlicher App-Store-Release ist ein eigener Lieferumfang. Das veröffentlichte Obsidian-Plugin auf Mobilgeräten ist davon unabhängig. |
-| **Öffentlicher SaaS-Launch** | Die produktive Cloud-Beta ist noch einladungspflichtig. Offene Registrierung und Ende der Warteliste sind vorbereitet, aber noch nicht produktiv ausgerollt. Ein allgemeiner SaaS-Launch (Preise, Support-Zusagen, Spamschutz) ist eine weitere Entscheidung. |
+| **Öffentlicher SaaS-Launch** | Die Cloud-Beta ist offen: Die Registrierung steht seit dem 4. November 2026 (Rollout #164) allen offen, die Warteliste ist beendet. Ein allgemeiner SaaS-Launch (Preise, Support-Zusagen, Spamschutz) ist eine weitere Entscheidung. |
 | **Billing / bezahlte Pläne** | `BLOOMMD_BILLING_ENABLED=0`. Checkout, Portal und Webhook antworten 404. Es werden keine Zahlungsdaten erhoben. |
 | **Template-Marktplatz** | [#81](https://github.com/moellenbeck-digital/BloomMD/issues/81), kein Milestone. |
 | **VS-Code-Extension** | [#80](https://github.com/moellenbeck-digital/BloomMD/issues/80), kein Milestone. |
@@ -58,7 +59,7 @@ Wichtig für Tester, die keinen SaaS-Zugang haben oder ihn nicht wollen:
 - **Obsidian-Plugin 0.7.1** ist fuer Desktop, iPad, iPhone und Android oeffentlich verfuegbar und arbeitet lokal im Vault.
 - **Öffentliche Demo und Templates** brauchen keine Einladung.
 
-Gesperrt ist ausschließlich die **Registrierung für die Cloud-App**.
+Ein Konto brauchst du nur für die Web- und Cloud-Funktionen. Die **Registrierung für die Cloud-App** ist offen (seit dem 4. November 2026, Warteliste beendet) und braucht keine Einladung.
 
 ## Was Tester nicht hochladen sollen
 

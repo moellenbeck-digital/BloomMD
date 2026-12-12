@@ -4,7 +4,7 @@
  * people are editing the same map; Yjs merges both.
  */
 import type * as Y from "yjs";
-import { assertBlockedBy, assertKnowledgeNodeInput, KNOWLEDGE_MAX_NODES_PER_CALL, KnowledgeInputError, KnowledgeNodeNotFoundError, knowledgeMetadata, knowledgeNodeFingerprint, localIsoDay, type KnowledgeChange, type KnowledgeNodeInput } from "./knowledge";
+import { assertBlockedBy, assertKnowledgeNodeInput, crossMapTarget, KNOWLEDGE_MAX_NODES_PER_CALL, KnowledgeInputError, KnowledgeNodeNotFoundError, knowledgeMetadata, knowledgeNodeFingerprint, localIsoDay, type KnowledgeChange, type KnowledgeNodeInput } from "./knowledge";
 import type { MarkdownNodeMetadata } from "./obsidian-markdown";
 import { MAX_HEADING_LEVEL, type MindMapNodeMetadata } from "./types";
 import { yUpdateContentDiff } from "./yjs-content-sync";
@@ -55,6 +55,7 @@ export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInpu
   }
   for (const input of inputs) {
     for (const relation of input.relations ?? []) {
+      if (crossMapTarget(relation.target)) continue; // another map: checked by the caller, stored as written
       if (!yNodes.has(relation.target) && !refs.has(relation.target)) throw new Error(`Unknown node "${relation.target}": use an existing id or a ref created earlier in this call.`);
     }
   }

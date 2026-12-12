@@ -106,7 +106,7 @@ export interface AgentDocuments {
   /** null when the document does not exist. */
   read(path: string): Promise<AgentDocument | null>;
   /** Writes when `expectedVersion` still matches (null = must not exist yet). */
-  write(path: string, markdown: string, expectedVersion: string | null): Promise<{ version: string }>;
+  write(path: string, markdown: string, expectedVersion: string | null): Promise<{ version: string; /** The file time this write left behind, for stores with files. */ fileChangedAt?: number }>;
   /** Deletes a document; without it, undoing a created document is refused. */
   remove?(path: string): Promise<void>;
 }
@@ -155,6 +155,16 @@ const CLOUD_TITLE_SEPARATOR = " – ";
 export function cloudAreaOf(filename: string): string {
   const prefix = filename.indexOf(CLOUD_TITLE_SEPARATOR) > 0 ? filename.slice(0, filename.indexOf(CLOUD_TITLE_SEPARATOR)) : "";
   return prefix.split(CLOUD_AREA_SEPARATOR).map((segment) => segment.trim()).filter(Boolean).join("/");
+}
+
+/**
+ * The title part of a cloud file name `Area › Sub – Title.md`: everything behind the first separator,
+ * matching how `cloudAreaOf` reads the area. `null` for a name without an area.
+ */
+export function cloudTitleOf(filename: string): string | null {
+  if (!cloudAreaOf(filename)) return null;
+  const title = filename.slice(filename.indexOf(CLOUD_TITLE_SEPARATOR) + CLOUD_TITLE_SEPARATOR.length);
+  return title.replace(/\.md$/i, "").trim() || null;
 }
 
 /**
@@ -452,7 +462,7 @@ export class AgentLedger {
     const written = await store.write(proposal.path, approvedProposalMarkdown(proposal, current?.markdown ?? null), changed ? current?.version ?? null : proposal.baseVersion);
     const changeId = await this.remember({ origin: "approved", tool: `${proposal.tool} (approved by ${reviewer})`, path: proposal.path, before: current?.markdown ?? null, afterVersion: written.version, reason: proposal.reason, source: proposal.source });
     await this.files.remove(`proposals/${proposal.id}.json`);
-    await this.log({ event: "approved", path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
+    await this.log({ event: "approved", version: written.version, fileChangedAt: written.fileChangedAt, beforeVersion: current?.version ?? null, path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
     return { applied: proposal.id, changeId, path: proposal.path };
   }
 
@@ -491,14 +501,16 @@ export class AgentLedger {
         return { proposed: proposalId, changeId, path: current.path };
       }
     }
+    let restored: string | null = null;
+    let fileChangedAt: number | undefined;
     if (record.before === null) {
       if (!store.remove) throw new Error("Removing a created cloud map is not supported; delete it in BloomMD.");
       await store.remove(record.path);
     } else {
-      await store.write(record.path, record.before, current.version);
+      ({ version: restored, fileChangedAt } = await store.write(record.path, record.before, current.version));
     }
     await this.files.remove(`history/${changeId}.json`);
-    await this.log({ event: "undone", path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
+    await this.log({ event: "undone", version: restored, fileChangedAt, beforeVersion: current.version, path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
     return { undone: changeId, path: record.path };
   }
 

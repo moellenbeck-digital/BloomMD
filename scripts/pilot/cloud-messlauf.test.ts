@@ -647,7 +647,7 @@ describe("cloud-messlauf --vergleich (D gegen D′, #801)", () => {
     expect(JSON.parse(normiereZwilling("mcp", JSON.stringify({ hits: [hit], version: "7" })))).toEqual({ hits: [{ ...hit, citation: { ...hit.citation, version: "<version>" } }], version: "7" });
     const odd = JSON.stringify({ hits: [{ ...hit, citation: { ...hit.citation, version: "CANARY" } }] });
     expect(normiereZwilling("mcp", odd)).toContain("CANARY");
-    expect(normiereZwilling("agenten-cli", JSON.stringify({ treffer: [hit] }))).toBe(JSON.stringify({ treffer: [hit] }));
+    expect(JSON.parse(normiereZwilling("agenten-cli", JSON.stringify({ treffer: [hit] })))).toEqual({ treffer: [{ ...hit, citation: { ...hit.citation, version: "<version>" } }] });
   });
 
   test("empty against empty is „nicht messbar“, never 0 deviations", async () => {

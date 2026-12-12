@@ -3,6 +3,7 @@ import {
   FileStore,
   NOTE_HISTORY_LIMIT,
   parseFile,
+  resolveMarkdownPath,
   serializeForTransport,
   type MindMapDocument,
 } from "@bloommd/core";
@@ -102,15 +103,20 @@ export interface DocumentPersistence {
    * is written here; cloud documents keep their revisions in the database and offer none.
    */
   addHistory?(descriptor: RoomDescriptor, versions: readonly string[], at: number): Promise<void>;
+  /** Document snapshots are a cloud operation. Folder storage sets this to `false`: there a room is its file. */
+  readonly snapshots?: false;
 }
 
 export function createFilePersistence(config: SyncServerConfig): DocumentPersistence {
   const store = new FileStore({ baseDir: config.baseDir, backupsEnabled: false });
   return {
+    snapshots: false,
     authorize: async (descriptor) => descriptor.permission ?? "write",
     load: (descriptor) => store.read(descriptor.filename),
-    async save(_descriptor, document) {
-      await store.write(document);
+    async save(descriptor, document) {
+      // Where to write follows from the room, like where to read. The document's `filePath` is no
+      // reliable source: the browser sets it to the bare filename after a rename (#798).
+      await store.write({ ...document, filePath: resolveMarkdownPath(config.baseDir, descriptor.filename) });
       return document;
     },
     addHistory: (descriptor, versions, at) => store.addBackups(descriptor.filename, versions, at),

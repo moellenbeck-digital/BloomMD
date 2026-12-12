@@ -42,6 +42,7 @@ export const LOOP_TOOLS: ReadonlySet<string> = new Set([
   "bloommd_decisions",
   "bloommd_requests",
   "bloommd_changes",
+  "bloommd_changed_maps",
 ]);
 
 const nodeSchema = {
@@ -66,7 +67,7 @@ const nodeSchema = {
     url: { type: "string" },
     relations: {
       type: "array",
-      description: "Concept-map connections to other nodes of the same map.",
+      description: "Concept-map connections. target is a node of the same map (id, or a ref from this call) or, with a #, a node of another map: \"<map path>#<nodeId>\" (path as in the other tools: relative to the vault, in the cloud the file name; nodeId from bloommd_get_map). A target in another map is refused, with nothing written, when that map or node does not exist or the map is not readable for you (same message as for a missing map). Renaming or moving the target map does not update the relation: bloommd_workspace_index reports it as broken-relation.",
       items: { type: "object", additionalProperties: false, properties: { target: { type: "string" }, label: { type: "string" } }, required: ["target"] },
     },
   },
@@ -207,7 +208,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_get_node",
     title: "Knoten lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "ONE node of a map: title, content, metadata, parent, child ids and relations, plus the map's version for safe updates (bloommd_update_node), and updatedAt when known (day of the last agent change; the node may be newer). An unknown nodeId is refused. Use bloommd_get_map for the whole outline.",
+    description: "ONE node of a map: title, content, metadata, parent, child ids and relations, plus the map's version for safe updates (bloommd_update_node), and updatedAt when known (day of the last agent change; the node may be newer). An unknown nodeId is refused. A relation into another map (\"<map path>#<nodeId>\") comes back with resolved: state ok (path, nodeId and title of the target), missing (the map or node does not exist any more) or unavailable (the map is not readable for you; no title, no status). Use bloommd_get_map for the whole outline.",
     inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Node id from bloommd_get_map or bloommd_search." }, ...loopProperty, ...targetProperty }, required: ["path", "nodeId"] },
   },
   {
@@ -221,7 +222,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_workspace_index",
     title: "Workspace-Index",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Link health over all maps the agent can read. Without path: summary and findings — broken and ambiguous links, links to a heading that does not exist (stale-anchor), links to a map that is veraltet/ersetzt/verworfen or past stale_after with its replaced_by (stale-document), and a bloommd:id that occurs more than once (duplicate-node-id) with every place. With path: that map's document node, its headings (level, line, anchor, id) with their backlinks (a link with an anchor counts for the heading, one without for the map; per backlink source map, source heading, line, link as written) and the findings that belong to it (links written in it, a duplicate id first found in it).",
+    description: "Link health over all maps the agent can read. Without path: summary and findings — broken and ambiguous links, links to a heading that does not exist (stale-anchor), links to a map that is veraltet/ersetzt/verworfen or past stale_after with its replaced_by (stale-document), a bloommd:id that occurs more than once (duplicate-node-id) with every place, and a relation into another map (\"<map path>#<nodeId>\") whose map or node does not exist (broken-relation: source map and node, target as written; a target in a map you may not read is not reported). With path: that map's document node, its headings (level, line, anchor, id) with their backlinks (a link with an anchor counts for the heading, one without for the map; per backlink source map, source heading, line, link as written) and the findings that belong to it (links and relations written in it, a duplicate id first found in it).",
     inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "Only this map: nodes with backlinks and its findings." }, ...loopProperty, ...targetProperty } },
   },
   {
@@ -328,7 +329,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_tasks",
     title: "Aufgaben",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Open tasks across maps, soonest due first (no due date last, then path and document order): nodes of kind task that are not done, plus open '- [ ]' checkbox lines in node content (a checkbox inherits neither due, owner, citation nor blockedBy). Blocked tasks (status blocked) count as open, also for overdue; check status before proposing a task as doable now. Each task has path, mapTitle, nodeId, title, status, blockedBy (what a blocked task waits for, if stored), due, owner (also as assignee), overdue (due before today), citation (source, if its node has one) and context. Filters: owner (alias assignee; whole name, case-insensitive: also one name of a shared value split at +, comma or & such as \"Ida + Tom\", or the whole stored value) and dueBefore (due on or before that day, overdue included, tasks without due left out unless includeUndated is true, which adds the open ones at the end). With dueBefore and without includeUndated the result has undatedHidden: the number of open tasks without due left out, counted after the other filters. area narrows to one area, includeDone adds done task nodes. status keeps only the listed statuses: [\"open\", \"in_progress\"] leaves blocked ones out, [\"blocked\"] returns only those; listing done returns done tasks even without includeDone, and includeDone adds done to the list. A parameter not listed here or of the wrong type is refused. Use for reminders, planning and preparing meetings.",
+    description: "Open tasks across maps, soonest due first (no due date last, then path and document order): nodes of kind task that are not done, plus open '- [ ]' checkbox lines in node content (a checkbox inherits neither due, owner, citation nor blockedBy). Blocked tasks (status blocked) count as open, also for overdue; check status before proposing a task as doable now. Each task has path, mapTitle, nodeId, title, status, blockedBy (what a blocked task waits for, if stored), due, owner (also as assignee), overdue (due before today), citation (source, if its node has one), relations (only when its node has some; each {target, label?, resolved}: resolved.state is ok with path, nodeId, title and, when the target is a task, its status (open, in_progress, blocked or done), missing (the map or node is gone) or unavailable (a map the caller may not read: no title, no status, nothing else) — a target without # names a node of the same map) and context. Filters: owner (alias assignee; whole name, case-insensitive: also one name of a shared value split at +, comma or & such as \"Ida + Tom\", or the whole stored value) and dueBefore (due on or before that day, overdue included, tasks without due left out unless includeUndated is true, which adds the open ones at the end). With dueBefore and without includeUndated the result has undatedHidden: the number of open tasks without due left out, counted after the other filters. area narrows to one area, includeDone adds done task nodes. status keeps only the listed statuses: [\"open\", \"in_progress\"] leaves blocked ones out, [\"blocked\"] returns only those; listing done returns done tasks even without includeDone, and includeDone adds done to the list. A parameter not listed here or of the wrong type is refused. Use for reminders, planning and preparing meetings.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -372,6 +373,24 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "The agent's recent changes (change log, newest first) with change ids for undo. since (ISO date or date-time, e.g. 2026-10-27 or 2026-10-27T08:30:00Z; without an offset UTC) keeps only changes from then on; limit still caps the list.",
     inputSchema: { type: "object", additionalProperties: false, properties: { limit: { type: "integer", minimum: 1, maximum: 200 }, since: { type: "string", description: "Only changes at or after this ISO date or date-time." }, ...loopProperty, ...targetProperty } },
+  },
+  {
+    name: "bloommd_changed_maps",
+    title: "Geänderte Maps",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    description: "Which maps changed since a moment, whoever changed them (vault only), oldest change first: path, title, area, changedAt, modifiedAt, version (as in bloommd_get_map) and origin. origin: agent = only agent writes through BloomMD; external = none of them (a person, a sync or a tool writing files directly); mixed = both; unknown = the change log does not say (also a copy, move or restore of text an agent once wrote). changedAt can move without a content change, so compare version with the one you saw last. With cursor in the answer, call again with the same since and that cursor; the last page gives nextSince for the next run. Deleted maps are not listed.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        since: { type: "string", description: "ISO date or date-time; without an offset UTC." },
+        area: { type: "string", description: "Only this area and its sub-areas." },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+        cursor: { type: "string", description: "From the previous page of the same since." },
+        ...loopProperty, ...targetProperty,
+      },
+      required: ["since"],
+    },
   },
   {
     name: "bloommd_undo",
@@ -419,7 +438,7 @@ export const KNOWLEDGE_INSTRUCTIONS = [
   "5. Raw text (transcript, chat, note): structure it yourself, then bloommd_ingest files it as a map from a template with the original word for word as the source node; never put credentials or personal data in it.",
   "If a change comes back as 'proposed', the owner reviews it; tell them. Never try to approve proposals yourself.",
   "Before you work on a task: bloommd_gate_start (task, area) first. It checks your right for the area, returns the released, not expired knowledge of the area (only released maps count as reliable) and writes the start note that gate finish needs. After the work: bloommd_gate_finish (same task) checks that you added or updated knowledge (owner, review_by, source set) or gave a reason why there is nothing new, and puts the knowledge maps you wrote on freigabe: zur-freigabe. A reviewer releases them (bloommd_release_grant); you never release a map you wrote yourself.",
-  "Reading: bloommd_get_node returns one node (parent, child ids, relations, map version); bloommd_backlinks lists the maps and nodes that link to a map or note; bloommd_workspace_index reports link health over all readable maps (broken links, stale anchors or targets, duplicate node ids) and, with path, the backlinks of one map's headings; bloommd_changes with since lists your changes from a date or time on.",
+  "Reading: bloommd_get_node returns one node (parent, child ids, relations, map version); bloommd_backlinks lists the maps and nodes that link to a map or note; bloommd_workspace_index reports link health over all readable maps (broken links, stale anchors or targets, duplicate node ids, broken relations into other maps) and, with path, the backlinks of one map's headings; bloommd_changes with since lists your changes from a date or time on.",
   "Trust fields (status, stale_after, owner, review_by, verified, scope, replaced_by) can be set with bloommd_create_map and bloommd_update_map; verified appends. Every knowledge map names its owner and review_by (stale_after is the old name of review_by); extending review_by needs a source as evidence. bloommd_stale lists maps that are expired (review_by passed) or about to expire (withoutOwner: maps without owner), so they can be re-checked, renewed or retired; with nodesUpdatedBefore or nodesOlderThanDays also single nodes not changed by an agent since then (check their source before relying on them).",
   "The owner can leave requests on map nodes: check bloommd_requests regularly, read the map, and answer each with bloommd_answer_request (optionally with nodes for that map).",
 ].join("\n");
@@ -437,7 +456,7 @@ function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeIn
 }
 
 /** Query tools that refuse what their inputSchema does not allow: an ignored filter makes the result look filtered. */
-const STRICT_TOOLS = new Set(["bloommd_tasks", "bloommd_decisions", "bloommd_stale", "bloommd_gate_start", "bloommd_gate_finish"]);
+const STRICT_TOOLS = new Set(["bloommd_changed_maps", "bloommd_tasks", "bloommd_decisions", "bloommd_stale", "bloommd_gate_start", "bloommd_gate_finish"]);
 
 /**
  * Checks names, types (string, boolean, integer, array of enum values), enums and integer minimums of
@@ -608,7 +627,9 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
         });
         case "bloommd_decisions": return service.decisions(string(args, "area"), string(args, "decision") as "proposed" | "accepted" | "rejected" | undefined);
         case "bloommd_share_link": return service.shareLink(string(args, "path", true)!, typeof args.expiresInDays === "number" ? args.expiresInDays : 30);
-        case "bloommd_changes": return service.changes(typeof args.limit === "number" ? args.limit : 20, string(args, "since"));
+        case "bloommd_changed_maps":
+        return service.changedMaps({ since: string(args, "since", true)!, area: string(args, "area"), limit: typeof args.limit === "number" ? args.limit : undefined, cursor: string(args, "cursor") });
+      case "bloommd_changes": return service.changes(typeof args.limit === "number" ? args.limit : 20, string(args, "since"));
         case "bloommd_undo": return service.undo(string(args, "changeId", true)!, { asOwner: false });
         case "bloommd_requests": return service.requests(args.includeDone === true);
         case "bloommd_answer_request": return service.answerRequest({

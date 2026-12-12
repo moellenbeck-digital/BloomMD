@@ -4,7 +4,7 @@ import { Awareness } from "y-protocols/awareness";
 import type { ServerWebSocket } from "bun";
 import { KnowledgeNodeNotFoundError } from "@bloommd/core/knowledge";
 import { createSyncServer, getSyncRoomOpenFailure, isSyncOriginAllowed, isSyncTokenAuthorized, processSyncClientMessage, refreshSyncClientPermission, type SyncWebSocketState } from "./server";
-import { createRoomManager, SyncRoomBusyError, SyncRoomCapacityError } from "./rooms";
+import { createRoomManager, SyncRoomBusyError, SyncRoomCapacityError, SyncServerDrainingError } from "./rooms";
 import { TestClock } from "./clock";
 import { SyncDocumentVersionConflictError, type DocumentPersistence } from "./persistence";
 import { parseFile } from "@bloommd/core";
@@ -340,6 +340,9 @@ describe("room open failures", () => {
   test("maps room capacity to a terminal capacity close code", () => {
     expect(getSyncRoomOpenFailure(new SyncRoomCapacityError())).toEqual({ code: 4008, reason: "Room capacity reached" });
     expect(getSyncRoomOpenFailure(new Error("missing file"))).toEqual({ code: 4004, reason: "File not found" });
+    // Passing states must not end the client for good: it reconnects and brings its edits (#857).
+    expect(getSyncRoomOpenFailure(new SyncServerDrainingError())).toEqual({ code: 1012, reason: "Service restarting" });
+    expect(getSyncRoomOpenFailure(new SyncRoomBusyError())).toEqual({ code: 1013, reason: "Room is busy" });
   });
 });
 

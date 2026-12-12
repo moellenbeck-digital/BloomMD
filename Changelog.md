@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.39, Marketing 0.8.0-develop.39, Sync 0.8.0-develop.39] - 12.12.2026
+- Keine Änderungen für Anwender (Ticket 267: nur Doku, Scope und Vorschlag für Transparenz- und Vertrauensnachweise bei Antworten und Änderungen). / No user-facing changes (ticket 267: docs only, scope and proposal for transparency and trust evidence for answers and changes).
+
 ## [Web-App 0.8.0-develop.38, Marketing 0.8.0-develop.38, Sync 0.8.0-develop.38] - 11.12.2026
 - Agenten (Änderungsabfrage und Scribe): Neues Lese-Werkzeug `bloommd_changed_maps` und Befehl `bloommd-wiki agent changed` nennen die Maps eines Vaults, die sich seit einem Zeitpunkt geändert haben, auch durch Menschen, und ob die Änderung von einem Agenten stammt (sonst „external“, „mixed“ oder „unknown“). Das Plugin bringt den Skill `bloommd-scribe` mit, der daraus Entscheidungen und Projektstände mit Quelle in ein Wiki schreibt. Neu für die Entwicklung: eine Wegwerf-Testumgebung mit Docker (`deploy/local/testenv.sh`). / Agents (changed maps and scribe): the new read tool `bloommd_changed_maps` and the command `bloommd-wiki agent changed` list the maps of a vault that changed since a moment, also by people, and whether an agent made the change (otherwise "external", "mixed" or "unknown"). The plugin ships the skill `bloommd-scribe`, which files decisions and project states with their source into a wiki. For development: a throwaway Docker test environment (`deploy/local/testenv.sh`).
 - Keine Änderungen für Anwender (Ticket 801: nur Tests). / No user-facing changes (ticket 801: tests only).

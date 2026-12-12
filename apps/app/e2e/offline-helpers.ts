@@ -378,6 +378,41 @@ export async function waitForEmptyRoom(run: Run) {
 }
 
 /**
+ * Restarts the local sync server process (#493): SIGTERM, wait for the exit, start a new process,
+ * wait until it is healthy (`e2e/sync-restart-server.ts`). Only the local mode has a server to restart.
+ */
+export async function restartSyncServer(): Promise<{ restarts: number; exitCode: number | null; pid: number }> {
+  const controlPort = process.env.PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT ?? "4622";
+  const response = await fetch(`http://127.0.0.1:${controlPort}/restart`, { method: "POST" });
+  const body = (await response.json()) as { restarts: number; exitCode: number | null; pid: number; error?: string };
+  expect(response.ok, `sync server restart: ${body.error ?? response.status}`).toBe(true);
+  return body;
+}
+
+/**
+ * After a restart of the sync server (#493): waits until the client is connected to the new process
+ * and its offline queue has reached it. "Synced" alone is not enough: a connection can open and drop
+ * again while the new process starts, and the provider then sits in its reconnect backoff (up to
+ * 30 s per attempt). Done when the client shows "Synced" without the "Saved locally" marker and the
+ * server counts it in a room; a failed connection is retried with "Reconnect".
+ */
+export async function expectReconnected(client: Client) {
+  const syncPort = process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT ?? "4612";
+  const retry = client.page.getByRole("button", { name: "Reconnect" });
+  await expect
+    .poll(async () => {
+      if (await retry.isVisible().catch(() => false)) await retry.click();
+      const status = await client.page.getByTestId("sync-status").innerText().catch(() => "");
+      const pending = await client.page.getByTestId("sync-offline-pending").count();
+      const health = await fetch(`http://localhost:${syncPort}/health`)
+        .then((response) => response.json() as Promise<{ clients: number }>)
+        .catch(() => ({ clients: 0 }));
+      return { synced: status.includes("Synced"), pending, serverClients: health.clients > 0 };
+    }, { message: `client ${client.label} reconnected to the restarted sync server`, timeout: 90_000, intervals: [250, 500, 1_000] })
+    .toEqual({ synced: true, pending: 0, serverClients: true });
+}
+
+/**
  * Restores every stored version of the file one after the other (version history API) and returns the
  * node titles each of them yields. Needs the room to be empty, so the clients are closed first.
  *

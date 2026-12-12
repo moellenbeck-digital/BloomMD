@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from "bun";
+import { join } from "node:path";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { documentToYDoc, yAddNode, yDocToDocument, yUpdateContentDiff, type MindMapDocument, type MindMapNodeMetadata } from "@bloommd/core";
@@ -7,6 +8,7 @@ import type { KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { broadcastUpdate } from "./sync-handler";
 import { trackNodeAuthors } from "./offline-merge";
 import { createFileSnapshotStore } from "./snapshots";
+import { createFileLineageStore, lineageFingerprint, type RoomLineage } from "./lineage";
 import { systemClock, type SyncClock } from "./clock";
 import { createSyncTelemetry, type SyncTelemetry } from "./observability";
 import {
@@ -35,11 +37,9 @@ const MAX_REMEMBERED_LINEAGES = 100;
  * continues the same history. A room rebuilt from Markdown alone starts a new one, and the merge
  * then lets one side's edit of a node silently disappear.
  */
-interface RememberedLineage {
-  state: Uint8Array;
-  /** Fingerprint of the nodes; the frontmatter (`updated`) changes with every save and is left out. */
-  content: string;
-  version: number | undefined;
+interface RememberedLineage extends RoomLineage {
+  /** `documentContent` of the room: in the same process the stored document keeps the room's node ids. */
+  exact: string;
 }
 
 function documentContent(document: MindMapDocument): string {
@@ -47,6 +47,16 @@ function documentContent(document: MindMapDocument): string {
     .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
     .map((node) => [node.id, node.parentId, node.level, node.title, node.content, node.children, node.metadata ?? null]);
   return JSON.stringify([document.rootId, nodes]);
+}
+
+/** The history of a room as it is now; `lineage.ts` explains why a reopened room needs it. */
+function currentLineage(room: SyncRoom): RoomLineage {
+  return {
+    state: Y.encodeStateAsUpdate(room.yDoc),
+    content: lineageFingerprint(yDocToDocument(room.yDoc)),
+    version: room.version,
+    authors: [...(room.offline?.authors ?? [])],
+  };
 }
 
 /** Errors a later attempt cannot fix: they need a person or a reconciliation, not another save. */
@@ -146,6 +156,11 @@ export function createRoomManager(
   const recoveryAttempts = new WeakMap<SyncRoom, number>();
   const keyLocks = new Map<string, Promise<void>>();
   const lineages = new Map<string, RememberedLineage>();
+  // Survives a restart of the server (#493), in the folder mode only: the file holds the whole
+  // document, and a cloud document must not get a copy outside the database (see `lineage.ts`).
+  // Dot directories are not listed as documents.
+  const lineageWrites = new Map<string, Promise<void>>();
+  const lineageStore = config.databaseUrl ? null : createFileLineageStore(join(config.baseDir, ".bloommd", "sync-lineage"));
   const mutatingKeys = new Set<string>();
   let draining = false;
 
@@ -169,11 +184,7 @@ export function createRoomManager(
 
   function rememberLineage(room: SyncRoom): void {
     lineages.delete(room.key);
-    lineages.set(room.key, {
-      state: Y.encodeStateAsUpdate(room.yDoc),
-      content: documentContent(yDocToDocument(room.yDoc)),
-      version: room.version,
-    });
+    lineages.set(room.key, { ...currentLineage(room), exact: documentContent(yDocToDocument(room.yDoc)) });
     while (lineages.size > MAX_REMEMBERED_LINEAGES) {
       const oldest = lineages.keys().next().value;
       if (oldest === undefined) break;
@@ -181,16 +192,90 @@ export function createRoomManager(
     }
   }
 
-  /** The remembered history, but only if storage still holds exactly what the room last had. */
-  function restoreLineage(key: string, document: MindMapDocument): Y.Doc | null {
+  /**
+   * The remembered history (in memory, else from the last save before a restart), but only if
+   * storage still holds exactly what the room last had. Returns the room's Y.Doc built from it.
+   */
+  async function restoreLineage(key: string, document: MindMapDocument): Promise<{ yDoc: Y.Doc; lineage: RoomLineage } | null> {
+    await lineageWrites.get(key);
     const remembered = lineages.get(key);
-    if (!remembered) return null;
     lineages.delete(key);
-    if (remembered.version !== document.storage?.version) return null;
-    if (remembered.content !== documentContent(document)) return null;
+    if (remembered && remembered.version === document.storage?.version && remembered.exact === documentContent(document)) {
+      const yDoc = lineageDoc(key, remembered);
+      if (yDoc) return { yDoc, lineage: remembered };
+    }
+    // The file after a restart (#493): its document was read again, so its node ids are new.
+    if (!lineageStore || document.storage?.version != null) return null;
+    let stored: RoomLineage | null;
+    try {
+      stored = await lineageStore.load(key);
+    } catch (error) {
+      // Without the history the room starts a new one, as before #493; make the loss visible.
+      telemetry.event({ operation: "lineage.load", outcome: "error", roomKey: key, error });
+      return null;
+    }
+    if (!stored || stored.version !== undefined) return null;
+    if (stored.content !== lineageFingerprint(document)) return null;
+    const yDoc = lineageDoc(key, stored);
+    return yDoc ? { yDoc, lineage: stored } : null;
+  }
+
+  /**
+   * The Y.Doc of a history, or null if it does not show the document it names (damaged file, other
+   * format): the room is then built from Markdown, as without a history, instead of failing to open.
+   */
+  function lineageDoc(key: string, lineage: RoomLineage): Y.Doc | null {
     const yDoc = new Y.Doc();
-    Y.applyUpdate(yDoc, remembered.state);
-    return yDoc;
+    try {
+      Y.applyUpdate(yDoc, lineage.state);
+      if (lineageFingerprint(yDocToDocument(yDoc)) === lineage.content) return yDoc;
+      throw new Error("Stored room history does not match its document.");
+    } catch (error) {
+      yDoc.destroy();
+      // Only the error class and message are logged, never the content of the history.
+      telemetry.event({ operation: "lineage.load", outcome: "error", roomKey: key, error });
+      return null;
+    }
+  }
+
+  /**
+   * Waits for a running history write of a room, then removes or moves its file (folder mode).
+   * Only takes effect when a delete or rename runs through the sync server. In folder mode the app
+   * deletes and renames files directly, so the history file stays behind there (follow-up).
+   */
+  async function settleLineageFile(key: string, newKey: string | null): Promise<void> {
+    lineages.delete(key);
+    if (!lineageStore) return;
+    await lineageWrites.get(key);
+    try {
+      if (newKey === null) await lineageStore.remove(key);
+      else await lineageStore.move(key, newKey);
+    } catch (error) {
+      telemetry.event({ operation: newKey === null ? "lineage.remove" : "lineage.move", outcome: "error", roomKey: key, error });
+    }
+  }
+
+  /**
+   * Stores the history of what was just saved. The write runs beside the save, one at a time per
+   * room, so a slow disk never delays a save and a failure never fails it.
+   */
+  function storeLineage(room: SyncRoom): void {
+    if (!lineageStore || room.version != null) return;
+    const store = lineageStore;
+    const lineage = currentLineage(room);
+    const { key, correlationId } = room;
+    const previous = lineageWrites.get(key) ?? Promise.resolve();
+    const write = previous.then(async () => {
+      try {
+        await store.save(key, lineage);
+      } catch (error) {
+        telemetry.event({ operation: "lineage.save", outcome: "error", roomKey: key, correlationId, error });
+      }
+    });
+    lineageWrites.set(key, write);
+    void write.then(() => {
+      if (lineageWrites.get(key) === write) lineageWrites.delete(key);
+    });
   }
 
   function assertAcceptingWork(): void {
@@ -231,7 +316,8 @@ export function createRoomManager(
 
     // Load .md from disk → MindMapDocument → Y.Doc
     const doc = await persistence.load(descriptor);
-    const yDoc = restoreLineage(descriptor.key, doc) ?? documentToYDoc(doc);
+    const restored = await restoreLineage(descriptor.key, doc);
+    const yDoc = restored?.yDoc ?? documentToYDoc(doc);
     // The server mirrors presence but never participates, so it holds no local state of its own.
     const awareness = new Awareness(yDoc);
     awareness.setLocalState(null);
@@ -249,7 +335,7 @@ export function createRoomManager(
       awarenessClients: new Map(),
       offline: {
         devices: new Map(),
-        authors: new Map(),
+        authors: new Map(restored?.lineage.authors),
         snapshots: snapshotStore,
         history: persistence.addHistory ? (_filename, versions, at) => persistence.addHistory!(descriptor, versions, at) : null,
         now: () => clock.now(),
@@ -538,7 +624,10 @@ export function createRoomManager(
           persistedVersion = room.version ?? persistedVersion;
           destroyRoom(room.key);
         }
-        return rename(descriptor, newFilename, persistedVersion);
+        const renamed = await rename(descriptor, newFilename, persistedVersion);
+        // A room named by its file follows the file; a room named by its document id keeps its key.
+        await settleLineageFile(descriptor.key, descriptor.key === descriptor.filename ? renamed.filename : descriptor.key);
+        return renamed;
       } finally {
         mutatingKeys.delete(descriptor.key);
       }
@@ -558,6 +647,7 @@ export function createRoomManager(
           destroyRoom(room.key);
         }
         await remove(descriptor, expectedVersion);
+        await settleLineageFile(descriptor.key, null);
       } finally {
         mutatingKeys.delete(descriptor.key);
       }
@@ -649,6 +739,8 @@ export function createRoomManager(
             room.yDoc.getMap("meta").set("storage", structuredClone(saved.storage));
           }, PERSISTENCE_ORIGIN);
         }
+        // Only a room that did not change during the save has exactly the history of what was saved.
+        if (room.revision === revision) storeLineage(room);
         room.lastPersistError = null;
         room.persistenceOperation = null;
         recoveryAttempts.delete(room);
@@ -819,6 +911,7 @@ export function createRoomManager(
     },
     async shutdown(options = {}) {
       draining = true;
+      const shutdownStartedAt = clock.now();
       const activeRooms = [...rooms.values()];
       for (const room of activeRooms) {
         if (room.persistTimer) {
@@ -849,6 +942,14 @@ export function createRoomManager(
         }
       }));
       for (const room of activeRooms) destroyRoom(room.key);
+      // The history of the last saves is what lets offline clients merge after the restart. A hung
+      // disk must not outlast the shutdown time: the process then exits without the newest history.
+      try {
+        const remainingMs = Math.max(0, timeoutMs - (clock.now() - shutdownStartedAt));
+        if (lineageWrites.size > 0) await withRoomShutdownTimeout(clock, Promise.all(lineageWrites.values()), remainingMs);
+      } catch (error) {
+        telemetry.event({ operation: "shutdown.lineage", outcome: "error", durationMs: clock.now() - shutdownStartedAt, error });
+      }
       return {
         flushedRooms: results.filter((result) => result.status === "flushed").length,
         failedRoomKeys: results.filter((result) => result.status === "failed").map((result) => result.key),

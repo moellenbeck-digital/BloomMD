@@ -69,6 +69,12 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-
 
+      - name: Cache Electrobun toolchain (Hutch, verified against electrobun-pins.json)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.hutch
+          key: hutch-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/desktop/electrobun-pins.json') }}
+
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
 
@@ -229,6 +235,12 @@ jobs:
             libwebkit2gtk-4.1-dev \
             librsvg2-dev \
             pkg-config
+
+      - name: Cache Electrobun toolchain (Hutch, verified against electrobun-pins.json)
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.hutch
+          key: hutch-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/desktop/electrobun-pins.json') }}
 
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile

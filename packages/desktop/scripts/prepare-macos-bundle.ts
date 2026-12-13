@@ -260,6 +260,12 @@ export function prepareMacOSBundle(env: ElectrobunScriptEnv = process.env): void
   }
 }
 
+// Electrobun 2.x (Hutch) imports the hook module and calls its default export; it never runs it as the
+// main module. The `import.meta.main` branch below keeps direct `bun scripts/prepare-macos-bundle.ts` runs working.
+export default function runBuildHook(): void {
+  prepareMacOSBundle();
+}
+
 if (import.meta.main) {
   try {
     prepareMacOSBundle();

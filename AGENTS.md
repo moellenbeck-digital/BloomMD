@@ -22,7 +22,7 @@ Rollen: architect stellt die Frage in der Analyse und beantwortet sie im Ticket 
 - **WYSIWYG-Editor:** @mdxeditor/editor
 - **State:** Zustand
 - **Web:** Next.js 16 (App Router, Turbopack)
-- **Desktop:** Electrobun v1 (Bun Main Process, Type-safe RPC)
+- **Desktop:** Electrobun 2.x (exakt gepinnt; Bun Main Process, Type-safe RPC). Das npm-Paket `electrobun` ist nur ein Bootstrap: SDK und Build kommen über Hutch nach `packages/desktop/.hutch/devkit` (`bun run prepare:toolchain`, Download per Prüfsumme gegen `packages/desktop/electrobun-pins.json` geprüft). Build-Hooks exportieren eine Default-Funktion (`import.meta.main` gilt dort nicht).
 - **Mobile:** Capacitor 8 (iOS/Android, @capacitor/filesystem; nicht Teil des M1-Beta-Supports)
 
 ## Befehle

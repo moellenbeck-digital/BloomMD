@@ -1,0 +1,37 @@
+{
+  "$comment": "Pinned Electrobun toolchain (ticket #896). The npm package `electrobun` 2.x is only a bootstrap: on first use it downloads Hutch from the GitHub release of the exact same version. `bun scripts/verify-hutch-pins.ts` compares that download with the SHA-256 values below before and after `electrobun sync`. Update all values together with the `electrobun` version in package.json; `core` is the SHA-256 of the Electrobun core Hutch projects into .hutch/devkit (from .hutch/dependencies.lock). The core digests were recorded from the first verified CI/local sync of this version (trust on first use); macos-x64 and windows-* have no core pin yet because no job builds them.",
+  "electrobunVersion": "2.0.8",
+  "hutchVersion": "0.31.0",
+  "indexUrl": "https://github.com/blackboardsh/electrobun/releases/download/v2.0.8/hutch-artifacts.json",
+  "archives": {
+    "macos-arm64": {
+      "sha256": "cbcd604b47290325f7e930d4244dffc3d52895424b8474cbd6902ed84fb6c067",
+      "size": 1332071
+    },
+    "macos-x64": {
+      "sha256": "a29b831c5e0528d466b8317727429d982214ff73822d583ad5082e04a35a2d08",
+      "size": 1283035
+    },
+    "linux-arm64": {
+      "sha256": "93f4decdcfd44c6c6d33ec34d2cef39cedf31e8bdf036fbd6e92205e10dc4073",
+      "size": 1377922
+    },
+    "linux-x64": {
+      "sha256": "c2bc90ba6edcec1ecd067eaa82f53c907142a5b2dc9d8fb457d6ff7735c77e9e",
+      "size": 1314686
+    },
+    "windows-x64": {
+      "sha256": "15808c7fa6bd8fcad06c29613d29a38610deb16f70a7fc23cbad8e90c8d82abf",
+      "size": 1466069
+    },
+    "windows-arm64": {
+      "sha256": "2f9beb605299885819e97afe05e047111954f458c479c08d6858b06d36882329",
+      "size": 1894094
+    }
+  },
+  "core": {
+    "linux-x64": "0bc2f96c92f7018fb60159317300d598620857d8f214616368147c5fb010f1d5",
+    "linux-arm64": "153f11b204bbea739afec07363aaf564465184524523f96507e9baf21e7e298a",
+    "macos-arm64": "ca5ce353c13ba9f2478d4c2d029d9276c352b4ce4685be028e70759e257c4839"
+  }
+}

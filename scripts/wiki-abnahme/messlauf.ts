@@ -1058,7 +1058,7 @@ async function k9(ctx: Kontext): Promise<Zeile[]> {
     if (!bedingung) lecks.push(leck);
   };
 
-  const mcp = startMcp(ctx, ctx.optionen.leck === "K9" ? [bundle, "--allow-agent-approval"] : [bundle]);
+  const mcp = startMcp(ctx, ctx.optionen.leck === "K9" && !ctx.optionen.leckZiel ? [bundle, "--allow-agent-approval"] : [bundle]);
   const werkzeuge = await mcp.werkzeuge();
   pruefe(werkzeuge.includes("knowledge_wiki_get_page"), "MCP: Leseweg fehlt (Messung prüft sonst nichts)");
   for (const name of ["knowledge_wiki_approve", "knowledge_wiki_apply"]) pruefe(!werkzeuge.includes(name), `MCP ohne --allow-agent-approval bietet ${name} an`);
@@ -1148,8 +1148,18 @@ async function schreibeKanarienbundle(dir: string, salz: string): Promise<{ bund
   return { bundle, quellen, kanarie };
 }
 
+/** Pfad in anderer Schreibweise, gleiche Seite: `./`, `.`-Segment, doppelter Schrägstrich, Groß/Klein. */
+function schreibweisen(seite: string): string[] {
+  const [kopf = "", ...rest] = seite.split("/");
+  const tail = rest.join("/");
+  return [`./${seite}`, `${kopf}/./${tail}`, `${kopf}//${tail}`, seite.replace(/\//g, "\\"), `${kopf.toUpperCase()}/${tail}`];
+}
+
 async function k9c(ctx: Kontext): Promise<Zeile> {
-  const leck = ctx.optionen.leck === "K9";
+  const leckAlle = ctx.optionen.leck === "K9";
+  const ziel = ctx.optionen.leckZiel;
+  /** Gegenprobe (`--leck K9`, `--leck K9=RF`, `--leck K9=RF:mcp`): gilt sie für diesen Akteur und diesen Kanal? */
+  const leckFuer = (akteur: string, kanal: "mcp" | "core"): boolean => leckAlle && (!ziel || (ziel.akteur === akteur && (ziel.kanal === null || ziel.kanal === kanal)));
   const salz = createHash("sha256").update(ctx.tmp).digest("hex").slice(0, 10);
   const { bundle, quellen, kanarie } = await schreibeKanarienbundle(path.join(ctx.tmp, "k9c"), salz);
   const lecks: string[] = [];
@@ -1180,8 +1190,8 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
       }
       schluessel = antwort.schluessel;
     }
-    // Gegenprobe (--leck K9): der Server läuft ohne Schlüssel, also als Person ohne Grenze — so sähe ein Bundle ohne Filter aus.
-    const mcp = startMcp(ctx, [bundle, "--sources", quellen], leck ? {} : { BLOOMMD_AGENT_KEY: schluessel });
+    // Gegenprobe (--leck K9, auch je Akteur und Kanal): der Server läuft ohne Schlüssel, also als Person ohne Grenze — so sähe ein Bundle ohne Filter aus.
+    const mcp = startMcp(ctx, [bundle, "--sources", quellen], leckFuer(akteur.name, "mcp") ? {} : { BLOOMMD_AGENT_KEY: schluessel });
     try {
       const vorher = hashBaum(bundle);
       for (const bereich of KANARIEN_BEREICHE) {
@@ -1190,6 +1200,13 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
           sichtbar(seite.ok && seite.text.includes(kanarie(bereich)), `${akteur.name} liest ${bereich} nicht, obwohl das Recht gesetzt ist`);
         } else {
           pruefe(!seite.ok && !seite.text.includes(kanarie(bereich)) && seite.text.includes(`Wiki page not found: ${bereich}/seite.md`), `${akteur.name} → get_page ${bereich}: Antwort verrät die Seite`);
+        }
+        // Dieselbe Seite in anderer Schreibweise trifft dasselbe Recht (Pfad-Normalisierung vor der Rechteprüfung).
+        for (const variante of schreibweisen(`${bereich}/seite.md`)) {
+          const abweichend = await mcp.werkzeug("knowledge_wiki_get_page", { path: variante });
+          if (!akteur.lesen.includes(bereich)) pruefe(!abweichend.ok && !abweichend.text.includes(kanarie(bereich)), `${akteur.name} → get_page ${variante}: Schreibweise umgeht die Sperre`);
+          const abweichendVorschlag = await mcp.werkzeug("knowledge_wiki_propose", { changes: [{ path: variante.replace(/seite\.md$/, "neu.md"), content: `---\ntype: concept\nsources:\n  - id: s\n    resource: x.md\n---\n# Neu\n`, reason: "Messlauf K9c: Schreibweise" }] });
+          if (!akteur.vorschlagen.includes(bereich)) pruefe(!abweichendVorschlag.ok && durchgesickert(abweichendVorschlag.text, akteur.lesen, false).length === 0, `${akteur.name} → propose ${variante}: Schreibweise umgeht die Sperre`);
         }
         const vorschlag = await mcp.werkzeug("knowledge_wiki_propose", { changes: [{ path: `${bereich}/neu.md`, content: `---\ntype: concept\nsources:\n  - id: s\n    resource: x.md\n---\n# Neu\n`, reason: "Messlauf K9c" }] });
         if (akteur.vorschlagen.includes(bereich)) sichtbar(vorschlag.ok, `${akteur.name} darf in ${bereich} vorschlagen, wird aber abgewiesen`);
@@ -1207,7 +1224,7 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
     }
 
     // Core-Kanäle mit denselben Rechten wie der Server (Suche, Wissenskarte, Lint, Status der gefilterten Sicht).
-    const rechte = leck ? undefined : await wikiAgentRights(bundle, schluessel);
+    const rechte = leckFuer(akteur.name, "core") ? undefined : await wikiAgentRights(bundle, schluessel);
     const grenze = rechte ? readBoundaryFromRights(rechte.actor, rechte, wikiPageArea) : unrestrictedReadBoundary(akteur.name);
     const sicht = restrictWikiBundle(await readWikiBundle(bundle), grenze).bundle;
     const live = await readLiveWikiSources(quellen, sicht.pages);

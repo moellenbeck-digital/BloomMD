@@ -25,9 +25,19 @@ async function bundle(): Promise<string> {
 }
 
 describe("wikiAgentRights", () => {
-  test("without a key the caller is the person: no limit", async () => {
+  test("without a key (variable not set) the caller is the person: no limit", async () => {
     expect(await wikiAgentRights(await bundle(), undefined)).toBeUndefined();
-    expect(await wikiAgentRights(await bundle(), "  ")).toBeUndefined();
+  });
+
+  test("a key that is set but empty gets `kein`, not the person's view", async () => {
+    const root = await bundle();
+    for (const key of ["", "  ", "\t\n"]) {
+      const rights = await wikiAgentRights(root, key);
+      expect(rights?.access).toBe("kein");
+      const status = await callWikiAgentTool(root, "knowledge_wiki_status", {}, { rights });
+      expect((status.value as { pageCount: number }).pageCount).toBe(0);
+      await expect(callWikiAgentTool(root, "knowledge_wiki_get_page", { path: "offen/seite.md" }, { rights })).rejects.toThrow("Wiki page not found");
+    }
   });
 
   test("a key gives the rights of its agent, and only for its areas", async () => {

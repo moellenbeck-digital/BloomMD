@@ -189,3 +189,42 @@ describe("BLOOMMD_WIKI_PUBLIC_AREAS: the anonymous reader sees only released are
     expect((await leaked(["offen"])).length).toBeGreaterThan(0);
   });
 });
+
+describe("public Wiki: broken pages and path spellings (#950)", () => {
+  const SECRET = "GEHEIM-TEXT-77";
+  const BROKEN = `---\ntype: concept\ntitle: [${SECRET}\nsources: : :\n---\n# Kaputt ${SECRET}\n`;
+
+  beforeEach(async () => {
+    for (const area of ["offen", "intern"]) {
+      await mkdir(join(bundle, area), { recursive: true });
+      await writeFile(join(bundle, area, "bild.png"), `PNG-${area}`);
+    }
+    await writeFile(join(bundle, "offen", "seite.md"), `---\ntype: concept\ntitle: Offen\nsources:\n${cite("same.md", "same")}\n---\n# Offen\n\n![A](offen/bild.png) ![B](intern/bild.png) ![C](./intern/bild.png) ![D](intern/./bild.png) ![E](intern//bild.png)\n`);
+    process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "offen";
+  });
+
+  test("a broken page in an area that is not released does not stop the answer and is not named", async () => {
+    await writeFile(join(bundle, "intern", "kaputt.md"), BROKEN);
+    const response = await GET();
+    expect(response.status).toBe(200);
+    const text = JSON.stringify(await response.json());
+    expect(text).not.toContain(SECRET);
+    expect(text).not.toContain("kaputt");
+  });
+
+  test("a broken page in a released area fails with the same general text, without cause", async () => {
+    await writeFile(join(bundle, "offen", "kaputt.md"), BROKEN);
+    const response = await GET();
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ enabled: true, error: "Unable to read Wiki bundle." });
+  });
+
+  test("a file of an area that is not released looks missing in every path spelling", async () => {
+    const page = (await read()).pages.find((entry) => entry.path === "offen/seite.md") as unknown as { previews: Array<{ reference: { target: string }; availability: string; byteSize: number | null }> };
+    const byTarget = new Map(page.previews.map((preview) => [preview.reference.target, preview]));
+    expect(byTarget.get("offen/bild.png")?.availability).toBe("available");
+    for (const target of ["intern/bild.png", "./intern/bild.png", "intern/./bild.png", "intern//bild.png"]) {
+      expect(byTarget.get(target)).toMatchObject({ availability: "missing", byteSize: null });
+    }
+  });
+});

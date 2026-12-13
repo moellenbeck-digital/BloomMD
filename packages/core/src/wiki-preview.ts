@@ -14,7 +14,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { extractWikiResources, isSafeWikiResourceTarget, type WikiPage, type WikiResourceKind, type WikiResourceReference } from "./wiki";
-import type { WikiBoundaryOptions } from "./wiki-boundary";
+import { normalizeWikiPath, type WikiBoundaryOptions } from "./wiki-boundary";
 import { citationSourceState, type WikiCitationSourceState, type WikiLiveSources } from "./wiki-sources";
 
 export type PreviewAvailability =
@@ -135,7 +135,7 @@ export async function describePageResources(rootDir: string, page: Pick<WikiPage
   // A local file in an area the actor may not read is reported like a file that does not exist: no size, no path, no difference.
   return previews.map((preview): ResourcePreview => {
     const local = preview.reference.kind !== "wiki" && (preview.availability === "available" || preview.availability === "missing");
-    const target = (preview.reference.target.split(/[?#]/, 1)[0] ?? "").replace(/^\.\//, "");
+    const target = normalizeWikiPath(preview.reference.target.split(/[?#]/, 1)[0] ?? "");
     if (!local || boundary.canRead(target)) return preview;
     return { reference: preview.reference, availability: "missing", reason: "Datei existiert im Bundle nicht.", resolvedPath: null, byteSize: null };
   });

@@ -1,5 +1,5 @@
 import { vaultAreaPath, type VaultAccess } from "./agent-ledger";
-import type { ReadBoundary } from "./read-boundary";
+import { readBoundaryFromRights, type ReadBoundary } from "./read-boundary";
 import type { WikiBundle } from "./wiki";
 
 /** Optional limit of a read: what the asking actor may see (#950). Without it the caller is a person and sees everything. */
@@ -7,9 +7,20 @@ export interface WikiBoundaryOptions {
   readBoundary?: ReadBoundary;
 }
 
+/**
+ * One spelling for every bundle path: "/" as separator, no empty and no "." segments, no trailing slash. The rights
+ * check and the file access both use it, so a path cannot mean one page for the check and another for the disk.
+ * A leading "/" stays (absolute paths are refused later), ".." stays (refused later).
+ */
+export function normalizeWikiPath(path: string): string {
+  const unified = path.replaceAll("\\", "/");
+  const segments = unified.split("/").filter((segment) => segment !== "" && segment !== ".");
+  return (unified.startsWith("/") ? "/" : "") + segments.join("/");
+}
+
 /** Area of a bundle page, named like a vault area: the folder of the page ("" at top level). */
 export function wikiPageArea(path: string): string {
-  return vaultAreaPath(path.replace(/\\/g, "/").replace(/^\.\//, ""));
+  return vaultAreaPath(normalizeWikiPath(path));
 }
 
 export interface RestrictedWikiBundle<B extends WikiBundle = WikiBundle> {
@@ -54,5 +65,12 @@ export interface WikiRights {
 export function publicWikiRights(spec: string | undefined): WikiRights {
   const entries = (spec ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
   if (entries.includes("*")) return { actor: "public", access: "read", areas: {} };
-  return { actor: "public", access: "kein", areas: Object.fromEntries(entries.map((area) => [area.replace(/\/+$/, ""), "read" as const])) };
+  const areas = entries.map((area) => normalizeWikiPath(area)).filter(Boolean);
+  return { actor: "public", access: "kein", areas: Object.fromEntries(areas.map((area) => [area, "read" as const])) };
+}
+
+/** Rights and read boundary of the anonymous reader of the public Wiki, from the operator's list of released areas. */
+export function publicWikiBoundary(spec: string | undefined): { rights: WikiRights; readBoundary: ReadBoundary } {
+  const rights = publicWikiRights(spec);
+  return { rights, readBoundary: readBoundaryFromRights(rights.actor, rights, wikiPageArea) };
 }

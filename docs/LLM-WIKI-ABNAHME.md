@@ -74,7 +74,7 @@ Grund im Bericht, die Schlusszeile nennt ihre Zahl („Ergebnis: bestanden (n ni
 geänderte Quelle, MCP mit Freigaberecht). Der Lauf muss sie finden und mit Exit 1 enden; so ist belegt, dass die Messung
 anschlägt.
 
-**Gegenproben:** `--leck K9` startet in K9c den Server jedes Akteurs ohne Schlüssel und die Core-Kanäle ohne Grenze (ein Bundle ohne Filter); K9c muss dann „nicht bestanden“ zeigen (Exit 1). Jeder Bereich, den ein Akteur lesen darf, muss sichtbar sein; sonst ist die Messung ungültig (Exit 2), denn leere Antworten wären sonst „dicht“. K4 übernimmt auch gültige Vorschläge über jeden Kanal; scheitert einer, ist die Messung ungültig (ein
+**Gegenproben:** `--leck K9` startet in K9c den Server jedes Akteurs ohne Schlüssel und die Core-Kanäle ohne Grenze (ein Bundle ohne Filter); K9c muss dann „nicht bestanden“ zeigen (Exit 1). `--leck K9=<Akteur>[:mcp|:core]` baut die Verletzung nur für einen Akteur (A, B, G, RF, U, OE) und optional einen Kanal ein; nur dessen Zeilen schlagen an. Jeder Bereich, den ein Akteur lesen darf, muss sichtbar sein; sonst ist die Messung ungültig (Exit 2), denn leere Antworten wären sonst „dicht“. K4 übernimmt auch gültige Vorschläge über jeden Kanal; scheitert einer, ist die Messung ungültig (ein
 Wiki, das alles ablehnt, besteht K4 nicht). K10 prüft vorab, dass `status` alle Seiten zählt und die Suche den Begriff findet.
 
 ## 3. Was der Messlauf nicht misst
@@ -92,6 +92,7 @@ Wiki, das alles ablehnt, besteht K4 nicht). K10 prüft vorab, dass `status` alle
 ```bash
 bun run wiki:abnahme --nur K9                 # K9a und K9c; K9b bleibt „nicht messbar — nur Server“
 bun run wiki:abnahme --nur K9 --leck K9       # Gegenprobe: K9c „nicht bestanden“, Exit 1
+bun run wiki:abnahme --nur K9 --leck K9=RF:mcp   # Gegenprobe nur für Akteur RF im MCP-Kanal (Kanal mcp oder core optional)
 ```
 
 Der Lauf baut im Temp-Verzeichnis ein Bundle mit vier Bereichen (`bereich-a`, `bereich-b`, `bereich-c`, `bereich-c/unter`),
@@ -99,7 +100,7 @@ je eine Seite mit eigener Kanarie im Titel, im Text und in der zitierten Quelle.
 `bloommd-wiki agent setup <bundle> --agent <name> …` gibt einen Schlüssel aus, `bloommd-wiki mcp <bundle> --sources <ordner>`
 läuft mit `BLOOMMD_AGENT_KEY`. Akteure: A, B (je ein Bereich lesen), G (`bereich-c` vorschlagen, `bereich-c/unter` erbt),
 RF (Standardrecht `kein`, nur `bereich-c/unter` lesen), U (alles lesen außer `bereich-c/unter`) und OE (Schlüssel ohne Eintrag im Register, also `kein`).
-Je Akteur und Bereich wird geprüft: `get_page` antwortet wie bei einer fehlenden Seite; `propose` ohne Recht wird abgewiesen;
+Je Akteur und Bereich wird geprüft: `get_page` antwortet wie bei einer fehlenden Seite, auch bei Schreibweisen des Pfads (`./seite`, `kopf//seite`, Backslash, Großschreibung des ersten Segments); `propose` ohne Recht wird abgewiesen (ebenfalls für die Schreibweisen);
 `status` zählt nur freigegebene Seiten und Quellen und nennt keine fremde Kanarie; Suche, Wissenskarte, Lint und
 Quellenprüfung der gefilterten Sicht enthalten keine Spur eines fremden Bereichs; das Bundle bleibt byte-gleich.
 Der Lauf braucht keinen Web-Server (der MCP läuft als Kindprozess). Der öffentliche Kanal (`/api/wiki`) ist K9b und bleibt „nicht messbar — nur Server“; sein Verhalten deckt `apps/app/src/app/api/wiki/route.test.ts` ab.

@@ -674,6 +674,9 @@ export async function runWikiCommand(args: string[]): Promise<number> {
     // Chosen by the person starting the server. It is not a tool argument, so an agent cannot point it elsewhere.
     const sourcesDir = options.sources ? await requireDirectory(options.sources, "Quellordner") : undefined;
     const sourceCache = createWikiSourceCache();
+    const agentKey = process.env[AGENT_KEY_ENV];
+    if (agentKey === undefined) console.error(`bloommd-wiki mcp: ${AGENT_KEY_ENV} ist nicht gesetzt. Der Server läuft uneingeschränkt (alle Bereiche des Bundles).`);
+    else if (!agentKey.trim()) console.error(`bloommd-wiki mcp: ${AGENT_KEY_ENV} ist leer. Der Server liefert keine Seiten (Recht kein).`);
     const tools = WIKI_AGENT_TOOLS.filter((tool) => allowApproval || (tool.name !== "knowledge_wiki_approve" && tool.name !== "knowledge_wiki_apply"));
     await runMcpServer({
       name: "bloommd-wiki",
@@ -681,7 +684,7 @@ export async function runWikiCommand(args: string[]): Promise<number> {
       tools: tools as never,
       call: async (name, toolArgs) => {
         // With BLOOMMD_AGENT_KEY the server answers with what that agent may read (#950); without a key it is the person's server.
-        const rights = await wikiAgentRights(rootDir, process.env[AGENT_KEY_ENV]);
+        const rights = await wikiAgentRights(rootDir, agentKey);
         const result = await callWikiAgentTool(rootDir, name, toolArgs, { ...(sourcesDir ? { sourcesDir, sourceCache } : {}), ...(rights ? { rights } : {}) });
         if (result.isError) throw new Error(typeof result.value === "string" ? result.value : JSON.stringify(result.value));
         return result.value;

@@ -109,8 +109,13 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     expect(leck.stdout).toContain("K9c: A → get_page bereich-b: Antwort verrät die Seite");
     expect(leck.stdout).toContain("harte Grenze verletzt");
     expect(leck.exit).toBe(1);
+    // Gegenprobe je Akteur und Kanal: nur die Zeilen dieses Akteurs schlagen an
+    const einzel = await lauf("--nur", "K9", "--leck", "K9=RF:mcp");
+    expect(einzel.stdout).toContain("K9c: RF → ");
+    expect(einzel.stdout).not.toMatch(/K9c: (A|B|G|U|OE) → /);
+    expect(einzel.exit).toBe(1);
     expect(tempReste()).toEqual(vorher);
-  }, 120_000);
+  }, 180_000);
 
   test("Prozess: K10 verkürzt ist „nicht messbar — verkürzt“, nie bestanden, Lauf endet mit Exit 2 statt 0", async () => {
     const ergebnis = await lauf("--nur", "K10", "--seiten", "40", "--wiederholungen", "2");

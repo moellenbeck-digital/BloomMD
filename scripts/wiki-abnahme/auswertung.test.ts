@@ -85,8 +85,12 @@ describe("wiki:abnahme Auswertung (#698)", () => {
     const leck = leseOptionen(["--nur", "K1", "--leck", "K9"]);
     expect(leck.leck).toBe("K9");
     expect(leck.nur.has("K9")).toBe(true);
+    expect(leck.leckZiel).toBeNull();
+    expect(leseOptionen(["--leck", "K9=RF"]).leckZiel).toEqual({ akteur: "RF", kanal: null });
+    expect(leseOptionen(["--leck", "K9=OE:mcp"]).leckZiel).toEqual({ akteur: "OE", kanal: "mcp" });
+    expect(leseOptionen(["--leck", "K9=U:core"])).toMatchObject({ leck: "K9", leckZiel: { akteur: "U", kanal: "core" } });
     expect(LECK_KRITERIEN).not.toContain("K10");
-    for (const falsch of [["--nur", "K11"], ["--leck", "K10"], ["--leck"], ["--wiederholungen", "0"], ["--seiten", "x"], ["--unbekannt"], ["--release-cli", "/gibt/es/nicht"], ["--release-cli"]]) {
+    for (const falsch of [["--nur", "K11"], ["--leck", "K10"], ["--leck"], ["--leck", "K9=XX"], ["--leck", "K9=RF:web"], ["--leck", "K1=A"], ["--wiederholungen", "0"], ["--seiten", "x"], ["--unbekannt"], ["--release-cli", "/gibt/es/nicht"], ["--release-cli"]]) {
       expect(() => leseOptionen(falsch)).toThrow(AufrufFehler);
     }
   });

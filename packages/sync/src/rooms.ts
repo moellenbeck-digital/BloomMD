@@ -74,6 +74,14 @@ export class SyncRoomBusyError extends Error {
   }
 }
 
+/** The caller may read the document but not write it (viewer, read-only token): refused before any room exists. */
+export class SyncReadOnlyError extends Error {
+  constructor() {
+    super("The document is read-only for this user.");
+    this.name = "SyncReadOnlyError";
+  }
+}
+
 export class SyncNodeConflictError extends Error {
   constructor() {
     super("The target node changed or was removed after the agent task was created.");
@@ -354,6 +362,9 @@ export function createRoomManager(
   ): Promise<MindMapDocument> {
     assertAcceptingWork();
     if (persistence.snapshots === false) throw new Error("Document snapshots are not supported by this persistence.");
+    // Before any room is opened: persistence only lets owner/editor write, so a read-only caller would open a
+    // room whose save fails and which then stays degraded until the pod restarts (#926).
+    if (await persistence.authorize(descriptor) === "read") throw new SyncReadOnlyError();
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {

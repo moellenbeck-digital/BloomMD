@@ -5,7 +5,7 @@ import { timingSafeEqual } from "node:crypto";
 import { createBunWebSocket } from "hono/bun";
 import type { ServerWebSocket } from "bun";
 import { createSyncTelemetry, type SyncTelemetry } from "./observability";
-import { SyncNodeConflictError, SyncRoomBusyError, SyncRoomCapacityError, SyncServerDrainingError, type RoomManager, type RoomShutdownResult } from "./rooms";
+import { SyncNodeConflictError, SyncReadOnlyError, SyncRoomBusyError, SyncRoomCapacityError, SyncServerDrainingError, type RoomManager, type RoomShutdownResult } from "./rooms";
 import { SyncDocumentNotFoundError, SyncDocumentVersionConflictError } from "./persistence";
 import { AccountQuotaExceededError, QUOTA_EXCEEDED_CODE } from "@bloommd/core/account-quota";
 import type { RoomDescriptor, SyncRoom, SyncServerConfig, WebSocketData } from "./types";
@@ -126,6 +126,9 @@ function internalDocumentDescriptor(
 function mutationErrorResponse(error: unknown) {
   if (error instanceof SyncServerDrainingError) {
     return { status: 503 as const, body: { error: "Sync server is draining for shutdown.", code: "SYNC_DRAINING" } };
+  }
+  if (error instanceof SyncReadOnlyError) {
+    return { status: 403 as const, body: { error: "This document is read-only for your access.", code: "READ_ONLY" } };
   }
   if (error instanceof SyncNodeConflictError) {
     return { status: 409 as const, body: { error: "The target node changed or was removed after the agent task was created.", code: "AGENT_NODE_STALE" } };

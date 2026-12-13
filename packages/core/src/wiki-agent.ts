@@ -85,6 +85,28 @@ function assertWikiRight(rights: WikiAgentRights, paths: unknown[], needed: "pro
   }
 }
 
+/**
+ * Page paths of a proposal. With rights, a proposal needs at least one page: an empty list would satisfy the right
+ * check trivially, and the caller could then probe the reviewer list of `index.md` without any right.
+ */
+function proposalPagePaths(proposal: WikiProposal): string[] {
+  const changes = proposal.changes;
+  if (!Array.isArray(changes) || changes.length === 0) throw new Error("A Wiki proposal needs at least one page.");
+  return changes.map((change) => change.path);
+}
+
+/**
+ * Reviewer check for an actor with rights. `index.md` may be hidden from the actor, so every failure
+ * (name not listed, damaged frontmatter, read error) becomes the same general message: no list, no excerpt, no path.
+ */
+async function checkWikiReviewerForActor(rootDir: string, reviewer: string): Promise<boolean> {
+  try {
+    return await checkWikiReviewer(rootDir, reviewer);
+  } catch {
+    throw new WikiReviewerError(`Reviewer "${reviewer}" is not permitted to approve.`);
+  }
+}
+
 export async function callWikiAgentTool(rootDir: string, name: string, args: Record<string, unknown> = {}, options: WikiAgentOptions = {}): Promise<WikiAgentCallResult> {
   const rights = options.rights;
   const boundary: ReadBoundary | undefined = rights ? readBoundaryFromRights(rights.actor, rights, wikiPageArea) : undefined;
@@ -137,20 +159,20 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
     const reviewer = typeof args.reviewer === "string" ? args.reviewer : "";
     const proposal = objectArgument(args, "proposal") as unknown as WikiProposal;
     // The right on the pages comes first: whoever may not write them is not asked about reviewers at all.
-    if (rights) assertWikiRight(rights, Array.isArray(proposal.changes) ? proposal.changes.map((change) => change.path) : [], "write");
+    if (rights) assertWikiRight(rights, proposalPagePaths(proposal), "write");
     const approved = approveWikiProposal(proposal, reviewer);
     // Against `reviewers` in index.md of the bundle; rejects before anything is returned. apply checks again.
-    // With rights, index.md may be hidden from the actor, so the refusal does not carry the list.
-    const reviewerChecked = await checkWikiReviewer(rootDir, approved.approvedBy!).catch((error: unknown) => {
-      if (rights && error instanceof WikiReviewerError) throw new WikiReviewerError(`Reviewer "${approved.approvedBy}" is not permitted to approve.`);
-      throw error;
-    });
+    const reviewerChecked = rights ? await checkWikiReviewerForActor(rootDir, approved.approvedBy!) : await checkWikiReviewer(rootDir, approved.approvedBy!);
     return { value: reviewerChecked ? { ...approved, reviewerChecked } : { ...approved, reviewerChecked, note: REVIEWER_UNCHECKED_NOTE } };
   }
 
   if (name === "knowledge_wiki_apply") {
     const proposal = objectArgument(args, "proposal") as unknown as WikiProposal;
-    if (rights) assertWikiRight(rights, Array.isArray(proposal.changes) ? proposal.changes.map((change) => change.path) : [], "write");
+    if (rights) {
+      assertWikiRight(rights, proposalPagePaths(proposal), "write");
+      // applyWikiProposal checks the reviewer too, but its message carries the list: ask first, with the general message.
+      if (typeof proposal.approvedBy === "string" && proposal.approvedBy) await checkWikiReviewerForActor(rootDir, proposal.approvedBy);
+    }
     const diffs = await applyWikiProposal(rootDir, proposal);
     return { value: { diffs } };
   }

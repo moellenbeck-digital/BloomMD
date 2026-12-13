@@ -47,6 +47,13 @@ describe("map link resolution", () => {
     });
   });
 
+  test("a map file name without an anchor is a link to that map, a plain title is not", () => {
+    const [file, title, anchored] = extractMapLinksFromMarkdown("[[nachbar.md]] [[Kapitel 1]] [[nachbar.md#n-ziel|Ziel]]");
+    expect(file).toMatchObject({ raw: "nachbar.md", targetFile: "nachbar.md", targetNodeId: null });
+    expect(title).toMatchObject({ raw: "Kapitel 1", targetFile: null, targetNodeId: null });
+    expect(anchored).toMatchObject({ targetFile: "nachbar.md", targetNodeId: "n-ziel" });
+  });
+
   test("embedded drawings and images are attachments, not map links", () => {
     const links = extractMapLinksFromMarkdown("Siehe [[Kapitel 1]].\n\n![[Physik ink.svg]]\n![[Foto.png|200]]\n![[Andere Notiz]]");
     expect(links.map((link) => link.raw)).toEqual(["Kapitel 1", "Andere Notiz"]);

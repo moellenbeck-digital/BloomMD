@@ -50,6 +50,9 @@ import {
   type RootRenameEvent,
   useTheme,
   requestNodeFocus,
+  OPEN_MAP_LINK_EVENT,
+  mapLinkSelection,
+  type OpenMapLinkRequest,
   useVisualViewport,
   VIEWPORT_ROOT_CLASS,
   type ToolbarHandle,
@@ -1345,11 +1348,35 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         })
         .catch((openError) => showNotice(String(openError), detail.nodeId));
     };
+    // A map-link card in the node panel pointing at another cloud map. The switch goes through
+    // openMindmapChecked like every other cloud navigation (pending edits saved, tab origin,
+    // current file for the sync ticket); the target node is selected once that document is active.
+    // Local workspace files are left to the panel's own loader.
+    const openMapLinkRequest = (event: Event) => {
+      const { file, link } = (event as CustomEvent<OpenMapLinkRequest>).detail;
+      const workspace = browserWorkspaceRef.current;
+      const resolvedPath = workspace?.resolvePath(file) ?? null;
+      if (resolvedPath && browserWorkspaceFiles.some((entry) => entry.path === resolvedPath)) return;
+      event.preventDefault();
+      void openMindmapChecked(file, linkOrigin())
+        .then((opened) => {
+          if (!opened) return;
+          const store = useMindMapStore.getState();
+          const active = store.document;
+          if (!active) return;
+          const nodeId = mapLinkSelection(link, file, active);
+          store.setSelectedNodeId(nodeId);
+          requestNodeFocus(nodeId);
+        })
+        .catch((openError) => showNotice(String(openError)));
+    };
     window.addEventListener("bloommd:open-url", openUrl);
     window.addEventListener("bloommd:open-resource", openResource);
+    window.addEventListener(OPEN_MAP_LINK_EVENT, openMapLinkRequest);
     return () => {
       window.removeEventListener("bloommd:open-url", openUrl);
       window.removeEventListener("bloommd:open-resource", openResource);
+      window.removeEventListener(OPEN_MAP_LINK_EVENT, openMapLinkRequest);
     };
   }, [
     browserWorkspaceFiles,

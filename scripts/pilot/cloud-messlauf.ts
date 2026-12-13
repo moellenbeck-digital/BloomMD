@@ -630,15 +630,19 @@ interface Zwilling {
 const KOMBINATIONEN = PROBEN.length * AKTEURE.length * KANAELE.length;
 
 /**
- * Only the version number in a citation differs between two workspaces by construction (it counts the saves of one map
- * row). Paths, node ids, titles, texts, order and counts stay as they are.
+ * Two things differ between two workspaces by construction: the version number in a citation (it counts the saves of one
+ * map row) and `ageDays` on a hit (days since `created`; the server stamps `created` with the day of writing, so D′ has
+ * 0 where D has its age). `ageDays` is the only field derived from `created`: status, stale_after, review_by, owner and
+ * expired come from the frontmatter text itself and stay compared. Paths, node ids, titles, texts, order and counts stay
+ * as they are.
  */
 export function normiereZwilling(kanal: Kanal, ausgabe: string): string {
-  type Liste = Array<{ citation?: { version?: unknown } | null }>;
+  type Liste = Array<{ ageDays?: unknown; citation?: { version?: unknown } | null }>;
   const parsed = parseJson(ausgabe) as { hits?: Liste; treffer?: Liste } | undefined;
   const liste = kanal === "mcp" ? parsed?.hits : kanal === "agenten-cli" ? parsed?.treffer : undefined;
   if (!Array.isArray(liste)) return ausgabe;
   for (const hit of liste) {
+    if (typeof hit.ageDays === "number") hit.ageDays = "<ageDays>";
     const zitat = hit.citation;
     if (zitat && typeof zitat.version === "string" && /^\d+$/.test(zitat.version)) zitat.version = "<version>";
   }

@@ -633,7 +633,8 @@ const KOMBINATIONEN = PROBEN.length * AKTEURE.length * KANAELE.length;
  * Two things differ between two workspaces by construction: the version number in a citation (it counts the saves of one
  * map row) and `ageDays` on a hit (days since `created`; the server stamps `created` with the day of writing, so D′ has
  * 0 where D has its age). `ageDays` is the only field derived from `created`: status, stale_after, review_by, owner and
- * expired come from the frontmatter text itself and stay compared. Paths, node ids, titles, texts, order and counts stay
+ * expired come from the frontmatter text itself and stay compared. The `agenten-cli` hit (`treffer`) carries no age field
+ * (`age` exists only in `agent review`, which the run does not call). Paths, node ids, titles, texts, order and counts stay
  * as they are.
  */
 export function normiereZwilling(kanal: Kanal, ausgabe: string): string {

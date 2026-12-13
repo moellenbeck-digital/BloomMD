@@ -254,6 +254,26 @@ async function openPalette(page: Page) {
   await expect(page.getByTestId("command-palette")).toBeVisible();
 }
 
+async function seedCloudMaps(request: APIRequestContext, quelle: string, nachbar: string, stamp: number, titelQuelle: string, titelNachbar: string) {
+  const maps: Array<[string, string]> = [
+    [quelle, fixtureMap(titelQuelle, [], ["## Karte <!-- bloommd:id=q-karte -->", "", `[[${nachbar}]]`, `[[${nachbar}#n-ziel|Ziel]]`])],
+    [
+      nachbar,
+      ["---", `title: ${titelNachbar}`, `id: t5-nachbar-${stamp}`, "---", "", `# ${titelNachbar} <!-- bloommd:id=n-root -->`, "", "## Ziel <!-- bloommd:id=n-ziel -->", "", "Zielinhalt.", ""].join("\n"),
+    ],
+  ];
+  for (const [filename, markdown] of maps) {
+    const response = await request.post("/api/mindmaps", { headers: SAME_ORIGIN_HEADERS, data: { filename, markdown } });
+    expect(response.ok()).toBe(true);
+  }
+}
+
+async function openCloudMap(page: Page, title: string) {
+  await openPalette(page);
+  await page.getByTestId("command-palette-input").fill(title);
+  await page.getByTestId("command-palette-item-mindmap").first().click();
+}
+
 function fixtureMap(title: string, citekeyLines: string[], body: string[] = []) {
   return [
     "---",
@@ -626,6 +646,65 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
       await page.getByTestId("map-link-resource").nth(1).click();
       await expect(node(page, "Ziel")).toHaveAttribute("data-selected", "true");
       await expect(node(page, `T5 Nachbar ${stamp}`)).toBeVisible();
+    } finally {
+      for (const filename of [quelle, nachbar]) {
+        await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
+      }
+    }
+  });
+
+  test("Kriterium 9b (Cloud-Maps): Klick auf [[nachbar.md]] ohne Anker öffnet nachbar.md mit gewählter Wurzel, die Karte ist nicht als kaputt markiert @t5", async ({ page, request }) => {
+    const stamp = Date.now();
+    const quelle = `t5-karte-b-${stamp}.md`;
+    const nachbar = `t5-nachbar-b-${stamp}.md`;
+    const email = uniqueEmail();
+    await createAccount(request, email);
+    try {
+      await seedCloudMaps(request, quelle, nachbar, stamp, `T5 Karte B ${stamp}`, `T5 Nachbar B ${stamp}`);
+      await suppressOnboarding(page);
+      await login(page, email);
+      await openCloudMap(page, `T5 Karte B ${stamp}`);
+      await openEditor(page, "Karte");
+
+      await expect(page.getByTestId("broken-map-link")).toHaveCount(0);
+      await expect(page.getByTestId("map-link-resource")).toHaveCount(2);
+      await page.getByTestId("map-link-resource").nth(0).click();
+
+      await expect(node(page, `T5 Nachbar B ${stamp}`)).toBeVisible();
+      await expect(node(page, `T5 Nachbar B ${stamp}`)).toHaveAttribute("data-selected", "true");
+      await expect(node(page, "Ziel")).toHaveAttribute("data-selected", "false");
+      await expect(page.getByTestId("broken-map-link")).toHaveCount(0);
+    } finally {
+      for (const filename of [quelle, nachbar]) {
+        await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
+      }
+    }
+  });
+
+  test("Kriterium 9c (Cloud-Maps): Nach dem Wechsel bleibt der Tab von quelle bestehen, und es erscheint keine Speicherwarnung @t5", async ({ page, request }) => {
+    const stamp = Date.now();
+    const quelle = `t5-karte-c-${stamp}.md`;
+    const nachbar = `t5-nachbar-c-${stamp}.md`;
+    const email = uniqueEmail();
+    await createAccount(request, email);
+    try {
+      await seedCloudMaps(request, quelle, nachbar, stamp, `T5 Karte C ${stamp}`, `T5 Nachbar C ${stamp}`);
+      await suppressOnboarding(page);
+      await login(page, email);
+      await openCloudMap(page, `T5 Karte C ${stamp}`);
+      await openEditor(page, "Karte");
+
+      await page.getByTestId("map-link-resource").nth(1).click();
+      await expect(node(page, "Ziel")).toHaveAttribute("data-selected", "true");
+
+      const tabQuelle = page.locator(`[data-testid="mindmap-tab"][data-filename="${quelle}"]`);
+      const tabNachbar = page.locator(`[data-testid="mindmap-tab"][data-filename="${nachbar}"]`);
+      await expect(tabQuelle).toHaveCount(1);
+      await expect(tabNachbar).toHaveCount(1);
+      await expect(tabNachbar).toHaveAttribute("aria-selected", "true");
+      await expect(page.getByTestId("mindmap-tab-unsaved")).toHaveCount(0);
+      await expect(page.getByTestId("mindmap-tab-close-confirm")).toHaveCount(0);
+      await expect(page.getByRole("button", { name: /Speichern fehlgeschlagen|Save failed/ })).toHaveCount(0);
     } finally {
       for (const filename of [quelle, nachbar]) {
         await request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });

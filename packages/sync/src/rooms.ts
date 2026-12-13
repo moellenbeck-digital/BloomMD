@@ -270,6 +270,7 @@ export function createRoomManager(
       destroyTimer: null,
       isPersisting: false,
       revision: 0,
+      persistedRevision: 0,
       persistenceOperation: null,
       lastPersistError: null,
     };
@@ -682,6 +683,7 @@ export function createRoomManager(
         }
         room.lastPersistError = null;
         room.persistenceOperation = null;
+        room.persistedRevision = Math.max(room.persistedRevision, revision);
         recoveryAttempts.delete(room);
         telemetry.observe("sync_persistence_duration_ms", clock.now() - startedAt);
         telemetry.event({
@@ -800,10 +802,13 @@ export function createRoomManager(
     room.persistTimer = null;
   }
 
+  /**
+   * Saves what the store has not confirmed yet. A room nobody changed (a member who may only read
+   * opened and closed it) saves nothing: the save would run under that member's name, be refused,
+   * and leave the room degraded for everyone. A failed save is still retried.
+   */
   async function flushRoom(room: SyncRoom) {
-    let persistedRevision = -1;
-    while (persistedRevision !== room.revision) {
-      persistedRevision = room.revision;
+    while (room.persistedRevision !== room.revision || room.lastPersistError !== null) {
       await persistRoom(room);
     }
   }

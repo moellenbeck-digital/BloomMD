@@ -215,6 +215,9 @@ if (expectedEventId) {
   restoreDrillDeletionVerified = true;
 }
 
+// Close the connection: otherwise the process lingers until the client's idle timeout (about 20 s) after a green run.
+await sql.end();
+
 console.log(JSON.stringify({
   restore: "ok",
   users: Number(counts.users),

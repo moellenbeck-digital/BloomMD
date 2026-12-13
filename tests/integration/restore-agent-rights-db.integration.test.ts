@@ -83,8 +83,16 @@ describe.skipIf(!url)("db:verify-restore checks the agent rights (Postgres)", ()
     await admin.unsafe(`create database ${sourceName}`);
     created.push(sourceName);
 
-    const migrated = await script("migrate.ts", [], { DATABASE_URL: urlFor(sourceName) });
-    expect(migrated.code, migrated.output).toBe(0);
+    // migrate.ts leaves its connection open until the client's idle timeout; once it reports the schema, it is done.
+    const migrate = Bun.spawn(["bun", "run", "scripts/migrate.ts"], { cwd: APP_DIR, env: { ...process.env, DATABASE_URL: urlFor(sourceName) }, stdout: "pipe", stderr: "pipe" });
+    let migrateOutput = "";
+    const decoder = new TextDecoder();
+    for await (const chunk of migrate.stdout) {
+      migrateOutput += decoder.decode(chunk);
+      if (migrateOutput.includes("schema is up to date")) break;
+    }
+    migrate.kill();
+    expect(migrateOutput, await new Response(migrate.stderr).text()).toContain("schema is up to date");
     // Invented data: the marker creates the drill token with its rights and records the row counts.
     const seeded = await script("restore-drill-marker.ts", ["seed"], { DATABASE_URL: urlFor(sourceName) });
     expect(seeded.code, seeded.output).toBe(0);

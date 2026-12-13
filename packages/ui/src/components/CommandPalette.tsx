@@ -3,12 +3,12 @@
 import { shortId } from "@bloommd/core/ids";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Command, FileText, Search, CornerDownLeft, Plus, Save, Upload, Download, RefreshCw, LocateFixed, Link2, History, Quote, BookOpen, X } from "lucide-react";
-import { buildPdfCitationNode, isQuestionLike, parseFile, serializeToMarkdown, type MindMapListEntry } from "@bloommd/core/browser";
+import { buildPdfCitationNode, isQuestionLike, parseFile, serializeToMarkdown, type MindMapListEntry, type WorkspaceFileInput } from "@bloommd/core/browser";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { useLocale } from "../i18n/LocaleContext";
 import { findHitNode, useContentSearch } from "../hooks/useContentSearch";
 import { usePlatform } from "../platform/PlatformContext";
-import { bibliographyFilename, bibliographyForDocument, downloadTextFile } from "../utils/bibliography";
+import { bibliographyFilename, bibliographyForDocument, bibliographyForWorkspace, downloadTextFile } from "../utils/bibliography";
 import { extractLinksFromMarkdown } from "../utils/links";
 import { ConflictCopyBadge } from "./ConflictCopyBadge";
 
@@ -27,6 +27,11 @@ interface CommandPaletteProps {
   onOpenMindmap?: (filename: string) => void | Promise<void>;
   /** Also search the text of all maps the host lists (#835). For hosts whose `read` is cheap enough for every map. */
   searchContents?: boolean;
+  /**
+   * Reads the Markdown files of a folder opened from disk. Given, the literature list follows the
+   * links of the open map inside that folder instead of the maps of the account.
+   */
+  loadLocalMaps?: () => Promise<WorkspaceFileInput[]>;
 }
 
 type PaletteItem =
@@ -48,6 +53,7 @@ export function CommandPalette({
   onOpenHistory,
   onOpenMindmap,
   searchContents = false,
+  loadLocalMaps,
 }: CommandPaletteProps) {
   const { t } = useLocale();
   const [query, setQuery] = useState("");
@@ -165,10 +171,12 @@ export function CommandPalette({
   );
 
   const exportBibliography = useCallback(
-    (format: "bib" | "md") => {
+    async (format: "bib" | "md") => {
       if (!document) return false;
       try {
-        const result = bibliographyForDocument(document, files);
+        const result = loadLocalMaps
+          ? bibliographyForWorkspace(document, await loadLocalMaps())
+          : bibliographyForDocument(document, files);
         if (result.entries.length === 0) {
           setNotice(t.bibliographyEmpty);
           return false;
@@ -185,7 +193,7 @@ export function CommandPalette({
         return false;
       }
     },
-    [document, files, t.bibliographyEmpty, t.bibliographyFailed],
+    [document, files, loadLocalMaps, t.bibliographyEmpty, t.bibliographyFailed],
   );
 
   const submitPdfForm = useCallback(() => {
@@ -218,8 +226,8 @@ export function CommandPalette({
         : []),
       ...(document && !document.derived
         ? [
-            { id: "action-bibliography-bibtex", category: t.categoryCommands, title: t.exportBibtex, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: () => { if (exportBibliography("bib")) onClose(); } },
-            { id: "action-bibliography-markdown", category: t.categoryCommands, title: t.exportBibliographyMd, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: () => { if (exportBibliography("md")) onClose(); } },
+            { id: "action-bibliography-bibtex", category: t.categoryCommands, title: t.exportBibtex, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: async () => { if (await exportBibliography("bib")) onClose(); } },
+            { id: "action-bibliography-markdown", category: t.categoryCommands, title: t.exportBibliographyMd, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: async () => { if (await exportBibliography("md")) onClose(); } },
           ]
         : []),
       { id: "action-template-research", category: t.categoryCommands, title: t.researchTemplate, subtitle: t.template, kind: "action", icon: FileText, run: () => createTemplateMindmap("research") },

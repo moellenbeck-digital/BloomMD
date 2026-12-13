@@ -50,6 +50,9 @@ import {
   type RootRenameEvent,
   useTheme,
   requestNodeFocus,
+  OPEN_MAP_LINK_EVENT,
+  mapLinkSelection,
+  type OpenMapLinkRequest,
   useVisualViewport,
   VIEWPORT_ROOT_CLASS,
   type ToolbarHandle,
@@ -1012,6 +1015,21 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
     [],
   );
 
+  /** The Markdown files of the folder opened from disk, for the literature list (#5). */
+  const loadLocalMapFiles = useCallback(async (): Promise<WorkspaceFileInput[]> => {
+    const workspace = browserWorkspaceRef.current;
+    if (!workspace) return [];
+    const loaded: WorkspaceFileInput[] = [];
+    for (const entry of browserWorkspaceFiles.slice(0, 500)) {
+      try {
+        loaded.push({ path: entry.path, markdown: await workspace.read(entry.path) });
+      } catch {
+        loaded.push({ path: entry.path, markdown: "" });
+      }
+    }
+    return loaded;
+  }, [browserWorkspaceFiles]);
+
   /**
    * Reads the whole workspace so cross-file links can be extracted.
    *
@@ -1330,11 +1348,35 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         })
         .catch((openError) => showNotice(String(openError), detail.nodeId));
     };
+    // A map-link card in the node panel pointing at another cloud map. The switch goes through
+    // openMindmapChecked like every other cloud navigation (pending edits saved, tab origin,
+    // current file for the sync ticket); the target node is selected once that document is active.
+    // Local workspace files are left to the panel's own loader.
+    const openMapLinkRequest = (event: Event) => {
+      const { file, link } = (event as CustomEvent<OpenMapLinkRequest>).detail;
+      const workspace = browserWorkspaceRef.current;
+      const resolvedPath = workspace?.resolvePath(file) ?? null;
+      if (resolvedPath && browserWorkspaceFiles.some((entry) => entry.path === resolvedPath)) return;
+      event.preventDefault();
+      void openMindmapChecked(file, linkOrigin())
+        .then((opened) => {
+          if (!opened) return;
+          const store = useMindMapStore.getState();
+          const active = store.document;
+          if (!active) return;
+          const nodeId = mapLinkSelection(link, file, active);
+          store.setSelectedNodeId(nodeId);
+          requestNodeFocus(nodeId);
+        })
+        .catch((openError) => showNotice(String(openError)));
+    };
     window.addEventListener("bloommd:open-url", openUrl);
     window.addEventListener("bloommd:open-resource", openResource);
+    window.addEventListener(OPEN_MAP_LINK_EVENT, openMapLinkRequest);
     return () => {
       window.removeEventListener("bloommd:open-url", openUrl);
       window.removeEventListener("bloommd:open-resource", openResource);
+      window.removeEventListener(OPEN_MAP_LINK_EVENT, openMapLinkRequest);
     };
   }, [
     browserWorkspaceFiles,
@@ -2823,6 +2865,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         onOpenHistory={historyAvailable ? () => void openHistory() : undefined}
         onOpenMindmap={openMindmap}
         searchContents
+        loadLocalMaps={browserWorkspaceFiles.length > 0 ? loadLocalMapFiles : undefined}
       />
       {historyOpen && document && (
         <NoteHistoryDialog

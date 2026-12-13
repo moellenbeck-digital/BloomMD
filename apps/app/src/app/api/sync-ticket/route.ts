@@ -30,12 +30,12 @@ export async function POST(request: Request) {
     const document = await readCloudDocument(userId, normalizeMarkdownFilename(body.filename), workspace.id);
     if (!document) return NextResponse.json({ error: "Document not found." }, { status: 404 });
 
-    // A live editing session would bypass the rights of an agent token: it edits only where it may write.
     const gate = await agentGate(identity!, workspace.id, document.filename);
     // An area with `kein` has no live session either; the answer is the one for a map that does not exist (#598).
     if (gate?.access === "kein") return NextResponse.json({ error: "Document not found." }, { status: 404 });
-    // An account whose trial ended (read-only mode, #274) may still open its documents, not change them.
-    const permission = workspace.role === "viewer" || (gate && gate.access !== "write") || await isTrialWriteLocked(userId) ? "read" : "write";
+    // An agent token reads live and writes over the HTTP API only: a live edit would skip proposals, the change
+    // log and the knowledge release. An account whose trial ended (read-only mode, #274) may open, not change.
+    const permission = workspace.role === "viewer" || gate || await isTrialWriteLocked(userId) ? "read" : "write";
 
     const exp = Math.floor(Date.now() / 1000) + 5 * 60;
     const ticket = signSyncTicket({
@@ -44,7 +44,7 @@ export async function POST(request: Request) {
       documentId: document.id,
       filename: document.filename,
       permission,
-      // The sync server checks this token against the database on connect and on every message.
+      // The sync server checks this token against the database on connect, on every message and periodically.
       ...(identity!.authKind === "access-token" && identity!.tokenId ? { tokenId: identity!.tokenId } : {}),
       exp,
     }, secret);

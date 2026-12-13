@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
 import { NOTE_HISTORY_LIMIT } from "@bloommd/core/note-history";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, isAccountQuotaEnforced, quotaBytes } from "@bloommd/core/account-quota";
-import { areaKey, CLOUD_ACCESS, normalizeAreaPath, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
+import { areaKey, CLOUD_ACCESS, storedAreaName, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   hashSecret,
   isValidAuthCode,
@@ -5364,7 +5364,7 @@ export async function setAgentTokenRights(input: { userId: string; workspaceId: 
     limit 1
   `;
   if (!eligible[0]) throw new Error("Agent token not found.");
-  const areas = Object.entries(input.rights.areas ?? {}).map(([area, access]) => ({ area: normalizeAreaPath(area), access }));
+  const areas = Object.entries(input.rights.areas ?? {}).map(([area, access]) => ({ area: storedAreaName(area, access), access }));
   await sql.begin(async (transaction) => {
     await transaction`
       insert into bloom_agent_token_rights (access_token_id, workspace_id, default_access, updated_by, updated_at)

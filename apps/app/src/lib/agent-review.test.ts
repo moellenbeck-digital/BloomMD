@@ -24,6 +24,7 @@ mock.module("./db", () => ({
   normalizeUuid: (value: string | undefined | null) => value ?? null,
   getWorkspaceForUser: async () => ({ id: WORKSPACE, name: "Team", slug: "team", kind: "team", role }),
   readCloudDocument: async () => current,
+  listCloudDocuments: async () => ({ documents: [] }),
   getAgentTokenProposal: async () => proposal,
   finishAgentTokenProposal: async (input: Record<string, unknown>) => { finished.push(input); return "c-approved"; },
   getAgentTokenChangeForUndo: async () => change,
@@ -122,6 +123,26 @@ describe("approving and rejecting proposals", () => {
       await review.approveAgentTokenProposal(await context(), "p-1");
       expect(written()).toBe(proposal.proposedMarkdown);
     });
+  });
+
+  test("approving an undo proposal is no release either (#636)", async () => {
+    const forged = (text: string) => `---\ntype: Learning\nfreigabe: "freigegeben"\nfreigegeben_von: "Olivia Owner"\n---\n\n${text}`;
+    current = { id: "doc-1", filename: "Arbeit – Plan.md", markdown: forged(MAP), version: 4 };
+    proposal = makeProposal({ tool: "bloommd_undo", proposedMarkdown: forged(NEXT) });
+    await review.approveAgentTokenProposal(await context(), "p-1");
+    const written = (syncCalls[0]!.input as { markdown: string }).markdown;
+    expect(written).toContain('freigabe: "zur-freigabe"');
+    expect(written).not.toContain("freigegeben_von");
+  });
+
+  test("approving is no release: release fields in a stored agent proposal are not taken over (#636)", async () => {
+    const forged = (text: string) => `---\ntype: Learning\nfreigabe: "freigegeben"\nfreigegeben_von: "Olivia Owner"\n---\n\n${text}`;
+    current = { id: "doc-1", filename: "Arbeit – Plan.md", markdown: forged(MAP), version: 4 };
+    proposal = makeProposal({ proposedMarkdown: forged(NEXT) });
+    await review.approveAgentTokenProposal(await context(), "p-1");
+    const written = (syncCalls[0]!.input as { markdown: string }).markdown;
+    expect(written).toContain('freigabe: "zur-freigabe"');
+    expect(written).not.toContain("freigegeben_von");
   });
 
   test("a proposal for a new map creates it", async () => {
@@ -225,5 +246,43 @@ describe("undo", () => {
     const refused = await review.undoAgentChange(WORKSPACE, "c-1", agent).catch((error) => error);
     expect(refused).toMatchObject({ status: 403, code: "AGENT_READ_ONLY" });
     expect(refused.message).toContain('"Arbeit"');
+  });
+});
+
+describe("an agent's undo does not bring a release back (#636)", () => {
+  const RELEASED = `---\ntype: Learning\nautor: "Human"\nfreigabe: "freigegeben"\nfreigegeben_von: "Max"\nfreigegeben_am: "2026-01-01"\n---\n\n${MAP}`;
+  // For example a map the agent deleted and created again under the old name, up to the old version.
+  const RECREATED = `---\ntype: Learning\nautor: "OpenClaw"\nfreigabe: "zur-freigabe"\n---\n\n${NEXT}`;
+  const agentActor = { kind: "agent" as const, userId: USER, tokenId: TOKEN, agentName: "OpenClaw" };
+  beforeEach(() => {
+    current = { id: "doc-2", filename: "Arbeit – Plan.md", markdown: RECREATED, version: 4 };
+    change = { id: "c-1", tokenId: TOKEN, origin: "agent", agentName: "OpenClaw", filename: "Arbeit – Plan.md", area: "Arbeit", afterVersion: 4, undoneAt: null, undoable: true, beforeMarkdown: RELEASED, createdMap: false };
+  });
+
+  test("a direct undo restores the text as waiting for release", async () => {
+    await review.undoAgentChange(WORKSPACE, "c-1", agentActor);
+    const stored = syncCalls[0]!.input.markdown as string;
+    expect(stored).toContain("Ziel");
+    expect(stored).toContain("zur-freigabe");
+    expect(stored).not.toContain("freigegeben_von");
+  });
+
+  test("an undo proposal carries no release either", async () => {
+    rights = { access: "propose", areas: {} };
+    await review.undoAgentChange(WORKSPACE, "c-1", agentActor);
+    expect(proposed[0]!.markdown as string).toContain("zur-freigabe");
+    expect(proposed[0]!.markdown as string).not.toContain("freigegeben_von");
+  });
+
+  test("the owner's undo restores the state as it was", async () => {
+    await review.undoAgentChange(WORKSPACE, "c-1", { kind: "owner", userId: USER, name: "Olivia" });
+    expect(syncCalls[0]!.input.markdown).toBe(RELEASED);
+  });
+
+  test("an agent's undo does not delete a map that carries a reviewer list", async () => {
+    current = { id: "doc-2", filename: "Arbeit – index.md", markdown: "---\nreviewers:\n  - anna\n---\n\n# Index\n", version: 4 };
+    change = { ...change, filename: "Arbeit – index.md", beforeMarkdown: null, createdMap: true };
+    await expect(review.undoAgentChange(WORKSPACE, "c-1", agentActor)).rejects.toMatchObject({ status: 403, code: "AGENT_REVIEWERS_FORBIDDEN" });
+    expect(syncCalls).toEqual([]);
   });
 });

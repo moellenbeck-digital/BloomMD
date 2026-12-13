@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createSqlClient } from "../src/lib/sql-client";
+import { countAgentRightsTables, type AgentRightsMarker } from "./restore-agent-rights";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL is required.");
@@ -19,15 +20,22 @@ type DrillIds = {
   authToken: string;
   accessToken: string;
   auditEvent: string;
+  agentProposal: string;
+  agentChange: string;
   filename: string;
   markdown: string;
 };
 
-function buildPayload(ids: DrillIds) {
+// Invented rights of the drill token (#927); `verify-restore` expects exactly these values after a restore.
+const DRILL_DEFAULT_ACCESS = "propose";
+const DRILL_AREA = { areaKey: "restore drill", area: "Restore Drill", access: "write" };
+
+function buildPayload(ids: DrillIds, agentRights: AgentRightsMarker) {
   return {
     restoreDrill: {
-      version: 1,
+      version: 2,
       ids,
+      agentRights,
       seededAt: new Date().toISOString(),
     },
   };
@@ -64,6 +72,8 @@ async function seed() {
     authToken: randomUUID(),
     accessToken: randomUUID(),
     auditEvent: randomUUID(),
+    agentProposal: randomUUID(),
+    agentChange: randomUUID(),
     filename: `restore-drill-${runId}.md`,
     markdown: `# Restore Drill ${runId}\n\nThis document proves that the CNPG restore contains seeded BloomMD tenant data.`,
   };
@@ -102,16 +112,40 @@ async function seed() {
       values (${ids.authToken}, ${ids.userA}, ${`restore-drill+${runId}-a@bloommd.invalid`}, 'email-verification', ${`restore-drill-auth-${runId}`}, now() + interval '1 day')
     `;
     await tx`
-      insert into bloom_access_tokens (id, user_id, name, token_hash, expires_at)
-      values (${ids.accessToken}, ${ids.userA}, 'Restore Drill Access Token', ${`restore-drill-access-${runId}`}, now() + interval '1 day')
+      insert into bloom_access_tokens (id, user_id, name, token_hash, expires_at, agent_name)
+      values (${ids.accessToken}, ${ids.userA}, 'Restore Drill Access Token', ${`restore-drill-access-${runId}`}, now() + interval '1 day', 'Restore Drill Agent')
+    `;
+    await tx`
+      insert into bloom_agent_token_rights (access_token_id, workspace_id, default_access, updated_by)
+      values (${ids.accessToken}, ${ids.workspace}, ${DRILL_DEFAULT_ACCESS}, ${ids.userA})
+    `;
+    await tx`
+      insert into bloom_agent_token_area_rights (access_token_id, workspace_id, area_key, area, access)
+      values (${ids.accessToken}, ${ids.workspace}, ${DRILL_AREA.areaKey}, ${DRILL_AREA.area}, ${DRILL_AREA.access})
+    `;
+    await tx`
+      insert into bloom_agent_token_proposals (id, access_token_id, workspace_id, agent_name, tool, filename, proposed_markdown, summary)
+      values (${ids.agentProposal}, ${ids.accessToken}, ${ids.workspace}, 'Restore Drill Agent', 'restore-drill', ${ids.filename}, '# Restore Drill proposal', 'Restore drill proposal')
+    `;
+    await tx`
+      insert into bloom_agent_token_changes (id, access_token_id, workspace_id, agent_name, event, origin, tool, filename, summary)
+      values (${ids.agentChange}, ${ids.accessToken}, ${ids.workspace}, 'Restore Drill Agent', 'proposed', 'agent', 'restore-drill', ${ids.filename}, 'Restore drill change log entry')
     `;
     await tx`
       insert into bloom_audit_events (id, actor_user_id, event_type, outcome, target_type, target_id)
       values (${ids.auditEvent}, ${ids.userA}, 'restore_drill.seeded', 'success', 'workspace', ${ids.workspace})
     `;
+    // Row counts at marker time: verify-restore compares them with the restore, table by table.
+    const agentRights: AgentRightsMarker = {
+      rowCounts: await countAgentRightsTables(tx),
+      defaultRight: { access: DRILL_DEFAULT_ACCESS },
+      areaRight: DRILL_AREA,
+      proposalId: ids.agentProposal,
+      changeId: ids.agentChange,
+    };
     await tx`
       insert into bloom_stripe_events (id, type, processed_at, payload)
-      values (${ids.eventId}, 'restore.drill', now(), ${tx.json(buildPayload(ids))})
+      values (${ids.eventId}, 'restore.drill', now(), ${tx.json(buildPayload(ids, agentRights))})
     `;
   });
 
@@ -131,6 +165,11 @@ async function cleanup() {
   const ids = readDrillIds((rows[0] as { payload: unknown }).payload);
   await sql.begin(async (tx) => {
     await tx`delete from bloom_audit_events where id = ${ids.auditEvent}`;
+    // Agent rights of the drill token (older markers carry no ids for proposal and change: the token delete cascades).
+    await tx`delete from bloom_agent_token_changes where access_token_id = ${ids.accessToken}`;
+    await tx`delete from bloom_agent_token_proposals where access_token_id = ${ids.accessToken}`;
+    await tx`delete from bloom_agent_token_area_rights where access_token_id = ${ids.accessToken}`;
+    await tx`delete from bloom_agent_token_rights where access_token_id = ${ids.accessToken}`;
     await tx`delete from bloom_sessions where id = ${ids.session}`;
     await tx`delete from bloom_auth_tokens where id = ${ids.authToken}`;
     await tx`delete from bloom_access_tokens where id = ${ids.accessToken}`;

@@ -65,7 +65,8 @@ Ein Konto brauchst du nur für die Web- und Cloud-Funktionen. Die **Registrierun
 
 Die Beta läuft auf einer frühen privaten Instanz. Plattform-Restore-Drill, explizites
 CloudNativePG-S3-Backup-Ziel, externe Zielumgebungs-Smokes und Collaboration-Smoke sind fuer M1
-technisch nachgewiesen ([Archiv #14](https://github.com/moellenbeck-digital/BloomMD-archiv/issues/14),
+in Archivtickets als durchgefuehrt vermerkt; ein Protokoll mit Datum, Dauer und Ergebnis liegt in diesem Repository nicht
+([Archiv #14](https://github.com/moellenbeck-digital/BloomMD-archiv/issues/14),
 [Archiv #79](https://github.com/moellenbeck-digital/BloomMD-archiv/issues/79),
 [Archiv #99](https://github.com/moellenbeck-digital/BloomMD-archiv/issues/99)). Trotzdem gibt es in M1 keine
 individuelle Wiederherstellungszusage und keine Restore-SLA. Fuer Tester gilt deshalb:

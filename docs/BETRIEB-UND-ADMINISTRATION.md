@@ -209,6 +209,11 @@ heißt dann „Agent läuft nicht“ statt „Grenze hält“.
 **Verantwortlichkeit (Rolle).** Betrieb: Agentenlaufzeit und Abfrage. Workspace-Owner: Rechte, Erneuerung der Token und
 Review der Vorschläge. Der Rückstau von Vorschlägen ist **kein** technischer Ausfall, sondern ein Prozessalarm.
 
+**Betrieb im Pilot (Entscheidung des Owners, 13.12.2026).** Die Rolle „Betrieb“ hat im Pilot ein benannter Agent, kein
+Mensch: der **Chief-of-Staff-Agent der Brand** (Betriebsagent). Er fragt die Messwerte dieses Abschnitts und von
+Abschnitt 3.1 ab, meldet Alarme an die Owner und gibt Aufträge an das Dev-Team. Ohne diese Benennung bliebe jeder Alarm in
+diesem Dokument ohne Empfänger.
+
 ## 5. Modell- und API-Kosten
 
 **Empfehlung: später.**
@@ -322,6 +327,7 @@ Verlust ohne Rückweg stoppt den Pilot, auch wenn die Inhalte erfunden sind. Die
   stammt aus einer Fassung, die mit Stand 24.11.2026 geprüft wurde (`ARCHITECTURE.md:3`); die Aussage in `BETA-SCOPE.md` ist
   nicht datiert. Der Pilot ist **kein** öffentlicher Betrieb, beide Sätze widersprechen sich also nicht zwingend, aber das
   Repository sagt nirgends, **wann** der Drill zuletzt lief und mit welchem Ergebnis. **Fehlt:** Datum, Dauer und Ergebnis.
+  Entschieden am 13.12.2026: Abschnitt 11, Punkt 5. Ohne Protokoll im Repository gilt der Drill hier als nicht belegt.
 - **Keine Zusage.** `BETA-SCOPE.md:71`, `:75`: keine individuelle Wiederherstellungszusage und keine Restore-SLA; Tester
   laden nichts hoch, dessen Verlust ein Problem wäre. Dieses Dokument ändert das **nicht**.
 - **Werkzeuge im Repository.** `scripts/restore-drill.sh` (Probelauf gegen den lokalen Compose-Stack: Daten anlegen, Dump,
@@ -410,8 +416,8 @@ mit Befund, nicht bestanden). Der Workspace-Owner wird nur informiert, wenn Date
 
 ## 11. Scope-Entscheidung (Vorschlag)
 
-Vorschlag an den Owner. Eine Entscheidung ist **nicht** getroffen, und es folgt kein Termin, keine Release- und keine
-SLA-Zusage.
+Vorschlag an den Owner, entschieden am 13.12.2026 (siehe „Entscheidung des Owners“ unten). Es folgt weiterhin kein Termin,
+keine Release- und keine SLA-Zusage.
 
 **Pflicht im Pilot**
 
@@ -438,22 +444,25 @@ SLA-Zusage.
 | --- | --- |
 | Admin-Ansicht für Betrieb (7) | Wenige Betreiber, vorhandene Berichte genügen; Auslöser in Abschnitt 7 |
 
-**Offen (Owner entscheidet)**
+**Entscheidung des Owners (13.12.2026, Kommentar in #268)**
 
-1. Nimmt der Owner die Pflichtliste und die Rollen (Betrieb, Workspace-Owner, Owner) an, oder soll der Pilot mit weniger
-   (z. B. nur Backup und Restore-Probe) starten?
-2. Wer ist im Pilot **Betrieb**: ein Mensch, ein Agent, oder gar niemand benannt? Ohne Benennung bleibt jeder Alarm in
-   diesem Dokument ohne Empfänger.
-3. Gelten RPO ≤ 24 Stunden und RTO ≤ 4 Stunden als Zielwerte der Probe, oder soll der Owner andere setzen? Bleibt es
-   dabei, dass es dazu **keine Nutzerzusage** gibt (`BETA-SCOPE.md:71`)?
-4. Die Zahlen der Alarmgrenzen sind Startwerte ohne Messreihe: Sollen sie in der ersten Pilotwoche anhand echter Werte
-   bestätigt oder geändert werden, bevor ein Alarm sie nutzt?
-5. Welcher Satz gilt zum Restore-Drill: `BETA-SCOPE.md` („nachgewiesen“) oder `ARCHITECTURE.md:190` („offen“)? Wann lief
-   der Drill zuletzt, und liegt das Protokoll im Repository oder nur in einem Archivticket?
-6. Soll die Prüfung `db:verify-restore` die Tabellen der Agent-Rechte einschließen, bevor der Pilot startet (Befund in
-   Abschnitt 9)?
-7. Sammelt das Testsystem `/metrics` und `/ready` bereits (Prometheus oder gleichwertig), oder entsteht das erst mit
-   diesem Vorschlag?
+1. Die Pflichtliste und die Rollen (Betrieb, Workspace-Owner, Owner) sind angenommen.
+2. **Betrieb** im Pilot ist ein benannter Agent, kein Mensch: der Chief-of-Staff-Agent der Brand (eingetragen in Abschnitt 4).
+3. RPO ≤ 24 Stunden und RTO ≤ 4 Stunden gelten als Zielwerte der Probe. Es gibt **keine Nutzerzusage**
+   (`BETA-SCOPE.md:71`).
+4. Die Alarmgrenzen sind Startwerte. Sie werden in der ersten Pilotwoche mit echten Werten bestätigt oder geändert, bevor
+   ein Alarm sie nutzt.
+5. **Restore-Drill:** Ein Protokoll (Datum, Dauer, Ergebnis) liegt **nicht** im Repository; `docs/nachweise/` enthält keines,
+   und die Archivtickets sind nicht Teil dieses Repositorys. „Nachgewiesen“ steht deshalb nicht mehr in `BETA-SCOPE.md`;
+   `ARCHITECTURE.md:190` („Public operation still needs a database restore drill“) bleibt gültig. Erst ein Protokoll im
+   Repository erlaubt wieder „nachgewiesen“.
+6. Ja: `db:verify-restore` schließt die Tabellen der Agent-Rechte vor Pilotstart ein
+   ([#927](https://github.com/moellenbeck-digital/BloomMD/issues/927)).
+7. **Ist-Stand Testsystem (13.12.2026):** Der Sync-Server antwortet auf `/ready` mit 200 (`{"status":"ready"}`) und auf
+   `/health` mit 200 (Zähler `rooms`, `clients`, `persistenceFailures`, `inFlightRoomOperations`,
+   `pendingPersistenceRooms`); `/metrics` verlangt ein Token (401 ohne). Die App hat kein `/ready` und kein `/metrics`
+   (404). Ein Prometheus oder gleichwertiger Sammler ist nicht aufgebaut; er ist dafür nicht nötig, solange der Betriebsagent
+   `/health` und `/metrics` mit Token abfragt.
 
 ## 12. Folgearbeit
 

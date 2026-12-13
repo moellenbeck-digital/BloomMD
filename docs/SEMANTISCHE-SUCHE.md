@@ -950,6 +950,31 @@ die Abnahme einen **neuen, ungesehenen T12-Satz**.
    0,05 besser sind. BGE-M3 hatte dort 1,00 (gemessen mit dem überholten τ aus 10 KN; mit 40 KN nicht messbar). Gegen
    diesen Wert kann die Regel nicht greifen und müsste neu entschieden werden.
 
+#### Stand 13.12.2026 (Ticket #815): sieben Wege gemessen, keiner hat ein τ
+
+**Ergebnis:** Die beiden Wege aus der Nachkalibrierung (Reranker, anderes Modell) und zwei weitere (Umformung der Anfrage,
+lexikalische Vorauswahl vor dem Reranker) wurden mit `scripts/pilot/kalibrierprobe.ts` und `scripts/pilot/kandidaten/bewerte.py`
+an KP-01…KP-06 und KN-01…KN-40 gemessen (E9: keine Abnahmefrage, R46 ungesehen). **Kein Kandidat hat nach Regel 5.2.2 ein τ.**
+Es gibt darum keinen Messlauf. Einzelheiten und Aufrufe: [nachweise/t815.md](nachweise/t815.md).
+
+| Kandidat | Ergebnis | Verhindernde KN bzw. KP-Anzahl | Spitzen-RAM | Latenz je Frage | Aufwand (grob) |
+| --- | --- | --- | --- | --- | --- |
+| bge-m3 (Referenz) | kein τ | 3 KN (KN-21, KN-23, KN-29) | 1131 MiB | 82 ms | keiner |
+| qwen3-emb | kein τ | 24 KN | 911 MiB | 397 ms | mittel |
+| bge-m3+reranker | kein τ | 3 KN (KN-28, KN-11, KN-17) | 1965 MiB | 3969 ms | hoch |
+| bge-m3+lexik+reranker | kein τ | 0 von 6 KP in den Top 5 (nötig 5) | 1965 MiB | 89 ms | hoch |
+| bge-m3+lexik3+reranker | kein τ | 2 von 6 KP in den Top 5 (nötig 5) | 1965 MiB | 1094 ms | hoch |
+| umformung-hyde | kein τ | 20 KN | **2591 MiB** | 300 ms | hoch |
+| umformung-schlagwort | kein τ | 38 KN | 1908 MiB | 175 ms | hoch |
+
+**Rahmen 2 GiB** (W12-4, #692): hyde braucht 2591 MiB und passt nicht in den Container des Embedding-Dienstes; die Reranker-Kandidaten und
+schlagwort liegen knapp darunter.
+
+**Empfehlung: semantische Suche zurückstellen, weil kein Kandidat nach Regel 5.2.2 trennt.** Ein anderes Schwellenverfahren oder ein
+anderer Chunk-Zuschnitt wäre eine Anpassung an den Kalibriersatz und wird nicht verfolgt (E9). Der Satz R46 (T12, 20 Fragen ohne Beleg)
+bleibt für die Abnahme ungesehen. Vorbedingung aus #805 bleibt bestehen: Ohne τ liefert die Route `available: false`, die semantische
+Seite bleibt aus.
+
 ## 6. Ticketschnitt W12-2 ff.
 
 **Nur Liste, nicht angelegt.** Aufwand in **Arbeitstagen eines Coders** (inklusive Tests auf der untersten Ebene und

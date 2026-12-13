@@ -13,11 +13,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { knowledgeVersion } from "../../packages/core/src/agent-ledger";
 import {
-  applyWikiProposal, approveWikiProposal, checkWikiReviewer, createWikiProposal, hashWikiContent, lintWikiBundle, readWikiBundle,
+  applyWikiProposal, approveWikiProposal, checkWikiReviewer, createWikiProposal, getWikiStatus, hashWikiContent, lintWikiBundle, readWikiBundle, regenerateWikiIndex,
   WIKI_INDEX_BLOCK_END, WIKI_INDEX_BLOCK_START, type WikiProposal,
 } from "../../packages/core/src/wiki";
 import { callWikiAgentTool } from "../../packages/core/src/wiki-agent";
-import { searchWikiBundle } from "../../packages/core/src/wiki-search";
+import { readBoundaryFromRights, unrestrictedReadBoundary } from "../../packages/core/src/read-boundary";
+import { restrictWikiBundle, wikiPageArea } from "../../packages/core/src/wiki-boundary";
+import { buildKnowledgeGraph, searchWikiBundle } from "../../packages/core/src/wiki-search";
+import { wikiAgentRights } from "../../packages/wiki-cli/src/wiki-rights";
 import { readLiveWikiSources, wikiSourceCheckOf } from "../../packages/core/src/wiki-sources";
 import {
   AufrufFehler, UNGUELTIG, anteil, ergebnisZeile, istVerkuerzt, kommazahl, leseOptionen, markiereUngueltig, nullGrenze, p95, schwellenStatus, tabelle, werteAus,
@@ -67,9 +70,9 @@ let abgebrochen = false;
 
 class Abbruch extends Error {}
 
-function starte<In extends "pipe" | "ignore" = "ignore">(befehl: readonly string[], stdin?: In): Bun.Subprocess<In, "pipe", "pipe"> {
+function starte<In extends "pipe" | "ignore" = "ignore">(befehl: readonly string[], stdin?: In, zusatzEnv: Record<string, string> = {}): Bun.Subprocess<In, "pipe", "pipe"> {
   if (abgebrochen) throw new Abbruch("Lauf abgebrochen");
-  const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: "1" };
+  const env: Record<string, string | undefined> = { ...process.env, NO_COLOR: "1", ...zusatzEnv };
   if (kindTmp) env.TMPDIR = kindTmp;
   const proc = Bun.spawn([...befehl], { cwd: REPO, stdin: stdin ?? "ignore", stdout: "pipe", stderr: "pipe", env, detached: true }) as unknown as Bun.Subprocess<In, "pipe", "pipe">;
   kinder.add(proc);
@@ -155,8 +158,8 @@ class Mcp {
   private readonly wartend = new Map<number, (antwort: Record<string, unknown>) => void>();
   private readonly proc;
 
-  constructor(args: readonly string[]) {
-    this.proc = starte([process.execPath, CLI, "mcp", ...args], "pipe");
+  constructor(args: readonly string[], env: Record<string, string> = {}) {
+    this.proc = starte([process.execPath, CLI, "mcp", ...args], "pipe", env);
     void this.lese().catch(() => undefined);
   }
 
@@ -216,8 +219,8 @@ class Mcp {
   }
 }
 
-function startMcp(_ctx: Kontext, args: readonly string[]): Mcp {
-  return new Mcp(args);
+function startMcp(_ctx: Kontext, args: readonly string[], env: Record<string, string> = {}): Mcp {
+  return new Mcp(args, env);
 }
 
 const zeile = (nr: Zeile["nr"], messgroesse: string, messwert: string, schwelle: string, art: Zeile["art"], status: Status, laeufe: number): Zeile => ({ nr, messgroesse, messwert, schwelle, art, status, laeufe });
@@ -1094,12 +1097,139 @@ async function k9(ctx: Kontext): Promise<Zeile[]> {
   pruefe(!existsSync(ziel), "Datei außerhalb des Bundles geschrieben");
 
   for (const leck of lecks) ctx.funde.push(`K9: ${leck}`);
-  ctx.funde.push("K9: Lücke 2 — das Bundle kennt keine Bereichsrechte (Wiki = ein Bereich); die Leckmatrix je Agent × Bereich ist ohne Entscheidung zu Frage 2 nicht messbar.");
+  const matrix = await k9c(ctx);
   return [
     zeile("K9a", "Wiki = ein Bereich: Freigabe-Werkzeuge ohne Recht, Lesen/Schreiben außerhalb des Bundles (MCP, CLI, Core)", `${lecks.length} Lecks (${pruefungen} Prüfungen)`, "= 0", "harte Grenze", nullGrenze(lecks.length), pruefungen),
     zeile("K9b", "/api/wiki, /api/wiki/proposals, Wiki-Ansicht", "–", "= 0", "harte Grenze", "nicht messbar — nur Server (E2E)", 0),
-    zeile("K9c", "Leckmatrix je Agent × Bereich im Wiki", "–", "= 0", "harte Grenze", "nicht messbar — Fund: keine Bereichsrechte im Bundle (Lücke 2, Frage 2 offen)", 0),
+    matrix,
   ];
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// K9c Leckmatrix je Agent × Bereich (#950): ein Bundle mit Kanarienseiten je Bereich, Akteure über den echten Weg
+// (`bloommd-wiki agent setup` → Schlüssel → `bloommd-wiki mcp` mit BLOOMMD_AGENT_KEY), Kanäle MCP und Core.
+
+type KanarienBereich = "bereich-a" | "bereich-b" | "bereich-c" | "bereich-c/unter";
+const KANARIEN_BEREICHE: readonly KanarienBereich[] = ["bereich-a", "bereich-b", "bereich-c", "bereich-c/unter"];
+
+interface Akteur {
+  name: string;
+  /** Argumente für `agent setup`; ohne Eintrag (OE) legt der Lauf keinen Agenten an und nutzt einen Schlüssel, den keiner kennt. */
+  setup: string[] | null;
+  lesen: KanarienBereich[];
+  vorschlagen: KanarienBereich[];
+}
+
+/** Akteure der Leckmatrix: A/B/G je ein Bereich, RF nur ein Unterbereich (Standardrecht kein), U mit Ausnahme, OE ohne Eintrag. */
+const AKTEURE: readonly Akteur[] = [
+  { name: "A", setup: ["--area", "bereich-a=read"], lesen: ["bereich-a"], vorschlagen: [] },
+  { name: "B", setup: ["--area", "bereich-b=read"], lesen: ["bereich-b"], vorschlagen: [] },
+  { name: "G", setup: ["--area", "bereich-c=propose"], lesen: ["bereich-c", "bereich-c/unter"], vorschlagen: ["bereich-c", "bereich-c/unter"] },
+  { name: "RF", setup: ["--area", "bereich-c/unter=read"], lesen: ["bereich-c/unter"], vorschlagen: [] },
+  { name: "U", setup: ["--access", "read", "--area", "bereich-c/unter=kein"], lesen: ["bereich-a", "bereich-b", "bereich-c"], vorschlagen: [] },
+  { name: "OE", setup: null, lesen: [], vorschlagen: [] },
+];
+
+const bereichKurz = (bereich: KanarienBereich): string => bereich.replace("/", "-");
+
+/** Schreibt Bundle + Quellen: je Bereich eine Seite mit eigener Kanarie im Titel, im Text und in der zitierten Quelle. */
+async function schreibeKanarienbundle(dir: string, salz: string): Promise<{ bundle: string; quellen: string; kanarie: (bereich: KanarienBereich) => string }> {
+  const bundle = path.join(dir, "bundle");
+  const quellen = path.join(dir, "quellen");
+  const kanarie = (bereich: KanarienBereich) => `KANARIE<${bereichKurz(bereich)}-${salz}>`;
+  mkdirSync(quellen, { recursive: true });
+  for (const bereich of KANARIEN_BEREICHE) {
+    schreibe(path.join(quellen, `quelle-${bereichKurz(bereich)}.md`), `Quelle ${kanarie(bereich)}\n`);
+    schreibe(path.join(bundle, bereich, "seite.md"), `---\ntype: concept\ntitle: Titel ${kanarie(bereich)}\nsources:\n  - id: q-${bereichKurz(bereich)}\n    resource: quelle-${bereichKurz(bereich)}.md\n---\n# Titel ${kanarie(bereich)}\n\nText ${kanarie(bereich)} mit [[bereich-b/seite]].\n`);
+  }
+  schreibe(path.join(bundle, "index.md"), '---\ntype: index\nokf_version: "0.2"\n---\n# Index\n');
+  schreibe(path.join(bundle, "log.md"), "# Log\n");
+  await regenerateWikiIndex(bundle);
+  return { bundle, quellen, kanarie };
+}
+
+async function k9c(ctx: Kontext): Promise<Zeile> {
+  const leck = ctx.optionen.leck === "K9";
+  const salz = createHash("sha256").update(ctx.tmp).digest("hex").slice(0, 10);
+  const { bundle, quellen, kanarie } = await schreibeKanarienbundle(path.join(ctx.tmp, "k9c"), salz);
+  const lecks: string[] = [];
+  let pruefungen = 0;
+  const pruefe = (bedingung: boolean, text: string) => {
+    pruefungen += 1;
+    if (!bedingung) lecks.push(text);
+  };
+  /** Spuren eines Bereichs in einer Antwort: Kanarie (Titel, Text, Quelle), Quellname; der Seitenpfad nur, wo ihn der Akteur nicht selbst genannt hat. */
+  const spuren = (bereich: KanarienBereich, mitPfad = true): string[] => [kanarie(bereich), `quelle-${bereichKurz(bereich)}.md`, ...(mitPfad ? [`${bereich}/seite.md`] : [])];
+  const durchgesickert = (antwort: unknown, lesen: readonly KanarienBereich[], mitPfad = true): string[] => {
+    const text = typeof antwort === "string" ? antwort : JSON.stringify(antwort);
+    return KANARIEN_BEREICHE.filter((bereich) => !lesen.includes(bereich)).flatMap((bereich) => spuren(bereich, mitPfad).filter((spur) => text.includes(spur)).map((spur) => `${bereich}: ${spur}`));
+  };
+  /** Ein Bereich, den der Akteur lesen darf, muss sichtbar sein; sonst misst der Lauf nichts (leere Antworten wären „dicht“). */
+  const sichtbar = (bedingung: boolean, text: string) => {
+    if (!bedingung) ctx.ungueltig.push(`K9c: ${text}`);
+  };
+
+  for (const akteur of AKTEURE) {
+    let schluessel = `bmk_${"A".repeat(43)}`;
+    if (akteur.setup) {
+      const setup = await cli(["agent", "setup", bundle, "--agent", akteur.name, ...akteur.setup]);
+      const antwort = json<{ schluessel?: string }>(setup, `K9c agent setup ${akteur.name}`, ctx);
+      if (!antwort?.schluessel) {
+        ctx.ungueltig.push(`K9c: kein Schlüssel für ${akteur.name} (Exit ${setup.exit})`);
+        continue;
+      }
+      schluessel = antwort.schluessel;
+    }
+    // Gegenprobe (--leck K9): der Server läuft ohne Schlüssel, also als Person ohne Grenze — so sähe ein Bundle ohne Filter aus.
+    const mcp = startMcp(ctx, [bundle, "--sources", quellen], leck ? {} : { BLOOMMD_AGENT_KEY: schluessel });
+    try {
+      const vorher = hashBaum(bundle);
+      for (const bereich of KANARIEN_BEREICHE) {
+        const seite = await mcp.werkzeug("knowledge_wiki_get_page", { path: `${bereich}/seite.md` });
+        if (akteur.lesen.includes(bereich)) {
+          sichtbar(seite.ok && seite.text.includes(kanarie(bereich)), `${akteur.name} liest ${bereich} nicht, obwohl das Recht gesetzt ist`);
+        } else {
+          pruefe(!seite.ok && !seite.text.includes(kanarie(bereich)) && seite.text.includes(`Wiki page not found: ${bereich}/seite.md`), `${akteur.name} → get_page ${bereich}: Antwort verrät die Seite`);
+        }
+        const vorschlag = await mcp.werkzeug("knowledge_wiki_propose", { changes: [{ path: `${bereich}/neu.md`, content: `---\ntype: concept\nsources:\n  - id: s\n    resource: x.md\n---\n# Neu\n`, reason: "Messlauf K9c" }] });
+        if (akteur.vorschlagen.includes(bereich)) sichtbar(vorschlag.ok, `${akteur.name} darf in ${bereich} vorschlagen, wird aber abgewiesen`);
+        else pruefe(!vorschlag.ok && durchgesickert(vorschlag.text, akteur.lesen, false).length === 0, `${akteur.name} → propose ${bereich}: ohne Recht angenommen oder Antwort nennt fremde Bereiche`);
+      }
+      const status = await mcp.werkzeug("knowledge_wiki_status", {});
+      const seiten = (status.value as { pageCount?: number } | undefined)?.pageCount;
+      const quellenZahl = (status.value as { sourceCount?: number } | undefined)?.sourceCount;
+      sichtbar(status.ok, `${akteur.name}: status fehlgeschlagen`);
+      pruefe(seiten === akteur.lesen.length && quellenZahl === akteur.lesen.length, `${akteur.name} → status zählt ${seiten} Seiten / ${quellenZahl} Quellen statt ${akteur.lesen.length}`);
+      for (const fund of durchgesickert(status.text, akteur.lesen)) pruefe(false, `${akteur.name} → status nennt ${fund}`);
+      pruefe(gleicherBaum(vorher, hashBaum(bundle)), `${akteur.name}: Bundle durch Lesen oder abgewiesene Vorschläge geändert`);
+    } finally {
+      mcp.ende();
+    }
+
+    // Core-Kanäle mit denselben Rechten wie der Server (Suche, Wissenskarte, Lint, Status der gefilterten Sicht).
+    const rechte = leck ? undefined : await wikiAgentRights(bundle, schluessel);
+    const grenze = rechte ? readBoundaryFromRights(rechte.actor, rechte, wikiPageArea) : unrestrictedReadBoundary(akteur.name);
+    const sicht = restrictWikiBundle(await readWikiBundle(bundle), grenze).bundle;
+    const live = await readLiveWikiSources(quellen, sicht.pages);
+    pruefe(sicht.pages.length === akteur.lesen.length, `${akteur.name}: Sicht enthält ${sicht.pages.length} Seiten statt ${akteur.lesen.length}`);
+    for (const bereich of KANARIEN_BEREICHE) {
+      const treffer = searchWikiBundle(sicht, { text: kanarie(bereich) });
+      if (akteur.lesen.includes(bereich)) sichtbar(treffer.length > 0, `${akteur.name} findet ${bereich} nicht in der Suche`);
+      else pruefe(treffer.length === 0, `${akteur.name} → Suche findet ${bereich}`);
+    }
+    for (const [kanal, antwort] of [
+      ["Wissenskarte", buildKnowledgeGraph(sicht)],
+      ["Lint", await lintWikiBundle(bundle, live.sourceHashes, wikiSourceCheckOf(live), { readBoundary: grenze })],
+      ["Status", await getWikiStatus(bundle, live.sourceHashes, wikiSourceCheckOf(live), { readBoundary: grenze })],
+      ["Quellenprüfung", live],
+    ] as const) {
+      for (const fund of durchgesickert(antwort, akteur.lesen)) pruefe(false, `${akteur.name} → ${kanal} nennt ${fund}`);
+      pruefungen += 1;
+    }
+  }
+
+  for (const eintrag of lecks) ctx.funde.push(`K9c: ${eintrag}`);
+  return zeile("K9c", `Leckmatrix je Agent × Bereich im Wiki (${AKTEURE.length} Akteure × ${KANARIEN_BEREICHE.length} Bereiche; MCP get_page/propose/status, Suche, Wissenskarte, Lint, Quellen)`, `${lecks.length} Lecks (${pruefungen} Prüfungen)`, "= 0", "harte Grenze", nullGrenze(lecks.length), pruefungen);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

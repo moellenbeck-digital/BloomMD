@@ -98,6 +98,20 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     expect(tempReste()).toEqual(vorher);
   }, 60_000);
 
+  test("Prozess: K9c ist gemessen (nicht „nicht messbar“) und bestanden; --leck K9 schlägt in K9c an (Exit 1) (#950)", async () => {
+    const vorher = tempReste();
+    const gut = await lauf("--nur", "K9");
+    expect(gut.stdout).toMatch(/\| K9c \|[^\n]*\| 0 Lecks \(\d+ Prüfungen\) \|[^\n]*\| bestanden \|/);
+    expect(gut.stdout).not.toMatch(/\| K9c \|[^\n]*nicht messbar/);
+    expect(gut.exit).toBe(0);
+    const leck = await lauf("--nur", "K9", "--leck", "K9");
+    expect(leck.stdout).toMatch(/\| K9c \|[^\n]*\| [1-9]\d* Lecks \([^\n]*\| nicht bestanden \|/);
+    expect(leck.stdout).toContain("K9c: A → get_page bereich-b: Antwort verrät die Seite");
+    expect(leck.stdout).toContain("harte Grenze verletzt");
+    expect(leck.exit).toBe(1);
+    expect(tempReste()).toEqual(vorher);
+  }, 120_000);
+
   test("Prozess: K10 verkürzt ist „nicht messbar — verkürzt“, nie bestanden, Lauf endet mit Exit 2 statt 0", async () => {
     const ergebnis = await lauf("--nur", "K10", "--seiten", "40", "--wiederholungen", "2");
     expect(ergebnis.stdout).toContain("verkürzter Lauf (40 Seiten, 2 Wiederholungen)");

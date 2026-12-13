@@ -63,6 +63,7 @@ function makeRoom(yDoc: Y.Doc, snapshots: ReturnType<typeof createFileSnapshotSt
     destroyTimer: null,
     isPersisting: false,
     revision: 0,
+    persistedRevision: 0,
     persistenceOperation: null,
     lastPersistError: null,
   };

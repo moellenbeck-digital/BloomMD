@@ -151,3 +151,45 @@ describe("owners and editors write as before", () => {
     }
   }
 });
+
+describe("a room nobody changed saves nothing when its last client leaves", () => {
+  const socket = () => ({ data: { roomId: "doc-1" }, send: () => 0, sendBinary: () => 0, readyState: 1 }) as unknown as ServerWebSocket<WebSocketData>;
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+
+  test("a viewer opens the room live and closes it again: no save, no degraded room", async () => {
+    const { manager, log, descriptorOf } = setup();
+    const room = await manager.getOrCreateRoom(descriptorOf("viewer"));
+    const ws = socket();
+    manager.addClient(room, ws);
+    manager.removeClient(room, ws);
+    await settle();
+
+    expect(log.saves).toHaveLength(0);
+    expect(room.lastPersistError).toBeNull();
+  });
+
+  test("the owner can still save after the viewer has left", async () => {
+    const { manager, log, descriptorOf, request } = setup();
+    const room = await manager.getOrCreateRoom(descriptorOf("viewer"));
+    const ws = socket();
+    manager.addClient(room, ws);
+    manager.removeClient(room, ws);
+    await settle();
+
+    const ok = await request("POST", "/internal/documents/doc-1/nodes", { userId: "owner", nodes: node });
+    expect(ok.status).toBe(200);
+    expect(log.saves).toHaveLength(1);
+  });
+
+  test("a room that was changed is still saved on close", async () => {
+    const { manager, log, descriptorOf } = setup();
+    const room = await manager.getOrCreateRoom(descriptorOf("editor"));
+    const ws = socket();
+    manager.addClient(room, ws);
+    room.yDoc.getMap("meta").set("note", "changed");
+    manager.removeClient(room, ws);
+    await settle();
+
+    expect(log.saves).toHaveLength(1);
+  });
+});

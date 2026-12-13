@@ -55,6 +55,8 @@ export interface SyncRoom {
   destroyTimer: unknown | null;
   isPersisting: boolean;
   revision: number;
+  /** Revision the store has confirmed; a room whose revision equals it has nothing to save. */
+  persistedRevision: number;
   /** Retained across safe retries until this logical revision is confirmed persisted. */
   persistenceOperation: PersistenceOperation | null;
   lastPersistError: string | null;

@@ -419,6 +419,47 @@ describe("single-writer document mutations", () => {
     });
   });
 
+  test("@t926 answers a viewer snapshot with 403 READ_ONLY, opens no room and leaves none degraded", async () => {
+    let permission: "read" | "write" = "read";
+    let saves = 0;
+    const persistence: DocumentPersistence = {
+      authorize: async () => permission,
+      load: async (descriptor) => ({
+        ...parseFile(descriptor.filename, "# Map"),
+        storage: { mode: "database", documentId: "doc-1", workspaceId: "workspace-1", version: 1 },
+      }),
+      // What the real persistence does for a non-writer: the save fails with a version conflict.
+      save: async (_descriptor, document) => {
+        saves += 1;
+        if (permission === "read") throw new SyncDocumentVersionConflictError();
+        return { ...document, storage: { ...document.storage!, version: 2 } };
+      },
+    };
+    const roomManager = createRoomManager({ baseDir: "", port: 0, persistDebounceMs: 50, destroyDelayMs: 100 }, persistence, new TestClock());
+    const { app } = createSyncServer(roomManager, { syncSecret: secret });
+    const put = () => app.request("/internal/documents/doc-1/snapshot", {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ filename: "map.md", markdown: "# Changed", workspaceId: "workspace-1", userId: "user-1", expectedVersion: 1 }),
+    });
+
+    const refused = await put();
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "READ_ONLY", error: expect.stringContaining("read-only") });
+    expect(saves).toBe(0);
+
+    const status = await app.request("/internal/rooms/doc-1", { headers: { Authorization: `Bearer ${secret}` } });
+    expect(await status.json()).toMatchObject({ active: false, degraded: false });
+    expect((await app.request("/ready")).status).toBe(200);
+
+    // The owner/editor save afterwards works.
+    permission = "write";
+    const saved = await put();
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ version: 2 });
+    await roomManager.shutdown();
+  });
+
   test("routes agent node operations to the room manager and rejects malformed nodes", async () => {
     let received: { descriptor: unknown; nodes: unknown } | null = null;
     const roomManager = {

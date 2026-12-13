@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import type { ServerWebSocket } from "bun";
-import { createRoomManager, SyncNodeConflictError, SyncRoomBusyError, SyncServerDrainingError, type RoomManager } from "./rooms";
+import { createRoomManager, SyncNodeConflictError, SyncReadOnlyError, SyncRoomBusyError, SyncServerDrainingError, type RoomManager } from "./rooms";
 import { TestClock } from "./clock";
 import { createSyncTelemetry } from "./observability";
 import * as syncProtocol from "y-protocols/sync";
@@ -527,6 +527,47 @@ describe("createRoomManager", () => {
     expect(savedTitles).toEqual(["Snapshot"]);
     expect(saved.storage?.version).toBe(5);
     await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Stale"), 4)).rejects.toBeInstanceOf(SyncDocumentVersionConflictError);
+  });
+
+  test("@t926 refuses a snapshot from a read-only caller without opening a room or touching persistence", async () => {
+    let loads = 0;
+    let saves = 0;
+    let permission: "read" | "write" = "read";
+    const persistence: DocumentPersistence = {
+      authorize: async () => permission,
+      load: async (descriptor) => {
+        loads += 1;
+        return {
+          ...parseFile(descriptor.filename, SAMPLE_MD),
+          storage: { mode: "database", documentId: descriptor.documentId!, workspaceId: descriptor.workspaceId!, version: 3 },
+        };
+      },
+      save: async (_descriptor, document) => {
+        saves += 1;
+        return { ...document, storage: { ...document.storage!, version: document.storage!.version + 1 } };
+      },
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+    const descriptor: RoomDescriptor = {
+      key: "document-id",
+      filename: "test.md",
+      documentId: "document-id",
+      workspaceId: "workspace-id",
+      userId: "viewer-user",
+    };
+
+    await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Viewer"), 3)).rejects.toBeInstanceOf(SyncReadOnlyError);
+    expect(manager.getRooms().has("document-id")).toBe(false);
+    expect(loads).toBe(0);
+    expect(saves).toBe(0);
+
+    // No degraded room is left behind: the next write by an owner/editor works.
+    permission = "write";
+    const saved = await manager.writeDocumentSnapshot({ ...descriptor, userId: "editor-user" }, parseFile("test.md", "# Editor"), 3);
+    expect(saved.storage?.version).toBe(4);
+    expect(saves).toBe(1);
+    expect(manager.getRooms().get("document-id")?.lastPersistError).toBeFalsy();
   });
 
   test("does not replace a document while a client is connected", async () => {

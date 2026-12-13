@@ -33,6 +33,10 @@ async function readOptionalAgentMeta(request: Request): Promise<AgentChangeMeta>
   }
 }
 
+function readOnlyResponse() {
+  return NextResponse.json({ error: "This map is read-only for your access.", code: "READ_ONLY" }, { status: 403 });
+}
+
 interface RouteParams {
   params: Promise<{ filename: string }>;
 }
@@ -102,6 +106,8 @@ export async function PUT(request: Request, { params }: RouteParams) {
       if (gate?.access === "propose") {
         return agentProposalResponse(gate, { markdown, baseVersion: overwrite ? current.storage.version : expectedVersion ?? current.storage.version, defaultSummary: "Map replaced", meta, defaultTool: "api:update" });
       }
+      // A viewer (or a read token) must not reach the sync server: it would open a room whose save fails (#926).
+      if (store.workspace?.role === "viewer" || identity.tokenScope === "read") return readOnlyResponse();
       try {
         const saved = await writeThroughSyncServer(current.storage.documentId, {
           filename,
@@ -125,6 +131,7 @@ export async function PUT(request: Request, { params }: RouteParams) {
         if (syncMutationError instanceof SyncMutationError && syncMutationError.code === "VERSION_CONFLICT") {
           throw new Error("VERSION_CONFLICT");
         }
+        if (syncMutationError instanceof SyncMutationError && syncMutationError.code === "READ_ONLY") return readOnlyResponse();
         if (isQuotaMutationError(syncMutationError)) return quotaExceededResponse(request, syncMutationError.details.usedBytes, syncMutationError.details.limitBytes);
         console.warn("[BloomMD] Sync-server document save failed:", syncMutationError instanceof Error ? syncMutationError.name : "unknown");
         const code = syncMutationError instanceof SyncMutationError ? syncMutationError.code : "SYNC_MUTATION_UNAVAILABLE";

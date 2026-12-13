@@ -62,6 +62,7 @@ import { InkAttachmentsContext } from "../ink/attachments";
 import { useEditorContentGuard } from "../hooks/useEditorContentGuard";
 import type { Translations } from "../i18n/translations";
 import { extractLinksFromMarkdown, extractMapLinksFromMarkdown, extractPdfLinksFromMarkdown, resolveMapLinkInDocument, type MapLinkResource, type MapLinkResolution, type PdfLink } from "../utils/links";
+import { mapLinkSelection, requestHostMapLink } from "../utils/mapLinkNavigation";
 import {
   countChildKinds,
   directResourcePreviewUrl,
@@ -267,14 +268,16 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         return;
       }
 
+      // The web app switches maps itself (tabs, save of pending edits, sync connection) and selects
+      // the target once the new document is active.
+      if (requestHostMapLink(link, targetFilename)) return;
+
       try {
         const nextDoc = await loadMapDocument(targetFilename);
         setDocument(nextDoc);
-        const resolved = resolveMapLinkInDocument(link, targetFilename, nextDoc.nodes.values());
-        const nextSelection = resolved.status === "resolved" ? resolved.nodeId : nextDoc.rootId;
-        setTimeout(() => {
-          focusMapNode(nextSelection);
-        }, 0);
+        // setDocument has replaced the document synchronously, so the target can be selected right
+        // away; the focus request retries until the node is rendered.
+        focusMapNode(mapLinkSelection(link, targetFilename, nextDoc));
       } catch {
         // Keep the markdown link visible even when this surface cannot fetch files.
       }
@@ -381,6 +384,8 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
             broken.add(link.raw);
             continue;
           }
+          // A link to a whole map has no node to resolve; the map existing is enough.
+          if (link.targetFile && !link.targetNodeId) continue;
           const resolved = resolveMapLinkInDocument(link, targetFilename, targetDoc.nodes.values());
           if (resolved.status === "missing" || resolved.status === "ambiguous") broken.add(link.raw);
         }

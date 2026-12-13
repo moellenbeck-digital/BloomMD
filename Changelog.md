@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.53, Marketing 0.8.0-develop.53, Sync 0.8.0-develop.53] - 13.12.2026
+- Agent-Zugänge (Ticket 936): Die Rechteprüfung für Agent-Zugänge ist vereinheitlicht. Gesperrte Schreibzugriffe antworten einheitlich mit demselben Fehlercode. / Agent access (ticket 936): The rights check for agent access is now unified. Blocked write access answers consistently with the same error code.
+
 ## [Web-App 0.8.0-develop.52, Marketing 0.8.0-develop.52, Sync 0.8.0-develop.52] - 13.12.2026
 - Viewer-Zugang (Ticket 926): Überschreibt ein Viewer (oder ein Token nur mit Leserecht) eine bestehende Cloud-Map per PUT, antwortet die API sofort mit 403 „read-only“ (`READ_ONLY`); die Map bleibt unverändert. Der Sync-Server prüft die Schreibberechtigung, bevor er einen Raum öffnet, und lässt so keinen degradierten Raum mehr zurück, der bis zum Neustart jedes Löschen mit `SYNC_ROOM_DEGRADED` abwies. / Viewer access (ticket 926): when a viewer (or a read-only token) overwrites an existing cloud map with PUT, the API now answers 403 "read-only" (`READ_ONLY`) at once and the map stays unchanged. The sync server checks write permission before it opens a room, so no degraded room is left behind that refused every delete with `SYNC_ROOM_DEGRADED` until a restart.
 

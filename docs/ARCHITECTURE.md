@@ -1,6 +1,6 @@
 # BloomMD Architecture
 
-Verified against: 2026-10-28 · BloomMD 0.5.1 · c4f794f
+Verified against: 2026-11-24 · BloomMD 0.6.0 · 255c646e
 
 ## Principles
 
@@ -32,15 +32,17 @@ Markdown / browser folder / Obsidian vault
 
 ## Markdown Model
 
-Headings are structural nodes. Heading depth defines hierarchy; blocks until the next heading are node content. Files remain valid Markdown and BloomMD stores only optional HTML comments for durable identity and typed-node metadata:
+Headings are structural nodes. Heading depth defines hierarchy; blocks until the next heading are node content. Files remain valid Markdown. Node IDs are transient and are not written as heading comments. Explicit typed-node metadata remains in the Markdown:
 
 ```markdown
-# Research <!-- bloommd:id=research -->
+# Research
 
-## CommonMark <!-- bloommd:id=commonmark --> <!-- bloommd:meta={"kind":"source","url":"https://spec.commonmark.org/0.31.2/"} -->
+## CommonMark <!-- bloommd:meta={"kind":"source","url":"https://spec.commonmark.org/0.31.2/"} -->
 ```
 
-The shared parser uses `unified` and `remark-parse`, preserves frontmatter and pre-heading content, supports multiple top-level heading trees, ignores apparent headings inside code/HTML/blockquote content, and normalizes serialization to ATX headings. Regression tests cover Setext headings, fenced and indented code, reference links, nested lists, rich Markdown, stable IDs, and metadata roundtrips.
+The shared parser uses `unified` and `remark-parse`, preserves frontmatter and pre-heading content, supports multiple top-level heading trees, ignores apparent headings inside code/HTML/blockquote content, and normalizes serialization to ATX headings. Regression tests cover Setext headings, fenced and indented code, reference links, nested lists, rich Markdown, legacy ID migration, conservative text identity, and metadata roundtrips.
+
+`serializeToMarkdown` writes user files without node IDs. Legacy comments remain readable and disappear on the next save, never merely by opening a file. `serializeForTransport` retains IDs only in internal RPC/cloud snapshots so active Yjs sessions keep their identity. Explicit references use text addresses (title, parent titles and an optional body fingerprint); ambiguous targets remain unresolved. No new sidecar files are introduced. See [Markdown identity and external edits](markdown-identitaet.md) for the contract and limits.
 
 Typed node kinds are `topic`, `workspace`, `folder`, `portal`, `web`, `file`, `pdf`, `source`, `task`, and `decision`. Metadata is optional; removing it returns a node to a plain Markdown topic.
 
@@ -73,6 +75,33 @@ The Wiki Bundle implements OKF v0.2 (reading v0.1 too): `index.md` declares `okf
 
 The Obsidian plugin has its own React Flow host because it must use Obsidian views and vault APIs. It persists positions and viewport in local plugin data and edits the active Markdown note with conflict checks.
 
+Folder and file cards share the presentational `WorkspaceNodeContent` component through the narrow
+`@bloommd/ui/workspace-nodes` export and its `workspace-nodes.css` stylesheet. The app also uses it
+for workspace heading previews. Hosts provide translated labels, source paths and an optional
+open action; selection, tree semantics, canvas handles and persistence remain host-owned. The
+component does not import the app store, Yjs, React Flow or a platform API. Scoped CSS uses semantic
+tokens that the Obsidian host maps to its theme. The plugin builds it with Preact, and the public
+mirror generates and hashes standalone snapshots of both the component and its stylesheet.
+Obsidian folder maps load a file's heading preview only when it is expanded. Preview IDs are
+namespaced by source path and cannot enter editing, drag/reparent or mutation shortcuts. Opening a
+section reads the source again and checks its ID, title and content before opening the editor;
+a changed section opens the file with a notice instead. Returning waits for queued edits, refreshes
+the source preview and restores the selection and persisted folder view. Vault changes invalidate
+cached previews. Native Vault I/O and conflict-aware mutations stay in the plugin.
+
+The Capacitor shell offers the graphical overview alongside its file drawer for app storage and
+opened folders, including empty directories. It reads only the selected directory tree, with at
+most four concurrent reads, and uses the shared core workspace builder. Source paths remain relative
+to the store. The platform adapter opens files or exact source sections and preselects the creation
+folder. `NoteSaver.flush` completes before navigation; derived overviews are detached from the saver.
+Selection and collapsed branches survive the return. Files start collapsed on Mobile; touch file
+actions appear in the selected node's action bar at a size independent of canvas zoom. Single-file
+access and remote account lists do not advertise folder capabilities.
+
+These integrations share presentation, core parsing/structure and source-target resolution; they
+do not replace Obsidian's host state with the app's Zustand/Yjs store. Browser device-profile tests
+cover the mobile UI but do not substitute for native Files/iCloud/Android or Obsidian Mobile tests.
+
 ## Local Storage
 
 Desktop and self-hosted modes use `FileStore` with normalized paths, traversal protection, and backups. The web editor can also open a local directory through the File System Access API. Directory handles remain browser-local; BloomMD requests explicit read/write permission and excludes these documents from API saves and cloud sync.
@@ -88,7 +117,7 @@ A cloud database is optional for local/self-hosted use and required for hosted a
   review-only workspace agents
 - `bloom_agent_token_rights`, `bloom_agent_token_area_rights`, `bloom_agent_token_proposals`, and
   `bloom_agent_token_changes` for agent access tokens: rights (default plus per area, sub-areas allowed,
-  the longest matching area wins; without a row an agent only proposes), proposals the workspace owner
+  the longest matching area wins; without a row an agent has no access, `kein`, since E4 = V2, #705), proposals the workspace owner
   reviews, and one change log entry per change. The map routes enforce them per calling token.
 - `bloom_documents` with `workspace_id`, Markdown, frontmatter, soft deletion, and optimistic `version`
 - `bloom_document_views` for future cloud view sharing; current UI presets are deliberately local
@@ -135,7 +164,7 @@ userId, workspaceId, documentId, filename, permission, exp
 
 `permission` is `read` or `write`, `exp` is a Unix timestamp in seconds. A ticket made for an access token also carries its `tokenId`, so the sync server follows that token's state.
 
-The sync server verifies the signature, expiry, exact WebSocket document path, and permission. A cloud room is keyed by document ID rather than filename. Read-only clients may receive Yjs sync and awareness messages but cannot submit updates. Database persistence verifies document/workspace membership on load and rechecks owner/editor membership plus the expected document version on every save.
+The sync server verifies the signature, expiry, exact WebSocket document path, and permission. A cloud room is keyed by document ID rather than filename. Read-only clients may receive Yjs sync and awareness messages but cannot submit updates. Agent tokens are always read-only here: they write over the HTTP API, where proposals, the change log and the knowledge release apply. Node operations of an agent go to a route of their own (`POST /internal/documents/:id/agent-nodes`, field `agent`), where the sync server takes back the release of the old text in the same change. A sync server that does not have the route (older, or rolled back) answers 404 and the app reports 503: nothing is applied, so deploy the sync server before or together with the app. A node call applies completely or not at all. Agents cannot delete or rename a map that carries `reviewers`, cannot move a map to an area with other reviewers (lists in areas the agent may not read count too), and their undo brings back text but never a release. Access is rechecked on every client message and, for clients that send nothing, every `SYNC_ACCESS_RECHECK_MS` (default 5000 ms): a withdrawn access closes the connection with 4003. A connection whose access cannot be confirmed for three intervals (database errors or no answer) is closed with 1013, so about 20 s is the upper bound with the default. Database persistence verifies document/workspace membership on load and rechecks owner/editor membership plus the expected document version on every save.
 
 The sync server is the single cloud-document write authority. Web, desktop, mobile, and other clients do not write `bloom_documents` directly: create, version-checked snapshot, rename, and delete go through the secret-protected internal sync command API. Snapshot commands serialize with room open/close and mutation locks and are rejected while a room has connected clients, pending persistence, or a persistence error. The previous unconditional database-version fallback is intentionally absent; a conflict is surfaced as `VERSION_CONFLICT` instead of overwriting newer Yjs state. The low-level database mutation helpers remain only for the isolated release-verification script and are not part of the runtime request path.
 

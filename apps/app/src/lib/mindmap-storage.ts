@@ -8,7 +8,7 @@ import { normalizeMarkdownFilename, normalizeMarkdownPath, resolveMarkdownPath }
 import type { MindMapDocument, MindMapListEntry } from "@bloommd/core/types";
 import type { NoteRevision } from "@bloommd/core/note-history";
 import { getApiRequestIdentity, type ApiRequestIdentity } from "./auth";
-import { isAgentTokenIdentity } from "./agent-gate";
+import { isAgentTokenIdentity, withAgentReadLimit } from "./agent-gate";
 import { isE2EAuthBypassEnabled } from "./e2e-mode";
 import { RequestSecurityError } from "./request-security";
 import { workspaceForIdentity } from "./token-workspace";
@@ -21,6 +21,11 @@ import {
   readCloudRevisionMarkdown,
   type WorkspaceRecord,
 } from "./db";
+
+export interface RestoreHandle {
+  undo(): Promise<void>;
+  commit(): Promise<void>;
+}
 
 export interface MindmapStorage {
   mode: "filesystem" | "database";
@@ -36,9 +41,11 @@ export interface MindmapStorage {
   readRevision(filename: string, revisionId: string): Promise<string | null>;
   /**
    * Makes a version the note's current one, keeping the replaced one in the history. Folders only:
-   * a cloud note is restored like any other write, through the sync server.
+   * a cloud note is restored like any other write, through the sync server. The handle lets the
+   * caller take the restore back (`undo`: file and history as before, the version stays listed) or
+   * finish it (`commit`: the history limit applies); a store without one has no way back.
    */
-  restoreRevision(filename: string, revisionId: string): Promise<void>;
+  restoreRevision(filename: string, revisionId: string): Promise<RestoreHandle | void>;
 }
 
 function workspaceIdFromRequest(request: Request) {
@@ -100,16 +107,17 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
     history: (filename) => store.listBackups(filename),
     readRevision: (filename, revisionId) => store.readBackup(filename, revisionId),
     async restoreRevision(filename, revisionId) {
-      await store.restoreBackup(filename, revisionId);
+      const { undo, commit } = await store.beginRestore(filename, revisionId);
+      return { undo, commit };
     },
   };
 }
 
-async function createDatabaseStorage(userId: string, workspaceId?: string | null): Promise<MindmapStorage> {
+async function createDatabaseStorage(userId: string, workspaceId: string | null | undefined, identity: ApiRequestIdentity): Promise<MindmapStorage> {
   const initial = await listCloudDocuments(userId, workspaceId);
   const workspace = initial.workspace;
 
-  return {
+  const storage: MindmapStorage = {
     mode: "database",
     workspace,
     async list() {
@@ -159,6 +167,8 @@ async function createDatabaseStorage(userId: string, workspaceId?: string | null
       throw new Error("CLOUD_MUTATION_REQUIRES_SYNC_SERVER");
     },
   };
+  // An agent token with `kein` for an area does not see its maps at all (#598); everyone else is not limited.
+  return withAgentReadLimit(storage, identity, workspace.id);
 }
 
 export async function getMindmapStorage(request: Request, resolvedIdentity?: ApiRequestIdentity): Promise<MindmapStorage> {
@@ -169,7 +179,7 @@ export async function getMindmapStorage(request: Request, resolvedIdentity?: Api
   const cloudDisabled = process.env.BLOOMMD_STORAGE_MODE === "filesystem";
 
   if (!cloudDisabled && isDatabaseConfigured() && normalizeUuid(userId)) {
-    return createDatabaseStorage(userId!, workspaceId);
+    return createDatabaseStorage(userId!, workspaceId, identity);
   }
 
   // Agent tokens have rights only in a cloud workspace. Outside the cloud database there is nothing

@@ -29,6 +29,7 @@ export type MapLinkResolution =
 const MARKDOWN_LINK_RE = /(?<!!)\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
 const PLAIN_URL_RE = /(^|[\s(])(https?:\/\/[^\s<>)\]]+)/g;
 const MAP_LINK_RE = /\\?\[\\?\[([^\]|]+)(?:\|([^\]]+))?\\?\]\\?\]/g;
+const MAP_FILE_NAME_RE = /\.(?:md|markdown)$/i;
 const RESOURCE_LINK_RE = /(!?)\[([^\]]*)\]\(([^)\s]+)(?:\s+["']([^"']+)["'])?\)/g;
 
 function cleanUrl(url: string): string {
@@ -115,7 +116,10 @@ export function extractMapLinksFromMarkdown(markdown: string): MapLinkResource[]
     seen.add(`${rawTarget}|${label}`);
 
     const hashIndex = rawTarget.indexOf("#");
-    const targetFile = hashIndex > 0 ? rawTarget.slice(0, hashIndex) : null;
+    // `[[nachbar.md]]` names a map file without an anchor; `[[Kapitel 1]]` is a node title of this map.
+    const targetFile = hashIndex > 0
+      ? rawTarget.slice(0, hashIndex)
+      : hashIndex < 0 && MAP_FILE_NAME_RE.test(rawTarget) ? rawTarget : null;
     const targetNodeId =
       hashIndex >= 0
         ? rawTarget.slice(hashIndex + 1) || null
@@ -144,12 +148,11 @@ export function resolveMapLinkInDocument(
   const allNodes = [...nodes];
   if (link.targetNodeId) {
     const target = allNodes.find((node) => node.id === link.targetNodeId);
-    return target
-      ? { status: "resolved", nodeId: target.id, nodeTitle: target.title }
-      : { status: "missing" };
+    if (target) return { status: "resolved", nodeId: target.id, nodeTitle: target.title };
   }
 
-  const normalizedTarget = link.raw.trim().toLowerCase();
+  // Markdown heading fragments work without persisted BloomMD IDs as well.
+  const normalizedTarget = (link.targetNodeId ?? link.raw).trim().toLowerCase();
   const matches = allNodes.filter((node) => node.title.trim().toLowerCase() === normalizedTarget);
   const semanticMatches = matches.filter((node) => !["workspace", "folder", "file"].includes(node.metadata?.kind ?? "topic"));
   const preferredMatches = semanticMatches.length > 0 ? semanticMatches : matches;

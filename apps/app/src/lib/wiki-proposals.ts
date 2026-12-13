@@ -1,4 +1,4 @@
-import { applyWikiProposal, approveWikiProposal, parseWikiPage, readWikiBundle, validateWikiProposal, type WikiPage, type WikiProposal } from "@bloommd/core/wiki";
+import { applyWikiProposal, approveWikiProposal, parseWikiPage, readWikiBundle, validateWikiProposal, WikiReviewerError, type WikiPage, type WikiProposal } from "@bloommd/core/wiki";
 import { pageCitations } from "@bloommd/core/wiki-preview";
 import {
   discardWikiProposal,
@@ -170,7 +170,7 @@ export interface WikiProposalViewResult {
 
 export type WikiProposalActionResult =
   | { ok: true; status: 200; body: Record<string, unknown> }
-  | { ok: false; status: 400 | 404 | 409 | 422 | 500; code: string; error: string; paths?: string[] };
+  | { ok: false; status: 400 | 403 | 404 | 409 | 422 | 500; code: string; error: string; paths?: string[] };
 
 function storeFailure(error: unknown): WikiProposalActionResult | null {
   if (!(error instanceof WikiProposalStoreError)) return null;
@@ -218,6 +218,8 @@ export async function approveAndApplyWikiProposal(config: WikiProposalsConfig, i
     try {
       diffs = await applyWikiProposal(config.wikiDir, approved);
     } catch (error) {
+      // The signed-in user is not on `reviewers` in index.md of the Wiki: nothing was written.
+      if (error instanceof WikiReviewerError) return { ok: false, status: 403, code: "reviewer-not-allowed", error: error.message };
       // A concurrent change between validation and apply surfaces here; it is a conflict, not a server fault.
       const raced = pageChangedFailure(error instanceof Error ? error.message.split("\n") : []);
       if (raced) return raced;

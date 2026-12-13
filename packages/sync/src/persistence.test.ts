@@ -15,7 +15,7 @@ mock.module("./sql-client", () => ({
   }, { json: (value: unknown) => value }),
 }));
 
-const { createDatabasePersistence, SyncDocumentVersionConflictError } = await import("./persistence");
+const { createDatabasePersistence, SyncDocumentVersionConflictError, SyncDocumentNotFoundError, SyncWriteForbiddenError } = await import("./persistence");
 const { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError } = await import("@bloommd/core/account-quota");
 
 describe("database persistence conflict handling", () => {
@@ -181,5 +181,45 @@ describe("database persistence account quota (#380)", () => {
     await persistence.rename!(descriptor, "b.md", 4);
     await persistence.delete!(descriptor, 5);
     expect(queryCount).toBe(2);
+  });
+});
+
+describe("database persistence: who may write, asked before a room is opened", () => {
+  const descriptor = { key: "doc-1", filename: "test.md", documentId: "doc-1", workspaceId: "workspace-1", userId: "user-1" };
+  const ask = (rows: unknown[], target: typeof descriptor | Omit<typeof descriptor, "documentId"> = descriptor) => {
+    queryCount = 0;
+    queryTexts = [];
+    queryParams = [];
+    queryResults = [rows];
+    return createDatabasePersistence("postgres://test.invalid/bloommd").assertCanWrite!(target);
+  };
+
+  for (const role of ["owner", "editor"]) {
+    test(`a ${role} passes with one query`, async () => {
+      await expect(ask([{ role }])).resolves.toBeUndefined();
+      expect(queryCount).toBe(1);
+      expect(queryParams[0]).toEqual(["doc-1", "workspace-1", "user-1"]);
+    });
+  }
+
+  test("a viewer is refused, and nothing is written", async () => {
+    await expect(ask([{ role: "viewer" }])).rejects.toBeInstanceOf(SyncWriteForbiddenError);
+    expect(queryCount).toBe(1);
+    expect(queryTexts[0]).not.toMatch(/\b(insert|update|delete)\b/i);
+  });
+
+  test("an unknown role is refused like a viewer", async () => {
+    await expect(ask([{ role: "guest" }])).rejects.toBeInstanceOf(SyncWriteForbiddenError);
+  });
+
+  test("someone who is no member, or a deleted document, looks like a document that does not exist", async () => {
+    await expect(ask([])).rejects.toBeInstanceOf(SyncDocumentNotFoundError);
+  });
+
+  test("a new document is judged by the workspace role", async () => {
+    const { documentId: _ignored, ...create } = descriptor;
+    await expect(ask([{ role: "viewer" }], create)).rejects.toBeInstanceOf(SyncWriteForbiddenError);
+    expect(queryParams[0]).toEqual(["workspace-1", "user-1"]);
+    await expect(ask([{ role: "editor" }], create)).resolves.toBeUndefined();
   });
 });

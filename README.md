@@ -35,13 +35,15 @@ You can explore raw sources visually, connect concepts across maps, drag branche
 
 BloomMD is becoming the visual layer for the **LLM Wiki pattern**: raw sources stay immutable, an interconnected Markdown wiki becomes the queryable knowledge layer, and human-defined conventions form the schema. Agents may later maintain the wiki, but every change remains reviewable Markdown rather than hidden model memory.
 
-The hosted app currently runs as an **invitation-only closed beta**. The code supports open
-self-registration when `BLOOMMD_BETA_ACCESS` is off, but the production gate remains on until the
-approved rollout. Email confirmation, consent, and signup limits apply in either mode. The demo,
+The hosted app at [bloommd.app](https://bloommd.app) is open for **self-registration**: anyone can
+sign up and gets a free trial account that runs for 30 days from email confirmation. The waitlist
+has ended; the production gate has been off since 4 November 2026 (rollout #164) and remains only a
+configuration option (`BLOOMMD_BETA_ACCESS`). Email confirmation, consent, and signup limits apply
+in either mode. The demo,
 templates, local Desktop builds, and local OKF/LLM-Wiki bundles need no BloomMD account. The
 separately released Obsidian plugin 0.7.1 is available on desktop, iPad, iPhone, and Android.
 
-**Available now:** invited Web/Cloud beta; local Desktop builds for macOS and Omarchy/Arch Linux;
+**Available now:** open Web/Cloud beta with self-registration; local Desktop builds for macOS and Omarchy/Arch Linux;
 local OKF/LLM-Wiki tools; Obsidian plugin beta on desktop and mobile. Collaboration remains a beta
 feature on one sync writer. **Not publicly available:** Windows Desktop beta, the standalone
 BloomMD mobile app in app stores, a general SaaS launch, billing, the template marketplace, the
@@ -118,7 +120,7 @@ OKF v0.2 trust signals are parsed, linted, and surfaced in the Wiki browser and 
 | `status: draft \| stable \| deprecated` | How settled is it? |
 | `stale_after: YYYY-MM-DD` | Is it still current? |
 
-From `generated` and `verified` BloomMD derives a trust tier — `verified`, `generated`, or `unattributed` — so a consumer can decide how far to rely on a page. BloomMD's own `contentHash` per source is an optional extension that additionally enables drift detection against the raw source; a plain OKF bundle without it stays conformant. Per OKF §11 BloomMD degrades gracefully: unknown `status` values, missing optional fields, and absent index files are reported by `lint` but never reject a bundle.
+From `generated` and `verified` BloomMD derives a trust tier — `verified`, `outdated`, `generated`, or `unattributed` — so a consumer can decide how far to rely on a page. A review only holds for the text that was reviewed: a `verified` entry may carry `content_hash` (sha256 of the page text without frontmatter); when the newest entry no longer matches the page, the tier is `outdated` ("Prüfung überholt") and `lint` reports `outdated-verification`. Legacy entries without a hash hold until the page's `updated` is newer than their `at`. BloomMD's own `contentHash` per source is an optional extension that additionally enables drift detection against the raw source; a plain OKF bundle without it stays conformant. Per OKF §11 BloomMD degrades gracefully: unknown `status` values, missing optional fields, and absent index files are reported by `lint` but never reject a bundle.
 
 ### Local Wiki Workflow
 
@@ -129,12 +131,15 @@ bloommd-wiki init ./wiki "My Knowledge Wiki"
 bloommd-wiki index ./wiki
 bloommd-wiki status ./wiki ./source-hashes.json
 bloommd-wiki lint ./wiki ./source-hashes.json
+bloommd-wiki sources refresh ./wiki --sources ./sources            # preview: which contentHash would be added or changed
+bloommd-wiki sources refresh ./wiki --sources ./sources --write    # write them (only contentHash changes)
+bloommd-wiki sources refresh ./wiki --sources ./sources --hashes-out ./source-hashes.json
 bloommd-wiki propose ./wiki ./changes.json ./proposal.json
 bloommd-wiki approve ./proposal.json "reviewer"
 bloommd-wiki apply ./wiki ./proposal.json
 ```
 
-`apply` requires an explicit reviewer and rechecks the source hash before writing. Every approved apply regenerates `index.md` and appends an audit entry to `log.md`.
+Every page in a proposal has to cite at least one source (`sources:`, or `source:` for learnings); `propose` and `apply` refuse a page without one, name its path and write nothing. `sourceIds`, when given, must each match a source of the page. `apply` requires an explicit reviewer and rechecks the source hash before writing. Every approved apply refreshes the page list in `index.md` and appends an audit entry to `log.md`. `index` and `apply` manage only the block between `<!-- bloommd:index:start -->` and `<!-- bloommd:index:end -->` (and `updated` in the frontmatter); hand-written text, blocks of other tools and other frontmatter fields stay as they are. A missing `index.md` is created, an existing one without the block gets it appended, and unbalanced markers abort with an error and leave the file unchanged.
 
 ## Key Features
 
@@ -201,7 +206,7 @@ By default, the plugin keeps vault contents local and does not put Markdown cont
 
 | Area | Technology | Beta status |
 |---|---|
-| Web | Next.js 16 App Router with Turbopack | Hosted beta: invitation only with the gate on, open self-registration with the gate off |
+| Web | Next.js 16 App Router with Turbopack | Hosted beta: open self-registration in production; the optional `BLOOMMD_BETA_ACCESS=1` gate limits signup to invited accounts |
 | Desktop | Electrobun v1 | Local beta builds for macOS and Omarchy/Arch Linux, no account required |
 | OKF / LLM-Wiki | BloomMD CLI, MCP transport, `@bloommd/core` | Local and offline-capable |
 | Sync | Bun WebSocket service, Yjs, Postgres persistence | Beta, one writer replica only |

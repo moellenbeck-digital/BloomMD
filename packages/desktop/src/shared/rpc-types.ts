@@ -1,3 +1,4 @@
+import type { WorkspaceLoadIssue } from "./workspace-load-issue";
 import type { RPCSchema } from "electrobun/bun";
 import type { CustomNoteTemplate, MindMapDocument, MindMapListEntry, MindMapNode, MindMapFrontmatter, NoteRevision, SharedDocumentBinding, SharedFolderBlockReason, SharedFolderConflictStrategy, SharedFolderPlanItem, SharedFolderPlanTotals } from "@bloommd/core";
 
@@ -267,7 +268,7 @@ export type BloomMDRPC = {
     requests: {
       listMindmaps: {
         params: Record<string, never>;
-        response: { files: MindMapListEntry[]; unreadablePaths?: string[] };
+        response: { files: MindMapListEntry[]; unreadablePaths?: string[]; loadIssues?: WorkspaceLoadIssue[] };
       };
       openMindmap: {
         params: { filename: string };
@@ -275,7 +276,7 @@ export type BloomMDRPC = {
       };
       openWorkspace: {
         params: Record<string, never>;
-        response: SerializedDocument & { unreadablePaths?: string[] };
+        response: SerializedDocument & { unreadablePaths?: string[]; loadIssues?: WorkspaceLoadIssue[] };
       };
       saveMindmap: {
         params: { filePath: string; markdown: string; storage?: MindMapDocument["storage"] };
@@ -506,6 +507,14 @@ export type BloomMDRPC = {
         params: { locale: "de" | "en" };
         response: { success: true };
       };
+      /**
+       * The webview's decision on a `closeRequested`: `proceed` after saving (or after the person chose
+       * to discard), otherwise the window stays open.
+       */
+      answerClose: {
+        params: { intent: "close" | "quit"; proceed: boolean };
+        response: { success: true };
+      };
     };
     messages: {};
   }>;
@@ -524,6 +533,8 @@ export type BloomMDRPC = {
        */
       externalFileOpened: { kind: "file" | "folder"; filename: string | null; nodeId?: string | null };
       aboutRequested: Record<string, never>;
+      /** Close window (Cmd+W / menu) or quit (Cmd+Q / menu): save first, then answer with `answerClose`. */
+      closeRequested: { intent: "close" | "quit" };
       /** Outcome of a `chooseDirectory`, `chooseResourceFile` or `importFile` request started earlier. */
       nativeDialogResult: NativeDialogResultMessage;
     };

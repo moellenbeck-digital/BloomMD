@@ -13,7 +13,7 @@ Für jede Ausbaustufe gelten diese Produktprinzipien:
 - **Markdown bleibt das native und portable Format.** Lokale Nutzung ohne Konto und Import/Export ohne Cloud-Bindung bleiben möglich.
 - **Sync ist ein früher strategischer Baustein und für lokale Workspaces optional.** Er verbindet Markdown mit anderen Geräten und Quellen, ohne lokale Dateien still in einen zentralen Datenbestand umzuwandeln oder Konflikte zu verdecken.
 - **Agenten handeln mit begrenzten Rechten.** Quellen, Identität, Zeitpunkt und Grund einer Änderung sind sichtbar; riskante Änderungen brauchen einen überprüfbaren Vorschlag, Freigabe oder eine Rücknahme.
-- **Suche respektiert Rechte.** Weder semantische noch föderierte Suche darf Inhalte außerhalb des erlaubten Bereichs erschließen.
+- **Suche respektiert Rechte.** Weder semantische noch föderierte Suche darf Inhalte außerhalb des erlaubten Bereichs erschließen. Der Entwurf der semantischen Stufe steht in [Semantische Suche](SEMANTISCHE-SUCHE.md).
 - **Produktbehauptungen folgen Nachweisen.** Vision, laufende Arbeit und ausgelieferter Stand werden getrennt beschrieben.
 
 Die bestehende [README](../README.md), [Architektur](ARCHITECTURE.md) und der [Beta-Umfang](BETA-SCOPE.md) beschreiben den heutigen Produktkern. Dieses Dokument erweitert deren Richtung und ändert ihre aktuellen Zusagen nicht.
@@ -50,7 +50,7 @@ Every stage must preserve these product principles:
 - **Markdown remains the native, portable format.** Local use without an account and import/export without cloud lock-in remain possible.
 - **Sync is an early strategic capability and optional for local workspaces.** It connects Markdown to other devices and sources without silently turning local files into centrally owned data or hiding conflicts.
 - **Agents have scoped rights.** The source, identity, time, and reason for a change are visible; consequential changes require a reviewable proposal, approval, or recovery path.
-- **Search enforces permissions.** Semantic and federated search must not reveal content outside the caller's authorized scope.
+- **Search enforces permissions.** Semantic and federated search must not reveal content outside the caller's authorized scope. The design draft for the semantic stage is in [Semantic search](SEMANTISCHE-SUCHE.md).
 - **Claims follow evidence.** The vision, work in progress, and shipped behavior are described separately.
 
 The [README](../README.md), [architecture](ARCHITECTURE.md), and [beta scope](BETA-SCOPE.md) describe the current product. This document extends their direction without changing current delivery commitments.

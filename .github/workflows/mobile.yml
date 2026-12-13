@@ -37,7 +37,9 @@ permissions:
 
 jobs:
   touch-views:
-    runs-on: ubuntu-latest
+    # Pinned: playwright install-deps asks for fonts-freefont-ttf, which has no candidate on ubuntu-26.04 (the
+    # current ubuntu-latest). Move to ubuntu-latest again once the Playwright version in bun.lock supports it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

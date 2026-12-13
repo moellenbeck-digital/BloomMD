@@ -10,6 +10,9 @@
  */
 
 import { diffLines } from "./diff";
+import { checkKnowledgeOwnership, isKnowledgeMap } from "./knowledge";
+import { parseFrontmatter } from "./frontmatter";
+import { isTeamBereichMarkdown, isTeamTemplateId, TEAM_OVERVIEW_TITLE, TEAM_TEMPLATE_IDS, TEAM_VORLAGEN_FOLDER } from "./team-bereich";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { checkPdfLinks, type PdfLinkProblem } from "./pdf-links";
 import { buildWorkspaceGraph, type WorkspaceFileInput } from "./workspace-graph";
@@ -30,7 +33,19 @@ export type LintCode =
   /** Saving this file through BloomMD would change content it should have preserved. */
   | "roundtrip-unsafe"
   /** Saving would rewrite the file without changing what it says, e.g. Setext to ATX headings. */
-  | "roundtrip-normalizes";
+  | "roundtrip-normalizes"
+  /** A knowledge map names no `owner`. */
+  | "knowledge-missing-owner"
+  /** The `owner` of a knowledge map is not one non-empty line of text. */
+  | "knowledge-invalid-owner"
+  /** A knowledge map has neither `review_by` nor `stale_after`. */
+  | "knowledge-missing-review-by"
+  /** The effective `review_by` (or `stale_after`) is not a real date YYYY-MM-DD. */
+  | "knowledge-invalid-review-by"
+  /** `review_by` and `stale_after` are both written and differ; `review_by` wins. */
+  | "knowledge-review-by-conflict"
+  /** A map in a team area (`Team/<team>/` with an Übersicht `type: team-bereich`) names no valid `template` of the area. */
+  | "team-map-without-template";
 
 export interface LintFinding {
   code: LintCode;
@@ -72,6 +87,110 @@ export interface LintOptions {
    * existence of a PDF cannot be known, so PDF links are then not checked at all.
    */
   resources?: string[];
+  /**
+   * Workspace-relative folders (path prefixes) that count as team area. In there a knowledge map
+   * without a valid `owner` or `review_by` is an error; elsewhere it is only an info. Default: none.
+   * A folder with an Übersicht (`type: team-bereich`) counts as team area without being listed here.
+   */
+  teamBereich?: string[];
+}
+
+function normalizeFolder(folder: string): string {
+  return folder.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/\/+$/, "");
+}
+
+/** `path` lies in one of the folders (a folder `a/b` covers `a/b/x.md`, not `a/bc/x.md`); `""` or `.` is the whole workspace. */
+export function inTeamBereich(path: string, folders: readonly string[]): boolean {
+  const normalized = path.replace(/\\/g, "/");
+  return folders.some((raw) => {
+    const folder = normalizeFolder(raw);
+    return folder === "" || folder === "." || normalized === folder || normalized.startsWith(`${folder}/`);
+  });
+}
+
+/** Findings for `owner` and `review_by` of the knowledge maps among `files`. */
+export function knowledgeOwnershipFindings(files: WorkspaceFileInput[], teamBereich: readonly string[] = []): LintFinding[] {
+  const findings: LintFinding[] = [];
+  for (const file of files) {
+    if (!isKnowledgeMap(file.markdown)) continue;
+    const check = checkKnowledgeOwnership(file.markdown);
+    const severity: LintSeverity = inTeamBereich(file.path, teamBereich) ? "error" : "info";
+    const where = severity === "error" ? "im Team-Bereich" : "außerhalb des Team-Bereichs (nur Hinweis)";
+    if (check.owner === "missing") {
+      findings.push({ code: "knowledge-missing-owner", severity, path: file.path, line: null, message: `Wissens-Map ohne owner — ${where}.`, detail: "owner: nicht leerer, einzeiliger Text (Rolle, Agent oder Mensch)." });
+    } else if (check.owner === "invalid") {
+      findings.push({ code: "knowledge-invalid-owner", severity, path: file.path, line: null, message: `owner ist kein nicht leerer, einzeiliger Text — ${where}.`, detail: null });
+    }
+    if (check.reviewBy === "missing") {
+      findings.push({ code: "knowledge-missing-review-by", severity, path: file.path, line: null, message: `Wissens-Map ohne review_by (und ohne stale_after) — ${where}.`, detail: "review_by: Datum YYYY-MM-DD; stale_after gilt als Alias." });
+    } else if (check.reviewBy === "invalid") {
+      findings.push({ code: "knowledge-invalid-review-by", severity, path: file.path, line: null, message: `review_by ist kein echtes Datum YYYY-MM-DD: ${check.reviewByValue ?? ""} — ${where}.`, detail: null });
+    }
+    if (check.conflict) {
+      findings.push({
+        code: "knowledge-review-by-conflict",
+        severity: "warning",
+        path: file.path,
+        line: null,
+        message: `review_by (${check.conflict.review_by}) und stale_after (${check.conflict.stale_after}) weichen voneinander ab; review_by gilt.`,
+        detail: "stale_after entfernen oder angleichen.",
+      });
+    }
+  }
+  return findings;
+}
+
+function folderOfPath(path: string): string {
+  const index = path.lastIndexOf("/");
+  return index < 0 ? "" : path.slice(0, index);
+}
+
+/** The folders of the team areas among `files`: where an `Übersicht.md` with `type: team-bereich` lies. */
+export function teamBereichFolders(files: readonly WorkspaceFileInput[]): string[] {
+  const wanted = `${TEAM_OVERVIEW_TITLE}.md`.normalize("NFC");
+  const folders = new Set<string>();
+  for (const file of files) {
+    const path = file.path.replace(/\\/g, "/");
+    // An Übersicht at the top of the workspace would make all of it a team area; only folders count.
+    if (folderOfPath(path) && (path.split("/").pop() ?? "").normalize("NFC") === wanted && isTeamBereichMarkdown(file.markdown)) folders.add(folderOfPath(path));
+  }
+  return [...folders];
+}
+
+/**
+ * `team-map-without-template` (error) for every map in a team area that has no valid `template`
+ * (one of entscheidung, runbook, learning, protokoll). The Übersicht and `Vorlagen/` are exempt;
+ * maps outside team areas are not looked at.
+ */
+export function teamTemplateFindings(files: WorkspaceFileInput[]): LintFinding[] {
+  const folders = teamBereichFolders(files);
+  if (folders.length === 0) return [];
+  const overview = `${TEAM_OVERVIEW_TITLE}.md`.normalize("NFC");
+  const findings: LintFinding[] = [];
+  for (const file of files) {
+    const path = file.path.replace(/\\/g, "/");
+    const folder = folders.find((candidate) => inTeamBereich(path, [candidate]));
+    if (folder === undefined) continue;
+    const relative = path.slice(normalizeFolder(folder).length + 1);
+    // The `index.md` at the top of the area holds the reviewer list (`reviewers`, #636): a setting, not a map from a template.
+    if (relative.normalize("NFC") === overview || relative.toLowerCase() === "index.md" || relative.startsWith(`${TEAM_VORLAGEN_FOLDER}/`)) continue;
+    let template: unknown;
+    try {
+      template = parseFrontmatter(file.markdown).data.template;
+    } catch {
+      template = undefined;
+    }
+    if (typeof template === "string" && isTeamTemplateId(template.trim())) continue;
+    findings.push({
+      code: "team-map-without-template",
+      severity: "error",
+      path: file.path,
+      line: null,
+      message: `Map im Team-Bereich ${folder} ohne gültiges template einer Bereichsvorlage.`,
+      detail: `template: ${TEAM_TEMPLATE_IDS.join(" | ")}${typeof template === "string" && template.trim() ? ` (steht: ${template.trim()})` : ""}; neue Maps aus den Vorlagen unter ${TEAM_VORLAGEN_FOLDER}/ anlegen.`,
+    });
+  }
+  return findings;
 }
 
 /** The finding for a PDF link whose file is missing or not unique; shared with the workspace index. */
@@ -296,6 +415,10 @@ export function lintWorkspace(files: WorkspaceFileInput[], options: LintOptions 
       });
     }
   }
+
+  // A folder with a team Übersicht is a team area by itself, in addition to --team-bereich.
+  findings.push(...knowledgeOwnershipFindings(files, [...(options.teamBereich ?? []), ...teamBereichFolders(files)]));
+  findings.push(...teamTemplateFindings(files));
 
   if (options.checkRoundtrip) {
     for (const file of files) {

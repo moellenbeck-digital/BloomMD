@@ -1,12 +1,27 @@
+import { shortId } from "@bloommd/core/ids";
+import { useDesktopAutosave } from "./use-desktop-autosave";
+import { autosaveStatusText } from "./autosave-status-text";
+import { autosaveErrorText } from "./autosave-error-text";
+import { CloseFailureDialog } from "./CloseFailureDialog";
+import { handleCloseRequest, type CloseIntent } from "./close-request";
+import { confirmCloudSave } from "./confirm-cloud-save";
+import { WorkspaceLoadNotice } from "./WorkspaceLoadNotice";
+import type { WorkspaceLoadIssue } from "../shared/workspace-load-issue";
 import { FileChangeQueue } from "./file-change-queue";
 import { LatestRequest } from "./latest-request";
 import { documentContentKey } from "./document-content";
-import { lazy, Suspense, useEffect, useState, useCallback, useRef, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useState, useCallback, useRef, useMemo, type FormEvent } from "react";
 import { ArrowLeft, ArrowRight, CloudUpload, FolderUp, Link2Off, Menu, FolderOpen, Globe, MessageSquare, Send, Pencil, Plus, Server, Trash2, X } from "lucide-react";
 import { FolderPublicationDialog, folderPublicationLabel, type FolderPublicationApi } from "./FolderPublicationDialog";
 import { FolderSharesDialog, folderSharesLabel, type FolderSharesApi } from "./FolderSharesDialog";
 import {
   MindMapCanvas,
+  PlatformProvider,
+  usePlatform,
+  workspaceCreationFolder,
+  resolveWorkspaceSourceNode,
+  type WorkspaceSourceTarget,
+  type LocalViewState,
   ResizableEditor,
   Toolbar,
   HelpModal,
@@ -19,6 +34,7 @@ import {
   SyncStatus,
   useMindMapStore,
   useKeyboardShortcuts,
+  focusRichEditorWhenReady,
   useLocale,
   type RootRenameEvent,
   type ToolbarHandle,
@@ -33,14 +49,14 @@ import {
 } from "@bloommd/ui";
 import { collapsedAncestors } from "./external-node";
 import type { MindMapDocument, MindMapListEntry, NoteRevision, SharedDocumentBinding } from "@bloommd/core/browser";
-import { documentToYDoc, filenameForTitleInPath, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeToMarkdown, SharedDocumentMirror, yDocToDocument } from "@bloommd/core/browser";
+import { documentToYDoc, filenameForTitleInPath, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, SharedDocumentMirror, yDocToDocument } from "@bloommd/core/browser";
 import {
   listMindmaps, openMindmap, openWorkspace, saveMindmap, onFileChanged,
   chooseDirectory, chooseResourceFile, importFile, saveExport, createMindmap, createFolder, listFolders, listTemplates, serializeMindmap,
   renameMindmap, deleteMindmap, listNoteHistory, restoreNoteVersion,
   listConnectionProfiles, saveConnectionProfile, connectProfile, useLocalConnection, deleteConnectionProfile, setConnectionProfileWorkspace,
   listRemoteWorkspaces, selectRemoteWorkspace,
-  getConnectionMode, onConnectionModeChanged, getBuildInfo, onAboutRequested,
+  getConnectionMode, onConnectionModeChanged, getBuildInfo, onAboutRequested, onCloseRequested, answerClose,
   consumeExternalFile, onExternalFileOpened,
   getSyncTicket, getSharedDocument, getSharedSyncTicket, listProfileWorkspaces, choosePublicationFolder, selectOpenFolderForPublication, previewFolderPublication, publishFolderAsWorkspace, listFolderShares, getFolderActivity, resolveFolderActivity, disconnectFolderShare, shareLocalMindmap, unshareLocalMindmap, updateSharedDocumentBinding, readResource, openExternalUrl, recordE2EState,
   submitFeedback, getUpdateState, checkForUpdate, downloadUpdate, applyUpdate, onUpdateStatus, setApplicationLocale,
@@ -178,6 +194,8 @@ function revealExternalNode(nodeId: string | null | undefined): string | null {
 }
 
 export function App() {
+  const basePlatform = usePlatform();
+  const overviewState = useRef<{ filePath: string; selection: string | null; view: LocalViewState } | null>(null);
   const { t, locale } = useLocale();
   const setDocument = useMindMapStore((s) => s.setDocument);
   const setDocumentFilePath = useMindMapStore((s) => s.setDocumentFilePath);
@@ -204,6 +222,7 @@ export function App() {
   const [feedbackDraft, setFeedbackDraft] = useState<DesktopFeedbackDraft>(readFeedbackDraft);
   const feedbackDraftPersistenceTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandPaletteScope, setCommandPaletteScope] = useState<"all" | "nodes">("all");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyCanRestore, setHistoryCanRestore] = useState(true);
   const drawerListRef = useRef<HTMLDivElement>(null);
@@ -382,7 +401,7 @@ export function App() {
   const [activeRemoteWorkspace, setActiveRemoteWorkspace] = useState<DesktopWorkspaceInfo | null>(null);
   const [switchingWorkspace, setSwitchingWorkspace] = useState(false);
   const [localLoadError, setLocalLoadError] = useState(false);
-  const [unreadablePaths, setUnreadablePaths] = useState<string[]>([]);
+  const [loadIssues, setLoadIssues] = useState<WorkspaceLoadIssue[]>([]);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
 
   const connectionProfileErrorMessage = useCallback((error: string | undefined, fallback: string): string => {
@@ -419,16 +438,93 @@ export function App() {
     };
   }, [feedbackDraft]);
 
+  const persistDocument = useCallback(async (doc: MindMapDocument) => {
+    if (doc.storage?.permission === "read") throw new Error(t.workspaceReadOnly);
+    if (connectionMode === "remote" && (!activeRemoteWorkspace || activeRemoteWorkspace.role === "viewer")) {
+      throw new Error(t.workspaceReadOnly);
+    }
+    const identity = useMindMapStore.getState().yDoc;
+    const persistedContent = documentContentKey(doc);
+    if (connectionMode === "remote" && syncUrl) {
+      try {
+        const filename = currentFileRef.current;
+        if (!filename) throw new Error("NO_ACTIVE_FILE");
+        const saved = await confirmCloudSave(doc, async () => {
+          const data = await openMindmap(filename);
+          return { ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" };
+        }, () => useMindMapStore.getState().syncStatus === "connected", 8000, () => {
+          const state = useMindMapStore.getState();
+          return state.yDoc === identity && state.document ? state.document : doc;
+        });
+        if (useMindMapStore.getState().yDoc === identity && saved.storage) {
+          useMindMapStore.getState().setStorageMetadata(saved.storage);
+        }
+      } catch (cause) {
+        console.error("[BloomMD] Cloud save could not be confirmed:", cause);
+        throw new Error(locale === "de"
+          ? "Speichern auf dem Server ist noch nicht bestätigt. Prüfe die Verbindung und versuche es erneut."
+          : "Saving on the server is not confirmed yet. Check the connection and try again.");
+      }
+    } else {
+      if (connectionMode === "local" && persistedFileRef.current?.filePath === doc.filePath) {
+        // Autosave must not silently overwrite an external edit discovered since the last read.
+        const data = await openMindmap(currentFileRef.current ?? doc.filePath);
+        const onDisk = documentContentKey({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" });
+        if (onDisk !== persistedFileRef.current.content && onDisk !== persistedContent) {
+          throw new Error(t.documentConflict);
+        }
+      }
+      const { markdown } = await serializeMindmap({ ...doc, nodes: Object.fromEntries(doc.nodes) });
+      const saved = await saveMindmap(doc.filePath, markdown, doc.storage);
+      if (!saved.success) throw new Error(saved.error === "VERSION_CONFLICT" ? t.documentConflict : t.fileSaveFailed);
+      if (useMindMapStore.getState().yDoc === identity && saved.storage) {
+        useMindMapStore.getState().setStorageMetadata(saved.storage);
+      }
+    }
+    if (useMindMapStore.getState().yDoc === identity) {
+      persistedFileRef.current = { filePath: doc.filePath, content: persistedContent };
+    }
+  }, [activeRemoteWorkspace, connectionMode, locale, syncUrl, t.documentConflict, t.fileSaveFailed, t.workspaceReadOnly]);
+  const autosave = useDesktopAutosave(persistDocument, { switchable: connectionMode === "local" });
+  const { flush: flushAutosave, saveBeforeClose, transition: saveBeforeTransition } = autosave;
+
+  // Cmd+W / Cmd+Q (#552): the desktop process waits for this save before it closes or quits.
+  const [closeFailure, setCloseFailure] = useState<{ intent: CloseIntent; message: string } | null>(null);
+  useEffect(() => {
+    onCloseRequested((intent) => {
+      void handleCloseRequest(intent, {
+        save: saveBeforeClose,
+        answer: answerClose,
+        onFailure: (message) => setCloseFailure({ intent, message }),
+      }).catch((error: unknown) => console.error("[BloomMD] Close request failed:", error));
+    });
+    return () => onCloseRequested(null);
+  }, [saveBeforeClose]);
+  const answerCloseFailure = (proceed: boolean) => {
+    const failure = closeFailure;
+    if (!failure) return;
+    setCloseFailure(null);
+    void answerClose(failure.intent, proceed).catch((error: unknown) => console.error("[BloomMD] Close answer failed:", error));
+  };
+
+  const rememberOverview = useCallback(() => {
+      const previous = useMindMapStore.getState();
+      if (isWorkspaceMindMap(previous.document) && previous.document) {
+        overviewState.current = { filePath: previous.document.filePath, selection: previous.selectedNodeId, view: { collapsedIds: [...previous.collapsedIds], focusNodeId: previous.focusNodeId, edgeMode: previous.edgeMode } };
+      }
+  }, []);
+
   const loadFile = useCallback(
     async (filename: string, remoteOverride = false, preserveForwardNavigation = false, fromWatcher = false) => {
       const isCurrent = documentRequests.current.begin();
       if (!preserveForwardNavigation) clearForwardNavigation();
+      const data = await openMindmap(filename);
+      if (!isCurrent()) return;
+      rememberOverview();
       const previousFilename = currentFileRef.current;
       currentFileRef.current = filename;
       setActiveLocalFilename(filename);
-      if (previousFilename !== filename) useMindMapStore.getState().disconnectSync();
-
-      const data = await openMindmap(filename);
+      if (previousFilename !== filename) await useMindMapStore.getState().disconnectSync();
       if (!isCurrent()) return;
       const doc: MindMapDocument = {
         ...data,
@@ -457,6 +553,7 @@ export function App() {
       }
       persistedFileRef.current = { filePath: doc.filePath, content: incomingContent };
       setDocument(doc);
+      useMindMapStore.getState().setEditorVisible(false);
       let localSharedDocument: DesktopSharedDocumentInfo | null = null;
       if (!remoteOverride) {
         try {
@@ -485,8 +582,17 @@ export function App() {
         await connectSharedFileSync(filename);
       }
     },
-    [clearForwardNavigation, setDocument, connectionMode, syncUrl, reportE2EState, connectRemoteFileSync, connectSharedFileSync, t.documentConflict],
+    [clearForwardNavigation, rememberOverview, setDocument, connectionMode, syncUrl, reportE2EState, connectRemoteFileSync, connectSharedFileSync, t.documentConflict],
   );
+
+  const navigateToFile = useCallback(async (filename: string) => {
+    try {
+      await saveBeforeTransition(() => loadFile(filename));
+    } catch (error) {
+      console.error("[BloomMD] File navigation failed:", error);
+      useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : t.filesLoadFailed);
+    }
+  }, [loadFile, saveBeforeTransition, t.filesLoadFailed]);
 
   const handleSharedDocumentChanged = useCallback(async () => {
     const localFilename = currentFileRef.current;
@@ -514,7 +620,7 @@ export function App() {
 
     if (source === "local") {
       const localDocument = await openMindmap(localFilename);
-      const localMarkdown = serializeToMarkdown({ ...localDocument, nodes: new Map(Object.entries(localDocument.nodes)), rawMarkdown: "" });
+      const localMarkdown = serializeForTransport({ ...localDocument, nodes: new Map(Object.entries(localDocument.nodes)), rawMarkdown: "" });
       const result = await activeMirror.mirror.resolveConflictUsingLocalMarkdown(localMarkdown);
       if (result.kind !== "published") throw new Error(`SHARED_DOCUMENT_CONFLICT_${result.kind.toUpperCase()}`);
       return;
@@ -522,7 +628,7 @@ export function App() {
 
     const cloudDocument = yDocToDocument(yDoc);
     if (cloudDocument.nodes.size === 0) throw new Error("SHARED_DOCUMENT_CLOUD_DOCUMENT_EMPTY");
-    const cloudMarkdown = serializeToMarkdown(cloudDocument);
+    const cloudMarkdown = serializeForTransport(cloudDocument);
     const result = await activeMirror.mirror.resolveConflictUsingRemoteMarkdown(
       cloudMarkdown,
       activeMirror.mirror.getBinding().lastKnownCloudVersion,
@@ -544,7 +650,7 @@ export function App() {
       file: {
         readMarkdown: async () => {
           const data = await openMindmap(localFilename);
-          return serializeToMarkdown({
+          return serializeForTransport({
             ...data,
             nodes: new Map(Object.entries(data.nodes)),
             rawMarkdown: "",
@@ -575,7 +681,7 @@ export function App() {
       if (origin === DESKTOP_LOCAL_FILE_MIRROR_ORIGIN) return;
       const updatedDocument = yDocToDocument(yDoc);
       if (updatedDocument.nodes.size === 0) return;
-      const markdown = serializeToMarkdown(updatedDocument);
+      const markdown = serializeForTransport(updatedDocument);
       void mirror.applyRemoteMarkdown(markdown, mirror.getBinding().lastKnownCloudVersion)
         .catch((error) => console.error("[BloomMD] Shared document mirror write failed:", error));
     };
@@ -605,7 +711,7 @@ export function App() {
     void activeSharedMirror.mirror.markConnectionRestored()
       .then(async () => {
         const data = await openMindmap(activeSharedMirror.localFilename);
-        const markdown = serializeToMarkdown({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" });
+        const markdown = serializeForTransport({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" });
         return activeSharedMirror.mirror.handleLocalMarkdown(markdown);
       })
       .catch((error) => console.error("[BloomMD] Shared document reconnect could not synchronize the local file:", error));
@@ -616,11 +722,13 @@ export function App() {
       const isCurrent = documentRequests.current.begin();
       const data = await openWorkspace();
       if (!isCurrent()) return;
-      setUnreadablePaths(data.unreadablePaths ?? []);
+      setLoadIssues(data.loadIssues ?? (data.unreadablePaths ?? []).map((path) => ({ path, kind: "unknown" as const })));
       setLocalLoadError(false);
       // Only leave the active file room after the workspace overview was loaded successfully.
       // This keeps the current document available if a remote workspace read fails.
-      useMindMapStore.getState().disconnectSync();
+      await useMindMapStore.getState().disconnectSync();
+      // Another navigation may have started while the sync room was closing.
+      if (!isCurrent()) return;
       currentFileRef.current = null;
       setActiveLocalFilename(null);
       const doc: MindMapDocument = {
@@ -630,8 +738,19 @@ export function App() {
         derived: data.derived,
         rawMarkdown: "",
       };
-      clearForwardNavigation();
+      const previous = useMindMapStore.getState();
+      const sameOverview = isWorkspaceMindMap(previous.document) && previous.document?.filePath === doc.filePath;
+      const saved = sameOverview
+        ? { filePath: doc.filePath, selection: previous.selectedNodeId, view: { collapsedIds: [...previous.collapsedIds], focusNodeId: previous.focusNodeId, edgeMode: previous.edgeMode } }
+        : overviewState.current;
+      if (!sameOverview) clearForwardNavigation();
       setDocument(doc);
+      if (saved?.filePath === doc.filePath) {
+        const store = useMindMapStore.getState();
+        store.applyViewState(saved.view);
+        store.setSelectedNodeId(saved.selection && doc.nodes.has(saved.selection) ? saved.selection : doc.rootId);
+      }
+      useMindMapStore.getState().setEditorVisible(false);
       setSharedDocument(null);
       reportE2EState({
         source,
@@ -647,38 +766,11 @@ export function App() {
   );
 
   const focusCanvasAfterNavigation = useCallback(() => {
-    const focusCanvas = () => {
-      const canvas = window.document.getElementById("mindmap-canvas");
-      if (!canvas) return false;
-      canvas.focus();
-      return true;
-    };
-
-    requestAnimationFrame(() => {
-      if (!focusCanvas()) setTimeout(focusCanvas, 50);
-    });
+    const state = useMindMapStore.getState();
+    if (state.editorVisible || state.autoEditNodeId) return;
+    if (state.selectedNodeId) requestNodeFocus(state.selectedNodeId, false);
+    else window.document.getElementById("mindmap-canvas")?.focus({ preventScroll: true });
   }, []);
-
-  const handleReturnToWorkspace = useCallback(async () => {
-    const current = useMindMapStore.getState().document;
-    if (!current || isWorkspaceMindMap(current) || workspaceNavigationPending) return;
-    const currentFilename = currentFileRef.current;
-    if (!currentFilename) return;
-
-    setWorkspaceNavigationPending(true);
-    try {
-      await loadWorkspace("returnToWorkspace");
-      forwardFileRef.current = currentFilename;
-      setForwardNavigationAvailable(true);
-      setDrawerOpen(false);
-      focusCanvasAfterNavigation();
-    } catch (error) {
-      console.error("[BloomMD] Returning to workspace overview failed:", error);
-      useMindMapStore.getState().setStatusMessage(t.filesLoadFailed);
-    } finally {
-      setWorkspaceNavigationPending(false);
-    }
-  }, [focusCanvasAfterNavigation, loadWorkspace, t.filesLoadFailed, workspaceNavigationPending]);
 
   const handleForwardToFile = useCallback(async () => {
     const filename = forwardFileRef.current;
@@ -821,7 +913,7 @@ export function App() {
     const result = await listMindmaps();
     if (!isCurrent()) return result.files;
     setFiles(result.files);
-    setUnreadablePaths(result.unreadablePaths ?? []);
+    setLoadIssues(result.loadIssues ?? (result.unreadablePaths ?? []).map((path) => ({ path, kind: "unknown" as const })));
     setLocalLoadError(false);
     return result.files;
   }, []);
@@ -856,6 +948,7 @@ export function App() {
   }, [connectionMode, drawerOpen, refreshFileList, refreshRemoteWorkspaces, locale]);
 
   const [createKind, setCreateKind] = useState<CreateEntryKind | null>(null);
+  const [createParent, setCreateParent] = useState("");
   const [knownFolders, setKnownFolders] = useState<string[]>([]);
 
   const assertRemoteWriteAccess = useCallback(() => {
@@ -873,30 +966,33 @@ export function App() {
   }, [activeRemoteWorkspace?.role, connectionMode, t.workspaceAccessLoading, t.workspaceReadOnly]);
 
   const createAndOpenFile = useCallback(async (filename: string, markdown: string) => {
-    const isCurrent = documentRequests.current.begin();
-    creatingFileRef.current = isCurrent;
-    try {
-      const result = await createMindmap(filename, markdown);
-      if (!isCurrent()) return null;
-      const doc: MindMapDocument = {
-        ...result,
-        nodes: new Map(Object.entries(result.nodes)),
-        references: result.references,
-        derived: result.derived,
-        rawMarkdown: "",
-      };
-      useMindMapStore.getState().disconnectSync();
-      currentFileRef.current = filename;
-      setActiveLocalFilename(filename);
-      setSharedDocument(null);
-      clearForwardNavigation();
-      persistedFileRef.current = { filePath: doc.filePath, content: documentContentKey(doc) };
-      setDocument(doc);
-      return doc;
-    } finally {
-      if (creatingFileRef.current === isCurrent) creatingFileRef.current = null;
-    }
-  }, [clearForwardNavigation, setDocument]);
+    return saveBeforeTransition(async () => {
+      const isCurrent = documentRequests.current.begin();
+      creatingFileRef.current = isCurrent;
+      try {
+        const result = await createMindmap(filename, markdown);
+        if (!isCurrent()) return null;
+        rememberOverview();
+        const doc: MindMapDocument = {
+          ...result,
+          nodes: new Map(Object.entries(result.nodes)),
+          references: result.references,
+          derived: result.derived,
+          rawMarkdown: "",
+        };
+        await useMindMapStore.getState().disconnectSync();
+        currentFileRef.current = filename;
+        setActiveLocalFilename(filename);
+        setSharedDocument(null);
+        clearForwardNavigation();
+        persistedFileRef.current = { filePath: doc.filePath, content: documentContentKey(doc) };
+        setDocument(doc);
+        return doc;
+      } finally {
+        if (creatingFileRef.current === isCurrent) creatingFileRef.current = null;
+      }
+    });
+  }, [saveBeforeTransition, clearForwardNavigation, rememberOverview, setDocument]);
 
   /**
    * Creates a folder or a Markdown file in the local workspace.
@@ -909,6 +1005,7 @@ export function App() {
     if (kind === "folder") {
       await createFolder(path);
       setKnownFolders((await listFolders()).folders);
+      if (isWorkspaceMindMap(useMindMapStore.getState().document)) await loadWorkspace("createFolder");
       return;
     }
     const name = path.split("/").pop()?.replace(/\.md$/i, "") ?? "Neu";
@@ -917,24 +1014,74 @@ export function App() {
     // A template that brings its own frontmatter keeps it; otherwise the usual BloomMD header is added.
     const markdown = /^---\r?\n/.test(body)
       ? body
-      : `---\ntitle: ${name}\nid: ${crypto.randomUUID().slice(0, 8)}\ncreated: "${now}"\nupdated: "${now}"\n---\n\n${body}`;
+      : `---\ntitle: ${name}\nid: ${shortId()}\ncreated: "${now}"\nupdated: "${now}"\n---\n\n${body}`;
     const result = await createAndOpenFile(path, markdown);
     if (!result) return;
     await refreshFileList();
-    setTimeout(() => {
-      if (currentFileRef.current === path) useMindMapStore.getState().setAutoEditNodeId(result.rootId);
-    }, 200);
-  }, [assertRemoteWriteAccess, createAndOpenFile, refreshFileList]);
+    const state = useMindMapStore.getState();
+    if (currentFileRef.current === path && state.selectedNodeId === result.rootId && !state.editorVisible) {
+      state.requestAutoEditNode(result.rootId);
+    }
+  }, [assertRemoteWriteAccess, createAndOpenFile, refreshFileList, loadWorkspace]);
+
+  const openCreateEntry = useCallback((kind: CreateEntryKind, parent: string) => {
+    if (connectionMode !== "local") return;
+    setCreateParent(parent);
+    setCreateKind(kind);
+    void listFolders().then((result) => setKnownFolders(result.folders)).catch((error: unknown) => {
+      console.error("[BloomMD] Folder list failed:", error);
+      useMindMapStore.getState().setStatusMessage(t.filesLoadFailed);
+    });
+  }, [connectionMode, t.filesLoadFailed]);
+
+  const openOverviewSource = useCallback(async (target: WorkspaceSourceTarget) => {
+    if (workspaceNavigationPending) return;
+    setWorkspaceNavigationPending(true);
+    try {
+      await loadFile(target.file, connectionMode === "remote");
+      const current = useMindMapStore.getState().document;
+      if (!current || isWorkspaceMindMap(current) || currentFileRef.current !== target.file) return;
+      setDrawerOpen(false);
+      const nodeId = resolveWorkspaceSourceNode(current, target);
+      if (target.heading) {
+        if (nodeId) {
+          const store = useMindMapStore.getState();
+          for (const ancestor of collapsedAncestors(current, store.collapsedIds, nodeId)) store.toggleCollapse(ancestor);
+          store.setFocusNodeId(null);
+          store.setSelectedNodeId(nodeId);
+          store.setEditorVisible(true);
+          focusRichEditorWhenReady(nodeId);
+        } else useMindMapStore.getState().setStatusMessage(t.sourceHeadingChanged);
+      } else focusCanvasAfterNavigation();
+    } finally {
+      setWorkspaceNavigationPending(false);
+    }
+  }, [connectionMode, focusCanvasAfterNavigation, loadFile, t.sourceHeadingChanged, workspaceNavigationPending]);
+
+  const platform = useMemo(() => ({
+    ...basePlatform,
+    workspace: {
+      openSource: openOverviewSource,
+      canEdit: connectionMode === "local" || Boolean(activeRemoteWorkspace && activeRemoteWorkspace.role !== "viewer"),
+      ...(connectionMode === "local" ? { createEntry: openCreateEntry } : {}),
+    },
+  }), [basePlatform, openOverviewSource, connectionMode, activeRemoteWorkspace, openCreateEntry]);
 
   // Own templates are the .md files in the workspace folder `Vorlagen`; a remote workspace has none.
   const loadCustomTemplates = useCallback(async () => (await listTemplates()).templates, []);
+
+  // A pending selection of a just-created file must not outlive this component (it would hit the next document).
+  const createSelectionTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (createSelectionTimer.current !== null) window.clearTimeout(createSelectionTimer.current);
+  }, []);
 
   // Create new mindmap
   const handleCreateNew = useCallback(async () => {
     if (!assertRemoteWriteAccess()) return;
     const title = t.newMindmap;
     const slug = `mindmap-${Date.now()}`;
-    const id = crypto.randomUUID().slice(0, 8);
+    const id = shortId();
     const now = new Date().toISOString();
 
     const markdown = `---\ntitle: ${title}\nid: ${id}\ncreated: "${now}"\nupdated: "${now}"\nlayout:\n  direction: LR\n---\n\n# ${title}\n`;
@@ -947,7 +1094,9 @@ export function App() {
     }
     await refreshFileList();
 
-    setTimeout(() => {
+    if (createSelectionTimer.current !== null) window.clearTimeout(createSelectionTimer.current);
+    createSelectionTimer.current = window.setTimeout(() => {
+      createSelectionTimer.current = null;
       if (currentFileRef.current !== filename) return;
       const store = useMindMapStore.getState();
       store.setSelectedNodeId(doc.rootId);
@@ -1083,50 +1232,37 @@ export function App() {
       if (current) store.renameNode(current.rootId, newTitle);
       return;
     }
-    await renameFileForTitle(filename, newTitle);
-  }, [renameFileForTitle]);
+    await saveBeforeTransition(() => renameFileForTitle(filename, newTitle));
+  }, [renameFileForTitle, saveBeforeTransition]);
 
-  // Save
-  const handleSaveFile = useCallback(async (doc: MindMapDocument) => {
-    if (isWorkspaceMindMap(doc)) {
-      useMindMapStore.getState().setStatusMessage(t.derivedWorkspaceSave);
-      return;
-    }
-    if (!assertRemoteWriteAccess()) return;
-    // A connected cloud room persists Yjs updates itself. A manual REST save is
-    // only a disconnected fallback and therefore must keep optimistic versioning.
-    if (connectionMode === "remote" && useMindMapStore.getState().syncStatus === "connected") return;
-    const serializedDoc = {
-      filePath: doc.filePath,
-      frontmatter: doc.frontmatter,
-      nodes: Object.fromEntries(doc.nodes),
-      rootId: doc.rootId,
-      preamble: doc.preamble,
-    };
-    const persistedContent = documentContentKey(doc);
-    const { markdown } = await serializeMindmap(serializedDoc);
-    const saved = await saveMindmap(doc.filePath, markdown, doc.storage);
-    if (!saved.success) {
-      throw new Error(
-        saved.error === "VERSION_CONFLICT"
-          ? t.documentConflict
-          : saved.error === "SYNC_ROOM_ACTIVE" || saved.error === "SYNC_ROOM_PENDING"
-              ? t.syncRoomActive
-            : saved.error === "SYNC_ROOM_DEGRADED" || saved.error === "SYNC_ROOM_SAVE_FAILED"
-              ? t.syncRoomSaveFailed
-              : saved.error === "SYNC_MUTATION_UNAVAILABLE"
-                ? t.syncRoomSaveFailed
-            : t.fileSaveFailed,
-      );
-    }
+  // Explicit saves use the same writer; renaming belongs to the explicit rename action.
+  const handleSaveFile = useCallback(async (_doc: MindMapDocument) => {
+    await flushAutosave();
+  }, [flushAutosave]);
 
-    if (useMindMapStore.getState().document?.filePath !== doc.filePath) return;
-    persistedFileRef.current = { filePath: doc.filePath, content: persistedContent };
-    const oldFilename = currentFileRef.current;
-    if (oldFilename && doc.frontmatter.title) {
-      await renameFileForTitle(oldFilename, doc.frontmatter.title);
+  const handleReturnToWorkspace = useCallback(async () => {
+    const current = useMindMapStore.getState().document;
+    if (!current || isWorkspaceMindMap(current) || workspaceNavigationPending) return;
+    const currentFilename = currentFileRef.current;
+    if (!currentFilename) return;
+
+    setWorkspaceNavigationPending(true);
+    try {
+      await saveBeforeTransition(async () => {
+        const returnFilename = currentFileRef.current ?? currentFilename;
+        await loadWorkspace("returnToWorkspace");
+        forwardFileRef.current = returnFilename;
+        setForwardNavigationAvailable(true);
+        setDrawerOpen(false);
+        focusCanvasAfterNavigation();
+      });
+    } catch (error) {
+      console.error("[BloomMD] Returning to workspace overview failed:", error);
+      useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : t.filesLoadFailed);
+    } finally {
+      setWorkspaceNavigationPending(false);
     }
-  }, [assertRemoteWriteAccess, connectionMode, renameFileForTitle, t]);
+  }, [saveBeforeTransition, focusCanvasAfterNavigation, loadWorkspace, t.filesLoadFailed, workspaceNavigationPending]);
 
   // Import
   const handleImportFile = useCallback(async () => {
@@ -1322,45 +1458,49 @@ export function App() {
     return result;
   }, [connectionProfileErrorMessage, t.connectionProfileSaveFailed]);
 
-  // Validate the target first. The current sync provider is disconnected only after RPC success.
+  // Persist in the old destination before any RPC changes the active backend.
   const handleConnectProfile = useCallback(async (profileId: string) => {
     setConnecting(true);
     setProfileError(null);
     try {
-      const result = await connectProfile(profileId);
-      if (result.success) {
-        useMindMapStore.getState().disconnectSync();
-        setConnectionMode("remote");
-        setActiveProfileId(profileId);
-        setRemoteUrl(result.profile?.url ?? remoteUrl);
-        setSyncUrl(result.syncUrl);
-        applyRemoteWorkspaceContext({
-          workspace: result.workspace ?? null,
-          workspaces: result.workspaces ?? [],
-        });
-        const fileList = result.files ?? await refreshFileList();
-        setFiles(fileList);
-        if (fileList.length > 0) {
-          await loadFile(fileList[0]!.filename, true);
-        } else {
-          setDocument(null);
+      await saveBeforeTransition(async () => {
+        const result = await connectProfile(profileId);
+        if (result.success) {
+          await useMindMapStore.getState().disconnectSync();
           currentFileRef.current = null;
+          setDocument(null);
+          setConnectionMode("remote");
+          setActiveProfileId(profileId);
+          setRemoteUrl(result.profile?.url ?? remoteUrl);
+          setSyncUrl(result.syncUrl);
+          applyRemoteWorkspaceContext({
+            workspace: result.workspace ?? null,
+            workspaces: result.workspaces ?? [],
+          });
+          const fileList = result.files ?? await refreshFileList();
+          setFiles(fileList);
+          if (fileList.length > 0) {
+            await loadFile(fileList[0]!.filename, true);
+          } else {
+            setDocument(null);
+            currentFileRef.current = null;
+          }
+          setReconnectFailedUrl(null);
+          setReconnectFailedProfileId(null);
+          setProfileDialogOpen(false);
+          setConnectionSwitcherOpen(false);
+          setProfileManagerOpen(false);
+          await refreshConnectionProfiles();
+        } else {
+          setProfileError(connectionProfileErrorMessage(result.error, t.connectionFailed));
         }
-        setReconnectFailedUrl(null);
-        setReconnectFailedProfileId(null);
-        setProfileDialogOpen(false);
-        setConnectionSwitcherOpen(false);
-        setProfileManagerOpen(false);
-        await refreshConnectionProfiles();
-      } else {
-        setProfileError(connectionProfileErrorMessage(result.error, t.connectionFailed));
-      }
+      });
     } catch (err) {
       setProfileError(connectionProfileErrorMessage(err instanceof Error ? err.message : undefined, t.connectionFailed));
     } finally {
       setConnecting(false);
     }
-  }, [applyRemoteWorkspaceContext, connectionProfileErrorMessage, loadFile, refreshConnectionProfiles, refreshFileList, remoteUrl, setDocument, t.connectionFailed]);
+  }, [saveBeforeTransition, applyRemoteWorkspaceContext, connectionProfileErrorMessage, loadFile, refreshConnectionProfiles, refreshFileList, remoteUrl, setDocument, t.connectionFailed]);
 
   const handleSaveProfile = useCallback(async (input: { id?: string; name: string; url: string; accessToken?: string }, connect: boolean) => {
     setConnecting(true);
@@ -1388,96 +1528,108 @@ export function App() {
     setConnecting(true);
     setProfileError(null);
     try {
-      const result = await useLocalConnection();
-      if (!result.success) {
-        setProfileError(t.connectionSwitchFailed);
-        return;
-      }
-      useMindMapStore.getState().disconnectSync();
-      setConnectionMode("local");
-      setActiveProfileId(null);
-      setRemoteUrl("");
-      setSyncUrl("");
-      setReconnectFailedUrl(null);
-      setReconnectFailedProfileId(null);
-      setRemoteWorkspaces([]);
-      setActiveRemoteWorkspace(null);
-      setWorkspaceError(null);
-      setConnectionSwitcherOpen(false);
-      const fileList = await refreshFileList();
-      if (fileList.length > 0) await loadWorkspace("useLocalConnection");
-      else {
-        setDocument(null);
+      await saveBeforeTransition(async () => {
+        const result = await useLocalConnection();
+        if (!result.success) {
+          setProfileError(t.connectionSwitchFailed);
+          return;
+        }
+        await useMindMapStore.getState().disconnectSync();
         currentFileRef.current = null;
-      }
+        setDocument(null);
+        setConnectionMode("local");
+        setActiveProfileId(null);
+        setRemoteUrl("");
+        setSyncUrl("");
+        setReconnectFailedUrl(null);
+        setReconnectFailedProfileId(null);
+        setRemoteWorkspaces([]);
+        setActiveRemoteWorkspace(null);
+        setWorkspaceError(null);
+        setConnectionSwitcherOpen(false);
+        const fileList = await refreshFileList();
+        if (fileList.length > 0) await loadWorkspace("useLocalConnection");
+        else {
+          setDocument(null);
+          currentFileRef.current = null;
+        }
+      });
     } catch (err) {
       setProfileError(err instanceof Error ? err.message : t.connectionSwitchFailed);
     } finally {
       setConnecting(false);
     }
-  }, [loadWorkspace, refreshFileList, t.connectionSwitchFailed]);
+  }, [saveBeforeTransition, loadWorkspace, refreshFileList, t.connectionSwitchFailed]);
 
   const handleDeleteProfile = useCallback(async (profile: DesktopConnectionProfile) => {
     if (!window.confirm(`${t.connectionProfileDeleteConfirm}\n\n${profile.name}`)) return;
     setProfileError(null);
     try {
-      const result = await deleteConnectionProfile(profile.id);
-      if (!result.success) {
-        setProfileError(connectionProfileErrorMessage(result.error, t.connectionProfileDeleteFailed));
-        return;
-      }
-      if (activeProfileId === profile.id) {
-        useMindMapStore.getState().disconnectSync();
-        setConnectionMode("local");
-        setActiveProfileId(null);
-        setRemoteUrl("");
-        setSyncUrl("");
-        const fileList = await refreshFileList();
-        if (fileList.length > 0) await loadWorkspace("deleteConnectionProfile");
-        else {
-          setDocument(null);
-          currentFileRef.current = null;
+      await saveBeforeTransition(async () => {
+        const result = await deleteConnectionProfile(profile.id);
+        if (!result.success) {
+          setProfileError(connectionProfileErrorMessage(result.error, t.connectionProfileDeleteFailed));
+          return;
         }
-      }
-      await refreshConnectionProfiles();
+        if (activeProfileId === profile.id) {
+          await useMindMapStore.getState().disconnectSync();
+          currentFileRef.current = null;
+          setDocument(null);
+          setConnectionMode("local");
+          setActiveProfileId(null);
+          setRemoteUrl("");
+          setSyncUrl("");
+          const fileList = await refreshFileList();
+          if (fileList.length > 0) await loadWorkspace("deleteConnectionProfile");
+          else {
+            setDocument(null);
+            currentFileRef.current = null;
+          }
+        }
+        await refreshConnectionProfiles();
+      });
     } catch (err) {
       setProfileError(connectionProfileErrorMessage(err instanceof Error ? err.message : undefined, t.connectionProfileDeleteFailed));
     }
-  }, [activeProfileId, connectionProfileErrorMessage, loadWorkspace, refreshConnectionProfiles, refreshFileList, setDocument, t.connectionProfileDeleteConfirm, t.connectionProfileDeleteFailed]);
+  }, [saveBeforeTransition, activeProfileId, connectionProfileErrorMessage, loadWorkspace, refreshConnectionProfiles, refreshFileList, setDocument, t.connectionProfileDeleteConfirm, t.connectionProfileDeleteFailed]);
 
   const handleRemoteWorkspaceChange = useCallback(async (workspaceId: string) => {
     if (!workspaceId || workspaceId === activeRemoteWorkspace?.id || switchingWorkspace) return;
     const previousFilename = currentFileRef.current;
     setSwitchingWorkspace(true);
     setWorkspaceError(null);
+    let switched = false;
     try {
-      // Never keep a document's old room alive while the workspace context changes.
-      useMindMapStore.getState().disconnectSync();
-      currentFileRef.current = null;
-      setDocument(null);
-
-      const result = await selectRemoteWorkspace(workspaceId);
-      applyRemoteWorkspaceContext(result);
-      if (activeProfileId) {
-        void setConnectionProfileWorkspace(activeProfileId, workspaceId).catch((error: unknown) => {
-          console.error("[BloomMD] Connection profile workspace preference failed:", error);
-        });
-      }
-      setFiles(result.files);
-      const nextFilename = previousFilename && result.files.some((file) => file.filename === previousFilename)
-        ? previousFilename
-        : result.files[0]?.filename;
-      if (nextFilename) {
-        await loadFile(nextFilename, true);
-      } else {
-        setDocument(null);
+      await saveBeforeTransition(async () => {
+        // Never keep a document's old room alive while the workspace context changes.
+        await useMindMapStore.getState().disconnectSync();
         currentFileRef.current = null;
-        reportE2EState({ source: "switchRemoteWorkspace", activeFile: null, emptyWorkspace: true, workspaceMode: true });
-      }
+        setDocument(null);
+
+        switched = true;
+        const result = await selectRemoteWorkspace(workspaceId);
+        applyRemoteWorkspaceContext(result);
+        if (activeProfileId) {
+          void setConnectionProfileWorkspace(activeProfileId, workspaceId).catch((error: unknown) => {
+            console.error("[BloomMD] Connection profile workspace preference failed:", error);
+          });
+        }
+        setFiles(result.files);
+        const nextFilename = previousFilename && result.files.some((file) => file.filename === previousFilename)
+          ? previousFilename
+          : result.files[0]?.filename;
+        if (nextFilename) {
+          await loadFile(nextFilename, true);
+        } else {
+          setDocument(null);
+          currentFileRef.current = null;
+          reportE2EState({ source: "switchRemoteWorkspace", activeFile: null, emptyWorkspace: true, workspaceMode: true });
+        }
+      });
     } catch (error) {
       console.error("[BloomMD] Remote workspace switch failed:", error);
       const switchError = error instanceof Error ? error.message : t.workspaceSwitchFailed;
-      try {
+      if (switched) try {
         await refreshRemoteWorkspaces();
         const refreshedFiles = await refreshFileList();
         if (previousFilename && refreshedFiles.some((file) => file.filename === previousFilename)) {
@@ -1494,35 +1646,38 @@ export function App() {
     } finally {
       setSwitchingWorkspace(false);
     }
-  }, [activeProfileId, activeRemoteWorkspace?.id, applyRemoteWorkspaceContext, loadFile, loadWorkspace, refreshFileList, refreshRemoteWorkspaces, reportE2EState, setDocument, switchingWorkspace, t.workspaceSwitchFailed]);
+  }, [saveBeforeTransition, activeProfileId, activeRemoteWorkspace?.id, applyRemoteWorkspaceContext, loadFile, loadWorkspace, refreshFileList, refreshRemoteWorkspaces, reportE2EState, setDocument, switchingWorkspace, t.workspaceSwitchFailed]);
 
   const handleChooseDirectory = useCallback(async () => {
     try {
-      const result = await chooseDirectory();
-      if (!result.path) {
-        if (result.error) {
-          console.error("[BloomMD] Folder switch failed:", result.error);
-          setLocalLoadError(true);
+      await saveBeforeTransition(async () => {
+        const result = await chooseDirectory();
+        if (!result.path) {
+          if (result.error) {
+            console.error("[BloomMD] Folder switch failed:", result.error);
+            setLocalLoadError(true);
+          }
+          return;
         }
-        return;
-      }
-      documentRequests.current.invalidate();
-      listRequests.current.invalidate();
-      fileChanges.current?.clear();
-      setDocument(null);
-      const fileList = await refreshFileList();
-      if (fileList.length > 0) {
-        await loadWorkspace("chooseDirectory");
-      } else {
+        await useMindMapStore.getState().disconnectSync();
+        documentRequests.current.invalidate();
+        listRequests.current.invalidate();
+        fileChanges.current?.clear();
         setDocument(null);
-        currentFileRef.current = null;
-        reportE2EState({ source: "chooseDirectory", activeFile: null, emptyWorkspace: true });
-      }
+        const fileList = await refreshFileList();
+        if (fileList.length > 0) {
+          await loadWorkspace("chooseDirectory");
+        } else {
+          setDocument(null);
+          currentFileRef.current = null;
+          reportE2EState({ source: "chooseDirectory", activeFile: null, emptyWorkspace: true });
+        }
+      });
     } catch (error) {
       console.error("[BloomMD] Folder switch failed:", error);
-      setLocalLoadError(true);
+      useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : t.fileSaveFailed);
     }
-  }, [loadWorkspace, refreshFileList, setDocument, reportE2EState]);
+  }, [saveBeforeTransition, loadWorkspace, refreshFileList, setDocument, reportE2EState]);
 
   const handleSubmitFeedback = useCallback(async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1617,7 +1772,7 @@ export function App() {
     onSave: () => toolbarRef.current?.triggerSave(),
     onReload: reload,
     onToggleFileBrowser: () => setDrawerOpen((o) => !o),
-    onToggleCommandPalette: () => setCommandPaletteOpen((open) => !open),
+    onToggleCommandPalette: () => { setCommandPaletteScope("all"); setCommandPaletteOpen((open) => !open); },
     onToggleHelp: () => setHelpOpen((o) => !o),
     onBackToWorkspace: () => {
       const current = useMindMapStore.getState().document;
@@ -1689,7 +1844,7 @@ export function App() {
         const activeSharedMirror = sharedMirrorRef.current;
         if (activeSharedMirror?.localFilename === filename) {
           await openMindmap(filename)
-            .then((data) => serializeToMarkdown({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" }))
+            .then((data) => serializeForTransport({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" }))
             .then((markdown) => activeSharedMirror.mirror.handleLocalMarkdown(markdown))
             .then((result) => {
               if (result.kind === "conflict") console.warn("[BloomMD] Shared document needs conflict resolution before this local change can sync.");
@@ -1785,13 +1940,12 @@ export function App() {
   );
 
   return (
-    <div className="h-screen flex flex-col bg-[var(--color-surface)]" data-testid="app-shell">
-      {connectionMode === "local" && (localLoadError || unreadablePaths.length > 0) && (
-        <div role="alert" data-testid="local-workspace-load-error" className="shrink-0 max-h-36 overflow-auto border-b border-orange-500 p-3 text-sm">
-          <p>{localLoadError ? t.filesLoadFailed : t.workspaceEntriesSkipped}</p>
-          {unreadablePaths.length > 0 && <ul>{unreadablePaths.map((path) => <li key={path}>{path}</li>)}</ul>}
-        </div>
-      )}
+    <PlatformProvider adapter={platform}>
+    {autosave.transitioning && <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-black/30 text-[var(--color-ink)]"><span className="rounded-xl bg-[var(--color-surface)] px-5 py-3">{locale === "de" ? "Änderungen sichern und wechseln …" : "Saving changes and switching …"}</span></div>}
+    {closeFailure && <CloseFailureDialog locale={locale === "de" ? "de" : "en"} intent={closeFailure.intent} message={autosaveErrorText(closeFailure.message, locale === "de" ? "de" : "en")} onCancel={() => answerCloseFailure(false)} onDiscard={() => answerCloseFailure(true)} />}
+    <div inert={autosave.transitioning || closeFailure !== null} className="h-screen flex flex-col bg-[var(--color-surface)]" data-testid="app-shell">
+      {autosave.error && <div role="alert" data-testid="autosave-error" className="flex items-center gap-3 border-b border-amber-500/40 bg-[var(--color-surface-raised)] px-4 py-2 text-sm text-[var(--color-ink)]"><span className="flex-1">{locale === "de" ? "Nicht gespeichert. Deine Änderungen bleiben geöffnet. " : "Not saved. Your changes remain open. "}{autosaveErrorText(autosave.error, locale === "de" ? "de" : "en")}</span><button type="button" onClick={() => void flushAutosave().catch((error: unknown) => console.error("[BloomMD] Save retry failed:", error))} className="underline">{locale === "de" ? "Erneut speichern" : "Retry save"}</button></div>}
+      {connectionMode === "local" && <WorkspaceLoadNotice issues={loadIssues} failed={localLoadError} locale={locale} onRetry={async () => { await refreshFileList(); if (!currentFileRef.current) await loadWorkspace("retryWorkspace"); }} />}
       {/* Header */}
       <header className="h-13 border-b border-[var(--color-border)] bg-[var(--color-surface-raised)] flex items-center px-4 shrink-0" data-testid="desktop-header">
         <button
@@ -1851,9 +2005,15 @@ export function App() {
               </div>
             )}
             <div className="w-px h-5 bg-[var(--color-border)]" />
-            <span className="text-sm text-[var(--color-ink-faint)] font-[var(--font-display,Outfit,sans-serif)]" data-testid="document-title">
-              {document.frontmatter.title}
-            </span>
+            <div className="min-w-0 text-sm text-[var(--color-ink-muted)]">
+              {canReturnToWorkspace && <button type="button" disabled={workspaceNavigationPending} onClick={() => void handleReturnToWorkspace()} className="mr-2 underline underline-offset-4" data-testid="workspace-breadcrumb">{t.backToWorkspace}</button>}
+              <span className="font-[var(--font-display,Outfit,sans-serif)]" data-testid="document-title">{isWorkspaceMindMap(document) ? document.frontmatter.title : activeDocumentFilename ?? document.frontmatter.title}</span>
+            </div>
+            {!isWorkspaceMindMap(document) && (
+              <span role="status" data-testid="autosave-status" className="text-xs text-[var(--color-ink-muted)]">
+                {autosaveStatusText({ error: Boolean(autosave.error), saving: autosave.saving, dirty: autosave.dirty, enabled: autosave.enabled, switchable: autosave.switchable, locale, labels: t })}
+              </span>
+            )}
             {connectionMode === "remote" && <SyncStatus />}
             {connectionMode === "local" && activeDocumentFilename && !isWorkspaceMindMap(document) && (
               <button
@@ -1873,21 +2033,22 @@ export function App() {
         )}
         <div className="ml-auto flex items-center gap-1.5">
           <Toolbar
+            autosave={autosave.switchable ? { enabled: autosave.enabled, onChange: (enabled) => {
+              try { autosave.setEnabled(enabled); }
+              catch (error) {
+                console.error("[BloomMD] Autosave preference could not be saved:", error);
+                useMindMapStore.getState().setStatusMessage(locale === "de" ? "Die Autosave-Einstellung konnte nicht gespeichert werden." : "The autosave preference could not be saved.");
+              }
+            } } : undefined}
             ref={toolbarRef}
             onReload={reload}
             onToggleHelp={() => setHelpOpen((o) => !o)}
             onOpenAbout={() => setAboutOpen(true)}
-            onToggleCommandPalette={() => setCommandPaletteOpen((open) => !open)}
+            onToggleCommandPalette={() => { setCommandPaletteScope("all"); setCommandPaletteOpen((open) => !open); }}
             onOpenFeedback={openFeedbackDialog}
             feedbackTestId="desktop-open-feedback"
-            onCreateFolder={connectionMode !== "remote" ? () => {
-              void listFolders().then((result) => setKnownFolders(result.folders));
-              setCreateKind("folder");
-            } : undefined}
-            onCreateFromTemplate={connectionMode !== "remote" ? () => {
-              void listFolders().then((result) => setKnownFolders(result.folders));
-              setCreateKind("file");
-            } : undefined}
+            onCreateFolder={connectionMode === "local" ? () => openCreateEntry("folder", workspaceCreationFolder(document, selectedNodeId)) : undefined}
+            onCreateFromTemplate={connectionMode === "local" ? () => openCreateEntry("file", workspaceCreationFolder(document, selectedNodeId)) : undefined}
             onCreateNew={handleCreateNew}
             onSaveFile={handleSaveFile}
             onImportFile={handleImportFile}
@@ -1901,6 +2062,8 @@ export function App() {
         <CreateEntryDialog
           kind={createKind}
           folders={knownFolders}
+          defaultParent={createParent}
+          parentForFolders
           onClose={() => setCreateKind(null)}
           loadCustomTemplates={loadCustomTemplates}
           onCreate={async (path, content) => {
@@ -1942,6 +2105,7 @@ export function App() {
         onClose={() => setFeedbackOpen(false)}
       />
       <CommandPalette
+        initialScope={commandPaletteScope}
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         onNew={() => toolbarRef.current?.triggerNew()}
@@ -2065,7 +2229,7 @@ export function App() {
                 } else if (e.key === "Enter") {
                   e.preventDefault();
                   if (drawerFocusIdx >= 0 && drawerFocusIdx < files.length) {
-                    loadFile(files[drawerFocusIdx]!.filename);
+                    void navigateToFile(files[drawerFocusIdx]!.filename);
                     setDrawerOpen(false);
                   }
                 } else if (e.key === "Escape") {
@@ -2087,7 +2251,7 @@ export function App() {
                     data-testid="file-drawer-item"
                     data-file-drawer-entry
                     onClick={() => {
-                      loadFile(entry.filename);
+                      void navigateToFile(entry.filename);
                       setDrawerOpen(false);
                     }}
                     onContextMenu={(e) => {
@@ -2258,12 +2422,12 @@ export function App() {
             <ConflictCopyBanner
               filename={activeDocumentFilename}
               originalFilename={findConflictCopyOriginal(activeDocumentFilename, files)}
-              onOpenOriginal={(filename) => void loadFile(filename)}
+              onOpenOriginal={(filename) => void navigateToFile(filename)}
             />
           )}
           <div className={showConflictBanner ? "min-h-0 flex-1" : "h-full"}>
           {document ? (
-            <MindMapCanvas onlyRenderVisibleElements onRootRename={handleRootRename} />
+            <MindMapCanvas onlyRenderVisibleElements onRootRename={handleRootRename} onSearchNodes={() => { setCommandPaletteScope("nodes"); setCommandPaletteOpen(true); }} />
           ) : (
             <div className="flex h-full items-center justify-center bg-[var(--color-surface)] px-6" data-testid="empty-workspace">
               <div className="w-full max-w-md rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-6 text-center shadow-sm">
@@ -2334,6 +2498,7 @@ export function App() {
         </Suspense>
       )}
     </div>
+    </PlatformProvider>
   );
 }
 

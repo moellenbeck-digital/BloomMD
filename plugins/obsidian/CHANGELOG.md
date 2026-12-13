@@ -1,6 +1,35 @@
 # Changelog
 
-## Unreleased
+## 0.8.2
+
+### Status „blockiert“ / Blocked status
+
+- Der Aufgaben-Status „blockiert“ (`blocked`) samt Grund (`blockedBy`) bleibt beim Speichern über das Plugin erhalten. Bisher verwarf das Plugin beide Angaben und schrieb sie nicht zurück in die Notiz.
+- The task status “blocked” (`blocked`) including its reason (`blockedBy`) is preserved when saving through the plugin. Previously the plugin dropped both values and did not write them back to the note.
+### Änderungsstand / Change date
+
+- Der Änderungsstand eines Knotens (`updatedAt`, Tag der letzten Änderung durch einen Agenten) bleibt beim Speichern über das Plugin erhalten und verändert weder Ordnervorschauen noch Konzeptkarten.
+- A node’s change date (`updatedAt`, the day an agent last changed it) is preserved when saving through the plugin and does not alter folder previews or concept maps.
+
+## 0.8.1
+
+### Community-Installation / Community installation
+
+- Die optionale Zusammenarbeit ist vollständig in `main.js` enthalten. Nach einer Installation über Obsidian fehlt keine zusätzliche Laufzeitdatei mehr.
+- Die Veröffentlichung enthält ausschließlich die drei von Obsidian unterstützten Dateien. Die blockierenden Review-Fehler zu unbegründeten Lint-Ausnahmen sind behoben.
+- Optional collaboration is bundled into `main.js`; Community installations no longer depend on an extra JavaScript file that Obsidian does not download.
+- Release assets match the three files supported by Obsidian. Unexplained lint directives reported as review errors are corrected.
+- Build and release checks now reject unsupported external runtime modules and extra release assets. Test-only DOM setup lives with the other test scripts; canvas fallback elements and animation scheduling use Obsidian-compatible APIs.
+
+## 0.8.0
+
+### Navigation / Navigation
+
+- Die Suche findet geladene Knoten über Titel und Dateipfad, klappt Vorfahren auf und zentriert den Treffer. Sie bleibt auch in schmalen Touch-Ansichten erreichbar. Große Ordnerübersichten starten eingeklappt.
+- Fehler einer Inhaltsvorschau lassen den Dateiknoten sichtbar; Ladehinweise können ausgeblendet und die Vorschau erneut geladen werden. Noch nicht geladene Inhalte werden nicht durchsucht.
+- Search finds loaded nodes by title and file path, expands ancestors and centers the result, including narrow touch panes. Large folder overviews start collapsed.
+- Failed content previews retain their file node with dismissible guidance and retry. Contents that have not been loaded are not searched.
+
 
 ### Map
 

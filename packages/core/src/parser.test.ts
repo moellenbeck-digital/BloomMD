@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseFile, serializeToMarkdown } from "./parser";
+import { parseFile, serializeToMarkdown, stripBloomMdComments } from "./parser";
 import { addNode, deleteNode, moveNode, renameNode } from "./operations";
 
 const SAMPLE_MD = `---
@@ -275,7 +275,7 @@ describe("serializeToMarkdown", () => {
     expect(node.metadata).toEqual({ kind: "web", url: "https://example.com", previewTitle: "Example", previewDescription: "A preview", previewImage: "https://example.com/preview.png" });
 
     const reparsed = parseFile("typed.md", serializeToMarkdown(doc));
-    expect(reparsed.nodes.get("portal")!.metadata).toEqual(node.metadata);
+    expect(reparsed.nodes.get(reparsed.rootId)!.metadata).toEqual(node.metadata);
   });
 
   test("ignores malformed or unsupported node metadata", () => {
@@ -355,12 +355,13 @@ const answer: number = 42;
     expect(reparsed.frontmatter.updated).not.toBe("2026-04-06T14:30:00Z");
   });
 
-  test("writes BloomMD node ids into heading comments", () => {
+  test("writes Markdown without node ID comments", () => {
     const doc = parseFile("test.md", SAMPLE_MD);
     const serialized = serializeToMarkdown(doc);
     const root = doc.nodes.get(doc.rootId)!;
 
-    expect(serialized).toContain(`# Mein Projekt <!-- bloommd:id=${root.id} -->`);
+    expect(serialized).toContain("# Mein Projekt\n");
+    expect(serialized).not.toContain("bloommd:id=");
     const reparsed = parseFile("test.md", serialized);
     expect(reparsed.rootId).toBe(root.id);
   });
@@ -541,7 +542,41 @@ describe("concept map metadata", () => {
 
   test("round-trips them through the desktop and web serializer", () => {
     const again = parseFile("map.md", serializeToMarkdown(parseFile("map.md", markdown)));
-    expect(again.nodes.get("w")?.metadata?.note).toBe("Wirtschaft");
-    expect(again.nodes.get("w")?.metadata?.relations).toEqual([{ target: "a", label: "braucht" }, { target: "u" }]);
+    expect(again.nodes.get(again.rootId)?.metadata?.note).toBe("Wirtschaft");
+    expect(again.nodes.get(again.rootId)?.metadata?.relations?.map((relation) => ({ ...relation, target: again.nodes.get(relation.target)?.title }))).toEqual([{ target: "Arbeit", label: "braucht" }, { target: "Unternehmen" }]);
+  });
+});
+
+describe("stripBloomMdComments", () => {
+  test("removes a bloommd:id comment together with the space before it", () => {
+    expect(stripBloomMdComments("## Entscheidung <!-- bloommd:id=abc123 -->\n\n- Entscheid: bestätigt")).toBe(
+      "## Entscheidung\n\n- Entscheid: bestätigt",
+    );
+  });
+
+  test("removes a bloommd:meta comment", () => {
+    expect(stripBloomMdComments('## Aufgabe <!-- bloommd:meta={"kind":"task","status":"open"} -->\ntext')).toBe("## Aufgabe\ntext");
+  });
+
+  test("removes several comments in one line and leaves no trailing space", () => {
+    expect(stripBloomMdComments('## Titel <!-- bloommd:id=a1 --> <!-- bloommd:meta={"kind":"topic"} -->\nrest')).toBe("## Titel\nrest");
+  });
+
+  test("keeps the text after a comment that sits mid-line", () => {
+    expect(stripBloomMdComments("vorher <!-- bloommd:id=a1 --> nachher")).toBe("vorher nachher");
+  });
+
+  test("keeps ordinary HTML comments", () => {
+    const text = "## Titel <!-- TODO: prüfen -->\n<!-- bloommd ohne Schlüssel -->";
+    expect(stripBloomMdComments(text)).toBe(text);
+  });
+
+  test("keeps blank lines and CRLF line breaks", () => {
+    expect(stripBloomMdComments("# A <!-- bloommd:id=a -->\r\n\r\nText\r\n")).toBe("# A\r\n\r\nText\r\n");
+  });
+
+  test("returns text without BloomMD comments unchanged", () => {
+    const text = "# Titel  \n\n- Punkt mit zwei Leerzeichen  \n";
+    expect(stripBloomMdComments(text)).toBe(text);
   });
 });

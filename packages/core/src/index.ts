@@ -11,7 +11,7 @@ export type {
 } from "./types";
 
 export { HeadingDepthError, MAX_HEADING_LEVEL } from "./types";
-export { parseFile, serializeToMarkdown } from "./parser";
+export { parseFile, serializeToMarkdown, serializeForTransport, stripBloomMdComments } from "./parser";
 export { exportOpml, exportOpmlOutline, importOpml, OpmlError, type OpmlErrorCode, type OpmlImportResult, type OpmlOutlineNode } from "./opml";
 export {
   CONFLICT_COPY_LABELS,
@@ -27,7 +27,7 @@ export { collapseUnchanged, diffLines, diffStats, type DiffKind, type DiffLine, 
 export { addNode, deleteNode, moveNode, renameNode } from "./operations";
 export { FileStore } from "./fileStore";
 export { filenameForTitle, filenameForTitleInPath, normalizeMarkdownFilename, normalizeMarkdownPath, normalizeFolderPath, sanitizeMarkdownFilename, resolveMarkdownPath, resolveFolderPath } from "./paths";
-export { documentToYDoc, yDocToDocument } from "./yjs-bridge";
+export { documentToYDoc, yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
 export {
   yAddNode,
   yDeleteNode,
@@ -37,6 +37,7 @@ export {
   yUpdateContent,
   yUpdateFrontmatter,
 } from "./yjs-operations";
+export { TREE_REPAIR_ORIGIN, touchesTree, yEnsureTree } from "./yjs-tree-repair";
 export { yUpdateContentDiff } from "./yjs-content-sync";
 export { signSyncTicket, verifySyncTicket } from "./sync-ticket";
 export type { SyncTicketClaims } from "./sync-ticket";
@@ -112,6 +113,7 @@ export {
   FILE_NODE_PREFIX,
   FOLDER_NODE_PREFIX,
   type WorkspaceGraph,
+  type WorkspaceGraphOptions,
   type WorkspaceNode,
   type WorkspaceNodeKind,
   type WorkspaceEdge,
@@ -156,6 +158,10 @@ export {
 } from "./bibliography";
 export {
   lintWorkspace,
+  knowledgeOwnershipFindings,
+  teamBereichFolders,
+  teamTemplateFindings,
+  inTeamBereich,
   checkRoundtrip,
   type LintFinding,
   type LintResult,
@@ -176,6 +182,60 @@ export {
   type IndexBacklink,
   type IndexBacklinks,
 } from "./workspace-index";
+export { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "./read-boundary";
+export { AgentLoopGuard, AgentLoopRefusedError, AGENT_LOOP_DEFAULT_MAX_STEPS, AGENT_LOOP_MESSAGES, type AgentLoopLook, type AgentLoopRefusal, type AgentLoopRefusalReason, type AgentLoopSource } from "./agent-loop";
+export { fileCitation, frontmatterCitation, lineCitation, nodeCitations, type Citation, type CitationSection, type CitableDocument } from "./citation";
+export {
+  CHUNKER_VERSION,
+  CHUNK_OVERLAP_CHARS,
+  MAX_CHUNK_CHARS,
+  chunkContentHash,
+  chunkMap,
+  type Chunk,
+  type ChunkCitation,
+  type ChunkableMap,
+  type ChunkableNode,
+} from "./chunking";
+export {
+  RRF_K,
+  SEARCH_MODES,
+  SEMANTIC_NOT_AVAILABLE_HINT,
+  reciprocalRankFusion,
+  type SearchMode,
+  type SemanticBackend,
+  type SemanticBackendAnswer,
+  type SemanticBackendHit,
+  type FoundBy,
+  type FusedNode,
+  type FusionOptions,
+  type RankedNode,
+} from "./hybrid-ranking";
+export {
+  isQuestionLike,
+  keywordSearchHint,
+  KEYWORD_SEARCH_HINT,
+  KEYWORD_SEARCH_HINTS,
+  QUESTION_LIKE_MAX_WORDS,
+  type KeywordSearchHintLocale,
+} from "./search-hint";
+export {
+  DEFAULT_EMBEDDING_BATCH_SIZE,
+  DEFAULT_EMBEDDING_MODEL_ID,
+  DEFAULT_EMBEDDING_REQUEST_MODEL,
+  DEFAULT_EMBEDDING_TIMEOUT_MS,
+  EMBEDDING_COLUMN_DIMENSION,
+  EMBEDDING_NOT_CONFIGURED,
+  EmbeddingError,
+  createHttpEmbeddingProvider,
+  embeddingConfigFromEnv,
+  embeddingHostLabel,
+  embeddingProviderFromEnv,
+  type EmbeddingErrorCode,
+  type EmbeddingFetch,
+  type EmbeddingFromEnv,
+  type EmbeddingProvider,
+  type HttpEmbeddingConfig,
+} from "./embedding";
 export {
   searchWorkspace,
   backlinksFor,
@@ -188,6 +248,7 @@ export {
   callWorkspaceAgentTool,
   type WorkspaceAgentToolName,
   type WorkspaceAgentResult,
+  type WorkspaceAgentContext,
 } from "./workspace-agent";
 export {
   DEFAULT_TEMPLATE_FOLDER,
@@ -204,3 +265,26 @@ export {
   type NoteTemplate,
   type NoteTemplateLocale,
 } from "./note-templates";
+export {
+  CONFLICT_RELATION_LABEL,
+  CONFLICT_TITLE_PREFIX,
+  UNKNOWN_DEVICE,
+  OfflineIdentityConflictError,
+  OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE,
+  conflictCopyTitle,
+  formatConflictTime,
+  listConflictCopies,
+  parseConflictCopyTitle,
+  planOfflineMerge,
+  yCreateConflictCopy,
+  yResolveConflict,
+  type ConflictAuthor,
+  type NodeConflict,
+  type OfflineMergeInput,
+  type OfflineMergePlan,
+  type ConflictCopyInfo as OfflineConflictCopy,
+} from "./offline-conflict";
+
+export { matchTextNodes, derivedNodeIds, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, textAnchor } from "./node-identity";
+
+export { reconcileDocumentIds } from "./reconcile-document";

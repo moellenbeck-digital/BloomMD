@@ -1,7 +1,8 @@
 import dagre from "dagre";
+import { workspaceNodeKind } from "../utils/workspaceSource";
 import type { Node, Edge } from "@xyflow/react";
 import type { MindMapDocument, MindMapNodeMetadata } from "@bloommd/core/browser";
-import { extractLinksFromMarkdown, extractMapLinksFromMarkdown, extractPdfLinksFromMarkdown } from "../utils/links";
+import { extractLinksFromMarkdown, extractMapLinksFromMarkdown, extractPdfLinksFromMarkdown, resolveMapLinkInDocument } from "../utils/links";
 
 export type EdgeMode = "hierarchy" | "links" | "backlinks" | "all";
 export type EdgeRelation = "hierarchy" | "link" | "backlink";
@@ -47,7 +48,8 @@ export function layoutMindMap(doc: MindMapDocument, edgeMode: EdgeMode = "hierar
 
   for (const [id, node] of doc.nodes) {
     const estimatedWidth = Math.max(140, Math.min(node.title.length * 9 + 40, 280));
-    g.setNode(id, { width: estimatedWidth, height: 44 });
+    const kind = workspaceNodeKind(doc, id);
+    g.setNode(id, { width: kind === "file" || kind === "folder" ? Math.max(estimatedWidth, 230) : estimatedWidth, height: kind === "file" ? 108 : kind === "folder" ? 76 : 44 });
     if (node.parentId) {
       g.setEdge(node.parentId, id);
     }
@@ -67,6 +69,9 @@ export function layoutMindMap(doc: MindMapDocument, edgeMode: EdgeMode = "hierar
         id: node.id,
         type: "mindmap",
         position: { x: pos.x - pos.width / 2, y: pos.y - pos.height / 2 },
+        // Seed viewport culling before offscreen nodes mount; ResizeObserver refines visible nodes.
+        initialWidth: pos.width,
+        initialHeight: pos.height,
         data: {
           label: node.title,
           level: node.level,
@@ -89,7 +94,10 @@ export function layoutMindMap(doc: MindMapDocument, edgeMode: EdgeMode = "hierar
       source: node.parentId!,
       target: node.id,
       type: "mindmap",
-      data: { relation: "hierarchy" satisfies EdgeRelation },
+      data: {
+        relation: "hierarchy" satisfies EdgeRelation,
+        ...(workspaceNodeKind(doc, node.id) === "heading" ? { workspaceContent: true } : {}),
+      },
     }));
 
   const referenceEdges: Edge[] = [];
@@ -119,8 +127,9 @@ export function layoutMindMap(doc: MindMapDocument, edgeMode: EdgeMode = "hierar
     }
     for (const link of extractMapLinksFromMarkdown(node.content)) {
       const linkFile = link.targetFile?.replace(/\.md$/i, "") ?? null;
-      if (link.targetNodeId && (!linkFile || linkFile === currentFilename)) {
-        targets.add(link.targetNodeId);
+      if (!isWorkspaceDocument && (!linkFile || linkFile === currentFilename)) {
+        const resolved = resolveMapLinkInDocument({ ...link, targetFile: null }, doc.filePath, doc.nodes.values());
+        if (resolved.status === "resolved") targets.add(resolved.nodeId);
       }
     }
 

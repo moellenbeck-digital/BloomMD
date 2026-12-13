@@ -91,7 +91,10 @@ export default defineConfig({
     dedupe: ["react", "react-dom"],
     alias: {
       "@bloommd/core/browser": resolve(packageDir, "../core/src/browser.ts"),
+      "@bloommd/core/ids": resolve(packageDir, "../core/src/ids.ts"),
+      "@bloommd/core/knowledge": resolve(packageDir, "../core/src/knowledge.ts"),
       "@bloommd/core": resolve(packageDir, "../core/src/index.ts"),
+      "@bloommd/ui/workspace-nodes.css": resolve(packageDir, "../ui/src/workspace/workspace-nodes.css"),
       "@bloommd/ui": resolve(packageDir, "../ui/src/index.ts"),
     },
   },

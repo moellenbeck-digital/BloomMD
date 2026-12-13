@@ -1,5 +1,6 @@
 "use client";
 
+import { shortId } from "@bloommd/core/ids";
 import { useCallback, useEffect, useRef, useImperativeHandle, forwardRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AlertTriangle, FilePlus, History, FilePlus2, FolderPlus, Upload, Download, FileText, ListTree, FileDown, ImageDown, Shapes, Link2, Save, Check, RefreshCw, CircleHelp, Info, Sun, Moon, Palette, RotateCcw, Search, Languages, BookOpen, MessageSquare, UserCircle, Rocket, type LucideIcon } from "lucide-react";
 import { importOpml, isWorkspaceMindMap, OpmlError, parseFile, serializeToMarkdown } from "@bloommd/core/browser";
@@ -13,6 +14,8 @@ import { useTheme } from "../hooks/useTheme";
 import { ThemeCustomDialog } from "./ThemeCustomDialog";
 
 interface ToolbarProps {
+  /** Optional host-owned preference; safety saves and live sync stay controlled by the host. */
+  autosave?: { enabled: boolean; onChange: (enabled: boolean) => void };
   onReload?: () => void;
   onToggleHelp?: () => void;
   onOpenAbout?: () => void;
@@ -121,12 +124,13 @@ function ToolbarMenu({ label, Icon, testId, children }: ToolbarMenuProps) {
 
 const toolbarMenuItemClass = "flex w-full items-center gap-2 rounded-md px-2.5 py-2 pointer-coarse:min-h-11 text-left text-sm text-[var(--color-ink-muted)] transition-colors hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)]";
 
-export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar({ onReload, onToggleHelp, onOpenAbout, onToggleCommandPalette, onOpenFeedback, feedbackTestId, onOpenOnboarding, docsHref, accountHref, onCreateFolder, onCreateFromTemplate, onNewFile, onSaveFile, onImportFile, onCreateNew, onDeliverExport, onShareLink, onOpenHistory }, ref) {
+export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar({ autosave, onReload, onToggleHelp, onOpenAbout, onToggleCommandPalette, onOpenFeedback, feedbackTestId, onOpenOnboarding, docsHref, accountHref, onCreateFolder, onCreateFromTemplate, onNewFile, onSaveFile, onImportFile, onCreateNew, onDeliverExport, onShareLink, onOpenHistory }, ref) {
   const { t, locale, toggleLocale } = useLocale();
   const platform = usePlatform();
   const { theme, toggleTheme, customTheme, saveCustomTheme, resetCustomTheme } = useTheme();
   const [themeDialogOpen, setThemeDialogOpen] = useState(false);
   const document = useMindMapStore((s) => s.document);
+  const isOverview = isWorkspaceMindMap(document);
   const setDocument = useMindMapStore((s) => s.setDocument);
   const setStorageMetadata = useMindMapStore((s) => s.setStorageMetadata);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -140,7 +144,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
     }
     const title = t.newMindmap;
     const slug = `mindmap-${Date.now()}`;
-    const id = crypto.randomUUID().slice(0, 8);
+    const id = shortId();
     const now = new Date().toISOString();
 
     const markdown = [
@@ -227,8 +231,9 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
 
   const onExport = useCallback(async () => {
     if (!document) return;
+    if (isWorkspaceMindMap(document)) { setStatusMessage(t.derivedWorkspaceExport); return; }
     setExportOpen((open) => !open);
-  }, [document]);
+  }, [document, setStatusMessage, t.derivedWorkspaceExport]);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -340,14 +345,15 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
       <button
         type="button"
         data-testid="toolbar-new"
-        onClick={onNew}
-        className="p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
-        title={`${t.newMindmap} (Cmd+N)`}
-        aria-label={t.newMindmap}
+        onClick={isOverview && onCreateFromTemplate ? onCreateFromTemplate : onNew}
+        className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
+        title={isOverview ? t.newWorkspaceFile : `${t.newMindmap} (Cmd+N)`}
+        aria-label={isOverview ? t.newWorkspaceFile : t.newMindmap}
       >
         <FilePlus size={18} />
+        {isOverview && <span className="ml-1 text-xs">{t.newWorkspaceFile}</span>}
       </button>
-      <button
+      {!isOverview && <button
         type="button"
         data-testid="toolbar-save"
         onClick={onSave}
@@ -365,20 +371,20 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
         aria-label={saveError ? t.saveFailed : t.save}
       >
         {saveError ? <AlertTriangle size={18} /> : saved ? <Check size={18} /> : <Save size={18} />}
-      </button>
+      </button>}
       </div>
       <div className="flex items-center gap-0.5 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] p-0.5" role="group" aria-label={t.fileActions} data-testid="toolbar-file-actions">
       <button
         type="button"
         data-testid="toolbar-import"
         onClick={onImport}
-        className="p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
+        className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
         title={`${t.importMd} (Cmd+I)`}
         aria-label={t.importMd}
       >
         <Upload size={18} />
       </button>
-      <div ref={exportMenuRef} className="relative">
+      {!isOverview && <div ref={exportMenuRef} className="relative">
         <button
           type="button"
           ref={exportButtonRef}
@@ -387,7 +393,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
           aria-expanded={exportOpen}
           onClick={() => void onExport()}
           disabled={!document}
-          className="p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150 disabled:opacity-30"
+          className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150 disabled:opacity-30"
           title={`${t.exportMenu} (Cmd+E)`}
           aria-label={t.exportMenu}
         >
@@ -423,14 +429,14 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
             })}
           </div>
         )}
-      </div>
+      </div>}
       {onShareLink && (
         <button
           type="button"
           data-testid="toolbar-share-link"
           onClick={() => void onShareLink()}
           disabled={!document}
-          className="p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150 disabled:opacity-30"
+          className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150 disabled:opacity-30"
           title={t.shareReadOnlyLink}
           aria-label={t.shareReadOnlyLink}
         >
@@ -443,7 +449,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
           data-testid="toolbar-history"
           onClick={onOpenHistory}
           disabled={!document}
-          className="p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150 disabled:opacity-30"
+          className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150 disabled:opacity-30"
           title={t.historyAction}
           aria-label={t.historyAction}
         >
@@ -456,19 +462,19 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
           data-testid="toolbar-reload"
           onClick={onReload}
           disabled={!document}
-          className="p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150 disabled:opacity-30"
+          className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-lg text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150 disabled:opacity-30"
           title={`${t.reload} (Cmd+R)`}
           aria-label={t.reload}
         >
           <RefreshCw size={18} />
         </button>
       )}
-      {onCreateFromTemplate && (
+      {onCreateFromTemplate && !isOverview && (
         <button
           type="button"
           data-testid="toolbar-create-from-template"
           onClick={onCreateFromTemplate}
-          className="p-2 pointer-coarse:p-[13px] rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
+          className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
           title={t.newFromTemplate}
           aria-label={t.newFromTemplate}
         >
@@ -480,11 +486,12 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
           type="button"
           data-testid="toolbar-create-folder"
           onClick={onCreateFolder}
-          className="p-2 pointer-coarse:p-[13px] rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
+          className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
           title={t.newFolder}
           aria-label={t.newFolder}
         >
           <FolderPlus size={18} />
+          {isOverview && <span className="ml-1 text-xs">{t.newFolder}</span>}
         </button>
       )}
       </div>
@@ -493,7 +500,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
           type="button"
           data-testid="toolbar-search"
           onClick={onToggleCommandPalette}
-          className="p-2 pointer-coarse:p-[13px] rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
+          className="inline-flex items-center gap-1 p-2 pointer-coarse:p-[13px] rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)] transition-all duration-150"
           title={`${t.commandPalette} (Cmd+K)`}
           aria-label={t.commandPalette}
         >
@@ -501,8 +508,19 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
         </button>
       )}
       <div className="w-px h-5 bg-[var(--color-border)] mx-1" />
-      {(onToggleHelp || onOpenAbout || onOpenFeedback || onOpenOnboarding || docsHref || accountHref) && (
+      {(autosave || onToggleHelp || onOpenAbout || onOpenFeedback || onOpenOnboarding || docsHref || accountHref) && (
         <ToolbarMenu label={t.helpAndSettings} Icon={CircleHelp} testId="toolbar-help-menu">
+          {autosave && <>
+            <button type="button" role="menuitemcheckbox" aria-checked={autosave.enabled} aria-describedby="autosave-setting-hint" data-testid="toolbar-autosave" onClick={() => autosave.onChange(!autosave.enabled)} className={toolbarMenuItemClass}>
+              <Save size={16} aria-hidden="true" />
+              <span className="flex-1">{t.automaticSaving}</span>
+              <span aria-hidden="true" className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${autosave.enabled ? "bg-[var(--color-primary)]" : "bg-[var(--color-border-strong)]"}`}>
+                <span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform ${autosave.enabled ? "translate-x-[18px]" : "translate-x-0.5"}`} />
+              </span>
+            </button>
+            <p id="autosave-setting-hint" className="max-w-72 px-2.5 pb-2 text-xs leading-relaxed text-[var(--color-ink-muted)]">{t.autosaveSafetyHint}</p>
+            <div className="my-1 border-t border-[var(--color-border)]" />
+          </>}
           {onOpenAbout && <button type="button" role="menuitem" data-testid="toolbar-about" onClick={onOpenAbout} className={toolbarMenuItemClass}><Info size={16} aria-hidden="true" /><span>{t.aboutTitle}</span></button>}
           {onToggleHelp && <button type="button" role="menuitem" data-testid="toolbar-help" onClick={onToggleHelp} className={toolbarMenuItemClass}><CircleHelp size={16} aria-hidden="true" /><span>{t.helpTitle}</span><kbd className="ml-auto text-[10px] text-[var(--color-ink-faint)]">F1</kbd></button>}
           {onOpenOnboarding && <button type="button" role="menuitem" data-testid="toolbar-onboarding" onClick={onOpenOnboarding} className={toolbarMenuItemClass}><Rocket size={16} aria-hidden="true" /><span>{t.gettingStarted}</span></button>}

@@ -4,7 +4,7 @@ import { Awareness } from "y-protocols/awareness";
 import type { ServerWebSocket } from "bun";
 import { KnowledgeNodeNotFoundError } from "@bloommd/core/knowledge";
 import { createSyncServer, getSyncRoomOpenFailure, isSyncOriginAllowed, isSyncTokenAuthorized, processSyncClientMessage, refreshSyncClientPermission, type SyncWebSocketState } from "./server";
-import { createRoomManager, SyncRoomBusyError, SyncRoomCapacityError } from "./rooms";
+import { createRoomManager, SyncRoomBusyError, SyncRoomCapacityError, SyncServerDrainingError } from "./rooms";
 import { TestClock } from "./clock";
 import { SyncDocumentVersionConflictError, type DocumentPersistence } from "./persistence";
 import { parseFile } from "@bloommd/core";
@@ -294,6 +294,7 @@ describe("sync health", () => {
       destroyTimer: null,
       isPersisting: false,
       revision: 0,
+      persistedRevision: 0,
       persistenceOperation: null,
       lastPersistError: null,
     } satisfies SyncRoom;
@@ -340,6 +341,9 @@ describe("room open failures", () => {
   test("maps room capacity to a terminal capacity close code", () => {
     expect(getSyncRoomOpenFailure(new SyncRoomCapacityError())).toEqual({ code: 4008, reason: "Room capacity reached" });
     expect(getSyncRoomOpenFailure(new Error("missing file"))).toEqual({ code: 4004, reason: "File not found" });
+    // Passing states must not end the client for good: it reconnects and brings its edits (#857).
+    expect(getSyncRoomOpenFailure(new SyncServerDrainingError())).toEqual({ code: 1012, reason: "Service restarting" });
+    expect(getSyncRoomOpenFailure(new SyncRoomBusyError())).toEqual({ code: 1013, reason: "Room is busy" });
   });
 });
 
@@ -414,6 +418,47 @@ describe("single-writer document mutations", () => {
       userId: "user-1",
       permission: "write",
     });
+  });
+
+  test("@t926 answers a viewer snapshot with 403 READ_ONLY, opens no room and leaves none degraded", async () => {
+    let permission: "read" | "write" = "read";
+    let saves = 0;
+    const persistence: DocumentPersistence = {
+      authorize: async () => permission,
+      load: async (descriptor) => ({
+        ...parseFile(descriptor.filename, "# Map"),
+        storage: { mode: "database", documentId: "doc-1", workspaceId: "workspace-1", version: 1 },
+      }),
+      // What the real persistence does for a non-writer: the save fails with a version conflict.
+      save: async (_descriptor, document) => {
+        saves += 1;
+        if (permission === "read") throw new SyncDocumentVersionConflictError();
+        return { ...document, storage: { ...document.storage!, version: 2 } };
+      },
+    };
+    const roomManager = createRoomManager({ baseDir: "", port: 0, persistDebounceMs: 50, destroyDelayMs: 100 }, persistence, new TestClock());
+    const { app } = createSyncServer(roomManager, { syncSecret: secret });
+    const put = () => app.request("/internal/documents/doc-1/snapshot", {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ filename: "map.md", markdown: "# Changed", workspaceId: "workspace-1", userId: "user-1", expectedVersion: 1 }),
+    });
+
+    const refused = await put();
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "READ_ONLY", error: expect.stringContaining("read-only") });
+    expect(saves).toBe(0);
+
+    const status = await app.request("/internal/rooms/doc-1", { headers: { Authorization: `Bearer ${secret}` } });
+    expect(await status.json()).toMatchObject({ active: false, degraded: false });
+    expect((await app.request("/ready")).status).toBe(200);
+
+    // The owner/editor save afterwards works.
+    permission = "write";
+    const saved = await put();
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ version: 2 });
+    await roomManager.shutdown();
   });
 
   test("routes agent node operations to the room manager and rejects malformed nodes", async () => {
@@ -533,5 +578,55 @@ describe("quota refusal of the document mutation API (#380)", () => {
       expect(response.status).toBe(413);
       expect(await response.json()).toMatchObject({ code: "QUOTA_EXCEEDED", usedBytes: 1234, limitBytes: 5678 });
     }
+  });
+});
+
+describe("internal room restore (#505)", () => {
+  const secret = "sync-secret-with-enough-variety-123";
+  const body = JSON.stringify({ filename: "a.md", markdown: "# Alpha\n" });
+  const request = (headers: Record<string, string> = {}) => ({ method: "POST", headers: { "Content-Type": "application/json", ...headers }, body });
+
+  test("refuses a call without valid access", async () => {
+    const replaced: string[] = [];
+    const roomManager = { getRooms: () => new Map(), replaceRoomDocument: async (key: string) => { replaced.push(key); return { replaced: true, clients: 0 }; } };
+    const { app } = createSyncServer(roomManager as never, { syncSecret: secret });
+
+    expect((await app.request("/internal/rooms/a.md/restore", request())).status).toBe(401);
+    expect((await app.request("/internal/rooms/a.md/restore", request({ Authorization: "Bearer wrong" }))).status).toBe(401);
+    expect((await app.request("/internal/rooms/a.md/restore", request({ Authorization: `Bearer ${secret}x` }))).status).toBe(401);
+    expect(replaced).toEqual([]);
+  });
+
+  test("is closed when no credential is configured, also for a caller that sends none", async () => {
+    const replaced: string[] = [];
+    const roomManager = { getRooms: () => new Map(), replaceRoomDocument: async (key: string) => { replaced.push(key); return { replaced: true, clients: 0 }; } };
+    const { app } = createSyncServer(roomManager as never, {});
+
+    expect((await app.request("/internal/rooms/a.md/restore", request())).status).toBe(401);
+    expect((await app.request("/internal/rooms/a.md/restore", request({ Authorization: "Bearer " }))).status).toBe(401);
+    expect(replaced).toEqual([]);
+  });
+
+  test("the folder setup passes with its internal key, the secret also passes", async () => {
+    const replaced: string[] = [];
+    const roomManager = { getRooms: () => new Map(), replaceRoomDocument: async (key: string) => { replaced.push(key); return { replaced: true, clients: 2 }; } };
+    const folder = createSyncServer(roomManager as never, { internalKey: "internal-key-of-the-folder-setup" });
+    const cloud = createSyncServer(roomManager as never, { syncSecret: secret, internalKey: "ignored-when-a-secret-exists" });
+
+    expect((await folder.app.request("/internal/rooms/a.md/restore", request({ Authorization: "Bearer wrong" }))).status).toBe(401);
+    const accepted = await folder.app.request("/internal/rooms/a.md/restore", request({ Authorization: "Bearer internal-key-of-the-folder-setup" }));
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toEqual({ replaced: true, clients: 2 });
+    expect((await cloud.app.request("/internal/rooms/b.md/restore", request({ Authorization: "Bearer ignored-when-a-secret-exists" }))).status).toBe(401);
+    expect((await cloud.app.request("/internal/rooms/b.md/restore", request({ Authorization: `Bearer ${secret}` }))).status).toBe(200);
+    expect(replaced).toEqual(["a.md", "b.md"]);
+  });
+
+  test("needs filename and markdown", async () => {
+    const roomManager = { getRooms: () => new Map(), replaceRoomDocument: async () => ({ replaced: true, clients: 0 }) };
+    const { app } = createSyncServer(roomManager as never, { syncSecret: secret });
+    const response = await app.request("/internal/rooms/a.md/restore", { method: "POST", headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" }, body: JSON.stringify({ filename: "a.md" }) });
+
+    expect(response.status).toBe(400);
   });
 });

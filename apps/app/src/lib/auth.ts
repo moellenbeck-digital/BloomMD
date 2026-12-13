@@ -38,8 +38,22 @@ export interface ApiRequestIdentity {
 
 const READ_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
+function pathOf(request: Request): string | null {
+  try {
+    return new URL(request.url).pathname;
+  } catch {
+    return null;
+  }
+}
+
 /** Rights, proposals and change log of agent tokens: tools of the workspace owner, never of an agent. */
 const AGENT_OWNER_PATH = /^\/api\/workspaces\/[^/]+\/(agent-rights|agent-token-proposals|agent-log)(\/|$)/;
+
+/**
+ * The semantic side of the search (#805): a read-only POST, the same reading as `GET /api/mindmaps` (the question goes in the body, not in a URL
+ * that logs keep). Limited tokens, also read-only ones, may use it; what they find is decided by the rights of the token, as everywhere.
+ */
+const SEMANTIC_SEARCH_PATH = /^\/api\/workspaces\/[^/]+\/semantic-search\/?$/;
 
 /**
  * Whether a token's limits allow this request. Limited tokens (read-only, bound to workspaces or
@@ -48,13 +62,15 @@ const AGENT_OWNER_PATH = /^\/api\/workspaces\/[^/]+\/(agent-rights|agent-token-p
  * owner tools for agent rights; an agent token never may, so it cannot widen its own rights.
  */
 export function accessTokenAllows(request: Request, token: { scope: "read" | "write"; workspaceIds: string[] | null; agentName?: string | null }): boolean {
-  if (token.scope === "read" && !READ_METHODS.has(request.method.toUpperCase())) return false;
+  const requestPath = pathOf(request);
+  const isSemanticSearch = request.method.toUpperCase() === "POST" && requestPath !== null && SEMANTIC_SEARCH_PATH.test(requestPath);
+  if (token.scope === "read" && !READ_METHODS.has(request.method.toUpperCase()) && !isSemanticSearch) return false;
   const limited = token.scope === "read" || Boolean(token.workspaceIds?.length) || Boolean(token.agentName);
   if (!limited) return true;
   try {
     const path = new URL(request.url).pathname;
     if (!token.agentName && AGENT_OWNER_PATH.test(path)) return true;
-    return path === "/api/mindmaps" || path.startsWith("/api/mindmaps/") || (token.scope === "write" && path === "/api/sync-ticket");
+    return isSemanticSearch || path === "/api/mindmaps" || path.startsWith("/api/mindmaps/") || (token.scope === "write" && path === "/api/sync-ticket");
   } catch {
     return false;
   }

@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lintWorkspace } from "@bloommd/core";
 import { outlineMarkdown, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
-import { KNOWLEDGE_TEMPLATES } from "@bloommd/core/knowledge-templates";
+import { isTeamTemplateId, KNOWLEDGE_TEMPLATES } from "@bloommd/core/knowledge-templates";
 import { runAgentCli } from "./agent-cli";
 import { EXIT } from "./agent-learnings";
 import { writeAccessConfig } from "./knowledge-store";
@@ -175,8 +175,8 @@ async function ingest(root: string, test: Case, sections: KnowledgeNodeInput[] =
 }
 
 describe("agent ingest: every template with a German example text", () => {
-  test("the cases cover every ingestable template (meeting has its own tests with besprechung-transkript.txt)", () => {
-    expect(CASES.map((entry) => entry.template).sort()).toEqual(KNOWLEDGE_TEMPLATES.filter((template) => template.id !== "learning" && template.id !== "meeting").map((template) => template.id).sort());
+  test("the cases cover every ingestable template (meeting has its own tests with besprechung-transkript.txt; learning and the team templates are not ingested)", () => {
+    expect(CASES.map((entry) => entry.template).sort()).toEqual(KNOWLEDGE_TEMPLATES.filter((template) => !isTeamTemplateId(template.id) && template.id !== "meeting").map((template) => template.id).sort());
   });
 
   for (const entry of CASES) {

@@ -111,8 +111,8 @@ export function searchWikiBundle(bundle: WikiBundle, query: WikiSearchQuery): Wi
     }
 
     if (query.onlyProblems) {
-      const problem = page.sources.length === 0 || page.trustTier === "unattributed";
-      if (!problem) continue;
+      // "No source" means the page cites none; the trust tier says who vouches for it, not what it cites.
+      if (page.sources.length > 0) continue;
       matchedOn.push("problem");
     }
 

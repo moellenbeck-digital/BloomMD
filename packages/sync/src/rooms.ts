@@ -1,9 +1,12 @@
 import type { ServerWebSocket } from "bun";
+import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
-import { documentToYDoc, yAddNode, yDocToDocument, yUpdateContentDiff, type MindMapDocument, type MindMapNodeMetadata } from "@bloommd/core";
-import { applyKnowledgeNodesToYDoc } from "@bloommd/core/knowledge-yjs";
+import { TREE_REPAIR_ORIGIN, documentToYDoc, touchesTree, yAddNode, yDocToDocument, yEnsureTree, yUpdateContentDiff, type MindMapDocument, type MindMapNodeMetadata } from "@bloommd/core";
+import { applyAgentKnowledgeNodesToYDoc, applyKnowledgeNodesToYDoc } from "@bloommd/core/knowledge-yjs";
 import type { KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { broadcastUpdate } from "./sync-handler";
+import { trackNodeAuthors } from "./offline-merge";
+import { createFileSnapshotStore } from "./snapshots";
 import { systemClock, type SyncClock } from "./clock";
 import { createSyncTelemetry, type SyncTelemetry } from "./observability";
 import {
@@ -23,6 +26,28 @@ import type { PersistenceOperation, RoomDescriptor, SyncRoom, SyncServerConfig, 
 
 const PERSISTENCE_ORIGIN = "bloommd:persistence";
 const MAX_RECOVERY_DELAY_MS = 60_000;
+/** How many idle rooms keep their Yjs history for a reconnecting client (#261). */
+const MAX_REMEMBERED_LINEAGES = 100;
+
+/**
+ * The Yjs history of a room that was closed after its last client left. A client that was offline
+ * brings a state built on that history; the CRDT merge only keeps its edits when the reopened room
+ * continues the same history. A room rebuilt from Markdown alone starts a new one, and the merge
+ * then lets one side's edit of a node silently disappear.
+ */
+interface RememberedLineage {
+  state: Uint8Array;
+  /** Fingerprint of the nodes; the frontmatter (`updated`) changes with every save and is left out. */
+  content: string;
+  version: number | undefined;
+}
+
+function documentContent(document: MindMapDocument): string {
+  const nodes = [...document.nodes.values()]
+    .sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+    .map((node) => [node.id, node.parentId, node.level, node.title, node.content, node.children, node.metadata ?? null]);
+  return JSON.stringify([document.rootId, nodes]);
+}
 
 /** Errors a later attempt cannot fix: they need a person or a reconciliation, not another save. */
 function isTerminalPersistenceError(error: unknown): boolean {
@@ -46,6 +71,14 @@ export class SyncRoomBusyError extends Error {
       ? "The document room has a persistence error and needs reconciliation."
       : "The document is currently active or has pending persistence work.");
     this.name = "SyncRoomBusyError";
+  }
+}
+
+/** The caller may read the document but not write it (viewer, read-only token): refused before any room exists. */
+export class SyncReadOnlyError extends Error {
+  constructor() {
+    super("The document is read-only for this user.");
+    this.name = "SyncReadOnlyError";
   }
 }
 
@@ -81,9 +114,19 @@ export interface RoomManager {
   addClient(room: SyncRoom, ws: ServerWebSocket<WebSocketData>): void;
   removeClient(room: SyncRoom, ws: ServerWebSocket<WebSocketData>): void;
   writeDocumentSnapshot(descriptor: RoomDescriptor, document: MindMapDocument, expectedVersion?: number, correlationId?: string): Promise<MindMapDocument>;
+  /**
+   * Puts a live room on a document that was restored from the version history (#505). Unlike a
+   * snapshot it takes an occupied room: the new state reaches every connected client as an
+   * ordinary update, and the room persists it, so its old state can no longer overwrite the
+   * restored file. A room that is not open needs nothing, it loads the file when it is needed.
+   */
+  replaceRoomDocument(key: string, document: MindMapDocument, correlationId?: string): Promise<{ replaced: boolean; clients: number }>;
   applyNodeContent(descriptor: RoomDescriptor, mutation: NodeContentMutation, correlationId?: string): Promise<MindMapDocument>;
-  /** Agent node operations, merged into the live room even while people are editing it. */
-  applyKnowledgeNodes(descriptor: RoomDescriptor, nodes: KnowledgeNodeInput[], correlationId?: string): Promise<{ document: MindMapDocument; ids: Record<string, string>; created: string[]; updated: string[] }>;
+  /**
+   * Agent node operations, merged into the live room even while people are editing it. `agent` names the agent token
+   * that sends them: the release of the old text is then taken back in the same change (#636).
+   */
+  applyKnowledgeNodes(descriptor: RoomDescriptor, nodes: KnowledgeNodeInput[], correlationId?: string, agent?: string): Promise<{ document: MindMapDocument; ids: Record<string, string>; created: string[]; updated: string[] }>;
   createDocument(descriptor: RoomDescriptor, document: MindMapDocument): Promise<MindMapDocument>;
   renameDocument(descriptor: RoomDescriptor, newFilename: string, expectedVersion?: number): Promise<DocumentRenameResult>;
   deleteDocument(descriptor: RoomDescriptor, expectedVersion?: number): Promise<void>;
@@ -106,12 +149,14 @@ export function createRoomManager(
   clock: SyncClock = systemClock,
 ): RoomManager {
   const rooms = new Map<string, SyncRoom>();
+  const snapshotStore = config.snapshotDir ? createFileSnapshotStore(config.snapshotDir) : null;
   // The executable injects the production logger. A library consumer that does not opt in still
   // gets the metric semantics without unexpectedly writing room lifecycle events to its stdout.
   const telemetry = config.telemetry ?? createSyncTelemetry({ write: () => undefined });
   const persistencePromises = new WeakMap<SyncRoom, Promise<void>>();
   const recoveryAttempts = new WeakMap<SyncRoom, number>();
   const keyLocks = new Map<string, Promise<void>>();
+  const lineages = new Map<string, RememberedLineage>();
   const mutatingKeys = new Set<string>();
   let draining = false;
 
@@ -131,6 +176,32 @@ export function createRoomManager(
     telemetry.setGauge("sync_degraded_rooms", degraded);
     telemetry.setGauge("sync_room_operations_in_flight", inFlight);
     telemetry.setGauge("sync_pending_persistence_rooms", pendingPersistence);
+  }
+
+  function rememberLineage(room: SyncRoom): void {
+    lineages.delete(room.key);
+    lineages.set(room.key, {
+      state: Y.encodeStateAsUpdate(room.yDoc),
+      content: documentContent(yDocToDocument(room.yDoc)),
+      version: room.version,
+    });
+    while (lineages.size > MAX_REMEMBERED_LINEAGES) {
+      const oldest = lineages.keys().next().value;
+      if (oldest === undefined) break;
+      lineages.delete(oldest);
+    }
+  }
+
+  /** The remembered history, but only if storage still holds exactly what the room last had. */
+  function restoreLineage(key: string, document: MindMapDocument): Y.Doc | null {
+    const remembered = lineages.get(key);
+    if (!remembered) return null;
+    lineages.delete(key);
+    if (remembered.version !== document.storage?.version) return null;
+    if (remembered.content !== documentContent(document)) return null;
+    const yDoc = new Y.Doc();
+    Y.applyUpdate(yDoc, remembered.state);
+    return yDoc;
   }
 
   function assertAcceptingWork(): void {
@@ -171,7 +242,7 @@ export function createRoomManager(
 
     // Load .md from disk → MindMapDocument → Y.Doc
     const doc = await persistence.load(descriptor);
-    const yDoc = documentToYDoc(doc);
+    const yDoc = restoreLineage(descriptor.key, doc) ?? documentToYDoc(doc);
     // The server mirrors presence but never participates, so it holds no local state of its own.
     const awareness = new Awareness(yDoc);
     awareness.setLocalState(null);
@@ -187,11 +258,19 @@ export function createRoomManager(
       clients: new Set(),
       awareness,
       awarenessClients: new Map(),
+      offline: {
+        devices: new Map(),
+        authors: new Map(),
+        snapshots: snapshotStore,
+        history: persistence.addHistory ? (_filename, versions, at) => persistence.addHistory!(descriptor, versions, at) : null,
+        now: () => clock.now(),
+      },
       persistTimer: null,
       persistenceTimeoutTimer: null,
       destroyTimer: null,
       isPersisting: false,
       revision: 0,
+      persistedRevision: 0,
       persistenceOperation: null,
       lastPersistError: null,
     };
@@ -210,6 +289,26 @@ export function createRoomManager(
       schedulePersist(room);
     });
 
+    // `meta.storage` belongs to the server (#562). A client that seeded its own Y.Doc from a copy
+    // without storage competes for that key, and whichever seed has the higher client id wins; a
+    // null there made every later save fail. A room with a version cursor takes the key back.
+    yDoc.on("afterTransaction", (transaction: Y.Transaction) => {
+      if (room.version == null || !room.documentId || !room.workspaceId) return;
+      if (transaction.origin === PERSISTENCE_ORIGIN || !(transaction.changed as Map<unknown, Set<string | null>>).get(yDoc.getMap("meta"))?.has("storage")) return;
+      const current = yDoc.getMap("meta").get("storage") as { documentId?: unknown } | null | undefined;
+      if (current && typeof current === "object" && typeof current.documentId === "string") return;
+      yDoc.transact(() => {
+        yDoc.getMap("meta").set("storage", { mode: "database", documentId: room.documentId, workspaceId: room.workspaceId, version: room.version });
+      }, PERSISTENCE_ORIGIN);
+    });
+
+    // Crossed moves of two devices (A under B, B under A) merge into a circle that hides both branches
+    // (#860). Every change to the tree is checked once it is applied; the repair goes out like any edit.
+    yDoc.on("afterTransaction", (transaction: Y.Transaction) => {
+      if (transaction.origin === TREE_REPAIR_ORIGIN || transaction.origin === PERSISTENCE_ORIGIN) return;
+      if (touchesTree(yDoc, transaction)) yEnsureTree(yDoc);
+    });
+
     // Attribute every presence id to the connection that announced it, so a disconnect can clear
     // exactly that client's entries. The origin is the ServerWebSocket passed to applyAwarenessUpdate.
     awareness.on("update", ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown) => {
@@ -220,6 +319,8 @@ export function createRoomManager(
       for (const id of removed) owned.delete(id);
       room.awarenessClients.set(ws, owned);
     });
+
+    trackNodeAuthors(room, yDoc);
 
     rooms.set(descriptor.key, room);
     refreshGauges();
@@ -251,6 +352,9 @@ export function createRoomManager(
     refreshGauges();
 
     if (room.clients.size === 0) {
+      // The flush covers the debounced save. Left scheduled, it would write once more afterwards,
+      // for a renamed file under the old name (#798).
+      cancelScheduledPersist(room);
       void flushRoom(room).then(() => scheduleDestroy(room)).catch((error: unknown) => scheduleRecoveryRetry(room, error));
     }
   }
@@ -261,6 +365,14 @@ export function createRoomManager(
     if (room.lastPersistError) throw new SyncRoomBusyError("degraded");
   }
 
+  /**
+   * A member who may only read is turned away before a room is opened or touched. A refusal that comes
+   * later, from the save, would leave a change in the room that nobody can store.
+   */
+  async function assertMayWrite(descriptor: RoomDescriptor): Promise<void> {
+    await persistence.assertCanWrite?.(descriptor);
+  }
+
   async function writeDocumentSnapshot(
     descriptor: RoomDescriptor,
     document: MindMapDocument,
@@ -268,6 +380,11 @@ export function createRoomManager(
     correlationId?: string,
   ): Promise<MindMapDocument> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
+    if (persistence.snapshots === false) throw new Error("Document snapshots are not supported by this persistence.");
+    // Before any room is opened: persistence only lets owner/editor write, so a read-only caller would open a
+    // room whose save fails and which then stays degraded until the pod restarts (#926).
+    if (await persistence.authorize(descriptor) === "read") throw new SyncReadOnlyError();
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
@@ -306,8 +423,55 @@ export function createRoomManager(
     });
   }
 
+  async function replaceRoomDocument(key: string, document: MindMapDocument, correlationId?: string): Promise<{ replaced: boolean; clients: number }> {
+    assertAcceptingWork();
+    return withKeyLock(key, async () => {
+      const room = rooms.get(key);
+      if (!room) return { replaced: false, clients: 0 };
+      room.correlationId = correlationId;
+      // A save of the old state that is already running must finish first, or it would land after
+      // the restored file.
+      const running = persistencePromises.get(room);
+      if (running) await running.catch(() => undefined);
+      if (room.persistTimer) {
+        clock.clearTimeout(room.persistTimer);
+        room.persistTimer = null;
+      }
+      if (room.destroyTimer) {
+        clock.clearTimeout(room.destroyTimer);
+        room.destroyTimer = null;
+      }
+      // The restored document comes from the history as parsed text: the room keeps the path and the
+      // storage metadata it was opened with, or its save would write to a path outside the folder.
+      const previous = yDocToDocument(room.yDoc);
+      const next: MindMapDocument = { ...document, filePath: previous.filePath, storage: previous.storage };
+      documentToYDoc(next, room.yDoc);
+      // The update above scheduled a save by the debounce; the restored state is written now.
+      if (room.persistTimer) {
+        clock.clearTimeout(room.persistTimer);
+        room.persistTimer = null;
+      }
+      try {
+        await persistRoom(room);
+      } catch (error) {
+        // Nothing half taken over: the room, and with it every client, goes back to the state it had,
+        // and the caller learns that the restore did not happen.
+        documentToYDoc(previous, room.yDoc);
+        if (room.persistTimer) {
+          clock.clearTimeout(room.persistTimer);
+          room.persistTimer = null;
+        }
+        if (room.clients.size === 0) scheduleDestroy(room);
+        throw error;
+      }
+      if (room.clients.size === 0) scheduleDestroy(room);
+      return { replaced: true, clients: room.clients.size };
+    });
+  }
+
   async function applyNodeContent(descriptor: RoomDescriptor, mutation: NodeContentMutation, correlationId?: string): Promise<MindMapDocument> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
@@ -340,8 +504,9 @@ export function createRoomManager(
     });
   }
 
-  async function applyKnowledgeNodes(descriptor: RoomDescriptor, nodes: KnowledgeNodeInput[], correlationId?: string) {
+  async function applyKnowledgeNodes(descriptor: RoomDescriptor, nodes: KnowledgeNodeInput[], correlationId?: string, agent?: string) {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
@@ -353,7 +518,10 @@ export function createRoomManager(
         }
         if (room.lastPersistError) throw new SyncRoomBusyError("degraded");
         room.userId = descriptor.userId;
-        const change = applyKnowledgeNodesToYDoc(room.yDoc, nodes);
+        const change = agent ? applyAgentKnowledgeNodesToYDoc(room.yDoc, nodes, agent) : applyKnowledgeNodesToYDoc(room.yDoc, nodes);
+        // Saves write to the room without sending that on, so open devices would hold this change back until their next
+        // resync, with the old head already gone. The whole state closes the gap at once.
+        if (agent && room.clients.size > 0) broadcastUpdate(Y.encodeStateAsUpdate(room.yDoc), room, null);
         cancelScheduledPersist(room);
         await flushRoom(room);
         if (room.clients.size === 0) scheduleDestroy(room);
@@ -366,6 +534,7 @@ export function createRoomManager(
 
   async function createDocument(descriptor: RoomDescriptor, document: MindMapDocument): Promise<MindMapDocument> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     const create = persistence.create;
     if (!create) throw new Error("Document creation is not supported by this persistence.");
     const key = `create:${descriptor.workspaceId ?? "local"}:${descriptor.filename.toLowerCase()}`;
@@ -378,6 +547,7 @@ export function createRoomManager(
     expectedVersion?: number,
   ): Promise<DocumentRenameResult> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     const rename = persistence.rename;
     if (!rename) throw new Error("Document rename is not supported by this persistence.");
     return withKeyLock(descriptor.key, async () => {
@@ -415,6 +585,7 @@ export function createRoomManager(
 
   async function deleteDocument(descriptor: RoomDescriptor, expectedVersion?: number): Promise<void> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     const remove = persistence.delete;
     if (!remove) throw new Error("Document deletion is not supported by this persistence.");
     return withKeyLock(descriptor.key, async () => {
@@ -436,7 +607,10 @@ export function createRoomManager(
     if (draining) return;
     if (room.destroyTimer) clock.clearTimeout(room.destroyTimer);
     room.destroyTimer = clock.setTimeout(() => {
-      if (room.clients.size === 0 && !room.lastPersistError) destroyRoom(room.key);
+      if (room.clients.size === 0 && !room.lastPersistError) {
+        rememberLineage(room);
+        destroyRoom(room.key);
+      }
     }, config.destroyDelayMs);
   }
 
@@ -489,15 +663,20 @@ export function createRoomManager(
       try {
         const doc = yDocToDocument(room.yDoc);
         // Storage metadata is mirrored into Y.Doc for clients, but an older client may merge a
-        // stale version back into that shared metadata while reconnecting. The room's version is
-        // the server-owned persistence cursor and must be the only version used for the write.
-        const persistenceDocument = room.version != null && doc.storage
+        // stale version back into that shared metadata while reconnecting, or, with a document it
+        // seeded without storage, replace it by null (#562). The room's version is the
+        // server-owned persistence cursor and must be the only version used for the write, so the
+        // storage block is built from the room whenever the room has a cursor.
+        const documentId = room.documentId ?? doc.storage?.documentId;
+        const workspaceId = room.workspaceId ?? doc.storage?.workspaceId;
+        const persistenceDocument = room.version != null && documentId && workspaceId
           ? {
               ...doc,
               storage: {
+                mode: "database" as const,
                 ...doc.storage,
-                documentId: room.documentId ?? doc.storage.documentId,
-                workspaceId: room.workspaceId ?? doc.storage.workspaceId,
+                documentId,
+                workspaceId,
                 version: room.version,
               },
             }
@@ -511,6 +690,7 @@ export function createRoomManager(
         }
         room.lastPersistError = null;
         room.persistenceOperation = null;
+        room.persistedRevision = Math.max(room.persistedRevision, revision);
         recoveryAttempts.delete(room);
         telemetry.observe("sync_persistence_duration_ms", clock.now() - startedAt);
         telemetry.event({
@@ -629,10 +809,13 @@ export function createRoomManager(
     room.persistTimer = null;
   }
 
+  /**
+   * Saves what the store has not confirmed yet. A room nobody changed (a member who may only read
+   * opened and closed it) saves nothing: the save would run under that member's name, be refused,
+   * and leave the room degraded for everyone. A failed save is still retried.
+   */
   async function flushRoom(room: SyncRoom) {
-    let persistedRevision = -1;
-    while (persistedRevision !== room.revision) {
-      persistedRevision = room.revision;
+    while (room.persistedRevision !== room.revision || room.lastPersistError !== null) {
       await persistRoom(room);
     }
   }
@@ -665,6 +848,7 @@ export function createRoomManager(
     addClient,
     removeClient,
     writeDocumentSnapshot,
+    replaceRoomDocument,
     applyNodeContent,
     applyKnowledgeNodes,
     createDocument,

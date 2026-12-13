@@ -30,8 +30,11 @@ describe("ObsidianSharedDocumentSession", () => {
     const second = parseFile("Research.md", serializeToMarkdown(first));
 
     expect(second.frontmatter.id).toBe("research-1");
-    expect(second.nodes.get("root")?.children).toEqual(["sources"]);
-    expect(second.nodes.get("sources")?.content).toBe("- Paper A");
+    const root = second.nodes.get(second.rootId)!;
+    expect(root.title).toBe("Research");
+    expect(root.children).toHaveLength(1);
+    expect(second.nodes.get(root.children[0]!)?.content).toBe("- Paper A");
+    expect(serializeToMarkdown(first)).not.toContain("bloommd:id=");
   });
 
   test("shares a vault file without sending its vault path and keeps the binding local", async () => {

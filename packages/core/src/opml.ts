@@ -45,7 +45,7 @@ const MAX_OUTLINES = 100_000;
 // ---------------------------------------------------------------------------------------------
 
 // XML 1.0 forbids most control characters even as references; they would make the file unreadable.
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- Strip characters forbidden by XML 1.0 so exported OPML remains readable.
 const INVALID_XML_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g;
 
 function escapeXml(value: string, attribute: boolean): string {

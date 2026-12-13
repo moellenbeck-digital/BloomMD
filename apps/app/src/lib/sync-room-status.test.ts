@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isQuotaMutationError } from "./account-quota";
-import { buildSyncRoomStatusUrl, createThroughSyncServer, deleteThroughSyncServer, fetchSyncRoomStatus, isSyncRoomActive, renameThroughSyncServer, SyncMutationError, writeThroughSyncServer } from "./sync-room-status";
+import { applyKnowledgeNodesThroughSyncServer, buildSyncRoomStatusUrl, createThroughSyncServer, deleteThroughSyncServer, fetchSyncRoomStatus, isSyncRoomActive, renameThroughSyncServer, restoreRoomThroughSyncServer, SyncMutationError, writeThroughSyncServer } from "./sync-room-status";
 
 describe("sync room status", () => {
   test("builds an internal HTTP status URL from the public websocket URL", () => {
@@ -139,4 +139,73 @@ describe("sync room status", () => {
     expect(isQuotaMutationError(new SyncMutationError("VERSION_CONFLICT", 409, "x"))).toBe(false);
     expect(isQuotaMutationError(new SyncMutationError("QUOTA_EXCEEDED", 413, "no numbers"))).toBe(false);
   });
+
+  test("tells the sync server about a restored note with its credential, and does nothing without one (#505)", async () => {
+    const calls: Array<{ url: string; auth: string | null; body: string }> = [];
+    const fetcher = (async (input: string, init?: RequestInit) => {
+      calls.push({ url: input, auth: new Headers(init?.headers).get("authorization"), body: String(init?.body) });
+      return init?.method === "POST" ? Response.json({ replaced: true, clients: 1 }) : Response.json({ active: true, clients: 1 });
+    }) as typeof fetch;
+
+    await expect(restoreRoomThroughSyncServer("a b.md", { filename: "a b.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "folder-key" }, fetcher)).resolves.toEqual({ replaced: true, clients: 1 });
+    await restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { BLOOMMD_SYNC_INTERNAL_URL: "ws://sync:4100", BLOOMMD_SYNC_SECRET: "cloud-secret", SYNC_INTERNAL_KEY: "folder-key" }, fetcher);
+    expect(calls.filter((call) => call.url.endsWith("/restore")).map((call) => [call.url, call.auth])).toEqual([
+      ["http://localhost:4613/internal/rooms/a%20b.md/restore", "Bearer folder-key"],
+      ["http://sync:4100/internal/rooms/a.md/restore", "Bearer cloud-secret"],
+    ]);
+
+    calls.length = 0;
+    await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613" }, fetcher)).resolves.toBeNull();
+    await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { SYNC_INTERNAL_KEY: "folder-key" }, fetcher)).resolves.toBeNull();
+    expect(calls).toEqual([]);
+  });
+
+  test("a restore without an open room succeeds whatever the restore call would answer (#562)", async () => {
+    const calls: string[] = [];
+    // The sync server reports no room; its restore route would refuse (401) or fail without a code.
+    const fetcher = (async (input: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${new URL(input).pathname}`);
+      return init?.method === "POST" ? new Response("Not Found", { status: 404 }) : Response.json({ active: false, clients: 0 });
+    }) as typeof fetch;
+
+    await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "key" }, fetcher)).resolves.toEqual({ replaced: false, clients: 0 });
+    expect(calls).toEqual(["GET /internal/rooms/a.md"]);
+  });
+
+  test("an open room, or a room status that cannot be read, still goes through the restore call (#562)", async () => {
+    const env = { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "key" };
+    const statusAnswers: Array<() => Response | Promise<Response>> = [
+      () => Response.json({ active: true, clients: 2 }),
+      () => Response.json({ error: "Unauthorized" }, { status: 401 }),
+      () => { throw new TypeError("fetch failed"); },
+    ];
+    for (const answer of statusAnswers) {
+      const posts: string[] = [];
+      const fetcher = (async (input: string, init?: RequestInit) => {
+        if (init?.method === "POST") { posts.push(input); return Response.json({ replaced: true, clients: 2 }); }
+        return answer();
+      }) as typeof fetch;
+      await expect(restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, env, fetcher)).resolves.toEqual({ replaced: true, clients: 2 });
+      expect(posts).toHaveLength(1);
+    }
+  });
+
+  test("a refusal of the sync server stays an error with its code (#505)", async () => {
+    const fetcher = (async () => Response.json({ error: "Unauthorized" }, { status: 401 })) as unknown as typeof fetch;
+
+    const error = await restoreRoomThroughSyncServer("a.md", { filename: "a.md", markdown: "# Alpha" }, { NEXT_PUBLIC_SYNC_URL: "ws://localhost:4613", SYNC_INTERNAL_KEY: "wrong" }, fetcher).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SyncMutationError);
+    expect(error).toMatchObject({ code: "SYNC_MUTATION_UNAVAILABLE", status: 401, message: "Unauthorized" });
+  });
+});
+
+// An older sync server does not know the route for agents and changes nothing (#636).
+test("node operations of an agent use a route of their own", async () => {
+  const urls: string[] = [];
+  const fetcher = (async (url: string | URL | Request) => { urls.push(String(url)); return Response.json({}); }) as typeof fetch;
+  const env = { BLOOMMD_SYNC_INTERNAL_URL: "https://sync.example.test", BLOOMMD_SYNC_SECRET: "s" };
+  const input = { filename: "a.md", workspaceId: "w", userId: "u", nodes: [] };
+  await applyKnowledgeNodesThroughSyncServer("d", { ...input, agent: "Kaiju" }, env, fetcher);
+  await applyKnowledgeNodesThroughSyncServer("d", input, env, fetcher);
+  expect(urls.map((url) => new URL(url).pathname)).toEqual(["/internal/documents/d/agent-nodes", "/internal/documents/d/nodes"]);
 });

@@ -84,6 +84,11 @@ function expectTree(yDoc: Y.Doc): MindMapDocument {
   return document;
 }
 
+/** Markdown without the `updated:` stamp: the serializer sets it to the current time, so it differs between runs. */
+function stableMarkdown(document: MindMapDocument): string {
+  return serializeToMarkdown(document).replace(/^updated:.*$/m, "updated: <time>");
+}
+
 function titles(document: MindMapDocument): string[] {
   return [...document.nodes.values()].map((node) => node.title).sort();
 }
@@ -191,13 +196,13 @@ describe("#860 crossed moves", () => {
     const updates = [Y.encodeStateAsUpdate(left), Y.encodeStateAsUpdate(right)];
     const room = merge(updates);
     yEnsureTree(room);
-    const once = serializeToMarkdown(yDocToDocument(room));
+    const once = stableMarkdown(yDocToDocument(room));
 
     expect(yEnsureTree(room)).toBe(0);
     // Delivering the original updates again (retry) leaves the repaired state in place.
     for (const update of updates) Y.applyUpdate(room, update);
     yEnsureTree(room);
-    expect(serializeToMarkdown(yDocToDocument(room))).toBe(once);
+    expect(stableMarkdown(yDocToDocument(room))).toBe(once);
   });
 
   test("convergence: the order of the updates does not change the result", () => {
@@ -220,9 +225,9 @@ describe("#860 crossed moves", () => {
     yEnsureTree(first);
     yEnsureTree(second);
 
-    const expected = serializeToMarkdown(yDocToDocument(first));
-    expect(serializeToMarkdown(yDocToDocument(second))).toBe(expected);
-    expect(serializeToMarkdown(yDocToDocument(stepwise))).toBe(expected);
+    const expected = stableMarkdown(yDocToDocument(first));
+    expect(stableMarkdown(yDocToDocument(second))).toBe(expected);
+    expect(stableMarkdown(yDocToDocument(stepwise))).toBe(expected);
     expectTree(stepwise);
   });
 
@@ -244,6 +249,6 @@ describe("#860 crossed moves", () => {
 
     const document = expectTree(one);
     expect(titles(document)).toEqual(titles(seedDocument()));
-    expect(serializeToMarkdown(yDocToDocument(two))).toBe(serializeToMarkdown(document));
+    expect(stableMarkdown(yDocToDocument(two))).toBe(stableMarkdown(document));
   });
 });

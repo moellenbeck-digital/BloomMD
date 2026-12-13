@@ -37,6 +37,7 @@ export {
   yUpdateContent,
   yUpdateFrontmatter,
 } from "./yjs-operations";
+export { TREE_REPAIR_ORIGIN, touchesTree, yEnsureTree } from "./yjs-tree-repair";
 export { yUpdateContentDiff } from "./yjs-content-sync";
 export { signSyncTicket, verifySyncTicket } from "./sync-ticket";
 export type { SyncTicketClaims } from "./sync-ticket";

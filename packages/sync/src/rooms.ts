@@ -1,7 +1,7 @@
 import type { ServerWebSocket } from "bun";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
-import { documentToYDoc, yAddNode, yDocToDocument, yUpdateContentDiff, type MindMapDocument, type MindMapNodeMetadata } from "@bloommd/core";
+import { TREE_REPAIR_ORIGIN, documentToYDoc, touchesTree, yAddNode, yDocToDocument, yEnsureTree, yUpdateContentDiff, type MindMapDocument, type MindMapNodeMetadata } from "@bloommd/core";
 import { applyAgentKnowledgeNodesToYDoc, applyKnowledgeNodesToYDoc } from "@bloommd/core/knowledge-yjs";
 import type { KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { broadcastUpdate } from "./sync-handler";
@@ -300,6 +300,13 @@ export function createRoomManager(
       yDoc.transact(() => {
         yDoc.getMap("meta").set("storage", { mode: "database", documentId: room.documentId, workspaceId: room.workspaceId, version: room.version });
       }, PERSISTENCE_ORIGIN);
+    });
+
+    // Crossed moves of two devices (A under B, B under A) merge into a circle that hides both branches
+    // (#860). Every change to the tree is checked once it is applied; the repair goes out like any edit.
+    yDoc.on("afterTransaction", (transaction: Y.Transaction) => {
+      if (transaction.origin === TREE_REPAIR_ORIGIN || transaction.origin === PERSISTENCE_ORIGIN) return;
+      if (touchesTree(yDoc, transaction)) yEnsureTree(yDoc);
     });
 
     // Attribute every presence id to the connection that announced it, so a disconnect can clear

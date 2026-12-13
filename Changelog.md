@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Sync (Ticket 860): Verschoben zwei Geräte gleichzeitig zwei Äste gegenläufig (A unter B und B unter A), verschwanden beide Äste aus Karte und Datei. Der Sync-Server stellt jetzt nach jedem Zusammenführen wieder einen Baum her: Beide Äste mit allen Unterknoten bleiben sichtbar, notfalls unter der Wurzel. / Sync (ticket 860): When two devices moved two branches against each other at the same time (A under B and B under A), both branches vanished from the map and the file. After every merge the sync server now restores a tree: both branches keep all their nodes and stay visible, under the root if need be.
 
 ## [Web-App 0.8.0-develop.53, Marketing 0.8.0-develop.53, Sync 0.8.0-develop.53] - 13.12.2026
 - Agent-Zugänge (Ticket 936): Die Rechteprüfung für Agent-Zugänge ist vereinheitlicht. Gesperrte Schreibzugriffe antworten einheitlich mit demselben Fehlercode. / Agent access (ticket 936): The rights check for agent access is now unified. Blocked write access answers consistently with the same error code.

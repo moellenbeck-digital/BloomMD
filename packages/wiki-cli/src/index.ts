@@ -37,6 +37,7 @@ import { exportWikiBundle } from "@bloommd/core/wiki-export";
 import { readWorkspace } from "./workspace";
 import { staleMarkText } from "./stale-mark";
 import { AGENT_KEY_ENV, vaultReadBoundary } from "./vault-agents";
+import { wikiAgentRights } from "./wiki-rights";
 import { formatFindings, formatGithub, formatIndex, formatJson, indexReport, plural } from "./report";
 import { forwardToRunningDesktop } from "./desktop-handoff";
 import { AGENT_USAGE, AgentUsageError, runAgentCli } from "./agent-cli";
@@ -679,7 +680,9 @@ export async function runWikiCommand(args: string[]): Promise<number> {
       version: WIKI_VERSION,
       tools: tools as never,
       call: async (name, toolArgs) => {
-        const result = await callWikiAgentTool(rootDir, name, toolArgs, sourcesDir ? { sourcesDir, sourceCache } : {});
+        // With BLOOMMD_AGENT_KEY the server answers with what that agent may read (#950); without a key it is the person's server.
+        const rights = await wikiAgentRights(rootDir, process.env[AGENT_KEY_ENV]);
+        const result = await callWikiAgentTool(rootDir, name, toolArgs, { ...(sourcesDir ? { sourcesDir, sourceCache } : {}), ...(rights ? { rights } : {}) });
         if (result.isError) throw new Error(typeof result.value === "string" ? result.value : JSON.stringify(result.value));
         return result.value;
       },

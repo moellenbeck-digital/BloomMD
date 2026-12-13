@@ -98,6 +98,8 @@ export interface SyncServerConfig {
   persistenceSaveTimeoutMs?: number;
   /** Bound the complete graceful shutdown drain, including final room flushes. */
   shutdownTimeoutMs?: number;
+  /** How often open cloud connections are checked for withdrawn access. Defaults to 5000 ms. */
+  accessRecheckMs?: number;
   /** Server-only telemetry implementation. Never pass this to browser code. */
   telemetry?: SyncTelemetry;
 }

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { isKnowledgeInputError, KnowledgeNodeNotFoundError, parseKnowledgeNodeInputs, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { cors } from "hono/cors";
 import { timingSafeEqual } from "node:crypto";
@@ -6,9 +6,10 @@ import { createBunWebSocket } from "hono/bun";
 import type { ServerWebSocket } from "bun";
 import { createSyncTelemetry, type SyncTelemetry } from "./observability";
 import { SyncNodeConflictError, SyncReadOnlyError, SyncRoomBusyError, SyncRoomCapacityError, SyncServerDrainingError, type RoomManager, type RoomShutdownResult } from "./rooms";
-import { SyncDocumentNotFoundError, SyncDocumentVersionConflictError } from "./persistence";
+import { SyncDocumentNotFoundError, SyncDocumentVersionConflictError, SyncWriteForbiddenError } from "./persistence";
 import { AccountQuotaExceededError, QUOTA_EXCEEDED_CODE } from "@bloommd/core/account-quota";
 import type { RoomDescriptor, SyncRoom, SyncServerConfig, WebSocketData } from "./types";
+import { createAccessRecheck, DEFAULT_ACCESS_RECHECK_MS } from "./access-recheck";
 import { parseFile, sanitizeMarkdownFilename, verifySyncTicket } from "@bloommd/core";
 import { sendSyncStep1, handleSyncMessage, isReadOnlyMessageAllowed, releaseAwarenessClients, sendAwarenessStates } from "./sync-handler";
 
@@ -130,6 +131,9 @@ function mutationErrorResponse(error: unknown) {
   if (error instanceof SyncReadOnlyError) {
     return { status: 403 as const, body: { error: "This document is read-only for your access.", code: "READ_ONLY" } };
   }
+  if (error instanceof SyncWriteForbiddenError) {
+    return { status: 403 as const, body: { error: "This role may not change documents.", code: "WRITE_FORBIDDEN" } };
+  }
   if (error instanceof SyncNodeConflictError) {
     return { status: 409 as const, body: { error: "The target node changed or was removed after the agent task was created.", code: "AGENT_NODE_STALE" } };
   }
@@ -178,6 +182,8 @@ export interface SyncWebSocketState {
    * could overtake its offline state and merge it silently (#261).
    */
   queue?: Promise<unknown>;
+  /** When the database last confirmed the access of this connection. */
+  accessConfirmedAt?: number;
 }
 
 export interface SyncServerDrainResult {
@@ -191,8 +197,9 @@ export interface SyncServerDrainResult {
  *
  * A sync ticket is intentionally short-lived, but a WebSocket can outlive a
  * workspace membership. Every client message therefore needs a fresh
- * membership check before it is applied to the room. Filesystem rooms have no
- * database identity and keep their connection-time permission.
+ * membership check before it is applied to the room. A client that only listens
+ * is covered by the periodic check (`access-recheck.ts`). Filesystem rooms have
+ * no database identity and keep their connection-time permission.
  */
 export async function refreshSyncClientPermission(
   roomManager: Pick<RoomManager, "authorize">,
@@ -278,7 +285,7 @@ export async function processSyncClientMessage(
   return finish("processed");
 }
 
-export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServerConfig, "apiKey" | "syncSecret" | "internalKey" | "allowedOrigins" | "maxClientsPerRoom" | "maxMessageBytes" | "shutdownTimeoutMs"> = {}) {
+export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServerConfig, "apiKey" | "syncSecret" | "internalKey" | "allowedOrigins" | "maxClientsPerRoom" | "maxMessageBytes" | "shutdownTimeoutMs" | "accessRecheckMs"> = {}) {
   const app = new Hono();
   const { upgradeWebSocket, websocket } = createBunWebSocket();
   const telemetry = roomManager.getTelemetry?.() ?? createSyncTelemetry({ write: () => undefined });
@@ -312,6 +319,18 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
     wsRoomMap.delete(raw);
   }
 
+  const accessRecheck = createAccessRecheck({
+    intervalMs: config.accessRecheckMs ?? DEFAULT_ACCESS_RECHECK_MS,
+    clients: wsRoomMap,
+    authorize: (descriptor) => roomManager.authorize(descriptor),
+    close: (raw, code, reason) => {
+      // Out of the room first: from here on no broadcast reaches it, whenever the close completes.
+      disconnectClient(raw);
+      raw.close(code, reason);
+    },
+    telemetry,
+  });
+
   /** Queues one message behind the earlier ones of the same connection. */
   function enqueueClientMessage(
     raw: ServerWebSocket<WebSocketData>,
@@ -343,6 +362,7 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
   async function drain(): Promise<SyncServerDrainResult> {
     if (drainPromise) return drainPromise;
     draining = true;
+    accessRecheck.stop();
     roomManager.beginDrain();
     const activeClients = [...wsRoomMap.keys()];
     for (const raw of activeClients) {
@@ -473,7 +493,9 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
     }
   });
 
-  app.post("/internal/documents/:documentId/nodes", async (c) => {
+  // Agents have a route of their own: a sync server that does not know their rules (older, or rolled back) answers 404
+  // and changes nothing, instead of applying their nodes like those of a person (#636).
+  const applyNodes = async (c: Context, forAgent: boolean) => {
     if (!isSyncTokenAuthorized(config.syncSecret, bearerToken(c.req.header("authorization")))) {
       return c.json({ error: "Unauthorized" }, 401);
     }
@@ -481,14 +503,16 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
     const documentId = decodeURIComponent(c.req.param("documentId") ?? "");
     const correlationId = telemetry.correlationId();
     const startedAt = Date.now();
-    const body = await c.req.json<InternalDocumentBody & { nodes?: unknown }>().catch(() => null);
+    const body = await c.req.json<InternalDocumentBody & { nodes?: unknown; agent?: unknown }>().catch(() => null);
     const descriptor = body && internalDocumentDescriptor(body, documentId);
     if (!descriptor) return c.json({ error: "filename, workspaceId, userId and 1 to 200 valid nodes are required." }, 400);
+    const agent = typeof body?.agent === "string" && body.agent.trim() ? body.agent : undefined;
+    if (forAgent ? agent === undefined : body?.agent !== undefined) return c.json({ error: "`agent` belongs to the route for agents, which needs it." }, 400);
     const parsed = parseKnowledgeNodes(body?.nodes);
     if ("error" in parsed) return c.json({ error: parsed.error, code: "INVALID_NODES" }, 400);
     const { nodes } = parsed;
     try {
-      const result = await roomManager.applyKnowledgeNodes(descriptor, nodes, correlationId);
+      const result = await roomManager.applyKnowledgeNodes(descriptor, nodes, correlationId, agent);
       telemetry.event({ operation: "document.nodes", outcome: "success", durationMs: Date.now() - startedAt, roomKey: descriptor.key, correlationId });
       return c.json({
         filePath: result.document.filePath,
@@ -509,7 +533,9 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
       telemetry.event({ operation: "document.nodes", outcome: "error", durationMs: Date.now() - startedAt, roomKey: descriptor.key, correlationId, error });
       return c.json(response.body, response.status);
     }
-  });
+  };
+  app.post("/internal/documents/:documentId/nodes", (c) => applyNodes(c, false));
+  app.post("/internal/documents/:documentId/agent-nodes", (c) => applyNodes(c, true));
 
   app.post("/internal/documents/:documentId/node-content", async (c) => {
     if (!isSyncTokenAuthorized(config.syncSecret, bearerToken(c.req.header("authorization")))) {
@@ -703,6 +729,7 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
             const clientState: SyncWebSocketState = { roomKey: room.key, descriptor, permission, userId: descriptor.userId, correlationId };
             roomManager.addClient(room, raw);
             wsRoomMap.set(raw, clientState);
+            accessRecheck.start();
             sendSyncStep1(room.yDoc, raw);
             // Hand the newcomer the current presence, otherwise it sees an empty room until
             // somebody else happens to move.

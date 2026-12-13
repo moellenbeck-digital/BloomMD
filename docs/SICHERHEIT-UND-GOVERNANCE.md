@@ -140,7 +140,7 @@ System (1.1). Ohne tragfähige Trennung wäre der Pilot nicht auswertbar.
 - Geprüft wird das gegen die echte Datenbank: Zugriff auf einen fremden Workspace wird verweigert, Revisionen lecken nicht
   (`apps/app/scripts/verify-database.ts:59-107`; Aufruf `bun run --cwd apps/app db:verify`, `ARCHITECTURE.md:234`).
 - Realtime: Das Ticket gilt 5 Minuten und ist an Nutzer, Workspace, Dokument und Recht gebunden; der Sync-Server prüft
-  Mitgliedschaft bei jeder Nachricht (`apps/app/src/app/api/sync-ticket/route.ts:40`; `ARCHITECTURE.md:159-167`).
+  Mitgliedschaft bei jeder Nachricht und bei offenen Verbindungen zusätzlich alle 5 s (`apps/app/src/app/api/sync-ticket/route.ts:40`; `ARCHITECTURE.md:159-167`).
 - Agenten: Token an Workspace gebunden, Rechte je Bereich, ohne Eintrag `kein`
   (`apps/app/db/022_agent_rights_default_kein.sql`; `packages/wiki-cli/src/vault-agents.ts:9-13`). Die Grenze, ihre
   Wege und ihre Fälle stehen in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md), Abschnitt 4; die Suche fragt dieselbe

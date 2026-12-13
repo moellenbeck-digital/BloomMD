@@ -38,6 +38,8 @@ mock.module("../../../../lib/auth", () => ({
 }));
 
 mock.module("../../../../lib/db", () => ({
+  listCloudDocuments: async () => ({ documents: [] }),
+  readCloudDocument: async () => null,
   // Bun shares module mocks across test files; keep what request-security and the rights check need from lib/db.
   consumeRateLimit: async () => null,
   normalizeUuid: (value: string | undefined) => value ?? null,
@@ -96,8 +98,8 @@ mock.module("../../../../lib/sync-room-status", () => ({
     }
     return syncMutationResult;
   },
-  renameThroughSyncServer: async (_documentId: string, input: { newFilename: string }) => { renamedTo.push(input.newFilename); return { success: true, newFilePath: "renamed.md", newFilename: "renamed.md", version: 8 }; },
-  deleteThroughSyncServer: async () => ({ deleted: "synced.md" }),
+  renameThroughSyncServer: async (_documentId: string, input: { newFilename: string }) => { if (syncMutationFailure) throw syncMutationFailure; renamedTo.push(input.newFilename); return { success: true, newFilePath: "renamed.md", newFilename: "renamed.md", version: 8 }; },
+  deleteThroughSyncServer: async () => { if (syncMutationFailure) throw syncMutationFailure; return { deleted: "synced.md" }; },
   // Bun shares module mocks across test files; every export a route imports must exist here.
   createThroughSyncServer: async () => { throw new Error("createThroughSyncServer is not used in this test."); },
   applyKnowledgeNodesThroughSyncServer: async () => { throw new Error("applyKnowledgeNodesThroughSyncServer is not used in this test."); },
@@ -336,6 +338,36 @@ describe("mindmap save route", () => {
     return method === "PUT" ? PUT(request, params) : method === "PATCH" ? PATCH(request, params) : DELETE(request, params);
   };
   const saved = (version: number) => ({ filePath: storedName, frontmatter: {}, storage: { mode: "database" as const, documentId: "22222222-2222-4222-8222-222222222222", workspaceId: "33333333-3333-4333-8333-333333333333", version }, version });
+
+  describe("a refusal of the sync server keeps its meaning", () => {
+    const refusal = async (code: string, status: number) => {
+      const { SyncMutationError } = await import("../../../../lib/sync-room-status");
+      syncMutationFailure = new SyncMutationError(code, status, "refused", {});
+    };
+
+    for (const method of ["PUT", "PATCH", "DELETE"] as const) {
+      test(`${method} by a viewer is a 403 WRITE_FORBIDDEN`, async () => {
+        await refusal("WRITE_FORBIDDEN", 403);
+        const response = await send(method, method === "PUT" ? { markdown: "# Synced\n\nChanged" } : method === "PATCH" ? { newFilename: "renamed.md" } : undefined);
+        expect(response.status).toBe(403);
+        expect(((await response.json()) as { code?: string }).code).toBe("WRITE_FORBIDDEN");
+        expect(storeWriteCalls + storeRenameCalls + storeDeleteCalls).toBe(0);
+      });
+
+      test(`${method} by a non-member is a 404 DOCUMENT_NOT_FOUND`, async () => {
+        await refusal("DOCUMENT_NOT_FOUND", 404);
+        const response = await send(method, method === "PUT" ? { markdown: "# Synced\n\nChanged" } : method === "PATCH" ? { newFilename: "renamed.md" } : undefined);
+        expect(response.status).toBe(404);
+        expect(((await response.json()) as { code?: string }).code).toBe("DOCUMENT_NOT_FOUND");
+      });
+
+      test(`${method} still answers 503 for any other failure of the sync server`, async () => {
+        await refusal("SYNC_DRAINING", 503);
+        const response = await send(method, method === "PUT" ? { markdown: "# Synced\n\nChanged" } : method === "PATCH" ? { newFilename: "renamed.md" } : undefined);
+        expect(response.status).toBe(503);
+      });
+    }
+  });
 
   test("an agent saves a whole map only where it may write, and the log keeps the old state", async () => {
     agent = true;

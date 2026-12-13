@@ -32,6 +32,14 @@ export class SyncDocumentNotFoundError extends Error {
   }
 }
 
+/** The member exists but has the role viewer: the call may not change the document. */
+export class SyncWriteForbiddenError extends Error {
+  constructor() {
+    super("WRITE_FORBIDDEN");
+    this.name = "SyncWriteForbiddenError";
+  }
+}
+
 /** A persistence adapter may throw this only when it knows no write reached storage. */
 export class SyncRetryablePersistenceError extends Error {
   constructor(message = "PERSISTENCE_UNAVAILABLE") {
@@ -88,6 +96,12 @@ export interface DocumentRenameResult {
 
 export interface DocumentPersistence {
   authorize(descriptor: RoomDescriptor): Promise<"read" | "write">;
+  /**
+   * Whether the actor may change the document at all, asked before a room is opened or touched.
+   * Resolves for owners and editors, throws `SyncWriteForbiddenError` for a viewer and
+   * `SyncDocumentNotFoundError` for someone who is no member. Folder storage has no roles and omits it.
+   */
+  assertCanWrite?(descriptor: RoomDescriptor): Promise<void>;
   load(descriptor: RoomDescriptor): Promise<MindMapDocument>;
   save(descriptor: RoomDescriptor, document: MindMapDocument, operation?: PersistenceOperation): Promise<MindMapDocument>;
   /**
@@ -181,7 +195,7 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
       // now (not revoked, not expired, still bound to this workspace) and, for an agent token, the
       // right of its owner for the map's area. The ticket lifetime does not matter for that.
       const tokenId = descriptor.tokenId ?? null;
-      if (tokenId !== null && !UUID.test(tokenId)) throw new Error("Cloud document not found or access denied.");
+      if (tokenId !== null && !UUID.test(tokenId)) throw new SyncPersistenceAuthorizationError("Cloud document not found or access denied.");
       const rows = await sql`
         select m.role, d.filename, t.id as token_id, t.agent_name, t.scope
         from bloom_documents d
@@ -199,10 +213,10 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
         limit 1
       `;
       const row = rows[0] as { role?: string; filename?: string; token_id?: string | null; agent_name?: string | null; scope?: string | null } | undefined;
-      if (!row?.role) throw new Error("Cloud document not found or access denied.");
-      if (tokenId !== null && !row.token_id) throw new Error("Access token revoked, expired or not valid for this workspace.");
-      let agentAccess: CloudAccess | null = null;
-      if (tokenId !== null && row.agent_name) {
+      if (!row?.role) throw new SyncPersistenceAuthorizationError("Cloud document not found or access denied.");
+      if (tokenId !== null && !row.token_id) throw new SyncPersistenceAuthorizationError("Access token revoked, expired or not valid for this workspace.");
+      const isAgent = tokenId !== null && Boolean(row.agent_name);
+      if (isAgent) {
         // The map's current file name decides the area (it can have been renamed since the ticket).
         const [defaults, areas] = await Promise.all([
           sql`select default_access from bloom_agent_token_rights where access_token_id = ${tokenId} and workspace_id = ${descriptor.workspaceId}`,
@@ -212,15 +226,43 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
           access: agentAccessOrKein((defaults[0] as { default_access?: string } | undefined)?.default_access),
           areas: Object.fromEntries((areas as unknown as Array<{ area: string; access: string }>).map((entry) => [entry.area, agentAccessOrKein(entry.access)])),
         };
-        agentAccess = accessFor(rights, cloudAreaOf(row.filename ?? ""));
         // `kein`: no live session at all, the answer is the one for a map that does not exist (#598). It comes
         // before any read-only shortcut, so a token limited to reading cannot see such a map either.
-        if (agentAccess === "kein") throw new Error("Cloud document not found or access denied.");
+        if (accessFor(rights, cloudAreaOf(row.filename ?? "")) === "kein") throw new SyncPersistenceAuthorizationError("Cloud document not found or access denied.");
       }
       if (row.role === "viewer" || row.scope === "read") return "read";
-      // A live session would bypass proposals and the change log: an agent edits live only where it may write.
-      if (agentAccess !== null && agentAccess !== "write") return "read";
+      // An agent never edits live, whatever its right: a live edit is a raw document change, which would skip
+      // proposals, the change log and the knowledge release (state and reviewer list). It writes over the
+      // HTTP API, where those rules are checked.
+      if (isAgent) return "read";
       return "write";
+    },
+    async assertCanWrite(descriptor) {
+      if (!descriptor.workspaceId || !descriptor.userId) {
+        throw new Error("Cloud sync requires workspace and user ids.");
+      }
+      // A new document has no id yet: the workspace role decides. Otherwise the document must be in that workspace.
+      const rows = descriptor.documentId
+        ? await sql`
+          select m.role
+          from bloom_documents d
+          join bloom_workspace_members m on m.workspace_id = d.workspace_id
+          where d.id = ${descriptor.documentId}
+            and d.workspace_id = ${descriptor.workspaceId}
+            and m.user_id = ${descriptor.userId}
+            and d.deleted_at is null
+          limit 1
+        `
+        : await sql`
+          select m.role
+          from bloom_workspace_members m
+          where m.workspace_id = ${descriptor.workspaceId}
+            and m.user_id = ${descriptor.userId}
+          limit 1
+        `;
+      const role = (rows[0] as { role?: string } | undefined)?.role;
+      if (!role) throw new SyncDocumentNotFoundError();
+      if (role !== "owner" && role !== "editor") throw new SyncWriteForbiddenError();
     },
     async load(descriptor) {
       if (!descriptor.documentId || !descriptor.workspaceId || !descriptor.userId) {

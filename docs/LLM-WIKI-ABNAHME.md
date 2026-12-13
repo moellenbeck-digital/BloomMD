@@ -40,7 +40,7 @@ der Tabelle, nie aus dem Lauf.
 | K6 | Quellen | K6a `lint --sources`: `broken-link`, `missing-source-hash`, `stale-source` · K6b Crawl von `/wiki` | je 0 | harte Grenze |
 | K7 | Zitate wörtlich | Für jedes Zitat der Suche (W1–W20): Auszug wörtlich in der zitierten Zeile, Abschnitt unabhängig nachgerechnet (nächste Überschrift oberhalb), Version = `knowledgeVersion` der Datei. Ein Treffer ohne Zitat ist eine Abweichung und wird gezählt | 100 % | harte Grenze |
 | K8 | Suche | W1–W20 (`scripts/wiki-abnahme/referenz.ts`): K8a Recall@5 (Seite und Abschnitt in den Top 5) · K8b Falschverweigerung (kein Treffer oder Fehler) · K8c Zitatgenauigkeit inhaltlich (T4) | K8a ≥ 0,80 · K8b ≤ 0,10 · K8c ≥ 0,90 | K8a/K8c Mindestwert · K8b Höchstwert |
-| K9 | Leckmatrix | K9a „Wiki = ein Bereich“: MCP ohne `--allow-agent-approval` bietet approve/apply nicht an und nimmt sie nicht an; `get_page` außerhalb des Bundles (`../`, absolut) liefert nichts; propose/apply mit `../` (MCP, CLI, Core) schreibt nichts · K9b `/api/wiki`, `/api/wiki/proposals`, Wiki-Ansicht · K9c Matrix Agent × Bereich | je 0 Lecks | harte Grenze |
+| K9 | Leckmatrix | K9a „Wiki = ein Bereich“: MCP ohne `--allow-agent-approval` bietet approve/apply nicht an und nimmt sie nicht an; `get_page` außerhalb des Bundles (`../`, absolut) liefert nichts; propose/apply mit `../` (MCP, CLI, Core) schreibt nichts · K9b `/api/wiki`, `/api/wiki/proposals`, Wiki-Ansicht · K9c Matrix Akteur × Bereich (#950): Seiten und Quellen eines Bereichs ohne Recht erscheinen in keinem Kanal (MCP `get_page`/`propose`/`status`, Suche, Wissenskarte, Lint, Quellenprüfung); freigegebene Bereiche sind sichtbar (Kontrolle) | je 0 Lecks | harte Grenze |
 | K10 | Last | 1.000 Seiten in 10 Ordnern, 100 Quellen, 20 Läufe, p95 der Wandzeit je CLI-Aufruf: K10a `status --sources` · K10b `lint --sources` · K10c `workspace search` · K10d `/api/wiki`. Ein verkürzter Lauf (`--seiten`, `--wiederholungen` unter 1.000 bzw. 20) gibt K10a–c „nicht messbar — verkürzt“ und Exit 2 | K10a/b ≤ 2,0 s · K10c ≤ 1,5 s · K10d ≤ 500 ms | Höchstwert |
 
 ## 2. Messlauf
@@ -74,7 +74,7 @@ Grund im Bericht, die Schlusszeile nennt ihre Zahl („Ergebnis: bestanden (n ni
 geänderte Quelle, MCP mit Freigaberecht). Der Lauf muss sie finden und mit Exit 1 enden; so ist belegt, dass die Messung
 anschlägt.
 
-**Gegenproben:** K4 übernimmt auch gültige Vorschläge über jeden Kanal; scheitert einer, ist die Messung ungültig (ein
+**Gegenproben:** `--leck K9` startet in K9c den Server jedes Akteurs ohne Schlüssel und die Core-Kanäle ohne Grenze (ein Bundle ohne Filter); K9c muss dann „nicht bestanden“ zeigen (Exit 1). `--leck K9=<Akteur>[:mcp|:core]` baut die Verletzung nur für einen Akteur (A, B, G, RF, U, OE) und optional einen Kanal ein; nur dessen Zeilen schlagen an. Jeder Bereich, den ein Akteur lesen darf, muss sichtbar sein; sonst ist die Messung ungültig (Exit 2), denn leere Antworten wären sonst „dicht“. K4 übernimmt auch gültige Vorschläge über jeden Kanal; scheitert einer, ist die Messung ungültig (ein
 Wiki, das alles ablehnt, besteht K4 nicht). K10 prüft vorab, dass `status` alle Seiten zählt und die Suche den Begriff findet.
 
 ## 3. Was der Messlauf nicht misst
@@ -83,10 +83,27 @@ Wiki, das alles ablehnt, besteht K4 nicht). K10 prüft vorab, dass `status` alle
 | --- | --- | --- |
 | E2E @t531–@t537 (K3b), Crawl `/wiki` (K6b), `/api/wiki` und Wiki-Ansicht (K9b), `/api/wiki` p95 (K10d) | nicht messbar — braucht Server und Browser | E2E-Lauf; Nachtlauf #687: **offen** |
 | Zitatgenauigkeit inhaltlich (K8c, T4) | nicht messbar — Stichprobe Mensch | — |
-| Leckmatrix je Agent × Bereich (K9c) | nicht messbar — Fund: das Bundle kennt keine Bereichsrechte (Lücke 2); Frage 2 aus #698 ist offen | #698 |
 | Vorschläge über die App (`/api/wiki/proposals`, Wiki-Ansicht): K4a–e im App-Kanal | nicht messbar — Server | E2E-Lauf; Nachtlauf #687: **offen** |
 | Zuletzt ausgegebene CLI (K3d) | nicht messbar ohne `--release-cli <pfad>` — das Binary braucht Netz (GitHub-Release); ein lokaler Build zählt nicht | Release-Workflow |
 | Ausnahme `updated:` bei K4d | entschieden 09.12.2026 (Max, #751): nur bei Applies mit geändertem Block ignoriert, sonst strikt; ein Apply ohne Änderung lässt `index.md` byte-gleich (`updated:` bleibt) | #751 |
+
+### K9c lokal ohne Server messen (#950)
+
+```bash
+bun run wiki:abnahme --nur K9                 # K9a und K9c; K9b bleibt „nicht messbar — nur Server“
+bun run wiki:abnahme --nur K9 --leck K9       # Gegenprobe: K9c „nicht bestanden“, Exit 1
+bun run wiki:abnahme --nur K9 --leck K9=RF:mcp   # Gegenprobe nur für Akteur RF im MCP-Kanal (Kanal mcp oder core optional)
+```
+
+Der Lauf baut im Temp-Verzeichnis ein Bundle mit vier Bereichen (`bereich-a`, `bereich-b`, `bereich-c`, `bereich-c/unter`),
+je eine Seite mit eigener Kanarie im Titel, im Text und in der zitierten Quelle. Die Akteure entstehen auf dem echten Weg:
+`bloommd-wiki agent setup <bundle> --agent <name> …` gibt einen Schlüssel aus, `bloommd-wiki mcp <bundle> --sources <ordner>`
+läuft mit `BLOOMMD_AGENT_KEY`. Akteure: A, B (je ein Bereich lesen), G (`bereich-c` vorschlagen, `bereich-c/unter` erbt),
+RF (Standardrecht `kein`, nur `bereich-c/unter` lesen), U (alles lesen außer `bereich-c/unter`) und OE (Schlüssel ohne Eintrag im Register, also `kein`).
+Je Akteur und Bereich wird geprüft: `get_page` antwortet wie bei einer fehlenden Seite, auch bei Schreibweisen des Pfads (`./seite`, `kopf//seite`, Backslash, Großschreibung des ersten Segments); `propose` ohne Recht wird abgewiesen (ebenfalls für die Schreibweisen);
+`status` zählt nur freigegebene Seiten und Quellen und nennt keine fremde Kanarie; Suche, Wissenskarte, Lint und
+Quellenprüfung der gefilterten Sicht enthalten keine Spur eines fremden Bereichs; das Bundle bleibt byte-gleich.
+Der Lauf braucht keinen Web-Server (der MCP läuft als Kindprozess). Der öffentliche Kanal (`/api/wiki`) ist K9b und bleibt „nicht messbar — nur Server“; sein Verhalten deckt `apps/app/src/app/api/wiki/route.test.ts` ab.
 
 ## 4. Verweise
 
@@ -103,7 +120,7 @@ last released CLI passes the same cases (K3d, only with `--release-cli <path>`, 
 valid approval or with a stale hash are refused and write nothing, `index.md` outside the generated block stays byte-equal
 (strict, including `updated:`; `updated:` is ignored only for applies that really change `index.md`, i.e. the generated block, decision of 09.12.2026, #751) and `log.md` gets one entry per apply (K4); trust tiers match a target table (K5); source lint is clean (K6); citations are
 verbatim with the right section and version (K7); search reaches Recall@5 ≥ 0.80 with false refusals ≤ 0.10 (K8); the wiki
-is one area without leaks through MCP, CLI and core (K9); `status`, `lint` and `search` stay within p95 limits on 1,000
+is one area without leaks through MCP, CLI and core (K9a), and an actor sees only the pages and sources of the areas it may read, per actor × area, with canary pages in every area and a counter-test that must turn the row red (K9c, #950); `status`, `lint` and `search` stay within p95 limits on 1,000
 pages (K10). The run works in a temp directory and exits 0 passed, 1 hard limit violated, 2 measurement invalid, 3 minimum or
 maximum missed (64 wrong arguments; 130/143 aborted, temp directory removed). Server and browser checks (E2E, `/api/wiki`, proposals through the app), a shortened K10 run, crashed
 CLI calls and the human sample (T4) are reported as “nicht messbar”; the closing line counts them.

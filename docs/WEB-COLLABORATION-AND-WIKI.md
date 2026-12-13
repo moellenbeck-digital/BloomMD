@@ -35,6 +35,17 @@ BLOOMMD_WIKI_PUBLIC=1
 BLOOMMD_WIKI_DIR=/srv/bloommd/wiki
 ```
 
+The public route answers an anonymous reader, and an anonymous reader has no rights in the area model (fallback `kein`, see `RECHTE-UND-DELEGATION.md`). Nothing is released unless the operator names the areas (the folders of the bundle) that may be read:
+
+```env
+BLOOMMD_WIKI_PUBLIC_AREAS=handbuch,faq/oeffentlich   # only these areas; a sub-folder belongs to its area
+BLOOMMD_WIKI_PUBLIC_AREAS=*                          # the whole bundle (the behavior before #950)
+```
+
+Unset or empty: the route answers with an empty bundle. The same filter applies to pages, `index`/`log` (withheld as soon as one page is not released), the Knowledge Map, status counts, lint issues, cited sources and the availability of referenced files.
+
+For agents the same rule applies to `bloommd-wiki mcp <wiki>`: with `BLOOMMD_AGENT_KEY` the server answers with the areas that agent may read (rights from `<wiki>/.bloommd/agents.json`, set with `bloommd-wiki agent setup <wiki> --agent <name> --area <bereich>=<recht>`); an unknown key gets `kein`. Without a key the server is the person's and unrestricted. `propose` needs `propose` or `write` in the area of each page, `apply` needs `write`.
+
 For deterministic source drift checks, provide a server-side JSON register. The file is never sent directly to the browser:
 
 ```env

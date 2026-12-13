@@ -1,4 +1,5 @@
-import { extractWikiResources, getWikiStatus, isWikiPageExpired, readWikiBundle } from "@bloommd/core/wiki";
+import { extractWikiResources, getWikiStatus, isWikiPageExpired, readWikiBundleFor } from "@bloommd/core/wiki";
+import { publicWikiBoundary, restrictWikiBundle } from "@bloommd/core/wiki-boundary";
 import { buildKnowledgeGraph, knowledgeGraphHealth } from "@bloommd/core/wiki-search";
 import { citationSummary, describePageResources, pageCitations } from "@bloommd/core/wiki-preview";
 import { NextResponse } from "next/server";
@@ -18,10 +19,14 @@ export async function GET() {
   try {
     const rootDir = process.env.BLOOMMD_WIKI_DIR!;
     const sourceHashes = await readSourceHashes();
-    const [bundle, status] = await Promise.all([readWikiBundle(rootDir), getWikiStatus(rootDir, sourceHashes)]);
+    // The anonymous reader sees only the areas the operator released in BLOOMMD_WIKI_PUBLIC_AREAS (fallback `kein`, #950).
+    const { readBoundary } = publicWikiBoundary(process.env.BLOOMMD_WIKI_PUBLIC_AREAS);
+    // Read first, filter after: a broken page in an area that is not released must not stop or colour the answer.
+    const bundle = restrictWikiBundle(await readWikiBundleFor(rootDir, readBoundary), readBoundary).bundle;
+    const status = await getWikiStatus(rootDir, sourceHashes, {}, { readBoundary });
     const graph = buildKnowledgeGraph(bundle);
     // Classification only — nothing is fetched or read here beyond checking that local files exist.
-    const previews = await Promise.all(bundle.pages.map((page) => describePageResources(rootDir, page)));
+    const previews = await Promise.all(bundle.pages.map((page) => describePageResources(rootDir, page, { readBoundary })));
     const issueByPath = new Map<string, string[]>();
     for (const issue of status.issues) {
       const current = issueByPath.get(issue.path) ?? [];
@@ -71,7 +76,9 @@ export async function GET() {
       })),
     }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
-    return NextResponse.json({ enabled: true, error: error instanceof Error ? error.message : "Unable to read Wiki bundle." }, { status: 500 });
+    // The reader is anonymous: the cause stays in the server log, the answer is the same for every failure.
+    console.error("[BloomMD] Unable to read the public Wiki bundle:", error instanceof Error ? error.message : error);
+    return NextResponse.json({ enabled: true, error: "Unable to read Wiki bundle." }, { status: 500 });
   }
 }
 

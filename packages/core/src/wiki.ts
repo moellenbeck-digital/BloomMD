@@ -3,7 +3,8 @@ import { readFile, readdir, mkdir, rename, stat, writeFile } from "node:fs/promi
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
 import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
-import { restrictWikiBundle, type WikiBoundaryOptions } from "./wiki-boundary";
+import type { ReadBoundary } from "./read-boundary";
+import { normalizeWikiPath, restrictWikiBundle, type WikiBoundaryOptions } from "./wiki-boundary";
 import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
 
 export { hashWikiBody };
@@ -205,9 +206,8 @@ export interface WikiDiff {
   text: string;
 }
 
-function normalizedPath(path: string): string {
-  return path.replaceAll("\\", "/").replace(/^\.\//, "");
-}
+export { normalizeWikiPath };
+const normalizedPath = normalizeWikiPath;
 
 export function assertSafeMarkdownPath(path: string): string {
   const normalized = normalizedPath(path);
@@ -387,7 +387,12 @@ function frontmatterErrorMessage(error: unknown): string {
 
 async function readPage(rootDir: string, path: string, unreadable?: WikiUnreadablePage[]): Promise<WikiPage | null> {
   const raw = await readFile(absoluteWikiPath(rootDir, path), "utf8");
-  if (Buffer.byteLength(raw, "utf8") > MAX_PAGE_BYTES) throw new Error(`Wiki page exceeds ${MAX_PAGE_BYTES} bytes: ${path}`);
+  if (Buffer.byteLength(raw, "utf8") > MAX_PAGE_BYTES) {
+    const message = `Wiki page exceeds ${MAX_PAGE_BYTES} bytes.`;
+    if (!unreadable) throw new Error(`Wiki page exceeds ${MAX_PAGE_BYTES} bytes: ${path}`);
+    unreadable.push({ path, message });
+    return null;
+  }
   if (unreadable) {
     try {
       parseFrontmatter(raw);
@@ -445,6 +450,20 @@ export async function readWikiBundleLenient(rootDir: string): Promise<WikiBundle
   const unreadable: WikiUnreadablePage[] = [];
   const bundle = await readBundle(rootDir, unreadable);
   return { ...bundle, unreadable };
+}
+
+/**
+ * The bundle as one actor may see it. Reads leniently first and filters afterwards, so a broken page in an area the
+ * actor may not read neither stops the call nor shows up in its message. A broken page the actor may read still
+ * fails the call like the strict read. Without a boundary this is the strict read.
+ */
+export async function readWikiBundleFor(rootDir: string, boundary?: ReadBoundary): Promise<WikiBundle> {
+  if (!boundary) return readWikiBundle(rootDir);
+  const { bundle } = restrictWikiBundle(await readWikiBundleLenient(rootDir), boundary);
+  const broken = bundle.unreadable[0];
+  if (broken) throw new Error(`Wiki page not readable: ${broken.path}. ${broken.message}`);
+  const { unreadable: _unreadable, ...plain } = bundle;
+  return plain;
 }
 
 async function readBundle(rootDir: string, unreadable?: WikiUnreadablePage[]): Promise<WikiBundle> {
@@ -765,8 +784,7 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
 }
 
 export async function getWikiStatus(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}, options: WikiBoundaryOptions = {}): Promise<WikiStatus> {
-  const full = await readWikiBundle(rootDir);
-  const bundle = options.readBoundary ? restrictWikiBundle(full, options.readBoundary).bundle : full;
+  const bundle = await readWikiBundleFor(rootDir, options.readBoundary);
   const issues = await lintWikiBundle(rootDir, sourceHashes, sourceCheck, options);
   const unmonitored = new Set(sourceCheck.unmonitoredSources ?? []);
   const sources = bundle.pages.flatMap((page) => page.sources);

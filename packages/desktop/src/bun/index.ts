@@ -411,8 +411,20 @@ function serializeUpdateStatus(entry: {
 }
 
 async function desktopUpdateState(updateOverride?: DesktopUpdateResult): Promise<DesktopUpdateState> {
-  const local = await Updater.getLocalInfo();
-  const currentUpdate = Updater.updateInfo() as DesktopUpdateResult | undefined;
+  let local: { version: string; hash: string; channel: string };
+  let currentUpdate: DesktopUpdateResult | undefined;
+  try {
+    local = await Updater.getLocalInfo();
+    currentUpdate = Updater.updateInfo() as DesktopUpdateResult | undefined;
+  } catch (error) {
+    // 2.x: the native updater may be unavailable (see getUrl); report the own version and no update.
+    local = { version: packageJson.version, hash: "", channel: process.env.ELECTROBUN_BUILD_ENV || "unknown" };
+    return {
+      local,
+      update: updateOverride ?? emptyUpdateResult(updateErrorMessage(error)),
+      status: latestUpdateStatus,
+    };
+  }
   return {
     local: { version: local.version, hash: local.hash, channel: local.channel },
     update: updateOverride ?? currentUpdate ?? emptyUpdateResult(),
@@ -2027,7 +2039,14 @@ const DEV_SERVER_PORT = 5173;
 const DEV_SERVER_URL = `http://localhost:${DEV_SERVER_PORT}`;
 
 async function getUrl(): Promise<string> {
-  const channel = await Updater.localInfo.channel();
+  // Electrobun 2.x configures a native updater on first use and throws when it cannot (for example in a
+  // root-owned Pacman install). That must not stop the app from opening its main view.
+  let channel: string | undefined;
+  try {
+    channel = await Updater.localInfo.channel();
+  } catch (error) {
+    console.warn("[BloomMD] Update channel unavailable, using the bundled view:", error instanceof Error ? error.message : String(error));
+  }
   if (channel === "dev") {
     try {
       await fetch(DEV_SERVER_URL, { method: "HEAD" });

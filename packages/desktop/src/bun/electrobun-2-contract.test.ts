@@ -117,5 +117,8 @@ describe("Electrobun 2.x build output paths", () => {
     expect(read("packages/desktop/scripts/verify-linux.sh")).toContain("build/stable-linux-${electrobun_arch}/package-app");
     expect(read(".github/workflows/desktop.yml")).toContain("build/stable-linux-${{ matrix.electrobun_arch }}/package-app");
     expect(read("packages/desktop/scripts/verify-dmg.sh")).toContain("artifacts/stable-macos-arm64-BloomMD.dmg");
+    // 2.x writes macos-arm64-BloomMD.dmg; the 1.x name is restored once after the build (download page, release, proxy).
+    const scripts = readJson<{ scripts: Record<string, string> }>("packages/desktop/package.json").scripts;
+    expect(scripts["build:stable"]).toContain("scripts/normalize-artifacts.ts");
   });
 });

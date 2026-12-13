@@ -8,7 +8,7 @@
     "dev": "bun run prepare:toolchain && electrobun dev",
     "dev:hmr": "bun run prepare:toolchain && vite build && (vite build --watch --emptyOutDir false & watch_pid=$!; electrobun dev; status=$?; kill $watch_pid 2>/dev/null || true; wait $watch_pid 2>/dev/null || true; exit $status)",
     "build": "bun run prepare:toolchain && vite build && node ../../scripts/check-vite-bundle.mjs dist 1350000 40000 && electrobun build",
-    "build:stable": "bun run prepare:toolchain && vite build && node ../../scripts/check-vite-bundle.mjs dist 1350000 40000 && electrobun build --env=stable",
+    "build:stable": "bun run prepare:toolchain && vite build && node ../../scripts/check-vite-bundle.mjs dist 1350000 40000 && electrobun build --env=stable && bun scripts/normalize-artifacts.ts",
     "build:renderer": "bun run prepare:toolchain && vite build && node ../../scripts/check-vite-bundle.mjs dist 1350000 40000",
     "build:stable:linux": "bun run prepare:toolchain && vite build && node ../../scripts/check-vite-bundle.mjs dist 1350000 40000 && electrobun build --env=stable",
     "package:arch": "bash ../../packaging/arch/build-package.sh",

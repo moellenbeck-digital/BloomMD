@@ -34,6 +34,7 @@ async function setup(answer: (descriptor: RoomDescriptor) => Promise<"read" | "w
     destroyTimer: null,
     isPersisting: false,
     revision: 0,
+    persistedRevision: 0,
     persistenceOperation: null,
     lastPersistError: null,
   } satisfies SyncRoom;

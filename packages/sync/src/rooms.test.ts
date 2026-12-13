@@ -900,7 +900,9 @@ describe("createRoomManager", () => {
     const manager = createRoomManager(config, persistence);
     managers.push(manager);
     const descriptor: RoomDescriptor = { key: "document-id", filename: "test.md", documentId: "document-id", workspaceId: "workspace-id", userId: "user-a" };
-    await manager.getOrCreateRoom(descriptor);
+    const room = await manager.getOrCreateRoom(descriptor);
+    // An unchanged room saves nothing, so only a changed one has a post-flush version.
+    room.yDoc.getMap("meta").set("note", "changed");
 
     await manager.renameDocument(descriptor, "renamed.md", 1);
 

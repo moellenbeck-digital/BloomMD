@@ -65,6 +65,8 @@ describe("Electrobun 2.x toolchain", () => {
     const root = readJson<{ patchedDependencies?: Record<string, string> }>("package.json");
     expect(Object.keys(root.patchedDependencies ?? {}).filter((name) => name.startsWith("electrobun"))).toEqual([]);
     expect(existsSync(join(repoRoot, "patches/electrobun@1.18.1.patch"))).toBe(false);
+    // No patched dependency is left, so the images do not copy a patches/ folder that no longer exists.
+    for (const dockerfile of ["Dockerfile", "deploy/openclaw/Dockerfile"]) expect(read(dockerfile), dockerfile).not.toContain("COPY patches");
     expect(read("bun.lock")).not.toContain("electrobun@1.");
   });
 

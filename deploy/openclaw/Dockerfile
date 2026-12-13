@@ -2,7 +2,6 @@
 FROM oven/bun:1.4.4-alpine AS plugin-build
 WORKDIR /workspace
 COPY package.json bun.lock ./
-COPY patches patches
 COPY apps/app/package.json apps/app/package.json
 COPY apps/marketing/package.json apps/marketing/package.json
 COPY apps/cms/package.json apps/cms/package.json

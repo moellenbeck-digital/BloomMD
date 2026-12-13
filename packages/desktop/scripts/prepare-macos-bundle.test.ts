@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import {
+import runBuildHook, {
   createLauncherWrapperScript,
   parseMacOSBundleVersion,
   resolveLinuxBundlePath,
@@ -36,6 +36,23 @@ describe("parseMacOSBundleVersion", () => {
 
   test("rejects invalid macOS build overrides", () => {
     expect(() => parseMacOSBundleVersion("0.1.0-beta.2", "beta.2")).toThrow("Invalid macOS build version");
+  });
+});
+
+describe("build hook contract (Electrobun 2.x)", () => {
+  test("exports a default function, because Hutch imports the hook instead of running it as main", () => {
+    expect(typeof runBuildHook).toBe("function");
+  });
+
+  test("is a no-op for platforms without bundle preparation", () => {
+    const previous = process.env.ELECTROBUN_OS;
+    process.env.ELECTROBUN_OS = "windows";
+    try {
+      expect(() => runBuildHook()).not.toThrow();
+    } finally {
+      if (previous === undefined) delete process.env.ELECTROBUN_OS;
+      else process.env.ELECTROBUN_OS = previous;
+    }
   });
 });
 

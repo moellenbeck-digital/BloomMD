@@ -3,6 +3,9 @@ import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
+// Electrobun 2.x does not ship its SDK through node_modules; `electrobun sync` projects it into .hutch/devkit
+// (run by `bun run prepare:toolchain` before every build), and this helper maps `electrobun/*` onto it.
+import { electrobunViteAliases } from "./.hutch/devkit/api/config/electrobun-vite";
 
 const packageDir = import.meta.dirname;
 const root = resolve(packageDir, "../..");
@@ -26,6 +29,8 @@ function monorepoResolve(worker = false): Plugin {
       }
       // Skip our own aliases and Node builtins
       if (source.startsWith("@bloommd/")) return null;
+      // electrobun/* is aliased to the Hutch devkit; node_modules/electrobun only exports an error message.
+      if (source === "electrobun" || source.startsWith("electrobun/")) return null;
       // Let Vite/Rolldown read ESM exports instead of forcing CommonJS entrypoints.
       if (source.startsWith("@codemirror/") || source.startsWith("@lezer/")) return null;
       // Let Vite handle lib0 (has browser/node conditional exports)
@@ -78,16 +83,17 @@ export default defineConfig({
   resolve: {
     preserveSymlinks: true,
     dedupe: ["react", "react-dom"],
-    alias: {
-      "@bloommd/core/browser": resolve(packageDir, "../core/src/browser.ts"),
-      "@bloommd/core/ids": resolve(packageDir, "../core/src/ids.ts"),
-      "@bloommd/core/knowledge": resolve(packageDir, "../core/src/knowledge.ts"),
-      "@bloommd/core": resolve(packageDir, "../core/src/index.ts"),
-      "@bloommd/ui/rename-dialog": resolve(packageDir, "../ui/src/components/RenameMindmapDialog.tsx"),
-      "@bloommd/ui/visible-layout": resolve(packageDir, "../ui/src/hooks/visible-layout.ts"),
-      "@bloommd/ui/workspace-nodes.css": resolve(packageDir, "../ui/src/workspace/workspace-nodes.css"),
-      "@bloommd/ui": resolve(packageDir, "../ui/src/index.ts"),
-    },
+    alias: [
+      ...electrobunViteAliases(resolve(packageDir, ".hutch/devkit")),
+      { find: "@bloommd/core/browser", replacement: resolve(packageDir, "../core/src/browser.ts") },
+      { find: "@bloommd/core/ids", replacement: resolve(packageDir, "../core/src/ids.ts") },
+      { find: "@bloommd/core/knowledge", replacement: resolve(packageDir, "../core/src/knowledge.ts") },
+      { find: "@bloommd/core", replacement: resolve(packageDir, "../core/src/index.ts") },
+      { find: "@bloommd/ui/rename-dialog", replacement: resolve(packageDir, "../ui/src/components/RenameMindmapDialog.tsx") },
+      { find: "@bloommd/ui/visible-layout", replacement: resolve(packageDir, "../ui/src/hooks/visible-layout.ts") },
+      { find: "@bloommd/ui/workspace-nodes.css", replacement: resolve(packageDir, "../ui/src/workspace/workspace-nodes.css") },
+      { find: "@bloommd/ui", replacement: resolve(packageDir, "../ui/src/index.ts") },
+    ],
   },
   server: {
     fs: {

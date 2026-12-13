@@ -32,7 +32,10 @@ export default {
     fileAssociations: [{ ext: ["md", "markdown"], name: "Markdown Document", role: "Editor" }],
   },
   build: {
+    // 2.x: the app runtime is chosen explicitly (the default changed between 2.0.2 and 2.0.8).
+    mainProcess: "bun",
     bun: {
+      entrypoint: "src/bun/index.ts",
       define: buildMetadataDefines,
     },
     copy: {

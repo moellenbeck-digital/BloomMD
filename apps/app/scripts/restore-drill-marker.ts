@@ -79,11 +79,12 @@ async function seed() {
   };
 
   await sql.begin(async (tx) => {
+    // No `+tag` in the addresses: the canonical address (unique per trial mailbox) drops it, and both drill users would collide.
     await tx`
       insert into bloom_users (id, email, name, email_verified_at)
       values
-        (${ids.userA}, ${`restore-drill+${runId}-a@bloommd.invalid`}, 'Restore Drill A', now()),
-        (${ids.userB}, ${`restore-drill+${runId}-b@bloommd.invalid`}, 'Restore Drill B', now())
+        (${ids.userA}, ${`restore-drill-${runId}-a@bloommd.invalid`}, 'Restore Drill A', now()),
+        (${ids.userB}, ${`restore-drill-${runId}-b@bloommd.invalid`}, 'Restore Drill B', now())
     `;
     await tx`
       insert into bloom_workspaces (id, owner_user_id, name, slug, kind)
@@ -109,7 +110,7 @@ async function seed() {
     `;
     await tx`
       insert into bloom_auth_tokens (id, user_id, email, purpose, token_hash, expires_at)
-      values (${ids.authToken}, ${ids.userA}, ${`restore-drill+${runId}-a@bloommd.invalid`}, 'email-verification', ${`restore-drill-auth-${runId}`}, now() + interval '1 day')
+      values (${ids.authToken}, ${ids.userA}, ${`restore-drill-${runId}-a@bloommd.invalid`}, 'email-verification', ${`restore-drill-auth-${runId}`}, now() + interval '1 day')
     `;
     await tx`
       insert into bloom_access_tokens (id, user_id, name, token_hash, expires_at, agent_name)

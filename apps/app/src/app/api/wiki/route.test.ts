@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hashWikiContent, initWikiBundle, regenerateWikiIndex } from "@bloommd/core/wiki";
 import { GET } from "./route";
 
-const ENV_KEYS = ["BLOOMMD_WIKI_DIR", "BLOOMMD_WIKI_PUBLIC", "BLOOMMD_WIKI_SOURCES_DIR", "BLOOMMD_WIKI_SOURCE_HASHES"] as const;
+const ENV_KEYS = ["BLOOMMD_WIKI_DIR", "BLOOMMD_WIKI_PUBLIC", "BLOOMMD_WIKI_SOURCES_DIR", "BLOOMMD_WIKI_SOURCE_HASHES", "BLOOMMD_WIKI_PUBLIC_AREAS"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 const roots: string[] = [];
 let bundle = "";
@@ -38,6 +38,8 @@ beforeEach(async () => {
   await regenerateWikiIndex(bundle);
   process.env.BLOOMMD_WIKI_DIR = bundle;
   process.env.BLOOMMD_WIKI_PUBLIC = "1";
+  // The tests below read the whole bundle; the area rights have their own tests at the end of this file.
+  process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "*";
   delete process.env.BLOOMMD_WIKI_SOURCES_DIR;
   delete process.env.BLOOMMD_WIKI_SOURCE_HASHES;
 });
@@ -138,4 +140,52 @@ test("stays off unless the public Wiki is enabled", async () => {
   delete process.env.BLOOMMD_WIKI_PUBLIC;
   process.env.BLOOMMD_WIKI_SOURCES_DIR = sources;
   expect((await GET()).status).toBe(404);
+});
+
+describe("BLOOMMD_WIKI_PUBLIC_AREAS: the anonymous reader sees only released areas (#950)", () => {
+  const AREAS = ["offen", "intern", "team"] as const;
+  const marker = (area: string): string => `CANARY<${area}>`;
+
+  beforeEach(async () => {
+    for (const area of AREAS) {
+      await mkdir(join(bundle, area), { recursive: true });
+      await writeFile(join(sources, `${area}.md`), `Quelle ${marker(area)}`);
+      await writeFile(join(bundle, area, "seite.md"), `---\ntype: concept\ntitle: Titel ${marker(area)}\nsources:\n${cite(`${area}.md`, `Quelle ${marker(area)}`)}\n---\n# Titel ${marker(area)}\n\nText ${marker(area)} mit ![Bild](${area}/bild.png).\n`);
+      await writeFile(join(bundle, area, "bild.png"), `PNG-${area}`);
+    }
+    await regenerateWikiIndex(bundle);
+    process.env.BLOOMMD_WIKI_SOURCES_DIR = sources;
+  });
+
+  /** Whole response as text: a canary of a withheld area must not appear anywhere (pages, index, log, graph, status, citations, previews). */
+  const leaked = async (released: string[]): Promise<string[]> => {
+    const text = JSON.stringify(await read());
+    return AREAS.filter((area) => !released.includes(area)).flatMap((area) => [marker(area), `${area}/seite.md`, `${area}/bild.png`, `${area}.md`].filter((trace) => text.includes(trace)));
+  };
+
+  test("unset: nothing is released, the bundle is empty and nothing of the pages shows", async () => {
+    delete process.env.BLOOMMD_WIKI_PUBLIC_AREAS;
+    const body = await read();
+    expect(body.pages).toEqual([]);
+    expect(body.status).toMatchObject({ pageCount: 0, sourceCount: 0 });
+    expect(await leaked([])).toEqual([]);
+  });
+
+  test("a list releases exactly those areas, in every part of the answer", async () => {
+    process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "offen, team";
+    const body = await read();
+    expect(body.pages.map((page) => page.path).sort()).toEqual(["offen/seite.md", "team/seite.md"]);
+    expect(await leaked(["offen", "team"])).toEqual([]);
+  });
+
+  test("`*` releases the whole bundle (the earlier behavior, now stated by the operator)", async () => {
+    process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "*";
+    expect((await read()).pages.length).toBeGreaterThanOrEqual(AREAS.length);
+    expect(await leaked([...AREAS])).toEqual([]);
+  });
+
+  test("counter-check: with `*` the leak finder does find a canary of an area that is withheld for another reader", async () => {
+    process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "*";
+    expect((await leaked(["offen"])).length).toBeGreaterThan(0);
+  });
 });

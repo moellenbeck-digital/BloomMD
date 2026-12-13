@@ -1,6 +1,6 @@
 import { accessFor, type VaultAccess } from "./agent-ledger";
 import { readBoundaryFromRights, type ReadBoundary } from "./read-boundary";
-import { restrictWikiBundle, wikiPageArea } from "./wiki-boundary";
+import { restrictWikiBundle, wikiPageArea, type WikiRights } from "./wiki-boundary";
 import { readLiveWikiSources, wikiSourceCheckOf, type WikiSourceCache } from "./wiki-sources";
 import {
   applyWikiProposal,
@@ -71,11 +71,7 @@ export interface WikiAgentOptions {
   rights?: WikiAgentRights;
 }
 
-export interface WikiAgentRights {
-  actor: string;
-  access: VaultAccess;
-  areas?: Record<string, VaultAccess>;
-}
+export type WikiAgentRights = WikiRights;
 
 const ACCESS_RANK: Record<VaultAccess, number> = { kein: 0, read: 1, propose: 2, write: 3 };
 

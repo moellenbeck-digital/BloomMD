@@ -1,3 +1,5 @@
+import { readBoundaryFromRights } from "@bloommd/core/read-boundary";
+import { publicWikiRights, restrictWikiBundle, wikiPageArea } from "@bloommd/core/wiki-boundary";
 import { extractWikiResources, getWikiStatus, isWikiPageExpired, readWikiBundle } from "@bloommd/core/wiki";
 import { createWikiSourceCache, readLiveWikiSources, wikiSourceCheckOf, type WikiLiveSources } from "@bloommd/core/wiki-sources";
 import { buildKnowledgeGraph, knowledgeGraphHealth } from "@bloommd/core/wiki-search";
@@ -25,14 +27,17 @@ export async function GET() {
 
   try {
     const rootDir = process.env.BLOOMMD_WIKI_DIR!;
-    const bundle = await readWikiBundle(rootDir);
+    // The anonymous reader sees only the areas the operator released in BLOOMMD_WIKI_PUBLIC_AREAS (fallback `kein`, #950).
+    const rights = publicWikiRights(process.env.BLOOMMD_WIKI_PUBLIC_AREAS);
+    const readBoundary = readBoundaryFromRights(rights.actor, rights, wikiPageArea);
+    const bundle = restrictWikiBundle(await readWikiBundle(rootDir), readBoundary).bundle;
     // `BLOOMMD_WIKI_SOURCES_DIR` is an alternative to the hash file and wins when both are set.
     const live = await readLiveSources(bundle.pages);
     const sourceHashes = live ? live.sourceHashes : await readSourceHashes();
-    const status = await getWikiStatus(rootDir, sourceHashes, live ? wikiSourceCheckOf(live) : {});
+    const status = await getWikiStatus(rootDir, sourceHashes, live ? wikiSourceCheckOf(live) : {}, { readBoundary });
     const graph = buildKnowledgeGraph(bundle);
     // Classification only — nothing is fetched or read here beyond checking that local files exist.
-    const previews = await Promise.all(bundle.pages.map((page) => describePageResources(rootDir, page)));
+    const previews = await Promise.all(bundle.pages.map((page) => describePageResources(rootDir, page, { readBoundary })));
     const issueByPath = new Map<string, string[]>();
     for (const issue of status.issues) {
       const current = issueByPath.get(issue.path) ?? [];

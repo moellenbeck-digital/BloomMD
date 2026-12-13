@@ -1,4 +1,4 @@
-import { vaultAreaPath } from "./agent-ledger";
+import { vaultAreaPath, type VaultAccess } from "./agent-ledger";
 import type { ReadBoundary } from "./read-boundary";
 import type { WikiBundle } from "./wiki";
 
@@ -37,4 +37,22 @@ export function restrictWikiBundle<B extends WikiBundle & { unreadable?: Readonl
       log: keep("log.md") ? bundle.log : null,
     },
   };
+}
+
+/** Rights of an asking actor, as the area model has them (E4 = V2): a default right and one right per area. */
+export interface WikiRights {
+  actor: string;
+  access: VaultAccess;
+  areas?: Record<string, VaultAccess>;
+}
+
+/**
+ * Rights of the anonymous reader of the public Wiki (#950). Nothing is released unless the operator says so: a list of
+ * areas (`alpha, beta/intern`) releases those for reading, `*` releases the whole bundle. Unset or empty releases nothing
+ * (fallback `kein`).
+ */
+export function publicWikiRights(spec: string | undefined): WikiRights {
+  const entries = (spec ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
+  if (entries.includes("*")) return { actor: "public", access: "read", areas: {} };
+  return { actor: "public", access: "kein", areas: Object.fromEntries(entries.map((area) => [area.replace(/\/+$/, ""), "read" as const])) };
 }

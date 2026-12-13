@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.51, Marketing 0.8.0-develop.51, Sync 0.8.0-develop.51] - 13.12.2026
 - Relationen über Map-Grenzen (Ticket 882): Erwartung dokumentiert. Eine Relation in eine andere Map hält das Umbenennen des Zielknotens nur bei gespeicherter Knoten-ID (`bloommd:id`, z. B. aus Obsidian): der Eintrag zeigt dann den neuen Titel. Ohne gespeicherte ID – die App schreibt seit Ticket 560 keine – ändert sich die aus Pfad und Titel abgeleitete ID beim Umbenennen, der Eintrag zeigt „Ziel fehlt“ ohne Navigation; die gespeicherte Relation bleibt unverändert und wird nicht nachgezogen. Wird die Ziel-Map verschoben, steht ebenfalls „Ziel fehlt“. / Relations across maps (ticket 882): expectation documented. A relation into another map survives renaming the target node only with a stored node id (`bloommd:id`, e.g. from Obsidian): the entry then shows the new title. Without a stored id – the app has written none since ticket 560 – the id derived from path and title changes on renaming and the entry says "Target missing" without navigation; the stored relation stays unchanged and is not followed. If the target map is moved, it says "Target missing", too.
 - Keine Änderungen für Anwender (Ticket 815: Messwerkzeug und Nachweis zur semantischen Suche; kein Kandidat hat nach Regel 5.2.2 ein τ, die semantische Suche bleibt zurückgestellt). / No user-facing changes (ticket 815: measurement tooling and evidence for semantic search; no candidate has a τ under rule 5.2.2, semantic search stays on hold).
 

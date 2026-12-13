@@ -3,6 +3,7 @@ import { readFile, readdir, mkdir, rename, stat, writeFile } from "node:fs/promi
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
 import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
+import { restrictWikiBundle, type WikiBoundaryOptions } from "./wiki-boundary";
 import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
 
 export { hashWikiBody };
@@ -208,7 +209,7 @@ function normalizedPath(path: string): string {
   return path.replaceAll("\\", "/").replace(/^\.\//, "");
 }
 
-function assertSafeMarkdownPath(path: string): string {
+export function assertSafeMarkdownPath(path: string): string {
   const normalized = normalizedPath(path);
   if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized)) {
     throw new Error(`Wiki path must be relative: ${path}`);
@@ -665,14 +666,21 @@ export interface WikiSourceCheck {
   unmonitoredSources?: Iterable<string>;
 }
 
-export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}): Promise<WikiLintIssue[]> {
+/**
+ * With `options.readBoundary` only the pages the actor may read are checked, and nothing about the rest shows up:
+ * no issue for a hidden page, no index issue once the index is withheld, and a hidden file does not count as an
+ * existing link target.
+ */
+export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}, options: WikiBoundaryOptions = {}): Promise<WikiLintIssue[]> {
   const missingSources = new Set(sourceCheck.missingSources ?? []);
   const unmonitoredSources = new Set(sourceCheck.unmonitoredSources ?? []);
-  const bundle = await readWikiBundleLenient(rootDir);
+  const boundary = options.readBoundary;
+  const full = await readWikiBundleLenient(rootDir);
+  const { bundle, hidden } = boundary ? restrictWikiBundle(full, boundary) : { bundle: full, hidden: false };
   const issues: WikiLintIssue[] = [];
   for (const page of bundle.unreadable) issues.push({ code: "invalid-frontmatter", path: page.path, message: page.message });
-  if (!bundle.index) issues.push({ code: "missing-reserved-file", path: "index.md", message: "Wiki bundle is missing index.md." });
-  if (!bundle.log) issues.push({ code: "missing-reserved-file", path: "log.md", message: "Wiki bundle is missing log.md." });
+  if (!bundle.index && !hidden) issues.push({ code: "missing-reserved-file", path: "index.md", message: "Wiki bundle is missing index.md." });
+  if (!bundle.log && !hidden) issues.push({ code: "missing-reserved-file", path: "log.md", message: "Wiki bundle is missing log.md." });
   const ids = new Map<string, string>();
   const indexed = new Set<string>();
   if (bundle.index) {
@@ -718,14 +726,14 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
     const id = typeof page.frontmatter.id === "string" ? page.frontmatter.id : null;
     if (id && ids.has(id)) issues.push({ code: "duplicate-id", path: page.path, relatedPath: ids.get(id), message: `Duplicate Wiki page id: ${id}.` });
     if (id) ids.set(id, page.path);
-    if (!indexed.has(page.path)) issues.push({ code: "unindexed-page", path: page.path, message: "Wiki page is not linked from index.md." });
+    if (!hidden && !indexed.has(page.path)) issues.push({ code: "unindexed-page", path: page.path, message: "Wiki page is not linked from index.md." });
     for (const resource of extractWikiResources(page.content)) {
       if (!resource.safe) issues.push({ code: "unsafe-resource", path: page.path, message: `Unsafe resource target: ${resource.target}` });
       if (["file", "pdf", "image", "video", "audio"].includes(resource.kind)) {
         const target = resource.target.split("#", 1)[0] ?? resource.target;
         const pageRelativeTarget = normalizedPath(join(dirname(page.path), target));
         const existsInBundle = bundle.pages.some((candidate) => candidate.path === pageRelativeTarget || candidate.path === target);
-        const existsOnDisk = isSafeWikiResourceTarget(target) && !/^[a-z][a-z\d+.-]*:/i.test(target)
+        const existsOnDisk = isSafeWikiResourceTarget(target) && !/^[a-z][a-z\d+.-]*:/i.test(target) && (!boundary || boundary.canRead(pageRelativeTarget))
           ? await fileExists(resolve(rootDir, dirname(page.path), target))
           : false;
         const isExternalTarget = /^[a-z][a-z\d+.-]*:/i.test(target);
@@ -756,9 +764,10 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
   return issues;
 }
 
-export async function getWikiStatus(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}): Promise<WikiStatus> {
-  const bundle = await readWikiBundle(rootDir);
-  const issues = await lintWikiBundle(rootDir, sourceHashes, sourceCheck);
+export async function getWikiStatus(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}, options: WikiBoundaryOptions = {}): Promise<WikiStatus> {
+  const full = await readWikiBundle(rootDir);
+  const bundle = options.readBoundary ? restrictWikiBundle(full, options.readBoundary).bundle : full;
+  const issues = await lintWikiBundle(rootDir, sourceHashes, sourceCheck, options);
   const unmonitored = new Set(sourceCheck.unmonitoredSources ?? []);
   const sources = bundle.pages.flatMap((page) => page.sources);
   const statusCounts: Record<WikiPageStatus, number> = { draft: 0, stable: 0, deprecated: 0 };

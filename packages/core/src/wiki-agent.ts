@@ -1,6 +1,10 @@
+import { accessFor, type VaultAccess } from "./agent-ledger";
+import { readBoundaryFromRights, type ReadBoundary } from "./read-boundary";
+import { restrictWikiBundle, wikiPageArea } from "./wiki-boundary";
 import { readLiveWikiSources, wikiSourceCheckOf, type WikiSourceCache } from "./wiki-sources";
 import {
   applyWikiProposal,
+  assertSafeMarkdownPath,
   approveWikiProposal,
   checkWikiReviewer,
   createWikiProposal,
@@ -63,21 +67,49 @@ export interface WikiAgentOptions {
   sourcesDir?: string;
   /** Previous scan of that folder, kept between calls so unchanged files are not hashed again. */
   sourceCache?: WikiSourceCache;
+  /** Rights of the asking agent. Without it the caller is a person and sees the whole bundle. */
+  rights?: WikiAgentRights;
+}
+
+export interface WikiAgentRights {
+  actor: string;
+  access: VaultAccess;
+  areas?: Record<string, VaultAccess>;
+}
+
+const ACCESS_RANK: Record<VaultAccess, number> = { kein: 0, read: 1, propose: 2, write: 3 };
+
+/** Every path needs at least the given right in its area. The message names no page content, only what was asked for. */
+function assertWikiRight(rights: WikiAgentRights, paths: unknown[], needed: "propose" | "write"): void {
+  for (const path of paths) {
+    if (typeof path !== "string") throw new Error("Wiki change needs a path.");
+    const area = wikiPageArea(assertSafeMarkdownPath(path));
+    if (ACCESS_RANK[accessFor(rights, area)] < ACCESS_RANK[needed]) throw new Error(`No right to ${needed} at ${path}.`);
+  }
 }
 
 export async function callWikiAgentTool(rootDir: string, name: string, args: Record<string, unknown> = {}, options: WikiAgentOptions = {}): Promise<WikiAgentCallResult> {
+  const rights = options.rights;
+  const boundary: ReadBoundary | undefined = rights ? readBoundaryFromRights(rights.actor, rights, wikiPageArea) : undefined;
+  const boundaryOptions = boundary ? { readBoundary: boundary } : {};
+
   if (name === "knowledge_wiki_status") {
     if (options.sourcesDir) {
       // Live mode: hashes an agent passes in would only be able to hide drift, so they are ignored.
-      const live = await readLiveWikiSources(options.sourcesDir, (await readWikiBundle(rootDir)).pages, options.sourceCache ?? null);
-      return { value: { ...(await getWikiStatus(rootDir, live.sourceHashes, wikiSourceCheckOf(live))), sourceVerification: "live" } };
+      // Only sources cited by readable pages are scanned, so a hidden page cannot show up through its source.
+      const full = await readWikiBundle(rootDir);
+      const pages = boundary ? restrictWikiBundle(full, boundary).bundle.pages : full.pages;
+      const live = await readLiveWikiSources(options.sourcesDir, pages, options.sourceCache ?? null);
+      return { value: { ...(await getWikiStatus(rootDir, live.sourceHashes, wikiSourceCheckOf(live), boundaryOptions)), sourceVerification: "live" } };
     }
-    return { value: await getWikiStatus(rootDir, (args.sourceHashes ?? {}) as WikiSourceHashes) };
+    return { value: await getWikiStatus(rootDir, (args.sourceHashes ?? {}) as WikiSourceHashes, {}, boundaryOptions) };
   }
 
   if (name === "knowledge_wiki_get_page") {
     const path = typeof args.path === "string" ? args.path : "";
-    const page = (await readWikiBundle(rootDir)).pages.find((entry) => entry.path === path);
+    // A page outside the rights answers exactly like a page that does not exist.
+    const full = await readWikiBundle(rootDir);
+    const page = (boundary ? restrictWikiBundle(full, boundary).bundle : full).pages.find((entry) => entry.path === path);
     if (!page) throw new Error(`Wiki page not found: ${path}`);
     return {
       value: {
@@ -102,6 +134,7 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
   if (name === "knowledge_wiki_propose") {
     const changes = args.changes;
     if (!Array.isArray(changes)) throw new Error("Argument changes must be an array.");
+    if (rights) assertWikiRight(rights, (changes as WikiChange[]).map((change) => change.path), "propose");
     return { value: await createWikiProposal(rootDir, changes as WikiChange[]) };
   }
 
@@ -114,7 +147,9 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
   }
 
   if (name === "knowledge_wiki_apply") {
-    const diffs = await applyWikiProposal(rootDir, objectArgument(args, "proposal") as unknown as WikiProposal);
+    const proposal = objectArgument(args, "proposal") as unknown as WikiProposal;
+    if (rights) assertWikiRight(rights, Array.isArray(proposal.changes) ? proposal.changes.map((change) => change.path) : [], "write");
+    const diffs = await applyWikiProposal(rootDir, proposal);
     return { value: { diffs } };
   }
 

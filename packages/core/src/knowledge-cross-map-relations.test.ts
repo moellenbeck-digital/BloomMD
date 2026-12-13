@@ -129,6 +129,17 @@ describe("workspace index: broken-relation", () => {
     expect(broken(files("# Ziel <!-- bloommd:id=root01 -->\n\n## Anderes <!-- bloommd:id=x1 -->\n"))).toHaveLength(1);
   });
 
+  test("a target without a stored id: the derived id (path + title) changes on renaming, the relation is reported and not followed (#560)", () => {
+    const bareGoal = "# Ziel\n\n## Ergebnis\n";
+    const derivedId = [...parseFile("Arbeit/Ziel.md", bareGoal).nodes.values()].find((node) => node.title === "Ergebnis")!.id;
+    const stored = '# Quelle\n\n## Plan <!-- bloommd:meta={"kind":"topic","relations":[{"target":"Arbeit/Ziel.md#' + derivedId + '","label":"liefert"}]} -->\n';
+    const list = (target: string) => [{ path: "Arbeit/Quelle.md", markdown: stored }, { path: "Arbeit/Ziel.md", markdown: target }];
+    expect(broken(list(bareGoal))).toEqual([]);
+    expect(broken(list(bareGoal.replace("## Ergebnis", "## Ergebnis neu")))).toEqual([expect.objectContaining({ code: "broken-relation", target: `Arbeit/Ziel.md#${derivedId}` })]);
+    // Mit gespeicherter ID bleibt dieselbe Umbenennung ohne Befund.
+    expect(broken(files(goal.replace("## Ergebnis", "## Ergebnis neu")))).toEqual([]);
+  });
+
   test("the path may leave out .md and differ in case", () => {
     const loose = applyKnowledgeNodes(source, [{ id: "plan01", relations: [{ target: "arbeit/ziel#erg01" }] }]).markdown;
     expect(broken([{ path: "Arbeit/Quelle.md", markdown: loose }, { path: "Arbeit/Ziel.md", markdown: goal }])).toEqual([]);

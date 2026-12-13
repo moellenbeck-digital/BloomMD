@@ -9,8 +9,14 @@
  * - K4 Fehlt das Ziel (Knoten-ID gibt es nicht), zeigt der Eintrag „Ziel fehlt“; ein Klick wechselt die Map nicht.
  * - K5 siehe K2 (kein Hinweis „ungeklärt“ bei gültiger Relation).
  * - K8 Titel von „Plan“ in der App ändern und speichern: die gespeicherte Relation (Ziel und Beschriftung) ist unverändert.
- * - K9 „Ergebnis“ umbenennen: der Eintrag zeigt den neuen Titel, die gespeicherte Relation bleibt unverändert. Ziel-Map
- *   verschieben: der Eintrag zeigt „Ziel fehlt“, die Relation wurde nicht nachgezogen.
+ * - K9 Erwartung nach Entscheidung 12.12. (Variante A, Verhalten bleibt): Eine Relation hält das Umbenennen des Ziels nur bei
+ *   gespeicherter Knoten-ID. Die App schreibt seit #560 keine `bloommd:id`; ohne gespeicherte ID wird die ID aus Pfad und Titel
+ *   abgeleitet und ändert sich beim Umbenennen. Nichts wird nachgezogen (kein Schreiben von ID-Kommentaren).
+ *   - K9a Ziel ohne gespeicherte ID umbenannt: der Eintrag zeigt „Ziel fehlt“ (`data-state="missing"`), ein Klick wechselt die Map
+ *     nicht, die gespeicherte Relation (Ziel, Beschriftung) ist unverändert.
+ *   - K9b Ziel mit gespeicherter `bloommd:id` (Fixture wie aus Obsidian, Umbenennen mit erhaltenem ID-Kommentar) umbenannt: der
+ *     Eintrag zeigt den neuen Titel, `data-state="ok"`, kein Hinweis „ungeklärt“; die gespeicherte Relation ist unverändert.
+ *   - K9c Ziel-Map verschoben (Dateiname geändert): der Eintrag zeigt „Ziel fehlt“; die Relation wird nicht nachgezogen.
  *
  * Nicht in diesem Spec (Obsidian, kein Obsidian im Testlauf): K6 (`node-cross-map-marker`, „Connections“), K7 (Klick öffnet die
  * Note), die Obsidian-Hälfte von K8. Sie stehen als Unit-Tests in `plugins/obsidian/src/canvas-cross-map-t882.test.ts` und
@@ -78,30 +84,59 @@ async function post(request: APIRequestContext, filename: string, markdown: stri
   expect(response.ok(), `create ${filename}: ${response.status()}`).toBe(true);
 }
 
-/** Zwei Karten: „Quelle“ (Knoten „Plan“ mit Relation, „Fehlt“ mit Relation ins Leere, „Ohne Relation“) und „Ziel“ (Knoten „Ergebnis“). */
-async function createMaps(request: APIRequestContext, caseId: string): Promise<Maps> {
+type StoredNode = { id: string; title: string; metadata?: { relations?: Array<{ target: string; label?: string }> } };
+
+/**
+ * Die App speichert keine Knoten-ID-Kommentare (#560): beim Lesen leitet sie die IDs ab (`text-…`). Eine Relation muss deshalb
+ * auf die ID zeigen, die die API für den Knoten liefert; die ID des Ziels wird nach dem Anlegen der Ziel-Karte gelesen.
+ */
+async function nodesOf(request: APIRequestContext, filename: string): Promise<StoredNode[]> {
+  const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
+  expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
+  const doc = (await response.json()) as { nodes: Record<string, StoredNode> };
+  return Object.values(doc.nodes);
+}
+
+async function nodeIdOf(request: APIRequestContext, filename: string, title: string): Promise<string> {
+  const found = (await nodesOf(request, filename)).filter((node) => node.title === title);
+  expect(found, `Knoten „${title}“ in ${filename}`).toHaveLength(1);
+  return found[0]!.id;
+}
+
+/** Die Ziel-Karte; `title` ist der Titel des Knotens „Ergebnis“, mit `storedId` samt ID-Kommentar. */
+function goalMarkdown(goal: string, title: string, storedId?: string) {
+  const comment = storedId ? ` <!-- bloommd:id=${storedId} -->` : "";
+  return [...frontmatter(GOAL_TITLE, goal), `# ${GOAL_TITLE}`, "", `## ${title}${comment}`, ""].join("\n");
+}
+
+/** Gespeicherte Knoten-ID von „Ergebnis“ in der Fixture „wie aus Obsidian“ (K9b). */
+const STORED_ID = "t882-ergebnis";
+
+/**
+ * Zwei Karten: „Quelle“ (Knoten „Plan“ mit Relation, „Fehlt“ mit Relation ins Leere, „Ohne Relation“) und „Ziel“ (Knoten „Ergebnis“).
+ * Mit `storedId` trägt „Ergebnis“ einen `bloommd:id`-Kommentar (wie eine Obsidian-Notiz); ohne bleibt die ID abgeleitet.
+ */
+async function createMaps(request: APIRequestContext, caseId: string, storedId?: string): Promise<Maps> {
   const source = `e2e-t882-${caseId}-quelle-${runId}.md`;
   const goal = `e2e-t882-${caseId}-ziel-${runId}.md`;
-  const relation = { target: `${goal}#t882-ergebnis`, label: LABEL };
-  const missingRelation = { target: `${goal}#t882-gibt-es-nicht` };
   const meta = (relations: unknown[]) => `<!-- bloommd:meta=${JSON.stringify({ kind: "topic", relations })} -->`;
-  await post(
-    request,
-    goal,
-    [...frontmatter(GOAL_TITLE, goal), `# ${GOAL_TITLE} <!-- bloommd:id=t882-ziel-root -->`, "", `## ${RESULT} <!-- bloommd:id=t882-ergebnis -->`, ""].join("\n"),
-  );
+  await post(request, goal, goalMarkdown(goal, RESULT, storedId));
+  const goalNodeId = await nodeIdOf(request, goal, RESULT);
+  if (storedId) expect(goalNodeId, "die API liefert die gespeicherte bloommd:id des Ziels").toBe(storedId);
+  const relation = { target: `${goal}#${goalNodeId}`, label: LABEL };
+  const missingRelation = { target: `${goal}#t882-gibt-es-nicht` };
   await post(
     request,
     source,
     [
       ...frontmatter(SOURCE_TITLE, source),
-      `# ${SOURCE_TITLE} <!-- bloommd:id=t882-quelle-root -->`,
+      `# ${SOURCE_TITLE}`,
       "",
-      `## ${PLAN} <!-- bloommd:id=t882-plan --> ${meta([relation])}`,
+      `## ${PLAN} ${meta([relation])}`,
       "",
-      `## Fehlt <!-- bloommd:id=t882-fehlt --> ${meta([missingRelation])}`,
+      `## Fehlt ${meta([missingRelation])}`,
       "",
-      `## ${OTHER} <!-- bloommd:id=t882-ohne -->`,
+      `## ${OTHER}`,
       "",
     ].join("\n"),
   );
@@ -127,10 +162,10 @@ async function openEditor(page: Page, title: string) {
 }
 
 /** Karten und Konto anlegen, Quelle öffnen, `body` ausführen, Karten wieder löschen. */
-async function withMaps(page: Page, request: APIRequestContext, caseId: string, body: (maps: Maps) => Promise<void>) {
+async function withMaps(page: Page, request: APIRequestContext, caseId: string, body: (maps: Maps) => Promise<void>, storedId?: string) {
   const email = `e2e-t882-${caseId}-${runId}@bloommd.local`;
   await createAccount(request, email);
-  const maps = await createMaps(request, caseId);
+  const maps = await createMaps(request, caseId, storedId);
   // PATCH (Verschieben) ändert den Dateinamen der Ziel-Karte; beide Namen werden am Ende gelöscht.
   const cleanup = [maps.source, maps.goal];
   try {
@@ -146,11 +181,19 @@ async function withMaps(page: Page, request: APIRequestContext, caseId: string, 
 
 const entry = (page: Page) => page.getByTestId("node-cross-map-relation");
 
-async function storedPlan(request: APIRequestContext, filename: string) {
-  const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: SAME_ORIGIN_HEADERS });
-  expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
-  const doc = (await response.json()) as { nodes: Record<string, { title: string; metadata?: { relations?: Array<{ target: string; label?: string }> } }> };
-  return doc.nodes["t882-plan"]!;
+async function storedPlan(request: APIRequestContext, filename: string, title = PLAN) {
+  const found = (await nodesOf(request, filename)).filter((node) => node.title === title);
+  return found[0] ?? { id: "", title: "(nicht gefunden)" };
+}
+
+/** Seite neu laden (die Ziel-Karte wurde außerhalb der Sitzung geändert) und zur Quell-Karte zurückkehren. */
+async function backToSource(page: Page, source: string) {
+  await page.reload();
+  await expect(page.locator("#mindmap-canvas")).toBeVisible();
+  const sourceTab = page.locator(`[data-testid="mindmap-tab"][data-filename="${source}"]`);
+  if ((await sourceTab.count()) === 0) await openMap(page, source);
+  else await sourceTab.click();
+  await expect(nodeOf(page, PLAN)).toBeVisible();
 }
 
 test.describe("Relationen über Map-Grenzen: Anzeige in der App (#882)", () => {
@@ -209,16 +252,17 @@ test.describe("Relationen über Map-Grenzen: Anzeige in der App (#882)", () => {
       await input.press("Enter");
       await expect(nodeOf(page, "Plan neu")).toBeVisible();
       await expect
-        .poll(async () => (await storedPlan(request, maps.source)).title, { timeout: 30_000 })
+        .poll(async () => (await storedPlan(request, maps.source, "Plan neu")).title, { timeout: 30_000 })
         .toBe("Plan neu");
-      const after = await storedPlan(request, maps.source);
+      const after = await storedPlan(request, maps.source, "Plan neu");
       expect(after.metadata?.relations, "gespeicherte Relation nach dem Umbenennen").toEqual([maps.relation]);
       expect(JSON.stringify(after.metadata?.relations)).toBe(JSON.stringify([maps.relation]));
     });
   });
 
-  test("@t882 K9 Ziel umbenennen: neuer Titel; Ziel-Map verschieben: „Ziel fehlt“, Relation nicht nachgezogen", async ({ page, request }) => {
-    await withMaps(page, request, "k9", async (maps) => {
+  test("@t882 K9a Ziel ohne gespeicherte ID umbenannt: „Ziel fehlt“, Klick wechselt die Map nicht, Relation unverändert", async ({ page, request }) => {
+    await withMaps(page, request, "k9a", async (maps) => {
+      const originalId = maps.relation.target.slice(maps.goal.length + 1);
       // „Ergebnis“ in der Ziel-Map umbenennen (die Karte öffnet über den Eintrag).
       await openEditor(page, PLAN);
       await entry(page).click();
@@ -229,34 +273,66 @@ test.describe("Relationen über Map-Grenzen: Anzeige in der App (#882)", () => {
       await input.fill("Ergebnis neu");
       await input.press("Enter");
       await expect(nodeOf(page, "Ergebnis neu")).toBeVisible();
-      const goalResponse = async () => {
-        const response = await request.get(`/api/mindmaps/${encodeURIComponent(maps.goal)}`, { headers: SAME_ORIGIN_HEADERS });
-        return (await response.json()) as { nodes: Record<string, { title: string }> };
-      };
-      await expect.poll(async () => (await goalResponse()).nodes["t882-ergebnis"]?.title, { timeout: 30_000 }).toBe("Ergebnis neu");
+      await expect
+        .poll(async () => (await nodesOf(request, maps.goal)).some((node) => node.title === "Ergebnis neu"), { timeout: 30_000 })
+        .toBe(true);
+      // Ursache: ohne gespeicherte ID wird die ID aus Pfad und Titel abgeleitet und ändert sich mit dem Titel.
+      expect(await nodeIdOf(request, maps.goal, "Ergebnis neu"), "abgeleitete ID nach dem Umbenennen").not.toBe(originalId);
 
-      // Zurück zur Quelle: der Eintrag zeigt den neuen Titel, die Relation steht unverändert da.
-      await page.locator(`[data-testid="mindmap-tab"][data-filename="${maps.source}"]`).click();
+      await backToSource(page, maps.source);
       await openEditor(page, PLAN);
-      await expect(entry(page)).toContainText("Ergebnis neu");
-      await expect(entry(page)).toHaveAttribute("data-state", "ok");
+      await expect(entry(page)).toHaveCount(1);
+      await expect(entry(page)).toHaveAttribute("data-state", "missing");
+      await expect(entry(page)).toContainText("Ziel fehlt");
+      await entry(page).click();
+      await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="${maps.source}"]`)).toHaveAttribute("aria-selected", "true");
       expect((await storedPlan(request, maps.source)).metadata?.relations, "Relation nach dem Umbenennen des Ziels").toEqual([maps.relation]);
+    });
+  });
 
-      // Ziel-Map verschieben (Dateiname ändern), danach die Quelle neu laden: „Ziel fehlt“, nichts nachgezogen.
+  test("@t882 K9b Ziel mit gespeicherter bloommd:id umbenannt: neuer Titel, Zustand ok, Relation unverändert", async ({ page, request }) => {
+    await withMaps(
+      page,
+      request,
+      "k9b",
+      async (maps) => {
+        expect(maps.relation.target).toBe(`${maps.goal}#${STORED_ID}`);
+        // Umbenennen wie in Obsidian: neuer Titel, der ID-Kommentar bleibt stehen.
+        const put = await request.put(`/api/mindmaps/${encodeURIComponent(maps.goal)}`, {
+          headers: SAME_ORIGIN_HEADERS,
+          data: { markdown: goalMarkdown(maps.goal, "Ergebnis neu", STORED_ID), overwrite: true },
+        });
+        expect(put.ok(), `rename node in ${maps.goal}: ${put.status()}`).toBe(true);
+        expect(await nodeIdOf(request, maps.goal, "Ergebnis neu"), "die gespeicherte ID bleibt beim Umbenennen erhalten").toBe(STORED_ID);
+
+        await backToSource(page, maps.source);
+        await openEditor(page, PLAN);
+        await expect(entry(page)).toHaveCount(1);
+        await expect(entry(page)).toContainText("Ergebnis neu");
+        await expect(entry(page)).toHaveAttribute("data-state", "ok");
+        await expect(entry(page)).not.toContainText("Ziel fehlt");
+        await expect(page.getByTestId("unresolved-node-references")).toHaveCount(0);
+        expect((await storedPlan(request, maps.source)).metadata?.relations, "Relation nach dem Umbenennen des Ziels").toEqual([maps.relation]);
+      },
+      STORED_ID,
+    );
+  });
+
+  test("@t882 K9c Ziel-Map verschoben: „Ziel fehlt“, Relation nicht nachgezogen", async ({ page, request }) => {
+    await withMaps(page, request, "k9c", async (maps) => {
+      // Ziel-Map verschieben (Dateiname ändern), danach die Quelle neu laden: die Karte ist unter dem gespeicherten Pfad nicht mehr da.
       const moved = maps.goal.replace(/\.md$/, "-verschoben.md");
       const patch = await request.patch(`/api/mindmaps/${encodeURIComponent(maps.goal)}`, { headers: SAME_ORIGIN_HEADERS, data: { newFilename: moved } });
       expect(patch.ok(), `rename ${maps.goal}: ${patch.status()}`).toBe(true);
-      await page.reload();
-      await expect(page.locator("#mindmap-canvas")).toBeVisible();
-      const sourceTab = page.locator(`[data-testid="mindmap-tab"][data-filename="${maps.source}"]`);
-      if ((await sourceTab.count()) === 0) await openMap(page, maps.source);
-      else await sourceTab.click();
-      await expect(nodeOf(page, PLAN)).toBeVisible();
-      await openEditor(page, PLAN);
-      await expect(entry(page)).toHaveAttribute("data-state", "missing");
-      await expect(entry(page)).toContainText("Ziel fehlt");
-      expect((await storedPlan(request, maps.source)).metadata?.relations, "Relation nach dem Verschieben des Ziels").toEqual([maps.relation]);
-      await removeMaps(request, [moved]);
+      try {
+        await backToSource(page, maps.source);
+        await openEditor(page, PLAN);
+        await expect(entry(page)).toHaveAttribute("data-state", "missing");
+        await expect(entry(page)).toContainText("Ziel fehlt");
+        expect((await storedPlan(request, maps.source)).metadata?.relations, "Relation nach dem Verschieben des Ziels").toEqual([maps.relation]);
+      } finally {
+        await removeMaps(request, [moved]);
+      }
     });
   });
 });

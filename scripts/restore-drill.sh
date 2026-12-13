@@ -22,7 +22,14 @@ PRIMARY_DB="${POSTGRES_DB:-bloommd}"
 RESTORE_DB="${PRIMARY_DB}_restore"
 DUMP_FILE="$(mktemp -t bloommd-drill).dump"
 
-cleanup() { rm -f "$DUMP_FILE"; }
+MARKER_EVENT_ID=""
+cleanup() {
+  rm -f "$DUMP_FILE"
+  # Remove the drill marker (and its invented agent rights) from the primary database again; only what this run created.
+  if [ -n "$MARKER_EVENT_ID" ]; then
+    RESTORE_DRILL_EVENT_ID="$MARKER_EVENT_ID" bun run --cwd apps/app db:restore-drill-marker cleanup >/dev/null 2>&1 || true
+  fi
+}
 trap cleanup EXIT
 
 export DATABASE_URL="postgresql://${PGUSER_LOCAL}:${PGPASS_LOCAL}@127.0.0.1:${PGPORT_LOCAL}/${PRIMARY_DB}?sslmode=disable"
@@ -58,6 +65,11 @@ INSERT INTO bloom_documents (workspace_id, filename, markdown, created_by) VALUE
 ON CONFLICT DO NOTHING;
 SQL
 
+echo "==> Marker mit erfundenen Agent-Rechten und Zeilenzahlen anlegen"
+# Token, Standardrecht, Bereichsrecht, Vorschlag und Änderungseintrag; die Zeilenzahlen der Agent-Tabellen stehen im Marker.
+MARKER_EVENT_ID=$(bun run --cwd apps/app db:restore-drill-marker seed | sed -n 's/.*"eventId":"\([^"]*\)".*/\1/p' | tail -1)
+[ -n "$MARKER_EVENT_ID" ] || { echo "Marker konnte nicht angelegt werden"; exit 1; }
+
 echo "==> Dump erzeugen"
 $COMPOSE exec -T postgres pg_dump -U "$PGUSER_LOCAL" -d "$PRIMARY_DB" -Fc > "$DUMP_FILE"
 echo "    $(wc -c < "$DUMP_FILE" | tr -d ' ') Bytes"
@@ -68,7 +80,8 @@ $COMPOSE exec -T postgres psql -q -U "$PGUSER_LOCAL" -d postgres \
   -c "CREATE DATABASE ${RESTORE_DB} OWNER ${PGUSER_LOCAL};" >/dev/null
 $COMPOSE exec -T postgres pg_restore -U "$PGUSER_LOCAL" -d "$RESTORE_DB" --no-owner < "$DUMP_FILE"
 
-echo "==> Wiederherstellung verifizieren"
-bun run --cwd apps/app db:verify-restore
+echo "==> Wiederherstellung verifizieren (Tabellen, Waisen, Marker, Agent-Rechte)"
+# Mit Marker: prüft zusätzlich Vorhandensein und Zeilenzahlen der Agent-Rechte-Tabellen und die Rechte des Drill-Tokens.
+RESTORE_EXPECT_EVENT_ID="$MARKER_EVENT_ID" bun run --cwd apps/app db:verify-restore
 
 echo "==> Drill bestanden"

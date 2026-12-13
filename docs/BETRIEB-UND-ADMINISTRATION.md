@@ -332,25 +332,25 @@ Verlust ohne Rückweg stoppt den Pilot, auch wenn die Inhalte erfunden sind. Die
   laden nichts hoch, dessen Verlust ein Problem wäre. Dieses Dokument ändert das **nicht**.
 - **Werkzeuge im Repository.** `scripts/restore-drill.sh` (Probelauf gegen den lokalen Compose-Stack: Daten anlegen, Dump,
   Rückspielen in eine getrennte Datenbank, Prüfung; nie gegen Produktion), `bun run --cwd apps/app db:restore-drill-marker`
-  (legt einen Marker mit Konten, Workspace, Dokument, Ansicht, Sitzung, Token und Audit-Ereignis an, Aktion `seed`, Rückbau
-  mit `cleanup`) und `bun run --cwd apps/app db:verify-restore` (verweigert, wenn `RESTORE_DATABASE_URL` die primäre
-  Datenbank ist; prüft sieben Tabellen, Waisen, den Marker, Export und Löschung)
-  (`scripts/restore-drill.sh`; `apps/app/scripts/restore-drill-marker.ts:7`, `:149-150`;
-  `apps/app/scripts/verify-restore.ts:3-5`, `:8-17`, `:44-46`).
-- **Lücke der Prüfung.** `verify-restore.ts` prüft das Vorhandensein von `bloom_users`, `bloom_workspaces`,
-  `bloom_workspace_members`, `bloom_documents`, `bloom_document_views`, `bloom_sessions`, `bloom_stripe_events`
-  (`apps/app/scripts/verify-restore.ts:8-17`) und über den Marker Konten, Token und ein Audit-Ereignis. Die Tabellen der
-  **Agent-Rechte** (`bloom_agent_token_rights`, `bloom_agent_token_area_rights`, `bloom_agent_token_proposals`,
-  `bloom_agent_token_changes`) sind nicht Teil der Prüfung; der Pilot hängt aber von ihnen ab. Das wird als Befund
-  geführt, **nicht** geändert (Abschnitt 12).
-- **Vault.** [#112](https://github.com/moellenbeck-digital/BloomMD/issues/112) nennt für den Learnings-Vault ein Backup mit
-  Velero und „Restore-Test dokumentiert“ als Abnahme. Der Nachweis liegt im Ticket, nicht im Repository.
-- **Fehlt:** Zielwerte für Wiederherstellungspunkt und -zeit. Gesucht: `RPO`, `RTO` in `docs`, `apps/app/scripts`, `deploy`:
-  kein Treffer. Fehlt ebenfalls: Rhythmus des Backups und Aufbewahrungsdauer der Sicherungen; die Aussage zur Verschlüsselung der
-  Sicherung ist Sache von `SICHERHEIT-UND-GOVERNANCE.md`, Abschnitt 9.
-- **Sync.** Das Konzept sieht „regelmäßige Sicherung des Speichers“ vor (`BLOOMMD-SYNC-KONZEPT.md:209-210`). Der
-  Legacy-Dateisystem-Sync erfüllt Rechte und Audit nicht und ist keine Grundlage (`BLOOMMD-SYNC-KONZEPT.md:213-214`);
-  er gehört nicht zum Pilot.
+  (legt einen Marker mit Konten, Workspace, Dokument, Ansicht, Sitzung, Token, Audit-Ereignis und erfundenen Agent-Rechten
+  an, Aktion `seed`, Rückbau mit `cleanup`) und `bun run --cwd apps/app db:verify-restore` (verweigert, wenn
+  `RESTORE_DATABASE_URL` die primäre Datenbank ist; prüft sieben Tabellen und fünf Tabellen der Agent-Rechte, Waisen, den
+  Marker, die Agent-Rechte, Export und Löschung)
+  (`scripts/restore-drill.sh`; `apps/app/scripts/restore-drill-marker.ts:30`, `:115-145`;
+  `apps/app/scripts/verify-restore.ts:4-5`, `:10-26`, `:79-90`, `:145-176`).
+- **Lücke der Prüfung (erledigt mit [#927](https://github.com/moellenbeck-digital/BloomMD/issues/927)).** `verify-restore.ts`
+  prüft das Vorhandensein von `bloom_users`, `bloom_workspaces`, `bloom_workspace_members`, `bloom_documents`,
+  `bloom_document_views`, `bloom_sessions`, `bloom_stripe_events` und über den Marker Konten, Token und ein Audit-Ereignis.
+  Seit #927 gehören die Tabellen der **Agent-Rechte** dazu: `bloom_access_tokens` (Token-Metadaten),
+  `bloom_agent_token_rights`, `bloom_agent_token_area_rights`, `bloom_agent_token_proposals` und
+  `bloom_agent_token_changes` (Protokoll der Agent-Zugriffe). Geprüft wird (1) das Vorhandensein, eine fehlende Tabelle
+  macht den Lauf rot und wird namentlich genannt; (2) eine Waisenprüfung (Recht, Vorschlag oder Protokolleintrag ohne Token
+  oder ohne Workspace); mit Marker außerdem (3) die Zeilenzahl jeder dieser Tabellen gegen die Zahlen, die der Marker beim
+  Anlegen in seinen Payload geschrieben hat (Abweichung: Tabelle, Soll, Ist) und (4) die Stichprobe: Standardrecht und
+  Bereichsrecht des Drill-Tokens, sein Vorschlag und sein Protokolleintrag müssen genau so vorhanden sein. Die Ausgabe
+  nennt die geprüften Tabellen (`agentRightsTablesChecked`). Die Rechtelogik und das Schema der Tabellen sind unverändert
+  (`apps/app/scripts/verify-restore.ts`, `apps/app/scripts/restore-agent-rights.ts`; Test
+  `tests/integration/restore-agent-rights-db.integration.test.ts`).
 
 **Pflicht-Messwerte (Vorschlag)**
 
@@ -380,14 +380,19 @@ Abschnitt beschreibt die Probe **für das Testsystem des Piloten**. Er legt kein
 
 1. **Vorbereiten.** Marker in der **laufenden** Datenbank des Testsystems anlegen
    (`bun run --cwd apps/app db:restore-drill-marker seed`; Kennung des Markers notieren). Eine Pilotkarte im Vault und
-   einen Agent-Token-Eintrag mit bekanntem Recht notieren (Name und Recht, kein Tokenwert).
+   einen Agent-Token-Eintrag mit bekanntem Recht notieren (Name und Recht, kein Tokenwert). Der Marker legt außerdem ein
+   Drill-Token mit erfundenen Agent-Rechten an (Standardrecht, ein Bereichsrecht, ein Vorschlag, ein Protokolleintrag) und
+   schreibt die Zeilenzahlen der fünf Agent-Tabellen in seinen Payload. Die Zahlen gelten für den Zeitpunkt des Markers:
+   die Datenbank bis zur Sicherung nicht mit Agent-Zugriffen beschreiben lassen (oder Abweichungen im Protokoll erklären),
+   sonst meldet die Prüfung zu Recht rot.
 2. **Sicherung wählen.** Das jüngste erfolgreiche Backup nach dem Marker bestimmen; **Zeitpunkt des Markers** und
    **Zeitpunkt des Backups** festhalten (Grundlage für RPO).
 3. **Zurückspielen in eine getrennte Umgebung**: neue Datenbank in einem separaten Cluster oder Namespace, **nie** in die
    primäre Datenbank. Startzeit notieren (Grundlage für RTO).
 4. **Prüfen.** `RESTORE_DATABASE_URL=<getrennte Datenbank> RESTORE_EXPECT_EVENT_ID=<Kennung des Markers> bun run --cwd apps/app db:verify-restore`.
-   Zusätzlich von Hand: die notierte Agent-Token-Zeile und das Recht sind vorhanden (die Prüfung deckt sie heute nicht ab,
-   Abschnitt 9); der Vault enthält die notierte Karte und gleich viele Karten wie vorher.
+   Die Prüfung deckt die Tabellen der Agent-Rechte ab (Vorhandensein, Zeilenzahl gegen den Marker, Rechte des Drill-Tokens,
+   Waisen; Abschnitt 9). Zusätzlich von Hand: die notierte Agent-Token-Zeile und ihr Recht (das Drill-Token ist erfunden,
+   das notierte Token echt); der Vault enthält die notierte Karte und gleich viele Karten wie vorher.
 5. **Messen und protokollieren.** Endzeit, RPO, RTO, Ergebnis je Prüfpunkt, Abweichungen. Das Protokoll gehört in das
    Ticket des Piloten, **ohne** Zugangsdaten, Hostnamen und Tokenwerte.
 6. **Aufräumen.** Nur selbst Angelegtes entfernen: die getrennte Datenbank und im Original
@@ -397,11 +402,11 @@ Abschnitt beschreibt die Probe **für das Testsystem des Piloten**. Er legt kein
 
 | Kriterium | Zielwert | Messung |
 | --- | --- | --- |
-| `db:verify-restore` | **Exit 0**, keine fehlende Tabelle, keine Waisen, Marker und Export bestätigt | Ausgabe des Befehls |
+| `db:verify-restore` | **Exit 0**, keine fehlende Tabelle (auch keine der Agent-Rechte), keine Waisen, Zeilenzahlen der Agent-Tabellen und Rechte des Drill-Tokens wie im Marker, Marker und Export bestätigt | Ausgabe des Befehls |
 | **RPO**: Alter der jüngsten wiederhergestellten Änderung zum Zeitpunkt des Ausfalls | **≤ 24 Stunden** | Zeit des Markers gegen Zeit des Backups |
 | **RTO**: Zeit vom Start des Zurückspielens bis `db:verify-restore` Exit 0 | **≤ 4 Stunden** | Zeitstempel im Protokoll |
 | Vault | notierte Karte vorhanden, Kartenzahl unverändert | Vergleich vorher/nachher |
-| Agent-Rechte | notierter Eintrag samt Recht vorhanden | Handprüfung (bis die Prüfung sie abdeckt) |
+| Agent-Rechte | Drill-Token samt Rechten, Zeilenzahlen und Waisenfreiheit: `db:verify-restore`; notierter echter Eintrag samt Recht vorhanden | Ausgabe des Befehls; Handprüfung für den echten Eintrag |
 
 RPO und RTO sind **Zielwerte für die Probe**, keine Zusage an Nutzer: `BETA-SCOPE.md:71` bleibt unverändert, es gibt keine
 Restore-SLA. Fällt ein Kriterium durch, ist das ein Befund für den Owner, kein Grund für eine stillschweigende Änderung der
@@ -457,7 +462,8 @@ keine Release- und keine SLA-Zusage.
    `ARCHITECTURE.md:190` („Public operation still needs a database restore drill“) bleibt gültig. Erst ein Protokoll im
    Repository erlaubt wieder „nachgewiesen“.
 6. Ja: `db:verify-restore` schließt die Tabellen der Agent-Rechte vor Pilotstart ein
-   ([#927](https://github.com/moellenbeck-digital/BloomMD/issues/927)).
+   ([#927](https://github.com/moellenbeck-digital/BloomMD/issues/927)). **Erledigt** (PR
+   [#939](https://github.com/moellenbeck-digital/BloomMD/pull/939)): Abschnitt 9, „Lücke der Prüfung“, und Abschnitt 10.
 7. **Ist-Stand Testsystem (13.12.2026):** Der Sync-Server antwortet auf `/ready` mit 200 (`{"status":"ready"}`) und auf
    `/health` mit 200 (Zähler `rooms`, `clients`, `persistenceFailures`, `inFlightRoomOperations`,
    `pendingPersistenceRooms`); `/metrics` verlangt ein Token (401 ohne). Die App hat kein `/ready` und kein `/metrics`
@@ -485,7 +491,7 @@ wurden nicht durchsucht.
 | WebDAV-Quelle | [#50](https://github.com/moellenbeck-digital/BloomMD/issues/50), [#264](https://github.com/moellenbeck-digital/BloomMD/issues/264) |
 | Gehostete Agenten (nicht Pilot) | [#90](https://github.com/moellenbeck-digital/BloomMD/issues/90), [HOSTED-AGENT-EXECUTION.md](HOSTED-AGENT-EXECUTION.md) |
 | Bericht und Alarme für Sync und Agenten (Abschnitte 3.1, 4) | kein bestehendes Ticket gefunden; Owner entscheidet |
-| `db:verify-restore` um Agent-Rechte erweitern | kein bestehendes Ticket gefunden; Owner entscheidet |
+| `db:verify-restore` um Agent-Rechte erweitern | **erledigt:** [#927](https://github.com/moellenbeck-digital/BloomMD/issues/927), PR [#939](https://github.com/moellenbeck-digital/BloomMD/pull/939) |
 | Protokoll des letzten Restore-Drills, Zielwerte RPO/RTO | kein bestehendes Ticket gefunden; Owner entscheidet |
 | Zähler für abgelehnte Anfragen (`429`) | kein bestehendes Ticket gefunden; Owner entscheidet |
 | Modell- und API-Kosten je Workspace | kein bestehendes Ticket gefunden; Owner entscheidet |
@@ -520,13 +526,15 @@ sources only, lexical search only, one sync instance, no connector, no import). 
 
 **Restore probe (proposal).** Subject: the app database and the learnings vault of the test system. Procedure: seed a
 marker, pick the newest backup, restore into a separate database (never the primary one), run `db:verify-restore`
-with the marker, check the agent-rights rows and the vault by hand, log times, clean up only what was created. Success:
+with the marker (it now also checks the agent-rights tables: presence, row counts against the marker, the rights of the
+drill token, orphans; #927), check the real agent token entry and the vault by hand, log times, clean up only what was created. Success:
 `db:verify-restore` exits 0, **RPO ≤ 24 hours, RTO ≤ 4 hours** as internal targets for the probe, not promises to users.
 Rhythm: once before the pilot, then monthly while it runs, and after a change of backup target, Postgres major version or
 affected tables. Role: operations runs it, the owner accepts the result.
 
 Section 11 lists what is required for the pilot, what is deferred with its trigger, what is not recommended, and seven
 open questions for the owner (who is "operations", RPO/RTO targets, which statement about the restore drill is current,
-whether `db:verify-restore` should cover agent rights, whether metrics are already collected). Follow-up work points only
+whether metrics are already collected; the question whether `db:verify-restore` should cover agent rights is answered and
+done, #927). Follow-up work points only
 to existing tickets (#112, #46, #801, #772, #348, #207, #206); where none exists, the owner decides. No new tickets are
 created. #112 and #46 are unchanged.

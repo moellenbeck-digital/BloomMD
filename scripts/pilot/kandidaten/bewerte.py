@@ -158,6 +158,15 @@ def lexikalisch3(frage: str, chunk: str) -> bool:
     return len(trigramme(frage) & trigramme(chunk)) >= 2
 
 
+def umformen(llm: "Llm", kandidat: str, frage: dict, cache: str) -> str:
+    """Umformung je Frage, nach jeder Frage zwischengespeichert: ein abgebrochener Lauf setzt dort fort."""
+    stand = json.load(open(cache, encoding="utf8")) if os.path.exists(cache) else {}
+    if frage["id"] not in stand:
+        stand[frage["id"]] = llm.antwort(UMFORMUNG[kandidat.split("-")[1]].format(frage=frage["text"])) or frage["text"]
+        json.dump(stand, open(cache, "w", encoding="utf8"), ensure_ascii=False)
+    return stand[frage["id"]]
+
+
 def main() -> None:
     a = argparse.ArgumentParser()
     a.add_argument("--modelle", required=True)
@@ -181,7 +190,7 @@ def main() -> None:
         vek = [m.einbetten(c["text"]) for c in chunks]
         for f in fragen:
             s = time.perf_counter()
-            text = f["text"] if llm is None else llm.antwort(UMFORMUNG[k.split("-")[1]].format(frage=f["text"])) or f["text"]
+            text = f["text"] if llm is None else umformen(llm, k, f, args.aus + ".cache")
             q = m.einbetten(text)
             werte[f["id"]] = [float(q @ v) for v in vek]
             dauer.append((time.perf_counter() - s) * 1000)

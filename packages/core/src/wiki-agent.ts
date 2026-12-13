@@ -14,6 +14,7 @@ import {
   type WikiChange,
   type WikiProposal,
   type WikiSourceHashes,
+  WikiReviewerError,
 } from "./wiki";
 
 /** Said whenever an approval was not checked against a `reviewers` list. */
@@ -138,9 +139,16 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
 
   if (name === "knowledge_wiki_approve") {
     const reviewer = typeof args.reviewer === "string" ? args.reviewer : "";
-    const approved = approveWikiProposal(objectArgument(args, "proposal") as unknown as WikiProposal, reviewer);
+    const proposal = objectArgument(args, "proposal") as unknown as WikiProposal;
+    // The right on the pages comes first: whoever may not write them is not asked about reviewers at all.
+    if (rights) assertWikiRight(rights, Array.isArray(proposal.changes) ? proposal.changes.map((change) => change.path) : [], "write");
+    const approved = approveWikiProposal(proposal, reviewer);
     // Against `reviewers` in index.md of the bundle; rejects before anything is returned. apply checks again.
-    const reviewerChecked = await checkWikiReviewer(rootDir, approved.approvedBy!);
+    // With rights, index.md may be hidden from the actor, so the refusal does not carry the list.
+    const reviewerChecked = await checkWikiReviewer(rootDir, approved.approvedBy!).catch((error: unknown) => {
+      if (rights && error instanceof WikiReviewerError) throw new WikiReviewerError(`Reviewer "${approved.approvedBy}" is not permitted to approve.`);
+      throw error;
+    });
     return { value: reviewerChecked ? { ...approved, reviewerChecked } : { ...approved, reviewerChecked, note: REVIEWER_UNCHECKED_NOTE } };
   }
 

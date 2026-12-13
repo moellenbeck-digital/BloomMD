@@ -361,14 +361,21 @@ export function isWikiPageExpired(page: WikiPage, now = new Date()): boolean {
   return Number.isFinite(deadline) && deadline < now.getTime();
 }
 
-async function walkMarkdown(rootDir: string, currentDir = rootDir): Promise<string[]> {
-  const entries = await readdir(currentDir, { withFileTypes: true });
+async function walkMarkdown(rootDir: string, currentDir = rootDir, unreadable?: WikiUnreadablePage[]): Promise<string[]> {
+  const entries = await readdir(currentDir, { withFileTypes: true }).catch((error: unknown) => {
+    // Lenient: a folder below the root that cannot be listed is reported like a page that cannot be read, with a
+    // general message (no operating-system text, no path). The caller decides afterwards whether the actor may see it.
+    if (!unreadable || currentDir === rootDir) throw error;
+    // The entry sits inside the folder, so its area is the folder itself.
+    unreadable.push({ path: `${normalizedPath(relative(rootDir, currentDir))}/(folder)`, message: "Wiki folder could not be read." });
+    return [];
+  });
   const paths: string[] = [];
   for (const entry of entries) {
     // `lost+found` is the root-only folder of an ext4 volume mounted directly as the bundle.
     if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "lost+found") continue;
     const absolute = join(currentDir, entry.name);
-    if (entry.isDirectory()) paths.push(...await walkMarkdown(rootDir, absolute));
+    if (entry.isDirectory()) paths.push(...await walkMarkdown(rootDir, absolute, unreadable));
     else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) paths.push(normalizedPath(relative(rootDir, absolute)));
   }
   return paths.sort((a, b) => a.localeCompare(b));
@@ -386,7 +393,16 @@ function frontmatterErrorMessage(error: unknown): string {
 }
 
 async function readPage(rootDir: string, path: string, unreadable?: WikiUnreadablePage[]): Promise<WikiPage | null> {
-  const raw = await readFile(absoluteWikiPath(rootDir, path), "utf8");
+  let raw: string;
+  try {
+    raw = await readFile(absoluteWikiPath(rootDir, path), "utf8");
+  } catch (error) {
+    if (!unreadable) throw error;
+    // Lenient: an operating-system read error is a property of this one page. Its text names the absolute path, so it
+    // is replaced by a general message; whether anyone sees the entry is decided by the caller's boundary.
+    unreadable.push({ path, message: "Wiki page could not be read." });
+    return null;
+  }
   if (Buffer.byteLength(raw, "utf8") > MAX_PAGE_BYTES) {
     const message = `Wiki page exceeds ${MAX_PAGE_BYTES} bytes.`;
     if (!unreadable) throw new Error(`Wiki page exceeds ${MAX_PAGE_BYTES} bytes: ${path}`);
@@ -468,7 +484,7 @@ export async function readWikiBundleFor(rootDir: string, boundary?: ReadBoundary
 
 async function readBundle(rootDir: string, unreadable?: WikiUnreadablePage[]): Promise<WikiBundle> {
   const root = resolve(rootDir);
-  const paths = await walkMarkdown(root).catch((error: unknown) => {
+  const paths = await walkMarkdown(root, root, unreadable).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   });

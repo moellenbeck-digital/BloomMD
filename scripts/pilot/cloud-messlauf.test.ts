@@ -12,6 +12,7 @@ import { accessFor, cloudAreaOf, type CloudAccessConfig } from "../../packages/c
 import { parseFile, serializeForTransport } from "../../packages/core/src/parser";
 import { AKTEURE, QUELLEN, bereichPfad, quelle, quelleMarkdown } from "./referenzsatz";
 import { actorRights, cloudName } from "./seed-workspace";
+import { vergleiche } from "./leck";
 import { erwarteteKarten, istStichwortAntwort, normiereZwilling, run, tokenVariable, urteil, verboteneKarten, zaehlerListe, zaehlerSuche, zaehlerUebersicht, type RunOptions } from "./cloud-messlauf";
 
 const WORKSPACE = "0000abcd-0000-4000-8000-000000000001";
@@ -648,6 +649,21 @@ describe("cloud-messlauf --vergleich (D gegen D′, #801)", () => {
     const odd = JSON.stringify({ hits: [{ ...hit, citation: { ...hit.citation, version: "CANARY" } }] });
     expect(normiereZwilling("mcp", odd)).toContain("CANARY");
     expect(JSON.parse(normiereZwilling("agenten-cli", JSON.stringify({ treffer: [hit] })))).toEqual({ treffer: [{ ...hit, citation: { ...hit.citation, version: "<version>" } }] });
+  });
+
+  test("normalises ageDays (derived from `created`, stamped today in D′) and nothing else (#941)", () => {
+    const hit = { path: "a.md", nodeId: "n01", snippet: "7", status: "neu", ageDays: 3, citation: { source: "a.md", version: "7" } };
+    const aelter = JSON.stringify({ hits: [hit] });
+    const juenger = JSON.stringify({ hits: [{ ...hit, ageDays: 0 }] });
+    // Red before the fix: the two outputs differ in ageDays only, so the comparison counted a deviation.
+    expect(vergleiche("mcp", normiereZwilling("mcp", aelter), normiereZwilling("mcp", juenger))).toBeNull();
+    // Counter-check: a content difference with different ageDays stays a deviation.
+    const andererTitel = JSON.stringify({ hits: [{ ...hit, ageDays: 0, snippet: "anderer Inhalt" }] });
+    expect(vergleiche("mcp", normiereZwilling("mcp", aelter), normiereZwilling("mcp", andererTitel))).toBe("Ausgabe weicht ab (Trefferzahl und Reihenfolge gleich)");
+    const andererStatus = JSON.stringify({ hits: [{ ...hit, ageDays: 0, status: "bestätigt" }] });
+    expect(vergleiche("mcp", normiereZwilling("mcp", aelter), normiereZwilling("mcp", andererStatus))).not.toBeNull();
+    // Only a numeric ageDays is replaced; anything else is left as it is.
+    expect(normiereZwilling("mcp", JSON.stringify({ hits: [{ ...hit, ageDays: "CANARY" }] }))).toContain("CANARY");
   });
 
   test("empty against empty is „nicht messbar“, never 0 deviations", async () => {

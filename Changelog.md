@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.50, Marketing 0.8.0-develop.50, Sync 0.8.0-develop.50] - 13.12.2026
 - Quell-Links (Ticket 5): Ein Klick auf eine Map-Link-Karte `[[nachbar.md#knoten|Ziel]]` öffnet in der Cloud die verlinkte Map und wählt den Zielknoten aus (bisher blieb die Wurzel ausgewählt). Ein Link auf eine Map ohne Anker (`[[nachbar.md]]`) öffnet die Map mit ausgewählter Wurzel. / Source links (ticket 5): in the cloud, clicking a map-link card `[[neighbour.md#node|Target]]` opens the linked map and selects the target node (before, the root stayed selected). A link to a map without an anchor (`[[neighbour.md]]`) opens the map with the root selected.
 
 ## [Web-App 0.8.0-develop.49, Marketing 0.8.0-develop.49, Sync 0.8.0-develop.49] - 13.12.2026

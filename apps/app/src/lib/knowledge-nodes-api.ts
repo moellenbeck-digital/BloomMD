@@ -60,17 +60,22 @@ export async function applyNodeOperations(request: Request, filename: string, re
           workspaceId: current.storage.workspaceId,
           userId: identity.userId,
           nodes,
+          // The sync server takes back the release of the old text in the same change (#636).
+          ...(gate ? { agent: gate.agentName } : {}),
         });
         await auditAgentWrite(identity, result.storage ?? current.storage);
-        const changeId = gate ? await logAgentChange(gate, { event: "written", beforeMarkdown: serializeToMarkdown(current), afterVersion: result.version, meta, defaultTool: options.tool, defaultSummary: `${result.created.length} node(s) created, ${result.updated.length} updated` }).catch((error: unknown) => {
+        const version = result.version;
+        const changeId = gate ? await logAgentChange(gate, { event: "written", beforeMarkdown: serializeToMarkdown(current), afterVersion: version, meta, defaultTool: options.tool, defaultSummary: `${result.created.length} node(s) created, ${result.updated.length} updated` }).catch((error: unknown) => {
           console.error("[BloomMD] Agent change could not be logged:", error instanceof Error ? error.name : "unknown");
           return undefined;
         }) : undefined;
-        return NextResponse.json({ ids: result.ids, created: result.created, updated: result.updated, version: result.version, ...(gate ? { mode: "written", changeId } : {}) });
+        return NextResponse.json({ ids: result.ids, created: result.created, updated: result.updated, version, ...(gate ? { mode: "written", changeId } : {}) });
       } catch (error) {
         if (isQuotaMutationError(error)) return quotaExceededResponse(request, error.details.usedBytes, error.details.limitBytes);
         if (error instanceof SyncMutationError) {
           if (error.code === "NODE_NOT_FOUND") return unknownNodeResponse(error.message, options);
+          if (error.code === "READ_ONLY") return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
+          if (error.code === "DOCUMENT_NOT_FOUND") return NextResponse.json({ error: error.message, code: error.code }, { status: 404 });
           const status = error.status === 400 || error.status === 409 ? error.status : 503;
           return NextResponse.json({ error: error.message, code: error.code }, { status });
         }

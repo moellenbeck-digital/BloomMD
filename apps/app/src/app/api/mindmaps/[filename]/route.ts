@@ -1,10 +1,11 @@
-import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
+import { parseFile, serializeForTransport, serializeToMarkdown } from "@bloommd/core/parser";
 import { cloudFilenameFromPath } from "@bloommd/core/agent-ledger";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
 import type { MindMapNode } from "@bloommd/core/types";
 import { NextResponse } from "next/server";
 import { getApiRequestIdentity } from "../../../../lib/auth";
 import { auditAgentWrite } from "../../../../lib/agent-audit";
+import { agentGuardRefusal, agentReviewersRefusal, carriesReviewerList, guardAgentMarkdown, reviewersDiffer } from "../../../../lib/agent-write-guard";
 import { agentProposalResponse, logAgentChange } from "../../../../lib/agent-access";
 import { agentGate, agentNoAccessResponse, agentReadOnlyResponse, agentWriteRequiredResponse, readAgentMeta, type AgentChangeMeta } from "../../../../lib/agent-gate";
 import { getMindmapStorage } from "../../../../lib/mindmap-storage";
@@ -103,18 +104,28 @@ export async function PUT(request: Request, { params }: RouteParams) {
       // The read limit hides such a map before this point; if it ever fails, `kein` must not fall through to a write.
       if (gate?.access === "kein") throw new Error("Document not found.");
       if (gate?.access === "read") return agentReadOnlyResponse(gate);
-      if (gate?.access === "propose") {
-        return agentProposalResponse(gate, { markdown, baseVersion: overwrite ? current.storage.version : expectedVersion ?? current.storage.version, defaultSummary: "Map replaced", meta, defaultTool: "api:update" });
+      // An agent token cannot keep or set the release by sending the frontmatter itself (#636).
+      let content = markdown;
+      if (gate) {
+        const guarded = await guardAgentMarkdown(gate, { before: serializeForTransport(current), markdown, mayDecide: true });
+        if (!guarded.ok) return agentGuardRefusal(guarded);
+        content = guarded.markdown;
       }
+      const version = overwrite ? current.storage.version : expectedVersion ?? current.storage.version;
+      if (gate?.access === "propose") {
+        return agentProposalResponse(gate, { markdown: content, baseVersion: version, defaultSummary: "Map replaced", meta, defaultTool: "api:update" });
+      }
+      // The guard judged exactly the version read above: an agent write never lands on a newer one.
+      if (gate && version !== current.storage.version) throw new Error("VERSION_CONFLICT");
       // A viewer (or a read token) must not reach the sync server: it would open a room whose save fails (#926).
       if (store.workspace?.role === "viewer" || identity.tokenScope === "read") return readOnlyResponse();
       try {
         const saved = await writeThroughSyncServer(current.storage.documentId, {
           filename,
-          markdown,
+          markdown: content,
           workspaceId: current.storage.workspaceId,
           userId: identity.userId,
-          expectedVersion: overwrite ? undefined : expectedVersion ?? current.storage.version,
+          expectedVersion: gate ? current.storage.version : overwrite ? undefined : expectedVersion ?? current.storage.version,
         });
         await auditAgentWrite(identity, saved.storage);
         const changeId = gate ? await logAgentChange(gate, { event: "written", beforeMarkdown: serializeToMarkdown(current), afterVersion: saved.storage?.version, meta, defaultTool: "api:update", defaultSummary: "Map replaced" }).catch((error: unknown) => {
@@ -133,6 +144,9 @@ export async function PUT(request: Request, { params }: RouteParams) {
         }
         if (syncMutationError instanceof SyncMutationError && syncMutationError.code === "READ_ONLY") return readOnlyResponse();
         if (isQuotaMutationError(syncMutationError)) return quotaExceededResponse(request, syncMutationError.details.usedBytes, syncMutationError.details.limitBytes);
+        if (syncMutationError instanceof SyncMutationError && syncMutationError.code === "DOCUMENT_NOT_FOUND") {
+          return NextResponse.json({ error: "Mindmap not found.", code: syncMutationError.code }, { status: 404 });
+        }
         console.warn("[BloomMD] Sync-server document save failed:", syncMutationError instanceof Error ? syncMutationError.name : "unknown");
         const code = syncMutationError instanceof SyncMutationError ? syncMutationError.code : "SYNC_MUTATION_UNAVAILABLE";
         return NextResponse.json({ error: "Document could not be saved through the sync server.", code }, { status: 503 });
@@ -205,6 +219,10 @@ export async function PATCH(request: Request, { params }: RouteParams) {
       if (targetGate?.access === "kein") return agentNoAccessResponse(targetGate);
       const blocked = [gate, targetGate].find((entry) => entry && entry.access !== "write");
       if (blocked) return agentWriteRequiredResponse(blocked, "renaming a map");
+      // Renaming must not change who reviews (#636): not the list itself, and not the list a map falls under.
+      if (gate && targetGate && (carriesReviewerList(serializeForTransport(current)) || (gate.area !== targetGate.area && await reviewersDiffer(gate, gate.area, targetGate.area)))) {
+        return agentReviewersRefusal();
+      }
       try {
         const renamed = await renameThroughSyncServer(current.storage.documentId, {
           filename,
@@ -226,6 +244,10 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         }
         if (error instanceof SyncMutationError && error.code === "DOCUMENT_FILENAME_CONFLICT") {
           return NextResponse.json({ error: "A mindmap with this filename already exists.", code: error.code }, { status: 409 });
+        }
+        if (error instanceof SyncMutationError && error.code === "READ_ONLY") return readOnlyResponse();
+        if (error instanceof SyncMutationError && error.code === "DOCUMENT_NOT_FOUND") {
+          return NextResponse.json({ error: "Mindmap not found.", code: error.code }, { status: 404 });
         }
         const code = error instanceof SyncMutationError ? error.code : "SYNC_MUTATION_UNAVAILABLE";
         return NextResponse.json({ error: "Mindmap could not be renamed through the sync server.", code }, { status: 503 });
@@ -266,6 +288,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
       const gate = await agentGate(identity, current.storage.workspaceId, current.filePath);
       if (gate?.access === "kein") throw new Error("Document not found.");
       if (gate && gate.access !== "write") return agentWriteRequiredResponse(gate, "deleting a map");
+      if (gate && carriesReviewerList(serializeForTransport(current))) return agentReviewersRefusal();
       const meta = gate ? await readOptionalAgentMeta(request) : {};
       try {
         await deleteThroughSyncServer(current.storage.documentId, {
@@ -284,6 +307,10 @@ export async function DELETE(request: Request, { params }: RouteParams) {
       } catch (error) {
         if (error instanceof SyncMutationError && error.code === "VERSION_CONFLICT") {
           return NextResponse.json({ error: "Document changed on the server.", code: error.code }, { status: 409 });
+        }
+        if (error instanceof SyncMutationError && error.code === "READ_ONLY") return readOnlyResponse();
+        if (error instanceof SyncMutationError && error.code === "DOCUMENT_NOT_FOUND") {
+          return NextResponse.json({ error: "Mindmap not found.", code: error.code }, { status: 404 });
         }
         const code = error instanceof SyncMutationError ? error.code : "SYNC_MUTATION_UNAVAILABLE";
         return NextResponse.json({ error: "Mindmap could not be deleted through the sync server.", code }, { status: 503 });

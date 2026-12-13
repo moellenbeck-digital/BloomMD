@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isKnowledgeInputError, KNOWLEDGE_TASK_STATUSES } from "@bloommd/core/knowledge";
 import { isTeamName } from "@bloommd/core/knowledge-templates";
-import { strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { areaCovers, isUnfinishedArea, normalizeAreaPath, strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { createCloudSemanticBackend } from "./cloud-semantic";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
@@ -290,6 +290,7 @@ export function parseAccessConfig(args: string[], allowKein = false): AgentAcces
   for (const entry of flags(args, "--area")) {
     const [area, value] = entry.split("=");
     if (!area?.trim() || !value || !allowed.has(value)) throw new AgentUsageError(`--area erwartet <Bereich>=<${words.replace(/ oder /g, "|").replace(/, /g, "|")}>, nicht "${entry}".`);
+    if (value !== "kein" && isUnfinishedArea(area)) throw new AgentUsageError(`--area „${area.trim()}“ ist unvollständig (neben „›“ fehlt ein Teil). Nichts wurde gespeichert; schreibe den ganzen Namen.`);
     areas[area.trim()] = value as VaultAccess;
   }
   return { access: access as VaultAccess, areas } as AgentAccessConfig | VaultAccessConfig;
@@ -352,10 +353,13 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       if (service.store.kind === "cloud") {
         const config = parseAccessConfig(rest, true);
         const token = await agentToken(service, flag(rest, "--agent"));
+        await warnUnknownAreas(service, config);
         console.log(JSON.stringify({ ok: true, agent: token.agentName, tokenId: token.tokenId, rights: await service.cloudAgent().setRights(token.tokenId, config) }, null, 2));
         return 0;
       }
-      return runVaultSetup(rest, service.store.stateDir);
+      const code = await runVaultSetup(rest, service.store.stateDir);
+      if (code === 0) await warnUnknownAreas(service, parseAccessConfig(rest, true));
+      return code;
     }
     case "rights": {
       const { service } = await ownerTarget(rest, params);
@@ -602,6 +606,17 @@ async function runGate(args: string[]): Promise<number> {
   }
 }
 
+/** A rule for an area without a map is most likely a typo and limits nothing yet: say so, never refuse. */
+async function warnUnknownAreas(service: KnowledgeService, config: { areas?: Record<string, unknown> }): Promise<void> {
+  const areas = new Set(Object.keys(config.areas ?? {}).map(normalizeAreaPath));
+  if (areas.size === 0) return;
+  const maps = await service.store.list().catch(() => null);
+  if (!maps) return;
+  for (const area of areas) {
+    if (!maps.some((map) => areaCovers(area, map.area))) process.stderr.write(`Warnung: Im Bereich „${area}“ liegt derzeit keine Karte. Bitte die Schreibweise der Regel prüfen.\n`);
+  }
+}
+
 /**
  * `agent setup <vault> …`. With `--agent <name>` the rights of that one agent are set: a new name gets its own
  * key (shown once, only the hash is stored), an existing one keeps its key and only gets new rights, other agents
@@ -633,9 +648,10 @@ async function runVaultSetup(rest: string[], stateDir: string): Promise<number> 
       return 0;
     }
     if (Object.values(config.areas ?? {}).includes("kein")) throw new AgentUsageError("Ohne --agent kennt agent.json kein kein je Bereich. Lege dafür einen Agenten an (--agent <name>).");
-    await writeAccessConfig(stateDir, config as AgentAccessConfig);
+    const stored = strictAccessConfig(config) as AgentAccessConfig;
+    await writeAccessConfig(stateDir, stored);
     await setWithoutKey(stateDir, "agent.json");
-    console.log(JSON.stringify({ ok: true, agent: null, rights: config, hinweis: "Diese Rechte gelten für Aufrufe ohne Schlüssel (agent.json). Rechte je Agent: --agent <name>." }, null, 2));
+    console.log(JSON.stringify({ ok: true, agent: null, rights: stored, hinweis: "Diese Rechte gelten für Aufrufe ohne Schlüssel (agent.json). Rechte je Agent: --agent <name>." }, null, 2));
     return 0;
   } catch (error) {
     if (error instanceof VaultAgentsError) throw new AgentUsageError(error.message);

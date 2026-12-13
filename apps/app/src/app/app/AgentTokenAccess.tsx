@@ -6,6 +6,7 @@ import { provenanceParts } from "./agent-provenance";
 import {
   AGENT_ACCESS_LEVELS,
   accessLabel,
+  areaWarning,
   draftFromRights,
   rightsFromDraft,
   sameRights,
@@ -95,6 +96,11 @@ const copy = {
     via: "über",
     duplicate: "Ein Bereich ist doppelt eingetragen: ",
     tooLong: "Ein Bereichsname ist zu lang.",
+    unfinished: "Unvollständiger Bereichsname, nichts gespeichert: ",
+    warnings: {
+      unfinished: "Der Bereichsname ist unvollständig (neben „›“ fehlt ein Teil). Bitte den ganzen Namen schreiben. So wird nicht gespeichert.",
+      unknown: "Diese Regel trifft derzeit keine Karte. Bitte Schreibweise prüfen (Unterbereich: A/B oder A › B).",
+    },
     loading: "Lädt…",
     events: { written: "geschrieben", proposed: "vorgeschlagen", approved: "freigegeben", rejected: "abgelehnt", undone: "zurückgenommen", renamed: "umbenannt", deleted: "gelöscht", gate_start: "Start der Arbeit", gate_denied: "Start der Arbeit abgelehnt", gate_finish: "Abschluss der Arbeit" } as Record<string, string>,
   },
@@ -132,6 +138,11 @@ const copy = {
     via: "via",
     duplicate: "An area is listed twice: ",
     tooLong: "An area name is too long.",
+    unfinished: "Unfinished area name, nothing saved: ",
+    warnings: {
+      unfinished: "The area name is unfinished (a part is missing next to “›”). Write the full name; it cannot be saved like this.",
+      unknown: "This rule matches no map right now. Check the spelling (sub-area: A/B or A › B).",
+    },
     loading: "Loading…",
     events: { written: "written", proposed: "proposed", approved: "approved", rejected: "rejected", undone: "undone", renamed: "renamed", deleted: "deleted", gate_start: "work started", gate_denied: "work start refused", gate_finish: "work finished" } as Record<string, string>,
   },
@@ -163,6 +174,7 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
   const text = copy[locale];
   const base = `/api/workspaces/${encodeURIComponent(workspaceId)}`;
   const [tokens, setTokens] = useState<AgentToken[]>([]);
+  const [knownAreas, setKnownAreas] = useState<string[]>();
   const [proposals, setProposals] = useState<TokenProposal[]>([]);
   const [changes, setChanges] = useState<TokenChange[]>([]);
   const [loading, setLoading] = useState(true);
@@ -177,11 +189,12 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
   const load = useCallback(async () => {
     try {
       const [rights, open, log] = await Promise.all([
-        api<{ tokens: AgentToken[] }>(`${base}/agent-rights`),
+        api<{ tokens: AgentToken[]; areas?: string[] }>(`${base}/agent-rights`),
         api<{ proposals: TokenProposal[] }>(`${base}/agent-token-proposals?status=pending`),
         api<{ changes: TokenChange[] }>(`${base}/agent-log?limit=20`),
       ]);
       setTokens(rights.tokens);
+      setKnownAreas(rights.areas);
       setProposals(open.proposals);
       setChanges(log.changes);
       // A saved draft follows the server; one the owner is editing stays.
@@ -237,6 +250,7 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
         rights = rightsFromDraft(drafts[token.tokenId] ?? draftFromRights(token.rights));
       } catch (formError) {
         const code = message(formError);
+        if (code.startsWith("UNFINISHED_AREA:")) throw new Error(`${text.unfinished}${code.slice("UNFINISHED_AREA:".length)}`);
         throw new Error(code.startsWith("DUPLICATE_AREA:") ? `${text.duplicate}${code.slice("DUPLICATE_AREA:".length)}` : text.tooLong);
       }
       await api(`${base}/agent-rights`, { method: "PUT", body: JSON.stringify({ tokenId: token.tokenId, access: rights.access, areas: rights.areas }) });
@@ -336,15 +350,19 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
                     </label>
                     <p className="mt-2 text-[var(--color-ink-faint)]">{text.areaRights}</p>
                     <div className="mt-1 grid gap-1">
-                      {draft.rows.map((row, index) => (
+                      {draft.rows.map((row, index) => {
+                        const warning = areaWarning(row, knownAreas);
+                        return (
                         <div key={index} className="flex flex-wrap items-center gap-2">
                           <input value={row.area} placeholder={text.areaPlaceholder} aria-label={text.area} onChange={(event) => setDraft(token.tokenId, (current) => ({ ...current, rows: current.rows.map((entry, position) => (position === index ? { ...entry, area: event.target.value } : entry)) }))} className={`${selectClass} min-w-48 flex-1`} />
                           <select value={row.access} aria-label={`${text.area} ${row.area}`} onChange={(event) => setDraft(token.tokenId, (current) => ({ ...current, rows: current.rows.map((entry, position) => (position === index ? { ...entry, access: event.target.value as AgentAccessLevel } : entry)) }))} className={selectClass}>
                             {AGENT_ACCESS_LEVELS.map((level) => <option key={level} value={level}>{accessLabel(level, locale)}</option>)}
                           </select>
                           <button type="button" aria-label={text.removeArea} onClick={() => setDraft(token.tokenId, (current) => ({ ...current, rows: current.rows.filter((_, position) => position !== index) }))} className="rounded p-1 text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)]"><Trash2 size={13} /></button>
+                          {warning && <p className="basis-full rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-amber-900 dark:text-amber-200" role="status" data-testid="agent-area-warning">{text.warnings[warning]}</p>}
                         </div>
-                      ))}
+                        );
+                      })}
                     </div>
                     <div className="mt-2 flex flex-wrap gap-2">
                       <button type="button" onClick={() => setDraft(token.tokenId, (current) => ({ ...current, rows: [...current.rows, { area: "", access: "propose" }] }))} className="rounded border border-[var(--color-border)] px-2 py-1"><Plus size={12} className="mr-1 inline" />{text.addArea}</button>

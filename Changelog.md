@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Doku (Ticket 949): README und Architektur-Doku nennen die Registrierung nicht mehr „Closed Beta“; ein Test verhindert neue Reste in README, Docs und Website-Texten, und ein weiterer Test prüft alle internen Links der Hilfeseiten. / Docs (ticket 949): README and architecture docs no longer call the registration a closed beta; a test keeps new leftovers out of the README, docs and website text, and another test checks all internal links of the help pages.
 
 ## [Web-App 0.8.0-develop.53, Marketing 0.8.0-develop.53, Sync 0.8.0-develop.53] - 13.12.2026
 - Agent-Zugänge (Ticket 936): Die Rechteprüfung für Agent-Zugänge ist vereinheitlicht. Gesperrte Schreibzugriffe antworten einheitlich mit demselben Fehlercode. / Agent access (ticket 936): The rights check for agent access is now unified. Blocked write access answers consistently with the same error code.

@@ -8,7 +8,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readWikiBundleFor } from "./wiki";
 import { callWikiAgentTool, type WikiAgentRights } from "./wiki-agent";
-import { normalizeWikiPath, wikiPageArea } from "./wiki-boundary";
+import { normalizeWikiPath, publicWikiBoundary, wikiPageArea } from "./wiki-boundary";
+import { describePageResources } from "./wiki-preview";
 import { readBoundaryFromRights } from "./read-boundary";
 
 const MARK = "GEHEIMTEXT-9d41";
@@ -159,5 +160,30 @@ describe("a broken page in a locked area has no effect on the actor", () => {
     } finally {
       await rm(join(root, "offen/defekt/kaputt.md"), { force: true });
     }
+  });
+});
+
+describe("preview and public list use the same spelling rules", () => {
+  test("a file of a locked area looks missing in every spelling", async () => {
+    await writeFile(join(root, "offen/gesperrt/bild.png"), "PNG");
+    await writeFile(join(root, "offen/bild.png"), "PNG");
+    const content = "![a](offen/bild.png) ![b](offen/gesperrt/bild.png) ![c](offen/./gesperrt/bild.png) ![d](./offen/gesperrt/bild.png) ![e](offen//gesperrt/bild.png)";
+    const previews = await describePageResources(root, { content }, { readBoundary: readBoundaryFromRights("t", rights, wikiPageArea) });
+    const byTarget = new Map(previews.map((preview) => [preview.reference.target, preview]));
+    expect(byTarget.get("offen/bild.png")?.availability).toBe("available");
+    for (const target of ["offen/gesperrt/bild.png", "offen/./gesperrt/bild.png", "./offen/gesperrt/bild.png", "offen//gesperrt/bild.png"]) {
+      expect(byTarget.get(target)).toMatchObject({ availability: "missing", byteSize: null, resolvedPath: null });
+    }
+  });
+
+  test("the list of released areas is read like a path", () => {
+    const { readBoundary } = publicWikiBoundary(" ./offen/ , team//intern ");
+    expect(readBoundary.canRead("offen/seite.md")).toBe(true);
+    expect(readBoundary.canRead("./offen/./seite.md")).toBe(true);
+    expect(readBoundary.canRead("team/intern/seite.md")).toBe(true);
+    expect(readBoundary.canRead("team/seite.md")).toBe(false);
+    expect(publicWikiBoundary(undefined).readBoundary.canRead("offen/seite.md")).toBe(false);
+    expect(publicWikiBoundary("").readBoundary.canRead("offen/seite.md")).toBe(false);
+    expect(publicWikiBoundary("*").readBoundary.canRead("irgendwo/seite.md")).toBe(true);
   });
 });

@@ -175,7 +175,16 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
     if (rights) {
       assertWikiRight(rights, proposalPagePaths(proposal), "write");
       // applyWikiProposal checks the reviewer too, but its message carries the list: ask first, with the general message.
-      if (typeof proposal.approvedBy === "string" && proposal.approvedBy) await checkWikiReviewerForActor(rootDir, proposal.approvedBy);
+      // Anything but a non-empty string is not a reviewer name and gets the same message (no list, no excerpt, no path).
+      const approvedBy = proposal.approvedBy as unknown;
+      if (typeof approvedBy !== "string" || !approvedBy) throw new WikiReviewerError(`Reviewer "" is not permitted to approve.`);
+      await checkWikiReviewerForActor(rootDir, approvedBy);
+      try {
+        return { value: { diffs: await applyWikiProposal(rootDir, proposal) } };
+      } catch {
+        // Whatever applying reports may quote the bundle: an actor only gets the general message.
+        throw new WikiReviewerError(`Reviewer "${approvedBy}" is not permitted to approve.`);
+      }
     }
     const diffs = await applyWikiProposal(rootDir, proposal);
     return { value: { diffs } };

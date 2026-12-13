@@ -14,6 +14,8 @@ import {
   type WikiChange,
   type WikiProposal,
   type WikiSourceHashes,
+  WikiApplyError,
+  WikiProposalError,
   WikiReviewerError,
 } from "./wiki";
 
@@ -111,6 +113,23 @@ async function checkWikiReviewerForActor(rootDir: string, reviewer: string): Pro
   }
 }
 
+/**
+ * Maps an error from `applyWikiProposal` to a fixed message for an actor with rights. Only reviewer errors become the
+ * general reviewer message; every other class gets its own neutral message (no path, no system text, no list, no excerpt).
+ * The operator log gets the class only, never the message of the error.
+ */
+function wikiApplyErrorForActor(error: unknown, reviewer: string): Error {
+  console.error(`[BloomMD] Wiki apply failed for an actor with rights: ${error instanceof Error ? error.name : "unknown error"}`);
+  if (error instanceof WikiReviewerError) return new WikiReviewerError(`Reviewer "${reviewer}" is not permitted to approve.`);
+  if (error instanceof WikiProposalError) return new Error(error.kind === "stale" ? "Source changed since proposal creation." : "Proposal is not valid for apply.");
+  if (error instanceof WikiApplyError) {
+    return new Error(error.partial
+      ? "Apply failed; the wiki may be partially updated. Check the wiki state before retrying."
+      : "Apply failed before any page was written; the wiki was not changed.");
+  }
+  return new Error("Apply failed. The proposal could not be applied.");
+}
+
 export async function callWikiAgentTool(rootDir: string, name: string, args: Record<string, unknown> = {}, options: WikiAgentOptions = {}): Promise<WikiAgentCallResult> {
   const rights = options.rights;
   const boundary: ReadBoundary | undefined = rights ? readBoundaryFromRights(rights.actor, rights, wikiPageArea) : undefined;
@@ -181,9 +200,9 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
       await checkWikiReviewerForActor(rootDir, approvedBy);
       try {
         return { value: { diffs: await applyWikiProposal(rootDir, proposal) } };
-      } catch {
-        // Whatever applying reports may quote the bundle: an actor only gets the general message.
-        throw new WikiReviewerError(`Reviewer "${approvedBy}" is not permitted to approve.`);
+      } catch (error) {
+        // Whatever applying reports may quote the bundle: an actor gets a fixed message per class of failure, never the text of the error.
+        throw wikiApplyErrorForActor(error, approvedBy);
       }
     }
     const diffs = await applyWikiProposal(rootDir, proposal);

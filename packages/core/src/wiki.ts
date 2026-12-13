@@ -891,6 +891,30 @@ export class WikiReviewerError extends Error {
 }
 
 /**
+ * Thrown by `applyWikiProposal` before anything is written, when the proposal cannot be applied.
+ * `kind` is "stale" when only the source check failed (a page changed since the proposal was created) and "invalid" otherwise.
+ * The message keeps the detail for people; callers that must not show it map the class by `kind`.
+ */
+export class WikiProposalError extends Error {
+  constructor(message: string, readonly kind: "stale" | "invalid") {
+    super(message);
+    this.name = "WikiProposalError";
+  }
+}
+
+/**
+ * Thrown by `applyWikiProposal` when writing pages, the index or the log fails.
+ * `partial` is true when pages may already have been written, false when the failure came before the first write.
+ * The message is the one of the underlying error; the underlying error is kept as `cause`.
+ */
+export class WikiApplyError extends Error {
+  constructor(message: string, readonly partial: boolean, cause: unknown) {
+    super(message, { cause });
+    this.name = "WikiApplyError";
+  }
+}
+
+/**
  * Reads `reviewers` from the frontmatter of `index.md`: a list of names or a single name, trimmed.
  * `null` means no list: every non-empty name is accepted, as before. An empty list counts as no list.
  * A value that is neither a string nor a list of strings is an error — silently ignoring it would
@@ -926,13 +950,15 @@ export async function checkWikiReviewer(rootDir: string, reviewer: string): Prom
   return true;
 }
 
+const STALE_SOURCE_PREFIX = "Source changed since proposal creation";
+
 export async function validateWikiProposal(rootDir: string, proposal: WikiProposal): Promise<string[]> {
   if (proposal.version !== 1) return ["Unsupported Wiki proposal version."];
   const errors: string[] = [];
   for (const change of proposal.changes) {
     const current = await readFile(absoluteWikiPath(rootDir, change.path), "utf8").catch(() => null);
     const currentHash = current === null ? null : hashWikiContent(current);
-    if (currentHash !== change.beforeHash) errors.push(`Source changed since proposal creation: ${change.path}`);
+    if (currentHash !== change.beforeHash) errors.push(`${STALE_SOURCE_PREFIX}: ${change.path}`);
     if (hashWikiContent(change.content) !== change.afterHash) errors.push(`Proposal content hash is invalid: ${change.path}`);
     if (change.content.includes("\u0000")) errors.push(`Proposal contains a NUL byte: ${change.path}`);
     const parsed = parseFrontmatter(change.content);
@@ -950,22 +976,35 @@ async function writeAtomic(path: string, content: string): Promise<void> {
 }
 
 export async function applyWikiProposal(rootDir: string, proposal: WikiProposal): Promise<WikiDiff[]> {
-  if (!proposal.approvedBy || !proposal.approvedAt) throw new Error("Wiki proposals require explicit approval before apply.");
+  if (!proposal.approvedBy || !proposal.approvedAt) throw new WikiProposalError("Wiki proposals require explicit approval before apply.", "invalid");
   await checkWikiReviewer(rootDir, proposal.approvedBy);
   const errors = await validateWikiProposal(rootDir, proposal);
-  if (errors.length > 0) throw new Error(errors.join("\n"));
-  // Fail before any page is written when index.md cannot be updated (e.g. unbalanced markers).
-  mergeWikiIndex((await readWikiBundle(rootDir)).index, []);
-  const diffs: WikiDiff[] = [];
-  for (const change of proposal.changes) {
-    const path = absoluteWikiPath(rootDir, change.path);
-    const before = await readFile(path, "utf8").catch(() => "");
-    diffs.push({ path: change.path, beforeHash: change.beforeHash, afterHash: change.afterHash, text: lineDiff(before, change.content) });
-    await writeAtomic(path, change.content);
+  if (errors.length > 0) {
+    const onlyStale = errors.every((error) => error.startsWith(STALE_SOURCE_PREFIX));
+    throw new WikiProposalError(errors.join("\n"), onlyStale ? "stale" : "invalid");
   }
-  await regenerateWikiIndex(rootDir);
-  await appendWikiLog(rootDir, { message: `Applied approved Wiki proposal: ${proposal.changes.length} page(s)`, actor: proposal.approvedBy, proposalId: proposal.id });
-  return diffs;
+  // Fail before any page is written when index.md cannot be updated (e.g. unbalanced markers).
+  try {
+    mergeWikiIndex((await readWikiBundle(rootDir)).index, []);
+  } catch (error) {
+    throw new WikiApplyError(error instanceof Error ? error.message : String(error), false, error);
+  }
+  let written = false;
+  try {
+    const diffs: WikiDiff[] = [];
+    for (const change of proposal.changes) {
+      const path = absoluteWikiPath(rootDir, change.path);
+      const before = await readFile(path, "utf8").catch(() => "");
+      diffs.push({ path: change.path, beforeHash: change.beforeHash, afterHash: change.afterHash, text: lineDiff(before, change.content) });
+      written = true;
+      await writeAtomic(path, change.content);
+    }
+    await regenerateWikiIndex(rootDir);
+    await appendWikiLog(rootDir, { message: `Applied approved Wiki proposal: ${proposal.changes.length} page(s)`, actor: proposal.approvedBy, proposalId: proposal.id });
+    return diffs;
+  } catch (error) {
+    throw new WikiApplyError(error instanceof Error ? error.message : String(error), written, error);
+  }
 }
 
 export function renderWikiDiff(diffs: WikiDiff[]): string {

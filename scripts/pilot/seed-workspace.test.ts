@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { accessFor, cloudAreaOf, cloudFilenameFromPath, type CloudAccessConfig } from "../../packages/core/src/agent-ledger";
 import { parseFile, serializeForTransport } from "../../packages/core/src/parser";
+import { createStarterMarkdown } from "../../apps/app/src/lib/starter-markdown";
 import { sanitizeMarkdownFilename } from "../../packages/core/src/paths";
 import { AKTEURE, BEREICHE, QUELLEN, bereichPfad, sollRecht } from "./referenzsatz";
 import { run, type SeedCounts } from "./seed-workspace";
@@ -125,12 +126,25 @@ describe("seed-workspace (#810)", () => {
 
   test("accepts the start map of the web app and leaves it alone", async () => {
     const app = fakeApp();
-    app.maps.set("welcome.md", { markdown: "# Welcome\n", version: 1 });
+    // As stored by the server; id and dates differ from a fresh starter map.
+    const start = { markdown: serializeForTransport(parseFile("welcome.md", createStarterMarkdown())), version: 1 };
+    app.maps.set("welcome.md", { ...start });
     const result = await app.seed();
 
     expect(result.code).toBe(0);
     expect(counts(result.output)).toMatchObject({ neu: QUELLEN.length, geaendert: 0, unveraendert: 0 });
-    expect(app.maps.get("welcome.md")).toEqual({ markdown: "# Welcome\n", version: 1 });
+    expect(app.maps.get("welcome.md")).toEqual(start);
+  });
+
+  test("a start map with own content stops the run before the first write (#820)", async () => {
+    const edited = createStarterMarkdown().replace("## Erste Schritte", "## Own notes");
+    for (const [name, markdown] of [["welcome.md", "# Welcome\n"], ["Welcome.md", edited]] as const) {
+      const app = fakeApp();
+      app.maps.set(name, { markdown, version: 1 });
+
+      expect(await app.seed()).toEqual({ code: 2, output: "Abbruch: welcome.md ist nicht die unveränderte Startkarte; nichts geschrieben." });
+      expect(app.writes).toEqual([]);
+    }
   });
 
   test("two tokens for one actor stop the run before the first write", async () => {

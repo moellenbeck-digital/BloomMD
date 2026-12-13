@@ -12,6 +12,10 @@
       "import": "./src/browser.ts",
       "types": "./src/browser.ts"
     },
+    "./transport-security": {
+      "import": "./src/transport-security.ts",
+      "types": "./src/transport-security.ts"
+    },
     "./ids": {
       "import": "./src/ids.ts",
       "types": "./src/ids.ts"
@@ -123,6 +127,10 @@
     "./wiki-sources": {
       "import": "./src/wiki-sources.ts",
       "types": "./src/wiki-sources.ts"
+    },
+    "./wiki-boundary": {
+      "import": "./src/wiki-boundary.ts",
+      "types": "./src/wiki-boundary.ts"
     },
     "./wiki-agent": {
       "import": "./src/wiki-agent.ts",

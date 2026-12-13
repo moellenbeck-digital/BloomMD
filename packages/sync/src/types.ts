@@ -55,6 +55,8 @@ export interface SyncRoom {
   destroyTimer: unknown | null;
   isPersisting: boolean;
   revision: number;
+  /** Revision the store has confirmed; a room whose revision equals it has nothing to save. */
+  persistedRevision: number;
   /** Retained across safe retries until this logical revision is confirmed persisted. */
   persistenceOperation: PersistenceOperation | null;
   lastPersistError: string | null;
@@ -98,6 +100,8 @@ export interface SyncServerConfig {
   persistenceSaveTimeoutMs?: number;
   /** Bound the complete graceful shutdown drain, including final room flushes. */
   shutdownTimeoutMs?: number;
+  /** How often open cloud connections are checked for withdrawn access. Defaults to 5000 ms. */
+  accessRecheckMs?: number;
   /** Server-only telemetry implementation. Never pass this to browser code. */
   telemetry?: SyncTelemetry;
 }

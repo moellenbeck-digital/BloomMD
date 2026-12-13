@@ -112,7 +112,9 @@ test.describe("agent gate start (Cloud)", () => {
     } finally {
       // Aufräumen mit eigener Frist, damit ein Fehler im Test nicht hinter dem Test-Timeout verschwindet.
       if (tokenId) await owner.delete("/api/account/access-tokens", { ...json(request), data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
-      await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      // Soft: a leftover account on the test system must be visible, without hiding the error of the case itself.
+      expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
     }
   });
 });

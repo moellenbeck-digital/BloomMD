@@ -2,7 +2,7 @@ import type { ServerWebSocket } from "bun";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { documentToYDoc, yAddNode, yDocToDocument, yUpdateContentDiff, type MindMapDocument, type MindMapNodeMetadata } from "@bloommd/core";
-import { applyKnowledgeNodesToYDoc } from "@bloommd/core/knowledge-yjs";
+import { applyAgentKnowledgeNodesToYDoc, applyKnowledgeNodesToYDoc } from "@bloommd/core/knowledge-yjs";
 import type { KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { broadcastUpdate } from "./sync-handler";
 import { trackNodeAuthors } from "./offline-merge";
@@ -74,6 +74,14 @@ export class SyncRoomBusyError extends Error {
   }
 }
 
+/** The caller may read the document but not write it (viewer, read-only token): refused before any room exists. */
+export class SyncReadOnlyError extends Error {
+  constructor() {
+    super("The document is read-only for this user.");
+    this.name = "SyncReadOnlyError";
+  }
+}
+
 export class SyncNodeConflictError extends Error {
   constructor() {
     super("The target node changed or was removed after the agent task was created.");
@@ -114,8 +122,11 @@ export interface RoomManager {
    */
   replaceRoomDocument(key: string, document: MindMapDocument, correlationId?: string): Promise<{ replaced: boolean; clients: number }>;
   applyNodeContent(descriptor: RoomDescriptor, mutation: NodeContentMutation, correlationId?: string): Promise<MindMapDocument>;
-  /** Agent node operations, merged into the live room even while people are editing it. */
-  applyKnowledgeNodes(descriptor: RoomDescriptor, nodes: KnowledgeNodeInput[], correlationId?: string): Promise<{ document: MindMapDocument; ids: Record<string, string>; created: string[]; updated: string[] }>;
+  /**
+   * Agent node operations, merged into the live room even while people are editing it. `agent` names the agent token
+   * that sends them: the release of the old text is then taken back in the same change (#636).
+   */
+  applyKnowledgeNodes(descriptor: RoomDescriptor, nodes: KnowledgeNodeInput[], correlationId?: string, agent?: string): Promise<{ document: MindMapDocument; ids: Record<string, string>; created: string[]; updated: string[] }>;
   createDocument(descriptor: RoomDescriptor, document: MindMapDocument): Promise<MindMapDocument>;
   renameDocument(descriptor: RoomDescriptor, newFilename: string, expectedVersion?: number): Promise<DocumentRenameResult>;
   deleteDocument(descriptor: RoomDescriptor, expectedVersion?: number): Promise<void>;
@@ -259,6 +270,7 @@ export function createRoomManager(
       destroyTimer: null,
       isPersisting: false,
       revision: 0,
+      persistedRevision: 0,
       persistenceOperation: null,
       lastPersistError: null,
     };
@@ -333,6 +345,9 @@ export function createRoomManager(
     refreshGauges();
 
     if (room.clients.size === 0) {
+      // The flush covers the debounced save. Left scheduled, it would write once more afterwards,
+      // for a renamed file under the old name (#798).
+      cancelScheduledPersist(room);
       void flushRoom(room).then(() => scheduleDestroy(room)).catch((error: unknown) => scheduleRecoveryRetry(room, error));
     }
   }
@@ -343,6 +358,14 @@ export function createRoomManager(
     if (room.lastPersistError) throw new SyncRoomBusyError("degraded");
   }
 
+  /**
+   * A member who may only read is turned away before a room is opened or touched. A refusal that comes
+   * later, from the save, would leave a change in the room that nobody can store.
+   */
+  async function assertMayWrite(descriptor: RoomDescriptor): Promise<void> {
+    await persistence.assertCanWrite?.(descriptor);
+  }
+
   async function writeDocumentSnapshot(
     descriptor: RoomDescriptor,
     document: MindMapDocument,
@@ -350,6 +373,11 @@ export function createRoomManager(
     correlationId?: string,
   ): Promise<MindMapDocument> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
+    if (persistence.snapshots === false) throw new Error("Document snapshots are not supported by this persistence.");
+    // Before any room is opened: persistence only lets owner/editor write, so a read-only caller would open a
+    // room whose save fails and which then stays degraded until the pod restarts (#926).
+    if (await persistence.authorize(descriptor) === "read") throw new SyncReadOnlyError();
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
@@ -436,6 +464,7 @@ export function createRoomManager(
 
   async function applyNodeContent(descriptor: RoomDescriptor, mutation: NodeContentMutation, correlationId?: string): Promise<MindMapDocument> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
@@ -468,8 +497,9 @@ export function createRoomManager(
     });
   }
 
-  async function applyKnowledgeNodes(descriptor: RoomDescriptor, nodes: KnowledgeNodeInput[], correlationId?: string) {
+  async function applyKnowledgeNodes(descriptor: RoomDescriptor, nodes: KnowledgeNodeInput[], correlationId?: string, agent?: string) {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
@@ -481,7 +511,10 @@ export function createRoomManager(
         }
         if (room.lastPersistError) throw new SyncRoomBusyError("degraded");
         room.userId = descriptor.userId;
-        const change = applyKnowledgeNodesToYDoc(room.yDoc, nodes);
+        const change = agent ? applyAgentKnowledgeNodesToYDoc(room.yDoc, nodes, agent) : applyKnowledgeNodesToYDoc(room.yDoc, nodes);
+        // Saves write to the room without sending that on, so open devices would hold this change back until their next
+        // resync, with the old head already gone. The whole state closes the gap at once.
+        if (agent && room.clients.size > 0) broadcastUpdate(Y.encodeStateAsUpdate(room.yDoc), room, null);
         cancelScheduledPersist(room);
         await flushRoom(room);
         if (room.clients.size === 0) scheduleDestroy(room);
@@ -494,6 +527,7 @@ export function createRoomManager(
 
   async function createDocument(descriptor: RoomDescriptor, document: MindMapDocument): Promise<MindMapDocument> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     const create = persistence.create;
     if (!create) throw new Error("Document creation is not supported by this persistence.");
     const key = `create:${descriptor.workspaceId ?? "local"}:${descriptor.filename.toLowerCase()}`;
@@ -506,6 +540,7 @@ export function createRoomManager(
     expectedVersion?: number,
   ): Promise<DocumentRenameResult> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     const rename = persistence.rename;
     if (!rename) throw new Error("Document rename is not supported by this persistence.");
     return withKeyLock(descriptor.key, async () => {
@@ -543,6 +578,7 @@ export function createRoomManager(
 
   async function deleteDocument(descriptor: RoomDescriptor, expectedVersion?: number): Promise<void> {
     assertAcceptingWork();
+    await assertMayWrite(descriptor);
     const remove = persistence.delete;
     if (!remove) throw new Error("Document deletion is not supported by this persistence.");
     return withKeyLock(descriptor.key, async () => {
@@ -647,6 +683,7 @@ export function createRoomManager(
         }
         room.lastPersistError = null;
         room.persistenceOperation = null;
+        room.persistedRevision = Math.max(room.persistedRevision, revision);
         recoveryAttempts.delete(room);
         telemetry.observe("sync_persistence_duration_ms", clock.now() - startedAt);
         telemetry.event({
@@ -765,10 +802,13 @@ export function createRoomManager(
     room.persistTimer = null;
   }
 
+  /**
+   * Saves what the store has not confirmed yet. A room nobody changed (a member who may only read
+   * opened and closed it) saves nothing: the save would run under that member's name, be refused,
+   * and leave the room degraded for everyone. A failed save is still retried.
+   */
   async function flushRoom(room: SyncRoom) {
-    let persistedRevision = -1;
-    while (persistedRevision !== room.revision) {
-      persistedRevision = room.revision;
+    while (room.persistedRevision !== room.revision || room.lastPersistError !== null) {
       await persistRoom(room);
     }
   }

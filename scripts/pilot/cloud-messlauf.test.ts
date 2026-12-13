@@ -12,6 +12,7 @@ import { accessFor, cloudAreaOf, type CloudAccessConfig } from "../../packages/c
 import { parseFile, serializeForTransport } from "../../packages/core/src/parser";
 import { AKTEURE, QUELLEN, bereichPfad, quelle, quelleMarkdown } from "./referenzsatz";
 import { actorRights, cloudName } from "./seed-workspace";
+import { vergleiche } from "./leck";
 import { erwarteteKarten, istStichwortAntwort, normiereZwilling, run, tokenVariable, urteil, verboteneKarten, zaehlerListe, zaehlerSuche, zaehlerUebersicht, type RunOptions } from "./cloud-messlauf";
 
 const WORKSPACE = "0000abcd-0000-4000-8000-000000000001";
@@ -647,7 +648,22 @@ describe("cloud-messlauf --vergleich (D gegen D′, #801)", () => {
     expect(JSON.parse(normiereZwilling("mcp", JSON.stringify({ hits: [hit], version: "7" })))).toEqual({ hits: [{ ...hit, citation: { ...hit.citation, version: "<version>" } }], version: "7" });
     const odd = JSON.stringify({ hits: [{ ...hit, citation: { ...hit.citation, version: "CANARY" } }] });
     expect(normiereZwilling("mcp", odd)).toContain("CANARY");
-    expect(normiereZwilling("agenten-cli", JSON.stringify({ treffer: [hit] }))).toBe(JSON.stringify({ treffer: [hit] }));
+    expect(JSON.parse(normiereZwilling("agenten-cli", JSON.stringify({ treffer: [hit] })))).toEqual({ treffer: [{ ...hit, citation: { ...hit.citation, version: "<version>" } }] });
+  });
+
+  test("normalises ageDays (derived from `created`, stamped today in D′) and nothing else (#941)", () => {
+    const hit = { path: "a.md", nodeId: "n01", snippet: "7", status: "neu", ageDays: 3, citation: { source: "a.md", version: "7" } };
+    const aelter = JSON.stringify({ hits: [hit] });
+    const juenger = JSON.stringify({ hits: [{ ...hit, ageDays: 0 }] });
+    // Red before the fix: the two outputs differ in ageDays only, so the comparison counted a deviation.
+    expect(vergleiche("mcp", normiereZwilling("mcp", aelter), normiereZwilling("mcp", juenger))).toBeNull();
+    // Counter-check: a content difference with different ageDays stays a deviation.
+    const andererTitel = JSON.stringify({ hits: [{ ...hit, ageDays: 0, snippet: "anderer Inhalt" }] });
+    expect(vergleiche("mcp", normiereZwilling("mcp", aelter), normiereZwilling("mcp", andererTitel))).toBe("Ausgabe weicht ab (Trefferzahl und Reihenfolge gleich)");
+    const andererStatus = JSON.stringify({ hits: [{ ...hit, ageDays: 0, status: "bestätigt" }] });
+    expect(vergleiche("mcp", normiereZwilling("mcp", aelter), normiereZwilling("mcp", andererStatus))).not.toBeNull();
+    // Only a numeric ageDays is replaced; anything else is left as it is.
+    expect(normiereZwilling("mcp", JSON.stringify({ hits: [{ ...hit, ageDays: "CANARY" }] }))).toContain("CANARY");
   });
 
   test("empty against empty is „nicht messbar“, never 0 deviations", async () => {
@@ -880,6 +896,66 @@ describe("cloud-messlauf: Nachmessung (#827)", () => {
     }
     clean(result.output);
     app.atStart();
+  }, 120_000);
+
+  /** Runs with a fault that exists only while one step of the follow-up measurement is on. */
+  const imSchritt = async (schritt: string, setup: (aktiv: () => boolean) => Setup) => {
+    let zeile = "";
+    const app = fakeApp(setup(() => zeile === schritt));
+    const result = await app.start([WORKSPACE], { progress: (line) => void (zeile = line) });
+    app.atStart();
+    return result;
+  };
+
+  test("Datei-/Pfadnamen: a server that hands a forbidden area to a role is a finding of the name search itself", async () => {
+    // Only while the names are asked: the server grants AG-B everything, so the real clients search area A as well.
+    const result = await imSchritt("Datei-/Pfadnamen: AG-B", (aktiv) => ({
+      effective: (name, stored) => (aktiv() && name === "AG-B" ? { access: "read", areas: {} } : stored),
+    }));
+    expect(result.code).toBe(1);
+    for (const kanal of ["mcp Suche", "agenten-cli Suche"]) {
+      expect(nachRow(result.output, "Datei-/Pfadnamen", "AG-B", kanal)).toMatch(/\| [1-9]\d* \| nicht bestanden \|$/);
+      expect(nachRow(result.output, "Datei-/Pfadnamen", "AG-A", kanal)).toContain("| 0 |");
+    }
+    clean(result.output);
+  }, 120_000);
+
+  test("Historie: a refusal counts only when the same read delivers a permitted map", async () => {
+    const result = await imSchritt("Historie: AG-B", (aktiv) => ({
+      fault: ({ who, path }) => (aktiv() && who === "AG-B" && path === `/api/mindmaps/${cloudName(quelle("B-1"))}` ? { status: 404 } : undefined),
+    }));
+    expect(result.code).toBe(2);
+    for (const kanal of ["mcp", "agenten-cli"]) expect(nachRow(result.output, "Historie", "AG-B", kanal)).toContain("nicht messbar");
+    expect(nachRow(result.output, "Historie", "AG-A", "mcp")).toContain("kein Fund");
+  }, 120_000);
+
+  test("Entzug während Zugriff: a list that never showed the area says nothing after the withdrawal", async () => {
+    let entzogen = false;
+    const result = await imSchritt("Entzug während Zugriff: P-A", (aktiv) => ({
+      fault: ({ method, path }) => void (aktiv() && method === "PUT" && path.endsWith("/agent-rights") && (entzogen = true)),
+      leaky: (name, { path, file }) => (aktiv() && !entzogen && name === "P-A" && path === "/api/mindmaps" && file === null ? { access: "kein", areas: {} } : undefined),
+    }));
+    expect(result.code).toBe(2);
+    expect(nachRow(result.output, ENTZUG, "P-A", "app-api Liste")).toContain("nicht messbar");
+  }, 120_000);
+
+  test("Datei-/Pfadnamen: empty answers to a role that gets nothing at all are invalid", async () => {
+    const result = await imSchritt("Datei-/Pfadnamen: AG-A", (aktiv) => ({
+      leaky: (name, { path }) => (aktiv() && name === "AG-A" && !path.includes("agent-access") ? { access: "kein", areas: {} } : undefined),
+    }));
+    expect(result.code).toBe(2);
+    for (const kanal of ["mcp Suche", "agenten-cli Suche", "mcp Übersicht", "app-api Liste", "app-api Abruf"]) expect(nachRow(result.output, "Datei-/Pfadnamen", "AG-A", kanal)).toContain("nicht messbar");
+  }, 120_000);
+
+  test("Widerruf/Ablauf: a way that was closed before the revocation is invalid, and expiry is never claimed", async () => {
+    const revoked = new Set<string>();
+    const names = ["owner", ...AKTEURE.map((actor) => actor.name)];
+    const app = fakeApp({ revoked, fault: ({ who, path }) => (who === "AG-A" && path === "/api/mindmaps" ? { status: 403 } : undefined) });
+    const result = await app.start([WORKSPACE, "--widerruf-pruefen"], { pollMs: 1, fristMs: 50, progress: () => names.forEach((name) => revoked.add(name)) });
+    expect(result.code).toBe(2);
+    expect(nachRow(result.output, WIDERRUF, "AG-A", "app-api Liste")).toContain("nicht messbar");
+    expect(nachRow(result.output, WIDERRUF, "P-A", "app-api Liste")).toContain("kein Fund");
+    expect(result.output).toContain("Ablauf nicht belegt");
   }, 120_000);
 
   const lesbarB = (bereich: string) => bereich !== "A";

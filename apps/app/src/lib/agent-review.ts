@@ -2,6 +2,8 @@ import { accessFor, outlineDiff, type OutlineChange } from "@bloommd/core/agent-
 import { approvedProposalMarkdown } from "@bloommd/core/knowledge";
 import { NextResponse } from "next/server";
 import { isAgentTokenIdentity } from "./agent-gate";
+import { carriesReviewerList, guardAgentMarkdown } from "./agent-write-guard";
+import { parseFile, serializeForTransport } from "@bloommd/core/parser";
 import { getApiRequestIdentity, type ApiRequestIdentity } from "./auth";
 import {
   completeAgentTokenUndo,
@@ -96,7 +98,13 @@ export async function approveAgentTokenProposal(context: OwnerContext, proposalI
   }
   // A change that comes without an `updatedAt` (made in the app) shows the day of the approval; a
   // proposal an agent stamped keeps its day, and an undo restores its old values as they were.
-  const markdown = approvedProposalMarkdown({ tool: proposal.tool, markdown: proposal.proposedMarkdown }, current?.markdown ?? null);
+  let markdown = approvedProposalMarkdown({ tool: proposal.tool, markdown: proposal.proposedMarkdown }, current?.markdown ?? null);
+  // Approving a proposal is no release (#636), also not for an undo: the same rules as for a direct write of the agent,
+  // against the map as it is now.
+  const gate = { tokenId: "", userId: context.userId, agentName: proposal.agentName, workspaceId: context.workspace.id, filename: proposal.filename, area: proposal.area, access: "propose" as const };
+  const guarded = await guardAgentMarkdown(gate, { before: current ? serializeForTransport(parseFile(current.filename, current.markdown)) : null, markdown });
+  if (!guarded.ok) throw new AgentReviewError(409, guarded.code, guarded.message);
+  markdown = guarded.markdown;
   // `overwrite` of a map that was removed meanwhile creates it again.
   const saved = current
     ? await writeThroughSyncServer(current.id, { filename: current.filename, markdown, workspaceId: context.workspace.id, userId: context.userId, expectedVersion: current.version })
@@ -126,7 +134,8 @@ export type UndoActor =
 /**
  * Restores the state before a change, unless the map was edited since. The owner may undo any
  * change. An agent only its own direct changes and only within its rights: where it may only
- * propose, the undo becomes a proposal; where it may only read, it is refused.
+ * propose, the undo becomes a proposal; where it may only read, it is refused. An agent's undo
+ * brings the text back, never a release (#636).
  */
 export async function undoAgentChange(workspaceId: string, changeId: string, actor: UndoActor) {
   const change = await getAgentTokenChangeForUndo(workspaceId, changeId);
@@ -144,19 +153,30 @@ export async function undoAgentChange(workspaceId: string, changeId: string, act
   if (!current || change.afterVersion === null || current.version !== change.afterVersion) {
     throw new AgentReviewError(409, "CHANGE_EDITED_LATER", `${change.filename} was edited after change ${changeId}; undo it by hand.`);
   }
+  let restored = change.beforeMarkdown;
   if (actor.kind === "agent") {
     const area = change.area;
     const access = accessFor(await getAgentTokenRights(actor.tokenId, workspaceId), area);
     if (access === "read") throw new AgentReviewError(403, "AGENT_READ_ONLY", `The agent may only read in "${area || "(top level)"}"; ask the owner to undo change ${changeId}.`, { area });
+    if (change.createdMap) {
+      if (access !== "propose" && carriesReviewerList(current.markdown)) throw new AgentReviewError(403, "AGENT_REVIEWERS_FORBIDDEN", "Only people delete a map with a reviewer list (`reviewers`).");
+    } else {
+      // The same rules as for any whole map the agent sends, judged against the map as it is now. Also for a proposal,
+      // so the owner sees what an approval would store.
+      const gate = { tokenId: actor.tokenId, userId: actor.userId, agentName: actor.agentName, workspaceId, filename: current.filename, area, access: "propose" as const };
+      const guarded = await guardAgentMarkdown(gate, { before: serializeForTransport(parseFile(current.filename, current.markdown)), markdown: change.beforeMarkdown ?? "" });
+      if (!guarded.ok) throw new AgentReviewError(guarded.status, guarded.code, guarded.message);
+      restored = guarded.markdown;
+    }
     if (access === "propose") {
       if (change.createdMap || change.beforeMarkdown === null) throw new AgentReviewError(403, "AGENT_WRITE_REQUIRED", `Removing a map needs the owner in "${area || "(top level)"}"; ask them to undo change ${changeId}.`, { area });
-      const proposalId = await createAgentTokenProposal({ tokenId: actor.tokenId, workspaceId, agentName: actor.agentName, tool: "bloommd_undo", filename: current.filename, area, baseVersion: current.version, markdown: change.beforeMarkdown, summary: `Undo change ${changeId}` });
+      const proposalId = await createAgentTokenProposal({ tokenId: actor.tokenId, workspaceId, agentName: actor.agentName, tool: "bloommd_undo", filename: current.filename, area, baseVersion: current.version, markdown: restored!, summary: `Undo change ${changeId}` });
       return { proposed: proposalId, changeId, path: current.filename };
     }
   }
   const input = { filename: current.filename, workspaceId, userId: actor.userId, expectedVersion: current.version };
   if (change.createdMap) await deleteThroughSyncServer(current.id, input);
-  else await writeThroughSyncServer(current.id, { ...input, markdown: change.beforeMarkdown ?? "" });
+  else await writeThroughSyncServer(current.id, { ...input, markdown: restored ?? "" });
   await completeAgentTokenUndo({
     workspaceId,
     changeId,

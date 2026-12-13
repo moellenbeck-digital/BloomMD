@@ -22,7 +22,7 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
 import { accessFor, checkAccessConfig, foldName, strictVaultAccessConfig, vaultAreaPath, type AgentStateFiles, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
-import { nodeStateFiles, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
+import { nodeStateFiles, type KnowledgeDocument, type KnowledgeFileTimes, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
 
 export const AGENTS_FILE = "agents.json";
 export const ACCESS_LOG_FILE = "access-log.jsonl";
@@ -357,6 +357,12 @@ export class GuardedVaultStore implements KnowledgeStore {
     const document = await this.inner.read(safe);
     await this.record(area, "read", "allowed");
     return document;
+  }
+
+  /** Like `list`, nothing of a `kein` area: the map looks missing. */
+  async fileTimes(path: string): Promise<KnowledgeFileTimes | null> {
+    const { access, safe } = await this.accessOf(path);
+    return access === "kein" ? null : this.inner.fileTimes(safe);
   }
 
   async write(path: string, markdown: string, expectedVersion: string | null): Promise<KnowledgeWriteResult> {

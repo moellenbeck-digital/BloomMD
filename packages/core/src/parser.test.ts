@@ -604,3 +604,62 @@ describe("closeOpenFence (#863)", () => {
     expect([...reloaded.nodes.values()].map((node) => node.title)).toEqual(["A", "B", "C"]);
   });
 });
+
+describe("closeOpenFence keeps list and HTML context intact (#863)", () => {
+  const titlesAfterSave = (content: string) => {
+    const document = parseFile("a.md", "# W\n\n## A\n\n## B\n\n## C\n");
+    [...document.nodes.values()].find((node) => node.title === "A")!.content = content;
+    const saved = serializeToMarkdown(document);
+    return { saved, titles: [...parseFile("a.md", saved).nodes.values()].map((node) => node.title) };
+  };
+
+  // An open fence inside a list item ends with the list item; a closing line at column 0 would
+  // open a new block and swallow the following headings.
+  const listCases: Array<[string, string]> = [
+    ["dash item, 2 spaces", "- item\n  ```js\n  code"],
+    ["dash item, 3 spaces", "- item\n   ```\n   code"],
+    ["task item", "- [ ] task\n  ```\n  code"],
+    ["done task item", "- [x] task\n  ```\n  code"],
+    ["numbered item, 3 spaces", "1. step\n   ```\n   code"],
+    ["numbered item, tilde fence", "1. step\n   ~~~\n   code"],
+    ["nested list", "- a\n  - b\n    ```\n    code"],
+  ];
+  for (const [name, content] of listCases) {
+    test(`${name}: following headings survive and the text is unchanged`, () => {
+      const { saved, titles } = titlesAfterSave(content);
+      expect(titles).toEqual(["W", "A", "B", "C"]);
+      expect(saved).toContain(content);
+      expect(closeOpenFence(content)).toBe(content);
+    });
+  }
+
+  test("an open HTML comment is left unchanged", () => {
+    for (const content of ["<!--\n```\ncode", "<!-- c\n```"]) {
+      expect(closeOpenFence(content)).toBe(content);
+    }
+  });
+
+  test("top level still closes, including 1-3 spaces of indentation", () => {
+    for (const content of ["```js\ncode", "~~~\ncode", "  ```\ncode", "   ```\ncode"]) {
+      const { titles } = titlesAfterSave(content);
+      expect(titles).toEqual(["W", "A", "B", "C"]);
+      expect(closeOpenFence(content)).not.toBe(content);
+    }
+  });
+
+  test("closing is idempotent", () => {
+    for (const content of ["```js\ncode", "  ```\ncode", "- item\n  ```\n  code", "<!--\n```"]) {
+      const once = closeOpenFence(content);
+      expect(closeOpenFence(once)).toBe(once);
+    }
+  });
+
+  test("serialize, parse, serialize is stable for open fences", () => {
+    for (const [, content] of [...listCases, ["top", "```js\ncode"] as [string, string]]) {
+      const first = titlesAfterSave(content).saved;
+      const again = serializeToMarkdown(parseFile("a.md", first));
+      const stripUpdated = (text: string) => text.replace(/^updated:.*$/m, "");
+      expect(stripUpdated(again)).toBe(stripUpdated(first));
+    }
+  });
+});

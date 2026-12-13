@@ -345,25 +345,46 @@ function mapMetadataTargets(metadata: MindMapNodeMetadata, map: (target: string)
   };
 }
 
+/** True when a heading placed after `content` is still read as a heading (and `content` adds none). */
+function keepsFollowingHeading(content: string): boolean {
+  const titles = [...parseFile("fence-check.md", `# W\n\n${content}\n\n## Z\n`).nodes.values()].map((node) => node.title);
+  return titles.length === 2 && titles[0] === "W" && titles[1] === "Z";
+}
+
 /**
  * Closes a fenced code block that the content leaves open. A node's content is written between two
  * headings; an open fence would swallow every following heading when the file is read again (#863).
  * Closed fences, and content without a fence, come back unchanged.
+ *
+ * A closing line must never open a new block. Inside a list item the open fence already ends with the
+ * item, and a closing line at column 0 would start a new fence that swallows the headings. Inside an
+ * HTML block no closing line helps. So the text is only changed when the parser confirms two things:
+ * the open fence does swallow a following heading, and the closing line (at column 0, or with the
+ * indentation of the opening line) brings the heading back. Otherwise the text stays unchanged,
+ * as before this fix. Trailing whitespace is removed with `content.replace(/\s+$/, "")` before the
+ * closing line is added, so the closing line sits directly under the last code line.
  */
 export function closeOpenFence(content: string): string {
-  let fence: { char: string; length: number } | null = null;
+  let fence: { char: string; length: number; indent: string } | null = null;
   for (const line of content.split(/\r?\n/)) {
-    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
     if (!match) continue;
-    const marker = match[1]!;
-    const rest = match[2]!;
+    const indent = match[1]!;
+    const marker = match[2]!;
+    const rest = match[3]!;
     if (fence) {
       if (marker[0] === fence.char && marker.length >= fence.length && rest.trim() === "") fence = null;
     } else if (marker[0] !== "`" || !rest.includes("`")) {
-      fence = { char: marker[0]!, length: marker.length };
+      fence = { char: marker[0]!, length: marker.length, indent };
     }
   }
-  return fence ? `${content.replace(/\s+$/, "")}\n${fence.char.repeat(fence.length)}` : content;
+  if (!fence || keepsFollowingHeading(content)) return content;
+  const closing = fence.char.repeat(fence.length);
+  const body = content.replace(/\s+$/, "");
+  for (const candidate of [`${body}\n${closing}`, `${body}\n${fence.indent}${closing}`]) {
+    if (keepsFollowingHeading(candidate)) return candidate;
+  }
+  return content;
 }
 
 function serializeDocument(doc: MindMapDocument, transport: boolean): string {

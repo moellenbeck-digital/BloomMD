@@ -2,6 +2,10 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.54, Marketing 0.8.0-develop.54, Sync 0.8.0-develop.54] - 13.12.2026
+- Sync: Wird ein Raum ohne Änderung geschlossen, speichert der Sync-Server ihn nicht mehr neu. Ticket 940 (PR 938). / Sync: When a room is closed without changes, the sync server no longer saves it again. Ticket 940 (PR 938).
+- Keine Änderungen für Anwender (Ticket 927: Restore-Prüfung und Betriebsdoku für die Tabellen der Agent-Rechte). / No user-facing changes (ticket 927: restore check and operations docs for the agent rights tables).
+
 ## [Web-App 0.8.0-develop.53, Marketing 0.8.0-develop.53, Sync 0.8.0-develop.53] - 13.12.2026
 - Agent-Zugänge (Ticket 936): Die Rechteprüfung für Agent-Zugänge ist vereinheitlicht. Gesperrte Schreibzugriffe antworten einheitlich mit demselben Fehlercode. / Agent access (ticket 936): The rights check for agent access is now unified. Blocked write access answers consistently with the same error code.
 

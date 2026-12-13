@@ -36,6 +36,31 @@ describe("resolveCrossMapRelations", () => {
     expect(entry?.resolution).toMatchObject({ state: "ok", title: "Ergebnis neu" });
   });
 
+  test("a renamed target node keeps its entry only with a stored id; a derived id changes with the title (#560)", () => {
+    // Der Zielknoten ohne gespeicherte ID: die App leitet die ID aus Pfad und Titel ab und schreibt keinen Kommentar.
+    const bare = ["---", "title: Ziel-Titel", "---", "", "# Ziel-Titel", "", "## Ergebnis", ""].join("\n");
+    const derivedId = [...parseFile("Arbeit/Ziel.md", bare).nodes.values()].find((node) => node.title === "Ergebnis")!.id;
+    expect(derivedId).toMatch(/^text-/);
+    const relations = [{ target: `Arbeit/Ziel.md#${derivedId}`, label: "liefert" }];
+
+    const [before] = resolveCrossMapRelations(relations, FILES, docs({ "Arbeit/Ziel.md": bare }));
+    expect(before?.resolution).toMatchObject({ state: "ok", nodeId: derivedId, title: "Ergebnis" });
+
+    // Umbenannt: die abgeleitete ID ist eine andere, die gespeicherte Relation (Ziel, Label) bleibt, der Eintrag zeigt „Ziel fehlt“.
+    const renamed = bare.replace("## Ergebnis", "## Ergebnis neu");
+    const renamedId = [...parseFile("Arbeit/Ziel.md", renamed).nodes.values()].find((node) => node.title === "Ergebnis neu")!.id;
+    expect(renamedId).not.toBe(derivedId);
+    const [after] = resolveCrossMapRelations(relations, FILES, docs({ "Arbeit/Ziel.md": renamed }));
+    expect(after).toMatchObject({ raw: `Arbeit/Ziel.md#${derivedId}`, label: "liefert", resolution: { state: "missing" } });
+    expect(after?.filename).toBeUndefined();
+
+    // Mit gespeicherter ID (wie aus Obsidian) bleibt der Eintrag beim Umbenennen gültig.
+    const stored = bare.replace("## Ergebnis", "## Ergebnis <!-- bloommd:id=erg01 -->");
+    const storedRelations = [{ target: "Arbeit/Ziel.md#erg01", label: "liefert" }];
+    const [kept] = resolveCrossMapRelations(storedRelations, FILES, docs({ "Arbeit/Ziel.md": stored.replace("## Ergebnis ", "## Ergebnis neu ") }));
+    expect(kept?.resolution).toMatchObject({ state: "ok", nodeId: "erg01", title: "Ergebnis neu" });
+  });
+
   test("a node that is gone is missing", () => {
     const [entry] = resolveCrossMapRelations([{ target: "Arbeit/Ziel.md#weg" }], FILES, docs());
     expect(entry).toMatchObject({ resolution: { state: "missing" } });

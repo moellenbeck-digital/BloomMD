@@ -345,6 +345,27 @@ function mapMetadataTargets(metadata: MindMapNodeMetadata, map: (target: string)
   };
 }
 
+/**
+ * Closes a fenced code block that the content leaves open. A node's content is written between two
+ * headings; an open fence would swallow every following heading when the file is read again (#863).
+ * Closed fences, and content without a fence, come back unchanged.
+ */
+export function closeOpenFence(content: string): string {
+  let fence: { char: string; length: number } | null = null;
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!match) continue;
+    const marker = match[1]!;
+    const rest = match[2]!;
+    if (fence) {
+      if (marker[0] === fence.char && marker.length >= fence.length && rest.trim() === "") fence = null;
+    } else if (marker[0] !== "`" || !rest.includes("`")) {
+      fence = { char: marker[0]!, length: marker.length };
+    }
+  }
+  return fence ? `${content.replace(/\s+$/, "")}\n${fence.char.repeat(fence.length)}` : content;
+}
+
 function serializeDocument(doc: MindMapDocument, transport: boolean): string {
   const lines: string[] = [];
 
@@ -373,7 +394,7 @@ function serializeDocument(doc: MindMapDocument, transport: boolean): string {
 
     if (node.content) {
       lines.push("");
-      lines.push(node.content);
+      lines.push(closeOpenFence(node.content));
     }
 
     for (const childId of node.children) {

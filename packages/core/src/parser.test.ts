@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseFile, serializeToMarkdown, stripBloomMdComments } from "./parser";
+import { closeOpenFence, parseFile, serializeToMarkdown, stripBloomMdComments } from "./parser";
 import { addNode, deleteNode, moveNode, renameNode } from "./operations";
 
 const SAMPLE_MD = `---
@@ -578,5 +578,29 @@ describe("stripBloomMdComments", () => {
   test("returns text without BloomMD comments unchanged", () => {
     const text = "# Titel  \n\n- Punkt mit zwei Leerzeichen  \n";
     expect(stripBloomMdComments(text)).toBe(text);
+  });
+});
+
+describe("closeOpenFence (#863)", () => {
+  test("closes an open backtick fence with the same marker", () => {
+    expect(closeOpenFence("Text\n\n```js\ncode")).toBe("Text\n\n```js\ncode\n```");
+    expect(closeOpenFence("````\ncode\n```")).toBe("````\ncode\n```\n````");
+    expect(closeOpenFence("~~~\ncode\n\n\n")).toBe("~~~\ncode\n~~~");
+  });
+  test("leaves closed fences and plain text unchanged", () => {
+    for (const text of ["", "Text", "```\ncode\n```", "~~~\ncode\n~~~~", "```\na\n```\n\n```\nb\n```", "``` a`b", "    ```\n    code"]) {
+      expect(closeOpenFence(text)).toBe(text);
+    }
+  });
+  test("a shorter or different marker does not close the fence", () => {
+    expect(closeOpenFence("````\ncode\n```")).toContain("\n````");
+    expect(closeOpenFence("```\ncode\n~~~")).toBe("```\ncode\n~~~\n```");
+  });
+  test("a node with an open fence keeps the following headings after a round trip", () => {
+    const document = parseFile("a.md", "# A\n\n## B\n\n## C\n");
+    const b = [...document.nodes.values()].find((node) => node.title === "B")!;
+    b.content = "```js\nconst x = 1;";
+    const reloaded = parseFile("a.md", serializeToMarkdown(document));
+    expect([...reloaded.nodes.values()].map((node) => node.title)).toEqual(["A", "B", "C"]);
   });
 });

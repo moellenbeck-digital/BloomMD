@@ -2,6 +2,8 @@
 
 ## In Entwicklung
 
+- Sync (Ticket 863): Enthält ein Knotentext einen nicht geschlossenen Codeblock (zum Beispiel die Gerätefassung bei einer Konfliktkopie), schließt BloomMD ihn beim Speichern der Datei. Beim Neuladen verschluckt er die folgende Konfliktkopie und die Knoten dahinter nicht mehr; Karte und Datei zeigen dieselbe Struktur. Der Text des Knotens bleibt sonst unverändert. Das Verwerfen einer Konfliktkopie in der Karte entfernt nur die Kopie; ein Fall, in dem dort ein Nachbarknoten mitgeht, ließ sich nicht nachstellen. / Sync (ticket 863): if a node's text contains a code block that is not closed (for example the device version of a conflict copy), BloomMD closes it when the file is saved. After reloading, it no longer swallows the following conflict copy and the nodes behind it; map and file show the same structure. The node's text is otherwise unchanged. Discarding a conflict copy in the map removes only the copy; a case in which a neighbouring node goes with it there could not be reproduced.
+
 ## [Web-App 0.8.0-develop.53, Marketing 0.8.0-develop.53, Sync 0.8.0-develop.53] - 13.12.2026
 - Agent-Zugänge (Ticket 936): Die Rechteprüfung für Agent-Zugänge ist vereinheitlicht. Gesperrte Schreibzugriffe antworten einheitlich mit demselben Fehlercode. / Agent access (ticket 936): The rights check for agent access is now unified. Blocked write access answers consistently with the same error code.
 

@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.49, Marketing 0.8.0-develop.49, Sync 0.8.0-develop.49] - 13.12.2026
+- Keine Änderungen für Anwender (Ticket 876: nur E2E-Test für den Entwurf „agent-wissen“ in Sitemap und Hilfe, Marke an den Fällen von Ticket 893). / No user-facing changes (ticket 876: only an E2E test for the draft "agent-wissen" in sitemap and help, marker on the cases of ticket 893).
+
 ## [Web-App 0.8.0-develop.48, Marketing 0.8.0-develop.48, Sync 0.8.0-develop.48] - 12.12.2026
 - Quell-Links (Ticket 5): Ein Link auf eine Seite eines PDFs (`[[datei.pdf#page=n]]`) öffnet jetzt die angegebene Seite, auch nachdem der Editor `page=n` escaped hat. Die Karte zeigt die richtige Seite an. / Source links (ticket 5): a link to a page of a PDF (`[[file.pdf#page=n]]`) now opens the given page, also after the editor has escaped `page=n`. The card shows the right page.
 - Quell-Links (Ticket 5): Die Literaturliste (BibTeX) eines lokalen Ordners folgt den Map-Links des Ordners; verlinkte Maps erscheinen sortiert und ohne Doppelungen. Die Workspace-Prüfung meldet eine fehlende PDF-Datei nur einmal. / Source links (ticket 5): the BibTeX bibliography of a local folder follows the map links of the folder; linked maps appear sorted and without duplicates. The workspace check reports a missing PDF file only once.

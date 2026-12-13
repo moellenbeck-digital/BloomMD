@@ -3,6 +3,13 @@
 ## In Entwicklung
 - Doku (Ticket 949): README und Architektur-Doku nennen die Registrierung nicht mehr „Closed Beta“; ein Test verhindert neue Reste in README, Docs und Website-Texten, und ein weiterer Test prüft alle internen Links der Hilfeseiten. / Docs (ticket 949): README and architecture docs no longer call the registration a closed beta; a test keeps new leftovers out of the README, docs and website text, and another test checks all internal links of the help pages.
 
+## [Web-App 0.8.0-develop.55, Marketing 0.8.0-develop.55, Sync 0.8.0-develop.55] - 13.12.2026
+- Keine Änderungen für Anwender (Ticket 936: nur ein E2E-Test für die Bereichswarnungen der Agent-Rechte). / No user-facing changes (ticket 936: only an E2E test for the area warnings of the agent rights).
+
+## [Web-App 0.8.0-develop.54, Marketing 0.8.0-develop.54, Sync 0.8.0-develop.54] - 13.12.2026
+- Sync: Wird ein Raum ohne Änderung geschlossen, speichert der Sync-Server ihn nicht mehr neu. Ticket 940 (PR 938). / Sync: When a room is closed without changes, the sync server no longer saves it again. Ticket 940 (PR 938).
+- Keine Änderungen für Anwender (Ticket 927: Restore-Prüfung und Betriebsdoku für die Tabellen der Agent-Rechte). / No user-facing changes (ticket 927: restore check and operations docs for the agent rights tables).
+
 ## [Web-App 0.8.0-develop.53, Marketing 0.8.0-develop.53, Sync 0.8.0-develop.53] - 13.12.2026
 - Agent-Zugänge (Ticket 936): Die Rechteprüfung für Agent-Zugänge ist vereinheitlicht. Gesperrte Schreibzugriffe antworten einheitlich mit demselben Fehlercode. / Agent access (ticket 936): The rights check for agent access is now unified. Blocked write access answers consistently with the same error code.
 

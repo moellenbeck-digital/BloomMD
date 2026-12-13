@@ -99,7 +99,7 @@ describe("a member with the role viewer may not write", () => {
       const { manager, log, request } = setup();
       const response = await request(method, path, body);
       expect(response.status).toBe(403);
-      expect(((await response.json()) as { code: string }).code).toBe("WRITE_FORBIDDEN");
+      expect(((await response.json()) as { code: string }).code).toBe("READ_ONLY");
       expect(log.loads).toBe(0);
       expect(manager.getRooms().size).toBe(0);
       expect(log.saves).toHaveLength(0);

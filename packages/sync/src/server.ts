@@ -132,7 +132,7 @@ function mutationErrorResponse(error: unknown) {
     return { status: 403 as const, body: { error: "This document is read-only for your access.", code: "READ_ONLY" } };
   }
   if (error instanceof SyncWriteForbiddenError) {
-    return { status: 403 as const, body: { error: "This role may not change documents.", code: "WRITE_FORBIDDEN" } };
+    return { status: 403 as const, body: { error: "This document is read-only for your access.", code: "READ_ONLY" } };
   }
   if (error instanceof SyncNodeConflictError) {
     return { status: 409 as const, body: { error: "The target node changed or was removed after the agent task was created.", code: "AGENT_NODE_STALE" } };

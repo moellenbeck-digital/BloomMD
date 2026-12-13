@@ -346,11 +346,11 @@ describe("mindmap save route", () => {
     };
 
     for (const method of ["PUT", "PATCH", "DELETE"] as const) {
-      test(`${method} by a viewer is a 403 WRITE_FORBIDDEN`, async () => {
-        await refusal("WRITE_FORBIDDEN", 403);
+      test(`${method} by a viewer is a 403 READ_ONLY`, async () => {
+        await refusal("READ_ONLY", 403);
         const response = await send(method, method === "PUT" ? { markdown: "# Synced\n\nChanged" } : method === "PATCH" ? { newFilename: "renamed.md" } : undefined);
         expect(response.status).toBe(403);
-        expect(((await response.json()) as { code?: string }).code).toBe("WRITE_FORBIDDEN");
+        expect(((await response.json()) as { code?: string }).code).toBe("READ_ONLY");
         expect(storeWriteCalls + storeRenameCalls + storeDeleteCalls).toBe(0);
       });
 

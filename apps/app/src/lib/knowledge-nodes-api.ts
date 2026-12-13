@@ -74,7 +74,7 @@ export async function applyNodeOperations(request: Request, filename: string, re
         if (isQuotaMutationError(error)) return quotaExceededResponse(request, error.details.usedBytes, error.details.limitBytes);
         if (error instanceof SyncMutationError) {
           if (error.code === "NODE_NOT_FOUND") return unknownNodeResponse(error.message, options);
-          if (error.code === "WRITE_FORBIDDEN") return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
+          if (error.code === "READ_ONLY") return NextResponse.json({ error: error.message, code: error.code }, { status: 403 });
           if (error.code === "DOCUMENT_NOT_FOUND") return NextResponse.json({ error: error.message, code: error.code }, { status: 404 });
           const status = error.status === 400 || error.status === 409 ? error.status : 503;
           return NextResponse.json({ error: error.message, code: error.code }, { status });

@@ -144,9 +144,6 @@ export async function PUT(request: Request, { params }: RouteParams) {
         }
         if (syncMutationError instanceof SyncMutationError && syncMutationError.code === "READ_ONLY") return readOnlyResponse();
         if (isQuotaMutationError(syncMutationError)) return quotaExceededResponse(request, syncMutationError.details.usedBytes, syncMutationError.details.limitBytes);
-        if (syncMutationError instanceof SyncMutationError && syncMutationError.code === "WRITE_FORBIDDEN") {
-          return NextResponse.json({ error: "This role may not change documents.", code: syncMutationError.code }, { status: 403 });
-        }
         if (syncMutationError instanceof SyncMutationError && syncMutationError.code === "DOCUMENT_NOT_FOUND") {
           return NextResponse.json({ error: "Mindmap not found.", code: syncMutationError.code }, { status: 404 });
         }
@@ -248,9 +245,7 @@ export async function PATCH(request: Request, { params }: RouteParams) {
         if (error instanceof SyncMutationError && error.code === "DOCUMENT_FILENAME_CONFLICT") {
           return NextResponse.json({ error: "A mindmap with this filename already exists.", code: error.code }, { status: 409 });
         }
-        if (error instanceof SyncMutationError && error.code === "WRITE_FORBIDDEN") {
-          return NextResponse.json({ error: "This role may not change documents.", code: error.code }, { status: 403 });
-        }
+        if (error instanceof SyncMutationError && error.code === "READ_ONLY") return readOnlyResponse();
         if (error instanceof SyncMutationError && error.code === "DOCUMENT_NOT_FOUND") {
           return NextResponse.json({ error: "Mindmap not found.", code: error.code }, { status: 404 });
         }
@@ -313,9 +308,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
         if (error instanceof SyncMutationError && error.code === "VERSION_CONFLICT") {
           return NextResponse.json({ error: "Document changed on the server.", code: error.code }, { status: 409 });
         }
-        if (error instanceof SyncMutationError && error.code === "WRITE_FORBIDDEN") {
-          return NextResponse.json({ error: "This role may not change documents.", code: error.code }, { status: 403 });
-        }
+        if (error instanceof SyncMutationError && error.code === "READ_ONLY") return readOnlyResponse();
         if (error instanceof SyncMutationError && error.code === "DOCUMENT_NOT_FOUND") {
           return NextResponse.json({ error: "Mindmap not found.", code: error.code }, { status: 404 });
         }

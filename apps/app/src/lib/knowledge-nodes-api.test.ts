@@ -60,11 +60,11 @@ beforeEach(() => {
 });
 
 describe("node operations keep the answer of the sync server", () => {
-  test("a viewer gets 403 WRITE_FORBIDDEN", async () => {
-    failure = new SyncMutationError("WRITE_FORBIDDEN", 403, "This role may not change documents.");
+  test("a viewer gets 403 READ_ONLY", async () => {
+    failure = new SyncMutationError("READ_ONLY", 403, "This document is read-only for your access.");
     const response = await send();
     expect(response.status).toBe(403);
-    expect(((await response.json()) as { code?: string }).code).toBe("WRITE_FORBIDDEN");
+    expect(((await response.json()) as { code?: string }).code).toBe("READ_ONLY");
   });
 
   test("a non-member gets 404 DOCUMENT_NOT_FOUND", async () => {

@@ -7,7 +7,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { isKnowledgeInputError, KNOWLEDGE_TASK_STATUSES } from "@bloommd/core/knowledge";
 import { isTeamName } from "@bloommd/core/knowledge-templates";
-import { strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { areaCovers, isUnfinishedArea, normalizeAreaPath, strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { createCloudSemanticBackend } from "./cloud-semantic";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
@@ -93,6 +93,11 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
                                             --status open,in_progress,blocked,done zeigt nur diese
                                             (ohne den Schalter: alle nicht erledigten, auch blockierte).
                                             Ohne Treffer: "tasks": [], Exitcode 0
+  agent changed <ordner> --since <iso> [--area <bereich>] [--limit <n>] [--cursor <c>]
+  agent changed --vault <ordner> --since <iso> …
+                                            Seit <iso> geänderte Maps, egal von wem (nur Vault; JSON): Pfad, Titel,
+                                            Zeit, Version und Herkunft (agent, external, mixed, unknown).
+                                            Mit --vault begrenzt der Schlüssel in BLOOMMD_AGENT_KEY das Ergebnis.
   agent stale <ziel> [--days <n>] [--ohne-owner]
                                             Maps mit überschrittenem review_by (sonst stale_after), mit --days
                                             auch die der nächsten n Tage; --ohne-owner nennt zusätzlich die
@@ -182,6 +187,7 @@ function isIsoDate(value: string): boolean {
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
 }
 
+const CHANGED_FLAGS = new Set(["--vault", "--since", "--area", "--limit", "--cursor"]);
 const TASKS_FLAGS = new Set(["--vault", "--cloud", "--workspace", "--owner", "--faellig-bis", "--auch-ohne-frist", "--status"]);
 
 function flags(args: string[], name: string): string[] {
@@ -189,7 +195,7 @@ function flags(args: string[], name: string): string[] {
 }
 
 function positional(args: string[]): string[] {
-  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--schleife-max", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis", "--status"]);
+  const valued = new Set(["--vault", "--cloud", "--workspace", "--name", "--schleife-max", "--access", "--area", "--reviewer", "--limit", "--days", "--reason", "--agent", "--patch", "--source", "--version", "--owner", "--faellig-bis", "--status", "--since", "--cursor"]);
   return args.filter((value, index) => !value.startsWith("--") && !valued.has(args[index - 1] ?? ""));
 }
 
@@ -284,6 +290,7 @@ export function parseAccessConfig(args: string[], allowKein = false): AgentAcces
   for (const entry of flags(args, "--area")) {
     const [area, value] = entry.split("=");
     if (!area?.trim() || !value || !allowed.has(value)) throw new AgentUsageError(`--area erwartet <Bereich>=<${words.replace(/ oder /g, "|").replace(/, /g, "|")}>, nicht "${entry}".`);
+    if (value !== "kein" && isUnfinishedArea(area)) throw new AgentUsageError(`--area „${area.trim()}“ ist unvollständig (neben „›“ fehlt ein Teil). Nichts wurde gespeichert; schreibe den ganzen Namen.`);
     areas[area.trim()] = value as VaultAccess;
   }
   return { access: access as VaultAccess, areas } as AgentAccessConfig | VaultAccessConfig;
@@ -346,10 +353,13 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       if (service.store.kind === "cloud") {
         const config = parseAccessConfig(rest, true);
         const token = await agentToken(service, flag(rest, "--agent"));
+        await warnUnknownAreas(service, config);
         console.log(JSON.stringify({ ok: true, agent: token.agentName, tokenId: token.tokenId, rights: await service.cloudAgent().setRights(token.tokenId, config) }, null, 2));
         return 0;
       }
-      return runVaultSetup(rest, service.store.stateDir);
+      const code = await runVaultSetup(rest, service.store.stateDir);
+      if (code === 0) await warnUnknownAreas(service, parseAccessConfig(rest, true));
+      return code;
     }
     case "rights": {
       const { service } = await ownerTarget(rest, params);
@@ -420,6 +430,18 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       // `--vault` is the agent's form (its key limits the result); the folder as first argument is the owner's view.
       const service = vault !== undefined ? await agentVaultService(vault, "Owner (CLI)") : (await ownerTarget(rest, params)).service;
       console.log(JSON.stringify(await accessScope("agent tasks", () => service.tasks({ owner, status, dueBefore: until, includeUndated: rest.includes("--auch-ohne-frist") })), null, 2));
+      return 0;
+    }
+    case "changed": {
+      const unknown = rest.find((arg) => arg.startsWith("--") && !CHANGED_FLAGS.has(arg));
+      if (unknown) throw new AgentUsageError(`Unbekannter Schalter "${unknown}" für agent changed. Möglich: ${[...CHANGED_FLAGS].join(", ")}.`);
+      const since = flagValue(rest, "--since");
+      if (since === undefined) throw new AgentUsageError("agent changed braucht --since <ISO-Datum oder -Zeit>.");
+      const limit = flagValue(rest, "--limit");
+      const vault = flagValue(rest, "--vault");
+      // As for `tasks`: `--vault` is the agent's form (its key limits the result), the folder is the owner's view.
+      const service = vault !== undefined ? await agentVaultService(vault, "Owner (CLI)") : vaultService(positional(rest)[0]);
+      console.log(JSON.stringify(await accessScope("agent changed", () => service.changedMaps({ since, area: flagValue(rest, "--area"), limit: limit === undefined ? undefined : Number(limit), cursor: flagValue(rest, "--cursor") })), null, 2));
       return 0;
     }
     case "stale": {
@@ -584,6 +606,17 @@ async function runGate(args: string[]): Promise<number> {
   }
 }
 
+/** A rule for an area without a map is most likely a typo and limits nothing yet: say so, never refuse. */
+async function warnUnknownAreas(service: KnowledgeService, config: { areas?: Record<string, unknown> }): Promise<void> {
+  const areas = new Set(Object.keys(config.areas ?? {}).map(normalizeAreaPath));
+  if (areas.size === 0) return;
+  const maps = await service.store.list().catch(() => null);
+  if (!maps) return;
+  for (const area of areas) {
+    if (!maps.some((map) => areaCovers(area, map.area))) process.stderr.write(`Warnung: Im Bereich „${area}“ liegt derzeit keine Karte. Bitte die Schreibweise der Regel prüfen.\n`);
+  }
+}
+
 /**
  * `agent setup <vault> …`. With `--agent <name>` the rights of that one agent are set: a new name gets its own
  * key (shown once, only the hash is stored), an existing one keeps its key and only gets new rights, other agents
@@ -615,9 +648,10 @@ async function runVaultSetup(rest: string[], stateDir: string): Promise<number> 
       return 0;
     }
     if (Object.values(config.areas ?? {}).includes("kein")) throw new AgentUsageError("Ohne --agent kennt agent.json kein kein je Bereich. Lege dafür einen Agenten an (--agent <name>).");
-    await writeAccessConfig(stateDir, config as AgentAccessConfig);
+    const stored = strictAccessConfig(config) as AgentAccessConfig;
+    await writeAccessConfig(stateDir, stored);
     await setWithoutKey(stateDir, "agent.json");
-    console.log(JSON.stringify({ ok: true, agent: null, rights: config, hinweis: "Diese Rechte gelten für Aufrufe ohne Schlüssel (agent.json). Rechte je Agent: --agent <name>." }, null, 2));
+    console.log(JSON.stringify({ ok: true, agent: null, rights: stored, hinweis: "Diese Rechte gelten für Aufrufe ohne Schlüssel (agent.json). Rechte je Agent: --agent <name>." }, null, 2));
     return 0;
   } catch (error) {
     if (error instanceof VaultAgentsError) throw new AgentUsageError(error.message);

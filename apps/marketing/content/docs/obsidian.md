@@ -210,3 +210,7 @@ Schlägt eine Dateivorschau fehl, bleibt die Datei in der Übersicht sichtbar. D
 ![Obsidian mit mobiler Emulation: Der gesuchte Knoten Projekt ist aufgeklappt, ausgewählt und zentriert](/releases/obsidian-0.8.0-node-search.png)
 
 Aufnahme aus der nativen Obsidian-App mit mobiler Emulation; der zusätzliche echte iPad-Test wurde separat bestätigt.
+
+## Lizenz
+
+Das Obsidian-Plugin steht ab seinem nächsten Release unter der Elastic License 2.0 (ELv2), wie der übrige BloomMD-Quellcode. Bereits veröffentlichte Plugin-Versionen bleiben MIT-lizenziert (MIT bis einschließlich 0.8.2). Die vollständigen Bedingungen stehen auf der [Lizenzseite](/lizenz).

@@ -19,9 +19,29 @@ export interface RightsDraft {
   rows: RightsRow[];
 }
 
-/** "Learnings / dev-team" → "Learnings/dev-team": parts trimmed, empty parts dropped. */
+/** "Learnings / dev-team" and "Learnings › dev-team" → "Learnings/dev-team": parts trimmed, empty parts dropped. */
 export function normalizeAreaName(area: string): string {
-  return area.split("/").map((part) => part.trim()).filter(Boolean).join("/");
+  return area.split(/[\/›]/).map((part) => part.trim()).filter(Boolean).join("/");
+}
+
+/** A "›" with nothing on one side; the same test as `isUnfinishedArea` in @bloommd/core/agent-ledger. */
+export function isUnfinishedArea(area: string): boolean {
+  return /(^|[\/›])\s*›|›\s*($|[\/›])/.test(area.trim());
+}
+
+export type AreaWarning = "unfinished" | "unknown";
+
+/**
+ * What the owner should see next to a row: a name that cannot be saved like this, or a rule that
+ * matches no area with maps (a typo such as "A > B" would otherwise do nothing without a word).
+ * Without `knownAreas` (not loaded) no rule is called unknown.
+ */
+export function areaWarning(row: RightsRow, knownAreas: readonly string[] | undefined): AreaWarning | null {
+  if (!row.area.trim()) return null;
+  const rule = areaKey(row.area);
+  if (isUnfinishedArea(row.area) && (row.access !== "kein" || !rule)) return "unfinished";
+  if (!knownAreas || !rule) return null;
+  return knownAreas.map(areaKey).some((known) => known === rule || known.startsWith(`${rule}/`)) ? null : "unknown";
 }
 
 function areaKey(area: string): string {
@@ -43,7 +63,10 @@ export function rightsFromDraft(draft: RightsDraft): AgentRights {
   const areas: Record<string, AgentAccessLevel> = {};
   const seen = new Set<string>();
   for (const row of draft.rows) {
+    if (row.access !== "kein" && isUnfinishedArea(row.area)) throw new Error(`UNFINISHED_AREA:${row.area.trim()}`);
     const area = normalizeAreaName(row.area);
+    // "›" alone has no name left; dropping the row would drop a lock without a word.
+    if (!area && isUnfinishedArea(row.area)) throw new Error(`UNFINISHED_AREA:${row.area.trim()}`);
     if (!area) continue;
     if (area.length > 200) throw new Error("AREA_TOO_LONG");
     const key = areaKey(area);
@@ -55,8 +78,10 @@ export function rightsFromDraft(draft: RightsDraft): AgentRights {
 }
 
 export function sameRights(a: AgentRights, b: AgentRights): boolean {
-  const left = Object.entries(a.areas).map(([area, access]) => `${areaKey(area)}=${access}`).sort();
-  const right = Object.entries(b.areas).map(([area, access]) => `${areaKey(area)}=${access}`).sort();
+  // An unfinished name counts as written, so that completing it can be saved.
+  const entry = ([area, access]: [string, AgentAccessLevel]) => `${isUnfinishedArea(area) ? area.trim() : areaKey(area)}=${access}`;
+  const left = Object.entries(a.areas).map(entry).sort();
+  const right = Object.entries(b.areas).map(entry).sort();
   return a.access === b.access && left.length === right.length && left.every((entry, index) => entry === right[index]);
 }
 

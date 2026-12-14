@@ -1,3 +1,4 @@
+import { shortId } from "@bloommd/core/ids";
 import type { WorkspaceLoadIssue } from "@bloommd/core/browser";
 /**
  * Where the app keeps maps: its own folder (default), a folder the user opened from the Files app,
@@ -101,7 +102,7 @@ export const copyPath = conflictCopyPath;
 
 /** The copy is a note of its own: same content, its own id and file. */
 function copyOf(document: MindMapDocument, path: string): MindMapDocument {
-  const frontmatter = document.frontmatter.id ? { ...document.frontmatter, id: crypto.randomUUID().slice(0, 8) } : document.frontmatter;
+  const frontmatter = document.frontmatter.id ? { ...document.frontmatter, id: shortId() } : document.frontmatter;
   return { ...document, filePath: path, frontmatter };
 }
 

@@ -202,3 +202,7 @@ If a file preview fails, the file stays visible in the overview. Dismiss, reopen
 ![Obsidian in mobile emulation: the searched Projekt node is expanded, selected and centered](/releases/obsidian-0.8.0-node-search.png)
 
 Captured in the native Obsidian app with mobile emulation; the additional physical iPad test was confirmed separately.
+
+## License
+
+The Obsidian plugin is licensed under the Elastic License 2.0 (ELv2) from its next release, like the rest of the BloomMD source code. Plugin versions already published remain under the MIT license (MIT through 0.8.2). The full terms are on the [license page](/lizenz?lang=en).

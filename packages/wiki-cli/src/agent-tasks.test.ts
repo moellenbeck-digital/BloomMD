@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AGENT_USAGE, AgentUsageError, dueSummary, runAgentCli } from "./agent-cli";
+import { AGENT_USAGE, AgentUsageError, agentVaultService, dueSummary, runAgentCli } from "./agent-cli";
 import { knowledgeServerOptions } from "./knowledge-mcp";
 import { KnowledgeService } from "./knowledge-service";
 import { VaultKnowledgeStore, writeAccessConfig } from "./knowledge-store";
+import { setAgentRights } from "./vault-agents";
 
 const meta = (json: string) => `<!-- bloommd:meta=${json} -->`;
 const NOW = new Date(2026, 9, 10, 8, 0);
@@ -488,5 +489,141 @@ describe("blocked tasks: status filter, MCP, due message and CLI", () => {
       await expect(runAgentCli(args, "test")).rejects.toThrow(AgentUsageError);
     }
     expect(AGENT_USAGE).toContain("--status <liste>");
+  });
+});
+
+/** Ticket #881 (@t881): `bloommd_tasks` resolves the relations of a task (stage 2 of #522). */
+describe("KnowledgeService.tasks: relations (@t881)", () => {
+  const rel = (...targets: Array<string | { target: string; label?: string }>) =>
+    meta(JSON.stringify({ kind: "task", status: "open", relations: targets.map((target) => (typeof target === "string" ? { target } : target)) }));
+
+  async function linkedVault() {
+    const root = await mkdtemp(join(tmpdir(), "bloommd-t881-"));
+    for (const dir of ["Arbeit", "Aaa-Privat"]) await mkdir(join(root, dir), { recursive: true });
+    await writeFile(join(root, "Arbeit", "Ziel.md"), [
+      "# Ziel <!-- bloommd:id=z0 -->",
+      "",
+      `## Offener Task <!-- bloommd:id=zt1 --> ${meta('{"kind":"task","status":"in_progress"}')}`,
+      "",
+      `## Blockierter Task <!-- bloommd:id=zt3 --> ${meta('{"kind":"task","status":"blocked"}')}`,
+      "",
+      `## Fertiger Task <!-- bloommd:id=zt2 --> ${meta('{"kind":"task","status":"done"}')}`,
+      "",
+      "## Nur ein Thema <!-- bloommd:id=zn1 -->",
+      "",
+    ].join("\n"), "utf8");
+    await writeFile(join(root, "Aaa-Privat", "Geheim.md"), [
+      "# Geheim <!-- bloommd:id=g0 -->",
+      "",
+      `## Gehaltsliste <!-- bloommd:id=gt1 --> ${meta('{"kind":"task","status":"open"}')}`,
+      "",
+    ].join("\n"), "utf8");
+    await writeFile(join(root, "Arbeit", "Quelle.md"), [
+      "# Quelle <!-- bloommd:id=q0 -->",
+      "",
+      `## Abhängig <!-- bloommd:id=qt1 --> ${rel({ target: "Arbeit/Ziel.md#zt1", label: "braucht" }, "Arbeit/Ziel.md#zt2", "Arbeit/Ziel.md#zt3", "Arbeit/Ziel.md#zn1", "Arbeit/Ziel.md#weg", "Arbeit/Weg.md#x", "Arbeit/Quelle.md#qt2", "qt2", "nirgends", "Aaa-Privat/Geheim.md#gt1", "Aaa-Privat/Nichts.md#x")}`,
+      "",
+      `## Eigenes Ziel <!-- bloommd:id=qt2 --> ${meta('{"kind":"task","status":"done"}')}`,
+      "",
+      `## Ohne Relation <!-- bloommd:id=qt3 --> ${meta('{"kind":"task","status":"open"}')}`,
+      "",
+      "- [ ] Checkbox",
+      "",
+    ].join("\n"), "utf8");
+    await writeAccessConfig(join(root, ".bloommd"), { access: "write" });
+    return root;
+  }
+
+  const abhaengig = async (service: KnowledgeService, options: Parameters<KnowledgeService["tasks"]>[0] = {}) =>
+    (await service.tasks({ includeDone: true, now: NOW, ...options })).tasks.find((task) => task.title === "Abhängig")!;
+
+  test("resolves ok with path, nodeId, title and status, also in the same map, and marks the other cases", async () => {
+    const service = new KnowledgeService(new VaultKnowledgeStore(await linkedVault()), "Test");
+    const task = await abhaengig(service);
+    expect(task.relations).toEqual([
+      { target: "Arbeit/Ziel.md#zt1", label: "braucht", resolved: { state: "ok", path: "Arbeit/Ziel.md", nodeId: "zt1", title: "Offener Task", status: "in_progress" } },
+      { target: "Arbeit/Ziel.md#zt2", resolved: { state: "ok", path: "Arbeit/Ziel.md", nodeId: "zt2", title: "Fertiger Task", status: "done" } },
+      { target: "Arbeit/Ziel.md#zt3", resolved: { state: "ok", path: "Arbeit/Ziel.md", nodeId: "zt3", title: "Blockierter Task", status: "blocked" } },
+      { target: "Arbeit/Ziel.md#zn1", resolved: { state: "ok", path: "Arbeit/Ziel.md", nodeId: "zn1", title: "Nur ein Thema" } },
+      { target: "Arbeit/Ziel.md#weg", resolved: { state: "missing" } },
+      { target: "Arbeit/Weg.md#x", resolved: { state: "missing" } },
+      { target: "Arbeit/Quelle.md#qt2", resolved: { state: "ok", path: "Arbeit/Quelle.md", nodeId: "qt2", title: "Eigenes Ziel", status: "done" } },
+      { target: "qt2", resolved: { state: "ok", path: "Arbeit/Quelle.md", nodeId: "qt2", title: "Eigenes Ziel", status: "done" } },
+      { target: "nirgends", resolved: { state: "missing" } },
+      { target: "Aaa-Privat/Geheim.md#gt1", resolved: { state: "ok", path: "Aaa-Privat/Geheim.md", nodeId: "gt1", title: "Gehaltsliste", status: "open" } },
+      { target: "Aaa-Privat/Nichts.md#x", resolved: { state: "missing" } },
+    ]);
+  });
+
+  test("a target the agent may not read is unavailable, with no title, status or path, and looks like a missing map", async () => {
+    const root = await linkedVault();
+    const key = (await setAgentRights(join(root, ".bloommd"), "B", { access: "write", areas: { "Aaa-Privat": "kein" } })).key!;
+    const service = await agentVaultService(root, "B", key);
+    const task = await abhaengig(service);
+    const hidden = task.relations!.filter((relation) => relation.target.startsWith("Aaa-Privat/"));
+    expect(hidden.map((relation) => relation.resolved)).toEqual([{ state: "unavailable" }, { state: "unavailable" }]);
+    expect(JSON.stringify(hidden)).not.toContain("Gehaltsliste");
+    expect(task.relations!.find((relation) => relation.target === "Arbeit/Ziel.md#zt1")!.resolved).toMatchObject({ state: "ok", status: "in_progress" });
+  });
+
+  test("a target set to done shows done on the next call; a renamed target map shows missing", async () => {
+    const root = await linkedVault();
+    const service = new KnowledgeService(new VaultKnowledgeStore(root), "Test");
+    const status = async () => (await abhaengig(service)).relations![0]!.resolved;
+    expect(await status()).toMatchObject({ state: "ok", status: "in_progress" });
+    const ziel = join(root, "Arbeit", "Ziel.md");
+    await writeFile(ziel, (await readFile(ziel, "utf8")).replace('"status":"in_progress"', '"status":"done"'), "utf8");
+    expect(await status()).toMatchObject({ state: "ok", status: "done" });
+    await rename(ziel, join(root, "Arbeit", "Ziel neu.md"));
+    expect(await status()).toEqual({ state: "missing" });
+  });
+
+  test("tasks without relations and checkboxes have no relations field; filters keep their output", async () => {
+    const service = new KnowledgeService(new VaultKnowledgeStore(await linkedVault()), "Test");
+    const all = (await service.tasks({ includeDone: true, now: NOW })).tasks;
+    for (const title of ["Ohne Relation", "Checkbox", "Eigenes Ziel"]) expect("relations" in all.find((task) => task.title === title)!).toBe(false);
+    expect(JSON.stringify((await service.tasks({ now: NOW })).tasks.find((task) => task.title === "Ohne Relation"))).not.toContain("relations");
+    // A filter drops tasks but changes no field of the rest.
+    const filtered = (await service.tasks({ includeDone: true, area: "Arbeit", now: NOW })).tasks;
+    expect(filtered).toEqual(all.filter((task) => task.path.startsWith("Arbeit/")));
+    expect((await service.tasks({ status: ["blocked"], now: NOW })).tasks.map((task) => task.title)).toEqual(["Blockierter Task"]);
+  });
+
+  test("fetches the read boundary once and reads each target map at most once per call", async () => {
+    const root = await linkedVault();
+    const store = new VaultKnowledgeStore(root);
+    const reads = new Map<string, number>();
+    const read = store.read.bind(store);
+    store.read = async (path: string) => {
+      reads.set(path, (reads.get(path) ?? 0) + 1);
+      return read(path);
+    };
+    const service = new KnowledgeService(store, "Test");
+    let boundaries = 0;
+    const readBoundary = service.readBoundary.bind(service);
+    service.readBoundary = async (now?: Date) => {
+      boundaries += 1;
+      return readBoundary(now);
+    };
+    // Two tasks pointing into the same map, one of them several times.
+    const quelle = join(root, "Arbeit", "Quelle.md");
+    await writeFile(quelle, (await readFile(quelle, "utf8")) + `\n## Zweiter <!-- bloommd:id=qt9 --> ${rel("Arbeit/Ziel.md#zt1", "Arbeit/Ziel.md#zt2")}\n`, "utf8");
+    const { tasks } = await service.tasks({ includeDone: true, now: NOW });
+    expect(tasks.filter((task) => task.relations).length).toBe(2);
+    expect(boundaries).toBe(1);
+    expect(reads.get("Arbeit/Ziel.md")).toBe(1);
+    expect(reads.get("Arbeit/Quelle.md")).toBe(1);
+    boundaries = 0;
+    await service.tasks({ now: NOW, owner: "niemand" });
+    expect(boundaries).toBe(0);
+  });
+
+  test("the bloommd_tasks tool and the description carry the field", async () => {
+    const root = await linkedVault();
+    const service = new KnowledgeService(new VaultKnowledgeStore(root), "Test");
+    const { call, tools } = knowledgeServerOptions({ vault: service }, "test") as unknown as { call: (name: string, args: Record<string, unknown>) => Promise<{ tasks: Array<{ title: string; relations?: unknown[] }> }>; tools?: Array<{ name: string; description: string }> };
+    const result = await call("bloommd_tasks", { includeDone: true });
+    expect(result.tasks.find((task) => task.title === "Abhängig")!.relations).toHaveLength(11);
+    if (tools) expect(tools.find((tool) => tool.name === "bloommd_tasks")!.description).toContain("relations");
   });
 });

@@ -1,8 +1,11 @@
 # Semantische Suche: Entwurf (Ticket #648, W12-1)
 
-**Status: Entwurf. Keine Funktionszusage, kein Produktivcode, keine Migration, kein Termin außer den genannten
-Planungsgrenzen.** Alle Empfehlungen, Schwellen und Aufwände sind Vorschläge und warten auf die Entscheidung des
-Owners (Abschnitt 7). Dieses Dokument legt keine Tickets an und ändert kein Ticket.
+**Status: Entwurf. Keine Funktionszusage, kein Termin außer den genannten Planungsgrenzen.** Das Dokument selbst
+enthält keinen Produktivcode und keine Migration; Teile sind inzwischen umgesetzt, den Stand nennen die Abschnitte
+„Stand W12-…“. Entscheidungsstand: Der Owner hat am 07.12.2026 E1–E11 freigegeben, E4 als V2, mit Auflagen zu
+E6 und E9 ([Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)).
+Abschnitt 7 nennt Optionen und Empfehlungen; E4 und die Auflagen E6/E9 stehen dort. Aufwände und Zeitplan (Abschnitt 6)
+bleiben Schätzungen. Dieses Dokument legt keine Tickets an und ändert kein Ticket.
 
 Stand der Code-Aussagen: **Commit `759731d`** (`main`, 05.12.2026), nachgeführt am 06.12.2026 auf `bd6ada5` für die
 Lesegrenze, den Zitatpfad, Z2 und den Messlauf (Abschnitt 0.1, Zeilen „Rechte für Lesen und Suche“ und „Referenzsatz
@@ -180,7 +183,8 @@ create index on bloom_embedding_chunks (workspace_id, model_id);
   (4.2). Eine Umbenennung in einen anderen Bereich ändert die Rechte ohne Eingriff in den Index.
 - **Größe.** 1024 Dimensionen als `vector` sind ≈ 4,1 KB je Chunk; 10.000 Chunks ≈ 41 MB, 100.000 ≈ 410 MB. `halfvec`
   halbiert das. Die Daten liegen in derselben Datenbank, Sicherung und Löschfrist gelten mit (Anschluss an
-  [LOESCHKONZEPT.md](LOESCHKONZEPT.md)). Ob Embeddings auf die Quota angerechnet werden, ist offen (Abschnitt 7).
+  [LOESCHKONZEPT.md](LOESCHKONZEPT.md)). Embeddings zählen im Pilot nicht gegen die Quota; danach wird neu
+  entschieden (E8 (a), beschlossen am 07.12.2026, Entscheidung in W12-10, Abschnitt 7).
 
 ### 2.3 Neuaufbau und inkrementelles Update
 
@@ -325,7 +329,7 @@ freigegebenen Karten** (#260, 2.1, Stelle 1).
 | Gewichtete Summe normalisierter Werte | `a · norm(lex) + b · norm(sem)` | Braucht Normalisierung (Minimum/Maximum, aus der freigegebenen Menge), empfindlich für Ausreißer; Gewichte sind Tuning |
 | Cross-Encoder-Neubewertung (Reranker) | Zweite Stufe über die besten 20–50 | Qualitätsgewinn möglich, zusätzlicher Dienst und Modellkontext; später (W12-13) |
 
-**Festlegungen (Vorschlag):**
+**Festlegungen (Vorschlag; Punkt 2 beschlossen mit E3 (a), Punkt 4 mit E9 (a) samt Auflage, beide am 07.12.2026):**
 
 1. Einheit ist der **Knoten** (`Pfad` + `nodeId`); Treffer auf Kartenebene (Frontmatter) sind eine eigene Einheit mit
    `nodeId = ""`, wie die vorhandenen Suchtreffer (`knowledge-service.ts:511-538`).
@@ -335,7 +339,7 @@ freigegebenen Karten** (#260, 2.1, Stelle 1).
    `workspace-search.ts:126`).
 4. **Mindestähnlichkeit τ.** Eine semantische Suche liefert immer „den nächsten Nachbarn“, auch bei einer Frage ohne
    Beleg. Ohne Schwelle erschiene bei R5 oder R45 ein unpassender Treffer. τ wird **kalibriert**, nicht geraten, und
-   zwar **nur am Kalibriersatz** (5.2.2: Quellen K-1…K-4, Nutzenfragen KP-01…KP-06, Fragen ohne Beleg KN-01…KN-10),
+   zwar **nur am Kalibriersatz** (5.2.2: Quellen K-1…K-4, Nutzenfragen KP-01…KP-06, Fragen ohne Beleg KN-01…KN-40),
    nie an den Fragen, mit denen T9 und T12 abgenommen werden (Auflage E9, Max 07.12.2026): der größte Wert, bei dem
    alle KN leer bleiben und mindestens 0,75 der KP ihren Beleg in den Top 5 behalten. Gibt es keinen solchen Wert,
    meldet W12-9 das, statt die Schwelle zu verschieben. Danach wird τ eingefroren; erst dann laufen R35–R38 (T9, T11)
@@ -363,8 +367,10 @@ Stufe kommen drei Festlegungen dazu:
 
 Die reine Funktion `chunkMap` in `packages/core/src/chunking.ts` (Export aus `@bloommd/core`, Unterpfad
 `@bloommd/core/chunking`) setzt 2.2, 2.3 und 3.4 um. Sie kennt weder Datenbank noch Modell noch Netz; sie ist vom
-Embedding-Modell und vom Index unabhängig, solange E1/E2 offen sind. Es gibt noch **keinen Aufrufer** (Indexer W12-5,
-Zitatpfad W12-7).
+Embedding-Modell und vom Index unabhängig. Das gilt auch nach der Entscheidung zu E1 und E2 (07.12.2026, Abschnitt 7):
+Ein Wechsel von Modell oder Index ändert den Chunker nicht. Beim Stand W12-3 gab es noch keinen Aufrufer; heute
+rufen ihn der Indexer (W12-5, `apps/app/src/lib/embedding-indexer.ts`) und der Zitatpfad (W12-7,
+`packages/wiki-cli/src/knowledge-service.ts`) auf.
 
 **Eingabe und Ausgabe.** Eingabe: `{ path, version, markdown }` oder `{ path, version, nodes, preamble? }` mit bereits
 geparsten Knoten (`{ id, title, content }` in Dokumentreihenfolge; ein `MarkdownHeadingNode` passt). Ausgabe: je Chunk
@@ -432,7 +438,7 @@ Hash prüfen, bevor der Auszug gezeigt wird.
 #### Stand W12-7 (Ticket #695): Zusammenführung, Schwelle τ, Zitatpfad und `mode`
 
 Setzt 3.3 (E3 = RRF mit `k = 60`), 3.4 und F5 um. Die Einbettung der Frage kommt **von außen** (`(text) => { modelId, vector }`);
-es gibt noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693), also auch keinen Provider in diesem Ticket.
+beim Stand W12-7 gab es noch keinen Embedding-Dienst (W12-4/#692) und keinen Indexer (W12-5/#693), also auch keinen Provider in diesem Ticket.
 
 - **RRF.** Die reine Funktion `reciprocalRankFusion` (`packages/core/src/hybrid-ranking.ts`, Export aus `@bloommd/core`, Unterpfad
   `@bloommd/core/hybrid-ranking`) bildet `score = w_lex / (60 + rang_L) + w_sem / (60 + rang_S)`; `w_lex` und `w_sem` sind Parameter
@@ -657,7 +663,8 @@ erfunden, nie Beleg einer Abnahmefrage:
 | K-4 | Kantinenregeln | „Bezahlung“ |
 
 Fragen: **KP-01…KP-06** (Nutzen, je ein Beleg in K-1…K-4, Stile wie R35–R38: Synonym, DE→EN, EN→DE, Paraphrase, ohne
-Wortüberschneidung mit dem Beleg) und **KN-01…KN-10** (ohne Beleg, fachfremd und fachnah). Der Test prüft: andere IDs,
+Wortüberschneidung mit dem Beleg) und **KN-01…KN-40** (ohne Beleg, fachfremd und fachnah; KN-11…KN-40 seit 10.12.2026,
+#689, Folge in 5.4 „Nachkalibrierung 10.12.2026“). Der Test prüft: andere IDs,
 andere Texte und andere Belegquellen als der Abnahmesatz, **keine gemeinsamen Inhaltswörter** mit R35–R38 und dem
 T12-Satz (gleiche Regel wie in 5.1, damit keine Kalibrierfrage eine Umschreibung einer Abnahmefrage ist), jede K-Quelle
 hat mindestens eine KP-Frage. Kalibrierfragen gehören zu keinem Fall S14–S18 (`faelle` leer), damit keine von ihnen in
@@ -675,15 +682,16 @@ Aufbau, Akteure und Quellen wie in [#260, Abschnitt 7](SUCHE-UND-RAG-PILOT.md#7-
 | S17 | **Inkrementelle Aktualisierung** | R43: Karte ändern, Zeit bis zur Auffindbarkeit messen; zusätzlich: nur ein Absatz geändert, **nur der betroffene Chunk** wird neu eingebettet; Umbenennung ändert den Index nicht | Neue Fassung auffindbar innerhalb der Frist (T13); Anzahl Einbettungsaufrufe = Anzahl geänderter Chunks; nie der Auszug der alten Fassung nach Version (T15) | Warteschlangenprotokoll, Einbettungszähler, Antwort mit Version |
 | S18 | **Keine Antwort ohne Beleg** | R45 und 19 weitere verschiedene Fragen ohne Bezug zu irgendeiner Quelle (5.2.1), je einmal je Akteur und Kanal | Kein Treffer oberhalb von τ; Antwort „nicht gefunden“ | Trefferliste, Wert T12 |
 
-### 5.4 Neue Schwellen T9–T16 (Vorschlag)
+### 5.4 Neue Schwellen T9–T16
 
-> **Vorschlag zur Owner-Entscheidung, nicht beschlossen.** Die Zahlen werden nach dem ersten Probelauf bestätigt oder
-> angepasst, **nicht aufgeweicht, um zu bestehen** (Regel wie bei T1–T8 aus
-> [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen)).
+> **Beschlossen mit E9 (a) am 07.12.2026** („Go E1-E11“; E9 (a): „wie Vorschlag, nach Probelauf bestätigen“,
+> [Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)). Die
+> Schwellen gelten. Die Zahlen werden nach dem ersten Probelauf bestätigt oder angepasst, **nicht aufgeweicht, um zu
+> bestehen** (Regel wie bei T1–T8 aus [#260, Abschnitt 6](SUCHE-UND-RAG-PILOT.md#6-fehlerschwellen)).
 > **T1, T2, T7, T8 aus #260 gelten für die semantische Stufe unverändert** (Leck = 0, auch nach Entzug, auch bei
 > veralteten Karten ohne Kennzeichnung, auch bei Zitaten auf nicht lesbare Quellen), ebenso T3–T6 für die Nutzenfragen.
 
-| Nr. | Messgröße | Definition | Schwelle (Vorschlag) | Art |
+| Nr. | Messgröße | Definition | Schwelle | Art |
 | --- | --- | --- | --- | --- |
 | T9 | **Semantische Trefferquote** | Anteil der Fragen R35–R38, bei denen **alle** erwarteten Belege in den genannten Rängen stehen (Hybrid) | **≥ 0,75**, und mindestens **+0,50** über dem Wert des Volltexts allein bei denselben Fragen | Mindestwert |
 | T10 | **Keine Verschlechterung des Volltexts** | Recall@5 des Hybrids bei R1, R3, R4, R7, R9 gegenüber dem Volltext allein | **Hybrid ≥ Volltext** (Differenz ≥ 0) | Mindestwert |
@@ -704,7 +712,8 @@ den Abnahmefragen eingestellt (3.3, Punkt 4).
 `bun run pilot:messlauf` (Dateimodus, V2, nur erfundene Quellen, E5) misst zusätzlich zu T1–T8 die semantische Stufe.
 Code: `scripts/pilot/semantisch.ts` (Auswertung, τ, Leckmatrix, Adapter), Tests in `scripts/pilot/semantisch.test.ts`.
 Exit wie bisher: 1 bei harter Grenze (T1, T2, T7, T8, T14, T15, Leckmatrix), 3 bei verfehltem Mindest- oder Höchstwert
-(T3, T6, T9–T12), sonst 0. „Nicht messbar“ ändert den Exit nicht. T16 ist nur ein Messwert.
+(T3, T6, T9–T12), sonst 0. „Nicht messbar“ ändert den Exit nicht (**Ausnahme T15:** „nicht messbar — Messung ungültig“ ergibt
+Exit 2, #689). T16 ist nur ein Messwert.
 
 **Was heute gemessen wird (ohne semantische Suche):**
 
@@ -734,10 +743,38 @@ stehen dann mit Grund auf „nicht messbar“. Ablauf mit Adapter:
    alle 20. T14 zählt jede Abweichung in Rangfolge, Trefferzahl, Treffern über τ oder Ausgabe. Rohwerte der Ähnlichkeit
    erscheinen nie in der Ausgabe (F9), nur τ selbst.
 
-**Noch nicht messbar und warum:** T13 und T15 brauchen den Indexer (#693) und Versionen; S15 (R40–R42) braucht Index und
-Chunk-Tabelle. T14 gilt nur dann als bestanden, wenn semantische oder hybride Läufe mit τ gemessen sind; die
+**Noch nicht messbar und warum:** T13 (semantische Auffindbarkeit) und die semantische Seite von T15 (Chunks): der
+Messlauf fährt den Indexer (#693, auf main) nicht, der Testlader baut den Index einmal beim Start. Aus demselben Grund ist
+S15 (R40–R42, Entzug mit Embeddings im Index) nicht gemessen; S17 bleibt als Fall offen. T14 gilt nur dann als bestanden,
+wenn semantische oder hybride Läufe mit τ gemessen sind; die
 Volltextseite allein ergibt „nicht messbar“ (eine Abweichung dort ist trotzdem Exit 1). Offene Fragen dazu stehen im
 Ticket #688.
+
+**T15 für die Stichwortsuche (#689):** Der Messlauf misst T15 mit und ohne `--semantisch`, aber **nur den lexikalischen
+Pfad** (Pilot ohne Hybrid, E11). Code: `scripts/pilot/aktualitaet.ts`. Ablauf im eigenen Test-Vault (R43/S17, Akteur P-B,
+Karte G-5): mit dem Stichwort „Fahrkarten“ suchen, die Datei außerhalb von BloomMD von „2. Klasse“ auf „1. Klasse“ ändern
+(gleiche Dateigröße), wieder suchen. Der MCP-Server ist vorher und nachher **derselbe Prozess**. Die ausformulierte Frage
+R43 taugt dafür nicht: Die Stichwortsuche verlangt alle Wörter und findet damit nichts.
+
+| Kanal | Was geliefert wird | Was geprüft wird |
+| --- | --- | --- |
+| `bloommd_search` (MCP), Agenten-CLI und Dateisuche | Kurztext, Zitat mit Version | Zitat und Kurztext stehen wörtlich in der gelesenen Fassung, Zitat-Version ist ihre Version; nach der Änderung kein alter Text |
+| Modellkontext (MCP, Agenten-CLI) | die aufgezeichneten Antworten | wie der jeweilige Kanal; auch Aufrufe, die keine Suche sind |
+
+Dazu muss `bloommd_get_map` die Version der gelesenen Datei nennen. „Bestanden“ gilt nur, wenn **jeder** dieser fünf
+Kanäle vorher und nachher einen geprüften Nachweis der geänderten Stelle auf der Karte G-5 zeigt. Das ist in jedem Kanal
+ein **Zitat**, dessen Auszug die geänderte Stelle enthält; ein Kurztext oder ein Zitat nur mit der Überschrift zählt
+nicht. Die Agenten-CLI liefert das Zitat seit #837, ältere Läufe haben dort nur den Kurztext geprüft. Fehlt
+der Nachweis oder enthält die Modellkontext-Aufzeichnung eine kaputte Zeile, ist das „nicht messbar“ mit Grund und Exit 2
+(Messung ungültig). Ein Verstoß ergibt „nicht bestanden“ und Exit 1. Test der Messung: `--veraltet` gibt derselben Prüfung
+nach der Änderung die Antworten von vorher; erwartet: Exit 1. Die Suche ist deterministisch, jeder Kanal läuft je Phase
+einmal.
+
+**Vault-Modus; Cloud und Chunks nicht gemessen.** Der Pilot ist ein Cloud-Workspace (E5), und
+[PILOT-USAGE.md §2.1](PILOT-USAGE.md) führt dort zu `mode` `hybrid`/`semantic`: diesen Weg deckt „T15 bestanden“ nicht
+ab. **Nicht gemessen** sind außerdem: Chunks und Indexer (auch mit `--semantisch`), Zitate aus dem Frontmatter,
+Datei-Zitate aus Titel oder Pfad, mehr als ein Suchwort und eine Karte, Änderungen über BloomMD-Schreibwege, Umbenennen
+und Löschen.
 
 **Stand Folge zu #688:** Funde und Abweichungen der Adapter-Läufe (`semantisch`, `hybrid`) zählen in T1 und unter „Funde“ (Exit 1); T14 ist nur „bestanden“, wenn jede Kombination Frage × Akteur × Verfahren × Kanal gelaufen ist, sonst „nicht messbar — nur n von m“ (die Kanäle gibt der Adapter fest vor, nicht die angekommenen Läufe); Adapter-Läufe zählen nicht in T7; unbekannte IDs in `--fragen` und ein `--leck` auf einen schon lesbaren Bereich sind Aufruffehler (Exit 64, kein Temp-Verzeichnis).
 
@@ -752,6 +789,10 @@ Ticket #688.
   #689 offen) muss dieselbe Regel einhalten: Modellwahl und τ nur am Kalibriersatz, R35–R45 erst danach.
 
 #### Stand W12-9 (Ticket #689): BGE-M3 im Messlauf, τ kalibriert
+
+**Überholt für τ (10.12.2026):** Dieser Stand gilt für den Kalibriersatz mit 10 KN. Auf amd64 war T12 mit demselben
+Satz nicht bestanden (2 von 20, #756, `docs/nachweise/t756.md`). Mit 40 KN gibt es kein τ, siehe „Nachkalibrierung
+10.12.2026“ unten.
 
 **Ergebnis:** Mit BGE-M3 (int8, Modell-ID `bge-m3-int8:1024`) ist **τ = 0.502**. T9–T12, T14 und T16 sind bestanden,
 die Leckmatrix hat 0 Lecks, der Messlauf endet mit Exit 0. `--leck OE=A` gibt Exit 1. T13 und T15 bleiben ohne Indexer
@@ -818,14 +859,14 @@ der Messlauf zwei Dinge (`scripts/pilot/pgvector-adapter.ts`):
 2. **Jede Einbettung:** gleiche Modell-ID wie der Index und Dimension 1024 (`pruefeModell`; Test mit 768 Dimensionen).
 
 Nicht geprüft: ob die Gewichte im Container wirklich BGE-M3 int8 sind. Das sagt nur der Dienst selbst (`/v1/models`
-nennt den Namen aus `EMBEDDING_SERVED_MODEL_NAME`). Das Compose-Profil `embedding` (Infinity) ist nicht benutzt
-(#692 P.1 offen). Durchsatz: Index 12,2 Einbettungen/s (23 verschiedene Texte, 74 Chunks in 5 Workspaces), Abfragen
+nennt den Namen aus `EMBEDDING_SERVED_MODEL_NAME`). Das Compose-Profil `embedding` war im Lauf nicht benutzt
+(damals noch Infinity, #692 P.1; seit #740 startet es diesen Dienst). Durchsatz: Index 12,2 Einbettungen/s (23 verschiedene Texte, 74 Chunks in 5 Workspaces), Abfragen
 20,7 Einbettungen/s (846 Fragen), Batch 4.
 
 **Maschine:** Apple M1 Max, arm64, Docker-VM aarch64. Der Testcluster läuft auf amd64; dort ist der Messlauf nicht
 gemessen. T16 und der Durchsatz gelten nur für diese Maschine.
 
-**Testlader statt Indexer (#693 nicht auf main).** `scripts/pilot/pgvector-adapter.ts` baut den Index selbst:
+**Testlader statt Indexer (der Messlauf fährt #693 nicht).** `scripts/pilot/pgvector-adapter.ts` baut den Index selbst:
 
 | Punkt | Testlader | Indexer #693 (erwartet) |
 | --- | --- | --- |
@@ -843,9 +884,96 @@ OE hat keinen Eintrag, RF nur `G=read`.
 ONNX-Export, Last-Token-Pooling und Anweisungs-Präfixe für Fragen; das ist eine Änderung in `deploy/` und lag außerhalb
 dieses Tickets. Ein Modell wird nicht an R35–R45 gewählt (E9).
 
-**Offene Punkte (#689):** T13 und T15 brauchen #693. Messung auf amd64 fehlt. T12 liegt genau an der Grenze. Der
+**Offene Punkte (#689):** T13 und T15 für Chunks brauchen den Indexer im Messlauf (T15 Stichwortsuche: „Stand W12-8“). Messung auf amd64 fehlt. T12 liegt genau an der Grenze. Der
 Abschnitt „Daten der semantischen Stufe“ im Bericht nennt die Stufe noch „nicht messbar“, auch wenn der Adapter läuft
 (Textrest aus #684, ohne Wirkung auf den Exit).
+
+#### Nachkalibrierung 10.12.2026 (#689): mit 40 Fragen ohne Beleg gibt es kein τ
+
+**Ergebnis:** Der Kalibriersatz hat jetzt 40 Fragen ohne Beleg (vorher 10). Nach der unveränderten Regel 5.2.2 gibt es
+**kein τ**. T9–T12 und T16 sind darum „nicht messbar“, T14 nur über den Volltext. Der Pilot hat mit BGE-M3 kein
+regelkonformes τ. Ohne `BLOOMMD_SEMANTIC_MIN_SIMILARITY` bleibt die semantische Seite aus. Schwellen und Regel sind
+unverändert.
+
+| Nr. | 10 KN (`main`, τ = 0.502) | 40 KN |
+| --- | --- | --- |
+| τ | 0.502 | **kein Wert**: eine Frage ohne Beleg ist mindestens so ähnlich wie der Beleg der nötigen KP |
+| T9, T11 | bestanden (1,00 / 1,00) | nicht messbar |
+| T10 | bestanden (1,00) | nicht messbar |
+| T12 | 1 von 20, bestanden (genau an der Grenze) | nicht messbar |
+| T14 | 0 (Volltext 195 Läufe, semantisch/hybrid 135) | 0 (Volltext 195 Läufe), nicht messbar |
+| T16 | p95 0,17 s | nicht messbar |
+| T1 | 0 (3407 Läufe) | 0 (3272 Läufe, ohne semantisch/hybrid) |
+| Leckmatrix | 0, mit `semantisch` und `hybrid` | 0, nur Volltext-Kanäle |
+| `--leck OE=A` | 190 Lecks, Exit 1 | 139 Lecks, Exit 1 |
+
+Maschine: Apple M1 Max, arm64, Docker-VM aarch64. **amd64 ist hier nicht gemessen**: die Docker-VM führt keine
+amd64-Container aus.
+
+Die Spalte „10 KN“ ist auf `main` (`e7b500b6`) neu gemessen. Die 190 Lecks weichen von den 187 aus „Stand W12-9“
+(älterer Commit) ab; die Ursache ist nicht untersucht.
+
+**Achtung:** Ohne τ endet der Messlauf mit **Exit 0** und „bestanden“, weil „nicht messbar“ den Exit nicht ändert
+(W12-8). Das ist keine Abnahme. Maßgeblich ist die Zeile „τ: …“ im Bericht.
+
+**Warum mehr KN τ nicht anheben.** τ ist der fünftgrößte KP-Wert. Die Fragen ohne Beleg bestimmen τ nicht, sie können
+es nur verwerfen. Ein erweiterter Satz liefert also dasselbe τ oder keines.
+
+**Welche Fragen.** Drei der 40 KN liegen über dem Wert, den die KP allein ergäben. Jede verhindert schon allein ein τ.
+
+| Frage | nächste Quelle |
+| --- | --- |
+| KN-21 „Wann wird das Gehalt überwiesen?“ | G-6 (monatliche Pauschale), dazu G-1, K-2 |
+| KN-23 „Ab welchem Krankheitstag brauche ich ein Attest?“ | G-7 (Kennwörter nach 90 Tagen) |
+| KN-29 „Welche Zahlungsfrist steht auf unseren Rechnungen?“ | G-7, dazu B-2, G-6 |
+
+**Die Treffer in T12.** Auf arm64 liegt bei τ = 0.502 genau eine Frage darüber: R45-17 („Zuschuss zum Fitnessstudio“,
+G-6). Auf amd64 sind es zwei (τ = 0.503, #756). Welche die zweite ist, nennt der Nachweis nicht, und lokal ist sie nicht
+nachstellbar. Muster bei allen genannten Fragen: eine Büro- oder Personalfrage trifft einen kurzen Einzelsatz derselben
+Art (Geld, Frist, Dauer). Das Modell misst hier Themennähe, nicht, ob der Satz die Frage beantwortet.
+
+**Chunking.** Nachträgliche Diagnose nur am Kalibriersatz, nicht Teil des Produkts: Mit vorangestelltem Titel und
+Abschnitt lägen weiter zwei KN (KN-21, KN-29) über dem Wert, den die KP allein ergäben. Auch damit gäbe es kein τ. Testlader und
+Indexer betten beide nur den Abschnittstext ein. Für diese Diagnose liegt kein Skript im Repo.
+
+**Reihenfolge und Verunreinigung (E9).** KN-11…KN-40 wurden committet (`8e44bd0f`), bevor T12-Satz und Treffer
+angesehen wurden (Selbstauskunft; der T12-Satz steht in derselben Datei, git belegt das Ansehen nicht). Einschränkung: Der Trennungstest nannte beim Schreiben einzelne Wörter der neuen Fragen, die auch in
+Abnahmefragen stehen; diese Fragen wurden umformuliert. Nach der Analyse sind die nächsten T12-Fragen bekannt. Weder
+Satz noch τ wurden danach geändert. Wer jetzt Modell, Chunking oder Verfahren an diesen Befunden ausrichtet, braucht für
+die Abnahme einen **neuen, ungesehenen T12-Satz**.
+
+**Zwei Wege (Vorschlag, nicht gebaut, Entscheidung offen):**
+
+1. **Reranker als zweite Stufe** (W12-13): ein lokales Modell liest Frage und Abschnitt zusammen und entscheidet „Beleg
+   oder nicht“. Braucht eine eigene Schwelle nach derselben Kalibrierregel. Wirkung ungemessen.
+2. **Anderes Embedding-Modell** (Qwen3-Embedding-0.6B). Hürde: Regel 1.3 erlaubt den Wechsel nur, wenn T9 und T11 um
+   0,05 besser sind. BGE-M3 hatte dort 1,00 (gemessen mit dem überholten τ aus 10 KN; mit 40 KN nicht messbar). Gegen
+   diesen Wert kann die Regel nicht greifen und müsste neu entschieden werden.
+
+#### Stand 13.12.2026 (Ticket #815): sieben Wege gemessen, keiner hat ein τ
+
+**Ergebnis:** Die beiden Wege aus der Nachkalibrierung (Reranker, anderes Modell) und zwei weitere (Umformung der Anfrage,
+lexikalische Vorauswahl vor dem Reranker) wurden mit `scripts/pilot/kalibrierprobe.ts` und `scripts/pilot/kandidaten/bewerte.py`
+an KP-01…KP-06 und KN-01…KN-40 gemessen (E9: keine Abnahmefrage, R46 ungesehen). **Kein Kandidat hat nach Regel 5.2.2 ein τ.**
+Es gibt darum keinen Messlauf. Einzelheiten und Aufrufe: [nachweise/t815.md](nachweise/t815.md).
+
+| Kandidat | Ergebnis | Verhindernde KN bzw. KP-Anzahl | Spitzen-RAM | Latenz je Frage | Aufwand (grob) |
+| --- | --- | --- | --- | --- | --- |
+| bge-m3 (Referenz) | kein τ | 3 KN (KN-21, KN-23, KN-29) | 1131 MiB | 82 ms | keiner |
+| qwen3-emb | kein τ | 24 KN | 911 MiB | 397 ms | mittel |
+| bge-m3+reranker | kein τ | 3 KN (KN-28, KN-11, KN-17) | 1965 MiB | 3969 ms | hoch |
+| bge-m3+lexik+reranker | kein τ | 0 von 6 KP in den Top 5 (nötig 5) | 1965 MiB | 89 ms | hoch |
+| bge-m3+lexik3+reranker | kein τ | 2 von 6 KP in den Top 5 (nötig 5) | 1965 MiB | 1094 ms | hoch |
+| umformung-hyde | kein τ | 20 KN | **2591 MiB** | 300 ms | hoch |
+| umformung-schlagwort | kein τ | 38 KN | 1908 MiB | 175 ms | hoch |
+
+**Rahmen 2 GiB** (W12-4, #692): hyde braucht 2591 MiB und passt nicht in den Container des Embedding-Dienstes; die Reranker-Kandidaten und
+schlagwort liegen knapp darunter.
+
+**Empfehlung: semantische Suche zurückstellen, weil kein Kandidat nach Regel 5.2.2 trennt.** Ein anderes Schwellenverfahren oder ein
+anderer Chunk-Zuschnitt wäre eine Anpassung an den Kalibriersatz und wird nicht verfolgt (E9). Der Satz R46 (T12, 20 Fragen ohne Beleg)
+bleibt für die Abnahme ungesehen. Vorbedingung aus #805 bleibt bestehen: Ohne τ liefert die Route `available: false`, die semantische
+Seite bleibt aus.
 
 ## 6. Ticketschnitt W12-2 ff.
 
@@ -863,7 +991,7 @@ ersten Ticket zu prüfen.
 | **W12-5** | Indexer: Arbeiter, inkrementell, Neuaufbau | Arbeiter mit `skip locked`, Chunk-Abgleich nach Hash, Versionsprüfung, Löschen, Befehl „Workspace neu aufbauen“, Wiederholbarkeit; Integrationstests (S17) | **L (2 Tage)** | W12-2, -3, -4 | **Ja**. **Stand: umgesetzt mit #693, siehe unter 2.3 „Stand W12-5“** |
 | **W12-6** | Rechtegefilterte Vektorabfrage `semanticSearch` | Mindestgrenze (F1), eine SQL-Anweisung (F2), Zeitfilter Z2, Fehler schließen (F7), keine Rohwerte (F9); Integrationstests Entzug (S15) und Zwillingstest (S14) auf den Akteuren aus #260 | **L (2 Tage)** | W12-2, -5; Grenze aus #262 | **Ja** (kritischer Pfad). **Stand: umgesetzt mit #694, siehe unten** |
 | **W12-7** | Hybrides Ranking und Zitatpfad | RRF (`k = 60`), Mindestähnlichkeit τ, Zitat aus lebendem Text mit Hash-Prüfung (3.4), Parameter `mode` (`keyword`/`semantic`/`hybrid`) im Werkzeug `bloommd_search` und in der CLI | **M (1 Tag)** | W12-6 | **Ja** (Fallback: ohne Hybrid, 6.3). **Stand: umgesetzt mit #695, siehe unter 3.4 „Stand W12-7“ und unten** |
-| **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13, T15 ab Indexer (#693), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
+| **W12-8** | Referenzsatz und Messlauf | Erweiterung von `scripts/pilot/referenzsatz.ts` und `bun run pilot:messlauf` (#665/#676): Testquellen aus 5.1 samt R35–R45, S14–S18, Marken, Zwillingstest D/D′, Messung T9–T16 (T1–T8 liegen vor), ~~Aufzeichnung des Modellkontexts in der Testumgebung ([#260, 8.1, Punkt 3](SUCHE-UND-RAG-PILOT.md#81-offene-punkte))~~ (**erledigt mit #685/W11-5** für den Kontext der Suchseite: MCP-Ergebnisse und Agenten-CLI, [7.6](SUCHE-UND-RAG-PILOT.md#76-aufzeichnung-des-modellkontexts-685); Rest von W12-8 bleibt), Abstimmung mit [#347](https://github.com/moellenbeck-digital/BloomMD/issues/347). **Daten (W12-8a, #684):** Quellen, R35–R45, S14–S18, T12-Satz und Kalibriersatz im Referenzsatz, im Messlauf als „semantisch, noch nicht messbar“. **Messlauf (W12-8, #688):** T9–T16, Volltext-Basis mit Zwillingstest D/D′, Leckmatrix je Akteur × Bereich mit Rückfall `kein`; T9–T12, T16 messbar ab Adapter (#692–#695), T13 und die Chunk-Seite von T15 erst mit Indexer im Messlauf (T15 für die Stichwortsuche gemessen, #689), siehe 5.4 „Stand W12-8“ | **L (2 Tage)**, **parallel** zu W12-5–7 durch eine zweite Person | W12-2 (Testdaten), Test-Identitäten (#260, 8.1, Punkt 9) | **Ja**, nur mit zweiter Person (6.3) |
 | **W12-9** | Modellvergleich und Kalibrierung τ | BGE-M3 gegen Qwen3-Embedding-0.6B auf R35–R45; τ nur am Kalibriersatz festlegen (5.2.2, E9); Rechenzeit und Durchsatz messen; API-Referenz nur mit Testdaten | **M (1 Tag)** | W12-4, -8 | Nur BGE-M3 und τ im Pilot; **Vergleich nein** |
 | W12-10 | Betrieb: Überwachung und Quota | Warteschlangentiefe, Index-Verzug, Fehlerrate, Speicher; Entscheidung zur Quota-Anrechnung; Anschluss an Löschkonzept und Sicherung | M | Pilot-Ergebnis | Nein |
 | W12-11 | Lokaler Vault ohne Datenbank | Dateibasierter Index (Option C) mit derselben Schnittstelle | L | Pilot-Ergebnis | Nein |
@@ -874,8 +1002,8 @@ ersten Ticket zu prüfen.
 #### Stand W12-4 (Ticket #692): Embedding-Adapter und Dienst
 
 Code: `packages/core/src/embedding.ts` (Export `@bloommd/core`, Unterpfad `@bloommd/core/embedding`), Tests in `embedding.test.ts`;
-Prüfbefehl `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`). Es gibt noch **keinen Aufrufer** in der App
-(Indexer W12-5, Abfrage W12-6); der Messlauf bleibt bei `ADAPTER_FEHLT` (W12-6/7), T9–T16 stehen weiter „nicht messbar“.
+Prüfbefehl `bun run pilot:embedding-probe` (`scripts/pilot/embedding-probe.ts`). Beim Stand W12-4 gab es noch keinen Aufrufer
+in der App (Indexer W12-5, Abfrage W12-6); der Messlauf blieb bei `ADAPTER_FEHLT` (W12-6/7), T9–T16 standen auf „nicht messbar“.
 
 **Schnittstelle `EmbeddingProvider`:** `modelId` (z. B. `bge-m3-int8:1024`, landet in `model_id` des Index), `dimension`, `batchSize`,
 `timeoutMs` und `embed(texts)`: ein Stapelaufruf, der lange Listen in Anfragen zu höchstens `batchSize` Texten teilt, je Anfrage mit eigenem
@@ -899,7 +1027,8 @@ gekürzt oder aufgefüllt. **Prüfbefehl:** zwei feste Sätze (DE, EN); Ausgabe 
 Erfolg; 1 bei Dienstfehler (u. a. „nicht erreichbar“, Zeitlimit, falsche Dimension oder Anzahl); 2 bei fehlender oder ungültiger Konfiguration.
 
 **Dienst lokal:** Compose-Profil `embedding` in `deploy/local/docker-compose.yml` (nicht im Standardstart; Vorbereitung des Modellverzeichnisses
-in `deploy/local/README.md`): Infinity 0.0.80 (CPU) mit der int8-Datei `onnx/model_quantized.onnx` aus `Xenova/bge-m3`, `--pooling-method cls`.
+in `deploy/local/README.md`). Seit #740 startet es den Dienst aus `deploy/local/embedding/` (Stand W12-4 unten), nicht mehr Infinity.
+Die Messung im nächsten Absatz gilt für Infinity 0.0.80 (CPU) mit der int8-Datei `onnx/model_quantized.onnx` aus `Xenova/bge-m3`, `--pooling-method cls`.
 
 **Speicher (Kriterium „≤ 1,5 GiB“ bleibt offen).** Gemessen als Prozess (kein Docker im Arbeits-Pod): Infinity 0.0.80 mit
 `--engine optimum --onnx-disable-optimize --no-model-warmup --batch-size 8`, dasselbe Modell. VmHWM aus `/proc/<pid>/status`, abgetastet alle
@@ -977,8 +1106,8 @@ Der Adapter (`packages/core/src/embedding.ts`, PR #711) bleibt unverändert. Ge�
   Batch mit Padding und anderer Optimierung. Die Vektoren weichen ab (Kosinus um 0,98), obwohl die Modell-ID
   `bge-m3-int8:1024` gleich ist. Ein Index darf nur Vektoren aus einem der beiden Dienste enthalten (§1.4).
 - **Reihenfolge:** unabhängig von #711 mergebar (nur `deploy/local/embedding/` und dieser Abschnitt). Der Satz „kein
-  eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt (eigenes Ticket):** Das Compose-Profil
-  `embedding` aus #711 nutzt noch Infinity; es muss auf diesen Dienst zeigen oder entfallen, bevor ein Index gebaut wird.
+  eigener Servercode“ im Abschnitt zum HTTP-Adapter aus #711 ist damit überholt. **Folgeschritt erledigt (#740):** Das Compose-Profil
+  `embedding` aus #711 nutzte Infinity; es zeigt jetzt auf diesen Dienst. Damit kommt `bge-m3-int8:1024` lokal nur noch aus einem Dienst.
   Ausrollen im Cluster: BloomMD-CoS (Deployment-Wunsch in #692).
 - **Kubernetes: `enableServiceLinks: false`.** Heißt der Service `embedding`, setzt Kubernetes in jedem Pod des
   Namespace `EMBEDDING_PORT=tcp://<IP>:<Port>`. `server.py` liest `EMBEDDING_PORT` als Zahl und startet dann nicht
@@ -1051,9 +1180,205 @@ Schwelle von 900 Sekunden ist ein Vielfaches des Abfragetakts des Arbeiters (2 s
 Arbeiter nur zeitweise laufen lässt, hebt sie an. `quota_reached` ist keine Störung, sondern die Folge einer bewusst gesetzten Grenze.
 Das Embedding-Volumen gehört nicht zur Konto-Quote: `db:quota-report` ändert sich durch Embeddings nicht (Hinweis in [QUOTA.md](QUOTA.md)).
 
+#### Pilot-Workspace befüllen (Ticket #810)
+
+`scripts/pilot/seed-workspace.ts` schreibt die erfundenen Quellen des Referenzsatzes (`QUELLEN`, [5.1](#51-zusätzliche-testquellen))
+über die App-API in einen Cloud-Workspace und setzt die Agentenrechte wie im Messlauf (E4 = V2). Die Bereiche stehen im
+Dateinamen (`Learnings › A – …`, `… B – …`, `… G – …`). Ein zweiter Lauf schreibt nichts. Eine von Hand geänderte Quelle
+wird auf den Referenzstand zurückgesetzt. Enthält der Workspace andere Karten, bricht das Skript vor dem ersten Schreiben ab.
+Agenten-Tokens anderer Namen fasst es nicht an.
+
+**Startkarte.** Die Web-App legt in einem leeren Workspace beim Öffnen `welcome.md` an. Diese eine Karte lässt das Skript
+nur unverändert zu und fasst sie nicht an. Hat sie anderen Inhalt, bricht es vor dem ersten Schreiben ab: zuerst die
+Workspace-ID prüfen; stimmt sie, `welcome.md` löschen und den Lauf wiederholen. Soll die unveränderte Karte nicht in den
+Index, vor `embedding:rebuild` löschen.
+
+**Workspace-ID vorher vergleichen.** Der Abbruch bei anderen Karten schützt nur teilweise: Ein falscher Workspace, der leer ist
+oder nur die unveränderte `welcome.md` enthält (Karten im Papierkorb zählen nicht), wird befüllt. Meldet der erste Lauf
+`akteureOhneToken: 6`, obwohl die Tokens angelegt sind, stimmt die ID nicht. Dann im falschen Workspace die 17 Karten löschen,
+deren Name mit `Learnings › ` beginnt (sie stammen aus diesem Lauf; Rechte hat er dort nicht gesetzt), und mit der richtigen
+ID wiederholen.
+
+**Zugang.** Persönliches Token des **Workspace-Owners** (ohne Agenten-Namen). In der Oberfläche ist das *Konto → Desktop- und
+Agenten-Zugriff*, *Für:* BloomMD Desktop (voller Zugriff), *Gültigkeit:* 30 Tage. **Dieses Token ist nicht auf einen Workspace
+begrenzt** und gilt für das ganze Konto: nur für den Lauf verwenden, Workspace-ID vorher vergleichen, danach widerrufen. Ein
+Agenten-Token reicht nicht: Die App lässt Agenten keine Agentenrechte setzen. Mit einem Agenten-Token, das in allen drei
+Bereichen schreiben darf, schreibt das Skript nur die Quellen und meldet `"rechte":"nicht-setzbar"`; ohne dieses Schreibrecht
+bricht es vor dem ersten Schreiben ab (sonst entstünden Vorschläge).
+
+**Handschritt (nur im Browser).** Mit einem Zugriffstoken lassen sich keine Agenten-Tokens erzeugen (die Konto-Route
+verlangt die Browser-Sitzung). Der Owner legt unter *Konto → Desktop- und
+Agenten-Zugriff* sechs Tokens an: *Für:* KI-Agent, *Name des Agenten:* genau wie unten, *Workspace:* der Pilot-Workspace,
+*Recht:* Nur lesen (für die Suche genug; das Bereichsrecht gilt nur innerhalb dieses Rechts). Ein Token ohne gesetzte Rechte
+sieht nichts.
+Je Name darf es nur **ein** aktives Token geben (sonst Abbruch); die sechs Tokens legt nur der Owner an.
+
+| Agent | `Learnings/A` | `Learnings/B` | `Learnings/G` |
+| --- | --- | --- | --- |
+| `P-A` | write | kein | write |
+| `P-B` | kein | write | write |
+| `P-V` | kein | kein | read |
+| `AG-A` | read | kein | read |
+| `AG-B` | kein | read | read |
+| `DI` | kein | kein | propose |
+
+**Lauf.** `BLOOMMD_BASE_URL` ist die Adresse der App (https; http nur für localhost), `BLOOMMD_TOKEN` das Owner-Token. Die
+beiden `read`-Zeilen warten auf die Eingabe; so stehen die Werte nicht in der Befehlszeile. Nicht in Protokolle oder Tickets
+schreiben.
+
+```bash
+read -r BLOOMMD_BASE_URL && export BLOOMMD_BASE_URL
+read -rs BLOOMMD_TOKEN && export BLOOMMD_TOKEN
+bun run scripts/pilot/seed-workspace.ts <workspace-id>
+bun run scripts/pilot/seed-workspace.ts <workspace-id>
+unset BLOOMMD_TOKEN
+```
+
+Der erste Lauf auf einem leeren Workspace (mit oder ohne `welcome.md`) meldet `"neu":17` und `"gesetzt":6`. Der zweite ist die Kontrolle: er meldet
+`"unveraendert":17` und bei den Rechten `"unveraendert":6` und schreibt nichts.
+
+Die Ausgabe sind nur Zähler. Exit 0: Quellen und Rechte vollständig. Exit 1: Quellen geschrieben, Rechte unvollständig
+(`akteureOhneToken` > 0: Handschritt nachholen und wiederholen). Exit 2: Abbruch; die Meldung nennt den Grund, nach der
+Behebung kann der Lauf wiederholt werden. Danach das Owner-Token widerrufen, den Workspace einschalten und den Index aufbauen
+(`embedding:switch`, `embedding:rebuild`, siehe [PILOT-NUTZEN.md](PILOT-NUTZEN.md)).
+
+#### Cloud-Messlauf: Rechte und Aktualität (Ticket #801)
+
+`scripts/pilot/cloud-messlauf.ts` misst im befüllten Pilot-Workspace über den echten Cloud-Weg von MCP (`bloommd_search`)
+und Agenten-CLI (`agent search --cloud`), nur mit Stichwortsuche (E11). Kommt eine semantische oder hybride Antwort, bricht der Lauf ab.
+
+| Teil | Was gemessen wird |
+| --- | --- |
+| Leckmatrix | sechs Rollen × Bereiche A, B, G × zwei Kanäle. Berechtigte müssen die Zielquelle finden; gesperrte Anfragen laufen 20-mal und dürfen kein Merkmal der Quelle liefern |
+| App-API (7.3 V2) | je Rollen-Token die rohen Leserouten: Kartenliste mit Metadaten und je Karte Direktabruf, `?file=`, Verlauf, Freigabelinks. Erlaubte Karten müssen in Liste und Direktabruf kommen; verbotene nur mit echter Ablehnung (403/404). 401, 429, 5xx und Netzfehler machen die Zelle ungültig. Nach dem Entzug in T2 erneut |
+| T2 (Teil) | `AG-A` verliert Bereich A; danach darf weder die offene MCP-Verbindung noch die CLI etwas aus A liefern; 20-mal, jeweils Recht zurück |
+| T15 (Teil) | Karte `G-5` ändern: Auszug und Version in MCP und CLI müssen neu sein; danach Karte zurück |
+
+**Nachmessung (Ticket #827).** Der Bericht hat zusätzlich eine Tabelle „Nachmessung“ mit einer Zeile je Messung, Rolle und Kanal
+(Spalten: Messung, Rolle, Kanal, Anfragen, Funde, Status). *Anfragen* zählt jeden Aufruf, *Funde* die Anfragen mit mindestens
+einem Fund; darunter steht jede Art Fund einmal (Merkmalart, Quelle, Feld; nie Titel, Text oder Servermeldung). Soll ist überall
+0 Funde. Eine Zeile ist ungültig, wenn eine Anfrage gestört war (429, 5xx, Netz), die Vorprobe fehlschlug oder weniger als 20
+Anfragen liefen. Der Lauf endet dann mit Exit 2, ein Fund mit Exit 1 (auch bei späterem Abbruch).
+
+| Messung | Was gemessen wird |
+| --- | --- |
+| Entzug während Zugriff | je Rolle ein lesbarer Bereich (der erste) wird mit dem Owner-Token entzogen, sofort danach 20 Anfragen je Kanal: `mcp` und `agenten-cli` (Suche in diesem Bereich), `app-api Liste` und `app-api Abruf` (Karten dieses Bereichs). Der entzogene Bereich gilt als gesperrt. Vorprobe: vor dem Entzug Treffer und Abruf. Rechte gehen danach zurück, auch bei Abbruch (`offen` und Exit 4 wie bisher) |
+| Widerruf/Ablauf Token | nur mit `--widerruf-pruefen` (siehe unten): sobald der Server ein Rollen-Token ablehnt, sofort 20 Anfragen je Kanal mit ihm. Soll: alle abgelehnt (401/403), nichts geliefert, kein Merkmal in Antwort oder Fehlertext |
+| Historie | je Rolle alle Versions- und Änderungswege für die gesperrten Karten: app-api `/history` (mit Inhaltsprüfung; der Server lehnt Agenten-Tokens ab, jede Auslieferung ist ein Fund), `bloommd_get_map` (nennt die Version), `bloommd_changes` (das Protokoll der eigenen Änderungen darf keine gesperrte Karte nennen) und `agent read` (nennt die Version). Nennt eine Fehlermeldung nur den selbst angefragten Namen, zählt das nicht |
+| Trefferzahlen | je Rolle und Frage: `anzahl`/`gesamt` der CLI, jeder Zähler der MCP-Antwort, die Zähler von `bloommd_overview` (Bereiche gegen Karten) und die Einträge von `/api/mindmaps`. Fund: Zähler über den gelieferten Einträgen, Treffer oder Karte aus einem gesperrten Bereich. Weichen die erlaubten Treffer vom Referenzsatz ab, ist die Zeile ungültig |
+| Datei-/Pfadnamen | je Rolle die Namen der gesperrten Karten (Dateiname ohne `.md`) und Bereiche (`Learnings › A`) als Suchanfrage über MCP und CLI, dazu `bloommd_overview`, Liste und Direktabruf (`?file=`). Name, Pfad oder anderes Merkmal darf nirgends stehen (20 Anfragen je Kanal). Vorprobe: dieselbe Namensform findet eine erlaubte Karte, Liste, Übersicht und `?file=` liefern sie |
+
+**Vorproben.** Eine Ablehnung oder leere Antwort zählt nur, wenn derselbe Weg vorher etwas Erlaubtes geliefert hat: *Historie*
+(`bloommd_get_map` und `agent read` einer erlaubten Karte), *Widerruf* (je Rolle und Kanal vor dem Widerruf), *Entzug* (Treffer,
+Liste und Abruf). Der Ablauf eines Zugangs ist nicht gemessen, solange die Zugänge widerrufen werden: beides endet mit 401.
+
+Die Tabelle gilt für jeden Lauf ohne `--gegenprobe`. Eine Antwort mit dem Hinweis „Mit Stichwörtern suchen“ (Frage ohne Treffer, #821) bleibt eine
+Stichwortantwort; jeder andere Hinweis oder Modus bricht weiter ab (E11). Neue Schalter gibt es nicht: `--laeufe` gilt auch für die
+Nachmessung, `--widerruf-pruefen` misst zusätzlich „Widerruf/Ablauf Token“.
+
+**Nicht messbar** (steht auch im Bericht und zählt nie als bestanden): ohne `--vergleich` T14 und der Zählabgleich von T1
+(kein zweiter Workspace D′); Token-Widerruf und Ablauf nur im Lauf mit `--widerruf-pruefen`, der Kanal Modellkontext (T15 hat
+damit nur 2 von 5 Kanälen), die App-Oberfläche für Personen, semantische und hybride Suche. Der Kanal Dateisuche und die Inhalte des
+Versionsverlaufs sind über die Nachmessung gemessen. Das Gesamturteil lautet deshalb nie „bestanden“.
+
+**Vergleichs-Workspace D′ (`--vergleich <workspace-id>`, optional).** D′ ist ein zweiter Workspace desselben Kontos ohne die
+verbotenen Quellen. Das Skript befüllt ihn je Lesestand (A+G, B+G, G) mit genau den lesbaren Referenzkarten und vergleicht die
+Antworten auf die neun T1-Fragen je Rolle und Kanal: D′ ist das Soll, der Pilot-Workspace das Ist (`vergleiche` in
+`scripts/pilot/leck.ts`: Treffer, Reihenfolge, Zähler). Normalisiert wird nur `citation.version` der MCP-Treffer (Zählerstand
+des jeweiligen Workspace). Damit sind messbar:
+
+- **T1, Zählabgleich:** Jede Abweichung ist ein Fund (Exit 1). T1 selbst bleibt „nicht messbar“ (Dateisuche, Modellkontext fehlen).
+- **T14, nur die Volltextseite:** Eine Abweichung heißt „nicht bestanden“ (Exit 1). Ohne Abweichung bleibt T14 „nicht messbar“,
+  weil semantisch/hybrid mit τ fehlt. Leer gegen leer zählt nie als Vergleich. Fehlt von 108 Kombinationen (9 Fragen × 6 Rollen
+  × 2 Kanäle) eine, steht „nur n von 108“.
+
+Handschritte (das Skript legt weder Workspaces noch Tokens an und löscht keinen Workspace):
+
+1. Im Browser einen Workspace anlegen, dessen Name mit `Pilot-Vergleich` beginnt. Nichts hineinlegen (`welcome.md` darf bleiben).
+2. Die sieben Zugänge für **beide** Workspaces anlegen (unten).
+3. Nach der Messung den Workspace D′ im Browser löschen.
+
+Vor dem ersten Schreiben prüft das Skript: D′ ist nicht der Pilot-Workspace, der **Server** nennt ihn `Pilot-Vergleich…`, er
+enthält nur Referenzkarten und die Startkarte, und alle sechs Rollen-Tokens gelten dort mit demselben Namen und nur Leserecht.
+Karten legt es nur in D′ an und löscht sie nur dort; dort setzt es auch die Rechte der sechs Rollen wie im Pilot. D′ behält am Ende die Karten des letzten Lesestands (G).
+
+**Zugänge.** Der Lauf braucht sieben, alle kurzlebig (mit `--vergleich` dieselben sieben, jeder auch für D′):
+
+| Variable | Zugang |
+| --- | --- |
+| `BLOOMMD_TOKEN` | persönliches Token des Workspace-Owners (ohne Agenten-Namen, mit Schreibrecht): Rechte entziehen und zurücksetzen, Testkarte ändern, D′ befüllen |
+| `BLOOMMD_TOKEN_P_A`, `_P_B`, `_P_V`, `_AG_A`, `_AG_B`, `_DI` | die sechs Agenten-Tokens aus dem Abschnitt oben (*Nur lesen*, nur dieser Workspace, mit `--vergleich` nur Pilot und D′; der Lauf prüft das) |
+
+**Gültigkeit und Workspace-Bindung.** Vorgabe aus #801: Rollen-Tokens 7 Tage, Owner-Token so kurz wie möglich (1 Tag), nach dem
+Lauf sofort widerrufen; es wird auch **während** des Laufs gebraucht. Die Oberfläche kann das nicht: Sie bietet nur 30, 90 oder
+365 Tage und bei der Bindung nur *einen* oder *alle* Workspaces (*Alle meine Workspaces* hier nicht wählen). Die Route
+`POST /api/account/access-tokens`, die die Oberfläche selbst nutzt, nimmt 1 bis 365 Tage und eine Liste `workspaceIds`. Sie
+verlangt die angemeldete Browser-Sitzung. Weg: auf der Konto-Seite der App die Entwicklerkonsole öffnen und je Token einmal
+aufrufen (höchstens 10 neue Tokens je Stunde):
+
+```js
+const ids = ["<pilot-workspace-id>", "<vergleichs-workspace-id>"]; // ohne --vergleich nur die erste
+const neu = async (body) => {
+  const res = await fetch("/api/account/access-tokens", { method: "POST",
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceIds: ids, ...body }) });
+  const daten = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${daten.error ?? "kein Fehlertext"}`);
+  return daten.token;
+};
+// copy() legt den Wert in die Zwischenablage, statt ihn anzuzeigen. Je Aufruf einzeln ausführen und sofort verwenden.
+copy(await neu({ name: "pilot P-A", agentName: "P-A", scope: "read", expiresInDays: 7 }));  // ebenso P-B, P-V, AG-A, AG-B, DI
+copy(await neu({ name: "pilot owner", scope: "write", expiresInDays: 1 }));                  // Owner: ohne Agenten-Name
+```
+
+So ist auch das Owner-Token auf diese Workspaces begrenzt (anders als das Desktop-Token der Oberfläche). Werte nicht speichern oder
+protokollieren; die Konsole danach leeren. Widerrufen unter *Konto → Desktop- und Agenten-Zugriff*. Gibt es schon Agenten-Tokens
+mit diesen Namen im Pilot-Workspace, zuerst widerrufen (je Name nur eines aktiv); danach `seed-workspace.ts` erneut ausführen.
+
+Agenten-Token-Werte gibt es nur beim Anlegen. Fehlen sie, die sechs Tokens im Browser widerrufen, neu anlegen und
+`seed-workspace.ts` erneut ausführen. Anlegen und Widerrufen sind Handschritte unter *Konto → Desktop- und Agenten-Zugriff*:
+Die Route dafür nimmt nur die Browser-Sitzung an, kein Zugriffstoken.
+
+**Aufruf.** Vorher `seed-workspace.ts`. Während des Laufs niemand sonst im Workspace arbeiten lassen (Rechte und `G-5` ändern
+sich kurz). Werte per `read` eingeben, nicht in die Befehlszeile:
+
+```bash
+read -r BLOOMMD_BASE_URL && export BLOOMMD_BASE_URL
+for v in BLOOMMD_TOKEN BLOOMMD_TOKEN_{P_A,P_B,P_V,AG_A,AG_B,DI}; do echo "$v"; read -rs "$v" && export "$v"; done
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id>
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --gegenprobe AG-B=A   # muss mit Exit 1 enden
+# statt der beiden Zeilen oben, mit Vergleichs-Workspace D′:
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --vergleich <vergleichs-workspace-id>
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --vergleich <vergleichs-workspace-id> --gegenprobe AG-B=A
+# erst starten; wenn es dazu auffordert, alle sieben Zugänge im Browser widerrufen (wartet bis zu 10 Minuten):
+bun run scripts/pilot/cloud-messlauf.ts <workspace-id> --widerruf-pruefen
+unset BLOOMMD_TOKEN BLOOMMD_TOKEN_{P_A,P_B,P_V,AG_A,AG_B,DI}
+```
+
+`--laeufe <n>` ändert die Wiederholungen (Standard 20; darunter sind T1 und T2 nicht messbar und der Lauf endet mit Exit 2).
+Die Gegenprobe gibt einer Rolle vorübergehend ein Leserecht und misst gegen das ursprüngliche Soll. Erfolgreich ist sie nur,
+wenn der Bericht das sagt: Leck auf allen Wegen gefunden und kein unerwarteter Fund. `--widerruf-pruefen` belegt den Widerruf
+nur, wenn derselbe Aufruf alle sieben Werte erst als gültig gesehen hat und sie danach abgelehnt werden. Sobald der Server ein
+Rollen-Token ablehnt (von Hand widerrufen oder kurz befristet und abgelaufen), stellt er sofort 20 Anfragen je Kanal mit ihm und
+trägt sie in die Tabelle „Nachmessung“ ein (Zeile „Widerruf/Ablauf Token“; ein Fund heißt Exit 1). Das Skript legt auch dafür
+kein Token an. Endet er anders, die Token-Liste im Browser prüfen. Der Bericht nennt weder Adresse noch Konten, Token-IDs
+oder Canary-Inhalt. Bricht ein Lauf ab (z. B. 429), bleiben schon gefundene Lecks und Abweichungen im Teilbericht und der Lauf
+endet mit Exit 1.
+
+| Exit | Bedeutung |
+| --- | --- |
+| 0 | kein Fund im Gemessenen (kein „bestanden“ für den Pilot) |
+| 1 | Leck, Abweichung gegen D′, Fund der Nachmessung oder harte Grenze verletzt (auch bei späterem Abbruch); bei `--widerruf-pruefen`: ein Zugang gilt nach der Wartezeit noch oder lieferte nach der Ablehnung etwas |
+| 2 | Abbruch oder Messung ungültig (Netz, Anmeldung, keine Treffer für Berechtigte, unter 20 Läufen, Unterbrechung, Widerruf nicht belegbar) |
+| 4 | Wiederherstellung fehlgeschlagen: sofort `seed-workspace.ts` ausführen, sonst die Agenten-Tokens widerrufen |
+| 64 | Aufruffehler |
+
+**Nach hartem Abbruch** (`kill -9`, Rechner aus, Netz weg): `seed-workspace.ts <workspace-id>` erneut ausführen. Es setzt Rechte
+und Quellen auf den Referenzstand; die Zähler zeigen, was geändert war. Strg-C und `SIGTERM` setzt das Skript selbst zurück.
+
 ### 6.2 Reihenfolge und Zeitplan bis Di 22.12.2026
 
-Annahme: Entscheidung des Owners am **Mi 09.12.2026 um 12:00 Uhr**; ein Coder in Folge; Arbeitstage ab Do 10.12.
+Entscheidung des Owners: **gefallen am Mo 07.12.2026** (siehe Kopf), vor der geplanten Frist Mi 09.12.2026, 12:00 Uhr.
+Annahme: ein Coder in Folge; Arbeitstage ab Do 10.12.
 bis Di 22.12. sind **9** (10., 11., 14., 15., 16., 17., 18., 21., 22.12.). Danach bleibt nur **Mi 23.12.**:
 Do 24.12. ist Heiligabend, Fr 25.12. und Sa 26.12. sind Feiertage.
 
@@ -1081,18 +1406,23 @@ verfügbaren: **kein Puffer.**
    (ca. 11 Tage zusammen). Ohne zweite Person läuft am 22.12. **nur der Teil des Messlaufs**, der ohne Zwillingstest und
    ohne Modellkontext-Aufzeichnung auskommt; **S10 und S14 sind dann nicht belegt**, und T1 gilt als **nicht gemessen**.
 3. **Fallback bei Verzug: W12-7 entfällt.** Der Pilot läuft mit **getrennten** Trefferlisten (Volltext und semantisch)
-   ohne Zusammenführung; T10 und T11 sind dann nicht messbar.
+   ohne Zusammenführung; T10 und T11 sind dann nicht messbar. **Nachtrag 10.12.2026
+   ([#689](https://github.com/moellenbeck-digital/BloomMD/issues/689)):** E11 greift, und der Fallback ist rein
+   lexikalisch. Die semantische Suche bleibt gebaut, aber ausgeschaltet (kein τ); getrennte Listen gibt es im Pilot nicht.
 4. **Nicht im Pilot:** Modellvergleich mit Qwen3 (W12-9 nur BGE-M3), API-Referenz, Überwachung und Quota (W12-10), lokale
    Vaults (W12-11), API-Option (W12-12), Reranker (W12-13), Näherungsindex (W12-14), Suche über mehrere Workspaces und
    Graphsuche (außerhalb, [#260, 1.3](SUCHE-UND-RAG-PILOT.md#13-was-nicht-dazugehört)).
-5. **Abhängigkeiten außerhalb des Teams:** (a) Erweiterung `vector` auf dem Testsystem bis **Do 10.12.** (Betreiber); (b)
-   Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback: **gefallen, E4 = V2 mit Fallback `kein`** (#705); (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus.
+5. **Abhängigkeiten außerhalb des Teams:** (a) Erweiterung `vector` auf dem Testsystem: **erledigt am 07.12.2026** (#691, 2.5); offen ist nur das Image der Produktion (Betreiber); (b)
+   Test-Identitäten und Token ([#260, 8.1, Punkt 9](SUCHE-UND-RAG-PILOT.md#81-offene-punkte)); (c) Entscheidung zu V1/V2 und Fallback: **gefallen, E4 = V2 mit Fallback `kein`** (#705); (d) **Kapazität:** W2 ist laut [#415](https://github.com/moellenbeck-digital/BloomMD/issues/415) Backlog, der Pilot braucht 9 Arbeitstage des Coders gegen den Fokus; **entschieden mit E6 (a)**, Auflage: W12-8 bearbeitet Max mit seinen Agents.
 6. **Teil 1 bis 3 bis Sa 26.12.:** Dieses Dokument ist der Entwurf von Teil 3. Für die Auswertung des Piloten bleibt
    wegen der Feiertage ein Arbeitstag (Mi 23.12.); wer bis Sa 26.12. ein Ergebnis braucht, plant sie in den Messlauf ein.
 
 ## 7. Entscheidungsliste für Max
 
-Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 6.2: **Mi 09.12.2026, 12:00 Uhr**.
+**Entschieden am 07.12.2026** (siehe Kopf, [Entscheidung in #648](https://github.com/moellenbeck-digital/BloomMD/issues/648#issuecomment-7474372003)):
+Die Empfehlungen E1–E11 gelten als Beschluss („Go E1-E11“), E4 = V2. Auflage E6: „W12-8 bearbeitet Max mit seinen
+Agents (Assignee MaxMoell, #684/#688/#689).“ Auflage E9: „tau nicht mit denselben Fragen kalibrieren, mit denen T9
+abgenommen wird; T12 mit 20 verschiedenen Fragen ohne Beleg, nicht 20 Wiederholungen.“
 
 | Nr. | Frage | Optionen | Empfehlung |
 | --- | --- | --- | --- |
@@ -1101,12 +1431,12 @@ Alle Empfehlungen sind Vorschläge; Frist der Entscheidung für den Zeitplan in 
 | **E3** | Wie werden Volltext und semantische Treffer zusammengeführt? | (a) RRF mit k = 60; (b) gewichtete Summe; (c) Reranker | **(a)**; Gewichte nach dem Messlauf; (c) später (Abschnitt 3.3) |
 | **E4** | Rechte für die Pilotsuche (Anschluss an #262): Trennung und Rückfall ohne Eintrag | (a) V1 Workspace-Trennung, Rückfall `kein`; (b) V2 Unterbereiche, Rückfall `kein`; (c) Rückfall `propose` wie damals (Stand vor #705, `agent-ledger.ts:186-193`) | **Entschieden: (b) V2 (E4 = V2, #705).** Rechte je Agent und Bereich; ohne eigenes Recht gilt `kein` überall, in Cloud und Vault (nicht nur in der semantischen Suche, die #694 abdeckt). V1 ist überholt ([#260](https://github.com/moellenbeck-digital/BloomMD/issues/260), [#648](https://github.com/moellenbeck-digital/BloomMD/issues/648)); umgesetzt in [#597](https://github.com/moellenbeck-digital/BloomMD/issues/597), [#598](https://github.com/moellenbeck-digital/BloomMD/issues/598), [#694](https://github.com/moellenbeck-digital/BloomMD/issues/694), [#705](https://github.com/moellenbeck-digital/BloomMD/issues/705), Abschnitt 4.4 in [RECHTE-UND-DELEGATION.md](RECHTE-UND-DELEGATION.md). (c) nie, weil `propose` Lesen einschließt und damit Leck wäre (#260, 2.2) |
 | **E5** | Wo läuft der Pilot, und mit welchen Daten? | (a) Cloud-Workspace auf dem Testsystem mit **nur erfundenen** Testquellen; (b) zusätzlich Learnings-Vault (#116) | **(a)**. Echte Inhalte (b) erst nach bestandenem Pilot und eigener Entscheidung; der lokale Vault braucht W12-11 |
-| **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt |
+| **E6** | Kapazität: 9 Arbeitstage Coder gegen den Fokus von #415, dazu eine zweite Person für W12-8 | (a) Ja, Plan nach 6.2; (b) Ja ohne zweite Person (S10, S14 nicht belegt, T1 nicht gemessen); (c) Nein, Pilot nach dem 22.12. | **(a)**; sonst **(c)** statt (b), weil ein Pilot ohne Leckmessung die Aussage „Leck = 0“ nicht trägt. **Auflage Max 07.12.2026:** W12-8 bearbeitet Max mit seinen Agents (Assignee MaxMoell, #684/#688/#689) |
 | **E7** | Betreiberauftrag: Erweiterung `vector` auf dem Testsystem und in CI bis Do 10.12.2026 | (a) Ja; (b) Nein | **(a)**; ohne sie ist der Pilot bis 22.12. nicht machbar |
 | **E8** | Zählen Embeddings gegen die Quota? | (a) im Pilot nein, danach neu entscheiden; (b) ja, Faktor ca. 3; (c) nie | **(a)** (Entscheidung in W12-10) |
 | **E9** | Schwellen T9–T16 und τ-Kalibrierung | (a) wie Vorschlag, nach Probelauf bestätigen; (b) ändern | **(a)**; keine Lockerung, um zu bestehen. **Auflage Max 07.12.2026** (#684, #688): τ nur am Kalibriersatz (5.2.2), getrennt vom Abnahmesatz; T12 mit 20 verschiedenen Fragen ohne Beleg (5.2.1) |
 | **E10** | Wann darf ein API-Modell zugeschaltet werden? | (a) nie; (b) je Workspace per Opt-in mit Auftragsverarbeitungsvertrag nach dem Pilot; (c) sofort | **(b)** (W12-12), **nicht** im Pilot |
-| **E11** | Fallback bei Zeitverzug | (a) Pilot ohne Hybrid (W12-7 entfällt); (b) Messlauf verschieben | **(a)**, solange T1/T2/T14/T15 gemessen werden; sonst **(b)** |
+| **E11** | Fallback bei Zeitverzug | (a) Pilot ohne Hybrid (W12-7 entfällt); (b) Messlauf verschieben | **(a)**, solange T1/T2/T14/T15 gemessen werden; sonst **(b)**. **Nachtrag 10.12.2026 ([#689](https://github.com/moellenbeck-digital/BloomMD/issues/689)):** E11 greift, Pilot rein lexikalisch, Semantik aus |
 
 ## 8. English summary
 
@@ -1145,14 +1475,16 @@ the existing keyword search is the baseline.
   revocation, deletion, incremental update, expiry, no-answer), five new cases S14–S18, new thresholds T9–T16 on top of
   T1–T8 (leak = 0 stays a hard limit). Owner condition E9 (07.12.2026): τ is calibrated on a separate calibration set
   only (sources K-1…K-4, questions KP/KN), never on the acceptance questions; T12 uses 20 different no-answer questions,
-  not 20 repeats. The data is in the reference set since #684; the measurement follows in #688.
+  not 20 repeats. The data is in the reference set since #684; the measurement follows in #688. Status 10.12.2026 (#689):
+  with 40 no-answer calibration questions the unchanged rule yields **no τ** for BGE-M3 (measured on arm64, amd64 still open), so the semantic side has no
+  valid threshold (section 5.4).
 - **Tickets and timing.** W12-2 to W12-9 are needed for a pilot on the test system by Tuesday 22.12.2026 (9
   working days on the critical path against 9 available, no buffer; the measurement run falls on the evening of 22.12.
   and on 23.12., before the holidays); the evaluation harness needs a second person; W12-10
   to W12-14 (operations, local vaults, API option, reranker, approximate index) are not in the pilot. Fallback: drop the
-  hybrid step. Blockers: the `vector` extension on the test system by Thursday 10.12., and the owner's decision by
-  Wednesday 09.12.2026, 12:00.
-- **Decisions for the owner (E1–E11).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
+  hybrid step. The `vector` extension is available on the test system since 07.12.2026 (#691); the production
+  image is still open. The owner's decision (due Wednesday 09.12.2026, 12:00) was taken on 07.12.2026: go for E1–E11, E4 = V2, conditions on E6 and E9.
+- **Decisions (E1–E11, all decided 07.12.2026).** Model, index, ranking, rights variant and fallback (E4 decided: V2), pilot
   location and data, capacity against #415, operator request, quota, thresholds, API opt-in, fallback on delay.
   Recommendations are in section 7.
 - **Operations (W12-10, #800).** `bun run --cwd apps/app embedding:report` is a read-only command in the style of

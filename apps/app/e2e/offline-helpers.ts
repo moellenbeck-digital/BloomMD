@@ -35,8 +35,14 @@ export interface Client {
   page: Page;
   /** Cuts the connection to the sync server (and HTTP) like a lost network. */
   goOffline(): Promise<void>;
-  /** Only the sync server is unreachable; the page itself can still load (used to reload "offline"). */
+  /**
+   * Only the sync server is unreachable; the page itself can still load (used to reload "offline").
+   * It does not close a connection that is already open. For a client that must never have reached the
+   * sync server, open it with `openClient(..., { syncBlocked: true })` instead.
+   */
   blockSyncOnly(): Promise<void>;
+  /** Number of sync connections this client has established to the sync server so far. */
+  syncConnections(): number;
   goOnline(): Promise<void>;
   /** Interrupts the established connection once; the provider reconnects by itself. */
   dropConnection(): Promise<void>;
@@ -124,7 +130,12 @@ export async function startRun(browser: Browser, testInfo: TestInfo, options: { 
 
 export interface Viewport { width: number; height: number }
 
-export async function openClient(browser: Browser, run: Run, label: "A" | "B", viewport: Viewport = { width: 1600, height: 900 }): Promise<Client> {
+export interface OpenClientOptions {
+  /** The sync server is unreachable from the first request on: the client never reaches it (first sync, #551). */
+  syncBlocked?: boolean;
+}
+
+export async function openClient(browser: Browser, run: Run, label: "A" | "B", viewport: Viewport = { width: 1600, height: 900 }, options: OpenClientOptions = {}): Promise<Client> {
   // The sync status is only shown from the 2xl breakpoint (1536px), so the width must stay at 1536 or more.
   let context: BrowserContext;
   // The first client signs the account up; a client that opens later (after a restore) uses the account.
@@ -137,13 +148,14 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
   }
   run.contexts.push(context);
   const page = await context.newPage();
-  const state = { blocked: false, route: null as WebSocketRoute | null };
+  const state = { blocked: options.syncBlocked ?? false, route: null as WebSocketRoute | null, connections: 0 };
   await page.routeWebSocket(/\/ws\//, (route) => {
     if (state.blocked) {
       void route.close({ code: 1000, reason: "offline" });
       return;
     }
     state.route = route;
+    state.connections += 1;
     route.connectToServer();
     route.onClose(() => {
       if (state.route === route) state.route = null;
@@ -194,6 +206,7 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
       state.blocked = true;
       await context.setOffline(false);
     },
+    syncConnections: () => state.connections,
     async goOnline() {
       state.blocked = false;
       await context.setOffline(false);

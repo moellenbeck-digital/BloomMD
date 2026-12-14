@@ -21,6 +21,14 @@ export const E2E_ROUTE_WARMUP_PATHS = [
   "/api/mindmaps/__e2e-route-warmup__.md",
 ] as const;
 
+/**
+ * Routes the Wiki page needs before its first test (#495). `next dev` compiles each on first use,
+ * and the readiness probe `/api/wiki` covers neither. Left to the first test, both compiles run
+ * inside its 30 s budget. The page requests `/api/wiki/proposals` itself, and compiling that route
+ * while the page is open also makes the dev client reload it.
+ */
+export const WIKI_ROUTE_WARMUP_PATHS = ["/wiki", "/api/wiki/proposals"] as const;
+
 export async function warmNextDevRoutes(baseUrl: string, paths: readonly string[] = E2E_ROUTE_WARMUP_PATHS): Promise<void> {
   for (const path of paths) {
     const response = await fetch(new URL(path, baseUrl));

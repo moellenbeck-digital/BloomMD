@@ -37,6 +37,7 @@ export {
   yUpdateContent,
   yUpdateFrontmatter,
 } from "./yjs-operations";
+export { TREE_REPAIR_ORIGIN, touchesTree, yEnsureTree } from "./yjs-tree-repair";
 export { yUpdateContentDiff } from "./yjs-content-sync";
 export { signSyncTicket, verifySyncTicket } from "./sync-ticket";
 export type { SyncTicketClaims } from "./sync-ticket";
@@ -112,6 +113,7 @@ export {
   FILE_NODE_PREFIX,
   FOLDER_NODE_PREFIX,
   type WorkspaceGraph,
+  type WorkspaceGraphOptions,
   type WorkspaceNode,
   type WorkspaceNodeKind,
   type WorkspaceEdge,

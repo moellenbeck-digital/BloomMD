@@ -36,6 +36,7 @@ export {
   yUpdateContent,
   yUpdateFrontmatter,
 } from "./yjs-operations";
+export { TREE_REPAIR_ORIGIN, touchesTree, yEnsureTree } from "./yjs-tree-repair";
 export { yUpdateContentDiff } from "./yjs-content-sync";
 export {
   SHARED_DOCUMENT_BINDING_SCHEMA_VERSION,
@@ -84,6 +85,7 @@ export {
   FILE_NODE_PREFIX,
   FOLDER_NODE_PREFIX,
   type WorkspaceGraph,
+  type WorkspaceGraphOptions,
   type WorkspaceNode,
   type WorkspaceNodeKind,
   type WorkspaceEdge,
@@ -196,10 +198,14 @@ export {
   metadataEquals,
   moveHeadingBranch,
   parseHeadingTree,
+  parseCrossMapRelationTarget,
   renameHeading,
+  resolveCrossMapNode,
   updateHeadingContent,
   updateHeadingMetadata,
   withTaskStatus,
+  type CrossMapRelationTarget,
+  type CrossMapResolution,
   type MarkdownHeadingNode,
   type MarkdownNodeKind,
   type MarkdownNodeMetadata,

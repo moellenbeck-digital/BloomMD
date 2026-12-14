@@ -4,7 +4,7 @@ import { nextServerCommand } from "./playwright-server";
 
 /**
  * `agent gate start` and `agent gate finish` in the cloud (#599 K6, #600 K7), local stage: real database, real auth (no auth bypass), a real agent token.
- * Only `agent-gate-start-cloud-t599.spec.ts`, `agent-gate-finish-cloud-t600.spec.ts` and `team-init-cloud-t743.spec.ts` (`agent team init` in the cloud, #743) run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
+ * Only `agent-gate-start-cloud-t599.spec.ts`, `agent-gate-finish-cloud-t600.spec.ts` `team-init-cloud-t743.spec.ts` (`agent team init` in the cloud, #743) and `palette-inhaltssuche-cloud-t835.spec.ts` (read boundary of the command palette, #835) run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
  * sets to its own local server.
  *
  * Needs a migrated throwaway Postgres: `PLAYWRIGHT_AGENT_GATE_DATABASE_URL` (or `DATABASE_URL`), after `bun run db:migrate`
@@ -28,7 +28,7 @@ process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|team-init-cloud-t743)\.spec\.ts/,
+  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|team-init-cloud-t743|palette-inhaltssuche-cloud-t835)\.spec\.ts/,
   // The first request of a route compiles it under `next dev --webpack` (CI): on a cold runner `/app` and the token log
   // need well over 15 s (CI run of #662: both cases timed out on first visibility), so the waits are generous.
   timeout: 300_000,

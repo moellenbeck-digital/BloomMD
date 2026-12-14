@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
+import { deleteHeadingBranch, flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
 import { yAddNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
@@ -515,5 +516,102 @@ describe("a node the client did not change keeps the room's text (#529)", () => 
         expect(alpha.content).toBe("Erledigt");
       }
     });
+  });
+});
+
+/** #863: an open code block in a node's text must not swallow the headings behind it in the file. */
+describe("conflict copies and an unclosed code block (#863)", () => {
+  const FILE = `---
+title: Offline
+id: offline-1
+created: 2026-11-20
+updated: 2026-11-20
+---
+
+# Wurzel <!-- bloommd:id=root -->
+
+## Alpha <!-- bloommd:id=alpha -->
+
+Text
+
+## Beta <!-- bloommd:id=beta -->
+
+## Gamma <!-- bloommd:id=gamma -->
+`;
+  const OPEN = "Text\n\n```js\nconst x = 1;";
+
+  /** Both sides change Alpha; the text of `serverText` ends up in the copy, `localText` stays in the node. */
+  function conflicted(serverText: string, localText: string) {
+    const server = documentToYDoc(parseFile("offline.md", FILE));
+    const base = Y.encodeStateAsUpdate(server);
+    const a = replica(server);
+    const b = replica(server);
+    yUpdateContentDiff(a, "alpha", "Text", localText);
+    yUpdateContentDiff(b, "alpha", "Text", serverText);
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(b), device: "Gerät B", at: AT_A }).commit();
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(a), device: "Gerät A", at: AT_B }).commit();
+    return server;
+  }
+  const reload = (server: Y.Doc) => parseFile("offline.md", serializeToMarkdown(yDocToDocument(server)));
+  const titlesOf = (document: ReturnType<typeof reload>) => [...document.nodes.values()].map((node) => node.title);
+
+  test("the device's open code block does not swallow the copy that follows (the device text stays in the node)", () => {
+    const server = conflicted("Text B", OPEN);
+    expect(listConflictCopies(yDocToDocument(server))).toHaveLength(1);
+    const reloaded = reload(server);
+    expect(listConflictCopies(reloaded)).toHaveLength(1);
+    expect(titlesOf(reloaded).filter((title) => title === "Beta" || title === "Gamma")).toEqual(["Beta", "Gamma"]);
+    expect(reloaded.nodes.size).toBe(yDocToDocument(server).nodes.size);
+    expect([...reloaded.nodes.values()].find((node) => node.title === "Alpha")!.content).toContain("const x = 1;");
+  });
+
+  test("an open code block in the copy does not swallow the nodes behind the copy", () => {
+    const server = conflicted(OPEN, "Text A");
+    const reloaded = reload(server);
+    expect(listConflictCopies(reloaded)).toHaveLength(1);
+    expect(titlesOf(reloaded).filter((title) => title === "Beta" || title === "Gamma")).toEqual(["Beta", "Gamma"]);
+    expect(reloaded.nodes.size).toBe(yDocToDocument(server).nodes.size);
+  });
+
+  test("the saved file and the map have the same structure", () => {
+    for (const [serverText, localText] of [["Text B", OPEN], [OPEN, "Text A"]] as const) {
+      const server = conflicted(serverText, localText);
+      const inMap = [...yDocToDocument(server).nodes.values()].map((node) => `${node.level} ${node.title}`).sort();
+      const inFile = [...reload(server).nodes.values()].map((node) => `${node.level} ${node.title}`).sort();
+      expect(inFile).toEqual(inMap);
+      // The Markdown text parser that the file tools use sees the same headings.
+      const headings = flattenHeadings(parseHeadingTree(serializeToMarkdown(yDocToDocument(server))));
+      expect(headings.map((heading) => heading.title)).toHaveLength(inMap.length);
+    }
+  });
+
+  test("discarding the copy in the file text removes only the copy, not its neighbours", () => {
+    const server = conflicted(OPEN, "Text A");
+    const markdown = serializeToMarkdown(yDocToDocument(server));
+    const copy = flattenHeadings(parseHeadingTree(markdown)).find((heading) => heading.title.startsWith("Konflikt:"));
+    expect(copy).toBeDefined();
+    const remaining = flattenHeadings(parseHeadingTree(deleteHeadingBranch(markdown, copy!.id))).map((heading) => heading.title);
+    expect(remaining).toEqual(["Wurzel", "Alpha", "Beta", "Gamma"]);
+  });
+
+  // Not reproducible (#863, case 1): discarding in the map removes the copy and its own subtree only.
+  test.each(["Alpha", "Beta", "Gamma", "Wurzel"])("discarding the copy of %s in the map keeps every other node", (title) => {
+    const server = documentToYDoc(parseFile("offline.md", FILE));
+    const id = [...yDocToDocument(server).nodes.values()].find((node) => node.title === title)!.id;
+    const current = yDocToDocument(server).nodes.get(id)!.content;
+    const base = Y.encodeStateAsUpdate(server);
+    const a = replica(server);
+    const b = replica(server);
+    yUpdateContentDiff(a, id, current, "lokal");
+    yUpdateContentDiff(b, id, current, "Raum");
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(b), device: "Gerät B", at: AT_A }).commit();
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(a), device: "Gerät A", at: AT_B }).commit();
+    const before = [...yDocToDocument(server).nodes.values()].filter((node) => !node.title.startsWith("Konflikt:")).map((node) => node.id).sort();
+    const copy = listConflictCopies(yDocToDocument(server))[0]!;
+    yResolveConflict(server, copy.id, "discard");
+    const after = yDocToDocument(server);
+    expect([...after.nodes.keys()].sort()).toEqual(before);
+    expect(listConflictCopies(after)).toEqual([]);
+    expect(reload(server).nodes.size).toBe(after.nodes.size);
   });
 });

@@ -3,6 +3,8 @@ import { readFile, readdir, mkdir, rename, stat, writeFile } from "node:fs/promi
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
 import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
+import type { ReadBoundary } from "./read-boundary";
+import { normalizeWikiPath, restrictWikiBundle, type WikiBoundaryOptions } from "./wiki-boundary";
 import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
 
 export { hashWikiBody };
@@ -204,11 +206,10 @@ export interface WikiDiff {
   text: string;
 }
 
-function normalizedPath(path: string): string {
-  return path.replaceAll("\\", "/").replace(/^\.\//, "");
-}
+export { normalizeWikiPath };
+const normalizedPath = normalizeWikiPath;
 
-function assertSafeMarkdownPath(path: string): string {
+export function assertSafeMarkdownPath(path: string): string {
   const normalized = normalizedPath(path);
   if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:\//.test(normalized)) {
     throw new Error(`Wiki path must be relative: ${path}`);
@@ -360,14 +361,21 @@ export function isWikiPageExpired(page: WikiPage, now = new Date()): boolean {
   return Number.isFinite(deadline) && deadline < now.getTime();
 }
 
-async function walkMarkdown(rootDir: string, currentDir = rootDir): Promise<string[]> {
-  const entries = await readdir(currentDir, { withFileTypes: true });
+async function walkMarkdown(rootDir: string, currentDir = rootDir, unreadable?: WikiUnreadablePage[]): Promise<string[]> {
+  const entries = await readdir(currentDir, { withFileTypes: true }).catch((error: unknown) => {
+    // Lenient: a folder below the root that cannot be listed is reported like a page that cannot be read, with a
+    // general message (no operating-system text, no path). The caller decides afterwards whether the actor may see it.
+    if (!unreadable || currentDir === rootDir) throw error;
+    // The entry sits inside the folder, so its area is the folder itself.
+    unreadable.push({ path: `${normalizedPath(relative(rootDir, currentDir))}/(folder)`, message: "Wiki folder could not be read." });
+    return [];
+  });
   const paths: string[] = [];
   for (const entry of entries) {
     // `lost+found` is the root-only folder of an ext4 volume mounted directly as the bundle.
     if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "lost+found") continue;
     const absolute = join(currentDir, entry.name);
-    if (entry.isDirectory()) paths.push(...await walkMarkdown(rootDir, absolute));
+    if (entry.isDirectory()) paths.push(...await walkMarkdown(rootDir, absolute, unreadable));
     else if (entry.isFile() && entry.name.toLowerCase().endsWith(".md")) paths.push(normalizedPath(relative(rootDir, absolute)));
   }
   return paths.sort((a, b) => a.localeCompare(b));
@@ -385,8 +393,22 @@ function frontmatterErrorMessage(error: unknown): string {
 }
 
 async function readPage(rootDir: string, path: string, unreadable?: WikiUnreadablePage[]): Promise<WikiPage | null> {
-  const raw = await readFile(absoluteWikiPath(rootDir, path), "utf8");
-  if (Buffer.byteLength(raw, "utf8") > MAX_PAGE_BYTES) throw new Error(`Wiki page exceeds ${MAX_PAGE_BYTES} bytes: ${path}`);
+  let raw: string;
+  try {
+    raw = await readFile(absoluteWikiPath(rootDir, path), "utf8");
+  } catch (error) {
+    if (!unreadable) throw error;
+    // Lenient: an operating-system read error is a property of this one page. Its text names the absolute path, so it
+    // is replaced by a general message; whether anyone sees the entry is decided by the caller's boundary.
+    unreadable.push({ path, message: "Wiki page could not be read." });
+    return null;
+  }
+  if (Buffer.byteLength(raw, "utf8") > MAX_PAGE_BYTES) {
+    const message = `Wiki page exceeds ${MAX_PAGE_BYTES} bytes.`;
+    if (!unreadable) throw new Error(`Wiki page exceeds ${MAX_PAGE_BYTES} bytes: ${path}`);
+    unreadable.push({ path, message });
+    return null;
+  }
   if (unreadable) {
     try {
       parseFrontmatter(raw);
@@ -446,9 +468,23 @@ export async function readWikiBundleLenient(rootDir: string): Promise<WikiBundle
   return { ...bundle, unreadable };
 }
 
+/**
+ * The bundle as one actor may see it. Reads leniently first and filters afterwards, so a broken page in an area the
+ * actor may not read neither stops the call nor shows up in its message. A broken page the actor may read still
+ * fails the call like the strict read. Without a boundary this is the strict read.
+ */
+export async function readWikiBundleFor(rootDir: string, boundary?: ReadBoundary): Promise<WikiBundle> {
+  if (!boundary) return readWikiBundle(rootDir);
+  const { bundle } = restrictWikiBundle(await readWikiBundleLenient(rootDir), boundary);
+  const broken = bundle.unreadable[0];
+  if (broken) throw new Error(`Wiki page not readable: ${broken.path}. ${broken.message}`);
+  const { unreadable: _unreadable, ...plain } = bundle;
+  return plain;
+}
+
 async function readBundle(rootDir: string, unreadable?: WikiUnreadablePage[]): Promise<WikiBundle> {
   const root = resolve(rootDir);
-  const paths = await walkMarkdown(root).catch((error: unknown) => {
+  const paths = await walkMarkdown(root, root, unreadable).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
   });
@@ -665,14 +701,21 @@ export interface WikiSourceCheck {
   unmonitoredSources?: Iterable<string>;
 }
 
-export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}): Promise<WikiLintIssue[]> {
+/**
+ * With `options.readBoundary` only the pages the actor may read are checked, and nothing about the rest shows up:
+ * no issue for a hidden page, no index issue once the index is withheld, and a hidden file does not count as an
+ * existing link target.
+ */
+export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}, options: WikiBoundaryOptions = {}): Promise<WikiLintIssue[]> {
   const missingSources = new Set(sourceCheck.missingSources ?? []);
   const unmonitoredSources = new Set(sourceCheck.unmonitoredSources ?? []);
-  const bundle = await readWikiBundleLenient(rootDir);
+  const boundary = options.readBoundary;
+  const full = await readWikiBundleLenient(rootDir);
+  const { bundle, hidden } = boundary ? restrictWikiBundle(full, boundary) : { bundle: full, hidden: false };
   const issues: WikiLintIssue[] = [];
   for (const page of bundle.unreadable) issues.push({ code: "invalid-frontmatter", path: page.path, message: page.message });
-  if (!bundle.index) issues.push({ code: "missing-reserved-file", path: "index.md", message: "Wiki bundle is missing index.md." });
-  if (!bundle.log) issues.push({ code: "missing-reserved-file", path: "log.md", message: "Wiki bundle is missing log.md." });
+  if (!bundle.index && !hidden) issues.push({ code: "missing-reserved-file", path: "index.md", message: "Wiki bundle is missing index.md." });
+  if (!bundle.log && !hidden) issues.push({ code: "missing-reserved-file", path: "log.md", message: "Wiki bundle is missing log.md." });
   const ids = new Map<string, string>();
   const indexed = new Set<string>();
   if (bundle.index) {
@@ -718,14 +761,14 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
     const id = typeof page.frontmatter.id === "string" ? page.frontmatter.id : null;
     if (id && ids.has(id)) issues.push({ code: "duplicate-id", path: page.path, relatedPath: ids.get(id), message: `Duplicate Wiki page id: ${id}.` });
     if (id) ids.set(id, page.path);
-    if (!indexed.has(page.path)) issues.push({ code: "unindexed-page", path: page.path, message: "Wiki page is not linked from index.md." });
+    if (!hidden && !indexed.has(page.path)) issues.push({ code: "unindexed-page", path: page.path, message: "Wiki page is not linked from index.md." });
     for (const resource of extractWikiResources(page.content)) {
       if (!resource.safe) issues.push({ code: "unsafe-resource", path: page.path, message: `Unsafe resource target: ${resource.target}` });
       if (["file", "pdf", "image", "video", "audio"].includes(resource.kind)) {
         const target = resource.target.split("#", 1)[0] ?? resource.target;
         const pageRelativeTarget = normalizedPath(join(dirname(page.path), target));
         const existsInBundle = bundle.pages.some((candidate) => candidate.path === pageRelativeTarget || candidate.path === target);
-        const existsOnDisk = isSafeWikiResourceTarget(target) && !/^[a-z][a-z\d+.-]*:/i.test(target)
+        const existsOnDisk = isSafeWikiResourceTarget(target) && !/^[a-z][a-z\d+.-]*:/i.test(target) && (!boundary || boundary.canRead(pageRelativeTarget))
           ? await fileExists(resolve(rootDir, dirname(page.path), target))
           : false;
         const isExternalTarget = /^[a-z][a-z\d+.-]*:/i.test(target);
@@ -756,9 +799,9 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
   return issues;
 }
 
-export async function getWikiStatus(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}): Promise<WikiStatus> {
-  const bundle = await readWikiBundle(rootDir);
-  const issues = await lintWikiBundle(rootDir, sourceHashes, sourceCheck);
+export async function getWikiStatus(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}, options: WikiBoundaryOptions = {}): Promise<WikiStatus> {
+  const bundle = await readWikiBundleFor(rootDir, options.readBoundary);
+  const issues = await lintWikiBundle(rootDir, sourceHashes, sourceCheck, options);
   const unmonitored = new Set(sourceCheck.unmonitoredSources ?? []);
   const sources = bundle.pages.flatMap((page) => page.sources);
   const statusCounts: Record<WikiPageStatus, number> = { draft: 0, stable: 0, deprecated: 0 };
@@ -848,6 +891,30 @@ export class WikiReviewerError extends Error {
 }
 
 /**
+ * Thrown by `applyWikiProposal` before anything is written, when the proposal cannot be applied.
+ * `kind` is "stale" when only the source check failed (a page changed since the proposal was created) and "invalid" otherwise.
+ * The message keeps the detail for people; callers that must not show it map the class by `kind`.
+ */
+export class WikiProposalError extends Error {
+  constructor(message: string, readonly kind: "stale" | "invalid") {
+    super(message);
+    this.name = "WikiProposalError";
+  }
+}
+
+/**
+ * Thrown by `applyWikiProposal` when writing pages, the index or the log fails.
+ * `partial` is true when pages may already have been written, false when the failure came before the first write.
+ * The message is the one of the underlying error; the underlying error is kept as `cause`.
+ */
+export class WikiApplyError extends Error {
+  constructor(message: string, readonly partial: boolean, cause: unknown) {
+    super(message, { cause });
+    this.name = "WikiApplyError";
+  }
+}
+
+/**
  * Reads `reviewers` from the frontmatter of `index.md`: a list of names or a single name, trimmed.
  * `null` means no list: every non-empty name is accepted, as before. An empty list counts as no list.
  * A value that is neither a string nor a list of strings is an error — silently ignoring it would
@@ -883,13 +950,15 @@ export async function checkWikiReviewer(rootDir: string, reviewer: string): Prom
   return true;
 }
 
+const STALE_SOURCE_PREFIX = "Source changed since proposal creation";
+
 export async function validateWikiProposal(rootDir: string, proposal: WikiProposal): Promise<string[]> {
   if (proposal.version !== 1) return ["Unsupported Wiki proposal version."];
   const errors: string[] = [];
   for (const change of proposal.changes) {
     const current = await readFile(absoluteWikiPath(rootDir, change.path), "utf8").catch(() => null);
     const currentHash = current === null ? null : hashWikiContent(current);
-    if (currentHash !== change.beforeHash) errors.push(`Source changed since proposal creation: ${change.path}`);
+    if (currentHash !== change.beforeHash) errors.push(`${STALE_SOURCE_PREFIX}: ${change.path}`);
     if (hashWikiContent(change.content) !== change.afterHash) errors.push(`Proposal content hash is invalid: ${change.path}`);
     if (change.content.includes("\u0000")) errors.push(`Proposal contains a NUL byte: ${change.path}`);
     const parsed = parseFrontmatter(change.content);
@@ -907,22 +976,35 @@ async function writeAtomic(path: string, content: string): Promise<void> {
 }
 
 export async function applyWikiProposal(rootDir: string, proposal: WikiProposal): Promise<WikiDiff[]> {
-  if (!proposal.approvedBy || !proposal.approvedAt) throw new Error("Wiki proposals require explicit approval before apply.");
+  if (!proposal.approvedBy || !proposal.approvedAt) throw new WikiProposalError("Wiki proposals require explicit approval before apply.", "invalid");
   await checkWikiReviewer(rootDir, proposal.approvedBy);
   const errors = await validateWikiProposal(rootDir, proposal);
-  if (errors.length > 0) throw new Error(errors.join("\n"));
-  // Fail before any page is written when index.md cannot be updated (e.g. unbalanced markers).
-  mergeWikiIndex((await readWikiBundle(rootDir)).index, []);
-  const diffs: WikiDiff[] = [];
-  for (const change of proposal.changes) {
-    const path = absoluteWikiPath(rootDir, change.path);
-    const before = await readFile(path, "utf8").catch(() => "");
-    diffs.push({ path: change.path, beforeHash: change.beforeHash, afterHash: change.afterHash, text: lineDiff(before, change.content) });
-    await writeAtomic(path, change.content);
+  if (errors.length > 0) {
+    const onlyStale = errors.every((error) => error.startsWith(STALE_SOURCE_PREFIX));
+    throw new WikiProposalError(errors.join("\n"), onlyStale ? "stale" : "invalid");
   }
-  await regenerateWikiIndex(rootDir);
-  await appendWikiLog(rootDir, { message: `Applied approved Wiki proposal: ${proposal.changes.length} page(s)`, actor: proposal.approvedBy, proposalId: proposal.id });
-  return diffs;
+  // Fail before any page is written when index.md cannot be updated (e.g. unbalanced markers).
+  try {
+    mergeWikiIndex((await readWikiBundle(rootDir)).index, []);
+  } catch (error) {
+    throw new WikiApplyError(error instanceof Error ? error.message : String(error), false, error);
+  }
+  let written = false;
+  try {
+    const diffs: WikiDiff[] = [];
+    for (const change of proposal.changes) {
+      const path = absoluteWikiPath(rootDir, change.path);
+      const before = await readFile(path, "utf8").catch(() => "");
+      diffs.push({ path: change.path, beforeHash: change.beforeHash, afterHash: change.afterHash, text: lineDiff(before, change.content) });
+      written = true;
+      await writeAtomic(path, change.content);
+    }
+    await regenerateWikiIndex(rootDir);
+    await appendWikiLog(rootDir, { message: `Applied approved Wiki proposal: ${proposal.changes.length} page(s)`, actor: proposal.approvedBy, proposalId: proposal.id });
+    return diffs;
+  } catch (error) {
+    throw new WikiApplyError(error instanceof Error ? error.message : String(error), written, error);
+  }
 }
 
 export function renderWikiDiff(diffs: WikiDiff[]): string {

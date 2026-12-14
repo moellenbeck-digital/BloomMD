@@ -173,6 +173,88 @@ export function stampKnowledgeWrite(before: string | null, after: string, agent:
   return isKnowledgeMap(reset) ? stampKnowledgeAuthor(reset, agent) : reset;
 }
 
+const GUARDED_KEYS = [...RELEASE_KEYS, "autor"] as const;
+
+export interface KnowledgeAgentWrite {
+  /** The stored map as readers see it; null for a new map. */
+  before: string | null;
+  /** The Markdown the agent wants to store. */
+  after: string;
+  /** Turns Markdown into the form readers get it in; every decision and the final check are made on that form. */
+  readBack: (markdown: string) => string;
+  agent: string;
+  /** True when the agent may release or reject this map (`decideKnowledgeRelease`, right to write). */
+  reviewer: boolean;
+  today: string;
+}
+
+function claimsSignOff(markdown: string): boolean {
+  const data = frontmatterData(markdown);
+  return text(data.status)?.toLowerCase() === "bestätigt" && Boolean(data.verified);
+}
+
+/**
+ * What the server stores when an agent sends a whole map (#636): the release fields and `autor` of `after` are never taken
+ * on trust. The agent may ask for a release (`zur-freigabe`), and a reviewer may release or reject an unchanged text.
+ * Otherwise the stored fields stay, and a changed text takes back the release. `after` comes back byte for byte when it
+ * already says that. `null`: the fields cannot be set reliably in this Markdown, so it must not be stored.
+ */
+export function guardKnowledgeAgentWrite({ before, after, readBack, agent, reviewer, today }: KnowledgeAgentWrite): string | null {
+  const seen = readBack(after);
+  const claimed = readKnowledgeRelease(seen);
+  const prior: KnowledgeRelease = before === null ? {} : readKnowledgeRelease(before);
+  const textChanged = before === null || hashWikiBody(before) !== hashWikiBody(seen);
+  const priorState = before === null ? null : effectiveKnowledgeRelease(before);
+  const kept: KnowledgeRelease = {
+    freigabe: prior.freigabe,
+    freigegeben_von: prior.freigegeben_von,
+    freigegeben_am: prior.freigegeben_am,
+    freigegeben_hash: prior.freigegeben_hash,
+  };
+  const claimsOther = RELEASE_KEYS.some((key) => claimed[key] !== prior[key]);
+  let granted = false;
+  let release: KnowledgeRelease;
+  if (claimed.freigabe === "zur-freigabe") {
+    release = { freigabe: "zur-freigabe" };
+  } else if (before === null) {
+    release = claimed.freigabe === "freigegeben" || claimed.freigabe === "abgelehnt" ? { freigabe: "zur-freigabe" } : { freigabe: claimed.freigabe };
+  } else if (textChanged) {
+    release = priorState === "freigegeben" || priorState === "zur-freigabe" || prior.freigabe === "freigegeben" ? { freigabe: "zur-freigabe" } : kept;
+  } else if (reviewer && claimsOther && claimed.freigabe === "abgelehnt") {
+    release = { freigabe: "abgelehnt" };
+  } else if (reviewer && claimsOther && claimed.freigabe === "freigegeben" && claimed.freigegeben_von && sameKnowledgeName(claimed.freigegeben_von, agent)) {
+    granted = true;
+    release = { freigabe: "freigegeben", freigegeben_von: oneLine(agent), freigegeben_am: today, freigegeben_hash: hashWikiBody(before) };
+  } else {
+    release = kept;
+  }
+
+  // The writer of a new or changed text is its author; nobody can name someone else.
+  // Also when the write takes the knowledge fields away: the author must not stay a stranger for a later release.
+  const marked = isKnowledgeMap(seen) || (before !== null && isKnowledgeMap(before)) || release.freigabe !== undefined;
+  const autor = textChanged && (marked || claimed.autor !== prior.autor) ? oneLine(agent) : prior.autor;
+  const mayStayReleased = granted || (!textChanged && priorState === "freigegeben");
+
+  const store = (wanted: KnowledgeRelease): { markdown: string; seen: string } | null => {
+    const differs = GUARDED_KEYS.filter((key) => claimed[key] !== wanted[key]);
+    const markdown = differs.length === 0 ? after : applyFrontmatterEdits(after, differs.map((key) => {
+      const value = wanted[key];
+      return value === undefined ? { key, lines: [], removeOnly: true } : { key, lines: [`${key}: ${quote(value)}`] };
+    })).markdown;
+    const result = differs.length === 0 ? seen : readBack(markdown);
+    const written = readKnowledgeRelease(result);
+    return GUARDED_KEYS.every((key) => written[key] === wanted[key]) ? { markdown, seen: result } : null;
+  };
+
+  // A sign-off in `status`/`verified` counts as released without `freigabe`. Its hash is not looked at here: a text can
+  // still change between being stored and being read, so an agent must not rely on any hash to get there.
+  const notAllowed = (markdown: string) => !mayStayReleased && (effectiveKnowledgeRelease(markdown) === "freigegeben" || (readKnowledgeRelease(markdown).freigabe === undefined && claimsSignOff(markdown)));
+  let stored = store({ ...release, autor });
+  if (stored && notAllowed(stored.seen)) stored = store({ freigabe: "zur-freigabe", autor });
+  if (!stored || notAllowed(stored.seen)) return null;
+  return stored.markdown;
+}
+
 /** A map is submitted by the gate finish unless it is already waiting, released for this text, or rejected for it. */
 export function needsKnowledgeSubmission(markdown: string): boolean {
   if (!isKnowledgeMap(markdown)) return false;

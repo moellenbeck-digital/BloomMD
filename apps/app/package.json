@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/web-app",
-  "version": "0.8.0-develop.32",
+  "version": "0.8.0-develop.58",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",
@@ -43,6 +43,7 @@
     "typecheck": "tsc --noEmit",
     "test:e2e:wiki": "playwright test --config playwright.wiki.config.ts",
     "test:e2e:wiki-proposals-t533": "playwright test --config playwright.wiki-proposals-t533.config.ts",
+    "test:e2e:wiki-bereichsrechte-t950": "for m in ohne alpha alles varianten; do PLAYWRIGHT_T950_MODE=$m playwright test --config playwright.wiki-bereichsrechte-t950.config.ts || exit 1; done",
     "test:e2e:learnings-w0": "playwright test --config playwright.learnings-w0.config.ts",
     "test:e2e:learnings-w0:video": "playwright test --config playwright.learnings-w0.video.config.ts",
     "test:e2e:testsystem": "playwright test --config playwright.testsystem.config.ts",

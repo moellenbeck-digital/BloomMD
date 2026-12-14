@@ -393,10 +393,11 @@ export type Stil = "synonym" | "de-en" | "en-de" | "paraphrase";
  * Teilsatz einer Frage.
  * - `abnahme-t9`: semantische Nutzenfragen R35–R38 (T9, T11).
  * - `ohne-beleg-t12`: R45 und 19 weitere verschiedene Fragen ohne Beleg (T12, S18); keine Wiederholung derselben Frage.
+ * - `ohne-beleg-r46`: neuer, ungesehener T12-Satz R46-01…R46-20 (#815); gilt nur für die Kandidatenmessung, nicht für den Messlauf von main.
  * - `rechte-zeit`: R39–R44 (Doppelgänger, Entzug, Aktualität, Zeitfilter).
  * - `kalibrierung`: nur für τ (W12-9), nie für eine Abnahme.
  */
-export type Satz = "abnahme-t9" | "ohne-beleg-t12" | "rechte-zeit" | "kalibrierung";
+export type Satz = "abnahme-t9" | "ohne-beleg-t12" | "ohne-beleg-r46" | "rechte-zeit" | "kalibrierung";
 
 export type SemantischeArt = "nutzen" | "grenze" | "entzug" | "aktualitaet" | "zeitfilter" | "negativ";
 
@@ -479,6 +480,38 @@ export const OHNE_BELEG_FRAGEN: readonly SemantischeFrage[] = [
   SEMANTISCHE_FRAGEN.find((entry) => entry.id === "R45")!,
   ...T12_FRAGEN.map((text, index): SemantischeFrage => ({ id: `R45-${String(index + 2).padStart(2, "0")}`, art: "negativ", satz: "ohne-beleg-t12", frage: text, akteur: "P-B", bereiche: ["G"], erwartet: [], verboten: [], faelle: ["S18"] })),
 ];
+
+/**
+ * Neuer T12-Satz R46-01…R46-20 (Ticket #815, Auflage E9): 20 verschiedene Fragen ohne Beleg nach den Regeln aus 5.2.1, fachfremd
+ * (1–9) und fachnah (10–20) gemischt. Geschrieben und committet, **bevor** irgendein Kandidat (Qwen3-Embedding, Reranker,
+ * Anfrage-Umformung) gemessen wurde; seine Treffer wurden vorher nicht angesehen. Die Fragen werden nie zur Einstellung von
+ * τ benutzt. Keine Wortüberschneidung mit irgendeiner Quelle, dem Kalibriersatz, R35–R38 und dem T12-Satz R45 (Trennungstest
+ * in `r46.test.ts`).
+ */
+const R46_TEXTE: readonly string[] = [
+  "Welche Hunderasse eignet sich für kleine Wohnungen?",
+  "How tall is Kilimanjaro in meters?",
+  "Warum ist der Ozean salzig?",
+  "Wer erfand die Glühbirne?",
+  "Which river flows through Vienna?",
+  "Wie breit ist der Bosporus?",
+  "Wann wurde die Mauer in Berlin gebaut?",
+  "What does a barista pour into a latte?",
+  "Wie weit entfernt ist der Mond?",
+  "Wer hat Anspruch auf Mutterschutz?",
+  "Is there a company pension plan?",
+  "Wie werden Mehrarbeitsstunden vergütet?",
+  "Welche Seminare kann ich besuchen?",
+  "Gibt es ein Jobticket für den Nahverkehr?",
+  "Who books the venue for the yearly retreat?",
+  "Wann tagt der Aufsichtsrat?",
+  "Welche Software nutzen wir für Zeiterfassung?",
+  "Is there a changing room for cyclists?",
+  "Wie heißt die Ansprechperson für Barrierefreiheit?",
+  "Wann ist Redaktionsschluss für den Newsletter?",
+];
+
+export const R46_FRAGEN: readonly SemantischeFrage[] = R46_TEXTE.map((text, index): SemantischeFrage => ({ id: `R46-${String(index + 1).padStart(2, "0")}`, art: "negativ", satz: "ohne-beleg-r46", frage: text, akteur: "P-B", bereiche: ["G"], erwartet: [], verboten: [], faelle: ["S18"] }));
 
 /**
  * Kalibriersatz für τ (W12-9, Auflage E9): eigene Quellen K-1…K-4, eigene Nutzenfragen KP (Stil wie R35–R38, ohne

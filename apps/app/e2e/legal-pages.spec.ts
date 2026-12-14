@@ -75,11 +75,11 @@ test.describe("Rechtsseiten @t199", () => {
     }
   });
 
-  test("K2: /lizenz nennt ELv2 ab Marketing 0.5.1, MIT für ältere Versionen und für das Obsidian-Plugin @t199", async ({ page }) => {
+  test("K2: /lizenz nennt ELv2 ab Marketing 0.5.1, MIT für ältere Versionen und ELv2 für das Obsidian-Plugin ab dem nächsten Release @t199", async ({ page }) => {
     const heading = { de: "Quellcode-Lizenz", en: "Source code license" } as const;
     const expected = {
-      de: [/Marketing 0\.5\.1/, /Elastic License 2\.0 \(ELv2\)/, /Frühere veröffentlichte Versionen.*MIT-Lizenz/, /Obsidian-Plugin steht weiterhin unter der MIT-Lizenz/],
-      en: [/Marketing 0\.5\.1/, /Elastic License 2\.0 \(ELv2\)/, /Earlier published versions.*MIT license/, /Obsidian plugin is and stays licensed under MIT/],
+      de: [/Marketing 0\.5\.1/, /Elastic License 2\.0 \(ELv2\)/, /Frühere veröffentlichte Versionen.*MIT-Lizenz/, /Obsidian-Plugin steht ab seinem nächsten Release unter der Elastic License 2\.0 \(ELv2\)/, /MIT bis einschließlich 0\.8\.2/],
+      en: [/Marketing 0\.5\.1/, /Elastic License 2\.0 \(ELv2\)/, /Earlier published versions.*MIT license/, /Obsidian plugin is licensed under the Elastic License 2\.0 \(ELv2\) from its next release/, /MIT through 0\.8\.2/],
     } as const;
     for (const host of HOSTS) {
       for (const lang of LANGS) {
@@ -89,6 +89,22 @@ test.describe("Rechtsseiten @t199", () => {
       }
     }
   });
+
+  for (const host of HOSTS) {
+    test(`@t15 ${host.name}: /lizenz nennt ELv2 für das Obsidian-Plugin und „MIT bis 0.8.2“, nicht mehr „bleibt MIT“`, async ({ page }) => {
+      const heading = { de: "Quellcode-Lizenz", en: "Source code license" } as const;
+      const expected = {
+        de: [/Obsidian-Plugin steht ab seinem nächsten Release unter der Elastic License 2\.0 \(ELv2\)/, /MIT bis einschließlich 0\.8\.2/],
+        en: [/Obsidian plugin is licensed under the Elastic License 2\.0 \(ELv2\) from its next release/, /MIT through 0\.8\.2/],
+      } as const;
+      for (const lang of LANGS) {
+        await open(page, host.origin, "lizenz", lang);
+        const text = await section(page, heading[lang]);
+        for (const pattern of expected[lang]) expect(text, `${host.name} ${lang}`).toMatch(pattern);
+        expect(text, `${host.name} ${lang}`).not.toMatch(/weiterhin unter der MIT-Lizenz|and stays licensed under MIT|bleibt MIT|stays MIT/);
+      }
+    });
+  }
 
   test("K3: /agb zeigt die Abschnitte der Nutzungsbedingungen, ohne „M1“ und „Beta-Nutzung“ @t199", async ({ page }) => {
     const headings = {

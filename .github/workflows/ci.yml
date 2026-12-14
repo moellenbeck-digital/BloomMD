@@ -666,14 +666,10 @@ jobs:
       # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on
       # ports 3613, 4613, 300 s per test instead of 180 s; the run with video is test:e2e:offline-t346:video). It stays a
       # separate run until its CI run time is measured (#862).
-      # A skipped case proves nothing (@t493 skips itself unless the project is chromium-offline), so the run must report
-      # passed plus flaky cases that add up to 13, and no skipped, failed, interrupted or did-not-run case. Playwright
-      # counts a case that passed on a retry (CI: 2 retries) as flaky, not as passed. The first @t261 case ("two clients
-      # edit offline, conflict is visible and resolvable") is flaky on a fresh dev server (cold start: Next rebuilds client
-      # chunks and reloads the page while client A goes offline; seen in the trace, #1003), so requiring 13 passed would
-      # turn the step red although all 13 cases pass. Only that one case may be flaky, and only once: any other flaky case,
-      # or two or more flaky cases, fail the step. The flaky case stays visible as a warning and as a line in the log.
-      # The tolerance for the first @t261 case goes away when #1010 is fixed.
+      # The step is strict: the run must report exactly 13 passed and no flaky, skipped, failed, interrupted or did-not-run
+      # case. A skipped case proves nothing (@t493 skips itself unless the project is chromium-offline). Playwright counts a
+      # case that passed on a retry (CI: 2 retries) as flaky, not as passed, so a flaky case fails the step. The known
+      # flakes are fixed: #1010 (cold start of the dev server, first @t261 case) in PR #1017 and #1015 (@t551) in PR #1016.
       # The run takes about 5–6.5 minutes locally (CI: about 9.6 minutes measured) with one sync server and one dev server.
       - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, #862)
         working-directory: apps/app
@@ -693,19 +689,14 @@ jobs:
           failed=$(count failed || true); interrupted=$(count interrupted || true); notrun=$(count "did not run" || true)
           passed=${passed:-0}; flaky=${flaky:-0}; skipped=${skipped:-0}
           failed=${failed:-0}; interrupted=${interrupted:-0}; notrun=${notrun:-0}
-          # Names listed under the "N flaky" line; first_flaky counts those that are the first @t261 case.
-          flaky_names=$(awk '/^ +[0-9]+ flaky$/ { f = 1; next } f && /^ +[0-9]+ / { f = 0 } f && /^ +\[/ { print }' "$log")
-          first_flaky=$(printf '%s\n' "$flaky_names" | grep -cF "› @t261 two clients edit offline, conflict is visible and resolvable" || true)
           echo "offline: $passed passed, $flaky flaky, $skipped skipped, $failed failed, $interrupted interrupted, $notrun did not run"
           {
             echo "### Offline file mode"
             echo "$passed passed, $flaky flaky, $skipped skipped, $failed failed, $interrupted interrupted, $notrun did not run"
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-          [ "$flaky" -eq 0 ] || echo "::warning title=offline file mode::offline: $flaky flaky case(s) passed only on a retry"
           [ "$((failed + interrupted + notrun))" -eq 0 ] || { echo "::error title=offline file mode::failed, interrupted or not run cases found"; exit 1; }
           [ "$skipped" -eq 0 ] || { echo "::error title=offline file mode::skipped cases found; a skipped case proves nothing"; exit 1; }
-          [ "$flaky" -le 1 ] && [ "$first_flaky" -eq "$flaky" ] || { echo "::error title=offline file mode::flaky is allowed only once and only for the first @t261 case (#1010); got $flaky flaky, $first_flaky of them the first @t261 case"; exit 1; }
-          [ "$((passed + flaky))" -eq 13 ] || { echo "::error title=offline file mode::expected passed + flaky = 13, got $((passed + flaky))"; exit 1; }
+          [ "$passed" -eq 13 ] && [ "$flaky" -eq 0 ] || { echo "::error title=offline file mode::expected 13 passed and 0 flaky, got $passed passed, $flaky flaky (known flake causes: #1010 cold start, #1015 @t551)"; exit 1; }
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

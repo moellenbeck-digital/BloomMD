@@ -99,11 +99,11 @@ export function moveNode(
   }
 
   // The whole subtree shifts with the node, so the deepest descendant decides whether it fits.
-  function subtreeDepth(id: string, seen = new Set<string>()): number {
+  function subtreeDepth(id: string, path = new Set<string>()): number {
     const n = doc.nodes.get(id);
-    if (!n || seen.has(id)) return 0;
-    seen.add(id);
-    return 1 + Math.max(0, ...n.children.map((child) => subtreeDepth(child, seen)));
+    if (!n || path.has(id)) return 0;
+    const below = new Set(path).add(id);
+    return 1 + Math.max(0, ...n.children.map((child) => subtreeDepth(child, below)));
   }
 
   if (newParent.level + subtreeDepth(nodeId) > MAX_HEADING_LEVEL) {

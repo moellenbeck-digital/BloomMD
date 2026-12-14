@@ -401,9 +401,12 @@ function serializeDocument(doc: MindMapDocument, transport: boolean): string {
     return node ? encodeTextAnchor(anchors.get(node.id)!) : target;
   };
 
+  // A node reached twice (a ring in damaged data) is written once, so saving always ends.
+  const written = new Set<string>();
   function writeNode(nodeId: string) {
     const node = doc.nodes.get(nodeId);
-    if (!node) return;
+    if (!node || written.has(nodeId)) return;
+    written.add(nodeId);
 
     // Clamped defensively: a level beyond six would serialize to text instead of a heading and the
     // node would silently disappear on the next parse. Flattening is recoverable, deleting is not.

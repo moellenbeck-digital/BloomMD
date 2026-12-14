@@ -94,25 +94,35 @@ export function yEnsureTree(yDoc: Y.Doc, origin: unknown = TREE_REPAIR_ORIGIN, a
     return 1 + deepest;
   };
 
-  /** Titles and texts of a subtree, in order; a node met twice ends the walk (a circle). */
+  /**
+   * Everything a user can edit on a subtree, in order: title, text, metadata and level. A node met
+   * twice ends the walk (a circle). Two subtrees count as the same copy only if this is equal, so a
+   * change in a copy (also in a status or a tag) keeps the copy as a branch and loses nothing.
+   */
   const shapeOf = (id: string, seen: Set<string>): unknown => {
     if (seen.has(id) || !yNodes.has(id)) return null;
     seen.add(id);
-    const title = String(yNodes.get(id)!.get("title") ?? "").trim();
-    return [title, (yContents.get(id)?.toString() ?? "").trim(), childrenOf(id).map((child) => shapeOf(child, seen))];
+    const node = yNodes.get(id)!;
+    return [
+      String(node.get("title") ?? ""),
+      yContents.get(id)?.toString() ?? "",
+      node.get("metadata") ?? null,
+      childrenOf(id).map((child) => shapeOf(child, seen)),
+    ];
   };
-  const rootShape = JSON.stringify(shapeOf(rootId, new Set()));
+  // Only a second head needs it; a tree with one root never pays for the walk.
+  let rootShape: string | undefined;
 
   /** The nodes of the subtree under `id` that no earlier step has taken. */
   const subtreeOf = (id: string): string[] => {
-    const found: string[] = [];
+    const found = new Set<string>();
     const take = (current: string) => {
-      if (visited.has(current) || found.includes(current) || !yNodes.has(current)) return;
-      found.push(current);
+      if (visited.has(current) || found.has(current) || !yNodes.has(current)) return;
+      found.add(current);
       for (const child of childrenOf(current)) take(child);
     };
     take(id);
-    return found;
+    return [...found];
   };
 
   for (const id of [...yNodes.keys()].sort()) {
@@ -131,7 +141,7 @@ export function yEnsureTree(yDoc: Y.Doc, origin: unknown = TREE_REPAIR_ORIGIN, a
     }
 
     const named = parentOf(head);
-    if (named === null && JSON.stringify(shapeOf(head, new Set())) === rootShape) {
+    if (named === null && JSON.stringify(shapeOf(head, new Set())) === (rootShape ??= JSON.stringify(shapeOf(rootId, new Set())))) {
       // A second root with the root's own titles and texts: a late seed of the same file.
       for (const dropped of subtreeOf(head)) {
         visited.add(dropped);

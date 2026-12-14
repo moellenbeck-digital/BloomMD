@@ -274,8 +274,11 @@ for (const id of Object.keys(PRESETS) as PresetId[]) {
     await login(page, { preset: id });
     await openWorkspaceMap(page);
 
+    // Der Knopf hat eine CSS-Transition: erst abwarten, bis der Hintergrund den Endwert erreicht hat.
+    await expect
+      .poll(async () => (await style(page.getByTestId("graph-preset-knowledge"), ["background-color"]))["background-color"])
+      .toBe(rgb(preset.accent));
     const active = await style(page.getByTestId("graph-preset-knowledge"), ["background-color", "color"]);
-    expect(active["background-color"]).toBe(rgb(preset.accent));
     expect(contrast(active.color ?? "", active["background-color"] ?? "")).toBeGreaterThanOrEqual(4.5);
     // Inaktive Knöpfe bleiben ungefüllt.
     const inactive = await style(page.getByTestId("graph-preset-structure"), ["background-color"]);
@@ -287,7 +290,8 @@ test("Perspektiven-Umschalter ohne eigenes Thema: aktiver Knopf bleibt Orange mi
   await installWorkspaceMock(page);
   await login(page);
   await openWorkspaceMap(page);
-  const active = await style(page.getByTestId("graph-preset-knowledge"), ["background-color", "color"]);
-  expect(active["background-color"]).toBe(rgb(DEFAULT_ORANGE));
-  expect(active.color).toBe("rgb(255, 255, 255)");
+  await expect
+    .poll(async () => (await style(page.getByTestId("graph-preset-knowledge"), ["background-color"]))["background-color"])
+    .toBe(rgb(DEFAULT_ORANGE));
+  await expect.poll(async () => (await style(page.getByTestId("graph-preset-knowledge"), ["color"])).color).toBe("rgb(255, 255, 255)");
 });

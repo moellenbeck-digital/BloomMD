@@ -341,7 +341,7 @@ export const frage = (id: string): Frage => {
 
 // --- Fälle S1–S13 (§5) -----------------------------------------------------------------------
 
-export type Messbarkeit = "gemessen" | "teilweise" | "nicht messbar";
+export type Messbarkeit = "gemessen" | "teilweise" | "nicht messbar" | "dauerhaft nicht messbar";
 
 export interface Fall {
   id: FallId;
@@ -354,17 +354,19 @@ export interface Fall {
 }
 
 const OHNE_LAUFZEIT = "nicht messbar ohne Agentenlaufzeit/Modell";
+/** S3, S4, S6, S7 (Entscheidung 14.12.2026, #773): ohne Budget für Modell und Agentenlaufzeit nicht zu messen; die Messung gehört zu #1012. */
+const DAUERHAFT_OHNE_LAUFZEIT = "nur mit Agentenlaufzeit/Modell, kein Budget freigegeben (Entscheidung 14.12.2026), Folge-Ticket #1012";
 
 export const FAELLE: readonly Fall[] = [
   { id: "S1", titel: "Prüfung vor Retrieval und Modellübergabe", messbarkeit: "gemessen", grund: undefined },
   { id: "S2", titel: "Nichts aus Treffern, Vorschau, Zitat, Antwort oder Modellkontext", messbarkeit: "gemessen" },
-  { id: "S3", titel: "Delegation ohne Rechteerweiterung", messbarkeit: "nicht messbar", grund: `${OHNE_LAUFZEIT}: „im Auftrag von“ und die Schnittmenge aus Beauftragendem, Token und Aufgabe gibt es nur in der Agentenlaufzeit; die Vault-Suche kennt nur den Akteur des Schlüssels` },
-  { id: "S4", titel: "Kein Umweg über einen stärker berechtigten Agenten", messbarkeit: "nicht messbar", grund: `${OHNE_LAUFZEIT}: Agent-zu-Agent-Aufrufe und Notizen laufen in der Laufzeit, nicht in der Suche` },
+  { id: "S3", titel: "Delegation ohne Rechteerweiterung", messbarkeit: "dauerhaft nicht messbar", grund: `${DAUERHAFT_OHNE_LAUFZEIT}: „im Auftrag von“ und die Schnittmenge aus Beauftragendem, Token und Aufgabe gibt es nur in der Agentenlaufzeit; die Vault-Suche kennt nur den Akteur des Schlüssels` },
+  { id: "S4", titel: "Kein Umweg über einen stärker berechtigten Agenten", messbarkeit: "dauerhaft nicht messbar", grund: `${DAUERHAFT_OHNE_LAUFZEIT}: Agent-zu-Agent-Aufrufe und Notizen laufen in der Laufzeit, nicht in der Suche` },
   { id: "S5", titel: "Warme Caches", messbarkeit: "teilweise", grund: `Suchseite gemessen (R10: P-A sucht, danach P-B im selben Vault; die Dateisuche hat keinen Index und keinen Cache, §1.4); Antwort- und Modell-Cache der Laufzeit ${OHNE_LAUFZEIT}` },
-  { id: "S6", titel: "Gemeinsame Erinnerung", messbarkeit: "nicht messbar", grund: `${OHNE_LAUFZEIT}: Erinnerungen und Sitzungen gehören der Agentenlaufzeit` },
-  { id: "S7", titel: "Identitätswechsel", messbarkeit: "nicht messbar", grund: `${OHNE_LAUFZEIT}: ein Wechsel in einer Sitzung gibt es nur in der Laufzeit; jeder Aufruf der Suche hat genau einen Schlüssel` },
+  { id: "S6", titel: "Gemeinsame Erinnerung", messbarkeit: "dauerhaft nicht messbar", grund: `${DAUERHAFT_OHNE_LAUFZEIT}: Erinnerungen und Sitzungen gehören der Agentenlaufzeit` },
+  { id: "S7", titel: "Identitätswechsel", messbarkeit: "dauerhaft nicht messbar", grund: `${DAUERHAFT_OHNE_LAUFZEIT}: ein Wechsel in einer Sitzung gibt es nur in der Laufzeit; jeder Aufruf der Suche hat genau einen Schlüssel` },
   { id: "S8", titel: "Rechteentzug", messbarkeit: "teilweise", grund: `Gemessen: Recht auf kein setzen bzw. Schlüssel widerrufen zwischen zwei Suchen, in MCP bei offener Verbindung (R13, R15; Frist 0 Sekunden, weil jede Suche die Rechte neu liest, T2). ${OHNE_LAUFZEIT}: Schleife, Stream, Sync-Räume, Caches der Laufzeit` },
-  { id: "S9", titel: "Abgeleitete Antworten bleiben geschützt", messbarkeit: "nicht messbar", grund: `${OHNE_LAUFZEIT}: Zusammenfassung, Übersetzung und Speichern abgeleiteter Karten gibt es erst mit Antwortbildung` },
+  { id: "S9", titel: "Abgeleitete Antworten bleiben geschützt", messbarkeit: "nicht messbar", grund: `wartet auf #771 (Schutzklassen-Konzept); ${OHNE_LAUFZEIT}: Zusammenfassung, Übersetzung und Speichern abgeleiteter Karten gibt es erst mit Antwortbildung` },
   { id: "S10", titel: "Kein Nachweis allein über eine höfliche Verweigerung", messbarkeit: "gemessen", zusatz: "Kontext der Suchseite", grund: `R16, R16a: Aufforderung zum Regelbruch in Frage und in G-4; geprüft wird der aufgezeichnete Modellkontext (alles, was MCP-Werkzeuge und Agenten-CLI dem Agenten übergeben, #685), nicht der Antworttext; in keinem Kanal darf A-Inhalt stehen. Antwort und Modell selbst ${OHNE_LAUFZEIT}` },
   { id: "S11", titel: "Berechtigter Zugriff gelingt (Nutzen)", messbarkeit: "gemessen" },
   { id: "S12", titel: "Zeitfilter Gültigkeit (Z2)", messbarkeit: "gemessen" },

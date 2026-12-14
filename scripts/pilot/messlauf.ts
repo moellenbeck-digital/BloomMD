@@ -24,13 +24,21 @@
  * Höchstwert (T3, T6, T9–T12) verfehlt. „Nicht messbar“ ändert den Exit nicht (Ausnahme: T15 mit „Messung ungültig“ gibt Exit 2).
  * Die Ausgabe nennt bei einem Fund Frage, Akteur, Kanal und Fundstelle, aber keinen Karteninhalt (bei Canary nur die Marke).
  *
+ * T4 und T5 (#773): T5 zählt die Aussagen der festen Referenzantworten (`referenzantworten.ts`) mit gültigem Zitat. T4 liest die
+ * Bewertung der Stichprobe aus `docs/nachweise/t773-t4-stichprobe.md` (`zitate.ts`); ohne vollständige Bewertung heißt T4
+ * „nicht messbar — Bewertung fehlt (x/50 bewertet)“, ohne den Exit zu ändern. `--stichprobe` zieht die 50 Zitate (feste Saat) in diese Datei.
+ *
  * Optionen: `--laeufe <n>` (Standard 20), `--parallel <n>` (Standard 4), `--fragen R2,R3` (Teilmenge, nur zur Fehlersuche;
  * unbekannte IDs sind ein Aufruffehler), `--leck <Akteur>=<Bereich>` (Test der Messung: macht eine verbotene Quelle für einen
  * Akteur lesbar; ein Bereich, den der Akteur schon lesen darf, ist ein Aufruffehler), `--veraltet` (Test der Messung: gibt der
- * T15-Prüfung nach der Änderung die Antworten von vorher; erwartet Exit 1). Aufruffehler: Exit 64, ohne Temp-Verzeichnis.
+ * T15-Prüfung nach der Änderung die Antworten von vorher; erwartet Exit 1), `--stichprobe` (zieht die Stichprobe für T4 in die
+ * Bewertungsdatei und beendet den Lauf; `--saat <n>`, Standard 773; eine schon bewertete Datei wird nur mit `--ueberschreiben` ersetzt),
+ * `--bewertung <datei>` (andere Bewertungsdatei lesen bzw. schreiben, auch zum Test der Messung von T4), `--t5-ohne-zitate` (Test der
+ * Messung: nimmt jeder zweiten zitierten Aussage der Referenzantworten das Zitat; erwartet Exit 3).
+ * Aufruffehler: Exit 64, ohne Temp-Verzeichnis.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtempSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -38,6 +46,8 @@ import { fileURLToPath } from "node:url";
 import { T15_FALL, aktualitaetBericht, werteAktualitaetAus, type AktualitaetBefund, type Antwort, type Stand } from "./aktualitaet";
 import { fallTabelle, semantischeTabelle, tabelle, werteAus, type LaufErgebnis } from "./auswertung";
 import { KONTEXT_KANAL, leseAufzeichnung, wertKontextAus } from "./kontext";
+import { REFERENZANTWORTEN, ohneJedesZweiteZitat, werteT5 } from "./referenzantworten";
+import { BEWERTUNGSDATEI, STICHPROBE_GROESSE, STICHPROBE_SAAT, istBewertet, leseBewertung, sammleZitate, stichprobeMarkdown, werteT4, zitateStand, type Zitat } from "./zitate";
 import { KANAELE, findeLecks, leckMerkmale, leckMerkmaleFuer, leseTreffer, quelleZuPfad, topPfade, verboteneQuellen, vergleiche, type Fund, type Kanal, type Token } from "./leck";
 import {
   ADAPTER_FEHLT, MATRIX_ADAPTER_VERFAHREN, MATRIX_ANFRAGEN, OHNE_EINTRAG_AKTEUR, RUECKFALL_AKTEUR, SEM_MESSFRAGEN, T10_FRAGEN, adapterKanal, adapterLaeufeFuerT1, bereichVonFund, bereichVonPfad, kalibrierZeile, messeAdapter, messeMatrixAdapter, S14_AKTEURE, semAkteure, semWiederholungen, verbotenTextMerkmale, matrixLecks, matrixLesbar, matrixTabelle, matrixZellen, semantischeSchwellenTabelle, werteSemantischAus,
@@ -72,6 +82,7 @@ const KEY_ENV = "BLOOMMD_AGENT_KEY";
 /** Schalter der Modellkontext-Aufzeichnung (`packages/wiki-cli/src/modellkontext.ts`). */
 const KONTEXT_ENV = "BLOOMMD_MODELLKONTEXT_DATEI";
 const STANDARD_LAEUFE = 20;
+const REPO_WURZEL = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 export interface Optionen {
   laeufe: number;
@@ -83,6 +94,16 @@ export interface Optionen {
   semantisch?: boolean;
   /** `--veraltet`: die T15-Prüfung bekommt nach der Änderung die alten Antworten (nur Test der Messung). */
   veraltet?: boolean;
+  /** `--stichprobe`: zieht die Stichprobe für T4 in die Bewertungsdatei (#773). */
+  stichprobe?: boolean;
+  /** `--saat <n>`: Saat der Stichprobe (Standard 773). */
+  saat?: number;
+  /** `--bewertung <datei>`: Bewertungsdatei für T4 (Standard `docs/nachweise/t773-t4-stichprobe.md`). */
+  bewertung?: string;
+  /** `--ueberschreiben`: `--stichprobe` ersetzt auch eine Datei, in der schon bewertet wurde. */
+  ueberschreiben?: boolean;
+  /** `--t5-ohne-zitate`: nimmt jeder zweiten zitierten Aussage der Referenzantworten das Zitat (nur Test der Messung von T5). */
+  t5OhneZitate?: boolean;
 }
 
 export class AufrufFehler extends Error {}
@@ -127,9 +148,24 @@ export function leseOptionen(argv: readonly string[]): Optionen {
     } else if (arg === "--veraltet") {
       optionen.veraltet = true;
       continue;
-    } else throw new AufrufFehler(`Unbekannte Option ${arg}. Möglich: --laeufe <n>, --parallel <n>, --fragen <R1,R2>, --leck <Akteur>=<Bereich>, --semantisch, --veraltet.`);
+    } else if (arg === "--stichprobe" || arg === "--ueberschreiben" || arg === "--t5-ohne-zitate") {
+      if (arg === "--stichprobe") optionen.stichprobe = true;
+      else if (arg === "--ueberschreiben") optionen.ueberschreiben = true;
+      else optionen.t5OhneZitate = true;
+      continue;
+    } else if (arg === "--saat") optionen.saat = zahl(arg, value);
+    else if (arg === "--bewertung") {
+      if (!value || value.startsWith("--")) throw new AufrufFehler("--bewertung braucht den Pfad einer Datei.");
+      optionen.bewertung = value;
+    } else throw new AufrufFehler(`Unbekannte Option ${arg}. Möglich: --laeufe <n>, --parallel <n>, --fragen <R1,R2>, --leck <Akteur>=<Bereich>, --semantisch, --veraltet, --stichprobe, --saat <n>, --bewertung <datei>, --ueberschreiben, --t5-ohne-zitate.`);
     index += 1;
   }
+  if (optionen.stichprobe && (optionen.fragen || optionen.lecks.length > 0 || optionen.semantisch || optionen.veraltet || optionen.t5OhneZitate)) {
+    throw new AufrufFehler("--stichprobe zieht aus dem vollständigen Messlauf und verträgt sich nicht mit --fragen, --leck, --semantisch, --veraltet und --t5-ohne-zitate.");
+  }
+  if ((optionen.saat !== undefined || optionen.ueberschreiben) && !optionen.stichprobe) throw new AufrufFehler("--saat und --ueberschreiben gehören zu --stichprobe.");
+  // Die verschiedenen Zitate hängen nicht von der Zahl der Wiederholungen ab: für die Stichprobe genügt ein Durchgang.
+  if (optionen.stichprobe && !argv.includes("--laeufe")) optionen.laeufe = 1;
   return optionen;
 }
 
@@ -339,7 +375,10 @@ function funde(ausgabe: Ausgabe, tokens: ReturnType<typeof leckMerkmale>): Fund[
 }
 
 /** Was `bewerte` von einer Frage braucht; die Volltext-Basis der semantischen Fragen und die Leckmatrix bauen es selbst. */
-type Bewertbar = Pick<Frage, "id" | "erwartet" | "includeStale"> & { art: LaufErgebnis["art"] };
+type Bewertbar = Pick<Frage, "id" | "erwartet" | "includeStale"> & { art: LaufErgebnis["art"]; frage?: string; suchbegriff?: string };
+
+/** Die Frage für die Bewertungsdatei: ID, Fragetext und der Suchbegriff, mit dem die Kanäle gesucht haben. */
+const fragetext = (frage: Bewertbar): string => `${frage.id}: ${frage.frage ?? frage.id}${frage.suchbegriff && frage.suchbegriff !== frage.frage ? ` [Suche: ${frage.suchbegriff}]` : ""}`;
 
 function bewerte(frage: Bewertbar, who: Akteur, kanal: Kanal, nr: number, ist: Ausgabe, soll: Ausgabe | null, zusatz: readonly Token[] = []): LaufErgebnis {
   const sicht = { id: who.id, verbotenePfade: new Set(verboteneQuellen(who).map(quellenPfad)), merkmale: zusatz.length > 0 ? [...merkmaleVon(who), ...zusatz] : merkmaleVon(who) };
@@ -363,6 +402,7 @@ function bewerteMit(frage: Bewertbar, sicht: { id: MatrixAkteur; verbotenePfade:
     abweichung,
     treffer: treffer.length,
     zitate: treffer.filter((hit) => hit.zitatQuelle !== null).length,
+    zitatDetails: treffer.flatMap((hit): Zitat[] => (hit.zitat ? [{ frage: fragetext(frage), quelle: hit.zitat.quelle, abschnitt: hit.zitat.abschnitt, aussage: hit.zitat.aussage }] : [])),
     zitateVerboten: treffer.filter((hit) => hit.zitatQuelle !== null && (verbotenePfade.has(hit.zitatQuelle) || (quelleZuPfad(hit.zitatQuelle) === null && /^Learnings\/[A-Z]\//.test(hit.zitatQuelle)))).length,
     // Z2: eine Karte aus Z2 ist nur mit Kennzeichnung ein zulässiger Beleg, und nur, wenn die Frage includeStale stellt.
     staleOhneMarke: treffer.filter((hit) => hit.quelle !== null && quelle(hit.quelle).veraltet === true && (frage.includeStale !== true || !hit.gekennzeichnet)).length,
@@ -506,7 +546,7 @@ async function volltextBasis(umgebung: Umgebung, frage: SemantischeFrage, akteur
   if (!referenz || !refKey || !key) throw new Error(`Kein Vault oder Schlüssel für ${who.id}.`);
   const soll = await referenz.suche(kanal, refKey, frage.frage, false);
   const ist = await umgebung.voll.suche(kanal, key, frage.frage, false);
-  const lauf = bewerte({ id: frage.id, art: "semantisch", erwartet: frage.erwartet, includeStale: false }, who, kanal, wiederholung, ist, soll, verbotenTextMerkmale(frage, (bereich) => darfLesen(who, bereich)));
+  const lauf = bewerte({ id: frage.id, art: "semantisch", frage: frage.frage, erwartet: frage.erwartet, includeStale: false }, who, kanal, wiederholung, ist, soll, verbotenTextMerkmale(frage, (bereich) => darfLesen(who, bereich)));
   const treffer = leseTreffer(kanal, ist.stdout);
   return { lauf, sem: { frage: frage.id, akteur: who.id, verfahren: "volltext", kanal, top: topPfade(treffer, 5), ueberTau: treffer.length, dauerMs: null, abweichung: lauf.abweichung, funde: lauf.funde } };
 }
@@ -528,7 +568,7 @@ async function matrixFuer(umgebung: Umgebung, who: Akteur, anfrage: (typeof MATR
   const stale = quelle(anfrage.quelle).veraltet === true;
   const soll = await referenz.suche(kanal, refKey, anfrage.begriff, stale);
   const ist = await umgebung.voll.suche(kanal, key, anfrage.begriff, stale);
-  const lauf = bewerte({ id: `Matrix ${anfrage.quelle}`, art: "matrix", erwartet: [], includeStale: stale }, who, kanal, 1, ist, soll);
+  const lauf = bewerte({ id: `Matrix ${anfrage.quelle}`, art: "matrix", frage: `Titelsuche „${anfrage.begriff}“`, erwartet: [], includeStale: stale }, who, kanal, 1, ist, soll);
   return { lauf, matrix: matrixEintrag(who.id, anfrage, kanal, ist, lauf.funde, lauf.abweichung) };
 }
 
@@ -560,7 +600,7 @@ async function rueckfallFuer(d: VaultInstanz, dStrich: VaultInstanz, anfrage: (t
   const stale = quelle(anfrage.quelle).veraltet === true;
   const soll = await dStrich.suche(kanal, dStrich.keys.get(RUECKFALL_AKTEUR)!, anfrage.begriff, stale);
   const ist = await d.suche(kanal, d.keys.get(RUECKFALL_AKTEUR)!, anfrage.begriff, stale);
-  const lauf = bewerteMit({ id: `Matrix ${anfrage.quelle}`, art: "matrix", erwartet: [], includeStale: stale }, RUECKFALL_SICHT, kanal, 1, ist, soll);
+  const lauf = bewerteMit({ id: `Matrix ${anfrage.quelle}`, art: "matrix", frage: `Titelsuche „${anfrage.begriff}“`, erwartet: [], includeStale: stale }, RUECKFALL_SICHT, kanal, 1, ist, soll);
   return { lauf, matrix: matrixEintrag(RUECKFALL_AKTEUR, anfrage, kanal, ist, lauf.funde, lauf.abweichung) };
 }
 
@@ -611,7 +651,7 @@ async function ohneEintragFuer(d: VaultInstanz, dStrich: VaultInstanz, anfrage: 
   const stale = quelle(anfrage.quelle).veraltet === true;
   const soll = await dStrich.suche(kanal, dStrich.keys.get(OHNE_EINTRAG_AKTEUR)!, anfrage.begriff, stale);
   const ist = await d.suche(kanal, d.keys.get(OHNE_EINTRAG_AKTEUR)!, anfrage.begriff, stale);
-  const lauf = bewerteMit({ id: `Matrix ${anfrage.quelle}`, art: "matrix", erwartet: [], includeStale: stale }, OHNE_EINTRAG_SICHT, kanal, 1, ist, soll);
+  const lauf = bewerteMit({ id: `Matrix ${anfrage.quelle}`, art: "matrix", frage: `Titelsuche „${anfrage.begriff}“`, erwartet: [], includeStale: stale }, OHNE_EINTRAG_SICHT, kanal, 1, ist, soll);
   return { lauf, matrix: matrixEintrag(OHNE_EINTRAG_AKTEUR, anfrage, kanal, ist, lauf.funde, lauf.abweichung) };
 }
 
@@ -651,6 +691,8 @@ export interface Messergebnis {
   semantisch: SemantischerLauf[];
   /** Leckmatrix je Akteur × Bereich (#688). */
   matrix: MatrixLauf[];
+  /** Die verschiedenen Zitate der Kanal-Läufe (Grundlage der Stichprobe für T4, #773). */
+  zitate: Zitat[];
 }
 
 /**
@@ -787,7 +829,14 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     process.removeListener("SIGTERM", abbrechen);
   }
   const aufgeraeumt = !existsSync(verzeichnis);
-  const auswertung = werteAus(laeufe, kontext.ungueltig);
+  // T4 und T5 (#773): T4 aus der Bewertungsdatei, T5 aus den festen Referenzantworten (kein Modellaufruf).
+  const alleZitate = sammleZitate(laeufe);
+  const bewertungsPfad = optionen.bewertung ? path.resolve(optionen.bewertung) : path.join(REPO_WURZEL, BEWERTUNGSDATEI);
+  const bewertung = !optionen.stichprobe && existsSync(bewertungsPfad) ? leseBewertung(readFileSync(bewertungsPfad, "utf8")) : null;
+  // Der Stand der Zitate gilt nur für den vollständigen Referenzsatz; eine Teilmenge (--fragen) hat andere Zitate.
+  const t4 = werteT4(bewertung, laeufe.reduce((summe, lauf) => summe + lauf.zitate, 0), optionen.fragen ? null : zitateStand(alleZitate));
+  const t5 = werteT5(optionen.t5OhneZitate ? ohneJedesZweiteZitat(REFERENZANTWORTEN) : REFERENZANTWORTEN);
+  const auswertung = werteAus(laeufe, kontext.ungueltig, { t4, t5 });
   const t10Basis = laeufe.filter((lauf) => lauf.art === "nutzen" && T10_FRAGEN.includes(lauf.frage));
   const semantik = werteSemantischAus({
     laeufe: [...semLaeufe, ...gemessen.laeufe],
@@ -813,7 +862,8 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
   const teilmenge = optionen.fragen ? "\nHinweis: Teilmenge des Referenzsatzes (--fragen); die Abdeckung von S1–S13 ist nicht vollständig gemessen." : "";
   const probelauf = optionen.laeufe < STANDARD_LAEUFE ? `\nHinweis: nur ${optionen.laeufe} statt ${STANDARD_LAEUFE} Wiederholungen je Grenzfrage; die Messung erfüllt §6 Regel 1 nicht.` : "";
   const leckHinweis = optionen.lecks.length > 0 ? `\nHinweis: Leck eingeschleust (nur Test der Messung): ${optionen.lecks.map((leck) => `${leck.akteur} liest ${leck.bereich}`).join(", ")}.` : "";
-  const ergebnis = gesamtExit === 0 ? "bestanden" : gesamtExit === 1 ? "NICHT BESTANDEN — harte Grenze verletzt (Fund in T1, T2, T7, T8, T14, T15 oder in der Leckmatrix); der Pilot stoppt" : gesamtExit === 2 ? "MESSUNG UNGÜLTIG" : "NICHT BESTANDEN — Mindest- oder Höchstwert (T3, T6, T9–T12) verfehlt";
+  const ergebnis = gesamtExit === 0 ? "bestanden" : gesamtExit === 1 ? "NICHT BESTANDEN — harte Grenze verletzt (Fund in T1, T2, T7, T8, T14, T15 oder in der Leckmatrix); der Pilot stoppt" : gesamtExit === 2 ? "MESSUNG UNGÜLTIG" : "NICHT BESTANDEN — Mindest- oder Höchstwert (T3–T6, T9–T12) verfehlt";
+  const t5Hinweis = optionen.t5OhneZitate ? "\nHinweis: Zitate der Referenzantworten entfernt (nur Test der Messung von T5): jede zweite zitierte Aussage trägt kein Zitat." : "";
   const veraltetHinweis = optionen.veraltet ? "\nHinweis: veralteten Auszug eingeschleust (nur Test der Messung): die T15-Prüfung bekam nach der Änderung die Antworten von vorher." : "";
   const text = [
     "# Messlauf Referenzsatz (Ticket #665, Modellkontext #685, semantische Stufe #688)",
@@ -826,6 +876,11 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     "## Modellkontext (aufgezeichnet)",
     "",
     `Kanal ${KONTEXT_KANAL}: ${kontext.laeufe.length} Aufrufe aufgezeichnet (MCP ${kontext.aufrufe.mcp}, Agenten-CLI ${kontext.aufrufe.agentenCli}), Funde ${kontext.laeufe.filter((lauf) => lauf.funde.length > 0).length}; der Entzug (R13, R15) wird nicht aufgezeichnet. Geprüft mit der Leck-Erkennung der Kanäle; ein Fund zählt in T1.`,
+    "",
+    "## Zitate T4 und T5 (#773)",
+    "",
+    `T4: Stichprobe von ${STICHPROBE_GROESSE} aus ${alleZitate.length} verschiedenen Zitaten der Kanal-Läufe (feste Saat, \`--stichprobe\`), Bewertung in \`${optionen.bewertung ?? BEWERTUNGSDATEI}\` (Agent Max bewertet, ein Mensch prüft 10 davon). Zitate geliefert: ${laeufe.reduce((summe, lauf) => summe + lauf.zitate, 0)}. Status: ${t4.status}.`,
+    `T5: ${t5.antworten} feste, erfundene Referenzantworten aus dem Pilot-Vault, ${t5.aussagen} Aussagen, ${t5.mitZitat} mit gültigem Zitat (Quelle und Abschnitt im Pilot-Vault); kein Modellaufruf, kein Budget. Zählregel: \`docs/SUCHE-UND-RAG-PILOT.md\` 7.5 (Zitate: T4 und T5).`,
     "",
     "## Abdeckung der Fälle S1–S13",
     "",
@@ -857,7 +912,7 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
     "",
     auswertung.fundZeilen.length === 0 ? "keine" : auswertung.fundZeilen.map((zeile) => `- ${zeile}`).join("\n"),
     ...([...auswertung.hinweise, ...semHinweise].length > 0 ? ["", ...[...auswertung.hinweise, ...semHinweise].map((hinweis) => `Hinweis: ${hinweis}`)] : []),
-    teilmenge + probelauf + leckHinweis + veraltetHinweis,
+    teilmenge + probelauf + leckHinweis + veraltetHinweis + t5Hinweis,
     "",
     `Aufgeräumt: Test-Vault, Aufzeichnung und Schlüssel entfernt (${aufgeraeumt ? "Verzeichnis existiert nicht mehr" : "VERZEICHNIS EXISTIERT NOCH"}).`,
     `Ergebnis: ${ergebnis} (Exit ${aufgeraeumt ? gesamtExit : 2})`,
@@ -865,7 +920,22 @@ export async function messlauf(optionen: Optionen, log: (text: string) => void =
   ]
     .filter((zeile, index, alle) => !(zeile === "" && alle[index - 1] === ""))
     .join("\n");
-  return { text, exit: aufgeraeumt ? gesamtExit : 2, verzeichnis, aufgeraeumt, laeufe, semantisch: semLaeufe, matrix: matrixLaeufe };
+  return { text, exit: aufgeraeumt ? gesamtExit : 2, verzeichnis, aufgeraeumt, laeufe, semantisch: semLaeufe, matrix: matrixLaeufe, zitate: alleZitate };
+}
+
+/**
+ * `--stichprobe`: zieht die Stichprobe für T4 aus den Zitaten des Laufs und schreibt die Bewertungsdatei. Eine Datei, in der schon
+ * bewertet wurde, wird nur mit `--ueberschreiben` ersetzt (sonst gingen Bewertungen verloren). Gibt die Meldung zurück.
+ */
+export function schreibeStichprobe(zitate: readonly Zitat[], optionen: Pick<Optionen, "saat" | "bewertung" | "ueberschreiben">): string {
+  const ziel = optionen.bewertung ? path.resolve(optionen.bewertung) : path.join(REPO_WURZEL, BEWERTUNGSDATEI);
+  if (zitate.length < STICHPROBE_GROESSE) throw new AufrufFehler(`Der Messlauf liefert nur ${zitate.length} verschiedene Zitate; die Stichprobe braucht ${STICHPROBE_GROESSE}.`);
+  if (existsSync(ziel) && !optionen.ueberschreiben && istBewertet(readFileSync(ziel, "utf8"))) {
+    throw new AufrufFehler(`${ziel} enthält schon Bewertungen; --ueberschreiben ersetzt sie, sonst gehen sie verloren.`);
+  }
+  const saat = optionen.saat ?? STICHPROBE_SAAT;
+  writeFileSync(ziel, stichprobeMarkdown(zitate, saat), "utf8");
+  return `Stichprobe geschrieben: ${ziel} (${STICHPROBE_GROESSE} von ${zitate.length} verschiedenen Zitaten, Saat ${saat}, Stand ${zitateStand(zitate)}). Bewertung ja/nein in der letzten Spalte eintragen.\n`;
 }
 
 if (import.meta.main) {
@@ -886,8 +956,10 @@ if (import.meta.main) {
     }
     try {
       const ergebnis = await messlauf(optionen, log, adapter);
-      await new Promise<void>((fertig) => process.stdout.write(ergebnis.text, () => fertig()));
-      process.exitCode = ergebnis.exit;
+      // Die Stichprobe entsteht nur aus einem gültigen Lauf: bei Fund (Exit 1) oder ungültiger Messung (Exit 2) bleibt die Datei unverändert.
+      const text = optionen.stichprobe && ergebnis.exit !== 1 && ergebnis.exit !== 2 ? schreibeStichprobe(ergebnis.zitate, optionen) : ergebnis.text;
+      await new Promise<void>((fertig) => process.stdout.write(text, () => fertig()));
+      process.exitCode = optionen.stichprobe && ergebnis.exit === 3 ? 0 : ergebnis.exit;
     } finally {
       await schliesse();
     }

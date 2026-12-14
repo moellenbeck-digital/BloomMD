@@ -63,6 +63,8 @@ import {
   resolveWorkspaceSourceNode,
   workspaceCreationFolder,
   type WorkspaceSourceTarget,
+  type WorkspaceMapViewport,
+  type LocalViewState,
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
@@ -504,6 +506,10 @@ function HomeContent({
   const [workspaceNavigationPending, setWorkspaceNavigationPending] =
     useState(false);
   const forwardLocalFileRef = useRef<string | null>(null);
+  /** Selection and view of the file left via Back, handed back when Forward reopens it. */
+  const leftFileStateRef = useRef<{ filePath: string; selection: string | null; view: LocalViewState } | null>(null);
+  /** View of the workspace map on its last visit; Back restores it instead of fitting again. */
+  const workspaceMapViewportRef = useRef<WorkspaceMapViewport | null>(null);
   const [forwardLocalFileAvailable, setForwardLocalFileAvailable] =
     useState(false);
   const syncDisconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -997,6 +1003,8 @@ function HomeContent({
       const workspace = await openBrowserWorkspace();
       const files = await workspace.refresh();
       browserWorkspaceRef.current = workspace;
+      workspaceMapViewportRef.current = null;
+      leftFileStateRef.current = null;
       clearLocalForwardNavigation();
       updateTabs((tabs) => (tabs.some((tab) => tab.source === "local") ? tabs.filter((tab) => tab.source !== "local") : tabs));
       setBrowserWorkspaceName(workspace.name);
@@ -1053,7 +1061,13 @@ function HomeContent({
         templateContent ?? `# ${path.split("/").pop()?.replace(/\.md$/i, "") ?? "Neu"}\n\n`,
       );
       setBrowserWorkspaceFiles(await workspace.refresh());
-      await openLocalFile(created);
+      if (!(await openLocalFile(created))) return;
+      // Same one-shot as the desktop app: the new file's title starts in rename mode with keyboard focus.
+      const state = useMindMapStore.getState();
+      const rootId = state.document?.rootId;
+      if (rootId && currentFileRef.current === created && state.selectedNodeId === rootId && !state.editorVisible) {
+        state.requestAutoEditNode(rootId);
+      }
     },
     [locale, openLocalFile],
   );
@@ -1252,6 +1266,12 @@ function HomeContent({
       return false;
     }
 
+    const store = useMindMapStore.getState();
+    leftFileStateRef.current = {
+      filePath: current.filePath,
+      selection: store.selectedNodeId,
+      view: { collapsedIds: [...store.collapsedIds], focusNodeId: store.focusNodeId, edgeMode: store.edgeMode },
+    };
     forwardLocalFileRef.current = current.filePath;
     setForwardLocalFileAvailable(true);
     setHealthOpen(false);
@@ -1276,6 +1296,14 @@ function HomeContent({
 
     setWorkspaceNavigationPending(true);
     void openLocalFile(path, true)
+      .then((opened) => {
+        const saved = leftFileStateRef.current;
+        const store = useMindMapStore.getState();
+        const reopened = store.document;
+        if (!opened || !saved || saved.filePath !== path || !reopened || reopened.filePath !== path) return;
+        store.applyViewState(saved.view);
+        if (saved.selection && reopened.nodes.has(saved.selection)) store.setSelectedNodeId(saved.selection);
+      })
       .catch((error: unknown) => {
         console.error(
           "[BloomMD] Returning to the previously opened local file failed:",
@@ -1591,6 +1619,28 @@ function HomeContent({
       const newFilename = filenameForTitleInPath(oldFilename, title);
       const store = useMindMapStore.getState();
       const isActiveFile = currentFileRef.current === oldFilename;
+      // A file of the local folder exists only in that folder: the server API knows neither file nor
+      // directory (its PUT answered 500/ENOENT). Set the title and save it into the folder like any
+      // other edit; the filename stays, the folder has no rename.
+      const localWorkspace = browserWorkspaceRef.current;
+      if (
+        isActiveFile &&
+        localWorkspace &&
+        store.document &&
+        browserWorkspaceFiles.some((entry) => entry.path === oldFilename)
+      ) {
+        try {
+          store.renameNode(store.document.rootId, title);
+          const after = useMindMapStore.getState();
+          const revision = after.editRevision;
+          if (after.document) await localWorkspace.write(oldFilename, serializeToMarkdown(after.document));
+          useMindMapStore.getState().markSaved(revision);
+          return { success: true, filename: oldFilename };
+        } catch (error) {
+          console.error("[BloomMD] Saving the title into the local folder failed:", error instanceof Error ? error.name : "unknown");
+          return { success: false, message: copy.fileRenameFailed };
+        }
+      }
       const activeDocument = isActiveFile ? store.document : null;
       const inSyncRoom =
         isActiveFile &&
@@ -1765,6 +1815,7 @@ function HomeContent({
       }
     },
     [
+      browserWorkspaceFiles,
       cloudWorkspace?.id,
       connectDocumentSync,
       copy.fileRenameConflict,
@@ -3436,6 +3487,8 @@ function HomeContent({
               <WorkspaceMap
                 files={workspaceGraphFiles}
                 workspaceKey={browserWorkspaceName ?? "cloud"}
+                viewport={workspaceMapViewportRef.current}
+                onViewportChange={(view) => { workspaceMapViewportRef.current = view; }}
                 onOpenFile={(path) => {
                   void openLocalFile(path, false, { kind: "map" }).catch((openError: unknown) => {
                     console.error("[BloomMD] Opening a file from the map failed:", openError);

@@ -430,6 +430,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
   const setDocumentFilePath = useMindMapStore((s) => s.setDocumentFilePath);
   const selectedNodeId = useMindMapStore((s) => s.selectedNodeId);
   const editorVisible = useMindMapStore((s) => s.editorVisible);
+  const readingMode = useMindMapStore((s) => s.canvasMode === "reading");
   const setEditorVisible = useMindMapStore((s) => s.setEditorVisible);
   const document = useMindMapStore((s) => s.document);
   const [loading, setLoading] = useState(true);
@@ -3428,6 +3429,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         )}
         {mapView === "document" &&
           !healthOpen &&
+          !readingMode &&
           selectedNodeId &&
           (editorVisible || nodeAgentOpen) && (
             <ResizableEditor

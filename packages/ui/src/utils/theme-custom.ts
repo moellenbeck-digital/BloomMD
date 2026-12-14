@@ -11,7 +11,7 @@ export type ThemeBase = "light" | "dark";
 export interface CustomTheme {
   name: string;
   base: ThemeBase;
-  /** Becomes `--color-bloom`. */
+  /** Becomes `--color-bloom` and `--color-bloom-strong`. */
   accent: string;
   /** Becomes `--color-surface`; the base default when omitted. */
   surface?: string;
@@ -37,6 +37,9 @@ export const CUSTOM_TOKEN_NAMES = [
   "--color-bloom-end",
   "--color-bloom-light",
   "--color-bloom-muted",
+  "--color-bloom-strong",
+  "--color-bloom-strong-edit",
+  "--color-on-bloom",
   "--color-ink",
   "--color-ink-muted",
   "--color-ink-faint",
@@ -114,6 +117,13 @@ export function resolveCustomColors(theme: CustomTheme): { accent: string; surfa
   };
 }
 
+/** Text colour for a fill: white if AA, else the dark default ink if AA, else black. Always >= 4.5:1. */
+export function onAccentColor(fill: string): string {
+  if (contrastRatio("#FFFFFF", fill) >= MIN_TEXT_CONTRAST) return "#FFFFFF";
+  if (contrastRatio(BASE_DEFAULTS.light.ink, fill) >= MIN_TEXT_CONTRAST) return BASE_DEFAULTS.light.ink;
+  return "#000000";
+}
+
 /** `ink` blended towards the surface as far as `maxAmount` allows while it stays AA on every layer. */
 function softInk(ink: string, layers: string[], maxAmount: number): string {
   for (let step = Math.round(maxAmount * 20); step > 0; step -= 1) {
@@ -123,18 +133,23 @@ function softInk(ink: string, layers: string[], maxAmount: number): string {
   return ink;
 }
 
-/** All twelve tokens of a custom theme as CSS custom properties. */
+/** All fifteen tokens of a custom theme as CSS custom properties. */
 export function deriveCustomTokens(theme: CustomTheme): Record<CustomTokenName, string> {
   const { accent, surface, ink } = resolveCustomColors(theme);
   const light = relativeLuminance(surface) >= 0.18;
   const raised = light ? mixColors(surface, "#FFFFFF", 0.7) : mixColors(surface, "#FFFFFF", 0.05);
   const sunken = light ? mixColors(surface, "#000000", 0.04) : mixColors(surface, "#000000", 0.4);
   const layers = [surface, raised, sunken];
+  const onBloom = onAccentColor(accent);
   return {
     "--color-bloom": accent,
     "--color-bloom-end": mixColors(accent, "#FFFFFF", 0.35),
     "--color-bloom-light": mixColors(surface, accent, light ? 0.1 : 0.16),
     "--color-bloom-muted": mixColors(surface, accent, light ? 0.28 : 0.34),
+    "--color-bloom-strong": accent,
+    // Input field on an accent fill: nudged away from the text colour, so its contrast only grows.
+    "--color-bloom-strong-edit": mixColors(accent, onBloom === "#FFFFFF" ? "#000000" : "#FFFFFF", 0.12),
+    "--color-on-bloom": onBloom,
     "--color-ink": ink,
     "--color-ink-muted": softInk(ink, layers, 0.3),
     "--color-ink-faint": softInk(ink, layers, 0.4),

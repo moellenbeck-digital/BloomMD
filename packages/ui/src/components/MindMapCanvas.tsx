@@ -22,6 +22,7 @@ import {
 import "@xyflow/react/dist/style.css";
 import {
   BookmarkPlus,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   ClipboardCopy,
@@ -38,12 +39,13 @@ import {
   Redo2,
   Undo2,
 } from "lucide-react";
-import { useEffect, useCallback, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useCallback, useMemo, useRef, useState } from "react";
 import { usePlatform } from "../platform/PlatformContext";
 import { useWorkspaceSource } from "../hooks/useWorkspaceSource";
 import { MindMapNode } from "./MindMapNode";
 import { WebsitePreviewCard } from "./WebsitePreviewCard";
 import { MindMapEdge } from "./MindMapEdge";
+import { ReadingBackBar } from "./ReadingBackBar";
 import { useMindMapStore, type LocalViewState } from "../hooks/useMindMapStore";
 import type { RootRenameEvent } from "../hooks/useMindMapLayout";
 import { dropTargetToMoveIntent, findCanvasDropTarget, type CanvasDropTarget } from "../utils/canvas-drag";
@@ -51,6 +53,9 @@ import { isNodeVisibleInViewport, focusNodeElement, isCurrentNodeFocusRequest, t
 import { useLocale } from "../i18n/LocaleContext";
 import { CANVAS_ZOOM_VAR } from "../utils/canvas-zoom";
 import { useInitialCanvasViewport } from "../hooks/useInitialCanvasViewport";
+
+// The reading view brings the Markdown parser (unified, remark); only a document that is read pays for it.
+const ReadingView = lazy(() => import("./ReadingView").then((module) => ({ default: module.ReadingView })));
 
 const nodeTypes: NodeTypes = { mindmap: MindMapNode };
 const edgeTypes: EdgeTypes = { mindmap: MindMapEdge };
@@ -188,6 +193,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
   const canvasMode = useMindMapStore((state) => state.canvasMode);
   const exportRenderAll = useMindMapStore((state) => state.exportRenderAll);
   const setCanvasMode = useMindMapStore((state) => state.setCanvasMode);
+  const setMapViewport = useMindMapStore((state) => state.setMapViewport);
+  const restoreViewport = useMindMapStore((state) => state.restoreViewport);
   const focusNodeId = useMindMapStore((state) => state.focusNodeId);
   const setFocusNodeId = useMindMapStore((state) => state.setFocusNodeId);
   const collapsedIds = useMindMapStore((state) => state.collapsedIds);
@@ -359,11 +366,15 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
     },
   })), [agentActivity, document?.rootId, dropTarget, nodes, onAskAgent, onRootRename, selectedNodeId]);
 
-  const modeToolbar = (
+  // Back from the reading mode is always visible and is the only control there: no map, editor or node actions.
+  const modeToolbar = canvasMode === "reading" ? (
+    <ReadingBackBar />
+  ) : (
     <div className="relative z-20 mx-3 my-2 flex w-fit max-w-[calc(100%-1.5rem)] shrink-0 flex-wrap items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-1 shadow-sm" aria-label={t.canvasModes} data-testid="view-mode-toggle">
       <button type="button" className={iconButton(canvasMode === "map")} onClick={() => setCanvasMode("map")} title={t.mindMap} aria-label={t.mindMap} data-testid="view-mode-map"><Network size={16} /></button>
       <button type="button" className={iconButton(canvasMode === "outline")} onClick={() => setCanvasMode("outline")} title={t.outline} aria-label={t.outline} data-testid="view-mode-outline"><ListTree size={16} /></button>
       <button type="button" className={iconButton(canvasMode === "presentation")} onClick={() => setCanvasMode("presentation")} title={t.presentation} aria-label={t.presentation} data-testid="view-mode-presentation"><Presentation size={16} /></button>
+      <button type="button" className={`${iconButton(false)} max-sm:h-11 max-sm:w-11`} onClick={() => setCanvasMode("reading")} title={`${t.readingMode} (Alt+L)`} aria-label={t.readingMode} data-testid="view-mode-reading"><BookOpen size={16} /></button>
       <span className="mx-1 h-5 w-px bg-[var(--color-border)]" />
       {onSearchNodes && <button type="button" style={{ width: "auto" }} className={`${iconButton(false)} gap-2 px-2 pointer-coarse:min-w-11`} onClick={onSearchNodes} title={t.searchNodes} aria-label={t.searchNodes}><Search size={16} /><span className="hidden sm:inline text-xs">{t.searchNodes}</span></button>}
       <button type="button" className={iconButton(false)} disabled={!selectedNodeId} onClick={() => { if (selectedNodeId) useMindMapStore.getState().revealNode(selectedNodeId); }} title={t.showSelectedNode} aria-label={t.showSelectedNode}><LocateFixed size={16} /></button>
@@ -423,7 +434,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
         {layoutFailed && <button type="button" onClick={relayout} className="ml-3 underline pointer-coarse:min-h-11 pointer-coarse:min-w-11">{t.retryLayout}</button>}
       </div>}
       <div className="relative min-h-0 flex-1">
-      {canvasMode === "outline" ? <OutlineView /> : canvasMode === "presentation" ? <PresentationView /> : (
+      {canvasMode === "reading" ? <Suspense fallback={null}><ReadingView /></Suspense> : canvasMode === "outline" ? <OutlineView /> : canvasMode === "presentation" ? <PresentationView /> : (
         <ReactFlow
             onlyRenderVisibleElements={onlyRenderVisibleElements && !exportRenderAll}
             nodes={styledNodes}
@@ -467,6 +478,11 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
             edgesReconnectable={!readOnly}
             nodesDraggable={!readOnly}
             nodesConnectable={!readOnly}
+            // "Back to map" from the reading mode returns to the exact pan/zoom instead of fitting the whole map.
+            fitView={!restoreViewport}
+            defaultViewport={restoreViewport ?? undefined}
+            onMoveEnd={(_, viewport) => setMapViewport(viewport)}
+            fitViewOptions={{ padding: 0.3 }}
             minZoom={0.1}
             maxZoom={2}
             deleteKeyCode={null}
@@ -492,7 +508,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
                   .catch((error: unknown) => console.error("[BloomMD] Canvas fit failed:", error));
               }}><Maximize /></ControlButton>}
             </Controls>
-            <MiniMap data-testid="react-flow-minimap" className="hidden sm:block" position="bottom-left" nodeColor={(node) => (node.data as { metadata?: { kind?: string } }).metadata?.kind === "portal" ? "#2684FF" : "#FF6B35"} maskColor="rgba(26,26,26,0.06)" />
+            <MiniMap data-testid="react-flow-minimap" className="hidden sm:block" position="bottom-left" nodeColor={(node) => (node.data as { metadata?: { kind?: string } }).metadata?.kind === "portal" ? "#2684FF" : "var(--color-bloom-strong)"} />
             {dropTarget && <Panel position="bottom-center"><div className="rounded-md border border-[#FF6B35] bg-[var(--color-surface-raised)] px-3 py-1.5 text-xs font-semibold text-[var(--color-ink)] shadow-md">{dropPositionLabel}</div></Panel>}
             {statusMessage && (
               <Panel position="top-center" className="mt-14">

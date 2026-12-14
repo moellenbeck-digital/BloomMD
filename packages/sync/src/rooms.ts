@@ -892,13 +892,16 @@ export function createRoomManager(
     const entries = persisted === undefined ? versions : versions.filter((version) => documentContent(version) !== persisted);
     if (entries.length === 0) return;
     const timeoutMs = config.persistenceSaveTimeoutMs ?? 15_000;
+    // Storage checks membership of the user it is given. The save uses the room's current writer,
+    // so the history does too: the user who opened the room may have lost the role since.
+    const writer: RoomDescriptor = { ...descriptor, userId: room.userId ?? descriptor.userId };
     const write = (async () => {
       const expectedVersion = room.version;
       let version: number | null | undefined;
       try {
-        version = await withPersistenceTimeout(clock, addHistory(descriptor, entries, at, expectedVersion), timeoutMs, () => undefined);
+        version = await withPersistenceTimeout(clock, addHistory(writer, entries, at, expectedVersion), timeoutMs, () => undefined);
       } catch (error) {
-        version = await confirmHistoryWrite(descriptor, error, expectedVersion, entries.length, at, timeoutMs);
+        version = await confirmHistoryWrite(writer, error, expectedVersion, entries.length, at, timeoutMs);
         if (version == null) throw error;
         telemetry.event({ operation: "offline.history", outcome: "recovered", roomKey: room.key, correlationId: room.correlationId, error });
       }
@@ -913,11 +916,13 @@ export function createRoomManager(
         meta.set("storage", storage);
       }, PERSISTENCE_ORIGIN);
     })();
-    historyWrites.set(room, write.then(() => undefined, () => undefined));
+    const tracked = write.then(() => undefined, () => undefined);
+    historyWrites.set(room, tracked);
     try {
       await write;
     } finally {
-      historyWrites.delete(room);
+      // Only the own entry: a later write may have replaced it meanwhile.
+      if (historyWrites.get(room) === tracked) historyWrites.delete(room);
       // A room left alone meanwhile was not closed while the write ran (a pending save closes it itself).
       if (room.clients.size === 0 && rooms.get(room.key) === room && !room.persistTimer && !persistencePromises.has(room)) {
         scheduleDestroy(room);

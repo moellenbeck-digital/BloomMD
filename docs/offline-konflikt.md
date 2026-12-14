@@ -41,13 +41,13 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
   gehört (Konfliktkopien wie neu angelegte Knoten). Ist der Elternknoten eines Knotens im Konflikt
   nicht mehr da, steht der Knoten mit seiner Kopie unter dem nächsten sichtbaren Vorfahren, sonst
   unter der Wurzel.
-- Grenzen: Verschieben, Umsortieren und Löschen einer Seite können weiterhin verloren gehen. Beispiel:
+- Bekannte Grenze: Verschieben, Umsortieren und Löschen einer Seite können weiterhin verloren gehen. Beispiel:
   Eine neue „Gruppe“ bleibt dann leer, der hineingeschobene Knoten steht noch am alten Platz.
   Unsichtbar bleibt auch ein Knoten ohne Konflikt, dessen Elternknoten nicht angezeigt wird. Ohne
   gemeinsame Basis wird sonst nur wieder eingetragen, was der Raum zeigte; ein nur auf dem Gerät
   angelegter Knoten kann dann fehlen. Ist die Wurzel selbst eine Überschrift der Ebene 6, liest die
   gespeicherte Datei ihre Kopie als Knoten neben der Wurzel.
-- Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Nichts wird still verworfen.
+- Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Was die Konfliktkopie erfasst, wird nicht still verworfen; die Grenze davor gilt für die Fälle, die sie nicht erfasst.
 
 ## Bausteine
 
@@ -129,12 +129,15 @@ Oberfläche zeigen. Jedes Speichern in der Cloud legt den ersetzten Stand ohnehi
   (anders als im Datei-Modus; Unit-Test `rooms.test.ts`, „a merge with a conflict adds exactly …“).
 - Der Historien-Eintrag und seine Nachprüfung haben je dieselbe Zeitgrenze wie ein Speichern
   (`SYNC_PERSIST_SAVE_TIMEOUT_MS`). Ein hängender Aufruf hält das Speichern des Merges also höchstens doppelt so
-  lange auf. Scheitert der Eintrag oder läuft die Zeit ab,
+  lange auf (Standard 2 × 15 s). Beim Herunterfahren gilt dagegen die Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`,
+  Standard 20 s): Ein hängender Eintrag samt Nachprüfung kann sie überschreiten. Der Raum gilt dann als
+  zeitüberschritten (`shutdown.flush`), und das Speichern des Merges kann entfallen. Scheitert der Eintrag oder läuft die Zeit ab,
   liest der Server die Version des Dokuments neu: Stehen die Einträge nachweislich in der Datenbank, übernimmt
   der Raum die neue Version, sonst behält er die alte. Der Merge wird in beiden Fällen gespeichert.
 - Die Einträge haben fortlaufende Versionsnummern. Die Version des Dokuments steigt je Eintrag um eins (eine
   Anweisung, geprüft gegen die erwartete Version wie beim Speichern). Autor ist leer (`saved_by` null), Zeitpunkt
   ist der Zeitpunkt des Merges.
+- Der Eintrag läuft mit dem aktuellen Schreiber des Raums (wie das Speichern), nicht mit dem Benutzer, der den Raum geöffnet hat. Die Mitgliedschaftsprüfung der Datenbank bleibt unverändert.
 - Erneute Zustellung ändert den Raum nicht und schreibt nichts.
 - Der Server gibt seine eigenen Schreibvorgänge am Raum (neue Version nach dem Speichern oder nach dem
   Historien-Eintrag) an alle Clients weiter. Sie zählen nicht als Änderung und lösen kein Speichern aus. Ohne

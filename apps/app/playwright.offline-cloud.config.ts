@@ -12,7 +12,7 @@ import { nextDevCommand } from "./playwright-server";
  * Real auth, no auth bypass: the bypass session is not a cloud account and would store the documents in a folder.
  * The helpers confirm the signup through the mail outbox file and log in.
  *
- * Needs a migrated throwaway Postgres: `PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL` (or `DATABASE_URL`), after
+ * Needs a migrated throwaway Postgres: `PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL` (no fallback to other database variables), after
  * `bun run db:migrate`, e.g. the local stack from `deploy/local/docker-compose.yml`.
  *
  * Optional: `PLAYWRIGHT_OFFLINE_CLOUD_SYNC_SECRET` (shared by app and sync server; else random per run).
@@ -24,15 +24,15 @@ const SYNC_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_CLOUD_SYNC_PORT ?? 4614)
 // The @t261 helpers read the health endpoint of the sync server through this variable.
 process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT = String(SYNC_PORT);
 const baseURL = `http://localhost:${WEB_PORT}`;
-const databaseUrl = process.env.PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL ?? process.env.DATABASE_URL;
+const databaseUrl = process.env.PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL;
 // Shared by app and sync server of this run. Without a given value, each run makes its own.
 const SYNC_SECRET =
-  process.env.PLAYWRIGHT_OFFLINE_CLOUD_SYNC_SECRET ?? process.env.BLOOMMD_SYNC_SECRET ?? randomBytes(32).toString("hex");
+  process.env.PLAYWRIGHT_OFFLINE_CLOUD_SYNC_SECRET ?? randomBytes(32).toString("hex");
 // The helpers read the pre-merge snapshots from the offline test workspace; the sync server writes them there.
 const workspaceDir = "../../.qa/playwright-offline-workspace";
 
 if (!databaseUrl) {
-  throw new Error("The offline cloud E2E needs PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL (or DATABASE_URL) pointing at a migrated Postgres.");
+  throw new Error("The offline cloud E2E needs its own PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL pointing at a migrated throwaway Postgres. It does not fall back to DATABASE_URL.");
 }
 
 export default defineConfig({

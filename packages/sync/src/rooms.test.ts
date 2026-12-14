@@ -2289,10 +2289,10 @@ updated: "2026-12-08T00:00:00Z"
     return { stored, revisions, historyCalls, persistence };
   }
 
-  async function scenario(persistence: DocumentPersistence, overrides: Partial<typeof config> = {}) {
+  async function scenario(persistence: DocumentPersistence, overrides: Partial<typeof config> = {}, opened: RoomDescriptor = descriptor) {
     const manager = createRoomManager({ ...config, ...overrides }, persistence, clock);
     managers.push(manager);
-    const room = await manager.getOrCreateRoom(descriptor);
+    const room = await manager.getOrCreateRoom(opened);
     const base = Y.encodeStateAsUpdate(room.yDoc);
     const a = new Y.Doc();
     const b = new Y.Doc();
@@ -2467,6 +2467,33 @@ updated: "2026-12-08T00:00:00Z"
     expect(room.lastPersistError).toBeNull();
     expect(room.version).toBe(stored.version);
     expect(revisions.map((entry) => entry.version)).toEqual([5]);
+  });
+
+  test("the history is written with the current writer, not the user who opened the room", async () => {
+    const { persistence } = databaseLikePersistence();
+    const addHistory = persistence.addHistory!.bind(persistence);
+    const confirmHistory = persistence.confirmHistory!.bind(persistence);
+    const seen: Array<{ call: string; userId: string | undefined }> = [];
+    // Like the database adapter, which checks membership of the user it is given.
+    persistence.addHistory = async (d, versions, at, expectedVersion) => {
+      seen.push({ call: "add", userId: d.userId });
+      if (d.userId !== "editor-now") throw new Error("not a member");
+      await addHistory(d, versions, at, expectedVersion);
+      throw new Error("connection reset");
+    };
+    persistence.confirmHistory = async (d, expectedVersion, count, at) => {
+      seen.push({ call: "confirm", userId: d.userId });
+      if (d.userId !== "editor-now") return null;
+      return confirmHistory(d, expectedVersion, count, at);
+    };
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence, {}, { ...descriptor, userId: "viewer-first" });
+    // A later writer; the save of the merge uses this user as well.
+    room.userId = "editor-now";
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settle();
+    expect(seen).toEqual([{ call: "add", userId: "editor-now" }, { call: "confirm", userId: "editor-now" }]);
+    expect(room.lastPersistError).toBeNull();
   });
 
   test("a history write waits for a running save", async () => {

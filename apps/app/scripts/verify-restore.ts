@@ -1,4 +1,5 @@
 import { createSqlClient } from "../src/lib/sql-client";
+import { AGENT_RIGHTS_TABLES, countAgentRightsTables, readAgentRightsMarker } from "./restore-agent-rights";
 
 const databaseUrl = process.env.RESTORE_DATABASE_URL;
 if (!databaseUrl) throw new Error("RESTORE_DATABASE_URL must point to an isolated restore cluster, never the primary database.");
@@ -17,6 +18,12 @@ const tables = await sql`
 `;
 const tableRow = tables[0] as Record<string, string | null> | undefined;
 const missing = Object.entries(tableRow ?? {}).filter(([, value]) => !value).map(([name]) => name);
+// Rights of agent tokens (#927): token metadata, rights, area rights, proposals and the change log of agent access.
+// They are named by their table name, so the message says exactly which one is gone.
+for (const table of AGENT_RIGHTS_TABLES) {
+  const [found] = await sql`select to_regclass(${`public.${table}`}) as regclass`;
+  if (!(found as { regclass: string | null }).regclass) missing.push(table);
+}
 if (!tableRow || missing.length > 0) throw new Error(`Restore is missing tables: ${missing.join(", ") || "unknown"}.`);
 
 const integrity = await sql`
@@ -32,7 +39,27 @@ const integrity = await sql`
       from bloom_workspace_members m
       left join bloom_workspaces w on w.id = m.workspace_id
       left join bloom_users u on u.id = m.user_id
-      where w.id is null or u.id is null) as orphan_memberships
+      where w.id is null or u.id is null) as orphan_memberships,
+    (select count(*)::int
+      from bloom_agent_token_rights r
+      left join bloom_access_tokens t on t.id = r.access_token_id
+      left join bloom_workspaces w on w.id = r.workspace_id
+      where t.id is null or w.id is null) as orphan_agent_rights,
+    (select count(*)::int
+      from bloom_agent_token_area_rights r
+      left join bloom_access_tokens t on t.id = r.access_token_id
+      left join bloom_workspaces w on w.id = r.workspace_id
+      where t.id is null or w.id is null) as orphan_agent_area_rights,
+    (select count(*)::int
+      from bloom_agent_token_proposals r
+      left join bloom_access_tokens t on t.id = r.access_token_id
+      left join bloom_workspaces w on w.id = r.workspace_id
+      where t.id is null or w.id is null) as orphan_agent_proposals,
+    (select count(*)::int
+      from bloom_agent_token_changes r
+      left join bloom_access_tokens t on t.id = r.access_token_id
+      left join bloom_workspaces w on w.id = r.workspace_id
+      where t.id is null or w.id is null) as orphan_agent_changes
 `;
 const counts = integrity[0] as {
   users: number;
@@ -40,15 +67,33 @@ const counts = integrity[0] as {
   active_documents: number;
   orphan_documents: number;
   orphan_memberships: number;
+  orphan_agent_rights: number;
+  orphan_agent_area_rights: number;
+  orphan_agent_proposals: number;
+  orphan_agent_changes: number;
 };
 if (Number(counts.orphan_documents) !== 0 || Number(counts.orphan_memberships) !== 0) {
   throw new Error("Restore contains orphaned tenant data.");
+}
+// Rights without a token or without a workspace: tables are named, counts are the orphaned rows.
+const orphanAgentTables = (
+  [
+    ["bloom_agent_token_rights", counts.orphan_agent_rights],
+    ["bloom_agent_token_area_rights", counts.orphan_agent_area_rights],
+    ["bloom_agent_token_proposals", counts.orphan_agent_proposals],
+    ["bloom_agent_token_changes", counts.orphan_agent_changes],
+  ] as const
+).filter(([, orphans]) => Number(orphans) !== 0);
+if (orphanAgentTables.length > 0) {
+  throw new Error(`Restore contains orphaned agent rights (no token or no workspace): ${orphanAgentTables.map(([table, orphans]) => `${table} ${orphans}`).join(", ")}.`);
 }
 
 const expectedEventId = process.env.RESTORE_EXPECT_EVENT_ID;
 let restoreDrillMarkerVerified = false;
 let restoreDrillExportVerified = false;
 let restoreDrillDeletionVerified = false;
+let agentRowCountsVerified = false;
+let agentRightsVerified = false;
 if (expectedEventId) {
   const marker = await sql`select payload from bloom_stripe_events where id = ${expectedEventId} limit 1`;
   if (marker.length === 0) throw new Error("Expected pre-restore marker is missing.");
@@ -58,6 +103,7 @@ if (expectedEventId) {
   }
   const payload = payloadValue as {
     restoreDrill?: {
+      agentRights?: unknown;
       ids?: {
         userA?: string;
         userB?: string;
@@ -95,6 +141,40 @@ if (expectedEventId) {
   if (missingDrillData.length > 0) throw new Error(`Restore drill marker is missing related data: ${missingDrillData.join(", ")}.`);
   restoreDrillMarkerVerified = true;
 
+  // Agent rights (#927): the marker was written with the row counts of the agent tables and the rights of the drill token.
+  const agentMarker = readAgentRightsMarker(payload.restoreDrill);
+  if (!agentMarker) throw new Error("Expected restore drill marker has no agent rights data; seed it again with the current db:restore-drill-marker.");
+  const agentCounts = await countAgentRightsTables(sql);
+  const countDeviations = AGENT_RIGHTS_TABLES.filter((table) => agentCounts[table] !== agentMarker.rowCounts[table]).map(
+    (table) => `${table}: expected ${agentMarker.rowCounts[table]}, found ${agentCounts[table]}`,
+  );
+  if (countDeviations.length > 0) throw new Error(`Restore row counts deviate from the marker: ${countDeviations.join("; ")}.`);
+  agentRowCountsVerified = true;
+
+  const defaultRights = await sql`
+    select default_access from bloom_agent_token_rights
+    where access_token_id = ${ids.accessToken} and workspace_id = ${ids.workspace}
+  `;
+  const areaRights = await sql`
+    select area, access from bloom_agent_token_area_rights
+    where access_token_id = ${ids.accessToken} and workspace_id = ${ids.workspace} and area_key = ${agentMarker.areaRight.areaKey}
+  `;
+  const rightProblems: string[] = [];
+  const defaultRight = defaultRights[0] as { default_access: string } | undefined;
+  if (!defaultRight) rightProblems.push(`default right missing (expected ${agentMarker.defaultRight.access})`);
+  else if (defaultRight.default_access !== agentMarker.defaultRight.access) rightProblems.push(`default right changed (expected ${agentMarker.defaultRight.access}, found ${defaultRight.default_access})`);
+  const areaRight = areaRights[0] as { area: string; access: string } | undefined;
+  if (!areaRight) rightProblems.push(`area right "${agentMarker.areaRight.area}" missing (expected ${agentMarker.areaRight.access})`);
+  else if (areaRight.area !== agentMarker.areaRight.area || areaRight.access !== agentMarker.areaRight.access) {
+    rightProblems.push(`area right changed (expected ${agentMarker.areaRight.area}=${agentMarker.areaRight.access}, found ${areaRight.area}=${areaRight.access})`);
+  }
+  const [proposalRow] = await sql`select count(*)::int as n from bloom_agent_token_proposals where id = ${agentMarker.proposalId} and access_token_id = ${ids.accessToken} and workspace_id = ${ids.workspace}`;
+  if (Number((proposalRow as { n: number }).n) !== 1) rightProblems.push("proposal of the drill token missing");
+  const [changeRow] = await sql`select count(*)::int as n from bloom_agent_token_changes where id = ${agentMarker.changeId} and access_token_id = ${ids.accessToken} and workspace_id = ${ids.workspace}`;
+  if (Number((changeRow as { n: number }).n) !== 1) rightProblems.push("change log entry of the drill token missing");
+  if (rightProblems.length > 0) throw new Error(`Agent rights of the drill token differ from the marker: ${rightProblems.join("; ")}.`);
+  agentRightsVerified = true;
+
   const exportRows = await sql`
     select d.filename, d.markdown, v.view
     from bloom_documents d
@@ -120,6 +200,10 @@ if (expectedEventId) {
       (select count(*)::int from bloom_sessions where id = ${ids.session}) as sessions,
       (select count(*)::int from bloom_auth_tokens where id = ${ids.authToken}) as auth_tokens,
       (select count(*)::int from bloom_access_tokens where id = ${ids.accessToken}) as access_tokens,
+      (select count(*)::int from bloom_agent_token_rights where access_token_id = ${ids.accessToken}) as agent_token_rights,
+      (select count(*)::int from bloom_agent_token_area_rights where access_token_id = ${ids.accessToken}) as agent_token_area_rights,
+      (select count(*)::int from bloom_agent_token_proposals where access_token_id = ${ids.accessToken}) as agent_token_proposals,
+      (select count(*)::int from bloom_agent_token_changes where access_token_id = ${ids.accessToken}) as agent_token_changes,
       (select count(*)::int from bloom_audit_events where id = ${ids.auditEvent} and actor_user_id is null) as anonymized_audit_events
   `;
   const deletionCounts = deletion[0] as Record<string, number>;
@@ -131,6 +215,9 @@ if (expectedEventId) {
   restoreDrillDeletionVerified = true;
 }
 
+// Close the connection: otherwise the process lingers until the client's idle timeout (about 20 s) after a green run.
+await sql.end();
+
 console.log(JSON.stringify({
   restore: "ok",
   users: Number(counts.users),
@@ -138,6 +225,10 @@ console.log(JSON.stringify({
   activeDocuments: Number(counts.active_documents),
   orphanDocuments: 0,
   orphanMemberships: 0,
+  orphanAgentRights: 0,
+  agentRightsTablesChecked: [...AGENT_RIGHTS_TABLES],
+  agentRowCountsVerified,
+  agentRightsVerified,
   markerVerified: restoreDrillMarkerVerified,
   exportVerified: restoreDrillExportVerified,
   deletionVerified: restoreDrillDeletionVerified,

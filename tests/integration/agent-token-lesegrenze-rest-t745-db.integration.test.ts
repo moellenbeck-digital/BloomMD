@@ -307,8 +307,10 @@ describe.skipIf(!url)("remaining read-limit cases of section 5 @t745 (Postgres, 
     for (const [label, lower] of lowerings) {
       const session = await openSession("write");
       const marker = (text: string) => `${text}${counter}${run}`.replace(/[^A-Za-z0-9]/g, "");
+      // An agent token never writes live (#636), so not even before the lowering.
       session.edit(marker("VORHER"));
-      expect(await waitFor(async () => (await markdownOf(session.filename))?.includes(marker("VORHER")) === true)).toBe(true);
+      await Bun.sleep(300);
+      expect({ label, inRoom: inRoom(marker("VORHER")) }).toEqual({ label, inRoom: false });
 
       expect((await lower(session)).status).toBe(200);
       session.edit(marker("NACHHER"));
@@ -316,7 +318,6 @@ describe.skipIf(!url)("remaining read-limit cases of section 5 @t745 (Postgres, 
       await Bun.sleep(300);
       expect({ label, inRoom: inRoom(marker("NACHHER")) }).toEqual({ label, inRoom: false });
       expect(await markdownOf(session.filename)).not.toContain(marker("NACHHER"));
-      expect(await markdownOf(session.filename)).toContain(marker("VORHER"));
 
       // A new ticket for that map: the answer of a name that never existed.
       const ticket = await call(routes.syncTicket.POST, "POST", "/api/sync-ticket", session.token, { body: { filename: session.filename, workspaceId: teamA } });

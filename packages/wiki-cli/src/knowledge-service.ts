@@ -2,10 +2,14 @@
  * The agent-facing knowledge operations on top of a store: access rules per area, a change log,
  * undo, and proposals that only a person can apply (never the agent itself).
  */
+import { resolveCrossMapNode } from "@bloommd/core/obsidian-markdown";
 import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, newAgentId, normalizeAreaPath, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
+  crossMapTarget,
+  crossMapTargets,
+  type CrossMapTarget,
   effectiveReviewBy,
   isKnowledgeMap,
   compareTaskDue,
@@ -22,6 +26,7 @@ import {
   knowledgeNodeDetail,
   knowledgeAssigneeMatches,
   knowledgeTasks,
+  type KnowledgeTask,
   type KnowledgeTaskStatus,
   knowledgeVersion,
   localIsoDay,
@@ -38,6 +43,7 @@ import {
   type KnowledgeFilter,
   type KnowledgeFrontmatterInput,
   type KnowledgeNodeInput,
+  type KnowledgeNodeView,
 } from "@bloommd/core/knowledge";
 import type { AgentLoopLook } from "@bloommd/core/agent-loop";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
@@ -74,8 +80,10 @@ import {
 } from "@bloommd/core/knowledge-release";
 import { isKnowledgeIndexPath, KnowledgeReviewersError, resolveKnowledgeReviewers } from "@bloommd/core/knowledge-reviewers";
 import { backlinksFor } from "@bloommd/core/workspace-search";
+import { collectChangedMaps } from "./changed-maps";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
+import { keywordSearchHint } from "@bloommd/core/search-hint";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
 import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
@@ -111,6 +119,8 @@ export interface SearchOptions extends KnowledgeFilter {
   /** More tags, all of which a map must carry (in addition to `tag`); like a role plus a topic. */
   tags?: string[];
   limit?: number;
+  /** The `limit` of the keyword hits `hybrid` answers with when there is no semantic side; without it `limit` counts. */
+  fallbackLimit?: number;
   now?: Date;
   /**
    * `keyword` (default, the search as it always was), `semantic` or `hybrid` (#695). Anything else is refused. Without a
@@ -500,6 +510,33 @@ export type ReleaseResult =
   | { ok: true; path: string; freigabe: KnowledgeReleaseState; unchanged?: true; mode?: "written" | "proposed"; changeId?: string; proposalId?: string; version?: string; freigegeben_von?: string; freigegeben_am?: string }
   | { ok: false; path: string; code: KnowledgeReleaseRefusal; message: string };
 
+/** Where a relation into another map leads, for the reader: see `KnowledgeService.getNode`. */
+export type CrossMapResolution =
+  | { state: "ok"; path: string; nodeId: string; title: string; /** Only where asked for (`bloommd_tasks`) and only when the target is a task. */ status?: KnowledgeTaskStatus }
+  | { state: "missing" }
+  | { state: "unavailable" };
+
+/** A task of `KnowledgeService.tasks`: its relations, if it has any, with where each one leads. */
+export type ListedTask = { path: string; mapTitle: string } & Omit<KnowledgeTask, "relations"> & { relations?: Array<{ target: string; label?: string; resolved: CrossMapResolution }> };
+
+/** `ok` with the node `nodeId` among `nodes` of the map `path`, else `missing`; `status` only for a task node and when asked for. */
+function resolvedNode(path: string, nodes: readonly KnowledgeNodeView[], nodeId: string, withStatus: boolean): CrossMapResolution {
+  const found = resolveCrossMapNode(path, nodes, nodeId);
+  if (found.state !== "ok") return found;
+  const node = nodes.find((entry) => entry.id === nodeId);
+  const status = withStatus && node?.metadata?.kind === "task" ? { status: node.metadata.status ?? ("open" as const) } : {};
+  return { ...found, ...status };
+}
+
+/** The cross-map target of a stored relation; a hand-written malformed one (`#x`, `x#`) is no target. */
+function safeCrossMapTarget(target: string): CrossMapTarget | null {
+  try {
+    return crossMapTarget(target);
+  } catch {
+    return null;
+  }
+}
+
 function notKnowledgeMap(path: string): ReleaseResult {
   return { ok: false, path, code: "keine_wissens_map", message: "Die Map ist keine Wissens-Map (kein Vertrauensfeld wie status, owner oder verified)." };
 }
@@ -659,21 +696,94 @@ export class KnowledgeService {
     return { path: document.path, version: document.version, area: this.areaOf(document.path), ...outlineMarkdown(document.markdown) };
   }
 
-  /** One node with title, content, metadata, parent, child ids and relations, plus the map's version for safe updates. */
+  /**
+   * One node with title, content, metadata, parent, child ids and relations, plus the map's version for safe updates.
+   * A relation into another map (`<map>#<nodeId>`) is resolved: `ok` with path, nodeId and title, `missing` (the map or
+   * the node is gone) or `unavailable` (the map is in an area the caller may not read; no title, no status).
+   */
   async getNode(path: string, nodeId: string) {
     const document = await this.store.read(path);
-    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: knowledgeNodeDetail(document.markdown, nodeId) };
+    const node = knowledgeNodeDetail(document.markdown, nodeId);
+    const boundary = node.relations.some((relation) => relation.target.includes("#")) ? await this.readBoundary() : null;
+    const relations = await Promise.all(node.relations.map(async (relation) => {
+      const target = boundary ? safeCrossMapTarget(relation.target) : null;
+      if (!target || !boundary) return relation;
+      return { ...relation, resolved: await this.resolveCrossMapTarget(target, boundary) };
+    }));
+    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: { ...node, relations } };
   }
 
-  /** Every map the agent can read, except `skip`; one the store refuses to read is left out, never reported. */
-  private async readableMaps(skip?: string): Promise<Array<{ path: string; markdown: string }>> {
+  /**
+   * Where a relation target in another map leads, as far as the caller may know. A map in an area the caller
+   * may not read is `unavailable` whether it exists or not, so nothing about it is revealed.
+   */
+  private async resolveCrossMapTarget(target: CrossMapTarget, boundary: ReadBoundary, withStatus = false, outlineOf?: (path: string) => Promise<{ path: string; nodes: KnowledgeNodeView[] } | null>): Promise<CrossMapResolution> {
+    if (!boundary.canRead(target.path)) return { state: "unavailable" };
+    const found = outlineOf
+      ? await outlineOf(target.path)
+      : await this.linkTarget(target.path).then((document) => ({ path: document.path, nodes: outlineMarkdown(document.markdown).nodes }), () => null);
+    if (!found) return { state: "missing" };
+    return resolvedNode(found.path, found.nodes, target.nodeId, withStatus);
+  }
+
+  /**
+   * Refuses, before anything is written, a relation into another map (`<map>#<nodeId>`) whose map or node does not exist
+   * or whose map the caller may not read. An unreadable map gets the very message of a missing one.
+   */
+  private async assertRelationTargets(inputs: readonly KnowledgeNodeInput[] | undefined): Promise<void> {
+    const targets = crossMapTargets(inputs ?? []);
+    if (targets.length === 0) return;
+    const boundary = await this.readBoundary();
+    for (const target of targets) {
+      const written = `${target.path}#${target.nodeId}`;
+      const resolved = await this.resolveCrossMapTarget(target, boundary);
+      if (resolved.state === "ok") continue;
+      if (resolved.state === "unavailable" || (await this.mapMissing(target.path))) throw new KnowledgeInputError(`Relation target "${written}": the map "${target.path}" does not exist.`);
+      throw new KnowledgeInputError(`Relation target "${written}": the node "${target.nodeId}" does not exist in that map.`);
+    }
+  }
+
+  private async mapMissing(path: string): Promise<boolean> {
+    return !(await this.linkTarget(path).catch(() => null));
+  }
+
+  /**
+   * Every map the agent can read, except `skip`; one the store refuses to read is left out, never reported.
+   * `unread` holds those of them the rights do allow (a failed request): link resolution must not
+   * treat a title as unique because one of its maps is missing for the moment.
+   */
+  private async readableMaps(skip?: string): Promise<{ files: Array<{ path: string; markdown: string }>; unread: string[] }> {
     const files: Array<{ path: string; markdown: string }> = [];
+    const failed: string[] = [];
     for (const map of await this.store.list()) {
       if (map.available === false || map.path === skip) continue;
       const document = await this.store.read(map.path).catch(() => null);
       if (document) files.push({ path: document.path, markdown: document.markdown });
+      else failed.push(map.path);
     }
-    return files;
+    if (this.store.kind !== "cloud" || failed.length === 0) return { files, unread: [] };
+    const boundary = await this.readBoundary();
+    return { files, unread: failed.filter((path) => boundary.canRead(path)) };
+  }
+
+  /**
+   * A map that links are resolved against, under the name the store has for it. The cloud also finds
+   * a name without `.md` or in another case; the read itself, and with it the rights, stays the same.
+   */
+  private async linkTarget(path: string) {
+    const document = await this.store.read(path);
+    // A server with file storage answers with its absolute path; only a plain file name is a map name.
+    const name = document.storedPath;
+    return { ...document, path: name && !/[/\\]/.test(name) ? name : document.path };
+  }
+
+  /** The target (when one is asked for) and all other readable maps, with how links between them resolve. */
+  private async linkedMaps(target: { path: string; markdown: string } | null) {
+    const others = await this.readableMaps(target?.path);
+    return {
+      files: target ? [{ path: target.path, markdown: target.markdown }, ...others.files] : others.files,
+      links: { cloudTitles: this.store.kind === "cloud", unreadPaths: others.unread },
+    };
   }
 
   /**
@@ -684,9 +794,11 @@ export class KnowledgeService {
    * belong to it (links written in it, a duplicate id first found in it). Maps the agent cannot read take no part, so they cannot leak through links.
    */
   async workspaceIndex(path?: string, options: { today?: string } = {}) {
-    const target = path ? await this.store.read(path) : null;
-    const files = target ? [{ path: target.path, markdown: target.markdown }, ...(await this.readableMaps(target.path))] : await this.readableMaps();
-    const index = buildWorkspaceIndex(files, options);
+    const target = path ? await this.linkTarget(path) : null;
+    const { files, links } = await this.linkedMaps(target);
+    // A relation into a map the caller may not read cannot be judged (the map is not among the files): it is not reported.
+    const boundary = await this.readBoundary();
+    const index = buildWorkspaceIndex(files, { ...options, ...links, unreadableRelationTargets: (relationPath) => !boundary.canRead(relationPath) });
     const withArea = <T extends { path: string }>(entry: T) => ({ ...entry, area: this.areaOf(entry.path) });
     if (!target) return { today: index.today, summary: index.summary, findings: index.findings.map(withArea) };
     const document = index.documents.find((entry) => entry.path === target.path);
@@ -707,10 +819,10 @@ export class KnowledgeService {
    * see, an unavailable file) never shows up as a source, so it cannot leak through its links.
    */
   async backlinks(path: string) {
-    const target = await this.store.read(path);
-    const files = [{ path: target.path, markdown: target.markdown }, ...(await this.readableMaps(target.path))];
+    const target = await this.linkTarget(path);
+    const { files, links } = await this.linkedMaps(target);
     const markdownOf = new Map(files.map((file) => [file.path, file.markdown]));
-    const backlinks = backlinksFor(files, target.path).map((entry) => {
+    const backlinks = backlinksFor(files, target.path, links).map((entry) => {
       const node = knowledgeNodeAtLine(markdownOf.get(entry.path) ?? "", entry.line);
       return { path: entry.path, area: this.areaOf(entry.path), title: entry.title, nodeId: node?.id ?? "", nodeTitle: node?.title ?? "", line: entry.line, link: entry.raw };
     });
@@ -727,8 +839,11 @@ export class KnowledgeService {
   async search(query: string, options: SearchOptions = {}): Promise<{ query: string; hits: SearchHit[]; mode?: SearchMode; hint?: string }> {
     const mode = parseSearchMode(options.mode);
     // `keyword` is the search as it was: the same code, the same answer, no new key.
-    if (mode === "keyword") return this.keywordSearch(query, options);
-    return this.rankedSearch(query, options, mode);
+    const answer: { query: string; hits: SearchHit[]; mode?: SearchMode; hint?: string } = mode === "keyword" ? await this.keywordSearch(query, options) : await this.rankedSearch(query, options, mode);
+    // #821 (E11, lexical pilot): 0 hits for an input written as a question get the keyword hint. In `semantic` and `hybrid` a question is the
+    // intended input, so the hint comes only where the semantic side is missing (there it is added to `semantisch nicht verfügbar`).
+    const hint = mode === "keyword" || answer.hint !== undefined ? keywordSearchHint(query, answer.hits.length, answer.hint) : undefined;
+    return hint === undefined ? answer : { ...answer, hint };
   }
 
   private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[] }> {
@@ -798,7 +913,7 @@ export class KnowledgeService {
     if (unavailable && mode === "semantic") return { query, mode, hits: [], hint: SEMANTIC_NOT_AVAILABLE_HINT };
     if (unavailable) {
       // Keyword hits only, as the keyword search gives them, and the hint that the other half is missing.
-      const keyword = await this.keywordSearch(query, options);
+      const keyword = await this.keywordSearch(query, { ...options, limit: options.fallbackLimit ?? options.limit });
       return { query, mode, hits: await this.stillReadable(keyword.hits), hint: SEMANTIC_NOT_AVAILABLE_HINT };
     }
 
@@ -985,11 +1100,20 @@ export class KnowledgeService {
     }
     const statuses = options.status ? new Set<KnowledgeTaskStatus>([...options.status, ...(options.includeDone ? ["done" as const] : [])]) : undefined;
     const includeDone = statuses ? statuses.has("done") : options.includeDone;
-    const result = [];
+    const result: Array<{ path: string; mapTitle: string } & KnowledgeTask> = [];
+    // Each map is read once per call, target maps included; the read boundary is fetched once, and only when a relation needs it.
+    const documents = new Map<string, { path: string; markdown: string }>();
+    const outlines = new Map<string, Promise<{ path: string; nodes: KnowledgeNodeView[] } | null>>();
+    const outlineOf = (path: string) => outlines.get(path) ?? outlines.set(path, (async () => {
+      const found = documents.get(path) ?? (await this.linkTarget(path).catch(() => null));
+      return found ? { path: found.path, nodes: outlineMarkdown(found.markdown).nodes } : null;
+    })()).get(path)!;
+    let boundary: Promise<ReadBoundary> | undefined;
     let undatedHidden = 0;
     for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area)))) {
       const document = await this.store.read(map.path).catch(() => null);
       if (!document) continue;
+      documents.set(map.path, document);
       for (const task of knowledgeTasks(document.markdown, includeDone, options.now)) {
         if (statuses && !statuses.has(task.status)) continue;
         if (wanted && !knowledgeAssigneeMatches(task.assignee, wanted)) continue;
@@ -1005,8 +1129,20 @@ export class KnowledgeService {
         result.push({ path: map.path, mapTitle: map.title, ...task });
       }
     }
+    // Relations last, for the tasks that are listed: by then every map of the area is read.
+    const resolveRelations = (task: (typeof result)[number]) => Promise.all((task.relations ?? []).map(async (relation) => {
+      const own = relation.target.includes("#") ? null : await outlineOf(task.path);
+      const target = own ? null : safeCrossMapTarget(relation.target);
+      const resolved: CrossMapResolution = own
+        ? resolvedNode(own.path, own.nodes, relation.target.trim(), true)
+        : target
+          ? await this.resolveCrossMapTarget(target, await (boundary ??= this.readBoundary(options.now)), true, outlineOf)
+          : { state: "missing" };
+      return { ...relation, resolved };
+    }));
+    const listed: ListedTask[] = await Promise.all(result.map(async (task): Promise<ListedTask> => (task.relations ? { ...task, relations: await resolveRelations(task) } : (task as ListedTask))));
     // Array.prototype.sort is stable, so equal due and path keep document order.
-    const tasks = result.sort((a, b) => compareTaskDue(a, b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    const tasks = listed.sort((a, b) => compareTaskDue(a, b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     return { tasks, ...(options.dueBefore && !options.includeUndated ? { undatedHidden } : {}) };
   }
 
@@ -1350,6 +1486,7 @@ export class KnowledgeService {
       templateFields = { ...rest, template: template.id, owner: team.owner, ...(callerStaleAfter ? {} : { review_by: addDays(date, team.days[template.id] ?? teamTemplateDays(template.id)) }) };
     }
     const base = newKnowledgeMap({ title: input.title, area, tags: input.tags, source: input.source, date, frontmatter: { ...templateFields, ...input.fixedFrontmatter } });
+    await this.assertRelationTargets(input.nodes);
     // Nodes first, then the trust fields: a `verified` entry is bound to the text it ends up with.
     const withNodes = applyKnowledgeNodes(base, [...(template?.skeleton ?? []), ...(input.nodes ?? [])]);
     const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(withNodes.markdown, input.frontmatter) : { markdown: withNodes.markdown, fields: [] };
@@ -1584,6 +1721,7 @@ export class KnowledgeService {
     }
     assertReviewByEvidence(document.markdown, input.frontmatter, input.source);
     const nodes = input.nodes ?? [];
+    await this.assertRelationTargets(nodes);
     // Without nodes the map is left byte for byte as it is (applying nothing would still add heading ids).
     const nodeChange = nodes.length > 0 ? applyKnowledgeNodes(document.markdown, nodes) : { markdown: document.markdown, ids: {}, created: [], updated: [] };
     const withFrontmatter = input.frontmatter ? applyKnowledgeFrontmatter(nodeChange.markdown, input.frontmatter) : { markdown: nodeChange.markdown, fields: [] };
@@ -1599,7 +1737,7 @@ export class KnowledgeService {
         return { path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated };
       }
       const changeId = await this.remember({ origin: "agent", tool, path: document.path, before: document.markdown, afterVersion: applied.version, reason: input.reason, source: input.source });
-      await this.log({ event: "written", tool, path: document.path, changeId, summary: `${applied.created.length} node(s) created, ${applied.updated.length} updated`, created: applied.created, updated: applied.updated, reason: input.reason, source: input.source });
+      await this.log({ event: "written", version: applied.version, beforeVersion: document.version, tool, path: document.path, changeId, summary: `${applied.created.length} node(s) created, ${applied.updated.length} updated`, created: applied.created, updated: applied.updated, reason: input.reason, source: input.source });
       return { path: document.path, mode: "written", changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated };
     }
     return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
@@ -1619,7 +1757,8 @@ export class KnowledgeService {
       if (input.version && input.version !== document.version) {
         throw new Error(`${input.path} changed since version ${input.version} (now ${document.version}). Read it again with bloommd_get_map.`);
       }
-      // Fails for an unknown node before anything is sent or written.
+      // Fails for an unknown node or relation target before anything is sent or written.
+      await this.assertRelationTargets(nodes);
       const change = applyKnowledgeNodes(document.markdown, nodes);
       const tool = "bloommd_update_node";
       if (this.cloud && this.store.patchNode) {
@@ -1667,9 +1806,10 @@ export class KnowledgeService {
       const proposalId = await this.propose({ tool, path, area, baseVersion, markdown: after, summary, ...meta });
       return { path, mode: "proposed", proposalId, ...change };
     }
+    const beforeChangedAt = before === null ? undefined : (await this.store.fileTimes?.(path))?.changedAt;
     const written = await this.store.write(path, after, baseVersion);
     const changeId = await this.remember({ origin: "agent", tool, path, before, afterVersion: written.version, ...meta });
-    await this.log({ event: "written", tool, path, changeId, summary, created: change.created, updated: change.updated, ...(fields.length > 0 ? { frontmatter: fields } : {}), reason: meta.reason, source: meta.source });
+    await this.log({ event: "written", version: written.version, fileChangedAt: written.fileChangedAt, beforeVersion: baseVersion, beforeChangedAt, tool, path, changeId, summary, created: change.created, updated: change.updated, ...(fields.length > 0 ? { frontmatter: fields } : {}), reason: meta.reason, source: meta.source });
     return { path, mode: "written", changeId, version: written.version, ...change };
   }
 
@@ -1692,6 +1832,20 @@ export class KnowledgeService {
     const link = await this.store.shareLink(path, expiresInDays);
     if (!this.cloud) await this.log({ event: "shared", path, expiresAt: link.expiresAt });
     return { path, ...link };
+  }
+
+  /**
+   * Maps that changed since `since`, whoever changed them, with the origin the change log shows
+   * (see `changed-maps.ts`). Only maps the caller may read; vault only.
+   */
+  async changedMaps(input: { since: string; area?: string; limit?: number; cursor?: string; now?: Date }) {
+    const fileTimes = this.store.fileTimes?.bind(this.store);
+    if (this.cloud || !fileTimes) throw new KnowledgeInputError("Changed maps are available for a vault only, not yet for a cloud workspace.");
+    const since = parseKnowledgeSince(input.since);
+    const boundary = await this.readBoundary(input.now);
+    const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && (input.area === undefined || inArea(map.area, input.area)));
+    const store = { fileTimes, read: (path: string) => this.store.read(path) };
+    return collectChangedMaps(store, this.ledger.files, maps, { since, limit: input.limit, cursor: input.cursor, now: boundary.now });
   }
 
   /**

@@ -31,7 +31,7 @@ describe("application menu", () => {
     expect(source).not.toContain('role: "about"');
   });
 
-  test("routes Cmd+W through a custom action so unsaved changes are saved before the window closes", async () => {
+  test("@t552 routes Cmd+W through a custom action so unsaved changes are saved before the window closes", async () => {
     const source = await readFile(SOURCE, "utf8");
     expect(source).toContain('action: "close-window"');
     expect(source).toContain('accelerator: "cmd+w"');

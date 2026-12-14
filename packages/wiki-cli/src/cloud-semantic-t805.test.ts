@@ -25,6 +25,8 @@ const MODEL = "test-model:1024";
 const WORD = "Schlüsselwort";
 const QUESTION = "Wer bezahlt meine Bahnfahrt zum Kunden?";
 const HINT = "semantisch nicht verfügbar";
+/** #821: eine ausformulierte Frage ohne Treffer bekommt zusätzlich den Stichwort-Hinweis, der alte bleibt davor stehen. */
+const HINT_QUESTION = `${HINT} · Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)`;
 const NOTHING: SemanticBackendAnswer = { available: false, modelId: "", hits: [] };
 
 const learning = (title: string, text: string) =>
@@ -199,7 +201,7 @@ describe("agent search --cloud (CLI, @t805)", () => {
       expect(hybrid.treffer.some((hit) => hit.gefunden_durch !== undefined)).toBe(false);
       const semantic = await cli(QUESTION, "--mode", "semantic");
       expect(semantic.code).toBe(0);
-      expect(semantic.answer).toMatchObject({ treffer: [], anzahl: 0, mode: "semantic", hinweis: HINT });
+      expect(semantic.answer).toMatchObject({ treffer: [], anzahl: 0, mode: "semantic", hinweis: HINT_QUESTION });
       expect(leaked.join("\n")).not.toContain(QUESTION);
       expect(leaked.join("\n")).not.toContain(WORD);
     });
@@ -254,7 +256,7 @@ describe("bloommd_search --cloud (MCP, @t805)", () => {
       state = next;
       const hybrid = await mcp({ query: WORD, mode: "hybrid" });
       expect(hybrid).toEqual({ ...keyword, mode: "hybrid", hint: HINT });
-      expect(await mcp({ query: QUESTION, mode: "semantic" })).toEqual({ query: QUESTION, mode: "semantic", hits: [], hint: HINT });
+      expect(await mcp({ query: QUESTION, mode: "semantic" })).toEqual({ query: QUESTION, mode: "semantic", hits: [], hint: HINT_QUESTION });
       expect(leaked.join("\n")).not.toContain(QUESTION);
     });
   }

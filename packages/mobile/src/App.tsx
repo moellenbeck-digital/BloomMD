@@ -1,3 +1,4 @@
+import { shortId } from "@bloommd/core/ids";
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { Menu, Network, ArrowLeft, RefreshCw, FilePlus, FileText, ListTree, FileDown, ImageDown, Shapes, Save, Check, Share2, CircleHelp, Upload, Trash2, X, AlertTriangle, Cloud, CloudOff, LogIn, LogOut, FolderOpen, Tablet, CloudDownload, Search, Folder, FolderPlus, ChevronRight, CornerLeftUp } from "lucide-react";
 import {
@@ -517,7 +518,7 @@ export function App() {
         overviewVisit.current.selection = before.selectedNodeId;
         overviewVisit.current.collapsedIds = [...before.collapsedIds];
       }
-      const markdown = content ?? newNoteMarkdown(titleFromPath(target), crypto.randomUUID().slice(0, 8), new Date().toISOString());
+      const markdown = content ?? newNoteMarkdown(titleFromPath(target), shortId(), new Date().toISOString());
       const doc = parseFile(target, markdown);
       const saved = await current.save({ document: doc, baseline: "" }, doc);
       saver.open(current, saved);
@@ -574,7 +575,7 @@ export function App() {
         }
       }
       const base = file.name.replace(/\.(md|markdown|opml)$/i, "") || "Import";
-      const filename = markdownFilename(base, crypto.randomUUID().slice(0, 8), files.filter((entry) => entry.folder === shownFolder).map((entry) => entry.path.split("/").pop() ?? entry.path));
+      const filename = markdownFilename(base, shortId(), files.filter((entry) => entry.folder === shownFolder).map((entry) => entry.path.split("/").pop() ?? entry.path));
       const doc = parseFile(storeRef.current.pathFor(filename, shownFolder), markdown);
       saver.open(storeRef.current, await storeRef.current.save({ document: doc, baseline: "" }, doc));
       setDocument(doc);

@@ -5,7 +5,7 @@
  *
  * Postfach: Die Fälle K1–K5 folgen Bestätigungs- und Reset-Links aus Mails. Das Testsystem schreibt Mails nur dann in
  * eine Datei, wenn `BLOOMMD_E2E_MAIL_OUTBOX` an der App gesetzt ist (`apps/app/src/lib/email.ts`); der Test liest diese
- * Datei über `PLAYWRIGHT_MAIL_OUTBOX` (JSON-Zeilen `{to, subject, text}`). Ist die Variable nicht gesetzt, werden K1–K5
+ * Datei über `PLAYWRIGHT_MAIL_OUTBOX` (Pfad oder http(s)-URL, siehe `e2e/fixtures/mail-outbox.ts`; JSON-Zeilen `{to, subject, text}`). Ist die Variable nicht gesetzt, werden K1–K5
  * übersprungen (mit Hinweis im Bericht), K6 läuft trotzdem. Als Domain dient `bloommd.local`; es geht keine Mail
  * nach außen.
  *
@@ -18,41 +18,20 @@
  * Aufräumen: Bestätigte Testkonten werden über /account gelöscht. Unbestätigte Konten (b, d) können sich nicht
  * anmelden und daher nicht selbst löschen; die App entfernt sie nach 7 Tagen (`purgeUnconfirmedAccounts`).
  */
-import { existsSync, readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
+import { latestLink, readMails } from "./fixtures/mail-outbox";
 
 const PASSWORD = "Testpass12345";
 const NEW_PASSWORD = "AnotherPass67890";
 const DOMAIN = "bloommd.local";
+// Unlike the local suites this spec does not fall back to the temp-path outbox: without PLAYWRIGHT_MAIL_OUTBOX K1-K5 are skipped.
 const MAIL_OUTBOX = process.env.PLAYWRIGHT_MAIL_OUTBOX?.trim() ?? "";
+const mailCount = async (to: string) => (await readMails(to)).length;
 
 const baseURL = process.env.PLAYWRIGHT_BASE_URL?.trim() ?? "";
 const marketingURL = (process.env.PLAYWRIGHT_MARKETING_URL?.trim() || baseURL.replace("//app.", "//marketing.")).replace(/\/$/, "");
 
 const runId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-
-interface OutboxMail { to: string; subject: string; text: string }
-
-function mailsTo(to: string): OutboxMail[] {
-  if (!MAIL_OUTBOX || !existsSync(MAIL_OUTBOX)) return [];
-  return readFileSync(MAIL_OUTBOX, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as OutboxMail)
-    .filter((mail) => mail.to.toLowerCase() === to.toLowerCase());
-}
-
-/** Pfad und Query des neuesten Links in einer Mail an `to`, dessen URL `pathPart` enthält; sonst null. */
-function latestLink(to: string, pathPart: string): string | null {
-  for (const mail of mailsTo(to).reverse()) {
-    const link = mail.text.split(/\s+/).find((word) => /^https?:\/\//.test(word) && word.includes(pathPart));
-    if (link) {
-      const url = new URL(link);
-      return `${url.pathname}${url.search}`;
-    }
-  }
-  return null;
-}
 
 async function signup(page: Page, email: string) {
   await page.goto("/signup?next=/app");
@@ -80,7 +59,7 @@ async function login(page: Page, email: string, password = PASSWORD) {
 
 async function confirm(page: Page, email: string) {
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
-  await page.goto(latestLink(email, "/api/auth/verify-email")!);
+  await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
 }
 
 /** Löscht das (bestätigte) Konto über /account; der Test legt es selbst an. */
@@ -133,12 +112,12 @@ test.describe("Missbrauchsschutz Testaccount @t277", () => {
     });
 
     test("K2: person+b nach bestätigtem person+a: gleiche Meldung, keine Mail, Anmeldung scheitert @t277", async ({ page }) => {
-      const before = mailsTo(b).length;
+      const before = await mailCount(b);
       await signup(page, b);
       await expectSentNotice(page);
       // Eine Mail würde unmittelbar nach der Antwort geschrieben; kurz warten, damit eine verspätete nicht durchrutscht.
       await page.waitForTimeout(3_000);
-      expect(mailsTo(b).length, "Mails an person+b").toBe(before);
+      expect(await mailCount(b), "Mails an person+b").toBe(before);
 
       await login(page, b);
       await expect(page).toHaveURL((url) => url.pathname === "/login");
@@ -147,11 +126,11 @@ test.describe("Missbrauchsschutz Testaccount @t277", () => {
 
     test("K4: Großschreibung (Person+A@…) verhält sich wie Kleinschreibung @t277", async ({ page }) => {
       const upper = `${person[0].toUpperCase()}${person.slice(1)}+A@${DOMAIN}`;
-      const before = mailsTo(upper).length;
+      const before = await mailCount(upper);
       await signup(page, upper);
       await expectSentNotice(page);
       await page.waitForTimeout(3_000);
-      expect(mailsTo(upper).length, "Mails an Person+A (bestätigtes Konto, keine neue Mail)").toBe(before);
+      expect(await mailCount(upper), "Mails an Person+A (bestätigtes Konto, keine neue Mail)").toBe(before);
 
       // Dasselbe Konto wie in Kleinschreibung: Anmeldung mit dem Passwort aus K1 klappt.
       await login(page, upper);
@@ -198,12 +177,12 @@ test.describe("Missbrauchsschutz Testaccount @t277", () => {
       await expectSentNotice(page);
 
       // Vor der Bestätigung: erneut senden liefert eine zweite Mail.
-      const mailsBefore = mailsTo(other).length;
+      const mailsBefore = await mailCount(other);
       await page.goto("/login");
       await page.getByText("E-Mail erneut senden", { exact: true }).first().click();
       await page.getByLabel("Bestätigungs-E-Mail").fill(other);
       await page.getByRole("button", { name: "E-Mail erneut senden", exact: true }).click();
-      await expect.poll(() => mailsTo(other).length, { message: "zweite Bestätigungsmail" }).toBeGreaterThan(mailsBefore);
+      await expect.poll(() => mailCount(other), { message: "zweite Bestätigungsmail" }).toBeGreaterThan(mailsBefore);
 
       await confirm(page, other);
       await expect(page).toHaveURL((url) => url.pathname === "/login" && url.searchParams.get("verified") === "1");
@@ -216,7 +195,7 @@ test.describe("Missbrauchsschutz Testaccount @t277", () => {
       await page.getByLabel("E-Mail", { exact: true }).fill(other);
       await page.getByRole("button", { name: "Reset-Link senden" }).click();
       await expect.poll(() => latestLink(other, "/reset-password"), { message: "Reset-Mail" }).not.toBeNull();
-      await page.goto(latestLink(other, "/reset-password")!);
+      await page.goto((await latestLink(other, "/reset-password"))!);
       await page.getByLabel("Neues Passwort").fill(NEW_PASSWORD);
       await page.getByRole("button", { name: "Passwort speichern" }).click();
 

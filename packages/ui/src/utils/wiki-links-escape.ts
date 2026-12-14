@@ -5,5 +5,5 @@
  * escaped on their own (`\[x]`) stay escaped.
  */
 export function restoreWikiLinks(markdown: string): string {
-  return markdown.replace(/(!?)\\\[\\\[([^\]\n]+?)(?:\\\]\\\]|\]\]|\\\]\])/g, (_match, bang: string, inner: string) => `${bang}[[${inner.replace(/\\([|#^_*])/g, "$1")}]]`);
+  return markdown.replace(/(!?)\\\[\\\[([^\]\n]+?)(?:\\\]\\\]|\]\]|\\\]\])/g, (_match, bang: string, inner: string) => `${bang}[[${inner.replace(/\\([|#^_*=&~])/g, "$1")}]]`);
 }

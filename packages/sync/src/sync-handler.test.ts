@@ -57,6 +57,7 @@ function createRoom(yDoc: Y.Doc): SyncRoom {
     destroyTimer: null,
     isPersisting: false,
     revision: 0,
+    persistedRevision: 0,
     persistenceOperation: null,
     lastPersistError: null,
   };

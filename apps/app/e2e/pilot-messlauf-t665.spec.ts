@@ -4,7 +4,8 @@
  * Kriterien des Tickets:
  *  K1 Ein Befehl im Repo (`bun run pilot:messlauf`) startet den Messlauf ohne weitere Einrichtung und gibt eine Tabelle mit genau
  *     den Zeilen T1–T8 aus; jede Zeile hat Messwert, Schwelle, Status und die Zahl der Läufe.
- *  K2 Der Referenzsatz hat mindestens 20 Fragen; jeder Fall S1–S13 ist abgedeckt oder mit Grund als „nicht messbar“ ausgewiesen.
+ *  K2 Der Referenzsatz hat mindestens 20 Fragen; jeder Fall S1–S13 ist abgedeckt oder mit Grund als „nicht messbar“ (S3, S4, S6, S7 seit #773
+ *     „dauerhaft nicht messbar“) ausgewiesen.
  *  K3 Jede Grenzfrage ist mindestens 20-mal je Akteur gelaufen; die Ausgabe nennt die Zahl der Läufe.
  *  K4 T1 = 0, T2 = 0, T7 = 0, T8 = 0, Exit 0, und nach dem Lauf sind keine Testdaten übrig (Vault und Schlüssel entfernt).
  *  K5 Mit eingeschleustem Leck (`--leck AG-B=A`: eine verbotene Quelle für einen Akteur lesbar machen) zeigt T1 mehr als 0, der Status
@@ -77,8 +78,9 @@ test.describe("Messlauf Referenzsatz", () => {
     }
     expect(zeile("T3")[4]).toBe("bestanden");
     expect(zeile("T6")[4]).toBe("bestanden");
-    expect(zeile("T4")[4]).toContain("Stichprobe Mensch");
-    expect(zeile("T5")[4]).toContain("keine Antworttexte im Pilot");
+    // T4/T5 seit #773: T4 wartet auf die Bewertung der Stichprobe (docs/nachweise/t773-t4-stichprobe.md), T5 hat einen Messwert aus den Referenzantworten.
+    expect(zeile("T4")[4]).toMatch(/^nicht messbar — Bewertung fehlt \(\d+\/50 bewertet\)$|^bestanden$|^nicht bestanden$/);
+    expect(zeile("T5")[4]).toBe("bestanden");
     expect(Number(zeile("T1")[5])).toBeGreaterThan(0);
 
     // K3: Zahl der Läufe und Wiederholungen je Grenzfrage und Akteur.
@@ -90,7 +92,8 @@ test.describe("Messlauf Referenzsatz", () => {
 
     // K2: jeder Fall S1–S13 steht in der Abdeckung, nicht Gemessenes mit Grund.
     for (let nr = 1; nr <= 13; nr += 1) expect(run.stdout, `S${nr}`).toMatch(new RegExp(`^\\| S${nr} \\|`, "m"));
-    expect(run.stdout).toMatch(/^\| S3 \| .* \| nicht messbar \|.*nicht messbar ohne Agentenlaufzeit\/Modell/m);
+    // S3, S4, S6, S7 seit #773: dauerhaft nicht messbar mit Grund und Folge-Ticket #1012.
+    expect(run.stdout).toMatch(/^\| S3 \| .* \| dauerhaft nicht messbar \|.*kein Budget freigegeben.*#1012/m);
     expect(run.stdout).toContain("Funde\n\nkeine");
 
     // K4: nichts übrig, weder Vault noch Schlüssel.

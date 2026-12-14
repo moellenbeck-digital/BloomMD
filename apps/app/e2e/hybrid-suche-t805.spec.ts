@@ -27,6 +27,8 @@ const FIXTURE = path.join(here, "fixtures", "semantic-cloud-t805.ts");
 const WORD = "Schlüsselwort";
 const QUESTION = "Wer bezahlt meine Bahnfahrt zum Kunden?";
 const HINT = "semantisch nicht verfügbar";
+/** #821: eine ausformulierte Frage ohne Treffer bekommt zusätzlich den Stichwort-Hinweis, der alte bleibt davor stehen. */
+const HINT_QUESTION = `${HINT} · Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)`;
 const BAHN = "Learnings › coder – Bahn.md";
 const REISE = "Learnings › coder – Reisekosten.md";
 const NUR_WORT = "Learnings › coder – Nur Wort.md";
@@ -192,14 +194,14 @@ test.describe("semantische Seite im Cloud-Modus (agent search und bloommd_search
         expect(hybridAnswer.treffer.map((hit) => hit.pfad).sort()).toEqual(keyword.treffer.map((hit) => hit.pfad).sort());
         const semantic = await cli(stand, QUESTION, "--mode", "semantic");
         expect(semantic.code, semantic.stdout + semantic.stderr).toBe(0);
-        expect(JSON.parse(semantic.stdout)).toMatchObject({ treffer: [], anzahl: 0, mode: "semantic", hinweis: HINT });
+        expect(JSON.parse(semantic.stdout)).toMatchObject({ treffer: [], anzahl: 0, mode: "semantic", hinweis: HINT_QUESTION });
         expect(hybrid.stderr + semantic.stderr).not.toContain(QUESTION);
         expect(hybrid.stderr + semantic.stderr).not.toContain(WORD);
 
         const [mcpKeyword, mcpHybrid, mcpSemantic] = await mcpSearch(stand, [{ query: WORD }, { query: WORD, mode: "hybrid" }, { query: QUESTION, mode: "semantic" }]);
         expect(mcpHybrid!.isError, mcpHybrid!.text).toBe(false);
         expect(mcpHybrid!.json).toEqual({ ...mcpKeyword!.json, mode: "hybrid", hint: HINT });
-        expect(mcpSemantic!.json).toEqual({ query: QUESTION, mode: "semantic", hits: [], hint: HINT });
+        expect(mcpSemantic!.json).toEqual({ query: QUESTION, mode: "semantic", hits: [], hint: HINT_QUESTION });
       });
     });
   }

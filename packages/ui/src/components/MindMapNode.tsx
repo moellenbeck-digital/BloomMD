@@ -6,6 +6,7 @@ import { memo, useCallback, useState, useRef, useEffect } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
   AlertTriangle,
+  ArrowUpRight,
   BookOpen,
   CalendarDays,
   Bot,
@@ -34,6 +35,7 @@ import { withTaskStatus } from "@bloommd/core/browser";
 import type { MindMapNodeData } from "../hooks/useMindMapLayout";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { nodeResourceIssue } from "./node-panel-model";
+import { crossMapRelationCount } from "./cross-map-relations";
 import { getPresenceInitials, getPresenceLabel } from "../sync/presence";
 import { useLocale } from "../i18n/LocaleContext";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
@@ -52,42 +54,42 @@ const LEVEL_STYLES: Record<number, LevelStyle> = {
     bg: "bg-[#1A1A1A]",
     text: "text-white",
     border: "border-[#1A1A1A]",
-    ring: "ring-[#FF6B35]",
+    ring: "ring-[color:var(--color-bloom-strong)]",
     inputBg: "bg-[#2a2a2a] text-white placeholder-gray-500",
   },
   2: {
-    bg: "bg-[#FF6B35]",
-    text: "text-white",
-    border: "border-[#FF6B35]",
-    ring: "ring-[#FF6B35]",
-    inputBg: "bg-[#e85a28] text-white placeholder-orange-200",
+    bg: "bg-[color:var(--color-bloom-strong)]",
+    text: "text-[color:var(--color-on-bloom)]",
+    border: "border-[color:var(--color-bloom-strong)]",
+    ring: "ring-[color:var(--color-bloom-strong)]",
+    inputBg: "bg-[color:var(--color-bloom-strong-edit)] text-[color:var(--color-on-bloom)] placeholder:text-[color:var(--color-on-bloom)] placeholder:opacity-70",
   },
   3: {
     bg: "bg-[#FFF4EE]",
     text: "text-[#1A1A1A]",
     border: "border-[#FFD4BF]",
-    ring: "ring-[#FF6B35]",
+    ring: "ring-[color:var(--color-bloom-strong)]",
     inputBg: "bg-[#FFE8DA] text-[#1A1A1A] placeholder-[var(--color-ink-faint)]",
   },
   4: {
     bg: "bg-white",
     text: "text-[var(--color-ink-muted)]",
     border: "border-[#E8E4DF]",
-    ring: "ring-[#F7931E]",
+    ring: "ring-[color:var(--color-bloom-strong)]",
     inputBg: "bg-[#F5F3F0] text-[var(--color-ink-muted)] placeholder-[var(--color-ink-faint)]",
   },
   5: {
     bg: "bg-[#F5F3F0]",
     text: "text-[var(--color-ink-muted)]",
     border: "border-[#D4CFC8]",
-    ring: "ring-[#F7931E]",
+    ring: "ring-[color:var(--color-bloom-strong)]",
     inputBg: "bg-[#E8E4DF] text-[var(--color-ink-muted)] placeholder-[var(--color-ink-faint)]",
   },
   6: {
     bg: "bg-[#E8E4DF]",
     text: "text-[var(--color-ink-muted)]",
     border: "border-[#D4CFC8]",
-    ring: "ring-[#F7931E]",
+    ring: "ring-[color:var(--color-bloom-strong)]",
     inputBg: "bg-[#D4CFC8] text-[var(--color-ink-muted)] placeholder-[var(--color-ink-faint)]",
   },
 };
@@ -135,6 +137,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const hasLinks = (nodeData.linkCount ?? 0) > 0;
   const isSelected = selected || selectedNodeId === id;
   const metadata = nodeData.metadata;
+  const crossMapCount = crossMapRelationCount(metadata?.relations);
   const blocked = metadata?.kind === "task" && metadata.status === "blocked";
   // `blockedBy` may name a node of this map; then its title says more than the id.
   const blocker = blocked && metadata.blockedBy ? document?.nodes.get(metadata.blockedBy)?.title ?? metadata.blockedBy : undefined;
@@ -479,6 +482,20 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         >
           <Link2 size={12} />
           <span>{nodeData.linkCount}</span>
+        </div>
+      )}
+
+      {crossMapCount > 0 && (
+        // Opposite the link badge: this node has relations into other maps (#522); the node panel lists them.
+        <div
+          data-testid="node-cross-map-badge"
+          className="pointer-events-none absolute -top-3 -left-3 flex h-6 min-w-6 items-center justify-center gap-0.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-1.5 text-[10px] font-semibold text-[#FF6B35] shadow-sm"
+          title={t.crossMapRelationBadge.replace("%count%", String(crossMapCount))}
+          aria-label={t.crossMapRelationBadge.replace("%count%", String(crossMapCount))}
+          role="img"
+        >
+          <ArrowUpRight size={12} aria-hidden="true" />
+          {crossMapCount > 1 && <span>{crossMapCount}</span>}
         </div>
       )}
 

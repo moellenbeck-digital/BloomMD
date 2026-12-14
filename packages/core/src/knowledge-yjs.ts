@@ -3,21 +3,42 @@
  * instead of a Markdown string. Used by the sync server so an agent can add and update nodes while
  * people are editing the same map; Yjs merges both.
  */
-import type * as Y from "yjs";
-import { assertBlockedBy, assertKnowledgeNodeInput, KNOWLEDGE_MAX_NODES_PER_CALL, KnowledgeInputError, KnowledgeNodeNotFoundError, knowledgeMetadata, knowledgeNodeFingerprint, localIsoDay, type KnowledgeChange, type KnowledgeNodeInput } from "./knowledge";
+import * as Y from "yjs";
+import { guardKnowledgeAgentWrite, readKnowledgeRelease, type KnowledgeRelease } from "./knowledge-release";
+import { assertBlockedBy, assertKnowledgeNodeInput, crossMapTarget, KNOWLEDGE_MAX_NODES_PER_CALL, KnowledgeInputError, KnowledgeNodeNotFoundError, knowledgeMetadata, knowledgeNodeFingerprint, localIsoDay, type KnowledgeChange, type KnowledgeNodeInput } from "./knowledge";
 import type { MarkdownNodeMetadata } from "./obsidian-markdown";
-import { MAX_HEADING_LEVEL, type MindMapNodeMetadata } from "./types";
+import { parseFile, serializeForTransport } from "./parser";
+import { MAX_HEADING_LEVEL, type MindMapFrontmatter, type MindMapNodeMetadata } from "./types";
+import { yDocToDocument } from "./yjs-bridge";
 import { yUpdateContentDiff } from "./yjs-content-sync";
 import { yAddNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /**
- * Validates every input against the current document first (Yjs changes cannot be rolled back),
- * then applies all of them in one transaction. Returns the same shape as `applyKnowledgeNodes`,
+ * Yjs changes cannot be rolled back, and not every failure shows before the change: `apply` runs on a copy first, so a
+ * call that fails leaves the document as it was.
+ */
+function allOrNothing<T>(yDoc: Y.Doc, apply: (doc: Y.Doc) => T): T {
+  const copy = new Y.Doc();
+  try {
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(yDoc));
+    apply(copy);
+  } finally {
+    copy.destroy();
+  }
+  return apply(yDoc);
+}
+
+/**
+ * Applies all inputs in one transaction, or none of them. Returns the same shape as `applyKnowledgeNodes`,
  * without Markdown, and sets `updatedAt` by the same rule.
  */
 export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInput[], today = localIsoDay()): Omit<KnowledgeChange, "markdown"> {
+  return allOrNothing(yDoc, (doc) => writeKnowledgeNodes(doc, inputs, today));
+}
+
+function writeKnowledgeNodes(yDoc: Y.Doc, inputs: KnowledgeNodeInput[], today: string): Omit<KnowledgeChange, "markdown"> {
   if (inputs.length > KNOWLEDGE_MAX_NODES_PER_CALL) throw new KnowledgeInputError(`At most ${KNOWLEDGE_MAX_NODES_PER_CALL} nodes per call.`);
   inputs.forEach(assertKnowledgeNodeInput);
   const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
@@ -55,6 +76,7 @@ export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInpu
   }
   for (const input of inputs) {
     for (const relation of input.relations ?? []) {
+      if (crossMapTarget(relation.target)) continue; // another map: checked by the caller, stored as written
       if (!yNodes.has(relation.target) && !refs.has(relation.target)) throw new Error(`Unknown node "${relation.target}": use an existing id or a ref created earlier in this call.`);
     }
   }
@@ -103,4 +125,47 @@ export function applyKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInpu
     }
   });
   return { ids, created, updated };
+}
+
+const AGENT_GUARDED_KEYS = ["freigabe", "freigegeben_von", "freigegeben_am", "freigegeben_hash", "autor"] as const;
+
+/**
+ * `applyKnowledgeNodesToYDoc` for an agent (#636). The release of the old text is taken back and the agent noted as
+ * author in the same transaction, so the new text is never seen or stored with the old release, also while the map is
+ * open. Node operations never release anything.
+ */
+export function applyAgentKnowledgeNodesToYDoc(yDoc: Y.Doc, inputs: KnowledgeNodeInput[], agent: string, today = localIsoDay()): Omit<KnowledgeChange, "markdown"> {
+  return allOrNothing(yDoc, (doc) => writeAgentKnowledgeNodes(doc, inputs, agent, today));
+}
+
+function writeAgentKnowledgeNodes(yDoc: Y.Doc, inputs: KnowledgeNodeInput[], agent: string, today: string): Omit<KnowledgeChange, "markdown"> {
+  const stored = () => serializeForTransport(yDocToDocument(yDoc));
+  const filename = yDocToDocument(yDoc).filePath;
+  // The form readers get, the same one the release rules for whole maps judge.
+  const once = (markdown: string) => serializeForTransport(parseFile(filename, markdown));
+  const readBack = (markdown: string) => once(once(markdown));
+  const before = once(stored());
+  let result!: Omit<KnowledgeChange, "markdown">;
+  yDoc.transact(() => {
+    result = writeKnowledgeNodes(yDoc, inputs, today);
+    const after = stored();
+    // Nodes cannot be taken back out of a live document: when the rules give no answer, the map waits for a person.
+    let wanted: KnowledgeRelease = { freigabe: "zur-freigabe", autor: agent };
+    try {
+      const guarded = guardKnowledgeAgentWrite({ before, after, readBack, agent, reviewer: false, today });
+      if (guarded !== null) wanted = readKnowledgeRelease(readBack(guarded));
+    } catch {
+      // Same as no answer.
+    }
+    const yMeta = yDoc.getMap("meta");
+    const frontmatter = { ...(yMeta.get("frontmatter") as MindMapFrontmatter) } as Record<string, unknown>;
+    const current = readKnowledgeRelease(readBack(after));
+    const differs = AGENT_GUARDED_KEYS.filter((key) => current[key] !== wanted[key]);
+    for (const key of differs) {
+      if (wanted[key] === undefined) delete frontmatter[key];
+      else frontmatter[key] = wanted[key];
+    }
+    if (differs.length > 0) yMeta.set("frontmatter", frontmatter);
+  });
+  return result;
 }

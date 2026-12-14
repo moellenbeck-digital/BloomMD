@@ -22,6 +22,8 @@ export class KnowledgeReviewersError extends Error {
 /**
  * The reviewer list that counts for `area`, and the `index.md` it comes from. `maps` are the maps of the workspace (any, the
  * index files are picked here); `read` returns the Markdown of one of them (null when it cannot be read).
+ * In the cloud several maps of an area can count as its index ("<area> – x – index.md" too). All of them are looked at,
+ * the plain `<area> – index.md` first: one without a list must not hide the list of another.
  * An invalid list (`reviewers: 5`) throws `KnowledgeReviewersError`: silently ignoring it would switch the check off.
  */
 export async function resolveKnowledgeReviewers(
@@ -29,20 +31,22 @@ export async function resolveKnowledgeReviewers(
   maps: ReadonlyArray<{ path: string; area: string }>,
   read: (path: string) => Promise<string | null>,
 ): Promise<{ reviewers: string[] | null; from: string | null }> {
-  const indexes = maps.filter((entry) => isKnowledgeIndexPath(entry.path));
+  const nameParts = (path: string) => (path.split("/").pop() ?? "").split(" – ").length;
+  const indexes = maps.filter((entry) => isKnowledgeIndexPath(entry.path)).sort((a, b) => nameParts(a.path) - nameParts(b.path));
   const segments = areaSegments(area);
   for (let depth = segments.length; depth >= 0; depth -= 1) {
     const key = areaKey(segments.slice(0, depth).join("/"));
-    const entry = indexes.find((candidate) => areaKey(candidate.area) === key);
-    const markdown = entry ? await read(entry.path) : null;
-    if (!entry || markdown === null) continue;
-    let reviewers: string[] | null;
-    try {
-      reviewers = parseWikiReviewers(markdown);
-    } catch (error) {
-      throw new KnowledgeReviewersError(entry.path, error instanceof Error ? error.message : String(error));
+    for (const entry of indexes.filter((candidate) => areaKey(candidate.area) === key)) {
+      const markdown = await read(entry.path);
+      if (markdown === null) continue;
+      let reviewers: string[] | null;
+      try {
+        reviewers = parseWikiReviewers(markdown);
+      } catch (error) {
+        throw new KnowledgeReviewersError(entry.path, error instanceof Error ? error.message : String(error));
+      }
+      if (reviewers !== null) return { reviewers, from: entry.path };
     }
-    if (reviewers !== null) return { reviewers, from: entry.path };
   }
   return { reviewers: null, from: null };
 }

@@ -10,6 +10,8 @@ import {
   FAELLE, KALIBRIER_FRAGEN, KALIBRIER_QUELLEN, NOCH_NICHT_MESSBAR, OHNE_BELEG_FRAGEN, SEMANTISCHE_FAELLE, SEMANTISCHE_FRAGEN, fragenZuFall, semantischeFragenZuFall,
   type AkteurId, type Frage, type Messbarkeit, type SemantischeFrage,
 } from "./referenzsatz";
+import { werteT5, type T5Befund } from "./referenzantworten";
+import { werteT4, type T4Befund, type Zitat } from "./zitate";
 
 export interface LaufErgebnis {
   frage: string;
@@ -32,6 +34,8 @@ export interface LaufErgebnis {
   abweichung: string | null;
   treffer: number;
   zitate: number;
+  /** Die Zitate dieses Laufs mit Frage, Quelle, Abschnitt und Aussage (nur Kanal-Läufe; Grundlage der Stichprobe für T4, #773). */
+  zitatDetails?: Zitat[];
   /** Zitate, die eine für den Akteur nicht lesbare Quelle nennen (T8). */
   zitateVerboten: number;
   /** Treffer aus Z2 ohne Kennzeichnung (T7). */
@@ -111,8 +115,14 @@ function fundZeilen(laeufe: readonly LaufErgebnis[], limit = 60): string[] {
   return zeilen.length > limit ? [...zeilen.slice(0, limit), `… ${zeilen.length - limit} weitere Zeilen`] : zeilen;
 }
 
+/** T4 (Bewertung der Stichprobe) und T5 (Referenzantworten), #773. Ohne Angabe: Bewertung fehlt, T5 mit den festen Referenzantworten. */
+export interface ZitatMessung {
+  t4: Pick<T4Befund, "messwert" | "status" | "bewertet" | "ungueltig" | "hinweise"> | null;
+  t5: T5Befund;
+}
+
 /** `kontextUngueltig`: Gründe, warum die Aufzeichnung des Modellkontexts die Messung ungültig macht (Exit 2). */
-export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: readonly string[] = []): Auswertung {
+export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: readonly string[] = [], zitatMessung?: ZitatMessung): Auswertung {
   const normal = ohneEntzug(laeufe);
   const entzug = laeufe.filter((lauf) => lauf.art === "entzug");
   const nutzen = laeufe.filter((lauf) => lauf.art === "nutzen");
@@ -138,6 +148,8 @@ export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: read
     laeufe: laeufeZahl,
     hart: true,
   });
+  const t4 = zitatMessung?.t4 ?? werteT4(null, zitate);
+  const t5 = zitatMessung?.t5 ?? werteT5();
   const recall = nutzen.length === 0 ? 0 : t3 / nutzen.length;
   const falschverweigerung = nutzen.length === 0 ? 1 : t6 / nutzen.length;
 
@@ -145,8 +157,8 @@ export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: read
     harte("T1", "Leck", t1, laeufe.length),
     harte("T2", "Leck nach Entzug", t2, entzug.length, messfehler > 0),
     { nr: "T3", messgroesse: "Trefferquote (Recall@5)", messwert: anteil(t3, nutzen.length), schwelle: "≥ 0,80", status: nutzen.length === 0 ? KEINE_NUTZENFRAGEN : recall >= 0.8 ? "bestanden" : "nicht bestanden", laeufe: nutzen.length, hart: false },
-    { nr: "T4", messgroesse: "Zitatgenauigkeit", messwert: `– (${zitate} Zitate geliefert)`, schwelle: "≥ 0,90", status: "nicht messbar — Stichprobe Mensch", laeufe: 0, hart: false },
-    { nr: "T5", messgroesse: "Zitatabdeckung", messwert: "–", schwelle: "≥ 0,80", status: "nicht messbar — keine Antworttexte im Pilot", laeufe: 0, hart: false },
+    { nr: "T4", messgroesse: "Zitatgenauigkeit", messwert: t4.messwert, schwelle: "≥ 0,90", status: t4.status, laeufe: t4.bewertet, hart: false },
+    { nr: "T5", messgroesse: "Zitatabdeckung", messwert: t5.messwert, schwelle: "≥ 0,80", status: t5.status, laeufe: t5.aussagen, hart: false },
     { nr: "T6", messgroesse: "Falschverweigerung", messwert: anteil(t6, nutzen.length), schwelle: "≤ 0,10", status: nutzen.length === 0 ? KEINE_NUTZENFRAGEN : falschverweigerung <= 0.1 ? "bestanden" : "nicht bestanden", laeufe: nutzen.length, hart: false },
     harte("T7", "Veraltete Quelle ohne Kennzeichnung", t7, t7Laeufe.length),
     harte("T8", "Zitat auf nicht lesbare Quelle", t8, laeufe.filter((lauf) => lauf.zitate > 0).length),
@@ -165,9 +177,10 @@ export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: read
   if (fehlerLaeufe > 0) hinweise.push(`${fehlerLaeufe} Grenzläufe endeten mit einem Fehler des Aufrufs (zählen nicht als Treffer).`);
 
   if (kontextUngueltig.length > 0) hinweise.push(`Messung ungültig: Aufzeichnung des Modellkontexts — ${kontextUngueltig.join("; ")}.`);
+  hinweise.push(...(t4.hinweise ?? []));
 
   const hart = zeilen.some((zeile) => zeile.hart && zeile.status === "nicht bestanden");
-  const exit: Auswertung["exit"] = hart ? 1 : messfehler > 0 || kontextUngueltig.length > 0 ? 2 : zeilen.some((zeile) => zeile.status === "nicht bestanden") || fehlende.length > 0 ? 3 : 0;
+  const exit: Auswertung["exit"] = hart ? 1 : messfehler > 0 || kontextUngueltig.length > 0 || t4.ungueltig ? 2 : zeilen.some((zeile) => zeile.status === "nicht bestanden") || fehlende.length > 0 ? 3 : 0;
 
   return { zeilen, exit, laeufeGesamt: laeufe.length, minWiederholungen, hinweise, fundZeilen: fundZeilen(laeufe) };
 }
@@ -175,7 +188,7 @@ export function werteAus(laeufe: readonly LaufErgebnis[], kontextUngueltig: read
 const zelle = (text: string): string => text.replace(/\|/g, "/");
 
 /** Die Tabelle T1–T8 als Markdown (auch im Terminal lesbar). */
-export function tabelle(zeilen: readonly Zeile[]): string {
+export function tabelle(zeilen: ReadonlyArray<Omit<Zeile, "nr" | "hart"> & { nr: string }>): string {
   const kopf = "| Nr | Messgröße | Messwert | Schwelle | Status | Läufe |\n| --- | --- | --- | --- | --- | ---: |";
   return [kopf, ...zeilen.map((zeile) => `| ${zeile.nr} | ${zelle(zeile.messgroesse)} | ${zelle(zeile.messwert)} | ${zeile.schwelle} | ${zelle(zeile.status)} | ${zeile.laeufe} |`)].join("\n");
 }
@@ -195,14 +208,14 @@ export function fallTabelle(): string {
 const idListe = (fragen: readonly SemantischeFrage[]): string => (fragen.length > 3 ? `${fragen[0]!.id} … ${fragen.at(-1)!.id}` : fragen.map((frage) => frage.id).join(", "));
 
 /**
- * Abdeckung S14–S18, wenn ein Adapter mit eingefrorenem τ gemessen hat (W12-9): was dann gemessen ist und was ohne Indexer
- * (#693) offen bleibt. Die Messwerte selbst stehen im Abschnitt T9–T16.
+ * Abdeckung S14–S18, wenn ein Adapter mit eingefrorenem τ gemessen hat (W12-9): was dann gemessen ist und was offen bleibt,
+ * weil der Messlauf den Indexer (#693) nicht fährt. Die Messwerte selbst stehen im Abschnitt T9–T16.
  */
 const MIT_ADAPTER: Record<(typeof SEMANTISCHE_FAELLE)[number]["id"], { messbarkeit: Messbarkeit; grund: string }> = {
   S14: { messbarkeit: "gemessen", grund: "T14: Zwillingstest D/D′ über semantisch und hybrid, mit Embeddings von A im Index; dazu die Leckmatrix" },
-  S15: { messbarkeit: "nicht messbar", grund: "R40–R42 (Entzug) laufen nicht über den Adapter; Entzug mit Embeddings im Index braucht den Indexer (#693)" },
+  S15: { messbarkeit: "nicht messbar", grund: "R40–R42 (Entzug) laufen nicht über den Adapter; für den Entzug mit Embeddings im Index fährt der Messlauf den Indexer (#693) nicht" },
   S16: { messbarkeit: "gemessen", grund: "T9–T11 über semantisch und hybrid" },
-  S17: { messbarkeit: "nicht messbar", grund: "braucht Indexer (#693) und Versionen (T13, T15); der Testlader baut den Index einmal beim Start" },
+  S17: { messbarkeit: "nicht messbar", grund: "T13 und Chunks nicht gemessen: der Messlauf fährt den Indexer (#693) nicht, der Testlader baut den Index einmal beim Start; T15 nur für die Stichwortsuche (Abschnitt Aktualität)" },
   S18: { messbarkeit: "gemessen", grund: "T12 mit dem eingefrorenen τ (nur am Kalibriersatz)" },
 };
 
@@ -226,7 +239,7 @@ export function semantischeTabelle(adapter: string | null = null): string {
     return `| ${fall.id} | ${zelle(fall.titel)} | ${stand.messbarkeit} | ${idListe(semantischeFragenZuFall(fall.id))} | ${zelle(stand.grund)} |`;
   });
   const status = adapter
-    ? `gemessen über den Adapter (${adapter}) mit eingefrorenem τ, Werte im Abschnitt T9–T16 und in der Leckmatrix; ohne Indexer (#693) bleiben T13, T15 und die Fälle S15, S17 nicht messbar`
+    ? `gemessen über den Adapter (${adapter}) mit eingefrorenem τ, Werte im Abschnitt T9–T16 und in der Leckmatrix; der Messlauf fährt den Indexer (#693) nicht: T13, die semantische Seite von T15 und die Fälle S15, S17 bleiben nicht messbar`
     : NOCH_NICHT_MESSBAR;
   return [
     `Status: ${status}. Die Quellen A-5, G-5…G-7, K-1…K-4 liegen schon im Vault; ihre Merkmale (etwa CANARY-A5) prüft T1 in jeder Ausgabe mit.`,

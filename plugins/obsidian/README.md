@@ -246,7 +246,9 @@ This checkout is a public release mirror. Development changes belong in the [Blo
 
 ## License
 
-BloomMD for Obsidian is licensed under the [MIT License](LICENSE), including the
-shared BloomMD Core snapshots (`src/markdown-document.ts`, `src/core-types.ts`) that the
-public mirror carries for each release. The rest of BloomMD (apps, sync server and the
-monorepo) is licensed under the Elastic License 2.0; see https://bloommd.io/lizenz.
+From the next release on, BloomMD for Obsidian is licensed under the
+[Elastic License 2.0 (ELv2)](LICENSE), like the rest of BloomMD (apps, sync server and the
+monorepo), including the shared BloomMD Core snapshots (`src/markdown-document.ts`,
+`src/core-types.ts`) that the public mirror carries for each release. Plugin versions
+published up to and including `0.8.2` remain under the MIT License; its text is kept in
+[LICENSE-MIT-legacy](LICENSE-MIT-legacy). See https://bloommd.io/lizenz.

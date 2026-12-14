@@ -256,6 +256,8 @@ async function installWorkspaceMock(page: Page) {
 
 async function openWorkspaceMap(page: Page) {
   await page.getByTestId("open-browser-workspace").click();
+  await expect(page.getByTestId("workspace-readonly")).toBeVisible();
+  await page.getByTestId("map-view-workspace").click();
   await expect(page.getByTestId("workspace-map")).toBeVisible();
   await expect(page.getByTestId("graph-preset-knowledge")).toBeVisible();
   await page.getByTestId("graph-preset-knowledge").click();

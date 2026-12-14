@@ -1619,6 +1619,28 @@ function HomeContent({
       const newFilename = filenameForTitleInPath(oldFilename, title);
       const store = useMindMapStore.getState();
       const isActiveFile = currentFileRef.current === oldFilename;
+      // A file of the local folder exists only in that folder: the server API knows neither file nor
+      // directory (its PUT answered 500/ENOENT). Set the title and save it into the folder like any
+      // other edit; the filename stays, the folder has no rename.
+      const localWorkspace = browserWorkspaceRef.current;
+      if (
+        isActiveFile &&
+        localWorkspace &&
+        store.document &&
+        browserWorkspaceFiles.some((entry) => entry.path === oldFilename)
+      ) {
+        try {
+          store.renameNode(store.document.rootId, title);
+          const after = useMindMapStore.getState();
+          const revision = after.editRevision;
+          if (after.document) await localWorkspace.write(oldFilename, serializeToMarkdown(after.document));
+          useMindMapStore.getState().markSaved(revision);
+          return { success: true, filename: oldFilename };
+        } catch (error) {
+          console.error("[BloomMD] Saving the title into the local folder failed:", error instanceof Error ? error.name : "unknown");
+          return { success: false, message: copy.fileRenameFailed };
+        }
+      }
       const activeDocument = isActiveFile ? store.document : null;
       const inSyncRoom =
         isActiveFile &&
@@ -1793,6 +1815,7 @@ function HomeContent({
       }
     },
     [
+      browserWorkspaceFiles,
       cloudWorkspace?.id,
       connectDocumentSync,
       copy.fileRenameConflict,

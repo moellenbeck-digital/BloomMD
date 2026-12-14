@@ -115,7 +115,12 @@ async function openAndEditBeforeFirstSync(withOfflineQueue: boolean) {
   yAddNode(doc, "root", "Neuer Knoten");
   provider.connect();
   await waitFor(() => provider.getStatus() === "connected", "the connection");
-  await Bun.sleep(400);
+  // Room, device and the saved note all show the edits; the handshake has been answered by then.
+  await waitFor(
+    () => server.roomTitles().join("|") === EDITED.join("|") && titlesOf(doc).join("|") === EDITED.join("|"),
+    "the edits in room and device",
+  );
+  await waitFor(() => server.saved.some((titles) => titles.join("|") === EDITED.join("|")), "the save");
   return { server, doc };
 }
 
@@ -129,9 +134,79 @@ describe("edits before the first sync (database mode, real SyncProvider)", () =>
         const { server, doc } = await openAndEditBeforeFirstSync(withOfflineQueue);
         expect({ run, room: server.roomTitles() }).toEqual({ run, room: EDITED });
         expect({ run, device: titlesOf(doc) }).toEqual({ run, device: EDITED });
-        await waitFor(() => server.saved.some((titles) => titles.join("|") === EDITED.join("|")), "the save");
         while (cleanups.length > 0) cleanups.pop()!();
       }
     }, 60_000);
   }
+});
+
+const ORIGINAL = ["Alpha", "Beta", "Wurzel"];
+const FOREIGN_MARKDOWN = MARKDOWN
+  .replace("bloommd:id=root", "bloommd:id=fremd-wurzel")
+  .replace("bloommd:id=alpha", "bloommd:id=fremd-alpha")
+  .replace("bloommd:id=beta", "bloommd:id=fremd-beta");
+
+describe("first sync without a local queue: base from the start state (#861)", () => {
+  test("a note that is empty at the start and filled after open, with a drop before the first answer, connects again without close 4014", async () => {
+    const server = startDatabaseServer();
+    // Obsidian and the store open the document empty and fill it once the socket is open.
+    // The root of the repository does not resolve `yjs`; the constructor of any document is `Y.Doc`.
+    const Doc = documentToYDoc(parseFile("erster-abgleich.md", MARKDOWN)).constructor as new () => ReturnType<typeof documentToYDoc>;
+    const doc = new Doc();
+    const failures: string[] = [];
+    let connections = 0;
+    let provider: SyncProvider | null = null;
+    provider = new SyncProvider({
+      url: server.url,
+      doc,
+      resyncIntervalMs: 150,
+      connectionTimeoutMs: 10_000,
+      reconnectBaseDelayMs: 20,
+      maxReconnectAttempts: 6,
+      onFailure: (failure) => failures.push(failure.kind),
+      onStatusChange: (status) => {
+        if (status !== "connected") return;
+        connections += 1;
+        if (connections > 1) return;
+        documentToYDoc(parseFile("erster-abgleich.md", MARKDOWN), doc);
+        // The connection ends before the server answered anything.
+        (provider as unknown as { ws: WebSocket }).ws.close();
+      },
+    });
+    cleanups.push(() => provider!.destroy());
+    provider.connect();
+    await waitFor(() => connections >= 2 || failures.length > 0, "the second connection");
+    await waitFor(() => server.roomTitles().join("|") === ORIGINAL.join("|") && titlesOf(doc).join("|") === ORIGINAL.join("|"), "the content in room and device");
+    expect({ failures, status: provider.getStatus(), connections }).toEqual({ failures: [], status: "connected", connections: 2 });
+  }, 20_000);
+
+  test("another set of node ids plus an edit before the first sync is no file conflict: one retry without a base, room and device end on the room's note", async () => {
+    const server = startDatabaseServer();
+    const doc = documentToYDoc(parseFile("erster-abgleich.md", FOREIGN_MARKDOWN));
+    const failures: string[] = [];
+    const statuses: string[] = [];
+    const provider = new SyncProvider({
+      url: server.url,
+      doc,
+      resyncIntervalMs: 150,
+      connectionTimeoutMs: 10_000,
+      reconnectBaseDelayMs: 20,
+      maxReconnectAttempts: 6,
+      onFailure: (failure) => failures.push(failure.kind),
+      onStatusChange: (status) => statuses.push(status),
+    });
+    cleanups.push(() => provider.destroy());
+    yRenameNode(doc, "fremd-alpha", "Alpha umbenannt");
+    provider.connect();
+    // First connection: the announced base has another lineage, the server closes with 4014.
+    // Second connection: no base is announced, the ordinary handshake merges both sides.
+    await waitFor(() => statuses.filter((status) => status === "connected").length >= 2 || failures.length > 0, "the second connection");
+    await waitFor(() => server.roomTitles().join("|") === titlesOf(doc).join("|"), "room and device to converge");
+    expect(failures).toEqual([]);
+    expect(statuses).toContain("reconnecting");
+    expect(provider.getStatus()).toBe("connected");
+    // Same outcome as before this change: the ordinary handshake takes the room's note and the
+    // rename typed on the foreign node ids is not kept. Pinned here so a change shows up.
+    expect({ room: server.roomTitles(), device: titlesOf(doc) }).toEqual({ room: ORIGINAL, device: ORIGINAL });
+  }, 20_000);
 });

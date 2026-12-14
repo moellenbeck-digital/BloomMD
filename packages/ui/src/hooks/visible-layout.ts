@@ -11,6 +11,9 @@ function getVisibleNodes(
   const visible = new Map<string, MindMapNode>();
 
   function walk(nodeId: string) {
+    // A node is entered once. Merged or damaged collaboration data can list an ancestor (or the node
+    // itself) as child; without this guard the descent never ends (#989).
+    if (visible.has(nodeId)) return;
     const node = doc.nodes.get(nodeId);
     if (!node) return;
     visible.set(nodeId, node);

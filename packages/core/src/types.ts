@@ -22,9 +22,12 @@ export type MindMapNodeKind =
   | "task"
   | "decision";
 
-/** A concept-map connection to another node of the same map, independent of the heading hierarchy. */
+/** A concept-map connection to another node, independent of the heading hierarchy. */
 export interface MindMapNodeRelation {
-  /** Session id of a resolved node, or a text address/legacy id when unresolved. */
+  /**
+   * Session id of a resolved node of the same map, or a text address/legacy id when unresolved.
+   * With a `#`, a node of another map: `<map-path>#<nodeId>`, stored and saved unchanged.
+   */
   target: string;
   label?: string;
 }

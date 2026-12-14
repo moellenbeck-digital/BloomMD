@@ -288,7 +288,7 @@ jobs:
       )
     # 30 -> 40: the agent-gate cloud run (#600) adds a dev-server start and a migrated database.
     # 40 -> 55: the trial suites (#274, #378) add two more dev-server starts, each with its own migrated database.
-    # 55 -> 65: the abuse-protection suite (#277) adds an app and a marketing dev-server start and a migrated database.
+    # 55 -> 65: the abuse-protection suite (#277) adds an app build, an app and a marketing server start and a migrated database.
     timeout-minutes: 65
     env:
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
@@ -402,10 +402,23 @@ jobs:
           e2e/accessibility.spec.ts
           e2e/auth-shortcuts.spec.ts
           e2e/theme-custom.spec.ts
+          e2e/theme-custom-t328.spec.ts
           e2e/release-contracts.spec.ts
           e2e/mobile-smoke.spec.ts
           e2e/workspace-agent-node.spec.ts
           e2e/link-preview-abuse-t210.spec.ts
+      # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
+      # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
+      # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
+      # targets are requested, so nothing leaves the runner. A skipped case proves nothing: exactly four tests must pass.
+      - name: Run link preview rate limit end-to-end tests (@t208)
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+        run: |
+          set -o pipefail
+          bun run test:e2e:link-preview-rate-limit 2>&1 | tee "$RUNNER_TEMP/link-preview-rate-limit.log"
+          grep -Eq "^ +4 passed" "$RUNNER_TEMP/link-preview-rate-limit.log" || { echo "::error title=link preview rate limit::expected 4 passed, none skipped"; exit 1; }
       # Plausible tracking (#299): the spec starts the production build above twice with different env
       # (tracking on, then BLOOMMD_PLAUSIBLE_DISABLED=true) and a local counterpart, so it needs no rebuild.
       # The default run above cannot cover it: its servers run in E2E test mode, which switches tracking off.
@@ -492,8 +505,27 @@ jobs:
         run: bun run test:e2e:beta
       # Separate run: the Wiki suite needs a server with the public Wiki enabled, and the main run
       # asserts it stays disabled. Next also refuses a second `next dev` for one project.
+      # It runs against a production build, not `next dev` (#866): the dev server compiled /wiki on the first
+      # request, which exceeded the 30 s test timeout in every run (first test only passed on a retry).
+      # The build before this one is the closed-beta build with other NEXT_PUBLIC_* values baked in, and the
+      # next build overwrites .next, so this suite gets its own. NEXT_PUBLIC_* must match
+      # playwright.wiki.config.ts (port 3311); BLOOMMD_WIKI_PUBLIC and BLOOMMD_WIKI_DIR are read at runtime
+      # (/api/wiki is force-dynamic) and are set by that config, not here.
+      - name: Build app production server for Wiki end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_AUTH_BYPASS: "1"
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          BLOOMMD_REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3311
+          NEXT_PUBLIC_APP_URL: http://localhost:3311
+          NEXT_PUBLIC_MARKETING_URL: http://localhost:3211
+        run: bun run build
       - name: Run Wiki end-to-end tests
         working-directory: apps/app
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
         run: bun run test:e2e:wiki
       # Cloud mode of `agent gate start` / `agent gate finish` (#599 K6, #600 K8): real auth, a real agent token,
       # the migrated database above (migrations 019 and 020) and the sync server of that database. The Playwright
@@ -575,9 +607,24 @@ jobs:
       # DE and EN on app and marketing. Real auth, own migrated database, mails only into the file outbox (the config sets
       # PLAYWRIGHT_MAIL_OUTBOX itself and starts the marketing site for K6). A skipped case proves nothing, so the run
       # must report exactly six passed tests.
+      # This suite runs against a production build, not `next dev`: the dev server restarts itself once its heap passes
+      # 80 % of the limit, which closed the port in the middle of K5 (ERR_CONNECTION_REFUSED). `next start` has no such
+      # restart and compiles nothing on demand. NEXT_PUBLIC_* are baked in here and must match the ports of
+      # playwright.account-abuse.config.ts. The marketing server for K6 serves the marketing build from above.
+      - name: Build app production server for account abuse end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          BLOOMMD_REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3513
+          NEXT_PUBLIC_APP_URL: http://localhost:3513
+          NEXT_PUBLIC_MARKETING_URL: http://localhost:3514
+        run: bun run build
       - name: Run account abuse protection end-to-end tests (@t277 K1-K6)
         working-directory: apps/app
         env:
+          PLAYWRIGHT_SERVER_MODE: production
           PLAYWRIGHT_ACCOUNT_ABUSE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_account_abuse
           RESEND_API_KEY: ""
           RESEND_FROM_EMAIL: ""

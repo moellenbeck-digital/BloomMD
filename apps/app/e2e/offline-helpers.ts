@@ -149,20 +149,6 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
     window.localStorage.setItem("bloommd-theme", "light");
     window.localStorage.setItem("bloommd_onboarding_seen", "1");
     window.localStorage.setItem("bloommd-device-label", deviceLabel);
-    // Das Testsystem läuft über HTTP (kein sicherer Kontext): `crypto.randomUUID` fehlt dort, neue Knoten scheitern.
-    // Die Shim gleicht nur diese Umgebung aus; wo die Funktion existiert (lokal, HTTPS), bleibt sie unberührt.
-    if (typeof window.crypto.randomUUID !== "function") {
-      Object.defineProperty(window.crypto, "randomUUID", {
-        configurable: true,
-        value: () => {
-          const bytes = window.crypto.getRandomValues(new Uint8Array(16));
-          bytes[6] = (bytes[6]! & 0x0f) | 0x40;
-          bytes[8] = (bytes[8]! & 0x3f) | 0x80;
-          const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-          return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-        },
-      });
-    }
   }, `Gerät ${label}`);
 
   if (signup) {
@@ -389,6 +375,41 @@ export async function waitForEmptyRoom(run: Run) {
   await expect
     .poll(async () => ((await (await fetch(`http://localhost:${syncPort}/health`)).json()) as { rooms: number }).rooms, { timeout: 30_000, intervals: [500, 1_000] })
     .toBe(0);
+}
+
+/**
+ * Restarts the local sync server process (#493): SIGTERM, wait for the exit, start a new process,
+ * wait until it is healthy (`e2e/sync-restart-server.ts`). Only the local mode has a server to restart.
+ */
+export async function restartSyncServer(): Promise<{ restarts: number; exitCode: number | null; pid: number }> {
+  const controlPort = process.env.PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT ?? "4622";
+  const response = await fetch(`http://127.0.0.1:${controlPort}/restart`, { method: "POST" });
+  const body = (await response.json()) as { restarts: number; exitCode: number | null; pid: number; error?: string };
+  expect(response.ok, `sync server restart: ${body.error ?? response.status}`).toBe(true);
+  return body;
+}
+
+/**
+ * After a restart of the sync server (#493): waits until the client is connected to the new process
+ * and its offline queue has reached it. "Synced" alone is not enough: a connection can open and drop
+ * again while the new process starts, and the provider then sits in its reconnect backoff (up to
+ * 30 s per attempt). Done when the client shows "Synced" without the "Saved locally" marker and the
+ * server counts it in a room; a failed connection is retried with "Reconnect".
+ */
+export async function expectReconnected(client: Client) {
+  const syncPort = process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT ?? "4612";
+  const retry = client.page.getByRole("button", { name: "Reconnect" });
+  await expect
+    .poll(async () => {
+      if (await retry.isVisible().catch(() => false)) await retry.click();
+      const status = await client.page.getByTestId("sync-status").innerText().catch(() => "");
+      const pending = await client.page.getByTestId("sync-offline-pending").count();
+      const health = await fetch(`http://localhost:${syncPort}/health`)
+        .then((response) => response.json() as Promise<{ clients: number }>)
+        .catch(() => ({ clients: 0 }));
+      return { synced: status.includes("Synced"), pending, serverClients: health.clients > 0 };
+    }, { message: `client ${client.label} reconnected to the restarted sync server`, timeout: 90_000, intervals: [250, 500, 1_000] })
+    .toEqual({ synced: true, pending: 0, serverClients: true });
 }
 
 /**

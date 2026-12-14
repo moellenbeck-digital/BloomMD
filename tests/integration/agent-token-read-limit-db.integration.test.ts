@@ -283,7 +283,7 @@ describe.skipIf(!url)("agent token read limit @t598 (Postgres, real sync server)
     const authorize = (tokenId: string) => persistence.authorize({ documentId: document.id, workspaceId: teamA, userId: aliceId, tokenId } as never);
 
     await setRights(bot.id, "write", {});
-    expect(await authorize(bot.id)).toBe("write");
+    expect(await authorize(bot.id)).toBe("read");
     await setRights(bot.id, "read", {});
     expect(await authorize(bot.id)).toBe("read");
     await setRights(bot.id, "write", { Sync: "kein" });

@@ -69,6 +69,20 @@ Konflikthinweis erscheint. Prüfe beide Stände, bevor du speicherst oder neu l�
 Stimmen Dateititel und eine einzelne oberste Überschrift überein, zeigt die Ordnerübersicht
 sie als einen Dateiknoten mit den zugehörigen Unterknoten. Die Markdown-Datei bleibt unverändert.
 
+### Schließen und Beenden sichern deine Änderungen
+
+**Cmd+W**, das Menü **Fenster schließen**, **Cmd+Q** und das Menü **Beenden** speichern ausstehende Änderungen sofort
+und schließen erst danach; ohne offene Änderungen erscheint kein Dialog. Das gilt auch, wenn du das automatische Speichern
+ausgeschaltet hast. Schlägt das Speichern fehl, bleibt das Fenster offen und ein Dialog nennt den Fehler:
+**Abbrechen** lässt das Fenster offen und deine Änderung erhalten, **Ohne Speichern schließen** bzw. **Ohne Speichern beenden**
+verwirft sie.
+
+**Bekannte Einschränkung — Schließknopf der Titelleiste:** Der rote Schließknopf in der Titelleiste lässt sich mit der
+eingesetzten Electrobun-Version (1.18.1) nicht abfangen. BloomMD speichert deshalb früh: sobald der Mauszeiger die Ansicht
+verlässt oder das Fenster den Fokus verliert. Das Fenster schließt hier ohne Rückfrage; schlägt das frühe Speichern fehl,
+erscheint kein Dialog. Wer ganz sichergehen will, schließt mit **Cmd+W** oder **Cmd+Q**. Die Lösung folgt mit
+[Ticket #824](https://github.com/moellenbeck-digital/BloomMD/issues/824).
+
 ## Große lokale Workspaces ab 0.5.12
 
 Ordner mit mindestens 100 Markdown-Dateien starten kompakt auf Datei-/Ordnerebene.

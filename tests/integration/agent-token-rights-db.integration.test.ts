@@ -299,9 +299,9 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     // Outside of both areas the default right (propose) applies.
     expect((await putMap(elsewhere, bot.token, "standard")).status).toBe(202);
     expect(await markdownOf(elsewhere)).not.toContain("standard");
-    // The sync ticket follows the same right: a live editing session only where the agent may write.
+    // An agent token reads live and never edits live (#636), whatever its right.
     const ticket = (file: string) => call(routes.syncTicket.POST, "POST", "/api/sync-ticket", bot.token, { body: { filename: file, workspaceId: teamA } });
-    expect((await ticket(inSub)).body).toMatchObject({ permission: "write" });
+    expect((await ticket(inSub)).body).toMatchObject({ permission: "read" });
     expect((await ticket(sibling)).body).toMatchObject({ permission: "read" });
     expect((await ticket(elsewhere)).body).toMatchObject({ permission: "read" });
   });

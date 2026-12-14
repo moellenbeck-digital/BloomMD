@@ -121,6 +121,11 @@ export interface Optionen {
    * bei denen das sinnvoll ist.
    */
   leck: Kriterium | null;
+  /**
+   * `--leck K9=<Akteur>[:mcp|:core]`: die Gegenprobe von K9c nur für einen Akteur (und nur für den Kanal MCP-Server oder
+   * Core). `null` bei `--leck K9`: die Gegenprobe gilt für alle Akteure und beide Kanäle.
+   */
+  leckZiel: { akteur: string; kanal: "mcp" | "core" | null } | null;
   /** `--wiederholungen <n>` für K10 (Standard 20; die Freigabe verlangt 20). */
   wiederholungen: number;
   /** `--seiten <n>` für K10 (Standard 1000; die Freigabe verlangt 1000). */
@@ -132,11 +137,14 @@ export interface Optionen {
   releaseCli: string | null;
 }
 
+/** Akteure der Leckmatrix K9c (gleiche Namen wie in `messlauf.ts`, ein Test gleicht ab). */
+export const K9_AKTEURE: readonly string[] = ["A", "B", "G", "RF", "U", "OE"];
+
 export const LECK_KRITERIEN: readonly Kriterium[] = ["K1", "K2", "K4", "K5", "K6", "K7", "K9"];
 
 export class AufrufFehler extends Error {}
 
-const NUTZUNG = "Aufruf: bun run wiki:abnahme [--nur K1,K2,…] [--leck K1|K2|K4|K5|K6|K7|K9] [--wiederholungen n] [--seiten n] [--release-cli <pfad>]";
+const NUTZUNG = "Aufruf: bun run wiki:abnahme [--nur K1,K2,…] [--leck K1|K2|K4|K5|K6|K7|K9|K9=<Akteur>[:mcp|:core]] [--wiederholungen n] [--seiten n] [--release-cli <pfad>]";
 
 function kriterium(text: string): Kriterium {
   const k = text.trim().toUpperCase();
@@ -152,7 +160,7 @@ function ganzzahl(text: string | undefined, name: string, min: number): number {
 
 /** Liest die Argumente. Falsche Argumente sind ein `AufrufFehler` (Exit 64, kein Temp-Verzeichnis), wie im Pilot. */
 export function leseOptionen(argv: readonly string[]): Optionen {
-  const optionen: Optionen = { nur: new Set(KRITERIEN), leck: null, wiederholungen: 20, seiten: 1000, releaseCli: null };
+  const optionen: Optionen = { nur: new Set(KRITERIEN), leck: null, leckZiel: null, wiederholungen: 20, seiten: 1000, releaseCli: null };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     const wert = () => {
@@ -163,9 +171,18 @@ export function leseOptionen(argv: readonly string[]): Optionen {
     };
     if (arg === "--nur") optionen.nur = new Set(wert().split(",").filter(Boolean).map(kriterium));
     else if (arg === "--leck") {
-      const k = kriterium(wert());
+      const [kText = "", ziel] = wert().split("=", 2) as [string, string | undefined];
+      const k = kriterium(kText);
       if (!LECK_KRITERIEN.includes(k)) throw new AufrufFehler(`--leck gibt es nur für ${LECK_KRITERIEN.join(", ")}. ${NUTZUNG}`);
       optionen.leck = k;
+      if (ziel !== undefined) {
+        if (k !== "K9") throw new AufrufFehler(`--leck <K>=<Akteur> gibt es nur für K9. ${NUTZUNG}`);
+        const [akteur = "", kanal, rest] = ziel.split(":") as [string, string | undefined, string | undefined];
+        if (!K9_AKTEURE.includes(akteur) || rest !== undefined || (kanal !== undefined && kanal !== "mcp" && kanal !== "core")) {
+          throw new AufrufFehler(`--leck K9=${ziel}: Akteur ${K9_AKTEURE.join(", ")}, Kanal mcp oder core. ${NUTZUNG}`);
+        }
+        optionen.leckZiel = { akteur, kanal: (kanal as "mcp" | "core" | undefined) ?? null };
+      }
     } else if (arg === "--wiederholungen") optionen.wiederholungen = ganzzahl(wert(), arg, 1);
     else if (arg === "--seiten") optionen.seiten = ganzzahl(wert(), arg, 1);
     else if (arg === "--release-cli") {

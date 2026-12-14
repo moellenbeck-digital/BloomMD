@@ -29,6 +29,7 @@ const config: SyncServerConfig = {
   persistenceRetryMaxDurationMs: parseInt(process.env.SYNC_PERSIST_RETRY_MAX_DURATION_MS || "10000", 10),
   persistenceSaveTimeoutMs: parseInt(process.env.SYNC_PERSIST_SAVE_TIMEOUT_MS || "15000", 10),
   shutdownTimeoutMs: parseInt(process.env.SYNC_SHUTDOWN_TIMEOUT_MS || "20000", 10),
+  accessRecheckMs: parseInt(process.env.SYNC_ACCESS_RECHECK_MS || "5000", 10),
   telemetry,
 };
 
@@ -54,9 +55,12 @@ for (const [name, value] of [
   ["SYNC_PERSIST_RETRY_MAX_DURATION_MS", config.persistenceRetryMaxDurationMs],
   ["SYNC_PERSIST_SAVE_TIMEOUT_MS", config.persistenceSaveTimeoutMs],
   ["SYNC_SHUTDOWN_TIMEOUT_MS", config.shutdownTimeoutMs],
+  ["SYNC_ACCESS_RECHECK_MS", config.accessRecheckMs],
 ] as const) {
   if (!Number.isSafeInteger(value) || value! < 1) throw new Error(`${name} must be a positive integer.`);
 }
+// A longer interval would leave withdrawn access open too long (and a huge value breaks the timer).
+if (config.accessRecheckMs! > 60_000) throw new Error("SYNC_ACCESS_RECHECK_MS must be at most 60000.");
 
 const persistence = config.databaseUrl ? createDatabasePersistence(config.databaseUrl, { quotaEnforced: isAccountQuotaEnforced() }) : undefined;
 const roomManager = createRoomManager(config, persistence);

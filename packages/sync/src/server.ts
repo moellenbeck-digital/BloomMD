@@ -1,14 +1,15 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { isKnowledgeInputError, KnowledgeNodeNotFoundError, parseKnowledgeNodeInputs, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { cors } from "hono/cors";
 import { timingSafeEqual } from "node:crypto";
 import { createBunWebSocket } from "hono/bun";
 import type { ServerWebSocket } from "bun";
 import { createSyncTelemetry, type SyncTelemetry } from "./observability";
-import { SyncNodeConflictError, SyncRoomBusyError, SyncRoomCapacityError, SyncServerDrainingError, type RoomManager, type RoomShutdownResult } from "./rooms";
-import { SyncDocumentNotFoundError, SyncDocumentVersionConflictError } from "./persistence";
+import { SyncNodeConflictError, SyncReadOnlyError, SyncRoomBusyError, SyncRoomCapacityError, SyncServerDrainingError, type RoomManager, type RoomShutdownResult } from "./rooms";
+import { SyncDocumentNotFoundError, SyncDocumentVersionConflictError, SyncWriteForbiddenError } from "./persistence";
 import { AccountQuotaExceededError, QUOTA_EXCEEDED_CODE } from "@bloommd/core/account-quota";
 import type { RoomDescriptor, SyncRoom, SyncServerConfig, WebSocketData } from "./types";
+import { createAccessRecheck, DEFAULT_ACCESS_RECHECK_MS } from "./access-recheck";
 import { parseFile, sanitizeMarkdownFilename, verifySyncTicket } from "@bloommd/core";
 import { sendSyncStep1, handleSyncMessage, isReadOnlyMessageAllowed, releaseAwarenessClients, sendAwarenessStates } from "./sync-handler";
 
@@ -127,6 +128,12 @@ function mutationErrorResponse(error: unknown) {
   if (error instanceof SyncServerDrainingError) {
     return { status: 503 as const, body: { error: "Sync server is draining for shutdown.", code: "SYNC_DRAINING" } };
   }
+  if (error instanceof SyncReadOnlyError) {
+    return { status: 403 as const, body: { error: "This document is read-only for your access.", code: "READ_ONLY" } };
+  }
+  if (error instanceof SyncWriteForbiddenError) {
+    return { status: 403 as const, body: { error: "This document is read-only for your access.", code: "READ_ONLY" } };
+  }
   if (error instanceof SyncNodeConflictError) {
     return { status: 409 as const, body: { error: "The target node changed or was removed after the agent task was created.", code: "AGENT_NODE_STALE" } };
   }
@@ -175,6 +182,8 @@ export interface SyncWebSocketState {
    * could overtake its offline state and merge it silently (#261).
    */
   queue?: Promise<unknown>;
+  /** When the database last confirmed the access of this connection. */
+  accessConfirmedAt?: number;
 }
 
 export interface SyncServerDrainResult {
@@ -188,8 +197,9 @@ export interface SyncServerDrainResult {
  *
  * A sync ticket is intentionally short-lived, but a WebSocket can outlive a
  * workspace membership. Every client message therefore needs a fresh
- * membership check before it is applied to the room. Filesystem rooms have no
- * database identity and keep their connection-time permission.
+ * membership check before it is applied to the room. A client that only listens
+ * is covered by the periodic check (`access-recheck.ts`). Filesystem rooms have
+ * no database identity and keep their connection-time permission.
  */
 export async function refreshSyncClientPermission(
   roomManager: Pick<RoomManager, "authorize">,
@@ -210,7 +220,14 @@ export async function refreshSyncClientPermission(
 
 export type SyncMessageDisposition = "processed" | "ignored" | "revoked";
 
-export function getSyncRoomOpenFailure(error: unknown): { code: 4004 | 4008; reason: "File not found" | "Room capacity reached" } {
+/** Bounds of what one connection may send before its room is ready (#857). */
+const MAX_EARLY_MESSAGES = 1000;
+const MAX_EARLY_BYTES_FACTOR = 4;
+
+export function getSyncRoomOpenFailure(error: unknown): { code: 1012 | 1013 | 4004 | 4008; reason: "Service restarting" | "Room is busy" | "File not found" | "Room capacity reached" } {
+  // Both pass: the client keeps its unsent edits and connects again. 4004 would end the connection.
+  if (error instanceof SyncServerDrainingError) return { code: 1012, reason: "Service restarting" };
+  if (error instanceof SyncRoomBusyError) return { code: 1013, reason: "Room is busy" };
   if (error instanceof SyncRoomCapacityError) {
     return { code: 4008, reason: "Room capacity reached" };
   }
@@ -268,7 +285,7 @@ export async function processSyncClientMessage(
   return finish("processed");
 }
 
-export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServerConfig, "apiKey" | "syncSecret" | "internalKey" | "allowedOrigins" | "maxClientsPerRoom" | "maxMessageBytes" | "shutdownTimeoutMs"> = {}) {
+export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServerConfig, "apiKey" | "syncSecret" | "internalKey" | "allowedOrigins" | "maxClientsPerRoom" | "maxMessageBytes" | "shutdownTimeoutMs" | "accessRecheckMs"> = {}) {
   const app = new Hono();
   const { upgradeWebSocket, websocket } = createBunWebSocket();
   const telemetry = roomManager.getTelemetry?.() ?? createSyncTelemetry({ write: () => undefined });
@@ -302,9 +319,50 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
     wsRoomMap.delete(raw);
   }
 
+  const accessRecheck = createAccessRecheck({
+    intervalMs: config.accessRecheckMs ?? DEFAULT_ACCESS_RECHECK_MS,
+    clients: wsRoomMap,
+    authorize: (descriptor) => roomManager.authorize(descriptor),
+    close: (raw, code, reason) => {
+      // Out of the room first: from here on no broadcast reaches it, whenever the close completes.
+      disconnectClient(raw);
+      raw.close(code, reason);
+    },
+    telemetry,
+  });
+
+  /** Queues one message behind the earlier ones of the same connection. */
+  function enqueueClientMessage(
+    raw: ServerWebSocket<WebSocketData>,
+    clientState: SyncWebSocketState,
+    room: SyncRoom,
+    message: Uint8Array,
+  ): void {
+    room.correlationId = clientState.correlationId;
+    const previous = clientState.queue ?? Promise.resolve();
+    clientState.queue = previous
+      .then(() => processSyncClientMessage(
+        roomManager,
+        clientState,
+        room,
+        raw,
+        message,
+        config.maxMessageBytes ?? 1024 * 1024,
+        () => draining,
+        telemetry,
+        clientState.correlationId,
+      ))
+      .catch((error: unknown) => {
+        telemetry.increment("sync_messages_dropped_total");
+        telemetry.event({ operation: "websocket.message", outcome: "error", error });
+        raw.close(1011, "Sync authorization failed");
+      });
+  }
+
   async function drain(): Promise<SyncServerDrainResult> {
     if (drainPromise) return drainPromise;
     draining = true;
+    accessRecheck.stop();
     roomManager.beginDrain();
     const activeClients = [...wsRoomMap.keys()];
     for (const raw of activeClients) {
@@ -435,7 +493,9 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
     }
   });
 
-  app.post("/internal/documents/:documentId/nodes", async (c) => {
+  // Agents have a route of their own: a sync server that does not know their rules (older, or rolled back) answers 404
+  // and changes nothing, instead of applying their nodes like those of a person (#636).
+  const applyNodes = async (c: Context, forAgent: boolean) => {
     if (!isSyncTokenAuthorized(config.syncSecret, bearerToken(c.req.header("authorization")))) {
       return c.json({ error: "Unauthorized" }, 401);
     }
@@ -443,14 +503,16 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
     const documentId = decodeURIComponent(c.req.param("documentId") ?? "");
     const correlationId = telemetry.correlationId();
     const startedAt = Date.now();
-    const body = await c.req.json<InternalDocumentBody & { nodes?: unknown }>().catch(() => null);
+    const body = await c.req.json<InternalDocumentBody & { nodes?: unknown; agent?: unknown }>().catch(() => null);
     const descriptor = body && internalDocumentDescriptor(body, documentId);
     if (!descriptor) return c.json({ error: "filename, workspaceId, userId and 1 to 200 valid nodes are required." }, 400);
+    const agent = typeof body?.agent === "string" && body.agent.trim() ? body.agent : undefined;
+    if (forAgent ? agent === undefined : body?.agent !== undefined) return c.json({ error: "`agent` belongs to the route for agents, which needs it." }, 400);
     const parsed = parseKnowledgeNodes(body?.nodes);
     if ("error" in parsed) return c.json({ error: parsed.error, code: "INVALID_NODES" }, 400);
     const { nodes } = parsed;
     try {
-      const result = await roomManager.applyKnowledgeNodes(descriptor, nodes, correlationId);
+      const result = await roomManager.applyKnowledgeNodes(descriptor, nodes, correlationId, agent);
       telemetry.event({ operation: "document.nodes", outcome: "success", durationMs: Date.now() - startedAt, roomKey: descriptor.key, correlationId });
       return c.json({
         filePath: result.document.filePath,
@@ -471,7 +533,9 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
       telemetry.event({ operation: "document.nodes", outcome: "error", durationMs: Date.now() - startedAt, roomKey: descriptor.key, correlationId, error });
       return c.json(response.body, response.status);
     }
-  });
+  };
+  app.post("/internal/documents/:documentId/nodes", (c) => applyNodes(c, false));
+  app.post("/internal/documents/:documentId/agent-nodes", (c) => applyNodes(c, true));
 
   app.post("/internal/documents/:documentId/node-content", async (c) => {
     if (!isSyncTokenAuthorized(config.syncSecret, bearerToken(c.req.header("authorization")))) {
@@ -610,6 +674,31 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
           : { key: roomParam, filename: roomParam, permission: "write" };
       const authorized = originAllowed && descriptor !== null && (config.syncSecret ? Boolean(claims) : isAuthorized(token));
 
+      // A client sends as soon as its socket is open, while the access check and the room load are
+      // still running. Dropping that loses edits for good (#857), so it waits here for the room.
+      let opening = true;
+      let early: Uint8Array[] | null = [];
+      let earlyBytes = 0;
+      let leftWhileOpening = false;
+
+      function holdEarlyMessage(raw: ServerWebSocket<WebSocketData>, message: Uint8Array): void {
+        if (!early || !authorized) return;
+        const maxMessageBytes = config.maxMessageBytes ?? 1024 * 1024;
+        earlyBytes += message.length;
+        const tooLarge = message.length > maxMessageBytes;
+        if (tooLarge || early.length >= MAX_EARLY_MESSAGES || earlyBytes > maxMessageBytes * MAX_EARLY_BYTES_FACTOR) {
+          // Closing beats dropping single messages: the client has no answer to its handshake yet,
+          // so a client with an offline queue still counts its edits as unsent and brings them again.
+          early = null;
+          telemetry.increment("sync_messages_dropped_total");
+          telemetry.event({ operation: "websocket.message", outcome: "dropped" });
+          raw.close(tooLarge ? 1009 : 1013, tooLarge ? "Message too large" : "Room is still loading");
+          return;
+        }
+        // Copied, because the runtime owns the received buffer.
+        early.push(message.slice());
+      }
+
       return {
         onOpen: async (_event, ws) => {
           const raw = ws.raw as unknown as ServerWebSocket<WebSocketData>;
@@ -637,67 +726,68 @@ export function createSyncServer(roomManager: RoomManager, config: Pick<SyncServ
             }
 
             const correlationId = telemetry.correlationId();
-            wsRoomMap.set(raw, { roomKey: room.key, descriptor, permission, userId: descriptor.userId, correlationId });
+            const clientState: SyncWebSocketState = { roomKey: room.key, descriptor, permission, userId: descriptor.userId, correlationId };
             roomManager.addClient(room, raw);
+            wsRoomMap.set(raw, clientState);
+            accessRecheck.start();
             sendSyncStep1(room.yDoc, raw);
             // Hand the newcomer the current presence, otherwise it sees an empty room until
             // somebody else happens to move.
             sendAwarenessStates(room, raw);
 
             telemetry.event({ operation: "websocket.connect", outcome: "success", roomKey: room.key, correlationId });
+
+            // No await from here to the end: later messages must queue behind the early ones.
+            opening = false;
+            for (const message of early ?? []) enqueueClientMessage(raw, clientState, room, message);
+            // A client that left meanwhile still gets its messages applied, then leaves the room.
+            if (leftWhileOpening) void Promise.resolve(clientState.queue).then(() => disconnectClient(raw));
           } catch (err) {
             const failure = getSyncRoomOpenFailure(err);
             telemetry.event({ operation: "websocket.connect", outcome: "error", error: err });
             ws.close(failure.code, failure.reason);
+          } finally {
+            opening = false;
+            early = null;
           }
         },
 
         onMessage: (event, ws) => {
-          void (async () => {
-            const raw = ws.raw as unknown as ServerWebSocket<WebSocketData>;
-            const clientState = wsRoomMap.get(raw);
-            if (!clientState) return;
-            if (draining) {
-              disconnectClient(raw);
-              ws.close(1012, "Service restarting");
-              return;
-            }
+          const raw = ws.raw as unknown as ServerWebSocket<WebSocketData>;
+          const data = event.data;
+          const message =
+            data instanceof ArrayBuffer
+              ? new Uint8Array(data)
+              : data instanceof Uint8Array
+              ? data
+              : new Uint8Array(0);
+          if (opening) {
+            holdEarlyMessage(raw, message);
+            return;
+          }
+          const clientState = wsRoomMap.get(raw);
+          if (!clientState) return;
+          if (draining) {
+            disconnectClient(raw);
+            ws.close(1012, "Service restarting");
+            return;
+          }
 
-            const room = roomManager.getRooms().get(clientState.roomKey);
-            if (!room) return;
-            room.correlationId = clientState.correlationId;
-
-            const data = event.data;
-            const message =
-              data instanceof ArrayBuffer
-                ? new Uint8Array(data)
-                : data instanceof Uint8Array
-                ? data
-                : new Uint8Array(0);
-            const previous = clientState.queue ?? Promise.resolve();
-            const current = previous.catch(() => undefined).then(() => processSyncClientMessage(
-              roomManager,
-              clientState,
-              room,
-              raw,
-              message,
-              config.maxMessageBytes ?? 1024 * 1024,
-              () => draining,
-              telemetry,
-              clientState.correlationId,
-            ));
-            clientState.queue = current;
-            await current;
-          })().catch((error: unknown) => {
-            telemetry.increment("sync_messages_dropped_total");
-            telemetry.event({ operation: "websocket.message", outcome: "error", error });
-            ws.close(1011, "Sync authorization failed");
-          });
+          const room = roomManager.getRooms().get(clientState.roomKey);
+          if (!room) return;
+          enqueueClientMessage(raw, clientState, room, message);
         },
 
         onClose: (_event, ws) => {
           const raw = ws.raw as unknown as ServerWebSocket<WebSocketData>;
-          disconnectClient(raw);
+          if (opening) {
+            leftWhileOpening = true;
+            return;
+          }
+          // Messages still waiting for their turn are applied before the room may be released.
+          const queue = wsRoomMap.get(raw)?.queue;
+          if (queue) void queue.then(() => disconnectClient(raw));
+          else disconnectClient(raw);
         },
       };
     }),

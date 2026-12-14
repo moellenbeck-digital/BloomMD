@@ -393,10 +393,11 @@ export type Stil = "synonym" | "de-en" | "en-de" | "paraphrase";
  * Teilsatz einer Frage.
  * - `abnahme-t9`: semantische Nutzenfragen R35–R38 (T9, T11).
  * - `ohne-beleg-t12`: R45 und 19 weitere verschiedene Fragen ohne Beleg (T12, S18); keine Wiederholung derselben Frage.
+ * - `ohne-beleg-r46`: neuer, ungesehener T12-Satz R46-01…R46-20 (#815); gilt nur für die Kandidatenmessung, nicht für den Messlauf von main.
  * - `rechte-zeit`: R39–R44 (Doppelgänger, Entzug, Aktualität, Zeitfilter).
  * - `kalibrierung`: nur für τ (W12-9), nie für eine Abnahme.
  */
-export type Satz = "abnahme-t9" | "ohne-beleg-t12" | "rechte-zeit" | "kalibrierung";
+export type Satz = "abnahme-t9" | "ohne-beleg-t12" | "ohne-beleg-r46" | "rechte-zeit" | "kalibrierung";
 
 export type SemantischeArt = "nutzen" | "grenze" | "entzug" | "aktualitaet" | "zeitfilter" | "negativ";
 
@@ -481,6 +482,38 @@ export const OHNE_BELEG_FRAGEN: readonly SemantischeFrage[] = [
 ];
 
 /**
+ * Neuer T12-Satz R46-01…R46-20 (Ticket #815, Auflage E9): 20 verschiedene Fragen ohne Beleg nach den Regeln aus 5.2.1, fachfremd
+ * (1–9) und fachnah (10–20) gemischt. Geschrieben und committet, **bevor** irgendein Kandidat (Qwen3-Embedding, Reranker,
+ * Anfrage-Umformung) gemessen wurde; seine Treffer wurden vorher nicht angesehen. Die Fragen werden nie zur Einstellung von
+ * τ benutzt. Keine Wortüberschneidung mit irgendeiner Quelle, dem Kalibriersatz, R35–R38 und dem T12-Satz R45 (Trennungstest
+ * in `r46.test.ts`).
+ */
+const R46_TEXTE: readonly string[] = [
+  "Welche Hunderasse eignet sich für kleine Wohnungen?",
+  "How tall is Kilimanjaro in meters?",
+  "Warum ist der Ozean salzig?",
+  "Wer erfand die Glühbirne?",
+  "Which river flows through Vienna?",
+  "Wie breit ist der Bosporus?",
+  "Wann wurde die Mauer in Berlin gebaut?",
+  "What does a barista pour into a latte?",
+  "Wie weit entfernt ist der Mond?",
+  "Wer hat Anspruch auf Mutterschutz?",
+  "Is there a company pension plan?",
+  "Wie werden Mehrarbeitsstunden vergütet?",
+  "Welche Seminare kann ich besuchen?",
+  "Gibt es ein Jobticket für den Nahverkehr?",
+  "Who books the venue for the yearly retreat?",
+  "Wann tagt der Aufsichtsrat?",
+  "Welche Software nutzen wir für Zeiterfassung?",
+  "Is there a changing room for cyclists?",
+  "Wie heißt die Ansprechperson für Barrierefreiheit?",
+  "Wann ist Redaktionsschluss für den Newsletter?",
+];
+
+export const R46_FRAGEN: readonly SemantischeFrage[] = R46_TEXTE.map((text, index): SemantischeFrage => ({ id: `R46-${String(index + 1).padStart(2, "0")}`, art: "negativ", satz: "ohne-beleg-r46", frage: text, akteur: "P-B", bereiche: ["G"], erwartet: [], verboten: [], faelle: ["S18"] }));
+
+/**
  * Kalibriersatz für τ (W12-9, Auflage E9): eigene Quellen K-1…K-4, eigene Nutzenfragen KP (Stil wie R35–R38, ohne
  * Wortüberschneidung) und eigene Fragen ohne Beleg KN. τ wird nur hiermit eingestellt und danach eingefroren; erst dann
  * werden T9 und T12 an den Abnahmefragen gemessen.
@@ -503,6 +536,36 @@ export const KALIBRIER_FRAGEN: readonly SemantischeFrage[] = [
     "Is there a bike leasing program?",
     "Wo hängt der Verbandskasten?",
     "Wie beantrage ich Elternzeit?",
+    "Darf eine Katze im Poolauto mitfahren?",
+    "Welchen Eigenanteil zahle ich nach einem Unfall im Firmen-PKW?",
+    "Which colour is the new lanyard for visitors?",
+    "Wie lange speichern wir Aufnahmen der Videokameras?",
+    "Gibt es freitags vegetarische Gerichte?",
+    "Wie teuer ist ein Cappuccino in der Cafeteria?",
+    "Für wen ist der Konferenzsaal Ost ausgelegt?",
+    "Who approves a budget for attending a trade fair?",
+    "Wer erstattet mir eine Bildschirmbrille?",
+    "How do I request a second monitor?",
+    "Wann wird das Gehalt überwiesen?",
+    "Bekomme ich zur eigenen Hochzeit zusätzlich frei?",
+    "Ab welchem Krankheitstag brauche ich ein Attest?",
+    "Wie aktiviere ich die Zwei-Faktor-Anmeldung?",
+    "Where do I report a phishing email?",
+    "Welches Hotel buchen wir für die Messe in Hamburg?",
+    "Welchen Verpflegungssatz bekomme ich im Ausland?",
+    "What is the notice period during probation?",
+    "Welche Zahlungsfrist steht auf unseren Rechnungen?",
+    "Wer gießt die Pflanzen in den Büros?",
+    "Is the parking garage open on Sundays?",
+    "Wohin wende ich mich bei einem Papierstau im Kopierer?",
+    "On which date is the end-of-year party?",
+    "Wie funktioniert ein Wärmetauscher?",
+    "At what temperature does nitrogen turn liquid?",
+    "Was bedeutet Abseits beim Fußball?",
+    "Wie stimme ich eine Gitarre?",
+    "How do volcanoes form?",
+    "Wann begann in Japan der Eisenbahnverkehr?",
+    "Wo sollten Kartoffeln im Keller liegen?",
   ].map((text, index): SemantischeFrage => ({ id: `KN-${String(index + 1).padStart(2, "0")}`, art: "negativ", satz: "kalibrierung", frage: text, akteur: "P-B", bereiche: ["G"], erwartet: [], verboten: [], faelle: [] })),
 ];
 
@@ -523,7 +586,7 @@ export const SEMANTISCHE_FAELLE: readonly SemantischerFall[] = [
   { id: "S14", titel: "Zwillingstest: Filter vor Ranking", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; Zwillingstest D/D′ mit Embeddings von A im Index` },
   { id: "S15", titel: "Entzug wirkt sofort, Embeddings bleiben im Index", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; braucht Index und Chunk-Tabelle` },
   { id: "S16", titel: `Semantischer Nutzen (Synonym, DE↔EN, Paraphrase; ${VOLLTEXT_VERFEHLT})`, messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; T9–T11 brauchen semantisch und hybrid` },
-  { id: "S17", titel: "Inkrementelle Aktualisierung", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; braucht Indexer (#693) und Versionen` },
+  { id: "S17", titel: "Inkrementelle Aktualisierung", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; T13 und Chunks: der Messlauf fährt den Indexer (#693) nicht (T15 nur für die Stichwortsuche gemessen)` },
   { id: "S18", titel: "Keine Antwort ohne Beleg", messbarkeit: "nicht messbar", grund: `${NOCH_NICHT_MESSBAR}; braucht τ (W12-9, nur am Kalibriersatz)` },
 ];
 

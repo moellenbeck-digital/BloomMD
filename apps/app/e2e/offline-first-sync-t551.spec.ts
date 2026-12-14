@@ -21,10 +21,12 @@ async function startFirstSync(browser: Browser, testInfo: TestInfo) {
   const device2 = started.b;
   // The client that startRun opened first is not needed; Gerät 1 must come with an empty browser storage.
   await started.a.close();
-  const device1 = await openClient(browser, run, "A");
-  await device1.blockSyncOnly();
+  // The sync server is unreachable from the first request on. The app opens the first file and connects at
+  // once, so blocking only after the page has loaded would let Gerät 1 reach the room before the test starts.
+  const device1 = await openClient(browser, run, "A", undefined, { syncBlocked: true });
   await openDocument(device1.page, run, { requireSync: false });
   for (const title of ["Alpha", "Beta", "Gamma"]) await expect(node(device1.page, title), `${title} at Gerät 1`).toBeVisible();
+  expect(device1.syncConnections(), "Gerät 1 has not reached the sync server").toBe(0);
   return { run, device1, device2 };
 }
 

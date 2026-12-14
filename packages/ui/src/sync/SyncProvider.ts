@@ -117,8 +117,10 @@ export class SyncProvider {
     this.offline = opts.offline ?? null;
     // Without a stored base the state the provider starts with is the base. An edit made before
     // the first sync is then queued and announced like any offline edit; the server accepts
-    // nothing else from a connection that did not announce one (#261).
-    this.base = opts.offline ? (opts.offline.base ?? Y.encodeStateAsUpdate(this.doc)) : null;
+    // nothing else from a connection that did not announce one (#261). This holds without a local
+    // queue as well (#861): room and device build the note independently, so their Yjs histories
+    // differ, and an edit that only travels with the handshake would be put back by the server.
+    this.base = opts.offline?.base ?? Y.encodeStateAsUpdate(this.doc);
 
     if (this.offline) {
       this.persistHandler = () => this.scheduleSave();
@@ -403,10 +405,10 @@ export class SyncProvider {
     this.stopResyncTimer();
     // The state at the moment the connection ends is what both sides agreed on; everything after
     // it is queued. Taken before the handlers are removed.
-    if (this.offline && this.ws) {
+    if (this.ws) {
       this.refreshBase();
       this.acked = false;
-      void this.saveNow();
+      if (this.offline) void this.saveNow();
     }
     if (this.updateHandler) {
       this.doc.off("update", this.updateHandler);
@@ -470,17 +472,19 @@ export class SyncProvider {
   }
 
   private announceOfflineState(ws: WebSocket): void {
-    if (!this.offline) return;
-    const device = encoding.createEncoder();
-    encoding.writeVarUint(device, MSG_DEVICE);
-    encoding.writeVarString(device, this.offline.device);
-    ws.send(encoding.toUint8Array(device));
+    if (this.offline) {
+      const device = encoding.createEncoder();
+      encoding.writeVarUint(device, MSG_DEVICE);
+      encoding.writeVarString(device, this.offline.device);
+      ws.send(encoding.toUint8Array(device));
+    }
 
     const state = Y.encodeStateAsUpdate(this.doc);
     if (!this.base || !hasPendingChanges(state, this.base)) return;
     const reconcile = encoding.createEncoder();
     encoding.writeVarUint(reconcile, MSG_RECONCILE);
-    encoding.writeVarString(reconcile, this.offline.device);
+    // An empty label becomes the server's "unknown device".
+    encoding.writeVarString(reconcile, this.offline?.device ?? "");
     encoding.writeVarUint8Array(reconcile, this.base);
     encoding.writeVarUint8Array(reconcile, state);
     ws.send(encoding.toUint8Array(reconcile));

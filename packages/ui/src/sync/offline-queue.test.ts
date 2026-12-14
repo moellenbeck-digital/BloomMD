@@ -108,11 +108,42 @@ describe("offline queue provider", () => {
     provider.destroy();
   });
 
-  test("without the offline option nothing new is sent", () => {
+  test("without the offline option no device is announced and an unchanged note sends no offline state", () => {
     const provider = new SyncProvider({ url: "ws://test", doc: new Y.Doc() });
     provider.connect();
     latest().open();
     expect(latest().sent.map(messageType)).not.toContain(MSG_DEVICE);
+    expect(latest().sent.map(messageType)).not.toContain(MSG_RECONCILE);
+    provider.destroy();
+  });
+
+  test("without the offline option an edit before the first sync is announced ahead of the handshake (#861)", () => {
+    const doc = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const provider = new SyncProvider({ url: "ws://test", doc });
+    yRenameNode(doc, "alpha", "Alpha umbenannt");
+    provider.connect();
+    latest().open();
+    const types = latest().sent.map(messageType);
+    expect(types).not.toContain(MSG_DEVICE);
+    expect(types.indexOf(MSG_RECONCILE)).toBeGreaterThanOrEqual(0);
+    expect(types.indexOf(MSG_RECONCILE)).toBeLessThan(types.indexOf(MSG_SYNC));
+    provider.destroy();
+  });
+
+  test("without the offline option an edit made while disconnected is announced on the next connection (#861)", async () => {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(server));
+    const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });
+    provider.connect();
+    latest().open();
+    // The handshake answer of the server establishes the base.
+    latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
+    latest().close(1006);
+    yRenameNode(doc, "alpha", "Alpha umbenannt");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    latest().open();
+    expect(latest().sent.map(messageType)).toContain(MSG_RECONCILE);
     provider.destroy();
   });
 

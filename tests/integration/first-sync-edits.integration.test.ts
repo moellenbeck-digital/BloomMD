@@ -210,3 +210,55 @@ describe("first sync without a local queue: base from the start state (#861)", (
     expect({ room: server.roomTitles(), device: titlesOf(doc) }).toEqual({ room: ORIGINAL, device: ORIGINAL });
   }, 20_000);
 });
+
+const BOTH_EDITED = ["Alpha Gerät A", "Beta Gerät B", "Wurzel"];
+
+describe("two devices, one room, edits before the first sync (database mode, real SyncProvider)", () => {
+  for (const withOfflineQueue of [false, true]) {
+    test(`both edits arrive in the room and on both devices, ${withOfflineQueue ? "with" : "without"} offline queue (${RUNS} runs)`, async () => {
+      for (let run = 1; run <= RUNS; run += 1) {
+        const server = startDatabaseServer();
+        const make = (device: string) => {
+          // Each device builds its own Yjs document from the note, like the app does on open.
+          const doc = documentToYDoc(parseFile("erster-abgleich.md", MARKDOWN));
+          const provider = new SyncProvider({
+            url: server.url,
+            doc,
+            resyncIntervalMs: 150,
+            connectionTimeoutMs: 10_000,
+            maxReconnectAttempts: 0,
+            ...(withOfflineQueue
+              ? { offline: { key: `k-${device}`, storage: createMemoryOfflineStorage(), device, base: null } }
+              : {}),
+          });
+          cleanups.push(() => provider.destroy());
+          return { doc, provider };
+        };
+        const a = make("Gerät A");
+        const b = make("Gerät B");
+        // Both type before the first exchange, on different nodes, and connect at the same time.
+        yRenameNode(a.doc, "alpha", "Alpha Gerät A");
+        yRenameNode(b.doc, "beta", "Beta Gerät B");
+        a.provider.connect();
+        b.provider.connect();
+        await waitFor(
+          () => a.provider.getStatus() === "connected" && b.provider.getStatus() === "connected",
+          "both connections",
+        );
+        const joined = BOTH_EDITED.join("|");
+        await waitFor(
+          () => server.roomTitles().join("|") === joined && titlesOf(a.doc).join("|") === joined && titlesOf(b.doc).join("|") === joined,
+          "both edits in room and on both devices",
+        );
+        await waitFor(() => server.saved.some((titles) => titles.join("|") === joined), "the save");
+        expect({ run, room: server.roomTitles(), a: titlesOf(a.doc), b: titlesOf(b.doc) }).toEqual({
+          run,
+          room: BOTH_EDITED,
+          a: BOTH_EDITED,
+          b: BOTH_EDITED,
+        });
+        while (cleanups.length > 0) cleanups.pop()!();
+      }
+    }, 60_000);
+  }
+});

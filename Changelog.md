@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Themes (Ticket 328): Unter eigenen Farbthemen folgen jetzt auch Zweigknoten, Auswahlring, der aktive Knopf im Perspektiven-Umschalter und die Minimap dem Thema; die Schrift auf dem Akzent bleibt lesbar (mindestens 4,5:1), die Minimap hat unter hellen Themen keinen weißen Hintergrund mehr. Ohne eigenes Thema ändert sich nichts. / Themes (ticket 328): Under custom colour themes, branch nodes, the selection ring, the active perspective button and the minimap now follow the theme too; text on the accent stays readable (at least 4.5:1) and the minimap no longer stays white under light themes. Without a custom theme nothing changes.
 
 ## [Web-App 0.8.0-develop.57, Marketing 0.8.0-develop.57, Sync 0.8.0-develop.57] - 14.12.2026
 - Lizenz (Ticket 15): Das Obsidian-Plugin steht ab seinem nächsten Release unter der Elastic License 2.0 (ELv2); bereits veröffentlichte Plugin-Versionen bis einschließlich 0.8.2 bleiben MIT-lizenziert. Die Lizenzseiten in Web-App und Marketing sowie die Dokumentation nennen den neuen Stand. / License (ticket 15): The Obsidian plugin is licensed under the Elastic License 2.0 (ELv2) from its next release; plugin versions already published, up to and including 0.8.2, remain under the MIT license. The license pages in the web app and marketing site and the documentation state the new status.

@@ -407,6 +407,18 @@ jobs:
           e2e/mobile-smoke.spec.ts
           e2e/workspace-agent-node.spec.ts
           e2e/link-preview-abuse-t210.spec.ts
+      # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
+      # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
+      # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
+      # targets are requested, so nothing leaves the runner. A skipped case proves nothing: exactly four tests must pass.
+      - name: Run link preview rate limit end-to-end tests (@t208)
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+        run: |
+          set -o pipefail
+          bun run test:e2e:link-preview-rate-limit 2>&1 | tee "$RUNNER_TEMP/link-preview-rate-limit.log"
+          grep -Eq "^ +4 passed" "$RUNNER_TEMP/link-preview-rate-limit.log" || { echo "::error title=link preview rate limit::expected 4 passed, none skipped"; exit 1; }
       # Plausible tracking (#299): the spec starts the production build above twice with different env
       # (tracking on, then BLOOMMD_PLAUSIBLE_DISABLED=true) and a local counterpart, so it needs no rebuild.
       # The default run above cannot cover it: its servers run in E2E test mode, which switches tracking off.

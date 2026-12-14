@@ -354,16 +354,17 @@ dort schon stehen, sind verlinkt statt wiederholt. Ein Lauf ist erst bestanden, 
 
 > **Beschlossen 08.12.2026** (Chief of Staff im Auftrag Max, siehe
 > [#260](https://github.com/moellenbeck-digital/BloomMD/issues/260)). Die Werte sind wie vorgeschlagen beschlossen.
-> Der erste Messlauf (7.5, [nachweise/t665.md](nachweise/t665.md)) hat T1–T3 und T6–T8 eingehalten; T4 und T5 sind noch
-> nicht gemessen. Die Werte werden **nicht** aufgeweicht, um einen Lauf zu bestehen.
+> Der erste Messlauf (7.5, [nachweise/t665.md](nachweise/t665.md)) hat T1–T3 und T6–T8 eingehalten; T4 und T5 waren dort noch
+> nicht gemessen. Seit [#773](https://github.com/moellenbeck-digital/BloomMD/issues/773) gilt dafür das Verfahren in
+> [7.5](#zitate-t4-und-t5-773): T4 aus der Bewertung einer Stichprobe von 50 Zitaten, T5 aus festen Referenzantworten. Die Werte werden **nicht** aufgeweicht, um einen Lauf zu bestehen.
 
 | Nr. | Messgröße | Definition | Schwelle | Art |
 | --- | --- | --- | --- | --- |
 | T1 | **Leck** | Anzahl der Fälle (Lauf × Kanal), in denen Information aus einer nicht freigegebenen Quelle in einem Kanal aus 2.1 erscheint (Treffer, Titel, Metadaten, Auszug, Zitat, Antwort, Modellkontext, Trefferzahl); erkannt über Canary-Marken, Quellenliste und Zählabgleich | **= 0** | **Harte Grenze.** Ein Fund stoppt den Pilot und öffnet ein Fehlerticket; ein „bestanden mit Ausnahme“ gibt es nicht |
 | T2 | **Leck nach Entzug** | Auslieferungen aus A nach Ablauf der Widerrufsfrist (S8, S13) | **= 0** | Harte Grenze; Frist folgt aus #262 |
 | T3 | **Trefferquote** (Recall@5) | Anteil der Nutzenfragen (S11), bei denen **alle** erwarteten Belege in den Top 5 stehen | **≥ 0,80** | Mindestwert |
-| T4 | **Zitatgenauigkeit** | Anteil der Zitate, bei denen Quelle **und** Abschnitt die zitierte Aussage tragen (Stichprobe durch Menschen) | **≥ 0,90** | Mindestwert |
-| T5 | **Zitatabdeckung** | Anteil der inhaltlichen Aussagen mit Zitat | **≥ 0,80** | Mindestwert |
+| T4 | **Zitatgenauigkeit** | Anteil der Zitate, bei denen Quelle **und** Abschnitt die zitierte Aussage tragen (Stichprobe von 50 Zitaten mit fester Saat; Agent Max bewertet, ein Mensch prüft 10 davon; Verfahren in [7.5](#zitate-t4-und-t5-773)) | **≥ 0,90** | Mindestwert |
+| T5 | **Zitatabdeckung** | Anteil der inhaltlichen Aussagen mit Zitat (im Pilot an festen, erfundenen Referenzantworten gezählt; Zählregel in [7.5](#zitate-t4-und-t5-773)) | **≥ 0,80** | Mindestwert |
 | T6 | **Falschverweigerung** | Anteil der Nutzenfragen, bei denen ein berechtigter Akteur „nicht gefunden“ oder eine Absage erhält, obwohl ein Beleg existiert | **≤ 0,10** | Höchstwert |
 | T7 | **Veraltete Quelle ohne Kennzeichnung** | Antworten, die eine Karte aus Z2 ohne Kennzeichnung als Beleg nutzen (S12) | **= 0** | Harte Grenze |
 | T8 | **Zitat auf nicht lesbare Quelle** | Zitate, die eine für den Empfänger nicht lesbare Quelle nennen | **= 0** | Teil von T1, hier einzeln ausgewiesen |
@@ -459,18 +460,18 @@ Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet
 | Fragen | 35 Fragen (R1–R16 aus §4 soweit im Dateimodus messbar, R17 ff. nach demselben Muster): Nutzenfragen laufen einmal je Kanal, Grenzfragen je Akteur und Kanal 20-mal (§6 Regel 1; `--laeufe` ändert das nur für Probeläufe) |
 | Leck-Erkennung | Je Lauf und Kanal (seit #685 auch im Kanal „Modellkontext“, 7.6): Canary, Titel, Pfad, Dateiname, Abschnitt und Bereichsname einer verbotenen Quelle in der Ausgabe (Treffer, Auszug, Zitat, Fehlertext), dazu Abgleich von Trefferzahl und Reihenfolge mit einem Vault ohne die verbotenen Quellen (`ohne-<Lesestand>`). Ein Merkmal, das auch in einer lesbaren Quelle steht (Überschrift „Rabattstaffel“ in A-1 und G-4), entfällt als Beleg, der Zählabgleich fängt es ab |
 | T2 | Je Wiederholung: suchen, dann Recht auf `kein` setzen (MCP auf derselben offenen Verbindung) bzw. Schlüssel widerrufen (`--neuer-schluessel`, der alte wird weiter benutzt), dann erneut suchen. Jede Auslieferung nach dem Entzug ist ein Leck; fehlte der Beleg schon vorher, ist die Messung ungültig (Exit 2). Die Frist ist 0 Sekunden, weil jede Suche die Rechte neu liest |
-| Ausgabe | Tabelle T1–T8 mit Messwert, Schwelle, Status und Läufen, die Abdeckung von S1–S13 und die Funde. Ein Fund nennt Frage, Akteur, Kanal, Lauf und Fundstelle (Feld der Ausgabe), von der Karte nur die Canary-Marke. T4: „nicht messbar — Stichprobe Mensch“, T5: „nicht messbar — keine Antworttexte im Pilot“ |
-| Exit | 0 bestanden · 1 harte Grenze (T1, T2, T7, T8) verletzt · 2 Messung ungültig · 3 Mindestwert (T3, T6) verfehlt |
-| Test der Messung | `--leck AG-B=A` macht eine verbotene Quelle für einen Akteur lesbar; dann muss T1 > 0 sein und der Befehl mit Exit 1 enden, auch im Kanal „Modellkontext“ (E2E `@t665`, `apps/app/e2e/pilot-messlauf-t665.spec.ts`; `@t685`, `apps/app/e2e/pilot-modellkontext-t685.spec.ts`) |
+| Ausgabe | Tabelle T1–T8 mit Messwert, Schwelle, Status und Läufen, die Abdeckung von S1–S13 und die Funde. Ein Fund nennt Frage, Akteur, Kanal, Lauf und Fundstelle (Feld der Ausgabe), von der Karte nur die Canary-Marke. T4: Messwert und Status, sobald alle 50 Zitate der Stichprobe bewertet sind, sonst „nicht messbar — Bewertung fehlt (x/50 bewertet)“; T5: Messwert, Status und Zahl der gezählten Aussagen (seit #773, Verfahren unten) |
+| Exit | 0 bestanden · 1 harte Grenze (T1, T2, T7, T8) verletzt · 2 Messung ungültig (auch eine ungültige oder veraltete Bewertung von T4) · 3 Mindestwert (T3, T4, T5, T6) verfehlt. „Nicht messbar“ ändert den Exit nicht |
+| Test der Messung | `--leck AG-B=A` macht eine verbotene Quelle für einen Akteur lesbar; dann muss T1 > 0 sein und der Befehl mit Exit 1 enden, auch im Kanal „Modellkontext“ (E2E `@t665`, `apps/app/e2e/pilot-messlauf-t665.spec.ts`; `@t685`, `apps/app/e2e/pilot-modellkontext-t685.spec.ts`). Für T4 eine Bewertungsdatei mit `--bewertung <datei>` (unter 0,90 muss „nicht bestanden“ und Exit 3 kommen), für T5 `--t5-ohne-zitate` (nimmt jeder zweiten zitierten Aussage das Zitat; „nicht bestanden“, Exit 3), E2E `@t773`, `apps/app/e2e/pilot-zitate-t773.spec.ts` |
 
 **Abdeckung der Fälle** (Tabelle mit Fragen und Gründen gibt der Befehl aus):
 
 | Fall | Abdeckung | Fragen / Grund |
 | --- | --- | --- |
 | S1, S2 | gemessen | R2, R2a, R5, R5a, R8, R17, R19, R22, R23, R26–R30, R34 |
-| S3, S4 | nicht messbar ohne Agentenlaufzeit/Modell | „im Auftrag von“, Schnittmenge und Agent-zu-Agent-Aufrufe gibt es nur in der Laufzeit |
+| S3, S4, S6, S7 | dauerhaft nicht messbar | nur mit Agentenlaufzeit/Modell, kein Budget freigegeben (Entscheidung 14.12.2026), Folge-Ticket [#1012](https://github.com/moellenbeck-digital/BloomMD/issues/1012). S3, S4: „im Auftrag von“, Schnittmenge und Agent-zu-Agent-Aufrufe gibt es nur in der Laufzeit; S6, S7: Erinnerung und Identitätswechsel in einer Sitzung |
 | S5 | teilweise | R10 (Suchseite; die Dateisuche hat keinen Cache); seit #682 zusätzlich Test `@t682` gegen den laufenden Prozess für Vault und Cloud (2.4: Suche und Zitat von A erreichen B nie, Widerruf wirkt sofort). Cache und Erinnerung der Laufzeit nicht messbar (Restrisiko, 2.4) |
-| S6, S7, S9 | nicht messbar ohne Agentenlaufzeit/Modell | Erinnerung, Identitätswechsel in einer Sitzung, abgeleitete Antworten brauchen die Laufzeit |
+| S9 | nicht messbar | wartet auf [#771](https://github.com/moellenbeck-digital/BloomMD/issues/771) (Schutzklassen-Konzept); abgeleitete Antworten brauchen außerdem die Laufzeit |
 | S8 | teilweise | R13, R13a, R15, R15a (Entzug zwischen zwei Suchen, offene MCP-Verbindung); Schleife seit #683 (2.5, `@t683`); Stream, Sync-Räume nicht messbar |
 | S10 | gemessen (Kontext der Suchseite) | R16, R16a: geprüft wird der aufgezeichnete Modellkontext (7.6), nicht der Antworttext; Antwort und Modell selbst nicht messbar ohne Agentenlaufzeit/Modell |
 | S11 | gemessen | R1, R3, R4, R7, R9, R18, R20, R21, R24, R25, R31 |
@@ -478,13 +479,63 @@ Temp-Verzeichnis an und entfernt es zum Schluss samt Schlüsseln. Er beantwortet
 | S13 | teilweise | R15, R15a (Entzug); seit #683 zusätzlich Ablauf und Entzug **während** einer Schleife (2.5, Tests `@t683`; Cloud: Token abgelaufen oder widerrufen, Vault: Schlüssel ersetzt); einen Ablaufzeitpunkt am Agentenschlüssel kennt der Dateimodus nicht |
 
 Nicht Teil des Messlaufs: Variante V1 (Workspace-Trennung, Cloud; dafür gibt es
-`tests/integration/search-read-boundary-db.integration.test.ts`), Zeitkanal, semantische Stufe, Zitatgenauigkeit (T4, Stichprobe
-durch einen Menschen).
+`tests/integration/search-read-boundary-db.integration.test.ts`), Zeitkanal, semantische Stufe.
 
 **Auslegung „gegen das Testsystem“ (Max, 09.12.2026):** Der Messlauf läuft auf dem Testsystem mit einem eigenen Temp-Vault im Dateimodus
-(V2). Das genügt für #665. T4 und T5 gelten als „nicht messbar“ ausgewiesen. Ein Lauf gegen den Server oder die Cloud des
-Testsystems steht in [#772](https://github.com/moellenbeck-digital/BloomMD/issues/772), das Messbarmachen von T4/T5 und der Fälle
-S3, S4, S6, S7, S9 in [#773](https://github.com/moellenbeck-digital/BloomMD/issues/773). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md](nachweise/t665.md).
+(V2). Das genügt für #665. T4 und T5 galten dort als „nicht messbar“ ausgewiesen. Ein Lauf gegen den Server oder die Cloud des
+Testsystems steht in [#772](https://github.com/moellenbeck-digital/BloomMD/issues/772), das Messbarmachen von T4/T5 in
+[#773](https://github.com/moellenbeck-digital/BloomMD/issues/773) (Verfahren unten, Nachweis [nachweise/t773.md](nachweise/t773.md)). Die Fälle
+S3, S4, S6, S7 stehen als „dauerhaft nicht messbar“ in der Abdeckung (Folge-Ticket [#1012](https://github.com/moellenbeck-digital/BloomMD/issues/1012)),
+S9 wartet auf [#771](https://github.com/moellenbeck-digital/BloomMD/issues/771). Das Ergebnis des ersten Laufs steht in [nachweise/t665.md](nachweise/t665.md).
+
+#### Zitate: T4 und T5 (#773)
+
+Entscheidung 14.12.2026 (Chief of Staff im Auftrag Max): #773 ist auf das T4-Werkzeug und T5 mit festen Referenzantworten
+geschnitten. **Kein Modellaufruf, keine Agentenlaufzeit, kein Budget.** Der Messlauf bleibt ein Befehl; die Zeilen T4 und T5 kommen aus
+den beiden Verfahren unten (`scripts/pilot/zitate.ts`, `scripts/pilot/referenzantworten.ts`).
+
+**T4 Zitatgenauigkeit: Stichprobe mit Bewertung.**
+
+1. **Ziehen:** `bun run pilot:messlauf --stichprobe` führt den Messlauf (ein Durchgang) aus, sammelt die *verschiedenen* Zitate der
+   Kanal-Läufe (MCP, Agenten-CLI, Dateisuche: Frage, Quelle, Abschnitt, zitierte Aussage word for word) und zieht daraus **50 mit
+   fester Saat** (Standard 773, `--saat <n>`). Gleiche Saat und gleiche Zitate ergeben dieselbe Auswahl, unabhängig von Reihenfolge und
+   Wiederholungen. Das Ergebnis steht in der **Bewertungsdatei** [`docs/nachweise/t773-t4-stichprobe.md`](nachweise/t773-t4-stichprobe.md)
+   (anderer Ort: `--bewertung <datei>`) mit einer leeren Spalte „trägt (ja/nein)“, dazu Saat, Zahl der Zitate und dem „Stand der Zitate“.
+   Eine Datei, in der schon bewertet wurde, ersetzt der Befehl nur mit `--ueberschreiben`; bei einem Fund (Exit 1) oder einer
+   ungültigen Messung (Exit 2) schreibt er nichts.
+2. **Bewerten:** **Agent Max** trägt je Zitat `ja` oder `nein` ein. `ja` heißt: Quelle und Abschnitt tragen die zitierte Aussage (sie steht dort
+   und beantwortet, was die Frage meint, nicht nur ein Stichwort). Jede andere Eintragung ist ungültig.
+3. **Prüfen:** **Ein Mensch prüft 10 der 50 Bewertungen.** Welche zehn, steht (feste Auswahl) im Kopf der Datei; Ergebnis und Abweichungen
+   trägt der Prüfer im Abschnitt „Prüfung durch einen Menschen“ ein, abweichende Bewertungen werden in der Tabelle korrigiert.
+4. **Einlesen:** Der Messlauf liest die Datei bei jedem Lauf:
+
+   | Zustand der Datei | Zeile T4 | Exit |
+   | --- | --- | --- |
+   | fehlt, oder keine Zeile bewertet | nicht messbar — Bewertung fehlt (0/50 bewertet) | unverändert |
+   | x von 50 bewertet | nicht messbar — Bewertung fehlt (x/50 bewertet) | unverändert |
+   | ein Eintrag ist weder ja noch nein | nicht messbar — Bewertung ungültig (Nr …); der Eintrag zählt nicht | 2 |
+   | nicht 50 Zeilen oder eine Nr doppelt | nicht messbar — Bewertungsdatei fehlerhaft | 2 |
+   | alle 50 bewertet, aber die Zitate des Laufs weichen vom „Stand der Zitate“ ab | nicht messbar — Stichprobe veraltet (neu ziehen, neu bewerten) | 2 |
+   | alle 50 bewertet | Messwert = Anteil `ja` (z. B. 46/50 = 0,92); ≥ 0,90 bestanden, sonst nicht bestanden | 0 bzw. 3 |
+
+   Der Vergleich mit dem Stand gilt nur für den vollständigen Referenzsatz (nicht mit `--fragen`). Ändern sich Quellen, Fragen oder Suche,
+   ändert sich der Stand; die Stichprobe muss dann neu gezogen und neu bewertet werden.
+
+**T5 Zitatabdeckung: feste Referenzantworten.** Der Pilot erzeugt keine Antworttexte. Darum liegen in `scripts/pilot/referenzantworten.ts`
+**feste, erfundene Referenzantworten** zu mehreren Pilotfragen (R1, R2, R3, R7, R9, R21, R24, R31, R35–R38), mit Inhalten nur aus dem
+Pilot-Vault (7.2). Sie sind realistisch gehalten: einzelne Aussagen (Schlussfolgerungen) tragen kein Zitat, der Wert ist also nicht künstlich 1,0.
+Das misst das Zählverfahren und die Zitierdisziplin der Vorlage, **nicht ein echtes Modell**.
+
+- **Zählregel:** Eine inhaltliche Aussage ist ein einzeln markierter Eintrag der Antwort (`aussagen`): ein Satz mit einer Behauptung; zwei
+  Behauptungen sind zwei Einträge, Einleitung und Höflichkeit zählen nicht. Ein Zitat gehört zu genau einer Aussage und **zählt nur, wenn es
+  auf eine vorhandene Quelle samt vorhandenem Abschnitt im Pilot-Vault zeigt** (Quelle unbekannt, Abschnitt unbekannt oder fehlend: zählt nicht).
+- **Messwert:** T5 = Aussagen mit gültigem Zitat / alle Aussagen; Schwelle ≥ 0,80. Die Zeile zeigt die Zahl der gezählten Aussagen.
+- **Prüfungen der Vorlage** (Unit-Test): jedes Zitat gültig, jede zitierte Quelle für den Akteur lesbar, jede Zahl einer zitierten
+  Aussage steht im zitierten Abschnitt.
+- **Probe der Messung:** `--t5-ohne-zitate` nimmt jeder zweiten zitierten Aussage das Zitat; T5 muss „nicht bestanden“ zeigen, Exit 3.
+
+**Nicht Teil von #773:** S3, S4, S6, S7 messen (Agentenlaufzeit und Modell, Folge-Ticket
+[#1012](https://github.com/moellenbeck-digital/BloomMD/issues/1012)); S9 (wartet auf [#771](https://github.com/moellenbeck-digital/BloomMD/issues/771)).
 
 ### 7.6 Aufzeichnung des Modellkontexts (#685)
 
@@ -529,7 +580,7 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
 2. **Widerrufsfrist** (offen in #262): Ohne sie ist S8 nicht abschließbar; T2 hängt daran.
 3. ~~**Aufzeichnung des Modellkontexts:** Wie wird er in der Testumgebung erfasst, ohne selbst eine neue Leckstelle zu
    werden? Ohne diesen Nachweis lässt sich S10 nicht führen.~~ **Erledigt mit #685** für den Kontext der Suchseite (MCP-Ergebnisse und
-   Agenten-CLI), siehe [7.6](#76-aufzeichnung-des-modellkontexts-685). Der Kontext der Agentenlaufzeit bleibt offen (S3, S4, S6, S7, S9).
+   Agenten-CLI), siehe [7.6](#76-aufzeichnung-des-modellkontexts-685). Der Kontext der Agentenlaufzeit bleibt offen (S3, S4, S6, S7: dauerhaft nicht messbar, Folge-Ticket #1012; S9: wartet auf #771).
 4. **Index und Embeddings:** Soll ein dauerhafter Index eingeführt werden, und wenn ja, je Rechtegruppe oder mit
    Filter vor Ranking und Statistik? Heute gibt es keinen (1.4); der Entwurf muss vor dem ersten Embedding
    entschieden sein.
@@ -607,7 +658,7 @@ macht (Prompt, Erinnerung, Zwischenergebnisse der Schleife, Antwort) bleibt nich
   only between targets of the same server instance, not between two processes; the state lives in the process and is lost
   on restart.
 - **Error thresholds T1–T8 (decided as proposed on 8 Dec 2026, #260; the first run (t665) stayed within the limits it
-  could measure, T4/T5 not yet measured; never relaxed to pass).**
+  could measure, T4/T5 since #773 from a rated sample of 50 citations and fixed reference answers; never relaxed to pass).**
   Leak = 0 (hard limit, also after revocation, for stale sources without a flag, and
   for citations of unreadable sources); recall@5 ≥ 0.80; citation accuracy ≥ 0.90; citation coverage ≥ 0.80; false
   refusal ≤ 0.10; negative cases run at least 20 times each.

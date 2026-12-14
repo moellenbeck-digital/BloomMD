@@ -212,7 +212,11 @@ export function createRoomManager(
    * storage still holds exactly what the room last had. Returns the room's Y.Doc built from it.
    */
   async function restoreLineage(key: string, document: MindMapDocument): Promise<{ yDoc: Y.Doc; lineage: RoomLineage } | null> {
-    await lineageWrites.get(key);
+    // A hung write must not keep the note closed: without the history the room opens from Markdown.
+    if (!(await settleLineageWrite(key))) {
+      lineages.delete(key);
+      return null;
+    }
     const remembered = lineages.get(key);
     lineages.delete(key);
     if (remembered && remembered.version === document.storage?.version && remembered.exact === documentContent(document)) {
@@ -254,6 +258,24 @@ export function createRoomManager(
   }
 
   /**
+   * Waits for the running history write of a room, for at most the shutdown time. Opening a room
+   * and renaming or deleting a document run under the key lock, so a hung disk must not hold them
+   * for good. Returns false on timeout; the log line carries no path and no content.
+   */
+  async function settleLineageWrite(key: string): Promise<boolean> {
+    const write = lineageWrites.get(key);
+    if (!write) return true;
+    const startedAt = clock.now();
+    try {
+      await withRoomShutdownTimeout(clock, write, config.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS);
+      return true;
+    } catch (error) {
+      telemetry.event({ operation: "lineage.wait", outcome: "error", durationMs: clock.now() - startedAt, roomKey: key, error });
+      return false;
+    }
+  }
+
+  /**
    * Waits for a running history write of a room, then removes or moves its file (folder mode).
    * Only takes effect when a delete or rename runs through the sync server. In folder mode the app
    * deletes and renames files directly, so the history file stays behind there (follow-up).
@@ -261,7 +283,8 @@ export function createRoomManager(
   async function settleLineageFile(key: string, newKey: string | null): Promise<void> {
     lineages.delete(key);
     if (!lineageStore) return;
-    await lineageWrites.get(key);
+    // After a hung write the file is left as it is (follow-up #986): the rename or delete goes on.
+    if (!(await settleLineageWrite(key))) return;
     try {
       if (newKey === null) await lineageStore.remove(key);
       else await lineageStore.move(key, newKey);
@@ -972,7 +995,7 @@ export function createRoomManager(
       }
       refreshGauges();
 
-      const timeoutMs = options.timeoutMs ?? config.shutdownTimeoutMs ?? 20_000;
+      const timeoutMs = options.timeoutMs ?? config.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
       const results = await Promise.all(activeRooms.map(async (room) => {
         const startedAt = clock.now();
         try {
@@ -1005,6 +1028,8 @@ export function createRoomManager(
     },
   };
 }
+
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 20_000;
 
 class SyncRoomShutdownTimeoutError extends Error {
   constructor() {

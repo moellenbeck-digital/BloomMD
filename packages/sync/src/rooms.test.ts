@@ -1828,6 +1828,11 @@ describe("offline merge after a restart of the sync server (#493)", () => {
     expect(clock.pendingTaskCount()).toBe(0);
   });
 
+  // Loading the document reads a file, so the time limit starts a moment after the call.
+  async function untilTimerIsSet(): Promise<void> {
+    for (let attempt = 0; attempt < 200 && clock.pendingTaskCount() === 0; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+
   test("a hanging history write does not block opening the room again", async () => {
     const lines: string[] = [];
     const telemetry = createSyncTelemetry({ write: (line: string) => void lines.push(line) });
@@ -1851,7 +1856,7 @@ describe("offline merge after a restart of the sync server (#493)", () => {
 
     let reopened = false;
     const reopening = manager.getOrCreateRoom("test.md").then(() => { reopened = true; });
-    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+    await untilTimerIsSet();
     await clock.advanceBy(50);
     for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
 
@@ -1884,9 +1889,11 @@ describe("offline merge after a restart of the sync server (#493)", () => {
 
     let renamed = false;
     const renaming = manager.renameDocument({ key: "test.md", filename: "test.md" }, "moved.md").then(() => { renamed = true; });
-    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
-    await clock.advanceBy(50);
-    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+    // Flushing and renaming read and write files, so the time limit starts a moment later.
+    for (let attempt = 0; attempt < 200 && !renamed; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      await clock.advanceBy(50);
+    }
 
     expect(renamed).toBe(true);
     await renaming;

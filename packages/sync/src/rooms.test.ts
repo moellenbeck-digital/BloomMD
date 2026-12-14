@@ -1828,6 +1828,70 @@ describe("offline merge after a restart of the sync server (#493)", () => {
     expect(clock.pendingTaskCount()).toBe(0);
   });
 
+  test("a hanging history write does not block opening the room again", async () => {
+    const lines: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => void lines.push(line) });
+    const hanging: LineageStore = {
+      save: () => new Promise<void>(() => undefined),
+      load: async () => null,
+      remove: async () => undefined,
+      move: async () => undefined,
+    };
+    // Not added to `managers`: the hanging write never ends, so a shutdown would wait on it.
+    const manager = createRoomManager({ ...config, telemetry, lineageStore: hanging, shutdownTimeoutMs: 50 }, undefined, clock);
+    const room = await manager.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "Hanging disk"));
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    manager.removeClient(room, ws);
+    await manager.persistRoom(room);
+    await Promise.resolve();
+    await clock.advanceBy(config.destroyDelayMs);
+    expect(manager.getRooms().has("test.md")).toBe(false);
+
+    let reopened = false;
+    const reopening = manager.getOrCreateRoom("test.md").then(() => { reopened = true; });
+    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+    await clock.advanceBy(50);
+    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+
+    expect(reopened).toBe(true);
+    await reopening;
+    expect(manager.getRooms().has("test.md")).toBe(true);
+    expect(lines.some((line) => line.includes("lineage.wait") && line.includes("error"))).toBe(true);
+    expect(lines.join("\n")).not.toContain(tempDir);
+  });
+
+  test("a hanging history write does not block renaming the document", async () => {
+    const hanging: LineageStore = {
+      save: () => new Promise<void>(() => undefined),
+      load: async () => null,
+      remove: async () => undefined,
+      move: async () => undefined,
+    };
+    const files = createFilePersistence(config);
+    const persistence: DocumentPersistence = {
+      ...files,
+      async rename(descriptor, newFilename) {
+        await renameFile(join(tempDir, descriptor.filename), join(tempDir, newFilename));
+        return { documentId: newFilename, filename: newFilename, version: 0 };
+      },
+    };
+    const manager = createRoomManager({ ...config, lineageStore: hanging, shutdownTimeoutMs: 50 }, persistence, clock);
+    const room = await manager.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "Hanging disk"));
+    await manager.persistRoom(room);
+
+    let renamed = false;
+    const renaming = manager.renameDocument({ key: "test.md", filename: "test.md" }, "moved.md").then(() => { renamed = true; });
+    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+    await clock.advanceBy(50);
+    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+
+    expect(renamed).toBe(true);
+    await renaming;
+  });
+
   test("renaming a document moves its history file, deleting it removes the file", async () => {
     const files = createFilePersistence(config);
     const persistence: DocumentPersistence = {

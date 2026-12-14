@@ -13,7 +13,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import { handleSyncMessage, releaseAwarenessClients } from "./sync-handler";
 import { MSG_RECONCILE } from "./offline-merge";
-import { documentToYDoc, listConflictCopies, parseFile, serializeForTransport, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
+import { documentToYDoc, listConflictCopies, parseFile, serializeForTransport, serializeToMarkdown, yAddNode, yDocToDocument, yMoveNode, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
 import { KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "@bloommd/core/knowledge";
 import {
   SyncDocumentVersionConflictError,
@@ -1775,5 +1775,61 @@ describe("file storage writes to the room's own file (#798)", () => {
     await Bun.sleep(50);
 
     expect(existsSync(join(tempDir, "test.md"))).toBe(false);
+  });
+});
+
+describe("crossed moves (#860)", () => {
+  /** Delivers a client's whole state the way onMessage does (MSG_SYNC update). */
+  function deliver(room: Awaited<ReturnType<RoomManager["getOrCreateRoom"]>>, doc: Y.Doc) {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc));
+    handleSyncMessage(room.yDoc, encoding.toUint8Array(encoder), createMockWs(room.key), room);
+  }
+
+  /** Two rooms with the same start state; two clients move against each other; each room takes the moves in its own order. */
+  async function crossedMoves() {
+    const first = await newManager().getOrCreateRoom("test.md");
+    const second = await newManager().getOrCreateRoom("test.md");
+    const rootId = first.yDoc.getMap("meta").get("rootId") as string;
+    const alpha = yAddNode(first.yDoc, rootId, "Alpha", "Alpha-Text.");
+    const beta = yAddNode(first.yDoc, rootId, "Beta", "Beta-Text.");
+    Y.applyUpdate(second.yDoc, Y.encodeStateAsUpdate(first.yDoc));
+    const clientA = new Y.Doc();
+    const clientB = new Y.Doc();
+    Y.applyUpdate(clientA, Y.encodeStateAsUpdate(first.yDoc));
+    Y.applyUpdate(clientB, Y.encodeStateAsUpdate(first.yDoc));
+    yMoveNode(clientA, alpha, beta);
+    yMoveNode(clientB, beta, alpha);
+    const relayed: Uint8Array[] = [];
+    first.yDoc.on("update", (update: Uint8Array) => relayed.push(update));
+    deliver(first, clientA);
+    deliver(first, clientB);
+    deliver(second, clientB);
+    deliver(second, clientA);
+    return { first, second, rootId, relayed };
+  }
+
+  test("A under B and B under A: both branches stay in the room and in the saved Markdown", async () => {
+    const { first, rootId } = await crossedMoves();
+    const document = yDocToDocument(first.yDoc);
+
+    // "Child A" plus the branch that hung in the circle.
+    expect(document.nodes.get(rootId)!.children).toHaveLength(2);
+    const markdown = serializeToMarkdown(document);
+    for (const text of ["## Alpha", "Alpha-Text.", "Beta-Text.", "Child A"]) expect(markdown).toContain(text);
+    expect(markdown.match(/^#+ (Alpha|Beta)$/gm)).toHaveLength(2);
+  });
+
+  test("the repair is relayed like an edit, and the order of delivery does not change the result", async () => {
+    const { first, second, relayed } = await crossedMoves();
+    const text = (room: typeof first) => serializeToMarkdown(yDocToDocument(room.yDoc)).replace(/^updated:.*$/m, "");
+
+    expect(text(second)).toBe(text(first));
+    // A device that connects later gets the tree, and the repair went out as an update (moves of both clients plus the repair).
+    const online = new Y.Doc();
+    Y.applyUpdate(online, Y.encodeStateAsUpdate(first.yDoc));
+    expect(serializeToMarkdown(yDocToDocument(online))).toContain("Beta-Text.");
+    expect(relayed.length).toBeGreaterThanOrEqual(3);
   });
 });

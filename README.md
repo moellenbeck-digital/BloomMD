@@ -664,7 +664,9 @@ BloomMD source from the Marketing 0.5.1 release commit onward is licensed under 
 [Elastic License 2.0](LICENSE). Earlier published versions, including Desktop
 `v0.5.14`, remain under their original MIT terms; the previous license text is
 preserved in [LICENSE-MIT-legacy](LICENSE-MIT-legacy). The separately released
-[Obsidian plugin](plugins/obsidian/LICENSE) remains under MIT in its current public 0.7.1 release.
+[Obsidian plugin](plugins/obsidian/LICENSE) is licensed under ELv2 from its next release; its
+published versions up to and including 0.8.2 remain under MIT
+([text](plugins/obsidian/LICENSE-MIT-legacy)).
 
 Historical binary releases and their license boundary are explained in
 [Release history](docs/RELEASE-HISTORY.md).

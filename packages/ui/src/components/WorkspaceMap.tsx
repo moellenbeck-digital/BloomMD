@@ -23,6 +23,16 @@ export interface WorkspaceMapProps {
   workspaceKey: string;
   /** Called when a file node is activated, so the host can open its document map. */
   onOpenFile?: (path: string) => void;
+  /** View of an earlier visit: restored instead of fitting again (same pattern as `restoreViewport` in MindMapCanvas). */
+  viewport?: WorkspaceMapViewport | null;
+  /** Reports the view after every pan or zoom, so the host can hand it back on the next visit. */
+  onViewportChange?: (viewport: WorkspaceMapViewport) => void;
+}
+
+export interface WorkspaceMapViewport {
+  x: number;
+  y: number;
+  zoom: number;
 }
 
 const STORAGE_PREFIX = "bloommd:graph-layers:";
@@ -52,7 +62,9 @@ function loadLayers(workspaceKey: string): GraphLayers {
   }
 }
 
-function WorkspaceMapInner({ files, workspaceKey, onOpenFile }: WorkspaceMapProps) {
+function WorkspaceMapInner({ files, workspaceKey, onOpenFile, viewport, onViewportChange }: WorkspaceMapProps) {
+  // Only the view at mount counts: later pans must not feed back into the controlled default.
+  const [restoredViewport] = useState(viewport ?? null);
   const { t } = useLocale();
   const [layers, setLayers] = useState<GraphLayers>(DEFAULT_GRAPH_LAYERS);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -88,7 +100,9 @@ function WorkspaceMapInner({ files, workspaceKey, onOpenFile }: WorkspaceMapProp
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
-        fitView
+        fitView={!restoredViewport}
+        defaultViewport={restoredViewport ?? undefined}
+        onMoveEnd={(_, view) => onViewportChange?.(view)}
         minZoom={0.1}
         panOnDrag
         panOnScroll

@@ -57,7 +57,7 @@ export { ConflictDialog, type ConflictResolution } from "./components/ConflictDi
 export { ConflictCopyBadge } from "./components/ConflictCopyBadge";
 export { ConflictCopyBanner, type ConflictCopyBannerProps } from "./components/ConflictCopyBanner";
 export { NoteHistoryDialog, type NoteHistoryDialogProps } from "./components/NoteHistoryDialog";
-export { WorkspaceMap, type WorkspaceMapProps } from "./components/WorkspaceMap";
+export { WorkspaceMap, type WorkspaceMapProps, type WorkspaceMapViewport } from "./components/WorkspaceMap";
 export { GraphLayerControls, type GraphLayerControlsProps } from "./components/GraphLayerControls";
 export { layoutWorkspaceMap, type WorkspaceMapNodeData } from "./hooks/useWorkspaceMapLayout";
 export { WorkspaceHealth, type WorkspaceHealthProps } from "./components/WorkspaceHealth";

@@ -337,6 +337,12 @@ export class SyncProvider {
       });
       this.cleanup();
       if (fallbackToPlainSync) {
+        // Fixed category, no content and no node ids: the edit is not kept in this case (#861).
+        if (this.base && hasPendingChanges(Y.encodeStateAsUpdate(this.doc), this.base)) {
+          console.warn("[bloommd] Sync fallback dropped an edit made before the first sync:", {
+            category: "first-sync-edit-dropped",
+          });
+        }
         this.base = null;
         this.baseIsStartState = false;
         this.baseDirty = false;

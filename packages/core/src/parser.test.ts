@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseFile, serializeToMarkdown } from "./parser";
+import { closeOpenFence, parseFile, serializeToMarkdown, stripBloomMdComments } from "./parser";
 import { addNode, deleteNode, moveNode, renameNode } from "./operations";
 
 const SAMPLE_MD = `---
@@ -275,7 +275,7 @@ describe("serializeToMarkdown", () => {
     expect(node.metadata).toEqual({ kind: "web", url: "https://example.com", previewTitle: "Example", previewDescription: "A preview", previewImage: "https://example.com/preview.png" });
 
     const reparsed = parseFile("typed.md", serializeToMarkdown(doc));
-    expect(reparsed.nodes.get("portal")!.metadata).toEqual(node.metadata);
+    expect(reparsed.nodes.get(reparsed.rootId)!.metadata).toEqual(node.metadata);
   });
 
   test("ignores malformed or unsupported node metadata", () => {
@@ -355,12 +355,13 @@ const answer: number = 42;
     expect(reparsed.frontmatter.updated).not.toBe("2026-04-06T14:30:00Z");
   });
 
-  test("writes BloomMD node ids into heading comments", () => {
+  test("writes Markdown without node ID comments", () => {
     const doc = parseFile("test.md", SAMPLE_MD);
     const serialized = serializeToMarkdown(doc);
     const root = doc.nodes.get(doc.rootId)!;
 
-    expect(serialized).toContain(`# Mein Projekt <!-- bloommd:id=${root.id} -->`);
+    expect(serialized).toContain("# Mein Projekt\n");
+    expect(serialized).not.toContain("bloommd:id=");
     const reparsed = parseFile("test.md", serialized);
     expect(reparsed.rootId).toBe(root.id);
   });
@@ -541,7 +542,128 @@ describe("concept map metadata", () => {
 
   test("round-trips them through the desktop and web serializer", () => {
     const again = parseFile("map.md", serializeToMarkdown(parseFile("map.md", markdown)));
-    expect(again.nodes.get("w")?.metadata?.note).toBe("Wirtschaft");
-    expect(again.nodes.get("w")?.metadata?.relations).toEqual([{ target: "a", label: "braucht" }, { target: "u" }]);
+    expect(again.nodes.get(again.rootId)?.metadata?.note).toBe("Wirtschaft");
+    expect(again.nodes.get(again.rootId)?.metadata?.relations?.map((relation) => ({ ...relation, target: again.nodes.get(relation.target)?.title }))).toEqual([{ target: "Arbeit", label: "braucht" }, { target: "Unternehmen" }]);
+  });
+});
+
+describe("stripBloomMdComments", () => {
+  test("removes a bloommd:id comment together with the space before it", () => {
+    expect(stripBloomMdComments("## Entscheidung <!-- bloommd:id=abc123 -->\n\n- Entscheid: bestätigt")).toBe(
+      "## Entscheidung\n\n- Entscheid: bestätigt",
+    );
+  });
+
+  test("removes a bloommd:meta comment", () => {
+    expect(stripBloomMdComments('## Aufgabe <!-- bloommd:meta={"kind":"task","status":"open"} -->\ntext')).toBe("## Aufgabe\ntext");
+  });
+
+  test("removes several comments in one line and leaves no trailing space", () => {
+    expect(stripBloomMdComments('## Titel <!-- bloommd:id=a1 --> <!-- bloommd:meta={"kind":"topic"} -->\nrest')).toBe("## Titel\nrest");
+  });
+
+  test("keeps the text after a comment that sits mid-line", () => {
+    expect(stripBloomMdComments("vorher <!-- bloommd:id=a1 --> nachher")).toBe("vorher nachher");
+  });
+
+  test("keeps ordinary HTML comments", () => {
+    const text = "## Titel <!-- TODO: prüfen -->\n<!-- bloommd ohne Schlüssel -->";
+    expect(stripBloomMdComments(text)).toBe(text);
+  });
+
+  test("keeps blank lines and CRLF line breaks", () => {
+    expect(stripBloomMdComments("# A <!-- bloommd:id=a -->\r\n\r\nText\r\n")).toBe("# A\r\n\r\nText\r\n");
+  });
+
+  test("returns text without BloomMD comments unchanged", () => {
+    const text = "# Titel  \n\n- Punkt mit zwei Leerzeichen  \n";
+    expect(stripBloomMdComments(text)).toBe(text);
+  });
+});
+
+describe("closeOpenFence (#863)", () => {
+  test("closes an open backtick fence with the same marker", () => {
+    expect(closeOpenFence("Text\n\n```js\ncode")).toBe("Text\n\n```js\ncode\n```");
+    expect(closeOpenFence("````\ncode\n```")).toBe("````\ncode\n```\n````");
+    expect(closeOpenFence("~~~\ncode\n\n\n")).toBe("~~~\ncode\n~~~");
+  });
+  test("leaves closed fences and plain text unchanged", () => {
+    for (const text of ["", "Text", "```\ncode\n```", "~~~\ncode\n~~~~", "```\na\n```\n\n```\nb\n```", "``` a`b", "    ```\n    code"]) {
+      expect(closeOpenFence(text)).toBe(text);
+    }
+  });
+  test("a shorter or different marker does not close the fence", () => {
+    expect(closeOpenFence("````\ncode\n```")).toContain("\n````");
+    expect(closeOpenFence("```\ncode\n~~~")).toBe("```\ncode\n~~~\n```");
+  });
+  test("a node with an open fence keeps the following headings after a round trip", () => {
+    const document = parseFile("a.md", "# A\n\n## B\n\n## C\n");
+    const b = [...document.nodes.values()].find((node) => node.title === "B")!;
+    b.content = "```js\nconst x = 1;";
+    const reloaded = parseFile("a.md", serializeToMarkdown(document));
+    expect([...reloaded.nodes.values()].map((node) => node.title)).toEqual(["A", "B", "C"]);
+  });
+});
+
+describe("closeOpenFence keeps list and HTML context intact (#863)", () => {
+  const titlesAfterSave = (content: string) => {
+    const document = parseFile("a.md", "# W\n\n## A\n\n## B\n\n## C\n");
+    [...document.nodes.values()].find((node) => node.title === "A")!.content = content;
+    const saved = serializeToMarkdown(document);
+    return { saved, titles: [...parseFile("a.md", saved).nodes.values()].map((node) => node.title) };
+  };
+
+  // An open fence inside a list item ends with the list item; a closing line at column 0 would
+  // open a new block and swallow the following headings.
+  const listCases: Array<[string, string]> = [
+    ["dash item, 2 spaces", "- item\n  ```js\n  code"],
+    ["dash item, 3 spaces", "- item\n   ```\n   code"],
+    ["task item", "- [ ] task\n  ```\n  code"],
+    ["done task item", "- [x] task\n  ```\n  code"],
+    ["numbered item, 3 spaces", "1. step\n   ```\n   code"],
+    ["numbered item, tilde fence", "1. step\n   ~~~\n   code"],
+    ["nested list", "- a\n  - b\n    ```\n    code"],
+  ];
+  for (const [name, content] of listCases) {
+    test(`${name}: following headings survive and the text is unchanged`, () => {
+      const { saved, titles } = titlesAfterSave(content);
+      expect(titles).toEqual(["W", "A", "B", "C"]);
+      expect(saved).toContain(content);
+      expect(closeOpenFence(content)).toBe(content);
+    });
+  }
+
+  test("an open HTML comment is left unchanged", () => {
+    for (const content of ["<!--\n```\ncode", "<!-- c\n```"]) {
+      expect(closeOpenFence(content)).toBe(content);
+    }
+  });
+
+  test("top level still closes, including 1-3 spaces of indentation", () => {
+    for (const content of ["```js\ncode", "~~~\ncode", "  ```\ncode", "   ```\ncode"]) {
+      const { titles } = titlesAfterSave(content);
+      expect(titles).toEqual(["W", "A", "B", "C"]);
+      expect(closeOpenFence(content)).not.toBe(content);
+    }
+  });
+
+  test("closing is idempotent", () => {
+    for (const content of ["```js\ncode", "  ```\ncode", "- item\n  ```\n  code", "<!--\n```"]) {
+      const once = closeOpenFence(content);
+      expect(closeOpenFence(once)).toBe(once);
+    }
+  });
+
+  test("repeated save and reload keeps every node and settles after one pass", () => {
+    // The Markdown parser itself normalises an open fence in a list item on the first reload, so the
+    // text may change once; from then on it is stable and no heading is lost.
+    const stripUpdated = (text: string) => text.replace(/^updated:.*$/m, "");
+    for (const [, content] of [...listCases, ["top", "```js\ncode"] as [string, string]]) {
+      const first = titlesAfterSave(content).saved;
+      const second = serializeToMarkdown(parseFile("a.md", first));
+      const third = serializeToMarkdown(parseFile("a.md", second));
+      expect([...parseFile("a.md", third).nodes.values()].map((node) => node.title)).toEqual(["W", "A", "B", "C"]);
+      expect(stripUpdated(third)).toBe(stripUpdated(second));
+    }
   });
 });

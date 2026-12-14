@@ -1,6 +1,7 @@
 ---
 title: "BloomMD für Obsidian 0.7: jetzt auf iPad, iPhone und Android"
-description: "Handschrift mit dem Apple Pencil im Knoten, Lernfortschritt auf der Map und ein Agenten-Panel – auf Desktop und Mobilgeräten. Das Plugin bleibt MIT-lizenziert."
+seoTitle: "BloomMD für Obsidian 0.7: iPad, iPhone, Android"
+description: "Handschrift mit Apple Pencil im Knoten, Lernfortschritt auf der Map und ein Agenten-Panel – auf Desktop und Mobilgeräten. Das Plugin bleibt MIT-lizenziert."
 date: 2026-10-24
 commitDate: 2026-10-24
 tags:
@@ -26,6 +27,8 @@ Im Lernmodus deckst du Knoten auf und bewertest, wie sicher du sie kannst. Die M
 ## Agenten-Panel
 
 Agenten wie OpenClaw, die über `bloommd-wiki agent mcp` Notizen pflegen, machen ihre Vorschläge im neuen **BloomMD-Agent**-Panel. Du siehst die Änderung als Gliederungs-Diff, nimmst sie an oder lehnst sie ab, und kannst angenommene Änderungen rückgängig machen. Rechte pro Ordner legst du selbst fest.
+
+`bloommd-wiki agent mcp` gibt es seit `cli-v0.4.5`.
 
 ## Weiterhin MIT-lizenziert
 

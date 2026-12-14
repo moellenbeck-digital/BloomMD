@@ -1,5 +1,6 @@
 ---
 title: "BloomMD for Obsidian 0.7: now on iPad, iPhone and Android"
+seoTitle: "BloomMD for Obsidian 0.7: iPad, iPhone, Android"
 description: "Apple Pencil handwriting inside nodes, learning progress on the map and an agent panel – on desktop and mobile. The plugin stays MIT-licensed."
 date: 2026-10-24
 commitDate: 2026-10-24
@@ -26,6 +27,8 @@ In study mode you reveal nodes and rate how well you know them. The map shows yo
 ## Agent panel
 
 Agents such as OpenClaw that maintain notes through `bloommd-wiki agent mcp` now file their proposals in the new **BloomMD agent** panel. You see each change as an outline diff, approve or reject it, and can undo approved changes. You set the rights per folder yourself.
+
+`bloommd-wiki agent mcp` is available since `cli-v0.4.5`.
 
 ## Still MIT-licensed
 

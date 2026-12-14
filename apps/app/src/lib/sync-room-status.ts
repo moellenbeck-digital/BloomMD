@@ -47,6 +47,8 @@ function buildSyncMutationUrl(syncUrl: string, path: string) {
 
 interface SyncMutationEnv extends SyncRoomStatusEnv {
   BLOOMMD_SYNC_SECRET?: string;
+  /** Credential of the restore call for the folder setup, which has no shared secret (#505). */
+  SYNC_INTERNAL_KEY?: string;
   /** Server-only override for container/private network access to Sync. */
   BLOOMMD_SYNC_INTERNAL_URL?: string;
 }
@@ -146,6 +148,59 @@ export async function isSyncRoomActive(
   return status?.active === true;
 }
 
+/**
+ * Tells the sync server that a note of the local folder was restored from its version history (#505):
+ * an open room for it takes the restored document, connected clients receive it, and the room can no
+ * longer write its old state over the restored file. The call is always authenticated: with the shared
+ * secret, or in the folder setup with `SYNC_INTERNAL_KEY`. Resolves to null when no sync server or no
+ * credential is configured (then nothing was told to the sync server).
+ */
+export async function restoreRoomThroughSyncServer(
+  roomId: string,
+  input: { filename: string; markdown: string },
+  env: SyncMutationEnv = process.env as SyncMutationEnv,
+  fetcher: FetchLike = fetch,
+): Promise<{ replaced: boolean; clients: number } | null> {
+  const syncUrl = internalSyncUrl(env);
+  const credential = env.BLOOMMD_SYNC_SECRET || env.SYNC_INTERNAL_KEY;
+  if (!syncUrl || !credential) return null;
+  // No open room holds a state that could overwrite the restored file: there is nothing to tell the
+  // sync server, and what it would answer must not decide whether the restore worked (#562). Any
+  // answer but a clear "no room" goes on to the restore call below.
+  if (await isRoomClosed(syncUrl, roomId, credential, fetcher)) return { replaced: false, clients: 0 };
+  const url = new URL(buildSyncMutationUrl(syncUrl, `/internal/rooms/${encodeURIComponent(roomId)}/restore`));
+  const response = await fetcher(url.toString(), {
+    method: "POST",
+    cache: "no-store",
+    headers: {
+      Authorization: `Bearer ${credential}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { code?: string; error?: string } | null;
+    throw new SyncMutationError(payload?.code ?? "SYNC_MUTATION_UNAVAILABLE", response.status, payload?.error ?? `Sync restore failed with ${response.status}.`);
+  }
+  return response.json() as Promise<{ replaced: boolean; clients: number }>;
+}
+
+async function isRoomClosed(syncUrl: string, roomId: string, credential: string, fetcher: FetchLike) {
+  try {
+    const response = await fetcher(buildSyncRoomStatusUrl(syncUrl, roomId), {
+      cache: "no-store",
+      headers: { Authorization: `Bearer ${credential}` },
+      signal: AbortSignal.timeout(1500),
+    });
+    if (!response.ok) return false;
+    const status = await response.json().catch(() => null) as { active?: unknown } | null;
+    return status?.active === false;
+  } catch {
+    return false;
+  }
+}
+
 export async function writeThroughSyncServer(
   documentId: string,
   input: SyncDocumentInput,
@@ -188,12 +243,12 @@ export interface SyncKnowledgeNodesResult {
 /** Agent node operations, merged into the live document even while it is being edited. */
 export async function applyKnowledgeNodesThroughSyncServer(
   documentId: string,
-  input: SyncDocumentInput & { nodes: unknown[] },
+  input: SyncDocumentInput & { nodes: unknown[]; agent?: string },
   env: SyncMutationEnv = process.env as SyncMutationEnv,
   fetcher: FetchLike = fetch,
 ): Promise<SyncKnowledgeNodesResult> {
   return requestSyncMutation<SyncKnowledgeNodesResult>(
-    `/internal/documents/${encodeURIComponent(documentId)}/nodes`,
+    `/internal/documents/${encodeURIComponent(documentId)}/${input.agent ? "agent-nodes" : "nodes"}`,
     "POST",
     input,
     env,

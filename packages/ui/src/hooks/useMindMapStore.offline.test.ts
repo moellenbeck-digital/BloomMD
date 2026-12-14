@@ -93,6 +93,22 @@ describe("store: offline queue restore", () => {
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
 
+  test("queued edits from before a rename keep the open document's filename (#798)", async () => {
+    // The queue is keyed by the document id, which a rename keeps.
+    const { base, local } = serverAndQueue();
+    const storage = createMemoryOfflineStorage();
+    await storage.save("local:offline-1", { state: Y.encodeStateAsUpdate(local), base, savedAt: Date.now() });
+    setOfflineStorageForTests(storage);
+
+    useMindMapStore.getState().setDocument(parseFile("renamed.md", MARKDOWN));
+    useMindMapStore.getState().connectSyncUrl("ws://test/ws/renamed.md");
+    await settle();
+
+    expect(titles()).toContain("Alpha-A");
+    expect(useMindMapStore.getState().document?.filePath).toBe("renamed.md");
+    expect(useMindMapStore.getState().yDoc?.getMap("meta").get("filePath")).toBe("renamed.md");
+  });
+
   test("without queued edits the loaded document stays", async () => {
     const { base } = serverAndQueue();
     const storage = createMemoryOfflineStorage();

@@ -1,6 +1,7 @@
 "use client";
+import { useWorkspaceSource } from "../hooks/useWorkspaceSource";
 
-import { workspaceSourceFile, openWorkspaceSource } from "../utils/workspaceSource";
+import { workspaceSourceFile, workspaceNodeKind } from "../utils/workspaceSource";
 import { lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type FocusEvent as ReactFocusEvent } from "react";
 import {
   AlertTriangle,
@@ -24,7 +25,8 @@ import {
   Trash2,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import type { MindMapDocument, MindMapListEntry, MindMapNode, MindMapNodeKind, MindMapNodeMetadata } from "@bloommd/core/browser";
+import { clipText, parseCrossMapRelationTarget, withTaskStatus, type MindMapDocument, type MindMapListEntry, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata } from "@bloommd/core/browser";
+import { resolveCrossMapRelations, type CrossMapRelationEntry } from "./cross-map-relations";
 import {
   MDXEditor,
   headingsPlugin,
@@ -60,6 +62,7 @@ import { InkAttachmentsContext } from "../ink/attachments";
 import { useEditorContentGuard } from "../hooks/useEditorContentGuard";
 import type { Translations } from "../i18n/translations";
 import { extractLinksFromMarkdown, extractMapLinksFromMarkdown, extractPdfLinksFromMarkdown, resolveMapLinkInDocument, type MapLinkResource, type MapLinkResolution, type PdfLink } from "../utils/links";
+import { mapLinkSelection, requestHostMapLink } from "../utils/mapLinkNavigation";
 import {
   countChildKinds,
   directResourcePreviewUrl,
@@ -94,6 +97,7 @@ interface MetadataDraft {
   citation: string;
   due: string;
   assignee: string;
+  blockedBy: string;
 }
 
 type ResourcePreviewState =
@@ -142,12 +146,13 @@ const NodeHandwriting = lazy(() => import("./NodeHandwriting").then((module) => 
 
 export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const inkAttachments = useContext(InkAttachmentsContext);
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const platform = usePlatform();
   const nodeKindOptions = getNodeKindOptions(t);
   const selectedNodeId = useMindMapStore((s) => s.selectedNodeId);
   const document = useMindMapStore((s) => s.document);
   const readOnly = useMindMapStore((s) => s.readOnly);
+  const workspaceSource = useWorkspaceSource();
   const setDocument = useMindMapStore((s) => s.setDocument);
   const setSelectedNodeId = useMindMapStore((s) => s.setSelectedNodeId);
   const setEditorVisible = useMindMapStore((s) => s.setEditorVisible);
@@ -156,9 +161,10 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const editorRef = useRef<MDXEditorMethods>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [backlinks, setBacklinks] = useState<BacklinkEntry[]>([]);
+  const [crossMapRelations, setCrossMapRelations] = useState<CrossMapRelationEntry[]>([]);
   const [mapOptions, setMapOptions] = useState<MindMapListEntry[]>([]);
   const [brokenMapLinks, setBrokenMapLinks] = useState<Set<string>>(new Set());
-  const [metadataDraft, setMetadataDraft] = useState<MetadataDraft>({ url: "", file: "", targetNodeId: "", citation: "", due: "", assignee: "" });
+  const [metadataDraft, setMetadataDraft] = useState<MetadataDraft>({ url: "", file: "", targetNodeId: "", citation: "", due: "", assignee: "", blockedBy: "" });
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewEmpty, setPreviewEmpty] = useState(false);
@@ -191,8 +197,15 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
       citation: metadata?.citation ?? "",
       due: metadata?.due ?? "",
       assignee: metadata?.assignee ?? "",
+      blockedBy: metadata?.blockedBy ?? "",
     });
   }, [document?.filePath, selectedNodeId]);
+
+  // The reason disappears with the status (node checkbox, collaborators), so its draft follows.
+  const storedBlockedBy = selectedNodeId ? document?.nodes.get(selectedNodeId)?.metadata?.blockedBy : undefined;
+  useEffect(() => {
+    setMetadataDraft((draft) => ({ ...draft, blockedBy: storedBlockedBy ?? "" }));
+  }, [selectedNodeId, storedBlockedBy]);
 
   useEffect(() => {
     setPdfLinkError(null);
@@ -255,14 +268,16 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         return;
       }
 
+      // The web app switches maps itself (tabs, save of pending edits, sync connection) and selects
+      // the target once the new document is active.
+      if (requestHostMapLink(link, targetFilename)) return;
+
       try {
         const nextDoc = await loadMapDocument(targetFilename);
         setDocument(nextDoc);
-        const resolved = resolveMapLinkInDocument(link, targetFilename, nextDoc.nodes.values());
-        const nextSelection = resolved.status === "resolved" ? resolved.nodeId : nextDoc.rootId;
-        setTimeout(() => {
-          focusMapNode(nextSelection);
-        }, 0);
+        // setDocument has replaced the document synchronously, so the target can be selected right
+        // away; the focus request retries until the node is rendered.
+        focusMapNode(mapLinkSelection(link, targetFilename, nextDoc));
       } catch {
         // Keep the markdown link visible even when this surface cannot fetch files.
       }
@@ -311,6 +326,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   useEffect(() => {
     if (!document || !selectedNodeId) {
       setBacklinks([]);
+      setCrossMapRelations([]);
       setBrokenMapLinks(new Set());
       return;
     }
@@ -319,6 +335,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
     const activeDocument = document;
     const currentFilename = filenameFor(activeDocument);
     const outgoingLinks = selectedNode ? extractMapLinksFromMarkdown(selectedNode.content) : [];
+    const activeRelations = selectedNode?.metadata?.relations;
 
     async function loadLinkGraph() {
       try {
@@ -344,9 +361,9 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
             if (filename === currentFilename && node.id === selectedNodeId) continue;
             const links = extractMapLinksFromMarkdown(node.content);
             const linksToSelected = links.some((link) => {
-              if (link.targetNodeId !== selectedNodeId) return false;
-              if (!link.targetFile) return filename === currentFilename;
-              return link.targetFile === currentFilename;
+              if ((link.targetFile ?? filename) !== currentFilename) return false;
+              const resolved = resolveMapLinkInDocument(link, currentFilename, activeDocument.nodes.values());
+              return resolved.status === "resolved" && resolved.nodeId === selectedNodeId;
             });
             if (linksToSelected) {
               nextBacklinks.push({
@@ -367,17 +384,21 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
             broken.add(link.raw);
             continue;
           }
+          // A link to a whole map has no node to resolve; the map existing is enough.
+          if (link.targetFile && !link.targetNodeId) continue;
           const resolved = resolveMapLinkInDocument(link, targetFilename, targetDoc.nodes.values());
           if (resolved.status === "missing" || resolved.status === "ambiguous") broken.add(link.raw);
         }
 
         if (!cancelled) {
           setBacklinks(nextBacklinks);
+          setCrossMapRelations(resolveCrossMapRelations(activeRelations, files, docs));
           setBrokenMapLinks(broken);
         }
       } catch {
         if (!cancelled) {
           setBacklinks([]);
+          setCrossMapRelations([]);
           setBrokenMapLinks(new Set());
         }
       }
@@ -390,7 +411,10 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   }, [document, loadMapDocument, loadMapList, selectedNode, selectedNodeId]);
 
   const metadata = selectedNode?.metadata;
+  // A relation into another map (`<map>#<id>`) is shown with its own entry (found, missing or not available), not counted here.
+  const unresolvedRelations = metadata?.relations?.filter((relation) => !parseCrossMapRelationTarget(relation.target) && !document?.nodes.has(relation.target)) ?? [];
   const kind = metadata?.kind ?? "topic";
+  const blockedByTitle = metadata?.blockedBy ? document?.nodes.get(metadata.blockedBy)?.title : undefined;
   const resourcePath = selectedNode ? metadataDraft.file.trim() || metadata?.file || selectedNode.content.trim() : "";
   const resourceIssue = selectedNode ? nodeResourceIssue({
     ...selectedNode,
@@ -499,14 +523,15 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const commitMetadataField = (field: keyof MetadataDraft) => {
     const value = metadataDraft[field].trim();
     // Empty optional facts are removed instead of being stored as "".
-    if ((field === "due" || field === "assignee") && !value) {
+    if (field === "blockedBy" && metadata?.status !== "blocked") return;
+    if ((field === "due" || field === "assignee" || field === "blockedBy") && !value) {
       const next = { kind, ...metadata };
       delete next[field];
       if (selectedNodeId) updateNodeMetadata(selectedNodeId, next);
       return;
     }
     if (field === "due" && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
-    updateMetadata({ [field]: field === "assignee" ? value.slice(0, 120) : metadataDraft[field] });
+    updateMetadata({ [field]: field === "assignee" || field === "blockedBy" ? clipText(value) : metadataDraft[field] });
   };
   const changeKind = (nextKind: MindMapNodeKind) => {
     if (!selectedNodeId) return;
@@ -624,14 +649,14 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
           {selectedNode.title}
         </h2>
         {readOnly && <p className="mt-2 text-xs font-semibold text-amber-700 dark:text-amber-400">{isWorkspaceDocument ? t.workspaceOverviewReadOnly : t.readOnlyMessage}</p>}
-        {sourceFile && <button type="button" className="mt-2 underline pointer-coarse:min-h-11" onClick={() => openWorkspaceSource(sourceFile)}>{t.openSourceFile}</button>}
+        {sourceFile && <button type="button" className="mt-2 underline pointer-coarse:min-h-11" disabled={workspaceSource.opening} onClick={() => void workspaceSource.open(selectedNode.id)}>{workspaceNodeKind(document, selectedNode.id) === "file" ? t.openWorkspaceFile : workspaceSource.canEdit ? t.editInFile : t.viewInFile}</button>}
         {!readOnly && selectedNode.id !== document?.rootId && <button type="button" onClick={() => { deleteNodeAction(selectedNode.id); setEditorVisible(false); }} className="absolute right-5 top-5 flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-md text-red-600 hover:bg-red-50" title={t.deleteNodeBranch} aria-label={t.deleteNodeBranch} data-testid="node-editor-delete"><Trash2 size={16} /></button>}
       </div>
 
       <div className={`${embedded ? "px-4 py-3" : "px-5 py-4"} grid gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface)]`} data-testid="node-metadata-editor">
         <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
           {t.nodeType}
-          <select value={kind} onChange={(event) => changeKind(event.target.value as MindMapNodeKind)} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-kind-select">
+          <select disabled={readOnly} value={kind} onChange={(event) => changeKind(event.target.value as MindMapNodeKind)} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-kind-select">
             {nodeKindOptions.map((option) => (
               <option key={option.value} value={option.value}>{option.label}</option>
             ))}
@@ -647,6 +672,11 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
               <p className="mt-0.5 text-xs leading-5 text-[var(--color-ink-muted)]">{selectedKindOption.hint}</p>
             </div>
           </div>
+          {unresolvedRelations.length > 0 && (
+            <p role="status" data-testid="unresolved-node-references" className="text-xs text-[var(--color-ink-muted)]">
+              {locale === "de" ? `${unresolvedRelations.length} Verknüpfung(en) ungeklärt: Das Ziel fehlt oder ist nicht eindeutig. Es wurde kein Ersatz zugeordnet.` : `${unresolvedRelations.length} unresolved connection(s): The target is missing or ambiguous. No replacement was assigned.`}
+            </p>
+          )}
           {resourceIssue && (
             <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs leading-5 text-red-800" data-testid="node-resource-issue">
               <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
@@ -788,7 +818,14 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         {kind === "task" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.status}
-            <select value={metadata?.status ?? "open"} onChange={(event) => updateMetadata({ status: event.target.value as NonNullable<MindMapNodeMetadata["status"]> })} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-status"><option value="open">{t.openStatus}</option><option value="in_progress">{t.inProgressStatus}</option><option value="done">{t.doneStatus}</option></select>
+            <select value={metadata?.status ?? "open"} onChange={(event) => selectedNodeId && updateNodeMetadata(selectedNodeId, withTaskStatus({ kind, ...metadata }, event.target.value as NonNullable<MindMapNodeMetadata["status"]>))} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-status"><option value="open">{t.openStatus}</option><option value="in_progress">{t.inProgressStatus}</option><option value="blocked">{t.blockedStatus}</option><option value="done">{t.doneStatus}</option></select>
+          </label>
+        )}
+        {kind === "task" && metadata?.status === "blocked" && (
+          <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
+            {t.blockedBy}
+            <input value={metadataDraft.blockedBy} maxLength={120} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, blockedBy: event.target.value }))} onBlur={() => commitMetadataField("blockedBy")} placeholder={t.blockedByPlaceholder} autoComplete="off" className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-blocked-by" />
+            {blockedByTitle && <span className="break-words font-normal" data-testid="node-task-blocked-by-title">→ {blockedByTitle}</span>}
           </label>
         )}
         {kind === "task" && (
@@ -817,7 +854,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         </Suspense>
       )}
 
-      {(linkResources.length > 0 || mapLinkResources.length > 0 || pdfLinkResources.length > 0 || backlinks.length > 0 || workspaceReferences.length > 0) && (
+      {(linkResources.length > 0 || mapLinkResources.length > 0 || pdfLinkResources.length > 0 || backlinks.length > 0 || crossMapRelations.length > 0 || workspaceReferences.length > 0) && (
         <details open className="border-b border-[var(--color-border)] bg-[var(--color-surface)]">
           <summary className="cursor-pointer list-none px-5 py-3 pointer-coarse:py-[14px] text-xs font-semibold uppercase tracking-wide text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]">{t.linksAndReferences}</summary>
           <div
@@ -973,6 +1010,48 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
                   </span>
                 </button>
               ))}
+              {crossMapRelations.map((entry) => {
+                const found = entry.resolution.state === "ok" ? entry.resolution : null;
+                const body = (
+                  <>
+                    <Link2 size={16} className="shrink-0 text-[#FF6B35]" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-[var(--color-ink)]">
+                        {found ? found.title : entry.resolution.state === "missing" ? t.crossMapTargetMissing : t.crossMapTargetUnavailable}
+                      </span>
+                      <span className="block truncate text-xs text-[var(--color-ink-faint)]">
+                        {found ? t.crossMapRelationFrom.replace("%title%", entry.mapTitle ?? found.path) : entry.resolution.state === "missing" ? entry.raw : ""}
+                        {entry.label ? `${found || entry.resolution.state === "missing" ? " · " : ""}${entry.label}` : ""}
+                      </span>
+                    </span>
+                  </>
+                );
+                if (!found) {
+                  // No title for a map the reader may not open, and nothing to navigate to for a missing target.
+                  return (
+                    <div
+                      key={entry.raw}
+                      className="flex min-w-0 items-center gap-2 rounded-md border border-dashed border-[var(--color-border)] bg-[var(--color-surface-raised)] px-3 py-2 text-left opacity-80"
+                      data-testid="node-cross-map-relation"
+                      data-state={entry.resolution.state}
+                    >
+                      {body}
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    key={entry.raw}
+                    type="button"
+                    onClick={() => void openBacklink({ filename: entry.filename ?? found.path, mapTitle: entry.mapTitle ?? found.path, nodeId: found.nodeId, nodeTitle: found.title })}
+                    className="flex min-w-0 items-center gap-2 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-3 py-2 text-left hover:bg-[var(--color-surface-sunken)]"
+                    data-testid="node-cross-map-relation"
+                    data-state="ok"
+                  >
+                    {body}
+                  </button>
+                );
+              })}
               {workspaceReferences.map((entry) => (
                 <button
                   key={entry.reference.id}

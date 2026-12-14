@@ -1,31 +1,41 @@
-import { workspaceSourceFile, openWorkspaceSource } from "../utils/workspaceSource";
+import { WorkspaceNodeContent, workspaceNodeLabels } from "../workspace/workspace-nodes";
+import { workspaceSourceFile, workspaceNodeKind, workspaceCreationFolder } from "../utils/workspaceSource";
+import { useWorkspaceSource } from "../hooks/useWorkspaceSource";
+import { usePlatform } from "../platform/PlatformContext";
 import { memo, useCallback, useState, useRef, useEffect } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import {
   AlertTriangle,
+  ArrowUpRight,
   BookOpen,
   CalendarDays,
   Bot,
   CheckSquare,
+  ChevronRight,
+  ChevronDown,
+  Eye,
   CornerDownRight,
   Edit3,
   ExternalLink,
   File,
   FileText,
+  Folder,
   Globe2,
   Link2,
   Plus,
   Scale,
   Signpost,
   Square,
-  Folder,
+  SquarePause,
   Network,
   UserRound,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
+import { withTaskStatus } from "@bloommd/core/browser";
 import type { MindMapNodeData } from "../hooks/useMindMapLayout";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { nodeResourceIssue } from "./node-panel-model";
+import { crossMapRelationCount } from "./cross-map-relations";
 import { getPresenceInitials, getPresenceLabel } from "../sync/presence";
 import { useLocale } from "../i18n/LocaleContext";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
@@ -104,8 +114,9 @@ const KIND_ICONS: Record<string, LucideIcon> = {
 
 function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const nodeData = data as unknown as MindMapNodeData;
-  const { t } = useLocale();
-  const style = getStyle(nodeData.level);
+  const { t, locale } = useLocale();
+  const platform = usePlatform();
+  const source = useWorkspaceSource();
   const toggleCollapse = useMindMapStore((s) => s.toggleCollapse);
   const renameNode = useMindMapStore((s) => s.renameNode);
   const document = useMindMapStore((s) => s.document);
@@ -126,7 +137,17 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const hasLinks = (nodeData.linkCount ?? 0) > 0;
   const isSelected = selected || selectedNodeId === id;
   const metadata = nodeData.metadata;
+  const crossMapCount = crossMapRelationCount(metadata?.relations);
+  const blocked = metadata?.kind === "task" && metadata.status === "blocked";
+  // `blockedBy` may name a node of this map; then its title says more than the id.
+  const blocker = blocked && metadata.blockedBy ? document?.nodes.get(metadata.blockedBy)?.title ?? metadata.blockedBy : undefined;
+  const TaskIcon = metadata?.status === "done" ? CheckSquare : blocked ? SquarePause : Square;
   const sourceFile = workspaceSourceFile(document, id);
+  const workspaceKind = workspaceNodeKind(document, id);
+  const isOverview = Boolean(workspaceKind);
+  const isHeadingPreview = workspaceKind === "heading";
+  const style = getStyle(nodeData.level);
+  const sourceAction = workspaceKind === "file" ? t.openWorkspaceFile : source.canEdit ? t.editInFile : t.viewInFile;
   const KindIcon = KIND_ICONS[metadata?.kind ?? "topic"] ?? Signpost;
   const resourceIssue = nodeResourceIssue({
     id,
@@ -145,12 +166,24 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const skipBlurCommitRef = useRef(false);
 
   useEffect(() => {
-    if (editing) {
-      // Pending canvas focus is cancelled before editing; do not steal focus back later.
-      inputRef.current?.focus();
-      inputRef.current?.select();
-    }
-  }, [editing]);
+    if (!editing) return;
+    if (selectedNodeId !== id) { setEditing(false); return; }
+    const { yDoc: owner, editorVisible: editorWasVisible } = useMindMapStore.getState();
+    let frame = 0;
+    let attempts = 0;
+    const focusInput = () => {
+      const state = useMindMapStore.getState();
+      if (state.yDoc !== owner || state.selectedNodeId !== id || (!editorWasVisible && state.editorVisible)) return;
+      const input = inputRef.current;
+      if (!input) return;
+      // React Flow hides newly measured nodes briefly. A focus on a hidden input is ignored.
+      input.focus({ preventScroll: true });
+      if (window.document.activeElement === input) { input.select(); return; }
+      if (++attempts < 60) frame = requestAnimationFrame(focusInput);
+    };
+    focusInput();
+    return () => cancelAnimationFrame(frame);
+  }, [editing, id, selectedNodeId]);
 
   // Auto-edit when triggered from store (e.g. after creating a new mindmap)
   useEffect(() => {
@@ -203,14 +236,19 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   }, [id, metadata]);
 
   const onDoubleClick = useCallback((e: React.MouseEvent) => {
+    if (isOverview) {
+      e.stopPropagation();
+      if (!(e.target as HTMLElement).closest("button") && sourceFile) void source.open(id);
+      return;
+    }
     startEditing(e);
-  }, [startEditing]);
+  }, [id, isOverview, sourceFile, source.open, startEditing]);
 
   const toggleTask = useCallback((e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (metadata?.kind !== "task") return;
-    updateNodeMetadata(id, { ...metadata, status: metadata.status === "done" ? "open" : "done" });
+    updateNodeMetadata(id, withTaskStatus(metadata, metadata.status === "done" ? "open" : "done"));
   }, [id, metadata, updateNodeMetadata]);
 
   const commitRename = useCallback((restoreFocus = false) => {
@@ -228,7 +266,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
             console.error("[BloomMD] Root rename failed:", error);
           })
           .finally(() => {
-            if (restoreFocus) requestNodeFocus(id);
+            const current = useMindMapStore.getState();
+            if (restoreFocus && current.selectedNodeId === id && !current.editorVisible && !current.autoEditNodeId) requestNodeFocus(id);
           });
         return;
       }
@@ -262,6 +301,13 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
 
   const onNodeKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (isOverview && e.key === "Enter" && e.target === e.currentTarget && !e.repeat && !e.nativeEvent.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (sourceFile) void source.open(id);
+        else toggleCollapse(id);
+        return;
+      }
       if (editing || readOnly || e.nativeEvent.isComposing || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
 
       if (e.key.toLowerCase() === "r") {
@@ -271,7 +317,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         return;
       }
     },
-    [editing, readOnly, id, setAutoEditNodeId],
+    [editing, readOnly, id, setAutoEditNodeId, isOverview, sourceFile, source.open, toggleCollapse],
   );
 
   const isRoot = nodeData.level === 1;
@@ -322,6 +368,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       data-node-label={nodeData.label}
       data-selected={isSelected ? "true" : "false"}
       data-node-kind={metadata?.kind ?? "topic"}
+      data-workspace-kind={workspaceKind}
+      data-node-root={isRoot ? "true" : "false"}
       tabIndex={selectedNodeId === id || (selectedNodeId === null && isRoot) ? 0 : -1}
       role="treeitem"
       aria-selected={isSelected}
@@ -333,29 +381,34 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         requestNodeFocus(id, false);
       }}
       onKeyDown={onNodeKeyDown}
-      className={`
-        relative rounded-lg border-2 cursor-pointer
-        transition-colors duration-150
+      className={isOverview ? "bloommd-workspace-node" : `
+        relative rounded-lg border-2 cursor-pointer transition-colors duration-150
         font-[var(--font-display,Outfit,sans-serif)]
         ${isRoot ? "px-5 py-3" : "px-4 py-2"}
         min-w-[80px] max-w-[280px] text-center
         ${style.bg} ${style.text} ${style.border}
-        ${isSelected
-          ? `ring-2 ring-offset-2 ${style.ring} shadow-lg`
-          : "shadow-sm hover:shadow-md"}
+        ${isSelected ? `ring-2 ring-offset-2 ${style.ring} shadow-lg` : "shadow-sm hover:shadow-md"}
       `}
       onDoubleClick={onDoubleClick}
     >
-      {nodeData.dropPosition === "before" && <div className="pointer-events-none absolute -top-2 left-0 right-0 h-1 bg-[#FF6B35]" data-testid="drop-before" />}
-      {nodeData.dropPosition === "after" && <div className="pointer-events-none absolute -bottom-2 left-0 right-0 h-1 bg-[#FF6B35]" data-testid="drop-after" />}
+      {nodeData.dropPosition === "before" && <div className="pointer-events-none absolute -top-2 left-0 right-0 z-10 h-1 bg-[#FF6B35]" data-testid="drop-before" />}
+      {nodeData.dropPosition === "after" && <div className="pointer-events-none absolute -bottom-2 left-0 right-0 z-10 h-1 bg-[#FF6B35]" data-testid="drop-after" />}
       {nodeData.dropPosition === "inside" && <div className="pointer-events-none absolute inset-0 rounded-lg ring-4 ring-[#FF6B35]/60" data-testid="drop-inside" />}
       <Handle
         type="target"
+        isConnectable={!isOverview}
+        style={isOverview ? { visibility: "hidden" } : undefined}
         position={Position.Left}
         className="!w-2.5 !h-2.5 !bg-[#D4CFC8] !border-2 !border-white !-left-[6px]"
       />
 
-      {editing ? (
+      {workspaceKind ? (
+        <WorkspaceNodeContent kind={workspaceKind} title={nodeData.label} path={sourceFile}
+          labels={workspaceNodeLabels(locale)} opening={source.opening}
+          completed={metadata?.kind === "task" && metadata.status === "done"}
+          titleAdornment={metadata?.kind === "task" ? <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}><TaskIcon size={15} /></button> : undefined}
+          onOpen={sourceFile ? () => { void source.open(id); } : undefined} />
+      ) : editing ? (
         <input
           ref={inputRef}
           data-testid="node-rename-input"
@@ -380,26 +433,44 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
           `}
         />
       ) : (
-        <div className={`flex items-center justify-center gap-2 font-semibold tracking-tight ${isRoot ? "text-base" : "text-sm"}`}>
+        <div className={`flex items-center ${isOverview ? "justify-start" : "justify-center"} gap-2 ${isHeadingPreview ? "font-medium" : "font-semibold tracking-tight"} ${isRoot ? "text-base" : "text-sm"}`}>
           {metadata?.kind === "task" ? (
-            <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}>{metadata.status === "done" ? <CheckSquare size={15} /> : <Square size={15} />}</button>
-          ) : metadata?.kind && metadata.kind !== "topic" ? <KindIcon size={15} className="shrink-0" aria-hidden="true" /> : null}
+            <button type="button" disabled={readOnly} onClick={toggleTask} className="nodrag shrink-0 pointer-coarse:-m-[15px] pointer-coarse:p-[15px]" title={t.toggleTask} aria-label={t.toggleTask}><TaskIcon size={15} /></button>
+          ) : !isOverview && metadata?.kind && metadata.kind !== "topic" ? <KindIcon size={15} className="shrink-0" aria-hidden="true" /> : null}
           <span className={`truncate ${metadata?.kind === "task" && metadata.status === "done" ? "line-through opacity-70" : ""}`}>{nodeData.label}</span>
         </div>
       )}
 
       {metadata?.decision && <div className="mt-1 font-mono text-[9px] uppercase opacity-70" data-testid="node-decision-state">{metadata.decision === "accepted" ? t.acceptedStatus : metadata.decision === "rejected" ? t.rejectedStatus : t.proposedStatus}</div>}
       {(metadata?.due || metadata?.assignee) && (
-        <div className="mt-1 flex flex-wrap justify-center gap-1 text-[10px]" data-testid="node-task-facts">
+        // One line, always: the layout counts every node as 44 px high, so a wrapped row would overlap its siblings.
+        // The date keeps its full width; only the name is cut (the full name stays in its title).
+        <div className="mt-1 flex min-w-0 flex-nowrap justify-center gap-1 text-[10px]" data-testid="node-task-facts">
           {metadata.due && (() => {
             const overdue = metadata.status !== "done" && metadata.due < new Date().toISOString().slice(0, 10);
             return (
-              <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 ${overdue ? "bg-red-500/15 font-semibold text-red-600" : "bg-black/5 opacity-80"}`} title={overdue ? `${t.overdueSince} ${metadata.due}` : `${t.dueDate} ${metadata.due}`}>
+              <span className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 py-0.5 ${overdue ? "bg-red-500/15 font-semibold text-red-600" : "bg-black/5 opacity-80"}`} title={overdue ? `${t.overdueSince} ${metadata.due}` : `${t.dueDate} ${metadata.due}`}>
                 <CalendarDays size={11} aria-hidden="true" />{metadata.due}
               </span>
             );
           })()}
-          {metadata.assignee && <span className="inline-flex items-center gap-1 rounded-full bg-black/5 px-1.5 py-0.5 opacity-80" title={`${metadata.kind === "decision" ? t.decidedBy : t.responsible}: ${metadata.assignee}`}><UserRound size={11} aria-hidden="true" />{metadata.assignee}</span>}
+          {metadata.assignee && <span className="inline-flex min-w-0 items-center gap-1 whitespace-nowrap rounded-full bg-black/5 px-1.5 py-0.5 opacity-80" title={`${metadata.kind === "decision" ? t.decidedBy : t.responsible}: ${metadata.assignee}`} data-testid="node-task-assignee"><UserRound size={11} className="shrink-0" aria-hidden="true" /><span className="truncate">{metadata.assignee}</span></span>}
+        </div>
+      )}
+
+      {blocked && (
+        // Out of the flow, on the lower border: a blocked task is exactly as high as the same open one,
+        // which the fixed-height layout relies on. Icon and word always show, only the reason is cut. On touch the
+        // badge passes taps through (it can cover part of the checkbox's tap area); the tooltip is a mouse affordance.
+        // It reaches 10px below the node: the drop line (z-10) lies over it, toolbar (mt-3) and presence dots (-bottom-7) clear it.
+        <div className="pointer-events-none absolute inset-x-3 -bottom-2.5 flex justify-center">
+          <span className="pointer-events-auto pointer-coarse:pointer-events-none inline-flex max-w-[max(100%,6rem)] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-1.5 text-[10px] font-semibold leading-4 text-[var(--color-ink-muted)] shadow-sm" title={blocker ? `${t.blockedBy}: ${blocker}` : t.blockedStatus} data-testid="node-task-blocked">
+            <SquarePause size={11} className="shrink-0" aria-hidden="true" />
+            <span className="flex min-w-0">
+              <span className="shrink-0">{t.blockedStatus}</span>
+              {blocker && <span className="truncate">: {blocker}</span>}
+            </span>
+          </span>
         </div>
       )}
 
@@ -411,6 +482,20 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         >
           <Link2 size={12} />
           <span>{nodeData.linkCount}</span>
+        </div>
+      )}
+
+      {crossMapCount > 0 && (
+        // Opposite the link badge: this node has relations into other maps (#522); the node panel lists them.
+        <div
+          data-testid="node-cross-map-badge"
+          className="pointer-events-none absolute -top-3 -left-3 flex h-6 min-w-6 items-center justify-center gap-0.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-1.5 text-[10px] font-semibold text-[#FF6B35] shadow-sm"
+          title={t.crossMapRelationBadge.replace("%count%", String(crossMapCount))}
+          aria-label={t.crossMapRelationBadge.replace("%count%", String(crossMapCount))}
+          role="img"
+        >
+          <ArrowUpRight size={12} aria-hidden="true" />
+          {crossMapCount > 1 && <span>{crossMapCount}</span>}
         </div>
       )}
 
@@ -427,12 +512,14 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
 
       <Handle
         type="source"
+        isConnectable={!isOverview}
+        style={isOverview ? { visibility: "hidden" } : undefined}
         position={Position.Right}
         className="!w-2.5 !h-2.5 !bg-[#D4CFC8] !border-2 !border-white !-right-[6px]"
       />
 
       {usersOnThisNode.length > 0 && (
-        <div className="absolute -bottom-3 left-1/2 -translate-x-1/2 flex gap-0.5 z-10" data-testid="remote-user-presence">
+        <div className={`absolute ${blocked ? "-bottom-7" : "-bottom-3"} left-1/2 -translate-x-1/2 flex gap-0.5 z-10`} data-testid="remote-user-presence">
           {usersOnThisNode.map((user) => (
             <span
               key={user.clientID}
@@ -453,6 +540,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
           type="button"
           onClick={onToggle}
           data-testid="node-toggle-children"
+          aria-label={nodeData.collapsed ? t.expandBranch : t.collapseBranch}
+          aria-expanded={!nodeData.collapsed}
           className={`
             group absolute -right-3.5 top-1/2 -translate-y-1/2
             flex h-7 w-7 items-center justify-center
@@ -463,15 +552,16 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         >
           <span
             className={`
-              flex h-7 w-7 items-center justify-center rounded-full
-              bg-white border-2 text-xs font-bold
+              flex h-7 w-7 items-center justify-center text-xs font-bold
               transition-all duration-150
-              ${nodeData.collapsed
+              ${isHeadingPreview
+                ? "text-[var(--color-ink-muted)] group-hover:text-[#FF6B35]"
+                : `rounded-full bg-white border-2 ${nodeData.collapsed
                 ? "border-[#FF6B35] text-[#FF6B35] group-hover:bg-[#FFF4EE]"
-                : "border-[#D4CFC8] text-[var(--color-ink-faint)] group-hover:border-[#FF6B35] group-hover:text-[#FF6B35]"}
+                : "border-[#D4CFC8] text-[var(--color-ink-faint)] group-hover:border-[#FF6B35] group-hover:text-[#FF6B35]"}`}
             `}
           >
-            {nodeData.collapsed ? `+${nodeData.childCount}` : "−"}
+            {isOverview ? (nodeData.collapsed ? <ChevronRight size={16} /> : <ChevronDown size={16} />) : nodeData.collapsed ? `+${nodeData.childCount}` : "−"}
           </span>
         </button>
       )}
@@ -479,7 +569,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       {isSelected && !editing && (
         <div
           data-testid="node-action-toolbar"
-          className={`absolute left-1/2 top-full z-20 mt-2 flex -translate-x-1/2 ${COUNTER_ZOOM_CLASS} pointer-coarse:origin-top items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-1 shadow-lg`}
+          className={`absolute left-1/2 top-full z-20 ${blocked ? "mt-3" : "mt-2"} flex -translate-x-1/2 ${COUNTER_ZOOM_CLASS} pointer-coarse:origin-top items-center gap-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-1 shadow-lg`}
           onClick={(e) => e.stopPropagation()}
         >
           {!readOnly && <button
@@ -504,16 +594,16 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
               <CornerDownRight size={15} />
             </button>
           )}
-          <button
+          {workspaceKind !== "folder" && workspaceKind !== "file" && <button
             type="button"
             onClick={openEditor}
             className="flex h-7 w-7 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-md text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-sunken)] hover:text-[#FF6B35]"
-            title={t.editNodeContent}
-            aria-label={t.editNodeContent}
+            title={readOnly ? t.showPreview : t.editNodeContent}
+            aria-label={readOnly ? t.showPreview : t.editNodeContent}
             data-testid="node-action-open-editor"
           >
-            <Edit3 size={15} />
-          </button>
+            {readOnly ? <Eye size={15} /> : <Edit3 size={15} />}
+          </button>}
           {nodeData.onAskAgent && (
             <button
               type="button"
@@ -533,8 +623,9 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
               )}
             </button>
           )}
-          {sourceFile && <button type="button" onClick={() => openWorkspaceSource(sourceFile)} className="nodrag nopan px-2 text-xs pointer-coarse:min-h-11" data-testid="node-action-open-source">{t.openSourceFile}</button>}
-          {metadata && !(sourceFile && metadata.kind === "file" && metadata.file === sourceFile) && metadata.kind !== "topic" && metadata.kind !== "task" && metadata.kind !== "decision" && (
+          {sourceFile && <button type="button" disabled={source.opening} onClick={() => void source.open(id)} className={`nodrag nopan min-h-8 whitespace-nowrap px-2 text-xs pointer-coarse:min-h-11 ${workspaceKind === "file" ? "hidden pointer-coarse:block" : ""}`} data-testid="node-action-open-source">{sourceAction}</button>}
+          {workspaceKind === "folder" && platform.workspace?.createEntry && <button type="button" onClick={() => platform.workspace?.createEntry?.("file", workspaceCreationFolder(document, id))} className="nodrag nopan min-h-8 whitespace-nowrap px-2 text-xs pointer-coarse:min-h-11">{t.newWorkspaceFile}</button>}
+          {metadata && workspaceKind !== "folder" && !(sourceFile && metadata.kind === "file" && metadata.file === sourceFile) && metadata.kind !== "topic" && metadata.kind !== "task" && metadata.kind !== "decision" && (
             <button
               type="button"
               onClick={openResource}

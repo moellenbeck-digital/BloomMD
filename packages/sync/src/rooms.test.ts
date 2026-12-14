@@ -1,18 +1,19 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rename, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import type { ServerWebSocket } from "bun";
-import { createRoomManager, SyncNodeConflictError, SyncRoomBusyError, SyncServerDrainingError, type RoomManager } from "./rooms";
+import { createRoomManager, SyncNodeConflictError, SyncReadOnlyError, SyncRoomBusyError, SyncServerDrainingError, type RoomManager } from "./rooms";
 import { TestClock } from "./clock";
 import { createSyncTelemetry } from "./observability";
 import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import { handleSyncMessage, releaseAwarenessClients } from "./sync-handler";
 import { MSG_RECONCILE } from "./offline-merge";
-import { listConflictCopies, parseFile, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
+import { documentToYDoc, listConflictCopies, parseFile, serializeForTransport, serializeToMarkdown, yAddNode, yDocToDocument, yMoveNode, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
 import { KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "@bloommd/core/knowledge";
 import {
   SyncDocumentVersionConflictError,
@@ -528,6 +529,47 @@ describe("createRoomManager", () => {
     await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Stale"), 4)).rejects.toBeInstanceOf(SyncDocumentVersionConflictError);
   });
 
+  test("@t926 refuses a snapshot from a read-only caller without opening a room or touching persistence", async () => {
+    let loads = 0;
+    let saves = 0;
+    let permission: "read" | "write" = "read";
+    const persistence: DocumentPersistence = {
+      authorize: async () => permission,
+      load: async (descriptor) => {
+        loads += 1;
+        return {
+          ...parseFile(descriptor.filename, SAMPLE_MD),
+          storage: { mode: "database", documentId: descriptor.documentId!, workspaceId: descriptor.workspaceId!, version: 3 },
+        };
+      },
+      save: async (_descriptor, document) => {
+        saves += 1;
+        return { ...document, storage: { ...document.storage!, version: document.storage!.version + 1 } };
+      },
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+    const descriptor: RoomDescriptor = {
+      key: "document-id",
+      filename: "test.md",
+      documentId: "document-id",
+      workspaceId: "workspace-id",
+      userId: "viewer-user",
+    };
+
+    await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Viewer"), 3)).rejects.toBeInstanceOf(SyncReadOnlyError);
+    expect(manager.getRooms().has("document-id")).toBe(false);
+    expect(loads).toBe(0);
+    expect(saves).toBe(0);
+
+    // No degraded room is left behind: the next write by an owner/editor works.
+    permission = "write";
+    const saved = await manager.writeDocumentSnapshot({ ...descriptor, userId: "editor-user" }, parseFile("test.md", "# Editor"), 3);
+    expect(saved.storage?.version).toBe(4);
+    expect(saves).toBe(1);
+    expect(manager.getRooms().get("document-id")?.lastPersistError).toBeFalsy();
+  });
+
   test("does not replace a document while a client is connected", async () => {
     const persistence: DocumentPersistence = {
       authorize: async () => "write",
@@ -541,6 +583,95 @@ describe("createRoomManager", () => {
     manager.addClient(room, createMockWs("document-id"));
 
     await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Unsafe"))).rejects.toBeInstanceOf(SyncRoomBusyError);
+  });
+
+  test("replaces the state of an occupied room with a restored version and persists it (#505)", async () => {
+    const saved: string[] = [];
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => parseFile(descriptor.filename, "# Alpha-X\n"),
+      save: async (_descriptor, document) => {
+        saved.push(document.nodes.get(document.rootId)?.title ?? "");
+        return document;
+      },
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const updates: Uint8Array[] = [];
+    room.yDoc.on("update", (update: Uint8Array) => updates.push(update));
+
+    const result = await manager.replaceRoomDocument("test.md", parseFile("test.md", "# Alpha\n"));
+
+    expect(result).toEqual({ replaced: true, clients: 1 });
+    expect(yDocToDocument(room.yDoc).nodes.get(yDocToDocument(room.yDoc).rootId)?.title).toBe("Alpha");
+    expect(saved).toEqual(["Alpha"]);
+    expect(updates.length).toBeGreaterThan(0);
+    expect(room.persistTimer).toBeNull();
+  });
+
+  test("keeps the path of the room when it takes a restored version, so the save passes the folder check (#505)", async () => {
+    const roomPath = "/data/notes/test.md";
+    const savedPaths: string[] = [];
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async () => parseFile(roomPath, "# Alpha-X\n"),
+      // Like the folder store: a path that is not inside the folder is refused.
+      save: async (_descriptor, document) => {
+        if (!document.filePath.startsWith("/data/notes/")) throw new Error("File path escapes base directory");
+        savedPaths.push(document.filePath);
+        return document;
+      },
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    manager.addClient(room, createMockWs("test.md"));
+
+    // The restored document comes from the history route as parsed text with the bare file name.
+    await expect(manager.replaceRoomDocument("test.md", parseFile("test.md", "# Alpha\n"))).resolves.toEqual({ replaced: true, clients: 1 });
+
+    expect(savedPaths).toEqual([roomPath]);
+    expect(yDocToDocument(room.yDoc).filePath).toBe(roomPath);
+  });
+
+  test("a restored version that cannot be saved leaves the room on its old state and reports the error (#505)", async () => {
+    let failing = true;
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => parseFile(descriptor.filename, "# Alpha-X\n"),
+      save: async (_descriptor, document) => {
+        if (failing) throw new Error("disk full");
+        return document;
+      },
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    manager.addClient(room, createMockWs("test.md"));
+    const title = () => yDocToDocument(room.yDoc).nodes.get(yDocToDocument(room.yDoc).rootId)?.title;
+
+    await expect(manager.replaceRoomDocument("test.md", parseFile("test.md", "# Alpha\n"))).rejects.toThrow("disk full");
+    expect(title()).toBe("Alpha-X");
+    expect(room.persistTimer).toBeNull();
+
+    failing = false;
+    await expect(manager.replaceRoomDocument("test.md", parseFile("test.md", "# Alpha\n"))).resolves.toEqual({ replaced: true, clients: 1 });
+    expect(title()).toBe("Alpha");
+  });
+
+  test("a room that is not open needs no replacement (#505)", async () => {
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => parseFile(descriptor.filename, SAMPLE_MD),
+      save: async (_descriptor, document) => document,
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+
+    await expect(manager.replaceRoomDocument("absent.md", parseFile("absent.md", "# Alpha\n"))).resolves.toEqual({ replaced: false, clients: 0 });
   });
 
   test("applies a checked node-content mutation while a client is connected", async () => {
@@ -598,7 +729,7 @@ describe("createRoomManager", () => {
     ]);
 
     const task = result.document.nodes.get(result.ids.t!);
-    expect(task?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-10", assignee: "Tom" });
+    expect(task?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-10", assignee: "Tom", updatedAt: expect.any(String) });
     expect(result.created).toEqual([result.ids.t!]);
     expect(saved).toContain("Folien bauen");
     // Saved once: no scheduled second save that would bump the version past the one returned.
@@ -769,7 +900,9 @@ describe("createRoomManager", () => {
     const manager = createRoomManager(config, persistence);
     managers.push(manager);
     const descriptor: RoomDescriptor = { key: "document-id", filename: "test.md", documentId: "document-id", workspaceId: "workspace-id", userId: "user-a" };
-    await manager.getOrCreateRoom(descriptor);
+    const room = await manager.getOrCreateRoom(descriptor);
+    // An unchanged room saves nothing, so only a changed one has a post-flush version.
+    room.yDoc.getMap("meta").set("note", "changed");
 
     await manager.renameDocument(descriptor, "renamed.md", 1);
 
@@ -1463,5 +1596,240 @@ describe("reopened room keeps its Yjs history (#261)", () => {
     expect(yDocToDocument(reopened.yDoc).nodes.size).toBeGreaterThan(0);
     expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.content.includes("Changed outside."))).toBe(true);
     expect(Y.encodeStateVector(reopened.yDoc)).not.toEqual(before);
+  });
+});
+
+describe("a room without storage metadata still saves (#562)", () => {
+  const HIGHEST_CLIENT_ID = 0xffffffff;
+  const CLOUD_MD = `---
+title: Cloud
+id: "cloud01"
+created: "2026-04-01T00:00:00Z"
+updated: "2026-04-01T00:00:00Z"
+---
+
+# Cloud <!-- bloommd:id=root1 -->
+
+## Aufgabe <!-- bloommd:id=t1 --> <!-- bloommd:meta={"kind":"task","status":"blocked","blockedBy":"wartet auf Freigabe","updatedAt":"2026-12-01"} -->
+
+Wartet.
+
+## Entscheidung <!-- bloommd:id=d1 --> <!-- bloommd:meta={"kind":"decision","decision":"proposed","updatedAt":"2026-12-01"} -->
+
+Offen.
+`;
+  const descriptor: RoomDescriptor = { key: "doc-562", filename: "cloud.md", workspaceId: "ws-1", documentId: "doc-562", userId: "user-1", permission: "write" };
+
+  /** Stores the Markdown like the database adapter does and refuses a save without a version, as it does. */
+  function databaseLikePersistence() {
+    const stored = { markdown: CLOUD_MD, version: 3, saves: 0 };
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (d) => {
+        const document = parseFile(d.filename, stored.markdown);
+        document.storage = { mode: "database", documentId: "doc-562", workspaceId: "ws-1", version: stored.version };
+        return document;
+      },
+      save: async (_d, document) => {
+        const expected = document.storage?.version;
+        if (expected == null) throw new Error("Cloud document version is missing.");
+        if (expected !== stored.version) throw new SyncDocumentVersionConflictError();
+        // Database snapshots retain session identity, like the real cloud persistence adapter.
+        stored.markdown = serializeForTransport(document);
+        stored.version += 1;
+        stored.saves += 1;
+        return { ...document, storage: { mode: "database", documentId: "doc-562", workspaceId: "ws-1", version: stored.version } };
+      },
+    };
+    return { stored, persistence };
+  }
+
+  function expectNewCoreFieldsSurvived(markdown: string) {
+    const nodes = [...parseFile("cloud.md", markdown).nodes.values()];
+    expect(nodes.find((node) => node.id === "t1")?.metadata).toMatchObject({ kind: "task", status: "blocked", blockedBy: "wartet auf Freigabe" });
+    expect(nodes.find((node) => node.id === "t1")?.metadata?.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(nodes.find((node) => node.id === "d1")?.metadata).toMatchObject({ kind: "decision", decision: "accepted" });
+  }
+
+  test("saves with the room's version cursor when the storage metadata is gone, and survives a restart", async () => {
+    const { stored, persistence } = databaseLikePersistence();
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom(descriptor);
+    expect(room.version).toBe(3);
+
+    // Even if the storage metadata is gone (written under the persistence origin, which the room's
+    // own guard ignores), the save uses the room's version cursor.
+    room.yDoc.transact(() => { room.yDoc.getMap("meta").set("storage", null); }, "bloommd:persistence");
+    expect(yDocToDocument(room.yDoc).storage).toBeUndefined();
+
+    await manager.applyKnowledgeNodes(descriptor, [{ id: "d1", decision: "accepted" }]);
+    await manager.persistRoom(room);
+
+    expect(room.lastPersistError).toBeNull();
+    expect(stored.saves).toBeGreaterThan(0);
+    expect(stored.version).toBe(3 + stored.saves);
+    expect(room.version).toBe(stored.version);
+    // The room's shared metadata is healed by the successful save.
+    expect(yDocToDocument(room.yDoc).storage?.version).toBe(stored.version);
+    expectNewCoreFieldsSurvived(stored.markdown);
+
+    // "Restart": a new manager reads what storage holds.
+    await manager.shutdown();
+    const restarted = createRoomManager(config, persistence, clock);
+    managers.push(restarted);
+    const reopened = await restarted.getOrCreateRoom(descriptor);
+    const nodes = yDocToDocument(reopened.yDoc).nodes;
+    expect(nodes.get("t1")?.metadata).toMatchObject({ status: "blocked", blockedBy: "wartet auf Freigabe" });
+    expect(nodes.get("d1")?.metadata).toMatchObject({ decision: "accepted" });
+    expect(reopened.version).toBe(stored.version);
+  });
+
+  test("a client seed without storage that wins the merge does not take the storage metadata from the room", async () => {
+    const { stored, persistence } = databaseLikePersistence();
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom(descriptor);
+
+    // The winner of a concurrent write to the same key is the higher client id. The room's seed id
+    // is a content hash (below 2^32), so the highest possible id forces the client's seed to win
+    // and the outcome does not depend on the hash the seeds happen to get.
+    const client = new Y.Doc();
+    client.clientID = HIGHEST_CLIENT_ID;
+    documentToYDoc(parseFile("cloud.md", CLOUD_MD), client);
+    Y.applyUpdate(room.yDoc, Y.encodeStateAsUpdate(client));
+
+    expect(yDocToDocument(room.yDoc).storage).toMatchObject({ documentId: "doc-562", workspaceId: "ws-1", version: 3 });
+
+    await manager.applyKnowledgeNodes(descriptor, [{ id: "d1", decision: "accepted" }]);
+    await manager.persistRoom(room);
+
+    expect(room.lastPersistError).toBeNull();
+    expect(stored.saves).toBeGreaterThan(0);
+    expectNewCoreFieldsSurvived(stored.markdown);
+
+    await manager.shutdown();
+    const restarted = createRoomManager(config, persistence, clock);
+    managers.push(restarted);
+    const reopened = await restarted.getOrCreateRoom(descriptor);
+    expect(yDocToDocument(reopened.yDoc).nodes.get("t1")?.metadata).toMatchObject({ status: "blocked", blockedBy: "wartet auf Freigabe" });
+    expect(yDocToDocument(reopened.yDoc).nodes.get("d1")?.metadata).toMatchObject({ decision: "accepted" });
+  });
+
+  test("a seed without storage with the higher client id is the winner without the guard, so the test above forces a real conflict", () => {
+    const server = documentToYDoc({ ...parseFile("cloud.md", CLOUD_MD), storage: { mode: "database", documentId: "doc-562", workspaceId: "ws-1", version: 3 } });
+    const client = new Y.Doc();
+    client.clientID = HIGHEST_CLIENT_ID;
+    documentToYDoc(parseFile("cloud.md", CLOUD_MD), client);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(client));
+    expect(server.getMap("meta").get("storage")).toBeNull();
+  });
+});
+
+describe("file storage writes to the room's own file (#798)", () => {
+  // The browser sets `meta.filePath` to the bare filename after a rename.
+  async function editWithClientPath(manager: RoomManager, clientPath: string) {
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const rootId = room.yDoc.getMap("meta").get("rootId") as string;
+    room.yDoc.getMap("meta").set("filePath", clientPath);
+    (room.yDoc.getMap("nodeContents").get(rootId) as Y.Text).insert(0, "Edited after rename. ");
+    manager.removeClient(room, ws);
+    await manager.persistRoom(room).catch(() => undefined);
+    return room;
+  }
+
+  test("saves and releases a room whose client sent a relative file path", async () => {
+    const manager = newManager();
+    const room = await editWithClientPath(manager, "test.md");
+
+    expect(room.lastPersistError).toBeFalsy();
+    expect(await readFile(join(tempDir, "test.md"), "utf-8")).toContain("Edited after rename.");
+
+    await clock.advanceBy(config.destroyDelayMs);
+    expect(manager.getRooms().has("test.md")).toBe(false);
+  });
+
+  test("takes no document snapshots", async () => {
+    const manager = newManager();
+    const descriptor: RoomDescriptor = { key: "test.md", filename: "test.md", workspaceId: "w", userId: "u" };
+
+    await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Replacement"))).rejects.toThrow("not supported");
+    expect(await readFile(join(tempDir, "test.md"), "utf-8")).toBe(SAMPLE_MD);
+  });
+
+  test("does not write a second time after the last client left, so a renamed file stays gone", async () => {
+    const manager = newManager();
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const rootId = room.yDoc.getMap("meta").get("rootId") as string;
+    (room.yDoc.getMap("nodeContents").get(rootId) as Y.Text).insert(0, "Edited before leaving. ");
+
+    manager.removeClient(room, ws);
+    while (!(await readFile(join(tempDir, "test.md"), "utf-8")).includes("Edited before leaving.")) await Bun.sleep(5);
+    await Bun.sleep(20);
+    await rename(join(tempDir, "test.md"), join(tempDir, "renamed.md"));
+    await clock.advanceBy(config.persistDebounceMs);
+    await Bun.sleep(50);
+
+    expect(existsSync(join(tempDir, "test.md"))).toBe(false);
+  });
+});
+
+describe("crossed moves (#860)", () => {
+  /** Delivers a client's whole state the way onMessage does (MSG_SYNC update). */
+  function deliver(room: Awaited<ReturnType<RoomManager["getOrCreateRoom"]>>, doc: Y.Doc) {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc));
+    handleSyncMessage(room.yDoc, encoding.toUint8Array(encoder), createMockWs(room.key), room);
+  }
+
+  /** Two rooms with the same start state; two clients move against each other; each room takes the moves in its own order. */
+  async function crossedMoves() {
+    const first = await newManager().getOrCreateRoom("test.md");
+    const second = await newManager().getOrCreateRoom("test.md");
+    const rootId = first.yDoc.getMap("meta").get("rootId") as string;
+    const alpha = yAddNode(first.yDoc, rootId, "Alpha", "Alpha-Text.");
+    const beta = yAddNode(first.yDoc, rootId, "Beta", "Beta-Text.");
+    Y.applyUpdate(second.yDoc, Y.encodeStateAsUpdate(first.yDoc));
+    const clientA = new Y.Doc();
+    const clientB = new Y.Doc();
+    Y.applyUpdate(clientA, Y.encodeStateAsUpdate(first.yDoc));
+    Y.applyUpdate(clientB, Y.encodeStateAsUpdate(first.yDoc));
+    yMoveNode(clientA, alpha, beta);
+    yMoveNode(clientB, beta, alpha);
+    const relayed: Uint8Array[] = [];
+    first.yDoc.on("update", (update: Uint8Array) => relayed.push(update));
+    deliver(first, clientA);
+    deliver(first, clientB);
+    deliver(second, clientB);
+    deliver(second, clientA);
+    return { first, second, rootId, relayed };
+  }
+
+  test("A under B and B under A: both branches stay in the room and in the saved Markdown", async () => {
+    const { first, rootId } = await crossedMoves();
+    const document = yDocToDocument(first.yDoc);
+
+    // "Child A" plus the branch that hung in the circle.
+    expect(document.nodes.get(rootId)!.children).toHaveLength(2);
+    const markdown = serializeToMarkdown(document);
+    for (const text of ["## Alpha", "Alpha-Text.", "Beta-Text.", "Child A"]) expect(markdown).toContain(text);
+    expect(markdown.match(/^#+ (Alpha|Beta)$/gm)).toHaveLength(2);
+  });
+
+  test("the repair is relayed like an edit, and the order of delivery does not change the result", async () => {
+    const { first, second, relayed } = await crossedMoves();
+    const text = (room: typeof first) => serializeToMarkdown(yDocToDocument(room.yDoc)).replace(/^updated:.*$/m, "");
+
+    expect(text(second)).toBe(text(first));
+    // A device that connects later gets the tree, and the repair went out as an update (moves of both clients plus the repair).
+    const online = new Y.Doc();
+    Y.applyUpdate(online, Y.encodeStateAsUpdate(first.yDoc));
+    expect(serializeToMarkdown(yDocToDocument(online))).toContain("Beta-Text.");
+    expect(relayed.length).toBeGreaterThanOrEqual(3);
   });
 });

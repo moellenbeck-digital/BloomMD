@@ -31,8 +31,13 @@ const generatedOpmlPath = "src/opml.ts";
 // It has no imports, so the snapshot is a verbatim copy.
 const assetPathSource = join(root, "packages", "core", "src", "asset-path.ts");
 const generatedAssetPathPath = "src/asset-path.ts";
+// The approval stamp of agent proposals (`updatedAt`) is shared Core code that agent-ledger imports.
+const knowledgeStampSource = join(root, "packages", "core", "src", "knowledge-stamp.ts");
+const generatedKnowledgeStampPath = "src/knowledge-stamp.ts";
 const mapExportSource = join(root, "packages", "ui", "src", "export", "map-export-core.ts");
 const generatedMapExportPath = "src/map-export.ts";
+const workspaceNodeSource = join(root, "packages", "ui", "src", "workspace");
+const workspaceNodeModules = ["workspace-nodes.tsx", "workspace-nodes.css"];
 const inkModules = ["ink-geometry.ts", "ink-document.ts", "ink-state.ts", "ink-preview.tsx", "ink-editor.tsx", "pen-gestures.ts", "ink.css"];
 
 // Agent rules shared with the wiki CLI: the plugin re-exports packages/core/src/agent-ledger.ts; the
@@ -61,8 +66,10 @@ const excludedCanonicalPaths = new Set([
   generatedNoteTemplatesPath,
   generatedOpmlPath,
   generatedAssetPathPath,
+  generatedKnowledgeStampPath,
   generatedMapExportPath,
   ...inkModules.map((file) => `src/${file}`),
+  ...workspaceNodeModules.map((file) => `src/${file}`),
 ]);
 
 async function walk(directory) {
@@ -116,13 +123,18 @@ async function canonicalManifest() {
     path: "packages/core/src/obsidian-markdown.ts",
     bytes: await readBytes(coreParserSource),
   });
+  entries.push({ path: "packages/core/src/node-identity.ts", bytes: await readBytes(join(root, "packages/core/src/node-identity.ts")) });
   entries.push({ path: "packages/core/src/types.ts", bytes: await readBytes(coreTypesSource) });
   entries.push({ path: "packages/core/src/learning.ts", bytes: await readBytes(learningSource) });
   entries.push({ path: "packages/core/src/note-templates.ts", bytes: await readBytes(noteTemplatesSource) });
   entries.push({ path: "packages/core/src/agent-ledger.ts", bytes: await readBytes(agentLedgerSource) });
   entries.push({ path: "packages/core/src/opml.ts", bytes: await readBytes(opmlSource) });
   entries.push({ path: "packages/core/src/asset-path.ts", bytes: await readBytes(assetPathSource) });
+  entries.push({ path: "packages/core/src/knowledge-stamp.ts", bytes: await readBytes(knowledgeStampSource) });
   entries.push({ path: "packages/ui/src/export/map-export-core.ts", bytes: await readBytes(mapExportSource) });
+  for (const file of workspaceNodeModules) {
+    entries.push({ path: `packages/ui/src/workspace/${file}`, bytes: await readBytes(join(workspaceNodeSource, file)) });
+  }
   // The plugin's handwriting modules are re-exports of packages/ink: hash the shared sources.
   for (const file of inkModules) {
     entries.push({ path: `packages/ink/src/${file}`, bytes: await readBytes(join(inkSource, file)) });
@@ -134,28 +146,38 @@ async function canonicalManifest() {
 }
 
 async function buildSharedRuntime() {
-  const result = await Bun.build({
-    entrypoints: [sharedRuntimeEntry],
-    target: "browser",
+  // Use the plugin's bundler for both stages so its final pass can tree-shake the runtime too.
+  const { build } = await import(Bun.resolveSync("esbuild", pluginSource));
+  const result = await build({
+    entryPoints: [sharedRuntimeEntry],
+    outfile: "shared-dependencies-runtime.js",
+    bundle: true,
+    platform: "browser",
+    target: "es2018",
     format: "esm",
-    minify: true,
-    sourcemap: "none",
+    minify: false,
+    sourcemap: false,
     write: false,
     // Obsidian's final esbuild pass owns the shared Yjs dependency. Leaving it external
-    // here prevents a second Yjs constructor inside `shared-runtime.js`.
+    // here prevents a second Yjs constructor inside the final `main.js`.
     external: ["yjs"],
+    // The standalone plugin already carries these canonical snapshots. Let its final esbuild
+    // pass share them with the runtime instead of embedding a second parser/identity matcher.
+    plugins: [{
+      name: "shared-markdown-snapshots",
+      setup(build) {
+        build.onResolve({ filter: /(?:^|\/)obsidian-markdown(?:\.ts)?$/ }, () => ({ path: "./markdown-document", external: true }));
+        build.onResolve({ filter: /(?:^|\/)node-identity(?:\.ts)?$/ }, () => ({ path: "./node-identity", external: true }));
+      },
+    }],
   });
-  if (!result.success) {
-    const messages = result.logs.map((log) => log.message).join("\n");
-    throw new Error(`Could not build standalone Obsidian shared runtime:\n${messages}`);
-  }
-  const output = result.outputs.find((entry) => entry.path.endsWith(".js"));
+  const output = result.outputFiles.find((entry) => entry.path.endsWith(".js"));
   if (!output) throw new Error("Standalone Obsidian shared runtime emitted no JavaScript output.");
-  return Buffer.from(await output.arrayBuffer());
+  return Buffer.from(output.contents);
 }
 
 function sharedRuntimeTypes() {
-  return `/**\n * GENERATED FILE — DO NOT EDIT.\n * Type contract for the standalone shared-document browser runtime.\n */\nimport type * as Y from "yjs";\nimport type { MindMapDocument } from "./core-types";\n\nexport type SharedDocumentConnectionState = "connected" | "offline" | "conflict" | "revoked";\n\nexport interface SharedDocumentBinding {\n  schemaVersion: 1;\n  workspaceId: string;\n  documentId: string;\n  cloudFilename: string;\n  lastAcknowledgedMarkdownHash: string;\n  lastKnownCloudVersion: number;\n  connectionState: SharedDocumentConnectionState;\n}\n\nexport interface SharedDocumentMirrorFileAdapter {\n  readMarkdown(): Promise<string>;\n  writeMarkdown(markdown: string): Promise<void>;\n}\n\nexport type SharedDocumentMirrorPublishResult =\n  | { kind: "acknowledged"; cloudVersion: number; markdownHash?: string }\n  | { kind: "conflict" }\n  | { kind: "revoked" };\n\nexport interface SharedDocumentMirrorOptions {\n  binding: SharedDocumentBinding;\n  file: SharedDocumentMirrorFileAdapter;\n  hashMarkdown(markdown: string): string;\n  publishLocalMarkdown(markdown: string, expectedCloudVersion: number): Promise<SharedDocumentMirrorPublishResult>;\n  onBindingChange?(binding: SharedDocumentBinding): void;\n  classifyPublishError?(error: unknown): "offline" | "revoked";\n}\n\nexport declare class SharedDocumentMirror {\n  constructor(options: SharedDocumentMirrorOptions);\n  getBinding(): SharedDocumentBinding;\n  handleLocalMarkdown(markdown: string): Promise<unknown>;\n  applyRemoteMarkdown(markdown: string, cloudVersion: number): Promise<unknown>;\n  markConnectionRestored(): Promise<SharedDocumentBinding>;\n  markConnectionLost(): Promise<SharedDocumentBinding>;\n  markAccessRevoked(): Promise<SharedDocumentBinding>;\n}\n\nexport interface WorkspaceSyncClientConfig {\n  baseUrl: string;\n  accessToken: string;\n  fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;\n}\n\nexport interface WorkspaceSyncWorkspace {\n  id: string;\n  name: string;\n  slug: string;\n  kind: "personal" | "team";\n  role: "owner" | "editor" | "viewer";\n}\n\nexport interface WorkspaceSyncContext {\n  workspace: WorkspaceSyncWorkspace | null;\n  workspaces: WorkspaceSyncWorkspace[];\n}\n\nexport declare class WorkspaceSyncClient {\n  constructor(config: WorkspaceSyncClientConfig);\n  listWorkspaces(): Promise<WorkspaceSyncContext>;\n  selectWorkspace(workspaceId: string): Promise<WorkspaceSyncContext>;\n  createDocument(filename: string, markdown: string): Promise<{ documentId: string; cloudVersion: number }>;\n  fetchSyncTicket(filename: string): Promise<{ websocketUrl: string; expiresAt: string; permission: "read" | "write" }>;\n  recordSharedDocumentBinding(action: "bound" | "unbound", documentId: string): Promise<void>;\n}\n\nexport type SyncStatus = "disconnected" | "connecting" | "reconnecting" | "connected" | "failed";\n\nexport interface SyncProviderOptions {\n  url: string;\n  doc: Y.Doc;\n  refreshUrl?: () => Promise<string>;\n  onStatusChange?: (status: SyncStatus) => void;\n  onAccessRevoked?: () => void;\n}\n\nexport declare class SyncProvider {\n  constructor(options: SyncProviderOptions);\n  getStatus(): SyncStatus;\n  setConnectionUrl(url: string, refreshUrl?: () => Promise<string>): void;\n  connect(): void;\n  disconnect(): void;\n}\n\nexport declare function createLocalSharedDocumentState(localMarkdownHash: string): { kind: "local"; localMarkdownHash: string };\nexport declare function transitionSharedDocumentState(state: unknown, event: unknown): unknown;\nexport declare function hashSharedDocumentMarkdown(markdown: string): string;\nexport declare function parseFile(filePath: string, raw: string): MindMapDocument;\nexport declare function serializeToMarkdown(document: MindMapDocument): string;\nexport declare function documentToYDoc(document: MindMapDocument, existingDoc?: Y.Doc, origin?: unknown): Y.Doc;\nexport declare function yDocToDocument(document: Y.Doc): MindMapDocument;\n`;
+  return `/**\n * GENERATED FILE — DO NOT EDIT.\n * Type contract for the standalone shared-document browser runtime.\n */\nimport type * as Y from "yjs";\nimport type { MindMapDocument } from "./core-types";\n\nexport type SharedDocumentConnectionState = "connected" | "offline" | "conflict" | "revoked";\n\nexport interface SharedDocumentBinding {\n  schemaVersion: 1;\n  workspaceId: string;\n  documentId: string;\n  cloudFilename: string;\n  lastAcknowledgedMarkdownHash: string;\n  lastKnownCloudVersion: number;\n  connectionState: SharedDocumentConnectionState;\n}\n\nexport interface SharedDocumentMirrorFileAdapter {\n  readMarkdown(): Promise<string>;\n  writeMarkdown(markdown: string): Promise<void>;\n}\n\nexport type SharedDocumentMirrorPublishResult =\n  | { kind: "acknowledged"; cloudVersion: number; markdownHash?: string }\n  | { kind: "conflict" }\n  | { kind: "revoked" };\n\nexport interface SharedDocumentMirrorOptions {\n  binding: SharedDocumentBinding;\n  file: SharedDocumentMirrorFileAdapter;\n  hashMarkdown(markdown: string): string;\n  publishLocalMarkdown(markdown: string, expectedCloudVersion: number): Promise<SharedDocumentMirrorPublishResult>;\n  onBindingChange?(binding: SharedDocumentBinding): void;\n  classifyPublishError?(error: unknown): "offline" | "revoked";\n}\n\nexport declare class SharedDocumentMirror {\n  constructor(options: SharedDocumentMirrorOptions);\n  getBinding(): SharedDocumentBinding;\n  handleLocalMarkdown(markdown: string): Promise<unknown>;\n  applyRemoteMarkdown(markdown: string, cloudVersion: number): Promise<unknown>;\n  markConnectionRestored(): Promise<SharedDocumentBinding>;\n  markConnectionLost(): Promise<SharedDocumentBinding>;\n  markAccessRevoked(): Promise<SharedDocumentBinding>;\n}\n\nexport interface WorkspaceSyncClientConfig {\n  baseUrl: string;\n  accessToken: string;\n  fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;\n}\n\nexport interface WorkspaceSyncWorkspace {\n  id: string;\n  name: string;\n  slug: string;\n  kind: "personal" | "team";\n  role: "owner" | "editor" | "viewer";\n}\n\nexport interface WorkspaceSyncContext {\n  workspace: WorkspaceSyncWorkspace | null;\n  workspaces: WorkspaceSyncWorkspace[];\n}\n\nexport declare class WorkspaceSyncClient {\n  constructor(config: WorkspaceSyncClientConfig);\n  listWorkspaces(): Promise<WorkspaceSyncContext>;\n  selectWorkspace(workspaceId: string): Promise<WorkspaceSyncContext>;\n  createDocument(filename: string, markdown: string): Promise<{ documentId: string; cloudVersion: number }>;\n  fetchSyncTicket(filename: string): Promise<{ websocketUrl: string; expiresAt: string; permission: "read" | "write" }>;\n  recordSharedDocumentBinding(action: "bound" | "unbound", documentId: string): Promise<void>;\n}\n\nexport type SyncStatus = "disconnected" | "connecting" | "reconnecting" | "connected" | "failed";\n\nexport interface SyncProviderOptions {\n  url: string;\n  doc: Y.Doc;\n  refreshUrl?: () => Promise<string>;\n  onStatusChange?: (status: SyncStatus) => void;\n  onAccessRevoked?: () => void;\n}\n\nexport declare class SyncProvider {\n  constructor(options: SyncProviderOptions);\n  getStatus(): SyncStatus;\n  setConnectionUrl(url: string, refreshUrl?: () => Promise<string>): void;\n  connect(): void;\n  disconnect(): void;\n}\n\nexport declare function createLocalSharedDocumentState(localMarkdownHash: string): { kind: "local"; localMarkdownHash: string };\nexport declare function transitionSharedDocumentState(state: unknown, event: unknown): unknown;\nexport declare function hashSharedDocumentMarkdown(markdown: string): string;\nexport declare function parseFile(filePath: string, raw: string): MindMapDocument;\nexport declare function serializeToMarkdown(document: MindMapDocument): string;\nexport declare function serializeForTransport(document: MindMapDocument): string;\nexport declare function documentToYDoc(document: MindMapDocument, existingDoc?: Y.Doc, origin?: unknown): Y.Doc;\nexport declare function yDocToDocument(document: Y.Doc): MindMapDocument;\n`;
 }
 
 async function expectedFiles() {
@@ -230,6 +252,16 @@ async function expectedFiles() {
     " */",
     assetPath,
   ].join("\n");
+  const knowledgeStamp = await readFile(knowledgeStampSource, "utf8");
+  const knowledgeStampSha256 = await sha256(Buffer.from(knowledgeStamp));
+  const generatedKnowledgeStamp = [
+    "/**",
+    " * GENERATED FILE — DO NOT EDIT.",
+    " * Snapshot of packages/core/src/knowledge-stamp.ts by the BloomMD mirror sync.",
+    ` * Source SHA-256: ${knowledgeStampSha256}`,
+    " */",
+    knowledgeStamp.replace('from "./obsidian-markdown";', 'from "./markdown-document";').replace('from "./types";', 'from "./core-types";'),
+  ].join("\n");
   const mapExport = await readFile(mapExportSource, "utf8");
   const mapExportSha256 = await sha256(Buffer.from(mapExport));
   const generatedMapExport = [
@@ -246,7 +278,7 @@ async function expectedFiles() {
     " * GENERATED FILE — DO NOT EDIT.",
     " * Standalone facade for the embedded browser-safe shared-document runtime.",
     " */",
-    "export { SharedDocumentMirror, WorkspaceSyncClient, createLocalSharedDocumentState, documentToYDoc, hashSharedDocumentMarkdown, parseFile, serializeToMarkdown, transitionSharedDocumentState, yDocToDocument, SyncProvider } from \"./shared-dependencies-runtime.js\";",
+    "export { SharedDocumentMirror, WorkspaceSyncClient, createLocalSharedDocumentState, documentToYDoc, hashSharedDocumentMarkdown, parseFile, serializeToMarkdown, serializeForTransport, transitionSharedDocumentState, yDocToDocument, SyncProvider } from \"./shared-dependencies-runtime.js\";",
     "export type { SharedDocumentBinding, SharedDocumentConnectionState } from \"./shared-dependencies-runtime.js\";",
     "",
   ].join("\n");
@@ -259,6 +291,20 @@ async function expectedFiles() {
   }
   if (packageJson.dependencies?.["@bloommd/ink"]) {
     delete packageJson.dependencies["@bloommd/ink"];
+  }
+  const workspaceNodeSnapshots = [];
+  for (const file of workspaceNodeModules) {
+    const source = await readFile(join(workspaceNodeSource, file), "utf8");
+    const sourceSha256 = await sha256(Buffer.from(source));
+    const generated = [
+      "/**",
+      " * GENERATED FILE — DO NOT EDIT.",
+      ` * Snapshot of packages/ui/src/workspace/${file} by the BloomMD mirror sync.`,
+      ` * Source SHA-256: ${sourceSha256}`,
+      " */",
+      source,
+    ].join("\n");
+    workspaceNodeSnapshots.push({ file, sourceSha256, generated: Buffer.from(generated) });
   }
   const inkSnapshots = [];
   for (const file of inkModules) {
@@ -290,32 +336,38 @@ async function expectedFiles() {
     "--",
     "plugins/obsidian",
     "packages/core/src/obsidian-markdown.ts",
+    "packages/core/src/node-identity.ts",
     "packages/core/src/types.ts",
     "packages/core/src/learning.ts",
     "packages/core/src/note-templates.ts",
     "packages/core/src/agent-ledger.ts",
     "packages/core/src/opml.ts",
     "packages/core/src/asset-path.ts",
+    "packages/core/src/knowledge-stamp.ts",
     "packages/ui/src/export/map-export-core.ts",
     "plugins/obsidian/src/shared-dependencies.ts",
     "scripts/obsidian-mirror-shared-runtime.ts",
     "scripts/obsidian-mirror-shared-runtime.d.ts",
     "packages/ink/src",
+    "packages/ui/src/workspace",
   ]);
   const generated = new Map([
     [generatedParserPath, Buffer.from(generatedParser)],
+    ["src/node-identity.ts", await readBytes(join(root, "packages/core/src/node-identity.ts"))],
     [generatedTypesPath, Buffer.from(generatedTypes)],
     [generatedLearningPath, Buffer.from(generatedLearning)],
     [generatedNoteTemplatesPath, Buffer.from(generatedNoteTemplates)],
     [generatedAgentLedgerPath, Buffer.from(generatedAgentLedger)],
     [generatedOpmlPath, Buffer.from(generatedOpml)],
     [generatedAssetPathPath, Buffer.from(generatedAssetPath)],
+    [generatedKnowledgeStampPath, Buffer.from(generatedKnowledgeStamp)],
     [generatedMapExportPath, Buffer.from(generatedMapExport)],
     [generatedSharedDependenciesPath, Buffer.from(generatedSharedDependencies)],
     [generatedSharedRuntimePath, sharedRuntime],
     [generatedSharedRuntimeTypesPath, await readBytes(sharedRuntimeTypesSource)],
     ["package.json", Buffer.from(`${JSON.stringify(packageJson, null, 2)}\n`)],
     ...inkSnapshots.map((entry) => [`src/${entry.file}`, entry.generated]),
+    ...workspaceNodeSnapshots.map((entry) => [`src/${entry.file}`, entry.generated]),
   ]);
 
   // This attestation describes the exact static source snapshot that is copied into the public
@@ -382,12 +434,24 @@ async function expectedFiles() {
       generatedPath: generatedAssetPathPath,
       generatedSha256: await sha256(Buffer.from(generatedAssetPath)),
     },
+    knowledgeStamp: {
+      sourcePath: "packages/core/src/knowledge-stamp.ts",
+      sourceSha256: knowledgeStampSha256,
+      generatedPath: generatedKnowledgeStampPath,
+      generatedSha256: await sha256(Buffer.from(generatedKnowledgeStamp)),
+    },
     mapExport: {
       sourcePath: "packages/ui/src/export/map-export-core.ts",
       sourceSha256: mapExportSha256,
       generatedPath: generatedMapExportPath,
       generatedSha256: await sha256(Buffer.from(generatedMapExport)),
     },
+    workspaceNodes: await Promise.all(workspaceNodeSnapshots.map(async (entry) => ({
+      sourcePath: `packages/ui/src/workspace/${entry.file}`,
+      sourceSha256: entry.sourceSha256,
+      generatedPath: `src/${entry.file}`,
+      generatedSha256: await sha256(entry.generated),
+    }))),
     ink: await Promise.all(inkSnapshots.map(async (entry) => ({
       sourcePath: `packages/ink/src/${entry.file}`,
       sourceSha256: entry.sourceSha256,

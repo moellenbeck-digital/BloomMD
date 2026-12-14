@@ -20,18 +20,26 @@ let quotaUsedBytes = 0;
 let quotaOldBytes = 0;
 
 let agent = false;
+let workspaceRole: "owner" | "editor" | "viewer" = "owner";
+let tokenScope: "read" | "write" = "write";
+let syncWriteCalls = 0;
 let storedName = "synced.md";
 let rights: { access: "read" | "propose" | "write"; areas: Record<string, "read" | "propose" | "write"> } = { access: "write", areas: {} };
 let proposals: Array<Record<string, unknown>> = [];
 let changes: Array<Record<string, unknown>> = [];
+let renamedTo: string[] = [];
 
 mock.module("../../../../lib/auth", () => ({
   getApiRequestIdentity: async () => agent
-    ? { authKind: "access-token", userId: "11111111-1111-4111-8111-111111111111", tokenId: "tok-1", agentName: "OpenClaw", tokenScope: "write" }
-    : { authKind: "session", userId: "11111111-1111-4111-8111-111111111111", email: "tester@example.test" },
+    ? { authKind: "access-token", userId: "11111111-1111-4111-8111-111111111111", tokenId: "tok-1", agentName: "OpenClaw", tokenScope }
+    : tokenScope === "read"
+      ? { authKind: "access-token", userId: "11111111-1111-4111-8111-111111111111", tokenId: "tok-2", tokenScope }
+      : { authKind: "session", userId: "11111111-1111-4111-8111-111111111111", email: "tester@example.test" },
 }));
 
 mock.module("../../../../lib/db", () => ({
+  listCloudDocuments: async () => ({ documents: [] }),
+  readCloudDocument: async () => null,
   // Bun shares module mocks across test files; keep what request-security and the rights check need from lib/db.
   consumeRateLimit: async () => null,
   normalizeUuid: (value: string | undefined) => value ?? null,
@@ -48,6 +56,7 @@ mock.module("../../../../lib/agent-audit", () => ({
 mock.module("../../../../lib/mindmap-storage", () => ({
   getMindmapStorage: async () => ({
     mode: "database",
+    workspace: { id: "33333333-3333-4333-8333-333333333333", role: workspaceRole },
     read: async () => {
       const document = parseFile(storedName, "# Synced\n");
       return {
@@ -81,6 +90,7 @@ mock.module("../../../../lib/sync-room-status", () => ({
     }
   },
   writeThroughSyncServer: async (_documentId: string, input: { markdown?: string }) => {
+    syncWriteCalls += 1;
     if (syncMutationFailure) throw syncMutationFailure;
     // The sync server refuses a growing save beyond the limit only with BLOOMMD_ACCOUNT_QUOTA=1; same rule, same module.
     if (isAccountQuotaEnforced() && !decideQuotaWrite({ usedBytes: quotaUsedBytes, oldBytes: quotaOldBytes, newBytes: quotaBytes(input.markdown ?? "") }).allowed) {
@@ -88,8 +98,8 @@ mock.module("../../../../lib/sync-room-status", () => ({
     }
     return syncMutationResult;
   },
-  renameThroughSyncServer: async () => ({ success: true, newFilePath: "renamed.md", newFilename: "renamed.md", version: 8 }),
-  deleteThroughSyncServer: async () => ({ deleted: "synced.md" }),
+  renameThroughSyncServer: async (_documentId: string, input: { newFilename: string }) => { if (syncMutationFailure) throw syncMutationFailure; renamedTo.push(input.newFilename); return { success: true, newFilePath: "renamed.md", newFilename: "renamed.md", version: 8 }; },
+  deleteThroughSyncServer: async () => { if (syncMutationFailure) throw syncMutationFailure; return { deleted: "synced.md" }; },
   // Bun shares module mocks across test files; every export a route imports must exist here.
   createThroughSyncServer: async () => { throw new Error("createThroughSyncServer is not used in this test."); },
   applyKnowledgeNodesThroughSyncServer: async () => { throw new Error("applyKnowledgeNodesThroughSyncServer is not used in this test."); },
@@ -133,10 +143,14 @@ describe("mindmap save route", () => {
     quotaOldBytes = 0;
     delete process.env.BLOOMMD_ACCOUNT_QUOTA;
     agent = false;
+    workspaceRole = "owner";
+    tokenScope = "write";
+    syncWriteCalls = 0;
     storedName = "synced.md";
     rights = { access: "write", areas: {} };
     proposals = [];
     changes = [];
+    renamedTo = [];
     console.warn = () => undefined;
   });
 
@@ -164,6 +178,37 @@ describe("mindmap save route", () => {
     expect(response.status).toBe(200);
     expect(body.storage?.version).toBe(8);
     expect(storeWriteCalls).toBe(0);
+  });
+
+  test("@t926 a viewer PUT is a 403 read-only before the sync server is called; an editor still saves", async () => {
+    syncMutationResult = { filePath: "synced.md", frontmatter: {}, storage: { mode: "database", documentId: "22222222-2222-4222-8222-222222222222", workspaceId: "33333333-3333-4333-8333-333333333333", version: 8 }, version: 8 };
+    workspaceRole = "viewer";
+    const refused = await PUT(saveRequest(), { params: Promise.resolve({ filename: "synced.md" }) });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "READ_ONLY", error: expect.stringContaining("read-only") });
+    expect(syncWriteCalls).toBe(0);
+    expect(storeWriteCalls).toBe(0);
+
+    workspaceRole = "editor";
+    const saved = await PUT(saveRequest(), { params: Promise.resolve({ filename: "synced.md" }) });
+    expect(saved.status).toBe(200);
+    expect(syncWriteCalls).toBe(1);
+  });
+
+  test("@t926 a token with scope read is refused with 403 read-only before the sync server is called", async () => {
+    tokenScope = "read";
+    const refused = await PUT(saveRequest(), { params: Promise.resolve({ filename: "synced.md" }) });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toMatchObject({ code: "READ_ONLY" });
+    expect(syncWriteCalls).toBe(0);
+  });
+
+  test("@t926 a READ_ONLY answer of the sync server (role changed meanwhile) is passed on as 403", async () => {
+    const { SyncMutationError } = await import("../../../../lib/sync-room-status");
+    syncMutationFailure = new SyncMutationError("READ_ONLY", 403, "read-only");
+    const response = await PUT(saveRequest(), { params: Promise.resolve({ filename: "synced.md" }) });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "READ_ONLY" });
   });
 
   test("does not fall back to direct storage when the sync room is not active", async () => {
@@ -294,6 +339,36 @@ describe("mindmap save route", () => {
   };
   const saved = (version: number) => ({ filePath: storedName, frontmatter: {}, storage: { mode: "database" as const, documentId: "22222222-2222-4222-8222-222222222222", workspaceId: "33333333-3333-4333-8333-333333333333", version }, version });
 
+  describe("a refusal of the sync server keeps its meaning", () => {
+    const refusal = async (code: string, status: number) => {
+      const { SyncMutationError } = await import("../../../../lib/sync-room-status");
+      syncMutationFailure = new SyncMutationError(code, status, "refused", {});
+    };
+
+    for (const method of ["PUT", "PATCH", "DELETE"] as const) {
+      test(`${method} by a viewer is a 403 READ_ONLY`, async () => {
+        await refusal("READ_ONLY", 403);
+        const response = await send(method, method === "PUT" ? { markdown: "# Synced\n\nChanged" } : method === "PATCH" ? { newFilename: "renamed.md" } : undefined);
+        expect(response.status).toBe(403);
+        expect(((await response.json()) as { code?: string }).code).toBe("READ_ONLY");
+        expect(storeWriteCalls + storeRenameCalls + storeDeleteCalls).toBe(0);
+      });
+
+      test(`${method} by a non-member is a 404 DOCUMENT_NOT_FOUND`, async () => {
+        await refusal("DOCUMENT_NOT_FOUND", 404);
+        const response = await send(method, method === "PUT" ? { markdown: "# Synced\n\nChanged" } : method === "PATCH" ? { newFilename: "renamed.md" } : undefined);
+        expect(response.status).toBe(404);
+        expect(((await response.json()) as { code?: string }).code).toBe("DOCUMENT_NOT_FOUND");
+      });
+
+      test(`${method} still answers 503 for any other failure of the sync server`, async () => {
+        await refusal("SYNC_DRAINING", 503);
+        const response = await send(method, method === "PUT" ? { markdown: "# Synced\n\nChanged" } : method === "PATCH" ? { newFilename: "renamed.md" } : undefined);
+        expect(response.status).toBe(503);
+      });
+    }
+  });
+
   test("an agent saves a whole map only where it may write, and the log keeps the old state", async () => {
     agent = true;
     storedName = "Arbeit – Plan.md";
@@ -362,5 +437,21 @@ describe("mindmap save route", () => {
       { tokenId: "tok-1", agentName: "OpenClaw", event: "deleted", tool: "api:delete" },
     ]);
     expect(changes[2]?.source).toBeUndefined();
+  });
+
+  test("a rename to a name with / lands in the area and the rights check sees the converted name (#446)", async () => {
+    expect((await send("PATCH", { newFilename: "Team/ops/Neu.md" })).status).toBe(200);
+    expect((await send("PATCH", { newFilename: "Team/Neu.md" })).status).toBe(200);
+    expect((await send("PATCH", { newFilename: "Notiz.md" })).status).toBe(200);
+    expect(renamedTo).toEqual(["Team › ops – Neu.md", "Team – Neu.md", "Notiz.md"]);
+    agent = true;
+    storedName = "Team › ops – Alt.md";
+    rights = { access: "read", areas: { "Team/ops": "write", Andere: "read" } };
+    renamedTo = [];
+    expect((await send("PATCH", { newFilename: "Team/ops/Neu.md" })).status).toBe(200);
+    const blocked = await send("PATCH", { newFilename: "Andere/x.md" });
+    expect(blocked.status).toBe(403);
+    expect(((await blocked.json()) as { area: string }).area).toBe("Andere");
+    expect(renamedTo).toEqual(["Team › ops – Neu.md"]);
   });
 });

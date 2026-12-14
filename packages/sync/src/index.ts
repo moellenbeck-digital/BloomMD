@@ -17,6 +17,7 @@ const config: SyncServerConfig = {
   destroyDelayMs: parseInt(process.env.SYNC_DESTROY_DELAY || "30000", 10),
   apiKey: process.env.SYNC_API_KEY || undefined,
   syncSecret: process.env.BLOOMMD_SYNC_SECRET || undefined,
+  internalKey: process.env.SYNC_INTERNAL_KEY || undefined,
   databaseUrl: process.env.SYNC_DATABASE_URL || process.env.DATABASE_URL || undefined,
   allowedOrigins: process.env.SYNC_ALLOWED_ORIGINS?.split(",").map((origin) => origin.trim()).filter(Boolean),
   maxRooms: parseInt(process.env.SYNC_MAX_ROOMS || "500", 10),
@@ -28,6 +29,7 @@ const config: SyncServerConfig = {
   persistenceRetryMaxDurationMs: parseInt(process.env.SYNC_PERSIST_RETRY_MAX_DURATION_MS || "10000", 10),
   persistenceSaveTimeoutMs: parseInt(process.env.SYNC_PERSIST_SAVE_TIMEOUT_MS || "15000", 10),
   shutdownTimeoutMs: parseInt(process.env.SYNC_SHUTDOWN_TIMEOUT_MS || "20000", 10),
+  accessRecheckMs: parseInt(process.env.SYNC_ACCESS_RECHECK_MS || "5000", 10),
   telemetry,
 };
 
@@ -53,9 +55,12 @@ for (const [name, value] of [
   ["SYNC_PERSIST_RETRY_MAX_DURATION_MS", config.persistenceRetryMaxDurationMs],
   ["SYNC_PERSIST_SAVE_TIMEOUT_MS", config.persistenceSaveTimeoutMs],
   ["SYNC_SHUTDOWN_TIMEOUT_MS", config.shutdownTimeoutMs],
+  ["SYNC_ACCESS_RECHECK_MS", config.accessRecheckMs],
 ] as const) {
   if (!Number.isSafeInteger(value) || value! < 1) throw new Error(`${name} must be a positive integer.`);
 }
+// A longer interval would leave withdrawn access open too long (and a huge value breaks the timer).
+if (config.accessRecheckMs! > 60_000) throw new Error("SYNC_ACCESS_RECHECK_MS must be at most 60000.");
 
 const persistence = config.databaseUrl ? createDatabasePersistence(config.databaseUrl, { quotaEnforced: isAccountQuotaEnforced() }) : undefined;
 const roomManager = createRoomManager(config, persistence);

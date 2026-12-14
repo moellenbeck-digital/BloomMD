@@ -1,16 +1,20 @@
 "use client";
 
+import { shortId } from "@bloommd/core/ids";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Command, FileText, Search, CornerDownLeft, Plus, Save, Upload, Download, RefreshCw, LocateFixed, Link2, History, Quote, BookOpen } from "lucide-react";
-import { buildPdfCitationNode, parseFile, serializeToMarkdown, type MindMapListEntry } from "@bloommd/core/browser";
+import { Command, FileText, Search, CornerDownLeft, Plus, Save, Upload, Download, RefreshCw, LocateFixed, Link2, History, Quote, BookOpen, X } from "lucide-react";
+import { buildPdfCitationNode, isQuestionLike, parseFile, serializeToMarkdown, type MindMapListEntry, type WorkspaceFileInput } from "@bloommd/core/browser";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { useLocale } from "../i18n/LocaleContext";
+import { findHitNode, useContentSearch } from "../hooks/useContentSearch";
 import { usePlatform } from "../platform/PlatformContext";
-import { bibliographyFilename, bibliographyForDocument, downloadTextFile } from "../utils/bibliography";
+import { bibliographyFilename, bibliographyForDocument, bibliographyForWorkspace, downloadTextFile } from "../utils/bibliography";
 import { extractLinksFromMarkdown } from "../utils/links";
 import { ConflictCopyBadge } from "./ConflictCopyBadge";
 
 interface CommandPaletteProps {
+  nodesOnly?: boolean;
+  initialScope?: "all" | "nodes";
   open: boolean;
   onClose: () => void;
   onNew: () => void;
@@ -21,14 +25,24 @@ interface CommandPaletteProps {
   /** Opens the version history of the open note; the action is only listed when it is given. */
   onOpenHistory?: () => void;
   onOpenMindmap?: (filename: string) => void | Promise<void>;
+  /** Also search the text of all maps the host lists (#835). For hosts whose `read` is cheap enough for every map. */
+  searchContents?: boolean;
+  /**
+   * Reads the Markdown files of a folder opened from disk. Given, the literature list follows the
+   * links of the open map inside that folder instead of the maps of the account.
+   */
+  loadLocalMaps?: () => Promise<WorkspaceFileInput[]>;
 }
 
 type PaletteItem =
   | { id: string; category: string; title: string; subtitle: string; kind: "action"; icon: typeof Plus; run: () => void | Promise<void>; keepOpen?: boolean }
   | { id: string; category: string; title: string; subtitle: string; kind: "mindmap"; filename: string }
-  | { id: string; category: string; title: string; subtitle: string; kind: "node"; nodeId: string; linkCount: number };
+  | { id: string; category: string; title: string; subtitle: string; kind: "node"; nodeId: string; linkCount: number }
+  | { id: string; category: string; title: string; subtitle: string; kind: "content"; filename: string | null; nodeTitle: string; occurrence: number };
 
 export function CommandPalette({
+  nodesOnly = false,
+  initialScope = "all",
   open,
   onClose,
   onNew,
@@ -38,9 +52,12 @@ export function CommandPalette({
   onReload,
   onOpenHistory,
   onOpenMindmap,
+  searchContents = false,
+  loadLocalMaps,
 }: CommandPaletteProps) {
   const { t } = useLocale();
   const [query, setQuery] = useState("");
+  const [scope, setScope] = useState<"all" | "nodes">(initialScope);
   const [files, setFiles] = useState<MindMapListEntry[]>([]);
   const [focusedIndex, setFocusedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -59,17 +76,23 @@ export function CommandPalette({
   useEffect(() => {
     if (!open) return;
     setQuery("");
+    setScope(initialScope);
     setFocusedIndex(0);
     setPdfForm(null);
     setNotice(null);
-    requestAnimationFrame(() => inputRef.current?.focus());
-    platform.files.list()
+    const focusTimer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    if (!nodesOnly) platform.files.list()
       .then(setFiles)
       .catch((error: unknown) => {
         console.error("[BloomMD] File list could not be loaded:", error);
         setFiles([]);
       });
-  }, [open, platform]);
+    return () => {
+      window.clearTimeout(focusTimer);
+      // Otherwise the next opening starts with the old search word and reads all maps unasked.
+      setQuery("");
+    };
+  }, [open, platform, initialScope, nodesOnly]);
 
   const openMindmap = useCallback(
     async (filename: string) => {
@@ -85,7 +108,7 @@ export function CommandPalette({
   const createTemplateMindmap = useCallback(
     async (template: "research" | "project") => {
       const now = new Date().toISOString();
-      const id = crypto.randomUUID().slice(0, 8);
+      const id = shortId();
       const title = template === "research" ? t.researchPlan : t.projectPlan;
       const filename = `${template}-${Date.now()}.md`;
       const sections = template === "research"
@@ -148,10 +171,12 @@ export function CommandPalette({
   );
 
   const exportBibliography = useCallback(
-    (format: "bib" | "md") => {
+    async (format: "bib" | "md") => {
       if (!document) return false;
       try {
-        const result = bibliographyForDocument(document, files);
+        const result = loadLocalMaps
+          ? bibliographyForWorkspace(document, await loadLocalMaps())
+          : bibliographyForDocument(document, files);
         if (result.entries.length === 0) {
           setNotice(t.bibliographyEmpty);
           return false;
@@ -168,7 +193,7 @@ export function CommandPalette({
         return false;
       }
     },
-    [document, files, t.bibliographyEmpty, t.bibliographyFailed],
+    [document, files, loadLocalMaps, t.bibliographyEmpty, t.bibliographyFailed],
   );
 
   const submitPdfForm = useCallback(() => {
@@ -201,8 +226,8 @@ export function CommandPalette({
         : []),
       ...(document && !document.derived
         ? [
-            { id: "action-bibliography-bibtex", category: t.categoryCommands, title: t.exportBibtex, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: () => { if (exportBibliography("bib")) onClose(); } },
-            { id: "action-bibliography-markdown", category: t.categoryCommands, title: t.exportBibliographyMd, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: () => { if (exportBibliography("md")) onClose(); } },
+            { id: "action-bibliography-bibtex", category: t.categoryCommands, title: t.exportBibtex, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: async () => { if (await exportBibliography("bib")) onClose(); } },
+            { id: "action-bibliography-markdown", category: t.categoryCommands, title: t.exportBibliographyMd, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: async () => { if (await exportBibliography("md")) onClose(); } },
           ]
         : []),
       { id: "action-template-research", category: t.categoryCommands, title: t.researchTemplate, subtitle: t.template, kind: "action", icon: FileText, run: () => createTemplateMindmap("research") },
@@ -221,11 +246,20 @@ export function CommandPalette({
     const nodes: PaletteItem[] = document
       ? [...document.nodes.values()].map((node) => {
           const linkCount = extractLinksFromMarkdown(node.content).length;
+          let source = node;
+          const visited = new Set<string>();
+          while (!source.metadata?.file && source.parentId && !visited.has(source.id)) {
+            visited.add(source.id);
+            const parent = document.nodes.get(source.parentId);
+            if (!parent) break;
+            source = parent;
+          }
+          const sourcePath = source.metadata?.kind === "workspace" ? undefined : source.metadata?.file;
           return {
             id: `node-${node.id}`,
             category: t.categoryNodes,
             title: node.title,
-            subtitle: linkCount > 0 ? `${linkCount} ${linkCount === 1 ? t.resourceSingular : t.resourcesPlural}` : `${t.level} ${node.level}`,
+            subtitle: [sourcePath, node.parentId ? document.nodes.get(node.parentId)?.title : undefined, linkCount > 0 ? `${linkCount} ${linkCount === 1 ? t.resourceSingular : t.resourcesPlural}` : `${t.level} ${node.level}`].filter(Boolean).join(" · "),
             kind: "node",
             nodeId: node.id,
             linkCount,
@@ -236,20 +270,45 @@ export function CommandPalette({
     return [...actions, ...mindmaps, ...nodes];
   }, [createTemplateMindmap, document, exportBibliography, files, onClose, onExport, onImport, onNew, onOpenHistory, onReload, onSave, readOnly, t]);
 
+  // "Nodes only" hides the contents without dropping what was already read for this opening.
+  const content = useContentSearch({ enabled: open && searchContents && !nodesOnly, query: scope === "all" ? query : "", files: platform.files, openDocument: document });
+
   const filteredItems = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    if (!normalized) return items;
-    return items.filter((item) => {
+    const scoped = (nodesOnly || scope === "nodes") ? items.filter((item) => item.kind === "node") : items;
+    if (!normalized) return scoped;
+    const named = scoped.filter((item) => {
       return [item.title, item.subtitle, item.category]
         .join(" ")
         .toLowerCase()
         .includes(normalized);
     });
-  }, [items, query]);
+    const found: PaletteItem[] = content.hits
+      // Already listed above: a node of the open map by its title, or a map by its name when only that matched.
+      .filter((hit) => (hit.filename !== null && hit.nodeTitle !== "") || !(hit.nodeTitle || hit.mapTitle).toLowerCase().includes(normalized))
+      .map((hit, index) => ({
+        id: `content-${index}`,
+        category: t.categoryContent,
+        title: hit.nodeTitle || hit.mapTitle,
+        subtitle: [hit.mapTitle, hit.snippet].filter(Boolean).join(" · "),
+        kind: "content",
+        filename: hit.filename,
+        nodeTitle: hit.nodeTitle,
+        occurrence: hit.occurrence,
+      }));
+    return [...named, ...found];
+  }, [content.hits, items, query, scope, nodesOnly, t]);
+  // A workspace may contain thousands of headings; keep opening/searching the palette responsive.
+  const visibleItems = filteredItems.slice(0, 100);
 
   useEffect(() => {
     setFocusedIndex(0);
-  }, [query]);
+  }, [query, scope]);
+
+  useEffect(() => {
+    if (!open) return;
+    globalThis.document.querySelector<HTMLElement>(`[data-palette-index="${focusedIndex}"]`)?.scrollIntoView?.({ block: "nearest" });
+  }, [focusedIndex, open]);
 
   const runItem = useCallback(
     async (item: PaletteItem) => {
@@ -259,17 +318,35 @@ export function CommandPalette({
         if (item.keepOpen) return;
       } else if (item.kind === "mindmap") {
         await openMindmap(item.filename);
+      } else if (item.kind === "content") {
+        const before = useMindMapStore.getState().document;
+        if (item.filename !== null) await openMindmap(item.filename);
+        onClose();
+        const opened = useMindMapStore.getState().document;
+        // The host may refuse to leave the open map (unsaved changes): then nothing is selected in it.
+        if (!opened || (item.filename !== null && opened === before)) return;
+        const nodeId = findHitNode(opened, item.nodeTitle, item.occurrence, query);
+        if (nodeId) useMindMapStore.getState().revealNode(nodeId);
+        return;
       } else {
-        setSelectedNodeId(item.nodeId);
-        setEditorVisible(true);
+        onClose();
+        useMindMapStore.getState().revealNode(item.nodeId);
+        return;
       }
       onClose();
     },
-    [onClose, openMindmap, setEditorVisible, setSelectedNodeId],
+    [onClose, openMindmap, query, setEditorVisible, setSelectedNodeId],
   );
 
   const onKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
+      if (e.key === "Tab") {
+        const controls = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]):not([tabindex="-1"]), input:not([disabled]), textarea:not([disabled])'))
+          .filter((element) => !element.closest(".hidden"));
+        const active = globalThis.document.activeElement;
+        if (e.shiftKey && active === controls[0]) { e.preventDefault(); controls.at(-1)?.focus(); }
+        else if (!e.shiftKey && active === controls.at(-1)) { e.preventDefault(); controls[0]?.focus(); }
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         if (pdfForm) setPdfForm(null);
@@ -278,19 +355,19 @@ export function CommandPalette({
       }
       // Inside the PDF form Enter and the arrows belong to the fields, not to the command list.
       if (pdfForm) return;
-      if (filteredItems.length === 0) return;
+      if (visibleItems.length === 0) return;
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        setFocusedIndex((index) => Math.min(index + 1, filteredItems.length - 1));
+        setFocusedIndex((index) => Math.min(index + 1, visibleItems.length - 1));
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setFocusedIndex((index) => Math.max(index - 1, 0));
       } else if (e.key === "Enter") {
         e.preventDefault();
-        void runItem(filteredItems[focusedIndex] ?? filteredItems[0]!);
+        void runItem(visibleItems[focusedIndex] ?? visibleItems[0]!);
       }
     },
-    [filteredItems, focusedIndex, onClose, pdfForm, runItem],
+    [visibleItems, focusedIndex, onClose, pdfForm, runItem],
   );
 
   if (!open) return null;
@@ -301,6 +378,9 @@ export function CommandPalette({
       <div className="fixed inset-x-0 top-20 z-50 mx-auto w-[min(680px,calc(100vw-24px))]">
         <section
           data-testid="command-palette"
+          role="dialog"
+          aria-modal="true"
+          aria-label={scope === "nodes" ? t.searchNodes : t.commandPlaceholder}
           className="overflow-hidden rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-raised)] shadow-2xl"
           onKeyDown={onKeyDown}
           onClick={(e) => e.stopPropagation()}
@@ -311,16 +391,28 @@ export function CommandPalette({
               ref={inputRef}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={t.commandPlaceholder}
+              placeholder={scope === "nodes" ? t.searchNodes : t.commandPlaceholder}
+              aria-label={scope === "nodes" ? t.searchNodes : t.commandPlaceholder}
+              role="combobox"
+              aria-expanded="true"
+              aria-controls="command-palette-results"
+              aria-activedescendant={filteredItems[focusedIndex] ? `palette-result-${focusedIndex}` : undefined}
               disabled={Boolean(pdfForm)}
-              className="min-w-0 flex-1 bg-transparent text-sm text-[var(--color-ink)] outline-none placeholder:text-[var(--color-ink-faint)]"
+              className="min-w-0 flex-1 pointer-coarse:min-h-11 bg-transparent text-sm text-[var(--color-ink)] outline-none placeholder:text-[var(--color-ink-faint)]"
               data-testid="command-palette-input"
             />
             <div className="hidden items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-[10px] font-semibold text-[var(--color-ink-faint)] sm:flex">
               <Command size={12} />
               <span>K</span>
             </div>
+            <button type="button" onClick={onClose} aria-label={t.dismissMessage} className="p-2 pointer-coarse:min-h-11 pointer-coarse:min-w-11"><X size={16} /></button>
           </div>
+
+          {!pdfForm && <div className="flex gap-2 px-4 py-2 text-xs">
+            {!nodesOnly && <button type="button" aria-pressed={scope === "all"} className={`rounded px-3 py-1.5 pointer-coarse:min-h-11 ${scope === "all" ? "bg-[var(--color-bloom-light)]" : "border border-[var(--color-border)]"}`} onClick={() => setScope("all")}>{t.searchEverything}</button>}
+            <button type="button" aria-pressed={scope === "nodes"} className={`rounded px-3 py-1.5 pointer-coarse:min-h-11 ${scope === "nodes" ? "bg-[var(--color-bloom-light)]" : "border border-[var(--color-border)]"}`} onClick={() => setScope("nodes")}>{t.categoryNodes}</button>
+            <span className="ml-auto self-center text-[var(--color-ink-muted)]">{filteredItems.length} {t.searchResults}</span>
+          </div>}
 
           {notice && (
             <p role="status" className="border-b border-[var(--color-border)] px-4 py-2 text-xs text-[var(--color-ink-muted)]" data-testid="command-palette-notice">
@@ -396,19 +488,31 @@ export function CommandPalette({
             </form>
           )}
 
-          <div className={pdfForm ? "hidden" : "max-h-[420px] overflow-y-auto p-2"}>
-            {filteredItems.length === 0 && (
+          {!pdfForm && (content.pending || content.incomplete) && (
+            <p role="status" className="px-4 pb-2 text-xs text-[var(--color-ink-muted)]" data-testid="command-palette-content-status">
+              {content.pending ? t.searchContentsPending : t.searchContentsIncomplete}
+            </p>
+          )}
+
+          <div id="command-palette-results" role="listbox" className={pdfForm ? "hidden" : "max-h-[min(420px,55vh)] overflow-y-auto p-2"}>
+            {filteredItems.length === 0 && !content.pending && (
               <div className="px-3 py-8 text-center text-sm text-[var(--color-ink-faint)]">
                 {t.noSearchResults}
+                {isQuestionLike(query) && (
+                  <p className="mt-1 text-xs text-[var(--color-ink-muted)]" data-testid="command-palette-keyword-hint">
+                    {t.searchKeywordHint}
+                  </p>
+                )}
               </div>
             )}
 
-            {filteredItems.map((item, index) => {
+            {filteredItems.length > visibleItems.length && <p className="px-3 py-2 text-xs text-[var(--color-ink-muted)]">{t.searchRefine}</p>}
+            {visibleItems.map((item, index) => {
               const selected = index === focusedIndex;
               const Icon =
                 item.kind === "action"
                   ? item.icon
-                  : item.kind === "mindmap"
+                  : item.kind === "mindmap" || item.kind === "content"
                     ? FileText
                     : item.linkCount > 0
                       ? Link2
@@ -417,9 +521,14 @@ export function CommandPalette({
               return (
                 <button
                   key={item.id}
+                  id={`palette-result-${index}`}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={selected}
+                  data-palette-index={index}
                   type="button"
                   onClick={() => void runItem(item)}
-                  className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left ${
+                  className={`flex w-full items-center gap-3 rounded-md px-3 py-2.5 text-left pointer-coarse:min-h-11 ${
                     selected ? "bg-[var(--color-bloom-light)]" : "hover:bg-[var(--color-surface-sunken)]"
                   }`}
                   data-testid={`command-palette-item-${item.kind}`}

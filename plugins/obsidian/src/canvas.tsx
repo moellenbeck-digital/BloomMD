@@ -1,3 +1,5 @@
+import { isEditableHeading } from "./folder-preview";
+import { WorkspaceNodeContent, workspaceNodeLabels, type WorkspaceNodeLabels } from "./workspace-nodes";
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import {
@@ -19,7 +21,9 @@ import {
   useEdgesState,
   useInternalNode,
   useNodesState,
+  useNodesInitialized,
   useReactFlow,
+  useUpdateNodeInternals,
   type Connection,
   type Edge,
   type EdgeProps,
@@ -33,6 +37,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ArrowUpRight,
   ClipboardPaste,
   Cloud,
   Copy,
@@ -47,6 +52,7 @@ import {
   Keyboard,
   ListTodo,
   CalendarDays,
+  SquarePause,
   UserRound,
   PenLine,
   Link2,
@@ -71,12 +77,13 @@ import {
   Redo2,
   Scaling,
   Search,
+  X,
   Scale,
   Sparkles,
   Trash2,
   Undo2,
 } from "lucide-react";
-import type { MarkdownNodeKind, MarkdownNodeMetadata } from "./markdown-document";
+import { parseCrossMapRelationTarget, withTaskStatus, type CrossMapRelationTarget, type MarkdownNodeKind, type MarkdownNodeMetadata } from "./markdown-document";
 import { toPng, toSvg } from "html-to-image";
 import { InkEditor } from "./ink-editor";
 import { composeMapSvg, dataUrlToBytes, exportBounds, exportSize, jpegToPdf, type MapExportEdge, type MapExportOverlayPath } from "./map-export";
@@ -85,7 +92,8 @@ import { MapInkLayer } from "./map-ink-layer";
 import { inkContentBounds, serializeInkSvg, type InkDocument } from "./ink-document";
 import { InkDrawingList, nodeDrawings, useInkSession, type InkVaultActions } from "./ink-panel";
 import { backlinkEdges, floatingEdgeEnds, freePosition, relationEdges, studyCards, studyProgress, withKind, withRelations, type BacklinkResolver, type NodeRelation, type UnresolvedBacklink } from "./concept-map";
-import { LinkedNoteSection, RelationsSection, hoverNoteHandler, type LinkedNoteHandlers } from "./concept-map-panel";
+import { LinkedNoteSection, RelationsSection, hoverNoteHandler, type CrossMapHandlers, type LinkedNoteHandlers } from "./concept-map-panel";
+import type { CrossMapView } from "./cross-map-target";
 import { dayKey, isDue, levelOn, studyOrder, summarize, type LearningDisplay, type LearningEntry, type StudyOrder } from "./learning";
 import { LearningStatus, RatingButtons, branchProgress, learnColor, type CanvasLearning } from "./learning-panel";
 
@@ -98,6 +106,9 @@ export interface CanvasHeading {
   children: string[];
   kind: "heading" | "file" | "folder";
   filePath?: string;
+  sourceHeadingId?: string;
+  previewError?: string;
+  previewState?: "unloaded" | "loading" | "loaded" | "error";
   metadata?: MarkdownNodeMetadata;
   /** Changed by the agent since the map was last opened. */
   agentChanged?: boolean;
@@ -153,9 +164,17 @@ export interface CanvasActions {
   /** Opens the note in the BloomMD app, at the given node when there is one. */
   openBloomMD: (nodeId?: string | null) => void;
   openWikiLink: (target: string) => void;
+  /** Where a relation into another map (`<note path>#<node id>`) leads now: read from the vault, nothing is stored. */
+  resolveCrossMapTarget?: (target: CrossMapRelationTarget) => Promise<CrossMapView>;
+  /** Opens the note at `path` and focuses the node; the note of this map: focuses the node. */
+  openMapNode?: (path: string, nodeId: string) => void;
   openExternalLink: (url: string) => void;
   switchFile: (path: string) => void;
   openFile: (path: string) => void;
+  openOverviewSource?: (path: string, sourceId?: string) => void;
+  loadFolderPreview?: (path: string) => Promise<void>;
+  createOverviewFile?: (folder: string) => void;
+  backToOverview?: () => void;
   readInk: (path: string) => Promise<string | null>;
   saveInk: (nodeId: string, path: string | null, svg: string, expectedSvg: string | null, conflictOf?: string) => Promise<string | null>;
   resolveEmbed: (link: string) => string | null;
@@ -190,6 +209,12 @@ export interface CanvasMenuItem {
 }
 
 export interface CanvasProps {
+  locale?: string;
+  overview?: boolean;
+  initialSelection?: string | null;
+  initialEditor?: boolean;
+  /** Open the branches above the initial selection (a node reached from another map). */
+  initialReveal?: boolean;
   filePath: string;
   headings: CanvasHeading[];
   rootId: string;
@@ -296,10 +321,14 @@ interface WikiLink {
 }
 
 interface BloomNodeData extends Record<string, unknown> {
+  workspaceLabels: WorkspaceNodeLabels;
   heading: CanvasHeading;
   collapsed: boolean;
   externalLinkCount: number;
   wikiLinkCount: number;
+  /** Relations of this node into other notes (`<path>#<id>`); the inspector lists them. */
+  crossMapCount: number;
+  crossMapLabel: (count: number) => string;
   /** Links from this node that backlink mode could not turn into an edge. */
   unresolvedLinks: UnresolvedBacklink[];
   showContent: boolean;
@@ -332,9 +361,15 @@ interface BloomNodeData extends Record<string, unknown> {
   onAddChild: (id: string) => void;
   onAddSibling: (id: string) => void;
   onToggleTask: (id: string) => void;
+  /** Title of the node a blocked task waits for, when `blockedBy` names a node of this map. */
+  blockedByTitle?: string;
   onDelete: (id: string) => void;
   onOpenInspector: (id: string) => void;
-  onOpenFile: (path: string) => void;
+  onOpenFile: (path: string, sourceId?: string) => void;
+  onCreateFile?: (folder: string) => void;
+  editSectionLabel: string;
+  newFileLabel: string;
+  previewLabel: string;
   noteHandlers: LinkedNoteHandlers;
 }
 
@@ -367,10 +402,17 @@ function sameCanvasNodeSync(left: BloomFlowNode[], right: BloomFlowNode[]): bool
       && heading.level === nextHeading.level
       && heading.title === nextHeading.title
       && heading.content === nextHeading.content
+      && heading.kind === nextHeading.kind
+      && heading.filePath === nextHeading.filePath
+      && heading.sourceHeadingId === nextHeading.sourceHeadingId
+      && heading.previewState === nextHeading.previewState
+      && heading.previewError === nextHeading.previewError
       && heading.agentChanged === nextHeading.agentChanged
       && heading.children.join("\u0000") === nextHeading.children.join("\u0000")
       && metadataValue(heading.metadata) === metadataValue(nextHeading.metadata)
+      && node.data.workspaceLabels === next.data.workspaceLabels
       && node.data.collapsed === next.data.collapsed
+      && node.data.blockedByTitle === next.data.blockedByTitle
       && unresolvedKey(node.data.unresolvedLinks) === unresolvedKey(next.data.unresolvedLinks)
       && node.data.showContent === next.data.showContent
       && node.data.drawingUrls.join("\u0000") === next.data.drawingUrls.join("\u0000")
@@ -566,15 +608,23 @@ function localDate(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** Due date, responsible person and decision state, so a map explains who does what by when. */
-export function TaskFacts({ metadata, today = localDate() }: { metadata?: CanvasHeading["metadata"]; today?: string }) {
+/** Blocked state, due date, responsible person and decision state, so a map explains who does what by when. */
+export function TaskFacts({ metadata, blockedByTitle, today = localDate() }: { metadata?: CanvasHeading["metadata"]; blockedByTitle?: string; today?: string }) {
   if (!metadata) return null;
   const decision = metadata.kind === "decision" ? metadata.decision ?? "proposed" : null;
-  if (!metadata.due && !metadata.assignee && !decision) return null;
+  const blocked = metadata.kind === "task" && metadata.status === "blocked";
+  if (!blocked && !metadata.due && !metadata.assignee && !decision) return null;
+  const blocker = blockedByTitle ?? metadata.blockedBy;
+  const blockedLabel = blocker ? `Blocked by ${blocker}` : "Blocked";
   const overdue = Boolean(metadata.due && metadata.due < today && metadata.status !== "done");
   const dueLabel = metadata.due ? new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }).format(new Date(`${metadata.due}T12:00:00`)) : "";
   return (
     <div className="bloommd-task-facts">
+      {blocked && (
+        <span className="bloommd-task-fact is-blocked" title={blockedLabel}>
+          <SquarePause size={12} aria-hidden="true" /><span>{blockedLabel}</span>
+        </span>
+      )}
       {decision && <span className={`bloommd-task-fact is-decision is-${decision}`}>{DECISION_LABELS[decision]}</span>}
       {metadata.due && (
         <span className={`bloommd-task-fact${overdue ? " is-overdue" : ""}`} title={overdue ? `Overdue since ${metadata.due}` : `Due ${metadata.due}`}>
@@ -608,7 +658,12 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
   const typedRef = useRef(false);
   const preview = contentPreview(heading.content);
   const isRoot = heading.parentId === null;
-  const editable = heading.kind === "heading";
+  const updateNodeInternals = useUpdateNodeInternals();
+  useLayoutEffect(() => {
+    const frame = window.requestAnimationFrame(() => updateNodeInternals(id));
+    return () => window.cancelAnimationFrame(frame);
+  }, [id, heading.kind, heading.previewState, heading.children.length, updateNodeInternals]);
+  const editable = isEditableHeading(heading);
 
   useEffect(() => setTitle(heading.title), [heading.title]);
   useEffect(() => {
@@ -661,9 +716,12 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
 
   return (
     <div
-      className={`bloommd-flow-node bloommd-level-${Math.min(heading.level, 6)}${selected ? " is-selected" : ""}${data.sized ? " is-sized" : ""}${pressArmed ? " is-press-armed" : ""}${data.learnLevel !== null && data.learnStyle !== "off" ? ` learn-${data.learnStyle}` : ""}${data.learnDue ? " is-due" : ""}${data.outOfSession ? " is-out-of-session" : ""}${heading.agentChanged ? " is-agent-changed" : ""}`}
+      className={`bloommd-flow-node${!editable ? " bloommd-workspace-node" : ""} bloommd-level-${Math.min(heading.level, 6)}${selected ? " is-selected" : ""}${data.sized ? " is-sized" : ""}${pressArmed ? " is-press-armed" : ""}${data.learnLevel !== null && data.learnStyle !== "off" ? ` learn-${data.learnStyle}` : ""}${data.learnDue ? " is-due" : ""}${data.outOfSession ? " is-out-of-session" : ""}${heading.agentChanged ? " is-agent-changed" : ""}`}
       style={learnColor(data.learnColor)}
       data-node-id={id}
+      data-workspace-kind={!editable ? heading.kind : undefined}
+      data-node-root={isRoot ? "true" : "false"}
+      data-selected={selected ? "true" : "false"}
       data-learn-level={data.learnLevel ?? undefined}
       role="treeitem"
       aria-selected={selected}
@@ -689,7 +747,7 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
         if (longPressFired.current) event.preventDefault();
       }}
       onPointerDown={(event) => {
-        if (event.pointerType === "mouse") return;
+        if (event.pointerType === "mouse" || (event.target as HTMLElement).closest("button, input")) return;
         longPressFired.current = false;
         const start = { x: event.clientX, y: event.clientY };
         longPress.current = { start, timer: window.setTimeout(() => {
@@ -731,9 +789,16 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
       onDoubleClick={(event) => {
         event.stopPropagation();
         if (editable) startEditing();
-        else if (heading.filePath) data.onOpenFile(heading.filePath);
+        else if (heading.kind === "folder") data.onToggleCollapse(id);
+        else if (heading.filePath) data.onOpenFile(heading.filePath, heading.sourceHeadingId);
       }}
       onKeyDown={(event) => {
+        if (!editable && event.key === "Enter" && event.target === event.currentTarget) {
+          event.preventDefault(); event.stopPropagation();
+          if (heading.kind === "folder") data.onToggleCollapse(id);
+          else if (heading.filePath) data.onOpenFile(heading.filePath, heading.sourceHeadingId);
+          return;
+        }
         if (editing || !editable) return;
         if (event.key === "F2" || event.key.toLowerCase() === "r") {
           event.preventDefault();
@@ -750,7 +815,9 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
         onResizeEnd={(_, box) => data.onResize(id, box)}
       />
       {!isRoot && <Handle type="target" position={Position.Left} isConnectable={editable} className="bloommd-flow-handle bloommd-flow-handle--target" />}
-      <div className="bloommd-node-heading">
+      {!editable ? <WorkspaceNodeContent kind={heading.kind}
+        title={heading.title} path={heading.filePath} labels={data.workspaceLabels}
+        onOpen={heading.kind === "file" && heading.filePath ? () => data.onOpenFile(heading.filePath!) : undefined} /> : <div className="bloommd-node-heading">
         <span className="bloommd-node-level-dot" aria-label={editable ? `Heading level ${heading.level}` : heading.kind}>
           {editable ? `H${heading.level}` : heading.kind === "folder" ? "DIR" : "MD"}
         </span>
@@ -763,7 +830,7 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
               aria-label={heading.metadata.status === "done" ? "Mark task open" : "Mark task done"}
               onClick={(event) => { event.stopPropagation(); data.onToggleTask(id); }}
             >
-              {heading.metadata.status === "done" ? <Check size={15} /> : <ListTodo size={15} />}
+              {heading.metadata.status === "done" ? <Check size={15} /> : heading.metadata.status === "blocked" ? <SquarePause size={15} /> : <ListTodo size={15} />}
             </button>
           ) : (
             <span className="bloommd-node-kind" title={nodeKindLabel(heading.metadata.kind)} aria-label={nodeKindLabel(heading.metadata.kind)}>
@@ -804,8 +871,8 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
         ) : (
           <span className="bloommd-node-label">{heading.title}</span>
         )}
-      </div>
-      <TaskFacts metadata={heading.metadata} />
+      </div>}
+      <TaskFacts metadata={heading.metadata} blockedByTitle={data.blockedByTitle} />
 
       {data.studyHidden ? (
         <button
@@ -822,7 +889,7 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
         </button>
       ) : (
         <>
-          {data.showContent && preview && <div className="bloommd-node-preview">{preview}</div>}
+          {editable && data.showContent && preview && <div className="bloommd-node-preview">{preview}</div>}
           {data.showContent && data.drawingUrls[0] && (
             <img className="bloommd-node-drawing" src={data.drawingUrls[0]} alt={`Drawing in ${heading.title}`} draggable={false} />
           )}
@@ -838,18 +905,21 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
         )}
         {data.learnDue && <span className="bloommd-learn-due" title="Due for review">Due</span>}
         {data.branchLabel && <span className="bloommd-learn-branch" title="Mastered in this branch"><Check size={12} />{data.branchLabel}</span>}
-        {heading.children.length > 0 && (
+        {(heading.children.length > 0 || (heading.previewState && heading.previewState !== "loaded")) && (
           <button
             type="button"
             className="bloommd-node-meta-button nodrag"
-            title={data.collapsed ? "Expand branch" : "Collapse branch"}
+            title={heading.previewState && heading.previewState !== "loaded" ? data.previewLabel : data.collapsed ? "Expand branch" : "Collapse branch"}
+            aria-label={heading.previewState && heading.previewState !== "loaded" ? data.previewLabel : data.collapsed ? "Expand branch" : "Collapse branch"}
+            aria-expanded={heading.previewState && heading.previewState !== "loaded" ? false : !data.collapsed}
+            disabled={heading.previewState === "loading"}
             onClick={(event) => {
               event.stopPropagation();
               data.onToggleCollapse(id);
             }}
           >
             {data.collapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-            {heading.children.length}
+            {heading.previewState && heading.previewState !== "loaded" ? data.previewLabel : heading.children.length}
           </button>
         )}
         {(data.externalLinkCount > 0 || data.wikiLinkCount > 0) && (
@@ -864,6 +934,22 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
           >
             <Link2 size={13} />
             {data.externalLinkCount + data.wikiLinkCount}
+          </button>
+        )}
+        {data.crossMapCount > 0 && (
+          <button
+            type="button"
+            className="bloommd-node-meta-button bloommd-node-cross-map nodrag"
+            data-testid="node-cross-map-marker"
+            title={data.crossMapLabel(data.crossMapCount)}
+            aria-label={data.crossMapLabel(data.crossMapCount)}
+            onClick={(event) => {
+              event.stopPropagation();
+              data.onOpenInspector(id);
+            }}
+          >
+            <ArrowUpRight size={13} />
+            {data.crossMapCount}
           </button>
         )}
         {data.unresolvedLinks.length > 0 && (
@@ -908,6 +994,11 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
         )}
       </div>
 
+      {selected && !editable && <div className="bloommd-node-actions nodrag nopan">
+        {heading.kind === "file" && heading.filePath && <button type="button" className="bloommd-workspace-touch-open" onClick={(event) => { event.stopPropagation(); data.onOpenFile(heading.filePath!); }}><FileText size={15} />{data.workspaceLabels.openFile}</button>}
+        {heading.sourceHeadingId && heading.filePath && <button type="button" onClick={(event) => { event.stopPropagation(); data.onOpenFile(heading.filePath!, heading.sourceHeadingId); }}><PenLine size={15} />{data.editSectionLabel}</button>}
+        {heading.kind === "folder" && data.onCreateFile && <button type="button" onClick={(event) => { event.stopPropagation(); data.onCreateFile?.(heading.filePath ?? ""); }}><Plus size={15} />{data.newFileLabel}</button>}
+      </div>}
       {selected && !editing && editable && (
         <div className="bloommd-node-actions nodrag">
           <button type="button" title="Add child" onClick={(event) => { event.stopPropagation(); data.onAddChild(id); }}><Plus size={15} /></button>
@@ -1001,6 +1092,8 @@ function Inspector({
   ink,
   candidates,
   onLinkNote,
+  crossMap,
+  locale,
 }: {
   heading: CanvasHeading;
   files: Array<{ path: string; title: string }>;
@@ -1019,6 +1112,8 @@ function Inspector({
   /** Other nodes of this map, for concept-map connections. */
   candidates: Array<{ id: string; title: string }>;
   onLinkNote: (note: string | null, expected: MarkdownNodeMetadata | undefined) => Promise<boolean>;
+  crossMap?: CrossMapHandlers;
+  locale?: string;
 }) {
   const [title, setTitle] = useState(heading.title);
   const [titleBaseline, setTitleBaseline] = useState(heading.title);
@@ -1152,8 +1247,8 @@ function Inspector({
     void saveMetadata(next);
   }, [metadataDraft, saveMetadata]);
 
-  const commitTaskFact = useCallback((field: "due" | "assignee", value: string) => {
-    if (!metadataDraft) return;
+  const commitTaskFact = useCallback((field: "due" | "assignee" | "blockedBy", value: string) => {
+    if (!metadataDraft || (field === "blockedBy" && metadataDraft.status !== "blocked")) return;
     const trimmed = value.trim();
     if (field === "due" && trimmed && !/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return;
     const next = { ...metadataDraft, [field]: trimmed || undefined };
@@ -1163,7 +1258,9 @@ function Inspector({
 
   const commitEnumMetadata = useCallback((field: "status" | "decision", value: string) => {
     if (!metadataDraft) return;
-    const next = { ...metadataDraft, [field]: value };
+    const next = field === "status"
+      ? withTaskStatus(metadataDraft, value as NonNullable<MarkdownNodeMetadata["status"]>)
+      : { ...metadataDraft, decision: value as NonNullable<MarkdownNodeMetadata["decision"]> };
     void saveMetadata(next);
   }, [metadataDraft, saveMetadata]);
 
@@ -1285,7 +1382,7 @@ function Inspector({
         onLink={() => void pickLinkedNote()}
         onUnlink={() => void linkNote(null)}
       />
-      <RelationsSection relations={metadataDraft?.relations ?? []} candidates={candidates} onChange={changeRelations} />
+      <RelationsSection relations={metadataDraft?.relations ?? []} candidates={candidates} onChange={changeRelations} crossMap={crossMap} locale={locale} />
 
       {metadataDraft?.kind === "web" || metadataDraft?.kind === "source" ? (
         <section className="bloommd-inspector-section">
@@ -1341,8 +1438,16 @@ function Inspector({
           <select value={metadataDraft.status ?? "open"} onChange={(event) => commitEnumMetadata("status", event.target.value)}>
             <option value="open">Open</option>
             <option value="in_progress">In progress</option>
+            <option value="blocked">Blocked</option>
             <option value="done">Done</option>
           </select>
+          {metadataDraft.status === "blocked" && (
+            <>
+              <label className="bloommd-editor-label" htmlFor="bloommd-task-blocked-by">Blocked by</label>
+              <input id="bloommd-task-blocked-by" key={`blocked-by-${metadataDraft.blockedBy ?? ""}`} defaultValue={metadataDraft.blockedBy ?? ""} placeholder="e.g. approval from Ida…" maxLength={120} autoComplete="off" onBlur={(event) => commitTaskFact("blockedBy", event.target.value)} />
+              {candidates.filter((candidate) => candidate.id === metadataDraft.blockedBy).map((candidate) => <small key={candidate.id} className="bloommd-task-blocker">→ {candidate.title}</small>)}
+            </>
+          )}
           <label className="bloommd-editor-label" htmlFor="bloommd-task-due">Due</label>
           <input id="bloommd-task-due" type="date" key={`due-${metadataDraft.due ?? ""}`} defaultValue={metadataDraft.due ?? ""} onBlur={(event) => commitTaskFact("due", event.target.value)} onChange={(event) => { if (!event.target.value || /^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) commitTaskFact("due", event.target.value); }} />
           <label className="bloommd-editor-label" htmlFor="bloommd-task-assignee">Responsible</label>
@@ -1620,7 +1725,9 @@ function PresentationMode({
   onOpenExternal,
   onOpenFile,
   renderMarkdown,
+  blockedByTitle,
 }: {
+  blockedByTitle?: string;
   heading: CanvasHeading | null;
   index: number;
   total: number;
@@ -1658,7 +1765,7 @@ function PresentationMode({
             <NodeKindIcon kind={fileResource.kind} /><span><strong>{fileResourcePath}</strong><small>Open from this vault</small></span><ExternalLink size={15} />
           </button>
         )}
-        {metadata?.kind === "task" && <div className="bloommd-presentation-status">Task: {metadata.status ?? "open"}</div>}
+        {metadata?.kind === "task" && <div className="bloommd-presentation-status">Task: {metadata.status ?? "open"}{metadata.blockedBy ? ` by ${blockedByTitle ?? metadata.blockedBy}` : ""}</div>}
         {metadata?.kind === "decision" && <div className="bloommd-presentation-status">Decision: {metadata.decision ?? "proposed"}</div>}
         {heading.content && <MarkdownBlock className="bloommd-presentation-markdown markdown-rendered" markdown={heading.content} render={renderMarkdown} />}
         {links.length > 0 && (
@@ -1784,6 +1891,10 @@ function CanvasInner(props: CanvasProps) {
   const [helpOpen, setHelpOpen] = useState(false);
   const [mode, setMode] = useState<"map" | "outline" | "presentation">(props.layout.mode ?? "map");
   const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [pendingReveal, setPendingReveal] = useState<string | null>(null);
+  const [dismissedPreviewErrors, setDismissedPreviewErrors] = useState("");
   const [collapsed, setCollapsed] = useState(() => new Set(props.layout.collapsed));
   const [showBacklinks, setShowBacklinks] = useState(Boolean(props.layout.backlinks));
   const [saveState, setSaveState] = useState<"saved" | "saving" | "conflict">("saved");
@@ -1800,6 +1911,7 @@ function CanvasInner(props: CanvasProps) {
   const presentationIndex = Math.max(0, presentationIds.indexOf(selectedId ?? ""));
 
   const selectNode = useCallback((id: string, additive = false) => {
+    setAutoEditId(null);
     const next = additive ? new Set(selectedIdsRef.current) : new Set<string>();
     if (additive && next.has(id)) next.delete(id);
     else next.add(id);
@@ -1841,6 +1953,12 @@ function CanvasInner(props: CanvasProps) {
   }, [persist]);
 
   const toggleCollapse = useCallback((id: string) => {
+    const heading = headingsById.get(id);
+    if (heading?.kind === "file" && heading.previewState !== "loaded" && heading.filePath && props.actions.loadFolderPreview) {
+      void props.actions.loadFolderPreview(heading.filePath).catch((error: unknown) => console.error("BloomMD: preview failed", error));
+      setCollapsed((current) => { const next = new Set(current); next.delete(id); persist({ collapsed: [...next] }); return next; });
+      return;
+    }
     setCollapsed((current) => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -1848,7 +1966,7 @@ function CanvasInner(props: CanvasProps) {
       persist({ collapsed: [...next] });
       return next;
     });
-  }, [persist]);
+  }, [persist, headingsById, props.actions]);
 
   const addChild = useCallback((id: string) => {
     if (!claimPendingAction(pendingChildAdds.current, id)) return;
@@ -2068,7 +2186,7 @@ function CanvasInner(props: CanvasProps) {
   const connectByStroke = useCallback((source: string, target: string) => {
     const from = headingsById.get(source);
     const to = headingsById.get(target);
-    if (!from || !to || from.kind !== "heading" || to.kind !== "heading") return;
+    if (!from || !to || !isEditableHeading(from) || !isEditableHeading(to)) return;
     const relations = [...(from.metadata?.relations ?? []).filter((relation) => relation.target !== target), { target }];
     void run(() => props.actions.updateMetadata(source, withRelations(from.metadata, relations), from.metadata)).then((saved) => {
       if (saved) showMapNotice(`Connected ${from.title} → ${to.title}`, () => applyHistoryRef.current("undo"));
@@ -2085,7 +2203,7 @@ function CanvasInner(props: CanvasProps) {
 
   const openNodeMenu = useCallback((id: string, position: { x: number; y: number }) => {
     const heading = headingsById.get(id);
-    if (!heading || heading.kind !== "heading") return;
+    if (!heading || !isEditableHeading(heading)) return;
     const isRoot = heading.parentId === null;
     const note = heading.metadata?.note;
     const items: CanvasMenuItem[] = [
@@ -2148,7 +2266,7 @@ function CanvasInner(props: CanvasProps) {
     }
     const layoutSizes = { ...measured, ...runtimeSizes.current };
     const automatic = autoLayout(props.headings, visibleIds, layoutSizes);
-    const stored = (id: string) => runtimePositions.current[id] ?? props.layout.positions[id];
+    const stored = (id: string) => props.overview ? undefined : runtimePositions.current[id] ?? props.layout.positions[id];
     const boxOf = (id: string, position: NodePosition) => ({
       ...position,
       width: layoutSizes[id]?.width ?? NODE_WIDTH,
@@ -2173,14 +2291,23 @@ function CanvasInner(props: CanvasProps) {
       .map((heading) => ({
         id: heading.id,
         type: "bloommd",
+        draggable: !props.overview,
+        connectable: !props.overview,
         position: positionOf(heading.id),
         ...(runtimeSizes.current[heading.id] ? { width: runtimeSizes.current[heading.id]!.width, height: runtimeSizes.current[heading.id]!.height } : {}),
         data: {
+          workspaceLabels: workspaceNodeLabels(props.locale ?? "en"),
           heading,
+          blockedByTitle: headingsById.get(heading.metadata?.blockedBy ?? "")?.title,
           collapsed: collapsed.has(heading.id),
           externalLinkCount: externalLinks(heading.content).length,
           wikiLinkCount: wikiLinks(heading.content).length,
-          unresolvedLinks: backlinkModel.unresolved.filter((link) => link.source === heading.id),
+          crossMapLabel: (count: number) => (props.locale?.startsWith("de") ? `${count} Verweis(e) in andere Notizen` : `${count} connection${count === 1 ? "" : "s"} to other notes`),
+          crossMapCount: (heading.metadata?.relations ?? []).filter((relation) => parseCrossMapRelationTarget(relation.target)).length,
+          unresolvedLinks: [
+            ...backlinkModel.unresolved.filter((link) => link.source === heading.id),
+            ...(heading.metadata?.relations ?? []).filter((relation) => !headingsById.has(relation.target) && !parseCrossMapRelationTarget(relation.target)).map((relation) => ({ source: heading.id, link: relation.label ?? "Connection", reason: "broken" as const })),
+          ],
           // Study mode always shows content once revealed; that is what one studies.
           showContent: props.showNodeContent || study,
           studyHidden: study && sessionSet.has(heading.id) && !revealed.has(heading.id),
@@ -2202,18 +2329,24 @@ function CanvasInner(props: CanvasProps) {
           onToggleTask: (id) => {
             const heading = headingsById.get(id);
             if (heading?.metadata?.kind !== "task") return;
-            const metadata: MarkdownNodeMetadata = {
-              ...heading.metadata,
-              status: heading.metadata.status === "done" ? "open" : "done",
-            };
+            const metadata = withTaskStatus(heading.metadata, heading.metadata.status === "done" ? "open" : "done");
             void run(() => props.actions.updateMetadata(id, metadata, heading.metadata));
           },
           onDelete: (id) => deleteNode(id),
           onOpenInspector: (id) => {
+            const heading = headingsById.get(id);
+            if (props.overview && heading?.filePath) {
+              (props.actions.openOverviewSource ?? props.actions.openFile)(heading.filePath, heading.sourceHeadingId);
+              return;
+            }
             selectNode(id);
             setInspectorOpen(true);
           },
-          onOpenFile: props.actions.openFile,
+          onOpenFile: props.overview ? props.actions.openOverviewSource ?? props.actions.openFile : props.actions.openFile,
+          onCreateFile: props.actions.createOverviewFile,
+          editSectionLabel: props.locale?.startsWith("de") ? "Abschnitt bearbeiten" : "Edit section",
+          newFileLabel: props.locale?.startsWith("de") ? "Neue Datei" : "New file",
+          previewLabel: props.locale?.startsWith("de") ? "Inhalte anzeigen" : "Show contents",
           noteHandlers,
         },
       }));
@@ -2245,17 +2378,19 @@ function CanvasInner(props: CanvasProps) {
     }));
     return { nodes, edges: [...edges, ...relations, ...backlinkList] };
     // sizeRevision is listed because sizes live in a ref and change without new props.
-  }, [addChild, addSibling, autoEditId, cards, collapsed, deleteNode, headingsById, learnData, noteHandlers, openNodeMenu, props.actions, reactFlow, reveal, revealed, sessionSet, study, props.headings, props.layout.positions, props.showNodeContent, backlinkModel, resetNodeSize, resizeNode, run, selectNode, sizeRevision, toggleCollapse, visibleIds]);
+  }, [addChild, addSibling, autoEditId, cards, collapsed, deleteNode, headingsById, learnData, noteHandlers, openNodeMenu, props.actions, reactFlow, reveal, revealed, sessionSet, study, props.locale, props.overview, props.headings, props.layout.positions, props.showNodeContent, backlinkModel, resetNodeSize, resizeNode, run, selectNode, sizeRevision, toggleCollapse, visibleIds]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState<BloomFlowNode>(flowModel.nodes);
+  const nodesInitialized = useNodesInitialized();
   const [edges, setEdges, onEdgesChange] = useEdgesState(flowModel.edges);
 
   useEffect(() => {
     setNodes((current) => {
+      const measured = new Map(current.map((node) => [node.id, node.measured]));
       const positions = new Map(current.map((node) => [node.id, node.position]));
       const selected = new Map(current.map((node) => [node.id, node.selected]));
       const next = flowModel.nodes.map((node) => {
-        const merged = { ...node, selected: selected.get(node.id) ?? false, position: positions.get(node.id) ?? node.position };
+        const merged = { ...node, measured: measured.get(node.id), selected: selected.get(node.id) ?? false, position: props.overview ? node.position : positions.get(node.id) ?? node.position };
         // A reset size must drop the fixed dimensions so the node measures its content again.
         if (node.width === undefined) {
           delete merged.width;
@@ -2266,7 +2401,7 @@ function CanvasInner(props: CanvasProps) {
       return sameCanvasNodeSync(current, next) ? current : next;
     });
     setEdges((current) => sameCanvasEdgeSync(current, flowModel.edges) ? current : flowModel.edges);
-  }, [flowModel, setEdges, setNodes]);
+  }, [flowModel, props.overview, setEdges, setNodes]);
 
   useEffect(() => {
     if (selectedId && !headingsById.has(selectedId)) {
@@ -2283,43 +2418,54 @@ function CanvasInner(props: CanvasProps) {
     runtimeSizes.current = { ...(props.layout.sizes ?? {}) };
     latestLayout.current = props.layout ?? EMPTY_LAYOUT;
     setCollapsed(new Set(props.layout.collapsed ?? []));
-    setSelectedId(props.rootId || null);
-    const next = new Set(props.rootId ? [props.rootId] : []);
+    const initial = props.initialSelection && headingsById.has(props.initialSelection) ? props.initialSelection : props.rootId;
+    if ((props.initialEditor || props.initialReveal) && initial) setCollapsed((current) => {
+      const next = new Set(current); let parent = headingsById.get(initial)?.parentId;
+      while (parent) { next.delete(parent); parent = headingsById.get(parent)?.parentId; }
+      return next;
+    });
+    setSelectedId(initial || null);
+    const next = new Set(initial ? [initial] : []);
     selectedIdsRef.current = next;
     setSelectedIds(next);
     setCopiedBranchIds([]);
-    setInspectorOpen(false);
+    setInspectorOpen(Boolean(props.initialEditor));
     setAutoEditId(null);
     setHelpOpen(false);
     setMode(props.layout.mode ?? "map");
     setSearch("");
+    setSearchOpen(false);
+    setPendingReveal(null);
     setDrawOnMap(false);
     setStudy(false);
     setRevealed(new Set());
     setSessionIds(null);
     setOrderChoice(null);
     fitPending.current = true;
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
       reactFlow.setNodes((current) => current.map((node) => {
-        const selected = node.id === props.rootId;
+        const selected = node.id === initial;
         return node.selected === selected ? node : { ...node, selected };
       }));
-    }, 20);
-  }, [props.filePath]);
-
-  // Fitting into a pane that is still 0×0 (a leaf that was just split or is hidden) fits the map to
-  // React Flow's 500×500 fallback, and nothing refits once the real size arrives, which leaves the
-  // nodes outside the visible pane. So the first fit of a note waits until the pane has a size.
-  useEffect(() => {
-    if (!flowSized) return;
-    const timer = window.setTimeout(() => {
-      if (!fitPending.current) return;
-      fitPending.current = false;
-      if (props.layout.viewport) void reactFlow.setViewport(props.layout.viewport, { duration: 0 });
-      else void reactFlow.fitView({ padding: 0.25, duration: 180 });
+      if (initial) requestNodeFocus(initial);
     }, 20);
     return () => window.clearTimeout(timer);
-  }, [props.filePath, flowSized]);
+  }, [props.filePath]);
+
+  // Wait for this document's measured nodes, including lazy folder previews, before the first fit.
+  useEffect(() => {
+    if (!flowSized || !nodesInitialized || !fitPending.current) return;
+    const rendered = reactFlow.getNodes();
+    if (rendered.length !== visibleIds.size || rendered.some((node) => !visibleIds.has(node.id) || !node.measured?.width || !node.measured?.height)) return;
+    let cancelled = false;
+    const frame = window.requestAnimationFrame(() => {
+      const move = props.layout.viewport
+        ? reactFlow.setViewport(props.layout.viewport, { duration: 0 })
+        : reactFlow.fitView({ padding: 0.25, duration: 0 });
+      void move.then((applied) => { if (applied && !cancelled) fitPending.current = false; });
+    });
+    return () => { cancelled = true; window.cancelAnimationFrame(frame); };
+  }, [props.filePath, props.layout.viewport, flowSized, nodesInitialized, nodes, reactFlow, visibleIds]);
 
   useEffect(() => {
     if (!inspectorOpen) setInspectorFullscreen(false);
@@ -2328,18 +2474,54 @@ function CanvasInner(props: CanvasProps) {
   const nextCard = session.find((id) => !revealed.has(id) && id !== selectedId) ?? null;
 
   const focusNode = useCallback((id: string) => {
-    const node = reactFlow.getNode(id);
-    selectNode(id);
-    requestNodeFocus(id);
-    if (mode === "map" && node) {
-      void reactFlow.fitView({ nodes: [node], padding: 1.3, duration: 240, maxZoom: 1.15 });
+    if (!headingsById.has(id)) return;
+    const next = new Set(collapsed);
+    const visited = new Set<string>();
+    let parent = headingsById.get(id)?.parentId;
+    while (parent && !visited.has(parent)) {
+      visited.add(parent); next.delete(parent); parent = headingsById.get(parent)?.parentId;
     }
-  }, [mode, reactFlow, selectNode]);
+    fitPending.current = false;
+    setCollapsed(next);
+    persist({ collapsed: [...next], mode: "map" });
+    setMode("map");
+    selectNode(id);
+    setPendingReveal(id);
+  }, [collapsed, headingsById, persist, selectNode]);
+
+  // A relation into another note (#522): read and shown here, the click opens that note and focuses the node.
+  const crossMap = useMemo<CrossMapHandlers | undefined>(() => props.actions.resolveCrossMapTarget ? {
+    resolve: props.actions.resolveCrossMapTarget,
+    open: (path, nodeId) => { if (path === props.filePath) focusNode(nodeId); else props.actions.openMapNode?.(path, nodeId); },
+  } : undefined, [props.actions, props.filePath, focusNode]);
+
+  useEffect(() => {
+    if (!pendingReveal || mode !== "map" || !flowSized || !nodesInitialized) return;
+    const rendered = reactFlow.getNodes();
+    if (rendered.length !== visibleIds.size || rendered.some((node) => !visibleIds.has(node.id))) return;
+    const node = reactFlow.getNode(pendingReveal);
+    if (!node?.measured?.width || !node.measured.height) return;
+    const timer = window.setTimeout(() => {
+      void reactFlow.setCenter(node.position.x + node.measured!.width! / 2, node.position.y + node.measured!.height! / 2,
+        { zoom: Math.max(0.8, reactFlow.getZoom()), duration: 0 }).then(() => requestNodeFocus(pendingReveal))
+        .catch((error: unknown) => console.error("BloomMD: node reveal failed", error));
+      setNodes((current) => current.map((item) => ({ ...item, selected: item.id === pendingReveal })));
+      selectNode(pendingReveal);
+      setPendingReveal(null);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pendingReveal, mode, flowSized, nodesInitialized, nodes, reactFlow, visibleIds, selectNode, setNodes]);
 
   const openInspector = useCallback((id: string) => {
+    const heading = headingsById.get(id);
+    if (props.overview) {
+      if (heading?.filePath && heading.kind !== "folder") (props.actions.openOverviewSource ?? props.actions.openFile)(heading.filePath, heading.sourceHeadingId);
+      else toggleCollapse(id);
+      return;
+    }
     selectNode(id);
     setInspectorOpen(true);
-  }, [selectNode]);
+  }, [selectNode, headingsById, props.overview, props.actions, toggleCollapse]);
 
   /** Selects a node the way a click on it would, including React Flow's own selection. */
   const selectOnMap = useCallback((id: string) => {
@@ -2489,22 +2671,22 @@ function CanvasInner(props: CanvasProps) {
     // Keys pressed on inspector controls (e.g. Backspace on a drawing tool) must not edit the map.
     if (target.closest(".bloommd-inspector") && event.key !== "Escape") return;
 
-    if (primary && event.key.toLowerCase() === "c") {
+    if (!props.overview && primary && event.key.toLowerCase() === "c") {
       event.preventDefault();
       copySelection();
       return;
     }
-    if (primary && event.key.toLowerCase() === "v") {
+    if (!props.overview && primary && event.key.toLowerCase() === "v") {
       event.preventDefault();
       pasteSelection();
       return;
     }
-    if (primary && event.key.toLowerCase() === "z" && !event.shiftKey) {
+    if (!props.overview && primary && event.key.toLowerCase() === "z" && !event.shiftKey) {
       event.preventDefault();
       applyHistory("undo");
       return;
     }
-    if ((primary && event.key.toLowerCase() === "z" && event.shiftKey) || (primary && event.key.toLowerCase() === "y")) {
+    if (!props.overview && ((primary && event.key.toLowerCase() === "z" && event.shiftKey) || (primary && event.key.toLowerCase() === "y"))) {
       event.preventDefault();
       applyHistory("redo");
       return;
@@ -2516,7 +2698,15 @@ function CanvasInner(props: CanvasProps) {
       else selectNode(props.rootId);
       return;
     }
-    if (!selectedId || !selectedHeading || selectedHeading.kind !== "heading") return;
+    if (props.overview) {
+      if (event.key === "Enter" && selectedHeading) { event.preventDefault(); openInspector(selectedHeading.id); }
+      else if (event.key === "ArrowRight") { event.preventDefault(); navigateSelection("child"); }
+      else if (event.key === "ArrowLeft") { event.preventDefault(); navigateSelection("parent"); }
+      else if (event.key === "ArrowDown") { event.preventDefault(); navigateSelection("next"); }
+      else if (event.key === "ArrowUp") { event.preventDefault(); navigateSelection("previous"); }
+      return;
+    }
+    if (!selectedId || !selectedHeading || !isEditableHeading(selectedHeading)) return;
     const currentId = selectedId;
     // Study mode: Space reveals the selected card, 1–5 rate a revealed one and move on to the next.
     if (study && mode === "map" && !primary && !event.altKey && sessionSet.has(currentId)) {
@@ -2641,14 +2831,29 @@ function CanvasInner(props: CanvasProps) {
   }, [persist, props.headings, reactFlow, setNodes, visibleIds]);
 
   const searchMatches = search.trim()
-    ? props.headings.filter((heading) => heading.title.toLowerCase().includes(search.trim().toLowerCase())).slice(0, 8)
+    ? props.headings.filter((heading) => `${heading.title} ${heading.filePath ?? props.filePath}`.toLowerCase().includes(search.trim().toLowerCase())).slice(0, 8)
     : [];
 
+  const previewErrors = props.headings.filter((heading) => heading.previewError);
+  const previewErrorKey = JSON.stringify(previewErrors.map(({ id, previewError }) => [id, previewError]));
+  const de = props.locale?.startsWith("de");
   return (
     <div
       ref={shellRef}
       className={`bloommd-react-shell${focusMode ? " is-focus" : ""}`}
+      style={{ "--bloommd-canvas-zoom": props.layout.viewport?.zoom ?? 0.9 } as React.CSSProperties}
     >
+      {(props.overview || props.actions.backToOverview) && <div className="bloommd-overview-bar">
+        {props.overview ? <><strong>{props.locale?.startsWith("de") ? "Ordnerübersicht" : "Folder overview"}</strong><span>{props.locale?.startsWith("de") ? "Öffne eine Datei, um Inhalte zu bearbeiten." : "Open a file to edit its contents."}</span></> : <button type="button" onClick={props.actions.backToOverview}><ArrowLeft size={16} />{props.locale?.startsWith("de") ? "Zur Ordnerübersicht" : "Back to folder overview"}</button>}
+      </div>}
+      {previewErrors.length > 0 && <div className="bloommd-preview-errors">
+        {dismissedPreviewErrors === previewErrorKey
+          ? <button type="button" onClick={() => setDismissedPreviewErrors("")}>{de ? "Ladehinweise anzeigen" : "Show loading issues"} ({previewErrors.length})</button>
+          : <><details><summary>{previewErrors.length} {de ? "Inhaltsvorschauen nicht geladen" : "content previews unavailable"}</summary>
+              <p>{de ? "Die Dateiknoten bleiben sichtbar. Prüfe die Datei in Obsidian und lade ihre Vorschau erneut." : "File nodes remain visible. Check the note in Obsidian and retry its preview."}</p>
+              {previewErrors.map((heading) => <p key={heading.id}><strong>{heading.filePath}</strong>: {heading.previewError} <button type="button" onClick={() => void props.actions.loadFolderPreview?.(heading.filePath!)}>{de ? "Erneut prüfen" : "Retry"}</button></p>)}
+            </details><button type="button" aria-label={de ? "Ladehinweise ausblenden" : "Dismiss loading issues"} onClick={() => setDismissedPreviewErrors(previewErrorKey)}><X size={16} /></button></>}
+      </div>}
       <div className="bloommd-app-toolbar">
         <div className="bloommd-toolbar-group" aria-label="File navigation">
           <button type="button" className="bloommd-icon-control" title="Back to Markdown" aria-label="Back to Markdown" onClick={props.actions.openMarkdown}><ArrowLeft size={17} /></button>
@@ -2658,24 +2863,28 @@ function CanvasInner(props: CanvasProps) {
               {props.files.map((file) => <option key={file.path} value={file.path}>{file.title}</option>)}
             </select>
           </div>
-          <div className="bloommd-search">
+          <button type="button" className="bloommd-icon-control bloommd-search-toggle" aria-label={de ? "Knoten suchen" : "Find node"} onClick={() => { setSearchOpen(true); window.setTimeout(() => searchRef.current?.focus(), 0); }}><Search size={17} /></button>
+          <div className={`bloommd-search${searchOpen ? " is-open" : ""}`}>
             <Search size={15} />
             <input
+              ref={searchRef}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && searchMatches[0]) {
                   event.preventDefault();
                   focusNode(searchMatches[0].id);
-                  setSearch("");
+                  setSearch(""); setSearchOpen(false);
                 }
               }}
-              placeholder="Find node"
-              aria-label="Find node"
+              placeholder={de ? "Knoten oder Dateipfad suchen" : "Find node or file path"}
+              aria-label={de ? "Knoten suchen" : "Find node"}
             />
+            {searchOpen && <button type="button" className="bloommd-icon-control" aria-label={de ? "Suche schließen" : "Close search"} onClick={() => { setSearchOpen(false); setSearch(""); }}><X size={16} /></button>}
+            {search.trim() && searchMatches.length === 0 && <div className="bloommd-search-results">{de ? "Keine geladenen Knoten gefunden" : "No loaded nodes found"}</div>}
             {searchMatches.length > 0 && (
               <div className="bloommd-search-results">
-                {searchMatches.map((heading) => <button key={heading.id} type="button" onClick={() => { focusNode(heading.id); setSearch(""); }}>{heading.title}</button>)}
+                {searchMatches.map((heading) => <button key={heading.id} type="button" onClick={() => { focusNode(heading.id); setSearch(""); setSearchOpen(false); }}>{heading.title}<small>{heading.filePath ?? props.filePath}</small></button>)}
               </div>
             )}
           </div>
@@ -2695,7 +2904,7 @@ function CanvasInner(props: CanvasProps) {
           ><Link2 size={15} /><span>Backlinks</span></button>
         )}
         <span className="bloommd-toolbar-spacer" />
-        <div className="bloommd-toolbar-group" aria-label="Editing tools">
+        {!props.overview && <div className="bloommd-toolbar-group" aria-label="Editing tools">
           {props.sharedStatus && <span className={`bloommd-share-status is-${props.sharedStatus}`} title={sharedStatusLabel(props.sharedStatus)}><Cloud size={14} />{sharedStatusLabel(props.sharedStatus)}</span>}
           <SaveState state={saveState} />
           <button type="button" className="bloommd-icon-control" title="Copy selected branches (Cmd/Ctrl+C)" aria-label="Copy selected branches" disabled={selectedIds.size === 0} onClick={copySelection}><Copy size={17} /></button>
@@ -2703,11 +2912,12 @@ function CanvasInner(props: CanvasProps) {
           <button type="button" className="bloommd-icon-control" title="Undo (Cmd/Ctrl+Z)" aria-label="Undo" disabled={!props.canUndo} onClick={() => applyHistory("undo")}><Undo2 size={17} /></button>
           <button type="button" className="bloommd-icon-control" title="Redo (Cmd/Ctrl+Shift+Z)" aria-label="Redo" disabled={!props.canRedo} onClick={() => applyHistory("redo")}><Redo2 size={17} /></button>
         </div>
+        }
         <div className="bloommd-toolbar-group" aria-label="Canvas tools">
           {mode === "map" && <button type="button" className="bloommd-icon-control" title="Auto layout" aria-label="Auto layout" onClick={performAutoLayout}><Sparkles size={17} /></button>}
           {mode === "map" && <button type="button" className="bloommd-icon-control" title="Fit view" aria-label="Fit view" onClick={() => void reactFlow.fitView({ padding: 0.25, duration: 240 })}><LocateFixed size={17} /></button>}
-          {selectedId && <button type="button" className="bloommd-icon-control" title="Focus selected node" aria-label="Focus selected node" onClick={() => focusNode(selectedId)}><Focus size={17} /></button>}
-          {mode === "map" && (
+          {selectedId && <button type="button" className="bloommd-icon-control" title={de ? "Ausgewählten Knoten zeigen" : "Focus selected node"} aria-label={de ? "Ausgewählten Knoten zeigen" : "Focus selected node"} onClick={() => focusNode(selectedId)}><Focus size={17} /></button>}
+          {!props.overview && mode === "map" && (
             <button
               type="button"
               className="bloommd-icon-control"
@@ -2722,7 +2932,7 @@ function CanvasInner(props: CanvasProps) {
               <Signature size={17} />
             </button>
           )}
-          {mode === "map" && (
+          {!props.overview && mode === "map" && (
             <button
               type="button"
               className="bloommd-icon-control"
@@ -2743,7 +2953,7 @@ function CanvasInner(props: CanvasProps) {
               <ImageDown size={17} />
             </button>
           )}
-          <button
+          {!props.overview && <button
             type="button"
             className="bloommd-icon-control"
             title={study ? "Leave study mode" : "Study mode: cover node contents"}
@@ -2756,7 +2966,7 @@ function CanvasInner(props: CanvasProps) {
             }}
           >
             <GraduationCap size={17} />
-          </button>
+          </button>}
           <button
             type="button"
             className="bloommd-icon-control"
@@ -2768,7 +2978,7 @@ function CanvasInner(props: CanvasProps) {
             {focusMode ? <Shrink size={17} /> : <Expand size={17} />}
           </button>
           <button type="button" className="bloommd-icon-control" title="Shortcut help (F1 or ?)" aria-label="Shortcut help" onClick={() => setHelpOpen(true)}><Keyboard size={17} /></button>
-          {props.canOpenApp !== false && <button type="button" className="bloommd-text-control" title="Open this note in BloomMD Desktop, at the selected node" aria-label="Open app" onClick={() => props.actions.openBloomMD(selectedId)}><ExternalLink size={15} /><span>Open app</span></button>}
+          {!props.overview && props.canOpenApp !== false && <button type="button" className="bloommd-text-control" title="Open this note in BloomMD Desktop, at the selected node" aria-label="Open app" onClick={() => props.actions.openBloomMD(selectedId)}><ExternalLink size={15} /><span>Open app</span></button>}
         </div>
       </div>
 
@@ -2789,7 +2999,11 @@ function CanvasInner(props: CanvasProps) {
               setSelectedIds((current) => current.size === 0 ? current : next);
             }}
             onSelectionChange={({ nodes: selectedNodes }) => {
-              const ids = new Set(selectedNodes.map((node) => node.id));
+              if (pendingReveal) return;
+              const ids = new Set(selectedNodes.map((node) => node.id).filter((id) => headingsById.has(id)));
+              // React Flow can report the previous document while controlled nodes are replaced.
+              // Only an explicit pane click clears selection.
+              if (ids.size === 0) return;
               if (!sameStringSet(selectedIdsRef.current, ids)) {
                 selectedIdsRef.current = ids;
                 setSelectedIds(ids);
@@ -2821,6 +3035,7 @@ function CanvasInner(props: CanvasProps) {
             deleteKeyCode={null}
             selectionKeyCode="Shift"
             multiSelectionKeyCode="Shift"
+            onMove={(_, viewport) => shellRef.current?.style.setProperty("--bloommd-canvas-zoom", String(viewport.zoom))}
             onMoveEnd={(_, viewport) => persist({ viewport })}
             proOptions={{ hideAttribution: true }}
           >
@@ -2869,6 +3084,7 @@ function CanvasInner(props: CanvasProps) {
               onOpenExternal={props.actions.openExternalLink}
               onOpenFile={props.actions.openFile}
               renderMarkdown={props.actions.renderMarkdown}
+              blockedByTitle={headingsById.get(selectedHeading?.metadata?.blockedBy ?? "")?.title}
             />
           )}
           {mapNotice && (
@@ -2910,7 +3126,7 @@ function CanvasInner(props: CanvasProps) {
             </div>
           )}
           {/* In study mode the editor would show covered content, and the study bar needs the room. */}
-          {!inspectorOpen && !study && mode === "map" && selectedHeading?.kind === "heading" && (
+          {!inspectorOpen && !study && !drawOnMap && mode === "map" && selectedHeading && isEditableHeading(selectedHeading) && (
             <button type="button" className="bloommd-open-inspector" onClick={() => setInspectorOpen(true)} title="Open content editor">
               <PanelRightOpen size={16} />
               Edit content
@@ -2918,7 +3134,7 @@ function CanvasInner(props: CanvasProps) {
           )}
         </main>
 
-        {inspectorOpen && selectedHeading?.kind === "heading" && (
+        {inspectorOpen && selectedHeading && isEditableHeading(selectedHeading) && (
           <Inspector
             key={selectedHeading.id}
             heading={selectedHeading}
@@ -2947,6 +3163,8 @@ function CanvasInner(props: CanvasProps) {
             }}
             candidates={props.headings.filter((heading) => heading.kind === "heading" && heading.id !== selectedHeading.id).map((heading) => ({ id: heading.id, title: heading.title }))}
             onLinkNote={(note, expected) => run(() => props.actions.linkNote(selectedHeading.id, note, expected))}
+            crossMap={crossMap}
+            locale={props.locale}
           />
         )}
       </div>
@@ -3036,18 +3254,18 @@ class CanvasErrorBoundary extends Component<CanvasErrorBoundaryProps, CanvasErro
  */
 export function renderMountFailure(container: HTMLElement, message: string, onBack: () => void): void {
   container.replaceChildren();
-  const panel = document.createElement("div");
+  const panel = createEl("div");
   panel.className = "bloommd-render-error";
   panel.setAttribute("role", "alert");
-  const title = document.createElement("h3");
+  const title = createEl("h3");
   title.textContent = "BloomMD could not open this map";
-  const hint = document.createElement("p");
+  const hint = createEl("p");
   hint.textContent = "The note is still safe in Markdown. Return to the note.";
-  const detail = document.createElement("code");
+  const detail = createEl("code");
   detail.textContent = message || "Unknown error";
-  const actions = document.createElement("div");
+  const actions = createEl("div");
   actions.className = "bloommd-render-error-actions";
-  const back = document.createElement("button");
+  const back = createEl("button");
   back.type = "button";
   back.textContent = "Back to Markdown";
   back.addEventListener("click", onBack);

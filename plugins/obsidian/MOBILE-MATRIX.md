@@ -63,4 +63,39 @@ confirmed the manual matrix on a real iPad for 0.7.0.
 On 2026-10-25, plugin 0.7.1 (0.7.0 plus code quality fixes from the Obsidian review, no change in
 behaviour) passed all 58 automated steps again; the manual iPad matrix confirmed for 0.7.0 applies.
 
-Verified plugin version: 0.7.1
+On 2026-11-27, plugin 0.8.0 (source 5cc38db5) passed all 59 automated clean-vault
+steps in real Obsidian with mobile emulation. This includes title/path search in a folded branch,
+centering the selection, 44 px touch targets, finger pan/drag, drawing tools, Pencil and palm flows.
+On 2026-11-27 the owner, Max Möllenbeck, confirmed that the full manual checklist passed on an
+iPad Pro 11-inch with Obsidian 1.15, including search, navigation and Pencil interaction. The tested
+package was `BloomMD-iPad-Test-0.8.0.zip`, built from source 5cc38db5. iPadOS version and Pencil
+model were not reported. Later changes only adjust test fixtures, test timeouts and documentation;
+the four packaged plugin files are unchanged.
+
+Tested package SHA-256:
+- main.js: ec8af5c15d0271465be14077428d18d3247f3d510d3996d987f257285d3a4d75
+- shared-runtime.js: 45666c8370e68655ecc3cc29e34ba1c8f73d86393f3368361a257285757535a6
+- styles.css: fc7669bff60fd03fc290ca797d831b329e6960df6628d8731b8506ec4aaf7974
+- manifest.json: 116e16f360a3d4cd92540d993e77fd0a3b0823747b21c4f7fe4f023245662983
+
+Verified plugin version: 0.8.0
+
+## 0.8.1 Community packaging
+
+On 2026-11-29, the canonical 0.8.1 candidate passed all 59 automated clean-vault steps in real
+Obsidian, including mobile emulation, search, touch and Pencil input. The clean vault installs
+only `manifest.json`, `main.js` and `styles.css`, matching Community installation.
+
+On 2026-11-30 the owner confirmed the iPad test for the supplied
+`BloomMD-iPad-Test-0.8.1.zip` and explicitly authorized publication. This is the owner's
+reported device-test result; the exact iPadOS version and Pencil model were not provided.
+The standalone mirror also passed all 59 native/mobile-emulation steps. Its three installed
+assets were compared byte-for-byte with the test package, generated from source 1cb2d39a.
+Subsequent release changes only record this confirmation and do not change runtime assets.
+
+Tested package SHA-256:
+- main.js: a10a64eef79a1dd17b3d1a918c9cc6b2bc90ce5aedc9fea8e840c60eb75391fc
+- manifest.json: cfd091c54e82c576829404b8040264b5d89d8260dc292be22b6469f16ceac9f2
+- styles.css: fc7669bff60fd03fc290ca797d831b329e6960df6628d8731b8506ec4aaf7974
+
+Verified plugin version: 0.8.1

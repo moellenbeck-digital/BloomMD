@@ -1,17 +1,17 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { canonicalEmail } from "../src/lib/email-canonical";
 import { createSqlClient } from "../src/lib/sql-client";
-import { formatTrialEnd, LEGACY_TRIAL_ENDS_AT, trialEndsAt } from "../src/lib/trial";
+import { formatTrialEnd, isTrialOver, LEGACY_TRIAL_ENDS_AT, trialEndsAt } from "../src/lib/trial";
 import { MAIL_OUTBOX_PATH, readMails } from "./fixtures/mail-outbox";
 import { createResendMailReader } from "./fixtures/resend-mails";
 
 /**
  * Proof of the visible criteria of the free trial account (#274): the trial ends 30 days after the email
  * confirmation, reminder mails after 15 and after 23 days. The implementation is merged (migration 013, job
- * `db:trial-reminders`, banner); this suite shows K1-K7 end to end with a real registration, real mails and the real job.
+ * `db:trial-reminders`, banner, read-only mode #378); this suite shows K1-K10 end to end with a real registration, real mails and the real job.
  *
  * Two ways to run it (both need a migrated Postgres; see e2e/README.md, section "Testkonto: Testzeitraum und Hinweis-Mails (#274)"):
  * - locally: `bun run test:e2e:trial-reminders` (own server, mails into the file outbox, like open-signup/t378);
@@ -28,6 +28,12 @@ import { createResendMailReader } from "./fixtures/resend-mails";
  * address, #277), so they are created one after the other and each is deleted before the next; leftovers of an earlier
  * run are removed at the start. On a test system with `BLOOMMD_E2E_AUTH_BYPASS=1` no real registration is possible
  * (the bypass signs in without creating an account or sending a mail); the suite then skips with that reason.
+ *
+ * K8-K10 (added for the proof in CI): K8 runs the job for an existing account with `BLOOMMD_TRIAL_REMINDERS_EXISTING=1` (job
+ * environment only); K9 needs the server switch `BLOOMMD_TRIAL_READONLY=1` and therefore runs only with the local config
+ * (a second server without the switch shows "only with the switch"); K10 reads the privacy page. There is no clock override
+ * for the lock: the end of the trial is set in the database (the guard compares `trial_ends_at` with the real clock), and the
+ * exact instant 14 Jan 2027 00:00 UTC is shown with the pure function the guard uses.
  */
 
 const PASSWORD = "Testpass12345";
@@ -120,7 +126,7 @@ interface JobResult {
  * Runs `bun run scripts/trial-reminders.ts --apply --konto <id> --jetzt <at>` with its own environment, so nothing of the
  * runner's (a provider key, `BLOOMMD_TRIAL_REMINDERS_EXISTING`, a `.env` file) leaks in and, locally, nothing can be sent.
  */
-function runJob(accountId: string, at: Date): JobResult {
+function runJob(accountId: string, at: Date, options: { existing?: boolean } = {}): JobResult {
   const mailEnv = LOCAL
     ? { BLOOMMD_E2E_TEST_MODE: "1", BLOOMMD_E2E_MAIL_OUTBOX: MAIL_OUTBOX_PATH, BLOOMMD_LOCAL_DEPLOYMENT: "1", RESEND_API_KEY: "", RESEND_FROM_EMAIL: "" }
     : { BLOOMMD_E2E_TEST_MODE: "", BLOOMMD_E2E_MAIL_OUTBOX: "", BLOOMMD_LOCAL_DEPLOYMENT: "", RESEND_API_KEY, RESEND_FROM_EMAIL: RESEND_FROM };
@@ -136,7 +142,7 @@ function runJob(accountId: string, at: Date): JobResult {
       DATABASE_URL,
       NEXT_PUBLIC_APP_URL: PUBLIC_APP_URL,
       NEXT_PUBLIC_SITE_URL: PUBLIC_APP_URL,
-      BLOOMMD_TRIAL_REMINDERS_EXISTING: "",
+      BLOOMMD_TRIAL_REMINDERS_EXISTING: options.existing ? "1" : "",
       ...mailEnv,
     },
   });
@@ -370,10 +376,134 @@ test.describe("free trial: end after 30 days, reminders after 15 and 23 days @t2
     await settle();
     expect(await reminders(account.email)).toHaveLength(before);
   });
+
+  test("K8 an existing account with BLOOMMD_TRIAL_REMINDERS_EXISTING=1 gets exactly one reminder on 30 Dec 2026 and one on 7 Jan 2027, none the day before @t274", async ({ page }) => {
+    skipUnlessRunnable();
+    // A new account (the one of K7 is deleted), turned into an existing one as migration 013 marks it.
+    const account = await register(page, "legacy", "de");
+    state.account = account;
+    await confirmAndLogin(page, account);
+    await markLegacy(account);
+    const existing = { existing: true };
+    const sent = async () => (await reminders(account.email)).length;
+
+    // 30 Dec 2026 (15 days before the end): the day before nothing, on the day exactly one, a second run sends nothing.
+    expect(runJob(account.id, new Date("2026-12-29T23:59:59Z"), existing)).toMatchObject({ includeExisting: true, due: 0, heldBackExisting: 0, mailSent: 0, mailFailed: 0 });
+    await settle();
+    expect(await sent()).toBe(0);
+    expect(runJob(account.id, new Date("2026-12-30T00:00:00Z"), existing)).toMatchObject({ includeExisting: true, due: 1, dueByKind: { "15": 1, "23": 0 }, heldBackExisting: 0, mailSent: 1, mailFailed: 0 });
+    await expect.poll(sent, { message: "Die Hinweis-Mail für den 30.12.2026 ist nicht angekommen.", timeout: 60_000, intervals: [2_000] }).toBe(1);
+    expect(runJob(account.id, new Date("2026-12-30T00:00:00Z"), existing)).toMatchObject({ due: 0, mailSent: 0, mailFailed: 0, notClaimed: 0 });
+
+    // 7 Jan 2027 (7 days before the end): the day before nothing new, on the day exactly one more.
+    expect(runJob(account.id, new Date("2027-01-06T23:59:59Z"), existing)).toMatchObject({ due: 0, mailSent: 0, mailFailed: 0 });
+    await settle();
+    expect(await sent()).toBe(1);
+    expect(runJob(account.id, new Date("2027-01-07T00:00:00Z"), existing)).toMatchObject({ includeExisting: true, due: 1, dueByKind: { "15": 0, "23": 1 }, heldBackExisting: 0, mailSent: 1, mailFailed: 0 });
+    await expect.poll(sent, { message: "Die Hinweis-Mail für den 07.01.2027 ist nicht angekommen.", timeout: 60_000, intervals: [2_000] }).toBe(2);
+    expect(runJob(account.id, new Date("2027-01-07T00:00:00Z"), existing)).toMatchObject({ due: 0, mailSent: 0, mailFailed: 0, notClaimed: 0 });
+    await settle();
+
+    const mails = await reminders(account.email);
+    expect(mails.map((mail) => mail.subject)).toEqual(["Dein BloomMD-Testzeitraum endet in 15 Tagen", "Dein BloomMD-Testzeitraum endet in 7 Tagen"]);
+    const claims = await withDatabase((sql) => sql`select kind, sent_at from bloom_trial_reminders where user_id = ${account.id} order by kind`);
+    expect(claims.map((claim) => claim.kind)).toEqual(["15", "23"]);
+    expect(claims.every((claim) => claim.sent_at !== null)).toBe(true);
+  });
+
+  test("K9 with BLOOMMD_TRIAL_READONLY=1 a new account is read-only from day 30 (day 29 still writable), an existing one from 14 Jan 2027 00:00 UTC @t274", async ({ page }) => {
+    skipUnlessRunnable();
+    test.skip(!LOCAL, "Der Schalter BLOOMMD_TRIAL_READONLY=1 gehört zum Server: Der Nachweis läuft nur mit der lokalen Config (playwright.trial-reminders.config.ts, auch in der CI).");
+    const account = state.account!;
+    await loginAgain(page, account);
+
+    // New account, day 29 of its trial: the end is one day ahead, writing works, no notice.
+    await setNewAccountTrial(account, 29);
+    expect((await writeWorkspace(page.request, ORIGIN, account, `Tag 29 ${runId}`)).status()).toBe(201);
+    await page.goto("/account?lang=de");
+    await expect(page.getByTestId("trial-expired-banner")).toHaveCount(0);
+
+    // New account, day 30: the end has just passed. Writing is refused, reading and the export work, the notice shows.
+    await setNewAccountTrial(account, 30);
+    const refused = await writeWorkspace(page.request, ORIGIN, account, `Tag 30 ${runId}`);
+    expect(refused.status()).toBe(403);
+    expect(await refused.json()).toEqual({ error: expect.stringContaining("Testzeitraum ist abgelaufen"), code: "TRIAL_EXPIRED" });
+    await expectReadableAndExportable(page, account);
+
+    // Existing account: the end is fixed (14 Jan 2027 00:00 UTC; the guard counts `now >= end`, shown for the exact instant
+    // with the guard's own function). Before its end writing works, after it the lock is the same as for a new account.
+    expect(LEGACY_TRIAL_ENDS_AT).toBe("2027-01-14T00:00:00.000Z");
+    expect(isTrialOver(LEGACY_TRIAL_ENDS_AT, "2027-01-13T23:59:59.999Z")).toBe(false);
+    expect(isTrialOver(LEGACY_TRIAL_ENDS_AT, "2027-01-14T00:00:00.000Z")).toBe(true);
+    await markLegacy(account, new Date(Date.now() + DAY));
+    expect((await writeWorkspace(page.request, ORIGIN, account, `Bestand davor ${runId}`)).status()).toBe(201);
+    await markLegacy(account, new Date(Date.now() - 2 * SECOND));
+    const legacyRefused = await writeWorkspace(page.request, ORIGIN, account, `Bestand danach ${runId}`);
+    expect(legacyRefused.status()).toBe(403);
+    expect((await legacyRefused.json()) as { code: string }).toMatchObject({ code: "TRIAL_EXPIRED" });
+    await expectReadableAndExportable(page, account);
+
+    // Deleting the account stays possible when read-only (a right of the person), and cleans up this test's data.
+    await deleteViaApp(page, account);
+  });
+
+  test("K10 the privacy page of the app names the reminder emails @t274", async ({ page }) => {
+    await page.goto("/datenschutz?lang=de");
+    const de = page.locator("body");
+    await expect(de).toContainText("Hinweis-E-Mails zum Testzeitraum");
+    await expect(de).toContainText("nach 15 Tagen");
+    await expect(de).toContainText("weitere nach 23 Tagen");
+    await expect(de).toContainText("30.12.2026");
+    await expect(de).toContainText("07.01.2027");
+    await page.goto("/datenschutz?lang=en");
+    const en = page.locator("body");
+    await expect(en).toContainText("Reminder emails during the trial period");
+    await expect(en).toContainText("after 15 days");
+    await expect(en).toContainText("after 23 days");
+    await expect(en).toContainText("December 30, 2026");
+    await expect(en).toContainText("January 7, 2027");
+  });
 });
 
 /** The session of an earlier test may have expired or belong to another context: sign in again. */
 async function loginAgain(page: Page, account: Account) {
   const login = await page.request.post("/api/auth/login", { headers: account.headers, form: { email: account.email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(login.status()).toBe(303);
+}
+
+/** An existing account as migration 013 marks it; `endsAt` defaults to its fixed end, K9 moves it around the real clock. */
+async function markLegacy(account: Account, endsAt: Date | string = LEGACY_TRIAL_ENDS_AT) {
+  await withDatabase(async (sql) => {
+    await sql`update bloom_users set trial_legacy = true, trial_ends_at = ${new Date(endsAt).toISOString()}::timestamptz where id = ${account.id}`;
+  });
+}
+
+/**
+ * A new account on day `days` of its trial, counted from the clock of the server: the confirmation is moved back by
+ * `days` days and the end set as the app sets it (`trialEndsAt`). Day 29 ends one day ahead; day 30 has ended two seconds ago.
+ */
+async function setNewAccountTrial(account: Account, days: 29 | 30) {
+  const verifiedAt = new Date(Date.now() - days * DAY - (days === 30 ? 2 * SECOND : 0));
+  await withDatabase(async (sql) => {
+    await sql`update bloom_users set trial_legacy = false, email_verified_at = ${verifiedAt.toISOString()}::timestamptz, trial_ends_at = ${trialEndsAt(verifiedAt).toISOString()}::timestamptz where id = ${account.id}`;
+  });
+  account.verifiedAt = verifiedAt;
+}
+
+/** A write the read-only mode guards (also used by the @t378 suite). */
+const writeWorkspace = (request: APIRequestContext, origin: string, account: Account, name: string) =>
+  request.post("/api/workspaces", { headers: { ...account.headers, Origin: origin, "Content-Type": "application/json" }, data: { name } });
+
+/** Read-only: reading works, the export works, the notice shows (de). */
+async function expectReadableAndExportable(page: Page, account: Account) {
+  expect((await page.request.get("/api/workspaces")).status()).toBe(200);
+  const exported = await page.request.get("/api/account/export");
+  expect(exported.status()).toBe(200);
+  expect(exported.headers()["content-disposition"]).toContain("bloommd-account-export-");
+  expect(JSON.stringify(await exported.json())).toContain(account.email);
+  await page.goto("/account?lang=de");
+  const banner = page.getByTestId("trial-expired-banner");
+  await expect(banner).toBeVisible();
+  await expect(banner).toContainText("Testzeitraum abgelaufen");
+  await expect(banner).toContainText("nur lesbar");
 }

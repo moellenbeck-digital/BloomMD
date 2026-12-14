@@ -1,6 +1,7 @@
 -- Rights, proposals and change log of agent tokens (bloom_access_tokens with an agent_name) live on
 -- the server and are enforced there. Applied explicitly with `bun run --cwd apps/app db:migrate`.
--- Without a row an agent token may only propose changes (the rule the local agent.json used).
+-- Without a row an agent token has no access (`kein`, E4 = V2, #705; before: it could propose). 022_agent_rights_default_kein.sql sets the default.
+-- `kein` (no access at all) joined the allowed rights with #598; 018_agent_rights_kein.sql upgrades older tables.
 
 create table if not exists bloom_agent_token_rights (
   access_token_id uuid not null references bloom_access_tokens(id) on delete cascade,
@@ -9,7 +10,7 @@ create table if not exists bloom_agent_token_rights (
   updated_by uuid references bloom_users(id) on delete set null,
   updated_at timestamptz not null default now(),
   primary key (access_token_id, workspace_id),
-  check (default_access in ('read', 'propose', 'write'))
+  check (default_access in ('kein', 'read', 'propose', 'write'))
 );
 
 -- Rights per area ("Learnings" or "Learnings/dev-team"), the longest matching area wins.
@@ -20,7 +21,7 @@ create table if not exists bloom_agent_token_area_rights (
   area text not null,
   access text not null,
   primary key (access_token_id, workspace_id, area_key),
-  check (access in ('read', 'propose', 'write')),
+  check (access in ('kein', 'read', 'propose', 'write')),
   check (length(area) between 1 and 200)
 );
 

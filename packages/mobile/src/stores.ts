@@ -1,3 +1,5 @@
+import { shortId } from "@bloommd/core/ids";
+import type { WorkspaceLoadIssue } from "@bloommd/core/browser";
 /**
  * Where the app keeps maps: its own folder (default), a folder the user opened from the Files app,
  * typically an Obsidian vault in iCloud Drive, or one single Markdown file the Files app handed over
@@ -35,7 +37,7 @@ export interface MobileStore {
    * `folders` are all folders of the store, "/"-separated and including empty ones (without hidden
    * folders and `node_modules`). `truncated`: the folder holds more notes than one listing returns.
    */
-  list(): Promise<{ entries: StoreEntry[]; folders: string[]; unreadable: string[]; truncated?: boolean }>;
+  list(): Promise<{ entries: StoreEntry[]; folders: string[]; unreadable: string[]; loadIssues?: WorkspaceLoadIssue[]; truncated?: boolean }>;
   /**
    * Creates a folder, also nested, without writing anything into it; one that exists already is
    * fine. Resolves to the normalized folder path. Rejects paths that leave the store with
@@ -100,7 +102,7 @@ export const copyPath = conflictCopyPath;
 
 /** The copy is a note of its own: same content, its own id and file. */
 function copyOf(document: MindMapDocument, path: string): MindMapDocument {
-  const frontmatter = document.frontmatter.id ? { ...document.frontmatter, id: crypto.randomUUID().slice(0, 8) } : document.frontmatter;
+  const frontmatter = document.frontmatter.id ? { ...document.frontmatter, id: shortId() } : document.frontmatter;
   return { ...document, filePath: path, frontmatter };
 }
 
@@ -134,6 +136,7 @@ export function createAppStore(): MobileStore {
         }),
         folders: folderPaths(result.folders),
         unreadable: result.unreadable,
+        ...(result.loadIssues ? { loadIssues: result.loadIssues } : {}),
       };
     },
     createFolder: (path) => createCheckedFolder(path, createFolder),

@@ -205,7 +205,7 @@ describe("desktop mainview contract", () => {
     expect(renderer).toContain("useMindMapStore.getState().disconnectSync();");
     expect(renderer).toContain("const refreshUrl = async () => (await getSyncTicket(filename)).websocketUrl;");
     expect(renderer).toContain("if (currentFileRef.current !== filename) return;");
-    expect(renderer).toContain("if (previousFilename !== filename) useMindMapStore.getState().disconnectSync();");
+    expect(renderer).toContain("if (previousFilename !== filename) await useMindMapStore.getState().disconnectSync();");
     expect(renderer).toContain("useMindMapStore.getState().connectSyncUrl(ticket.websocketUrl, refreshUrl, ticket.identity);");
     expect(renderer).not.toContain("useMindMapStore.getState().connectSyncUrl(ticket.websocketUrl, undefined, ticket.identity);");
     expect(renderer).toContain("const nextFilename = previousFilename && result.files.some((file) => file.filename === previousFilename)");
@@ -373,5 +373,22 @@ describe("desktop mainview contract", () => {
     expect(main).toContain("if (mode.type === \"remote\") headers.Authorization = `Bearer ${mode.accessToken}`;");
     expect(main).toContain("submitFeedback: async (input) =>");
     expect(main).not.toContain("form.set(\"markdown\"");
+  });
+
+  test("@t552 holds back closing and quitting until the view has saved (#552)", async () => {
+    const bun = compact(await readFile(BUN_SOURCE, "utf8"));
+    const app = compact(await readFile(APP_SOURCE, "utf8"));
+    const hook = compact(await readFile(join(ROOT, "mainview", "use-desktop-autosave.ts"), "utf8"));
+
+    expect(bun).toContain('Electrobun.events.on("before-quit", (event) => { if (closeGuard.allowsQuit()) return;');
+    expect(bun).toContain("response = { allow: false }");
+    expect(bun).toContain("() => closeGuard.requestClose()");
+    expect(bun).toContain('mainWindow.on("close", () => { mainWindowClosed = true; });');
+    expect(bun).toContain("Known gap: only Cmd+W / \"Close window\" pass the guard.");
+    expect(bun).toContain("answerClose: async ({ intent, proceed }) =>");
+    expect(app).toContain("onCloseRequested((intent) => { void handleCloseRequest(intent, { save: saveBeforeClose, answer: answerClose,");
+    expect(app).toContain("<CloseFailureDialog");
+    expect(hook).toContain("await flush();");
+    expect(hook).toContain("installEarlySave(");
   });
 });

@@ -1,3 +1,4 @@
+import { reconcileDocumentIds } from "./reconcile-document";
 import { constants } from "node:fs";
 import { access, copyFile, mkdir, readdir, readFile, stat, writeFile, unlink  } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -44,7 +45,8 @@ export class FileStore {
     }
     this.parsedFiles.delete(filename);
     try {
-      const document = parseFile(filePath, raw);
+      const parsed = parseFile(filePath, raw);
+      const document = cached && "document" in cached.result ? reconcileDocumentIds(parsed, cached.result.document) : parsed;
       this.parsedFiles.set(filename, { raw, result: { document } });
       return document;
     } catch (error) {
@@ -195,6 +197,12 @@ export class FileStore {
     const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
     await this.backupExistingFile(filePath);
     await writeFile(filePath, markdown, "utf-8");
+    const filename = relative(resolve(this.baseDir), filePath).split("\\").join("/");
+    // This exact write, unlike an external change, proves identity even for identical duplicates.
+    const saved = structuredClone(doc);
+    saved.rawMarkdown = markdown;
+    saved.frontmatter.updated = parseFile(filePath, markdown).frontmatter.updated;
+    this.parsedFiles.set(filename, { raw: markdown, result: { document: saved } });
   }
 
   async delete(filename: string): Promise<void> {
@@ -224,15 +232,45 @@ export class FileStore {
    * `id` is an entry of `listBackups`; anything else is refused, so it can never name a path.
    */
   async restoreBackup(filename: string, id: string): Promise<MindMapDocument> {
+    const restore = await this.beginRestore(filename, id);
+    await restore.commit();
+    return restore.document;
+  }
+
+  /**
+   * `restoreBackup` in two steps, for a caller that can still fail after the file was replaced (#562):
+   * the file is the restored version at once and the replaced one is in the history, but nothing is
+   * pruned yet. `undo` puts the file back exactly as it was and removes the history entry the restore
+   * made, so the history is what it was before and the restored version stays listed; `commit`
+   * applies `NOTE_HISTORY_LIMIT` as a normal write would.
+   */
+  async beginRestore(filename: string, id: string): Promise<{ document: MindMapDocument; undo(): Promise<void>; commit(): Promise<void> }> {
     const normalized = normalizeMarkdownPath(filename);
     const filePath = resolveMarkdownPath(this.baseDir, normalized);
     const markdown = await this.readBackup(normalized, id);
     if (markdown === null) throw new Error("BACKUP_NOT_FOUND");
     // A backup that no longer parses must not replace a note that does.
     parseFile(filePath, markdown);
-    await this.backupExistingFile(filePath, true);
+    const previous = await readFile(filePath).catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    const created = await this.backupExistingFile(filePath, true, false);
     await writeFile(filePath, markdown, "utf-8");
-    return this.read(normalized);
+    const document = await this.read(normalized);
+    return {
+      document,
+      undo: async () => {
+        if (previous) await writeFile(filePath, previous);
+        else await unlink(filePath).catch(() => undefined);
+        if (created) {
+          await unlink(join(this.backupDirFor(filePath), created)).catch((error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+          });
+        }
+      },
+      commit: () => this.pruneBackups(filePath),
+    };
   }
 
   /**
@@ -275,32 +313,62 @@ export class FileStore {
    * Copies the file that is about to be overwritten to `.bloommd/backups` and keeps the newest
    * `NOTE_HISTORY_LIMIT` backups of that note; older ones are removed here, when a new one is made.
    */
-  private async backupExistingFile(filePath: string, force = false): Promise<void> {
-    if (!this.backupsEnabled && !force) return;
+  private async backupExistingFile(filePath: string, force = false, prune = true): Promise<string | null> {
+    if (!this.backupsEnabled && !force) return null;
 
     try {
       await access(filePath);
     } catch {
-      return;
+      return null;
     }
 
     const backupDir = this.backupDirFor(filePath);
     await mkdir(backupDir, { recursive: true });
 
+    const used = await this.createBackupFile(filePath, Date.now(), (target) => copyFile(filePath, target, constants.COPYFILE_EXCL));
+    if (used === null) return null;
+    if (prune) await this.pruneBackups(filePath);
+    return `${basename(filePath)}.${new Date(used).toISOString().replace(/[:.]/g, "-")}${BACKUP_SUFFIX}`;
+  }
+
+  /**
+   * Puts versions of a note into its history that were never the file on disk (#261): the two
+   * starting versions of an offline merge with a conflict. They are ordinary backups, so the history
+   * lists and restores them like any other and `NOTE_HISTORY_LIMIT` applies. They are written in the
+   * given order, each at least one millisecond after the one before, so the later one is the newer
+   * entry. Written even when automatic backups are off, like restoring does.
+   */
+  async addBackups(filename: string, versions: readonly string[], at: number = Date.now()): Promise<void> {
+    const filePath = resolveMarkdownPath(this.baseDir, filename);
+    await mkdir(this.backupDirFor(filePath), { recursive: true });
+    let from = at;
+    for (const markdown of versions) {
+      const used = await this.createBackupFile(filePath, from, (target) => writeFile(target, markdown, { encoding: "utf-8", flag: "wx" }));
+      if (used === null) break;
+      from = used + 1;
+    }
+    await this.pruneBackups(filePath);
+  }
+
+  /**
+   * Creates the next free backup file from `from` (epoch ms) on: two writes within one millisecond
+   * would share a name, the later one moves on to the next free one. Returns the millisecond used,
+   * null when the directory is gone.
+   */
+  private async createBackupFile(filePath: string, from: number, create: (target: string) => Promise<void>): Promise<number | null> {
+    const backupDir = this.backupDirFor(filePath);
     const filename = basename(filePath);
-    // Two writes within one millisecond would share a name; the later one moves on to the next free one.
-    for (let at = Date.now(); ; at += 1) {
+    for (let at = from; ; at += 1) {
       const timestamp = new Date(at).toISOString().replace(/[:.]/g, "-");
       try {
-        await copyFile(filePath, join(backupDir, `${filename}.${timestamp}${BACKUP_SUFFIX}`), constants.COPYFILE_EXCL);
-        break;
+        await create(join(backupDir, `${filename}.${timestamp}${BACKUP_SUFFIX}`));
+        return at;
       } catch (err) {
         const code = (err as NodeJS.ErrnoException).code;
-        if (code === "ENOENT") return;
+        if (code === "ENOENT") return null;
         if (code !== "EEXIST") throw err;
       }
     }
-    await this.pruneBackups(filePath);
   }
 
   /** A backup that cannot be removed must not fail the save it belongs to; the next write retries. */

@@ -1,11 +1,13 @@
 import { parseFile } from "@bloommd/core/parser";
+import { cloudFilenameFromPath } from "@bloommd/core/agent-ledger";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
 import type { MindMapDocument, MindMapNode } from "@bloommd/core/types";
 import { NextResponse } from "next/server";
 import { getApiRequestIdentity } from "../../../lib/auth";
 import { auditAgentWrite } from "../../../lib/agent-audit";
+import { agentGuardRefusal, guardAgentMarkdown } from "../../../lib/agent-write-guard";
 import { agentProposalResponse, logAgentChange } from "../../../lib/agent-access";
-import { agentGate, agentReadOnlyResponse, readAgentMeta } from "../../../lib/agent-gate";
+import { agentGate, agentNoAccessResponse, agentReadOnlyResponse, readAgentMeta } from "../../../lib/agent-gate";
 import { getMindmapStorage } from "../../../lib/mindmap-storage";
 import { assertSameOriginForIdentity, readJsonBody, RequestSecurityError } from "../../../lib/request-security";
 import { isQuotaMutationError, quotaExceededResponse } from "../../../lib/account-quota";
@@ -80,7 +82,12 @@ export async function POST(request: Request) {
     if (!filename || !markdown) {
       return NextResponse.json({ error: "filename and markdown are required" }, { status: 400 });
     }
-    let safeName = sanitizeMarkdownFilename(filename);
+    // In the cloud a "/" in the name is an area ("Team/ops/x.md" becomes "Team › ops – x.md"), not a character to drop (#446).
+    let safeName = sanitizeMarkdownFilename(store.mode === "database" ? cloudFilenameFromPath(filename) : filename);
+    // Agent tokens create maps only within their rights; the area comes from the file name. `kein` is checked
+    // before the name is compared with the existing maps, so a refused area never tells whether a name is taken (#598).
+    const gate = store.mode === "database" ? await agentGate(identity, store.workspace?.id, safeName) : null;
+    if (gate?.access === "kein") return agentNoAccessResponse(gate);
     const existing = await store.list();
     if (existing.some((entry) => entry.filename.toLowerCase() === safeName.toLowerCase())) {
       const extension = safeName.toLowerCase().endsWith(".markdown") ? ".markdown" : ".md";
@@ -88,11 +95,17 @@ export async function POST(request: Request) {
       safeName = `${stem}-${crypto.randomUUID().slice(0, 8)}${extension}`;
     }
     const doc = parseFile(safeName, markdown);
-    // Agent tokens create maps only within their rights; the area comes from the file name.
-    const gate = store.mode === "database" ? await agentGate(identity, store.workspace?.id, safeName) : null;
+    if (gate) gate.filename = safeName;
     const meta = readAgentMeta(agentMeta);
     if (gate?.access === "read") return agentReadOnlyResponse(gate);
-    if (gate?.access === "propose") return agentProposalResponse(gate, { markdown, baseVersion: null, defaultSummary: `New map "${safeName}"`, meta, defaultTool: "api:create" });
+    // A new map of an agent token never starts as released or rejected (#636).
+    let content = markdown;
+    if (gate) {
+      const guarded = await guardAgentMarkdown(gate, { before: null, markdown });
+      if (!guarded.ok) return agentGuardRefusal(guarded);
+      content = guarded.markdown;
+    }
+    if (gate?.access === "propose") return agentProposalResponse(gate, { markdown: content, baseVersion: null, defaultSummary: `New map "${safeName}"`, meta, defaultTool: "api:create" });
     let saved: MindMapDocument | SyncRoomSaveResult;
     if (store.mode === "database") {
       if (!identity.userId || !store.workspace) {
@@ -101,7 +114,7 @@ export async function POST(request: Request) {
       try {
         saved = await createThroughSyncServer({
           filename: safeName,
-          markdown,
+          markdown: content,
           workspaceId: store.workspace.id,
           userId: identity.userId,
         });

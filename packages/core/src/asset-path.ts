@@ -37,7 +37,7 @@ export type ImageRefSyntax = "markdown" | "wiki";
 
 const REMOTE_PATTERN = /^(https?:\/\/|blob:|data:image\/)/i;
 const SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*:/;
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- Reject control characters in file paths before accessing the vault.
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
 
 export function imageExtension(path: string): string | null {

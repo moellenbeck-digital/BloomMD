@@ -5,11 +5,13 @@ const WEB_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_PORT ?? 3612);
 const SYNC_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT ?? 4612);
 const baseURL = process.env.PLAYWRIGHT_OFFLINE_BASE_URL ?? `http://localhost:${WEB_PORT}`;
 const syncURL = process.env.PLAYWRIGHT_OFFLINE_SYNC_URL ?? `ws://localhost:${SYNC_PORT}`;
+// Credential of the internal restore call between app and sync server (#505); a test value, not a secret.
+const INTERNAL_KEY = "offline-e2e-internal-key";
 const workspaceDir = "../../.qa/playwright-offline-workspace";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /offline-collaboration\.spec\.ts/,
+  testMatch: /offline-(?:collaboration|first-sync-t(?:529|551))\.spec\.ts/,
   // Reset (see docs/offline-konflikt.md): test room, snapshots and starting files are recreated.
   globalSetup: "./playwright-offline-setup.ts",
   timeout: 180_000,
@@ -36,6 +38,7 @@ export default defineConfig({
         SYNC_PORT: String(SYNC_PORT),
         SYNC_PERSIST_DEBOUNCE: "250",
         SYNC_DESTROY_DELAY: "1000",
+        SYNC_INTERNAL_KEY: INTERNAL_KEY,
       },
     },
     {
@@ -49,6 +52,7 @@ export default defineConfig({
         BLOOMMD_REQUIRE_AUTH: "1",
         BLOOMMD_E2E_AUTH_BYPASS: "1",
         BLOOMMD_DIR: workspaceDir,
+        SYNC_INTERNAL_KEY: INTERNAL_KEY,
       },
     },
   ],

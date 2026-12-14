@@ -16,9 +16,18 @@ export interface OfflineRoomState {
   /** Who last changed which node (memory only: a restarted server names the device "unbekannt"). */
   authors: Map<string, ConflictAuthor>;
   snapshots: SnapshotStore | null;
+  /**
+   * Puts the two starting versions of a merge with a conflict (server first, then device) into the
+   * file's version history; none in cloud mode.
+   */
+  history?: ((filename: string, versions: readonly string[], at: number) => Promise<void>) | null;
+  /** The history write of the latest merge; it never fails (an error is reported as telemetry). */
+  historyPending?: Promise<void>;
   now: () => number;
   /** Connections that sent an offline reconcile (also a failed one); their ordinary sync is not held back. */
   reconciled?: WeakSet<object>;
+  /** Rejected offline identities: ignore queued frames until the socket finishes closing. */
+  rejected?: WeakSet<object>;
 }
 
 export interface SyncRoom {
@@ -46,6 +55,8 @@ export interface SyncRoom {
   destroyTimer: unknown | null;
   isPersisting: boolean;
   revision: number;
+  /** Revision the store has confirmed; a room whose revision equals it has nothing to save. */
+  persistedRevision: number;
   /** Retained across safe retries until this logical revision is confirmed persisted. */
   persistenceOperation: PersistenceOperation | null;
   lastPersistError: string | null;
@@ -66,6 +77,11 @@ export interface SyncServerConfig {
   destroyDelayMs: number;
   apiKey?: string;
   syncSecret?: string;
+  /**
+   * Credential of the internal restore call (#505) for the folder setup, which has no `syncSecret`.
+   * Without either, that call is refused for everyone.
+   */
+  internalKey?: string;
   databaseUrl?: string;
   allowedOrigins?: string[];
   maxRooms?: number;
@@ -84,6 +100,8 @@ export interface SyncServerConfig {
   persistenceSaveTimeoutMs?: number;
   /** Bound the complete graceful shutdown drain, including final room flushes. */
   shutdownTimeoutMs?: number;
+  /** How often open cloud connections are checked for withdrawn access. Defaults to 5000 ms. */
+  accessRecheckMs?: number;
   /** Server-only telemetry implementation. Never pass this to browser code. */
   telemetry?: SyncTelemetry;
 }

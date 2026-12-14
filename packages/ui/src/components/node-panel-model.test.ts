@@ -130,5 +130,8 @@ describe("node panel model", () => {
     expect(metadataForKindChange({ kind: "web", url: "https://example.com" }, "topic")).toBeUndefined();
     expect(metadataForKindChange({ kind: "task", relations: [] }, "decision")).toEqual({ kind: "decision" });
     expect(metadataForKindChange(undefined, "task")).toEqual({ kind: "task" });
+    // A person's edit keeps the agent's `updatedAt` and never makes it newer.
+    expect(metadataForKindChange({ kind: "task", status: "done", updatedAt: "2026-01-15" }, "topic")).toEqual({ kind: "topic", updatedAt: "2026-01-15" });
+    expect(metadataForKindChange({ kind: "topic", updatedAt: "2026-01-15" }, "decision")).toEqual({ kind: "decision", updatedAt: "2026-01-15" });
   });
 });

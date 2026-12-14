@@ -1,9 +1,11 @@
+import { derivedNodeIds, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, textAnchors } from "./node-identity";
+import { shortId } from "./ids";
 import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import remarkStringify from "remark-stringify";
 import type { Root, Heading, Content, PhrasingContent } from "mdast";
-import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
+import { clipText, MAX_HEADING_LEVEL, metadataCommentJson, type MindMapDocument, type MindMapNode, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
 import { normalizeFrontmatter, parseFrontmatter, stringifyFrontmatter } from "./frontmatter";
 
 const NODE_ID_COMMENT_RE = /^<!--\s*bloommd:id=([A-Za-z0-9_-]+)\s*-->$/;
@@ -11,7 +13,7 @@ const NODE_META_COMMENT_RE = /^<!--\s*bloommd:meta=(\{.*\})\s*-->$/;
 const NODE_KINDS = new Set<MindMapNodeKind>(["topic", "workspace", "folder", "portal", "web", "file", "pdf", "source", "task", "decision"]);
 
 function generateId(): string {
-  return crypto.randomUUID().slice(0, 8);
+  return shortId();
 }
 
 function extractInlineText(node: PhrasingContent): string {
@@ -29,6 +31,20 @@ function extractText(node: Heading): string {
 }
 
 const BLOOMMD_COMMENT_RE = /\s*<!--\s*bloommd:(?:id|meta)=[\s\S]*?-->\s*/gi;
+
+// Same comment syntax as BLOOMMD_COMMENT_RE, but line-preserving: only spaces/tabs around the comment go,
+// never line breaks, so paragraphs and blank lines of body text stay as written.
+const BLOOMMD_COMMENT_IN_TEXT_RE = /[ \t]*<!--\s*bloommd:(?:id|meta)=[\s\S]*?-->(?:[ \t]*(?=\r?\n|$))?/gi;
+
+/**
+ * Removes BloomMD's own `<!-- bloommd:id=… -->` and `<!-- bloommd:meta=… -->` comments from display text.
+ *
+ * Display only: callers must keep the file, hashes and exports on the original text. Other HTML comments
+ * stay, and no trailing space is left where a comment ended a line.
+ */
+export function stripBloomMdComments(text: string): string {
+  return text.replace(BLOOMMD_COMMENT_IN_TEXT_RE, "");
+}
 
 /**
  * Returns the heading title as it is written in the file.
@@ -85,10 +101,18 @@ function parseRelations(value: unknown): { relations: MindMapNodeRelation[] } | 
   return relations.length > 0 ? { relations } : {};
 }
 
+/** A known task status, and `blockedBy` only together with `blocked`. Duplicated in both Markdown parsers, see parseRelations. */
+function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick<MindMapNodeMetadata, "status" | "blockedBy"> {
+  const { status, blockedBy } = value;
+  if (status === "open" || status === "in_progress" || status === "done") return { status };
+  if (status !== "blocked") return {};
+  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: decodeTextAnchor(blockedBy) ? blockedBy : clipText(blockedBy.trim()) } : {}) };
+}
+
 /** `owner` is read as an alias of `assignee`; the stored field stays `assignee` (the explicit one wins). Duplicated in both Markdown parsers, see parseRelations. */
 function parseAssignee(value: { assignee?: unknown; owner?: unknown }): { assignee: string } | Record<string, never> {
   for (const candidate of [value.assignee, value.owner]) {
-    if (typeof candidate === "string" && candidate.trim()) return { assignee: candidate.trim().slice(0, 120) };
+    if (typeof candidate === "string" && candidate.trim()) return { assignee: clipText(candidate.trim()) };
   }
   return {};
 }
@@ -110,10 +134,11 @@ function extractNodeMetadata(node: Heading): MindMapNodeMetadata | undefined {
         ...(typeof value.file === "string" ? { file: value.file } : {}),
         ...(typeof value.targetNodeId === "string" ? { targetNodeId: value.targetNodeId } : {}),
         ...(typeof value.citation === "string" ? { citation: value.citation } : {}),
-        ...(value.status === "open" || value.status === "in_progress" || value.status === "done" ? { status: value.status } : {}),
+        ...parseTaskStatus(value),
         ...(value.decision === "proposed" || value.decision === "accepted" || value.decision === "rejected" ? { decision: value.decision } : {}),
         ...(typeof value.note === "string" && value.note.trim() ? { note: value.note } : {}),
         ...(typeof value.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.due) ? { due: value.due } : {}),
+        ...(typeof value.updatedAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.updatedAt) ? { updatedAt: value.updatedAt } : {}),
         ...parseAssignee(value),
         ...parseRelations(value.relations),
       };
@@ -181,6 +206,7 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
   const sourceLines = content.split(/\r?\n/);
   const nodeMap = new Map<string, MindMapNode>();
   const seenNodeIds = new Set<string>();
+  const persistedIds = new Set<string>();
   const parentStack: MindMapNode[] = [];
   let currentContent: Content[] = [];
   let currentNode: MindMapNode | null = null;
@@ -209,6 +235,7 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
       const metadata = extractNodeMetadata(child);
       const id = persistedId && !seenNodeIds.has(persistedId) ? persistedId : generateId();
       seenNodeIds.add(id);
+      if (id === persistedId) persistedIds.add(id);
 
       // Walk up the parent stack to find the correct parent for this level
       while (parentStack.length > 0) {
@@ -273,22 +300,106 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
     rootId = id;
   }
 
+  // IDs exist in memory only. Explicit IDs in legacy notes are still accepted on read.
+  const ids = derivedNodeIds([...nodeMap.values()], persistedIds);
+  const resolvedNodes = new Map<string, MindMapNode>();
+  for (const node of nodeMap.values()) {
+    const id = ids.get(node.id)!;
+    resolvedNodes.set(id, { ...node, id, parentId: node.parentId ? ids.get(node.parentId)! : null, children: node.children.map((child) => ids.get(child)!) });
+  }
+  const nodes = [...resolvedNodes.values()];
+  const resolveTarget = (target: string) => {
+    const anchor = decodeTextAnchor(target);
+    return anchor ? resolveTextAnchor(anchor, nodes) ?? target : target;
+  };
+  if (frontmatter.layout?.collapsed) frontmatter.layout.collapsed = frontmatter.layout.collapsed.map(resolveTarget);
+  for (const node of nodes) {
+    if (node.metadata) node.metadata = mapMetadataTargets(node.metadata, resolveTarget);
+    node.collapsed = frontmatter.layout?.collapsed?.some((target) => resolveTarget(target) === node.id) || undefined;
+  }
+
   return {
     filePath,
     frontmatter,
-    nodes: nodeMap,
-    rootId,
+    nodes: resolvedNodes,
+    rootId: ids.get(rootId)!,
     ...(preamble ? { preamble } : {}),
     rawMarkdown: raw,
   };
 }
 
+/** Internal transport snapshots may keep ids; user-facing Markdown never needs them. */
+export function serializeForTransport(doc: MindMapDocument): string {
+  return serializeDocument(doc, true);
+}
+
 export function serializeToMarkdown(doc: MindMapDocument): string {
+  return serializeDocument(doc, false);
+}
+
+function mapMetadataTargets(metadata: MindMapNodeMetadata, map: (target: string) => string): MindMapNodeMetadata {
+  return { ...metadata,
+    ...(metadata.relations ? { relations: metadata.relations.map((relation) => ({ ...relation, target: map(relation.target) })) } : {}),
+    ...(metadata.targetNodeId && !metadata.file ? { targetNodeId: map(metadata.targetNodeId) } : {}),
+    ...(metadata.blockedBy ? { blockedBy: map(metadata.blockedBy) } : {}),
+  };
+}
+
+/** True when a heading placed after `content` is still read as a heading (and `content` adds none). */
+function keepsFollowingHeading(content: string): boolean {
+  const titles = [...parseFile("fence-check.md", `# W\n\n${content}\n\n## Z\n`).nodes.values()].map((node) => node.title);
+  return titles.length === 2 && titles[0] === "W" && titles[1] === "Z";
+}
+
+/**
+ * Closes a fenced code block that the content leaves open. A node's content is written between two
+ * headings; an open fence would swallow every following heading when the file is read again (#863).
+ * Closed fences, and content without a fence, come back unchanged.
+ *
+ * A closing line must never open a new block. Inside a list item the open fence already ends with the
+ * item, and a closing line at column 0 would start a new fence that swallows the headings. Inside an
+ * HTML block no closing line helps. So the text is only changed when the parser confirms two things:
+ * the open fence does swallow a following heading, and the closing line (at column 0, or with the
+ * indentation of the opening line) brings the heading back. Otherwise the text stays unchanged,
+ * as before this fix. Trailing whitespace is removed with `content.replace(/\s+$/, "")` before the
+ * closing line is added, so the closing line sits directly under the last code line.
+ */
+export function closeOpenFence(content: string): string {
+  let fence: { char: string; length: number; indent: string } | null = null;
+  for (const line of content.split(/\r?\n/)) {
+    const match = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!match) continue;
+    const indent = match[1]!;
+    const marker = match[2]!;
+    const rest = match[3]!;
+    if (fence) {
+      if (marker[0] === fence.char && marker.length >= fence.length && rest.trim() === "") fence = null;
+    } else if (marker[0] !== "`" || !rest.includes("`")) {
+      fence = { char: marker[0]!, length: marker.length, indent };
+    }
+  }
+  if (!fence || keepsFollowingHeading(content)) return content;
+  const closing = fence.char.repeat(fence.length);
+  const body = content.replace(/\s+$/, "");
+  for (const candidate of [`${body}\n${closing}`, `${body}\n${fence.indent}${closing}`]) {
+    if (keepsFollowingHeading(candidate)) return candidate;
+  }
+  return content;
+}
+
+function serializeDocument(doc: MindMapDocument, transport: boolean): string {
   const lines: string[] = [];
 
   if (doc.preamble) {
     lines.push(doc.preamble);
   }
+
+  const allNodes = [...doc.nodes.values()];
+  const anchors = textAnchors(allNodes);
+  const encodeTarget = (target: string) => {
+    const node = doc.nodes.get(target);
+    return node ? encodeTextAnchor(anchors.get(node.id)!) : target;
+  };
 
   function writeNode(nodeId: string) {
     const node = doc.nodes.get(nodeId);
@@ -298,13 +409,13 @@ export function serializeToMarkdown(doc: MindMapDocument): string {
     // node would silently disappear on the next parse. Flattening is recoverable, deleting is not.
     const prefix = "#".repeat(Math.min(Math.max(node.level, 1), MAX_HEADING_LEVEL));
     const metadata = node.metadata
-      ? ` <!-- bloommd:meta=${JSON.stringify(node.metadata).replace(/-->/g, "--\\u003e")} -->`
+      ? ` <!-- bloommd:meta=${metadataCommentJson(transport ? node.metadata : mapMetadataTargets(node.metadata, encodeTarget))} -->`
       : "";
-    lines.push(`${prefix} ${node.title} <!-- bloommd:id=${node.id} -->${metadata}`);
+    lines.push(`${prefix} ${node.title}${transport ? ` <!-- bloommd:id=${node.id} -->` : ""}${metadata}`);
 
     if (node.content) {
       lines.push("");
-      lines.push(node.content);
+      lines.push(closeOpenFence(node.content));
     }
 
     for (const childId of node.children) {
@@ -328,6 +439,7 @@ export function serializeToMarkdown(doc: MindMapDocument): string {
   const frontmatter = {
     ...doc.frontmatter,
     updated: new Date().toISOString(),
+    ...(!transport && doc.frontmatter.layout?.collapsed ? { layout: { ...doc.frontmatter.layout, collapsed: doc.frontmatter.layout.collapsed.map(encodeTarget) } } : {}),
   };
 
   return stringifyFrontmatter(body, frontmatter);

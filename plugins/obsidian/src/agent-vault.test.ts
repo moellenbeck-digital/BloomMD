@@ -65,6 +65,9 @@ function fakeVault() {
 
 const MAP = "# Physik <!-- bloommd:id=root -->\n";
 const NEXT = "# Physik <!-- bloommd:id=root -->\n\n## Optik <!-- bloommd:id=o -->\n";
+// A proposal brings no `updatedAt` here, so the new node gets the day of the approval (#528).
+const TODAY = new Date();
+const STAMP = `<!-- bloommd:meta={"kind":"topic","updatedAt":"${TODAY.getFullYear()}-${String(TODAY.getMonth() + 1).padStart(2, "0")}-${String(TODAY.getDate()).padStart(2, "0")}"} -->`;
 
 describe("agent state in the vault", () => {
   test("proposals from the agent are approved through the Vault API with history and log", async () => {
@@ -78,7 +81,7 @@ describe("agent state in the vault", () => {
     const documents = vaultAgentDocuments(vault.app);
     const [proposal] = await owner.proposals();
     const { changeId } = await owner.applyProposal(proposal!, "Max", documents);
-    expect(vault.files.get("Schule/Physik.md")).toBe(NEXT);
+    expect(vault.files.get("Schule/Physik.md")).toBe(NEXT.replace("## Optik <!-- bloommd:id=o -->", `## Optik <!-- bloommd:id=o --> ${STAMP}`));
     expect(await owner.proposals()).toEqual([]);
     expect((await owner.history())[0]).toEqual(expect.objectContaining({ changeId, origin: "approved", before: MAP }));
     await owner.undo(changeId, documents, { asOwner: true, areaOf: vaultArea });
@@ -106,7 +109,7 @@ describe("agent state in the vault", () => {
     const documents = vaultAgentDocuments(vault.app);
     const id = await owner.propose({ tool: "bloommd_create_map", path: "Arbeit/Q4/Budget.md", area: "Arbeit", baseVersion: null, markdown: "# Budget\n", summary: "new" });
     const { changeId } = await owner.applyProposal(await owner.proposal(id), "Max", documents);
-    expect(vault.files.get("Arbeit/Q4/Budget.md")).toBe("# Budget\n");
+    expect(vault.files.get("Arbeit/Q4/Budget.md")).toBe(`# Budget ${STAMP}\n`);
     await owner.undo(changeId, documents, { asOwner: true, areaOf: vaultArea });
     expect(vault.trashed).toEqual(["Arbeit/Q4/Budget.md"]);
   });
@@ -121,7 +124,11 @@ describe("agent state in the vault", () => {
   test("rights and requests persist in .bloommd", async () => {
     const vault = fakeVault();
     const owner = new AgentLedger(vaultAgentFiles(vault.app.vault.adapter), "Max", "vault");
-    expect(await owner.rights()).toEqual({ access: "propose", areas: {} });
+    // E4 = V2 (#705): without an agent.json the agent has no access; a broken file says so, too.
+    expect(await owner.rights()).toEqual({ access: "kein", areas: {} });
+    vault.files.set(".bloommd/agent.json", "{kaputt");
+    expect(await owner.rights()).toEqual({ access: "kein", areas: {} });
+    expect((await owner.rightsChecked()).problem).toBe("agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`");
     await owner.setRights({ access: "write", areas: { Arbeit: "propose" } });
     expect(JSON.parse(vault.files.get(".bloommd/agent.json")!)).toEqual({ access: "write", areas: { Arbeit: "propose" } });
     const request = await owner.createRequest({ path: "Schule/Physik.md", nodeId: "root", nodeTitle: "Physik", question: "Was fehlt?" });

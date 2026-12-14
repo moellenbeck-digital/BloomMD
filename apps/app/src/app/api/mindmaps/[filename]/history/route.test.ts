@@ -16,7 +16,11 @@ let revisionMarkdown: string | null = "# Old\n";
 let syncWrites: Array<Record<string, unknown>> = [];
 let syncFailure: Error | null = null;
 let restored: Array<{ filename: string; revisionId: string }> = [];
+let restoreUndos = 0;
+let restoreCommits = 0;
 let restoreFailure: Error | null = null;
+let roomFailure: Error | null = null;
+let roomRestores: Array<Record<string, unknown>> = [];
 const readRevisionCalls: Array<{ filename: string; revisionId: string }> = [];
 
 mock.module("../../../../../lib/auth", () => ({
@@ -45,6 +49,7 @@ mock.module("../../../../../lib/mindmap-storage", () => ({
     restoreRevision: async (filename: string, revisionId: string) => {
       if (restoreFailure) throw restoreFailure;
       restored.push({ filename, revisionId });
+      return { undo: async () => { restoreUndos += 1; }, commit: async () => { restoreCommits += 1; } };
     },
     list: async () => [],
     write: async (document: MindMapDocument) => document,
@@ -65,6 +70,11 @@ mock.module("../../../../../lib/sync-room-status", () => ({
     if (syncFailure) throw syncFailure;
     syncWrites.push({ documentId, ...input });
     return { filePath: "synced.md", frontmatter: { title: "Synced" }, storage: { mode: "database", documentId, workspaceId: WORKSPACE_ID, version: 8 }, version: 8 };
+  },
+  restoreRoomThroughSyncServer: async (roomId: string, input: Record<string, unknown>) => {
+    if (roomFailure) throw roomFailure;
+    roomRestores.push({ roomId, ...input });
+    return { replaced: true, clients: 1 };
   },
   renameThroughSyncServer: async () => { throw new Error("not used"); },
   deleteThroughSyncServer: async () => { throw new Error("not used"); },
@@ -99,7 +109,11 @@ describe("note history route", () => {
     syncWrites = [];
     syncFailure = null;
     restored = [];
+    restoreUndos = 0;
+    restoreCommits = 0;
     restoreFailure = null;
+    roomFailure = null;
+    roomRestores = [];
     readRevisionCalls.length = 0;
     console.warn = () => undefined;
     console.error = () => undefined;
@@ -200,6 +214,52 @@ describe("note history route", () => {
     expect(response.status).toBe(200);
     expect(restored).toEqual([{ filename: "synced.md", revisionId: "synced.md.2026-11-03T09-00-00-000Z.bak" }]);
     expect(syncWrites).toEqual([]);
+  });
+
+  test("a restored local version also goes to the open sync room (#505)", async () => {
+    mode = "filesystem";
+    revisionMarkdown = "# Alpha\n";
+
+    const response = await POST(restoreRequest({ revisionId: "synced.md.2026-11-03T09-00-00-000Z.bak" }), params);
+
+    expect(response.status).toBe(200);
+    expect(roomRestores).toEqual([{ roomId: "synced.md", filename: "synced.md", markdown: "# Alpha\n" }]);
+  });
+
+  test("a local restore without an open room succeeds and stands (#562)", async () => {
+    mode = "filesystem";
+    revisionMarkdown = "# Alpha\n";
+
+    const response = await POST(restoreRequest({ revisionId: "r-1" }), params);
+
+    expect(response.status).toBe(200);
+    expect(restored).toEqual([{ filename: "synced.md", revisionId: "r-1" }]);
+    expect(restoreUndos).toBe(0);
+    expect(restoreCommits).toBe(1);
+  });
+
+  test("a sync server that refuses the restored version fails the restore and takes it back, an unreachable one does not (#505, #562)", async () => {
+    mode = "filesystem";
+    const warnings: unknown[][] = [];
+    console.warn = (...args: unknown[]) => { warnings.push(args); };
+    roomFailure = new SyncMutationError("SYNC_MUTATION_UNAVAILABLE", 401, "Unauthorized");
+    const refused = await POST(restoreRequest({ revisionId: "r-1" }), params);
+    expect(refused.status).toBe(503);
+    // No half restore: file and history go back as they were. The rollback is no restore of its own,
+    // so the history gets no entry and the version the user picked stays listed.
+    expect(restored).toEqual([{ filename: "synced.md", revisionId: "r-1" }]);
+    expect(restoreUndos).toBe(1);
+    expect(restoreCommits).toBe(0);
+    // The log carries the sync server's code, status and text, nothing of the note.
+    expect(warnings.flat()).toEqual(expect.arrayContaining(["SYNC_MUTATION_UNAVAILABLE", "status=401", "Unauthorized"]));
+
+    // The same version restores on the next try.
+    roomFailure = null;
+    expect((await POST(restoreRequest({ revisionId: "r-1" }), params)).status).toBe(200);
+    expect(restoreCommits).toBe(1);
+
+    roomFailure = new TypeError("fetch failed");
+    expect((await POST(restoreRequest({ revisionId: "r-1" }), params)).status).toBe(200);
   });
 
   test("an unknown local version is not found", async () => {

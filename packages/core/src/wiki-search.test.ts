@@ -91,6 +91,12 @@ describe("search", () => {
     expect(hits.map((hit) => hit.page.path)).toEqual(["concepts/graph.md"]);
   });
 
+  test("filters by the outdated tier (#532)", () => {
+    const withOutdated = bundleOf([...sample.pages, page({ path: "concepts/delta.md", title: "Delta", trustTier: "outdated", verified: [{ by: "reviewer-a", at: "2026-01-01T10:00:00Z" }] })]);
+    expect(searchWikiBundle(withOutdated, { trustTiers: ["outdated"] }).map((hit) => hit.page.path)).toEqual(["concepts/delta.md"]);
+    expect(searchWikiBundle(withOutdated, { trustTiers: ["verified"] }).map((hit) => hit.page.path)).toEqual(["concepts/graph.md"]);
+  });
+
   test("finds pages citing a source id or its resource", () => {
     expect(searchWikiBundle(sample, { sources: ["s1"] })[0]!.page.path).toBe("concepts/graph.md");
     expect(searchWikiBundle(sample, { sources: ["https://example.com/storage"] })[0]!.page.path).toBe("concepts/storage.md");
@@ -99,6 +105,25 @@ describe("search", () => {
   test("onlyProblems surfaces pages without provenance", () => {
     const hits = searchWikiBundle(sample, { onlyProblems: true });
     expect(hits.map((hit) => hit.page.path)).toContain("notes/scratch.md");
+  });
+
+  test("onlyProblems follows the sources, not the trust tier (#535)", () => {
+    const withSource = page({
+      path: "with-source.md",
+      title: "With source",
+      sources: [{ id: "s1", resource: "https://example.com/spec" }],
+      trustTier: "unattributed",
+    });
+    const noSource = page({
+      path: "no-source.md",
+      title: "No source",
+      sources: [],
+      generated: { by: "demo-agent", at: "2026-08-01T10:00:00Z" },
+      trustTier: "generated",
+    });
+    const hits = searchWikiBundle(bundleOf([withSource, noSource]), { onlyProblems: true });
+    expect(hits.map((hit) => hit.page.path)).toEqual(["no-source.md"]);
+    expect(hits[0]!.matchedOn).toContain("problem");
   });
 
   test("an empty query returns everything", () => {

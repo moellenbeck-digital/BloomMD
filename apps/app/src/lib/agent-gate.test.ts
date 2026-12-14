@@ -7,9 +7,9 @@ const personal: ApiRequestIdentity = { authKind: "access-token", userId: agent.u
 const session: ApiRequestIdentity = { authKind: "session", userId: agent.userId };
 
 describe("agent gate without a workspace", () => {
-  test("an agent token without a workspace may only read: the gate fails closed", async () => {
+  test("an agent token without a workspace gets no access (kein): the gate fails closed", async () => {
     const gate = await agentGate(agent, undefined, "Learnings › dev-team – Idee.md");
-    expect(gate).toMatchObject({ access: "read", area: "Learnings/dev-team", agentName: "Bot", tokenId: agent.tokenId });
+    expect(gate).toMatchObject({ access: "kein", area: "Learnings/dev-team", agentName: "Bot", tokenId: agent.tokenId });
   });
 
   test("tokens without an agent name and sessions are not limited by the gate", async () => {

@@ -79,7 +79,7 @@ if (!options.releaseDir) {
 }
 await assertDirectory(releaseDir);
 
-for (const file of ["manifest.json", "main.js", "shared-runtime.js", "styles.css"]) {
+for (const file of ["manifest.json", "main.js", "styles.css"]) {
   await assertFile(path.join(releaseDir, file));
 }
 
@@ -97,7 +97,7 @@ await cp(sourceVault, target, {
 });
 
 await mkdir(pluginTarget, { recursive: true });
-for (const file of ["manifest.json", "main.js", "shared-runtime.js", "styles.css"]) {
+for (const file of ["manifest.json", "main.js", "styles.css"]) {
   await cp(path.join(releaseDir, file), path.join(pluginTarget, file));
 }
 

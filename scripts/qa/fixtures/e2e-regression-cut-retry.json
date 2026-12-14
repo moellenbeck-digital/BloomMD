@@ -1,0 +1,71 @@
+{
+  "suites": [
+    {
+      "title": "zeitlimit.spec.ts",
+      "file": "zeitlimit.spec.ts",
+      "specs": [
+        {
+          "title": "Export dauert zu lange @t9101",
+          "file": "zeitlimit.spec.ts",
+          "line": 7,
+          "tags": [],
+          "tests": [
+            {
+              "projectName": "chromium",
+              "expectedStatus": "passed",
+              "status": "unexpected",
+              "results": [
+                {
+                  "status": "timedOut",
+                  "retry": 0,
+                  "duration": 30000,
+                  "errors": [
+                    {
+                      "message": "Test timeout of 30000ms exceeded."
+                    }
+                  ]
+                },
+                {
+                  "status": "skipped",
+                  "retry": 1,
+                  "duration": 0,
+                  "errors": []
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "title": "Nie gestartet @t9102",
+          "file": "zeitlimit.spec.ts",
+          "line": 20,
+          "tags": [],
+          "tests": [
+            {
+              "projectName": "chromium",
+              "expectedStatus": "passed",
+              "status": "skipped",
+              "results": [
+                {
+                  "status": "skipped",
+                  "retry": 0,
+                  "duration": 0,
+                  "errors": []
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "errors": [
+    {
+      "message": "Timed out waiting 7200s for the test suite to run"
+    }
+  ],
+  "stats": {
+    "startTime": "2026-12-07T02:00:04.000Z",
+    "duration": 7200000
+  }
+}

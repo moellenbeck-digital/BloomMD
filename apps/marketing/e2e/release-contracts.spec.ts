@@ -1,5 +1,19 @@
 import { expect, test } from "@playwright/test";
 
+/** Produktionshosts der Marketing-Seite: dort verlinkt /download fest die Produktions-App. */
+const PRODUCTION_MARKETING_HOSTS = new Set(["bloommd.io", "www.bloommd.io"]);
+
+/**
+ * Erwartetes Ziel des Beta-Links auf /download: auf Produktion `https://bloommd.app/beta`, sonst die konfigurierte
+ * App-URL des Systems (`PLAYWRIGHT_APP_URL`; die Standard-Config setzt sie für den eigenen Server). Ohne bekannte
+ * App-URL gibt es kein festes Ziel (`undefined`); dann prüft der Aufrufer nur die Form des Links.
+ */
+function expectedBetaUrl(baseURL: string | undefined): string | undefined {
+  if (baseURL && PRODUCTION_MARKETING_HOSTS.has(new URL(baseURL).hostname)) return "https://bloommd.app/beta";
+  const configured = process.env.PLAYWRIGHT_APP_URL?.trim().replace(/\/$/, "");
+  return configured ? `${configured}/beta` : undefined;
+}
+
 test.describe("marketing release contracts", () => {
   test("publishes crawl rules and a sitemap for public content in both languages", async ({ request }) => {
     const robots = await request.get("/robots.txt");
@@ -28,6 +42,32 @@ test.describe("marketing release contracts", () => {
       expect(new URL(url).origin).toBe("https://bloommd.io");
       expect(new URL(url).pathname).not.toMatch(/^\/(admin|api|waitlist|account|login|app)(\/|$)/);
     }
+  });
+
+  // Next streams metadata into <body> for user agents outside its HTML-limited bot list unless
+  // next.config sets htmlLimitedBots. Crawlers that only read the raw head would miss these tags.
+  test("serves title, canonical and hreflang in the raw head of every article for all user agents", async ({ request }) => {
+    test.setTimeout(180_000);
+    const xml = await (await request.get("/sitemap.xml")).text();
+    const articles = [...xml.matchAll(/<loc>https:\/\/bloommd\.io(\/(?:en\/)?(?:blog|news)\/[^<]+)<\/loc>/g)].map((match) => match[1]!);
+    expect(articles.length).toBeGreaterThan(0);
+    const agents = [
+      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+      "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; GPTBot/1.2; +https://openai.com/gptbot)",
+      "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+      "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ClaudeBot/1.0; +claudebot@anthropic.com)",
+    ];
+    const missing: string[] = [];
+    for (const path of articles) {
+      for (const agent of agents) {
+        const html = await (await request.get(path, { headers: { "user-agent": agent } })).text();
+        const head = html.slice(0, html.indexOf("</head>"));
+        if (!/<title>[^<]+<\/title>/.test(head)) missing.push(`${path} title (${agent})`);
+        if (!/<link rel="canonical"/.test(head)) missing.push(`${path} canonical (${agent})`);
+        if (!/<link rel="alternate" hrefLang="x-default"/i.test(head)) missing.push(`${path} hreflang (${agent})`);
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   for (const path of ["/news/desktop-release-0512", "/en/news/desktop-release-0512", "/docs/desktop", "/docs/desktop?lang=en"]) {
@@ -248,7 +288,7 @@ test.describe("marketing release contracts", () => {
     expect(await feed.text()).toContain("<rss version=\"2.0\">");
   });
 
-  test("keeps the landing page header usable without desktop overflow", async ({ page }) => {
+  test("keeps the landing page header usable without desktop overflow @t564", async ({ page }) => {
     await page.setViewportSize({ width: 1024, height: 768 });
     await page.goto("/");
     await expect(page.getByRole("button", { name: "Navigation öffnen" })).toBeVisible();
@@ -445,7 +485,7 @@ test.describe("marketing documentation and registration", () => {
     expect(body).toContain("GitHub ist nur unser internes Triage-Ziel");
   });
 
-  test("serves the desktop download entry point and redirects common aliases", async ({ request }) => {
+  test("serves the desktop download entry point and redirects common aliases @t564", async ({ request, baseURL }) => {
     const response = await request.get("/download");
     expect(response.ok()).toBe(true);
     const body = (await response.text()).replace(/<!-- -->/g, "").replace(/\s+/g, " ");
@@ -457,7 +497,10 @@ test.describe("marketing documentation and registration", () => {
     expect(body).toContain('href="https://bloommd.io/_desktop-updates/stable-macos-arm64-BloomMD.dmg"');
     expect(body).toContain('href="https://bloommd.io/_desktop-updates/stable-linux-x86_64.pacman"');
     expect(body).toContain('href="https://bloommd.io/_desktop-updates/stable-linux-aarch64.pacman"');
-    expect(body).toContain('href="https://bloommd.app/beta"');
+    // Auf Produktion ist das Ziel fest https://bloommd.app/beta; an jedem anderen System ist es dessen konfigurierte App-URL.
+    const betaTarget = expectedBetaUrl(baseURL);
+    if (betaTarget) expect(body).toContain(`href="${betaTarget}"`);
+    else expect(body, "Beta-Link auf die konfigurierte App-URL (PLAYWRIGHT_APP_URL setzen, um sie genau zu prüfen)").toMatch(/href="https?:\/\/[^"\/]+\/beta"/);
     expect(body).toContain('href="/docs/desktop"');
 
     for (const path of ["/downloads", "/desktop"]) {
@@ -521,7 +564,7 @@ test.describe("marketing documentation and registration", () => {
     expect(body).not.toContain("posthog");
   });
 
-  test("serves the Plausible script and accepts events through the own origin", async ({ request }) => {
+  test("serves the Plausible script and accepts events through the own origin @plausible-stub", async ({ request }) => {
     const scriptResponse = await request.get("/_plausible/js/script.js");
     expect(scriptResponse.status()).toBe(200);
     expect(scriptResponse.headers()["content-type"]).toContain("javascript");
@@ -557,7 +600,7 @@ test.describe("marketing documentation and registration", () => {
     expect((await request.get("/_plausible/api/event")).status()).toBe(405);
   });
 
-  test("loads cookieless Plausible first-party without a consent dialog or CSP errors", async ({ page }) => {
+  test("loads cookieless Plausible first-party without a consent dialog or CSP errors @plausible-stub", async ({ page }) => {
     for (const path of ["/", "/en"]) {
       const requested: string[] = [];
       const cspErrors: string[] = [];
@@ -587,7 +630,7 @@ test.describe("marketing documentation and registration", () => {
     }
   });
 
-  test("does not load Plausible when the page is not served from the configured domain", async ({ page }) => {
+  test("does not load Plausible when the page is not served from the configured domain @plausible-stub", async ({ page }) => {
     await page.goto("/");
     const otherHost = new URL(page.url());
     otherHost.hostname = "127.0.0.1";

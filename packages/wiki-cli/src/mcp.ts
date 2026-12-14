@@ -28,6 +28,11 @@ export class McpTextResult {
   constructor(readonly text: string, readonly value: unknown) {}
 }
 
+/** The text a tool result has for the model: the same string `tools/call` sends back as `content[0].text`. */
+export function mcpResultText(value: unknown): string {
+  return value instanceof McpTextResult ? value.text : JSON.stringify(value, null, 2);
+}
+
 type JsonRpcRequest = { jsonrpc: "2.0"; id?: number | string; method: string; params?: Record<string, unknown> };
 type Framing = "line" | "content-length";
 type Writer = (text: string) => void;
@@ -71,7 +76,7 @@ export async function handleMcpMessage(options: McpServerOptions, message: JsonR
       const args = params.arguments ?? {};
       if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Tool arguments must be an object.");
       const value = await options.call(name, args as Record<string, unknown>);
-      const text = value instanceof McpTextResult ? value.text : JSON.stringify(value, null, 2);
+      const text = mcpResultText(value);
       reply({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text }], structuredContent: value instanceof McpTextResult ? value.value : value } });
     } catch (error) {
       reply({ jsonrpc: "2.0", id: message.id, result: { isError: true, content: [{ type: "text", text: error instanceof Error ? error.message : "Tool failed." }] } });

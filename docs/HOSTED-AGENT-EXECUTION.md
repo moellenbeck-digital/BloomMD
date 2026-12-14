@@ -51,7 +51,7 @@ Local MCP tools (`packages/core/src/wiki-agent.ts`) define `knowledge_wiki_propo
 - The proposal data model and its hash fields; the apply sequence in `applyWikiProposal` (validate hashes, write atomically per page, regenerate `index.md`, append to `log.md`).
 - The review UI and API contract of `/wiki` (before/after, cited sources with hash status, "no source" warning, reviewer name taken from the session, never from the request).
 - The workspace-agent contract: a paired agent identity per workspace, hashed revocable tokens (`bloom_agent_…`), one claimed task at a time with only the bounded context, results returned as proposals, per-agent rate limits.
-- Agent-token rights (`read`/`propose`/`write` per area, longest matching area wins, default `propose`) enforced server side from the database on every call (`lib/agent-gate.ts`).
+- Agent-token rights (states `kein`/`read`/`propose`/`write` per area, longest matching area wins; no entry means `kein`, no access, since E4 = V2, #705) enforced server side from the database on every call (`lib/agent-gate.ts`).
 - The single-writer rule: the sync server is the only writer of cloud documents; apply goes through `writeThroughSyncServer` or `applyNodeContentThroughSyncServer`.
 - The change log with pre-image and undo for agent-token changes (`bloom_agent_token_changes`, `undoAgentChange`).
 - `assertPublicHttpUrl` (`lib/link-preview.ts`) as the starting point for a server-side fetcher that refuses private addresses.
@@ -64,7 +64,7 @@ These gaps do not matter for a single user running their own agent. They matter 
 |---|---|---|---|
 | G1 | Wiki proposal routes check only that a session exists. There is no workspace or role check, and the bundle is one deployment-wide folder (`BLOOMMD_WIKI_DIR`). | `api/wiki/proposals/**/route.ts` call `getSession()` only; `wikiProposalsConfig()` | 6 |
 | G2 | The Wiki apply keeps no pre-image. The proposal file holds the new content and the two hashes; `applyWikiProposal` returns diffs but does not store them. Multi-page apply writes page by page, and validation and write are not locked against each other. | `wiki.ts` `applyWikiProposal`, `writeAtomic` | 5.4 |
-| G3 | `sourceIds` are optional and never checked against the page's `sources`. Only the review UI warns when a proposal names no source. | `WikiChange.sourceIds`, `validateWikiProposal`, `hasSources` | 5.2 |
+| G3 | Closed for the local path (#533): `validateWikiProposal` and `createWikiProposal` refuse a changed or new page without a source (`sources:`, learnings `source:`) and a `sourceIds` entry that matches no `id` or `resource` of the page. Still open for the hosted path: that the source belongs to the job's context package and that its `contentHash` equals the hash taken at job start. | `wikiProposalSourceErrors`, `validateWikiProposal`, `WikiChange.sourceIds` | 5.2 |
 | G4 | `bloom_audit_events` has no workspace column. `recordAuditEvent` swallows persistence failures. Wiki approvals appear only as a free-text line in `log.md`. | `lib/db.ts` table definition and `recordAuditEvent` | 5.5, 7 |
 | G5 | No server-side deadline for a task in `running`. Revoking an agent does not touch its queued or running tasks. | `claimWorkspaceAgentTask`, `revokeWorkspaceAgent`; the only status transitions are claim, complete and fail | 3.6 |
 | G6 | A workspace-agent proposal carries one free-text `rationale`, no per-claim citations and no source hashes. | `completeWorkspaceAgentTaskByAgent` | 5.2 |
@@ -229,7 +229,7 @@ Each safeguard names the measure, where it is enforced, and how to check it. "To
   - Unit tests for the validator with uncited passages, unknown source IDs, sources outside the package, and drifted hashes (extending `wiki.test.ts` and the proposal route tests).
   - Review UI test that a proposal with no resolvable source cannot be approved without an explicit acknowledgement, and that hash status per source is shown (`wiki-proposals` route tests already cover the status values).
   - Sampling: a periodic human audit of applied hosted proposals checks claim-to-source fidelity; the result feeds the enablement criteria (section 8).
-- **Today.** `sourceIds` is optional and unchecked (G3); the UI warns when no source is named. Workspace-agent proposals carry only a free-text `rationale` (G6).
+- **Today.** Every Wiki proposal page must cite at least one source and each `sourceIds` entry must match one on the page; this is enforced in `createWikiProposal` and again in `validateWikiProposal` (G3, #533). Not yet checked: membership in the job's context package and the hash at job start. Workspace-agent proposals carry only a free-text `rationale` (G6).
 
 ### 5.3 Content hash checked before applying
 
@@ -280,7 +280,7 @@ Each safeguard names the measure, where it is enforced, and how to check it. "To
 
 ### 6.1 Roles and rights
 
-Workspace roles are `owner`, `editor` and `viewer` (`bloom_workspace_members`). Agent-token rights are `read`, `propose`, `write` per area; without a row an agent only proposes.
+Workspace roles are `owner`, `editor` and `viewer` (`bloom_workspace_members`). Agent-token rights are `kein`, `read`, `propose`, `write` per area; without a row an agent has `kein`, no access (E4 = V2, #705). An explicitly set default right counts as a row.
 
 | Action | Owner | Editor | Viewer | Agent / runner |
 |---|---|---|---|---|
@@ -299,7 +299,7 @@ The viewer row follows the existing rule that viewers are read-only. The owner-o
 
 ### 6.2 Rules
 
-1. **Rights cap.** A hosted agent's rights are capped at `propose` in every area. The platform mints the hosted identity with that cap; no API changes it to `write` (G8). With no right set for an area, the agent only proposes; with `read`, it gets context but may not even propose there.
+1. **Rights cap.** A hosted agent's rights are capped at `propose` in every area. The platform mints the hosted identity with that cap; no API changes it to `write` (G8). The cap is an upper limit, not a default: with no right set for an area (and no explicitly set default right), the agent has `kein` there and gets nothing (E4 = V2, #705); with `read`, it gets context but may not even propose there; `propose` applies only where it is set explicitly.
 2. **Area scope.** A job runs in the area of its document and uses the longest-matching-area rule of `accessFor`. A job whose target is in a `read` area is refused at assignment.
 3. **Approval is a human act in the workspace.** Whoever approves must be a member with owner or editor role at the moment of approval, resolved from the database. The reviewer name comes from the session. Where the two existing surfaces differ today (workspace-agent proposals: editor or owner; token proposals: owner only), hosted proposals use the stricter owner-only rule for areas an owner marks sensitive and editor-or-owner otherwise. Whether to require a second person (four-eyes) is an open question.
 4. **Wiki proposals are workspace-scoped.** The current Wiki proposal routes authorize by session alone and operate on one deployment-wide folder (G1). Hosted Wiki proposals must live in a per-workspace store and be authorized by membership and role. Existing self-hosted behaviour can stay unchanged behind its own configuration.
@@ -338,7 +338,7 @@ Hosted execution is switched on only when every item below is met, in this order
 **A. Local protocol hardened (before any hosted work starts)**
 
 1. Pre-image and rollback for Wiki apply; serialized, all-or-nothing multi-page apply (G2).
-2. Citation validation for proposals, not only a UI warning (G3).
+2. Citation validation for proposals, not only a UI warning (G3): done for the local path (#533); the context-package and job-start-hash checks for the hosted path remain.
 3. Workspace-scoped, role-checked Wiki proposal routes and store (G1).
 4. Workspace-scoped, database audit events for proposal approve, apply, discard and rollback; audit failure refuses apply (G4).
 5. Lease and cancellation for agent tasks (G5).

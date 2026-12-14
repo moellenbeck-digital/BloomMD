@@ -2486,7 +2486,7 @@ updated: "2026-12-08T00:00:00Z"
       if (d.userId !== "editor-now") return null;
       return confirmHistory(d, expectedVersion, count, at);
     };
-    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence, {}, { ...descriptor, userId: "viewer-first" });
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence, {}, { ...descriptor, userId: "opener-first" });
     // A later writer; the save of the merge uses this user as well.
     room.userId = "editor-now";
     merge("Gerät A", wsA, a);

@@ -431,7 +431,9 @@ export function createRoomManager(
     // A client that opens the file derives its own node ids and seeds a second tree into this room (#996).
     // The root the room has been using stays: a late seed never takes it over.
     const rootOf = () => yDoc.getMap("meta").get("rootId") as string | undefined;
-    let treeRootId = rootOf();
+    // A restored history can hold two roots, and its root entry may name the wrong one. The root of
+    // the loaded file is the anchor if the Y.Doc has it; else the entry decides.
+    let treeRootId = yDoc.getMap("nodes").has(doc.rootId) ? doc.rootId : rootOf();
     yDoc.on("afterTransaction", (transaction: Y.Transaction) => {
       if (transaction.origin === TREE_REPAIR_ORIGIN || transaction.origin === PERSISTENCE_ORIGIN) return;
       if (!touchesTree(yDoc, transaction)) return;

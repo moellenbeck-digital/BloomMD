@@ -428,9 +428,15 @@ export function createRoomManager(
 
     // Crossed moves of two devices (A under B, B under A) merge into a circle that hides both branches
     // (#860). Every change to the tree is checked once it is applied; the repair goes out like any edit.
+    // A client that opens the file derives its own node ids and seeds a second tree into this room (#996).
+    // The root the room has been using stays: a late seed never takes it over.
+    const rootOf = () => yDoc.getMap("meta").get("rootId") as string | undefined;
+    let treeRootId = rootOf();
     yDoc.on("afterTransaction", (transaction: Y.Transaction) => {
       if (transaction.origin === TREE_REPAIR_ORIGIN || transaction.origin === PERSISTENCE_ORIGIN) return;
-      if (touchesTree(yDoc, transaction)) yEnsureTree(yDoc);
+      if (!touchesTree(yDoc, transaction)) return;
+      yEnsureTree(yDoc, undefined, treeRootId);
+      treeRootId = rootOf();
     });
 
     // Attribute every presence id to the connection that announced it, so a disconnect can clear

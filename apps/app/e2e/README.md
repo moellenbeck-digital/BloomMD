@@ -266,7 +266,7 @@ Die Testtitel tragen `@t210` und eine K-Nummer.
 | K | Fall | Wo | Läuft in der CI |
 | --- | --- | --- | --- |
 | K1, K2, K5 | private/reservierte IPv4/IPv6, ungültige/bösartige URLs, Form jeder Ablehnung | `e2e/link-preview-abuse-t210.spec.ts` (Playwright) und `src/app/api/link-preview/route.abuse-t210.test.ts` (Bun) | `full-e2e` (Spec-Liste in `ci.yml`), `verify` (`bun run test`) |
-| K3 | Übermaß: 429 mit `Retry-After`, danach kein ausgehender Abruf | **nur** Bun-Test `route.abuse-t210.test.ts` | `verify` |
+| K3 | Übermaß: 429 mit `Retry-After`, danach kein ausgehender Abruf | Bun-Test `route.abuse-t210.test.ts`; die Begrenzung selbst zusätzlich im Playwright-Lauf ohne Bypass (`@t208`, siehe unten) | `verify`, `full-e2e` |
 | K4 | Weiterleitung auf interne Adresse, DNS-Rebinding, gemischte Antwort | **nur** Bun-Test `route.abuse-t210.test.ts` (im Spec als `test.fixme` mit Begründung) | `verify` |
 | K6–K9 | Scope `read`, `propose`, Bereichs- vor Gesamtrecht, fremder Workspace, unbekannter/widerrufener/abgelaufener Token | `tests/integration/agent-permissions-abuse-t210-db.integration.test.ts` (Bun, echtes Postgres, echter Sync-Server) | `verify` (Postgres-Dienst; Schritt „DB tests ran without skips“ lässt keine Überspringung zu) |
 
@@ -276,6 +276,16 @@ Warum nicht alles in Playwright:
   schaltet `assertRateLimit` ab (`src/lib/request-security.ts`). Ein 429 ist dort nicht erreichbar; der Bun-Test ruft den
   echten Handler mit dem echten Zähler (im Speicher) auf und zählt die ausgehenden Verbindungen über
   `setLinkPreviewTransportForTests`.
+  Für die Begrenzung selbst gibt es einen eigenen Lauf **ohne Bypass** (#208, `@t208`): `bun run test:e2e:link-preview-rate-limit`
+  (`playwright.link-preview-rate-limit.config.ts`, Port 3515, `PLAYWRIGHT_LINK_PREVIEW_RATE_LIMIT_PORT`; ohne Datenbank, der
+  Zähler liegt im Speicher). Er prüft gegen den echten Endpunkt: 30 Anfragen je Client-Adresse werden bearbeitet, die 31. ist
+  429 mit `Retry-After` und ohne Adresse im Body; die Begrenzung zählt vor der URL-Prüfung; Clients werden über den letzten
+  `X-Forwarded-For`-Eintrag unterschieden (ein vorangestellter, wechselnder Eintrag umgeht sie nicht, ein zweiter Client ist
+  nicht betroffen). Es gehen nur abgelehnte private Ziele über die Leitung, also kein Zugriff nach außen. Nicht abgedeckt:
+  ein echter Proxy davor (der Test setzt den Header selbst) und die Variante mit Konto (Bun-Test `route.test.ts`). Die Spec
+  steht in den `testIgnore`-Listen von `playwright.config.ts` und `playwright.testsystem.config.ts`, weil sie auf Systemen mit
+  Bypass nicht laufen kann. CI: Job `full-e2e`, Schritt „Run link preview rate limit end-to-end tests (@t208)“ (verlangt
+  genau 4 bestandene Fälle).
 - **Weiterleitung/DNS-Rebinding (K4)** braucht eine kontrollierte Gegenstelle oder einen Resolver. Localhost ist per Design
   gesperrt, example.com/httpbin.org sind in der CI tabu, und ein Testmodus-Hook im Produktivcode ist nicht erwünscht.
 - **Agent-Berechtigungen (K6–K9)** brauchen Access-Tokens, und die liegen in Postgres. Der Playwright-Stack hat keine

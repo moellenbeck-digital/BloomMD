@@ -662,17 +662,26 @@ jobs:
       # The offline specs in file mode (#862, #1003): @t261 (offline-collaboration) and the first sync after offline work
       # (@t529, @t551). No database: playwright.offline.config.ts starts its own sync server and app on ports 3612, 4612
       # and 4622, apart from the cloud run above (3614, 4614). The suites run one after the other, and the config resets
-      # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (stage run with
-      # video, 300 s per test instead of 180 s, own app start on ports 3613, 4613). It stays a separate run until its CI
-      # run time is measured (#862).
+      # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on
+      # ports 3613, 4613, 300 s per test instead of 180 s; the run with video is test:e2e:offline-t346:video). It stays a
+      # separate run until its CI run time is measured (#862).
+      # A skipped case proves nothing (@t493 skips itself unless the project is chromium-offline), so the run must report
+      # exactly 13 passed and no skipped. Playwright counts a case that passed on a retry as flaky, not as passed: the
+      # number of flaky cases is printed, because retries (2 in CI) would otherwise hide an unstable case.
       - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, #862)
         working-directory: apps/app
+        timeout-minutes: 20
         run: |
-          bun run test:e2e:offline || {
+          set -o pipefail
+          bun run test:e2e:offline 2>&1 | tee "$RUNNER_TEMP/offline.log" || {
             code=$?
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            echo "offline flaky cases: $(sed -nE 's/^ +([0-9]+) flaky.*/\1/p' "$RUNNER_TEMP/offline.log" | head -n 1 | grep . || echo 0)"
             exit "$code"
           }
+          echo "offline flaky cases: $(sed -nE 's/^ +([0-9]+) flaky.*/\1/p' "$RUNNER_TEMP/offline.log" | head -n 1 | grep . || echo 0)"
+          grep -Eq "^ +13 passed" "$RUNNER_TEMP/offline.log" || { echo "::error title=offline file mode::expected 13 passed, none skipped"; exit 1; }
+          ! grep -Eq "^ +[0-9]+ skipped" "$RUNNER_TEMP/offline.log" || { echo "::error title=offline file mode::skipped cases found; a skipped case proves nothing"; exit 1; }
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

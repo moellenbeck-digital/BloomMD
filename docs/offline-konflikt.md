@@ -76,7 +76,7 @@ Wird eine Notiz gelöscht oder umbenannt, bleibt ihre Historien-Datei liegen, mi
 (lokal im Datenverzeichnis). Das gilt für Löschen und Umbenennen in BloomMD (die App ändert die Datei im Datei-Modus
 direkt, nicht über den Sync-Server) und außerhalb (Finder, Obsidian). Das Aufräumen ist ein Folgethema. Der Code in
 `rooms.ts` (`settleLineageFile`) räumt nur auf, wenn das Löschen oder Umbenennen über den Sync-Server läuft; das kommt
-im Datei-Modus heute nicht vor. Eine liegengebliebene Historie schadet nicht: Entsteht später eine Datei mit demselben
+im Datei-Modus heute nicht vor. Eine liegengebliebene Historie stört den Merge nicht (der Datenschutz-Aspekt steht im Löschkonzept, `docs/LOESCHKONZEPT.md`, Abschnitt 1, als Ausnahme für den Datei-Modus): Entsteht später eine Datei mit demselben
 Namen (also demselben Schlüssel), nimmt der Server die alte Historie nur, wenn der Fingerabdruck zum neuen Inhalt passt;
 sonst beginnt eine neue Historie. Jede Speicherung schreibt den ganzen Yjs-Zustand des Raums neu (keine Obergrenze).
 

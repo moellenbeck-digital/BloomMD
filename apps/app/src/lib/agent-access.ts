@@ -15,7 +15,8 @@ export async function agentProposalResponse(gate: AgentGate, input: { markdown: 
     tokenId: gate.tokenId,
     workspaceId: gate.workspaceId,
     agentName: gate.agentName,
-    tool: input.meta.tool ?? input.defaultTool,
+    // "bloommd_undo" marks the proposals the server makes itself (they keep the node dates of the logged state); an agent cannot claim it.
+    tool: input.meta.tool && input.meta.tool !== "bloommd_undo" ? input.meta.tool : input.defaultTool,
     filename: gate.filename,
     area: gate.area,
     baseVersion: input.baseVersion,

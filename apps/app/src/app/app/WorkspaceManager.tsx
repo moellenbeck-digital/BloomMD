@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useLocale } from "@bloommd/ui";
+import { removeMemberLabel } from "./member-labels";
 import { Bot, Check, ChevronDown, Cloud, Mail, Pencil, RefreshCw, Shield, UserMinus, UserPlus, Users, X } from "lucide-react";
 
 interface WorkspaceInfo {
@@ -337,7 +338,7 @@ export function WorkspaceManager({ activeWorkspace, onWorkspaceChange, onRename,
                     <Shield size={13} className={member.role === "owner" ? "text-[#FF6B35]" : "text-[var(--color-ink-faint)]"} />
                     <span className="min-w-0 flex-1 truncate" title={member.email}>{member.name || member.email}<span className="ml-1 text-[var(--color-ink-faint)]">({member.email})</span></span>
                     {activeWorkspace.role === "owner" && member.role !== "owner" ? <select value={member.role} onChange={(event) => void changeRole(member.userId, event.target.value as WorkspaceMember["role"])} className="h-7 rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-1 text-xs" aria-label={`${copy.roleLabel} ${member.email}`} disabled={saving}><option value="editor">Editor</option><option value="viewer">Viewer</option></select> : <span className="shrink-0 text-[var(--color-ink-faint)]">{roleLabel(member.role)}</span>}
-                    {activeWorkspace.role === "owner" && member.role !== "owner" && <button type="button" onClick={() => void removeMember(member)} className="rounded p-1 text-red-600 hover:bg-red-500/10" title={copy.remove} aria-label={`${member.email} ${copy.remove}`} disabled={saving}><UserMinus size={14} /></button>}
+                    {activeWorkspace.role === "owner" && member.role !== "owner" && <button type="button" onClick={() => void removeMember(member)} className="rounded p-1 text-red-600 hover:bg-red-500/10" title={removeMemberLabel(member.email, locale)} aria-label={removeMemberLabel(member.email, locale)} disabled={saving}><UserMinus size={14} /></button>}
                   </div>
                 ))}
                 {agents.map((agent) => (

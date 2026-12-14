@@ -43,6 +43,8 @@ let connections = 0;
 let localSwitches = 0;
 let folderSwitches = 0;
 let saveDestinations: boolean[] = [];
+let closeHandler: ((intent: "close" | "quit") => void) | null = null;
+let closeAnswers: string[] = [];
 const profile = { id: "server", name: "Testserver", url: "https://bloommd.test", tokenRef: "test", createdAt: "", updatedAt: "" };
 let openedFiles = 0;
 const realConnectSyncUrl = ui.useMindMapStore.getState().connectSyncUrl;
@@ -104,7 +106,7 @@ mock.module("./rpc", () => ({
   getUpdateState: async () => ({ local: { channel: "dev" }, update: {} }),
   setApplicationLocale: async () => {},
   recordE2EState: async () => {},
-  onConnectionModeChanged: () => {}, onExternalFileOpened: () => {}, onAboutRequested: () => {}, onCloseRequested: () => {}, answerClose: async () => ({ success: true }), onUpdateStatus: () => {},
+  onConnectionModeChanged: () => {}, onExternalFileOpened: () => {}, onAboutRequested: () => {}, onCloseRequested: (callback: typeof closeHandler) => { closeHandler = callback; }, answerClose: async (intent: string, proceed: boolean) => { closeAnswers.push(`${intent}:${proceed}`); return { success: true }; }, onUpdateStatus: () => {},
   chooseResourceFile: () => {}, importFile: () => {}, choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
   listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: () => {}, restoreNoteVersion: () => {},
   saveConnectionProfile: () => {},
@@ -155,6 +157,8 @@ beforeEach(async () => {
   localSwitches = 0;
   folderSwitches = 0;
   saveDestinations = [];
+  closeHandler = null;
+  closeAnswers = [];
   openedFiles = 0;
   win = new Window({ url: "https://bloommd.test/desktop" });
   globalThis.window = win as unknown as typeof window;
@@ -576,4 +580,103 @@ test("@t556 Autosave off does not switch off cloud saving: no switch and no auto
   expect(statusText()).not.toContain("Autosave");
   await waitFor(() => saves === 1);
   expect(saveDestinations).toEqual([true]);
+});
+
+// --- Ticket #552: ungesicherte Änderungen beim Schließen/Beenden sichern (Cmd+W, Cmd+Q, Menüs „Fenster schließen“/„Beenden“) ---
+// Der native Teil (Menü, Tastenkürzel, Fensterereignisse) ruft `closeGuard` (close-guard.test.ts); hier läuft die Renderer-Seite
+// mit der echten App: Sichern vor der Antwort an den Desktop-Prozess, Fehlerdialog, Sicherung bei Fokusverlust/mouseleave.
+const ONE_SECOND_AUTOSAVE_MS = 1000;
+
+for (const intent of ["close", "quit"] as const) {
+  const label = intent === "close" ? "Cmd+W / Menü Fenster schließen" : "Cmd+Q / Menü Beenden";
+  test(`@t552 ${label}: saves the pending edit at once, without the 1 s autosave wait, then answers ${intent}`, async () => {
+    await editNewFile();
+    expect(saves).toBe(0);
+    const started = Date.now();
+    closeHandler!(intent);
+    await waitFor(() => closeAnswers.length === 1);
+    expect(Date.now() - started).toBeLessThan(ONE_SECOND_AUTOSAVE_MS);
+    expect(closeAnswers).toEqual([`${intent}:true`]);
+    expect(saves).toBe(1);
+    expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+}
+
+test("@t552 Autosave off: closing still saves the pending edit before the window goes", async () => {
+  toggleAutosave();
+  click("toolbar-help-menu");
+  await editNewFile();
+  closeHandler!("close");
+  await waitFor(() => closeAnswers.length === 1);
+  expect(closeAnswers).toEqual(["close:true"]);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+});
+
+test("@t552 a clean document closes at once without writing", async () => {
+  closeHandler!("close");
+  await waitFor(() => closeAnswers.length === 1);
+  expect(closeAnswers).toEqual(["close:true"]);
+  expect(saves).toBe(0);
+});
+
+for (const intent of ["close", "quit"] as const) {
+  test(`@t552 failed save before ${intent}: dialog offers Cancel, the window stays open (no answer) and Cancel keeps the change`, async () => {
+    await editNewFile();
+    saveFailure = true;
+    closeHandler!(intent);
+    await waitFor(() => Boolean(container.querySelector('[role="alertdialog"]')));
+    expect(closeAnswers).toEqual([]);
+    expect(container.querySelector('[data-testid="close-failure-cancel"]')!.textContent).toBe("Abbrechen");
+    expect(container.querySelector('[data-testid="close-failure-discard"]')!.textContent).toBe(intent === "close" ? "Ohne Speichern schließen" : "Ohne Speichern beenden");
+    flushSync(() => container.querySelector<HTMLButtonElement>('[data-testid="close-failure-cancel"]')!.click());
+    await waitFor(() => closeAnswers.length === 1);
+    expect(closeAnswers).toEqual([`${intent}:false`]);
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+    const state = ui.useMindMapStore.getState();
+    expect(state.document!.nodes.get(state.document!.rootId)!.content).toBe("Must survive switching");
+    expect(state.editRevision).toBeGreaterThan(state.savedRevision);
+    expect(saves).toBe(0);
+  });
+
+  test(`@t552 failed save before ${intent}: "Ohne Speichern" lets the ${intent === "close" ? "window close" : "app quit"}`, async () => {
+    await editNewFile();
+    saveFailure = true;
+    closeHandler!(intent);
+    await waitFor(() => Boolean(container.querySelector('[role="alertdialog"]')));
+    flushSync(() => container.querySelector<HTMLButtonElement>('[data-testid="close-failure-discard"]')!.click());
+    await waitFor(() => closeAnswers.length === 1);
+    expect(closeAnswers).toEqual([`${intent}:true`]);
+    expect(container.querySelector('[role="alertdialog"]')).toBeNull();
+  });
+}
+
+test("@t552 after Cancel the next close request saves again and goes through once the write works", async () => {
+  await editNewFile();
+  saveFailure = true;
+  closeHandler!("close");
+  await waitFor(() => Boolean(container.querySelector('[role="alertdialog"]')));
+  flushSync(() => container.querySelector<HTMLButtonElement>('[data-testid="close-failure-cancel"]')!.click());
+  await waitFor(() => closeAnswers.length === 1);
+  saveFailure = false;
+  closeHandler!("close");
+  await waitFor(() => closeAnswers.length === 2);
+  expect(closeAnswers).toEqual(["close:false", "close:true"]);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+});
+
+test("@t552 losing the window focus saves the pending edit at once (early save, title-bar close button)", async () => {
+  await editNewFile();
+  const started = Date.now();
+  window.dispatchEvent(new win.Event("blur") as unknown as Event);
+  await waitFor(() => saves === 1);
+  expect(Date.now() - started).toBeLessThan(ONE_SECOND_AUTOSAVE_MS);
+});
+
+test("@t552 the pointer leaving the window saves the pending edit at once (early save, title-bar close button)", async () => {
+  await editNewFile();
+  const started = Date.now();
+  document.documentElement.dispatchEvent(new win.MouseEvent("mouseleave") as unknown as Event);
+  await waitFor(() => saves === 1);
+  expect(Date.now() - started).toBeLessThan(ONE_SECOND_AUTOSAVE_MS);
 });

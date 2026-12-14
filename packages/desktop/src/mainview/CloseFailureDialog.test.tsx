@@ -18,7 +18,7 @@ function render(element: React.ReactElement) {
   return container;
 }
 
-test("shows the error text and the German choices for closing", () => {
+test("@t552 shows the error text and the German choices for closing", () => {
   const container = render(<CloseFailureDialog locale="de" intent="close" message="Datei konnte nicht gespeichert werden" onCancel={() => {}} onDiscard={() => {}} />);
   expect(container.querySelector('[role="alertdialog"]')).not.toBeNull();
   expect(container.querySelector('[data-testid="close-failure-message"]')!.textContent).toBe("Datei konnte nicht gespeichert werden");
@@ -26,13 +26,13 @@ test("shows the error text and the German choices for closing", () => {
   expect(container.querySelector('[data-testid="close-failure-discard"]')!.textContent).toBe("Ohne Speichern schließen");
 });
 
-test("names quitting in the English discard button", () => {
+test("@t552 names quitting in the English discard button", () => {
   const container = render(<CloseFailureDialog locale="en" intent="quit" message="x" onCancel={() => {}} onDiscard={() => {}} />);
   expect(container.querySelector('[data-testid="close-failure-cancel"]')!.textContent).toBe("Cancel");
   expect(container.querySelector('[data-testid="close-failure-discard"]')!.textContent).toBe("Quit without saving");
 });
 
-test("cancel and discard call their handlers", () => {
+test("@t552 cancel and discard call their handlers", () => {
   const calls: string[] = [];
   const container = render(<CloseFailureDialog locale="de" intent="quit" message="x" onCancel={() => calls.push("cancel")} onDiscard={() => calls.push("discard")} />);
   flushSync(() => container.querySelector<HTMLButtonElement>('[data-testid="close-failure-cancel"]')!.click());

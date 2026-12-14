@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isQuotaMutationError } from "./account-quota";
-import { buildSyncRoomStatusUrl, createThroughSyncServer, deleteThroughSyncServer, fetchSyncRoomStatus, isSyncRoomActive, renameThroughSyncServer, restoreRoomThroughSyncServer, SyncMutationError, writeThroughSyncServer } from "./sync-room-status";
+import { applyKnowledgeNodesThroughSyncServer, buildSyncRoomStatusUrl, createThroughSyncServer, deleteThroughSyncServer, fetchSyncRoomStatus, isSyncRoomActive, renameThroughSyncServer, restoreRoomThroughSyncServer, SyncMutationError, writeThroughSyncServer } from "./sync-room-status";
 
 describe("sync room status", () => {
   test("builds an internal HTTP status URL from the public websocket URL", () => {
@@ -197,4 +197,15 @@ describe("sync room status", () => {
     expect(error).toBeInstanceOf(SyncMutationError);
     expect(error).toMatchObject({ code: "SYNC_MUTATION_UNAVAILABLE", status: 401, message: "Unauthorized" });
   });
+});
+
+// An older sync server does not know the route for agents and changes nothing (#636).
+test("node operations of an agent use a route of their own", async () => {
+  const urls: string[] = [];
+  const fetcher = (async (url: string | URL | Request) => { urls.push(String(url)); return Response.json({}); }) as typeof fetch;
+  const env = { BLOOMMD_SYNC_INTERNAL_URL: "https://sync.example.test", BLOOMMD_SYNC_SECRET: "s" };
+  const input = { filename: "a.md", workspaceId: "w", userId: "u", nodes: [] };
+  await applyKnowledgeNodesThroughSyncServer("d", { ...input, agent: "Kaiju" }, env, fetcher);
+  await applyKnowledgeNodesThroughSyncServer("d", input, env, fetcher);
+  expect(urls.map((url) => new URL(url).pathname)).toEqual(["/internal/documents/d/agent-nodes", "/internal/documents/d/nodes"]);
 });

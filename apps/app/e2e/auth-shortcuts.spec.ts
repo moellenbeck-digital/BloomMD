@@ -1231,10 +1231,14 @@ test.describe("shortcut workflows", () => {
     await page.keyboard.press("Meta+Enter");
     const editor = page.locator(".mdxeditor [contenteditable]").first();
     await expect(editor).toBeVisible();
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
-    await page.evaluate((text) => navigator.clipboard.writeText(text), pasted);
+    // A synthetic paste event with a DataTransfer instead of `navigator.clipboard` (#894): the test then
+    // also runs over plain http on an IP, where `navigator.clipboard` does not exist (no secure context).
     await editor.click();
-    await page.keyboard.press(process.platform === "darwin" ? "Meta+V" : "Control+V");
+    await editor.evaluate((element, text) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", text);
+      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    }, pasted);
     await expect(editor).toContainText(pasted);
 
     await page.keyboard.press("Meta+Enter");

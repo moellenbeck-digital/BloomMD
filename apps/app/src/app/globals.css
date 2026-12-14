@@ -8,6 +8,9 @@
   --color-bloom-end: #F7931E;
   --color-bloom-light: #FFF4EE;
   --color-bloom-muted: #FFD4BF;
+  --color-bloom-strong: #FF6B35;
+  --color-bloom-strong-edit: #E85A28;
+  --color-on-bloom: #FFFFFF;
   --color-ink: #1A1A1A;
   --color-ink-muted: #666666;
   --color-ink-faint: #666666;
@@ -254,17 +257,18 @@ html.dark [data-radix-select-viewport] [role="option"][data-highlighted] {
   background: var(--color-border) !important;
 }
 
-/* Dark mode: MiniMap */
-html.dark .react-flow__minimap {
+/* MiniMap: background and mask follow the theme tokens (light, dark and custom themes alike). */
+.react-flow__minimap,
+.react-flow__minimap svg {
   background: var(--color-surface-raised) !important;
+}
+
+.react-flow__minimap-mask {
+  fill: color-mix(in srgb, var(--color-ink) 6%, transparent) !important;
 }
 
 html.dark .react-flow__minimap-mask {
-  fill: rgba(255, 255, 255, 0.08) !important;
-}
-
-html.dark .react-flow__minimap svg {
-  background: var(--color-surface-raised) !important;
+  fill: color-mix(in srgb, var(--color-ink) 8%, transparent) !important;
 }
 
 body {

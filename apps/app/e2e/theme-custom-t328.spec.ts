@@ -205,6 +205,7 @@ async function installWorkspaceMock(page: Page) {
       "overview.md": "---\ntitle: Local Overview\nid: local-overview\n---\n\n# Local Overview <!-- bloommd:id=local-overview-root -->\n\nSee [[chapters/intro.md]].\n",
       "chapters/intro.md": "---\ntitle: Local Intro\nid: local-intro\n---\n\n# Local Intro <!-- bloommd:id=local-intro-root -->\n\nBack to [[../overview.md]].\n",
     };
+    const state = { readwrite: "denied" };
     class FileHandle {
       readonly kind = "file";
       constructor(readonly name: string, private readonly path: string) {}
@@ -212,21 +213,23 @@ async function installWorkspaceMock(page: Page) {
         const path = this.path;
         return { text: async () => files[path] ?? "" };
       }
-      async queryPermission() {
-        return "granted";
+      async queryPermission(options?: { mode?: string }) {
+        return options?.mode === "readwrite" ? state.readwrite : "granted";
       }
-      async requestPermission() {
-        return "granted";
+      async requestPermission(options?: { mode?: string }) {
+        if (options?.mode === "readwrite") state.readwrite = "granted";
+        return options?.mode === "readwrite" ? state.readwrite : "granted";
       }
     }
     class DirectoryHandle {
       readonly kind = "directory";
       constructor(readonly name: string, private readonly prefix = "") {}
-      async queryPermission() {
-        return "granted";
+      async queryPermission(options?: { mode?: string }) {
+        return options?.mode === "readwrite" ? state.readwrite : "granted";
       }
-      async requestPermission() {
-        return "granted";
+      async requestPermission(options?: { mode?: string }) {
+        if (options?.mode === "readwrite") state.readwrite = "granted";
+        return options?.mode === "readwrite" ? state.readwrite : "granted";
       }
       async *entries(): AsyncIterable<[string, DirectoryHandle | FileHandle]> {
         const direct = new Map<string, boolean>();

@@ -73,12 +73,20 @@ describe("Referenzsatz (#665)", () => {
   });
 
   test("jeder Fall S1–S13 ist durch Fragen abgedeckt oder mit Grund als nicht messbar ausgewiesen", () => {
+    // #773: S3, S4, S6, S7 sind dauerhaft nicht messbar (Folge-Ticket #1012), S9 wartet auf #771.
+    const fallById = (id: FallId) => FAELLE.find((fall) => fall.id === id)!;
+    for (const id of ["S3", "S4", "S6", "S7"] as const) {
+      expect(fallById(id).messbarkeit).toBe("dauerhaft nicht messbar");
+      expect(fallById(id).grund).toContain("kein Budget freigegeben (Entscheidung 14.12.2026), Folge-Ticket #1012");
+    }
+    expect(fallById("S9").messbarkeit).toBe("nicht messbar");
+    expect(fallById("S9").grund).toContain("wartet auf #771");
     const ids = FAELLE.map((fall) => fall.id);
     expect(ids).toEqual(Array.from({ length: 13 }, (_, index) => `S${index + 1}` as FallId));
     for (const fall of FAELLE) {
-      if (fall.messbarkeit === "nicht messbar") {
+      if (fall.messbarkeit === "nicht messbar" || fall.messbarkeit === "dauerhaft nicht messbar") {
         expect(fall.grund?.length ?? 0).toBeGreaterThan(10);
-        expect(fall.grund).toContain("nicht messbar ohne Agentenlaufzeit/Modell");
+        expect(fall.grund).toMatch(/nicht messbar ohne Agentenlaufzeit\/Modell|nur mit Agentenlaufzeit\/Modell/);
         expect(fragenZuFall(fall.id)).toEqual([]);
       } else {
         expect(fragenZuFall(fall.id).length).toBeGreaterThan(0);

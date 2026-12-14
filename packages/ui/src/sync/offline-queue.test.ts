@@ -166,6 +166,55 @@ describe("offline queue provider", () => {
     provider.destroy();
   });
 
+  test("without the offline option a note that is still empty when the connection ends gives no base, even after the server answered (#861)", async () => {
+    // The server answered the handshake while the note was still empty, so the base counts as
+    // dirty. The note is filled only after the drop. An empty base at the end of the connection
+    // would make that fill look like an offline edit and the next connection would announce it.
+    const doc = new Y.Doc();
+    const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });
+    provider.connect();
+    latest().open();
+    latest().deliver(serverStep2(new Y.Doc(), Y.encodeStateVector(doc)));
+    latest().close(1006);
+    documentToYDoc(parseFile("offline.md", MARKDOWN), doc);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    latest().open();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const types = latest().sent.map(messageType);
+    expect(types).not.toContain(MSG_RECONCILE);
+    expect(types).toContain(MSG_SYNC);
+    provider.destroy();
+  });
+
+  test("with a queue a note that is still empty at the start has no base (null, not an empty base); a fill after open is not announced (#861)", async () => {
+    // Before #1002 the base of a queue provider was the encoded start state, an empty update for an
+    // empty note. Pinned: it is null now, the record stores null and no offline state is announced.
+    const doc = new Y.Doc();
+    const storage = createMemoryOfflineStorage();
+    const provider = new SyncProvider({
+      url: "ws://test",
+      doc,
+      reconnectBaseDelayMs: 1,
+      offline: { key: "k", storage, device: "Gerät A", saveDebounceMs: 1 },
+    });
+    provider.connect();
+    latest().open();
+    documentToYDoc(parseFile("offline.md", MARKDOWN), doc);
+    latest().close(1006);
+    await settle();
+    const record = storage.records.get("k")!;
+    expect(record.base).toBeNull();
+    expect(hasQueuedEdits(record)).toBe(false);
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    latest().open();
+    const types = latest().sent.map(messageType);
+    expect(types[0]).toBe(MSG_DEVICE);
+    expect(types).not.toContain(MSG_RECONCILE);
+    expect(types).toContain(MSG_SYNC);
+    provider.destroy();
+  });
+
   test("without the offline option the base moves to the state at the end of a connection, so a foreign change is no false conflict (#861)", async () => {
     const { server, doc } = seed();
     const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });
@@ -232,6 +281,49 @@ describe("offline queue provider", () => {
     expect(provider.getStatus()).toBe("connected");
     // The local state is untouched.
     expect(yDocToDocument(doc).nodes.get("alpha")!.title).toBe("Alpha lokal");
+    provider.destroy();
+  });
+
+  test("the 4014 fallback that drops an edit logs one line with a fixed category and no content (#861)", async () => {
+    const doc = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });
+    yRenameNode(doc, "alpha", "Geheimer Titel");
+    const calls: unknown[][] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => void calls.push(args);
+    try {
+      provider.connect();
+      latest().open();
+      latest().close(4014, "document-conflict");
+    } finally {
+      console.warn = originalWarn;
+    }
+    const dropped = calls.filter((args) => JSON.stringify(args[1] ?? null).includes("first-sync-edit-dropped"));
+    expect(dropped).toHaveLength(1);
+    expect(dropped[0]![1]).toEqual({ category: "first-sync-edit-dropped" });
+    // Neither the text of the edit nor a node id is part of any line of this close.
+    const everything = JSON.stringify(calls);
+    expect(everything).not.toContain("Geheimer Titel");
+    expect(everything).not.toContain("alpha");
+    expect(everything).not.toContain("root");
+    provider.destroy();
+  });
+
+  test("the 4014 fallback without an edit before the first sync logs no drop line (#861)", () => {
+    const doc = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });
+    const calls: unknown[][] = [];
+    const originalWarn = console.warn;
+    console.warn = (...args: unknown[]) => void calls.push(args);
+    try {
+      provider.connect();
+      latest().open();
+      latest().close(4014, "document-conflict");
+    } finally {
+      console.warn = originalWarn;
+    }
+    expect(JSON.stringify(calls)).not.toContain("first-sync-edit-dropped");
+    expect(provider.getStatus()).toBe("reconnecting");
     provider.destroy();
   });
 

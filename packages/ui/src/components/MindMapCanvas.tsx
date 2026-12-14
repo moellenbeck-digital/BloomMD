@@ -39,13 +39,13 @@ import {
   Redo2,
   Undo2,
 } from "lucide-react";
-import { useEffect, useCallback, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useCallback, useMemo, useRef, useState } from "react";
 import { usePlatform } from "../platform/PlatformContext";
 import { useWorkspaceSource } from "../hooks/useWorkspaceSource";
 import { MindMapNode } from "./MindMapNode";
 import { WebsitePreviewCard } from "./WebsitePreviewCard";
 import { MindMapEdge } from "./MindMapEdge";
-import { ReadingBackBar, ReadingView } from "./ReadingView";
+import { ReadingBackBar } from "./ReadingBackBar";
 import { useMindMapStore, type LocalViewState } from "../hooks/useMindMapStore";
 import type { RootRenameEvent } from "../hooks/useMindMapLayout";
 import { dropTargetToMoveIntent, findCanvasDropTarget, type CanvasDropTarget } from "../utils/canvas-drag";
@@ -53,6 +53,9 @@ import { isNodeVisibleInViewport, focusNodeElement, isCurrentNodeFocusRequest, t
 import { useLocale } from "../i18n/LocaleContext";
 import { CANVAS_ZOOM_VAR } from "../utils/canvas-zoom";
 import { useInitialCanvasViewport } from "../hooks/useInitialCanvasViewport";
+
+// The reading view brings the Markdown parser (unified, remark); only a document that is read pays for it.
+const ReadingView = lazy(() => import("./ReadingView").then((module) => ({ default: module.ReadingView })));
 
 const nodeTypes: NodeTypes = { mindmap: MindMapNode };
 const edgeTypes: EdgeTypes = { mindmap: MindMapEdge };
@@ -431,7 +434,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
         {layoutFailed && <button type="button" onClick={relayout} className="ml-3 underline pointer-coarse:min-h-11 pointer-coarse:min-w-11">{t.retryLayout}</button>}
       </div>}
       <div className="relative min-h-0 flex-1">
-      {canvasMode === "reading" ? <ReadingView /> : canvasMode === "outline" ? <OutlineView /> : canvasMode === "presentation" ? <PresentationView /> : (
+      {canvasMode === "reading" ? <Suspense fallback={null}><ReadingView /></Suspense> : canvasMode === "outline" ? <OutlineView /> : canvasMode === "presentation" ? <PresentationView /> : (
         <ReactFlow
             onlyRenderVisibleElements={onlyRenderVisibleElements && !exportRenderAll}
             nodes={styledNodes}

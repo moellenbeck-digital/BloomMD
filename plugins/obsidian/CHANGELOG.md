@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Lizenz / License
+
+- Lizenz ab dem nächsten Release ELv2; 0.8.2 und früher bleiben MIT. Der MIT-Text liegt als `LICENSE-MIT-legacy` bei.
+- License from the next release: ELv2; 0.8.2 and earlier remain MIT. The MIT text is kept as `LICENSE-MIT-legacy`.
+
 ## 0.8.2
 
 ### Status „blockiert“ / Blocked status

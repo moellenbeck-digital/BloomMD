@@ -11,7 +11,8 @@ import type { VaultAccess } from "./agent-ledger";
 import { readBoundaryFromRights, unrestrictedReadBoundary } from "./read-boundary";
 import { lintWikiBundle, readWikiBundle, regenerateWikiIndex, getWikiStatus } from "./wiki";
 import { callWikiAgentTool, type WikiAgentRights } from "./wiki-agent";
-import { restrictWikiBundle, wikiPageArea } from "./wiki-boundary";
+import { publicWikiRights, restrictWikiBundle, wikiPageArea } from "./wiki-boundary";
+import { describePageResources } from "./wiki-preview";
 import { buildKnowledgeGraph, searchWikiBundle } from "./wiki-search";
 import { readLiveWikiSources, wikiSourceCheckOf } from "./wiki-sources";
 
@@ -157,5 +158,40 @@ describe("K9c counter-check: a deliberate leak turns the matrix red", () => {
     // The unrestricted answer carries the canary: for an actor with only `alpha` that is a leak.
     const page = await callWikiAgentTool(root, "knowledge_wiki_get_page", { path: pagePath("beta") });
     expect(leaks(page, ["alpha"])).toContain(`beta: ${marker("beta")}`);
+  });
+});
+
+describe("references from a readable page to files of another area", () => {
+  const page = { content: "![Bild](beta/bild.png) und ![Offen](alpha/bild.png) und ![Nichts](beta/gibt-es-nicht.png)" };
+
+  test("a file of a hidden area is reported like a file that does not exist: no size, no path", async () => {
+    await writeFile(join(root, "beta", "bild.png"), "PNG-BETA");
+    await writeFile(join(root, "alpha", "bild.png"), "PNG-ALPHA");
+    const boundary = readBoundaryFromRights("A", { access: "kein", areas: { alpha: "read" } }, wikiPageArea);
+    const previews = await describePageResources(root, page, { readBoundary: boundary });
+    const [hidden, open, absent] = previews;
+    expect(hidden).toMatchObject({ availability: "missing", resolvedPath: null, byteSize: null });
+    expect({ ...hidden, reference: null }).toEqual({ ...absent, reference: null });
+    expect(open).toMatchObject({ availability: "available", resolvedPath: "alpha/bild.png" });
+  });
+
+  test("a person (no boundary) still sees the file", async () => {
+    expect((await describePageResources(root, page))[0]).toMatchObject({ availability: "available", byteSize: 8 });
+  });
+});
+
+describe("publicWikiRights: the anonymous reader gets nothing unless released", () => {
+  test("unset and empty release nothing", () => {
+    expect(publicWikiRights(undefined)).toMatchObject({ access: "kein", areas: {} });
+    expect(publicWikiRights(" , ")).toMatchObject({ access: "kein", areas: {} });
+  });
+  test("a list releases those areas for reading, `*` the whole bundle", () => {
+    expect(publicWikiRights("alpha, gamma/sub/")).toMatchObject({ access: "kein", areas: { alpha: "read", "gamma/sub": "read" } });
+    expect(publicWikiRights("*")).toMatchObject({ access: "read" });
+  });
+  test("through the filter: a listed area is the whole bundle the reader gets", async () => {
+    const rights = publicWikiRights("alpha");
+    const view = restrictWikiBundle(await readWikiBundle(root), readBoundaryFromRights(rights.actor, rights, wikiPageArea));
+    expect(view.bundle.pages.map((entry) => entry.path)).toEqual([pagePath("alpha")]);
   });
 });

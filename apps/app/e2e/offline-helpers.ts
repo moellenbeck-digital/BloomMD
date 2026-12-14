@@ -1,4 +1,4 @@
-import { expect as baseExpect, type Browser, type BrowserContext, type Locator, type Page, type TestInfo, type WebSocketRoute } from "@playwright/test";
+import { chromium, expect as baseExpect, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page, type TestInfo, type WebSocketRoute } from "@playwright/test";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { latestLink } from "./fixtures/mail-outbox";
@@ -122,6 +122,9 @@ export async function startRun(browser: Browser, testInfo: TestInfo, options: { 
   await openDocument(a.page, run);
   const b = await openClient(browser, run, "B", options.viewport);
   await openDocument(b.page, run);
+  // A second client can make the dev server reload the first one (hot-reload sync message after a build
+  // on a cold server). Wait until A shows the document again and is synced before a test cuts its network.
+  await openDocument(a.page, run);
   return { run, a, b };
 }
 
@@ -473,6 +476,33 @@ export async function deleteFile(run: Run, filename: string) {
       return response.ok() || response.status() === 404;
     }, { timeout: 30_000, intervals: [1_000, 2_000] })
     .toBe(true);
+}
+
+/**
+ * Runs one full start (signup, two clients, offline and back) against the fresh dev server before the first test.
+ * `next dev` compiles a route on first use, and every build sends the open pages a hot-reload message; a page
+ * whose build is stale then reloads itself (the same effect that WIKI_ROUTE_WARMUP_PATHS describes). On a cold
+ * server this hit the first @t261 case in the middle of a step (#1010). The setup requests the server routes first;
+ * that alone does not prevent it, because the client chunks only compile when a browser asks for them.
+ */
+export async function warmUpDevServer(baseURL: string): Promise<void> {
+  const browser = await chromium.launch();
+  // Contexts made outside the test runner do not inherit `use.baseURL`.
+  const withBase = { newContext: (options: BrowserContextOptions = {}) => browser.newContext({ baseURL, ...options }) } as unknown as Browser;
+  const testInfo = { setTimeout: () => undefined, annotations: [], project: { name: LOCAL_PROJECT } } as unknown as TestInfo;
+  let run: Run | undefined;
+  try {
+    const started = await startRun(withBase, testInfo);
+    run = started.run;
+    await started.a.goOffline();
+    await started.a.goOnline();
+    await started.a.page.reload();
+    await started.b.page.reload();
+    for (const client of [started.a, started.b]) await openDocument(client.page, run);
+  } finally {
+    await finish(run, testInfo);
+    await browser.close();
+  }
 }
 
 /** Removes the run's files and, where the system allows it, the test account. */

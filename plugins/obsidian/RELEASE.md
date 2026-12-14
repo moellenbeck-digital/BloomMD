@@ -1,6 +1,6 @@
 # Obsidian Release Process
 
-Obsidian expects `manifest.json`, `README.md`, the license, and the optional `icon.png` at the root of a public plugin repository. Release tags must exactly match the version, without a `v` prefix. GitHub releases attach the plugin runtime files: exactly `manifest.json`, `main.js`, and `styles.css`; the MIT license stays in the source repository and `icon.png` stays at the repository root for directory branding.
+Obsidian expects `manifest.json`, `README.md`, the license, and the optional `icon.png` at the root of a public plugin repository. Release tags must exactly match the version, without a `v` prefix. GitHub releases attach the plugin runtime files: exactly `manifest.json`, `main.js`, and `styles.css`; the license files (`LICENSE`, `LICENSE-MIT-legacy`) stay in the source repository and `icon.png` stays at the repository root for directory branding.
 
 ## Repository topology
 
@@ -85,7 +85,7 @@ not part of the development workflow and is detected by the next mirror check.
 6. Run the clean-vault smoke test and test the generated files from `release/<version>/` in a desktop Obsidian installation.
 7. Push the dedicated repository and create an exact version tag such as `0.5.0`.
 8. Verify the GitHub release contains `manifest.json`, `main.js`, and `styles.css`, and verify `icon.png` remains at the repository root.
-9. Verify `package.json` and the release snapshot identify the MIT license.
+9. Verify `package.json` (`Elastic-2.0`) and the release snapshot identify the Elastic License 2.0; `LICENSE-MIT-legacy` (MIT, for releases through `0.8.2`) must accompany the snapshot.
 10. After beta sign-off, submit the public repository through the official `obsidian-releases` process.
 
 ## 0.5.0 public beta evidence

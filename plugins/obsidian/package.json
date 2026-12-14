@@ -1,7 +1,7 @@
 {
   "name": "bloommd-obsidian",
   "version": "0.8.2",
-  "license": "MIT",
+  "license": "Elastic-2.0",
   "private": true,
   "description": "BloomMD companion plugin for Obsidian",
   "main": "main.js",

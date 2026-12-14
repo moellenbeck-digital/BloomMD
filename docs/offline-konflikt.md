@@ -64,7 +64,13 @@ Datei noch genau dem Inhalt entspricht, zu dem sie gehört (Fingerabdruck ohne K
 Zwischenzeit von außen geändert, beginnt eine neue Historie und ein veralteter Offline-Stand wird wie bisher mit 4014
 abgelehnt. Ist die Historie beschädigt oder zeigt sie ein anderes Dokument, öffnet der Raum aus dem Markdown wie ohne
 Historie (Telemetrie-Event `lineage.load`, ohne Inhalte). `shutdown` wartet auf laufende Schreibvorgänge höchstens bis zum Ende der
-Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`), sonst Telemetrie-Event `shutdown.lineage`.
+Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`), sonst Telemetrie-Event `shutdown.lineage`. Dieselbe Zeit gilt, wenn ein Raum geöffnet oder ein Dokument umbenannt oder gelöscht wird, während ein
+Schreibvorgang der Historie hängt: Der Server wartet nicht länger, öffnet den Raum aus dem Markdown ohne Historie
+(Umbenennen und Löschen laufen weiter, die Historien-Datei bleibt dann liegen) und schreibt Telemetrie-Event
+`lineage.wait` (ohne Pfade und Inhalte).
+
+Die Historien-Datei enthält den ganzen Inhalt der Notiz. Der Ordner `.bloommd/` gehört deshalb nicht in geteilte Ordner,
+Dateisync-Freigaben oder Git-Repos.
 
 **Cloud-/DB-Modus: nicht umgesetzt.** Mit Datenbank schreibt und liest der Server keine Historien-Datei: Sie wäre eine
 unverschlüsselte Kopie des Dokuments außerhalb der Datenbank, am Löschkonzept (`docs/LOESCHKONZEPT.md`) vorbei, und

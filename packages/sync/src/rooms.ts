@@ -173,7 +173,9 @@ export function createRoomManager(
   const lineageWrites = new Map<string, Promise<void>>();
   // `baseDir` is required in production (`types.ts`); a partial config (library consumer, test)
   // simply keeps no history file instead of failing when the manager is created.
-  const lineageStore = config.databaseUrl || !config.baseDir ? null : createFileLineageStore(join(config.baseDir, ".bloommd", "sync-lineage"));
+  const lineageStore = config.databaseUrl
+    ? null
+    : (config.lineageStore ?? (config.baseDir ? createFileLineageStore(join(config.baseDir, ".bloommd", "sync-lineage")) : null));
   const mutatingKeys = new Set<string>();
   let draining = false;
 

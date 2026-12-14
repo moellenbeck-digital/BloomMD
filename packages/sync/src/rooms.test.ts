@@ -25,7 +25,7 @@ import {
 } from "./persistence";
 import { AccountQuotaExceededError, QUOTA_EXCEEDED_CLOSE_CODE } from "@bloommd/core/account-quota";
 import type { RoomDescriptor, SyncRoom, SyncServerConfig, WebSocketData } from "./types";
-import { createFileLineageStore, lineageFingerprint } from "./lineage";
+import { createFileLineageStore, lineageFingerprint, type LineageStore } from "./lineage";
 import { readdir, rename as renameFile } from "node:fs/promises";
 import { createFilePersistence } from "./persistence";
 
@@ -1800,6 +1800,32 @@ describe("offline merge after a restart of the sync server (#493)", () => {
     await manager.persistRoom(room);
     await manager.shutdown();
     expect(await readdir(tempDir).catch(() => [])).not.toContain(".bloommd");
+  });
+
+  test("a hanging history write does not hold the shutdown past its time limit", async () => {
+    const lines: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => void lines.push(line) });
+    const hanging: LineageStore = {
+      save: () => new Promise<void>(() => undefined),
+      load: async () => null,
+      remove: async () => undefined,
+      move: async () => undefined,
+    };
+    // Not added to `managers`: the hanging write never ends, so a second shutdown would wait on it.
+    const manager = createRoomManager({ ...config, telemetry, lineageStore: hanging }, undefined, clock);
+    const room = await manager.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "Hanging disk"));
+    await manager.persistRoom(room);
+
+    const shutdown = manager.shutdown({ timeoutMs: 50 });
+    for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    await clock.advanceBy(50);
+    const result = await shutdown;
+
+    expect(result.failedRoomKeys).toEqual([]);
+    expect(lines.some((line) => line.includes("shutdown.lineage") && line.includes("error"))).toBe(true);
+    expect(manager.getRooms().size).toBe(0);
+    expect(clock.pendingTaskCount()).toBe(0);
   });
 
   test("renaming a document moves its history file, deleting it removes the file", async () => {

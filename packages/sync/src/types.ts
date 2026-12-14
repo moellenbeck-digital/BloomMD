@@ -4,6 +4,7 @@ import type { ServerWebSocket } from "bun";
 import type { SyncTelemetry } from "./observability";
 import type { ConflictAuthor } from "@bloommd/core";
 import type { SnapshotStore } from "./snapshots";
+import type { LineageStore } from "./lineage";
 
 export interface WebSocketData {
   roomName: string;
@@ -104,6 +105,12 @@ export interface SyncServerConfig {
   accessRecheckMs?: number;
   /** Server-only telemetry implementation. Never pass this to browser code. */
   telemetry?: SyncTelemetry;
+  /**
+   * Where the history of a room is kept so offline clients can merge after a restart (#493).
+   * Defaults to a folder under `baseDir`. Has no effect with `databaseUrl`: a cloud document keeps
+   * no copy outside the database. Meant for tests of a slow or failing disk.
+   */
+  lineageStore?: LineageStore;
 }
 
 export interface RoomDescriptor {

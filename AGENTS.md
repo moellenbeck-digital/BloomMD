@@ -247,6 +247,7 @@ Dritter auslieferbarer Dienst neben App und Marketing, entschieden in [ADR 0001]
 - y-protocols: SyncStep1/SyncStep2 Handshake, dann Update-Forwarding
 - Persistence: Debounced 2.5s → `yDocToDocument()` → `serializeToMarkdown()` → `FileStore.write()`
 - Room wird 30s nach letztem Client-Disconnect zerstört
+- Nur Datei-Modus: Yjs-Historie je Raum nach jedem Speichern in `<BLOOMMD_DIR>/.bloommd/sync-lineage/` (Offline-Merge nach Neustart, #493, `docs/offline-konflikt.md`); im DB-Modus aus (Cloud offen, braucht Migration). Löschen/Umbenennen über die App räumt die Datei nicht auf (App ändert die Datei direkt), Aufräumen ist Folgethema
 - Env: `BLOOMMD_DIR`, `SYNC_PORT` (4100), `SYNC_PERSIST_DEBOUNCE`, `SYNC_DESTROY_DELAY`,
   `SYNC_PERSIST_RETRY_*`, `SYNC_PERSIST_SAVE_TIMEOUT_MS` (Timeouts werden per Operation
   abgeglichen und nie blind wiederholt)

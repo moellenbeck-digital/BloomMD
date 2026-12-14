@@ -48,3 +48,15 @@ test("a cycle below a focus node does not overflow the stack (#989)", () => {
   const result = computeVisibleLayout(doc, new Set(), "m", "hierarchy");
   expect(result.nodes.map((n) => n.id).sort()).toEqual(["m", "n"]);
 });
+
+test("a ring without a node that has no parent still shows the map from the root id (#996)", () => {
+  const doc = docOf("a", [node("a", "b", ["b"], 1), node("b", "a", ["a"], 2)]);
+  const result = computeVisibleLayout(doc, new Set(), null, "hierarchy");
+  expect(result.nodes.map((n) => n.id).sort()).toEqual(["a", "b"]);
+});
+
+test("a map without any node and without a matching root id stays empty and does not throw (#996)", () => {
+  const doc = docOf("missing", []);
+  const result = computeVisibleLayout(doc, new Set(), null, "hierarchy");
+  expect(result.nodes).toEqual([]);
+});

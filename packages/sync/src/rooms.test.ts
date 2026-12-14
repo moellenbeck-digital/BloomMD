@@ -2224,6 +2224,40 @@ describe("crossed moves (#860)", () => {
   });
 });
 
+describe("a late seed with other node ids (#996)", () => {
+  /** Delivers a client's whole state the way onMessage does (MSG_SYNC update). */
+  function deliver(room: Awaited<ReturnType<RoomManager["getOrCreateRoom"]>>, doc: Y.Doc) {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc));
+    handleSyncMessage(room.yDoc, encoding.toUint8Array(encoder), createMockWs(room.key), room);
+  }
+
+  test("the room keeps its root; the client's own seed of the same text is dropped", async () => {
+    // The room was opened from a file that still had heading ids; the file saved later has none.
+    await writeFile(join(tempDir, "test.md"), "# Wurzel <!-- bloommd:id=old-root -->\n\n## Beta <!-- bloommd:id=old-beta -->\n");
+    const room = await newManager().getOrCreateRoom("test.md");
+    const roomRoot = room.yDoc.getMap("meta").get("rootId") as string;
+    expect(roomRoot).toBe("old-root");
+    yAddNode(room.yDoc, roomRoot, "Alpha", "Alpha-Text.");
+    const saved = serializeToMarkdown(yDocToDocument(room.yDoc));
+
+    // A client reads the saved file: it has no ids, so it derives its own and seeds them.
+    const clientDocument = parseFile("test.md", saved);
+    expect(clientDocument.rootId).not.toBe(roomRoot);
+    const client = documentToYDoc(clientDocument);
+    // The client's root entry is written last, as when its seed wins the merge.
+    Y.applyUpdate(client, Y.encodeStateAsUpdate(room.yDoc));
+    client.getMap("meta").set("rootId", clientDocument.rootId);
+    deliver(room, client);
+
+    const document = yDocToDocument(room.yDoc);
+    expect(document.rootId).toBe(roomRoot);
+    expect([...document.nodes.values()].filter((node) => node.parentId === null)).toHaveLength(1);
+    expect([...document.nodes.values()].map((node) => node.title).filter((title) => title === "Alpha")).toHaveLength(1);
+  });
+});
+
 describe("conflict versions in the cloud version history (#492)", () => {
   const CLOUD_MD = `---
 title: Cloud

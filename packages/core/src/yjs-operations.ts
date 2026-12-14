@@ -91,7 +91,11 @@ export function yDeleteNode(yDoc: Y.Doc, nodeId: string): void {
     const parentId = node.get("parentId") as string | null;
 
     // Recursive delete
+    const entered = new Set<string>();
     function deleteDescendants(id: string) {
+      // A ring below the node would never end; each node is entered once.
+      if (entered.has(id)) return;
+      entered.add(id);
       const n = yNodes.get(id);
       if (!n) return;
       const children = getChildren(n);
@@ -140,13 +144,15 @@ export function yMoveNode(
   const yNodes = yDoc.getMap<Y.Map<unknown>>("nodes");
 
   // Check circular move
-  function isDescendant(ancestorId: string, candidateId: string): boolean {
+  function isDescendant(ancestorId: string, candidateId: string, seen = new Set<string>()): boolean {
+    if (seen.has(ancestorId)) return false;
+    seen.add(ancestorId);
     const ancestor = yNodes.get(ancestorId);
     if (!ancestor) return false;
     const children = getChildren(ancestor).toArray();
     for (const childId of children) {
       if (childId === candidateId) return true;
-      if (isDescendant(childId, candidateId)) return true;
+      if (isDescendant(childId, candidateId, seen)) return true;
     }
     return false;
   }
@@ -156,10 +162,12 @@ export function yMoveNode(
   }
 
   // The whole subtree shifts with the node, so the deepest descendant decides whether it fits.
-  function subtreeDepth(id: string): number {
+  function subtreeDepth(id: string, path = new Set<string>()): number {
+    if (path.has(id)) return 0;
     const n = yNodes.get(id);
     if (!n) return 0;
-    return 1 + Math.max(0, ...getChildren(n).toArray().map(subtreeDepth));
+    const below = new Set(path).add(id);
+    return 1 + Math.max(0, ...getChildren(n).toArray().map((child) => subtreeDepth(child, below)));
   }
 
   const targetLevel = (getNode(yDoc, newParentId).get("level") as number) + 1;
@@ -195,7 +203,10 @@ export function yMoveNode(
     node.set("parentId", newParentId);
 
     // Update levels recursively
+    const leveled = new Set<string>();
     function updateLevels(id: string, parentLevel: number) {
+      if (leveled.has(id)) return;
+      leveled.add(id);
       const n = yNodes.get(id);
       if (!n) return;
       n.set("level", parentLevel + 1);

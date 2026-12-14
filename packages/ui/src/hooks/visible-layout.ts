@@ -30,6 +30,8 @@ function getVisibleNodes(
     for (const node of doc.nodes.values()) {
       if (node.parentId === null) walk(node.id);
     }
+    // Merged data can leave no node without a parent (a ring). The root id still names where to start (#996).
+    if (visible.size === 0) walk(doc.rootId);
   }
   return visible;
 }

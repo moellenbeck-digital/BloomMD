@@ -187,7 +187,7 @@ Application-level tenant authorization and database-level saved-view integrity a
 
 Content-free security audit events record session creation/revocation, verification and reset token use, password changes, and personal access-token creation/revocation. They contain user and generated target UUIDs only, never Markdown, file names, email addresses, URLs, token values, or request bodies, and are removed by the configured retention job.
 
-Mutating cookie-authenticated routes require an exact same-origin request. Request bodies are content-type checked and size bounded, API responses are not cached, and the production gate requires TLS URLs, non-placeholder secrets, Resend, Sentry, legal identity, a usable closed-beta gate, and a single sync writer replica. Stripe credentials are demanded only when billing is enabled. Public operation still needs a database restore drill, provider-level smoke tests, load/reconnect tests, signed native artifacts, and an independent production security review.
+Mutating cookie-authenticated routes require an exact same-origin request. Request bodies are content-type checked and size bounded, API responses are not cached, and the production gate requires TLS URLs, non-placeholder secrets, Resend, Sentry, legal identity, a usable access gate (`BLOOMMD_BETA_ACCESS`, when switched on), and a single sync writer replica. Stripe credentials are demanded only when billing is enabled. Public operation still needs a database restore drill, provider-level smoke tests, load/reconnect tests, signed native artifacts, and an independent production security review.
 
 ## Admin App (`apps/cms`)
 

@@ -95,7 +95,8 @@ export function yEnsureTree(yDoc: Y.Doc, origin: unknown = TREE_REPAIR_ORIGIN, a
   };
 
   /**
-   * Everything a user can edit on a subtree, in order: title, text, metadata and level. A node met
+   * Everything a user can edit on a subtree, in order: title, text, metadata and the shapes of the
+   * children. The level is not compared: a copy under another parent has other levels. A node met
    * twice ends the walk (a circle). Two subtrees count as the same copy only if this is equal, so a
    * change in a copy (also in a status or a tag) keeps the copy as a branch and loses nothing.
    */

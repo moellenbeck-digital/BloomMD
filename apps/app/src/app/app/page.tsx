@@ -60,6 +60,9 @@ import {
   ConflictDialog,
   PlatformProvider,
   createWebPlatformAdapter,
+  resolveWorkspaceSourceNode,
+  workspaceCreationFolder,
+  type WorkspaceSourceTarget,
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
@@ -410,18 +413,32 @@ async function loadInitialMindmap(
  */
 export default function Home() {
   const workspaceIdRef = useRef<string | null>(null);
-  const platformAdapter = useMemo(
+  const baseAdapter = useMemo(
     () => createWebPlatformAdapter({ workspaceId: () => workspaceIdRef.current }),
     [],
   );
+  // The opened folder is host state: it decides how the overview opens a source file and whether it promises editing.
+  const [workspaceHost, setWorkspaceHost] = useState<WebWorkspaceHost | undefined>(undefined);
+  const platformAdapter = useMemo(
+    () => (workspaceHost ? { ...baseAdapter, workspace: workspaceHost } : baseAdapter),
+    [baseAdapter, workspaceHost],
+  );
   return (
     <PlatformProvider adapter={platformAdapter}>
-      <HomeContent workspaceIdRef={workspaceIdRef} />
+      <HomeContent workspaceIdRef={workspaceIdRef} onWorkspaceHost={setWorkspaceHost} />
     </PlatformProvider>
   );
 }
 
-function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | null } }) {
+type WebWorkspaceHost = NonNullable<ReturnType<typeof createWebPlatformAdapter>["workspace"]>;
+
+function HomeContent({
+  workspaceIdRef,
+  onWorkspaceHost,
+}: {
+  workspaceIdRef: { current: string | null };
+  onWorkspaceHost: (host: WebWorkspaceHost | undefined) => void;
+}) {
   const { t, locale } = useLocale();
   const copy = appCopy[locale];
   const localizedDocsUrl = `${docsUrl}${locale === "en" ? "?lang=en" : "?lang=de"}`;
@@ -696,6 +713,8 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
   const [mapView, setMapView] = useState<"document" | "workspace">("document");
   const [healthOpen, setHealthOpen] = useState(false);
   const [createKind, setCreateKind] = useState<CreateEntryKind | null>(null);
+  /** Folder preselected in the create dialog: the folder selected in the overview, otherwise the top level. */
+  const [createParent, setCreateParent] = useState("");
   const [workspaceGraphFiles, setWorkspaceGraphFiles] = useState<
     WorkspaceFileInput[]
   >([]);
@@ -902,6 +921,35 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
     },
     [clearLocalForwardNavigation, rememberTabOrigin, setDocument, settleCurrentDocument],
   );
+
+  /** Opens the real file behind an overview node; for a heading it selects exactly that section (fails closed if it changed). */
+  const openOverviewSource = useCallback(
+    async (target: WorkspaceSourceTarget) => {
+      const origin: TabOrigin | undefined = activeTabKeyRef.current
+        ? { kind: "document", key: activeTabKeyRef.current }
+        : undefined;
+      const opened = await openLocalFile(target.file, false, origin);
+      if (!opened || !target.heading) return;
+      const store = useMindMapStore.getState();
+      const current = store.document;
+      const nodeId = current && !isWorkspaceMindMap(current) ? resolveWorkspaceSourceNode(current, target) : undefined;
+      if (!nodeId) {
+        store.setStatusMessage(t.sourceHeadingChanged);
+        return;
+      }
+      store.setSelectedNodeId(nodeId);
+      requestNodeFocus(nodeId);
+    },
+    [openLocalFile, t.sourceHeadingChanged],
+  );
+
+  useEffect(() => {
+    onWorkspaceHost(
+      browserWorkspaceName
+        ? { openSource: openOverviewSource, canEdit: workspacePermission === "readwrite" }
+        : undefined,
+    );
+  }, [browserWorkspaceName, onWorkspaceHost, openOverviewSource, workspacePermission]);
 
   const loadBrowserWorkspaceDocument = useCallback(
     async (
@@ -2499,7 +2547,10 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
             <button
               type="button"
               data-testid="create-file"
-              onClick={() => setCreateKind("file")}
+              onClick={() => {
+                setCreateParent(workspaceCreationFolder(useMindMapStore.getState().document, useMindMapStore.getState().selectedNodeId));
+                setCreateKind("file");
+              }}
               title={copy.createFile}
               className="h-7 pointer-coarse:h-11 rounded px-2 text-xs font-semibold text-[var(--color-ink-faint)] hover:text-[var(--color-ink)]"
             >
@@ -3319,6 +3370,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         <CreateEntryDialog
           kind={createKind}
           folders={browserWorkspaceRef.current?.folders() ?? []}
+          defaultParent={createKind === "file" ? createParent : ""}
           loadCustomTemplates={loadCustomTemplates}
           onClose={() => setCreateKind(null)}
           onCreate={async (path, content) => {

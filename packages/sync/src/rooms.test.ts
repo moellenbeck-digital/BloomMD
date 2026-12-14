@@ -2503,6 +2503,141 @@ updated: "2026-12-08T00:00:00Z"
     expect(revisions.map((entry) => entry.version)).toEqual([5]);
   });
 
+  /** Lets the promise chains behind a fired timer run; the test clock only gives them one step. */
+  const settleChains = () => Bun.sleep(5);
+
+  test("a confirmation that hangs ends after the second time limit; the merge is saved and the entry is cleaned up (#997)", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    let confirmCalls = 0;
+    // Neither call answers: the write and its confirmation each get 15 s (the default of the save).
+    persistence.addHistory = () => new Promise<number | undefined>(() => undefined);
+    persistence.confirmHistory = () => {
+      confirmCalls += 1;
+      return new Promise<number | null>(() => undefined);
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await settleChains();
+    let settled = false;
+    void room.offline!.historyPending!.then(() => { settled = true; });
+    // A save waits for the history write; it must not run before the limits are over.
+    let saved = false;
+    const saving = manager.persistRoom(room).then(() => { saved = true; });
+
+    await clock.advanceBy(14_999);
+    await settleChains();
+    expect(confirmCalls).toBe(0);
+    expect(settled).toBe(false);
+
+    // First limit over: the room asks storage whether the entries were written.
+    await clock.advanceBy(1);
+    await settleChains();
+    expect(confirmCalls).toBe(1);
+    expect(settled).toBe(false);
+    expect(saved).toBe(false);
+
+    await clock.advanceBy(14_999);
+    await settleChains();
+    expect(settled).toBe(false);
+    expect(saved).toBe(false);
+
+    // Second limit over: nothing is proved, the room keeps its version, the save of the merge runs.
+    await clock.advanceBy(1);
+    await settleChains();
+    await room.offline!.historyPending;
+    await saving;
+    expect(settled).toBe(true);
+    expect(confirmCalls).toBe(1);
+    expect(events.join("\n")).toContain("offline.history");
+    expect(events.join("\n")).toContain("PERSISTENCE_TIMEOUT");
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(stored.version).toBe(6);
+    expect(revisions).toHaveLength(1);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+
+    // The entry of the write is gone: a room nobody holds is closed again after the destroy delay.
+    expect(manager.getRooms().has(descriptor.key)).toBe(true);
+    await clock.advanceBy(config.destroyDelayMs);
+    await settleChains();
+    expect(manager.getRooms().has(descriptor.key)).toBe(false);
+  });
+
+  test("a confirmation that throws counts as not proved; the merge is saved and the entry is cleaned up (#997)", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    let confirmCalls = 0;
+    persistence.addHistory = async () => {
+      throw new Error("connection reset");
+    };
+    persistence.confirmHistory = async () => {
+      confirmCalls += 1;
+      throw new Error("storage unreachable");
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    // No time has to pass: both calls fail at once, so the write ends without the limits.
+    await settle();
+    expect(confirmCalls).toBe(1);
+    expect(events.join("\n")).toContain("offline.history");
+    expect(events.join("\n")).not.toContain('"outcome":"recovered"');
+    // The merge reports the failure of the write, not the failure of the question about it.
+    expect(events.join("\n")).toContain("connection reset");
+    expect(events.join("\n")).not.toContain("storage unreachable");
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(revisions.map((entry) => entry.version)).toEqual([5]);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+
+    // The entry of the write is gone: a room nobody holds is closed again after the destroy delay.
+    await clock.advanceBy(config.persistDebounceMs);
+    await settleChains();
+    await clock.advanceBy(config.destroyDelayMs);
+    await settleChains();
+    expect(manager.getRooms().has(descriptor.key)).toBe(false);
+  });
+
+  test("a hanging confirmation does not hold the shutdown longer than the shutdown time (#997)", async () => {
+    const { persistence } = databaseLikePersistence();
+    persistence.addHistory = () => new Promise<number | undefined>(() => undefined);
+    persistence.confirmHistory = () => new Promise<number | null>(() => undefined);
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence, { telemetry });
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await settleChains();
+    let result: Awaited<ReturnType<typeof manager.shutdown>> | undefined;
+    const shutdown = manager.shutdown().then((value) => { result = value; });
+
+    // The history needs 30 s at most, the shutdown 20 s: the shutdown ends first and says so.
+    await clock.advanceBy(15_000);
+    await settleChains();
+    await clock.advanceBy(4_999);
+    await settleChains();
+    expect(result).toBeUndefined();
+    await clock.advanceBy(1);
+    await settleChains();
+    await shutdown;
+    expect(result).toEqual({ flushedRooms: 0, failedRoomKeys: [], timedOutRoomKeys: [descriptor.key] });
+    expect(events.join("\n")).toContain("shutdown.flush");
+    expect(manager.getRooms().size).toBe(0);
+
+    // The write that is still running ends at its own limits (30 s in all) and reports the failure.
+    await clock.advanceBy(10_000);
+    await settleChains();
+    await room.offline!.historyPending;
+    expect(events.join("\n")).toContain("offline.history");
+    expect(manager.getRooms().size).toBe(0);
+  });
+
   test("the history is written with the current writer, not the user who opened the room", async () => {
     const { persistence } = databaseLikePersistence();
     const addHistory = persistence.addHistory!.bind(persistence);

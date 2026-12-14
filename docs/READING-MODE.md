@@ -19,8 +19,14 @@ eine Yjs-Änderung aus. Moji dient nur als UX-Referenz.
   `target="_blank"` und `rel="noreferrer noopener"`. Alles andere (`javascript:`, `data:`, `file:`, relative und
   protokoll-relative Ziele) bleibt lesbarer Text. Bilder: `http(s)`, eingebettete Rasterbilder
   (`data:image/png|jpeg|gif|webp|avif`) und relative Pfade, kein SVG-`data:`.
-- Mermaid: ```` ```mermaid ````-Blöcke sind gewöhnliche Codeblöcke mit sichtbarer Sprachbezeichnung `mermaid`.
-  Es gibt keinen Diagramm-Renderer und kein Mermaid-Paket; ein Diagramm-Rendering wäre ein eigenes Ticket.
+- Mermaid: ```` ```mermaid ````-Blöcke erscheinen als Diagramm (`visuals/MermaidReadingBlock.tsx`, Testmarke
+  `reading-mermaid`). Es ist dieselbe Darstellung wie im Knoteneditor aus Ticket 53 (`renderMermaid` mit
+  `securityLevel: "strict"`, `useMermaidDiagram`, Bibliothek und Block erst beim ersten Diagramm per `import()`
+  über `visuals/lazy.tsx` geladen), nur schreibgeschützt: kein Quelltextfeld, kein Umschalter, nichts Editierbares.
+  Das Diagramm liegt als `<img>` mit Daten-URL im Lesetext und scrollt bei Bedarf seitlich im eigenen Kasten
+  (Tastaturfokus möglich). Solange es lädt und wenn es nicht gezeichnet werden kann (Syntaxfehler, leerer Block,
+  Bibliothek nicht ladbar), steht der Code als gewöhnlicher Codeblock mit Sprachbezeichnung `mermaid` im Text.
+  Der Markdown-Quelltext bleibt unverändert.
 - „Zurück zur Map“ (`reading-back`, immer sichtbar, ≥ 44 px hoch) stellt vorherigen Modus, Auswahl, Fokus,
   Editor-Panel und die Map-Position (Pan/Zoom) wieder her. Wurde das Dokument im Lesemodus gewechselt
   (Tab, Link, Dateibrowser), kehrt nur der Modus zurück, die Auswahl gilt für das neue Dokument; beim Rückweg zum
@@ -49,8 +55,9 @@ eine Yjs-Änderung aus. Moji dient nur als UX-Referenz.
 Nur, was die Tests nicht abdecken. Die Playwright-Fälle laufen in Desktop-Chrome gegen Mock-API bzw. Ordner-Mock;
 das Dev-System kann keine Dokumente anlegen.
 
-1. **Cloud-Dokument (echter Server).** Ein Cloud-Dokument mit Überschriften, Tabelle, Codeblock (`mermaid`), Bild
-   und Link öffnen, Lesemodus betreten und verlassen. Erwartung: Darstellung wie im lokalen Ordner, in den
+1. **Cloud-Dokument (echter Server).** Ein Cloud-Dokument mit Überschriften, Tabelle, Codeblock, ein `mermaid`-Block (gültig und einer mit Syntaxfehler), Bild
+   und Link öffnen, Lesemodus betreten und verlassen. Erwartung: der gültige Mermaid-Block als Diagramm, der fehlerhafte
+   als Code; sonst Darstellung wie im lokalen Ordner, in den
    Server-Logs kein `PUT` und kein Sync-Update durch das Betreten/Verlassen; zwei Browser auf demselben Dokument:
    Eingaben im einen erscheinen im Lesetext des anderen (Lesen folgt dem Dokument), das Betreten verändert beim
    anderen nichts.

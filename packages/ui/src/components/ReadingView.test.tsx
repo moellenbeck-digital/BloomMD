@@ -7,6 +7,7 @@ import { ReadingBackBar, ReadingView } from "./ReadingView";
 import { useMindMapStore } from "../hooks/useMindMapStore";
 import { translations } from "../i18n/translations";
 import { installDom, waitFor } from "./test-dom";
+import { setMermaidLoader } from "../visuals/mermaid-render";
 
 const MARKDOWN = `# Title
 
@@ -62,12 +63,15 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   useMindMapStore.setState({ canvasMode: "map", readingReturn: null, mapViewport: null, restoreViewport: null });
+  // No diagram library in this suite: a mermaid block falls back to its code as text.
+  setMermaidLoader(async () => { throw new Error("not available in this test"); });
   open("a.md", MARKDOWN);
 });
 
 afterEach(() => {
   flushSync(() => root?.unmount());
   root = null;
+  setMermaidLoader(null);
   useMindMapStore.getState().setDocument(null);
   useMindMapStore.setState({ canvasMode: "map", readingReturn: null });
 });
@@ -90,6 +94,17 @@ describe("@t54 ReadingView", () => {
     expect(sections[2]!.querySelector("[data-testid=reading-code-language]")?.textContent).toBe("mermaid");
     expect(sections[2]!.querySelector("img")?.getAttribute("alt")).toBe("Chart");
     expect(sections[3]!.textContent).toContain("Last text");
+  });
+
+  test("@t54 a mermaid block in the document is drawn as a diagram", async () => {
+    setMermaidLoader(async () => ({
+      initialize: () => undefined,
+      render: async () => ({ svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>' }),
+    }));
+    mountReading();
+    await waitFor(() => container.querySelector("[data-testid=reading-mermaid]") !== null);
+    expect(container.querySelector("[data-testid=reading-mermaid] img")).not.toBeNull();
+    expect(container.querySelector("[data-testid=reading-code-block]")).toBeNull();
   });
 
   test("@t54 a focused branch shows only that subtree, like outline and presentation", () => {

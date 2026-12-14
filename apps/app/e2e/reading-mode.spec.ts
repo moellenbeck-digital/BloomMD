@@ -418,14 +418,17 @@ test.describe("Lesemodus @t54", () => {
     await expect(table.locator("th")).toHaveText(["Name", "Wert"]);
     await expect(table.locator("tbody tr")).toHaveCount(2);
 
-    // Codeblöcke: Sprache sichtbar; Mermaid ist ein ganz normaler Codeblock ohne Diagramm
+    // Codeblöcke: Sprache sichtbar; ein Mermaid-Block erscheint als Diagramm (Darstellung aus #53), nicht als Code
     const blocks = view.getByTestId("reading-code-block");
-    await expect(blocks).toHaveCount(2);
+    await expect(blocks).toHaveCount(1);
     await expect(blocks.nth(0).getByTestId("reading-code-language")).toHaveText("ts");
     await expect(blocks.nth(0)).toContainText("const antwort = 42;");
-    await expect(blocks.nth(1).getByTestId("reading-code-language")).toHaveText("mermaid");
-    await expect(blocks.nth(1)).toContainText("graph TD");
-    await expect(blocks.nth(1)).toContainText("A[Start] --> B{Auswahl}");
+    const diagram = view.getByTestId("reading-mermaid");
+    await expect(diagram).toBeVisible();
+    await expect(diagram.locator("img")).toBeVisible();
+    await expect(diagram.locator("img")).toHaveJSProperty("complete", true);
+    await expect(view).not.toContainText("A[Start] --> B{Auswahl}");
+    await expect(diagram.locator("textarea, button, input")).toHaveCount(0);
     await expect(view.locator("svg:not([aria-hidden])")).toHaveCount(0);
     const fonts = await blocks.evaluateAll((elements) => elements.map((element) => {
       const style = getComputedStyle(element.querySelector("pre")!);
@@ -511,7 +514,7 @@ test.describe("Lesemodus @t54", () => {
     await expect(readingView(page).locator("h1")).toHaveText(["Local Overview"]);
     await expect(readingView(page).getByText("Lokaler Text mit")).toBeVisible();
     await expect(readingView(page).getByTestId("reading-table").locator("th")).toHaveText(["Name", "Wert"]);
-    await expect(readingView(page).getByTestId("reading-code-language")).toHaveText("mermaid");
+    await expect(readingView(page).getByTestId("reading-mermaid").locator("img")).toBeVisible();
     await expect(page.getByTestId("reading-back")).toBeVisible();
     await page.getByTestId("reading-back").click();
     await expect(readingView(page)).toHaveCount(0);
@@ -629,7 +632,8 @@ test.describe("Lesemodus @t54", () => {
     await page.keyboard.press("Tab");
     await expect(readingView(page).getByTestId("reading-code-block").first().locator("pre")).toBeFocused();
     await page.keyboard.press("Tab");
-    await expect(readingView(page).getByTestId("reading-code-block").nth(1).locator("pre")).toBeFocused();
+    // der Mermaid-Block ist ein Diagramm, das seitlich scrollen kann, und ebenfalls per Tastatur erreichbar
+    await expect(readingView(page).getByTestId("reading-mermaid")).toBeFocused();
     // Enter auf dem Zurück-Knopf führt zurück
     await page.getByTestId("reading-back").focus();
     await page.keyboard.press("Enter");

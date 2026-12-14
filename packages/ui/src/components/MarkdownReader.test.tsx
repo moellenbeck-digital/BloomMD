@@ -4,6 +4,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { MarkdownReader } from "./MarkdownReader";
 import { installDom } from "./test-dom";
+import { setMermaidLoader } from "../visuals/mermaid-render";
 
 let root: Root | null = null;
 let container: HTMLElement;
@@ -23,7 +24,32 @@ beforeEach(() => {
 afterEach(() => {
   flushSync(() => root?.unmount());
   root = null;
+  setMermaidLoader(null);
 });
+
+const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><text x="5" y="20">Start</text></svg>';
+const settle = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The diagram code is a lazy chunk and Mermaid renders asynchronously: wait for an observable state. */
+async function until(check: () => boolean, message: string) {
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    if (check()) return;
+    await settle(10);
+  }
+  throw new Error(`Timed out waiting for ${message}`);
+}
+const SOURCE = "graph TD\n  A[Start] --> B{Choice}\n  B -->|yes| C[Done]";
+
+/** A stand-in for the Mermaid library: a source ending in `-->` is a syntax error, anything else renders. */
+function fakeMermaid(renders: string[] = []) {
+  setMermaidLoader(async () => ({
+    initialize: () => undefined,
+    render: async (_id: string, text: string) => {
+      renders.push(text);
+      if (/-->\s*$/.test(text.trim())) throw new Error("Parse error on line 3");
+      return { svg: SVG };
+    },
+  }));
+}
 
 describe("MarkdownReader", () => {
   test("@t54 renders paragraphs, emphasis, inline code and line breaks", () => {
@@ -92,14 +118,51 @@ describe("MarkdownReader", () => {
     expect(pre.textContent).toBe("const a = 1;\nconst b = 2;");
   });
 
-  test("@t54 a mermaid block is an ordinary code block with the visible language mermaid", () => {
-    const source = "graph TD\n  A[Start] --> B{Choice}\n  B -->|yes| C[Done]";
-    const out = render("```mermaid\n" + source + "\n```");
+  test("@t54 a mermaid block is drawn as a diagram, read-only, without source field or switch", async () => {
+    const renders: string[] = [];
+    fakeMermaid(renders);
+    const out = render("```mermaid\n" + SOURCE + "\n```");
+    await until(() => out.querySelector("[data-testid=reading-mermaid]") !== null, "the diagram");
+    const figure = out.querySelector<HTMLElement>("[data-testid=reading-mermaid]")!;
+    expect(figure).not.toBeNull();
+    expect(figure.getAttribute("data-mermaid-state")).toBe("ready");
+    expect(figure.querySelector("img")?.getAttribute("src")).toStartWith("data:image/svg+xml");
+    expect(renders).toEqual([SOURCE]);
+    expect(out.querySelector("[data-testid=reading-code-block]")).toBeNull();
+    expect(out.querySelector("textarea, input, button, [contenteditable=true]")).toBeNull();
+    expect(out.querySelector("iframe, canvas, script")).toBeNull();
+  });
+
+  test("@t54 a mermaid block that cannot be drawn shows its code as text", async () => {
+    const broken = "graph TD\n  A-->B\n  B-->";
+    const renders: string[] = [];
+    fakeMermaid(renders);
+    const out = render("```mermaid\n" + broken + "\n```");
+    await until(() => renders.length > 0, "the render attempt");
+    await settle();
+    expect(out.querySelector("[data-testid=reading-mermaid]")).toBeNull();
     const block = out.querySelector<HTMLElement>("[data-testid=reading-code-block]")!;
     expect(block.querySelector("[data-testid=reading-code-language]")?.textContent).toBe("mermaid");
-    expect(block.querySelector("pre")?.textContent).toBe(source);
-    expect(out.querySelector("svg")).toBeNull();
-    expect(out.querySelector("iframe, canvas, script")).toBeNull();
+    expect(block.querySelector("pre")?.textContent).toBe(broken);
+  });
+
+  test("@t54 a mermaid block shows its code as text when the diagram library cannot be loaded", async () => {
+    let attempts = 0;
+    setMermaidLoader(async () => { attempts += 1; throw new Error("offline"); });
+    const out = render("```Mermaid\n" + SOURCE + "\n```");
+    await until(() => attempts > 0, "the load attempt");
+    await settle();
+    expect(out.querySelector("[data-testid=reading-mermaid]")).toBeNull();
+    expect(out.querySelector("[data-testid=reading-code-block] pre")?.textContent).toBe(SOURCE);
+  });
+
+  test("@t54 other languages are never sent to the diagram renderer", async () => {
+    const renders: string[] = [];
+    fakeMermaid(renders);
+    const out = render("```ts\nconst a = 1;\n```");
+    await settle();
+    expect(renders).toEqual([]);
+    expect(out.querySelector("[data-testid=reading-mermaid]")).toBeNull();
   });
 
   test("@t54 a code block without a language gets the plain-text label", () => {

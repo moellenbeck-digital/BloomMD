@@ -8,6 +8,7 @@ import type { Definition, Nodes, Root, RootContent, TableRow } from "mdast";
 import { useLocale } from "../i18n/LocaleContext";
 import type { Translations } from "../i18n/translations";
 import { toSafeImageSrc, toSafeLink } from "../utils/safe-url";
+import { LazyMermaidReadingBlock } from "../visuals/lazy";
 
 // GitHub-flavoured Markdown, the same dialect the NodeEditor (MDXEditor) writes: tables, task lists,
 // strikethrough and autolinks. The tree is rendered as React elements; raw HTML is shown as text.
@@ -145,7 +146,7 @@ function renderNode(node: Nodes, ctx: RenderContext): ReactNode {
     case "code": {
       const language = (node.lang ?? "").trim();
       const label = language || t.codeBlockPlainText;
-      return (
+      const codeBlock = (
         <figure className="my-4 min-w-0 overflow-hidden rounded-md border border-[var(--color-border)] bg-[var(--color-surface-sunken)]" data-testid="reading-code-block" data-language={language}>
           <figcaption className="border-b border-[var(--color-border)] px-3 py-1 font-mono text-xs text-[var(--color-ink-muted)]" data-testid="reading-code-language">{label}</figcaption>
           <pre
@@ -156,6 +157,8 @@ function renderNode(node: Nodes, ctx: RenderContext): ReactNode {
           ><code>{node.value}</code></pre>
         </figure>
       );
+      // A mermaid block is drawn as a diagram (the rendering of the node editor); if that fails, the code stays visible as text.
+      return language.toLowerCase() === "mermaid" ? <LazyMermaidReadingBlock code={node.value} fallback={codeBlock} /> : codeBlock;
     }
     case "thematicBreak":
       return <hr className="my-6 border-[var(--color-border)]" />;

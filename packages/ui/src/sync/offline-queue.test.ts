@@ -108,11 +108,153 @@ describe("offline queue provider", () => {
     provider.destroy();
   });
 
-  test("without the offline option nothing new is sent", () => {
+  test("without the offline option no device is announced and an unchanged note sends no offline state", () => {
     const provider = new SyncProvider({ url: "ws://test", doc: new Y.Doc() });
     provider.connect();
     latest().open();
     expect(latest().sent.map(messageType)).not.toContain(MSG_DEVICE);
+    expect(latest().sent.map(messageType)).not.toContain(MSG_RECONCILE);
+    provider.destroy();
+  });
+
+  test("without the offline option an edit before the first sync is announced ahead of the handshake (#861)", () => {
+    const doc = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const provider = new SyncProvider({ url: "ws://test", doc });
+    yRenameNode(doc, "alpha", "Alpha umbenannt");
+    provider.connect();
+    latest().open();
+    const types = latest().sent.map(messageType);
+    expect(types).not.toContain(MSG_DEVICE);
+    expect(types.indexOf(MSG_RECONCILE)).toBeGreaterThanOrEqual(0);
+    expect(types.indexOf(MSG_RECONCILE)).toBeLessThan(types.indexOf(MSG_SYNC));
+    provider.destroy();
+  });
+
+  test("without the offline option an edit made while disconnected is announced on the next connection (#861)", async () => {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(server));
+    const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });
+    provider.connect();
+    latest().open();
+    // The handshake answer of the server establishes the base.
+    latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
+    latest().close(1006);
+    yRenameNode(doc, "alpha", "Alpha umbenannt");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    latest().open();
+    expect(latest().sent.map(messageType)).toContain(MSG_RECONCILE);
+    provider.destroy();
+  });
+
+  test("without the offline option a note that is still empty at the start gives no base; the fill after open is not announced on the next connection (#861)", async () => {
+    // Obsidian and the store open the document empty and fill it after the socket opened.
+    const doc = new Y.Doc();
+    const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });
+    provider.connect();
+    latest().open();
+    documentToYDoc(parseFile("offline.md", MARKDOWN), doc);
+    // The connection drops before the server answered anything.
+    latest().close(1006);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    latest().open();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    const types = latest().sent.map(messageType);
+    expect(types).not.toContain(MSG_RECONCILE);
+    expect(types).toContain(MSG_SYNC);
+    expect(provider.getStatus()).toBe("connected");
+    provider.destroy();
+  });
+
+  test("without the offline option the base moves to the state at the end of a connection, so a foreign change is no false conflict (#861)", async () => {
+    const { server, doc } = seed();
+    const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });
+    provider.connect();
+    latest().open();
+    latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
+    // A change of another client arrives while connected.
+    let foreign: Uint8Array | null = null;
+    server.once("update", (update: Uint8Array) => {
+      foreign = update;
+    });
+    yRenameNode(server, "beta", "Beta fremd");
+    const frame = encoding.createEncoder();
+    encoding.writeVarUint(frame, MSG_SYNC);
+    syncProtocol.writeUpdate(frame, foreign!);
+    latest().deliver(encoding.toUint8Array(frame));
+    expect(yDocToDocument(doc).nodes.get("beta")!.title).toBe("Beta fremd");
+    latest().close(1006);
+
+    // Offline: a local edit here, another change of the room there.
+    yRenameNode(doc, "alpha", "Alpha lokal");
+    yRenameNode(server, "beta", "Beta zwei");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    latest().open();
+    const message = latest().sent.find((bytes) => messageType(bytes) === MSG_RECONCILE);
+    expect(message).toBeDefined();
+    const decoder = decoding.createDecoder(message!);
+    decoding.readVarUint(decoder);
+    decoding.readVarString(decoder);
+    const base = decoding.readVarUint8Array(decoder);
+    const local = decoding.readVarUint8Array(decoder);
+    // The base holds what both sides had at the end of the connection, the foreign change included.
+    expect(yDocToDocument(docFromRecord({ state: base, base, savedAt: 0 })).nodes.get("beta")!.title).toBe("Beta fremd");
+    const plan = planOfflineMerge(server, { base, local, device: "", at: Date.now() });
+    expect(plan.conflicts).toEqual([]);
+    provider.destroy();
+  });
+
+  test("without the offline option and before any server answer, close 4014 is no file conflict: the provider connects again without an announced base (#861)", async () => {
+    // Room and device built the note from different node ids and an edit came before the first sync.
+    const doc = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const failures: string[] = [];
+    const provider = new SyncProvider({
+      url: "ws://test",
+      doc,
+      reconnectBaseDelayMs: 1,
+      onFailure: (failure) => failures.push(failure.kind),
+    });
+    yRenameNode(doc, "alpha", "Alpha lokal");
+    provider.connect();
+    latest().open();
+    expect(latest().sent.map(messageType)).toContain(MSG_RECONCILE);
+    latest().close(4014, "document-conflict");
+    expect(provider.getStatus()).toBe("reconnecting");
+    expect(failures).toEqual([]);
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    latest().open();
+    const types = latest().sent.map(messageType);
+    expect(types).not.toContain(MSG_RECONCILE);
+    expect(types).not.toContain(MSG_DEVICE);
+    expect(types).toContain(MSG_SYNC);
+    expect(provider.getStatus()).toBe("connected");
+    // The local state is untouched.
+    expect(yDocToDocument(doc).nodes.get("alpha")!.title).toBe("Alpha lokal");
+    provider.destroy();
+  });
+
+  test("close 4014 after the server answered once stays a document conflict (#861)", async () => {
+    const { server, doc } = seed();
+    const failures: string[] = [];
+    const provider = new SyncProvider({
+      url: "ws://test",
+      doc,
+      reconnectBaseDelayMs: 1,
+      onFailure: (failure) => failures.push(failure.kind),
+    });
+    provider.connect();
+    latest().open();
+    latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
+    latest().close(1006);
+    yRenameNode(doc, "alpha", "Alpha lokal");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    latest().open();
+    expect(latest().sent.map(messageType)).toContain(MSG_RECONCILE);
+    latest().close(4014, "document-conflict");
+    expect(provider.getStatus()).toBe("failed");
+    expect(failures).toEqual(["document-conflict"]);
     provider.destroy();
   });
 

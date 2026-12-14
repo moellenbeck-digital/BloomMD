@@ -95,6 +95,11 @@ export class SyncProvider {
   private base: Uint8Array | null;
   /** True while connected and something was exchanged since `base` was taken. */
   private baseDirty = false;
+  /**
+   * The provider took `base` from its own start state (no queue, so no stored base) and the server
+   * has not answered once. Such a base is a guess about the room, not a state both sides agreed on.
+   */
+  private baseIsStartState = false;
   /** The server has answered the handshake of the current connection. */
   private acked = false;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -117,8 +122,15 @@ export class SyncProvider {
     this.offline = opts.offline ?? null;
     // Without a stored base the state the provider starts with is the base. An edit made before
     // the first sync is then queued and announced like any offline edit; the server accepts
-    // nothing else from a connection that did not announce one (#261).
-    this.base = opts.offline ? (opts.offline.base ?? Y.encodeStateAsUpdate(this.doc)) : null;
+    // nothing else from a connection that did not announce one (#261). This holds without a local
+    // queue as well (#861): room and device build the note independently, so their Yjs histories
+    // differ, and an edit that only travels with the handshake would be put back by the server.
+    // A note that is still empty gives no base: Obsidian and the store fill the document after the
+    // socket opened, and the server cannot read a root from an empty base.
+    this.base = opts.offline?.base ?? this.startBase();
+    // Without a local queue (no IndexedDB) nothing stored the base, so it is a guess until the
+    // first server answer. The fallback in `onclose` relies on that.
+    this.baseIsStartState = !opts.offline && this.base !== null;
 
     if (this.offline) {
       this.persistHandler = () => this.scheduleSave();
@@ -279,6 +291,7 @@ export class SyncProvider {
         // queued edits look delivered.
         if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2 && !this.acked) {
           this.acked = true;
+          this.baseIsStartState = false;
           // Even a handshake that changes nothing establishes the base, which a reload may need.
           this.baseDirty = true;
           this.scheduleSave();
@@ -310,13 +323,24 @@ export class SyncProvider {
       // Ignore a late event from a socket that has already been replaced or explicitly cleaned up.
       if (this.ws !== ws) return;
       const accessRevoked = event.code === 4003;
-      const terminalFailure = this.terminalCloseFailure(event.code, event.reason);
+      // The server found no common lineage between the base and the room. When the base was only
+      // the provider's start state and the server never answered, that is no changed file: room
+      // and device built the note on their own (other node ids) and an edit came before the first
+      // sync. Connecting again without an announced base is the way it worked before (#861).
+      const fallbackToPlainSync = event.code === OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE
+        && this.baseIsStartState;
+      const terminalFailure = fallbackToPlainSync ? null : this.terminalCloseFailure(event.code, event.reason);
       console.warn("[bloommd] Sync WebSocket closed:", {
         code: event.code,
         reason: this.closeReasonCategory(event.code, event.reason),
         reconnectAttempt: this.reconnectAttempt,
       });
       this.cleanup();
+      if (fallbackToPlainSync) {
+        this.base = null;
+        this.baseIsStartState = false;
+        this.baseDirty = false;
+      }
       this.setStatus("disconnected");
       if (accessRevoked) {
         this.onAccessRevoked?.();
@@ -403,10 +427,10 @@ export class SyncProvider {
     this.stopResyncTimer();
     // The state at the moment the connection ends is what both sides agreed on; everything after
     // it is queued. Taken before the handlers are removed.
-    if (this.offline && this.ws) {
+    if (this.ws) {
       this.refreshBase();
       this.acked = false;
-      void this.saveNow();
+      if (this.offline) void this.saveNow();
     }
     if (this.updateHandler) {
       this.doc.off("update", this.updateHandler);
@@ -470,27 +494,36 @@ export class SyncProvider {
   }
 
   private announceOfflineState(ws: WebSocket): void {
-    if (!this.offline) return;
-    const device = encoding.createEncoder();
-    encoding.writeVarUint(device, MSG_DEVICE);
-    encoding.writeVarString(device, this.offline.device);
-    ws.send(encoding.toUint8Array(device));
+    if (this.offline) {
+      const device = encoding.createEncoder();
+      encoding.writeVarUint(device, MSG_DEVICE);
+      encoding.writeVarString(device, this.offline.device);
+      ws.send(encoding.toUint8Array(device));
+    }
 
     const state = Y.encodeStateAsUpdate(this.doc);
     if (!this.base || !hasPendingChanges(state, this.base)) return;
     const reconcile = encoding.createEncoder();
     encoding.writeVarUint(reconcile, MSG_RECONCILE);
-    encoding.writeVarString(reconcile, this.offline.device);
+    // An empty label becomes the server's "unknown device".
+    encoding.writeVarString(reconcile, this.offline?.device ?? "");
     encoding.writeVarUint8Array(reconcile, this.base);
     encoding.writeVarUint8Array(reconcile, state);
     ws.send(encoding.toUint8Array(reconcile));
   }
 
+  /** The state the provider starts with is the base, unless the note has no nodes yet. */
+  private startBase(): Uint8Array | null {
+    return this.doc.getMap("nodes").size > 0 ? Y.encodeStateAsUpdate(this.doc) : null;
+  }
+
   /** While connected the whole local state counts as agreed; once offline it is frozen. */
   private refreshBase(): void {
     if (!this.baseDirty) return;
-    this.base = Y.encodeStateAsUpdate(this.doc);
     this.baseDirty = false;
+    // A note that is still empty is no base (see `startBase`).
+    if (this.doc.getMap("nodes").size === 0) return;
+    this.base = Y.encodeStateAsUpdate(this.doc);
   }
 
   private scheduleSave(): void {

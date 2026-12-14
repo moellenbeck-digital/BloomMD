@@ -25,6 +25,7 @@ import {
   type DocumentPersistence,
 } from "./persistence";
 import { AccountQuotaExceededError, QUOTA_EXCEEDED_CLOSE_CODE } from "@bloommd/core/account-quota";
+import type { MindMapDocument } from "@bloommd/core";
 import type { RoomDescriptor, SyncRoom, SyncServerConfig, WebSocketData } from "./types";
 import { createFileLineageStore, lineageFingerprint, type LineageStore } from "./lineage";
 import { readdir, rename as renameFile } from "node:fs/promises";
@@ -2255,6 +2256,43 @@ describe("a late seed with other node ids (#996)", () => {
     expect(document.rootId).toBe(roomRoot);
     expect([...document.nodes.values()].filter((node) => node.parentId === null)).toHaveLength(1);
     expect([...document.nodes.values()].map((node) => node.title).filter((title) => title === "Alpha")).toHaveLength(1);
+  });
+
+  test("a room restored from a state with two roots keeps the root of the loaded file as its anchor (#1001)", async () => {
+    const fileA = parseFile("test.md", "# Wurzel <!-- bloommd:id=root-a -->\n\n## Alpha <!-- bloommd:id=a1 -->\n");
+    const seedB = parseFile("test.md", "# Wurzel <!-- bloommd:id=root-b -->\n\n## Alpha <!-- bloommd:id=b1 -->\n");
+    // The stored state holds both trees, and its root entry names the second root.
+    const state = documentToYDoc(fileA);
+    Y.applyUpdate(state, Y.encodeStateAsUpdate(documentToYDoc(seedB)));
+    state.getMap("meta").set("rootId", "root-b");
+    // The loaded file is the document of the first root; the store keeps every node of the state.
+    const loaded: MindMapDocument = { ...fileA, nodes: new Map([...fileA.nodes, ...seedB.nodes]) };
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async () => structuredClone(loaded),
+      save: async (_d, document) => document,
+    };
+    await createFileLineageStore(join(tempDir, ".bloommd", "sync-lineage")).save("test.md", {
+      state: Y.encodeStateAsUpdate(state),
+      content: lineageFingerprint(loaded),
+      version: undefined,
+      authors: [],
+    });
+
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    // Setup check: the room really holds the restored state with the wrong root entry.
+    expect(room.yDoc.getMap("meta").get("rootId")).toBe("root-b");
+    expect(room.yDoc.getMap("nodes").size).toBe(4);
+
+    // Any write to the tree makes the room check it.
+    room.yDoc.getMap<Y.Map<unknown>>("nodes").get("a1")!.set("parentId", "root-a");
+
+    const document = yDocToDocument(room.yDoc);
+    expect(document.rootId).toBe("root-a");
+    expect([...document.nodes.values()].filter((node) => node.parentId === null).map((node) => node.id)).toEqual(["root-a"]);
+    expect([...document.nodes.keys()].sort()).toEqual(["a1", "root-a"]);
   });
 });
 

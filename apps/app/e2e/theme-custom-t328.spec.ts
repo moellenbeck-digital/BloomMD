@@ -106,7 +106,7 @@ async function levelTwoNode(page: Page) {
 }
 
 async function minimapColors(page: Page) {
-  const minimap = page.getByTestId("react-flow-minimap").first();
+  const minimap = page.locator(".react-flow__minimap").first();
   await expect(minimap).toBeVisible();
   const background = (await style(minimap, ["background-color"]))["background-color"] ?? "";
   const nodes = page.locator(".react-flow__minimap-node");

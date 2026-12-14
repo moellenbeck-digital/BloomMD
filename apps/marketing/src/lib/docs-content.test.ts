@@ -106,6 +106,15 @@ function docPageLinks(markdown: string): string[] {
     .map((match) => `${match[1] ?? ""}${/(?:^\?|&)lang=en(?:&|$)/.test(match[2] ?? "") ? "?lang=en" : ""}`);
 }
 
+const APP_DIR = join(ROOT, "src", "app");
+
+/** Site paths of links that are not help pages (`/docs…`) and not pictures; `?…` and `#…` cut off. */
+function siteLinks(markdown: string): string[] {
+  return [...withoutCode(markdown).matchAll(/(?<!!)\[[^\]]*\]\((\/[^)\s?#]*)(?:[?#][^)\s]*)?\)/g)]
+    .map((match) => match[1] ?? "")
+    .filter((target) => target !== "" && !/^\/docs(\/|$)/.test(target));
+}
+
 describe("links between help pages", () => {
   for (const file of files) {
     const draft = parseDocPage(file, read(file)) === null;
@@ -118,7 +127,18 @@ describe("links between help pages", () => {
     });
   }
 
+  // Links like /demo or /download are no help pages: they must be a page of the site or a file in public/ (#949).
+  for (const file of files) {
+    test(`${file}: every other internal link points to a page or a file of the site`, () => {
+      for (const target of siteLinks(read(file))) {
+        const found = existsSync(join(APP_DIR, target, "page.tsx")) || existsSync(join(PUBLIC_DIR, target));
+        expect(found, `${target} is neither an app route nor a file under public/`).toBe(true);
+      }
+    });
+  }
+
   test("the link check rejects drafts, missing languages and missing pages", () => {
+    expect(siteLinks("[a](/demo) [b](/docs/web) ![c](/x.png) [d](https://a.b/c) [e](/download?lang=en#x)")).toEqual(["/demo", "/download"]);
     expect(docPageLinks("[a](/docs/web?lang=en#x) [b](/docs) [c](/docs/web#top)")).toEqual(["web?lang=en", "", "web"]);
     expect(publishedPages.has("export")).toBe(false);
     expect(allPages.has("export")).toBe(true);

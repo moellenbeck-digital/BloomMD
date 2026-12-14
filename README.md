@@ -283,7 +283,7 @@ bun run build:release-artifacts     # builds agent/wiki single binaries and arti
 bun run build:desktop-macos         # builds the stable macOS BloomMD.app and DMG
 bun run verify:desktop-macos        # verifies the stable macOS DMG and app bundle signature
 
-# Optional mobile package, not part of the closed beta support scope
+# Optional mobile package, not part of the supported release scope
 bun run --cwd packages/mobile build
 ```
 
@@ -376,12 +376,12 @@ Copy `apps/app/.env.example` to `apps/app/.env.local` for local product developm
 `apps/marketing/.env.example` to `apps/marketing/.env.local` for the public site. A local app demo
 can run with file storage and auth bypass defaults; the hosted beta needs a stricter environment.
 
-Required for the hosted closed beta:
+Required for the hosted app (production):
 
 - `DATABASE_URL` with `sslmode=require` or `sslmode=verify-full`
 - `BLOOMMD_AUTH_SECRET`
 - `BLOOMMD_REQUIRE_AUTH=1`
-- `BLOOMMD_BETA_ACCESS=1` (closed-beta gate on: invitation only; any other value or unset: open
+- `BLOOMMD_BETA_ACCESS=1` (access gate on: registration only with an invitation; any other value or unset: open
   self-registration, then no invitation list is required)
 - `BLOOMMD_INTERNAL_INVITE_SECRET` for DB-backed beta invites (no longer used by the marketing app since the waitlist admin was removed)
 - optional fallback: `BLOOMMD_BETA_ALLOWED_EMAILS` or `BLOOMMD_BETA_INVITE_CODES`
@@ -594,7 +594,7 @@ app sends path-only pageviews and allowlisted, content-free demo events from
 Next.js images need to be built with the values present; changing only a runtime secret does not
 activate analytics in an already built browser bundle.
 
-Stripe credentials are intentionally not required for the closed beta. They are only demanded when
+Stripe credentials are intentionally not required while billing is off. They are only demanded when
 `BLOOMMD_BILLING_ENABLED=1`; while the flag is off, checkout, portal and webhook routes answer
 `404`.
 

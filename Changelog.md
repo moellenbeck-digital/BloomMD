@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.58, Marketing 0.8.0-develop.58, Sync 0.8.0-develop.58, Desktop 0.8.0-develop.58] - 14.12.2026
 - Themes (Ticket 328): Unter eigenen Farbthemen folgen jetzt auch Zweigknoten, Auswahlring, der aktive Knopf im Perspektiven-Umschalter und die Minimap dem Thema; die Schrift auf dem Akzent bleibt lesbar (mindestens 4,5:1), die Minimap hat unter hellen Themen keinen weißen Hintergrund mehr. Ohne eigenes Thema ändert sich nichts. / Themes (ticket 328): Under custom colour themes, branch nodes, the selection ring, the active perspective button and the minimap now follow the theme too; text on the accent stays readable (at least 4.5:1) and the minimap no longer stays white under light themes. Without a custom theme nothing changes.
 
 ## [Web-App 0.8.0-develop.57, Marketing 0.8.0-develop.57, Sync 0.8.0-develop.57] - 14.12.2026

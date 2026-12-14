@@ -171,7 +171,9 @@ export function createRoomManager(
   // document, and a cloud document must not get a copy outside the database (see `lineage.ts`).
   // Dot directories are not listed as documents.
   const lineageWrites = new Map<string, Promise<void>>();
-  const lineageStore = config.databaseUrl ? null : createFileLineageStore(join(config.baseDir, ".bloommd", "sync-lineage"));
+  // `baseDir` is required in production (`types.ts`); a partial config (library consumer, test)
+  // simply keeps no history file instead of failing when the manager is created.
+  const lineageStore = config.databaseUrl || !config.baseDir ? null : createFileLineageStore(join(config.baseDir, ".bloommd", "sync-lineage"));
   const mutatingKeys = new Set<string>();
   let draining = false;
 

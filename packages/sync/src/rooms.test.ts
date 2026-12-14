@@ -1784,6 +1784,24 @@ describe("offline merge after a restart of the sync server (#493)", () => {
     expect(closed).toEqual([4014]);
   });
 
+  test("a room manager without a base directory keeps no history file and still works", async () => {
+    // A library consumer or a test can build the manager with a partial config. The history file
+    // is optional, so a missing `baseDir` must not stop the manager from being created (#493).
+    const { baseDir: _omitted, ...partial } = config;
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => parseFile(descriptor.filename, SAMPLE_MD),
+      save: async (_descriptor, document) => document,
+    };
+    const manager = createRoomManager(partial as never, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "No base directory"));
+    await manager.persistRoom(room);
+    await manager.shutdown();
+    expect(await readdir(tempDir).catch(() => [])).not.toContain(".bloommd");
+  });
+
   test("renaming a document moves its history file, deleting it removes the file", async () => {
     const files = createFilePersistence(config);
     const persistence: DocumentPersistence = {

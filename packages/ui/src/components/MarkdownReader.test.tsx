@@ -102,6 +102,8 @@ describe("MarkdownReader", () => {
     const out = render("| Name | Wert |\n| :--- | ---: |\n| a | 1 |\n| b | 2 |");
     const region = out.querySelector<HTMLElement>("[data-testid=reading-table]")!;
     expect(region.className).toContain("overflow-x-auto");
+    // Wörter in Zellen bleiben ganz (kein geerbtes overflow-wrap:anywhere), sonst schrumpft die Tabelle statt zu scrollen.
+    expect(region.className).toContain("[overflow-wrap:normal]");
     expect(region.getAttribute("tabindex")).toBe("0");
     expect([...region.querySelectorAll("th")].map((cell) => cell.textContent)).toEqual(["Name", "Wert"]);
     expect(region.querySelectorAll("tbody tr").length).toBe(2);

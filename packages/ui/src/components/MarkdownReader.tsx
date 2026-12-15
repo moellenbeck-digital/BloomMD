@@ -170,7 +170,7 @@ function renderNode(node: Nodes, ctx: RenderContext): ReactNode {
           tabIndex={0}
           role="region"
           aria-label={t.readingTable}
-          className="my-4 max-w-full overflow-x-auto rounded-md border border-[var(--color-border)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-bloom)]"
+          className="my-4 max-w-full overflow-x-auto rounded-md border [overflow-wrap:normal] border-[var(--color-border)] focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--color-bloom)]"
           data-testid="reading-table"
         >
           <table className="min-w-full border-collapse text-sm">

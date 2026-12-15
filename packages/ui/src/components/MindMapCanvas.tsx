@@ -419,6 +419,9 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
           onAskAgent?.();
           return;
         }
+        // On touch screens Chrome moves a tap near a node onto the node's action bar (touch adjustment). The bar
+        // is no empty canvas: such a click must keep the node selected.
+        if (target?.closest('[data-testid="node-action-toolbar"]')) return;
         if (target?.closest(".react-flow__pane")) setSelectedNodeId(null);
       }}
     >

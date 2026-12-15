@@ -106,7 +106,7 @@ export interface AgentDocuments {
   /** null when the document does not exist. */
   read(path: string): Promise<AgentDocument | null>;
   /** Writes when `expectedVersion` still matches (null = must not exist yet). */
-  write(path: string, markdown: string, expectedVersion: string | null): Promise<{ version: string }>;
+  write(path: string, markdown: string, expectedVersion: string | null): Promise<{ version: string; /** The file time this write left behind, for stores with files. */ fileChangedAt?: number }>;
   /** Deletes a document; without it, undoing a created document is refused. */
   remove?(path: string): Promise<void>;
 }
@@ -158,6 +158,16 @@ export function cloudAreaOf(filename: string): string {
 }
 
 /**
+ * The title part of a cloud file name `Area › Sub – Title.md`: everything behind the first separator,
+ * matching how `cloudAreaOf` reads the area. `null` for a name without an area.
+ */
+export function cloudTitleOf(filename: string): string | null {
+  if (!cloudAreaOf(filename)) return null;
+  const title = filename.slice(filename.indexOf(CLOUD_TITLE_SEPARATOR) + CLOUD_TITLE_SEPARATOR.length);
+  return title.replace(/\.md$/i, "").trim() || null;
+}
+
+/**
  * A path-style name for the cloud ("Team/ops/Übersicht.md") in the stored spelling ("Team › ops – Übersicht.md"):
  * the segments before the last "/" are the area, the last one is the title. Empty segments and edge whitespace drop out;
  * a name without "/" stays as it is. Run it before sanitizeMarkdownFilename, which would turn "/" into "-" and lose the area.
@@ -176,9 +186,30 @@ export function areaSegments(area: string): string[] {
   return area.split("/").map((segment) => segment.trim()).filter(Boolean);
 }
 
-/** An area path in its stored spelling: trimmed parts joined by "/". */
+/**
+ * The parts of a name a person typed for a rule: "A/B" and "A › B" (the spelling of cloud file names)
+ * are the same sub-area. Not for the area of a stored map: a vault folder may really contain "›".
+ */
+function ruleSegments(area: string): string[] {
+  return area.split(/[\/›]/).map((segment) => segment.trim()).filter(Boolean);
+}
+
+/** A "›" with nothing on one side ("Finanzen ›", "› Spesen"): the name of the rule is not finished. */
+export function isUnfinishedArea(area: string): boolean {
+  return /(^|[\/›])\s*›|›\s*($|[\/›])/.test(area.trim());
+}
+
+/**
+ * The name a rule is stored under. An unfinished name is only completed for `kein`: completing a grant
+ * would open the parent area, so it keeps its spelling, which `accessFor` never lets open anything.
+ */
+export function storedAreaName(area: string, access: string): string {
+  return access !== "kein" && isUnfinishedArea(area) ? area.trim() : normalizeAreaPath(area);
+}
+
+/** An area path in its stored spelling: trimmed parts joined by "/". A name of separators only stays as it is. */
 export function normalizeAreaPath(area: string): string {
-  return areaSegments(area).join("/");
+  return ruleSegments(area).join("/") || areaSegments(area).join("/");
 }
 
 /** The key two spellings of an area share ("Arbeit/Plan" and "arbeit/ plan" are the same area). */
@@ -242,18 +273,24 @@ export function parseAccessConfig(json: string | null): AgentAccessConfig {
 
 const STRICTNESS: Record<string, number> = { kein: -1, read: 0, propose: 1, write: 2 };
 
+function stricter<A extends string>(a: A, b: A): A {
+  return STRICTNESS[b]! < STRICTNESS[a]! ? b : a;
+}
+
 /**
- * What the agent may do in `area` ("Learnings/dev-team" is a sub-area of "Learnings"). The longest
- * matching rule wins: a sub-area before its parent area before the default. Names are compared
- * the way `foldName` does ("Arbeit" also covers "arbeit"); two spellings of the same area keep
- * the strictest right.
+ * The right of the longest rule covering `area`, both read with `split` (with `strictest`: the strictest
+ * of all covering rules instead); null without such a rule.
  */
-export function accessFor<A extends string = AgentAccess>(config: { access: A; areas?: Record<string, A> }, area: string): A {
+function ruleFor<A extends string>(areas: Record<string, A>, area: string, split: (name: string) => string[], strictest = false): A | null {
+  const target = split(area).map(foldName);
   let depth = -1;
   let access: A | null = null;
-  for (const [key, value] of Object.entries(config.areas ?? {})) {
-    if (!areaCovers(key, area)) continue;
-    const length = areaSegments(key).length;
+  for (const [key, value] of Object.entries(areas)) {
+    const rule = split(key).map(foldName);
+    // A rule without a name covers the top level only; one made of "›" alone must not open it.
+    const covers = rule.length === 0 ? target.length === 0 && !key.includes("›") : rule.every((segment, index) => target[index] === segment);
+    if (!covers) continue;
+    const length = strictest ? 0 : rule.length;
     if (length > depth) {
       depth = length;
       access = value;
@@ -261,7 +298,35 @@ export function accessFor<A extends string = AgentAccess>(config: { access: A; a
       access = value;
     }
   }
-  return access ?? config.access;
+  return access;
+}
+
+function rightUnder<A extends string>(areas: Record<string, A>, fallback: A, area: string): A {
+  if (!area.includes("›")) return ruleFor(areas, area, ruleSegments) ?? fallback;
+  // The area itself contains "›" (a folder or file name really spelled so), so it is unclear which rule
+  // means it: a saved "A › B" reads "A/B". Take the strictest of every rule that could cover it and of
+  // the literal reading, so such a name never gets more than its own rule gave.
+  const possible = ruleFor(areas, area, ruleSegments, true) ?? fallback;
+  const literal = ruleFor(areas, area, areaSegments) ?? fallback;
+  return stricter(possible, literal);
+}
+
+/**
+ * What the agent may do in `area` ("Learnings/dev-team" is a sub-area of "Learnings"). The longest
+ * matching rule wins: a sub-area before its parent area before the default. Names are compared
+ * the way `foldName` does ("Arbeit" also covers "arbeit"); a rule may be written "A/B" or "A › B",
+ * and two spellings of the same area keep the strictest right. Stored rules count as they are.
+ * A rule with an unfinished name only ever limits, it never opens anything.
+ */
+export function accessFor<A extends string = AgentAccess>(config: { access: A; areas?: Record<string, A> }, area: string): A {
+  const entries = Object.entries(config.areas ?? {});
+  const finished = Object.fromEntries(entries.filter(([key]) => !isUnfinishedArea(key))) as Record<string, A>;
+  let access = rightUnder(finished, config.access, area);
+  // Each unfinished rule on its own, next to the finished ones: it may lower the right, never raise it.
+  for (const [key, value] of entries.filter(([key]) => isUnfinishedArea(key))) {
+    access = stricter(access, rightUnder({ ...finished, [key]: value }, config.access, area));
+  }
+  return access;
 }
 
 /**
@@ -288,7 +353,7 @@ function strictConfig(input: unknown, maxAreas: number, allowed: readonly string
   const areas: Record<string, string> = {};
   const byKey = new Map<string, string>();
   for (const [name, access] of entries) {
-    const area = normalizeAreaPath(name);
+    const area = storedAreaName(name, access as string);
     if (!area || area.length > 200) throw new Error("An area needs a name of 1 to 200 characters.");
     if (!allowed.includes(access as string)) throw new Error(`The right for "${area}" must be ${words}.`);
     const key = areaKey(area);
@@ -452,7 +517,7 @@ export class AgentLedger {
     const written = await store.write(proposal.path, approvedProposalMarkdown(proposal, current?.markdown ?? null), changed ? current?.version ?? null : proposal.baseVersion);
     const changeId = await this.remember({ origin: "approved", tool: `${proposal.tool} (approved by ${reviewer})`, path: proposal.path, before: current?.markdown ?? null, afterVersion: written.version, reason: proposal.reason, source: proposal.source });
     await this.files.remove(`proposals/${proposal.id}.json`);
-    await this.log({ event: "approved", path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
+    await this.log({ event: "approved", version: written.version, fileChangedAt: written.fileChangedAt, beforeVersion: current?.version ?? null, path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
     return { applied: proposal.id, changeId, path: proposal.path };
   }
 
@@ -491,14 +556,16 @@ export class AgentLedger {
         return { proposed: proposalId, changeId, path: current.path };
       }
     }
+    let restored: string | null = null;
+    let fileChangedAt: number | undefined;
     if (record.before === null) {
       if (!store.remove) throw new Error("Removing a created cloud map is not supported; delete it in BloomMD.");
       await store.remove(record.path);
     } else {
-      await store.write(record.path, record.before, current.version);
+      ({ version: restored, fileChangedAt } = await store.write(record.path, record.before, current.version));
     }
     await this.files.remove(`history/${changeId}.json`);
-    await this.log({ event: "undone", path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
+    await this.log({ event: "undone", version: restored, fileChangedAt, beforeVersion: current.version, path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
     return { undone: changeId, path: record.path };
   }
 

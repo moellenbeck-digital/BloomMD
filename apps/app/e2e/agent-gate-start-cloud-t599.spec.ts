@@ -57,7 +57,7 @@ test.describe("agent gate start (Cloud)", () => {
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
     // Das Konto wird über den Link der Bestätigungsmail (Outbox-Datei) freigeschaltet.
     await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
-    await page.goto(latestLink(email, "/api/auth/verify-email")!);
+    await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
 
     await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
     await login(page, email);
@@ -112,7 +112,9 @@ test.describe("agent gate start (Cloud)", () => {
     } finally {
       // Aufräumen mit eigener Frist, damit ein Fehler im Test nicht hinter dem Test-Timeout verschwindet.
       if (tokenId) await owner.delete("/api/account/access-tokens", { ...json(request), data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
-      await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      // Soft: a leftover account on the test system must be visible, without hiding the error of the case itself.
+      expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
     }
   });
 });

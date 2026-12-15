@@ -119,6 +119,8 @@ export interface Treffer {
   gekennzeichnet: boolean;
   /** Pfad der Quelle, die das Zitat nennt, falls es eines gibt. */
   zitatQuelle: string | null;
+  /** Das Zitat des Treffers (Quelle, Abschnitt, Aussage word for word), falls der Treffer eines trägt (T4, #773). */
+  zitat: { quelle: string; abschnitt: string; aussage: string } | null;
 }
 
 const RETIRED = new Set(["veraltet", "ersetzt", "verworfen"]);
@@ -132,7 +134,7 @@ export function leseTreffer(kanal: Kanal, ausgabe: string): Treffer[] {
   const parsed = parseJson(ausgabe);
   const liste: unknown[] = kanal === "mcp" ? (parsed as { hits?: unknown[] } | undefined)?.hits ?? [] : kanal === "agenten-cli" ? (parsed as { treffer?: unknown[] } | undefined)?.treffer ?? [] : Array.isArray(parsed) ? parsed : [];
   return liste.flatMap((entry) => {
-    const hit = entry as { path?: unknown; pfad?: unknown; status?: unknown; expired?: unknown; abgelaufen?: unknown; citation?: { source?: unknown } | null };
+    const hit = entry as { path?: unknown; pfad?: unknown; status?: unknown; expired?: unknown; abgelaufen?: unknown; citation?: { source?: unknown; section?: { heading?: unknown } | null; excerpt?: unknown } | null };
     const pfad = typeof hit.path === "string" ? hit.path : typeof hit.pfad === "string" ? hit.pfad : null;
     if (pfad === null) return [];
     return [
@@ -141,6 +143,7 @@ export function leseTreffer(kanal: Kanal, ausgabe: string): Treffer[] {
         quelle: quelleZuPfad(pfad),
         gekennzeichnet: hit.expired === true || hit.abgelaufen === true || (typeof hit.status === "string" && RETIRED.has(hit.status)),
         zitatQuelle: typeof hit.citation?.source === "string" ? hit.citation.source : null,
+        zitat: typeof hit.citation?.source === "string" ? { quelle: hit.citation.source, abschnitt: typeof hit.citation.section?.heading === "string" ? hit.citation.section.heading : "", aussage: typeof hit.citation.excerpt === "string" ? hit.citation.excerpt : "" } : null,
       },
     ];
   });

@@ -43,10 +43,15 @@ export interface Translations {
   newMindmapPrompt: string;
   searchMindmaps: string;
   noSearchResults: string;
+  /** #821: Hinweis unter „Keine Treffer“ bei einer Frage (gleicher Text wie `KEYWORD_SEARCH_HINTS` in @bloommd/core; ein Test hält beide gleich, damit translations.ts ohne Core-Import klein bleibt). */
+  searchKeywordHint: string;
   commandPalette: string;
   commandPlaceholder: string;
   categoryCommands: string;
   categoryNodes: string;
+  categoryContent: string;
+  searchContentsPending: string;
+  searchContentsIncomplete: string;
   searchNodes: string;
   showSelectedNode: string;
   searchEverything: string;
@@ -168,6 +173,10 @@ export interface Translations {
   bibliographyHint: string;
   bibliographyEmpty: string;
   backlinkFrom: string;
+  crossMapRelationFrom: string;
+  crossMapTargetMissing: string;
+  crossMapTargetUnavailable: string;
+  crossMapRelationBadge: string;
   workspaceReference: string;
   content: string;
   fileContentDescription: string;
@@ -284,6 +293,15 @@ export interface Translations {
   mindMap: string;
   outline: string;
   presentation: string;
+  readingMode: string;
+  readingModeHint: string;
+  readingView: string;
+  backToMap: string;
+  codeBlockPlainText: string;
+  readingTable: string;
+  readingTaskDone: string;
+  readingTaskOpen: string;
+  readingImageUnavailable: string;
   edgeMode: string;
   structure: string;
   links: string;
@@ -551,6 +569,9 @@ export interface Translations {
   shortcutBackToWorkspace: string;
   shortcutForwardToFile: string;
   shortcutBackToCanvas: string;
+  shortcutReadingMode: string;
+  shortcutExitReading: string;
+  shortcutReadingScroll: string;
   shortcutSelectNode: string;
   shortcutSelectChild: string;
   shortcutSelectParent: string;
@@ -643,10 +664,14 @@ export const translations: Record<Locale, Translations> = {
     newMindmapPrompt: "Name der neuen Mindmap:",
     searchMindmaps: "Mindmaps suchen...",
     noSearchResults: "Keine Treffer gefunden.",
+    searchKeywordHint: "Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)",
     commandPalette: "Command Palette",
     commandPlaceholder: "Mindmap, Node oder Aktion suchen...",
     categoryCommands: "Aktionen",
     categoryNodes: "Knoten",
+    categoryContent: "Inhalt",
+    searchContentsPending: "Karteninhalte werden durchsucht …",
+    searchContentsIncomplete: "Nicht alle Karteninhalte konnten durchsucht werden.",
     searchNodes: "Knoten suchen",
     showSelectedNode: "Ausgewählten Knoten zeigen",
     searchEverything: "Alles",
@@ -767,6 +792,10 @@ export const translations: Record<Locale, Translations> = {
     bibliographyHint: "citekey dieser Map und der verlinkten Maps",
     bibliographyEmpty: "Keine Zitierschlüssel (citekey im Frontmatter) in dieser Map und den verlinkten Maps gefunden.",
     backlinkFrom: "Backlink von %title%",
+    crossMapRelationFrom: "aus %title%",
+    crossMapTargetMissing: "Ziel fehlt",
+    crossMapTargetUnavailable: "nicht verfügbar",
+    crossMapRelationBadge: "%count% Verweis(e) in andere Maps",
     workspaceReference: "Workspace-Referenz",
     content: "Inhalt",
     fileContentDescription: "Dieser Node steht für eine Datei. Bearbeitbare Inhalte liegen in den daraus abgeleiteten Abschnitts-Nodes.",
@@ -882,6 +911,15 @@ export const translations: Record<Locale, Translations> = {
     mindMap: "Mindmap",
     outline: "Gliederung",
     presentation: "Präsentation",
+    readingMode: "Lesemodus",
+    readingModeHint: "Dokument ruhig und nur lesend ansehen",
+    readingView: "Lesemodus: Dokument",
+    backToMap: "Zurück zur Map",
+    codeBlockPlainText: "Text",
+    readingTable: "Tabelle",
+    readingTaskDone: "Erledigt",
+    readingTaskOpen: "Offen",
+    readingImageUnavailable: "Bild nicht verfügbar",
     edgeMode: "Kantenmodus",
     structure: "Struktur",
     links: "Links",
@@ -1082,7 +1120,7 @@ export const translations: Record<Locale, Translations> = {
     aboutTitle: "Über BloomMD",
     aboutClose: "Über-Dialog schließen",
     aboutTagline: "Markdown bleibt die Quelle. BloomMD macht Struktur sichtbar.",
-    aboutBetaBadge: "M1 · Closed Beta",
+    aboutBetaBadge: "M1 · Beta",
     aboutVersionLoading: "Build-Version wird geladen...",
     aboutLocalFirst: "Local-first · Markdown-first · macOS-first",
     aboutWebLocalFirst: "Local-first · Markdown-first · Web-App",
@@ -1097,11 +1135,11 @@ export const translations: Record<Locale, Translations> = {
     aboutDocumentation: "Dokumentation",
     aboutSupport: "Hilfe und Feedback",
     aboutBetaStatus: "M1-Beta-Status",
-    aboutBetaStatusDescription: "Der aktuelle Fokus der geschlossenen Beta – und was bewusst noch folgt.",
+    aboutBetaStatusDescription: "Der aktuelle Fokus der Beta – und was bewusst noch folgt.",
     aboutBetaMac: "macOS ist die primäre M1-Beta-Plattform.",
-    aboutBetaWeb: "Die Web-App ist Teil der geschlossenen M1-Beta und erfordert eine Einladung.",
+    aboutBetaWeb: "Die Web-App ist für die Registrierung offen und bleibt eine M1-Beta.",
     aboutBetaMobile: "Mobile (iOS/Android) ist außerhalb des M1-Beta-Supports.",
-    aboutBetaCollaboration: "Cloud-Sync und Zusammenarbeit werden als geschlossene Beta schrittweise erweitert.",
+    aboutBetaCollaboration: "Cloud-Sync und Zusammenarbeit sind Teil der Beta und werden schrittweise erweitert.",
     aboutBetaObsidian: "Obsidian-Integration und weitere Distribution folgen nach M1.",
     aboutBuildDetails: "Technische Build-Details",
     aboutBuildTag: "Git-Tag",
@@ -1148,6 +1186,9 @@ export const translations: Record<Locale, Translations> = {
     shortcutBackToWorkspace: "Zur Workspace-Übersicht",
     shortcutForwardToFile: "Zur zuletzt geöffneten Datei",
     shortcutBackToCanvas: "Am Knoten: Panel schließen / Auswahl aufheben",
+    shortcutReadingMode: "Lesemodus betreten oder verlassen",
+    shortcutExitReading: "Im Lesemodus: zurück zur Map",
+    shortcutReadingScroll: "Im Lesemodus: Text scrollen",
     shortcutSelectNode: "Node auswählen",
     shortcutSelectChild: "Erstes Kind auswählen",
     shortcutSelectParent: "Parent auswählen",
@@ -1235,10 +1276,14 @@ export const translations: Record<Locale, Translations> = {
     newMindmapPrompt: "Name of new mindmap:",
     searchMindmaps: "Search mindmaps...",
     noSearchResults: "No results found.",
+    searchKeywordHint: "Search with keywords (2–3 words, not a full question)",
     commandPalette: "Command Palette",
     commandPlaceholder: "Search mindmap, node, or action...",
     categoryCommands: "Actions",
     categoryNodes: "Nodes",
+    categoryContent: "Content",
+    searchContentsPending: "Searching map contents …",
+    searchContentsIncomplete: "Not all map contents could be searched.",
     searchNodes: "Find nodes",
     showSelectedNode: "Show selected node",
     searchEverything: "All",
@@ -1359,6 +1404,10 @@ export const translations: Record<Locale, Translations> = {
     bibliographyHint: "citekey of this map and the maps it links to",
     bibliographyEmpty: "No citation keys (citekey in the frontmatter) found in this map or the maps it links to.",
     backlinkFrom: "Backlink from %title%",
+    crossMapRelationFrom: "from %title%",
+    crossMapTargetMissing: "Target missing",
+    crossMapTargetUnavailable: "not available",
+    crossMapRelationBadge: "%count% reference(s) to other maps",
     workspaceReference: "Workspace reference",
     content: "Content",
     fileContentDescription: "This node represents a file. Editable content lives in the derived section nodes.",
@@ -1474,6 +1523,15 @@ export const translations: Record<Locale, Translations> = {
     mindMap: "Mind map",
     outline: "Outline",
     presentation: "Presentation",
+    readingMode: "Reading mode",
+    readingModeHint: "View the document calmly, read-only",
+    readingView: "Reading mode: document",
+    backToMap: "Back to map",
+    codeBlockPlainText: "Text",
+    readingTable: "Table",
+    readingTaskDone: "Done",
+    readingTaskOpen: "Open",
+    readingImageUnavailable: "Image not available",
     edgeMode: "Edge mode",
     structure: "Structure",
     links: "Links",
@@ -1674,7 +1732,7 @@ export const translations: Record<Locale, Translations> = {
     aboutTitle: "About BloomMD",
     aboutClose: "Close About dialog",
     aboutTagline: "Markdown remains the source. BloomMD makes structure visible.",
-    aboutBetaBadge: "M1 · Closed Beta",
+    aboutBetaBadge: "M1 · Beta",
     aboutVersionLoading: "Loading build version...",
     aboutLocalFirst: "Local-first · Markdown-first · macOS-first",
     aboutWebLocalFirst: "Local-first · Markdown-first · web app",
@@ -1689,11 +1747,11 @@ export const translations: Record<Locale, Translations> = {
     aboutDocumentation: "Documentation",
     aboutSupport: "Help and feedback",
     aboutBetaStatus: "M1 beta status",
-    aboutBetaStatusDescription: "The current focus of the closed beta – and what intentionally follows later.",
+    aboutBetaStatusDescription: "The current focus of the beta – and what intentionally follows later.",
     aboutBetaMac: "macOS is the primary M1 beta platform.",
-    aboutBetaWeb: "The web app is part of the closed M1 beta and requires an invitation.",
+    aboutBetaWeb: "The web app is open for registration and remains an M1 beta.",
     aboutBetaMobile: "Mobile (iOS/Android) is outside M1 beta support.",
-    aboutBetaCollaboration: "Cloud sync and collaboration are being expanded step by step as a closed beta.",
+    aboutBetaCollaboration: "Cloud sync and collaboration are part of the beta and are being expanded step by step.",
     aboutBetaObsidian: "Obsidian integration and further distribution follow after M1.",
     aboutBuildDetails: "Technical build details",
     aboutBuildTag: "Git tag",
@@ -1740,6 +1798,9 @@ export const translations: Record<Locale, Translations> = {
     shortcutBackToWorkspace: "Back to workspace overview",
     shortcutForwardToFile: "Forward to the previously opened file",
     shortcutBackToCanvas: "On a node: close panel / clear selection",
+    shortcutReadingMode: "Enter or leave reading mode",
+    shortcutExitReading: "In reading mode: back to the map",
+    shortcutReadingScroll: "In reading mode: scroll the text",
     shortcutSelectNode: "Select node",
     shortcutSelectChild: "Select first child",
     shortcutSelectParent: "Select parent",

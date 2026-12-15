@@ -124,7 +124,7 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -288,8 +288,10 @@ jobs:
       )
     # 30 -> 40: the agent-gate cloud run (#600) adds a dev-server start and a migrated database.
     # 40 -> 55: the trial suites (#274, #378) add two more dev-server starts, each with its own migrated database.
-    # 55 -> 65: the abuse-protection suite (#277) adds an app and a marketing dev-server start and a migrated database.
-    timeout-minutes: 65
+    # 55 -> 65: the abuse-protection suite (#277) adds an app build, an app and a marketing server start and a migrated database.
+    # 65 -> 75: the offline suites in file mode (#862, #1003) add one sync server and one dev server, and run about 5–6.5 minutes
+    # locally (CI: about 9.6 minutes measured).
+    timeout-minutes: 75
     env:
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
       BLOOMMD_REQUIRE_AUTH: "1"
@@ -314,7 +316,7 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -402,10 +404,23 @@ jobs:
           e2e/accessibility.spec.ts
           e2e/auth-shortcuts.spec.ts
           e2e/theme-custom.spec.ts
+          e2e/theme-custom-t328.spec.ts
           e2e/release-contracts.spec.ts
           e2e/mobile-smoke.spec.ts
           e2e/workspace-agent-node.spec.ts
           e2e/link-preview-abuse-t210.spec.ts
+      # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
+      # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
+      # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
+      # targets are requested, so nothing leaves the runner. A skipped case proves nothing: exactly four tests must pass.
+      - name: Run link preview rate limit end-to-end tests (@t208)
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+        run: |
+          set -o pipefail
+          bun run test:e2e:link-preview-rate-limit 2>&1 | tee "$RUNNER_TEMP/link-preview-rate-limit.log"
+          grep -Eq "^ +4 passed" "$RUNNER_TEMP/link-preview-rate-limit.log" || { echo "::error title=link preview rate limit::expected 4 passed, none skipped"; exit 1; }
       # Plausible tracking (#299): the spec starts the production build above twice with different env
       # (tracking on, then BLOOMMD_PLAUSIBLE_DISABLED=true) and a local counterpart, so it needs no rebuild.
       # The default run above cannot cover it: its servers run in E2E test mode, which switches tracking off.
@@ -492,8 +507,27 @@ jobs:
         run: bun run test:e2e:beta
       # Separate run: the Wiki suite needs a server with the public Wiki enabled, and the main run
       # asserts it stays disabled. Next also refuses a second `next dev` for one project.
+      # It runs against a production build, not `next dev` (#866): the dev server compiled /wiki on the first
+      # request, which exceeded the 30 s test timeout in every run (first test only passed on a retry).
+      # The build before this one is the closed-beta build with other NEXT_PUBLIC_* values baked in, and the
+      # next build overwrites .next, so this suite gets its own. NEXT_PUBLIC_* must match
+      # playwright.wiki.config.ts (port 3311); BLOOMMD_WIKI_PUBLIC and BLOOMMD_WIKI_DIR are read at runtime
+      # (/api/wiki is force-dynamic) and are set by that config, not here.
+      - name: Build app production server for Wiki end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_AUTH_BYPASS: "1"
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          BLOOMMD_REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3311
+          NEXT_PUBLIC_APP_URL: http://localhost:3311
+          NEXT_PUBLIC_MARKETING_URL: http://localhost:3211
+        run: bun run build
       - name: Run Wiki end-to-end tests
         working-directory: apps/app
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
         run: bun run test:e2e:wiki
       # Cloud mode of `agent gate start` / `agent gate finish` (#599 K6, #600 K8): real auth, a real agent token,
       # the migrated database above (migrations 019 and 020) and the sync server of that database. The Playwright
@@ -575,9 +609,24 @@ jobs:
       # DE and EN on app and marketing. Real auth, own migrated database, mails only into the file outbox (the config sets
       # PLAYWRIGHT_MAIL_OUTBOX itself and starts the marketing site for K6). A skipped case proves nothing, so the run
       # must report exactly six passed tests.
+      # This suite runs against a production build, not `next dev`: the dev server restarts itself once its heap passes
+      # 80 % of the limit, which closed the port in the middle of K5 (ERR_CONNECTION_REFUSED). `next start` has no such
+      # restart and compiles nothing on demand. NEXT_PUBLIC_* are baked in here and must match the ports of
+      # playwright.account-abuse.config.ts. The marketing server for K6 serves the marketing build from above.
+      - name: Build app production server for account abuse end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          BLOOMMD_REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3513
+          NEXT_PUBLIC_APP_URL: http://localhost:3513
+          NEXT_PUBLIC_MARKETING_URL: http://localhost:3514
+        run: bun run build
       - name: Run account abuse protection end-to-end tests (@t277 K1-K6)
         working-directory: apps/app
         env:
+          PLAYWRIGHT_SERVER_MODE: production
           PLAYWRIGHT_ACCOUNT_ABUSE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_account_abuse
           RESEND_API_KEY: ""
           RESEND_FROM_EMAIL: ""
@@ -590,6 +639,64 @@ jobs:
             exit "$code"
           }
           grep -Eq "^ +6 passed" "$RUNNER_TEMP/account-abuse.log" || { echo "::error title=account abuse::expected 6 passed (K1-K6), none skipped"; exit 1; }
+      # @t261 in cloud mode (#492): the offline conflict spec against its own throwaway database. The Playwright config
+      # (playwright.offline-cloud.config.ts) starts its own sync server and app on that database, with real auth.
+      - name: Create and migrate offline cloud database
+        env:
+          PGPASSWORD: bloommd-ci-only
+        run: |
+          set -euo pipefail
+          psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
+          DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
+      - name: Run offline conflict end-to-end tests in cloud mode (@t261, #492)
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud
+          RESEND_API_KEY: ""
+          RESEND_FROM_EMAIL: ""
+        run: |
+          bun run test:e2e:offline-cloud || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+      # The offline specs in file mode (#862, #1003): @t261 (offline-collaboration) and the first sync after offline work
+      # (@t529, @t551). No database: playwright.offline.config.ts starts its own sync server and app on ports 3612, 4612
+      # and 4622, apart from the cloud run above (3614, 4614). The suites run one after the other, and the config resets
+      # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on
+      # ports 3613, 4613, 300 s per test instead of 180 s; the run with video is test:e2e:offline-t346:video). It stays a
+      # separate run until its CI run time is measured (#862).
+      # The step is strict: the run must report exactly 13 passed and no flaky, skipped, failed, interrupted or did-not-run
+      # case. A skipped case proves nothing (@t493 skips itself unless the project is chromium-offline). Playwright counts a
+      # case that passed on a retry (CI: 2 retries) as flaky, not as passed, so a flaky case fails the step. The known
+      # flakes are fixed: #1010 (cold start of the dev server, first @t261 case) in PR #1017 and #1015 (@t551) in PR #1016.
+      # The run takes about 5–6.5 minutes locally (CI: about 9.6 minutes measured) with one sync server and one dev server.
+      - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, #862)
+        working-directory: apps/app
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/offline.log"
+          # Number from a Playwright summary line such as "  12 passed (6.5m)" or "  1 flaky"; 0 if the line is missing.
+          count() { sed -nE "s/^ +([0-9]+) $1( \(.*\))?\$/\1/p" "$log" | head -n 1; }
+          bun run test:e2e:offline 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            echo "offline flaky cases: $(count flaky || true)"
+            exit "$code"
+          }
+          passed=$(count passed || true); flaky=$(count flaky || true); skipped=$(count skipped || true)
+          failed=$(count failed || true); interrupted=$(count interrupted || true); notrun=$(count "did not run" || true)
+          passed=${passed:-0}; flaky=${flaky:-0}; skipped=${skipped:-0}
+          failed=${failed:-0}; interrupted=${interrupted:-0}; notrun=${notrun:-0}
+          echo "offline: $passed passed, $flaky flaky, $skipped skipped, $failed failed, $interrupted interrupted, $notrun did not run"
+          {
+            echo "### Offline file mode"
+            echo "$passed passed, $flaky flaky, $skipped skipped, $failed failed, $interrupted interrupted, $notrun did not run"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          [ "$((failed + interrupted + notrun))" -eq 0 ] || { echo "::error title=offline file mode::failed, interrupted or not run cases found"; exit 1; }
+          [ "$skipped" -eq 0 ] || { echo "::error title=offline file mode::skipped cases found; a skipped case proves nothing"; exit 1; }
+          [ "$passed" -eq 13 ] && [ "$flaky" -eq 0 ] || { echo "::error title=offline file mode::expected 13 passed and 0 flaky, got $passed passed, $flaky flaky (known flake causes: #1010 cold start, #1015 @t551)"; exit 1; }
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of
@@ -664,7 +771,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

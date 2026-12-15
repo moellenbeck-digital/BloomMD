@@ -42,6 +42,8 @@ export default defineConfig({
       BLOOMMD_REQUIRE_AUTH: "1",
       BLOOMMD_E2E_AUTH_BYPASS: "1",
       BLOOMMD_WIKI_PUBLIC: "1",
+      // Released areas of the public Wiki (#950): the fixture bundle is meant to be public as a whole.
+      BLOOMMD_WIKI_PUBLIC_AREAS: "*",
       BLOOMMD_WIKI_DIR: T533_WIKI_DIR,
       BLOOMMD_WIKI_PROPOSALS_DIR: T533_PROPOSALS_DIR,
     },

@@ -1,6 +1,6 @@
 "use client";
 
-import { lazy, Suspense, type ComponentProps } from "react";
+import { lazy, Suspense, type ComponentProps, type ReactNode } from "react";
 import type { CodeBlockEditorDescriptor, CodeBlockEditorProps } from "@mdxeditor/editor";
 
 /**
@@ -10,6 +10,7 @@ import type { CodeBlockEditorDescriptor, CodeBlockEditorProps } from "@mdxeditor
  */
 
 const MermaidCodeBlock = lazy(() => import("./MermaidCodeBlock").then((module) => ({ default: module.MermaidCodeBlock })));
+const MermaidReadingBlock = lazy(() => import("./MermaidReadingBlock").then((module) => ({ default: module.MermaidReadingBlock })));
 const NodeImageGallery = lazy(() => import("./NodeImageGallery").then((module) => ({ default: module.NodeImageGallery })));
 const VisualViewer = lazy(() => import("./VisualViewer").then((module) => ({ default: module.VisualViewer })));
 
@@ -40,6 +41,15 @@ export function LazyVisualViewer(props: ComponentProps<typeof VisualViewer>) {
   return (
     <Suspense fallback={null}>
       <VisualViewer {...props} />
+    </Suspense>
+  );
+}
+
+/** Mermaid block of the reading mode; the code as text (`fallback`) shows while the chunk loads and when the diagram cannot be drawn. */
+export function LazyMermaidReadingBlock({ code, fallback }: { code: string; fallback: ReactNode }) {
+  return (
+    <Suspense fallback={fallback}>
+      <MermaidReadingBlock code={code} fallback={fallback} />
     </Suspense>
   );
 }

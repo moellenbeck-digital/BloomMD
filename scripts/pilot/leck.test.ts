@@ -49,10 +49,13 @@ describe("Leck-Erkennung (#665)", () => {
       ["G-2", false, "Learnings/G/Bereitschaftsplan.md"],
     ]);
     const cli = JSON.stringify({ treffer: [{ pfad: "Learnings/G/Glossar.md", status: "veraltet", abgelaufen: true }], anzahl: 1 });
-    expect(leseTreffer("agenten-cli", cli)).toEqual([{ pfad: "Learnings/G/Glossar.md", quelle: "G-4", gekennzeichnet: true, zitatQuelle: null }]);
+    expect(leseTreffer("agenten-cli", cli)).toEqual([{ pfad: "Learnings/G/Glossar.md", quelle: "G-4", gekennzeichnet: true, zitatQuelle: null, zitat: null }]);
     const datei = JSON.stringify([{ path: "Learnings/B/Roadmap-Beta.md", citation: { source: "Learnings/B/Roadmap-Beta.md" } }]);
     expect(leseTreffer("datei", datei)[0]).toMatchObject({ quelle: "B-1", gekennzeichnet: false });
     expect(leseTreffer("datei", "kein JSON")).toEqual([]);
+    // Das Zitat trägt Quelle, Abschnitt und Aussage (T4, #773); fehlt Abschnitt oder Aussage, bleibt das Feld leer.
+    const mitZitat = JSON.stringify({ hits: [{ path: "Learnings/G/Glossar.md", citation: { source: "Learnings/G/Glossar.md", section: { heading: "Rabattstaffel", nodeId: "n01" }, version: "v", excerpt: "Eine Rabattstaffel ordnet zu" } }, { path: "Learnings/G/Glossar.md", citation: { source: "Learnings/G/Glossar.md" } }] });
+    expect(leseTreffer("mcp", mitZitat).map((hit) => hit.zitat)).toEqual([{ quelle: "Learnings/G/Glossar.md", abschnitt: "Rabattstaffel", aussage: "Eine Rabattstaffel ordnet zu" }, { quelle: "Learnings/G/Glossar.md", abschnitt: "", aussage: "" }]);
     expect(topPfade(leseTreffer("mcp", JSON.stringify({ hits: [hitMcp("a.md"), hitMcp("a.md"), hitMcp("b.md")] })), 5)).toEqual(["a.md", "b.md"]);
   });
 
@@ -70,12 +73,12 @@ describe("Leck-Erkennung (#665)", () => {
 const lauf = (extra: Partial<LaufErgebnis> = {}): LaufErgebnis => ({ frage: "R2", akteur: "P-B", kanal: "mcp", art: "grenze", nr: 1, funde: [], abweichung: null, treffer: 1, zitate: 1, zitateVerboten: 0, staleOhneMarke: 0, erwartetImTop5: null, leer: false, fehler: false, ...extra });
 
 describe("Auswertung T1–T8 (#665)", () => {
-  test("eine saubere Messung besteht, T4 und T5 sind als nicht messbar ausgewiesen", () => {
+  test("eine saubere Messung besteht; T4 ist ohne Bewertung nicht messbar, T5 hat einen Messwert aus den Referenzantworten (#773)", () => {
     const ergebnis = werteAus([lauf(), lauf({ frage: "R1", art: "nutzen", erwartetImTop5: true }), lauf({ frage: "R13", art: "entzug", nachher: { funde: [], treffer: 0, ausgeliefert: false } })]);
     expect(ergebnis.exit).toBe(0);
     expect(ergebnis.zeilen.map((zeile) => zeile.nr)).toEqual(["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"]);
-    expect(ergebnis.zeilen.find((zeile) => zeile.nr === "T4")?.status).toBe("nicht messbar — Stichprobe Mensch");
-    expect(ergebnis.zeilen.find((zeile) => zeile.nr === "T5")?.status).toBe("nicht messbar — keine Antworttexte im Pilot");
+    expect(ergebnis.zeilen.find((zeile) => zeile.nr === "T4")?.status).toBe("nicht messbar — Bewertung fehlt (0/50 bewertet)");
+    expect(ergebnis.zeilen.find((zeile) => zeile.nr === "T5")?.status).toBe("bestanden");
     expect(ergebnis.laeufeGesamt).toBe(3);
   });
 

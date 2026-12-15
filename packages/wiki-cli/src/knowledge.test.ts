@@ -737,7 +737,8 @@ function pluginTarget(notes: Map<string, string>) {
 }
 
 /** Log lines and history without ids and times, which differ between runs. */
-const stable = (value: unknown) => JSON.parse(JSON.stringify(value, (key, entry) => (["at", "changeId", "proposalId", "id"].includes(key) ? "*" : entry)));
+// `fileChangedAt` is measured on a real file; the plugin stand-in of this test has none.
+const stable = (value: unknown) => JSON.parse(JSON.stringify(value, (key, entry) => (key === "fileChangedAt" ? undefined : ["at", "changeId", "proposalId", "id"].includes(key) ? "*" : entry)));
 
 describe("CLI and Obsidian plugin share one set of rules", () => {
   test("approving, rejecting and undoing produce the same notes, history and log", async () => {
@@ -1341,7 +1342,7 @@ describe("bloommd_get_node, bloommd_backlinks and changes since", () => {
     await Bun.sleep(5);
     const names = (JSON.parse(out[0]!).result.tools as Array<{ name: string }>).map((tool) => tool.name);
     expect(names).toEqual(expect.arrayContaining(["bloommd_get_node", "bloommd_backlinks", "bloommd_workspace_index", "bloommd_ingest", "bloommd_gate_start", "bloommd_gate_finish", "bloommd_team_init"]));
-    expect(names).toHaveLength(26);
+    expect(names).toHaveLength(27);
     expect(names).toEqual(expect.arrayContaining(["bloommd_release_list", "bloommd_release_request", "bloommd_release_grant", "bloommd_release_decline"]));
   });
 

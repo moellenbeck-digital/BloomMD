@@ -10,6 +10,8 @@ let role = "owner";
 mock.module("../../../../../lib/auth", () => ({ getApiRequestIdentity: async () => identity }));
 mock.module("../../../../../lib/db", () => ({
   consumeRateLimit: async () => null,
+  // A default only: a test that lists maps names its own further down.
+  ...{ listCloudDocuments: async () => ({ documents: [] as Array<{ filename: string }> }) },
   normalizeUuid: (value: string | undefined | null) => value ?? null,
   getWorkspaceForUser: async () => ({ id: WORKSPACE, name: "Team", slug: "team", kind: "team", role }),
   // Bun shares module mocks across test files; every export agent-review imports must exist.
@@ -24,6 +26,7 @@ mock.module("../../../../../lib/db", () => ({
     if (role !== "owner") throw new Error("Only workspace owners can manage agent rights and proposals.");
     return [{ tokenId: TOKEN, agentName: "OpenClaw", rights: { access: "propose", areas: {} } }];
   },
+  listCloudDocuments: async () => ({ documents: [{ filename: "Finanzen › Spesen – Beleg.md" }, { filename: "Finanzen › Spesen – Reise.md" }, { filename: "Arbeit – Plan.md" }, { filename: "Ohne Bereich.md" }] }),
   setAgentTokenRights: async (input: Record<string, unknown>) => { saved.push(input); return input.rights; },
 }));
 
@@ -48,6 +51,20 @@ describe("agent rights API", () => {
     const response = await put({ tokenId: TOKEN, access: "propose", areas: { " Learnings / dev-team ": "write", Learnings: "read" } });
     expect(response.status).toBe(200);
     expect(saved).toMatchObject([{ userId: USER, workspaceId: WORKSPACE, tokenId: TOKEN, rights: { access: "propose", areas: { "Learnings/dev-team": "write", Learnings: "read" } } }]);
+  });
+
+  test("the owner gets the areas that have maps, for the warning in the form", async () => {
+    const response = await route.GET(new Request(`https://app.bloommd.test/api/workspaces/${WORKSPACE}/agent-rights`), params);
+    expect((await response.json()).areas).toEqual(["Arbeit", "Finanzen/Spesen"]);
+  });
+
+  test("a half-typed grant is refused, a half-typed lock covers the whole area", async () => {
+    const refused = await put({ tokenId: TOKEN, access: "read", areas: { "Finanzen ›": "write" } });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ code: "INVALID_RIGHTS" });
+    expect(saved).toHaveLength(0);
+    expect((await put({ tokenId: TOKEN, access: "read", areas: { "Finanzen ›": "kein" } })).status).toBe(200);
+    expect(saved).toMatchObject([{ rights: { areas: { Finanzen: "kein" } } }]);
   });
 
   test("kein is accepted as the default and per area (#598)", async () => {

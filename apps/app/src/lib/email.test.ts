@@ -8,6 +8,7 @@ const originalFetch = globalThis.fetch;
 const originalEnv = {
   NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
   NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
+  NEXT_PUBLIC_MARKETING_URL: process.env.NEXT_PUBLIC_MARKETING_URL,
   NODE_ENV: process.env.NODE_ENV,
   RESEND_API_KEY: process.env.RESEND_API_KEY,
   RESEND_FROM_EMAIL: process.env.RESEND_FROM_EMAIL,
@@ -106,6 +107,35 @@ describe("account email links", () => {
     expect(english.text).toContain("ends on January 13, 2027 (1 day left)");
     expect(english.text).toContain("read-only and export remains possible");
     expect(english.text).not.toContain("Testaccount");
+  });
+
+  test("trial reminder mails name the Cloud plan with its price and link the pricing page, in German and English (#382)", async () => {
+    configureEmailTest();
+    delete process.env.NEXT_PUBLIC_MARKETING_URL;
+
+    const german = await captureMail(() => sendTrialReminderEmail("max@example.test", { daysLeft: 15, endsAt: "2027-01-14T00:00:00.000Z" }));
+    for (const part of [german.text, german.html]) {
+      expect(part).toContain("Tarif „Cloud“");
+      expect(part).toContain("6 EUR pro Monat oder 60 EUR pro Jahr");
+      expect(part).toContain("Buchen kannst du den Tarif, sobald er in deinem Konto angeboten wird.");
+      expect(part).toContain("Umsatzsteuer, soweit sie anfällt, weist der Checkout vor Abschluss der Buchung aus.");
+      expect(part).not.toContain("MwSt");
+      expect(part).not.toContain("lang=en");
+    }
+    expect(german.text).toContain("https://bloommd.io/leistungen\n");
+    expect(german.html).toContain("<a href=\"https://bloommd.io/leistungen\">Preise und Tarif ansehen</a>");
+
+    const english = await captureMail(() => sendTrialReminderEmail("max@example.test", { lang: "en", daysLeft: 7, endsAt: "2027-01-14T00:00:00.000Z" }));
+    for (const part of [english.text, english.html]) {
+      expect(part).toContain("plan “Cloud”");
+      expect(part).toContain("6 EUR per month or 60 EUR per year");
+      expect(part).toContain("You can book the plan as soon as it is offered in your account.");
+      expect(part).toContain("value-added tax, where it applies, is shown in the checkout before you complete the booking.");
+      expect(part).not.toContain("VAT");
+      expect(part).not.toContain("Tarif");
+    }
+    expect(english.text).toContain("https://bloommd.io/leistungen?lang=en\n");
+    expect(english.html).toContain("<a href=\"https://bloommd.io/leistungen?lang=en\">See prices and plan</a>");
   });
 
   test("beta invite mails point to the app signup form with the invited address", async () => {

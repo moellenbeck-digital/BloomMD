@@ -375,6 +375,10 @@ test.describe("Lesemodus @t54", () => {
     await prepare(page, { locale: "en" });
     await installDocApi(page, { [doc.file]: richMarkdown(doc.title, doc.slug) });
     await login(page, email);
+    // Die Sprache von /app kommt aus `?lang=` (proxy.ts, Header x-bloommd-locale), nicht aus dem localStorage;
+    // der Login leitet auf /app ohne `lang` weiter (siehe document-tabs.spec.ts, K6).
+    await page.goto("/app?lang=en", { waitUntil: "domcontentloaded" });
+    await expect(page.locator("#mindmap-canvas")).toBeVisible();
     const toggle = page.getByTestId("view-mode-reading");
     await expect(toggle).toHaveAttribute("aria-label", "Reading mode");
     await expect(toggle).toHaveAttribute("title", /Reading mode.*Alt\+L/);

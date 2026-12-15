@@ -3,7 +3,7 @@
  * accounts, idempotent), the single setting of trial_ends_at on confirmation and waitlist
  * activation, and the claim/release of the reminders. Runs only with BLOOMMD_TEST_DATABASE_URL (a
  * throwaway database; it is migrated here), e.g.
- * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 postgres:17-alpine`.
+ * `docker run -d -e POSTGRES_PASSWORD=qa -p 55434:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { testDatabaseUrl } from "./db-test-url";

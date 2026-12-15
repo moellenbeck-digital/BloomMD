@@ -71,7 +71,7 @@ export function GraphLayerControls({ layers, counts, onChange, hasSelection }: G
             onClick={() => onChange(GRAPH_PRESETS[preset])}
             className={`h-7 flex-1 rounded px-2 text-xs font-semibold transition ${
               active === preset
-                ? "bg-[#FF6B35] text-white"
+                ? "bg-[color:var(--color-bloom-strong)] text-[color:var(--color-on-bloom)]"
                 : "text-[var(--color-ink-muted)] hover:bg-[var(--color-surface-sunken)]"
             }`}
           >

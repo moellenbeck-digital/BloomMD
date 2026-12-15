@@ -1,4 +1,8 @@
-import type { MindMapNodeKind, MindMapNodeMetadata, MindMapNodeRelation } from "./types";
+import { derivedNodeIds, matchTextNodes, completeNodeIdMapping, textAnchors, encodeTextAnchor, decodeTextAnchor, resolveTextAnchor, type TextNode } from "./node-identity";
+import { clipText, isUpdatedAtOnlyMetadata, metadataCommentJson, type MindMapNodeKind, type MindMapNodeMetadata, type MindMapNodeRelation } from "./types";
+
+// One import and a plain export: the Obsidian mirror rewrites only one `from "./types"`.
+export { isUpdatedAtOnlyMetadata };
 
 export type MarkdownNodeKind = Exclude<MindMapNodeKind, "workspace" | "folder">;
 export type MarkdownNodeMetadata = Omit<MindMapNodeMetadata, "kind"> & { kind: MarkdownNodeKind };
@@ -85,10 +89,49 @@ function parseRelations(value: unknown): { relations: MindMapNodeRelation[] } | 
   return relations.length > 0 ? { relations } : {};
 }
 
+/** A relation target that points into another map: `<map-path>#<nodeId>` (stage 1 of #522, see `crossMapTarget` in knowledge.ts). */
+export interface CrossMapRelationTarget {
+  path: string;
+  nodeId: string;
+}
+
+/**
+ * Splits a relation target at its last `#` (a node id never contains one, a file name may). `null` for a target of the
+ * same map (no `#`) and for a hand-written malformed one (`#x`, `x#`), which no reader can judge. The single place that
+ * knows the target format; `crossMapTarget` in knowledge.ts throws on the malformed input, this one only displays.
+ */
+export function parseCrossMapRelationTarget(target: string): CrossMapRelationTarget | null {
+  const at = target.lastIndexOf("#");
+  if (at < 0) return null;
+  const path = target.slice(0, at).trim();
+  const nodeId = target.slice(at + 1).trim();
+  return path && nodeId ? { path, nodeId } : null;
+}
+
+/** Where a relation into another map leads, for the reader. `unavailable` reveals nothing (no title) about a map the reader may not open. */
+export type CrossMapResolution =
+  | { state: "ok"; path: string; nodeId: string; title: string }
+  | { state: "missing" }
+  | { state: "unavailable" };
+
+/** The node `nodeId` among `nodes` of the map `path`: `ok` with its current title, else `missing`. Nothing is followed when a map or node is renamed. */
+export function resolveCrossMapNode(path: string, nodes: Iterable<{ id: string; title: string }>, nodeId: string): CrossMapResolution {
+  for (const node of nodes) if (node.id === nodeId) return { state: "ok", path, nodeId: node.id, title: node.title };
+  return { state: "missing" };
+}
+
+/** A known task status, and `blockedBy` only together with `blocked`. Duplicated in both Markdown parsers, see parseRelations. */
+function parseTaskStatus(value: { status?: unknown; blockedBy?: unknown }): Pick<MindMapNodeMetadata, "status" | "blockedBy"> {
+  const { status, blockedBy } = value;
+  if (status === "open" || status === "in_progress" || status === "done") return { status };
+  if (status !== "blocked") return {};
+  return { status, ...(typeof blockedBy === "string" && blockedBy.trim() ? { blockedBy: decodeTextAnchor(blockedBy) ? blockedBy : clipText(blockedBy.trim()) } : {}) };
+}
+
 /** `owner` is read as an alias of `assignee`; the stored field stays `assignee` (the explicit one wins). Duplicated in both Markdown parsers, see parseRelations. */
 function parseAssignee(value: { assignee?: unknown; owner?: unknown }): { assignee: string } | Record<string, never> {
   for (const candidate of [value.assignee, value.owner]) {
-    if (typeof candidate === "string" && candidate.trim()) return { assignee: candidate.trim().slice(0, 120) };
+    if (typeof candidate === "string" && candidate.trim()) return { assignee: clipText(candidate.trim()) };
   }
   return {};
 }
@@ -111,10 +154,11 @@ function parseNodeMetadata(title: string): MarkdownNodeMetadata | undefined {
       ...(typeof record.file === "string" ? { file: record.file } : {}),
       ...(typeof record.targetNodeId === "string" ? { targetNodeId: record.targetNodeId } : {}),
       ...(typeof record.citation === "string" ? { citation: record.citation } : {}),
-      ...(record.status === "open" || record.status === "in_progress" || record.status === "done" ? { status: record.status } : {}),
+      ...parseTaskStatus(record),
       ...(record.decision === "proposed" || record.decision === "accepted" || record.decision === "rejected" ? { decision: record.decision } : {}),
       ...(typeof record.note === "string" && record.note.trim() ? { note: record.note } : {}),
       ...(typeof record.due === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.due) ? { due: record.due } : {}),
+      ...(typeof record.updatedAt === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.updatedAt) ? { updatedAt: record.updatedAt } : {}),
       ...parseAssignee(record),
       ...parseRelations(record.relations),
     };
@@ -124,8 +168,13 @@ function parseNodeMetadata(title: string): MarkdownNodeMetadata | undefined {
   }
 }
 
+// Bewusstes Duplikat von `randomUuid` aus ids.ts: Diese Datei wird als Einzeldatei in den öffentlichen
+// Obsidian-Mirror kopiert (Mirror-Vertrag) und darf deshalb nichts aus dem Core importieren. Über http fehlt
+// `crypto.randomUUID` (kein sicherer Kontext), `crypto.getRandomValues` gibt es überall.
 function generateNodeId(): string {
-  return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 function splitMarkdown(markdown: string): MarkdownLines {
@@ -293,6 +342,16 @@ export function parseHeadingTree(markdown: string): MarkdownHeadingNode[] {
     stack.push(node);
   });
 
+  const flat = headingTextNodes(roots);
+  const legacyIds = new Set(parsed.flatMap((heading) => heading.persistedId ? [heading.persistedId] : []));
+  const ids = derivedNodeIds(flat, legacyIds);
+  for (const node of flattenHeadings(roots)) node.id = ids.get(node.id)!;
+  const textNodes = headingTextNodes(roots);
+  const decode = (target: string) => {
+    const anchor = decodeTextAnchor(target);
+    return anchor ? resolveTextAnchor(anchor, textNodes) ?? target : target;
+  };
+  for (const node of flattenHeadings(roots)) if (node.metadata) node.metadata = mapHeadingTargets(node.metadata, decode);
   return roots;
 }
 
@@ -344,16 +403,24 @@ function requireHeading(markdown: string, id: string): MarkdownHeadingNode {
   return node;
 }
 
+/**
+ * The `bloommd:meta` comment of a heading line. The JSON runs to the last `}` before the closing `-->`
+ * (the same rule as the heading parser's), so a raw `-->` inside a value does not end the comment.
+ * A comment that is not JSON ends at the first `-->`, as before.
+ */
+const META_COMMENT_SOURCE = String.raw`<!--\s*bloommd:meta=(?:\{.*\}\s*-->|[\s\S]*?-->)`;
+const ID_COMMENT_SOURCE = String.raw`<!--\s*bloommd:id=[\s\S]*?-->`;
+
 function persistedMetadataSuffix(line: string): string {
-  return [...line.matchAll(/<!--\s*bloommd:(?:id|meta)=[\s\S]*?-->/gi)].map((match) => match[0]).join(" ");
+  return [...line.matchAll(new RegExp(`${ID_COMMENT_SOURCE}|${META_COMMENT_SOURCE}`, "gi"))].map((match) => match[0]).join(" ");
 }
 
 function persistedTypeMetadataSuffix(line: string): string {
-  return [...line.matchAll(/<!--\s*bloommd:meta=[\s\S]*?-->/gi)].map((match) => match[0]).join(" ");
+  return [...line.matchAll(new RegExp(META_COMMENT_SOURCE, "gi"))].map((match) => match[0]).join(" ");
 }
 
 function serializeNodeMetadata(metadata: MarkdownNodeMetadata): string {
-  return `<!-- bloommd:meta=${JSON.stringify(metadata).replace(/-->/g, "--\\u003e")} -->`;
+  return `<!-- bloommd:meta=${metadataCommentJson(metadata)} -->`;
 }
 
 function sameMetadata(left: MarkdownNodeMetadata | undefined, right: MarkdownNodeMetadata | undefined): boolean {
@@ -386,14 +453,24 @@ export function updateHeadingContent(markdown: string, id: string, content: stri
 
 export function updateHeadingMetadata(markdown: string, id: string, metadata: MarkdownNodeMetadata | undefined): string {
   const node = requireHeading(markdown, id);
-  // A plain topic needs no comment; a topic that links a note or other nodes keeps its metadata.
-  if (metadata?.kind === "topic" && !metadata.note && !metadata.relations?.length) metadata = undefined;
+  // A plain topic needs no comment; a topic that links a note or other nodes, or that names a
+  // source (`citation`), keeps its metadata, and of any other topic only `updatedAt` stays.
+  if (metadata?.kind === "topic" && !metadata.note && !metadata.citation && !metadata.relations?.length) {
+    metadata = metadata.updatedAt ? { kind: "topic", updatedAt: metadata.updatedAt } : undefined;
+  }
   const { lines, eol } = splitMarkdown(markdown);
   const source = lines[node.startLine] ?? "";
-  const withoutMetadata = source.replace(/\s*<!--\s*bloommd:meta=[\s\S]*?-->/gi, "").trimEnd();
+  const withoutMetadata = source.replace(new RegExp(`\\s*${META_COMMENT_SOURCE}`, "gi"), "").trimEnd();
   const suffix = metadata ? ` ${serializeNodeMetadata(metadata)}` : "";
   lines[node.startLine] = `${withoutMetadata}${suffix}`;
   return lines.join(eol);
+}
+
+/** Metadata with another task status; the reason (`blockedBy`) only stays while the task is blocked. */
+export function withTaskStatus<T extends Pick<MindMapNodeMetadata, "status" | "blockedBy">>(metadata: T, status: NonNullable<MindMapNodeMetadata["status"]>): T {
+  const next: T = { ...metadata, status };
+  if (status !== "blocked") delete next.blockedBy;
+  return next;
 }
 
 export function metadataEquals(left: MarkdownNodeMetadata | undefined, right: MarkdownNodeMetadata | undefined): boolean {
@@ -401,7 +478,9 @@ export function metadataEquals(left: MarkdownNodeMetadata | undefined, right: Ma
 }
 
 export function editHeading(markdown: string, id: string, title: string, content: string): string {
-  return updateHeadingContent(renameHeading(markdown, id, title), id, content);
+  const snapshot = materializeHeadingIds(markdown);
+  const edited = updateHeadingContent(renameHeading(snapshot, id, title), id, content);
+  return markdown.includes("<!-- bloommd:id=") ? edited : removeHeadingIds(edited);
 }
 
 export function addChildHeading(markdown: string, parentId: string, title = "New node"): string {
@@ -555,4 +634,97 @@ export function copyHeadingBranch(markdown: string, sourceId: string, targetPare
   }
   lines.splice(target.sectionEndLine, 0, ...branch);
   return lines.join(eol);
+}
+
+/** A flat text-only view shared by the ID matcher and reference addresses. */
+function headingTextNodes(roots: MarkdownHeadingNode[]): TextNode[] {
+  const nodes: TextNode[] = [];
+  function visit(node: MarkdownHeadingNode, parentId: string | null) {
+    nodes.push({ id: node.id, title: node.title, content: node.content, parentId });
+    node.children.forEach((child) => visit(child, node.id));
+  }
+  roots.forEach((node) => visit(node, null));
+  return nodes;
+}
+
+function mapHeadingTargets(metadata: MarkdownNodeMetadata, map: (id: string) => string): MarkdownNodeMetadata {
+  return { ...metadata,
+    ...(metadata.relations ? { relations: metadata.relations.map((relation) => ({ ...relation, target: map(relation.target) })) } : {}),
+    ...(metadata.targetNodeId && !metadata.file ? { targetNodeId: map(metadata.targetNodeId) } : {}),
+    ...(metadata.blockedBy ? { blockedBy: map(metadata.blockedBy) } : {}),
+  };
+}
+
+/** An in-memory editing snapshot. Never write its ID comments to the vault. */
+export function materializeHeadingIds(markdown: string, previous?: string): string {
+  // An unchanged file is the only safe positional identity proof, including identical duplicates.
+  if (previous !== undefined && removeHeadingIds(previous) === removeHeadingIds(markdown)) return previous;
+  const roots = parseHeadingTree(markdown);
+  const flat = headingTextNodes(roots);
+  let matches = previous ? matchTextNodes(headingTextNodes(parseHeadingTree(previous)), flat) : new Map<string, string>();
+  const { lines, eol } = splitMarkdown(markdown);
+  for (const node of flattenHeadings(roots)) {
+    if (extractBloomId(lines[node.startLine] ?? "") === node.id) matches.set(node.id, node.id);
+  }
+  matches = completeNodeIdMapping(flat, matches);
+  for (const node of flattenHeadings(roots)) {
+    let line = lines[node.startLine] ?? "";
+    const id = matches.get(node.id) ?? node.id;
+    if (extractBloomId(line) !== id) {
+      line = line.replace(/\s*<!--\s*bloommd:id=[\s\S]*?-->/gi, "");
+      line = `${line.trimEnd()} <!-- bloommd:id=${id} -->`;
+    }
+    line = rewriteMetadataTargetsInLine(line, (target) => {
+      const anchor = decodeTextAnchor(target);
+      const resolved = anchor ? resolveTextAnchor(anchor, flat) ?? target : target;
+      return matches.get(resolved) ?? resolved;
+    });
+    lines[node.startLine] = line;
+  }
+  return lines.join(eol);
+}
+
+/** Only heading ID comments are removed: examples inside fenced code and prose are untouched. */
+export function removeHeadingIds(markdown: string): string {
+  const roots = parseHeadingTree(markdown);
+  const flat = headingTextNodes(roots);
+  const byId = new Map(flat.map((node) => [node.id, node]));
+  const anchors = textAnchors(flat);
+  const encode = (target: string) => {
+    const node = byId.get(target);
+    return node ? encodeTextAnchor(anchors.get(node.id)!) : target;
+  };
+  const { lines, eol } = splitMarkdown(markdown);
+  for (const node of flattenHeadings(roots)) {
+    let line = (lines[node.startLine] ?? "").replace(/\s*<!--\s*bloommd:id=[\s\S]*?-->/gi, "");
+    line = rewriteMetadataTargetsInLine(line, encode);
+    lines[node.startLine] = line;
+  }
+  return lines.join(eol);
+}
+
+/** Change only reference addresses; unknown metadata and formatting otherwise stay untouched. */
+function rewriteMetadataTargetsInLine(line: string, map: (target: string) => string): string {
+  return line.replace(/<!--\s*bloommd:meta=(\{[\s\S]*?\})\s*-->/g, (comment, json: string) => {
+    try {
+      const value: Record<string, unknown> = JSON.parse(json);
+      let changed = false;
+      const target = (value: string) => { const next = map(value); changed ||= next !== value; return next; };
+      if (Array.isArray(value.relations)) value.relations = value.relations.map((entry: unknown) => {
+        if (!entry || typeof entry !== "object") return entry;
+        const relation = entry as Record<string, unknown>;
+        return typeof relation.target === "string" ? { ...relation, target: target(relation.target) } : entry;
+      });
+      if (typeof value.targetNodeId === "string" && !value.file) value.targetNodeId = target(value.targetNodeId);
+      if (typeof value.blockedBy === "string") value.blockedBy = target(value.blockedBy);
+      return changed ? `<!-- bloommd:meta=${JSON.stringify(value).replace(/-->/g, "--\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029")} -->` : comment;
+    } catch (error) {
+      console.warn("BloomMD: left malformed reference metadata unchanged", error);
+      return comment;
+    }
+  });
+}
+
+export function referenceLabel(target: string): string {
+  return decodeTextAnchor(target)?.title ?? target;
 }

@@ -63,6 +63,7 @@ function makeRoom(yDoc: Y.Doc, snapshots: ReturnType<typeof createFileSnapshotSt
     destroyTimer: null,
     isPersisting: false,
     revision: 0,
+    persistedRevision: 0,
     persistenceOperation: null,
     lastPersistError: null,
   };
@@ -97,6 +98,31 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("offline merge on the server", () => {
+  test("a plain-file cold reload rejects stale identities and ignores queued sync frames without changing either copy", () => {
+    const old = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(old);
+    const local = replica(old);
+    yRenameNode(local, "alpha", "Offline work");
+    const server = documentToYDoc(parseFile("offline.md", serializeToMarkdown(yDocToDocument(old))));
+    const before = Y.encodeStateAsUpdate(server);
+    const localBefore = Y.encodeStateAsUpdate(local);
+    const room = makeRoom(server, null, { t: Date.now() });
+    const closed: number[] = [];
+    const ws = { ...mockWs(), close: (code: number) => closed.push(code) } as unknown as Ws;
+    handleSyncMessage(server, reconcileMessage("Laptop", base, localBefore), ws, room);
+    expect(closed).toEqual([4014]);
+    // A client may already have queued a normal sync update before it receives the close frame.
+    const pending = encoding.createEncoder();
+    encoding.writeVarUint(pending, 0);
+    encoding.writeVarUint(pending, 2);
+    encoding.writeVarUint8Array(pending, localBefore);
+    handleSyncMessage(server, encoding.toUint8Array(pending), ws, room);
+    expect(Y.encodeStateAsUpdate(server)).toEqual(before);
+    expect(Y.encodeStateAsUpdate(local)).toEqual(localBefore);
+    room.awareness.destroy();
+    old.destroy(); local.destroy(); server.destroy();
+  });
+
   function scenario() {
     const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
     const base = Y.encodeStateAsUpdate(server);
@@ -139,7 +165,7 @@ describe("offline merge on the server", () => {
     expect(second.client).toContain("## Alpha-B");
     // The first snapshot is the original room and the first client's version.
     const first = store.read("offline.md", snapshots[0]!.id)!;
-    expect(first.server).toContain("## Alpha ");
+    expect(first.server).toContain("## Alpha\n");
     expect(first.client).toContain("## Alpha-A");
   });
 
@@ -281,7 +307,7 @@ describe("offline merge on the server", () => {
     function withHistory(telemetry?: SyncTelemetry) {
       const s = scenario();
       const files = new FileStore({ baseDir: join(dir, "notes"), backupsEnabled: false });
-      s.room.offline!.history = (filename, versions, at) => files.addBackups(filename, versions, at);
+      s.room.offline!.history = (filename, versions, at) => files.addBackups(filename, versions.map(serializeToMarkdown), at);
       const merge = (device: string, ws: Ws, base: Uint8Array | null, doc: Y.Doc) => {
         handleSyncMessage(s.server, reconcileMessage(device, base, Y.encodeStateAsUpdate(doc)), ws, s.room, telemetry);
       };
@@ -357,7 +383,7 @@ describe("offline merge on the server", () => {
       expect(events.join("\n")).toContain("offline.history");
     });
 
-    test("a room without history writer (cloud) merges as before", async () => {
+    test("a room without history writer merges as before", async () => {
       const { server, base, room, wsA, wsB, a, b } = scenario();
       expect(room.offline!.history ?? null).toBeNull();
       handleSyncMessage(server, reconcileMessage("Gerät A", base, Y.encodeStateAsUpdate(a)), wsA, room);

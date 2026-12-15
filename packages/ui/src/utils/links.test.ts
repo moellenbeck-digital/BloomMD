@@ -47,6 +47,13 @@ describe("map link resolution", () => {
     });
   });
 
+  test("a map file name without an anchor is a link to that map, a plain title is not", () => {
+    const [file, title, anchored] = extractMapLinksFromMarkdown("[[nachbar.md]] [[Kapitel 1]] [[nachbar.md#n-ziel|Ziel]]");
+    expect(file).toMatchObject({ raw: "nachbar.md", targetFile: "nachbar.md", targetNodeId: null });
+    expect(title).toMatchObject({ raw: "Kapitel 1", targetFile: null, targetNodeId: null });
+    expect(anchored).toMatchObject({ targetFile: "nachbar.md", targetNodeId: "n-ziel" });
+  });
+
   test("embedded drawings and images are attachments, not map links", () => {
     const links = extractMapLinksFromMarkdown("Siehe [[Kapitel 1]].\n\n![[Physik ink.svg]]\n![[Foto.png|200]]\n![[Andere Notiz]]");
     expect(links.map((link) => link.raw)).toEqual(["Kapitel 1", "Andere Notiz"]);
@@ -60,6 +67,17 @@ describe("map link resolution", () => {
       nodeId: "graph-theory",
       nodeTitle: "Graphentheorie",
     });
+  });
+
+  test("resolves heading fragments by title when there is no persisted ID", () => {
+    const [link] = extractMapLinksFromMarkdown("[[#Kapitel 1|Chapter]]");
+    expect(resolveMapLinkInDocument(link!, "README.md", nodes)).toEqual({
+      status: "resolved", nodeId: "chapter-1", nodeTitle: "Kapitel 1",
+    });
+    const [ambiguous] = extractMapLinksFromMarkdown("[[#Mehrdeutig]]");
+    expect(resolveMapLinkInDocument(ambiguous!, "README.md", nodes).status).toBe("ambiguous");
+    const [missing] = extractMapLinksFromMarkdown("[[#removed-legacy-id]]");
+    expect(resolveMapLinkInDocument(missing!, "README.md", nodes).status).toBe("missing");
   });
 
   test("keeps external map links separate from current-document navigation", () => {

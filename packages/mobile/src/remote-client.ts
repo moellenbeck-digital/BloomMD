@@ -1,4 +1,4 @@
-import { parseFile, serializeToMarkdown } from "@bloommd/core/browser";
+import { parseFile, serializeForTransport } from "@bloommd/core/browser";
 import type { MindMapDocument, MindMapListEntry } from "@bloommd/core/browser";
 
 export interface RemoteClientConfig {
@@ -62,7 +62,7 @@ export class MobileRemoteClient {
     const response = await fetch(`${this.baseUrl}/api/mindmaps/${encodeURIComponent(filename)}`, {
       method: "PUT",
       headers: this.headers(),
-      body: JSON.stringify({ markdown: serializeToMarkdown(document), expectedVersion: document.storage?.version }),
+      body: JSON.stringify({ markdown: serializeForTransport(document), expectedVersion: document.storage?.version }),
     });
     if (!response.ok) throw new Error(response.status === 409 ? "Remote document changed. Reload it before saving." : `Remote save failed (${response.status}).`);
     return (await response.json() as { storage?: MindMapDocument["storage"] }).storage;

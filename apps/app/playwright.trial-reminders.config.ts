@@ -9,6 +9,9 @@ import { nextServerCommand } from "./playwright-server";
  * The spec registers and confirms accounts for real and runs the reminder job (`bun run db:trial-reminders`) as a child
  * process with the same outbox; day 15 and day 23 are reached with the job's `--jetzt`, not by waiting.
  *
+ * K8 (existing accounts, switch `BLOOMMD_TRIAL_REMINDERS_EXISTING=1` for the job only), K9 (read-only from the end of the trial, server
+ * switch `BLOOMMD_TRIAL_READONLY=1`, end of the trial set in the database) and K10 (privacy page) are in the same spec.
+ *
  * Needs a migrated database: `PLAYWRIGHT_TRIAL_REMINDERS_DATABASE_URL` (or `DATABASE_URL`), e.g. the local stack from
  * `deploy/local/docker-compose.yml` after `bun run db:migrate`. A throwaway database: the spec deletes the accounts of its
  * test mailbox. Against a test system the suite runs with `playwright.testsystem.config.ts --grep @t274`; see e2e/README.md.
@@ -59,6 +62,8 @@ export default defineConfig({
       BLOOMMD_E2E_TEST_MODE: "1",
       BLOOMMD_E2E_MAIL_OUTBOX: MAIL_OUTBOX_PATH,
       BLOOMMD_E2E_AUTH_BYPASS: "",
+      // K9 (read-only after the trial) needs the switch on the server; K1-K8 and K10 do not touch it (their accounts are in the trial).
+      BLOOMMD_TRIAL_READONLY: "1",
       BLOOMMD_MAIL_HOURLY_LIMIT: "50",
       DATABASE_URL: databaseUrl,
     },

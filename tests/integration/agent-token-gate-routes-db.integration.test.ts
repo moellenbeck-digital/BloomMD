@@ -4,7 +4,7 @@
  * of them), and the fail-closed gate outside the cloud database (BLOOMMD_STORAGE_MODE=filesystem
  * with a configured database: the token still resolves, but there are no rights to check).
  * The routes run as handlers on real Request objects. Runs only with BLOOMMD_TEST_DATABASE_URL (a
- * throwaway database; it is migrated here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 postgres:17-alpine`.
+ * throwaway database; it is migrated here), e.g. `docker run -d -e POSTGRES_PASSWORD=qa -p 55433:5432 pgvector/pgvector:pg17`.
  */
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";

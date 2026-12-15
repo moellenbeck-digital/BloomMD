@@ -12,6 +12,14 @@
       "import": "./src/browser.ts",
       "types": "./src/browser.ts"
     },
+    "./transport-security": {
+      "import": "./src/transport-security.ts",
+      "types": "./src/transport-security.ts"
+    },
+    "./ids": {
+      "import": "./src/ids.ts",
+      "types": "./src/ids.ts"
+    },
     "./asset-path": {
       "import": "./src/asset-path.ts",
       "types": "./src/asset-path.ts"
@@ -44,6 +52,10 @@
       "import": "./src/account-quota.ts",
       "types": "./src/account-quota.ts"
     },
+    "./agent-gate-finish": {
+      "import": "./src/agent-gate-finish.ts",
+      "types": "./src/agent-gate-finish.ts"
+    },
     "./agent-ledger": {
       "import": "./src/agent-ledger.ts",
       "types": "./src/agent-ledger.ts"
@@ -51,6 +63,14 @@
     "./knowledge": {
       "import": "./src/knowledge.ts",
       "types": "./src/knowledge.ts"
+    },
+    "./knowledge-reviewers": {
+      "import": "./src/knowledge-reviewers.ts",
+      "types": "./src/knowledge-reviewers.ts"
+    },
+    "./knowledge-release": {
+      "import": "./src/knowledge-release.ts",
+      "types": "./src/knowledge-release.ts"
     },
     "./knowledge-yjs": {
       "import": "./src/knowledge-yjs.ts",
@@ -108,6 +128,10 @@
       "import": "./src/wiki-sources.ts",
       "types": "./src/wiki-sources.ts"
     },
+    "./wiki-boundary": {
+      "import": "./src/wiki-boundary.ts",
+      "types": "./src/wiki-boundary.ts"
+    },
     "./wiki-agent": {
       "import": "./src/wiki-agent.ts",
       "types": "./src/wiki-agent.ts"
@@ -143,6 +167,34 @@
     "./workspace-index": {
       "import": "./src/workspace-index.ts",
       "types": "./src/workspace-index.ts"
+    },
+    "./citation": {
+      "import": "./src/citation.ts",
+      "types": "./src/citation.ts"
+    },
+    "./hybrid-ranking": {
+      "import": "./src/hybrid-ranking.ts",
+      "types": "./src/hybrid-ranking.ts"
+    },
+    "./search-hint": {
+      "import": "./src/search-hint.ts",
+      "types": "./src/search-hint.ts"
+    },
+    "./chunking": {
+      "import": "./src/chunking.ts",
+      "types": "./src/chunking.ts"
+    },
+    "./agent-loop": {
+      "import": "./src/agent-loop.ts",
+      "types": "./src/agent-loop.ts"
+    },
+    "./embedding": {
+      "import": "./src/embedding.ts",
+      "types": "./src/embedding.ts"
+    },
+    "./read-boundary": {
+      "import": "./src/read-boundary.ts",
+      "types": "./src/read-boundary.ts"
     },
     "./workspace-search": {
       "import": "./src/workspace-search.ts",

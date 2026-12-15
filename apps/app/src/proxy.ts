@@ -1,3 +1,4 @@
+import { isPlainHttpRequest, STRICT_TRANSPORT_SECURITY } from "@bloommd/core/transport-security";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { publicMarketingUrl } from "./lib/deployment";
@@ -37,7 +38,7 @@ function marketingRedirect(request: NextRequest) {
   return response;
 }
 
-function contentSecurityPolicy() {
+function contentSecurityPolicy(plainHttp: boolean) {
   const syncOrigin = configuredOrigin(process.env.NEXT_PUBLIC_SYNC_URL);
   const connectSources = unique([
     "'self'",
@@ -62,8 +63,14 @@ function contentSecurityPolicy() {
     `connect-src ${connectSources.join(" ")}`,
     "worker-src 'self' blob:",
     "manifest-src 'self'",
-    process.env.NODE_ENV === "production" ? "upgrade-insecure-requests" : "",
+    // Left out for a request that provably came over plain http (#894): on an http IP the browser
+    // would fetch every script over https, which fails.
+    process.env.NODE_ENV === "production" && !plainHttp ? "upgrade-insecure-requests" : "",
   ].filter(Boolean).join("; ");
+}
+
+function requestIsPlainHttp(request: NextRequest) {
+  return isPlainHttpRequest(request.headers.get("x-forwarded-proto"), request.nextUrl.protocol);
 }
 
 /**
@@ -73,6 +80,14 @@ function contentSecurityPolicy() {
  * app root, so route separation is enforced by the build boundary rather than a runtime mode switch.
  */
 export async function proxy(request: NextRequest) {
+  const response = await handleRequest(request);
+  // HSTS on every response of this proxy, as the static header block did before; over http it is
+  // omitted (#894). Browsers ignore it there anyway.
+  if (!requestIsPlainHttp(request)) response.headers.set("Strict-Transport-Security", STRICT_TRANSPORT_SECURITY);
+  return response;
+}
+
+async function handleRequest(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const requestHeaders = new Headers(request.headers);
   requestHeaders.set("x-bloommd-locale", request.nextUrl.searchParams.get("lang") === "en" ? "en" : "de");
@@ -122,7 +137,7 @@ export async function proxy(request: NextRequest) {
   const response = NextResponse.next({ request: { headers: requestHeaders } });
   if (cors) for (const [key, value] of Object.entries(cors)) response.headers.set(key, value);
   response.headers.set("X-Robots-Tag", "noindex, nofollow");
-  response.headers.set("Content-Security-Policy", contentSecurityPolicy());
+  response.headers.set("Content-Security-Policy", contentSecurityPolicy(requestIsPlainHttp(request)));
   return response;
 }
 

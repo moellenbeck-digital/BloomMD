@@ -43,6 +43,7 @@ export function handleSyncMessage(
   telemetry?: SyncTelemetry,
   correlationId?: string,
 ): void {
+  if (room?.offline?.rejected?.has(ws)) return;
   const decoder = decoding.createDecoder(message);
   const messageType = decoding.readVarUint(decoder);
 

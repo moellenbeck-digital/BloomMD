@@ -5,7 +5,7 @@ import type { MindMapDocument, MindMapNode } from "@bloommd/core/browser";
 import { MindMapPreview } from "@bloommd/ui";
 import type { SharedMapView } from "../../../lib/shared-map";
 
-const STATUS = { open: "offen", in_progress: "in Arbeit", done: "erledigt" } as const;
+const STATUS = { open: "offen", in_progress: "in Arbeit", blocked: "blockiert", done: "erledigt" } as const;
 const DECISION = { proposed: "vorgeschlagen", accepted: "angenommen", rejected: "abgelehnt" } as const;
 
 /** Read-only view of a shared map: the map itself plus its content as a readable outline. */
@@ -58,7 +58,7 @@ export function SharedMap({ map, updatedAt }: { map: SharedMapView; updatedAt: s
             return (
               <section key={node.id} className="mb-4" style={{ marginLeft: `${(node.level - 1) * 16}px` }}>
                 <Heading className="font-semibold text-[#1A1A1A]">{node.title}</Heading>
-                {node.metadata?.kind === "task" && <p className="text-xs text-[#666]">Aufgabe · {STATUS[node.metadata.status ?? "open"]}{node.metadata.due ? ` · fällig ${node.metadata.due}` : ""}{node.metadata.assignee ? ` · ${node.metadata.assignee}` : ""}</p>}
+                {node.metadata?.kind === "task" && <p className="text-xs text-[#666]">Aufgabe · {STATUS[node.metadata.status ?? "open"]}{node.metadata.blockedBy ? ` durch ${document.nodes.get(node.metadata.blockedBy)?.title ?? node.metadata.blockedBy}` : ""}{node.metadata.due ? ` · fällig ${node.metadata.due}` : ""}{node.metadata.assignee ? ` · ${node.metadata.assignee}` : ""}</p>}
                 {node.metadata?.kind === "decision" && <p className="text-xs text-[#666]">Entscheidung · {DECISION[node.metadata.decision ?? "proposed"]}</p>}
                 {node.content.trim() && <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-[#333]">{node.content.trim()}</p>}
               </section>

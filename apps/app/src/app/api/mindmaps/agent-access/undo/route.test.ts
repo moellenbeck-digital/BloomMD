@@ -15,6 +15,7 @@ const owned = (extra: Record<string, unknown> = {}) => ({ id: "c-1", tokenId: TO
 
 mock.module("../../../../../lib/auth", () => ({ getApiRequestIdentity: async () => identity }));
 mock.module("../../../../../lib/db", () => ({
+  listCloudDocuments: async () => ({ documents: [] }),
   consumeRateLimit: async () => null,
   normalizeUuid: (value: string | undefined | null) => value ?? null,
   getWorkspaceForUser: async (_user: string, workspaceId?: string | null) => ({ id: workspaceId ?? WORKSPACE, name: "Team", slug: "team", kind: "team", role: "owner" }),

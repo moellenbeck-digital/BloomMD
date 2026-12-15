@@ -3,44 +3,71 @@
 `bloommd-wiki` is the optional, local command-line tool for deterministic Markdown checks and
 OKF/LLM Wiki bundles. It does not need a BloomMD server, an LLM, or an OpenClaw installation.
 
+Agent writes save Markdown without heading-ID comments. Use the handles returned by `get_map`
+and the `ids` / `created` / `updated` fields returned by a successful mutation. Read the outline
+again after an external edit or a legacy file's first migration; old node handles are not permanent
+addresses. Explicit metadata and connections remain in the file. See the
+[identity contract](../../docs/markdown-identitaet.md).
+
 ## Commands
 
-The current release is `cli-v0.4.4`. Commands marked "not yet released" are on `main` and ship
-with the next version after 0.4.4: `export`, `--sources`, `watch`, the `agent …` learning commands and
-`workspace index`.
+The current release is `cli-v0.4.6`. Newer changes on `main` ship with the next release.
 
 ```bash
 # Wiki lifecycle
 bloommd-wiki init ./wiki "My Knowledge Wiki"
 bloommd-wiki status ./wiki
 bloommd-wiki lint ./wiki
-bloommd-wiki export ./wiki ./wiki-export --overwrite   # static, offline-readable copy (not yet released)
+bloommd-wiki export ./wiki ./wiki-export --overwrite   # static, offline-readable copy
 bloommd-wiki propose ./wiki ./changes.json ./proposal.json
 bloommd-wiki approve ./proposal.json "reviewer"
+bloommd-wiki approve ./proposal.json "reviewer" --wiki ./wiki   # checks the name against the reviewers list
 bloommd-wiki apply ./wiki ./proposal.json
 bloommd-wiki mcp ./wiki
 
-# Live source checks: hashes come from the source folder, not from a hand-kept JSON file (not yet released)
+# Live source checks: hashes come from the source folder, not from a hand-kept JSON file
 bloommd-wiki status ./wiki --sources ./sources
 bloommd-wiki lint ./wiki --sources ./sources
 bloommd-wiki watch ./wiki --sources ./sources --state ./wiki-sources.state.json
 bloommd-wiki watch ./wiki --sources ./sources --state ./wiki-sources.state.json --once --format json
 bloommd-wiki mcp ./wiki --sources ./sources
 
+# Write the hashes: preview first, then apply
+bloommd-wiki sources refresh ./wiki --sources ./sources
+bloommd-wiki sources refresh ./wiki --sources ./sources --write
+bloommd-wiki sources refresh ./wiki --sources ./sources --hashes-out ./source-hashes.json
+
 # Markdown workspace checks
 bloommd-wiki workspace lint ./docs --format github --strict
 bloommd-wiki workspace check ./vault
 bloommd-wiki workspace search "term" ./docs
 bloommd-wiki workspace backlinks "Note.md" ./docs
-bloommd-wiki workspace index ./docs --format json   # backlinks per file and heading; broken links, stale targets, duplicate node ids (not yet released)
+bloommd-wiki workspace index ./docs --format json   # backlinks per file and heading; broken links, stale targets, duplicate node ids
 ```
 
 The binary writes only where the command explicitly requests it: `init`, `index`, `log`,
 `approve`, `apply`, and `export` (only into the target folder; a non-empty one needs `--overwrite` and must be an earlier export). `apply` needs a named approval and verifies source hashes before writing.
 
-## Live source checks (`--sources`, `watch`)
+## Who may approve (reviewers list)
 
-Not yet released: ships with the next version after 0.4.4.
+A bundle can say who may approve a proposal. Put the names in the frontmatter of its `index.md`:
+
+```yaml
+---
+reviewers: [ada, grace]   # or a single name: reviewers: ada
+---
+```
+
+Names are trimmed and compared exactly (case matters). Then:
+
+- `apply` refuses a proposal whose `approvedBy` is not on the list, writes nothing and names the name and `index.md`. This check is binding and applies to every route to the bundle: the CLI, the MCP tool `knowledge_wiki_apply` and the web app.
+- `approve <proposal.json> <reviewer> --wiki ./wiki` checks the name up front: a name that is not listed ends with a non-zero exit code and the proposal file stays untouched. Without `--wiki` the command does not know the bundle and cannot check. The MCP tool `knowledge_wiki_approve` always checks, because it knows the bundle folder.
+- The JSON output of `approve` says whether the name was checked: `"reviewerChecked": true`, or `false` with a `hinweis`. `false` means there is no list (or no `--wiki`), so any non-empty name is accepted. An empty list counts as no list; a `reviewers` value that is not a name or a list of names is an error.
+- This is not authentication: whoever runs the command chooses the name. The list only stops a name nobody put on it.
+
+`apply` does not write `verified`. Approving a proposal is not a sign-off of the page; whoever reviewed a page sets `verified` on that page themselves.
+
+## Live source checks (`--sources`, `watch`)
 
 A page cites a source with `sources[].resource` (a path relative to the source folder) and,
 optionally, `contentHash`. With `--sources <folder>` the current hash of each cited local source is
@@ -68,19 +95,44 @@ inside the source folder or the bundle. `watch` uses `fs.watch` (recursive) inst
 needs no dependency in the compiled binary, and its events are only a trigger — the report always
 comes from comparing the current sources with the previous state.
 
+## Creating and refreshing `contentHash` (`sources refresh`)
+
+`bloommd-wiki sources refresh <wiki> --sources <folder> [--write] [--hashes-out <file>]` sets
+`sources[].contentHash` from the source folder, using the same live hash as `status` and `lint --sources`.
+Refreshing is a visible step: without `--write` the command only shows what would change and writes
+nothing. For every affected page and source it prints one line:
+
+| Line | Meaning |
+| --- | --- |
+| `hinzugefügt` | the citation had no `contentHash`; the current hash would be set |
+| `geändert` | the citation had another hash (`old → new`); it would be replaced |
+| `übersprungen` | the source is missing, is `http(s)` (not watched), has an unsafe path, or sits where no hash can go (`source:` text field, flow-style list); the reason is printed, the hash is neither set nor deleted |
+
+The summary counts the lines (plus citations that were already current) and says "mit --write
+übernehmen". With `--write` the same list is printed, marked "(geschrieben)", and only
+`contentHash` is written: other frontmatter fields, their order, comments, quoting, line endings and
+the page text stay byte for byte, and a page without a change is not touched. A second run says
+"Nichts zu ändern." `--format json` prints the entries and counters as one JSON document.
+
+`--hashes-out <file>` writes the current hash of every cited local source as a `source-hashes.json`
+(`{"<resource>": "sha256:…"}`), which `status <wiki> <file>` and `lint <wiki> <file>` read without
+`--sources`. It is written with or without `--write`; the file must not lie inside the bundle or the
+source folder.
+
 With `mcp --sources <folder>` the tool `knowledge_wiki_status` computes live. The folder is chosen
 when a person starts the server; it is never a tool argument, and hashes an agent passes in are
 ignored in that mode.
 
 ## Learning commands (`agent search|read|create|append|stale`)
 
-Not yet released: ships with the next version after 0.4.4.
-
 Single commands for the learnings of a vault (`--vault <folder>`) or a cloud workspace (`--cloud <url>
 [--workspace <id>]`, token in `BLOOMMD_TOKEN`), with **JSON on stdout** and messages on stderr. They are the
 basis of the future adapter `wissen/bloommd` in `md-agents`. They run through the same service as the knowledge
-MCP: the rights of the agent (read, propose, write per area), the change log and undo apply, and nothing here can
-approve a proposal (a person does that with `agent approve`). All commands work in the area `Learnings` only.
+MCP: the rights of the agent (kein, read, propose, write per area; without an own right `kein`), the change log and undo apply, and nothing here can
+approve a proposal (a person does that with `agent approve`). All commands work in the area
+`Learnings` only, with one exception: `agent search --alle-bereiche` searches every
+area the agent may read (like `bloommd_search`). Every hit of a search text carries the `citation` of `bloommd_search`
+(`source`, `section`, `version`, `excerpt`). `agent read` stays in `Learnings`.
 `create` and `append` need `--ticket <id>` (at most 3 writes per ticket id, counted in `.bloommd/ticket-writes/`
 of the vault) and `--name <agent>`.
 
@@ -88,7 +140,8 @@ of the vault) and `--name <agent>`.
 # search: valid learnings only (not veraltet/ersetzt/verworfen, not expired); --include-stale adds the rest; --limit defaults to 5;
 # --status <s> is an exact status filter (any case, bestaetigt = bestätigt) that wins over that exclusion and lets the text be missing
 bloommd-wiki agent search "lockfile" --vault /data/learnings --name coder --rolle coder --tag bun --komponente Dockerfile
-# {"treffer":[{"pfad":"Learnings/coder/Bun-Version.md","titel":"…","status":"neu","rolle":"coder","tags":["coder"],"auszug":"…","stale_after":"2027-01-25","abgelaufen":false}],"anzahl":1,"gesamt":1,"limit":5}
+# {"treffer":[{"pfad":"Learnings/coder/Bun-Version.md","titel":"…","status":"neu","rolle":"coder","tags":["coder"],"auszug":"…","stale_after":"2027-01-25","abgelaufen":false,"citation":{"source":"…","section":{"heading":"…","nodeId":"…"},"version":"…","excerpt":"…"}}],"anzahl":1,"gesamt":1,"limit":5}
+# --alle-bereiche searches every area the agent may read, not only Learnings
 
 # read: frontmatter, content (Markdown without frontmatter) and version
 bloommd-wiki agent read "Learnings/coder/Bun-Version.md" --vault /data/learnings

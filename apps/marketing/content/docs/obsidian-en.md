@@ -42,9 +42,11 @@ opens the folder.
 
 - **BloomMD writes to the note you are viewing.** Try the plugin on a copy first if the vault is
   important.
-- **One invisible comment per heading**, for example `## Goal <!-- bloommd:id=a1b2c3 -->`. It gives the
-  node a stable ID and does not show in Obsidian's preview. If you delete it, BloomMD generates a new
-  ID when needed.
+- **No node-ID comments.** Legacy `bloommd:id` comments are still read and removed on the next map
+  edit. Opening a note never rewrites it.
+- **Extra data stays:** node types and cross-connections remain in Markdown. Connections use text
+  addresses; missing or ambiguous targets are not assigned to a replacement. No new sidecar file
+  is created.
 - **Left unchanged:** frontmatter, code blocks, HTML blocks, and text outside headings. Headings inside
   code blocks do not count as nodes.
 - **Stored locally, not in the Markdown:** node positions, the viewport, and collapsed branches live
@@ -172,8 +174,9 @@ reveals the selected node, **1–5** rate it and move on to the next one.
   Got it 4). "Got it" several times in a row multiplies the interval by 2.5 each time
   (4 → 10 → 25 → 63 days, at most 180); a lower rating resets it.
 - **Storage:** progress never goes into the note. It lives in the vault under `.bloommd/learning/`,
-  so it travels with the vault (e.g. via iCloud) between Mac and iPad. Ratings belong to node IDs;
-  renaming a node or the note loses nothing, and two devices do not overwrite each other. Obsidian
+  so it travels with the vault (e.g. via iCloud) between Mac and iPad. Ratings use internal, partly
+  text-derived node IDs. After reopening, renamed or moved headings may lose their old assignment;
+  saved ratings remain in the progress file. Two devices merge their ratings. Obsidian
   Sync does not sync hidden folders.
 - Configure everything under **Settings → BloomMD → Learning**, where you can also reset the progress
   of the open map.
@@ -199,3 +202,7 @@ If a file preview fails, the file stays visible in the overview. Dismiss, reopen
 ![Obsidian in mobile emulation: the searched Projekt node is expanded, selected and centered](/releases/obsidian-0.8.0-node-search.png)
 
 Captured in the native Obsidian app with mobile emulation; the additional physical iPad test was confirmed separately.
+
+## License
+
+The Obsidian plugin is licensed under the Elastic License 2.0 (ELv2) from its next release, like the rest of the BloomMD source code. Plugin versions already published remain under the MIT license (MIT through 0.8.2). The full terms are on the [license page](/lizenz?lang=en).

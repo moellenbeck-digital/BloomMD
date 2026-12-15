@@ -2057,6 +2057,28 @@
   font-weight: 600;
 }
 
+.bloommd-task-fact.is-blocked {
+  max-width: 100%;
+  font-weight: 600;
+}
+
+/* A long reason shrinks the text only, never the icon. */
+.bloommd-task-fact.is-blocked svg {
+  flex-shrink: 0;
+}
+
+.bloommd-task-fact.is-blocked span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bloommd-task-blocker {
+  display: block;
+  margin: -4px 16px 8px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
 .bloommd-task-fact.is-decision.is-accepted {
   background: rgba(22, 163, 74, 0.14);
   color: #15803d;
@@ -2453,4 +2475,31 @@ button.bloommd-agent-path {
   .bloommd-search.is-open { display: flex; position: absolute; left: 8px; right: 8px; top: 48px; width: auto; max-width: none; z-index: 60; background: var(--background-primary); }
   .bloommd-search.is-open input { min-width: 0; flex: 1; min-height: 44px; }
   .bloommd-search-results button { min-height: 44px; }
+}
+
+/* A connection into another note (#882): shown and opened, never edited here. */
+.bloommd-cross-map-relation .bloommd-cross-map-open,
+.bloommd-cross-map-relation .bloommd-cross-map-closed {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  text-align: left;
+}
+
+.bloommd-cross-map-relation .bloommd-cross-map-closed {
+  color: var(--text-muted);
+  font-style: italic;
+}
+
+.bloommd-cross-map-relation small {
+  overflow: hidden;
+  color: var(--text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bloommd-node-cross-map {
+  color: var(--interactive-accent);
 }

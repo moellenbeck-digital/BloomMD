@@ -1,0 +1,10 @@
+{
+  "config": { "version": "1.62.1" },
+  "suites": [
+    { "title": "pfade.spec.ts", "file": "pfade.spec.ts", "specs": [
+      {"title": "Stacktrace aus einem fremden Checkout @t9401", "tags": ["t9401"], "file": "pfade.spec.ts", "line": 2, "tests": [{"projectName": "chromium", "expectedStatus": "passed", "status": "unexpected", "results": [{"status": "failed", "duration": 1200, "retry": 0, "errors": [{"message": "Error: expect(received).toBe(expected)\n\nExpected: 1\nReceived: 0", "stack": "Error: expect(received).toBe(expected)\n\nExpected: 1\nReceived: 0\n    at /workspace/bloommd/apps/app/e2e/pfade.spec.ts:1:2\n    at helper (/Users/foo/dev/BloomMD/packages/core/src/parser.ts:3:4)\n    at file:///srv/ci/checkout/scripts/qa/helper.ts:5:6\n    at /home/runner/work/BloomMD/BloomMD/node_modules/playwright/lib/x.js:7:8"}]}]}]}
+    ] }
+  ],
+  "errors": [{"message": "Error: worker crashed in /workspace/bloommd/apps/app/e2e/global-setup.ts:9:1"}],
+  "stats": { "startTime": "2026-12-07T02:00:04.000Z", "duration": 1300 }
+}

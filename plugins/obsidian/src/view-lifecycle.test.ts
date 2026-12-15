@@ -358,7 +358,7 @@ describe("opening a map leaves the note as it is", () => {
     expect(new Set(first).size).toBe(first.length);
   });
 
-  test("the first edit writes the ids the map already showed; undo keeps them", async () => {
+  test("the first edit keeps ids in memory only; undo keeps the same focus", async () => {
     const { plugin, writes, content, openView } = setup();
     await plugin.visualizeCurrentNote();
     await settle();
@@ -370,21 +370,21 @@ describe("opening a map leaves the note as it is", () => {
     await settle();
     expect(writes).toHaveLength(1);
     const written = content();
-    expect(written).toContain("## Vorhaben <!-- bloommd:id=");
-    expect(headingIds(written)).toEqual(shown.map((heading) => heading.id));
+    expect(written).toContain("## Vorhaben\n");
+    expect(written).not.toContain("bloommd:id=");
     expect(propsOf(openView()).headings.filter((heading) => heading.kind === "heading").map((heading) => heading.id)).toEqual(shown.map((heading) => heading.id));
     expect(propsOf(openView()).canUndo).toBe(true);
 
     const focus = await propsOf(openView()).actions.undo(project.id);
     await settle();
     expect(focus).toBe(project.id);
-    expect(content()).toContain("## Projekt <!-- bloommd:id=");
-    expect(headingIds(content())).toEqual(shown.map((heading) => heading.id));
+    expect(content()).toContain("## Projekt\n");
+    expect(content()).not.toContain("bloommd:id=");
   });
 });
 
 describe("other first edits right after opening", () => {
-  test("moving a branch writes the ids the map showed and keeps the text", async () => {
+  test("moving a branch preserves text and writes no node IDs", async () => {
     const { plugin, writes, content, openView } = setup();
     await plugin.visualizeCurrentNote();
     await settle();
@@ -395,7 +395,7 @@ describe("other first edits right after opening", () => {
     expect(await propsOf(openView()).actions.reparentBranch(zielgruppe.id, quellen.id)).toBe(true);
     await settle();
     expect(writes).toHaveLength(1);
-    expect(headingIds(content()).sort()).toEqual(shown.map((heading) => heading.id).sort());
+    expect(content()).not.toContain("bloommd:id=");
     expect(content()).toContain("Menschen mit bestehenden Obsidian-Vaults");
     expect(content().indexOf("Zielgruppe")).toBeGreaterThan(content().indexOf("## Quellen"));
   });
@@ -438,9 +438,10 @@ describe("typing a title right after the edit starts", () => {
     await settle();
 
     expect(writes).toHaveLength(1);
-    expect(content()).toContain("## Details neu <!-- bloommd:id=");
+    expect(content()).toContain("## Details neu\n");
     expect(content()).not.toContain("## etails");
-    expect(headingIds(content())).toEqual(shownIds);
+    expect(content()).not.toContain("bloommd:id=");
+    expect(propsOf(openView()).headings.filter((node) => node.kind === "heading").map((node) => node.id)).toEqual(shownIds);
   });
 
   test("typing with pauses between the characters keeps every character", async () => {
@@ -487,9 +488,10 @@ describe("typing a title right after the edit starts", () => {
     press(view.contentEl, "Enter");
     await settle();
     expect(writes.length).toBeGreaterThanOrEqual(1);
-    expect(content()).toMatch(/^#{2,3} Zweig <!-- bloommd:id=[0-9a-f]+ -->$/m);
-    // Every id the map showed before the first edit is the one now in the file.
-    expect(headingIds(content())).toEqual(expect.arrayContaining(shownIds));
+    expect(content()).toMatch(/^#{2,3} Zweig$/m);
+    // The editing snapshot retains focus identities; the file contains only Markdown.
+    expect(content()).not.toContain("bloommd:id=");
+    expect(propsOf(openView()).headings.map((node) => node.id)).toEqual(expect.arrayContaining(shownIds));
   });
 
   test("a note that already has ids behaves the same", async () => {
@@ -505,7 +507,7 @@ describe("typing a title right after the edit starts", () => {
     for (const character of "etails neu") typeKey(view.contentEl, character);
     press(view.contentEl, "Enter");
     await settle();
-    expect(content()).toContain("## Details neu <!-- bloommd:id=");
+    expect(content()).toContain("## Details neu\n");
     expect(headingIds(content())).toEqual(headingIds(before));
   });
 });

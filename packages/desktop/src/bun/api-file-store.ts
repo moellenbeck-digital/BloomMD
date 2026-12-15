@@ -1,4 +1,4 @@
-import { parseFile, serializeToMarkdown } from "@bloommd/core";
+import { parseFile, serializeForTransport } from "@bloommd/core";
 import type { MindMapDocument, MindMapListEntry, MindMapNode, NoteRevision } from "@bloommd/core";
 
 export interface ApiFileStoreConfig {
@@ -141,7 +141,7 @@ export class ApiFileStore {
   }
 
   async write(doc: MindMapDocument): Promise<void> {
-    const markdown = serializeToMarkdown(doc);
+    const markdown = serializeForTransport(doc);
     const filename = doc.filePath.split("/").pop() ?? "";
 
     const res = await fetch(

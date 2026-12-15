@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { applyKnowledgeNodes, knowledgeTasks, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, KnowledgeInputError, localIsoDay } from "./knowledge";
+import { applyKnowledgeNodes, knowledgeAssigneeMatches, knowledgeDecisions, knowledgeTasks, parseKnowledgeNodeInputs, parseKnowledgeNodePatch, KnowledgeInputError, localIsoDay } from "./knowledge";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { flattenHeadings, parseHeadingTree, updateHeadingMetadata } from "./obsidian-markdown";
 import { parseFile, serializeToMarkdown } from "./parser";
@@ -8,6 +8,37 @@ import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
 
 const meta = (json: string) => `<!-- bloommd:meta=${json} -->`;
 const NOW = new Date(2026, 9, 10, 8, 0);
+
+describe("knowledgeAssigneeMatches", () => {
+  test("matches each name of a shared assignee, split at +, comma and &, trimmed and ignoring case", () => {
+    for (const stored of ["Ida + Tom", "Tom, Ida", "Ida&Tom", "  Ida  +  TOM , Lea "]) {
+      expect(knowledgeAssigneeMatches(stored, "tom")).toBe(true);
+      expect(knowledgeAssigneeMatches(stored, " Ida ")).toBe(true);
+    }
+  });
+
+  test("compares whole names only", () => {
+    expect(knowledgeAssigneeMatches("Tomke + Ida", "Tom")).toBe(false);
+    expect(knowledgeAssigneeMatches("Tom", "Tomke")).toBe(false);
+    expect(knowledgeAssigneeMatches("Anna Maria + Ida", "Anna")).toBe(false);
+    expect(knowledgeAssigneeMatches("Anna Maria + Ida", "anna maria")).toBe(true);
+  });
+
+  test("the whole stored value stays a valid filter, also for \"Last, First\"", () => {
+    expect(knowledgeAssigneeMatches("Ida + Tom", "ida + tom")).toBe(true);
+    expect(knowledgeAssigneeMatches("Muster, Erika", "muster, erika")).toBe(true);
+    // A comma separates names, so each half of "Last, First" matches on its own.
+    expect(knowledgeAssigneeMatches("Muster, Erika", "Erika")).toBe(true);
+    // A combined filter is not split: only the stored value as written matches it.
+    expect(knowledgeAssigneeMatches("Ida + Tom", "Tom + Ida")).toBe(false);
+    expect(knowledgeAssigneeMatches("Ida + Tom + Lea", "Ida + Tom")).toBe(false);
+  });
+
+  test("no assignee and empty parts match nothing", () => {
+    expect(knowledgeAssigneeMatches(undefined, "Tom")).toBe(false);
+    expect(knowledgeAssigneeMatches("Tom + ", "")).toBe(false);
+  });
+});
 
 describe("owner as an alias of assignee when reading", () => {
   const markdown = [
@@ -37,7 +68,7 @@ describe("owner as an alias of assignee when reading", () => {
     expect(saved).not.toContain('"owner"');
   });
 
-  test("maps without due and owner stay byte-identical through load and save", () => {
+  test("maps without due and owner keep their content while ID comments are removed", () => {
     const plain = [
       `# Plan <!-- bloommd:id=root01 -->`,
       "",
@@ -47,7 +78,7 @@ describe("owner as an alias of assignee when reading", () => {
       "",
     ].join("\n");
     // The desktop/web serializer adds its own frontmatter to a file without one; the body stays as written.
-    expect(serializeToMarkdown(parseFile("plan.md", plain)).endsWith(`---\n${plain}`)).toBe(true);
+    expect(serializeToMarkdown(parseFile("plan.md", plain)).endsWith(`---\n${plain.replace(/ <!-- bloommd:id=[^>]+ -->/g, "")}`)).toBe(true);
     const node = flattenHeadings(parseHeadingTree(plain)).find((candidate) => candidate.id === "a01")!;
     expect(updateHeadingMetadata(plain, "a01", node.metadata)).toBe(plain);
   });
@@ -59,7 +90,7 @@ describe("owner as an alias of assignee when writing", () => {
   test("applyKnowledgeNodes stores owner as assignee and infers a task", () => {
     const { markdown, ids } = applyKnowledgeNodes(base, [{ ref: "t", parent: "aufg01", title: "Folien", owner: "Max", due: "2026-10-12" }]);
     const node = parseFile("plan.md", markdown).nodes.get(ids.t!);
-    expect(node?.metadata).toEqual({ kind: "task", due: "2026-10-12", assignee: "Max" });
+    expect(node?.metadata).toEqual({ kind: "task", due: "2026-10-12", assignee: "Max", updatedAt: localIsoDay() });
     expect(markdown).not.toContain('"owner"');
   });
 
@@ -86,10 +117,40 @@ describe("owner as an alias of assignee when writing", () => {
     const doc = new Y.Doc();
     documentToYDoc(parseFile("plan.md", base), doc);
     const change = applyKnowledgeNodesToYDoc(doc, [{ ref: "t", parent: "aufg01", title: "Folien", owner: "Max" }]);
-    expect(yDocToDocument(doc).nodes.get(change.ids.t!)?.metadata).toEqual({ kind: "task", assignee: "Max" });
+    expect(yDocToDocument(doc).nodes.get(change.ids.t!)?.metadata).toEqual({ kind: "task", assignee: "Max", updatedAt: localIsoDay() });
     const before = Y.encodeStateAsUpdate(doc);
     expect(() => applyKnowledgeNodesToYDoc(doc, [{ id: change.ids.t!, owner: "Lea", assignee: "Tom" }])).toThrow(KnowledgeInputError);
     expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  });
+});
+
+describe("citation in task and decision lists", () => {
+  const cited = [
+    "# Projekt <!-- bloommd:id=root01 -->",
+    "",
+    `## Belegt <!-- bloommd:id=cite01 --> ${meta('{"kind":"task","citation":"Besprechung 01.10."}')}`,
+    "",
+    "- [ ] Checkbox ohne Quelle",
+    "",
+    `## Ohne Quelle <!-- bloommd:id=cite02 --> ${meta('{"kind":"task"}')}`,
+    "",
+    `## Frage <!-- bloommd:id=dec001 --> ${meta('{"kind":"decision","citation":"Besprechung 01.10."}')}`,
+    "",
+    `## Antwort <!-- bloommd:id=dec002 --> ${meta('{"kind":"decision","decision":"accepted"}')}`,
+    "",
+  ].join("\n");
+
+  test("a node with a citation reports it; others and checkboxes carry none", () => {
+    const tasks = knowledgeTasks(cited, false, NOW);
+    expect(tasks.map((task) => [task.title, task.citation])).toEqual([
+      ["Belegt", "Besprechung 01.10."],
+      ["Checkbox ohne Quelle", undefined],
+      ["Ohne Quelle", undefined],
+    ]);
+    expect(tasks.filter((task) => "citation" in task)).toHaveLength(1);
+    const decisions = knowledgeDecisions(cited);
+    expect(decisions.map((decision) => [decision.title, decision.citation])).toEqual([["Frage", "Besprechung 01.10."], ["Antwort", undefined]]);
+    expect(decisions[1]).not.toHaveProperty("citation");
   });
 });
 

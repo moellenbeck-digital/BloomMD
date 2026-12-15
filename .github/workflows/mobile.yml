@@ -37,7 +37,9 @@ permissions:
 
 jobs:
   touch-views:
-    runs-on: ubuntu-latest
+    # Pinned: playwright install-deps asks for fonts-freefont-ttf, which has no candidate on ubuntu-26.04 (the
+    # current ubuntu-latest). Move to ubuntu-latest again once the Playwright version in bun.lock supports it.
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,7 +93,7 @@ jobs:
         run: node e2e/summary.mjs >> "$GITHUB_STEP_SUMMARY"
       - name: Keep screenshots and traces of failed views
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mobile-touch-views
           path: packages/mobile/test-results

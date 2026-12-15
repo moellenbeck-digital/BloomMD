@@ -21,7 +21,7 @@ Everything is stored as plain Markdown:
 ## Setup
 
 1. Install `bloommd-wiki` (release binary or from source).
-2. Set the agent's rights – without a setting it may only **propose**:
+2. Set the agent's rights – without a setting it has **no access** (`kein`):
 
    ```bash
    bloommd-wiki agent setup "~/…/Obsidian Vault" --access write --area Arbeit=propose
@@ -29,6 +29,7 @@ Everything is stored as plain Markdown:
 
    | Right | Meaning |
    |---|---|
+   | `kein` | no access at all: the map does not exist for the agent (default without an entry) |
    | `read` | read and search only |
    | `propose` | changes become proposals; you apply them |
    | `write` | the agent writes directly, with change log and undo |
@@ -91,7 +92,7 @@ Teams can put the same entry into the project's `.mcp.json` with `--scope projec
 
 ## Tools
 
-The server offers 19 tools `bloommd_*`. Reading (no changes):
+The server offers 27 tools `bloommd_*`, 19 of them reading and 8 writing. Reading (no changes):
 
 | Tool | Purpose |
 |---|---|
@@ -101,11 +102,34 @@ The server offers 19 tools `bloommd_*`. Reading (no changes):
 | `bloommd_get_node` | **one** node: title, content, metadata, parent, child ids, relations and the map's `version` |
 | `bloommd_backlinks` | **backlinks**: maps and nodes that link to a map or note |
 | `bloommd_workspace_index` | **link health**: broken links, stale anchors and targets, duplicate node ids; with `path` the backlinks per heading of one map |
+| `bloommd_gate_start` | **preflight before work**: `task`, `area`, `limit?`; checks your right in the area, returns the released, not yet expired knowledge (path, title, version, `review_by`) and writes the start note to the log; with `kein` (no access): "kein Zugriff" |
+| `bloommd_gate_finish` | **gate after work**: `task`, `nothingNew?`; finds your start note for the task and checks the maps you wrote or proposed since: at least one knowledge map or a reason in `nothingNew`, `owner`, `review_by` and `source` on every changed knowledge map, your right in the area at least `propose`; answers `ok`, the checked `maps`, `zur_freigabe` and `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); puts your knowledge maps on `zur-freigabe`; writes the finish note to the log |
+| `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **release**: list of maps waiting for release per area, request release, release, reject (only reviewers on the `reviewers` list, never the author; see "Release") |
 | `bloommd_changes` | the agent's change log, with `since` from a point in time |
+| `bloommd_changed_maps` | **changed maps** since a point in time, also those changed by people (vault only, see below) |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | tasks, decisions, expiring maps, templates, requests |
 
-Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`, `bloommd_update_map`,
+Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`, `bloommd_team_init` (create a team area), `bloommd_update_map`,
 `bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo` and `bloommd_share_link`.
+
+### Changed maps since
+
+`bloommd_changed_maps {since, area?, limit?, cursor?}` (CLI: `bloommd-wiki agent changed <folder> --since <iso>`)
+lists the maps that changed since `since`, oldest change first: `path`, `title`, `area`, `changedAt`,
+`modifiedAt`, `version` and `origin`:
+
+- `agent`: only agent writes through BloomMD.
+- `external`: none of them. A person, a sync or a tool that writes files directly.
+- `mixed`: both.
+- `unknown`: the change log does not allow a safe answer. Equal text is no proof: when someone copies,
+  moves or restores what an agent once wrote, it is `unknown`. The same holds when the file time no longer
+  matches the log (after a sync, for example) or the log entry has no file time (older entries, approvals
+  from the Obsidian plugin).
+
+With `cursor` in the answer there is another page (same `since`); the last page gives `nextSince` for the
+next run. `changedAt` can move without a text change, so `version` counts. Limits: vault only (not cloud),
+deleted maps are not listed, areas with `kein` never appear, and on a device without the change log
+(`.bloommd/`) agent changes show up as `external` or `unknown`.
 
 ### Single node, backlinks, changes since
 
@@ -119,11 +143,123 @@ Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`
   `replaced_by`, `duplicate-node-id` with every place); with `path` the map, its headings and their
   backlinks (source, source heading, line, link). A link with an anchor counts for the heading, one
   without for the map.
+- In the cloud a map is named `Area – Title.md` (sub-area: `Area › Sub-area – Title.md`). Backlinks and
+  the index therefore also resolve `[[Title]]`, `[[Title#Anchor]]` and `[[Title|Label]]` when exactly
+  one readable map has that title. A matching file name comes first. With several equal titles the
+  index reports `ambiguous-link`; link the whole name then (`[[Area – Title]]`). In a vault only the
+  file name counts.
 - `bloommd_changes {since}` shows only changes from an ISO date (`2026-10-27`, start of the day in UTC)
   or point in time (`2026-10-27T08:30:00Z`; without a time zone UTC applies). Without `since` nothing
   changes; `limit` still caps the list. An invalid `since` is refused.
 
 All four work for `target` `vault` and `cloud` and never change anything.
+
+### Query tasks and decisions
+
+- `bloommd_decisions {area?, decision?}` returns `{ "decisions": [...] }`. Each decision has `path`,
+  `mapTitle`, `nodeId`, `title`, `decision` and `context`, plus `assignee` and `citation` if the node has
+  them. `decision` (`proposed`, `accepted`, `rejected`) keeps only that state; a decision without a stored
+  state counts as `proposed`. "What is still open, and where does it come from?" is one call:
+  `{ "decision": "proposed" }`.
+- `bloommd_tasks` also names `citation` per task if the node has one. A checkbox does not inherit it.
+  Filters and fields are described in the section "Routines".
+- Both tools refuse an unknown parameter (such as `state`, `limit` or `reason`), a wrong type (such as
+  `includeDone: "true"`) and an invalid value for `decision` or `target` with an error instead of skipping
+  it. The error for an unknown parameter names the allowed ones. `bloommd_stale` checks just as strictly
+  (see "Last change per node"). The other tools and the CLI commands behave as before.
+
+### Blocked tasks
+
+A task that waits for a person, a decision or another task gets `status: "blocked"`. This lets the agent
+tell "I can do this now" from "waiting". The statuses are `open`, `in_progress`, `blocked` and `done`.
+
+- `blockedBy` names the reason: short text (at most 120 characters) or the id of a node of the same map. A
+  `ref` from the same call becomes the id of the new node. Anything else stays text; whether such a node
+  exists is not checked. The field is optional.
+- `blockedBy` is only valid together with `blocked`, given in the same call or already stored. Otherwise the
+  call fails and nothing is written.
+- Changing to `open`, `in_progress` or `done` removes the reason. An empty `blockedBy` changes nothing.
+- Blocked tasks count as open and can be overdue.
+
+```json
+{ "path": "Work/Application.md", "nodes": [
+  { "ref": "signature", "title": "Get signature", "status": "open" },
+  { "title": "Submit application", "status": "blocked", "blockedBy": "signature" }
+] }
+```
+
+In the web, desktop and mobile apps you choose **Blocked** in the node editor and enter the reason under
+**Blocked by**; the Obsidian plugin uses the same labels. A node shows an icon and the word, followed by the
+reason cut to one line (full text in the tooltip). The Obsidian presentation shows the state as text. The shared
+view (German only) names state and reason in words in its outline tab (**Gliederung**); its **Map** tab shows
+titles only. If `blockedBy` names a node of the map, these places show its title. The checkbox on the node also
+finishes a blocked task.
+
+Like `assignee`, the reason is **visible in public share links**. Do not put anything into it that outsiders
+should not read.
+
+**Older versions** know neither `blocked` nor `blockedBy`. They show the task as open, never as done. If an
+older app saves the map, or an older plugin or CLI changes the node's metadata, status and reason are lost.
+Update the app and the sync server together with the CLI and the Obsidian plugin;
+if several people work on the same maps, update everyone.
+
+### Last change per node
+
+An agent should be able to tell how old the knowledge in a node is. For that its writing tools store the
+calendar day (`YYYY-MM-DD`, the local day of the writing machine or server) in the node metadata `updatedAt`.
+
+- It is set when a node is **created** or its title, content or metadata **really change**:
+  `bloommd_create_map` (root and template nodes included), `bloommd_update_map`, `bloommd_update_node`,
+  `bloommd_answer_request`, `bloommd_ingest`, the learning commands, `agent update-node` and the node routes
+  of the server. A new child does not change its parent. A call without a real change leaves the file byte
+  for byte as it is.
+- For an **agent proposal** it is the day of the proposal, even if the approval comes later: the proposal brings
+  the value along and the approval does not overwrite it. For an **app proposal** (a proposal without that
+  value) the day of the approval counts: on approval every node whose text or metadata the proposal changes
+  gets the day of the approval. `bloommd_undo` restores the
+  old state including the old value. Changes to the frontmatter only (such as `verified`) set nothing.
+- Setting it only adds `updatedAt` to the heading's metadata comment; everything else in there stays, also
+  fields this version does not read. A comment that is not valid JSON stays untouched and the node gets no
+  value. A call that changes metadata fields writes the metadata anew, as before.
+- In an offline conflict the value travels with the text: the conflict copy gets the value of its text, the
+  node that of the text it shows, or none. The same applies when the copy is adopted.
+- Nobody can supply the value: `updatedAt` as input is an unknown field and is refused.
+- **Edits by people do not set it**, and neither do tools that write whole files. The value is therefore only
+  a lower bound: the node may be newer than stated, but is never shown as fresher than it is. The web,
+  desktop, mobile and Obsidian views do not show it and keep it unchanged through edits and type changes; a
+  copied node keeps it.
+- `bloommd_get_map` and `bloommd_get_node` return `updatedAt` per node when it is known. Otherwise the field
+  is missing; that includes an invalid date and a date in the future.
+
+`bloommd_stale` finds old nodes across all maps, with exactly one of two filters:
+
+```json
+{ "nodesOlderThanDays": 90, "area": "Work" }
+{ "nodesUpdatedBefore": "2026-09-01", "tag": "release" }
+```
+
+In addition to `stale` the result has:
+
+| Field | Meaning |
+|---|---|
+| `nodesUpdatedBefore` | the day compared with; listed is what lies **before** it |
+| `nodes` | `path`, `mapTitle`, `nodeId`, `title`, `updatedAt`; oldest first, at most 200 |
+| `nodeCount`, `truncated` | number of all matches; `true` when the list is cut (then narrow the filter) |
+| `nodesWithoutUpdatedAt` | nodes **of unknown age**: neither old nor fresh |
+| `mapsNotRead` | maps that could not be read (only if there are any) |
+
+So an empty `nodes` list does not mean that everything is current. With these filters the answer is `NO_REPLY`
+only when no map expires, no node is old, none is of unknown age and every map was read. `area`, `tag` and
+`scope` apply to the nodes too. Without the two parameters `bloommd_stale` returns the same as before. Any
+unknown parameter (such as `olderThanDays` or `limit`; the error names the allowed ones), a wrong type (such as
+`days: "14"`), a negative `days`, an invalid date and both filters at once are refused with an error instead of
+being skipped. The CLI (`agent stale`) does not have this filter.
+
+**Older versions** do not know `updatedAt`. They show the content of the map, but treat metadata that only
+carries the value as metadata too. A map newly created by an agent has such metadata on its root: the older
+workspace map and the older folder preview then do not fold the file and its identically named heading and show
+the root twice. Older versions lose the value as soon as they rewrite the node's metadata or the whole map; the
+age is then unknown, never wrong. An older sync server removes it when saving and does not set it.
 
 ## Use
 
@@ -229,7 +365,7 @@ Use a vault folder instead of `--cloud`; `--patch -` reads the JSON from stdin. 
 token's rights apply; with your owner token the command writes as you.
 
 Fields: `title`, `content` (appended; `contentMode: "replace"` replaces), `kind`, `status`,
-`decision`, `due`, `assignee` (also `owner` as an alias; `assignee` is what is stored), `note`, `citation`, `url`, `relations` and `children`. New
+`blockedBy` (only with `blocked`), `decision`, `due`, `assignee` (also `owner` as an alias; `assignee` is what is stored), `note`, `citation`, `url`, `relations` and `children`. New
 `children` go to the end of the node (same fields as the `nodes` of `bloommd_update_map`; with `ref`
 and `parent` they can form sub-trees). Metadata can be set, not cleared.
 
@@ -277,7 +413,7 @@ The icon counts open proposals, and a notice appears when a new one arrives.
   this device.
 - **History:** who changed what and when. **Undo** restores the state before an agent change or an
   approved proposal – after a confirmation, and only if nobody edited the note since.
-- **Rights:** the default and, per top-level folder, `read`, `propose` or `write`, exactly like
+- **Rights:** the default and, per top-level folder, `kein`, `read`, `propose` or `write`, exactly like
   `bloommd-wiki agent setup`. Sub-areas such as `Learnings/dev-team` are set with
   `agent setup --area …`. For your own agent, `write` is the usual choice.
 
@@ -311,14 +447,37 @@ openclaw cron add --name bloommd-due-tasks --cron "50 7 * * *" --tz Europe/Berli
   --announce --channel telegram --to <chat-id>
 ```
 
-For reports, `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>]`
+For reports, `bloommd-wiki agent tasks <vault> [--owner <name>] [--faellig-bis <YYYY-MM-DD>] [--auch-ohne-frist] [--status <list>]`
 (also `--vault <folder>` or `--cloud <url>`) prints all open tasks as JSON, just like the MCP tool
 `bloommd_tasks`: `{ "tasks": [...] }`, sorted by due date (no date last, then path and document order).
-Each task has `path`, `mapTitle`, `nodeId`, `title`, `status`, `due`, `owner`, `overdue` (due before
-today) and `context`. Tasks are nodes of `kind: task` (not done) and open `- [ ]` lines in a node's
-content (code blocks are skipped); a checkbox inherits neither due date nor owner from its node.
-`owner` is the name of the stored field `assignee`; `--owner` ignores case, and `--faellig-bis`
-includes overdue tasks. Without a match the output is `{ "tasks": [] }` with exit code 0.
+Each task has `path`, `mapTitle`, `nodeId`, `title`, `status`, `blockedBy` (only on blocked tasks with a
+stored reason), `due`, `owner`, `overdue` (due before
+today), `citation` (the source, only if the node has one) and `context`. Tasks are nodes of `kind: task`
+(not done) and open `- [ ]` lines in a node's content (code blocks are skipped); a checkbox inherits neither due date, owner nor source from its node.
+`owner` is the name of the stored field `assignee`, and `--faellig-bis` includes overdue tasks. Without
+a match `tasks` is empty (`[]`) and the exit code is 0.
+
+`--status` (MCP: `status`, a list) keeps only the named statuses: `--status blocked` shows the waiting
+tasks, `--status open,in_progress` (MCP: `["open","in_progress"]`) everything you can do now. Without the
+filter you get every task that is not done, blocked ones included. With `done` in the list, done tasks are
+returned even without `includeDone`; the other way round, `includeDone` adds `done` to the list. Checkboxes
+count as `open`. An empty list or an unknown status is an error. `agent due` marks blocked tasks with
+`[blockiert: <reason>]` (the message is German); the reason is shown as stored, so a node reference appears
+as its id.
+
+`--owner` (MCP: `owner` or `assignee`) compares whole names, ignoring case. When several people share a
+task, separate the names with `+`, `,` or `&`: a task with `Ida + Tom` is found under `Ida` and under
+`Tom`, but "Tom" does not match "Tomke". The whole value exactly as stored (`Ida + Tom`) stays a valid
+filter; other combinations or another order do not match. The comma also splits "Last, First":
+`Muster, Erika` is found under `Muster`, under `Erika` and under `Muster, Erika`, not under
+`Erika Muster`. The output shows the field unchanged, and nothing changes in your maps.
+
+`--faellig-bis` (MCP: `dueBefore`) leaves out tasks without a due date. The result then names their
+number as `undatedHidden` (also `0`), counted after all other filters: `{ "tasks": [], "undatedHidden": 3 }`
+does not mean "nothing open". With `--auch-ohne-frist` (MCP: `includeUndated: true`) the open tasks
+without a due date are listed in addition at the end, checkboxes included, and `undatedHidden` is
+omitted. Done tasks without a due date are never added or counted, even with `includeDone`. Without
+`dueBefore` the switch changes nothing.
 
 `--days 7` shows the whole coming week.
 
@@ -331,7 +490,25 @@ The agent can set `status` (`neu`, `bestätigt`, `veraltet`, `ersetzt`, `verworf
 `scope` and `replaced_by` when creating a map and later on; `bloommd_update_map` then changes only those
 fields. `bloommd_search` also finds tags and frontmatter values and filters by `status`, `tag` and `scope`.
 Expired maps and maps marked `veraltet`, `ersetzt` or `verworfen` are only returned with `includeStale: true` (or with a
-`status` filter). `bloommd_stale` lists the expired maps.
+`status` filter). `bloommd_stale` lists the expired maps and, on request, old nodes (see "Last change per
+node").
+
+### Release: only released knowledge counts as reliable
+
+Every knowledge map carries a release state `freigabe` in its frontmatter: `entwurf` (draft), `zur-freigabe` (waiting for release), `freigegeben` (released) or `abgelehnt` (rejected),
+plus `freigegeben_von` and `freigegeben_am`. The preflight `bloommd_gate_start` returns released maps only. An existing map without `freigabe` counts as released when it has
+`status: bestätigt` and its sign-off (`verified`) matches the current text; otherwise it is a draft.
+
+- `bloommd_gate_finish` puts your new or changed knowledge maps on `zur-freigabe`; `bloommd_release_request` does that for a single map.
+- `bloommd_release_list` shows what waits for release in an area (per map `autor` and `darfFreigeben`).
+- `bloommd_release_grant` releases, `bloommd_release_decline` rejects. Only **reviewers** may: you are listed under `reviewers` in the head of the area's `index.md`
+  (sub-areas take the nearest list above) and have the right `write`. Without a list only people in the app release, never an agent.
+- You never release a map you wrote or last changed yourself, even when you are on the list. A refusal comes back as `ok: false` with a `code`
+  (`selbstfreigabe`, `kein_pruefer`, `nur_menschen`, `kein_recht`); the map stays unchanged.
+- When the **text** of a released map changes, it is back on `zur-freigabe`. A change in the frontmatter alone changes nothing.
+
+In the app the page `/freigabe` (in the account under "Release knowledge") lists the waiting maps per area; an authorised person releases or rejects them there.
+On the command line: `bloommd-wiki agent freigabe liste|beantragen|freigeben|ablehnen <target> [<path>]`.
 
 ## Control
 
@@ -369,7 +546,7 @@ As workspace owner open **Manage agents** (workspace menu) in the cloud workspac
   records who approved or rejected – with your signed-in name. `agent approve|reject` with your
   token takes the same server path; `--reviewer` is not needed there.
 - **Rights** per agent token: a default right and rights per area (sub-areas too). Without an entry
-  the agent may only propose.
+  the agent has no access (`kein`).
 - The **change log** with **Undo**.
 
 Rights apply immediately. An expired or revoked token is refused with 401 on every route on its next
@@ -378,7 +555,7 @@ until it is closed). A token with scope `read` writes nowhere, not even proposal
 log and undo are tools of the workspace owner; an agent token cannot reach them and cannot approve itself.
 For every change the log names the agent, the tool and – when the agent gives them – source and reason;
 the interface shows them. What the server checks:
-`read` refuses every change with a message naming the area; `propose` only stores a proposal;
+`kein` treats the map as if it did not exist (like an unknown map: not in the list, "not found" on read and change); `read` refuses every change with a message naming the area; `propose` only stores a proposal;
 `write` writes directly and logs. Renaming, deleting, read-only links and live editing need `write`
 in the area as well.
 
@@ -387,7 +564,7 @@ in the area as well.
 Rights of a cloud workspace used to live in `agent.json` under
 `~/.bloommd/agent-cloud/<host>-<workspace>/`. The first start with a cloud target says so once.
 **Local rights are never carried over silently:** until you decide, the server's right applies
-(without an entry: `propose`).
+(without an entry: `kein`).
 
 ```bash
 bloommd-wiki agent migrate --cloud https://… --workspace <id> --agent OpenClaw           # only shows what applies

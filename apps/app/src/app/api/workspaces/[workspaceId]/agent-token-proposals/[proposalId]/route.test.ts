@@ -10,6 +10,7 @@ let writes = 0;
 
 mock.module("../../../../../../lib/auth", () => ({ getApiRequestIdentity: async () => identity }));
 mock.module("../../../../../../lib/db", () => ({
+  listCloudDocuments: async () => ({ documents: [] }),
   consumeRateLimit: async () => null,
   normalizeUuid: (value: string | undefined | null) => value ?? null,
   getWorkspaceForUser: async () => ({ id: WORKSPACE, name: "Team", slug: "team", kind: "team", role: "owner" }),

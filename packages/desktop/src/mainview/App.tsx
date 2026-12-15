@@ -2417,7 +2417,7 @@ export function App() {
         )}
 
         {/* Canvas + Editor */}
-        <div className={`flex-1 h-full ${showConflictBanner ? "flex min-w-0 flex-col" : ""}`}>
+        <div className={`h-full min-w-0 flex-1 ${showConflictBanner ? "flex flex-col" : ""}`}>
           {showConflictBanner && document && activeDocumentFilename && (
             <ConflictCopyBanner
               filename={activeDocumentFilename}

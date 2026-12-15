@@ -99,7 +99,7 @@ export function HelpModal({ open, onClose, versionLabel, showWorkspaceNavigation
                 <div className="space-y-2">
                   {section.items.map((item) => (
                     <div
-                      key={item.keys}
+                      key={`${item.keys}|${item.action}`}
                       className="flex items-center justify-between"
                     >
                       <span className="text-sm text-[var(--color-ink)]">

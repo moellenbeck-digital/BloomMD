@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.61, Marketing 0.8.0-develop.61, Sync 0.8.0-develop.61] - 15.12.2026
 - Web-App (Ticket 439): Eine neu angelegte Datei startet sofort im Umbenennen-Modus des Titels mit Tastaturfokus. Beim Wechsel zwischen Datei und Ordnerübersicht zeigt die Ordnerübersicht wieder ihren vorherigen Ausschnitt (Position und Zoom), und nach Zurück und Vorwärts ist der zuvor ausgewählte Knoten der Datei wieder ausgewählt.
 - Keine Änderungen für Anwender (Ticket 773: Der Messlauf des Such-Piloten misst jetzt T4 (Zitatgenauigkeit, aus der Bewertung einer Stichprobe von 50 Zitaten) und T5 (Zitatabdeckung, aus festen Referenzantworten); S3, S4, S6 und S7 stehen als dauerhaft nicht messbar in der Abdeckung, S9 wartet auf Ticket 771; Details in docs/SUCHE-UND-RAG-PILOT.md). / No user-facing changes (ticket 773: the pilot measurement run for search now measures T4 (citation accuracy, from a rated sample of 50 citations) and T5 (citation coverage, from fixed reference answers); S3, S4, S6 and S7 are listed as permanently not measurable, S9 waits for ticket 771; details in docs/SUCHE-UND-RAG-PILOT.md).
 - Karte (Ticket 989): Die Karte stürzt nicht mehr mit „Maximum call stack size exceeded“ ab, wenn zusammengeführte Daten einen Knoten als Kind eines seiner Vorfahren (oder von sich selbst) auflisten. Jeder Knoten wird nur einmal betreten; normale Bäume sehen unverändert aus. / Map (ticket 989): The map no longer crashes with “Maximum call stack size exceeded” when merged data lists a node as a child of one of its ancestors (or of itself). Every node is visited only once; normal trees look unchanged.

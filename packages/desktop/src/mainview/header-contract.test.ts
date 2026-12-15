@@ -20,7 +20,7 @@ describe("Kopfzeile der Desktop-App bei schmalem Fenster (#1033)", () => {
   });
 
   test("Dateiname und Autosave-Status werden gekürzt statt zu überlaufen", () => {
-    expect(headerLine('className="min-w-0 text-sm')).toContain("truncate");
+    expect(headerLine('className="min-w-0 ')).toContain("truncate");
     expect(headerLine('data-testid="autosave-status"')).toContain("truncate");
   });
 

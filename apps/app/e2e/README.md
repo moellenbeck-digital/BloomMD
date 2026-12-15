@@ -282,7 +282,7 @@ Warum nicht alles in Playwright:
   Für die Begrenzung selbst gibt es einen eigenen Lauf **ohne Bypass** (#208, `@t208`): `bun run test:e2e:link-preview-rate-limit`
   (`playwright.link-preview-rate-limit.config.ts`, Port 3515, `PLAYWRIGHT_LINK_PREVIEW_RATE_LIMIT_PORT`; ohne Datenbank, der
   Zähler liegt im Speicher). Er prüft gegen den echten Endpunkt: 30 Anfragen je Client-Adresse werden bearbeitet, die 31. ist
-  429 mit `Retry-After` und ohne Adresse im Body; die Begrenzung zählt vor der URL-Prüfung; Clients werden über den letzten
+  429 mit `Retry-After` und ohne Adresse im Body, nach Ablauf des Fensters wird der Client wieder angenommen; die Begrenzung zählt vor der URL-Prüfung; Clients werden über den letzten
   `X-Forwarded-For`-Eintrag unterschieden (ein vorangestellter, wechselnder Eintrag umgeht sie nicht, ein zweiter Client ist
   nicht betroffen). Es gehen nur abgelehnte private Ziele über die Leitung, also kein Zugriff nach außen. Nicht abgedeckt:
   ein echter Proxy davor (der Test setzt den Header selbst) und die Variante mit Konto (Bun-Test `route.test.ts`). Die Spec

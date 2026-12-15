@@ -48,9 +48,16 @@ function uniqueEmail(label: string) {
   return `e2e-t439-${label}-${Date.now()}-${Math.random().toString(36).slice(2)}@bloommd.local`;
 }
 
+let addressCounter = 0;
+function uniqueAddress() {
+  addressCounter += 1;
+  return `10.${Math.floor(Math.random() * 250) + 1}.${Math.floor(addressCounter / 250) % 250}.${(addressCounter % 250) + 1}`;
+}
+
 async function createAccount(request: APIRequestContext, email: string) {
   const response = await request.post("/api/auth/signup", {
-    headers: SAME_ORIGIN_HEADERS,
+    // Eigene Absenderadresse je Konto: Wiederholungsläufe (`--repeat-each`) laufen sonst in das Anmelde-Limit je Adresse.
+    headers: { ...SAME_ORIGIN_HEADERS, "X-Forwarded-For": uniqueAddress() },
     form: { name: "E2E Test", email, password: PASSWORD, acceptTerms: "1", next: "/app" },
     maxRedirects: 0,
   });

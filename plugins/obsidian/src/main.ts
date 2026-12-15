@@ -32,6 +32,7 @@ import {
   copyHeadingBranch,
   deleteHeadingBranch,
   ensureHeadingIds,
+  removeHeadingIds,
   findHeading,
   findHeadingParent,
   metadataEquals,
@@ -43,6 +44,7 @@ import {
   type MarkdownHeadingNode,
 } from "./markdown-document";
 import { assignHeadingIds } from "./heading-ids";
+import { resolveCrossMapTarget, type CrossMapVault } from "./cross-map-target";
 import {
   BACKLINKS_EVENT,
   FOCUS_MODE_EVENT,
@@ -305,6 +307,7 @@ export class BloomMDView extends ItemView {
   private returnSelection: string | null = null;
   private initialSelection: string | null = null;
   private initialEditor = false;
+  private initialReveal = false;
   private layoutKey = "";
   private headings: CanvasHeading[] = [];
   private rootId = "";
@@ -427,11 +430,15 @@ export class BloomMDView extends ItemView {
     else this.renderCanvas();
   };
 
-  setNote(file: TFile, markdown: string, preview?: CanvasHeading) {
-    const actual = preview ? canvasHeadings(parseHeadingTree(markdown)).find((heading) => heading.id === preview.sourceHeadingId) : undefined;
+  setNote(file: TFile, markdown: string, preview?: CanvasHeading, focusNodeId?: string) {
+    const headings = canvasHeadings(parseHeadingTree(markdown));
+    const actual = preview ? headings.find((heading) => heading.id === preview.sourceHeadingId) : undefined;
     const matches = actual && preview && actual.title === preview.title && actual.content === preview.content;
-    this.initialSelection = matches ? actual.id : null;
+    // A node reached from a relation of another note: selected and shown, with its branches open; a node that is gone leaves the root selected.
+    const focused = !preview && focusNodeId && headings.some((heading) => heading.id === focusNodeId) ? focusNodeId : null;
+    this.initialSelection = matches ? actual.id : focused;
     this.initialEditor = Boolean(matches);
+    this.initialReveal = Boolean(focused);
     if (preview && !matches) new Notice(getLanguage().startsWith("de") ? "Der Abschnitt hat sich geändert. Bitte erneut auswählen." : "The section changed. Please select it again.");
     try {
       this.applyNote(file, markdown);
@@ -611,6 +618,7 @@ export class BloomMDView extends ItemView {
     if (revision !== this.navigationRevision) return;
     this.initialSelection = this.returnSelection;
     this.initialEditor = false;
+    this.initialReveal = false;
     this.setFolder(folder);
   };
 
@@ -623,8 +631,8 @@ export class BloomMDView extends ItemView {
       return;
     }
     if (this.writing || this.sourceFile?.path !== file.path) return;
-    // Ids the note lacks are given in memory only; the file is written by the first edit.
-    const markdown = assignHeadingIds(await this.app.vault.read(file)).markdown;
+    // Reconcile only unambiguous text matches; never persist the editing snapshot IDs.
+    const markdown = assignHeadingIds(await this.app.vault.read(file), this.lastKnownMarkdown).markdown;
     if (markdown === this.lastKnownMarkdown) return;
     this.lastKnownMarkdown = markdown;
     this.undoStack = [];
@@ -650,10 +658,10 @@ export class BloomMDView extends ItemView {
         let before = "";
         let after = "";
         await this.app.vault.process(this.sourceFile, (current) => {
-          // The map shows ids the file may not have yet; an edit starts from that view and writes them.
-          before = assignHeadingIds(current).markdown;
+          // Recreate the editing snapshot; only the resulting Markdown text reaches the vault.
+          before = assignHeadingIds(current, this.lastKnownMarkdown).markdown;
           after = ensureHeadingIds(transform(before)).markdown;
-          return after === before ? current : after;
+          return after === before ? current : removeHeadingIds(after);
         });
         if (before !== after) {
           this.undoStack.push({ before, after });
@@ -684,12 +692,12 @@ export class BloomMDView extends ItemView {
         const replacement = direction === "undo" ? entry.before : entry.after;
         const focusId = historyFocusId(expected, replacement, selectedId);
         const markdown = await this.app.vault.process(this.sourceFile, (current) => {
-          if (current !== expected) throw new Error("The note changed outside BloomMD. History restore was cancelled.");
-          return replacement;
+          if (removeHeadingIds(current) !== removeHeadingIds(expected)) throw new Error("The note changed outside BloomMD. History restore was cancelled.");
+          return removeHeadingIds(replacement);
         });
         source.pop();
         target.push(entry);
-        this.updateFromMarkdown(markdown);
+        this.updateFromMarkdown(replacement);
         return focusId;
       } catch (error) {
         this.showError(error);
@@ -701,7 +709,7 @@ export class BloomMDView extends ItemView {
   }
 
   private updateFromMarkdown(raw: string) {
-    const markdown = assignHeadingIds(raw).markdown;
+    const markdown = assignHeadingIds(raw, this.lastKnownMarkdown).markdown;
     this.lastKnownMarkdown = markdown;
     const tree = parseHeadingTree(markdown);
     this.headings = canvasHeadings(tree);
@@ -792,7 +800,7 @@ export class BloomMDView extends ItemView {
       return linked.markdown;
     };
     if (this.sourceFile?.path !== sourceFile.path) {
-      await this.app.vault.process(sourceFile, (markdown) => transform(assignHeadingIds(markdown).markdown));
+      await this.app.vault.process(sourceFile, (markdown) => removeHeadingIds(transform(assignHeadingIds(markdown).markdown)));
       return found;
     }
     if (transform(this.lastKnownMarkdown) === this.lastKnownMarkdown) return found;
@@ -982,6 +990,7 @@ export class BloomMDView extends ItemView {
       locale: getLanguage(),
       initialSelection: this.initialSelection,
       initialEditor: this.initialEditor,
+      initialReveal: this.initialReveal,
       overview: !sourceFile && Boolean(this.scopeFolder),
       filePath: sourceFile?.path ?? this.layoutKey,
       headings: this.agentChanged.size ? this.headings.map((heading) => (this.agentChanged.has(heading.id) ? { ...heading, agentChanged: true } : heading)) : this.headings,
@@ -1067,6 +1076,8 @@ export class BloomMDView extends ItemView {
         reloadNote: this.reloadNote,
         openBloomMD: (nodeId) => { if (sourceFile) void this.plugin.openFileInBloomMD(sourceFile, nodeId); },
         openWikiLink: (target) => { if (sourceFile) void this.app.workspace.openLinkText(target, sourceFile.path, false); },
+        resolveCrossMapTarget: (target) => resolveCrossMapTarget(target, this.plugin.crossMapVault()),
+        openMapNode: (path, nodeId) => { void this.plugin.loadFileIntoView(path, this, { focusNodeId: nodeId, keepOnFailure: true }); },
         openExternalLink: (url) => window.open(url, "_blank", "noopener,noreferrer"),
         switchFile: (path) => void this.plugin.loadFileIntoView(path, this),
         openFile: (path) => {
@@ -1592,7 +1603,24 @@ export default class BloomMDPlugin extends Plugin implements NavigatorHost {
     return this.app.workspace.getActiveViewOfType(BloomMDView) !== null;
   }
 
-  async loadFileIntoView(path: string, view: BloomMDView, options: { preview?: CanvasHeading; isCurrent?: () => boolean; keepOnFailure?: boolean } = {}): Promise<boolean> {
+  /** What the lookup of a relation into another note needs from the vault: Markdown notes by path, their title, their text. */
+  crossMapVault(): CrossMapVault {
+    return {
+      note: (path) => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (!(file instanceof TFile) || file.extension !== "md") return null;
+        const title = this.app.metadataCache.getFileCache(file)?.frontmatter?.title;
+        return { path: file.path, title: typeof title === "string" && title.trim() ? title.trim() : file.basename };
+      },
+      read: (path) => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (!(file instanceof TFile)) return Promise.reject(new Error("not a file"));
+        return this.app.vault.read(file);
+      },
+    };
+  }
+
+  async loadFileIntoView(path: string, view: BloomMDView, options: { preview?: CanvasHeading; focusNodeId?: string; isCurrent?: () => boolean; keepOnFailure?: boolean } = {}): Promise<boolean> {
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile) || file.extension !== "md") return false;
     try {
@@ -1603,7 +1631,7 @@ export default class BloomMDPlugin extends Plugin implements NavigatorHost {
         new Notice(`BloomMD collaboration is offline: ${error instanceof Error ? error.message : "connection unavailable"}`);
       });
       if (options.isCurrent && !options.isCurrent()) return false;
-      view.setNote(file, markdown, options.preview);
+      view.setNote(file, markdown, options.preview, options.focusNodeId);
       return true;
     } catch (error) {
       // The view shows the error and Back to Markdown instead of staying empty.
@@ -1648,7 +1676,6 @@ export default class BloomMDPlugin extends Plugin implements NavigatorHost {
       new Notice("BloomMD: Store a collaboration access token in the BloomMD settings first.");
       return;
     }
-    await this.app.vault.process(file, (current) => ensureHeadingIds(current).markdown);
     try {
       const { ObsidianSharedDocumentSession, WorkspaceSyncClient } = await loadSharedDocumentRuntime();
       const client = new WorkspaceSyncClient({ baseUrl: this.settings.collaborationServerUrl, accessToken: token });
@@ -1870,9 +1897,9 @@ export default class BloomMDPlugin extends Plugin implements NavigatorHost {
 
   private vaultAdapter() {
     return {
-      readMarkdown: (file: { path: string }) => this.app.vault.read(this.requireMarkdownFile(file.path)),
+      readMarkdown: async (file: { path: string }) => assignHeadingIds(await this.app.vault.read(this.requireMarkdownFile(file.path))).markdown,
       writeMarkdown: async (file: { path: string }, markdown: string) => {
-        await this.app.vault.modify(this.requireMarkdownFile(file.path), markdown);
+        await this.app.vault.modify(this.requireMarkdownFile(file.path), removeHeadingIds(markdown));
       },
     };
   }

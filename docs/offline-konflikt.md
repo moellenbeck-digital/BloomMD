@@ -32,7 +32,22 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 - Im Knoten gewinnt der zuletzt beim Server angekommene Stand; der andere bleibt als
   „Konflikt: …“-Kopie erhalten.
 - Nicht überlappende Änderungen werden ohne Hinweis gemischt.
-- Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Nichts wird still verworfen.
+- Nach dem Merge ist die Karte ein Baum: jeder Knoten steht höchstens einmal, ohne Kreise
+  (`yRepairTree`). Der CRDT-Merge nimmt jeden Knoteneintrag samt Kinderliste von nur einer Seite;
+  die Einträge passen dann nicht immer zusammen. Ein neu angelegter Knoten, der so in keiner Liste
+  steht, wird wieder eingetragen. Gelöschte Knoten werden nicht wieder eingetragen.
+- Der Merge bricht nicht am Platz für eine Kopie oder einen Knoten ab. Markdown hat nur sechs
+  Überschriftsebenen: Was tiefer läge, steht stattdessen weiter oben, hinter dem Zweig, zu dem es
+  gehört (Konfliktkopien wie neu angelegte Knoten). Ist der Elternknoten eines Knotens im Konflikt
+  nicht mehr da, steht der Knoten mit seiner Kopie unter dem nächsten sichtbaren Vorfahren, sonst
+  unter der Wurzel.
+- Bekannte Grenze: Verschieben, Umsortieren und Löschen einer Seite können weiterhin verloren gehen. Beispiel:
+  Eine neue „Gruppe“ bleibt dann leer, der hineingeschobene Knoten steht noch am alten Platz.
+  Unsichtbar bleibt auch ein Knoten ohne Konflikt, dessen Elternknoten nicht angezeigt wird. Ohne
+  gemeinsame Basis wird sonst nur wieder eingetragen, was der Raum zeigte; ein nur auf dem Gerät
+  angelegter Knoten kann dann fehlen. Ist die Wurzel selbst eine Überschrift der Ebene 6, liest die
+  gespeicherte Datei ihre Kopie als Knoten neben der Wurzel.
+- Auflösung: der Benutzer übernimmt eine Fassung oder löscht die Kopie. Was die Konfliktkopie erfasst, wird nicht still verworfen; die Grenze davor gilt für die Fälle, die sie nicht erfasst.
 
 ## Bausteine
 
@@ -45,6 +60,46 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 
 Der Reconnect läuft über den normalen Yjs-Sync (State-Vector-Abgleich) und ist idempotent:
 erneute Zustellung erzeugt keine doppelten Knoten.
+
+## Neustart des Sync-Servers (#493)
+
+Ein Gerät, das offline war, bringt einen Stand mit, der auf der Yjs-Historie des Raums aufbaut. Regel A greift nur,
+wenn der Raum beim Wiederverbinden dieselbe Historie fortführt. Die Knoten-IDs stehen nicht im Markdown: Ein Raum, der
+nach einem Neustart nur aus der Datei gebaut wird, leitet sie neu aus dem Text ab und beginnt eine neue Historie. Hatte
+vor dem Neustart schon ein anderes Gerät seinen Merge gespeichert, passt der mitgebrachte Stand nicht mehr; der Server
+lehnte ihn mit 4014 ab („Datei extern verändert“), es entstand keine Konfliktkopie und kein Historien-Eintrag.
+
+Deshalb schreibt der Server **im Datei-Modus** (kein `SYNC_DATABASE_URL`/`DATABASE_URL`) nach jedem erfolgreichen
+Speichern eines Raums dessen Yjs-Historie und die Autoren der Knoten (Gerät der Konfliktkopie) in eine Datei:
+`<BLOOMMD_DIR>/.bloommd/sync-lineage/<sha256 des Raum-Schlüssels>.json` (`packages/sync/src/lineage.ts`). Verzeichnis
+`0700`, Datei `0600`: Sie enthält das ganze Dokument. Geschrieben wird neben dem Speichern, je Raum nacheinander, über
+eine temporäre Datei und `rename`; ein Fehler beim Schreiben bricht das Speichern nicht ab (Telemetrie-Event
+`lineage.save`). Beim Öffnen eines Raums nach einem Neustart nimmt der Server diese Historie nur, wenn die gespeicherte
+Datei noch genau dem Inhalt entspricht, zu dem sie gehört (Fingerabdruck ohne Knoten-IDs). Wurde die Datei in der
+Zwischenzeit von außen geändert, beginnt eine neue Historie und ein veralteter Offline-Stand wird wie bisher mit 4014
+abgelehnt. Ist die Historie beschädigt oder zeigt sie ein anderes Dokument, öffnet der Raum aus dem Markdown wie ohne
+Historie (Telemetrie-Event `lineage.load`, ohne Inhalte). `shutdown` wartet auf laufende Schreibvorgänge höchstens bis zum Ende der
+Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`), sonst Telemetrie-Event `shutdown.lineage`. Dieselbe Zeit gilt, wenn ein Raum geöffnet oder ein Dokument umbenannt oder gelöscht wird, während ein
+Schreibvorgang der Historie hängt: Der Server wartet nicht länger, öffnet den Raum aus dem Markdown ohne Historie
+(Umbenennen und Löschen laufen weiter, die Historien-Datei bleibt dann liegen) und schreibt Telemetrie-Event
+`lineage.wait` (ohne Pfade und Inhalte).
+
+Die Historien-Datei enthält den ganzen Inhalt der Notiz. Der Ordner `.bloommd/` gehört deshalb nicht in geteilte Ordner,
+Dateisync-Freigaben oder Git-Repos.
+
+**Cloud-/DB-Modus: nicht umgesetzt.** Mit Datenbank schreibt und liest der Server keine Historien-Datei: Sie wäre eine
+unverschlüsselte Kopie des Dokuments außerhalb der Datenbank, am Löschkonzept (`docs/LOESCHKONZEPT.md`) vorbei, und
+ohne dauerhaftes Volume ohnehin wirkungslos. Dort gilt nach einem Neustart weiter das Verhalten vor #493. Die Lösung
+braucht eine Tabelle und eine Migration; der Entwurf steht als Kommentar in #493 und braucht eine Entscheidung.
+
+Grenzen (Datei-Modus): Bei einem Absturz zählt die Historie des letzten Speicherns, dessen Datei schon geschrieben war.
+Wird eine Notiz gelöscht oder umbenannt, bleibt ihre Historien-Datei liegen, mit dem ganzen Inhalt und den Gerätenamen
+(lokal im Datenverzeichnis). Das gilt für Löschen und Umbenennen in BloomMD (die App ändert die Datei im Datei-Modus
+direkt, nicht über den Sync-Server) und außerhalb (Finder, Obsidian). Das Aufräumen ist ein Folgethema. Der Code in
+`rooms.ts` (`settleLineageFile`) räumt nur auf, wenn das Löschen oder Umbenennen über den Sync-Server läuft; das kommt
+im Datei-Modus heute nicht vor. Eine liegengebliebene Historie stört den Merge nicht (der Datenschutz-Aspekt steht im Löschkonzept, `docs/LOESCHKONZEPT.md`, Abschnitt 1, als Ausnahme für den Datei-Modus): Entsteht später eine Datei mit demselben
+Namen (also demselben Schlüssel), nimmt der Server die alte Historie nur, wenn der Fingerabdruck zum neuen Inhalt passt;
+sonst beginnt eine neue Historie. Jede Speicherung schreibt den ganzen Yjs-Zustand des Raums neu (keine Obergrenze).
 
 ## Snapshots und Wiederherstellung
 
@@ -60,8 +115,36 @@ zusätzlich in die vorhandene Versionshistorie der Datei (`.bloommd/backups/…`
 zuerst der Stand des Servers, danach (neuer) der Stand des wiederverbindenden Geräts. Die Historie ist über
 `GET`/`POST /api/mindmaps/<datei>/history` und die Versionshistorie der Oberfläche erreichbar und wird dort
 wiederhergestellt. Ohne Basis oder ohne Änderung entsteht kein Eintrag; erneute Zustellung erzeugt keine weiteren.
-Scheitert das Schreiben, geht der Merge nicht verloren (Telemetrie-Event `offline.history`). Im Cloud-/DB-Modus
-gilt das nicht (dort eigene Revisionen). Das Wiederherstellen schreibt die Datei; ein noch offener Sync-Raum würde den
+Scheitert das Schreiben, geht der Merge nicht verloren (Telemetrie-Event `offline.history`).
+
+**Versionshistorie (Cloud-/DB-Modus, #492):** Dieselben zwei Fassungen landen in den Revisionen des Dokuments
+(`bloom_document_revisions`, Grenze `NOTE_HISTORY_LIMIT`), also in derselben Liste, die `GET /history` und die
+Oberfläche zeigen. Jedes Speichern in der Cloud legt den ersetzten Stand ohnehin als Revision ab. Darum gilt:
+- Der Sync-Server wartet, bis ein laufendes Speichern des Raums fertig ist. Ist das letzte Speichern nicht
+  bestätigt (Raum im Fehlerzustand), schreibt er nichts und meldet `offline.history`.
+- Eine Fassung, die genau dem gespeicherten Stand entspricht, schreibt er nicht selbst: Das Speichern des
+  Merge-Ergebnisses legt sie als Revision ab. Im Normalfall ist das der Stand des Servers; der Server schreibt
+  dann nur die Fassung des Geräts. Ergebnis in beiden Fällen: genau zwei neue Einträge je Konflikt.
+  Reihenfolge im Normalfall: Die Fassung des Geräts ist der ältere Eintrag, der Stand des Servers der neuere
+  (anders als im Datei-Modus; Unit-Test `rooms.test.ts`, „a merge with a conflict adds exactly …“).
+- Der Historien-Eintrag und seine Nachprüfung haben je dieselbe Zeitgrenze wie ein Speichern
+  (`SYNC_PERSIST_SAVE_TIMEOUT_MS`). Ein hängender Aufruf hält das Speichern des Merges also höchstens doppelt so
+  lange auf (Standard 2 × 15 s). Beim Herunterfahren gilt dagegen die Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`,
+  Standard 20 s): Ein hängender Eintrag samt Nachprüfung kann sie überschreiten. Der Raum gilt dann als
+  zeitüberschritten (`shutdown.flush`), und das Speichern des Merges kann entfallen. Scheitert der Eintrag oder läuft die Zeit ab,
+  liest der Server die Version des Dokuments neu: Stehen die Einträge nachweislich in der Datenbank, übernimmt
+  der Raum die neue Version, sonst behält er die alte. Der Merge wird in beiden Fällen gespeichert.
+- Die Einträge haben fortlaufende Versionsnummern. Die Version des Dokuments steigt je Eintrag um eins (eine
+  Anweisung, geprüft gegen die erwartete Version wie beim Speichern). Autor ist leer (`saved_by` null), Zeitpunkt
+  ist der Zeitpunkt des Merges.
+- Der Eintrag läuft mit dem aktuellen Schreiber des Raums (wie das Speichern), nicht mit dem Benutzer, der den Raum geöffnet hat. Die Mitgliedschaftsprüfung der Datenbank bleibt unverändert.
+- Erneute Zustellung ändert den Raum nicht und schreibt nichts.
+- Der Server gibt seine eigenen Schreibvorgänge am Raum (neue Version nach dem Speichern oder nach dem
+  Historien-Eintrag) an alle Clients weiter. Sie zählen nicht als Änderung und lösen kein Speichern aus. Ohne
+  diese Weitergabe hielte ein Gerät, das online bleibt, die Konfliktkopie als ausstehend zurück: Sie setzt
+  die Yjs-Uhr des Servers fort (Unit-Test `rooms.test.ts`, „server makes after a save“).
+
+Das Wiederherstellen schreibt die Datei; ein noch offener Sync-Raum würde den
 alten Stand behalten, daher vorher alle Clients schließen und warten, bis der Raum leer ist.
 
 ## Testbefehle
@@ -72,8 +155,16 @@ bun test packages/core/src/offline-conflict.test.ts
 bun test packages/sync/src/offline-merge.test.ts
 bun test packages/ui/src/sync/offline-queue.test.ts packages/ui/src/hooks/useMindMapStore.offline.test.ts
 
-# E2E @t261, lokal (eigener Sync-Server und Arbeitsordner, zwei Browser-Kontexte, Offline über Playwright)
+# E2E @t261 und @t493, lokal (eigener Sync-Server und Arbeitsordner, zwei Browser-Kontexte, Offline über Playwright)
 bun run --cwd apps/app test:e2e:offline
+# nur @t493: Der Sync-Server läuft als Kindprozess von apps/app/e2e/sync-restart-server.ts; der Test startet ihn
+# über `POST /restart` am Steuer-Port (nur 127.0.0.1, Standard 4622, `PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT`) wirklich
+# neu (SIGTERM, neuer Prozess). Nur im lokalen Modus.
+bun run --cwd apps/app test:e2e:offline -- --grep @t493
+
+# E2E @t261 im Cloud-Modus, lokal (#492): eigener Sync-Server und App auf einer migrierten Wegwerf-Postgres,
+# echte Anmeldung über die Mail-Outbox (kein Sitzungs-Bypass)
+PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL=<Postgres-URL> bun run --cwd apps/app test:e2e:offline-cloud
 
 # E2E @t261 gegen ein laufendes System (Testsystem/Dev); startet nichts, nutzt nur UI und App-API
 cd apps/app
@@ -81,7 +172,9 @@ PLAYWRIGHT_BASE_URL=<URL des Systems> bunx playwright test -c playwright.testsys
 bunx playwright test -c playwright.testsystem.config.ts --grep @t261 --list   # muss > 0 Tests melden
 ```
 
-Dieselbe Spec läuft in beiden Modi und stellt über die Versionshistorie wieder her. Unterschiede: Lokal werden zusätzlich die Snapshots des Sync-Servers aus dem
+Dieselbe Spec läuft in allen Modi und stellt über die Versionshistorie wieder her. In jedem Modus erwartet sie
+genau zwei neue Historien-Einträge durch den Konflikt, keine weiteren nach erneuter Zustellung, und unter den
+wiederhergestellten Fassungen den Stand des Servers und den Stand des Geräts. Unterschiede: Lokal (Datei und Cloud) werden zusätzlich die Snapshots des Sync-Servers aus dem
 Arbeitsordner gelesen. Am Testsystem sind Platte und Snapshots des Sync-Servers nicht erreichbar; dort
 zeigen Inhalt, Vergleichsdatei, Markdown-Export (UI) und Wiederherstellung über die App-API
 (`GET`/`POST /api/mindmaps/<datei>/history`, Versionsverlauf): Der Test stellt nach dem Lauf alle gespeicherten
@@ -101,7 +194,7 @@ des Testers wird dabei nicht angefasst. Ein Neustart des Sync-Servers ist nicht 
 (Platte des Sync-Servers, `SYNC_SNAPSHOT_DIR`).
 
 **Lokal (`test:e2e:offline`):** Der Lauf setzt sich selbst zurück (`apps/app/playwright-offline-setup.ts` löscht den
-Arbeitsordner samt `.snapshots` und `.bloommd/backups`; die Ausgangsdateien legt der Test per API neu an). Manuell:
+Arbeitsordner samt `.snapshots`, `.bloommd/backups` und `.bloommd/sync-lineage`; die Ausgangsdateien legt der Test per API neu an). Manuell:
 
 1. Testraum, Snapshots und Backups (`.bloommd/backups`, Versionshistorie) löschen: `rm -rf .qa/playwright-offline-workspace` (enthält beides).
 2. Nichts kopieren: Ausgangs- und Vergleichsdatei erzeugt der Test.

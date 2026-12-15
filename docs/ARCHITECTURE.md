@@ -32,15 +32,17 @@ Markdown / browser folder / Obsidian vault
 
 ## Markdown Model
 
-Headings are structural nodes. Heading depth defines hierarchy; blocks until the next heading are node content. Files remain valid Markdown and BloomMD stores only optional HTML comments for durable identity and typed-node metadata:
+Headings are structural nodes. Heading depth defines hierarchy; blocks until the next heading are node content. Files remain valid Markdown. Node IDs are transient and are not written as heading comments. Explicit typed-node metadata remains in the Markdown:
 
 ```markdown
-# Research <!-- bloommd:id=research -->
+# Research
 
-## CommonMark <!-- bloommd:id=commonmark --> <!-- bloommd:meta={"kind":"source","url":"https://spec.commonmark.org/0.31.2/"} -->
+## CommonMark <!-- bloommd:meta={"kind":"source","url":"https://spec.commonmark.org/0.31.2/"} -->
 ```
 
-The shared parser uses `unified` and `remark-parse`, preserves frontmatter and pre-heading content, supports multiple top-level heading trees, ignores apparent headings inside code/HTML/blockquote content, and normalizes serialization to ATX headings. Regression tests cover Setext headings, fenced and indented code, reference links, nested lists, rich Markdown, stable IDs, and metadata roundtrips.
+The shared parser uses `unified` and `remark-parse`, preserves frontmatter and pre-heading content, supports multiple top-level heading trees, ignores apparent headings inside code/HTML/blockquote content, and normalizes serialization to ATX headings. Regression tests cover Setext headings, fenced and indented code, reference links, nested lists, rich Markdown, legacy ID migration, conservative text identity, and metadata roundtrips.
+
+`serializeToMarkdown` writes user files without node IDs. Legacy comments remain readable and disappear on the next save, never merely by opening a file. `serializeForTransport` retains IDs only in internal RPC/cloud snapshots so active Yjs sessions keep their identity. Explicit references use text addresses (title, parent titles and an optional body fingerprint); ambiguous targets remain unresolved. No new sidecar files are introduced. See [Markdown identity and external edits](markdown-identitaet.md) for the contract and limits.
 
 Typed node kinds are `topic`, `workspace`, `folder`, `portal`, `web`, `file`, `pdf`, `source`, `task`, and `decision`. Metadata is optional; removing it returns a node to a plain Markdown topic.
 
@@ -115,7 +117,7 @@ A cloud database is optional for local/self-hosted use and required for hosted a
   review-only workspace agents
 - `bloom_agent_token_rights`, `bloom_agent_token_area_rights`, `bloom_agent_token_proposals`, and
   `bloom_agent_token_changes` for agent access tokens: rights (default plus per area, sub-areas allowed,
-  the longest matching area wins; without a row an agent only proposes), proposals the workspace owner
+  the longest matching area wins; without a row an agent has no access, `kein`, since E4 = V2, #705), proposals the workspace owner
   reviews, and one change log entry per change. The map routes enforce them per calling token.
 - `bloom_documents` with `workspace_id`, Markdown, frontmatter, soft deletion, and optimistic `version`
 - `bloom_document_views` for future cloud view sharing; current UI presets are deliberately local
@@ -162,7 +164,7 @@ userId, workspaceId, documentId, filename, permission, exp
 
 `permission` is `read` or `write`, `exp` is a Unix timestamp in seconds. A ticket made for an access token also carries its `tokenId`, so the sync server follows that token's state.
 
-The sync server verifies the signature, expiry, exact WebSocket document path, and permission. A cloud room is keyed by document ID rather than filename. Read-only clients may receive Yjs sync and awareness messages but cannot submit updates. Database persistence verifies document/workspace membership on load and rechecks owner/editor membership plus the expected document version on every save.
+The sync server verifies the signature, expiry, exact WebSocket document path, and permission. A cloud room is keyed by document ID rather than filename. Read-only clients may receive Yjs sync and awareness messages but cannot submit updates. Agent tokens are always read-only here: they write over the HTTP API, where proposals, the change log and the knowledge release apply. Node operations of an agent go to a route of their own (`POST /internal/documents/:id/agent-nodes`, field `agent`), where the sync server takes back the release of the old text in the same change. A sync server that does not have the route (older, or rolled back) answers 404 and the app reports 503: nothing is applied, so deploy the sync server before or together with the app. A node call applies completely or not at all. Agents cannot delete or rename a map that carries `reviewers`, cannot move a map to an area with other reviewers (lists in areas the agent may not read count too), and their undo brings back text but never a release. Access is rechecked on every client message and, for clients that send nothing, every `SYNC_ACCESS_RECHECK_MS` (default 5000 ms): a withdrawn access closes the connection with 4003. A connection whose access cannot be confirmed for three intervals (database errors or no answer) is closed with 1013, so about 20 s is the upper bound with the default. Database persistence verifies document/workspace membership on load and rechecks owner/editor membership plus the expected document version on every save.
 
 The sync server is the single cloud-document write authority. Web, desktop, mobile, and other clients do not write `bloom_documents` directly: create, version-checked snapshot, rename, and delete go through the secret-protected internal sync command API. Snapshot commands serialize with room open/close and mutation locks and are rejected while a room has connected clients, pending persistence, or a persistence error. The previous unconditional database-version fallback is intentionally absent; a conflict is surfaced as `VERSION_CONFLICT` instead of overwriting newer Yjs state. The low-level database mutation helpers remain only for the isolated release-verification script and are not part of the runtime request path.
 
@@ -185,7 +187,7 @@ Application-level tenant authorization and database-level saved-view integrity a
 
 Content-free security audit events record session creation/revocation, verification and reset token use, password changes, and personal access-token creation/revocation. They contain user and generated target UUIDs only, never Markdown, file names, email addresses, URLs, token values, or request bodies, and are removed by the configured retention job.
 
-Mutating cookie-authenticated routes require an exact same-origin request. Request bodies are content-type checked and size bounded, API responses are not cached, and the production gate requires TLS URLs, non-placeholder secrets, Resend, Sentry, legal identity, a usable closed-beta gate, and a single sync writer replica. Stripe credentials are demanded only when billing is enabled. Public operation still needs a database restore drill, provider-level smoke tests, load/reconnect tests, signed native artifacts, and an independent production security review.
+Mutating cookie-authenticated routes require an exact same-origin request. Request bodies are content-type checked and size bounded, API responses are not cached, and the production gate requires TLS URLs, non-placeholder secrets, Resend, Sentry, legal identity, a usable access gate (`BLOOMMD_BETA_ACCESS`, when switched on), and a single sync writer replica. Stripe credentials are demanded only when billing is enabled. Public operation still needs a database restore drill, provider-level smoke tests, load/reconnect tests, signed native artifacts, and an independent production security review.
 
 ## Admin App (`apps/cms`)
 

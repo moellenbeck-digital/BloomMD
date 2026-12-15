@@ -1,7 +1,8 @@
+import { hashWikiBody } from "./wiki-verification";
 import { describe, expect, test } from "bun:test";
 import {
   applyKnowledgeFrontmatter,
-  applyKnowledgeNodes,
+  applyKnowledgeNodesForTransport as applyKnowledgeNodes,
   isKnowledgeInputError,
   isKnowledgeRetired,
   knowledgeMatchesQuery,
@@ -15,6 +16,7 @@ import {
   knowledgeVersion,
   matchesKnowledgeFilter,
   newKnowledgeMap,
+  localIsoDay,
   outlineMarkdown,
   parseKnowledgeFrontmatterInput,
   parseKnowledgeNodeInputs,
@@ -35,7 +37,7 @@ describe("newKnowledgeMap", () => {
     expect(markdown).toContain('title: "Teammeeting 30.09."');
     expect(markdown).toContain('tags: ["bereich/arbeit"]');
     expect(markdown).toContain("created: 2026-09-30");
-    expect(markdown).toMatch(/^# Teammeeting 30\.09\. <!-- bloommd:id=[A-Za-z0-9_-]+ -->$/m);
+    expect(markdown).toMatch(/^# Teammeeting 30\.09\. <!-- bloommd:meta=\{"kind":"topic","updatedAt":"\d{4}-\d{2}-\d{2}"\} -->$/m);
   });
 
   test("adds template frontmatter after the standard fields and refuses to override them", () => {
@@ -47,8 +49,8 @@ describe("newKnowledgeMap", () => {
 });
 
 describe("templates", () => {
-  test("only the learning template adds frontmatter; the others stay as they were", () => {
-    expect(KNOWLEDGE_TEMPLATES.filter((template) => template.frontmatter).map((template) => template.id)).toEqual(["learning"]);
+  test("only the learning template and the team templates add frontmatter; the others stay as they were", () => {
+    expect(KNOWLEDGE_TEMPLATES.filter((template) => template.frontmatter).map((template) => template.id)).toEqual(["learning", "entscheidung", "runbook", "protokoll"]);
     for (const id of ["meeting", "conversation", "discussion", "lesson", "project", "weekly"]) {
       expect(templateFrontmatter(knowledgeTemplate(id), { date: "2026-10-26", scope: "BloomMD" })).toEqual({});
     }
@@ -85,7 +87,7 @@ describe("applyKnowledgeNodes", () => {
     // The full BloomMD parser (desktop, web) reads the same structure and metadata.
     const doc = parseFile("meeting.md", change.markdown);
     const task = [...doc.nodes.values()].find((node) => node.title === "iPad-Test durchführen");
-    expect(task?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-03", assignee: "Max" });
+    expect(task?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-03", assignee: "Max", updatedAt: localIsoDay() });
   });
 
   test("updates existing nodes by id: appends content, keeps metadata, renames", () => {
@@ -102,11 +104,11 @@ describe("applyKnowledgeNodes", () => {
   test("accepts the outline ids of a note that has no stored ids yet", () => {
     const plain = "# Physik\n\n## Thermodynamik\n\nWärme.\n";
     const thermo = outlineMarkdown(plain).nodes.find((node) => node.title === "Thermodynamik")!;
-    expect(thermo.id).toMatch(/^heading-/);
+    expect(thermo.id).toMatch(/^text-/);
     const change = applyKnowledgeNodes(plain, [{ parent: thermo.id, title: "1. Hauptsatz" }, { id: thermo.id, content: "Und Arbeit." }]);
     const outline = outlineMarkdown(change.markdown);
     const stored = outline.nodes.find((node) => node.title === "Thermodynamik")!;
-    expect(stored.id).not.toMatch(/^heading-/);
+    expect(stored.id).toBe(change.ids[thermo.id]!);
     expect(stored.content).toBe("Wärme.\n\nUnd Arbeit.");
     expect(outline.nodes.find((node) => node.title === "1. Hauptsatz")?.parentId).toBe(stored.id);
   });
@@ -235,7 +237,7 @@ describe("trust fields in the frontmatter", () => {
     const { data } = parseFrontmatter(markdown);
     expect(data.scope).toBe("a status: ersetzt --- # Boom");
     expect(data.status).toBeUndefined();
-    expect(data.verified).toEqual([{ by: "Max at: 1999-01-01", at: "2026-10-27" }]);
+    expect(data.verified).toEqual([{ by: "Max at: 1999-01-01", at: "2026-10-27", content_hash: hashWikiBody(markdown) }]);
     expect(outlineMarkdown(markdown).nodes.map((node) => node.title)).toEqual(["Teammeeting 30.09."]);
   });
 
@@ -254,16 +256,28 @@ describe("trust fields in the frontmatter", () => {
     expect(parseFrontmatter(swapped.markdown).data).toEqual({ title: "T", verified: [{ by: "Max", at: "2026-01-01" }], scope: "neu" });
   });
 
+  test("verified binds the sign-off to the text without frontmatter; older entries stay as they are (#532)", () => {
+    const original = "---\ntitle: T\nstale_after: 2026-01-01\nverified:\n  - by: Max\n    at: 2026-01-01\n---\n# T\n\nText.\n";
+    const signed = applyKnowledgeFrontmatter(original, { verified: { by: "Anna", at: "2026-02-02" } }).markdown;
+    const entries = parseFrontmatter(signed).data.verified as Array<Record<string, unknown>>;
+    expect(entries[0]).toEqual({ by: "Max", at: "2026-01-01" });
+    expect(entries[1]).toEqual({ by: "Anna", at: "2026-02-02", content_hash: hashWikiBody("# T\n\nText.\n") });
+    // Frontmatter edits (the entry itself, stale_after) do not change the hash; a text change does.
+    expect(hashWikiBody(signed)).toBe(hashWikiBody(original));
+    expect(hashWikiBody(signed.replace("Text.", "Other."))).not.toBe(hashWikiBody(signed));
+  });
+
   test("verified appends to a list, a single entry or nothing, and keeps the rest", () => {
     const first = applyKnowledgeFrontmatter(meeting(), { verified: { by: "Max", at: "2026-10-01" } }).markdown;
-    expect(parseFrontmatter(first).data.verified).toEqual([{ by: "Max", at: "2026-10-01" }]);
+    const hash = hashWikiBody(first);
+    expect(parseFrontmatter(first).data.verified).toEqual([{ by: "Max", at: "2026-10-01", content_hash: hash }]);
     const second = applyKnowledgeFrontmatter(first, { verified: { by: "Anna", at: "2026-10-27" } }).markdown;
-    expect(parseFrontmatter(second).data.verified).toEqual([{ by: "Max", at: "2026-10-01" }, { by: "Anna", at: "2026-10-27" }]);
+    expect(parseFrontmatter(second).data.verified).toEqual([{ by: "Max", at: "2026-10-01", content_hash: hash }, { by: "Anna", at: "2026-10-27", content_hash: hash }]);
     expect(parseFrontmatter(second).data.title).toBe("Teammeeting 30.09.");
     const single = "---\ntitle: T\nverified: { by: Max, at: 2026-01-01 }\n---\n# T\n";
-    expect(parseFrontmatter(applyKnowledgeFrontmatter(single, { verified: { by: "Anna", at: "2026-02-02" } }).markdown).data.verified).toEqual([{ by: "Max", at: "2026-01-01" }, { by: "Anna", at: "2026-02-02" }]);
+    expect(parseFrontmatter(applyKnowledgeFrontmatter(single, { verified: { by: "Anna", at: "2026-02-02" } }).markdown).data.verified).toEqual([{ by: "Max", at: "2026-01-01" }, { by: "Anna", at: "2026-02-02", content_hash: hashWikiBody(single) }]);
     const empty = "---\ntitle: T\nverified: []\n---\n# T\n";
-    expect(parseFrontmatter(applyKnowledgeFrontmatter(empty, { verified: { by: "Anna", at: "2026-02-02" } }).markdown).data.verified).toEqual([{ by: "Anna", at: "2026-02-02" }]);
+    expect(parseFrontmatter(applyKnowledgeFrontmatter(empty, { verified: { by: "Anna", at: "2026-02-02" } }).markdown).data.verified).toEqual([{ by: "Anna", at: "2026-02-02", content_hash: hashWikiBody(empty) }]);
     expect(readKnowledgeFrontmatter(second).verified).toEqual([{ by: "Max", at: "2026-10-01" }, { by: "Anna", at: "2026-10-27" }]);
     // The Wiki lint reads the same shape: by and at as strings.
     expect(() => applyKnowledgeFrontmatter("---\ntitle: T\nverified: Max\n---\n# T\n", { verified: { by: "Anna", at: "2026-02-02" } })).toThrow(/not a list/);
@@ -281,7 +295,7 @@ describe("trust fields in the frontmatter", () => {
     const markdown = "---\ntitle: \"Bun\"\nstatus: bestätigt\nscope: \"BloomMD, coder\"\ncreated: 2026-09-01\nstale_after: 2026-10-20\ntags: [\"#Coder\", \"bereich/learnings\"]\nverified:\n  - by: Max\n    at: 2026-10-10\n---\n# Bun\n";
     const frontmatter = readKnowledgeFrontmatter(markdown);
     expect(frontmatter).toEqual(expect.objectContaining({ title: "Bun", status: "bestätigt", scope: "BloomMD, coder", stale_after: "2026-10-20", tags: ["Coder", "bereich/learnings"] }));
-    expect(knowledgeLifecycle(frontmatter, "2026-10-27")).toEqual({ status: "bestätigt", stale_after: "2026-10-20", expired: true, ageDays: 56 });
+    expect(knowledgeLifecycle(frontmatter, "2026-10-27")).toEqual({ status: "bestätigt", stale_after: "2026-10-20", review_by: "2026-10-20", expired: true, ageDays: 56 });
     expect(knowledgeLifecycle(frontmatter, "2026-10-20").expired).toBe(false);
     // Without `created` the latest verification dates the map.
     expect(knowledgeLifecycle({ ...frontmatter, created: undefined }, "2026-10-27").ageDays).toBe(17);
@@ -331,7 +345,7 @@ describe("parseKnowledgeNodePatch", () => {
   test("leaves everything it does not name as it is and appends children after the existing ones", () => {
     const change = applyKnowledgeNodes(map, parseKnowledgeNodePatch({ assignee: "Anna", children: [{ ref: "k", title: "Neu" }] }, "aufg01"));
     const doc = parseFile("plan.md", change.markdown);
-    expect(doc.nodes.get("aufg01")?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-01", assignee: "Anna" });
+    expect(doc.nodes.get("aufg01")?.metadata).toEqual({ kind: "task", status: "open", due: "2026-10-01", assignee: "Anna", updatedAt: localIsoDay() });
     expect(doc.nodes.get("aufg01")?.content.trim()).toBe("Erste Zeile.");
     expect(doc.nodes.get("aufg01")?.title).toBe("Aufgaben");
     expect(doc.nodes.get("aufg01")!.children.map((id) => doc.nodes.get(id)!.title)).toEqual(["Alt", "Neu"]);

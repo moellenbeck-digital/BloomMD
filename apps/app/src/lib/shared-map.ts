@@ -12,7 +12,7 @@ export interface SharedMapNode {
   title: string;
   content: string;
   children: string[];
-  metadata?: Pick<MindMapNodeMetadata, "kind" | "status" | "decision" | "due" | "assignee" | "url">;
+  metadata?: Pick<MindMapNodeMetadata, "kind" | "status" | "blockedBy" | "decision" | "due" | "assignee" | "url">;
 }
 
 export interface SharedMapView {
@@ -30,10 +30,11 @@ function visibleText(value: string): string {
 
 function sharedMetadata(metadata: MindMapNodeMetadata | undefined): SharedMapNode["metadata"] {
   if (!metadata) return undefined;
-  const { kind, status, decision, due, assignee, url } = metadata;
+  const { kind, status, blockedBy, decision, due, assignee, url } = metadata;
   return {
     kind,
     ...(status ? { status } : {}),
+    ...(blockedBy ? { blockedBy: visibleText(blockedBy) } : {}),
     ...(decision ? { decision } : {}),
     ...(due ? { due } : {}),
     ...(assignee ? { assignee } : {}),

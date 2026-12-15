@@ -37,12 +37,12 @@ describe("assignHeadingIds", () => {
     const ids = idsOf(assignHeadingIds(NOTE).markdown);
     expect(ids).toHaveLength(6);
     expect(new Set(ids).size).toBe(6);
-    expect(ids.every((id) => /^[0-9a-f]{12}$/.test(id))).toBe(true);
+    expect(ids.every((id) => /^text-[0-9a-f]{16}$/.test(id))).toBe(true);
   });
 
   test("only adds the id comments: removing them gives the note back", () => {
     const withIds = assignHeadingIds(NOTE).markdown;
-    expect(withIds.replace(/ <!-- bloommd:id=[0-9a-f]{12} -->/g, "")).toBe(NOTE);
+    expect(withIds.replace(/ <!-- bloommd:id=text-[0-9a-f]{16} -->/g, "")).toBe(NOTE);
   });
 
   test("a note that already has ids is returned as it is", () => {
@@ -76,10 +76,10 @@ describe("assignHeadingIds", () => {
     const result = assignHeadingIds(crlf).markdown;
     expect(result.includes("\r\n")).toBe(true);
     expect(result.replace(/\r\n/g, "\n").includes("\r")).toBe(false);
-    expect(result.replace(/ <!-- bloommd:id=[0-9a-f]{12} -->/g, "")).toBe(crlf);
+    expect(result.replace(/ <!-- bloommd:id=text-[0-9a-f]{16} -->/g, "")).toBe(crlf);
   });
 
-  test("an edit on the assigned note keeps every id (the first write only adds them to the file)", () => {
+  test("an edit on the assigned note keeps every id (the private editing snapshot keeps them)", () => {
     const assigned = assignHeadingIds(NOTE).markdown;
     const target = flattenHeadings(parseHeadingTree(assigned))[1]!;
     const edited = ensureHeadingIds(renameHeading(assigned, target.id, "Objective")).markdown;

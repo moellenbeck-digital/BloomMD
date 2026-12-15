@@ -17,8 +17,10 @@ name: bloommd-local
 
 services:
   postgres:
-    # Matches the version the schema is verified against, so a local pass means something.
-    image: postgres:17-alpine
+    # Matches the version the schema is verified against, so a local pass means something. pgvector is part of the
+    # image: db/021_embedding_index.sql creates the extension (#691). The image is Debian-based, so a data volume of the
+    # former alpine image is recreated with `docker compose down -v` (local data only).
+    image: pgvector/pgvector:pg17
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-bloommd}
@@ -115,6 +117,54 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  # Embedding service for the semantic search (#692, W12-4). Opt-in profile `embedding`, NOT part of the default start:
+  #
+  #   export EMBEDDING_MODEL_DIR=$HOME/.cache/bloommd/bge-m3-int8   # prepared once, see deploy/local/README.md
+  #   docker compose -f deploy/local/docker-compose.yml --profile embedding up -d --build embedding
+  #   BLOOMMD_EMBEDDING_URL=http://127.0.0.1:7997 bun run pilot:embedding-probe
+  #
+  # Lean service without torch from deploy/local/embedding/ (PR #717): onnxruntime CPU serves the int8/ONNX variant of
+  # BGE-M3 behind the OpenAI-compatible `POST /v1/embeddings`, model ID `bge-m3-int8:1024`, served name `BAAI/bge-m3`.
+  # Same image, options and limits as deploy/local/embedding/compose.yml (see the README there, "Messung"). This profile
+  # used Infinity until #740; Infinity is gone here on purpose: its vectors differ from this service under the same
+  # model ID, and one index must hold vectors of one service only (docs/SEMANTISCHE-SUCHE.md, §6.1 W12-4).
+  # The container never downloads the model, so `docker compose up` does not pull the 20 GB snapshot of the repository.
+  embedding:
+    profiles: ["embedding"]
+    build:
+      context: ./embedding
+    image: bloommd-embedding:local
+    restart: unless-stopped
+    environment:
+      EMBEDDING_THREADS: "2"
+      OMP_NUM_THREADS: "2"
+    volumes:
+      # Not a required variable: Compose interpolates every service, also those of inactive profiles (the agent E2E
+      # and CI start this file without the `embedding` profile). Without the directory the container fails to start.
+      - type: bind
+        source: ${EMBEDDING_MODEL_DIR:-./embedding-model}
+        target: /models/bge-m3-int8
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs:
+      - /tmp
+    cpus: 2
+    # Hard memory ceiling as in the cluster request (2 GiB, no swap). Override with EMBEDDING_MEMORY_LIMIT; measured
+    # need is about 1.2 GiB (arm64, deploy/local/embedding/README.md); at the character limit 1.25 GiB is not safe
+    # (deployment request in #692).
+    mem_limit: ${EMBEDDING_MEMORY_LIMIT:-2g}
+    memswap_limit: ${EMBEDDING_MEMORY_LIMIT:-2g}
+    ports:
+      - "127.0.0.1:${EMBEDDING_PORT:-7997}:7997"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7997/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
 
 volumes:
   postgres-data:

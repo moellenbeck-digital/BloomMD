@@ -176,6 +176,29 @@ describe("page view", () => {
     expect(items.find((item) => item.startsWith("Current"))).toContain("verified");
   });
 
+  test("an outdated verification shows its own badge in the page view and the map, in both languages (#532)", async () => {
+    const bundle = join(sandbox, "bundle-outdated");
+    await mkdir(bundle, { recursive: true });
+    await writeFile(join(bundle, "index.md"), `---\ntype: index\ntitle: Out Wiki\nokf_version: "0.2"\n---\n# Out Wiki\n`);
+    await writeFile(join(bundle, "delta.md"), `---\ntype: concept\ntitle: Delta\nupdated: "2026-02-01T00:00:00Z"\nverified:\n  - by: reviewer-a\n    at: "2026-01-01T10:00:00Z"\n---\n# Delta\n\nThe limit is 9999.\n`);
+    out = join(sandbox, "out-outdated");
+    await exportWikiBundle(bundle, out, { now: NOW });
+
+    const en = await openBrowser({ url: "https://wiki.test/share/index.html?lang=en" });
+    en.window.location.hash = "#/page/" + encodeURIComponent("delta.md");
+    await waitForText(en.document, '[data-testid="wiki-page"] h2', "Delta");
+    expect(text(en.document, '[data-testid="wiki-badge-trust"]')).toBe("verification outdated");
+    expect(en.document.querySelector('[data-testid="wiki-badge-trust"]')?.className).toContain("b-outdated");
+
+    const de = await openBrowser({ url: "https://wiki.test/share/index.html?lang=de" });
+    de.window.location.hash = "#/page/" + encodeURIComponent("delta.md");
+    await waitForText(de.document, '[data-testid="wiki-page"] h2', "Delta");
+    expect(text(de.document, '[data-testid="wiki-badge-trust"]')).toBe("Prüfung überholt");
+    (de.document.querySelector('[data-testid="wiki-view-map"]') as unknown as HTMLElement).click();
+    await waitFor(de.window, '[data-testid="wiki-knowledge-map"]');
+    expect(de.document.querySelector('[data-testid="wiki-knowledge-map"]')?.textContent).toContain("Prüfung überholt");
+  });
+
   test("renders Markdown, wiki links between pages, and keeps broken ones visible", async () => {
     const { document } = await openBrowser({ url: "https://wiki.test/share/index.html?lang=en" });
     const md = document.querySelector(".md")!;

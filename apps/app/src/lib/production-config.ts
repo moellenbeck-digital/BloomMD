@@ -112,6 +112,15 @@ export function productionConfigErrors(env: NodeJS.ProcessEnv = process.env) {
       errors.push(`${key} must be a positive integer when set.`);
     }
   }
+  // Chunk limit per workspace and lag threshold of the semantic search (#800): an invalid value would silently mean "no limit".
+  const embeddingQuota = env.BLOOMMD_EMBEDDING_QUOTA_CHUNKS?.trim();
+  if (embeddingQuota && !(/^\d+$/.test(embeddingQuota) && Number.isSafeInteger(Number(embeddingQuota)))) {
+    errors.push("BLOOMMD_EMBEDDING_QUOTA_CHUNKS must be a non-negative integer when set (0 = no limit).");
+  }
+  const embeddingLag = env.BLOOMMD_EMBEDDING_LAG_WARN_S?.trim();
+  if (embeddingLag && !(/^\d+$/.test(embeddingLag) && Number.isSafeInteger(Number(embeddingLag)) && Number(embeddingLag) >= 1)) {
+    errors.push("BLOOMMD_EMBEDDING_LAG_WARN_S must be a positive integer when set.");
+  }
   // Trial switches (#274): off unless exactly "1"; a typo must not silently mean "off" in a release.
   // The account quota (#380) is the same kind of switch (read by the app and by the sync server).
   for (const key of ["BLOOMMD_TRIAL_READONLY", "BLOOMMD_TRIAL_REMINDERS_EXISTING", "BLOOMMD_ACCOUNT_QUOTA"] as const) {

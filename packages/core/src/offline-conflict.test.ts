@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
+import { deleteHeadingBranch, flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
-import { yAddNode, yRenameNode } from "./yjs-operations";
+import { yAddNode, yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
+import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { yUpdateContentDiff } from "./yjs-content-sync";
 import {
   conflictCopyTitle,
@@ -160,12 +162,49 @@ describe("offline conflict rule A", () => {
     expect(listConflictCopies(doc)[0]).toMatchObject({ originalId: "gamma", content: "Fassung A", device: "Gerät A" });
   });
 
-  test("a client without a base merges plainly and never reports a conflict", () => {
-    const { server, a, authors } = setup();
-    const plan = planOfflineMerge(server, { base: null, local: Y.encodeStateAsUpdate(a), device: "Gerät A", at: AT_A, authors });
+  test("a client without a base brings only new nodes: no conflict, merged plainly", () => {
+    const { server, authors } = setup();
+    const c = replica(server);
+    yAddNode(c, "root", "Delta");
+    const plan = planOfflineMerge(server, { base: null, local: Y.encodeStateAsUpdate(c), device: "Gerät C", at: AT_A, authors });
     expect(plan.conflicts).toEqual([]);
     plan.commit();
     expect(titles(server)).toContain("Delta");
+  });
+
+  test("a client without a base: a node that differs from the room is a conflict, not a mix (#528)", () => {
+    const { server, a, authors } = setup();
+    const plan = planOfflineMerge(server, { base: null, local: Y.encodeStateAsUpdate(a), device: "Gerät A", at: AT_A, authors });
+    expect(plan.conflicts.map((conflict) => conflict.nodeId)).toEqual(["alpha"]);
+    plan.commit();
+    const doc = yDocToDocument(server);
+    expect(doc.nodes.get("alpha")!.title).toBe("Alpha-A");
+    expect(titles(server)).toContain("Delta");
+    expect(listConflictCopies(doc)).toMatchObject([{ originalId: "alpha", title: "Alpha", device: "unbekanntes Gerät" }]);
+  });
+
+  test("a client without a base: text and date stay together, in the node and in the copy (#528)", () => {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    yUpdateNodeMetadata(server, "beta", { kind: "topic", updatedAt: "2026-11-01" });
+    yUpdateContentDiff(server, "beta", "", "Stand des Raums");
+    const client = replica(server);
+    yUpdateContentDiff(client, "beta", "Stand des Raums", "Stand des Geräts");
+    yUpdateNodeMetadata(client, "beta", { kind: "topic", updatedAt: "2026-11-15" });
+    planOfflineMerge(server, { base: null, local: Y.encodeStateAsUpdate(client), device: "Gerät A", at: AT_A }).commit();
+    const doc = yDocToDocument(server);
+    expect(doc.nodes.get("beta")).toMatchObject({ content: "Stand des Geräts", metadata: { updatedAt: "2026-11-15" } });
+    const copy = listConflictCopies(doc)[0]!;
+    expect(copy.content).toBe("Stand des Raums");
+    expect(doc.nodes.get(copy.id)!.metadata?.updatedAt).toBe("2026-11-01");
+  });
+
+  test("a client without a base: delivering the same state again changes nothing", () => {
+    const { server, a, authors } = setup();
+    const local = Y.encodeStateAsUpdate(a);
+    planOfflineMerge(server, { base: null, local, device: "Gerät A", at: AT_A, authors }).commit();
+    const again = planOfflineMerge(server, { base: null, local, device: "Gerät A", at: AT_B, authors });
+    expect(again.changed).toBe(false);
+    expect(listConflictCopies(yDocToDocument(server))).toHaveLength(1);
   });
 
   test("an unknown author of the server version is named as such", () => {
@@ -249,5 +288,430 @@ describe("a client's edit is never hidden by the merge (#261)", () => {
       expect(beta.content).toBe("Text von A");
       expect(listConflictCopies(yDocToDocument(server))).toHaveLength(0);
     }
+  });
+});
+
+describe("updatedAt travels with the text (#518)", () => {
+  const OLD = "2026-01-15";
+  const AGENT = "2026-11-20";
+  const STAMPED = MARKDOWN.replace("<!-- bloommd:id=alpha -->", `<!-- bloommd:id=alpha --> <!-- bloommd:meta={"kind":"task","status":"open","updatedAt":"${OLD}"} -->`);
+
+  /** The room and an offline client, both starting from `markdown`. */
+  function pair(markdown = STAMPED) {
+    const server = documentToYDoc(parseFile("offline.md", markdown));
+    return { server, base: Y.encodeStateAsUpdate(server), client: replica(server) };
+  }
+  const reconnect = ({ server, base, client }: ReturnType<typeof pair>) => planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(client), device: "Gerät A", at: AT_A }).commit();
+  const stampOf = (doc: Y.Doc, id: string) => yDocToDocument(doc).nodes.get(id)!.metadata?.updatedAt;
+
+  test("an offline edit does not get the day of the agent's text, the copy does", () => {
+    const state = pair();
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", content: "Agent." }], AGENT);
+    yUpdateContentDiff(state.client, "alpha", "", "Offline.");
+    const [copyId] = reconnect(state).conflictCopyIds;
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.content).toBe("Offline.");
+    expect(stampOf(state.server, "alpha")).toBe(OLD);
+    expect(stampOf(state.server, copyId!)).toBe(AGENT);
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.metadata).toMatchObject({ kind: "task", status: "open" });
+  });
+
+  test("without a day for the offline text the node has none; the copy's relation survives", () => {
+    const state = pair(MARKDOWN);
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", title: "Alpha-Agent" }], AGENT);
+    yRenameNode(state.client, "alpha", "Alpha-Offline");
+    const [copyId] = reconnect(state).conflictCopyIds;
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.metadata).toBeUndefined();
+    expect(stampOf(state.server, copyId!)).toBe(AGENT);
+    expect(listConflictCopies(yDocToDocument(state.server))[0]).toMatchObject({ originalId: "alpha", title: "Alpha-Agent" });
+  });
+
+  test("the offline text brings its own day, an unstamped server text makes an unstamped copy", () => {
+    const state = pair();
+    yUpdateContentDiff(state.server, "alpha", "", "Mensch.");
+    yUpdateNodeMetadata(state.server, "alpha", { kind: "task", status: "open" });
+    applyKnowledgeNodesToYDoc(state.client, [{ id: "alpha", content: "Agent offline." }], AGENT);
+    const [copyId] = reconnect(state).conflictCopyIds;
+    expect(stampOf(state.server, "alpha")).toBe(AGENT);
+    expect(stampOf(state.server, copyId!)).toBeUndefined();
+  });
+
+  test.each([["adopt", AGENT, "Agent."], ["discard", OLD, "Offline."]] as const)("%s leaves the day of the text that stays", (resolution, day, content) => {
+    const state = pair();
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", content: "Agent." }], AGENT);
+    yUpdateContentDiff(state.client, "alpha", "", "Offline.");
+    const [copyId] = reconnect(state).conflictCopyIds;
+    yResolveConflict(state.server, copyId!, resolution);
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.content).toBe(content);
+    expect(stampOf(state.server, "alpha")).toBe(day);
+  });
+
+  test("adopting a copy without a day removes the day of the replaced text", () => {
+    const state = pair();
+    yUpdateContentDiff(state.server, "alpha", "", "Mensch.");
+    yUpdateNodeMetadata(state.server, "alpha", { kind: "task", status: "open" });
+    applyKnowledgeNodesToYDoc(state.client, [{ id: "alpha", content: "Agent offline." }], AGENT);
+    const [copyId] = reconnect(state).conflictCopyIds;
+    yResolveConflict(state.server, copyId!, "adopt");
+    expect(stampOf(state.server, "alpha")).toBeUndefined();
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.metadata).toEqual({ kind: "task", status: "open" });
+  });
+
+  test("without a conflict an offline text does not take over the day of a metadata change", () => {
+    const state = pair();
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", status: "done" }], AGENT);
+    yUpdateContentDiff(state.client, "alpha", "", "Offline.");
+    expect(reconnect(state).conflictCopyIds).toEqual([]);
+    expect(stampOf(state.server, "alpha")).toBe(OLD);
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.metadata?.status).toBe("done");
+  });
+
+  test("the same text on both sides keeps a stamp of that text", () => {
+    const state = pair();
+    applyKnowledgeNodesToYDoc(state.server, [{ id: "alpha", content: "Gleich." }], AGENT);
+    yUpdateContentDiff(state.client, "alpha", "", "Gleich.");
+    expect(reconnect(state).conflictCopyIds).toEqual([]);
+    expect(yDocToDocument(state.server).nodes.get("alpha")!.content).toBe("Gleich.");
+    expect(stampOf(state.server, "alpha")).toBe(AGENT);
+  });
+
+  test("independently built entries: the client's text never keeps the day of the room's text", () => {
+    // Which entry wins the plain CRDT merge depends on random client ids; repeat it.
+    for (let run = 0; run < 40; run++) {
+      const seed = pair(STAMPED.replace("updated: 2026-11-20", "updated: 2026-11-21"));
+      yUpdateContentDiff(seed.client, "alpha", "", "Offline.");
+      const server = documentToYDoc(parseFile("offline.md", STAMPED.replace(OLD, AGENT)));
+      reconnect({ server, base: seed.base, client: seed.client });
+      expect(yDocToDocument(server).nodes.get("alpha")!.content).toBe("Offline.");
+      expect(stampOf(server, "alpha")).toBe(OLD);
+    }
+  });
+});
+
+describe("a node the client did not change keeps the room's text (#529)", () => {
+  const SERVER_DAY = "2026-11-22";
+  const markdown = MARKDOWN.replace("<!-- bloommd:id=beta -->", `<!-- bloommd:id=beta --> <!-- bloommd:meta={"kind":"topic","updatedAt":"2026-01-15"} -->`);
+
+  /**
+   * First sync of a client that built its document itself from a slightly different Markdown (here: another
+   * `updated` day): a new document is seeded from its content, so its Yjs entries are independent of the
+   * room's. The client edits `alpha` offline, the room's side edits `beta`. Which entry wins the plain CRDT
+   * merge depends on the client ids, so every case is repeated (the loop only covers new random ids for
+   * edits made after the seed; the seed itself is covered by the different variants below).
+   */
+  function firstSync(edit: (client: Y.Doc, server: Y.Doc) => void, variant = 0) {
+    const clientSeed = documentToYDoc(parseFile("offline.md", markdown.replace("updated: 2026-11-20", `updated: 2026-11-${21 + (variant % 8)}`)));
+    const base = Y.encodeStateAsUpdate(clientSeed);
+    const client = replica(clientSeed);
+    const server = documentToYDoc(parseFile("offline.md", markdown));
+    yRenameNode(server, "beta", "Beta-Server");
+    yUpdateContentDiff(server, "beta", "", "Text von der anderen Seite");
+    yUpdateNodeMetadata(server, "beta", { kind: "topic", updatedAt: SERVER_DAY });
+    edit(client, server);
+    const plan = planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(client), device: "Gerät A", at: AT_A });
+    plan.commit();
+    return { server, plan, doc: yDocToDocument(server) };
+  }
+
+  test("client changes only alpha, the other side changes beta: beta shows the other side, no copy", () => {
+    for (let run = 0; run < 60; run++) {
+      const { doc, plan } = firstSync((client) => yUpdateContentDiff(client, "alpha", "", "Offline-Text"), run);
+      expect(plan.conflicts).toEqual([]);
+      expect(doc.nodes.get("alpha")!.content).toBe("Offline-Text");
+      const beta = doc.nodes.get("beta")!;
+      expect(beta.title).toBe("Beta-Server");
+      expect(beta.content).toBe("Text von der anderen Seite");
+      expect(beta.metadata?.updatedAt).toBe(SERVER_DAY);
+      expect(listConflictCopies(doc)).toHaveLength(0);
+    }
+  });
+
+  test("a node nobody changed stays as it is", () => {
+    for (let run = 0; run < 60; run++) {
+      const { doc } = firstSync((client) => yUpdateContentDiff(client, "alpha", "", "Offline-Text"), run);
+      const gamma = doc.nodes.get("gamma")!;
+      expect(gamma.title).toBe("Gamma");
+      expect(gamma.content).toBe("");
+      expect(listConflictCopies(doc)).toHaveLength(0);
+    }
+  });
+
+  test("both sides changed beta: there is still a conflict copy that names the device (#261)", () => {
+    for (let run = 0; run < 60; run++) {
+      const { doc, plan } = firstSync((client) => {
+        yRenameNode(client, "beta", "Beta-Client");
+        yUpdateContentDiff(client, "beta", "", "Text vom Client");
+      }, run);
+      expect(plan.conflicts.map((conflict) => conflict.nodeId)).toEqual(["beta"]);
+      expect(doc.nodes.get("beta")!.title).toBe("Beta-Client");
+      const copies = listConflictCopies(doc);
+      expect(copies).toHaveLength(1);
+      expect(copies[0]!.title).toBe("Beta-Server");
+      expect(copies[0]!.content).toBe("Text von der anderen Seite");
+    }
+  });
+
+  describe("metadata of the room (#551)", () => {
+    const BLOCKED = { kind: "task", status: "blocked", blockedBy: "Freigabe", due: "2026-12-24", assignee: "Mia" } as const;
+    const roomBlocksAlpha = (_client: Y.Doc, server: Y.Doc) => yUpdateNodeMetadata(server, "alpha", { ...BLOCKED });
+
+    test("the room blocks alpha, the client did not touch it: alpha is blocked, no copy", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc, plan } = firstSync((client, server) => {
+          roomBlocksAlpha(client, server);
+          yUpdateContentDiff(client, "gamma", "", "Offline-Text");
+        }, run);
+        expect(plan.conflicts).toEqual([]);
+        expect(doc.nodes.get("alpha")!.metadata).toEqual(BLOCKED);
+        expect(doc.nodes.get("gamma")!.content).toBe("Offline-Text");
+        expect(listConflictCopies(doc)).toHaveLength(0);
+      }
+    });
+
+    test("the room blocks alpha, the client changes only its text: client text, room metadata, no copy", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc, plan } = firstSync((client, server) => {
+          roomBlocksAlpha(client, server);
+          yRenameNode(client, "alpha", "Alpha-Client");
+          yUpdateContentDiff(client, "alpha", "", "Text vom Client");
+        }, run);
+        expect(plan.conflicts).toEqual([]);
+        const alpha = doc.nodes.get("alpha")!;
+        expect(alpha.title).toBe("Alpha-Client");
+        expect(alpha.content).toBe("Text vom Client");
+        expect(alpha.metadata).toEqual(BLOCKED);
+        expect(listConflictCopies(doc)).toHaveLength(0);
+      }
+    });
+
+    test("the room sets a due date, the client renames the node: client title, room due date", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc } = firstSync((client, server) => {
+          yUpdateNodeMetadata(server, "alpha", { kind: "task", due: "2026-12-24" });
+          yRenameNode(client, "alpha", "Alpha-Client");
+        }, run);
+        const alpha = doc.nodes.get("alpha")!;
+        expect(alpha.title).toBe("Alpha-Client");
+        expect(alpha.metadata?.due).toBe("2026-12-24");
+        expect(listConflictCopies(doc)).toHaveLength(0);
+      }
+    });
+
+    test("counter-check: metadata only the client changed stays", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc, plan } = firstSync((client) => yUpdateNodeMetadata(client, "alpha", { kind: "task", status: "in_progress" }), run);
+        expect(plan.conflicts).toEqual([]);
+        expect(doc.nodes.get("alpha")!.metadata).toEqual({ kind: "task", status: "in_progress" });
+        expect(listConflictCopies(doc)).toHaveLength(0);
+      }
+    });
+
+    test("counter-check: client changes metadata and text of a node the room left alone", () => {
+      for (let run = 0; run < 60; run++) {
+        const { doc } = firstSync((client) => {
+          yUpdateNodeMetadata(client, "alpha", { kind: "task", status: "done" });
+          yUpdateContentDiff(client, "alpha", "", "Erledigt");
+        }, run);
+        const alpha = doc.nodes.get("alpha")!;
+        expect(alpha.metadata).toEqual({ kind: "task", status: "done" });
+        expect(alpha.content).toBe("Erledigt");
+      }
+    });
+  });
+});
+
+/** #863: an open code block in a node's text must not swallow the headings behind it in the file. */
+describe("conflict copies and an unclosed code block (#863)", () => {
+  const FILE = `---
+title: Offline
+id: offline-1
+created: 2026-11-20
+updated: 2026-11-20
+---
+
+# Wurzel <!-- bloommd:id=root -->
+
+## Alpha <!-- bloommd:id=alpha -->
+
+Text
+
+## Beta <!-- bloommd:id=beta -->
+
+## Gamma <!-- bloommd:id=gamma -->
+`;
+  const OPEN = "Text\n\n```js\nconst x = 1;";
+
+  /** Both sides change Alpha; the text of `serverText` ends up in the copy, `localText` stays in the node. */
+  function conflicted(serverText: string, localText: string) {
+    const server = documentToYDoc(parseFile("offline.md", FILE));
+    const base = Y.encodeStateAsUpdate(server);
+    const a = replica(server);
+    const b = replica(server);
+    yUpdateContentDiff(a, "alpha", "Text", localText);
+    yUpdateContentDiff(b, "alpha", "Text", serverText);
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(b), device: "Gerät B", at: AT_A }).commit();
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(a), device: "Gerät A", at: AT_B }).commit();
+    return server;
+  }
+  const reload = (server: Y.Doc) => parseFile("offline.md", serializeToMarkdown(yDocToDocument(server)));
+  const titlesOf = (document: ReturnType<typeof reload>) => [...document.nodes.values()].map((node) => node.title);
+
+  test("the device's open code block does not swallow the copy that follows (the device text stays in the node)", () => {
+    const server = conflicted("Text B", OPEN);
+    expect(listConflictCopies(yDocToDocument(server))).toHaveLength(1);
+    const reloaded = reload(server);
+    expect(listConflictCopies(reloaded)).toHaveLength(1);
+    expect(titlesOf(reloaded).filter((title) => title === "Beta" || title === "Gamma")).toEqual(["Beta", "Gamma"]);
+    expect(reloaded.nodes.size).toBe(yDocToDocument(server).nodes.size);
+    expect([...reloaded.nodes.values()].find((node) => node.title === "Alpha")!.content).toContain("const x = 1;");
+  });
+
+  test("an open code block in the copy does not swallow the nodes behind the copy", () => {
+    const server = conflicted(OPEN, "Text A");
+    const reloaded = reload(server);
+    expect(listConflictCopies(reloaded)).toHaveLength(1);
+    expect(titlesOf(reloaded).filter((title) => title === "Beta" || title === "Gamma")).toEqual(["Beta", "Gamma"]);
+    expect(reloaded.nodes.size).toBe(yDocToDocument(server).nodes.size);
+  });
+
+  test("the saved file and the map have the same structure", () => {
+    for (const [serverText, localText] of [["Text B", OPEN], [OPEN, "Text A"]] as const) {
+      const server = conflicted(serverText, localText);
+      const inMap = [...yDocToDocument(server).nodes.values()].map((node) => `${node.level} ${node.title}`).sort();
+      const inFile = [...reload(server).nodes.values()].map((node) => `${node.level} ${node.title}`).sort();
+      expect(inFile).toEqual(inMap);
+      // The Markdown text parser that the file tools use sees the same headings.
+      const headings = flattenHeadings(parseHeadingTree(serializeToMarkdown(yDocToDocument(server))));
+      expect(headings.map((heading) => heading.title)).toHaveLength(inMap.length);
+    }
+  });
+
+  test("discarding the copy in the file text removes only the copy, not its neighbours", () => {
+    const server = conflicted(OPEN, "Text A");
+    const markdown = serializeToMarkdown(yDocToDocument(server));
+    const copy = flattenHeadings(parseHeadingTree(markdown)).find((heading) => heading.title.startsWith("Konflikt:"));
+    expect(copy).toBeDefined();
+    const remaining = flattenHeadings(parseHeadingTree(deleteHeadingBranch(markdown, copy!.id))).map((heading) => heading.title);
+    expect(remaining).toEqual(["Wurzel", "Alpha", "Beta", "Gamma"]);
+  });
+
+  // Not reproducible (#863, case 1): discarding in the map removes the copy and its own subtree only.
+  test.each(["Alpha", "Beta", "Gamma", "Wurzel"])("discarding the copy of %s in the map keeps every other node", (title) => {
+    const server = documentToYDoc(parseFile("offline.md", FILE));
+    const id = [...yDocToDocument(server).nodes.values()].find((node) => node.title === title)!.id;
+    const current = yDocToDocument(server).nodes.get(id)!.content;
+    const base = Y.encodeStateAsUpdate(server);
+    const a = replica(server);
+    const b = replica(server);
+    yUpdateContentDiff(a, id, current, "lokal");
+    yUpdateContentDiff(b, id, current, "Raum");
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(b), device: "Gerät B", at: AT_A }).commit();
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(a), device: "Gerät A", at: AT_B }).commit();
+    const before = [...yDocToDocument(server).nodes.values()].filter((node) => !node.title.startsWith("Konflikt:")).map((node) => node.id).sort();
+    const copy = listConflictCopies(yDocToDocument(server))[0]!;
+    yResolveConflict(server, copy.id, "discard");
+    const after = yDocToDocument(server);
+    expect([...after.nodes.keys()].sort()).toEqual(before);
+    expect(listConflictCopies(after)).toEqual([]);
+    expect(reload(server).nodes.size).toBe(after.nodes.size);
+  });
+});
+
+/**
+ * The CRDT merge takes one seed's node entry as a whole, with its child list. In cloud mode room and
+ * clients seed the same file under different ids (the app's document carries `storage.permission`),
+ * so a node one side added can drop out of its parent's list and vanish from the map (#492).
+ */
+describe("offline merge between two seeds of the same file", () => {
+  const seedId = (doc: Y.Doc) => [...Y.decodeStateVector(Y.encodeStateVector(doc)).keys()][0]!;
+
+  /** Two seeds of the file that differ only in `storage`; `high` wins the CRDT merge over `low`. */
+  function twoSeeds(): { low: Y.Doc; high: Y.Doc } {
+    const seed = (version: number) => documentToYDoc({
+      ...parseFile("offline.md", MARKDOWN),
+      storage: { mode: "database" as const, documentId: "doc", workspaceId: "ws", version },
+    });
+    const first = seed(1);
+    let version = 2;
+    let second = seed(version);
+    while (seedId(second) === seedId(first)) second = seed(++version);
+    return seedId(first) < seedId(second) ? { low: first, high: second } : { low: second, high: first };
+  }
+
+  const rootChildren = (doc: Y.Doc) => {
+    const document = yDocToDocument(doc);
+    return document.nodes.get("root")!.children.map((id) => document.nodes.get(id)?.title);
+  };
+
+  const merge = (server: Y.Doc, base: Uint8Array, local: Y.Doc) =>
+    planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(local), device: "Gerät A", at: AT_A }).commit();
+
+  test("a node the device added offline stays when the room's seed wins", () => {
+    const { low, high } = twoSeeds();
+    const device = replica(low);
+    const base = Y.encodeStateAsUpdate(device);
+    const server = replica(low);
+    // Another client's seed reaches the room while the device is offline.
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(high));
+    yRenameNode(device, "alpha", "Alpha-A");
+    yAddNode(device, "root", "Delta", "", 1);
+
+    merge(server, base, device);
+
+    expect(rootChildren(server)).toEqual(["Alpha-A", "Delta", "Beta", "Gamma"]);
+    sync(server, device);
+    expect(rootChildren(device)).toEqual(["Alpha-A", "Delta", "Beta", "Gamma"]);
+  });
+
+  test("a node the room added stays when the device's seed wins", () => {
+    const { low, high } = twoSeeds();
+    const server = replica(low);
+    yAddNode(server, "root", "Delta");
+    // The device went offline before the room's history reached it: it only knows its own seed.
+    const device = replica(high);
+    const base = Y.encodeStateAsUpdate(device);
+    yRenameNode(device, "alpha", "Alpha-B");
+
+    merge(server, base, device);
+
+    expect(rootChildren(server)).toEqual(["Alpha-B", "Beta", "Gamma", "Delta"]);
+  });
+
+  test("an added branch is listed once, also when it is delivered again", () => {
+    const { low, high } = twoSeeds();
+    const device = replica(low);
+    const base = Y.encodeStateAsUpdate(device);
+    const server = replica(low);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(high));
+    const delta = yAddNode(device, "root", "Delta");
+    const epsilon = yAddNode(device, delta, "Epsilon");
+
+    merge(server, base, device);
+    merge(server, base, device);
+
+    expect(rootChildren(server)).toEqual(["Alpha", "Beta", "Gamma", "Delta"]);
+    expect(yDocToDocument(server).nodes.get(delta)!.children).toEqual([epsilon]);
+  });
+
+  test("a node the room deleted is not listed again", () => {
+    const { high } = twoSeeds();
+    const server = replica(high);
+    server.clientID = 1;
+    const delta = yAddNode(server, "root", "Delta");
+    // A client that opened the map after the addition built every entry anew, under a lower id than `high`.
+    let later: Y.Doc;
+    let version = 10;
+    do {
+      const document = yDocToDocument(server);
+      later = documentToYDoc({ ...document, storage: { ...document.storage!, version: version++ } });
+    } while (seedId(later) >= seedId(high));
+    const device = replica(server);
+    Y.applyUpdate(device, Y.encodeStateAsUpdate(later));
+    const base = Y.encodeStateAsUpdate(device);
+    yDeleteNode(server, delta);
+    yRenameNode(device, "alpha", "Alpha-B");
+
+    merge(server, base, device);
+
+    expect(rootChildren(server)).toEqual(["Alpha-B", "Beta", "Gamma"]);
   });
 });

@@ -2,8 +2,9 @@ import type * as Y from "yjs";
 import type { Awareness } from "y-protocols/awareness";
 import type { ServerWebSocket } from "bun";
 import type { SyncTelemetry } from "./observability";
-import type { ConflictAuthor } from "@bloommd/core";
+import type { ConflictAuthor, MindMapDocument } from "@bloommd/core";
 import type { SnapshotStore } from "./snapshots";
+import type { LineageStore } from "./lineage";
 
 export interface WebSocketData {
   roomName: string;
@@ -18,14 +19,16 @@ export interface OfflineRoomState {
   snapshots: SnapshotStore | null;
   /**
    * Puts the two starting versions of a merge with a conflict (server first, then device) into the
-   * file's version history; none in cloud mode.
+   * note's version history: backups of the file in folder mode, revisions in cloud mode (#492).
    */
-  history?: ((filename: string, versions: readonly string[], at: number) => Promise<void>) | null;
+  history?: ((filename: string, versions: readonly MindMapDocument[], at: number) => Promise<void>) | null;
   /** The history write of the latest merge; it never fails (an error is reported as telemetry). */
   historyPending?: Promise<void>;
   now: () => number;
   /** Connections that sent an offline reconcile (also a failed one); their ordinary sync is not held back. */
   reconciled?: WeakSet<object>;
+  /** Rejected offline identities: ignore queued frames until the socket finishes closing. */
+  rejected?: WeakSet<object>;
 }
 
 export interface SyncRoom {
@@ -53,6 +56,8 @@ export interface SyncRoom {
   destroyTimer: unknown | null;
   isPersisting: boolean;
   revision: number;
+  /** Revision the store has confirmed; a room whose revision equals it has nothing to save. */
+  persistedRevision: number;
   /** Retained across safe retries until this logical revision is confirmed persisted. */
   persistenceOperation: PersistenceOperation | null;
   lastPersistError: string | null;
@@ -96,8 +101,16 @@ export interface SyncServerConfig {
   persistenceSaveTimeoutMs?: number;
   /** Bound the complete graceful shutdown drain, including final room flushes. */
   shutdownTimeoutMs?: number;
+  /** How often open cloud connections are checked for withdrawn access. Defaults to 5000 ms. */
+  accessRecheckMs?: number;
   /** Server-only telemetry implementation. Never pass this to browser code. */
   telemetry?: SyncTelemetry;
+  /**
+   * Where the history of a room is kept so offline clients can merge after a restart (#493).
+   * Defaults to a folder under `baseDir`. Has no effect with `databaseUrl`: a cloud document keeps
+   * no copy outside the database. Meant for tests of a slow or failing disk.
+   */
+  lineageStore?: LineageStore;
 }
 
 export interface RoomDescriptor {

@@ -1,4 +1,4 @@
-import { parseFile } from "./parser";
+import { parseFile, serializeToMarkdown } from "./parser";
 
 /**
  * A client-local association between one Markdown file and one authorized cloud document.
@@ -107,7 +107,8 @@ export function hashSharedDocumentMarkdown(markdown: string): string {
  * edits, otherwise a pristine first share immediately conflicts with itself.
  */
 function sharedDocumentFingerprint(markdown: string): string {
-  const document = parseFile("shared-document.md", markdown);
+  // Compare canonical text references, never transient/legacy node identities.
+  const document = parseFile("shared-document.md", serializeToMarkdown(parseFile("shared-document.md", markdown)));
   const { id: _id, created: _created, updated: _updated, ...frontmatter } = document.frontmatter;
   const visit = (nodeId: string): unknown => {
     const node = document.nodes.get(nodeId);

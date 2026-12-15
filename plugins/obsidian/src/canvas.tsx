@@ -37,6 +37,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ArrowUpRight,
   ClipboardPaste,
   Cloud,
   Copy,
@@ -51,6 +52,7 @@ import {
   Keyboard,
   ListTodo,
   CalendarDays,
+  SquarePause,
   UserRound,
   PenLine,
   Link2,
@@ -81,7 +83,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import type { MarkdownNodeKind, MarkdownNodeMetadata } from "./markdown-document";
+import { parseCrossMapRelationTarget, withTaskStatus, type CrossMapRelationTarget, type MarkdownNodeKind, type MarkdownNodeMetadata } from "./markdown-document";
 import { toPng, toSvg } from "html-to-image";
 import { InkEditor } from "./ink-editor";
 import { composeMapSvg, dataUrlToBytes, exportBounds, exportSize, jpegToPdf, type MapExportEdge, type MapExportOverlayPath } from "./map-export";
@@ -90,7 +92,8 @@ import { MapInkLayer } from "./map-ink-layer";
 import { inkContentBounds, serializeInkSvg, type InkDocument } from "./ink-document";
 import { InkDrawingList, nodeDrawings, useInkSession, type InkVaultActions } from "./ink-panel";
 import { backlinkEdges, floatingEdgeEnds, freePosition, relationEdges, studyCards, studyProgress, withKind, withRelations, type BacklinkResolver, type NodeRelation, type UnresolvedBacklink } from "./concept-map";
-import { LinkedNoteSection, RelationsSection, hoverNoteHandler, type LinkedNoteHandlers } from "./concept-map-panel";
+import { LinkedNoteSection, RelationsSection, hoverNoteHandler, type CrossMapHandlers, type LinkedNoteHandlers } from "./concept-map-panel";
+import type { CrossMapView } from "./cross-map-target";
 import { dayKey, isDue, levelOn, studyOrder, summarize, type LearningDisplay, type LearningEntry, type StudyOrder } from "./learning";
 import { LearningStatus, RatingButtons, branchProgress, learnColor, type CanvasLearning } from "./learning-panel";
 
@@ -161,6 +164,10 @@ export interface CanvasActions {
   /** Opens the note in the BloomMD app, at the given node when there is one. */
   openBloomMD: (nodeId?: string | null) => void;
   openWikiLink: (target: string) => void;
+  /** Where a relation into another map (`<note path>#<node id>`) leads now: read from the vault, nothing is stored. */
+  resolveCrossMapTarget?: (target: CrossMapRelationTarget) => Promise<CrossMapView>;
+  /** Opens the note at `path` and focuses the node; the note of this map: focuses the node. */
+  openMapNode?: (path: string, nodeId: string) => void;
   openExternalLink: (url: string) => void;
   switchFile: (path: string) => void;
   openFile: (path: string) => void;
@@ -206,6 +213,8 @@ export interface CanvasProps {
   overview?: boolean;
   initialSelection?: string | null;
   initialEditor?: boolean;
+  /** Open the branches above the initial selection (a node reached from another map). */
+  initialReveal?: boolean;
   filePath: string;
   headings: CanvasHeading[];
   rootId: string;
@@ -317,6 +326,9 @@ interface BloomNodeData extends Record<string, unknown> {
   collapsed: boolean;
   externalLinkCount: number;
   wikiLinkCount: number;
+  /** Relations of this node into other notes (`<path>#<id>`); the inspector lists them. */
+  crossMapCount: number;
+  crossMapLabel: (count: number) => string;
   /** Links from this node that backlink mode could not turn into an edge. */
   unresolvedLinks: UnresolvedBacklink[];
   showContent: boolean;
@@ -349,6 +361,8 @@ interface BloomNodeData extends Record<string, unknown> {
   onAddChild: (id: string) => void;
   onAddSibling: (id: string) => void;
   onToggleTask: (id: string) => void;
+  /** Title of the node a blocked task waits for, when `blockedBy` names a node of this map. */
+  blockedByTitle?: string;
   onDelete: (id: string) => void;
   onOpenInspector: (id: string) => void;
   onOpenFile: (path: string, sourceId?: string) => void;
@@ -398,6 +412,7 @@ function sameCanvasNodeSync(left: BloomFlowNode[], right: BloomFlowNode[]): bool
       && metadataValue(heading.metadata) === metadataValue(nextHeading.metadata)
       && node.data.workspaceLabels === next.data.workspaceLabels
       && node.data.collapsed === next.data.collapsed
+      && node.data.blockedByTitle === next.data.blockedByTitle
       && unresolvedKey(node.data.unresolvedLinks) === unresolvedKey(next.data.unresolvedLinks)
       && node.data.showContent === next.data.showContent
       && node.data.drawingUrls.join("\u0000") === next.data.drawingUrls.join("\u0000")
@@ -593,15 +608,23 @@ function localDate(date = new Date()): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-/** Due date, responsible person and decision state, so a map explains who does what by when. */
-export function TaskFacts({ metadata, today = localDate() }: { metadata?: CanvasHeading["metadata"]; today?: string }) {
+/** Blocked state, due date, responsible person and decision state, so a map explains who does what by when. */
+export function TaskFacts({ metadata, blockedByTitle, today = localDate() }: { metadata?: CanvasHeading["metadata"]; blockedByTitle?: string; today?: string }) {
   if (!metadata) return null;
   const decision = metadata.kind === "decision" ? metadata.decision ?? "proposed" : null;
-  if (!metadata.due && !metadata.assignee && !decision) return null;
+  const blocked = metadata.kind === "task" && metadata.status === "blocked";
+  if (!blocked && !metadata.due && !metadata.assignee && !decision) return null;
+  const blocker = blockedByTitle ?? metadata.blockedBy;
+  const blockedLabel = blocker ? `Blocked by ${blocker}` : "Blocked";
   const overdue = Boolean(metadata.due && metadata.due < today && metadata.status !== "done");
   const dueLabel = metadata.due ? new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short" }).format(new Date(`${metadata.due}T12:00:00`)) : "";
   return (
     <div className="bloommd-task-facts">
+      {blocked && (
+        <span className="bloommd-task-fact is-blocked" title={blockedLabel}>
+          <SquarePause size={12} aria-hidden="true" /><span>{blockedLabel}</span>
+        </span>
+      )}
       {decision && <span className={`bloommd-task-fact is-decision is-${decision}`}>{DECISION_LABELS[decision]}</span>}
       {metadata.due && (
         <span className={`bloommd-task-fact${overdue ? " is-overdue" : ""}`} title={overdue ? `Overdue since ${metadata.due}` : `Due ${metadata.due}`}>
@@ -807,7 +830,7 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
               aria-label={heading.metadata.status === "done" ? "Mark task open" : "Mark task done"}
               onClick={(event) => { event.stopPropagation(); data.onToggleTask(id); }}
             >
-              {heading.metadata.status === "done" ? <Check size={15} /> : <ListTodo size={15} />}
+              {heading.metadata.status === "done" ? <Check size={15} /> : heading.metadata.status === "blocked" ? <SquarePause size={15} /> : <ListTodo size={15} />}
             </button>
           ) : (
             <span className="bloommd-node-kind" title={nodeKindLabel(heading.metadata.kind)} aria-label={nodeKindLabel(heading.metadata.kind)}>
@@ -849,7 +872,7 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
           <span className="bloommd-node-label">{heading.title}</span>
         )}
       </div>}
-      <TaskFacts metadata={heading.metadata} />
+      <TaskFacts metadata={heading.metadata} blockedByTitle={data.blockedByTitle} />
 
       {data.studyHidden ? (
         <button
@@ -911,6 +934,22 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
           >
             <Link2 size={13} />
             {data.externalLinkCount + data.wikiLinkCount}
+          </button>
+        )}
+        {data.crossMapCount > 0 && (
+          <button
+            type="button"
+            className="bloommd-node-meta-button bloommd-node-cross-map nodrag"
+            data-testid="node-cross-map-marker"
+            title={data.crossMapLabel(data.crossMapCount)}
+            aria-label={data.crossMapLabel(data.crossMapCount)}
+            onClick={(event) => {
+              event.stopPropagation();
+              data.onOpenInspector(id);
+            }}
+          >
+            <ArrowUpRight size={13} />
+            {data.crossMapCount}
           </button>
         )}
         {data.unresolvedLinks.length > 0 && (
@@ -1053,6 +1092,8 @@ function Inspector({
   ink,
   candidates,
   onLinkNote,
+  crossMap,
+  locale,
 }: {
   heading: CanvasHeading;
   files: Array<{ path: string; title: string }>;
@@ -1071,6 +1112,8 @@ function Inspector({
   /** Other nodes of this map, for concept-map connections. */
   candidates: Array<{ id: string; title: string }>;
   onLinkNote: (note: string | null, expected: MarkdownNodeMetadata | undefined) => Promise<boolean>;
+  crossMap?: CrossMapHandlers;
+  locale?: string;
 }) {
   const [title, setTitle] = useState(heading.title);
   const [titleBaseline, setTitleBaseline] = useState(heading.title);
@@ -1204,8 +1247,8 @@ function Inspector({
     void saveMetadata(next);
   }, [metadataDraft, saveMetadata]);
 
-  const commitTaskFact = useCallback((field: "due" | "assignee", value: string) => {
-    if (!metadataDraft) return;
+  const commitTaskFact = useCallback((field: "due" | "assignee" | "blockedBy", value: string) => {
+    if (!metadataDraft || (field === "blockedBy" && metadataDraft.status !== "blocked")) return;
     const trimmed = value.trim();
     if (field === "due" && trimmed && !/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return;
     const next = { ...metadataDraft, [field]: trimmed || undefined };
@@ -1215,7 +1258,9 @@ function Inspector({
 
   const commitEnumMetadata = useCallback((field: "status" | "decision", value: string) => {
     if (!metadataDraft) return;
-    const next = { ...metadataDraft, [field]: value };
+    const next = field === "status"
+      ? withTaskStatus(metadataDraft, value as NonNullable<MarkdownNodeMetadata["status"]>)
+      : { ...metadataDraft, decision: value as NonNullable<MarkdownNodeMetadata["decision"]> };
     void saveMetadata(next);
   }, [metadataDraft, saveMetadata]);
 
@@ -1337,7 +1382,7 @@ function Inspector({
         onLink={() => void pickLinkedNote()}
         onUnlink={() => void linkNote(null)}
       />
-      <RelationsSection relations={metadataDraft?.relations ?? []} candidates={candidates} onChange={changeRelations} />
+      <RelationsSection relations={metadataDraft?.relations ?? []} candidates={candidates} onChange={changeRelations} crossMap={crossMap} locale={locale} />
 
       {metadataDraft?.kind === "web" || metadataDraft?.kind === "source" ? (
         <section className="bloommd-inspector-section">
@@ -1393,8 +1438,16 @@ function Inspector({
           <select value={metadataDraft.status ?? "open"} onChange={(event) => commitEnumMetadata("status", event.target.value)}>
             <option value="open">Open</option>
             <option value="in_progress">In progress</option>
+            <option value="blocked">Blocked</option>
             <option value="done">Done</option>
           </select>
+          {metadataDraft.status === "blocked" && (
+            <>
+              <label className="bloommd-editor-label" htmlFor="bloommd-task-blocked-by">Blocked by</label>
+              <input id="bloommd-task-blocked-by" key={`blocked-by-${metadataDraft.blockedBy ?? ""}`} defaultValue={metadataDraft.blockedBy ?? ""} placeholder="e.g. approval from Ida…" maxLength={120} autoComplete="off" onBlur={(event) => commitTaskFact("blockedBy", event.target.value)} />
+              {candidates.filter((candidate) => candidate.id === metadataDraft.blockedBy).map((candidate) => <small key={candidate.id} className="bloommd-task-blocker">→ {candidate.title}</small>)}
+            </>
+          )}
           <label className="bloommd-editor-label" htmlFor="bloommd-task-due">Due</label>
           <input id="bloommd-task-due" type="date" key={`due-${metadataDraft.due ?? ""}`} defaultValue={metadataDraft.due ?? ""} onBlur={(event) => commitTaskFact("due", event.target.value)} onChange={(event) => { if (!event.target.value || /^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) commitTaskFact("due", event.target.value); }} />
           <label className="bloommd-editor-label" htmlFor="bloommd-task-assignee">Responsible</label>
@@ -1672,7 +1725,9 @@ function PresentationMode({
   onOpenExternal,
   onOpenFile,
   renderMarkdown,
+  blockedByTitle,
 }: {
+  blockedByTitle?: string;
   heading: CanvasHeading | null;
   index: number;
   total: number;
@@ -1710,7 +1765,7 @@ function PresentationMode({
             <NodeKindIcon kind={fileResource.kind} /><span><strong>{fileResourcePath}</strong><small>Open from this vault</small></span><ExternalLink size={15} />
           </button>
         )}
-        {metadata?.kind === "task" && <div className="bloommd-presentation-status">Task: {metadata.status ?? "open"}</div>}
+        {metadata?.kind === "task" && <div className="bloommd-presentation-status">Task: {metadata.status ?? "open"}{metadata.blockedBy ? ` by ${blockedByTitle ?? metadata.blockedBy}` : ""}</div>}
         {metadata?.kind === "decision" && <div className="bloommd-presentation-status">Decision: {metadata.decision ?? "proposed"}</div>}
         {heading.content && <MarkdownBlock className="bloommd-presentation-markdown markdown-rendered" markdown={heading.content} render={renderMarkdown} />}
         {links.length > 0 && (
@@ -2243,10 +2298,16 @@ function CanvasInner(props: CanvasProps) {
         data: {
           workspaceLabels: workspaceNodeLabels(props.locale ?? "en"),
           heading,
+          blockedByTitle: headingsById.get(heading.metadata?.blockedBy ?? "")?.title,
           collapsed: collapsed.has(heading.id),
           externalLinkCount: externalLinks(heading.content).length,
           wikiLinkCount: wikiLinks(heading.content).length,
-          unresolvedLinks: backlinkModel.unresolved.filter((link) => link.source === heading.id),
+          crossMapLabel: (count: number) => (props.locale?.startsWith("de") ? `${count} Verweis(e) in andere Notizen` : `${count} connection${count === 1 ? "" : "s"} to other notes`),
+          crossMapCount: (heading.metadata?.relations ?? []).filter((relation) => parseCrossMapRelationTarget(relation.target)).length,
+          unresolvedLinks: [
+            ...backlinkModel.unresolved.filter((link) => link.source === heading.id),
+            ...(heading.metadata?.relations ?? []).filter((relation) => !headingsById.has(relation.target) && !parseCrossMapRelationTarget(relation.target)).map((relation) => ({ source: heading.id, link: relation.label ?? "Connection", reason: "broken" as const })),
+          ],
           // Study mode always shows content once revealed; that is what one studies.
           showContent: props.showNodeContent || study,
           studyHidden: study && sessionSet.has(heading.id) && !revealed.has(heading.id),
@@ -2268,10 +2329,7 @@ function CanvasInner(props: CanvasProps) {
           onToggleTask: (id) => {
             const heading = headingsById.get(id);
             if (heading?.metadata?.kind !== "task") return;
-            const metadata: MarkdownNodeMetadata = {
-              ...heading.metadata,
-              status: heading.metadata.status === "done" ? "open" : "done",
-            };
+            const metadata = withTaskStatus(heading.metadata, heading.metadata.status === "done" ? "open" : "done");
             void run(() => props.actions.updateMetadata(id, metadata, heading.metadata));
           },
           onDelete: (id) => deleteNode(id),
@@ -2361,7 +2419,7 @@ function CanvasInner(props: CanvasProps) {
     latestLayout.current = props.layout ?? EMPTY_LAYOUT;
     setCollapsed(new Set(props.layout.collapsed ?? []));
     const initial = props.initialSelection && headingsById.has(props.initialSelection) ? props.initialSelection : props.rootId;
-    if (props.initialEditor && initial) setCollapsed((current) => {
+    if ((props.initialEditor || props.initialReveal) && initial) setCollapsed((current) => {
       const next = new Set(current); let parent = headingsById.get(initial)?.parentId;
       while (parent) { next.delete(parent); parent = headingsById.get(parent)?.parentId; }
       return next;
@@ -2430,6 +2488,12 @@ function CanvasInner(props: CanvasProps) {
     selectNode(id);
     setPendingReveal(id);
   }, [collapsed, headingsById, persist, selectNode]);
+
+  // A relation into another note (#522): read and shown here, the click opens that note and focuses the node.
+  const crossMap = useMemo<CrossMapHandlers | undefined>(() => props.actions.resolveCrossMapTarget ? {
+    resolve: props.actions.resolveCrossMapTarget,
+    open: (path, nodeId) => { if (path === props.filePath) focusNode(nodeId); else props.actions.openMapNode?.(path, nodeId); },
+  } : undefined, [props.actions, props.filePath, focusNode]);
 
   useEffect(() => {
     if (!pendingReveal || mode !== "map" || !flowSized || !nodesInitialized) return;
@@ -3020,6 +3084,7 @@ function CanvasInner(props: CanvasProps) {
               onOpenExternal={props.actions.openExternalLink}
               onOpenFile={props.actions.openFile}
               renderMarkdown={props.actions.renderMarkdown}
+              blockedByTitle={headingsById.get(selectedHeading?.metadata?.blockedBy ?? "")?.title}
             />
           )}
           {mapNotice && (
@@ -3098,6 +3163,8 @@ function CanvasInner(props: CanvasProps) {
             }}
             candidates={props.headings.filter((heading) => heading.kind === "heading" && heading.id !== selectedHeading.id).map((heading) => ({ id: heading.id, title: heading.title }))}
             onLinkNote={(note, expected) => run(() => props.actions.linkNote(selectedHeading.id, note, expected))}
+            crossMap={crossMap}
+            locale={props.locale}
           />
         )}
       </div>

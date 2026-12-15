@@ -130,8 +130,54 @@ und ohne Freigabe (`agent-learnings.ts:632-637`: `--inhalt` **oder** `--beleg` g
 (Protokoll). Die Projektnotiz „Betriebsablauf Release“ bekommt `stale_after` 180 Tage nach dem Anlegen; die Frist
 legt der Raum fest, nicht der Pilot.
 
-**Fehlt.** Eine raumbezogene Standardfrist: Nur die Vorlage `learning` setzt `stale_after`
+**Fehlt (zum Stand des Dokuments; für Team-Bereiche umgesetzt, siehe unten).** Eine raumbezogene Standardfrist: Nur die Vorlage `learning` setzt `stale_after`
 (Suche `staleAfterDays` in `packages/core/src`: `knowledge-templates.ts:21`, `:172`, `:196`).
+
+**Umgesetzt (Ticket #595): `review_by`.** Das Prüfdatum heißt jetzt `review_by` (echtes Datum `YYYY-MM-DD`);
+`stale_after` bleibt als **Alias**, es gibt keine Migration.
+
+- *Wirksames Datum:* `review_by`, fehlt es, `stale_after`. Stehen beide da, gewinnt `review_by`; sind sie verschieden,
+  meldet der Lint `knowledge-review-by-conflict` (Warnung). Vorlage `learning`, `agent append` und `agent decide` schreiben
+  weiter `stale_after`; hat eine Map schon `review_by`, erneuern `append` und `decide` dort `review_by`, damit
+  `stale_after` es nicht überdecken muss. Alle bestehenden Learnings bleiben gültig.
+- *Setzen:* CLI `agent create --review-by`, `agent set <pfad> --review-by`, MCP `bloommd_create_map`/`bloommd_update_map`
+  (`review_by`). Wer `review_by` setzt, entfernt `stale_after` aus der Map (kein Doppel).
+- *Verlängern braucht Beleg:* Liegt das neue `review_by` **später** als das bisher wirksame Datum, verlangt der Schreibweg
+  einen nicht leeren Beleg (MCP `source`, CLI `--beleg`); ohne ihn wird abgelehnt (Exit 2) und nichts geschrieben. Der
+  Beleg steht im Änderungsprotokoll (`agent log`, `bloommd_changes`). Erstes Setzen und Vorziehen brauchen keinen.
+- *Abfrage:* `agent stale` und `bloommd_stale` liefern das wirksame `review_by` („review_by überschritten“) und weiterhin
+  `stale_after`, wie es in der Map steht.
+
+**Umgesetzt (Ticket #596): Standardfrist je Vorlage im Team-Bereich.** Der Team-Bereich `Team/<team>/` (Abschnitt 4)
+bringt vier feste Vorlagen mit je einer Standardfrist; die Fristen gelten nur dort, die Learnings-Frist von 90 Tagen
+außerhalb bleibt, wie sie ist.
+
+| Vorlage (`template`) | `review_by` nach |
+| --- | --- |
+| `entscheidung` | 365 Tagen |
+| `runbook` | 180 Tagen |
+| `learning` | 90 Tagen |
+| `protokoll` | 365 Tagen |
+
+- *Überschreiben je Bereich:* im Frontmatter der Übersicht, z. B. `review_by_tage: {runbook: 120}`. Bekannt sind nur die
+  vier Vorlagen-Kennungen; Werte sind ganze Tage von 1 bis 3650, alles andere gilt nicht (Standardfrist bleibt).
+- *Neue Map aus einer Vorlage im Team-Bereich* (`bloommd_create_map` mit `template` und Bereich `Team/<team>` oder darunter):
+  `owner` des Bereichs, `review_by` = Anlegetag plus Frist, `template: <Kennung>`; kein `stale_after` daneben (Ausnahme: die
+  Anfrage setzt selbst nur `stale_after`). Ausdrücklich gesetzte `owner`, `review_by` oder `stale_after` gewinnen. Es ist
+  dieselbe Vorlagen-Mechanik wie bei `learning` (`staleAfterDays`), keine zweite; ohne Übersicht im Bereich bleibt es
+  beim bisherigen Verhalten.
+- *Vorlagen in `Vorlagen/`* tragen `type: team-vorlage` (nicht `learning`, sie sind keine echten Learnings), `template`,
+  `owner` und `review_by` mit der Standardfrist ihrer Vorlage.
+
+### Freigabestatus (#636)
+
+Seit W9-8 trägt jede Wissens-Map zusätzlich einen Freigabestatus (`freigabe`: `entwurf`, `zur-freigabe`, `freigegeben`,
+`abgelehnt`; dazu `freigegeben_von` und `freigegeben_am`). Nur freigegebenes Wissen gilt als verlässlich: der Preflight `gate start`
+liefert nichts anderes, `gate finish` stellt neue oder geänderte Wissens-Maps auf `zur-freigabe`. Die Freigabe ist an den Text gebunden
+(Hash wie bei `verified`, #532): ändert sich der Text, fällt sie auf `zur-freigabe` zurück, eine Änderung nur im Frontmatter ändert nichts.
+Bestand ohne `freigabe` gilt als freigegeben, wenn `status: bestätigt` und `verified` zum Text passen, sonst als Entwurf. Freigeben und
+Ablehnen dürfen nur Prüfer (`reviewers` im Kopf der `index.md` des Bereichs, vererbt an Unterbereiche, Parser aus #531), nie der Autor der Map;
+ohne Liste nur Menschen in der App. Details und Bedienung: [LEARNINGS.md](LEARNINGS.md), Abschnitt „Freigabestatus“.
 
 ## 4. Verantwortliche
 
@@ -155,9 +201,59 @@ keine Sperre je Rolle (`LEARNINGS-ABLAGE.md:59-61`), und `agent decide` prüft n
 entscheidet (`agent-learnings.ts:687-713`, Suche `chief` in `decide`: kein Treffer). Der Review-Pfad hängt daran
 (Abschnitt 11).
 
-**Fehlt.** Ein Frontmatter-Feld für die Verantwortlichen **der Map**. `KnowledgeFrontmatter` kennt `title`, `status`,
-`scope`, `source`, `stale_after`, `replaced_by`, `created`, `tags`, `verified` (`knowledge.ts:705-715`); Suche nach
-`owner`/`verantwortlich` ergibt nur den Knoten-`assignee` (`knowledge.ts:41-43`, `:127-133`).
+**Fehlte (zum Stand des Dokuments).** Ein Frontmatter-Feld für die Verantwortlichen **der Map**. `KnowledgeFrontmatter`
+kannte `title`, `status`, `scope`, `source`, `stale_after`, `replaced_by`, `created`, `tags`, `verified`
+(`knowledge.ts:705-715`); Suche nach `owner`/`verantwortlich` ergab nur den Knoten-`assignee` (`knowledge.ts:41-43`,
+`:127-133`).
+
+**Umgesetzt (Ticket #595): `owner` und Lint.**
+
+- *Feld:* `owner` im Frontmatter der Map: nicht leerer, einzeiliger Text (Rolle, Agent oder Mensch), höchstens 120 Zeichen
+  beim Schreiben; es wird nicht gegen eine Liste geprüft. Setzen mit CLI `agent create --owner`, `agent set <pfad> --owner`,
+  MCP `bloommd_create_map`/`bloommd_update_map` (`owner`).
+- *Wissens-Map:* eine Map mit `type: learning` oder mit mindestens einem Vertrauensfeld (`status`, `stale_after`,
+  `review_by`, `owner`, `verified`). Nur für sie gelten die Regeln unten.
+- *Lint (`bloommd lint` = `bloommd-wiki workspace lint`):* `knowledge-missing-owner`, `knowledge-invalid-owner`,
+  `knowledge-missing-review-by`, `knowledge-invalid-review-by` und `knowledge-review-by-conflict` (Warnung). Der
+  **Team-Bereich** ist ein Pfadpräfix relativ zum geprüften Ordner, per `--team-bereich <ordner>` (wiederholbar; Standard:
+  keiner). Darin sind fehlende oder ungültige Felder ein `error` (Exit 1), außerhalb nur ein `info` (Hinweis, Exit 0, auch
+  mit `--strict`). Ein Learning nur mit `stale_after` löst keinen `review_by`-Befund aus.
+- *Abfrage „ohne Verantwortliche“:* `agent stale --ohne-owner` (JSON: `{"ohne_owner":[{"pfad","titel","bereich"}]}`; mit
+  `agent stale <ordner> --ohne-owner` als Text) und MCP `bloommd_stale` mit `withoutOwner: true` (Feld `withoutOwner`).
+- *Beispiele:* [test-wiki/wissen](../test-wiki/wissen): eine Map mit gültigen Feldern, eine ohne `owner`, eine mit
+  ungültigem `review_by`; `bloommd-wiki workspace lint test-wiki --team-bereich wissen` meldet für die beiden letzten je
+  einen Fehler. (Das Test-Bundle enthält absichtlich einen defekten Link in `konzepte/ohne-quelle.md`; Exit 0 zeigt
+  `workspace lint test-wiki/wissen`.)
+
+**Umgesetzt (Ticket #596): Team-Bereich `Team/<team>/`.** Jedes Team (z. B. `dev-team`, `ops`, `chief-of-staff`,
+`marketing`, `menschen`) bekommt mit einem Befehl einen eigenen Bereich mit Übersicht und vier festen Vorlagen. Gilt im
+Vault und in der Cloud.
+
+- *Anlegen:* CLI `bloommd-wiki agent team init <ziel> <team> [--owner <name>]` (`<ziel>` ein Vault-Ordner oder
+  `--cloud <url> [--workspace <id>]`) und MCP `bloommd_team_init` (`team`, optional `owner`, `target`). `<team>` besteht nur
+  aus `a-z`, `0-9` und `-` (höchstens 64 Zeichen); sonst Exit 2 mit Meldung und nichts angelegt (kein `/`, kein `..`).
+  Ohne `--owner` ist der Owner der Teamname.
+- *Was entsteht:* `Team/<team>/Übersicht` (`type: team-bereich`, `owner`, `review_by`, Tabelle der Fristen, Links auf
+  die Vorlagen) und `Team/<team>/Vorlagen/{Entscheidung,Runbook,Learning,Protokoll}` mit dem Gerüst der Vorlage (die
+  Knoten tragen je einen kurzen Hinweis) und vorbelegtem `owner`. Im Vault sind das `Team/ops/Übersicht.md` und
+  `Team/ops/Vorlagen/Runbook.md`; in der Cloud `Team › ops – Übersicht.md` und `Team › ops › Vorlagen – Runbook.md`
+  (Schreibweise nach [RECHTE-UND-DELEGATION.md, Abschnitt 4.1](RECHTE-UND-DELEGATION.md); die Vorlagen liegen im
+  Unterbereich `Team/ops/Vorlagen`, ein Recht für `Team/ops` deckt sie ab). In der Cloud nennen die Links die Maps
+  mit ihrem Dateinamen.
+- *Idempotent:* Vorhandene Maps werden nie überschrieben, auch nicht von Hand geänderte. Die Ausgabe nennt `angelegt`,
+  `vorgeschlagen` und `uebersprungen`; ein zweiter Aufruf meldet alle fünf als übersprungen, Exit 0.
+- *Rechte:* wie `bloommd_create_map`. Mit `propose` wird jede der fünf Maps ein Vorschlag (`vorgeschlagen`), mit `read`
+  wird abgelehnt. Jede Map ist eine eigene Änderung im Protokoll (Werkzeug `bloommd_team_init`) und einzeln rücknehmbar.
+- *Lint (`bloommd lint`):* Ein Ordner mit einer Übersicht `type: team-bereich` gilt **von selbst** als Team-Bereich:
+  die Regeln von #595 (`owner`, `review_by`) sind dort Fehler, zusätzlich zu `--team-bereich`. Neue Regel
+  `team-map-without-template` (Fehler, Exit 1): eine Map im Bereich ohne gültiges `template` (`entscheidung`, `runbook`,
+  `learning`, `protokoll`); die Übersicht und `Vorlagen/` sind ausgenommen, Maps außerhalb von `Team/` bekommen keinen
+  neuen Befund. Eine Übersicht an der Wurzel des Workspace macht diesen nicht zum Team-Bereich.
+- *Vorlagen und Fristen:* Abschnitt 3. `agent ingest` nimmt die Team-Vorlagen nicht an (wie `learning`); sie entstehen mit
+  `bloommd_create_map`. Eine Aufnahme in einen Team-Bereich legt keinen Bereichs-Hub an, die Übersicht übernimmt das.
+- *Beispiel:* [test-wiki/Team/dev-team](../test-wiki/Team/dev-team) (mit `team init` erzeugt) plus je eine Map mit
+  `template: runbook` und ohne `template`; `bloommd-wiki workspace lint test-wiki` meldet `team-map-without-template` nur für
+  `Notiz ohne Vorlage.md`.
 
 **Beispiel Learnings.** [kubectl-networkpolicy.md](learnings-beispiel/kubectl-networkpolicy.md): `scope: "bloommd-cluster,
 chief"`, `tags: [… "chief"]`, `verified: Brand-Chief bloommd` (Zeilen 5-13): Die Rolle `chief` ist Besitzer.
@@ -351,9 +447,11 @@ der Aufbewahrungsgrund „Nachweis für den Beschluss vom 15.12.2026“ steht he
 ## 11. Automatische Änderungen
 
 Jede automatische oder agentische Änderung am Wissensbestand mit ihrem Review-Pfad. **Pfad** heißt: Vorschlag →
-Freigabe durch einen Menschen → Protokoll → Rücknahme. Quelle der Rechte: im Vault gilt **eine** Rechtedatei für alle
-Agenten; ohne Einstellung dürfen Agenten nur vorschlagen (`propose`), im Bereich `Learnings` ist `write` gesetzt
-(`LEARNINGS-ABLAGE.md:50-57`; `agent-cli.ts:22`).
+Freigabe durch einen Menschen → Protokoll → Rücknahme. Quelle der Rechte: im Vault gelten Rechte je Agent und Bereich
+(`.bloommd/agents.json`, #597); ohne Einstellung gilt `kein`, kein Zugriff (E4 = V2, #705; `vault-agents.ts:11-13`).
+`propose` gilt nur, wo es ausdrücklich gesetzt ist; `write` im Bereich `Learnings` setzt die Einrichtung je Agent
+(`--area Learnings/…=write`, [LEARNINGS-ABLAGE.md](LEARNINGS-ABLAGE.md), Abschnitt „Rechte“). Stand vor #597/#705:
+eine Rechtedatei für alle Agenten, ohne Einstellung `propose`.
 
 | # | Änderung | Vorschlag | Freigabe durch Menschen | Protokoll | Rücknahme | Für andere Räume |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -390,8 +488,8 @@ Vorschlag an den Owner. Eine Entscheidung ist **nicht** getroffen, und es folgt 
 
 **Als Regel für andere Wissensräume vorschlagen (übertragbar)**
 
-1. `stale_after` als optionales Feld je Raum mit Haltbarkeit; Wirkung: Ausblenden und Meldung, nie Schreiben
-   (Abschnitte 2 und 3).
+1. `review_by` (Alias `stale_after`) als optionales Feld je Raum mit Haltbarkeit; Wirkung: Ausblenden und Meldung, nie
+   Schreiben (Abschnitte 2 und 3). Umgesetzt mit #595, ebenso `owner`.
 2. Ausmustern per Status, nie Löschen; Nachfolger über `replaced_by`; Alt bleibt als Verlauf (Abschnitte 7 und 8).
 3. Grund und Quelle bei jeder Statusänderung (Abschnitt 10, Teil „Festhalten“).
 4. Protokoll und Undo für jede Änderung (Abschnitt 9); für andere Räume gilt **zuerst `propose`**, nicht `write`
@@ -405,7 +503,7 @@ Vorschlag an den Owner. Eine Entscheidung ist **nicht** getroffen, und es folgt 
 
 **Offen (vor jeder Übertragung zu klären)**
 
-1. Verantwortliche je Map: Feld oder Konvention (Abschnitt 4).
+1. ~~Verantwortliche je Map: Feld oder Konvention (Abschnitt 4).~~ Erledigt mit #595: Feld `owner`, Lint je Team-Bereich; mit #596 je Team ein Bereich `Team/<team>/` mit Vorlagen und Standardfristen.
 2. Erkennung von „neu“ und von Widersprüchen außerhalb von Learnings (Abschnitte 2 und 6).
 3. Status-Vokabular und Lint für Seiten ohne `type: learning` (Abschnitt 8).
 4. Reaktivieren ausgemusterter Maps (Abschnitt 9).
@@ -446,8 +544,9 @@ each cites file and line or is marked *missing* with the search terms.
 | Aspect | Rating | Note |
 | --- | --- | --- |
 | Detect new and stale content | transferable (stale) / learnings only (new) | `stale_after` works on any map; status `neu` and the weekly run are learnings-only |
-| Review and expiry date | transferable (field), open (period) | 90 days is a pilot value; only the `learning` template sets it |
-| Owners | open | roles only; no map-level owner field |
+| Review and expiry date | transferable (field), period per team area (#596) | 90 days is a pilot value for learnings; since #596 a team area `Team/<team>/` has default periods per template (decision 365, runbook 180, learning 90, minutes 365 days), overridable with `review_by_tage` in its Übersicht. Since #595 the field is `review_by`; `stale_after` stays as an alias (no migration); extending `review_by` needs evidence that lands in the change log |
+| Owners | transferable (field) | since #596 `agent team init <target> <team>` / MCP `bloommd_team_init` creates `Team/<team>/` with an Übersicht (`type: team-bereich`) and four template maps (owner preset; vault and cloud); such a folder counts as team area for the lint by itself and a map there without a valid `template` is the error `team-map-without-template`; since #595 the frontmatter field `owner`; `bloommd lint --team-bereich <folder>` makes a missing or invalid `owner`/`review_by` an error inside the team area and a hint elsewhere; `agent stale --ohne-owner` / MCP `withoutOwner` list maps without owner |
+| Release state | transferable (field), since #636 | `freigabe` (`entwurf`, `zur-freigabe`, `freigegeben`, `abgelehnt`) with `freigegeben_von`/`freigegeben_am`; bound to the text hash like `verified` (#532), so a change of the text sets a released map back to `zur-freigabe`; only reviewers (`reviewers` in the area's `index.md`, inherited by sub-areas) release, never the author, and without a list only people in the app; `gate start` returns released maps only |
 | Duplicates | learnings only | title plus shared-tag heuristic; principle "report, do not delete" transfers |
 | Contradictions | open | no detection; handled by `ersetzt`/`verworfen` with reason |
 | Consolidation | transferable (manual) | successor plus `replaced_by`; no merge tool |

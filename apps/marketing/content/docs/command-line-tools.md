@@ -42,7 +42,13 @@ bloommd-wiki status ./wiki
 bloommd-wiki mcp ./wiki
 ```
 
-**Noch nicht veröffentlicht:** `workspace index` ist erst in der nächsten Version nach 0.4.4 enthalten. Das aktuelle Release `cli-v0.4.4` kennt den Befehl noch nicht.
+`workspace lint` prüft zusätzlich `owner` und `review_by` von Wissens-Maps (`type: learning` oder mit `status`, `stale_after`, `review_by`, `owner` oder `verified`). Mit `--team-bereich <ordner>` (wiederholbar, relativ zum geprüften Ordner) ist ein fehlender oder ungültiger Wert dort ein Fehler, sonst nur ein Hinweis; `stale_after` gilt als Alias für `review_by`.
+
+Welche Wissens-Maps keinen `owner` haben, zeigt `bloommd-wiki agent stale --vault <ordner> --ohne-owner` (als Text: `agent stale <ordner> --ohne-owner`; im MCP `bloommd_stale` mit `withoutOwner`). Gesetzt wird `review_by` mit `agent set <pfad> --review-by <YYYY-MM-DD>`: Das Vorziehen und das erste Setzen gehen direkt, ein **Verlängern** (späteres Datum als das bisher gültige) nur mit Beleg (`--beleg <text>`, im MCP `source`). Ohne Beleg wird es abgelehnt und nichts geschrieben; der Beleg steht im Änderungsprotokoll (`agent log`).
+
+Ein Team-Bereich mit festen Vorlagen entsteht mit `bloommd-wiki agent team init <ordner> <team> [--owner <name>] [--reviewer <id>]...` (Cloud: `--cloud <url> [--workspace <id>]` statt `<ordner>`; im MCP `bloommd_team_init`). `<team>` besteht nur aus `a-z`, `0-9` und `-` (sonst Exit-Code 2, nichts angelegt); ohne `--owner` ist der Owner der Teamname. Angelegt werden `Team/<team>/index.md` mit der Prüferliste `reviewers` (leer, oder die Namen aus `--reviewer`, mehrfach angebbar), `Team/<team>/Übersicht` (mit `owner`, Fristen-Tabelle und Links) und die Vorlagen `Entscheidung`, `Runbook`, `Learning` und `Protokoll` unter `Team/<team>/Vorlagen/`; in der Cloud heißen sie `Team › <team> – Übersicht` und `Team › <team> › Vorlagen – Runbook` usw. Vorhandene Maps werden nie überschrieben: die Ausgabe nennt `angelegt`, `vorgeschlagen` und `uebersprungen`, ein zweiter Aufruf ändert nichts (Exit-Code 0). Eine Map aus einer Vorlage im Bereich (`bloommd_create_map` mit `template` `entscheidung`, `runbook`, `learning` oder `protokoll`) bekommt den `owner` des Bereichs, `review_by` nach 365, 180, 90 bzw. 365 Tagen (je Bereich überschreibbar: `review_by_tage: {runbook: 120}` im Frontmatter der Übersicht) und `template: <Kennung>`. `workspace lint` behandelt einen Ordner mit einer Übersicht (`type: team-bereich`) von selbst als Team-Bereich und meldet eine Map darin ohne gültiges `template` als Fehler `team-map-without-template` (die Übersicht und `Vorlagen/` ausgenommen).
+
+`agent team init`, `agent stale --ohne-owner` und `agent set --review-by` gibt es seit `cli-v0.4.6`.
 
 `workspace index` zeigt je Datei und je Überschrift, wer darauf verweist (ein Link mit Anker zählt für die Überschrift, einer ohne Anker für die Datei), und meldet drei Befunde: defekte oder mehrdeutige Links, veraltete Ziele (Anker ohne Überschrift; Zieldatei mit Status `veraltet`/`ersetzt` oder abgelaufenem `stale_after`, mit `replaced_by` als Nachfolger) und doppelte `bloommd:id`. Optionen wie bei `workspace lint`: `--format text|json|github`, `--strict`, `--quiet`; Fehler (defekte Links) ergeben Exit-Code 1, mit `--strict` auch Warnungen. `workspace lint` bleibt unverändert.
 
@@ -61,7 +67,7 @@ bloommd-wiki apply ./wiki ./proposal.json
 Argumente von `propose <pfad> <changes.json> <proposal.json>`, alle drei Pflicht:
 
 - **`<pfad>`**: der Wiki-Ordner. `propose` liest dort den aktuellen Stand jeder betroffenen Seite.
-- **`<changes.json>`**: ein JSON-Array. Jeder Eintrag hat `path` (Seite relativ zum Wiki-Ordner, Endung `.md`), `content` (der vollständige neue Seiteninhalt) sowie optional `reason` und `sourceIds`.
+- **`<changes.json>`**: ein JSON-Array. Jeder Eintrag hat `path` (Seite relativ zum Wiki-Ordner, Endung `.md`), `content` (der vollständige neue Seiteninhalt) sowie optional `reason` und `sourceIds`. Der `content` jeder Seite muss mindestens eine Quelle tragen (`sources:` im Frontmatter, bei Learnings `source:`); `sourceIds` sind optional, jede angegebene id muss aber zu einer Quelle der Seite passen (`id` oder `resource`).
 - **`<proposal.json>`**: die Zieldatei für den Vorschlag. Eine vorhandene Datei wird überschrieben.
 
 ```json
@@ -79,7 +85,7 @@ Die Vorschlagsdatei enthält `version: 1`, eine `id`, `createdAt` und die Änder
 
 Bei Erfolg gibt `propose` JSON aus, zum Beispiel `{ "ok": true, "command": "wiki propose", "proposalId": "…", "outputPath": "…" }`, und endet mit Exit-Code 0.
 
-`propose` bricht mit Exit-Code 2 ab und schreibt keine Datei, wenn ein Argument fehlt, ein `path` absolut ist, `..` enthält oder nicht auf `.md` endet, ein `path` doppelt vorkommt oder ein `content` größer als 2.000.000 Bytes ist. Eine Quellenangabe erzwingt `propose` nicht: `sourceIds` ist optional. Ein `type` im Frontmatter prüft erst `apply`: Fehlt er, bricht `apply` mit Exit-Code 2 ab.
+`propose` bricht mit Exit-Code 2 ab und schreibt keine Datei, wenn ein Argument fehlt, ein `path` absolut ist, `..` enthält oder nicht auf `.md` endet, ein `path` doppelt vorkommt oder ein `content` größer als 2.000.000 Bytes ist. Ebenso bricht `propose` mit Exit-Code 2 ab und schreibt keine Datei, wenn eine Seite keine Quelle trägt (`No source cited for <pfad>`) oder eine `sourceIds`-id zu keiner Quelle der Seite passt (`Unknown source id "<id>" cited for <pfad>`). `apply` prüft das erneut und schreibt bei einem Fehler nichts, auch bei einer von Hand erzeugten Vorschlagsdatei. Ein `type` im Frontmatter prüft erst `apply`: Fehlt er, bricht `apply` mit Exit-Code 2 ab.
 
 ## Agent-Runtime nur für Automatisierung
 

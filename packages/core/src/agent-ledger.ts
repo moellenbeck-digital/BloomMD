@@ -6,18 +6,34 @@
  * Storage-free on purpose: the wiki CLI (Node fs) and the Obsidian plugin (vault adapter, also on
  * iPad) use this same code, so approving, rejecting and undoing follow one set of rules.
  */
+import { approvedProposalMarkdown } from "./knowledge-stamp";
 import { flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
 
 /** What an agent may do in an area: read only, write proposals for review, or write directly. */
 export type AgentAccess = "read" | "propose" | "write";
 export type AgentTarget = "vault" | "cloud";
 
-export interface AgentAccessConfig {
+/**
+ * Vault and cloud know one more state than the local `agent.json`: `kein` = no access at all, not even
+ * to the existence, the titles or the metadata of an area (tickets #597 for the vault, #598 for the cloud).
+ */
+export type VaultAccess = AgentAccess | "kein";
+/** The right of a cloud agent token in an area: the same states as in a vault. */
+export type CloudAccess = VaultAccess;
+
+export interface VaultAccessConfig {
   /** Access in areas without their own rule. */
-  access: AgentAccess;
-  /** Per area (a folder path such as "Arbeit" or "Learnings/dev-team"), e.g. { "Arbeit": "propose" }. */
-  areas?: Record<string, AgentAccess>;
+  access: VaultAccess;
+  areas?: Record<string, VaultAccess>;
 }
+
+export type CloudAccessConfig = VaultAccessConfig;
+
+/**
+ * The rights of `agent.json` (and of a cloud token): the same states as everywhere, `kein` included (E4 = V2,
+ * #705). Per area a folder path such as "Arbeit" or "Learnings/dev-team", e.g. { "Arbeit": "propose" }.
+ */
+export type AgentAccessConfig = VaultAccessConfig;
 
 export interface AgentHistoryEntry {
   changeId: string;
@@ -90,13 +106,15 @@ export interface AgentDocuments {
   /** null when the document does not exist. */
   read(path: string): Promise<AgentDocument | null>;
   /** Writes when `expectedVersion` still matches (null = must not exist yet). */
-  write(path: string, markdown: string, expectedVersion: string | null): Promise<{ version: string }>;
+  write(path: string, markdown: string, expectedVersion: string | null): Promise<{ version: string; /** The file time this write left behind, for stores with files. */ fileChangedAt?: number }>;
   /** Deletes a document; without it, undoing a created document is refused. */
   remove?(path: string): Promise<void>;
 }
 
 export const AGENT_HISTORY_LIMIT = 300;
 export const AGENT_ACCESS: readonly AgentAccess[] = ["read", "propose", "write"];
+export const VAULT_ACCESS: readonly VaultAccess[] = ["kein", "read", "propose", "write"];
+export const CLOUD_ACCESS: readonly CloudAccess[] = VAULT_ACCESS;
 
 /** Content hash used as document version for optimistic writes (FNV-1a, two 32-bit halves). */
 export function knowledgeVersion(markdown: string): string {
@@ -140,6 +158,16 @@ export function cloudAreaOf(filename: string): string {
 }
 
 /**
+ * The title part of a cloud file name `Area › Sub – Title.md`: everything behind the first separator,
+ * matching how `cloudAreaOf` reads the area. `null` for a name without an area.
+ */
+export function cloudTitleOf(filename: string): string | null {
+  if (!cloudAreaOf(filename)) return null;
+  const title = filename.slice(filename.indexOf(CLOUD_TITLE_SEPARATOR) + CLOUD_TITLE_SEPARATOR.length);
+  return title.replace(/\.md$/i, "").trim() || null;
+}
+
+/**
  * A path-style name for the cloud ("Team/ops/Übersicht.md") in the stored spelling ("Team › ops – Übersicht.md"):
  * the segments before the last "/" are the area, the last one is the title. Empty segments and edge whitespace drop out;
  * a name without "/" stays as it is. Run it before sanitizeMarkdownFilename, which would turn "/" into "-" and lose the area.
@@ -158,9 +186,30 @@ export function areaSegments(area: string): string[] {
   return area.split("/").map((segment) => segment.trim()).filter(Boolean);
 }
 
-/** An area path in its stored spelling: trimmed parts joined by "/". */
+/**
+ * The parts of a name a person typed for a rule: "A/B" and "A › B" (the spelling of cloud file names)
+ * are the same sub-area. Not for the area of a stored map: a vault folder may really contain "›".
+ */
+function ruleSegments(area: string): string[] {
+  return area.split(/[\/›]/).map((segment) => segment.trim()).filter(Boolean);
+}
+
+/** A "›" with nothing on one side ("Finanzen ›", "› Spesen"): the name of the rule is not finished. */
+export function isUnfinishedArea(area: string): boolean {
+  return /(^|[\/›])\s*›|›\s*($|[\/›])/.test(area.trim());
+}
+
+/**
+ * The name a rule is stored under. An unfinished name is only completed for `kein`: completing a grant
+ * would open the parent area, so it keeps its spelling, which `accessFor` never lets open anything.
+ */
+export function storedAreaName(area: string, access: string): string {
+  return access !== "kein" && isUnfinishedArea(area) ? area.trim() : normalizeAreaPath(area);
+}
+
+/** An area path in its stored spelling: trimmed parts joined by "/". A name of separators only stays as it is. */
 export function normalizeAreaPath(area: string): string {
-  return areaSegments(area).join("/");
+  return ruleSegments(area).join("/") || areaSegments(area).join("/");
 }
 
 /** The key two spellings of an area share ("Arbeit/Plan" and "arbeit/ plan" are the same area). */
@@ -182,70 +231,142 @@ export function isVaultNotePath(path: string): boolean {
   return /\.md$/i.test(path) && !/^[A-Za-z]:/.test(path) && parts.every((part) => part !== "" && !part.startsWith(".") && part !== "node_modules");
 }
 
-/** Reads `agent.json`; without it (or when it is broken) the agent may only propose. */
-export function parseAccessConfig(json: string | null): AgentAccessConfig {
+/** What `agent.json` is read as when it is missing, broken or carries no valid value (E4 = V2, #705): no access. */
+export const ACCESS_CONFIG_INVALID_MESSAGE = "agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`";
+
+export interface CheckedAccessConfig {
+  config: AgentAccessConfig;
+  /** Set when the file exists but cannot be trusted; a missing file is no problem, just no right. */
+  problem?: string;
+}
+
+/**
+ * Reads `agent.json`. Without a right of its own an agent has none (E4 = V2, #705): a missing file, a broken
+ * file, an unknown default value and an unknown value for an area all end in `kein`. The `problem` tells why.
+ */
+export function checkAccessConfig(json: string | null): CheckedAccessConfig {
+  if (json === null) return { config: { access: "kein", areas: {} } };
+  const valid = (value: unknown): value is VaultAccess => VAULT_ACCESS.includes(value as VaultAccess);
   try {
-    const parsed = JSON.parse(json ?? "") as Partial<AgentAccessConfig>;
-    const valid = (value: unknown): value is AgentAccess => AGENT_ACCESS.includes(value as AgentAccess);
-    return { access: valid(parsed.access) ? parsed.access : "propose", areas: Object.fromEntries(Object.entries(parsed.areas ?? {}).filter(([, value]) => valid(value))) };
+    const parsed = JSON.parse(json) as Partial<Record<keyof AgentAccessConfig, unknown>> | null;
+    const areasRaw = parsed?.areas;
+    const areasObject = typeof areasRaw === "object" && areasRaw !== null && !Array.isArray(areasRaw);
+    let problem: string | undefined;
+    if (!valid(parsed?.access) || (areasRaw !== undefined && !areasObject)) problem = ACCESS_CONFIG_INVALID_MESSAGE;
+    const areas: Record<string, VaultAccess> = {};
+    for (const [area, value] of areasObject ? Object.entries(areasRaw as Record<string, unknown>) : []) {
+      if (!valid(value)) problem = ACCESS_CONFIG_INVALID_MESSAGE;
+      areas[area] = valid(value) ? value : "kein";
+    }
+    // An unusable default or a non-object `areas` closes everything; one bad area only closes itself.
+    if (!valid(parsed?.access) || (areasRaw !== undefined && !areasObject)) return { config: { access: "kein", areas: {} }, problem };
+    return { config: { access: parsed.access, areas }, ...(problem ? { problem } : {}) };
   } catch {
-    return { access: "propose", areas: {} };
+    return { config: { access: "kein", areas: {} }, problem: ACCESS_CONFIG_INVALID_MESSAGE };
   }
 }
 
-const STRICTNESS: Record<AgentAccess, number> = { read: 0, propose: 1, write: 2 };
+/** Reads `agent.json`; without it, when it is broken or has no valid value the agent has no access (`kein`). */
+export function parseAccessConfig(json: string | null): AgentAccessConfig {
+  return checkAccessConfig(json).config;
+}
+
+const STRICTNESS: Record<string, number> = { kein: -1, read: 0, propose: 1, write: 2 };
+
+function stricter<A extends string>(a: A, b: A): A {
+  return STRICTNESS[b]! < STRICTNESS[a]! ? b : a;
+}
+
+/**
+ * The right of the longest rule covering `area`, both read with `split` (with `strictest`: the strictest
+ * of all covering rules instead); null without such a rule.
+ */
+function ruleFor<A extends string>(areas: Record<string, A>, area: string, split: (name: string) => string[], strictest = false): A | null {
+  const target = split(area).map(foldName);
+  let depth = -1;
+  let access: A | null = null;
+  for (const [key, value] of Object.entries(areas)) {
+    const rule = split(key).map(foldName);
+    // A rule without a name covers the top level only; one made of "›" alone must not open it.
+    const covers = rule.length === 0 ? target.length === 0 && !key.includes("›") : rule.every((segment, index) => target[index] === segment);
+    if (!covers) continue;
+    const length = strictest ? 0 : rule.length;
+    if (length > depth) {
+      depth = length;
+      access = value;
+    } else if (length === depth && access !== null && STRICTNESS[value]! < STRICTNESS[access]!) {
+      access = value;
+    }
+  }
+  return access;
+}
+
+function rightUnder<A extends string>(areas: Record<string, A>, fallback: A, area: string): A {
+  if (!area.includes("›")) return ruleFor(areas, area, ruleSegments) ?? fallback;
+  // The area itself contains "›" (a folder or file name really spelled so), so it is unclear which rule
+  // means it: a saved "A › B" reads "A/B". Take the strictest of every rule that could cover it and of
+  // the literal reading, so such a name never gets more than its own rule gave.
+  const possible = ruleFor(areas, area, ruleSegments, true) ?? fallback;
+  const literal = ruleFor(areas, area, areaSegments) ?? fallback;
+  return stricter(possible, literal);
+}
 
 /**
  * What the agent may do in `area` ("Learnings/dev-team" is a sub-area of "Learnings"). The longest
  * matching rule wins: a sub-area before its parent area before the default. Names are compared
- * the way `foldName` does ("Arbeit" also covers "arbeit"); two spellings of the same area keep
- * the strictest right.
+ * the way `foldName` does ("Arbeit" also covers "arbeit"); a rule may be written "A/B" or "A › B",
+ * and two spellings of the same area keep the strictest right. Stored rules count as they are.
+ * A rule with an unfinished name only ever limits, it never opens anything.
  */
-export function accessFor(config: AgentAccessConfig, area: string): AgentAccess {
-  let depth = -1;
-  let access: AgentAccess | null = null;
-  for (const [key, value] of Object.entries(config.areas ?? {})) {
-    if (!areaCovers(key, area)) continue;
-    const length = areaSegments(key).length;
-    if (length > depth) {
-      depth = length;
-      access = value;
-    } else if (length === depth && access !== null && STRICTNESS[value] < STRICTNESS[access]) {
-      access = value;
-    }
+export function accessFor<A extends string = AgentAccess>(config: { access: A; areas?: Record<string, A> }, area: string): A {
+  const entries = Object.entries(config.areas ?? {});
+  const finished = Object.fromEntries(entries.filter(([key]) => !isUnfinishedArea(key))) as Record<string, A>;
+  let access = rightUnder(finished, config.access, area);
+  // Each unfinished rule on its own, next to the finished ones: it may lower the right, never raise it.
+  for (const [key, value] of entries.filter(([key]) => isUnfinishedArea(key))) {
+    access = stricter(access, rightUnder({ ...finished, [key]: value }, config.access, area));
   }
-  return access ?? config.access;
+  return access;
 }
 
 /**
  * Rights from an API or CLI request: strict, unlike `parseAccessConfig` (which reads a file and
- * falls back to "propose"). Area names are stored trimmed and joined by "/"; two spellings of one
- * area keep the strictest right.
+ * falls back to `kein`). Area names are stored trimmed and joined by "/"; two spellings of one
+ * area keep the strictest right. `kein` is allowed as the default and per area (cloud and vault).
  */
-export function strictAccessConfig(input: unknown, maxAreas = 100): AgentAccessConfig {
+export function strictAccessConfig(input: unknown, maxAreas = 100): CloudAccessConfig {
+  return strictConfig(input, maxAreas, CLOUD_ACCESS, "kein, read, propose or write") as CloudAccessConfig;
+}
+
+/** The same rule for a vault. */
+export function strictVaultAccessConfig(input: unknown, maxAreas = 100): VaultAccessConfig {
+  return strictAccessConfig(input, maxAreas);
+}
+
+function strictConfig(input: unknown, maxAreas: number, allowed: readonly string[], words: string): { access: string; areas: Record<string, string> } {
   const value = (input ?? {}) as { access?: unknown; areas?: unknown };
-  if (!AGENT_ACCESS.includes(value.access as AgentAccess)) throw new Error("Access must be read, propose or write.");
+  if (!allowed.includes(value.access as string)) throw new Error(`Access must be ${words}.`);
   const raw = value.areas ?? {};
   if (typeof raw !== "object" || Array.isArray(raw) || raw === null) throw new Error("Areas must be an object of area names and rights.");
   const entries = Object.entries(raw as Record<string, unknown>);
   if (entries.length > maxAreas) throw new Error(`At most ${maxAreas} areas can have their own right.`);
-  const areas: Record<string, AgentAccess> = {};
+  const areas: Record<string, string> = {};
   const byKey = new Map<string, string>();
   for (const [name, access] of entries) {
-    const area = normalizeAreaPath(name);
+    const area = storedAreaName(name, access as string);
     if (!area || area.length > 200) throw new Error("An area needs a name of 1 to 200 characters.");
-    if (!AGENT_ACCESS.includes(access as AgentAccess)) throw new Error(`The right for "${area}" must be read, propose or write.`);
+    if (!allowed.includes(access as string)) throw new Error(`The right for "${area}" must be ${words}.`);
     const key = areaKey(area);
     const existing = byKey.get(key);
-    if (existing !== undefined && STRICTNESS[areas[existing]!] <= STRICTNESS[access as AgentAccess]) continue;
+    if (existing !== undefined && STRICTNESS[areas[existing]!]! <= STRICTNESS[access as string]!) continue;
     if (existing !== undefined) delete areas[existing];
     byKey.set(key, area);
-    areas[area] = access as AgentAccess;
+    areas[area] = access as string;
   }
-  return { access: value.access as AgentAccess, areas };
+  return { access: value.access as string, areas };
 }
 
-export function newAgentId(prefix: "p" | "c" | "r"): string {
+export function newAgentId(prefix: "p" | "c" | "r" | "g" | "f"): string {
   return `${prefix}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 }
 
@@ -287,18 +408,34 @@ export class AgentLedger {
   /**
    * @param agent who acts through this ledger: the agent's name (MCP) or the owner (CLI, Obsidian).
    */
-  constructor(readonly files: AgentStateFiles, readonly agent: string, readonly target: AgentTarget, private readonly now: () => Date = () => new Date()) {}
+  /**
+   * @param rightsSource where the rights come from when they are not the single `agent.json`: a vault
+   *   with one key per agent hands in the rights of the calling agent (re-read on every call, so a
+   *   change by the owner takes effect at once). Without it `agent.json` decides, as before.
+   */
+  constructor(
+    readonly files: AgentStateFiles,
+    readonly agent: string,
+    readonly target: AgentTarget,
+    private readonly now: () => Date = () => new Date(),
+    private readonly rightsSource?: () => Promise<VaultAccessConfig>,
+  ) {}
 
   async rights(): Promise<AgentAccessConfig> {
-    return parseAccessConfig(await this.files.read("agent.json"));
+    return (await this.rightsChecked()).config;
+  }
+
+  /** The rights of `agent.json` and, when the file cannot be trusted, why they are `kein`. */
+  async rightsChecked(): Promise<CheckedAccessConfig> {
+    return checkAccessConfig(await this.files.read("agent.json"));
   }
 
   async setRights(config: AgentAccessConfig): Promise<void> {
     await this.files.write("agent.json", `${JSON.stringify(config, null, 2)}\n`);
   }
 
-  async access(area: string): Promise<AgentAccess> {
-    return accessFor(await this.rights(), area);
+  async access(area: string): Promise<VaultAccess> {
+    return this.rightsSource ? accessFor(await this.rightsSource(), area) : accessFor(await this.rights(), area);
   }
 
   async log(event: Record<string, unknown>): Promise<void> {
@@ -369,14 +506,18 @@ export class AgentLedger {
    * Refused when the document changed since the proposal, unless the person saw the current state
    * and decided to apply it anyway (`overwrite`); the history keeps what it replaced.
    */
+  /**
+   * The text that is written is the proposal's, except that nodes it changes without bringing an
+   * `updatedAt` get the day of the approval (`approvedProposalMarkdown`).
+   */
   async applyProposal(proposal: AgentProposal, reviewer: string, store: AgentDocuments, options: { overwrite?: boolean } = {}) {
     const current = await store.read(proposal.path);
     const changed = (proposal.baseVersion === null) !== (current === null) || (current !== null && current.version !== proposal.baseVersion);
     if (changed && !options.overwrite) throw new AgentProposalConflictError(proposal, current);
-    const written = await store.write(proposal.path, proposal.markdown, changed ? current?.version ?? null : proposal.baseVersion);
+    const written = await store.write(proposal.path, approvedProposalMarkdown(proposal, current?.markdown ?? null), changed ? current?.version ?? null : proposal.baseVersion);
     const changeId = await this.remember({ origin: "approved", tool: `${proposal.tool} (approved by ${reviewer})`, path: proposal.path, before: current?.markdown ?? null, afterVersion: written.version, reason: proposal.reason, source: proposal.source });
     await this.files.remove(`proposals/${proposal.id}.json`);
-    await this.log({ event: "approved", path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
+    await this.log({ event: "approved", version: written.version, fileChangedAt: written.fileChangedAt, beforeVersion: current?.version ?? null, path: proposal.path, proposalId: proposal.id, changeId, reviewer, ...(changed ? { overwrote: current?.version ?? null } : {}) });
     return { applied: proposal.id, changeId, path: proposal.path };
   }
 
@@ -407,6 +548,7 @@ export class AgentLedger {
       }
       const area = options.areaOf(current.path);
       const access = await this.access(area);
+      if (access === "kein") throw new Error(`Change ${changeId} cannot be undone by you.`);
       if (access === "read") throw new Error(`The agent may only read in "${area || "(top level)"}"; ask the owner to undo change ${changeId}.`);
       if (access === "propose") {
         if (record.before === null) throw new Error(`Removing a map needs the owner in "${area || "(top level)"}"; ask them to undo change ${changeId}.`);
@@ -414,14 +556,16 @@ export class AgentLedger {
         return { proposed: proposalId, changeId, path: current.path };
       }
     }
+    let restored: string | null = null;
+    let fileChangedAt: number | undefined;
     if (record.before === null) {
       if (!store.remove) throw new Error("Removing a created cloud map is not supported; delete it in BloomMD.");
       await store.remove(record.path);
     } else {
-      await store.write(record.path, record.before, current.version);
+      ({ version: restored, fileChangedAt } = await store.write(record.path, record.before, current.version));
     }
     await this.files.remove(`history/${changeId}.json`);
-    await this.log({ event: "undone", path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
+    await this.log({ event: "undone", version: restored, fileChangedAt, beforeVersion: current.version, path: record.path, changeId, ...(options.asOwner ? { by: "owner" } : {}) });
     return { undone: changeId, path: record.path };
   }
 

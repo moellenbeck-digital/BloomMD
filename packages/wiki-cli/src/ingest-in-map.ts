@@ -193,6 +193,8 @@ export function planIngestInMap(input: InMapPlanInput): InMapPlan {
       }
       const hits = byTitle.get(normalizeKnowledgeTitle(target));
       if (hits?.size === 1) add([...hits][0]!, relation.label);
+      // "<map path>#<nodeId>": a node of another map, checked (and refused when missing) when the map is written.
+      else if (!hits && target.includes("#")) add(target.trim(), relation.label);
       else hinweise.push(`Relation von „${title}“ zu „${target}“: ${hits ? `mehrdeutig (${hits.size} Knoten)` : "kein Knoten gefunden"}, nicht verknüpft.`);
     }
     for (const name of wikilinks(node.content ?? "")) {
@@ -202,6 +204,9 @@ export function planIngestInMap(input: InMapPlanInput): InMapPlan {
     }
     if (relations.length > 0) node.relations = relations;
     else delete node.relations;
+    // A ref that matched an existing node is not part of the write, so its id replaces it here.
+    const blocker = node.blockedBy ? refs.get(node.blockedBy.trim()) : undefined;
+    if (blocker) node.blockedBy = handleOf(blocker);
   }
 
   // Level of an existing node is its heading level; the title (root) is level 0.

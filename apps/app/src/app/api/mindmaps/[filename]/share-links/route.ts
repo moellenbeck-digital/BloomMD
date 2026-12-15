@@ -61,6 +61,7 @@ export async function POST(request: Request, { params }: RouteParams) {
     if (!document) return NextResponse.json({ error: "Read-only links need a map in a BloomMD cloud workspace." }, { status: 400 });
     // Publishing a map outside BloomMD needs the right to write in its area.
     const gate = await agentGate(identity, document.workspaceId, document.filename);
+    if (gate?.access === "kein") throw new Error("Document not found.");
     if (gate && gate.access !== "write") return agentWriteRequiredResponse(gate, "creating a share link");
     const link = await createShareLink({ userId: identity.userId, documentId: document.documentId, expiresInDays: body.expiresInDays, tokenId: identity.tokenId, agentName: identity.agentName });
     return NextResponse.json({ id: link.id, url: `${publicAppUrl().replace(/\/+$/, "")}/share/${link.token}`, createdAt: link.createdAt, expiresAt: link.expiresAt }, { status: 201 });
@@ -78,6 +79,7 @@ export async function DELETE(request: Request, { params }: RouteParams) {
     const { id } = (await readJsonBody<{ id?: string } | null>(request, 16 * 1024)) ?? {};
     const document = await cloudDocument(request, identity, (await params).filename);
     const gate = document ? await agentGate(identity, document.workspaceId, document.filename) : null;
+    if (gate?.access === "kein") throw new Error("Document not found.");
     if (gate && gate.access !== "write") return agentWriteRequiredResponse(gate, "revoking a share link");
     const revoked = Boolean(id && document && await revokeShareLink(identity.userId, document.documentId, id));
     return revoked ? NextResponse.json({ revoked: true }) : NextResponse.json({ error: "Share link not found." }, { status: 404 });

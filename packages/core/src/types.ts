@@ -22,9 +22,12 @@ export type MindMapNodeKind =
   | "task"
   | "decision";
 
-/** A concept-map connection to another node of the same map, independent of the heading hierarchy. */
+/** A concept-map connection to another node, independent of the heading hierarchy. */
 export interface MindMapNodeRelation {
-  /** `bloommd:id` of the related node. */
+  /**
+   * Session id of a resolved node of the same map, or a text address/legacy id when unresolved.
+   * With a `#`, a node of another map: `<map-path>#<nodeId>`, stored and saved unchanged.
+   */
   target: string;
   label?: string;
 }
@@ -38,8 +41,15 @@ export interface MindMapNodeMetadata {
   file?: string;
   targetNodeId?: string;
   citation?: string;
-  status?: "open" | "in_progress" | "done";
+  status?: "open" | "in_progress" | "blocked" | "done";
+  /** What a blocked task waits for: short text or a node id of the same map. Only with status `blocked`. */
+  blockedBy?: string;
   decision?: "proposed" | "accepted" | "rejected";
+  /**
+   * Local day (YYYY-MM-DD) an agent write last changed or created this node. Set only by the agent
+   * write path, never by people, so it is a lower bound: the node may be newer, never older.
+   */
+  updatedAt?: string;
   /** Link text of an Obsidian/vault note this node stands for; details live in that note. */
   note?: string;
   /** Due date of a task, `YYYY-MM-DD`. */
@@ -129,6 +139,24 @@ export interface FileStoreConfig {
  * next save/reload cycle. Every structural operation must refuse to exceed this depth.
  */
 export const MAX_HEADING_LEVEL = 6;
+
+/** `value` cut to at most `max` UTF-16 units, never ending in half of a surrogate pair. */
+export function clipText(value: string, max = 120): string {
+  return value.slice(0, /[\uD800-\uDBFF]/.test(value.charAt(max - 1)) ? max - 1 : max);
+}
+
+/**
+ * Node metadata as the JSON inside its HTML comment. `-->` would end the comment, and U+2028/U+2029
+ * (which JSON leaves as they are) count as line breaks for the parsers, so all three are escaped.
+ */
+export function metadataCommentJson(metadata: object): string {
+  return JSON.stringify(metadata).replace(/-->/g, "--\\u003e").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+}
+
+/** Topic metadata that only carries `updatedAt`: wherever metadata changes what is shown, it counts as none. */
+export function isUpdatedAtOnlyMetadata(metadata: MindMapNodeMetadata | undefined): boolean {
+  return metadata?.kind === "topic" && metadata.updatedAt !== undefined && Object.keys(metadata).every((key) => key === "kind" || key === "updatedAt");
+}
 
 export class HeadingDepthError extends Error {
   constructor() {

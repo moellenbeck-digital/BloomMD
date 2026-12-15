@@ -19,6 +19,17 @@ test("offscreen nodes contribute their full bounds before DOM measurement", () =
   expect(bounds.height).toBeGreaterThan(getNodesBounds([nodes[0]!]).height);
 });
 
+test("plain Markdown heading links draw edges and backlinks without guessing ambiguous titles", () => {
+  const doc = parseFile("map.md", "# Root\n\n[[#Target]] [[Target]] [[#Duplicate]] [[Other.md#Target]] [[#missing]]\n\n## Target\n\n## Duplicate\n\n## Duplicate\n");
+  const target = [...doc.nodes.values()].find((node) => node.title === "Target")!;
+  const links = layoutMindMap(doc, "links").edges;
+  expect(links).toHaveLength(1);
+  expect(links[0]).toMatchObject({ source: doc.rootId, target: target.id, data: { relation: "link" } });
+  expect(layoutMindMap(doc, "backlinks").edges).toEqual([
+    expect.objectContaining({ source: target.id, target: doc.rootId, data: { relation: "backlink" } }),
+  ]);
+});
+
 describe("layoutMindMap workspace references", () => {
   test("renders derived workspace references as relation edges", () => {
     const doc = buildWorkspaceMindMap([

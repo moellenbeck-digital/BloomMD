@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type BrowserContext, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Browser, type BrowserContext, type Page, type TestInfo, type WebSocketRoute } from "@playwright/test";
 
 /**
  * @t46 — WebSocket changes must be persisted by the sync server (reload, reconnect, room teardown, tab close),
@@ -82,6 +82,13 @@ async function dispose(browser: Browser, client: Client) {
 
 async function renameNode(page: Page, from: string, to: string) {
   const node = nodeByLabel(page, from);
+  await expect(node).toBeVisible();
+  // On a freshly opened canvas the viewport is sometimes not fitted yet (empty canvas, node outside of it, #562):
+  // fit the view first, then wait until the node is really inside the viewport.
+  if (!(await node.evaluate((el) => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.left >= 0 && r.bottom <= window.innerHeight && r.right <= window.innerWidth; }))) {
+    await page.locator(".react-flow__controls-fitview").click();
+    await expect(node).toBeInViewport();
+  }
   await node.click();
   await node.press("r");
   const renameInput = page.getByTestId("node-rename-input");
@@ -111,8 +118,23 @@ async function syncHealth(browser: Browser) {
   }
 }
 
-async function expectRoomsTornDown(browser: Browser) {
-  await expect.poll(async () => (await syncHealth(browser)).rooms, { timeout: 60_000, intervals: [1000] }).toBe(0);
+/**
+ * Expects the sync server to drop all rooms within 60 s (expectation unchanged). On failure the /health state is reported
+ * twice, right before waiting ("vorDemAbbau") and after the 60 s ("nach60s": `rooms`, `clients`, `persistenceFailures`, …),
+ * in the error message and as attachment `sync-health-raumabbau.json` — it tells apart rooms kept by other clients on the
+ * shared test system (`clients` > 0) from rooms kept by failed persistence (`persistenceFailures` > 0, #760/#783).
+ */
+async function expectRoomsTornDown(browser: Browser, testInfo: TestInfo) {
+  const started = Date.now();
+  const before = await syncHealth(browser).catch((error: unknown) => ({ fehler: String(error) }));
+  try {
+    await expect.poll(async () => (await syncHealth(browser)).rooms, { timeout: 60_000, intervals: [1000] }).toBe(0);
+  } catch (error) {
+    const after = await syncHealth(browser).catch((failure: unknown) => ({ fehler: String(failure) }));
+    const report = JSON.stringify({ vorDemAbbau: before, nach60s: after, gewartetMs: Date.now() - started }, null, 2);
+    await testInfo.attach("sync-health-raumabbau.json", { body: report, contentType: "application/json" });
+    throw new Error(`Sync-Räume nicht abgebaut. /health:\n${report}\n\n${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /** Reset: whatever `T46 …` label is left in the shared workspace goes back to the original title and stays there. */
@@ -197,7 +219,7 @@ test("@t46 change survives a dropped sync connection: reconnect keeps it, reload
   }
 });
 
-test("@t46 state survives room teardown after all clients left", async ({ browser }) => {
+test("@t46 @t760 state survives room teardown after all clients left", async ({ browser }, testInfo) => {
   const clientA = await signUpAndOpenApp(browser, "teardown-a");
   const clientB = await signUpAndOpenApp(browser, "teardown-b");
   const label = t46Label("teardown");
@@ -211,7 +233,7 @@ test("@t46 state survives room teardown after all clients left", async ({ browse
     await dispose(browser, clientB);
   }
 
-  await expectRoomsTornDown(browser);
+  await expectRoomsTornDown(browser, testInfo);
   expect((await syncHealth(browser)).persistenceFailures).toBe(0);
 
   const clientC = await signUpAndOpenApp(browser, "teardown-c");
@@ -227,7 +249,7 @@ test("@t46 state survives room teardown after all clients left", async ({ browse
   }
 });
 
-test("@t46 change right before closing the tab is persisted", async ({ browser }) => {
+test("@t46 @t760 change right before closing the tab is persisted", async ({ browser }, testInfo) => {
   const clientA = await signUpAndOpenApp(browser, "close-a");
   const label = t46Label("close");
   let current = ORIGINAL_LABEL;
@@ -240,7 +262,7 @@ test("@t46 change right before closing the tab is persisted", async ({ browser }
     await dispose(browser, clientA);
   }
 
-  await expectRoomsTornDown(browser);
+  await expectRoomsTornDown(browser, testInfo);
   expect((await syncHealth(browser)).persistenceFailures).toBe(0);
 
   const clientD = await signUpAndOpenApp(browser, "close-d");

@@ -7,6 +7,8 @@
 import {
   addChildHeading,
   ensureHeadingIds,
+  removeHeadingIds,
+  materializeHeadingIds,
   findHeading,
   flattenHeadings,
   parseHeadingTree,
@@ -18,7 +20,13 @@ import {
   type MarkdownNodeMetadata,
 } from "./obsidian-markdown";
 import type { AgentAccess } from "./agent-ledger";
+import { clipText, isUpdatedAtOnlyMetadata } from "./types";
 import { parseFrontmatter } from "./frontmatter";
+import { parseCrossMapRelationTarget } from "./obsidian-markdown";
+import { hashWikiBody } from "./wiki-verification";
+import { knowledgeNodeFingerprint, localIsoDay, stampHeading } from "./knowledge-stamp";
+
+export { approvedProposalMarkdown, knowledgeNodeFingerprint, localIsoDay, restampApprovedProposal } from "./knowledge-stamp";
 
 /** What an agent may do in an area: read only, write proposals for review, or write directly. */
 export type KnowledgeAccess = AgentAccess;
@@ -35,7 +43,9 @@ export interface KnowledgeNodeInput {
   /** `append` adds below existing content (default for updates), `replace` overwrites it. */
   contentMode?: "append" | "replace";
   kind?: MarkdownNodeKind;
-  status?: "open" | "in_progress" | "done";
+  status?: "open" | "in_progress" | "blocked" | "done";
+  /** What a blocked task waits for (text, node id or `ref`); only with status `blocked`, given or stored. */
+  blockedBy?: string;
   decision?: "proposed" | "accepted" | "rejected";
   due?: string;
   assignee?: string;
@@ -44,8 +54,43 @@ export interface KnowledgeNodeInput {
   note?: string;
   citation?: string;
   url?: string;
-  /** Concept-map connections to other nodes of the same map (ids or refs). */
+  /**
+   * Concept-map connections. `target` is a node of the same map (id or ref) or, with a `#`, a node of
+   * another map: `<map-path>#<nodeId>` (path as in the tools: relative to the vault, in the cloud the
+   * file name). A cross-map target is stored as written; see `crossMapTarget`.
+   */
   relations?: Array<{ target: string; label?: string }>;
+}
+
+/** A relation target that points into another map: `<map-path>#<nodeId>`. */
+export interface CrossMapTarget {
+  /** The map path as written in the target. */
+  path: string;
+  nodeId: string;
+}
+
+/**
+ * Splits a relation target at its last `#` (a node id never contains one, a file name may).
+ * `null` for a target without `#`: that one names a node of the same map, as before. A `#` with
+ * an empty path or node id is an input error.
+ */
+export function crossMapTarget(target: string): CrossMapTarget | null {
+  if (!target.includes("#")) return null;
+  const parsed = parseCrossMapRelationTarget(target);
+  if (!parsed) throw new KnowledgeInputError(`Relation target "${target}" must be "<map path>#<node id>" (a target without # names a node of the same map).`);
+  return parsed;
+}
+
+/** The cross-map targets of the relations in `inputs`, in order, without duplicates. */
+export function crossMapTargets(inputs: readonly KnowledgeNodeInput[]): CrossMapTarget[] {
+  const seen = new Map<string, CrossMapTarget>();
+  for (const input of inputs) {
+    for (const relation of input.relations ?? []) {
+      const target = crossMapTarget(relation.target);
+      if (target) seen.set(`${target.path}#${target.nodeId}`, target);
+    }
+  }
+  return [...seen.values()];
 }
 
 export interface KnowledgeNodeView {
@@ -55,6 +100,8 @@ export interface KnowledgeNodeView {
   title: string;
   content: string;
   metadata?: MarkdownNodeMetadata;
+  /** The node's `updatedAt` metadata, only when it is known (`knownUpdatedAt`); never inside `metadata`. */
+  updatedAt?: string;
 }
 
 export interface KnowledgeOutline {
@@ -101,7 +148,8 @@ const BLOOM_COMMENT_RE = /<!--\s*bloommd:/i;
 
 /** A node or map title: one line, without BloomMD's own id/metadata comments. */
 export function assertKnowledgeTitle(title: string): void {
-  if (/[\r\n]/.test(title)) throw new KnowledgeInputError("A title must be a single line.");
+  // U+2028/U+2029 end a line for the heading parser, so such a title would break the heading.
+  if (/[\r\n\u2028\u2029]/.test(title)) throw new KnowledgeInputError("A title must be a single line.");
   if (BLOOM_COMMENT_RE.test(title)) throw new KnowledgeInputError("A title must not contain BloomMD comments (<!-- bloommd: … -->).");
 }
 
@@ -127,6 +175,15 @@ export function assertKnowledgeNodeInput(input: KnowledgeNodeInput): void {
   const assignee = input.assignee?.trim();
   const owner = input.owner?.trim();
   if (assignee && owner && assignee !== owner) throw new KnowledgeInputError(`owner is an alias of assignee; got different values "${owner}" and "${assignee}".`);
+  if (input.status) assertBlockedBy(input, input.status);
+  for (const relation of input.relations ?? []) crossMapTarget(relation.target);
+}
+
+/** `blockedBy` needs the status `blocked`; `status` is the one the node has after this input. */
+export function assertBlockedBy(input: KnowledgeNodeInput, status: KnowledgeTaskStatus | undefined): void {
+  if (input.blockedBy?.trim() && status !== "blocked") {
+    throw new KnowledgeInputError(`blockedBy is only allowed together with status blocked; the task is ${status ?? "not blocked"}. Set status blocked or leave blockedBy out.`);
+  }
 }
 
 /** The responsible person of an input: `assignee` or its alias `owner`; blank counts as not given. */
@@ -134,14 +191,17 @@ function inputAssignee(input: KnowledgeNodeInput): string | undefined {
   return input.assignee?.trim() || input.owner?.trim() || undefined;
 }
 
+export const KNOWLEDGE_TASK_STATUSES = ["open", "in_progress", "blocked", "done"] as const;
+export type KnowledgeTaskStatus = (typeof KNOWLEDGE_TASK_STATUSES)[number];
+
 const NODE_KINDS = new Set<string>(["topic", "task", "decision", "source", "web", "file", "pdf", "portal"]);
 const NODE_ENUMS: Partial<Record<keyof KnowledgeNodeInput, Set<string>>> = {
   kind: NODE_KINDS,
-  status: new Set(["open", "in_progress", "done"]),
+  status: new Set(KNOWLEDGE_TASK_STATUSES),
   decision: new Set(["proposed", "accepted", "rejected"]),
   contentMode: new Set(["append", "replace"]),
 };
-const NODE_STRING_FIELDS = ["id", "ref", "parent", "title", "content", "contentMode", "kind", "status", "decision", "due", "assignee", "owner", "note", "citation", "url"] as const;
+const NODE_STRING_FIELDS = ["id", "ref", "parent", "title", "content", "contentMode", "kind", "status", "blockedBy", "decision", "due", "assignee", "owner", "note", "citation", "url"] as const;
 const NODE_FIELDS = new Set<string>([...NODE_STRING_FIELDS, "relations"]);
 
 /**
@@ -215,18 +275,27 @@ export function parseKnowledgeNodePatch(value: unknown, nodeId: string): Knowled
 /** Stable short fingerprint of a document, used as an optimistic version (shared with the agent ledger). */
 export { knowledgeVersion } from "./agent-ledger";
 
-export function outlineMarkdown(markdown: string): KnowledgeOutline {
+/** A stored `updatedAt` that is a real day not after `today`; anything else counts as unknown. */
+function knownUpdatedAt(metadata: MarkdownNodeMetadata | undefined, today: string): string | undefined {
+  const value = metadata?.updatedAt;
+  return value && isRealDate(value) && value <= today ? value : undefined;
+}
+
+export function outlineMarkdown(markdown: string, today = localIsoDay()): KnowledgeOutline {
   const roots = parseHeadingTree(markdown);
   const nodes: KnowledgeNodeView[] = [];
   const walk = (list: MarkdownHeadingNode[], parentId: string | null) => {
     for (const node of list) {
+      const { updatedAt: _stored, ...metadata } = node.metadata ?? ({ kind: "topic" } satisfies MarkdownNodeMetadata);
+      const updatedAt = knownUpdatedAt(node.metadata, today);
       nodes.push({
         id: node.id,
         parentId,
         level: node.level,
         title: node.title,
         content: node.content.trim(),
-        ...(node.metadata ? { metadata: node.metadata } : {}),
+        ...(node.metadata && !isUpdatedAtOnlyMetadata(node.metadata) ? { metadata } : {}),
+        ...(updatedAt ? { updatedAt } : {}),
       });
       walk(node.children, node.id);
     }
@@ -268,13 +337,19 @@ function yamlString(value: string): string {
   return JSON.stringify(value);
 }
 
+/** A flow list `[a, b]`: plain names stay unquoted (as written by hand), anything else is a JSON string. */
+function yamlList(values: string[]): string {
+  return `[${values.map((value) => (/^[A-Za-z0-9][A-Za-z0-9._@-]*$/.test(value) ? value : yamlString(value))).join(", ")}]`;
+}
+
 const RESERVED_FRONTMATTER = new Set(["title", "created", "area", "tags", "source"]);
 
 /**
  * A new, empty map: frontmatter plus the root heading. `frontmatter` adds string fields from a
- * template (e.g. `type`, `status`, `stale_after`); it cannot replace the fields written here.
+ * template (e.g. `type`, `status`, `stale_after`); it cannot replace the fields written here. A field may also be a
+ * list of strings (`reviewers: [a, b]`).
  */
-export function newKnowledgeMap(options: { title: string; area?: string; tags?: string[]; source?: string; date?: string; frontmatter?: Record<string, string> }): string {
+export function newKnowledgeMap(options: { title: string; area?: string; tags?: string[]; source?: string; date?: string; frontmatter?: Record<string, string | string[]> }): string {
   assertKnowledgeTitle(options.title);
   const title = options.title.trim();
   if (!title) throw new KnowledgeInputError("A map needs a title.");
@@ -286,57 +361,87 @@ export function newKnowledgeMap(options: { title: string; area?: string; tags?: 
   if (options.source) lines.push(`source: ${yamlString(options.source.replace(/[\r\n]+/g, " ").slice(0, 300))}`);
   for (const [key, value] of Object.entries(options.frontmatter ?? {})) {
     if (!/^[a-z][a-z0-9_]*$/.test(key) || RESERVED_FRONTMATTER.has(key)) throw new KnowledgeInputError(`Frontmatter field "${key}" is not allowed.`);
-    lines.push(`${key}: ${yamlString(value)}`);
+    lines.push(`${key}: ${typeof value === "string" ? yamlString(value) : yamlList(value)}`);
   }
   lines.push("---", "", `# ${title}`, "");
-  return ensureHeadingIds(lines.join("\n")).markdown;
+  const markdown = ensureHeadingIds(lines.join("\n")).markdown;
+  return removeHeadingIds(updateHeadingMetadata(markdown, parseHeadingTree(markdown)[0]!.id, { kind: "topic", updatedAt: localIsoDay() }));
 }
 
 function slugTag(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^\p{L}\p{N}/_-]/gu, "");
 }
 
-/** The node metadata after applying an input's metadata fields to the current metadata. */
-export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNodeMetadata | undefined, resolve: (handle: string) => string): MarkdownNodeMetadata | undefined {
-  const touched = input.kind ?? input.status ?? input.decision ?? input.due ?? input.assignee ?? input.owner ?? input.note ?? input.citation ?? input.url ?? input.relations;
+/**
+ * The node metadata after applying an input's metadata fields to the current metadata. `refs` maps
+ * the handles of this call to node ids: a `blockedBy` naming one becomes that id, anything else
+ * stays text.
+ */
+export function knowledgeMetadata(input: KnowledgeNodeInput, current: MarkdownNodeMetadata | undefined, resolve: (handle: string) => string, refs: Record<string, string>): MarkdownNodeMetadata | undefined {
+  const touched = input.kind ?? input.status ?? input.blockedBy ?? input.decision ?? input.due ?? input.assignee ?? input.owner ?? input.note ?? input.citation ?? input.url ?? input.relations;
   if (touched === undefined) return current;
   if (input.due !== undefined && input.due !== "" && !DATE_RE.test(input.due)) throw new Error(`Due date must be YYYY-MM-DD, got "${input.due}".`);
   const inferredKind: MarkdownNodeKind = input.kind
     ?? (input.decision ? "decision" : input.status || input.due || inputAssignee(input) ? "task" : current?.kind ?? "topic");
+  // A target into another map is stored as written; whether it exists is checked by the caller, who can read that map.
+  const resolveTarget = (target: string): string => (crossMapTarget(target) ? target.trim() : resolve(target));
   const relations = input.relations
     ? [
-        ...(current?.relations ?? []).filter((existing) => !input.relations!.some((next) => resolve(next.target) === existing.target)),
-        ...input.relations.map((relation) => ({ target: resolve(relation.target), ...(relation.label?.trim() ? { label: relation.label.trim() } : {}) })),
+        ...(current?.relations ?? []).filter((existing) => !input.relations!.some((next) => resolveTarget(next.target) === existing.target)),
+        ...input.relations.map((relation) => ({ target: resolveTarget(relation.target), ...(relation.label?.trim() ? { label: relation.label.trim() } : {}) })),
       ]
     : current?.relations;
+  const status = input.status ?? current?.status;
+  assertBlockedBy(input, status);
+  const reason = input.blockedBy?.trim();
+  const blockedBy = reason && (Object.prototype.hasOwnProperty.call(refs, reason) ? refs[reason]! : clipText(reason));
   const merged: MarkdownNodeMetadata = {
     ...current,
     kind: inferredKind,
     ...(input.status ? { status: input.status } : {}),
+    ...(blockedBy ? { blockedBy } : {}),
     ...(input.decision ? { decision: input.decision } : {}),
     ...(input.due ? { due: input.due } : {}),
-    ...(inputAssignee(input) ? { assignee: inputAssignee(input)!.slice(0, 120) } : {}),
+    ...(inputAssignee(input) ? { assignee: clipText(inputAssignee(input)!) } : {}),
     ...(input.note?.trim() ? { note: input.note.trim() } : {}),
     ...(input.citation?.trim() ? { citation: input.citation.trim() } : {}),
     ...(input.url?.trim() ? { url: input.url.trim() } : {}),
     ...(relations?.length ? { relations } : {}),
   };
   if (!relations?.length) delete merged.relations;
+  if (status !== "blocked") delete merged.blockedBy;
   return merged;
 }
 
 /**
  * Creates and updates nodes in order. New nodes are appended as the last child of their parent;
  * existing nodes are updated in place. Throws without changing anything when an input is invalid.
+ * Every node that is created or really changes gets `updatedAt` = `today`; a parent that only gains
+ * a child does not. When nothing changes, the Markdown comes back byte for byte.
  */
-export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput[]): KnowledgeChange {
+/** Public writes return ordinary Markdown and handles that actually exist in that text. */
+export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput[], today = localIsoDay()): KnowledgeChange {
+  const change = applyKnowledgeNodesForTransport(markdown, inputs, today);
+  if (change.markdown === markdown) return change;
+  const clean = removeHeadingIds(change.markdown);
+  const before = flattenHeadings(parseHeadingTree(change.markdown));
+  const after = flattenHeadings(parseHeadingTree(clean));
+  // Removing comments changes no section or order: this is an exact serialization, not matching an external edit.
+  const ids = new Map(before.map((node, index) => [node.id, after[index]!.id]));
+  const mapped = (id: string) => ids.get(id) ?? id;
+  return { markdown: clean, ids: Object.fromEntries(Object.entries(change.ids).map(([key, id]) => [key, mapped(id)])), created: change.created.map(mapped), updated: change.updated.map(mapped) };
+}
+
+/** Private annotated mutation snapshot, also used to test equivalence with live Yjs operations. */
+export function applyKnowledgeNodesForTransport(markdown: string, inputs: KnowledgeNodeInput[], today = localIsoDay()): KnowledgeChange {
   if (inputs.length > KNOWLEDGE_MAX_NODES_PER_CALL) throw new KnowledgeInputError(`At most ${KNOWLEDGE_MAX_NODES_PER_CALL} nodes per call.`);
   // Validate everything first, so bad content never lands half-applied.
   inputs.forEach(assertKnowledgeNodeInput);
-  let next = ensureHeadingIds(markdown).markdown;
+  let next = materializeHeadingIds(markdown);
+  const fingerprints = (source: string) => new Map(flattenHeadings(parseHeadingTree(source)).map((node) => [node.id, knowledgeNodeFingerprint(node.title, node.content, node.metadata)]));
+  const before = fingerprints(next);
   const ids: Record<string, string> = {};
-  // A note without stored ids is outlined with `heading-<line>` ids; they turn into stored ids now,
-  // so an agent can use ids from bloommd_get_map on any note.
+  // Map text-derived outline handles to the temporary annotated mutation snapshot.
   const stored = new Map(flattenHeadings(parseHeadingTree(next)).map((node) => [node.startLine, node.id]));
   for (const node of flattenHeadings(parseHeadingTree(markdown))) {
     const persisted = stored.get(node.startLine);
@@ -356,8 +461,10 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
     let id: string;
     if (input.id) {
       id = ids[input.id] ?? input.id;
-      if (!findHeading(parseHeadingTree(next), id)) throw new KnowledgeNodeNotFoundError(input.id);
-      if (input.title?.trim()) next = renameHeading(next, id, input.title);
+      const node = findHeading(parseHeadingTree(next), id);
+      if (!node) throw new KnowledgeNodeNotFoundError(input.id);
+      const title = input.title?.trim();
+      if (title && title !== node.title) next = renameHeading(next, id, title);
       updated.push(id);
     } else {
       const title = input.title?.trim();
@@ -383,7 +490,7 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
       const current = findHeading(parseHeadingTree(next), id)?.content.trim() ?? "";
       const mode = input.contentMode ?? (input.id ? "append" : "replace");
       const content = mode === "append" && current ? `${current}\n\n${input.content.trim()}` : input.content.trim();
-      next = updateHeadingContent(next, id, content);
+      if (content.replace(/\r\n?/g, "\n") !== current) next = updateHeadingContent(next, id, content);
     }
   }
 
@@ -391,9 +498,18 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
   inputs.forEach((input, index) => {
     const id = inputIds[index]!;
     const current = findHeading(parseHeadingTree(next), id)?.metadata;
-    const metadata = knowledgeMetadata(input, current, resolve);
-    if (JSON.stringify(metadata ?? null) !== JSON.stringify(current ?? null)) next = updateHeadingMetadata(next, id, metadata);
+    const metadata = knowledgeMetadata(input, current, resolve, ids);
+    if (knowledgeNodeFingerprint("", "", metadata) !== knowledgeNodeFingerprint("", "", current)) next = updateHeadingMetadata(next, id, metadata);
   });
+
+  const after = fingerprints(next);
+  const changed = [...new Set(inputIds)].filter((id) => before.get(id) !== after.get(id));
+  if (changed.length === 0) {
+    // Nothing to write, not even new heading ids: only updates of existing nodes can end up here.
+    const given = inputs.map((input) => input.id!);
+    return { markdown, ids: Object.fromEntries(given.map((id) => [id, id])), created, updated: given };
+  }
+  for (const id of changed) next = stampHeading(next, id, today);
 
   return { markdown: next, ids, created, updated };
 }
@@ -401,20 +517,21 @@ export function applyKnowledgeNodes(markdown: string, inputs: KnowledgeNodeInput
 export interface KnowledgeTask {
   nodeId: string;
   title: string;
-  status: "open" | "in_progress" | "done";
+  status: KnowledgeTaskStatus;
+  /** What a blocked task waits for, as stored on its node. */
+  blockedBy?: string;
   due?: string;
   /** Same person as `assignee` (the stored field), under the name the tools report. */
   owner?: string;
   assignee?: string;
   /** True when `due` lies before today and the task is not done. */
   overdue: boolean;
+  /** Where the task comes from, as stored on its node. */
+  citation?: string;
+  /** The relations stored on its node (a checkbox has none); `KnowledgeService.tasks` adds where each leads. */
+  relations?: Array<{ target: string; label?: string }>;
   /** Titles from the root down to the parent, for context. For a checkbox: down to its node. */
   context: string[];
-}
-
-/** The local calendar day of `now` as YYYY-MM-DD ("today" for due dates). */
-export function localIsoDay(now = new Date()): string {
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
 const CHECKBOX_RE = /^\s*[-*+]\s+\[ \]\s+(\S.*)$/;
@@ -440,8 +557,8 @@ function openCheckboxes(content: string): string[] {
 
 /**
  * Open tasks of a map, soonest due first (no due date last, then document order): nodes of kind
- * task that are not done, plus every open `- [ ]` line in a node's content (titled by the
- * checkbox text, belonging to the enclosing heading; it inherits neither due nor owner).
+ * task that are not done (blocked ones included), plus every open `- [ ]` line in a node's content (titled by the
+ * checkbox text, belonging to the enclosing heading; it inherits neither due, owner nor citation).
  * `now` decides what is overdue.
  */
 export function knowledgeTasks(markdown: string, includeDone = false, now = new Date()): KnowledgeTask[] {
@@ -457,9 +574,12 @@ export function knowledgeTasks(markdown: string, includeDone = false, now = new 
           nodeId: node.id,
           title: node.title,
           status,
+          ...(meta.blockedBy ? { blockedBy: meta.blockedBy } : {}),
           ...(meta.due ? { due: meta.due } : {}),
           ...(meta.assignee ? { owner: meta.assignee, assignee: meta.assignee } : {}),
           overdue: status !== "done" && !!meta.due && meta.due < today,
+          ...(meta.citation ? { citation: meta.citation } : {}),
+          ...(meta.relations?.length ? { relations: meta.relations.map((relation) => ({ ...relation })) } : {}),
           context: trail,
         });
       }
@@ -471,6 +591,18 @@ export function knowledgeTasks(markdown: string, includeDone = false, now = new 
   };
   walk(roots, []);
   return tasks.sort(compareTaskDue);
+}
+
+/**
+ * Whether `wanted` names someone in a stored assignee, ignoring case and surrounding blanks: it is
+ * the whole value, or one whole name of a shared one split at `+`, `,` or `&` ("Ida + Tom"). The
+ * comma also splits "Last, First"; the whole value still matches it.
+ */
+export function knowledgeAssigneeMatches(assignee: string | undefined, wanted: string): boolean {
+  const query = wanted.trim().toLowerCase();
+  const value = assignee?.trim().toLowerCase();
+  if (!query || !value) return false;
+  return value === query || value.split(/[+,&]/).some((name) => name.trim() === query);
 }
 
 /** Due date ascending, tasks without one last; equal keys compare as 0 (a stable sort keeps document order). */
@@ -486,12 +618,14 @@ export interface KnowledgeDecision {
   title: string;
   decision: "proposed" | "accepted" | "rejected";
   assignee?: string;
+  /** Where the decision comes from, as stored on its node. */
+  citation?: string;
   context: string[];
 }
 
 export function knowledgeDecisions(markdown: string): KnowledgeDecision[] {
   return flattenWithTrail(parseHeadingTree(markdown)).flatMap(({ node, trail }) => node.metadata?.kind === "decision"
-    ? [{ nodeId: node.id, title: node.title, decision: node.metadata.decision ?? "proposed", ...(node.metadata.assignee ? { assignee: node.metadata.assignee } : {}), context: trail }]
+    ? [{ nodeId: node.id, title: node.title, decision: node.metadata.decision ?? "proposed", ...(node.metadata.assignee ? { assignee: node.metadata.assignee } : {}), ...(node.metadata.citation ? { citation: node.metadata.citation } : {}), context: trail }]
     : []);
 }
 
@@ -568,12 +702,17 @@ const RETIRED_STATUSES = new Set<string>(["veraltet", "ersetzt", "verworfen"]);
 const MAX_SCOPE_LENGTH = 300;
 const MAX_REPLACED_BY_LENGTH = 300;
 const MAX_VERIFIED_BY_LENGTH = 120;
+const MAX_OWNER_LENGTH = 120;
 
 /** Trust and lifecycle fields an agent may write into a map's frontmatter. */
 export interface KnowledgeFrontmatterInput {
   status?: KnowledgeStatus;
-  /** Date `YYYY-MM-DD` from which the map is to be checked again. */
+  /** Date `YYYY-MM-DD` from which the map is to be checked again. Old name of `review_by`; not together with it. */
   stale_after?: string;
+  /** Who is responsible for the map: one non-empty line (role, agent or person). */
+  owner?: string;
+  /** Date `YYYY-MM-DD` by which the map is to be reviewed; replaces `stale_after` (which is removed from the map when this is set). */
+  review_by?: string;
   /** One sign-off; appended to the existing `verified` list, never replacing it. */
   verified?: { by: string; at: string };
   scope?: string;
@@ -582,7 +721,7 @@ export interface KnowledgeFrontmatterInput {
 }
 
 /** A real calendar day: `2026-02-30` has the right shape but does not exist. */
-function isRealDate(value: string): boolean {
+export function isRealDate(value: string): boolean {
   if (!DATE_RE.test(value)) return false;
   const date = new Date(`${value}T00:00:00Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
@@ -603,8 +742,8 @@ function frontmatterDate(value: unknown, field: string): string {
 }
 
 /**
- * Validates the optional trust fields of a tool call (`status`, `stale_after`, `verified`, `scope`,
- * `replaced_by`). Returns undefined when none is given. Throws `KnowledgeInputError`.
+ * Validates the optional trust fields of a tool call (`status`, `stale_after`, `owner`, `review_by`,
+ * `verified`, `scope`, `replaced_by`). Returns undefined when none is given. Throws `KnowledgeInputError`.
  */
 export function parseKnowledgeFrontmatterInput(args: Record<string, unknown>): KnowledgeFrontmatterInput | undefined {
   const input: KnowledgeFrontmatterInput = {};
@@ -615,6 +754,11 @@ export function parseKnowledgeFrontmatterInput(args: Record<string, unknown>): K
     input.status = args.status as KnowledgeStatus;
   }
   if (args.stale_after !== undefined) input.stale_after = frontmatterDate(args.stale_after, "stale_after");
+  if (args.owner !== undefined) input.owner = frontmatterText(args.owner, "owner", MAX_OWNER_LENGTH);
+  if (args.review_by !== undefined) {
+    input.review_by = frontmatterDate(args.review_by, "review_by");
+    if (input.stale_after !== undefined) throw new KnowledgeInputError("Give review_by or stale_after, not both; review_by replaces stale_after.");
+  }
   if (args.verified !== undefined) {
     const verified = args.verified;
     if (!verified || typeof verified !== "object" || Array.isArray(verified)) throw new KnowledgeInputError("verified must be an object {by, at}.");
@@ -665,25 +809,45 @@ function verifiedLines(entries: Array<Record<string, unknown>>): string[] {
  * Sets trust fields in the frontmatter and leaves every other line as it is: a field that exists
  * is replaced in place (with its continuation lines), a new one is added at the end of the block,
  * and a map without frontmatter gets one. Values are written through `yamlString`, so they cannot
- * add YAML of their own. `verified` keeps the existing entries and appends the new one.
+ * add YAML of their own. `verified` keeps the existing entries and appends the new one, with the
+ * `content_hash` of the text (without frontmatter) it was given for.
  * Returns the changed field names in the order written.
  */
 export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFrontmatterInput): { markdown: string; fields: string[] } {
-  const edits: Array<{ key: string; lines: string[] }> = [];
+  const edits: FrontmatterEdit[] = [];
   if (input.status !== undefined) edits.push({ key: "status", lines: [`status: ${yamlString(input.status)}`] });
   if (input.stale_after !== undefined) edits.push({ key: "stale_after", lines: [`stale_after: ${yamlString(input.stale_after)}`] });
+  if (input.owner !== undefined) edits.push({ key: "owner", lines: [`owner: ${yamlString(input.owner)}`] });
+  if (input.review_by !== undefined) {
+    edits.push({ key: "review_by", lines: [`review_by: ${yamlString(input.review_by)}`] });
+    // review_by replaces stale_after: no map carries both (the lint would name the conflict).
+    edits.push({ key: "stale_after", lines: [], removeOnly: true });
+  }
   if (input.scope !== undefined) edits.push({ key: "scope", lines: [`scope: ${yamlString(input.scope)}`] });
   if (input.replaced_by !== undefined) edits.push({ key: "replaced_by", lines: [`replaced_by: ${yamlString(input.replaced_by)}`] });
   if (input.verified !== undefined) {
-    edits.push({ key: "verified", lines: verifiedLines([...existingVerified(markdown), { by: input.verified.by, at: input.verified.at }]) });
+    // The sign-off is bound to the text as it is now (`markdown` already carries any node changes of the same call).
+    edits.push({ key: "verified", lines: verifiedLines([...existingVerified(markdown), { by: input.verified.by, at: input.verified.at, content_hash: hashWikiBody(markdown) }]) });
   }
+  return applyFrontmatterEdits(markdown, edits);
+}
+
+type FrontmatterEdit = { key: string; lines: string[]; removeOnly?: boolean };
+
+/** Applies edits to the frontmatter block line by line (replace in place, append, or remove); see `applyKnowledgeFrontmatter`. */
+export function applyFrontmatterEdits(markdown: string, edits: FrontmatterEdit[]): { markdown: string; fields: string[] } {
   if (edits.length === 0) return { markdown, fields: [] };
 
   const match = FRONTMATTER_BLOCK_RE.exec(markdown);
   const eol = match ? (/\r\n/.test(match[1]!) ? "\r\n" : "\n") : "\n";
   const lines = match ? match[2]!.split(/\r?\n/) : [];
-  for (const { key, lines: replacement } of edits) {
+  const skipped = new Set<string>();
+  for (const { key, lines: replacement, removeOnly } of edits) {
     const start = lines.findIndex((line) => FRONTMATTER_KEY_RE.exec(line)?.[1] === key);
+    if (start < 0 && removeOnly) {
+      skipped.add(key);
+      continue;
+    }
     if (start < 0) {
       let end = lines.length;
       while (end > 0 && lines[end - 1]!.trim() === "") end -= 1;
@@ -696,7 +860,7 @@ export function applyKnowledgeFrontmatter(markdown: string, input: KnowledgeFron
     while (end > start + 1 && lines[end - 1]!.trim() === "") end -= 1;
     lines.splice(start, end - start, ...replacement);
   }
-  const fields = edits.map((edit) => edit.key);
+  const fields = edits.filter((edit) => !skipped.has(edit.key)).map((edit) => edit.key);
   if (!match) return { markdown: `---${eol}${lines.join(eol)}${eol}---${eol}${markdown}`, fields };
   return { markdown: `${match[1]}${lines.join(eol)}${match[3]}${markdown.slice(match[0].length)}`, fields };
 }
@@ -707,7 +871,10 @@ export interface KnowledgeFrontmatter {
   status?: string;
   scope?: string;
   source?: string;
+  /** As written; the effective review date is `knowledgeLifecycle(...).review_by` (`review_by`, else `stale_after`). */
   stale_after?: string;
+  owner?: string;
+  review_by?: string;
   replaced_by?: string;
   created?: string;
   tags: string[];
@@ -745,6 +912,8 @@ export function readKnowledgeFrontmatter(markdown: string): KnowledgeFrontmatter
     ...field("scope", data.scope),
     ...field("source", data.source),
     ...field("stale_after", data.stale_after),
+    ...field("owner", data.owner),
+    ...field("review_by", data.review_by),
     ...field("replaced_by", data.replaced_by),
     ...field("created", data.created),
     tags,
@@ -792,8 +961,12 @@ export function matchesKnowledgeFilter(frontmatter: KnowledgeFrontmatter, filter
 
 export interface KnowledgeLifecycle {
   status?: string;
+  /** As written in the map (kept in outputs); `review_by` is the effective date. */
   stale_after?: string;
-  /** `stale_after` lies before today (like the wiki lint's `expired-page`); only with `stale_after`. */
+  /** Effective review date: `review_by`, else `stale_after`. */
+  review_by?: string;
+  owner?: string;
+  /** The effective `review_by` lies before today (like the wiki lint's `expired-page`); only with a review date. */
   expired?: boolean;
   /** Days since `created`, else since the latest `verified.at`; only when one of them is a date. */
   ageDays?: number;
@@ -809,11 +982,14 @@ export function knowledgeDaysBetween(from: string, to: string): number {
 /** Status, expiry and age of a map as of `today` (`YYYY-MM-DD`). */
 export function knowledgeLifecycle(frontmatter: KnowledgeFrontmatter, today: string): KnowledgeLifecycle {
   const staleAfter = frontmatter.stale_after?.match(DATE_PREFIX_RE)?.[0];
+  const reviewBy = (frontmatter.review_by ? frontmatter.review_by.match(DATE_PREFIX_RE)?.[0] : undefined) ?? (frontmatter.review_by ? undefined : staleAfter);
   const verifiedAt = frontmatter.verified.flatMap((entry) => entry.at.match(DATE_PREFIX_RE)?.[0] ?? []).sort().pop();
   const since = frontmatter.created?.match(DATE_PREFIX_RE)?.[0] ?? verifiedAt;
   return {
     ...(frontmatter.status ? { status: frontmatter.status } : {}),
-    ...(staleAfter ? { stale_after: staleAfter, expired: staleAfter < today } : {}),
+    ...(frontmatter.owner ? { owner: frontmatter.owner } : {}),
+    ...(staleAfter ? { stale_after: staleAfter } : {}),
+    ...(reviewBy ? { review_by: reviewBy, expired: reviewBy < today } : {}),
     ...(since ? { ageDays: Math.max(0, knowledgeDaysBetween(since, today)) } : {}),
   };
 }
@@ -821,4 +997,117 @@ export function knowledgeLifecycle(frontmatter: KnowledgeFrontmatter, today: str
 /** Default search leaves out maps that are expired or marked `veraltet`/`ersetzt`/`verworfen`. */
 export function isKnowledgeRetired(lifecycle: KnowledgeLifecycle): boolean {
   return lifecycle.expired === true || (lifecycle.status !== undefined && RETIRED_STATUSES.has(lifecycle.status.toLowerCase()));
+}
+
+/**
+ * The day Z2 (validity of a card, docs/SUCHE-UND-RAG-PILOT.md 2.3) compares with, as `YYYY-MM-DD`.
+ * Every search takes it from the `now` of its read boundary (#666), so rights and validity are
+ * judged at one and the same moment and no search reads the clock a second time.
+ */
+export function knowledgeValidityDay(now: Date): string {
+  return now.toISOString().slice(0, 10);
+}
+
+/**
+ * What marks a card as Z2 (expired or `veraltet`/`ersetzt`/`verworfen`): the fields a search hit and
+ * its citation carry. Named as `bloommd_search` names them; only the fields the card has are set.
+ */
+export interface KnowledgeStaleMark {
+  status?: string;
+  /** As written in the card. */
+  stale_after?: string;
+  /** Effective review date: `review_by`, else `stale_after`. */
+  review_by?: string;
+  expired?: boolean;
+  replaced_by?: string;
+}
+
+/**
+ * The Z2 mark of a card as of `now`, or null when the card is valid. A file without frontmatter is
+ * valid. This is the one place that decides it: the same functions as `KnowledgeService.search`
+ * (`readKnowledgeFrontmatter`, `knowledgeLifecycle`, `isKnowledgeRetired`), no second rule.
+ */
+export function knowledgeStaleMark(markdown: string, now: Date): KnowledgeStaleMark | null {
+  const frontmatter = readKnowledgeFrontmatter(markdown);
+  const lifecycle = knowledgeLifecycle(frontmatter, knowledgeValidityDay(now));
+  if (!isKnowledgeRetired(lifecycle)) return null;
+  return {
+    ...(lifecycle.status ? { status: lifecycle.status } : {}),
+    ...(lifecycle.stale_after ? { stale_after: lifecycle.stale_after } : {}),
+    ...(lifecycle.review_by ? { review_by: lifecycle.review_by } : {}),
+    ...(lifecycle.expired !== undefined ? { expired: lifecycle.expired } : {}),
+    ...(frontmatter.replaced_by ? { replaced_by: frontmatter.replaced_by } : {}),
+  };
+}
+
+/** The review date a map means: `review_by`, else `stale_after` (the old name; `review_by` wins when both are there). Date part only. */
+export function effectiveReviewBy(frontmatter: Pick<KnowledgeFrontmatter, "review_by" | "stale_after">): string | undefined {
+  const written = frontmatter.review_by ?? frontmatter.stale_after;
+  return written?.match(DATE_PREFIX_RE)?.[0];
+}
+
+/** Trust fields whose presence makes a map a knowledge map (besides `type: learning`). */
+const KNOWLEDGE_TRUST_KEYS = ["status", "stale_after", "review_by", "owner", "verified"] as const;
+
+function frontmatterData(markdown: string): Record<string, unknown> {
+  try {
+    return parseFrontmatter(markdown).data;
+  } catch {
+    return {};
+  }
+}
+
+function isPresent(value: unknown): boolean {
+  return value !== undefined && value !== null;
+}
+
+/** A knowledge map: `type: learning`, or at least one trust field (`status`, `stale_after`, `review_by`, `owner`, `verified`). */
+export function isKnowledgeMap(markdown: string): boolean {
+  const data = frontmatterData(markdown);
+  if (typeof data.type === "string" && data.type.trim().toLowerCase() === "learning") return true;
+  return KNOWLEDGE_TRUST_KEYS.some((key) => isPresent(data[key]));
+}
+
+export type KnowledgeFieldState = "ok" | "missing" | "invalid";
+
+export interface KnowledgeOwnershipCheck {
+  owner: KnowledgeFieldState;
+  reviewBy: KnowledgeFieldState;
+  /** The effective review date as written (`review_by`, else `stale_after`), when there is one. */
+  reviewByValue?: string;
+  /** Both `review_by` and `stale_after` are written and differ. */
+  conflict?: { review_by: string; stale_after: string };
+}
+
+/**
+ * Checks `source` (the evidence of a knowledge map) as written in its frontmatter: one non-empty text is
+ * `ok`, no `source` is `missing`, anything else (empty, a list, a number) is `invalid`. Does not decide
+ * whether the map is a knowledge map (`isKnowledgeMap`).
+ */
+export function checkKnowledgeSource(markdown: string): KnowledgeFieldState {
+  const source = frontmatterData(markdown).source;
+  if (!isPresent(source)) return "missing";
+  return typeof source === "string" && source.trim() !== "" ? "ok" : "invalid";
+}
+
+/**
+ * Checks `owner` and the effective `review_by` of a map as written in its frontmatter (strict:
+ * `owner` is one non-empty line, the date a real `YYYY-MM-DD`). Does not decide whether the map is
+ * a knowledge map (`isKnowledgeMap`).
+ */
+export function checkKnowledgeOwnership(markdown: string): KnowledgeOwnershipCheck {
+  const data = frontmatterData(markdown);
+  const owner: KnowledgeFieldState = !isPresent(data.owner)
+    ? "missing"
+    : typeof data.owner === "string" && data.owner.trim() !== "" && !/[\r\n\u0085\u2028\u2029]/.test(data.owner.trim())
+      ? "ok"
+      : "invalid";
+  const written = isPresent(data.review_by) ? data.review_by : data.stale_after;
+  const reviewBy: KnowledgeFieldState = !isPresent(written) ? "missing" : typeof written === "string" && isRealDate(written.trim()) ? "ok" : "invalid";
+  const result: KnowledgeOwnershipCheck = { owner, reviewBy };
+  if (isPresent(written)) result.reviewByValue = typeof written === "string" ? written.trim() : JSON.stringify(written);
+  if (typeof data.review_by === "string" && typeof data.stale_after === "string" && data.review_by.trim() !== data.stale_after.trim()) {
+    result.conflict = { review_by: data.review_by.trim(), stale_after: data.stale_after.trim() };
+  }
+  return result;
 }

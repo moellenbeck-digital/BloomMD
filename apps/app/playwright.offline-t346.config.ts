@@ -24,7 +24,8 @@ const workspaceDir = "../../.qa/playwright-offline-workspace";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /offline-t346\.spec\.ts/,
+  // `history-restore-t505.spec.ts` (@t505, auch @t346/@t346-befund) läuft hier mit, damit der lokale @t346-Lauf nichts verliert; dieselbe Spec läuft auch auf dem Testsystem.
+  testMatch: /(offline-t346|history-restore-t505)\.spec\.ts/,
   // Reset (docs/nachweise/t346.md): deletes the workspace with `.snapshots` and `.bloommd/backups`; the spec creates its files itself.
   globalSetup: "./playwright-offline-setup.ts",
   timeout: 300_000,

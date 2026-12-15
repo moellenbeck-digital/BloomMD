@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import {
   AgentLedger,
   AgentProposalConflictError,
+  ACCESS_CONFIG_INVALID_MESSAGE,
   accessFor,
+  checkAccessConfig,
   areaCovers,
   areaKey,
   cloudAreaOf,
@@ -14,10 +16,13 @@ import {
   outlineDiff,
   parseAccessConfig,
   strictAccessConfig,
+  strictVaultAccessConfig,
+  type VaultAccessConfig,
   vaultArea,
   type AgentDocuments,
   type AgentStateFiles,
 } from "./agent-ledger";
+import { localIsoDay } from "./knowledge";
 
 /** In-memory state folder and notes, the way the Obsidian plugin's vault adapter behaves. */
 function memoryTarget() {
@@ -45,15 +50,54 @@ function memoryTarget() {
 
 const MAP = "# Physik <!-- bloommd:id=root -->\n\n## Wärme <!-- bloommd:id=w -->\n\nArbeit.\n";
 const NEXT = "# Physik <!-- bloommd:id=root -->\n\n## Wärme <!-- bloommd:id=w -->\n\nArbeit und Energie.\n\n## Optik <!-- bloommd:id=o -->\n";
+/** What is written on approval: the proposal brought no `updatedAt`, so the changed and new nodes get the day of the approval (#528). */
+const stampOfToday = `<!-- bloommd:meta={"kind":"topic","updatedAt":"${localIsoDay()}"} -->`;
+const APPROVED_NEXT = `# Physik <!-- bloommd:id=root -->\n\n## Wärme <!-- bloommd:id=w --> ${stampOfToday}\n\nArbeit und Energie.\n\n## Optik <!-- bloommd:id=o --> ${stampOfToday}\n`;
 
 describe("rights", () => {
-  test("without or with a broken agent.json the agent only proposes; areas fold case, strictest wins", () => {
-    expect(parseAccessConfig(null)).toEqual({ access: "propose", areas: {} });
-    expect(parseAccessConfig("{oops")).toEqual({ access: "propose", areas: {} });
+  test("areas fold case, strictest wins; an area with an unknown value is closed, not opened", () => {
     const config = parseAccessConfig(JSON.stringify({ access: "write", areas: { Arbeit: "propose", arbeit: "read", Schule: "nope" } }));
-    expect(config.areas).toEqual({ Arbeit: "propose", arbeit: "read" });
+    expect(config.areas).toEqual({ Arbeit: "propose", arbeit: "read", Schule: "kein" });
     expect(accessFor(config, "ARBEIT")).toBe("read");
-    expect(accessFor(config, "Schule")).toBe("write");
+    expect(accessFor(config, "Schule")).toBe("kein");
+    expect(accessFor(config, "Sonst")).toBe("write");
+  });
+
+  test("E4 = V2 (#705): without, with a broken or with an old agent.json without a valid value the agent has no access (kein)", () => {
+    const kein: VaultAccessConfig = { access: "kein", areas: {} };
+    expect(parseAccessConfig(null)).toEqual(kein);
+    expect(parseAccessConfig("{oops")).toEqual(kein);
+    expect(parseAccessConfig("")).toEqual(kein);
+    expect(parseAccessConfig("null")).toEqual(kein);
+    expect(parseAccessConfig("[]")).toEqual(kein);
+    expect(parseAccessConfig("{}")).toEqual(kein);
+    expect(parseAccessConfig('{"areas":{"Arbeit":"write"}}')).toEqual(kein);
+    expect(parseAccessConfig('{"access":"admin"}')).toEqual(kein);
+    expect(parseAccessConfig('{"access":7,"areas":{}}')).toEqual(kein);
+    expect(parseAccessConfig('{"access":"write","areas":"Arbeit"}')).toEqual(kein);
+    // An explicitly set right stays valid, `kein` included.
+    expect(parseAccessConfig('{"access":"propose"}')).toEqual({ access: "propose", areas: {} });
+    expect(parseAccessConfig('{"access":"read","areas":{"Geheim":"kein"}}')).toEqual({ access: "read", areas: { Geheim: "kein" } });
+  });
+
+  test("E4 = V2 (#705): checkAccessConfig names the problem for a file that cannot be trusted, not for a missing one or a good one", () => {
+    expect(checkAccessConfig(null).problem).toBeUndefined();
+    expect(checkAccessConfig('{"access":"write","areas":{"Arbeit":"read"}}').problem).toBeUndefined();
+    for (const bad of ["{oops", "{}", '{"access":"admin"}', '{"access":"write","areas":{"Arbeit":"nope"}}', '{"access":"write","areas":[1]}']) {
+      expect(checkAccessConfig(bad).problem).toBe(ACCESS_CONFIG_INVALID_MESSAGE);
+    }
+    expect(ACCESS_CONFIG_INVALID_MESSAGE).toBe("agent.json ungültig – kein Zugriff, neu einrichten mit `agent setup`");
+  });
+
+  test("E4 = V2 (#705): a ledger without agent.json, or with a broken one, gives the agent no access in any area", async () => {
+    const { files } = memoryTarget();
+    const ledger = new AgentLedger(files, "Agent", "vault");
+    expect(await ledger.access("Arbeit")).toBe("kein");
+    await files.write("agent.json", "{oops");
+    expect(await ledger.access("Arbeit")).toBe("kein");
+    expect((await ledger.rightsChecked()).problem).toBe(ACCESS_CONFIG_INVALID_MESSAGE);
+    await ledger.setRights({ access: "propose" });
+    expect(await ledger.access("Arbeit")).toBe("propose");
   });
 
   test("the longest matching area wins: sub-area before parent area before the default", () => {
@@ -121,10 +165,10 @@ describe("proposals", () => {
     const [proposal] = await owner.proposals();
     expect(proposal).toEqual(expect.objectContaining({ id, agent: "OpenClaw", reason: "Unterricht" }));
     const result = await owner.applyProposal(proposal!, "Max", target.documents);
-    expect(target.notes.get("Schule/Physik.md")).toBe(NEXT);
+    expect(target.notes.get("Schule/Physik.md")).toBe(APPROVED_NEXT);
     expect(await owner.proposals()).toEqual([]);
     const [entry] = await owner.history();
-    expect(entry).toEqual(expect.objectContaining({ changeId: result.changeId, origin: "approved", tool: "bloommd_update_map (approved by Max)", before: MAP, afterVersion: knowledgeVersion(NEXT) }));
+    expect(entry).toEqual(expect.objectContaining({ changeId: result.changeId, origin: "approved", tool: "bloommd_update_map (approved by Max)", before: MAP, afterVersion: knowledgeVersion(APPROVED_NEXT) }));
     expect((await owner.changes()).map((line) => [line.event, line.reviewer ?? null])).toEqual([["approved", "Max"], ["proposed", null]]);
   });
 
@@ -140,7 +184,7 @@ describe("proposals", () => {
     expect((conflict as AgentProposalConflictError).current?.markdown).toContain("Edited by hand.");
     expect(target.notes.get("Schule/Physik.md")).toContain("Edited by hand.");
     await owner.applyProposal(proposal!, "Max", target.documents, { overwrite: true });
-    expect(target.notes.get("Schule/Physik.md")).toBe(NEXT);
+    expect(target.notes.get("Schule/Physik.md")).toBe(APPROVED_NEXT);
     expect((await owner.history())[0]?.before).toContain("Edited by hand.");
   });
 
@@ -245,5 +289,36 @@ describe("cloudFilenameFromPath (#446)", () => {
     expect(cloudAreaOf(cloudFilenameFromPath("Team/ops/Übersicht.md"))).toBe("Team/ops");
     expect(cloudAreaOf(cloudFilenameFromPath("Team/Übersicht.md"))).toBe("Team");
     expect(cloudAreaOf(cloudFilenameFromPath("Notiz.md"))).toBe("");
+  });
+});
+
+describe("kein in a vault (#597)", () => {
+  test("accessFor knows kein: the longest rule wins, two spellings keep the strictest, the default applies without a rule", () => {
+    const config = { access: "read" as const, areas: { Learnings: "kein" as const, "Learnings/shared": "write" as const } };
+    expect(accessFor<"kein" | "read" | "propose" | "write">(config, "Learnings/team-a")).toBe("kein");
+    expect(accessFor<"kein" | "read" | "propose" | "write">(config, "Learnings/shared")).toBe("write");
+    expect(accessFor<"kein" | "read" | "propose" | "write">(config, "Arbeit")).toBe("read");
+    expect(accessFor<"kein" | "read" | "propose" | "write">({ access: "kein", areas: {} }, "Arbeit")).toBe("kein");
+    expect(accessFor<"kein" | "read" | "propose" | "write">({ access: "write", areas: { Arbeit: "write", arbeit: "kein" } }, "Arbeit")).toBe("kein");
+  });
+
+  test("strictAccessConfig (cloud) and strictVaultAccessConfig both take kein as default and per area (#598)", () => {
+    const input: unknown = { access: "kein", areas: { " Learnings / team-a ": "kein", Arbeit: "write" } };
+    const expected: VaultAccessConfig = { access: "kein", areas: { "Learnings/team-a": "kein", Arbeit: "write" } };
+    expect(strictVaultAccessConfig(input)).toEqual(expected);
+    expect(strictAccessConfig(input)).toEqual(expected);
+    expect(strictAccessConfig({ access: "read", areas: { Arbeit: "kein", arbeit: "write" } })).toEqual({ access: "read", areas: { Arbeit: "kein" } });
+    expect(() => strictVaultAccessConfig({ access: "nichts" })).toThrow("Access must be kein, read, propose or write.");
+    expect(() => strictAccessConfig({ access: "nichts" })).toThrow("Access must be kein, read, propose or write.");
+    expect(() => strictAccessConfig({ access: "read", areas: { Arbeit: "nope" } })).toThrow('The right for "Arbeit" must be kein, read, propose or write.');
+  });
+
+  test("a ledger with a rights source decides by it, the old agent.json does not count", async () => {
+    const { files } = memoryTarget();
+    await new AgentLedger(files, "x", "vault").setRights({ access: "write" });
+    const own = new AgentLedger(files, "B", "vault", undefined, async () => ({ access: "read", areas: { Geheim: "kein" } }));
+    expect(await own.access("Geheim")).toBe("kein");
+    expect(await own.access("Arbeit")).toBe("read");
+    expect(await new AgentLedger(files, "x", "vault").access("Geheim")).toBe("write");
   });
 });

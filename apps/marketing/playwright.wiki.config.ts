@@ -45,6 +45,8 @@ export default defineConfig({
       // The fixture bundle carries a broken link, a missing local file and a remote image on
       // purpose: those are the cases worth asserting.
       BLOOMMD_WIKI_PUBLIC: "1",
+      // Released areas of the public Wiki (#950): the fixture bundle is meant to be public as a whole.
+      BLOOMMD_WIKI_PUBLIC_AREAS: "*",
       BLOOMMD_WIKI_DIR: "./e2e/fixtures/wiki",
     },
   },

@@ -7,7 +7,7 @@ import { appendFile, mkdir, readdir, readFile, realpath, rename, rm, stat, write
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { accessFor, AgentLedger, areaSegments, CLOUD_AREA_SEPARATOR, cloudAreaOf, foldName, vaultAreaPath, type AgentAccessConfig, type AgentStateFiles } from "@bloommd/core/agent-ledger";
 import { knowledgeVersion, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
-import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
+import { parseFile, serializeForTransport } from "@bloommd/core/parser";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
 import { CloudAgentApi, cloudRequest, type CloudOptions as CloudConnection } from "./cloud-agent";
 
@@ -19,11 +19,19 @@ export interface KnowledgeMapEntry {
   available?: boolean;
 }
 
+/** File times in milliseconds. `changedAt` also moves when a sync or rename keeps an older modification time. */
+export interface KnowledgeFileTimes {
+  changedAt: number;
+  modifiedAt: number;
+}
+
 export interface KnowledgeDocument {
   path: string;
   markdown: string;
   /** Opaque version for optimistic writes. */
   version: string;
+  /** Cloud reads only: the file name the server has, which may differ from the requested `path`. */
+  storedPath?: string;
 }
 
 /** What the agent says about a change (shown in the change log); it never decides about rights. */
@@ -40,6 +48,8 @@ export interface KnowledgeWriteMeta {
  * entry in the server's change log.
  */
 export interface KnowledgeWriteResult extends KnowledgeDocument {
+  /** Vault: `changedAt` of the file right after this write, so a later write of the same text stays visible. */
+  fileChangedAt?: number;
   proposalId?: string;
   changeId?: string;
 }
@@ -52,6 +62,10 @@ export interface KnowledgeStore {
   write(path: string, markdown: string, expectedVersion: string | null, meta?: KnowledgeWriteMeta): Promise<KnowledgeWriteResult>;
   /** A free path for a new map of `title` in `area`. */
   freePath(area: string, title: string): Promise<string>;
+  /** When a map last changed, without opening it (vault only); null for a missing map. */
+  fileTimes?(path: string): Promise<KnowledgeFileTimes | null>;
+  /** Deletes a map (vault only); without it, undoing a created map is refused. */
+  remove?(path: string): Promise<void>;
   /** Where requests (and, for a vault, config, log, history and proposals) live on this machine. */
   readonly stateDir: string;
   /**
@@ -203,7 +217,13 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     return { path: safe, markdown, version: knowledgeVersion(markdown) };
   }
 
-  async write(path: string, markdown: string, expectedVersion: string | null): Promise<KnowledgeDocument> {
+  async fileTimes(path: string): Promise<KnowledgeFileTimes | null> {
+    const { full } = await this.resolve(path);
+    const info = await stat(full).catch(() => null);
+    return info ? { changedAt: Math.floor(Math.max(info.mtimeMs, info.ctimeMs)), modifiedAt: Math.floor(info.mtimeMs) } : null;
+  }
+
+  async write(path: string, markdown: string, expectedVersion: string | null): Promise<KnowledgeWriteResult> {
     const { safe, full } = await this.resolve(path);
     const exists = await stat(full).then(() => true, () => false);
     const current = exists ? await this.readText(safe, full) : null;
@@ -216,7 +236,8 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     await writeFile(temp, markdown, "utf8");
     await rename(temp, full);
     this.listings.clear();
-    return { path: safe, markdown, version: knowledgeVersion(markdown) };
+    const times = await this.fileTimes(safe).catch(() => null);
+    return { path: safe, markdown, version: knowledgeVersion(markdown), ...(times ? { fileChangedAt: times.changedAt } : {}) };
   }
 
   async freePath(area: string, title: string): Promise<string> {
@@ -283,7 +304,7 @@ export class CloudKnowledgeStore implements KnowledgeStore {
       preamble?: string;
       storage?: { version?: number };
     };
-    const markdown = serializeToMarkdown({
+    const markdown = serializeForTransport({
       filePath: body.filePath,
       frontmatter: body.frontmatter as never,
       nodes: new Map(Object.entries(body.nodes)) as never,
@@ -293,7 +314,7 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     } as never);
     const version = body.storage?.version ?? 0;
     this.versions.set(path, version);
-    return { path, markdown, version: String(version) };
+    return { path, markdown, version: String(version), storedPath: body.filePath };
   }
 
   async write(path: string, markdown: string, expectedVersion: string | null, meta: KnowledgeWriteMeta = {}): Promise<KnowledgeWriteResult> {
@@ -356,9 +377,11 @@ export class CloudKnowledgeStore implements KnowledgeStore {
 export type { AgentAccessConfig };
 export { accessFor };
 
-/** Reads `.bloommd/agent.json`; without it the agent may only propose changes. */
+/** Reads `.bloommd/agent.json`; without it, or when it is broken, the agent has no access (`kein`, E4 = V2). */
 export async function readAccessConfig(stateDir: string): Promise<AgentAccessConfig> {
-  return new AgentLedger(nodeStateFiles(stateDir), "", "vault").rights();
+  const { config, problem } = await new AgentLedger(nodeStateFiles(stateDir), "", "vault").rightsChecked();
+  if (problem) console.error(problem);
+  return config;
 }
 
 export async function writeAccessConfig(stateDir: string, config: AgentAccessConfig): Promise<void> {

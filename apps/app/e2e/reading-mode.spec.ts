@@ -616,6 +616,10 @@ test.describe("Lesemodus @t54", () => {
     // Tab-Reihenfolge: Zurück-Knopf → Lesefläche → Link → Tabelle → Codeblöcke
     await page.keyboard.press("Alt+L");
     await expect(readingView(page)).toBeFocused();
+    // Das Diagramm wird asynchron gezeichnet. Bis dahin steht ein Platzhalter ohne Fokusziel an seiner Stelle.
+    // Wer vorher Tab drückt, verpasst das Diagramm (#1023). Darum erst auf den fertigen Render warten.
+    await expect(readingView(page).getByTestId("reading-mermaid")).toHaveAttribute("data-mermaid-state", "ready");
+    await expect(readingView(page).getByTestId("reading-mermaid").locator("img")).toBeVisible();
     const outlineVisible = (locator: ReturnType<Page["locator"]>) => locator.evaluate((element) => {
       const style = getComputedStyle(element);
       return style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0;

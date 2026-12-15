@@ -260,10 +260,48 @@ async function readLayout(page: Page): Promise<Layout> {
 }
 
 /**
+ * Liefert „stable“, wenn Viewport-Transform und Knotenlage über zwei aufeinanderfolgende Frames unverändert sind
+ * (Bedingung der Seite, keine Zeit); sonst „moving“.
+ */
+async function sampleSettled(page: Page, scope: string): Promise<"stable" | "moving"> {
+  return page.evaluate(
+    (selector) =>
+      new Promise<"stable" | "moving">((resolve) => {
+        const read = () => {
+          const viewport = document.querySelector<HTMLElement>(`${selector} .react-flow__viewport`)?.style.transform ?? "";
+          const nodes = Array.from(document.querySelectorAll<HTMLElement>(`${selector} [data-testid="mindmap-node"], ${selector} .react-flow__node`))
+            .map((node) => {
+              const rect = node.getBoundingClientRect();
+              return [rect.left, rect.top, rect.right, rect.bottom].map((value) => value.toFixed(1)).join(",");
+            })
+            .join(";");
+          return `${viewport}|${nodes}`;
+        };
+        const before = read();
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(read() === before ? "stable" : "moving")));
+      }),
+    scope,
+  );
+}
+
+/**
+ * Wartet, bis das erste Einpassen der geöffneten Datei angewendet ist und sich danach nichts mehr bewegt.
+ *
+ * Ohne diese Bedingung genügt „alle Knoten im Bild“ schon, solange noch der Ausschnitt der vorherigen Ansicht
+ * steht (Messung: ca. 140 ms lang, Karte dann um bis zu 0,166 der Breite aus der Mitte). Das Produkt meldet das
+ * angewendete Einpassen am Canvas (`data-viewport-fitted`); der Rest ist das Nachwachsen von Knoten (Rename-Feld).
+ */
+async function waitForInitialFit(page: Page) {
+  await expect(page.locator("#mindmap-canvas"), "erstes Einpassen der Datei angewendet").toHaveAttribute("data-viewport-fitted", "true");
+  await expect.poll(() => sampleSettled(page, "#mindmap-canvas"), { message: "Ausschnitt und Knotenlage ruhen" }).toBe("stable");
+}
+
+/**
  * Wartet, bis das erste Einpassen abgeschlossen ist (asynchron: Layout, Messung, `fitView`), und prüft dann die Lage:
  * alle Knoten ganz im Bild, unter der Toolbar, ungefähr mittig, kein großer Leerraum oberhalb.
  */
 async function expectFittedBelowToolbar(page: Page, expectedNodes: number) {
+  await waitForInitialFit(page);
   await expect
     .poll(
       async () => {
@@ -447,16 +485,11 @@ test.describe("Fokus und initialer Bildausschnitt @t439", () => {
 
   test("K5 (Ausschnitt): Zurück zur Ordnerübersicht stellt deren vorherigen Ausschnitt wieder her @t439", async ({ page, request }) => {
     await openSelectAndGoBack(page, request);
-    // Warten, bis das erste Einpassen der Karte durch ist (Transform ändert sich nicht mehr).
-    let last = "";
+    // Warten, bis das erste Einpassen der Karte durch ist: Transform ist nicht mehr der Anfangswert und ruht.
     await expect
-      .poll(async () => {
-        const now = (await readViewport(page)).transform;
-        const stable = now === last;
-        last = now;
-        return stable;
-      })
-      .toBe(true);
+      .poll(async () => (await readViewport(page)).transform, { message: "Workspace-Karte wurde eingepasst" })
+      .not.toBe("translate(0px, 0px) scale(1)");
+    await expect.poll(() => sampleSettled(page, '[data-testid="workspace-map"]'), { message: "Ausschnitt und Knotenlage ruhen" }).toBe("stable");
     const fittedMap = await readViewport(page);
 
     // Ausschnitt der Karte ändern: herauszoomen und verschieben.

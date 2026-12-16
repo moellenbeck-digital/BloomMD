@@ -49,7 +49,10 @@ beforeEach(() => {
   useMindMapStore.getState().setDocument(parseFile("a.md", "# Root\n\n## Alpha\n\n## Beta\n\n## Gamma\n"));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  // Leaving the reading mode focuses the canvas one frame later, and the tests here are
+  // synchronous. Run that frame now, or it fires in a later test file and steals its focus (#1011).
+  await new Promise((resolve) => setTimeout(resolve, 0));
   flushSync(() => root?.unmount());
   root = null;
   useMindMapStore.getState().setDocument(null);

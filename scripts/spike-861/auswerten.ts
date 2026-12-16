@@ -17,7 +17,8 @@ function read(art: string): Map<string, Case> {
     for (const line of readFileSync(`${DIR}/${art}/${file}-${run}.log`, "utf8").split("\n")) {
       if (line.startsWith("[861] ")) open.push(line.slice(6));
       const done = /^\((?:pass|fail)\) (.*?)(?: \[[\d.]+m?s\])?$/.exec(line);
-      if (done) { marks.set(done[1]!, open); open = []; }
+      // bun repeats failed cases in a summary: only the first line carries the markers.
+      if (done) { if (!marks.has(done[1]!)) marks.set(done[1]!, open); open = []; }
     }
     for (const [, attrs, body] of readFileSync(xml, "utf8").matchAll(/<testcase ([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)) {
       const attr = (name: string) => (new RegExp(`\\b${name}="([^"]*)"`).exec(attrs!)?.[1] ?? "")

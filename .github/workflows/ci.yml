@@ -68,7 +68,7 @@ jobs:
           while IFS= read -r path; do
             [[ -z "$path" ]] && continue
             case "$path" in
-              apps/app/**|apps/app/e2e/**|apps/marketing/**|apps/marketing/e2e/**|packages/core/**|packages/ui/**|packages/agent-runtime/**|packages/wiki-cli/**|packages/sync/**|plugins/openclaw/**|deploy/openclaw/**|scripts/**|.github/workflows/ci.yml|.github/workflows/desktop.yml|Dockerfile|package.json|bun.lock|tsconfig.base.json)
+              apps/app/**|apps/app/e2e/**|apps/marketing/**|apps/marketing/e2e/**|packages/core/**|packages/ui/**|packages/agent-runtime/**|packages/wiki-cli/**|packages/sync/**|plugins/openclaw/**|deploy/openclaw/**|scripts/**|.github/workflows/ci.yml|.github/workflows/desktop.yml|.github/actions/**|Dockerfile|package.json|bun.lock|tsconfig.base.json)
                 critical=true
                 ;;
             esac
@@ -107,10 +107,11 @@ jobs:
       # Throwaway database below; tests/integration/*-db.integration.test.ts fail in CI without it.
       BLOOMMD_TEST_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_test
     services:
-      # Same image tag as deploy/local/docker-compose.yml. Database and credentials exist only for the
+      # Same image tag as deploy/local/docker-compose.yml, pulled through the Docker Hub mirror (service containers
+      # start before any step can configure the daemon). Database and credentials exist only for the
       # lifetime of this job and are not secrets.
       postgres:
-        image: pgvector/pgvector:pg17
+        image: mirror.gcr.io/pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
         env:
           POSTGRES_USER: bloommd
           POSTGRES_PASSWORD: bloommd-ci-only
@@ -124,6 +125,7 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/docker-hub-mirror
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -230,6 +232,10 @@ jobs:
       - name: Build desktop renderer
         working-directory: packages/desktop
         run: bun run build:renderer
+      - name: Preload the image build bases from the mirror
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          preload: oven/bun:1.4.4-slim oven/bun:1.4.4-alpine library/node:22.23.4-slim docker/dockerfile:1
       - name: Build and smoke-test OpenClaw workspace-agent image
         run: |
           set -euo pipefail
@@ -302,7 +308,7 @@ jobs:
       # Throwaway database for the agent-gate cloud E2E (#599 K6, #600 K8); same image as the verify job. The
       # credentials exist only for the lifetime of this job and are not secrets.
       postgres:
-        image: pgvector/pgvector:pg17
+        image: mirror.gcr.io/pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
         env:
           POSTGRES_USER: bloommd
           POSTGRES_PASSWORD: bloommd-ci-only
@@ -316,6 +322,7 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/docker-hub-mirror
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
@@ -466,6 +473,11 @@ jobs:
         run: |
           docker system prune --all --force --volumes
           docker builder prune --all --force
+      - name: Preload the agent stack images from the mirror
+        # After the prune above, which would delete them again.
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          preload: pgvector/pgvector:pg17 oven/bun:1.4.4-slim oven/bun:1.4.4-alpine docker/dockerfile:1
       - name: Run OpenClaw workspace-agent Docker end-to-end test
         # This covers the actual plugin image, pairing, realtime task wake, agent isolation,
         # human proposal application through sync and token revocation. It uses a deterministic
@@ -778,6 +790,7 @@ jobs:
       MODEL_SHA256: 0826f8c1ab9edf1801db86c61919d4d108e8bfc0b809ec823ad366882ff0b77d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/docker-hub-mirror
       - name: Cache the embedding model
         id: model-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0

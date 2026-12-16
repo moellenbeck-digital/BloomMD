@@ -726,18 +726,19 @@ jobs:
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 2 2
       # The offline specs in file mode (#862, #1003): @t261 (offline-collaboration), the first sync after offline work
-      # (@t529, @t551) and crossed moves of two devices (@t860, three cases). No database: playwright.offline.config.ts
+      # (@t529, @t551), crossed moves of two devices (@t860, three cases) and the first edits before the first server
+      # answer with the offline merge of node metadata (@t1060, #1060). No database: playwright.offline.config.ts
       # starts its own sync server and app on ports 3612, 4612 and 4622, apart from the cloud run above (3614, 4614).
       # The suites run one after the other, and the config resets
       # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on
       # ports 3613, 4613, 300 s per test instead of 180 s; the run with video is test:e2e:offline-t346:video). It stays a
       # separate run until its CI run time is measured (#862).
-      # The step is strict: the run must report exactly 16 passed and no flaky, skipped, failed, interrupted or did-not-run
+      # The step is strict: the run must report exactly 18 passed and no flaky, skipped, failed, interrupted or did-not-run
       # case. A skipped case proves nothing (@t493 skips itself unless the project is chromium-offline). Playwright counts a
       # case that passed on a retry (CI: 2 retries) as flaky, not as passed, so a flaky case fails the step. The known
       # flakes are fixed: #1010 (cold start of the dev server, first @t261 case) in PR #1017 and #1015 (@t551) in PR #1016.
       # The run takes about 5–6.5 minutes locally (CI: about 9.6 minutes measured) with one sync server and one dev server.
-      - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, #862)
+      - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, @t1060, #862)
         working-directory: apps/app
         timeout-minutes: 20
         run: |
@@ -762,7 +763,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           [ "$((failed + interrupted + notrun))" -eq 0 ] || { echo "::error title=offline file mode::failed, interrupted or not run cases found"; exit 1; }
           [ "$skipped" -eq 0 ] || { echo "::error title=offline file mode::skipped cases found; a skipped case proves nothing"; exit 1; }
-          [ "$passed" -eq 16 ] && [ "$flaky" -eq 0 ] || { echo "::error title=offline file mode::expected 16 passed and 0 flaky, got $passed passed, $flaky flaky (known flake causes: #1010 cold start, #1015 @t551)"; exit 1; }
+          [ "$passed" -eq 18 ] && [ "$flaky" -eq 0 ] || { echo "::error title=offline file mode::expected 18 passed and 0 flaky, got $passed passed, $flaky flaky (known flake causes: #1010 cold start, #1015 @t551)"; exit 1; }
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

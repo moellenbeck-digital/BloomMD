@@ -407,6 +407,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
       id="mindmap-canvas"
       tabIndex={-1}
       data-testid="mindmap-canvas"
+      // "true" once the initial view of this document is applied (fit or restored); lets E2E wait for it instead of guessing.
+      data-viewport-fitted={initialViewportReady ? "true" : "false"}
       onKeyDown={(event) => {
         if (isOverview && event.key === "Enter" && event.target === event.currentTarget && selectedNodeId && !event.repeat && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
           event.preventDefault();

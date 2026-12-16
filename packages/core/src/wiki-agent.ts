@@ -11,6 +11,7 @@ import {
   getWikiStatus,
   isWikiPageExpired,
   readWikiBundleFor,
+  wikiApplyLogFields,
   type WikiChange,
   type WikiProposal,
   type WikiSourceHashes,
@@ -112,10 +113,10 @@ async function checkWikiReviewerForActor(rootDir: string, reviewer: string): Pro
 /**
  * Maps an error from `applyWikiProposal` to a fixed message for an actor with rights. Only reviewer errors become the
  * general reviewer message; every other class gets its own neutral message (no path, no system text, no list, no excerpt).
- * The operator log gets the class only, never the message of the error.
+ * The operator log gets the class, `partial` and `cause.code`, never the message of the error.
  */
 function wikiApplyErrorForActor(error: unknown, reviewer: string): Error {
-  console.error(`[BloomMD] Wiki apply failed for an actor with rights: ${error instanceof Error ? error.name : "unknown error"}`);
+  console.error(`[BloomMD] Wiki apply failed for an actor with rights: ${error instanceof Error ? error.name : "unknown error"} ${wikiApplyLogFields(error)}`);
   if (error instanceof WikiReviewerError) return new WikiReviewerError(`Reviewer "${reviewer}" is not permitted to approve.`);
   if (error instanceof WikiProposalError) return new Error(error.kind === "stale" ? "Source changed since proposal creation." : "Proposal is not valid for apply.");
   if (error instanceof WikiApplyError) {

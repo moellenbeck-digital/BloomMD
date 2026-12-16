@@ -915,6 +915,14 @@ export class WikiApplyError extends Error {
   }
 }
 
+/** Fields of a failed apply for the operator log: no path, no page content, no system text. */
+export function wikiApplyLogFields(error: unknown): string {
+  // `applyWikiProposal` wraps every failure after it started writing in a `WikiApplyError`.
+  const partial = error instanceof WikiApplyError && error.partial;
+  const code = (error as { cause?: { code?: unknown } } | null | undefined)?.cause?.code;
+  return `partial=${partial} cause.code=${typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : "none"}`;
+}
+
 /**
  * Reads `reviewers` from the frontmatter of `index.md`: a list of names or a single name, trimmed.
  * `null` means no list: every non-empty name is accepted, as before. An empty list counts as no list.

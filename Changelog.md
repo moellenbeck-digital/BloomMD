@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Wiki (Ticket 982): Schlägt `apply` fehl, zeigt das Betreiberlog `partial` und `cause.code`; in der Web-App stehen dort keine Pfade und kein Systemtext mehr. / Wiki (ticket 982): when `apply` fails, the operator log shows `partial` and `cause.code`; the web app no longer writes paths or system text there.
 - Keine Änderungen für Anwender (Wiki, Ticket 981: Prüfreihenfolge von `approve` dokumentiert und mit Tests abgesichert). / No user-facing changes (Wiki, ticket 981: check order of `approve` documented and covered by tests).
 - Wiki (Ticket 980): `bloommd-wiki lint` weist in einer Zeile „Hinweis:“ darauf hin, wenn die `index.md` keine Prüferliste (`reviewers`) hat; die Meldung von `approve` nennt keinen Bundle-Pfad mehr. / Wiki (ticket 980): `bloommd-wiki lint` says in a “Hinweis:” line when `index.md` has no reviewer list (`reviewers`); the `approve` message no longer shows the bundle path.
 - Wiki (Ticket 979): Ein Vorschlagseintrag ohne Pfad (etwa `changes: [null]`) ergibt bei `propose` und `approve` die Meldung „Wiki change needs a path.“ statt eines TypeError-Texts. / Wiki (ticket 979): a proposal entry without a path (e.g. `changes: [null]`) answers “Wiki change needs a path.” on `propose` and `approve` instead of a TypeError text.

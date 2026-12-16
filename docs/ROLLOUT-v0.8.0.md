@@ -23,7 +23,8 @@ Migrationen 001–017. Der wirkliche Stand der Produktion ist nicht geprüft. Vo
 Alle Punkte sind vor dem Rollout grün. Sonst beginnt er nicht.
 
 1. **Stand bestätigen.** `GET /api/version` notieren. Die Abfragen aus Abschnitt 8 zeigen für jede Zeile den Wert „vorher“.
-2. **Release-Commit vergleichen.** `git diff 1939c9cf..<Release> -- apps/app/db apps/app/src/lib/db.ts`. Bei Änderungen an
+2. **Release-Commit vergleichen.** `git diff 1939c9cf..<Release> -- apps/app/db apps/app/src/lib/db.ts`. Erwartet ist nur der
+   Tausch der Prüfregeln in `db.ts` in je einer Anweisung (mit diesem Plan eingeführt). Bei anderen Änderungen an
    Migrationen gilt dieser Plan nicht ungeprüft.
 3. **pgvector vorhanden.** Lesend:
    `select name, default_version, installed_version from pg_available_extensions where name = 'vector';`
@@ -127,9 +128,10 @@ RESTORE_DRILL_EVENT_ID="<Kennung>" bun run --cwd apps/app db:restore-drill-marke
 
 **Code-Rollback**
 
-1. **Vorher alle Agent-Zugänge widerrufen.** Nach dem erneuten Rollout neu anlegen.
-2. App und Sync-Server auf `v0.7.0` setzen. Kein `db:migrate` nötig; ein versehentlicher Lauf ändert das Schema nicht.
-3. Prüfliste (Abschnitt 7).
+1. **Vorher alle Agent-Zugänge widerrufen.** Nach dem erneuten Rollout neu anlegen. Bis dahin keine neuen Zugänge anlegen.
+2. `BLOOMMD_WIKI_PUBLIC` entfernen, falls gesetzt. Nach dem erneuten Rollout neu entscheiden.
+3. App und Sync-Server auf `v0.7.0` setzen. Kein `db:migrate` nötig; ein versehentlicher Lauf ändert das Schema nicht.
+4. Prüfliste (Abschnitt 7).
 
 Neue Spalten, Tabellen und Trigger bleiben bestehen. Der alte Stand nutzt sie nicht.
 
@@ -138,6 +140,8 @@ Neue Spalten, Tabellen und Trigger bleiben bestehen. Der alte Stand nutzt sie ni
 - Verlust beginnt mit dem ersten Schreibzugriff **nach** der Sicherung. Bleibt das Wartungsfenster bis nach Schritt 6 offen,
   geht bis dahin nichts verloren. Ab Schritt 8 geht jede Änderung der Nutzer verloren.
 - App **und** Sync-Server zuerst stoppen, damit keine Sitzung alten Inhalt zurückschreibt.
+- Die Sicherung von vor der Migration hat das alte Schema. Nach dem Restore `v0.7.0` ausrollen (mit Schritt 2 des
+  Code-Rollbacks). Soll v0.8.0 laufen, vor der Freigabe erneut `db:migrate` ausführen und Abschnitt 8 prüfen.
 - In eine **neue, leere** Datenbank zurückspielen (Befehle aus Abschnitt 5), prüfen, dann die App darauf umstellen. Nicht über
   die migrierte Datenbank spielen.
 - Danach neu ausführen: Widerrufe (Tokens, Freigabelinks, Sitzungen) und Löschungen seit der Sicherung. Zahlungs- und

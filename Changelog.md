@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Doku-Links (Ticket 949): Die Store-Support-Adresse der App zeigt nicht mehr auf die unveröffentlichte iPad-Hilfeseite (404), sondern auf die Fehlerbehebung mit Kontaktadresse. Ein Test prüft ohne Netz alle Verweise auf Hilfeseiten und die relativen Links in README und `docs/`. / Docs links (ticket 949): the app's store support address no longer points to the unpublished iPad help page (404) but to the troubleshooting page with the contact address. A test checks, without network, every reference to help pages and the relative links in the README files and `docs/`.
 
 ## [Web-App 0.8.0-develop.63, Marketing 0.8.0-develop.63, Sync 0.8.0-develop.63, Desktop 0.8.0-develop.63] - 16.12.2026
 - Desktop (Ticket 1033): Die Kopfzeile der Desktop-App schrumpft bei schmalen Fenstern und kürzt den Dokumenttitel und den Speicherstatus, statt über den Rand hinauszulaufen. / Desktop (ticket 1033): the header of the desktop app shrinks on narrow windows and truncates the document title and the save status instead of running past the edge.

@@ -632,29 +632,6 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-      # Open self-registration (#104, #169): consent, no login before confirmation, signup rate limits, cleanup of
-      # unconfirmed accounts and the global mail cap. Real auth and its own migrated database (created above; the mail cap
-      # counts in the database), mails only into the file outbox of the E2E test mode (RESEND_* are empty). The run takes
-      # the config's own port 3511 and starts `next dev` like the two trial suites.
-      # The step is strict (scripts/ci-playwright-summary.sh): exactly 7 passed, none skipped. If a case is added or
-      # removed on purpose, change the number here.
-      - name: Run open signup end-to-end tests (#169)
-        working-directory: apps/app
-        timeout-minutes: 10
-        env:
-          PLAYWRIGHT_OPEN_SIGNUP_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_open_signup
-          RESEND_API_KEY: ""
-          RESEND_FROM_EMAIL: ""
-        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
-        run: |
-          set -o pipefail
-          log="$RUNNER_TEMP/open-signup.log"
-          bun run test:e2e:open-signup 2>&1 | tee "$log" || {
-            code=$?
-            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
-            exit "$code"
-          }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "open signup" 7 0
       # Abuse protection for the free trial account (#277 K1-K6): one confirmed trial account per mailbox, same message and
       # no mail for a second address, upper case like lower case, another address unaffected, privacy policy section in
       # DE and EN on app and marketing. Real auth, own migrated database, mails only into the file outbox (the config sets
@@ -690,6 +667,33 @@ jobs:
             exit "$code"
           }
           grep -Eq "^ +6 passed" "$RUNNER_TEMP/account-abuse.log" || { echo "::error title=account abuse::expected 6 passed (K1-K6), none skipped"; exit 1; }
+      # Open self-registration (#104, #169): consent, no login before confirmation, signup rate limits, cleanup of
+      # unconfirmed accounts and the global mail cap. Real auth and its own migrated database (created above; the mail cap
+      # counts in the database), mails only into the file outbox of the E2E test mode (RESEND_* are empty).
+      # This step reuses the production build of the account abuse suite above, hence its port 3513 (NEXT_PUBLIC_* are
+      # baked in) and hence its place after that suite. Under `next dev` the first case ran into its 60 s timeout, because
+      # each route compiles on first use.
+      # The step is strict (scripts/ci-playwright-summary.sh): exactly 7 passed, none skipped. If a case is added or
+      # removed on purpose, change the number here.
+      - name: Run open signup end-to-end tests (#169)
+        working-directory: apps/app
+        timeout-minutes: 10
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          PLAYWRIGHT_OPEN_SIGNUP_PORT: "3513"
+          PLAYWRIGHT_OPEN_SIGNUP_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_open_signup
+          RESEND_API_KEY: ""
+          RESEND_FROM_EMAIL: ""
+        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/open-signup.log"
+          bun run test:e2e:open-signup 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "open signup" 7 0
       # @t261 in cloud mode (#492): the offline conflict spec against its own throwaway database. The Playwright config
       # (playwright.offline-cloud.config.ts) starts its own sync server and app on that database, with real auth.
       - name: Create and migrate offline cloud database

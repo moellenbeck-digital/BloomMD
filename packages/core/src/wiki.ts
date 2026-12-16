@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, readdir, mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
 import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
@@ -980,8 +980,14 @@ export async function validateWikiProposal(rootDir: string, proposal: WikiPropos
 async function writeAtomic(path: string, content: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.tmp-${randomUUID()}`;
-  await writeFile(temporary, content, "utf8");
-  await rename(temporary, path);
+  try {
+    await writeFile(temporary, content, "utf8");
+    await rename(temporary, path);
+  } catch (error) {
+    // A failed write must not leave a temporary file behind: `apply` reports the wiki as unchanged.
+    await rm(temporary, { force: true });
+    throw error;
+  }
 }
 
 export async function applyWikiProposal(rootDir: string, proposal: WikiProposal): Promise<WikiDiff[]> {
@@ -1005,8 +1011,8 @@ export async function applyWikiProposal(rootDir: string, proposal: WikiProposal)
       const path = absoluteWikiPath(rootDir, change.path);
       const before = await readFile(path, "utf8").catch(() => "");
       diffs.push({ path: change.path, beforeHash: change.beforeHash, afterHash: change.afterHash, text: lineDiff(before, change.content) });
-      written = true;
       await writeAtomic(path, change.content);
+      written = true;
     }
     await regenerateWikiIndex(rootDir);
     await appendWikiLog(rootDir, { message: `Applied approved Wiki proposal: ${proposal.changes.length} page(s)`, actor: proposal.approvedBy, proposalId: proposal.id });

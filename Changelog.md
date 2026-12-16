@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Wiki (Ticket 983): Scheitert `apply` schon an der ersten Seite, heißt die Meldung jetzt richtig, dass nichts geändert wurde, und es bleibt keine temporäre Datei zurück. / Wiki (ticket 983): when `apply` fails on the very first page, the message now correctly says nothing was changed, and no temporary file is left behind.
 - Wiki (Ticket 982): Schlägt `apply` fehl, zeigt das Betreiberlog `partial` und `cause.code`; in der Web-App stehen dort keine Pfade und kein Systemtext mehr. / Wiki (ticket 982): when `apply` fails, the operator log shows `partial` and `cause.code`; the web app no longer writes paths or system text there.
 - Keine Änderungen für Anwender (Wiki, Ticket 981: Prüfreihenfolge von `approve` dokumentiert und mit Tests abgesichert). / No user-facing changes (Wiki, ticket 981: check order of `approve` documented and covered by tests).
 - Wiki (Ticket 980): `bloommd-wiki lint` weist in einer Zeile „Hinweis:“ darauf hin, wenn die `index.md` keine Prüferliste (`reviewers`) hat; die Meldung von `approve` nennt keinen Bundle-Pfad mehr. / Wiki (ticket 980): `bloommd-wiki lint` says in a “Hinweis:” line when `index.md` has no reviewer list (`reviewers`); the `approve` message no longer shows the bundle path.

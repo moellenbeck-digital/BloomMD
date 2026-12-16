@@ -82,8 +82,15 @@ function mountReading() {
 }
 
 describe("@t54 ReadingView", () => {
-  test("@t54 shows the whole document: headings by level, each followed by its Markdown", () => {
+  test("@t54 shows the whole document: headings by level, each followed by its Markdown", async () => {
     mountReading();
+    // The mermaid block settles on its code fallback. Before that it shows the lazy placeholder or,
+    // if an earlier test file has already loaded the lazy chunk, "rendering" (#1011).
+    await waitFor(
+      () => container.querySelector("[data-testid=reading-code-language]") !== null
+        && container.querySelector("[data-testid=reading-mermaid-rendering]") === null,
+      "mermaid fallback",
+    );
     const headings = [...container.querySelectorAll("h1, h2, h3, h4, h5, h6")].map((h) => `${h.tagName}:${h.textContent}`);
     expect(headings).toEqual(["H1:Title", "H2:Section", "H3:Subsection", "H2:Second"]);
     const sections = [...container.querySelectorAll("section")];

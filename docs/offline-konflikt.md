@@ -32,9 +32,6 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 - Im Knoten gewinnt der zuletzt beim Server angekommene Stand; der andere bleibt als
   „Konflikt: …“-Kopie erhalten.
 - Nicht überlappende Änderungen werden ohne Hinweis gemischt.
-- Metadaten (Status, Fälligkeit, Zuständige …) werden pro Feld gemischt: Hat nur eine Seite ein Feld
-  geändert, gilt diese Änderung. Haben beide dasselbe Feld geändert, gilt der zuletzt beim Server
-  angekommene Wert; dafür entsteht keine Kopie. Die Verbindungen eines Knotens zählen als ein Feld.
 - Nach dem Merge ist die Karte ein Baum: jeder Knoten steht höchstens einmal, ohne Kreise
   (`yRepairTree`). Der CRDT-Merge nimmt jeden Knoteneintrag samt Kinderliste von nur einer Seite;
   die Einträge passen dann nicht immer zusammen. Ein neu angelegter Knoten, der so in keiner Liste
@@ -63,19 +60,6 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 
 Der Reconnect läuft über den normalen Yjs-Sync (State-Vector-Abgleich) und ist idempotent:
 erneute Zustellung erzeugt keine doppelten Knoten.
-
-## Andere Knoten-IDs auf dem Gerät (#861)
-
-Im Datei-Modus stehen keine Knoten-IDs in der Datei (#560). Ein Gerät, das die Notiz lädt, leitet sie aus den
-Überschriften ab. Der offene Raum behält die IDs seiner Sitzung. Nach einer Umbenennung im Raum sind die IDs deshalb
-verschieden, obwohl beide dieselbe Notiz zeigen.
-
-Zeigt der Raum noch genau die Notiz, von der das Gerät ausging (Knoten, Vorspann, Frontmatter außer `updated`),
-überträgt der Server nur die Änderungen des Geräts auf die IDs des Raums. Das Y.Doc des Geräts wird nicht eingemischt.
-
-Sonst bleibt es bei der Ablehnung mit 4014 („Datei extern verändert“). Ein Gerät ohne Offline-Warteschlange verbindet
-sich dann ohne Startbasis neu und übernimmt den Raum. Eingaben vor dem ersten Abgleich gehen in diesem Fall verloren;
-die Konsole meldet `first-sync-edit-dropped`.
 
 ## Neustart des Sync-Servers (#493)
 

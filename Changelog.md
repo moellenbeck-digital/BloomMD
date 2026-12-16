@@ -2,6 +2,7 @@
 
 ## In Entwicklung
 - Doku-Links (Ticket 949): Die Store-Support-Adresse der App zeigt nicht mehr auf die unveröffentlichte iPad-Hilfeseite (404), sondern auf die Fehlerbehebung mit Kontaktadresse. Ein Test prüft ohne Netz alle Verweise auf Hilfeseiten und die relativen Links in README und `docs/`. / Docs links (ticket 949): the app's store support address no longer points to the unpublished iPad help page (404) but to the troubleshooting page with the contact address. A test checks, without network, every reference to help pages and the relative links in the README files and `docs/`.
+- Sync (Ticket 861): Die Änderungen aus 0.8.0-develop.65 sind zurückgenommen, weil bei anderen Knoten-IDs weiter Eingaben verloren gehen konnten. Damit sind auch die dort genannten Verbesserungen wieder offen. / Sync (ticket 861): the changes from 0.8.0-develop.65 are reverted because edits could still be lost with other node ids. The improvements listed there are open again.
 
 ## [Web-App 0.8.0-develop.65, Marketing 0.8.0-develop.65, Sync 0.8.0-develop.65] - 16.12.2026
 - Sync (Ticket 861): Eingaben zwischen dem Öffnen der Verbindung und der ersten Antwort des Servers gehen nicht mehr verloren, obwohl schon „verbunden“ angezeigt wird. / Sync (ticket 861): edits typed between opening the connection and the first answer of the server are no longer lost while the status already says "connected".

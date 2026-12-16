@@ -11,7 +11,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import {
   documentToYDoc,
-  listConflictCopies,
   parseFile,
   signSyncTicket,
   yAddNode,
@@ -181,8 +180,7 @@ describe("first sync without a local queue: base from the start state (#861)", (
     expect({ failures, status: provider.getStatus(), connections }).toEqual({ failures: [], status: "connected", connections: 2 });
   }, 20_000);
 
-  /** A device whose Y.Doc carries other node ids than the room, with a rename typed before the first sync. */
-  function openForeign() {
+  test("another set of node ids plus an edit before the first sync is no file conflict: one retry without a base, room and device end on the room's note", async () => {
     const server = startDatabaseServer();
     const doc = documentToYDoc(parseFile("erster-abgleich.md", FOREIGN_MARKDOWN));
     const failures: string[] = [];
@@ -199,41 +197,17 @@ describe("first sync without a local queue: base from the start state (#861)", (
     });
     cleanups.push(() => provider.destroy());
     yRenameNode(doc, "fremd-alpha", "Alpha umbenannt");
-    return { server, doc, provider, failures, statuses };
-  }
-
-  test("another set of node ids plus an edit before the first sync keeps the edit: the server carries it over to the room's ids", async () => {
-    const { server, doc, provider, failures, statuses } = openForeign();
-    provider.connect();
-    const renamed = ["Alpha umbenannt", "Beta", "Wurzel"].join("|");
-    await waitFor(() => provider.getStatus() === "connected", "the connection");
-    await waitFor(() => server.roomTitles().join("|") === renamed && titlesOf(doc).join("|") === renamed, "room and device to converge");
-    await waitFor(() => server.saved.some((titles) => titles.join("|") === renamed), "the save");
-    expect(failures).toEqual([]);
-    expect(statuses).not.toContain("reconnecting");
-  }, 20_000);
-
-  test("the room changed as well: no file conflict, one retry without a base, the edit on the foreign ids is not kept", async () => {
-    const { server, doc, provider, failures, statuses } = openForeign();
-    // Another device changes the note before this one connects: the ids cannot be matched any more.
-    const other = documentToYDoc(parseFile("erster-abgleich.md", MARKDOWN));
-    const first = new SyncProvider({ url: server.url, doc: other, resyncIntervalMs: 150, maxReconnectAttempts: 0 });
-    cleanups.push(() => first.destroy());
-    first.connect();
-    await waitFor(() => first.getStatus() === "connected", "the other device");
-    yRenameNode(other, "beta", "Beta im Raum");
-    const changed = ["Alpha", "Beta im Raum", "Wurzel"].join("|");
-    await waitFor(() => server.roomTitles().join("|") === changed, "the other device's change");
-
     provider.connect();
     // First connection: the announced base has another lineage, the server closes with 4014.
-    // Second connection: no base is announced, the ordinary handshake takes the room's note.
+    // Second connection: no base is announced, the ordinary handshake merges both sides.
     await waitFor(() => statuses.filter((status) => status === "connected").length >= 2 || failures.length > 0, "the second connection");
     await waitFor(() => server.roomTitles().join("|") === titlesOf(doc).join("|"), "room and device to converge");
     expect(failures).toEqual([]);
     expect(statuses).toContain("reconnecting");
-    // Known limit: pinned here so a change shows up.
-    expect({ room: server.roomTitles().join("|"), device: titlesOf(doc).join("|") }).toEqual({ room: changed, device: changed });
+    expect(provider.getStatus()).toBe("connected");
+    // Same outcome as before this change: the ordinary handshake takes the room's note and the
+    // rename typed on the foreign node ids is not kept. Pinned here so a change shows up.
+    expect({ room: server.roomTitles(), device: titlesOf(doc) }).toEqual({ room: ORIGINAL, device: ORIGINAL });
   }, 20_000);
 });
 
@@ -283,81 +257,6 @@ describe("two devices, one room, edits before the first sync (database mode, rea
           a: BOTH_EDITED,
           b: BOTH_EDITED,
         });
-        while (cleanups.length > 0) cleanups.pop()!();
-      }
-    }, 60_000);
-  }
-});
-
-/** Opens a device and runs `edit` while the socket is open and the server has not answered yet. */
-function connectAndEdit(url: string, device: string, withOfflineQueue: boolean, edit: (doc: ReturnType<typeof documentToYDoc>, ws: WebSocket) => void) {
-  const doc = documentToYDoc(parseFile("erster-abgleich.md", MARKDOWN));
-  let edited = false;
-  let provider: SyncProvider | null = null;
-  provider = new SyncProvider({
-    url,
-    doc,
-    resyncIntervalMs: 150,
-    connectionTimeoutMs: 10_000,
-    reconnectBaseDelayMs: 20,
-    maxReconnectAttempts: 6,
-    ...(withOfflineQueue ? { offline: { key: `k-${device}`, storage: createMemoryOfflineStorage(), device, base: null } } : {}),
-    onStatusChange: (status) => {
-      if (status !== "connected" || edited) return;
-      edited = true;
-      edit(doc, (provider as unknown as { ws: WebSocket }).ws);
-    },
-  });
-  cleanups.push(() => provider!.destroy());
-  provider.connect();
-  return { doc, provider };
-}
-
-const conflictCopies = (doc: ReturnType<typeof documentToYDoc>) => listConflictCopies(yDocToDocument(doc)).length;
-
-describe("edits between the open socket and the first server answer (database mode, real SyncProvider)", () => {
-  for (const withOfflineQueue of [false, true]) {
-    const queue = withOfflineQueue ? "with" : "without";
-
-    test(`rename and new node survive, ${queue} offline queue (${RUNS} runs)`, async () => {
-      for (let run = 1; run <= RUNS; run += 1) {
-        const server = startDatabaseServer();
-        const { doc } = connectAndEdit(server.url, "Laptop", withOfflineQueue, (doc) => {
-          yRenameNode(doc, "alpha", "Alpha umbenannt");
-          yAddNode(doc, "root", "Neuer Knoten");
-        });
-        const edited = EDITED.join("|");
-        await waitFor(() => server.roomTitles().join("|") === edited && titlesOf(doc).join("|") === edited, "the edits in room and device");
-        await waitFor(() => server.saved.some((titles) => titles.join("|") === edited), "the save");
-        // The device's own edits are no conflict with itself.
-        expect({ run, copies: conflictCopies(doc) }).toEqual({ run, copies: 0 });
-        while (cleanups.length > 0) cleanups.pop()!();
-      }
-    }, 60_000);
-
-    test(`the edit survives a drop before the first answer, ${queue} offline queue`, async () => {
-      const server = startDatabaseServer();
-      const { doc } = connectAndEdit(server.url, "Laptop", withOfflineQueue, (doc, ws) => {
-        yRenameNode(doc, "alpha", "Alpha umbenannt");
-        ws.close();
-      });
-      const edited = ["Alpha umbenannt", "Beta", "Wurzel"].join("|");
-      await waitFor(() => server.roomTitles().join("|") === edited && titlesOf(doc).join("|") === edited, "the edit in room and device");
-      expect(conflictCopies(doc)).toBe(0);
-    }, 20_000);
-
-    test(`two devices: both edits arrive in the room and on both devices, ${queue} offline queue (${RUNS} runs)`, async () => {
-      for (let run = 1; run <= RUNS; run += 1) {
-        const server = startDatabaseServer();
-        const a = connectAndEdit(server.url, "Gerät A", withOfflineQueue, (doc) => yRenameNode(doc, "alpha", "Alpha Gerät A"));
-        const b = connectAndEdit(server.url, "Gerät B", withOfflineQueue, (doc) => yRenameNode(doc, "beta", "Beta Gerät B"));
-        const joined = BOTH_EDITED.join("|");
-        await waitFor(
-          () => server.roomTitles().join("|") === joined && titlesOf(a.doc).join("|") === joined && titlesOf(b.doc).join("|") === joined,
-          "both edits in room and on both devices",
-        );
-        await waitFor(() => server.saved.some((titles) => titles.join("|") === joined), "the save");
-        expect({ run, a: conflictCopies(a.doc), b: conflictCopies(b.doc) }).toEqual({ run, a: 0, b: 0 });
         while (cleanups.length > 0) cleanups.pop()!();
       }
     }, 60_000);

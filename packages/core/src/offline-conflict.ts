@@ -19,9 +19,8 @@ import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMap
  *   value, so the node keeps the one that belongs to the text it shows.
  * - A client without a base (`base: null`) has nothing to tell which side changed. Every node whose
  *   title or content differs between client and room is a conflict then (#528); it is never mixed.
- * - Metadata (status, due date, assignee …, not `updatedAt`) is merged field by field against the
- *   base (#551, #861): a field only one side changed takes that change; a field both changed takes
- *   the value that reached the server last. No copy is made for metadata.
+ * - Metadata (status, due date, assignee …, not `updatedAt`) follows the side that changed it against the base;
+ *   if both did, the CRDT merge decides as before (#551).
  * - Changes that do not overlap are merged by the CRDT without any notice.
  * - The user resolves a conflict by adopting one version or by deleting the copy.
  *
@@ -96,23 +95,6 @@ function metadataWithoutStamp(metadata: MindMapNodeMetadata | undefined): Record
 
 function sameMetadata(left: MindMapNodeMetadata | undefined, right: MindMapNodeMetadata | undefined): boolean {
   return deepEqual(metadataWithoutStamp(left), metadataWithoutStamp(right));
-}
-
-/** The room's metadata with every field the client changed against the base; without `updatedAt`. */
-function mergeMetadata(
-  base: MindMapNodeMetadata | undefined,
-  local: MindMapNodeMetadata | undefined,
-  room: MindMapNodeMetadata | undefined,
-): MindMapNodeMetadata {
-  const before = metadataWithoutStamp(base);
-  const after = metadataWithoutStamp(local);
-  const merged = { ...metadataWithoutStamp(room) };
-  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-    if (deepEqual(before[key], after[key])) continue;
-    if (after[key] === undefined) delete merged[key];
-    else merged[key] = after[key];
-  }
-  return merged as unknown as MindMapNodeMetadata;
 }
 
 /** Writes the metadata of a node; a topic with nothing but its kind needs none at all. */
@@ -430,11 +412,6 @@ export interface OfflineMergeInput {
 }
 
 export interface OfflineMergePlan {
-  /**
-   * True when the client's note has other node ids than the room and only its changes were carried
-   * over (#861). Its Y.Doc must then not be merged into the room.
-   */
-  rebased?: true;
   /** False when the server already contains everything the client brought (repeated delivery). */
   changed: boolean;
   conflicts: NodeConflict[];
@@ -454,74 +431,6 @@ function docFromUpdate(update: Uint8Array): Y.Doc {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, update);
   return doc;
-}
-
-const renameRelations = (metadata: MindMapNodeMetadata | undefined, rename: (id: string) => string) =>
-  metadata?.relations
-    ? { ...metadata, relations: metadata.relations.map((relation) => ({ ...relation, target: rename(relation.target) })) }
-    : metadata;
-
-/** What a note holds outside its nodes and a user can change (not `updated`, which follows every save). */
-const sameNoteMeta = (left: MindMapDocument, right: MindMapDocument) => {
-  const meta = ({ preamble, references, frontmatter: { updated: _stamp, ...frontmatter } }: MindMapDocument) =>
-    ({ preamble: preamble?.trim() ?? "", references: references ?? [], frontmatter });
-  return deepEqual(meta(left), meta(right));
-};
-
-/**
- * The same note under other node ids: maps each node id of `doc` to the id `room` uses for it, or
- * returns null if the trees differ in anything a user wrote. File mode saves no ids (#560): a device
- * derives them from the titles when it loads the file, the room keeps those of its session (#861).
- */
-function matchNodeIds(doc: MindMapDocument, room: MindMapDocument): Map<string, string> | null {
-  if (!sameNoteMeta(doc, room)) return null;
-  const ids = new Map<string, string>();
-  const pairs: [string, string][] = [[doc.rootId, room.rootId]];
-  for (const [from, to] of pairs) {
-    const left = doc.nodes.get(from);
-    const right = room.nodes.get(to);
-    if (!left || !right || ids.has(from) || left.title !== right.title || left.level !== right.level
-      || left.content.trim() !== right.content.trim() || left.children.length !== right.children.length) return null;
-    ids.set(from, to);
-    left.children.forEach((child, index) => pairs.push([child, right.children[index]!]));
-  }
-  if (ids.size !== doc.nodes.size || ids.size !== room.nodes.size) return null;
-  const rename = (id: string) => ids.get(id) ?? id;
-  for (const [from, to] of ids) {
-    if (!sameMetadata(renameRelations(doc.nodes.get(from)!.metadata, rename), room.nodes.get(to)!.metadata)) return null;
-  }
-  return ids;
-}
-
-/**
- * For a client whose note has other node ids than the room: the room's state plus what the client
- * changed against `base`, written with the room's ids. Null if `base` is not the room's note, or
- * the room's state itself if the room already shows the client's note.
- */
-function rebaseOnRoom(server: Y.Doc, room: MindMapDocument, base: MindMapDocument, local: MindMapDocument): Uint8Array | null {
-  if (matchNodeIds(local, room)) return Y.encodeStateAsUpdate(server);
-  const ids = matchNodeIds(base, room);
-  // Only node changes are carried over, and a node the client added must not fall onto one of the room.
-  if (!ids || !sameNoteMeta(base, local) || [...local.nodes.keys()].some((id) => !base.nodes.has(id) && room.nodes.has(id))) return null;
-  const rename = (id: string) => ids.get(id) ?? id;
-  const renameParent = (id: string | null) => (id === null ? null : rename(id));
-  const copy = docFromUpdate(Y.encodeStateAsUpdate(server));
-  for (const id of base.nodes.keys()) if (!local.nodes.has(id)) yReplaceNodeEntry(copy, rename(id), null);
-  for (const [id, node] of local.nodes) {
-    const before = base.nodes.get(id);
-    if (before && deepEqual(before, node)) continue;
-    const next: MindMapNode = { ...(before ? room.nodes.get(rename(id))! : node), id: rename(id) };
-    if (!before || node.title !== before.title) next.title = node.title;
-    if (!before || node.content !== before.content) next.content = node.content;
-    if (!before || node.level !== before.level) next.level = node.level;
-    if (!before || node.parentId !== before.parentId) next.parentId = renameParent(node.parentId);
-    if (!before || !deepEqual(node.children, before.children)) next.children = node.children.map(rename);
-    if (!before || !deepEqual(node.metadata, before.metadata)) next.metadata = renameRelations(node.metadata, rename);
-    yReplaceNodeEntry(copy, next.id, next);
-  }
-  const state = Y.encodeStateAsUpdate(copy);
-  copy.destroy();
-  return state;
 }
 
 /**
@@ -546,16 +455,11 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       && [...serverDocument.nodes.keys()].some((id) => !baseDocument.nodes.has(id)))
   )) {
     // Missing AND new identities can mean a text-based reload, including a rename. Without a
-    // proven lineage, applying the CRDT may orphan a subtree or hide an offline edit. If the room
-    // still shows the note the client started from, its changes are carried over to the room's ids.
-    // Otherwise keep both documents unchanged and let the caller request explicit recovery.
-    const rebased = rebaseOnRoom(server, serverDocument, baseDocument, localDocument);
+    // proven lineage, applying the CRDT may orphan a subtree or hide an offline edit. Keep both
+    // documents unchanged and let the caller request explicit recovery instead of guessing.
     localY.destroy();
     baseY?.destroy();
     merged.destroy();
-    if (rebased) {
-      return { ...planOfflineMerge(server, { ...input, base: Y.encodeStateAsUpdate(server), local: rebased }), rebased: true };
-    }
     throw new OfflineIdentityConflictError();
   }
 
@@ -564,6 +468,10 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
   const localEdits = new Map<string, NodeText>();
   /** Nodes the client holds unchanged against the base; after the merge the room must still show its own text (#529). */
   const localUnchanged = new Set<string>();
+  /** Nodes whose metadata (status, due, assignee …, not `updatedAt`) the client changed against the base (#551). */
+  const localMetadataChanged = new Set<string>();
+  /** Nodes whose metadata the room changed against the base; if both sides did, the behavior stays as it was. */
+  const roomMetadataChanged = new Set<string>();
   const conflicts: NodeConflict[] = [];
   if (!baseDocument) {
     // Without a base nobody can say which side changed a node, so a differing node is a conflict
@@ -579,6 +487,9 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
     for (const [id, base] of baseDocument.nodes) {
       const local = localDocument.nodes.get(id);
       if (!local) continue;
+      if (!sameMetadata(local.metadata, base.metadata)) localMetadataChanged.add(id);
+      const room = serverDocument.nodes.get(id);
+      if (room && !sameMetadata(room.metadata, base.metadata)) roomMetadataChanged.add(id);
       if (local.title === base.title && local.content === base.content) {
         localUnchanged.add(id);
         continue;
@@ -610,19 +521,6 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       Y.applyUpdate(server, input.local, origin);
       // Without a base a node only the client has may as well be one the room deleted: not listed.
       yRepairTree(server, baseDocument ? [serverDocument, localDocument] : [serverDocument], baseDocument, keep, origin);
-      /**
-       * #551, #861: the CRDT merge takes the whole node entry, or the whole metadata set, of one
-       * side. The node shows the metadata merged field by field instead. `stamp` is the `updatedAt`
-       * the node keeps. Without a base nothing says who changed a field: the CRDT result stays.
-       */
-      const reconcileMetadata = (id: string, current: MindMapNode, previous: MindMapNode, stamp: string | undefined) => {
-        const base = baseDocument?.nodes.get(id);
-        const local = localDocument.nodes.get(id);
-        if (!base || !local) return;
-        const wanted = mergeMetadata(base.metadata, local.metadata, previous.metadata);
-        if (sameMetadata(current.metadata, wanted)) return;
-        yWriteMetadata(server, id, stamp ? { ...wanted, updatedAt: stamp } : wanted);
-      };
       for (const conflict of conflicts) {
         server.transact(() => {
           const current = yDocToDocument(server).nodes.get(conflict.nodeId);
@@ -630,9 +528,6 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           if (current.title !== conflict.local.title) yRenameNode(server, conflict.nodeId, conflict.local.title);
           yUpdateContentDiff(server, conflict.nodeId, current.content, conflict.local.content);
           ySetUpdatedAt(server, conflict.nodeId, conflict.local.updatedAt);
-          const previous = serverDocument.nodes.get(conflict.nodeId);
-          const merged = previous && yDocToDocument(server).nodes.get(conflict.nodeId);
-          if (previous && merged) reconcileMetadata(conflict.nodeId, merged, previous, conflict.local.updatedAt);
           conflictCopyIds.push(
             yCreateConflictCopy(server, conflict, previousAuthors.get(conflict.nodeId)!),
           );
@@ -641,6 +536,19 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       // The CRDT merge alone can leave an edit hidden when the room and the client built the node
       // entry independently. A node the client changed and the room did not is not a conflict, so
       // the room has to show the client's text; write it if the merge did not.
+      /**
+       * #551: the CRDT merge takes the whole node entry of one side, so metadata can fall back too.
+       * Only one side changed it: that side's set is what the node shows (the client's own change is
+       * written back as well, otherwise the room's older entry would swallow it). Both sides changed
+       * it: unchanged behavior. `stamp` is the `updatedAt` the node keeps.
+       */
+      const reconcileMetadata = (id: string, current: MindMapNode, previous: MindMapNode, stamp: string | undefined) => {
+        if (roomMetadataChanged.has(id) && localMetadataChanged.has(id)) return;
+        const wanted = localMetadataChanged.has(id) ? localDocument.nodes.get(id)?.metadata : previous.metadata;
+        if (sameMetadata(current.metadata, wanted)) return;
+        const { updatedAt: _wantedStamp, ...rest } = wanted ?? ({ kind: "topic" } satisfies MindMapNodeMetadata);
+        yWriteMetadata(server, id, stamp ? { ...rest, updatedAt: stamp } : rest);
+      };
       const mergedNodes = localEdits.size > 0 || localUnchanged.size > 0 ? yDocToDocument(server).nodes : null;
       for (const [id, edit] of localEdits) {
         if (conflictIds.has(id)) continue;

@@ -13,7 +13,7 @@ const workspaceDir = "../../.qa/playwright-offline-workspace";
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /(?:offline-(?:collaboration|first-sync-t(?:529|551))|sync-first-edits-t1060)\.spec\.ts/,
+  testMatch: /(?:offline-(?:collaboration|first-sync-t(?:529|551)|crossed-moves-t860)|sync-first-edits-t1060)\.spec\.ts/,
   // Reset (see docs/offline-konflikt.md): test room, snapshots and starting files are recreated.
   globalSetup: "./playwright-offline-setup.ts",
   timeout: 180_000,

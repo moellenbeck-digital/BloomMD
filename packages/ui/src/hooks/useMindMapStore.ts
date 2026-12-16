@@ -1078,22 +1078,26 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const selected = new Set(requested.length ? requested : get().selectedNodeId ? [get().selectedNodeId!] : []);
     const roots = [...selected].filter((id) => {
       let parentId = doc.nodes.get(id)?.parentId ?? null;
-      while (parentId) {
+      // Merged collaboration data can hold a circle of parents (#860).
+      const seen = new Set([id]);
+      while (parentId && !seen.has(parentId)) {
         if (selected.has(parentId)) return false;
+        seen.add(parentId);
         parentId = doc.nodes.get(parentId)?.parentId ?? null;
       }
       return doc.nodes.has(id);
     });
-    const snapshot = (id: string): BranchSnapshot => {
+    const snapshot = (id: string, path = new Set<string>()): BranchSnapshot => {
       const node = doc.nodes.get(id)!;
+      const below = new Set(path).add(id);
       return {
         title: node.title,
         content: node.content,
         ...(node.metadata ? { metadata: structuredClone(node.metadata) } : {}),
-        children: node.children.map(snapshot),
+        children: node.children.filter((child) => !below.has(child)).map((child) => snapshot(child, below)),
       };
     };
-    const copiedBranches = roots.map(snapshot);
+    const copiedBranches = roots.map((id) => snapshot(id));
     set({ copiedBranches });
     return copiedBranches;
   },

@@ -548,7 +548,10 @@ function HomeContent({
     if (!node) return null;
     const titles: string[] = [];
     let current: MindMapNode | undefined = node;
-    while (current) {
+    // Crossed moves of two devices leave a circle of parents until the server repair arrives (#860).
+    const seen = new Set<string>();
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
       titles.unshift(current.title);
       current = current.parentId
         ? document.nodes.get(current.parentId)

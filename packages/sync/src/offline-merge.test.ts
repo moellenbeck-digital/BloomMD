@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Y from "yjs";
@@ -19,7 +19,8 @@ import { handleSyncMessage, isReadOnlyMessageAllowed, releaseAwarenessClients } 
 import { MSG_DEVICE, MSG_RECONCILE, sanitizeDeviceLabel, trackNodeAuthors } from "./offline-merge";
 import { createFileSnapshotStore, restoreSnapshot } from "./snapshots";
 import { createSyncTelemetry, type SyncTelemetry } from "./observability";
-import type { SyncRoom, WebSocketData } from "./types";
+import { createRoomManager } from "./rooms";
+import type { SyncRoom, SyncServerConfig, WebSocketData } from "./types";
 
 const MARKDOWN = `---
 title: Offline
@@ -98,12 +99,27 @@ beforeEach(() => {
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 describe("offline merge on the server", () => {
-  test("a plain-file cold reload rejects stale identities and ignores queued sync frames without changing either copy", () => {
-    const old = documentToYDoc(parseFile("offline.md", MARKDOWN));
-    const base = Y.encodeStateAsUpdate(old);
+  /** The same file loaded again: the same note under other node ids, as file mode saves none. */
+  function reload() {
+    const old = documentToYDoc(parseFile("offline.md", MARKDOWN.replace(/bloommd:id=(\w+)/g, "bloommd:id=old-$1")));
     const local = replica(old);
-    yRenameNode(local, "alpha", "Offline work");
-    const server = documentToYDoc(parseFile("offline.md", serializeToMarkdown(yDocToDocument(old))));
+    yRenameNode(local, "old-alpha", "Offline work");
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    return { old, local, server, base: Y.encodeStateAsUpdate(old) };
+  }
+
+  /** A normal sync frame: type 1 answers the server's SyncStep1, type 2 is an update. */
+  function syncFrame(type: 1 | 2, update: Uint8Array): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    encoding.writeVarUint(encoder, type);
+    encoding.writeVarUint8Array(encoder, update);
+    return encoding.toUint8Array(encoder);
+  }
+
+  test("a cold reload of a note the room changed rejects stale identities and ignores queued sync frames", () => {
+    const { old, local, server, base } = reload();
+    yAddNode(server, "root", "Room work");
     const before = Y.encodeStateAsUpdate(server);
     const localBefore = Y.encodeStateAsUpdate(local);
     const room = makeRoom(server, null, { t: Date.now() });
@@ -112,15 +128,52 @@ describe("offline merge on the server", () => {
     handleSyncMessage(server, reconcileMessage("Laptop", base, localBefore), ws, room);
     expect(closed).toEqual([4014]);
     // A client may already have queued a normal sync update before it receives the close frame.
-    const pending = encoding.createEncoder();
-    encoding.writeVarUint(pending, 0);
-    encoding.writeVarUint(pending, 2);
-    encoding.writeVarUint8Array(pending, localBefore);
-    handleSyncMessage(server, encoding.toUint8Array(pending), ws, room);
+    handleSyncMessage(server, syncFrame(2, localBefore), ws, room);
     expect(Y.encodeStateAsUpdate(server)).toEqual(before);
     expect(Y.encodeStateAsUpdate(local)).toEqual(localBefore);
     room.awareness.destroy();
     old.destroy(); local.destroy(); server.destroy();
+  });
+
+  test("a cold reload of the unchanged note carries the offline change over; the handshake answer adds no second copy (#861)", async () => {
+    writeFileSync(join(dir, "offline.md"), MARKDOWN);
+    const config: SyncServerConfig = { baseDir: dir, port: 0, persistDebounceMs: 50, destroyDelayMs: 100 };
+    const manager = createRoomManager(config);
+    // Repeated: which side wins a concurrently written meta key depends on random client ids.
+    for (let run = 0; run < 10; run++) {
+      const room = await manager.getOrCreateRoom("offline.md");
+      const title = `Offline work ${run}`;
+      const rootId = yDocToDocument(room.yDoc).rootId;
+      const ids = [...yDocToDocument(room.yDoc).nodes.keys()].sort();
+      // A device that loaded the same note derives its own ids.
+      const current = yDocToDocument(room.yDoc);
+      const own = (id: string) => `device${run}-${id}`;
+      const old = documentToYDoc({
+        ...current,
+        rootId: own(current.rootId),
+        nodes: new Map([...current.nodes.values()].map((node) => [
+          own(node.id),
+          { ...node, id: own(node.id), parentId: node.parentId && own(node.parentId), children: node.children.map(own) },
+        ])),
+      });
+      const local = replica(old);
+      const alpha = [...yDocToDocument(local).nodes.values()].find((node) => node.id === own("alpha"))!;
+      yRenameNode(local, alpha.id, title);
+      const closed: number[] = [];
+      const ws = { ...mockWs(), close: (code: number) => closed.push(code) } as unknown as Ws;
+      handleSyncMessage(room.yDoc, reconcileMessage("Laptop", Y.encodeStateAsUpdate(old), Y.encodeStateAsUpdate(local)), ws, room);
+      // The client answers the server's SyncStep1 with everything it holds under its own ids.
+      handleSyncMessage(room.yDoc, syncFrame(1, Y.encodeStateAsUpdate(local)), ws, room);
+      expect(closed).toEqual([]);
+      const document = yDocToDocument(room.yDoc);
+      expect(document.rootId).toBe(rootId);
+      expect([...document.nodes.keys()].sort()).toEqual(ids);
+      expect([...document.nodes.values()].filter((node) => node.title === title)).toHaveLength(1);
+      expect(listConflictCopies(document)).toEqual([]);
+      old.destroy();
+      local.destroy();
+    }
+    await manager.shutdown();
   });
 
   function scenario() {

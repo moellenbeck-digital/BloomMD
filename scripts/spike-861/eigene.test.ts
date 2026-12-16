@@ -141,3 +141,37 @@ for (const [ids, markdown] of [["same ids", MARKDOWN], ["foreign ids", FOREIGN]]
     }
   }
 }
+
+// Released "synced", then typed at once or 200 ms later, and the line drops before the edit leaves.
+for (const [ids, markdown] of [["same ids", MARKDOWN], ["foreign ids", FOREIGN]] as const) {
+  for (const [winner, clientID] of [["room", 1], ["device", 0xfffffffe]] as const) {
+    for (const queue of [false, true]) {
+      for (const delay of [0, 200]) {
+        const label = `${delay} ms after the first sync, ${ids}, ${winner} wins, ${queue ? "with" : "without"} offline queue`;
+        test(`edit never leaves, the line drops, typed ${label}`, async () => {
+          const server = startServer();
+          const device = open(server.url, markdown, clientID, queue, 0, 3000);
+          const ws = device.ws()!;
+          const receive = ws.onmessage!.bind(ws);
+          let typed = false;
+          const type = () => {
+            // A dead line carries nothing in either direction (as in the cases of PR #1073).
+            ws.send = () => {};
+            ws.onmessage = () => {};
+            renameAlpha(device.doc, "Alpha getippt");
+            setTimeout(() => ws.close(), 0);
+          };
+          ws.onmessage = (event: MessageEvent) => {
+            receive(event);
+            if (typed || !(device.provider as unknown as { acked: boolean }).acked) return;
+            typed = true;
+            if (delay) setTimeout(type, delay);
+            else queueMicrotask(type);
+          };
+          await expectBoth(server, device, "Alpha getippt");
+          expect(typed).toBe(true);
+        }, 20_000);
+      }
+    }
+  }
+}

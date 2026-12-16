@@ -1,0 +1,151 @@
+
+## 97 Fälle aus PR #1073: 97 Fälle
+3/3 grün: main 41, prototyp 47
+Eingabe verschoben: 38 Fälle; davon behoben: 18 von 18 behobenen
+behoben: 18
+schlechter: 12
+offen (rot): 38
+schon vorher grün: 29
+flatterig: 0
+
+### behoben
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids and an edit after the first server message (#861, database mode, real SyncProvider) :: edit right after the first server message, device ids shown, with offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids and an edit after the first server message (#861, database mode, real SyncProvider) :: edit right after the first server message, device ids shown, without offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids and an edit after the first server message (#861, database mode, real SyncProvider) :: edit right after the first server message, room ids shown, with offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids and an edit after the first server message (#861, database mode, real SyncProvider) :: edit right after the first server message, room ids shown, without offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids and an edit after the first server message (#861, database mode, real SyncProvider) :: edit right after the room's state, device ids shown, with offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids and an edit after the first server message (#861, database mode, real SyncProvider) :: edit right after the room's state, device ids shown, without offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 1 plus a follow-up edit at once, all ids foreign, device wins, with offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 1 plus a follow-up edit at once, all ids foreign, device wins, without offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 2 plus a follow-up edit at once, all ids foreign, device wins, with offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 2 plus a follow-up edit at once, all ids foreign, device wins, without offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: foreign node ids: no title is ever emptied :: device wins, with offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: foreign node ids: no title is ever emptied :: device wins, without offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: typing into a title during the first sync loses no character :: foreign ids, device wins, with offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: typing into a title during the first sync loses no character :: foreign ids, device wins, without offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: typing into a title during the first sync loses no character :: foreign ids, room wins, with offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: typing into a title during the first sync loses no character :: foreign ids, room wins, without offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: typing into a title during the first sync loses no character :: same ids, room wins, with offline queue
+main 0/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: typing into a title during the first sync loses no character :: same ids, room wins, without offline queue
+
+### schlechter
+main 3/3 · prototyp 0/3 · first-sync-edits :: first sync without a local queue: base from the start state (#861) :: another set of node ids plus an edit before the first sync keeps the edit: the server carries it over to the room's ids
+main 3/3 · prototyp 0/3 · first-sync-edits :: first sync without a local queue: base from the start state (#861) :: the room changed as well: no file conflict, one retry without a base, the edit on the foreign ids is not kept
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 2 plus a follow-up edit at once, same root id, foreign ids below, room wins, with offline queue
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 2 plus a follow-up edit at once, same root id, foreign ids below, room wins, without offline queue
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 1 never reaches the server, the line drops: kept, all ids foreign, device wins, with offline queue
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 1 never reaches the server, the line drops: kept, all ids foreign, room wins, with offline queue
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 1 never reaches the server, the line drops: kept, same root id, foreign ids below, device wins, with offline queue
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 1 never reaches the server, the line drops: kept, same root id, foreign ids below, room wins, with offline queue
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 2 never reaches the server, the line drops: kept, all ids foreign, device wins, with offline queue
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 2 never reaches the server, the line drops: kept, all ids foreign, room wins, with offline queue
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 2 never reaches the server, the line drops: kept, same root id, foreign ids below, device wins, with offline queue
+main 3/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 2 never reaches the server, the line drops: kept, same root id, foreign ids below, room wins, with offline queue
+
+### offen (rot)
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 1 plus a follow-up edit at once, same root id, foreign ids below, device wins, with offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 1 plus a follow-up edit at once, same root id, foreign ids below, device wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 1 plus a follow-up edit at once, same root id, foreign ids below, room wins, with offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 1 plus a follow-up edit at once, same root id, foreign ids below, room wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 2 plus a follow-up edit at once, same root id, foreign ids below, device wins, with offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 2 plus a follow-up edit at once, same root id, foreign ids below, device wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: no edit: the tree stays clean on room and device, same root id, foreign ids below, device wins, with offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: no edit: the tree stays clean on room and device, same root id, foreign ids below, device wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: no edit: the tree stays clean on room and device, same root id, foreign ids below, room wins, with offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: no edit: the tree stays clean on room and device, same root id, foreign ids below, room wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 1 never reaches the server, the line drops: kept, all ids foreign, device wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 1 never reaches the server, the line drops: kept, all ids foreign, room wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 1 never reaches the server, the line drops: kept, same root id, foreign ids below, device wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 1 never reaches the server, the line drops: kept, same root id, foreign ids below, room wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 2 never reaches the server, the line drops: kept, all ids foreign, device wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 2 never reaches the server, the line drops: kept, all ids foreign, room wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 2 never reaches the server, the line drops: kept, same root id, foreign ids below, device wins, without offline queue
+main 0/3 · prototyp 0/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: the edit behind server message 2 never reaches the server, the line drops: kept, same root id, foreign ids below, room wins, without offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: a reload between a lost send and the next connection :: the stored edit arrives, foreign ids, device wins
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: a reload between a lost send and the next connection :: the stored edit arrives, foreign ids, room wins
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: a reload between a lost send and the next connection :: the stored edit arrives, same ids, device wins
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: a reload between a lost send and the next connection :: the stored edit arrives, same ids, room wins
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: an edit sent into a dying connection is sent again :: after the first sync, foreign ids, device wins, with offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: an edit sent into a dying connection is sent again :: after the first sync, foreign ids, device wins, without offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: an edit sent into a dying connection is sent again :: after the first sync, foreign ids, room wins, with offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: an edit sent into a dying connection is sent again :: after the first sync, foreign ids, room wins, without offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: an edit sent into a dying connection is sent again :: after the first sync, same ids, device wins, with offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: an edit sent into a dying connection is sent again :: after the first sync, same ids, device wins, without offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: an edit sent into a dying connection is sent again :: after the first sync, same ids, room wins, with offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: an edit sent into a dying connection is sent again :: after the first sync, same ids, room wins, without offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: another device changed the note while this one was cut off :: both edits are in the room, foreign ids, device wins, with offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: another device changed the note while this one was cut off :: both edits are in the room, foreign ids, room wins, with offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: another device changed the note while this one was cut off :: both edits are in the room, same ids, device wins, with offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: another device changed the note while this one was cut off :: both edits are in the room, same ids, room wins, with offline queue
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: another device changed the note while this one was cut off :: the same node: one text stays, the other becomes a conflict copy, foreign ids, device wins
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: another device changed the note while this one was cut off :: the same node: one text stays, the other becomes a conflict copy, foreign ids, room wins
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: another device changed the note while this one was cut off :: the same node: one text stays, the other becomes a conflict copy, same ids, device wins
+main 0/3 · prototyp 0/3 · unconfirmed-edits :: another device changed the note while this one was cut off :: the same node: one text stays, the other becomes a conflict copy, same ids, room wins
+
+### schon vorher grün
+main 3/3 · prototyp 3/3 · first-sync-edits :: first sync without a local queue: base from the start state (#861) :: a note that is empty at the start and filled after open, with a drop before the first answer, connects again without close 4014
+main 3/3 · prototyp 3/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: no edit: the tree stays clean on room and device, all ids foreign, device wins, with offline queue
+main 3/3 · prototyp 3/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: no edit: the tree stays clean on room and device, all ids foreign, device wins, without offline queue
+main 3/3 · prototyp 3/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: no edit: the tree stays clean on room and device, all ids foreign, room wins, with offline queue
+main 3/3 · prototyp 3/3 · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: no edit: the tree stays clean on room and device, all ids foreign, room wins, without offline queue
+main 3/3 · prototyp 3/3 · unconfirmed-edits :: an edit arrived but its answer was lost :: the later change of another device stays, without a conflict copy, foreign ids, device wins
+main 3/3 · prototyp 3/3 · unconfirmed-edits :: an edit arrived but its answer was lost :: the later change of another device stays, without a conflict copy, foreign ids, room wins
+main 3/3 · prototyp 3/3 · unconfirmed-edits :: an edit arrived but its answer was lost :: the later change of another device stays, without a conflict copy, same ids, device wins
+main 3/3 · prototyp 3/3 · unconfirmed-edits :: an edit arrived but its answer was lost :: the later change of another device stays, without a conflict copy, same ids, room wins
+main 3/3 · prototyp 3/3 · verschoben (connection-lost) · first-sync-edits :: edits between the open socket and the first server answer (database mode, real SyncProvider) :: the edit survives a drop before the first answer, with offline queue
+main 3/3 · prototyp 3/3 · verschoben (connection-lost) · first-sync-edits :: edits between the open socket and the first server answer (database mode, real SyncProvider) :: the edit survives a drop before the first answer, without offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: edits before the first sync (database mode, real SyncProvider) :: rename and new node survive, with offline queue (5 runs)
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: edits before the first sync (database mode, real SyncProvider) :: rename and new node survive, without offline queue (5 runs)
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: edits between the open socket and the first server answer (database mode, real SyncProvider) :: rename and new node survive, with offline queue (5 runs)
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: edits between the open socket and the first server answer (database mode, real SyncProvider) :: rename and new node survive, without offline queue (5 runs)
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: edits between the open socket and the first server answer (database mode, real SyncProvider) :: two devices: both edits arrive in the room and on both devices, with offline queue (5 runs)
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: edits between the open socket and the first server answer (database mode, real SyncProvider) :: two devices: both edits arrive in the room and on both devices, without offline queue (5 runs)
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids and an edit after the first server message (#861, database mode, real SyncProvider) :: edit right after the room's state, room ids shown, with offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids and an edit after the first server message (#861, database mode, real SyncProvider) :: edit right after the room's state, room ids shown, without offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 1 plus a follow-up edit at once, all ids foreign, room wins, with offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 1 plus a follow-up edit at once, all ids foreign, room wins, without offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 2 plus a follow-up edit at once, all ids foreign, room wins, with offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider) :: edit behind server message 2 plus a follow-up edit at once, all ids foreign, room wins, without offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: two devices, one room, edits before the first sync (database mode, real SyncProvider) :: both edits arrive in the room and on both devices, with offline queue (5 runs)
+main 3/3 · prototyp 3/3 · verschoben (synced) · first-sync-edits :: two devices, one room, edits before the first sync (database mode, real SyncProvider) :: both edits arrive in the room and on both devices, without offline queue (5 runs)
+main 3/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: foreign node ids: no title is ever emptied :: room wins, with offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: foreign node ids: no title is ever emptied :: room wins, without offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: typing into a title during the first sync loses no character :: same ids, device wins, with offline queue
+main 3/3 · prototyp 3/3 · verschoben (synced) · unconfirmed-edits :: typing into a title during the first sync loses no character :: same ids, device wins, without offline queue
+
+## eigene Fälle: 24 Fälle
+3/3 grün: main 11, prototyp 11
+Eingabe verschoben: 0 Fälle; davon behoben: 0 von 0 behobenen
+behoben: 0
+schlechter: 0
+offen (rot): 13
+schon vorher grün: 11
+flatterig: 0
+
+### offen (rot)
+main 0/3 · prototyp 0/3 · eigene :: foreign ids, device wins, with offline queue :: edit before the provider exists (ticket fetch), lock cannot cover it: foreign ids, device wins, with offline queue
+main 0/3 · prototyp 0/3 · eigene :: foreign ids, device wins, with offline queue :: time limit passes, then typing, then the first sync arrives late: foreign ids, device wins, with offline queue
+main 0/3 · prototyp 0/3 · eigene :: foreign ids, device wins, without offline queue :: edit before the provider exists (ticket fetch), lock cannot cover it: foreign ids, device wins, without offline queue
+main 0/3 · prototyp 0/3 · eigene :: foreign ids, room wins, with offline queue :: edit before the provider exists (ticket fetch), lock cannot cover it: foreign ids, room wins, with offline queue
+main 0/3 · prototyp 0/3 · eigene :: foreign ids, room wins, with offline queue :: time limit passes, then typing, then the first sync arrives late: foreign ids, room wins, with offline queue
+main 0/3 · prototyp 0/3 · eigene :: foreign ids, room wins, without offline queue :: edit before the provider exists (ticket fetch), lock cannot cover it: foreign ids, room wins, without offline queue
+main 0/3 · prototyp 0/3 · eigene :: foreign ids, room wins, without offline queue :: time limit passes, then typing, then the first sync arrives late: foreign ids, room wins, without offline queue
+main 0/3 · prototyp 0/3 · eigene :: same ids, device wins, with offline queue :: edit before the provider exists (ticket fetch), lock cannot cover it: same ids, device wins, with offline queue
+main 0/3 · prototyp 0/3 · eigene :: same ids, device wins, without offline queue :: edit before the provider exists (ticket fetch), lock cannot cover it: same ids, device wins, without offline queue
+main 0/3 · prototyp 0/3 · eigene :: same ids, room wins, with offline queue :: edit before the provider exists (ticket fetch), lock cannot cover it: same ids, room wins, with offline queue
+main 0/3 · prototyp 0/3 · eigene :: same ids, room wins, with offline queue :: time limit passes, then typing, then the first sync arrives late: same ids, room wins, with offline queue
+main 0/3 · prototyp 0/3 · eigene :: same ids, room wins, without offline queue :: edit before the provider exists (ticket fetch), lock cannot cover it: same ids, room wins, without offline queue
+main 0/3 · prototyp 0/3 · eigene :: same ids, room wins, without offline queue :: time limit passes, then typing, then the first sync arrives late: same ids, room wins, without offline queue
+
+### schon vorher grün
+main 3/3 · prototyp 3/3 · eigene :: foreign ids, device wins, with offline queue :: line drops before the first answer, then typing, then reconnect: foreign ids, device wins, with offline queue
+main 3/3 · prototyp 3/3 · eigene :: foreign ids, device wins, without offline queue :: line drops before the first answer, then typing, then reconnect: foreign ids, device wins, without offline queue
+main 3/3 · prototyp 3/3 · eigene :: foreign ids, device wins, without offline queue :: time limit passes, then typing, then the first sync arrives late: foreign ids, device wins, without offline queue
+main 3/3 · prototyp 3/3 · eigene :: foreign ids, room wins, with offline queue :: line drops before the first answer, then typing, then reconnect: foreign ids, room wins, with offline queue
+main 3/3 · prototyp 3/3 · eigene :: foreign ids, room wins, without offline queue :: line drops before the first answer, then typing, then reconnect: foreign ids, room wins, without offline queue
+main 3/3 · prototyp 3/3 · eigene :: same ids, device wins, with offline queue :: line drops before the first answer, then typing, then reconnect: same ids, device wins, with offline queue
+main 3/3 · prototyp 3/3 · eigene :: same ids, device wins, with offline queue :: time limit passes, then typing, then the first sync arrives late: same ids, device wins, with offline queue
+main 3/3 · prototyp 3/3 · eigene :: same ids, device wins, without offline queue :: line drops before the first answer, then typing, then reconnect: same ids, device wins, without offline queue
+main 3/3 · prototyp 3/3 · eigene :: same ids, device wins, without offline queue :: time limit passes, then typing, then the first sync arrives late: same ids, device wins, without offline queue
+main 3/3 · prototyp 3/3 · eigene :: same ids, room wins, with offline queue :: line drops before the first answer, then typing, then reconnect: same ids, room wins, with offline queue
+main 3/3 · prototyp 3/3 · eigene :: same ids, room wins, without offline queue :: line drops before the first answer, then typing, then reconnect: same ids, room wins, without offline queue

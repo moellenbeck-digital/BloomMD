@@ -279,6 +279,14 @@ function shownNodes({ nodes, rootId }: MindMapDocument): Map<string, string | nu
 }
 
 /**
+ * The document without the entries the root does not reach. After a first exchange between two sets of
+ * node ids (#861) a Y.Doc holds both; only the tree under its root entry is the note the user sees.
+ */
+function shownTree(document: MindMapDocument): MindMapDocument {
+  return { ...document, nodes: new Map([...shownNodes(document).keys()].map((id) => [id, document.nodes.get(id)!])) };
+}
+
+/**
  * The CRDT merge takes one side's node entry as a whole, with its child list. Entries of both sides
  * then do not fit together: a node the other side added is listed nowhere (it vanishes from the map
  * and the file), another one can be listed twice. This makes the child lists a tree again (#492):
@@ -470,7 +478,8 @@ const sameNoteMeta = (left: MindMapDocument, right: MindMapDocument) => {
 
 /**
  * The same note under other node ids: maps each node id of `doc` to the id `room` uses for it, or
- * returns null if the trees differ in anything a user wrote. File mode saves no ids (#560): a device
+ * returns null if the trees differ in anything a user wrote. Both are compared as given, so pass
+ * them through `shownTree`. File mode saves no ids (#560): a device
  * derives them from the titles when it loads the file, the room keeps those of its session (#861).
  */
 function matchNodeIds(doc: MindMapDocument, room: MindMapDocument): Map<string, string> | null {
@@ -498,15 +507,19 @@ function matchNodeIds(doc: MindMapDocument, room: MindMapDocument): Map<string, 
  * changed against `base`, written with the room's ids. Null if `base` is not the room's note, or
  * the room's state itself if the room already shows the client's note.
  */
-function rebaseOnRoom(server: Y.Doc, room: MindMapDocument, base: MindMapDocument, local: MindMapDocument): Uint8Array | null {
-  if (matchNodeIds(local, room)) return Y.encodeStateAsUpdate(server);
-  const ids = matchNodeIds(base, room);
+function rebaseOnRoom(server: Y.Doc, room: MindMapDocument, baseState: MindMapDocument, localState: MindMapDocument): Uint8Array | null {
+  const shownRoom = shownTree(room);
+  const local = shownTree(localState);
+  if (matchNodeIds(local, shownRoom)) return Y.encodeStateAsUpdate(server);
+  const base = shownTree(baseState);
+  const ids = matchNodeIds(base, shownRoom);
   // Only node changes are carried over, and a node the client added must not fall onto one of the room.
   if (!ids || !sameNoteMeta(base, local) || [...local.nodes.keys()].some((id) => !base.nodes.has(id) && room.nodes.has(id))) return null;
   const rename = (id: string) => ids.get(id) ?? id;
   const renameParent = (id: string | null) => (id === null ? null : rename(id));
   const copy = docFromUpdate(Y.encodeStateAsUpdate(server));
-  for (const id of base.nodes.keys()) if (!local.nodes.has(id)) yReplaceNodeEntry(copy, rename(id), null);
+  // Deleted means the entry is gone, not merely that nothing lists it.
+  for (const id of base.nodes.keys()) if (!localState.nodes.has(id)) yReplaceNodeEntry(copy, rename(id), null);
   for (const [id, node] of local.nodes) {
     const before = base.nodes.get(id);
     if (before && deepEqual(before, node)) continue;
@@ -542,7 +555,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
 
   if (baseDocument && (
     !serverDocument.nodes.has(baseDocument.rootId)
-    || ([...baseDocument.nodes.keys()].some((id) => !serverDocument.nodes.has(id))
+    || ([...shownNodes(baseDocument).keys()].some((id) => !serverDocument.nodes.has(id))
       && [...serverDocument.nodes.keys()].some((id) => !baseDocument.nodes.has(id)))
   )) {
     // Missing AND new identities can mean a text-based reload, including a rename. Without a

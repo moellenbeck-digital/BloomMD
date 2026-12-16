@@ -71,7 +71,15 @@ Im Datei-Modus stehen keine Knoten-IDs in der Datei (#560). Ein Gerät, das die 
 verschieden, obwohl beide dieselbe Notiz zeigen.
 
 Zeigt der Raum noch genau die Notiz, von der das Gerät ausging (Knoten, Vorspann, Frontmatter außer `updated`),
-überträgt der Server nur die Änderungen des Geräts auf die IDs des Raums. Das Y.Doc des Geräts wird nicht eingemischt.
+überträgt der Server nur die Änderungen des Geräts auf die IDs des Raums.
+
+Verglichen wird dabei nur der Baum, den der Wurzel-Eintrag erreicht. Nach der ersten Server-Nachricht hält das Y.Doc
+des Geräts beide ID-Sätze; tippt jemand in diesem Moment, enthält auch die Startbasis beide.
+
+Vom Y.Doc des Geräts übernimmt der Server danach nur die Historie (`yAbsorbClientHistory` in
+`packages/sync/src/offline-merge.ts`): Er bindet dessen Yjs-Einträge ein und setzt in derselben Transaktion alles
+Sichtbare wieder auf den Stand des Raums. Fremde IDs erscheinen dadurch nicht im Raum. Ohne die Historie würden
+spätere Änderungen derselben Verbindung, die darauf aufbauen, auf dem Server nie angewendet.
 
 Sonst bleibt es bei der Ablehnung mit 4014 („Datei extern verändert“). Ein Gerät ohne Offline-Warteschlange verbindet
 sich dann ohne Startbasis neu und übernimmt den Raum. Eingaben vor dem ersten Abgleich gehen in diesem Fall verloren;

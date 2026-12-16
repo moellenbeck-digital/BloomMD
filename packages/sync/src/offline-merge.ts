@@ -1,9 +1,10 @@
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import type { ServerWebSocket } from "bun";
 import * as decoding from "lib0/decoding";
 import { planOfflineMerge, serializeToMarkdown, UNKNOWN_DEVICE, OfflineIdentityConflictError, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE } from "@bloommd/core";
 import type { OfflineRoomState, SyncRoom, WebSocketData } from "./types";
 import type { SyncTelemetry } from "./observability";
+import { repairHandshake, snapshotNodes } from "./handshake-guard";
 
 /** Client announces the label of its device (varString), once per connection. */
 export const MSG_DEVICE = 2;
@@ -80,6 +81,25 @@ export function trackNodeAuthors(room: SyncRoom, yDoc: Y.Doc): void {
 }
 
 /**
+ * Takes a client's Yjs structures into the room without changing what the room shows. After a merge
+ * that only carried the changes over to the room's ids (#861) the room would otherwise miss what the
+ * client wrote itself: every later update of that client builds on it and would wait for it forever.
+ * Entries the client's state changes, adds or wins are written back, after its own, so they win on
+ * the client too.
+ */
+function yAbsorbClientHistory(yDoc: Y.Doc, state: Uint8Array, origin: unknown): void {
+  yDoc.transact(() => {
+    const yMeta = yDoc.getMap("meta");
+    const meta = new Map(yMeta.entries());
+    const nodes = snapshotNodes(yDoc);
+    Y.applyUpdate(yDoc, state);
+    for (const key of [...yMeta.keys()]) if (!meta.has(key)) yMeta.delete(key);
+    for (const [key, value] of meta) if (JSON.stringify(yMeta.get(key)) !== JSON.stringify(value)) yMeta.set(key, value);
+    repairHandshake(yDoc, nodes);
+  }, origin);
+}
+
+/**
  * Merges the offline state of one client into the room (rule A): snapshot of both starting versions
  * first, then the CRDT merge with the conflict copies. Repeated delivery changes nothing.
  * A message that cannot be read or merged falls back to the ordinary sync that follows it.
@@ -110,7 +130,10 @@ export function handleReconcileMessage(
     // Other node ids than the room (#861): the handshake answer that follows would add the whole note
     // a second time, so it stays guarded.
     if (plan.rebased) state.reconciled?.delete(ws);
-    if (!plan.changed) return;
+    if (!plan.changed) {
+      if (plan.rebased) yAbsorbClientHistory(room.yDoc, local, ws);
+      return;
+    }
     if (base.length > 0 && (state.snapshots || state.history)) {
       if (state.snapshots) {
         const serverMarkdown = serializeToMarkdown(plan.serverDocument);
@@ -147,6 +170,7 @@ export function handleReconcileMessage(
       }
     }
     const { conflictCopyIds } = plan.commit(ws);
+    if (plan.rebased) yAbsorbClientHistory(room.yDoc, local, ws);
     telemetry?.event({
       operation: conflictCopyIds.length > 0 ? "offline.merge.conflict" : "offline.merge",
       outcome: "success",

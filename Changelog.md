@@ -2,6 +2,16 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.65, Marketing 0.8.0-develop.65, Sync 0.8.0-develop.65] - 16.12.2026
+- Sync (Ticket 861): Eingaben zwischen dem Öffnen der Verbindung und der ersten Antwort des Servers gehen nicht mehr verloren, obwohl schon „verbunden“ angezeigt wird. / Sync (ticket 861): edits typed between opening the connection and the first answer of the server are no longer lost while the status already says "connected".
+- Sync (Ticket 861): Beim Offline-Merge werden Status, Fälligkeit, Zuständige und andere Metadaten pro Feld gemischt. Bisher verdrängte der Satz einer Seite den der anderen. / Sync (ticket 861): the offline merge combines status, due date, assignee and other metadata field by field. Before, one side's set replaced the other's.
+- Sync (Ticket 861): Hat das Gerät für dieselbe, im Raum unveränderte Notiz andere Knoten-IDs (Datei-Modus nach einer Umbenennung), bleiben seine Änderungen erhalten. Bisher gingen sie verloren oder es erschien „Datei extern verändert“. / Sync (ticket 861): when the device holds other node ids for the same note that the room has not changed (file mode after a rename), its changes are kept. Before, they were lost or "file changed externally" appeared.
+
+## [Web-App 0.8.0-develop.64, Marketing 0.8.0-develop.64, Sync 0.8.0-develop.64] - 16.12.2026
+- Sprachwahl bleibt beim Wechsel des Arbeitsbereichs, beim Verlassen und bei weiteren Sprüngen nach /app erhalten. / The language choice is kept when switching workspaces, when leaving, and on further jumps to /app.
+- Sync: Konfliktfassungen erscheinen in der Versionshistorie auch im Cloud- und Datenbank-Modus; beide Fassungen lassen sich wiederherstellen. / Sync: conflict versions appear in the version history also in cloud and database mode; both versions can be restored.
+- Keine Änderungen für Anwender (Hilfe-Dialog: eindeutige Schlüssel in der Tastenliste; CI und E2E-Tests). / No user-facing changes (help dialog: unique keys in the key list; CI and E2E tests).
+
 ## [Web-App 0.8.0-develop.63, Marketing 0.8.0-develop.63, Sync 0.8.0-develop.63, Desktop 0.8.0-develop.63] - 16.12.2026
 - Desktop (Ticket 1033): Die Kopfzeile der Desktop-App schrumpft bei schmalen Fenstern und kürzt den Dokumenttitel und den Speicherstatus, statt über den Rand hinauszulaufen. / Desktop (ticket 1033): the header of the desktop app shrinks on narrow windows and truncates the document title and the save status instead of running past the edge.
 

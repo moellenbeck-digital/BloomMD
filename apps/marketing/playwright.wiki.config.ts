@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { nextDevCommand } from "./playwright-server";
+import { nextServerCommand } from "./playwright-server";
 
 /**
  * The Wiki suite runs on its own, with its own server.
@@ -13,7 +13,8 @@ import { nextDevCommand } from "./playwright-server";
  * 2. Next.js refuses to run a second `next dev` for the same project ("Another next dev server is
  *    already running"), so two servers in one config is not an option either.
  *
- * Run with: `bun run --cwd apps/marketing test:e2e:wiki`
+ * Run with: `bun run --cwd apps/marketing test:e2e:wiki` (dev server). With `PLAYWRIGHT_SERVER_MODE=production` the
+ * suite runs against `next start` after `bun run --cwd apps/marketing build`.
  */
 
 const PORT = Number(process.env.PLAYWRIGHT_WIKI_PORT ?? 3311);
@@ -34,7 +35,7 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   webServer: {
-    command: nextDevCommand(PORT),
+    command: nextServerCommand(PORT),
     url: `${baseURL}/api/wiki`,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,

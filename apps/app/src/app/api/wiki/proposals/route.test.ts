@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -240,6 +240,37 @@ describe("POST approve", () => {
     const index = await readFile(join(wikiDir, "index.md"), "utf8");
     await writeFile(join(wikiDir, "index.md"), index.replace(/^---\n/, `---\nreviewers: ${value}\n`), "utf8");
   }
+
+  /** What the operator sees when applying fails: `partial` and `cause.code`, nothing from the error itself (#982). */
+  async function failedApplyLog(breakBundle: () => Promise<unknown>): Promise<string[]> {
+    const id = await seed(proposedPage("Freigegeben."));
+    await breakBundle();
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const response = await post(approve, id);
+      expect(response.status).toBe(500);
+      expect(await response.json()).toMatchObject({ code: "apply-failed" });
+      return spy.mock.calls.map((call) => call.join(" ").replace(id, "<id>"));
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  test("logs partial=false without path or system text when applying fails before the first write (#982)", async () => {
+    const lines = await failedApplyLog(async () => {
+      const index = await readFile(join(wikiDir, "index.md"), "utf8");
+      await writeFile(join(wikiDir, "index.md"), `${index.replace(/<!-- bloommd:index:(start|end) -->/g, "")}\n<!-- bloommd:index:end -->\n`, "utf8");
+    });
+    expect(lines).toEqual(["[BloomMD] Wiki proposal <id> could not be applied: WikiApplyError partial=false cause.code=none"]);
+  });
+
+  test("logs partial=true and cause.code when applying fails after the first write (#982)", async () => {
+    const lines = await failedApplyLog(async () => {
+      await rm(join(wikiDir, "log.md"), { force: true });
+      await mkdir(join(wikiDir, "log.md"));
+    });
+    expect(lines).toEqual(["[BloomMD] Wiki proposal <id> could not be applied: WikiApplyError partial=true cause.code=EISDIR"]);
+  });
 
   test("a signed-in user who is not on the reviewers list of index.md gets 403 and nothing changes (#531)", async () => {
     await setReviewers("[Grace Hopper]");

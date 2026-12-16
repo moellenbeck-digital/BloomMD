@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, readdir, mkdir, rename, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
 import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
@@ -859,6 +859,7 @@ export async function createWikiProposal(rootDir: string, changes: WikiChange[])
   const proposalChanges: WikiProposalChange[] = [];
   const sourceErrors: string[] = [];
   for (const change of changes) {
+    if (typeof change?.path !== "string") throw new Error("Wiki change needs a path.");
     const path = assertSafeMarkdownPath(change.path);
     if (unique.has(path)) throw new Error(`Proposal contains duplicate path: ${path}`);
     unique.add(path);
@@ -879,6 +880,7 @@ export async function createWikiProposal(rootDir: string, changes: WikiChange[])
 export function approveWikiProposal(proposal: WikiProposal, reviewer: string): WikiProposal {
   const normalizedReviewer = reviewer.trim();
   if (!normalizedReviewer) throw new Error("A reviewer is required to approve a Wiki proposal.");
+  if (Array.isArray(proposal.changes) && proposal.changes.some((change) => typeof change?.path !== "string")) throw new Error("Wiki change needs a path.");
   return { ...proposal, approvedBy: normalizedReviewer, approvedAt: new Date().toISOString() };
 }
 
@@ -912,6 +914,14 @@ export class WikiApplyError extends Error {
     super(message, { cause });
     this.name = "WikiApplyError";
   }
+}
+
+/** Fields of a failed apply for the operator log: no path, no page content, no system text. */
+export function wikiApplyLogFields(error: unknown): string {
+  // `applyWikiProposal` wraps every failure after it started writing in a `WikiApplyError`.
+  const partial = error instanceof WikiApplyError && error.partial;
+  const code = (error as { cause?: { code?: unknown } } | null | undefined)?.cause?.code;
+  return `partial=${partial} cause.code=${typeof code === "string" && /^[A-Z][A-Z0-9_]*$/.test(code) ? code : "none"}`;
 }
 
 /**
@@ -956,6 +966,10 @@ export async function validateWikiProposal(rootDir: string, proposal: WikiPropos
   if (proposal.version !== 1) return ["Unsupported Wiki proposal version."];
   const errors: string[] = [];
   for (const change of proposal.changes) {
+    if (typeof change?.path !== "string") {
+      errors.push("Wiki change needs a path.");
+      continue;
+    }
     const current = await readFile(absoluteWikiPath(rootDir, change.path), "utf8").catch(() => null);
     const currentHash = current === null ? null : hashWikiContent(current);
     if (currentHash !== change.beforeHash) errors.push(`${STALE_SOURCE_PREFIX}: ${change.path}`);
@@ -971,8 +985,15 @@ export async function validateWikiProposal(rootDir: string, proposal: WikiPropos
 async function writeAtomic(path: string, content: string): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const temporary = `${path}.tmp-${randomUUID()}`;
-  await writeFile(temporary, content, "utf8");
-  await rename(temporary, path);
+  try {
+    await writeFile(temporary, content, "utf8");
+    await rename(temporary, path);
+  } catch (error) {
+    // A failed write must not leave a temporary file behind: `apply` reports the wiki as unchanged.
+    // If cleaning up fails too, the error of the write is the one to report.
+    await rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export async function applyWikiProposal(rootDir: string, proposal: WikiProposal): Promise<WikiDiff[]> {
@@ -996,8 +1017,8 @@ export async function applyWikiProposal(rootDir: string, proposal: WikiProposal)
       const path = absoluteWikiPath(rootDir, change.path);
       const before = await readFile(path, "utf8").catch(() => "");
       diffs.push({ path: change.path, beforeHash: change.beforeHash, afterHash: change.afterHash, text: lineDiff(before, change.content) });
-      written = true;
       await writeAtomic(path, change.content);
+      written = true;
     }
     await regenerateWikiIndex(rootDir);
     await appendWikiLog(rootDir, { message: `Applied approved Wiki proposal: ${proposal.changes.length} page(s)`, actor: proposal.approvedBy, proposalId: proposal.id });

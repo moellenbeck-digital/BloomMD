@@ -44,6 +44,21 @@ test("mobile editorial, download and OpenClaw docs keep their next action reacha
   }
 });
 
+// Long German compounds in a legal headline must wrap instead of widening the page on small phones.
+for (const path of ["/datenschutz", "/impressum", "/agb", "/widerruf", "/cookies", "/lizenz"]) {
+  test(`legal page ${path} has no horizontal overflow on narrow phones @t496`, async ({ page }) => {
+    for (const lang of ["de", "en"]) {
+      await page.goto(lang === "de" ? path : `${path}?lang=en`);
+      await expect(page.locator("h1")).toBeVisible();
+      for (const width of [320, 360, 390]) {
+        await page.setViewportSize({ width, height: 700 });
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow, `${path} (${lang}) should fit ${width}px`).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+}
+
 // Keep each route's navigation and scan inside its own unchanged test budget.
 // Readiness follows visible content, not analytics/media network activity.
 for (const path of ["/", "/en", "/demo", "/templates"]) {

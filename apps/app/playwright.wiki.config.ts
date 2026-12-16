@@ -31,7 +31,8 @@ const baseURL = `http://localhost:${PORT}`;
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /wiki\.spec\.ts/,
+  // wiki-sources-t87 mocks `/api/wiki` itself; it is listed here because CI runs no other suite that contains it (#709).
+  testMatch: [/wiki\.spec\.ts/, /wiki-sources-t87\.spec\.ts/],
   timeout: 30_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,

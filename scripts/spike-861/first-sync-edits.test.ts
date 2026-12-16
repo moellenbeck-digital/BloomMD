@@ -19,6 +19,7 @@ import {
   yRenameNode,
 } from "../../packages/core/src/index";
 import { SyncProvider } from "../../packages/ui/src/sync/SyncProvider";
+import { whenEditable } from "./whenEditable";
 import { createMemoryOfflineStorage, docFromRecord } from "../../packages/ui/src/sync/offline-queue";
 import { createRoomManager } from "../../packages/sync/src/rooms";
 import { createSyncServer } from "../../packages/sync/src/server";
@@ -116,8 +117,10 @@ async function openAndEditBeforeFirstSync(withOfflineQueue: boolean) {
   });
   cleanups.push(() => provider.destroy());
   // Typed before the socket is open, so before the first exchange.
-  yRenameNode(doc, "alpha", "Alpha umbenannt");
-  yAddNode(doc, "root", "Neuer Knoten");
+  whenEditable(provider, () => {
+    yRenameNode(doc, "alpha", "Alpha umbenannt");
+    yAddNode(doc, "root", "Neuer Knoten");
+  });
   provider.connect();
   await waitFor(() => provider.getStatus() === "connected", "the connection");
   // Room, device and the saved note all show the edits; the handshake has been answered by then.
@@ -202,7 +205,7 @@ describe("first sync without a local queue: base from the start state (#861)", (
       onStatusChange: (status) => statuses.push(status),
     });
     cleanups.push(() => provider.destroy());
-    yRenameNode(doc, "fremd-alpha", "Alpha umbenannt");
+    whenEditable(provider, () => yRenameNode(doc, "fremd-alpha", "Alpha umbenannt"));
     return { server, doc, provider, failures, statuses };
   }
 
@@ -267,8 +270,8 @@ describe("two devices, one room, edits before the first sync (database mode, rea
         const a = make("Gerät A");
         const b = make("Gerät B");
         // Both type before the first exchange, on different nodes, and connect at the same time.
-        yRenameNode(a.doc, "alpha", "Alpha Gerät A");
-        yRenameNode(b.doc, "beta", "Beta Gerät B");
+        whenEditable(a.provider, () => yRenameNode(a.doc, "alpha", "Alpha Gerät A"));
+        whenEditable(b.provider, () => yRenameNode(b.doc, "beta", "Beta Gerät B"));
         a.provider.connect();
         b.provider.connect();
         await waitFor(
@@ -294,7 +297,7 @@ describe("two devices, one room, edits before the first sync (database mode, rea
 });
 
 /** Opens a device and runs `edit` while the socket is open and the server has not answered yet. */
-function connectAndEdit(url: string, device: string, withOfflineQueue: boolean, edit: (doc: ReturnType<typeof documentToYDoc>, ws: WebSocket) => void) {
+function connectAndEdit(url: string, device: string, withOfflineQueue: boolean, edit: (doc: ReturnType<typeof documentToYDoc>, ws: WebSocket, type: (input: () => void) => void) => void) {
   const doc = documentToYDoc(parseFile("erster-abgleich.md", MARKDOWN));
   let edited = false;
   let provider: SyncProvider | null = null;
@@ -309,7 +312,7 @@ function connectAndEdit(url: string, device: string, withOfflineQueue: boolean, 
     onStatusChange: (status) => {
       if (status !== "connected" || edited) return;
       edited = true;
-      edit(doc, (provider as unknown as { ws: WebSocket }).ws);
+      edit(doc, (provider as unknown as { ws: WebSocket }).ws, (input) => whenEditable(provider, input));
     },
   });
   cleanups.push(() => provider!.destroy());
@@ -326,10 +329,10 @@ describe("edits between the open socket and the first server answer (database mo
     test(`rename and new node survive, ${queue} offline queue (${RUNS} runs)`, async () => {
       for (let run = 1; run <= RUNS; run += 1) {
         const server = startDatabaseServer();
-        const { doc } = connectAndEdit(server.url, "Laptop", withOfflineQueue, (doc) => {
+        const { doc } = connectAndEdit(server.url, "Laptop", withOfflineQueue, (doc, _ws, type) => type(() => {
           yRenameNode(doc, "alpha", "Alpha umbenannt");
           yAddNode(doc, "root", "Neuer Knoten");
-        });
+        }));
         const edited = EDITED.join("|");
         await waitFor(() => server.roomTitles().join("|") === edited && titlesOf(doc).join("|") === edited, "the edits in room and device");
         await waitFor(() => server.saved.some((titles) => titles.join("|") === edited), "the save");
@@ -341,8 +344,8 @@ describe("edits between the open socket and the first server answer (database mo
 
     test(`the edit survives a drop before the first answer, ${queue} offline queue`, async () => {
       const server = startDatabaseServer();
-      const { doc } = connectAndEdit(server.url, "Laptop", withOfflineQueue, (doc, ws) => {
-        yRenameNode(doc, "alpha", "Alpha umbenannt");
+      const { doc } = connectAndEdit(server.url, "Laptop", withOfflineQueue, (doc, ws, type) => {
+        type(() => yRenameNode(doc, "alpha", "Alpha umbenannt"));
         ws.close();
       });
       const edited = ["Alpha umbenannt", "Beta", "Wurzel"].join("|");
@@ -353,8 +356,8 @@ describe("edits between the open socket and the first server answer (database mo
     test(`two devices: both edits arrive in the room and on both devices, ${queue} offline queue (${RUNS} runs)`, async () => {
       for (let run = 1; run <= RUNS; run += 1) {
         const server = startDatabaseServer();
-        const a = connectAndEdit(server.url, "Gerät A", withOfflineQueue, (doc) => yRenameNode(doc, "alpha", "Alpha Gerät A"));
-        const b = connectAndEdit(server.url, "Gerät B", withOfflineQueue, (doc) => yRenameNode(doc, "beta", "Beta Gerät B"));
+        const a = connectAndEdit(server.url, "Gerät A", withOfflineQueue, (doc, _ws, type) => type(() => yRenameNode(doc, "alpha", "Alpha Gerät A")));
+        const b = connectAndEdit(server.url, "Gerät B", withOfflineQueue, (doc, _ws, type) => type(() => yRenameNode(doc, "beta", "Beta Gerät B")));
         const joined = BOTH_EDITED.join("|");
         await waitFor(
           () => server.roomTitles().join("|") === joined && titlesOf(a.doc).join("|") === joined && titlesOf(b.doc).join("|") === joined,
@@ -438,8 +441,10 @@ describe("foreign node ids and an edit after the first server message (#861, dat
                 if (new Uint8Array(event.data as ArrayBuffer)[0] !== 0) return;
                 if (moment === "the room's state" && !doc.getMap("nodes").has("alpha")) return;
                 edited = true;
-                renameShown(doc, "Alpha", "Alpha umbenannt");
-                yAddNode(doc, yDocToDocument(doc).rootId, "Neuer Knoten");
+                whenEditable(provider, () => {
+                  renameShown(doc, "Alpha", "Alpha umbenannt");
+                  yAddNode(doc, yDocToDocument(doc).rootId, "Neuer Knoten");
+                });
               };
             },
           });
@@ -485,7 +490,7 @@ describe("foreign node ids and an edit after the first server message (#861, dat
 type Doc = ReturnType<typeof documentToYDoc>;
 
 /** A device with its own Y.Doc from `markdown`; `hook` sees each socket before anything goes out. */
-function openDevice(url: string, markdown: string, clientID: number, withOfflineQueue: boolean, hook: (ws: WebSocket, doc: Doc, acked: () => boolean) => void) {
+function openDevice(url: string, markdown: string, clientID: number, withOfflineQueue: boolean, hook: (ws: WebSocket, doc: Doc, acked: () => boolean, type: (input: () => void) => void) => void) {
   const Doc = documentToYDoc(parseFile("erster-abgleich.md", MARKDOWN)).constructor as new () => Doc;
   const doc = new Doc();
   doc.clientID = clientID;
@@ -504,7 +509,7 @@ function openDevice(url: string, markdown: string, clientID: number, withOffline
     ...(withOfflineQueue ? { offline: { key: "k", storage, device: "Laptop", base: null } } : {}),
     onFailure: (failure) => failures.push(failure.kind),
     onStatusChange: (status) => {
-      if (status === "connected") hook(internals().ws, doc, () => internals().acked);
+      if (status === "connected") hook(internals().ws, doc, () => internals().acked, (input) => whenEditable(provider, input));
     },
   });
   cleanups.push(() => provider!.destroy());
@@ -545,13 +550,15 @@ describe("foreign node ids, edits right behind a server message (#861, database 
           test(`edit behind server message ${k} plus a follow-up edit at once, ${label}`, async () => {
             const server = startDatabaseServer();
             let edited = false;
-            const device = openDevice(server.url, markdown, clientID, withOfflineQueue, (ws, doc) => {
+            const device = openDevice(server.url, markdown, clientID, withOfflineQueue, (ws, doc, _acked, type) => {
               onSyncMessage(ws, (count) => {
                 if (edited || count !== k) return;
                 edited = true;
-                renameShown(doc, "Alpha", "Alpha umbenannt");
-                // The follow-up leaves before the server answered the first one.
-                queueMicrotask(() => yAddNode(doc, yDocToDocument(doc).rootId, "Neuer Knoten"));
+                type(() => {
+                  renameShown(doc, "Alpha", "Alpha umbenannt");
+                  // The follow-up leaves before the server answered the first one.
+                  queueMicrotask(() => yAddNode(doc, yDocToDocument(doc).rootId, "Neuer Knoten"));
+                });
               });
             });
             const wanted = EDITED.join("|");
@@ -569,7 +576,7 @@ describe("foreign node ids, edits right behind a server message (#861, database 
             const server = startDatabaseServer();
             let edited = false;
             let dropped = false;
-            const device = openDevice(server.url, markdown, clientID, withOfflineQueue, (ws, doc) => {
+            const device = openDevice(server.url, markdown, clientID, withOfflineQueue, (ws, doc, _acked, type) => {
               if (dropped) return;
               let dead = false;
               const send = ws.send.bind(ws);
@@ -585,8 +592,10 @@ describe("foreign node ids, edits right behind a server message (#861, database 
               };
               onSyncMessage(ws, (count) => {
                 if (edited || count !== k) return;
-                edited = true;
-                renameShown(doc, "Alpha", "Alpha umbenannt");
+                type(() => {
+                  edited = true;
+                  renameShown(doc, "Alpha", "Alpha umbenannt");
+                });
               });
               // A dropped line brings nothing in either: only the message at hand is still handled.
               const receive = ws.onmessage!.bind(ws);

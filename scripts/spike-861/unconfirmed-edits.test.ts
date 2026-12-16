@@ -14,6 +14,7 @@ import {
   yRenameNode,
 } from "../../packages/core/src/index";
 import { SyncProvider } from "../../packages/ui/src/sync/SyncProvider";
+import { editable, whenEditable } from "./whenEditable";
 import { createMemoryOfflineStorage, docFromRecord } from "../../packages/ui/src/sync/offline-queue";
 import { createRoomManager } from "../../packages/sync/src/rooms";
 import { createSyncServer } from "../../packages/sync/src/server";
@@ -198,6 +199,7 @@ describe("typing into a title during the first sync loses no character", () => {
             await waitFor(() => device.provider.getStatus() === "connected");
             let typed = "";
             for (let i = 0; i < 30; i += 1) {
+              await editable(device.provider);
               const id = idOf(device.doc, "Alpha");
               const title = yDocToDocument(device.doc).nodes.get(id)!.title;
               const key = String.fromCharCode(97 + (i % 26));
@@ -405,8 +407,10 @@ describe("foreign node ids: no title is ever emptied", () => {
           ws.onmessage = (event: MessageEvent) => {
             receive(event);
             if (new Uint8Array(event.data as ArrayBuffer)[0] !== 0 || ++count !== k) return;
-            rename(device.doc, "Alpha", "Alpha umbenannt");
-            queueMicrotask(() => rename(device.doc, "Beta", "Beta umbenannt"));
+            whenEditable(device.provider, () => {
+              rename(device.doc, "Alpha", "Alpha umbenannt");
+              queueMicrotask(() => rename(device.doc, "Beta", "Beta umbenannt"));
+            });
           };
           const wanted = "Wurzel|Alpha umbenannt|Beta umbenannt";
           await waitFor(() => device.acked() && shown(server.doc()) === wanted && shown(device.doc) === wanted, 2500);

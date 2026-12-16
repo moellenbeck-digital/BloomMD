@@ -611,8 +611,9 @@ describe("agent token rights, proposals and log", () => {
     __setMarketSqlForTest(sql);
     await migrateMarketSchema();
     expect(statements).toContain(expected[0]!);
-    expect(statements).toContain("alter table bloom_agent_token_changes drop constraint bloom_agent_token_changes_event_check");
-    expect(statements).toContain(expected[2]!);
+    // Drop and add in one statement (#943): a failed add keeps the old check in place.
+    const table = "alter table bloom_agent_token_changes ";
+    expect(statements).toContain(`${table}drop constraint bloom_agent_token_changes_event_check, ${expected[2]!.slice(table.length)}`);
     // With the new check in place nothing is dropped again (no lock on every start).
     statements.length = 0;
     const current = ((parts: TemplateStringsArray) => {

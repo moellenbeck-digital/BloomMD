@@ -269,6 +269,6 @@
     "happy-dom": "^21.0.4",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
-    "vite": "8.2.4"
+    "vite": "8.2.6"
   }
 }

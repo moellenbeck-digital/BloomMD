@@ -119,6 +119,18 @@ mit `reviewerChecked`, ob der Name geprüft wurde. Fehlt die Liste (oder `--wiki
 geprüft, und jeder Name ist erlaubt. Eine Anmeldung ist das nicht: Den Namen gibt an, wer den Befehl
 ausführt.
 
+**Liste anlegen:** Öffne die `index.md` im Bundle-Ordner und ergänze im Kopf zwischen den beiden
+`---`-Zeilen:
+
+```yaml
+reviewers:
+  - ada
+  - grace
+```
+
+Solange die Liste fehlt, weist `bloommd-wiki lint` mit einer Zeile `Hinweis:` auf stderr darauf hin.
+Das ist kein Befund: Ausgabe und Exit-Code bleiben gleich.
+
 `apply` schreibt kein `verified`. Die Freigabe eines Vorschlags ist keine Prüfung der Seite; das
 `verified` setzt, wer die Seite geprüft hat, selbst auf der Seite. Download und Einstieg stehen unter
 [Optionale Kommandozeilen-Tools](/docs/command-line-tools).

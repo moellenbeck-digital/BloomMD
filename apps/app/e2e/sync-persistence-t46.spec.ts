@@ -151,10 +151,24 @@ async function resetNode(browser: Browser, leftover: string[]) {
   }
 }
 
+/**
+ * After a failed test only: rename the leftover back. A failing reset is recorded and must not replace the error of the
+ * test itself — in the finally block it would hide which step failed (#798).
+ */
+async function restoreAfterFailure(browser: Browser, testInfo: TestInfo, leftover: string) {
+  await resetNode(browser, [leftover]).catch(async (error: unknown) => {
+    console.warn(`Reset of "${leftover}" failed: ${String(error)}`);
+    await testInfo.attach("reset-failed.txt", { body: String(error), contentType: "text/plain" });
+  });
+}
+
 test.describe.configure({ mode: "serial" });
 test.setTimeout(150_000);
+// Playwright has no action limit by default: a click that never succeeds then only ends with the 150 s test timeout,
+// which does not name the step (#798). The test timeout stays unchanged.
+test.use({ actionTimeout: 30_000, navigationTimeout: 45_000 });
 
-test("@t46 rename at client A is persisted: reload at A and B shows it, editing continues afterwards", async ({ browser }) => {
+test("@t46 rename at client A is persisted: reload at A and B shows it, editing continues afterwards", async ({ browser }, testInfo) => {
   const clientA = await signUpAndOpenApp(browser, "reload-a");
   const clientB = await signUpAndOpenApp(browser, "reload-b");
   const first = t46Label("reload-1");
@@ -186,11 +200,11 @@ test("@t46 rename at client A is persisted: reload at A and B shows it, editing 
   } finally {
     await dispose(browser, clientA);
     await dispose(browser, clientB);
-    if (current !== ORIGINAL_LABEL) await resetNode(browser, [current]);
+    if (current !== ORIGINAL_LABEL) await restoreAfterFailure(browser, testInfo, current);
   }
 });
 
-test("@t46 change survives a dropped sync connection: reconnect keeps it, reload shows it", async ({ browser }) => {
+test("@t46 change survives a dropped sync connection: reconnect keeps it, reload shows it", async ({ browser }, testInfo) => {
   const clientA = await signUpAndOpenApp(browser, "reconnect-a");
   const clientB = await signUpAndOpenApp(browser, "reconnect-b");
   const label = t46Label("reconnect");
@@ -215,7 +229,7 @@ test("@t46 change survives a dropped sync connection: reconnect keeps it, reload
   } finally {
     await dispose(browser, clientA);
     await dispose(browser, clientB);
-    if (current !== ORIGINAL_LABEL) await resetNode(browser, [current]);
+    if (current !== ORIGINAL_LABEL) await restoreAfterFailure(browser, testInfo, current);
   }
 });
 
@@ -245,7 +259,7 @@ test("@t46 @t760 state survives room teardown after all clients left", async ({ 
     await expect(nodeByLabel(clientC.page, ORIGINAL_LABEL)).toBeVisible();
   } finally {
     await dispose(browser, clientC);
-    if (current !== ORIGINAL_LABEL) await resetNode(browser, [current]);
+    if (current !== ORIGINAL_LABEL) await restoreAfterFailure(browser, testInfo, current);
   }
 });
 
@@ -274,6 +288,6 @@ test("@t46 @t760 change right before closing the tab is persisted", async ({ bro
     await expect(nodeByLabel(clientD.page, ORIGINAL_LABEL)).toBeVisible();
   } finally {
     await dispose(browser, clientD);
-    if (current !== ORIGINAL_LABEL) await resetNode(browser, [current]);
+    if (current !== ORIGINAL_LABEL) await restoreAfterFailure(browser, testInfo, current);
   }
 });

@@ -177,6 +177,8 @@ bun run --cwd apps/app test:e2e:offline
 # über `POST /restart` am Steuer-Port (nur 127.0.0.1, Standard 4622, `PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT`) wirklich
 # neu (SIGTERM, neuer Prozess). Nur im lokalen Modus.
 bun run --cwd apps/app test:e2e:offline -- --grep @t493
+# nur @t860: zwei Clients verschieben gegenläufig (A unter B, B unter A): beide online, einer oder beide offline
+bun run --cwd apps/app test:e2e:offline -- --grep @t860
 
 # E2E @t261 im Cloud-Modus, lokal (#492): eigener Sync-Server und App auf einer migrierten Wegwerf-Postgres,
 # echte Anmeldung über die Mail-Outbox (kein Sitzungs-Bypass)

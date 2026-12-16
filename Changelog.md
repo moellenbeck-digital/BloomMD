@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Wiki (Ticket 980): `bloommd-wiki lint` weist in einer Zeile „Hinweis:“ darauf hin, wenn die `index.md` keine Prüferliste (`reviewers`) hat; die Meldung von `approve` nennt keinen Bundle-Pfad mehr. / Wiki (ticket 980): `bloommd-wiki lint` says in a “Hinweis:” line when `index.md` has no reviewer list (`reviewers`); the `approve` message no longer shows the bundle path.
 - Wiki (Ticket 979): Ein Vorschlagseintrag ohne Pfad (etwa `changes: [null]`) ergibt bei `propose` und `approve` die Meldung „Wiki change needs a path.“ statt eines TypeError-Texts. / Wiki (ticket 979): a proposal entry without a path (e.g. `changes: [null]`) answers “Wiki change needs a path.” on `propose` and `approve` instead of a TypeError text.
 - Sync (Ticket 861): Eingaben zwischen dem Öffnen der Verbindung und der ersten Antwort des Servers gehen nicht mehr verloren, obwohl schon „verbunden“ angezeigt wird. / Sync (ticket 861): edits typed between opening the connection and the first answer of the server are no longer lost while the status already says "connected".
 - Sync (Ticket 861): Beim Offline-Merge werden Status, Fälligkeit, Zuständige und andere Metadaten pro Feld gemischt. Bisher verdrängte der Satz einer Seite den der anderen. / Sync (ticket 861): the offline merge combines status, due date, assignee and other metadata field by field. Before, one side's set replaced the other's.

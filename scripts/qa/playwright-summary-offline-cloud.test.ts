@@ -51,12 +51,14 @@ describe("offline cloud mode: 2 passed, 2 skipped", () => {
     expect(out).toContain("failed, interrupted or not run cases found (1 failed");
   });
 
-  test("a flaky case: step green with a warning, passed + flaky is the case count", () => {
+  test("a flaky case (passed only on a retry): step red with an error line, passed + flaky is the case count", () => {
     const { code, out } = check("offline-cloud-flaky.txt");
-    expect(code).toBe(0);
+    expect(code).toBe(1);
     expect(out).toContain("offline cloud mode: 1 passed, 1 flaky, 2 skipped");
-    expect(out).toContain("::warning title=offline cloud mode::1 flaky case(s)");
-    expect(out).not.toContain("::error");
+    expect(out).toContain("::error title=offline cloud mode::1 flaky: passed only on a retry");
+    expect(out).not.toContain("::warning");
+    // the case count is right (1 + 1 = 2), so the flaky error is the only one
+    expect(out).not.toContain("expected 2 passed");
   });
 
   test("empty log (no summary line at all): step red, not green", () => {

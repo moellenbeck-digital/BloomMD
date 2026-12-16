@@ -49,12 +49,14 @@ describe("mobile-matrix: 12 passed, 2 skipped (the two skips are documented in c
     expect(out).toContain("failed, interrupted or not run cases found (1 failed");
   });
 
-  test("a flaky case: step green with a warning, passed + flaky is the case count", () => {
+  test("a flaky case (passed only on a retry): step red with an error line, passed + flaky is the case count", () => {
     const { code, out } = check("mobile-matrix-flaky.txt", "mobile-matrix", 12, 2);
-    expect(code).toBe(0);
+    expect(code).toBe(1);
     expect(out).toContain("mobile-matrix: 11 passed, 1 flaky, 2 skipped");
-    expect(out).toContain("::warning title=mobile-matrix::1 flaky case(s)");
-    expect(out).not.toContain("::error");
+    expect(out).toContain("::error title=mobile-matrix::1 flaky: passed only on a retry");
+    expect(out).not.toContain("::warning");
+    // the case count is right (11 + 1 = 12), so the flaky error is the only one
+    expect(out).not.toContain("expected 12 passed");
   });
 });
 

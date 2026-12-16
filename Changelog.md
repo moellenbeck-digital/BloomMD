@@ -1,6 +1,9 @@
 # Changelog
 
 ## In Entwicklung
+- Doku-Links (Ticket 949): Die Store-Support-Adresse der App zeigt nicht mehr auf die unveröffentlichte iPad-Hilfeseite (404), sondern auf die Fehlerbehebung mit Kontaktadresse. Ein Test prüft ohne Netz alle Verweise auf Hilfeseiten und die relativen Links in README und `docs/`. / Docs links (ticket 949): the app's store support address no longer points to the unpublished iPad help page (404) but to the troubleshooting page with the contact address. A test checks, without network, every reference to help pages and the relative links in the README files and `docs/`.
+
+## [Web-App 0.8.0-develop.65, Marketing 0.8.0-develop.65, Sync 0.8.0-develop.65] - 16.12.2026
 - Sync (Ticket 861): Eingaben zwischen dem Öffnen der Verbindung und der ersten Antwort des Servers gehen nicht mehr verloren, obwohl schon „verbunden“ angezeigt wird. / Sync (ticket 861): edits typed between opening the connection and the first answer of the server are no longer lost while the status already says "connected".
 - Sync (Ticket 861): Beim Offline-Merge werden Status, Fälligkeit, Zuständige und andere Metadaten pro Feld gemischt. Bisher verdrängte der Satz einer Seite den der anderen. / Sync (ticket 861): the offline merge combines status, due date, assignee and other metadata field by field. Before, one side's set replaced the other's.
 - Sync (Ticket 861): Hat das Gerät für dieselbe, im Raum unveränderte Notiz andere Knoten-IDs (Datei-Modus nach einer Umbenennung), bleiben seine Änderungen erhalten. Bisher gingen sie verloren oder es erschien „Datei extern verändert“. / Sync (ticket 861): when the device holds other node ids for the same note that the room has not changed (file mode after a rename), its changes are kept. Before, they were lost or "file changed externally" appeared.

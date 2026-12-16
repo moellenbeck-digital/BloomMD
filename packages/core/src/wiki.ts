@@ -859,6 +859,7 @@ export async function createWikiProposal(rootDir: string, changes: WikiChange[])
   const proposalChanges: WikiProposalChange[] = [];
   const sourceErrors: string[] = [];
   for (const change of changes) {
+    if (typeof change?.path !== "string") throw new Error("Wiki change needs a path.");
     const path = assertSafeMarkdownPath(change.path);
     if (unique.has(path)) throw new Error(`Proposal contains duplicate path: ${path}`);
     unique.add(path);

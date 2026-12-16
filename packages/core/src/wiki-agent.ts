@@ -94,7 +94,7 @@ function assertWikiRight(rights: WikiAgentRights, paths: unknown[], needed: "pro
 function proposalPagePaths(proposal: WikiProposal): string[] {
   const changes = proposal.changes;
   if (!Array.isArray(changes) || changes.length === 0) throw new Error("A Wiki proposal needs at least one page.");
-  return changes.map((change) => change.path);
+  return changes.map((change) => change?.path);
 }
 
 /**
@@ -170,7 +170,7 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
   if (name === "knowledge_wiki_propose") {
     const changes = args.changes;
     if (!Array.isArray(changes)) throw new Error("Argument changes must be an array.");
-    if (rights) assertWikiRight(rights, (changes as WikiChange[]).map((change) => change.path), "propose");
+    if (rights) assertWikiRight(rights, (changes as WikiChange[]).map((change) => change?.path), "propose");
     return { value: await createWikiProposal(rootDir, changes as WikiChange[]) };
   }
 

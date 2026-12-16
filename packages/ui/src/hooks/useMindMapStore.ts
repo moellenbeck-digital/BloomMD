@@ -20,7 +20,7 @@ import type { Node, Edge } from "@xyflow/react";
 import { type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
 import { initialWorkspaceCollapse } from "./workspace-view";
 import { computeVisibleLayout } from "./visible-layout";
-import { SyncProvider, type OfflineQueueOptions } from "../sync/SyncProvider";
+import { DEFAULT_INPUT_LOCK_TIMEOUT_MS, SyncProvider, type OfflineQueueOptions } from "../sync/SyncProvider";
 import {
   createIndexedDbOfflineStorage,
   docFromRecord,
@@ -82,7 +82,12 @@ interface MindMapState {
   layoutPending: boolean;
   layoutFailed: boolean;
   document: MindMapDocument | null;
+  /** Editing is blocked: missing rights (`rightsReadOnly`) or the first sync is running (`syncLocked`). */
   readOnly: boolean;
+  /** Blocked by rights or revoked access only. Hosts use this where "read-only" means permission. */
+  rightsReadOnly: boolean;
+  /** Set while a freshly opened note waits for its first sync (#861, experiment). */
+  syncLocked: boolean;
   nodes: Node<MindMapNodeData>[];
   edges: Edge[];
   selectedNodeId: string | null;
@@ -291,6 +296,9 @@ function emitSyncE2EEvent(name: string, detail: Record<string, unknown>) {
  * refusal must reach the user instead of looking like an unresponsive canvas.
  */
 function reportBlockedEdit(set: (partial: Partial<MindMapState>) => void, error: unknown): null {
+  // During the first sync the canvas says so itself; "read-only" would be wrong.
+  const { syncLocked, rightsReadOnly } = useMindMapStore.getState();
+  if (syncLocked && !rightsReadOnly) return null;
   const message = error instanceof Error ? error.message : "This change is not possible.";
   console.warn("[bloommd] structural edit blocked:", message);
   set({ statusMessage: message });
@@ -324,11 +332,49 @@ function isAutoEditTargetVisible(id: string): boolean {
     bounds.right <= viewport.right && bounds.bottom <= viewport.bottom;
 }
 
-export const useMindMapStore = create<MindMapState>((set, get) => ({
+/** Outdated releases (document switched, provider replaced) carry an older token and do nothing. */
+let inputLockToken = 0;
+let inputLockTimer: ReturnType<typeof setTimeout> | null = null;
+/** Notes that were released once: a new provider for them never locks again. */
+const releasedDocs = new WeakSet<Y.Doc>();
+
+export const useMindMapStore = create<MindMapState>((set, get) => {
+  const rights = (blocked: boolean) => ({ rightsReadOnly: blocked, readOnly: blocked || get().syncLocked });
+  const unlockInput = (token = inputLockToken) => {
+    if (token !== inputLockToken) return;
+    if (inputLockTimer) clearTimeout(inputLockTimer);
+    inputLockTimer = null;
+    if (!get().syncLocked) return;
+    const { yDoc } = get();
+    if (yDoc) releasedDocs.add(yDoc);
+    set({ syncLocked: false, readOnly: get().rightsReadOnly });
+  };
+  /** Locks until the returned function runs; the timer covers the time before a provider exists. */
+  const lockInput = () => {
+    dropInputLock();
+    const token = inputLockToken;
+    const deadline = Date.now() + DEFAULT_INPUT_LOCK_TIMEOUT_MS;
+    if (typeof navigator === "undefined" || navigator.onLine !== false) {
+      set({ syncLocked: true, readOnly: true });
+      inputLockTimer = setTimeout(() => unlockInput(token), DEFAULT_INPUT_LOCK_TIMEOUT_MS);
+    }
+    return { release: () => unlockInput(token), remainingMs: () => Math.max(1, deadline - Date.now()) };
+  };
+  /** For a replaced or closed document: drop the lock and ignore its late releases. */
+  function dropInputLock() {
+    inputLockToken += 1;
+    if (inputLockTimer) clearTimeout(inputLockTimer);
+    inputLockTimer = null;
+    if (get().syncLocked) set({ syncLocked: false, readOnly: get().rightsReadOnly });
+  }
+
+  return {
   layoutPending: false,
   layoutFailed: false,
   document: null,
   readOnly: false,
+  rightsReadOnly: false,
+  syncLocked: false,
   nodes: [],
   edges: [],
   selectedNodeId: null,
@@ -373,6 +419,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     cancelLayout();
     // A status message belongs to the document it was raised for; never carry it across navigation.
     set({ layoutPending: false, layoutFailed: false, statusMessage: null, editRevision: 0, savedRevision: 0, offlinePending: false, mapViewport: null, restoreViewport: null });
+    dropInputLock();
     // Cleanup previous sync provider FIRST (before destroying Y.Doc)
     const prevProvider = get().syncProvider;
     if (prevProvider) prevProvider.destroy();
@@ -383,7 +430,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
     // Handle null/reset case
     if (!doc) {
-      set({ yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: null, readOnly: false, nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
+      set({ yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: null, ...rights(false), nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
       return;
     }
 
@@ -444,7 +491,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const collapsedIds = initialWorkspaceCollapse(doc, get().document, get().collapsedIds);
     const edgeMode = doc.derived?.kind === "workspace" ? "all" : get().edgeMode;
     const { nodes, edges } = computeLayout(doc, collapsedIds, null, edgeMode);
-    set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
+    set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: doc, ...rights(isWorkspaceMindMap(doc) || doc.storage?.permission === "read"), nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
   },
 
   setStorageMetadata: (storage) => {
@@ -453,7 +500,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (yDoc) {
       yDoc.getMap("meta").set("storage", storage ? structuredClone(storage) : null);
     }
-    set({ document: { ...doc, storage }, readOnly: isWorkspaceMindMap(doc) || storage?.permission === "read" });
+    set({ document: { ...doc, storage }, ...rights(isWorkspaceMindMap(doc) || storage?.permission === "read") });
   },
 
   setDocumentFilePath: (filePath) => {
@@ -467,6 +514,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     cancelPendingNodeFocus();
     cancelLayout();
     set({ layoutPending: false, layoutFailed: false });
+    dropInputLock();
     // Cleanup previous state
     const prevProvider = get().syncProvider;
     if (prevProvider) prevProvider.destroy();
@@ -526,7 +574,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     set({
       yDoc, undoManager,
       syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [],
-      document: null, readOnly: false, nodes: [], edges: [],
+      document: null, ...rights(false), nodes: [], edges: [],
       selectedNodeId: null,
       selectedNodeIds: [],
       lastCreatedNodeId: null,
@@ -539,10 +587,13 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (!filename) return;
 
     const url = buildSyncWebSocketUrl(syncUrl, filename);
+    const lock = lockInput();
     const provider = new SyncProvider({
       url,
       doc: yDoc,
       awarenessIdentity,
+      inputLockTimeoutMs: lock.remainingMs(),
+      onInputRelease: lock.release,
       onStatusChange: (status) => {
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
         // Keep the last known collaborators during an automatic reconnect. Explicit provider
@@ -550,7 +601,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       },
       onAccessRevoked: () => {
         set({
-          readOnly: true,
+          ...rights(true),
           syncStatus: "disconnected",
           remoteUsers: [],
           statusMessage: "Der Zugriff auf diesen Workspace wurde entzogen.",
@@ -592,8 +643,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { yDoc, syncProvider: existing, document: doc } = get();
     if (!yDoc || !doc) return;
 
+    // Before destroying: the old provider's release must not count for this one.
+    dropInputLock();
     if (existing) existing.destroy();
     const epoch = ++connectEpoch;
+    let lock = releasedDocs.has(yDoc) ? null : lockInput();
     const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions) => {
     const provider = new SyncProvider({
       url: websocketUrl,
@@ -601,6 +655,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       awarenessIdentity,
       refreshUrl,
       offline,
+      inputLockTimeoutMs: lock ? lock.remainingMs() : 0,
+      onInputRelease: lock?.release,
       onStatusChange: (status) => {
         emitSyncE2EEvent("status", { status });
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
@@ -610,7 +666,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       onAccessRevoked: () => {
         emitSyncE2EEvent("access-revoked", {});
         set({
-          readOnly: true,
+          ...rights(true),
           syncStatus: "disconnected",
           remoteUsers: [],
           statusMessage: "Der Zugriff auf diesen Workspace wurde entzogen.",
@@ -684,8 +740,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       // file is open stays as it is, or the old name would be connected and written again (#798).
       const openFilePath = get().document?.filePath ?? doc.filePath;
       if (meta.get("filePath") !== openFilePath) meta.set("filePath", openFilePath);
+      const wasLocked = get().syncLocked;
       get().setDocument(yDocToDocument(restored), restored);
       set({ offlinePending: true });
+      // setDocument dropped the lock together with the replaced document: take it again.
+      if (wasLocked) lock = lockInput();
       launch(restored, { ...offline, base: record.base });
     });
   },
@@ -696,6 +755,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
   disconnectSync: async () => {
     connectEpoch += 1;
+    dropInputLock();
     const { syncProvider } = get();
     if (syncProvider) await syncProvider.disconnectAndWait();
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });
@@ -1136,4 +1196,5 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { nodes, edges } = computeLayout(doc, collapsedIds, focusNodeId, view.edgeMode);
     set({ collapsedIds, focusNodeId, edgeMode: view.edgeMode, nodes, edges });
   },
-}));
+};
+});

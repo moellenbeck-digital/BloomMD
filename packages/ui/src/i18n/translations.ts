@@ -82,6 +82,7 @@ export interface Translations {
   nodeKindDecision: string;
   nodeKindDecisionHint: string;
   readOnlyMessage: string;
+  syncingMessage: string;
   workspaceOverviewReadOnly: string;
   openSourceFile: string;
   folderOverview: string;
@@ -715,6 +716,7 @@ export const translations: Record<Locale, Translations> = {
     expandBranch: "Zweig aufklappen",
     collapseBranch: "Zweig einklappen",
     newWorkspaceFile: "Neue Datei",
+    syncingMessage: "Wird abgeglichen …",
     readOnlyMessage: "Dieser Workspace ist schreibgeschützt. Du kannst Änderungen ansehen, aber nicht speichern.",
     deleteNodeBranch: "Node und Unterstruktur löschen",
     workspaceSource: "Workspace-Quelle",
@@ -1327,6 +1329,7 @@ export const translations: Record<Locale, Translations> = {
     expandBranch: "Expand branch",
     collapseBranch: "Collapse branch",
     newWorkspaceFile: "New file",
+    syncingMessage: "Syncing …",
     readOnlyMessage: "This workspace is read-only. You can view changes, but cannot save them.",
     deleteNodeBranch: "Delete node and branch",
     workspaceSource: "Workspace source",

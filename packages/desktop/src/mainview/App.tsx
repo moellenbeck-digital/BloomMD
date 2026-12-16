@@ -205,7 +205,7 @@ export function App() {
   const documentId = useMindMapStore((s) => s.document?.frontmatter.id);
   const yDoc = useMindMapStore((s) => s.yDoc);
   const syncStatus = useMindMapStore((s) => s.syncStatus);
-  const readOnly = useMindMapStore((s) => s.readOnly);
+  const readOnly = useMindMapStore((s) => s.rightsReadOnly);
   const [files, setFiles] = useState<MindMapListEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [workspaceNavigationPending, setWorkspaceNavigationPending] = useState(false);

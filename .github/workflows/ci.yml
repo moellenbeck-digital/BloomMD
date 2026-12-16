@@ -232,6 +232,10 @@ jobs:
       - name: Build desktop renderer
         working-directory: packages/desktop
         run: bun run build:renderer
+      - name: Preload the image build bases from the mirror
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          preload: oven/bun:1.4.4-slim oven/bun:1.4.4-alpine library/node:22.23.4-slim docker/dockerfile:1
       - name: Build and smoke-test OpenClaw workspace-agent image
         run: |
           set -euo pipefail
@@ -469,6 +473,11 @@ jobs:
         run: |
           docker system prune --all --force --volumes
           docker builder prune --all --force
+      - name: Preload the agent stack images from the mirror
+        # After the prune above, which would delete them again.
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          preload: pgvector/pgvector:pg17 oven/bun:1.4.4-slim oven/bun:1.4.4-alpine docker/dockerfile:1
       - name: Run OpenClaw workspace-agent Docker end-to-end test
         # This covers the actual plugin image, pairing, realtime task wake, agent isolation,
         # human proposal application through sync and token revocation. It uses a deterministic

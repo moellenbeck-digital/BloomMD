@@ -3,20 +3,47 @@ description: Pull Docker Hub images through mirror.gcr.io for every later docker
 
 # Docker Hub refuses pulls from hosted runners (429 Too Many Requests / 401). The daemon reloads
 # registry-mirrors on SIGHUP, so the job's running service containers stay up. No login, no secrets.
+# The mirror has a per-minute quota of its own, and the daemon then falls back to Docker Hub; `preload`
+# fetches the named images from the mirror with retries and tags them with their Docker Hub names.
+inputs:
+  preload:
+    description: Space-separated Docker Hub images ("namespace/name:tag", official images as "library/name:tag").
+    default: ""
 runs:
   using: composite
   steps:
     - shell: bash
+      env:
+        PRELOAD: ${{ inputs.preload }}
       run: |
         set -euo pipefail
+        # Drop the runner's preconfigured Docker Hub credentials: Docker Hub rejects them, and a
+        # fallback pull is only possible anonymously.
+        docker logout || true
         config=/etc/docker/daemon.json
         sudo test -s "$config" || echo '{}' | sudo tee "$config" >/dev/null
         sudo jq '."registry-mirrors" = ["https://mirror.gcr.io"]' "$config" > "$RUNNER_TEMP/daemon.json"
         sudo cp "$RUNNER_TEMP/daemon.json" "$config"
         sudo systemctl reload docker
+        ready=false
         for _ in $(seq 1 20); do
-          if docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -F mirror.gcr.io; then exit 0; fi
+          if docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -F mirror.gcr.io; then ready=true; break; fi
           sleep 1
         done
-        echo "::error title=Docker Hub mirror::the Docker daemon did not take over the registry mirror"
-        exit 1
+        if [[ "$ready" != true ]]; then
+          echo "::error title=Docker Hub mirror::the Docker daemon did not take over the registry mirror"
+          exit 1
+        fi
+        for image in $PRELOAD; do
+          for attempt in 1 2 3 4 5 6; do
+            if docker pull --quiet "mirror.gcr.io/$image"; then
+              docker tag "mirror.gcr.io/$image" "${image#library/}"
+              break
+            fi
+            if [[ "$attempt" == 6 ]]; then
+              echo "::error title=Docker Hub mirror::could not pull $image"
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
+        done

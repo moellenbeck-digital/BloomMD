@@ -2,6 +2,11 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.64, Marketing 0.8.0-develop.64, Sync 0.8.0-develop.64] - 16.12.2026
+- Sprachwahl bleibt beim Wechsel des Arbeitsbereichs, beim Verlassen und bei weiteren Sprüngen nach /app erhalten. / The language choice is kept when switching workspaces, when leaving, and on further jumps to /app.
+- Sync: Konfliktfassungen erscheinen in der Versionshistorie auch im Cloud- und Datenbank-Modus; beide Fassungen lassen sich wiederherstellen. / Sync: conflict versions appear in the version history also in cloud and database mode; both versions can be restored.
+- Keine Änderungen für Anwender (Hilfe-Dialog: eindeutige Schlüssel in der Tastenliste; CI und E2E-Tests). / No user-facing changes (help dialog: unique keys in the key list; CI and E2E tests).
+
 ## [Web-App 0.8.0-develop.63, Marketing 0.8.0-develop.63, Sync 0.8.0-develop.63, Desktop 0.8.0-develop.63] - 16.12.2026
 - Desktop (Ticket 1033): Die Kopfzeile der Desktop-App schrumpft bei schmalen Fenstern und kürzt den Dokumenttitel und den Speicherstatus, statt über den Rand hinauszulaufen. / Desktop (ticket 1033): the header of the desktop app shrinks on narrow windows and truncates the document title and the save status instead of running past the edge.
 

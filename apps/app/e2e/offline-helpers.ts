@@ -43,6 +43,15 @@ export interface Client {
   blockSyncOnly(): Promise<void>;
   /** Number of sync connections this client has established to the sync server so far. */
   syncConnections(): number;
+  /**
+   * Holds back everything the sync server sends this client (the page sees an open connection, but no answer),
+   * until `releaseServerFrames`. Only for a client opened with `openClient(..., { holdServerFrames: true })` (#1060).
+   */
+  holdServerFrames(): void;
+  /** Delivers the frames held back so far, in order, and passes later ones through again. */
+  releaseServerFrames(): void;
+  /** Number of server frames of the current connection that are held back right now. */
+  heldServerFrames(): number;
   goOnline(): Promise<void>;
   /** Interrupts the established connection once; the provider reconnects by itself. */
   dropConnection(): Promise<void>;
@@ -133,6 +142,8 @@ export interface Viewport { width: number; height: number }
 export interface OpenClientOptions {
   /** The sync server is unreachable from the first request on: the client never reaches it (first sync, #551). */
   syncBlocked?: boolean;
+  /** The client can hold back the answers of the sync server (`holdServerFrames`, #1060). Without it frames pass unchanged. */
+  holdServerFrames?: boolean;
 }
 
 export async function openClient(browser: Browser, run: Run, label: "A" | "B", viewport: Viewport = { width: 1600, height: 900 }, options: OpenClientOptions = {}): Promise<Client> {
@@ -148,7 +159,13 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
   }
   run.contexts.push(context);
   const page = await context.newPage();
-  const state = { blocked: options.syncBlocked ?? false, route: null as WebSocketRoute | null, connections: 0 };
+  const state = {
+    blocked: options.syncBlocked ?? false,
+    route: null as WebSocketRoute | null,
+    connections: 0,
+    hold: false,
+    held: [] as Array<{ route: WebSocketRoute; message: string | Buffer }>,
+  };
   await page.routeWebSocket(/\/ws\//, (route) => {
     if (state.blocked) {
       void route.close({ code: 1000, reason: "offline" });
@@ -156,7 +173,15 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
     }
     state.route = route;
     state.connections += 1;
-    route.connectToServer();
+    const server = route.connectToServer();
+    if (options.holdServerFrames) {
+      // Only server -> page is taken over; the other directions keep Playwright's default forwarding.
+      state.held.length = 0;
+      server.onMessage((message) => {
+        if (state.hold) state.held.push({ route, message });
+        else route.send(message);
+      });
+    }
     route.onClose(() => {
       if (state.route === route) state.route = null;
     });
@@ -207,6 +232,15 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
       await context.setOffline(false);
     },
     syncConnections: () => state.connections,
+    holdServerFrames() {
+      if (!options.holdServerFrames) throw new Error("Client was not opened with { holdServerFrames: true }.");
+      state.hold = true;
+    },
+    releaseServerFrames() {
+      state.hold = false;
+      for (const { route, message } of state.held.splice(0)) route.send(message);
+    },
+    heldServerFrames: () => state.held.length,
     async goOnline() {
       state.blocked = false;
       await context.setOffline(false);

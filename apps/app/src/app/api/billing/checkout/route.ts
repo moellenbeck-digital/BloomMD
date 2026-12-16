@@ -1,8 +1,15 @@
 import { NextResponse } from "next/server";
 import { getBillingInterval, getBillingPlan, getSiteUrl, isBillingEnabled } from "../../../../lib/billing";
 import { getSession } from "../../../../lib/auth";
+import { getAppLocale } from "../../../../lib/locale";
 import { isDatabaseConfigured, upsertMarketUser } from "../../../../lib/db";
 import { assertSameOrigin, readUrlEncodedForm, RequestSecurityError } from "../../../../lib/request-security";
+
+/** Return address after payment. An English start (`lang=en` in the form) comes back to the English app; the language lives in the URL only. */
+function checkoutSuccessPath(tier: string, interval: string, locale: ReturnType<typeof getAppLocale>) {
+  const base = `/app?checkout=success&tier=${encodeURIComponent(tier)}&interval=${interval}`;
+  return locale === "en" ? `${base}&lang=en` : base;
+}
 
 export function GET() {
   if (!isBillingEnabled()) {
@@ -63,7 +70,7 @@ export async function POST(request: Request) {
   const appUserId = marketUser.id;
   const body = new URLSearchParams({
     mode: plan.mode,
-    success_url: `${siteUrl}/app?checkout=success&tier=${encodeURIComponent(plan.tier)}&interval=${interval}`,
+    success_url: `${siteUrl}${checkoutSuccessPath(plan.tier, interval, getAppLocale(form.get("lang")))}`,
     cancel_url: `${siteUrl}/?checkout=cancelled#pricing`,
     "line_items[0][price]": priceId,
     "line_items[0][quantity]": "1",

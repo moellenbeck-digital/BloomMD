@@ -100,4 +100,31 @@ describe("production auth redirects", () => {
     expect(location.startsWith("https://bloommd.app/login?")).toBe(true);
     expect(location).not.toContain("localhost");
   });
+
+  // #1048: without an explicit `next`, the default start keeps an English `lang`. The failing request
+  // redirects back with the `next` it resolved, which shows the default without needing a session.
+  function nextOf(response: Response) {
+    return new URL(response.headers.get("location") ?? "").searchParams.get("next");
+  }
+
+  test("login: default next keeps lang=en, stays /app otherwise (#1048)", async () => {
+    configureProductionAuth();
+    const base = { email: "missing@example.test", password: "Testpass12345" };
+
+    expect(nextOf(await login(formRequest("/api/auth/login", { ...base, lang: "en" })))).toBe("/app?lang=en");
+    expect(nextOf(await login(formRequest("/api/auth/login", base)))).toBe("/app");
+    expect(nextOf(await login(formRequest("/api/auth/login", { ...base, lang: "fr" })))).toBe("/app");
+    expect(nextOf(await login(formRequest("/api/auth/login", { ...base, lang: "en", next: "/app?workspace=w1" })))).toBe("/app?workspace=w1");
+    expect(nextOf(await login(formRequest("/api/auth/login", { ...base, lang: "en", next: "//evil.example" })))).toBe("/app?lang=en");
+  });
+
+  test("signup: default next keeps lang=en, stays /app otherwise (#1048)", async () => {
+    configureProductionAuth();
+    const base = { email: "blocked@example.test", password: "Testpass12345", acceptTerms: "1", inviteCode: "" };
+
+    expect(nextOf(await signup(formRequest("/api/auth/signup", { ...base, lang: "en" })))).toBe("/app?lang=en");
+    expect(nextOf(await signup(formRequest("/api/auth/signup", base)))).toBe("/app");
+    expect(nextOf(await signup(formRequest("/api/auth/signup", { ...base, lang: "fr" })))).toBe("/app");
+    expect(nextOf(await signup(formRequest("/api/auth/signup", { ...base, lang: "en", next: "https://evil.example" })))).toBe("/app?lang=en");
+  });
 });

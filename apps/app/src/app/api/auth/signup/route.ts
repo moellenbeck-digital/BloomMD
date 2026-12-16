@@ -9,21 +9,23 @@ import { sendVerificationEmail } from "../../../../lib/email";
 import { assertAccountMailBudget, MailBudgetError } from "../../../../lib/mail-budget";
 import { hashPassword } from "../../../../lib/passwordAuth";
 import { appendAuthParams, parseWorkspaceInviteHandoff, serializeAuthParams } from "../../../../lib/invite-intent";
+import { appStartPath } from "../../../../lib/locale";
 import { assertHumanFormSignal, assertRateLimit, assertSameOrigin, FormSpamError, RateLimitError, readUrlEncodedForm, RequestSecurityError, SIGNUP_RATE_LIMIT } from "../../../../lib/request-security";
 
 export async function POST(request: Request) {
   let next = "/app";
   let emailForRedirect = "";
   let invite = "";
-  let lang = "de";
+  let lang: "de" | "en" = "de";
 
   try {
     assertSameOrigin(request);
     const form = await readUrlEncodedForm(request);
     assertHumanFormSignal(form);
-    next = safeNextPath(form.get("next"));
     invite = String(form.get("invite") || "");
     lang = form.get("lang") === "en" ? "en" : "de";
+    // Without an explicit `next`, an English session starts on the English app (the language lives in the URL).
+    next = safeNextPath(form.get("next"), appStartPath(lang));
     const email = validateLoginEmail(String(form.get("email") || ""));
     emailForRedirect = email;
     const name = String(form.get("name") || "").trim() || null;

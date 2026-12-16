@@ -107,6 +107,9 @@ export function handleReconcileMessage(
       at,
       authors: state.authors,
     });
+    // Other node ids than the room (#861): the handshake answer that follows would add the whole note
+    // a second time, so it stays guarded.
+    if (plan.rebased) state.reconciled?.delete(ws);
     if (!plan.changed) return;
     if (base.length > 0 && (state.snapshots || state.history)) {
       if (state.snapshots) {

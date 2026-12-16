@@ -11,6 +11,7 @@ import {
   getWikiStatus,
   isWikiPageExpired,
   readWikiBundleFor,
+  wikiApplyLogFields,
   type WikiChange,
   type WikiProposal,
   type WikiSourceHashes,
@@ -94,7 +95,7 @@ function assertWikiRight(rights: WikiAgentRights, paths: unknown[], needed: "pro
 function proposalPagePaths(proposal: WikiProposal): string[] {
   const changes = proposal.changes;
   if (!Array.isArray(changes) || changes.length === 0) throw new Error("A Wiki proposal needs at least one page.");
-  return changes.map((change) => change.path);
+  return changes.map((change) => change?.path);
 }
 
 /**
@@ -112,10 +113,10 @@ async function checkWikiReviewerForActor(rootDir: string, reviewer: string): Pro
 /**
  * Maps an error from `applyWikiProposal` to a fixed message for an actor with rights. Only reviewer errors become the
  * general reviewer message; every other class gets its own neutral message (no path, no system text, no list, no excerpt).
- * The operator log gets the class only, never the message of the error.
+ * The operator log gets the class, `partial` and `cause.code`, never the message of the error.
  */
 function wikiApplyErrorForActor(error: unknown, reviewer: string): Error {
-  console.error(`[BloomMD] Wiki apply failed for an actor with rights: ${error instanceof Error ? error.name : "unknown error"}`);
+  console.error(`[BloomMD] Wiki apply failed for an actor with rights: ${error instanceof Error ? error.name : "unknown error"} ${wikiApplyLogFields(error)}`);
   if (error instanceof WikiReviewerError) return new WikiReviewerError(`Reviewer "${reviewer}" is not permitted to approve.`);
   if (error instanceof WikiProposalError) return new Error(error.kind === "stale" ? "Source changed since proposal creation." : "Proposal is not valid for apply.");
   if (error instanceof WikiApplyError) {
@@ -170,14 +171,16 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
   if (name === "knowledge_wiki_propose") {
     const changes = args.changes;
     if (!Array.isArray(changes)) throw new Error("Argument changes must be an array.");
-    if (rights) assertWikiRight(rights, (changes as WikiChange[]).map((change) => change.path), "propose");
+    if (rights) assertWikiRight(rights, (changes as WikiChange[]).map((change) => change?.path), "propose");
     return { value: await createWikiProposal(rootDir, changes as WikiChange[]) };
   }
 
   if (name === "knowledge_wiki_approve") {
     const reviewer = typeof args.reviewer === "string" ? args.reviewer : "";
     const proposal = objectArgument(args, "proposal") as unknown as WikiProposal;
-    // The right on the pages comes first: whoever may not write them is not asked about reviewers at all.
+    // Check order for an actor with rights (#981): 1. write right on every page, 2. reviewer name not empty,
+    // 3. reviewer list of index.md. Whoever may not write the pages is not asked about reviewers at all, and the
+    // answer never depends on whether the actor's own name is on the list.
     if (rights) assertWikiRight(rights, proposalPagePaths(proposal), "write");
     const approved = approveWikiProposal(proposal, reviewer);
     // Against `reviewers` in index.md of the bundle; rejects before anything is returned. apply checks again.

@@ -78,11 +78,11 @@ Browser (Authorization Code + PKCE, [Archiv #503](https://github.com/moellenbeck
   `src/shell-text.ts`) und Entscheidungs-Status auf der Map.
 - **Mac mit Apple Silicon:** entschieden, die iPad-App wird dort angeboten (Anbieter Möllenbeck
   Digital); der Satz am Ende der iOS-Beschreibung bleibt.
-- **Support-URL:** zeigt auf die Hilfeseite `https://bloommd.io/docs/ipad` (EN: `?lang=en`), Quelle
-  `apps/marketing/content/docs/ipad.md` und `ipad-en.md`, mit Einrichtung, Ordner öffnen, Handschrift,
-  Anmeldung und Kontakt (`feedback@bloommd.io`, bereits auf der Website genannt). Die Seiten sind
-  `draft: true` und damit nicht erreichbar, bis der Owner sie mit dem Release freischaltet
-  (`OWNER-CHECKLIST.md`, Abschnitt 2).
+- **Support-URL:** zeigt auf die veröffentlichte Hilfeseite
+  `https://bloommd.io/docs/fehlerbehebung` (EN: `?lang=en`) mit Kontakt (`feedback@bloommd.io`). Die
+  iPad-Seite (`apps/marketing/content/docs/ipad.md` und `ipad-en.md`: Einrichtung, Ordner öffnen,
+  Handschrift, Anmeldung, Kontakt) ist `draft: true` und damit nicht erreichbar, bis der Owner sie mit
+  dem Release freischaltet (`OWNER-CHECKLIST.md`, Abschnitt 2).
 - **Datenschutzerklärung:** Der App-Abschnitt aus `PRIVACY-POLICY-APP-SECTION.md` steht jetzt in
   `apps/marketing/src/app/datenschutz/page.tsx` (DE/EN). Vor dem Deployment: juristische Prüfung und
   Owner-Freigabe. Das Impressum liest `BLOOMMD_LEGAL_*` aus der Umgebung (Liste in der Checkliste).

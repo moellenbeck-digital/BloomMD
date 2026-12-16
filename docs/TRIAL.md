@@ -93,4 +93,4 @@ Sperre mit und ohne Tarif (#378, Marke `@t378`), `BLOOMMD_TRIAL_READONLY=1`, zwe
 2. **Mit Tarif:** `insert into bloom_entitlements (user_id, feature, source, active, expires_at) values (<id>, 'cloud', 'test', true, null)` (oder `expires_at` in der Zukunft): Schreiben geht (201/200), `/account` und die App zeigen keinen Hinweis.
 3. **Grenzen:** `active = false`, `expires_at` in der Vergangenheit oder genau jetzt → wieder gesperrt; `expires_at` leer → schreibbar.
 
-Automatisiert: `bun run --cwd apps/app test:e2e:trial-readonly` (eigener Server, Postgres; Spec `e2e/trial-readonly-t378.spec.ts`, nicht Teil des CI-Jobs `full-e2e`) und `tests/integration/trial-lock-entitlement-db.integration.test.ts`.
+Automatisiert: `bun run --cwd apps/app test:e2e:trial-readonly` (eigener Server, Postgres; Spec `e2e/trial-readonly-t378.spec.ts`, läuft im CI-Job `full-e2e`) und `tests/integration/trial-lock-entitlement-db.integration.test.ts`.

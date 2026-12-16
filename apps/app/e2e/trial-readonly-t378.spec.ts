@@ -5,7 +5,7 @@ import { latestLink } from "./fixtures/mail-outbox";
 /**
  * Read-only mode after the trial and its exception for accounts with an active plan (#274, #378).
  * Real database and auth, BLOOMMD_TRIAL_READONLY=1, no bypass. Run with `bun run test:e2e:trial-readonly`;
- * see playwright.trial-readonly.config.ts. Not part of the CI job `full-e2e` (it has no database).
+ * see playwright.trial-readonly.config.ts. Runs in the CI job `full-e2e` against its own throwaway database.
  *
  * Both accounts are registered and confirmed for real; the trial end (in the past) and the plan
  * (`bloom_entitlements` row) are set per SQL, which stands in for what the billing ticket will write.

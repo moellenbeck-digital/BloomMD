@@ -119,6 +119,8 @@ const emptyDoc = () => new (documentToYDoc(parseFile("erster-abgleich.md", MARKD
 interface Line {
   /** Return false to lose this frame and everything after it, then close the socket. */
   send?: (bytes: Uint8Array) => boolean;
+  /** True loses incoming frames: the line still delivers, but no answer comes back. */
+  deaf?: () => boolean;
   latency?: number;
 }
 
@@ -170,7 +172,7 @@ function openDevice(url: string, options: DeviceOptions = {}) {
     const receive = ws.onmessage.bind(ws);
     ws.onmessage = (event: MessageEvent) => {
       const handle = () => {
-        if (!dead && socket() === ws) receive(event);
+        if (!dead && !options.deaf?.() && socket() === ws) receive(event);
       };
       if (latency) setTimeout(handle, latency);
       else handle();
@@ -348,6 +350,34 @@ describe("a reload between a lost send and the next connection", () => {
         await waitFor(() => shown(server.doc()) === wanted && shown(second.doc) === wanted, 2500);
         await Bun.sleep(100);
         expect({ failures: second.failures, room: shown(server.doc()), device: shown(second.doc) })
+          .toEqual({ failures: [], room: wanted, device: wanted });
+      }, 20_000);
+    }
+  }
+});
+
+describe("an edit arrived but its answer was lost", () => {
+  for (const [ids, markdown] of ID_SETS) {
+    for (const [winner, clientID] of WINNERS) {
+      test(`the later change of another device stays, without a conflict copy, ${ids}, ${winner} wins`, async () => {
+        const server = startDatabaseServer();
+        let deaf = false;
+        const device = openDevice(server.url, { markdown, clientID, storage: createMemoryOfflineStorage(), deaf: () => deaf });
+        await waitFor(() => device.provider.getStatus() === "connected" && device.acked());
+        const other = openDevice(server.url, {});
+        await waitFor(() => other.provider.getStatus() === "connected" && other.acked());
+        await Bun.sleep(100);
+        deaf = true;
+        rename(device.doc, "Alpha", "Alpha eins");
+        await waitFor(() => shown(other.doc) === "Wurzel|Alpha eins|Beta");
+        rename(other.doc, "Alpha", "Alpha zwei");
+        const wanted = "Wurzel|Alpha zwei|Beta";
+        await waitFor(() => shown(server.doc()) === wanted);
+        (device.provider as unknown as { ws: WebSocket }).ws.close();
+        deaf = false;
+        await waitFor(() => device.acked() && shown(device.doc) === wanted, 2500);
+        await Bun.sleep(150);
+        expect({ failures: device.failures, room: shown(server.doc()), device: shown(device.doc) })
           .toEqual({ failures: [], room: wanted, device: wanted });
       }, 20_000);
     }

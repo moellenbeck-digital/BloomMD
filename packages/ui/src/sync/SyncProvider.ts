@@ -93,8 +93,17 @@ export class SyncProvider {
   private readonly offline: OfflineQueueOptions | null;
   /** State both sides last agreed on; stays put while offline. */
   private base: Uint8Array | null;
-  /** True while connected and something was exchanged since `base` was taken. */
-  private baseDirty = false;
+  /**
+   * What the room is known to hold: `base`, everything the server sent, and the local states the
+   * server answered for. Sending an edit does not make it part of this (#861).
+   */
+  private readonly confirmed = new Y.Doc();
+  /** `confirmed` has moved since `base` was taken from it. */
+  private baseStale = false;
+  /** Local state at the time of each unanswered SyncStep1, by its number. */
+  private readonly candidates = new Map<number, Uint8Array>();
+  /** A local edit went out after the last SyncStep1 that covered the document. */
+  private unprobed = false;
   /**
    * The provider took `base` from its own start state (no queue, so no stored base) and the server
    * has not answered once. Such a base is a guess about the room, not a state both sides agreed on.
@@ -143,6 +152,7 @@ export class SyncProvider {
     // Without a local queue (no IndexedDB) nothing stored the base, so it is a guess until the
     // first server answer. The fallback in `onclose` relies on that.
     this.baseIsStartState = !opts.offline && this.base !== null;
+    if (this.base) Y.applyUpdate(this.confirmed, this.base);
 
     if (this.offline) {
       this.persistHandler = () => this.scheduleSave();
@@ -223,6 +233,8 @@ export class SyncProvider {
       this.step1Sent = 0;
       this.step2Seen = 0;
       this.settleAt = 1;
+      this.candidates.clear();
+      this.unprobed = false;
 
       // Send SyncStep1 for Y.Doc sync
       this.sendSyncStep1(ws);
@@ -239,7 +251,8 @@ export class SyncProvider {
         encoding.writeVarUint(enc, MSG_SYNC);
         syncProtocol.writeUpdate(enc, update);
         this.ws.send(encoding.toUint8Array(enc));
-        if (this.acked) this.baseDirty = true;
+        this.unprobed = true;
+        this.probeEdits(this.ws);
       };
       this.doc.on("update", this.updateHandler);
 
@@ -306,25 +319,27 @@ export class SyncProvider {
         // Before this message changes the document or is answered: it may put a waiting edit back.
         this.sendWaitingEdits();
         const syncType = decoding.peekVarUint(decoder);
-        // The server handles one connection's messages in order. The SyncStep2 for the probe below
-        // therefore says that it handled our offline state and our own SyncStep2. From then on the
-        // local state counts as agreed; before that a dropped connection must not make the queued
-        // edits look delivered.
-        if (syncType === syncProtocol.messageYjsSyncStep2 && ++this.step2Seen >= this.settleAt && !this.acked) {
-          this.acked = true;
-          this.handshake = null;
-          this.baseIsStartState = false;
-          // Even a handshake that changes nothing establishes the base, which a reload may need.
-          this.baseDirty = true;
-          this.scheduleSave();
+        if (syncType !== syncProtocol.messageYjsSyncStep1) this.applyServerData(message);
+        // The server handles one connection's messages in order. The SyncStep2 for a probe
+        // therefore says that it handled everything this connection sent before that probe: the
+        // state taken then counts as agreed. Anything later stays queued until its own answer.
+        // The handshake ends with the probe behind our own SyncStep2.
+        if (syncType === syncProtocol.messageYjsSyncStep2) {
+          this.step2Seen += 1;
+          if (!this.acked && this.step2Seen >= this.settleAt) {
+            this.acked = true;
+            this.handshake = null;
+            this.baseIsStartState = false;
+          }
+          if (this.acked) this.confirm(this.step2Seen);
         }
-        if (this.acked) this.baseDirty = true;
         const enc = encoding.createEncoder();
         encoding.writeVarUint(enc, MSG_SYNC);
         syncProtocol.readSyncMessage(decoder, enc, this.doc, SYNC_ORIGIN);
         if (encoding.length(enc) > 1) {
           ws.send(encoding.toUint8Array(enc));
         }
+        this.probeEdits(ws);
         if (this.handshake) {
           // A probe behind our answer to the server's SyncStep1.
           if (syncType === syncProtocol.messageYjsSyncStep1) {
@@ -375,7 +390,7 @@ export class SyncProvider {
         }
         this.base = null;
         this.baseIsStartState = false;
-        this.baseDirty = false;
+        this.baseStale = false;
       }
       this.setStatus("disconnected");
       if (accessRevoked) {
@@ -443,6 +458,7 @@ export class SyncProvider {
       this.saveTimer = null;
     }
     this.awareness.destroy();
+    this.confirmed.destroy();
     this.onStatusChange = null;
     this.onFailure = null;
     this.onAwarenessChange = null;
@@ -463,11 +479,11 @@ export class SyncProvider {
     this.stopResyncTimer();
     this.sendWaitingEdits();
     this.handshake = null;
-    // The state at the moment the connection ends is what both sides agreed on; everything after
-    // it is queued. Taken before the handlers are removed.
+    // `base` does not move here: what was sent but not answered for may never have arrived (#861).
     if (this.ws) {
       this.refreshBase();
       this.acked = false;
+      this.candidates.clear();
       if (this.offline) void this.saveNow();
     }
     if (this.updateHandler) {
@@ -529,6 +545,7 @@ export class SyncProvider {
   }
 
   private announceOfflineState(ws: WebSocket): void {
+    this.refreshBase();
     if (this.offline) {
       const device = encoding.createEncoder();
       encoding.writeVarUint(device, MSG_DEVICE);
@@ -569,6 +586,34 @@ export class SyncProvider {
     syncProtocol.writeSyncStep1(encoder, this.doc);
     ws.send(encoding.toUint8Array(encoder));
     this.step1Sent += 1;
+    // While an edit still waits for the end of the handshake, the document holds more than was sent.
+    if (this.handshake?.edited) return;
+    this.candidates.set(this.step1Sent, Y.encodeStateAsUpdate(this.doc));
+    this.unprobed = false;
+  }
+
+  /** Asks for an answer behind the latest edit. One probe at a time: the answer starts the next. */
+  private probeEdits(ws: WebSocket): void {
+    if (this.acked && this.unprobed && this.step2Seen >= this.step1Sent && ws.readyState === WebSocket.OPEN) {
+      this.sendSyncStep1(ws);
+    }
+  }
+
+  private applyServerData(message: Uint8Array): void {
+    const decoder = decoding.createDecoder(message);
+    decoding.readVarUint(decoder);
+    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), this.confirmed, SYNC_ORIGIN);
+    if (this.acked) this.baseStale = true;
+  }
+
+  /** The server answered probe number `answered`. */
+  private confirm(answered: number): void {
+    const state = this.candidates.get(answered);
+    for (const number of this.candidates.keys()) if (number <= answered) this.candidates.delete(number);
+    if (state) Y.applyUpdate(this.confirmed, state);
+    this.baseStale = true;
+    // Also without an edit: a reload may need the base of a handshake that changed nothing.
+    this.scheduleSave();
   }
 
   /** The state the provider starts with is the base, unless the note has no nodes yet. */
@@ -576,13 +621,12 @@ export class SyncProvider {
     return this.doc.getMap("nodes").size > 0 ? Y.encodeStateAsUpdate(this.doc) : null;
   }
 
-  /** While connected the whole local state counts as agreed; once offline it is frozen. */
   private refreshBase(): void {
-    if (!this.baseDirty) return;
-    this.baseDirty = false;
+    if (!this.baseStale) return;
+    this.baseStale = false;
     // A note that is still empty is no base (see `startBase`).
-    if (this.doc.getMap("nodes").size === 0) return;
-    this.base = Y.encodeStateAsUpdate(this.doc);
+    if (this.confirmed.getMap("nodes").size === 0) return;
+    this.base = Y.encodeStateAsUpdate(this.confirmed);
   }
 
   private scheduleSave(): void {
@@ -601,7 +645,7 @@ export class SyncProvider {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    if (this.status === "connected") this.refreshBase();
+    this.refreshBase();
     const state = Y.encodeStateAsUpdate(this.doc);
     const base = this.base;
     try {

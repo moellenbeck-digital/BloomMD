@@ -261,7 +261,7 @@ describe("POST approve", () => {
       const index = await readFile(join(wikiDir, "index.md"), "utf8");
       await writeFile(join(wikiDir, "index.md"), `${index.replace(/<!-- bloommd:index:(start|end) -->/g, "")}\n<!-- bloommd:index:end -->\n`, "utf8");
     });
-    expect(lines).toEqual(["[BloomMD] Wiki proposal <id> could not be applied: partial=false cause.code=none"]);
+    expect(lines).toEqual(["[BloomMD] Wiki proposal <id> could not be applied: WikiApplyError partial=false cause.code=none"]);
   });
 
   test("logs partial=true and cause.code when applying fails after the first write (#982)", async () => {
@@ -269,7 +269,7 @@ describe("POST approve", () => {
       await rm(join(wikiDir, "log.md"), { force: true });
       await mkdir(join(wikiDir, "log.md"));
     });
-    expect(lines).toEqual(["[BloomMD] Wiki proposal <id> could not be applied: partial=true cause.code=EISDIR"]);
+    expect(lines).toEqual(["[BloomMD] Wiki proposal <id> could not be applied: WikiApplyError partial=true cause.code=EISDIR"]);
   });
 
   test("a signed-in user who is not on the reviewers list of index.md gets 403 and nothing changes (#531)", async () => {

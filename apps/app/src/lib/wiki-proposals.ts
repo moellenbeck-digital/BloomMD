@@ -223,7 +223,7 @@ export async function approveAndApplyWikiProposal(config: WikiProposalsConfig, i
       // A concurrent change between validation and apply surfaces here; it is a conflict, not a server fault.
       const raced = pageChangedFailure(error instanceof Error ? error.message.split("\n") : []);
       if (raced) return raced;
-      console.error(`[BloomMD] Wiki proposal ${id} could not be applied: ${wikiApplyLogFields(error)}`);
+      console.error(`[BloomMD] Wiki proposal ${id} could not be applied: ${error instanceof Error ? error.name : "unknown error"} ${wikiApplyLogFields(error)}`);
       return { ok: false, status: 500, code: "apply-failed", error: "The proposal could not be applied." };
     }
     try {

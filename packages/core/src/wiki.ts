@@ -880,6 +880,7 @@ export async function createWikiProposal(rootDir: string, changes: WikiChange[])
 export function approveWikiProposal(proposal: WikiProposal, reviewer: string): WikiProposal {
   const normalizedReviewer = reviewer.trim();
   if (!normalizedReviewer) throw new Error("A reviewer is required to approve a Wiki proposal.");
+  if (Array.isArray(proposal.changes) && proposal.changes.some((change) => typeof change?.path !== "string")) throw new Error("Wiki change needs a path.");
   return { ...proposal, approvedBy: normalizedReviewer, approvedAt: new Date().toISOString() };
 }
 
@@ -965,6 +966,10 @@ export async function validateWikiProposal(rootDir: string, proposal: WikiPropos
   if (proposal.version !== 1) return ["Unsupported Wiki proposal version."];
   const errors: string[] = [];
   for (const change of proposal.changes) {
+    if (typeof change?.path !== "string") {
+      errors.push("Wiki change needs a path.");
+      continue;
+    }
     const current = await readFile(absoluteWikiPath(rootDir, change.path), "utf8").catch(() => null);
     const currentHash = current === null ? null : hashWikiContent(current);
     if (currentHash !== change.beforeHash) errors.push(`${STALE_SOURCE_PREFIX}: ${change.path}`);
@@ -985,7 +990,8 @@ async function writeAtomic(path: string, content: string): Promise<void> {
     await rename(temporary, path);
   } catch (error) {
     // A failed write must not leave a temporary file behind: `apply` reports the wiki as unchanged.
-    await rm(temporary, { force: true });
+    // If cleaning up fails too, the error of the write is the one to report.
+    await rm(temporary, { force: true }).catch(() => {});
     throw error;
   }
 }

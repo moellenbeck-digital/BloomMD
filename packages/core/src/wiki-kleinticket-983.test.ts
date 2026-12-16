@@ -109,3 +109,14 @@ describe("gemischte Fehler nach der ersten geschriebenen Seite", () => {
     }
   });
 });
+
+test("Scheitert auch das Aufräumen, bleibt der Schreibfehler die Ursache", async () => {
+  const root = await bundle();
+  // 230 characters fit as a page name; the temporary name next to it does not, so writing and removing both fail.
+  const proposal = await freigegeben(root, [`${"a".repeat(230)}.md`]);
+  const error = await applyWikiProposal(root, proposal).then(() => null, (e: Error) => e);
+  expect(error).toBeInstanceOf(WikiApplyError);
+  expect((error as WikiApplyError).partial).toBe(false);
+  expect(error!.message).toContain("ENAMETOOLONG");
+  expect(error!.message).not.toMatch(/\brm\b/);
+});

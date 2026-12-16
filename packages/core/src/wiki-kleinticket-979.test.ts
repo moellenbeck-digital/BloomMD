@@ -1,6 +1,6 @@
 /**
  * #979: Ein Änderungseintrag ohne Pfad (`null`, Zahl, String, Objekt) ergibt eine lesbare Meldung statt eines
- * TypeError-Texts, bei `propose` und `approve`.
+ * TypeError-Texts, bei `propose`, `approve` und `apply`.
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -49,6 +49,16 @@ describe("Änderungseintrag ohne Pfad", () => {
       const proposal = { id: "p1", createdAt: new Date().toISOString(), changes: [entry], diff: "" };
       const error = await fail(callWikiAgentTool(root, "knowledge_wiki_approve", { proposal, reviewer: "ada" }, { rights }));
       expect(error?.message).toBe("Wiki change needs a path.");
+    });
+
+    test(`approve und apply ohne Rechte-Kontext, Eintrag ${name}`, async () => {
+      const root = await bundle();
+      const proposal = { version: 1, id: "p1", createdAt: new Date().toISOString(), changes: [entry] };
+      const approve = await fail(callWikiAgentTool(root, "knowledge_wiki_approve", { proposal, reviewer: "ada" }));
+      expect(approve?.message).toBe("Wiki change needs a path.");
+      const approved = { ...proposal, approvedBy: "ada", approvedAt: new Date().toISOString() };
+      const apply = await fail(callWikiAgentTool(root, "knowledge_wiki_apply", { proposal: approved }));
+      expect(apply?.message).toBe("Wiki change needs a path.");
     });
   }
 });

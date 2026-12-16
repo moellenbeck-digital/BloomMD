@@ -619,6 +619,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (existing) existing.destroy();
     cancelRoomState();
     const epoch = ++connectEpoch;
+    // A ticket for reading holds for every way into the session. Only the store changes: the right
+    // to write never comes from here, nor from the Y.Doc.
+    if (roomState?.permission === "read" && doc.storage) {
+      set({ document: { ...doc, storage: { ...doc.storage, permission: "read" } }, readOnly: true });
+    }
     const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array) => {
     const provider = new SyncProvider({
       url: websocketUrl,

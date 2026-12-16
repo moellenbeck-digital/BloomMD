@@ -117,7 +117,7 @@ describe("room state over a reading connection", () => {
 
   test("an additional value named by the device does not change the handshake guard", async () => {
     const { base, ticket, manager } = start();
-    const connection = await read(`${base}/ws/doc-1?ticket=${ticket("member")}&lineageId=any`);
+    const connection = await read(`${base}/ws/doc-1?ticket=${ticket("member")}&extra=any`);
     const room = manager.getRooms().get("doc-1")!;
     yRenameNode(connection.doc, "root01", "Vom Gerät");
     // Outside the nodes: shows that the handshake answer itself was applied.
@@ -125,9 +125,9 @@ describe("room state over a reading connection", () => {
     // A handshake answer with a value behind it, and a message of its own type that carries it.
     connection.ws.send(frame(MSG_SYNC, (encoder) => {
       syncProtocol.writeSyncStep2(encoder, connection.doc);
-      encoding.writeVarString(encoder, "lineageId");
+      encoding.writeVarString(encoder, "extra");
     }));
-    connection.ws.send(frame(99, (encoder) => encoding.writeVarString(encoder, "lineageId")));
+    connection.ws.send(frame(99, (encoder) => encoding.writeVarString(encoder, "extra")));
     await Bun.sleep(100);
 
     expect(room.yDoc.getMap("meta").get("probe")).toBe("applied");

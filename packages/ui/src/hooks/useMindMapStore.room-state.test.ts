@@ -163,6 +163,74 @@ describe("store: document from the room state", () => {
     expect(store().readOnly).toBe(true);
   });
 
+  test.each([
+    ["another file", "anders.md", "root"],
+    ["a root that is not among its nodes", "raum.md", "fehlt"],
+  ])("a room state with %s is rejected", async (_case, filePath, rootId) => {
+    const server = room();
+    server.getMap("meta").set("filePath", filePath);
+    server.getMap("meta").set("rootId", rootId);
+    const first = await connect();
+    answer(FakeWebSocket.instances[0]!, server);
+    await settle();
+
+    expect(store().yDoc).toBe(first);
+    expect(store().document?.filePath).toBe("raum.md");
+    expect(store().document?.rootId).toBe("root");
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  test("a late answer for the previous note does not change the next one", async () => {
+    await connect();
+    const reading = FakeWebSocket.instances[0]!;
+    reading.open();
+    store().setDocument({ ...loaded(), ...parseFile("zweite.md", MARKDOWN.replace("## Alpha", "## Beta")), storage: loaded().storage });
+    const second = store().yDoc;
+    reading.deliver((encoder) => syncProtocol.writeSyncStep2(encoder, room()));
+    await settle();
+
+    expect(store().yDoc).toBe(second);
+    expect(titles()).toEqual(["Beta", "Wurzel"]);
+    expect(store().syncProvider).toBeNull();
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  test.each<[string, (reading: FakeWebSocket) => Promise<void>]>([
+    ["an input before the answer", async (reading) => {
+      reading.open();
+      (globals.window as EventTarget).dispatchEvent(new Event("keydown"));
+      await settle();
+    }],
+    ["no answer in time", async (reading) => {
+      reading.open();
+      await new Promise((resolve) => setTimeout(resolve, 2700));
+    }],
+    ["an error of the reading connection", async (reading) => {
+      reading.close();
+      await settle();
+    }],
+  ])("a ticket for reading holds after %s", async (_case, fallBack) => {
+    globals.window = new EventTarget();
+    store().setDocument(loaded("write"));
+    store().connectSyncUrl("ws://test/ws/doc-1", undefined, undefined, { permission: "read" });
+    await settle();
+    const first = store().yDoc!;
+    await fallBack(FakeWebSocket.instances[0]!);
+
+    expect(store().yDoc).toBe(first);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(store().readOnly).toBe(true);
+
+    // The metadata of the Y.Doc naming another right changes nothing.
+    first.transact(() => {
+      first.getMap("meta").set("storage", loaded("write").storage);
+      yRenameNode(first, "alpha", "Alpha-Raum");
+    }, SYNC_ORIGIN);
+    expect(titles()).toContain("Alpha-Raum");
+    expect(store().document?.storage?.permission).toBe("read");
+    expect(store().readOnly).toBe(true);
+  }, 10_000);
+
   test("an input before the answer keeps the document, is announced, and a late answer is ignored", async () => {
     const server = room();
     const first = await connect();
@@ -201,6 +269,7 @@ describe("store: document from the room state", () => {
     await settle();
 
     expect(store().yDoc).toBe(first);
+    expect(store().syncProvider).not.toBeNull();
     // Only the live connection, no reading one.
     expect(FakeWebSocket.instances).toHaveLength(1);
   });

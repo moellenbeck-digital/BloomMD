@@ -11,9 +11,10 @@
 #   - nothing failed, was interrupted or did not run,
 #   - exactly EXPECTED_SKIPPED cases were skipped (a further skip turns the step red; so does a skip that disappeared,
 #     because then the comment next to the step is wrong),
+#   - nothing is flaky (a case that passed only on a retry turns the step red, like in the offline file-mode step; #1049),
 #   - passed + flaky == EXPECTED_PASSED (the case count is fixed).
-# A flaky case (passed on a retry) only prints a ::warning:: annotation; the step stays green. Playwright counts such a case
-# as flaky, not as passed, hence the sum.
+# Playwright counts a case that passed on a retry as flaky, not as passed, hence the sum: a flaky case is not also reported
+# as a missing case, and the error reads "N flaky: passed only on a retry".
 #
 # Missing summary lines count as 0, so an empty or truncated log fails on the case count. Prints one line with all numbers
 # and appends it to the job summary ($GITHUB_STEP_SUMMARY, if set). Exit 0 = ok, 1 = check failed, 2 = bad usage.
@@ -59,7 +60,8 @@ if [ "$((passed + flaky))" -ne "$want_passed" ]; then
   echo "::error title=$label::expected $want_passed passed, got $passed passed + $flaky flaky"
   status=1
 fi
-if [ "$status" -eq 0 ] && [ "$flaky" -gt 0 ]; then
-  echo "::warning title=$label::$flaky flaky case(s): passed only on a retry; look at the retry traces"
+if [ "$flaky" -gt 0 ]; then
+  echo "::error title=$label::$flaky flaky: passed only on a retry; look at the retry traces"
+  status=1
 fi
 exit "$status"

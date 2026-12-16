@@ -419,8 +419,9 @@ jobs:
       #      landscape.
       #   2. "pinch with both fingers on the same node zooms": test.fixme, a known deviation (React Flow marks draggable nodes
       #      `nopan`, which also blocks the zoom gesture); see docs/MOBILE-MATRIX.md.
-      # A flaky case (passed on a retry; CI: 2 retries) only prints a warning, passed + flaky must be 12. If a skip is
-      # removed or added on purpose, change the two numbers here and the comment together.
+      # A flaky case (passed only on a retry; CI: 2 retries) turns the step red, like in the offline file-mode step (#1049); look
+      # at the retry traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 12. If a skip is removed or
+      # added on purpose, change the two numbers here and the comment together.
       - name: Run mobile touch matrix end-to-end tests (@t66, #1034)
         working-directory: apps/app
         timeout-minutes: 10
@@ -679,7 +680,8 @@ jobs:
       # cases; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
       # they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
       # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
-      # alone proves nothing. A flaky case (passed on a retry; CI: 2 retries) only prints a warning, passed + flaky must be 2.
+      # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049); look at the retry
+      # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 2.
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
       - name: Run offline conflict end-to-end tests in cloud mode (@t261, #492)
         working-directory: apps/app

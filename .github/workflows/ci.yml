@@ -409,6 +409,33 @@ jobs:
           e2e/mobile-smoke.spec.ts
           e2e/workspace-agent-node.spec.ts
           e2e/link-preview-abuse-t210.spec.ts
+      # Mobile touch matrix (@t66, #1034; Refs #862, #1003): e2e/mobile-matrix.spec.ts in the project chromium-mobile (Pixel 5,
+      # portrait and landscape, zoom, gestures, keyboard). The run above only has mobile-smoke; the matrix ran nowhere in CI, so
+      # the landscape case could be red on main unnoticed (#1024, PR #1030). It reuses the production build above and costs
+      # about 40 s plus one server start (measured locally under load, 14 cases).
+      # The step is strict (scripts/ci-playwright-summary.sh): exactly 12 passed and exactly 2 skipped. The two skips are known
+      # and stay, because they cannot run on this device profile; a third skip turns the step red:
+      #   1. "toolbar menus in portrait": test.skip when the toolbar is hidden on narrow phones (below 640 px). The case runs in
+      #      landscape.
+      #   2. "pinch with both fingers on the same node zooms": test.fixme, a known deviation (React Flow marks draggable nodes
+      #      `nopan`, which also blocks the zoom gesture); see docs/MOBILE-MATRIX.md.
+      # A flaky case (passed on a retry; CI: 2 retries) only prints a warning, passed + flaky must be 12. If a skip is
+      # removed or added on purpose, change the two numbers here and the comment together.
+      - name: Run mobile touch matrix end-to-end tests (@t66, #1034)
+        working-directory: apps/app
+        timeout-minutes: 10
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_TEST_MODE: "1"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/mobile-matrix.log"
+          bun run test:e2e -- --project=chromium-mobile e2e/mobile-matrix.spec.ts 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "mobile-matrix" 12 2
       # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
       # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
       # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
@@ -648,6 +675,12 @@ jobs:
           set -euo pipefail
           psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
           DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
+      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 2 passed and exactly 2 skipped. The spec has four
+      # cases; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
+      # they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
+      # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
+      # alone proves nothing. A flaky case (passed on a retry; CI: 2 retries) only prints a warning, passed + flaky must be 2.
+      # If a skip is removed or added on purpose, change the two numbers and this comment together.
       - name: Run offline conflict end-to-end tests in cloud mode (@t261, #492)
         working-directory: apps/app
         env:
@@ -655,11 +688,14 @@ jobs:
           RESEND_API_KEY: ""
           RESEND_FROM_EMAIL: ""
         run: |
-          bun run test:e2e:offline-cloud || {
+          set -o pipefail
+          log="$RUNNER_TEMP/offline-cloud.log"
+          bun run test:e2e:offline-cloud 2>&1 | tee "$log" || {
             code=$?
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 2 2
       # The offline specs in file mode (#862, #1003): @t261 (offline-collaboration) and the first sync after offline work
       # (@t529, @t551). No database: playwright.offline.config.ts starts its own sync server and app on ports 3612, 4612
       # and 4622, apart from the cloud run above (3614, 4614). The suites run one after the other, and the config resets

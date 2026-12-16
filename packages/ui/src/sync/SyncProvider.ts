@@ -102,6 +102,18 @@ export class SyncProvider {
   private baseIsStartState = false;
   /** The server has answered the handshake of the current connection. */
   private acked = false;
+  /**
+   * Set from socket open until the server has handled this client's handshake answer. Until then a
+   * plain update can build on structures the room does not have, and the handshake guard of the
+   * server then puts it back (#861). Local edits wait here and go out as offline state instead.
+   * `base` is the state the edits are compared with, `edited` says that one still waits.
+   */
+  private handshake: { base: Uint8Array; edited: boolean } | null = null;
+  /** SyncStep1 sent and SyncStep2 received on the current connection; answers come in order. */
+  private step1Sent = 0;
+  private step2Seen = 0;
+  /** The SyncStep2 with this number ends the handshake. */
+  private settleAt = 1;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private pending = false;
   private persistHandler: (() => void) | null = null;
@@ -206,17 +218,23 @@ export class SyncProvider {
       // messages in order, so the ordinary handshake below cannot merge them silently before the
       // server has compared them with the base (conflict rule A).
       this.announceOfflineState(ws);
+      // Without a base (the note is still empty) there is nothing to compare an edit with.
+      this.handshake = this.base ? { base: Y.encodeStateAsUpdate(this.doc), edited: false } : null;
+      this.step1Sent = 0;
+      this.step2Seen = 0;
+      this.settleAt = 1;
 
       // Send SyncStep1 for Y.Doc sync
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, MSG_SYNC);
-      syncProtocol.writeSyncStep1(encoder, this.doc);
-      ws.send(encoding.toUint8Array(encoder));
+      this.sendSyncStep1(ws);
 
       // Forward local Y.Doc updates to server
       this.updateHandler = (update: Uint8Array, origin: unknown) => {
         if (origin === SYNC_ORIGIN) return;
         if (this.ws?.readyState !== WebSocket.OPEN) return;
+        if (this.handshake) {
+          this.handshake.edited = true;
+          return;
+        }
         const enc = encoding.createEncoder();
         encoding.writeVarUint(enc, MSG_SYNC);
         syncProtocol.writeUpdate(enc, update);
@@ -285,12 +303,16 @@ export class SyncProvider {
       const messageType = decoding.readVarUint(decoder);
 
       if (messageType === MSG_SYNC) {
-        // The server answers our SyncStep1 with SyncStep2 only after it handled the queued offline
-        // state sent before it (one connection's messages are processed in order). From then on
-        // the local state counts as agreed; before that a dropped connection must not make the
-        // queued edits look delivered.
-        if (decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2 && !this.acked) {
+        // Before this message changes the document or is answered: it may put a waiting edit back.
+        this.sendWaitingEdits();
+        const syncType = decoding.peekVarUint(decoder);
+        // The server handles one connection's messages in order. The SyncStep2 for the probe below
+        // therefore says that it handled our offline state and our own SyncStep2. From then on the
+        // local state counts as agreed; before that a dropped connection must not make the queued
+        // edits look delivered.
+        if (syncType === syncProtocol.messageYjsSyncStep2 && ++this.step2Seen >= this.settleAt && !this.acked) {
           this.acked = true;
+          this.handshake = null;
           this.baseIsStartState = false;
           // Even a handshake that changes nothing establishes the base, which a reload may need.
           this.baseDirty = true;
@@ -302,6 +324,14 @@ export class SyncProvider {
         syncProtocol.readSyncMessage(decoder, enc, this.doc, SYNC_ORIGIN);
         if (encoding.length(enc) > 1) {
           ws.send(encoding.toUint8Array(enc));
+        }
+        if (this.handshake) {
+          // A probe behind our answer to the server's SyncStep1.
+          if (syncType === syncProtocol.messageYjsSyncStep1) {
+            this.sendSyncStep1(ws);
+            this.settleAt = this.step1Sent;
+          }
+          this.handshake.base = Y.encodeStateAsUpdate(this.doc);
         }
       } else if (messageType === MSG_AWARENESS) {
         const update = decoding.readVarUint8Array(decoder);
@@ -431,6 +461,8 @@ export class SyncProvider {
 
   private cleanup(): void {
     this.stopResyncTimer();
+    this.sendWaitingEdits();
+    this.handshake = null;
     // The state at the moment the connection ends is what both sides agreed on; everything after
     // it is queued. Taken before the handlers are removed.
     if (this.ws) {
@@ -485,10 +517,7 @@ export class SyncProvider {
         this.ws.close();
         return;
       }
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, MSG_SYNC);
-      syncProtocol.writeSyncStep1(encoder, this.doc);
-      this.ws.send(encoding.toUint8Array(encoder));
+      this.sendSyncStep1(this.ws);
     }, this.resyncIntervalMs);
   }
 
@@ -509,13 +538,37 @@ export class SyncProvider {
 
     const state = Y.encodeStateAsUpdate(this.doc);
     if (!this.base || !hasPendingChanges(state, this.base)) return;
+    this.sendReconcile(ws, this.base, state);
+  }
+
+  private sendReconcile(ws: WebSocket, base: Uint8Array, state: Uint8Array): void {
     const reconcile = encoding.createEncoder();
     encoding.writeVarUint(reconcile, MSG_RECONCILE);
     // An empty label becomes the server's "unknown device".
     encoding.writeVarString(reconcile, this.offline?.device ?? "");
-    encoding.writeVarUint8Array(reconcile, this.base);
+    encoding.writeVarUint8Array(reconcile, base);
     encoding.writeVarUint8Array(reconcile, state);
     ws.send(encoding.toUint8Array(reconcile));
+  }
+
+  /** Sends edits made during the handshake as offline state, so that the server merges them. */
+  private sendWaitingEdits(): void {
+    const { ws, handshake } = this;
+    if (!handshake?.edited || ws?.readyState !== WebSocket.OPEN) return;
+    handshake.edited = false;
+    const state = Y.encodeStateAsUpdate(this.doc);
+    this.sendReconcile(ws, handshake.base, state);
+    handshake.base = state;
+    // The server does not send this connection what it wrote while merging.
+    this.sendSyncStep1(ws);
+  }
+
+  private sendSyncStep1(ws: WebSocket): void {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MSG_SYNC);
+    syncProtocol.writeSyncStep1(encoder, this.doc);
+    ws.send(encoding.toUint8Array(encoder));
+    this.step1Sent += 1;
   }
 
   /** The state the provider starts with is the base, unless the note has no nodes yet. */

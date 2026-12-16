@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { getAppLocale, setLocaleParam, withAppLocale } from "./locale";
+import { appStartPath, getAppLocale, loginPathForApp, setLocaleParam, withAppLocale } from "./locale";
 
 describe("setLocaleParam", () => {
   test("adds lang to a path without query", () => {
@@ -24,5 +24,19 @@ describe("withAppLocale", () => {
   test("appends with ? or &", () => {
     expect(withAppLocale("/account", "en")).toBe("/account?lang=en");
     expect(withAppLocale("/account?a=1", "de")).toBe("/account?a=1&lang=de");
+  });
+});
+
+describe("appStartPath / loginPathForApp (#1048)", () => {
+  test("English carries lang, German stays the plain default", () => {
+    expect(appStartPath("en")).toBe("/app?lang=en");
+    expect(appStartPath("de")).toBe("/app");
+  });
+
+  test("the login path returns to the app in the same language", () => {
+    expect(loginPathForApp("de")).toBe("/login?next=/app");
+    const url = new URL(loginPathForApp("en"), "http://x");
+    expect(url.searchParams.get("next")).toBe("/app?lang=en");
+    expect(url.searchParams.get("lang")).toBe("en");
   });
 });

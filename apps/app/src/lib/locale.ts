@@ -14,6 +14,20 @@ export function withAppLocale(path: string, locale: AppLocale) {
 }
 
 /**
+ * Start page of the app for a locale. German is the default of the app, so it needs no `?lang=`;
+ * English has to travel in the URL (proxy.ts reads it per request; there is no cookie, #1026).
+ */
+export function appStartPath(locale: AppLocale) {
+  return locale === "en" ? withAppLocale("/app", "en") : "/app";
+}
+
+/** Where the app sends a visitor without a session: the login page, keeping the language and returning to the same language. */
+export function loginPathForApp(locale: AppLocale) {
+  if (locale !== "en") return "/login?next=/app";
+  return `/login?next=${encodeURIComponent(appStartPath(locale))}&lang=en`;
+}
+
+/**
  * Sets `?lang=` on an in-app URL (path, query and hash). An existing `lang` is replaced, every other
  * parameter and the hash stay as they are. The language of the app is per URL (proxy.ts), so the
  * language switcher writes the choice into the address bar; a reload then renders the same language.

@@ -174,4 +174,20 @@ describe("POST /api/billing/checkout (#379)", () => {
     expect(response.status).toBe(403);
     expect(stripeRequests).toEqual([]);
   });
+
+  test("return address after payment keeps an English start (#1048)", async () => {
+    await checkout({ tier: "cloud", interval: "monthly", lang: "en" });
+    const success = new URL(stripeRequests[0]!.body.get("success_url") ?? "");
+    expect(success.pathname).toBe("/app");
+    expect(success.searchParams.get("checkout")).toBe("success");
+    expect(success.searchParams.get("lang")).toBe("en");
+  });
+
+  test("return address stays unchanged without lang and ignores invalid values (#1048)", async () => {
+    for (const lang of [undefined, "de", "fr", "//evil.example", "en&x=1"]) {
+      stripeRequests = [];
+      await checkout({ tier: "cloud", interval: "annual", ...(lang ? { lang } : {}) });
+      expect(stripeRequests[0]!.body.get("success_url")).toBe(`${ORIGIN}/app?checkout=success&tier=cloud&interval=annual`);
+    }
+  });
 });

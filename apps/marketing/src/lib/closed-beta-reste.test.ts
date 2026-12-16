@@ -46,7 +46,13 @@ function readable(source: string): string {
 const publicFiles = [
   join(REPO, "README.md"),
   join(REPO, "plugins", "obsidian", "README.md"),
+  join(REPO, "packages", "wiki-cli", "README.md"),
   ...walk(join(REPO, "docs"), [".md"]),
+  ...walk(join(REPO, "apps", "app", "content"), [".md"]),
+  // Store listing texts and the files the website serves as they are.
+  ...walk(join(REPO, "packages", "mobile", "store", "ios", "metadata"), [".txt"]),
+  ...walk(join(REPO, "packages", "mobile", "store", "android", "metadata"), [".txt"]),
+  ...walk(join(MARKETING, "public"), [".txt"]),
   ...walk(join(MARKETING, "content"), [".md"]),
   ...walk(join(MARKETING, "src", "app"), [".tsx"]),
   ...walk(join(MARKETING, "src", "components"), [".tsx"]),
@@ -63,6 +69,9 @@ describe("no closed-beta wording in public text (#949)", () => {
     expect(paths).toContain("docs/BETA-SCOPE.md");
     expect(paths).toContain("apps/marketing/content/docs/web.md");
     expect(paths).toContain("apps/marketing/src/app/page.tsx");
+    expect(paths).toContain("apps/app/content/docs/web.md");
+    expect(paths).toContain("apps/marketing/public/llms.txt");
+    expect(paths).toContain("packages/mobile/store/ios/metadata/de-DE/description.txt");
   });
 
   test("the pattern finds the old wording", () => {

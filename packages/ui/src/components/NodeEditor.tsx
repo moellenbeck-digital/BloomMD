@@ -152,6 +152,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const selectedNodeId = useMindMapStore((s) => s.selectedNodeId);
   const document = useMindMapStore((s) => s.document);
   const readOnly = useMindMapStore((s) => s.readOnly);
+  const waitingForSync = useMindMapStore((s) => s.syncLocked && !s.rightsReadOnly);
   const workspaceSource = useWorkspaceSource();
   const setDocument = useMindMapStore((s) => s.setDocument);
   const setSelectedNodeId = useMindMapStore((s) => s.setSelectedNodeId);
@@ -648,7 +649,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         <h2 className={`${embedded ? "text-lg" : "text-xl"} font-semibold font-[var(--font-display,Outfit,sans-serif)] text-[var(--color-ink)] tracking-tight truncate pointer-coarse:pr-16`}>
           {selectedNode.title}
         </h2>
-        {readOnly && <p className="mt-2 text-xs font-semibold text-amber-700 dark:text-amber-400">{isWorkspaceDocument ? t.workspaceOverviewReadOnly : t.readOnlyMessage}</p>}
+        {readOnly && <p className="mt-2 text-xs font-semibold text-amber-700 dark:text-amber-400">{waitingForSync ? t.syncingMessage : isWorkspaceDocument ? t.workspaceOverviewReadOnly : t.readOnlyMessage}</p>}
         {sourceFile && <button type="button" className="mt-2 underline pointer-coarse:min-h-11" disabled={workspaceSource.opening} onClick={() => void workspaceSource.open(selectedNode.id)}>{workspaceNodeKind(document, selectedNode.id) === "file" ? t.openWorkspaceFile : workspaceSource.canEdit ? t.editInFile : t.viewInFile}</button>}
         {!readOnly && selectedNode.id !== document?.rootId && <button type="button" onClick={() => { deleteNodeAction(selectedNode.id); setEditorVisible(false); }} className="absolute right-5 top-5 flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 items-center justify-center rounded-md text-red-600 hover:bg-red-50" title={t.deleteNodeBranch} aria-label={t.deleteNodeBranch} data-testid="node-editor-delete"><Trash2 size={16} /></button>}
       </div>

@@ -571,7 +571,7 @@ function HomeContent({
   const editRevision = useMindMapStore((s) => s.editRevision);
   const savedRevision = useMindMapStore((s) => s.savedRevision);
   const syncStatus = useMindMapStore((s) => s.syncStatus);
-  const documentReadOnly = useMindMapStore((s) => s.readOnly);
+  const documentReadOnly = useMindMapStore((s) => s.rightsReadOnly);
   // A connected sync room already holds every edit, so only unsynced or offline edits are "unsaved".
   const hasUnsavedChanges = Boolean(
     document &&
@@ -876,7 +876,7 @@ function HomeContent({
   const settleCurrentDocument = useCallback(async (): Promise<boolean> => {
     const state = useMindMapStore.getState();
     const current = state.document;
-    if (!current || isWorkspaceMindMap(current) || state.readOnly) return true;
+    if (!current || isWorkspaceMindMap(current) || state.rightsReadOnly) return true;
     if (state.editRevision <= state.savedRevision) return true;
     try {
       if ((await persistDocument(current)) === "saved") return true;

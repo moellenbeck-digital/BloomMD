@@ -189,7 +189,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   useEffect(() => {
     if (autoEditNodeId === id) {
       cancelPendingNodeFocus();
-      if (readOnly) { setAutoEditNodeId(null); return; }
+      // During the first sync the request waits; it runs once the note is editable.
+      if (readOnly) { if (!useMindMapStore.getState().syncLocked) setAutoEditNodeId(null); return; }
       skipBlurCommitRef.current = false;
       setEditValue(nodeData.label);
       editStartValueRef.current = nodeData.label;
@@ -253,6 +254,9 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
 
   const commitRename = useCallback((restoreFocus = false) => {
     const trimmed = editValue.trim();
+    // A rename that was open when the lock started keeps its draft instead of dropping it.
+    const { syncLocked, rightsReadOnly } = useMindMapStore.getState();
+    if (syncLocked && !rightsReadOnly) return;
     if (!readOnly && trimmed && trimmed !== nodeData.label) {
       const previousTitle = nodeData.label;
       if (id === document?.rootId && onRootRename) {

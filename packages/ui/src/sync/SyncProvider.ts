@@ -53,7 +53,18 @@ export interface SyncProviderOptions {
   /** Maximum automatic attempts before requiring an explicit retry. */
   maxReconnectAttempts?: number;
   offline?: OfflineQueueOptions;
+  /**
+   * Input stays locked from construction until the first sync is confirmed, at most this long
+   * (#861, experiment). 0 turns the lock off. It never locks a second time.
+   */
+  inputLockTimeoutMs?: number;
+  /** Called once, when input is released. */
+  onInputRelease?: (reason: InputReleaseReason) => void;
 }
+
+export type InputReleaseReason = "synced" | "timeout" | "offline" | "connection-lost" | "closed";
+
+export const DEFAULT_INPUT_LOCK_TIMEOUT_MS = 3000;
 
 const DEFAULT_RESYNC_INTERVAL_MS = 20_000;
 const DEFAULT_CONNECTION_TIMEOUT_MS = 60_000;
@@ -118,6 +129,13 @@ export class SyncProvider {
   private pending = false;
   private persistHandler: (() => void) | null = null;
   private pageHideHandler: (() => void) | null = null;
+  private inputLocked = true;
+  private inputLockTimer: ReturnType<typeof setTimeout> | null = null;
+  private offlineHandler: (() => void) | null = null;
+  private onInputRelease: ((reason: InputReleaseReason) => void) | null = null;
+  private resolveInputReady!: (reason: InputReleaseReason) => void;
+  /** Resolves with the reason once input is released. */
+  readonly inputReady = new Promise<InputReleaseReason>((resolve) => { this.resolveInputReady = resolve; });
 
   constructor(opts: SyncProviderOptions) {
     this.doc = opts.doc;
@@ -171,6 +189,33 @@ export class SyncProvider {
       selectedNodeId: null,
     };
     this.awareness.setLocalState({ ...this.localAwarenessState });
+
+    this.onInputRelease = opts.onInputRelease ?? null;
+    const lockMs = opts.inputLockTimeoutMs ?? DEFAULT_INPUT_LOCK_TIMEOUT_MS;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) this.releaseInput("offline");
+    else if (lockMs <= 0) this.releaseInput("timeout");
+    else {
+      this.inputLockTimer = setTimeout(() => this.releaseInput("timeout"), lockMs);
+      if (typeof window !== "undefined") {
+        this.offlineHandler = () => this.releaseInput("offline");
+        window.addEventListener?.("offline", this.offlineHandler);
+      }
+    }
+  }
+
+  isInputLocked(): boolean {
+    return this.inputLocked;
+  }
+
+  private releaseInput(reason: InputReleaseReason): void {
+    if (!this.inputLocked) return;
+    this.inputLocked = false;
+    if (this.inputLockTimer) clearTimeout(this.inputLockTimer);
+    this.inputLockTimer = null;
+    if (this.offlineHandler) window.removeEventListener?.("offline", this.offlineHandler);
+    this.offlineHandler = null;
+    this.resolveInputReady(reason);
+    this.onInputRelease?.(reason);
   }
 
   getStatus(): SyncStatus {
@@ -209,7 +254,13 @@ export class SyncProvider {
     this.shouldReconnect = true;
 
     this.setStatus("connecting");
-    const ws = new WebSocket(this.url);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.url);
+    } catch (error) {
+      this.releaseInput("connection-lost");
+      throw error;
+    }
     ws.binaryType = "arraybuffer";
     this.ws = ws;
 
@@ -325,6 +376,8 @@ export class SyncProvider {
         if (encoding.length(enc) > 1) {
           ws.send(encoding.toUint8Array(enc));
         }
+        // Only now: the answer that confirmed the first sync is applied to the document.
+        if (this.acked) this.releaseInput("synced");
         if (this.handshake) {
           // A probe behind our answer to the server's SyncStep1.
           if (syncType === syncProtocol.messageYjsSyncStep1) {
@@ -378,8 +431,10 @@ export class SyncProvider {
         this.baseDirty = false;
       }
       this.setStatus("disconnected");
+      // Revocation first, so that releasing the lock never shows an editable note in between.
+      if (accessRevoked) this.onAccessRevoked?.();
+      this.releaseInput("connection-lost");
       if (accessRevoked) {
-        this.onAccessRevoked?.();
         this.fail({
           kind: "access-revoked",
           code: event.code,
@@ -397,6 +452,7 @@ export class SyncProvider {
 
     ws.onerror = () => {
       // onclose fires after onerror
+      this.releaseInput("connection-lost");
     };
   }
 
@@ -405,6 +461,7 @@ export class SyncProvider {
     this.clearReconnectTimer();
     this.cleanup();
     this.setStatus("disconnected");
+    this.releaseInput("closed");
   }
 
   /**
@@ -446,6 +503,7 @@ export class SyncProvider {
     this.onStatusChange = null;
     this.onFailure = null;
     this.onAwarenessChange = null;
+    this.onInputRelease = null;
   }
 
   /** Explicitly retry a connection that stopped after a terminal or exhausted failure. */

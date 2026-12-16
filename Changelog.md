@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.63, Marketing 0.8.0-develop.63, Sync 0.8.0-develop.63, Desktop 0.8.0-develop.63] - 16.12.2026
+- Desktop (Ticket 1033): Die Kopfzeile der Desktop-App schrumpft bei schmalen Fenstern und kürzt den Dokumenttitel und den Speicherstatus, statt über den Rand hinauszulaufen. / Desktop (ticket 1033): the header of the desktop app shrinks on narrow windows and truncates the document title and the save status instead of running past the edge.
+
 ## [Web-App 0.8.0-develop.62, Marketing 0.8.0-develop.62, Sync 0.8.0-develop.62, Desktop 0.8.0-develop.62] - 15.12.2026
 - Sprachwahl (Ticket 1026): Der Umschalter schreibt die Sprache in die Adresszeile (`?lang=`). Nach dem Neuladen von `/app` bleibt die gewählte Sprache, statt auf Deutsch zurückzufallen. / Language switcher (ticket 1026): the switcher writes the language into the address bar (`?lang=`). After reloading `/app` the chosen language stays instead of falling back to German.
 - Mindmap auf Touchscreens (Ticket 1024): Tippt man nahe der Werkzeugleiste eines gewählten Knotens, bleibt der Knoten ausgewählt und die Leiste verschwindet nicht mehr. / Mind map on touch screens (ticket 1024): tapping near the toolbar of a selected node keeps the node selected; the toolbar no longer disappears.

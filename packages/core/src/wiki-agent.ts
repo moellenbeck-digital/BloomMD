@@ -177,7 +177,9 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
   if (name === "knowledge_wiki_approve") {
     const reviewer = typeof args.reviewer === "string" ? args.reviewer : "";
     const proposal = objectArgument(args, "proposal") as unknown as WikiProposal;
-    // The right on the pages comes first: whoever may not write them is not asked about reviewers at all.
+    // Check order for an actor with rights (#981): 1. write right on every page, 2. reviewer name not empty,
+    // 3. reviewer list of index.md. Whoever may not write the pages is not asked about reviewers at all, and the
+    // answer never depends on whether the actor's own name is on the list.
     if (rights) assertWikiRight(rights, proposalPagePaths(proposal), "write");
     const approved = approveWikiProposal(proposal, reviewer);
     // Against `reviewers` in index.md of the bundle; rejects before anything is returned. apply checks again.

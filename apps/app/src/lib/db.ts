@@ -814,7 +814,8 @@ async function createMarketSchema() {
     )
   `;
   // #598: `kein` joined the allowed agent rights. Tables created before carry the old check; replace it once
-  // (the lookup keeps this a no-op on every later start, so no lock is taken).
+  // (the lookup keeps this a no-op on every later start, so no lock is taken). Drop and add are one statement
+  // (#943), here and for the event check below: a failed add must not leave the table without its check.
   const staleRightChecks = new Set(
     (await sql`
       select conname from pg_constraint
@@ -823,12 +824,10 @@ async function createMarketSchema() {
     `).map((row) => (row as { conname: string }).conname),
   );
   if (staleRightChecks.has("bloom_agent_token_rights_default_access_check")) {
-    await sql`alter table bloom_agent_token_rights drop constraint bloom_agent_token_rights_default_access_check`;
-    await sql`alter table bloom_agent_token_rights add constraint bloom_agent_token_rights_default_access_check check (default_access in ('kein', 'read', 'propose', 'write'))`;
+    await sql`alter table bloom_agent_token_rights drop constraint bloom_agent_token_rights_default_access_check, add constraint bloom_agent_token_rights_default_access_check check (default_access in ('kein', 'read', 'propose', 'write'))`;
   }
   if (staleRightChecks.has("bloom_agent_token_area_rights_access_check")) {
-    await sql`alter table bloom_agent_token_area_rights drop constraint bloom_agent_token_area_rights_access_check`;
-    await sql`alter table bloom_agent_token_area_rights add constraint bloom_agent_token_area_rights_access_check check (access in ('kein', 'read', 'propose', 'write'))`;
+    await sql`alter table bloom_agent_token_area_rights drop constraint bloom_agent_token_area_rights_access_check, add constraint bloom_agent_token_area_rights_access_check check (access in ('kein', 'read', 'propose', 'write'))`;
   }
   // E4 = V2 (#705): a row without an explicit right defaults to `kein` (db/022_agent_rights_default_kein.sql; the create
   // table above has it for new databases; the alter below catches up older ones). Only the column default changes, no stored row: a token the owner set to
@@ -900,8 +899,7 @@ async function createMarketSchema() {
       and pg_get_constraintdef(oid) not like '%gate_finish%'
   `;
   if (staleEventCheck.length > 0) {
-    await sql`alter table bloom_agent_token_changes drop constraint bloom_agent_token_changes_event_check`;
-    await sql`alter table bloom_agent_token_changes add constraint bloom_agent_token_changes_event_check check (event in ('written', 'proposed', 'approved', 'rejected', 'undone', 'renamed', 'deleted', 'gate_start', 'gate_denied', 'gate_finish'))`;
+    await sql`alter table bloom_agent_token_changes drop constraint bloom_agent_token_changes_event_check, add constraint bloom_agent_token_changes_event_check check (event in ('written', 'proposed', 'approved', 'rejected', 'undone', 'renamed', 'deleted', 'gate_start', 'gate_denied', 'gate_finish'))`;
   }
   await sql`create index if not exists bloom_agent_token_changes_workspace_idx on bloom_agent_token_changes(workspace_id, created_at desc)`;
   await sql`create index if not exists bloom_agent_token_changes_token_idx on bloom_agent_token_changes(access_token_id, workspace_id, created_at desc)`;

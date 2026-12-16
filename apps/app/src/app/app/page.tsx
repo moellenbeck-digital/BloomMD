@@ -90,6 +90,7 @@ import {
 import { getBuildInfo, type BloomMDBuildInfo } from "@/lib/build-info";
 import { createStarterMarkdown } from "@/lib/starter-markdown";
 import { publicMarketingUrl } from "@/lib/deployment";
+import { withAppLocale } from "@/lib/locale";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
 import { ShareLinksDialog } from "./ShareLinksDialog";
@@ -2262,13 +2263,17 @@ function HomeContent({
     [cloudWorkspace, showNotice, workspaceNameDraft],
   );
 
-  const switchCloudWorkspace = useCallback((workspace: WorkspaceInfo) => {
-    window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspace.id);
-    setActiveWorkspaceCookie(workspace.id);
-    window.location.assign(
-      `/app?workspace=${encodeURIComponent(workspace.id)}`,
-    );
-  }, []);
+  const switchCloudWorkspace = useCallback(
+    (workspace: WorkspaceInfo) => {
+      window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspace.id);
+      setActiveWorkspaceCookie(workspace.id);
+      // The language lives in `?lang=` (#1026); carry it over or the new page starts on German (#1036).
+      window.location.assign(
+        withAppLocale(`/app?workspace=${encodeURIComponent(workspace.id)}`, locale),
+      );
+    },
+    [locale],
+  );
 
   const submitFeedback = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {

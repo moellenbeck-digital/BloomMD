@@ -1,0 +1,22 @@
+name: Use the Docker Hub mirror
+description: Pull Docker Hub images through mirror.gcr.io for every later docker pull, build and compose step of the job.
+
+# Docker Hub refuses pulls from hosted runners (429 Too Many Requests / 401). The daemon reloads
+# registry-mirrors on SIGHUP, so the job's running service containers stay up. No login, no secrets.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        config=/etc/docker/daemon.json
+        sudo test -s "$config" || echo '{}' | sudo tee "$config" >/dev/null
+        sudo jq '."registry-mirrors" = ["https://mirror.gcr.io"]' "$config" > "$RUNNER_TEMP/daemon.json"
+        sudo cp "$RUNNER_TEMP/daemon.json" "$config"
+        sudo systemctl reload docker
+        for _ in $(seq 1 20); do
+          if docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -F mirror.gcr.io; then exit 0; fi
+          sleep 1
+        done
+        echo "::error title=Docker Hub mirror::the Docker daemon did not take over the registry mirror"
+        exit 1

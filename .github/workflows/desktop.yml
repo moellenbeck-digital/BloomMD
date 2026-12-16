@@ -289,7 +289,8 @@ jobs:
   package:
     name: Pacman (${{ matrix.label }})
     runs-on: ubuntu-24.04
-    container: archlinux:base-devel
+    # Through the Docker Hub mirror: hosted runners get 429/401 from Docker Hub.
+    container: mirror.gcr.io/library/archlinux:base-devel
     needs: linux
     timeout-minutes: 15
     strategy:

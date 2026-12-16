@@ -29,6 +29,7 @@ import {
   resolveDeviceLabel,
   type OfflineStorage,
 } from "../sync/offline-queue";
+import { isTypingFocused, requestRoomState, watchForInput, type RoomStateRequest } from "../sync/room-state";
 import { SYNC_ORIGIN, type AwarenessIdentity, type SyncFailure, type SyncStatus } from "../sync/types";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
 
@@ -133,7 +134,11 @@ interface MindMapState {
   setStorageMetadata: (storage: MindMapDocument["storage"]) => void;
   loadFromSync: (filePath: string, syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   connectSync: (syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
-  connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity) => void;
+  /**
+   * `roomState` is for cloud notes only: the document is then built from the state of the room, if
+   * that is possible before any input. `permission` is the right named by the ticket.
+   */
+  connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write" }) => void;
   retrySync: () => void;
   disconnectSync: () => Promise<void>;
   setSelectedNodeId: (id: string | null) => void;
@@ -264,6 +269,23 @@ function buildSyncWebSocketUrl(syncUrl: string, filename: string): string {
 
 /** Bumped by every connect and disconnect; a connect that waits for the local queue checks it. */
 let connectEpoch = 0;
+let pendingRoomState: RoomStateRequest | null = null;
+
+/** Gives up a running read of the room state; its connection is closed. */
+function cancelRoomState(): RoomStateRequest | null {
+  const pending = pendingRoomState;
+  pendingRoomState = null;
+  pending?.cancel();
+  return pending;
+}
+
+/** The right comes from the ticket or the loaded note, never from the metadata of the Y.Doc. */
+function keepPermission(next: MindMapDocument, current: MindMapDocument | null): MindMapDocument {
+  const permission = current?.storage?.permission;
+  if (!next.storage || next.storage.permission === permission) return next;
+  const { permission: _fromYDoc, ...storage } = next.storage;
+  return { ...next, storage: { ...storage, ...(permission ? { permission } : {}) } };
+}
 let offlineStorage: OfflineStorage | null | undefined;
 function getOfflineStorage(): OfflineStorage | null {
   if (offlineStorage === undefined) offlineStorage = createIndexedDbOfflineStorage();
@@ -367,6 +389,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   },
 
   setDocument: (doc, yDocOverride) => {
+    cancelRoomState();
     cancelPendingNodeFocus();
     requestAutoEditToken += 1;
     set({ autoEditNodeId: null });
@@ -400,7 +423,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const yNodes = yDoc.getMap("nodes");
     let observedDocument: MindMapDocument | null = doc;
     yNodes.observeDeep((_events, transaction) => {
-      const currentDoc = yDocToDocument(yDoc);
+      const currentDoc = keepPermission(yDocToDocument(yDoc), get().document);
       const { collapsedIds, focusNodeId, edgeMode } = get();
       const { nodes, edges } = computeLayout(currentDoc, collapsedIds, focusNodeId, edgeMode);
 
@@ -464,6 +487,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   },
 
   loadFromSync: (filePath, syncUrl, awarenessIdentity) => {
+    cancelRoomState();
     cancelPendingNodeFocus();
     cancelLayout();
     set({ layoutPending: false, layoutFailed: false });
@@ -588,19 +612,21 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     get().connectSyncUrl(websocketUrl, undefined, awarenessIdentity);
   },
 
-  connectSyncUrl: (websocketUrl, refreshUrl, awarenessIdentity) => {
+  connectSyncUrl: (websocketUrl, refreshUrl, awarenessIdentity, roomState) => {
     const { yDoc, syncProvider: existing, document: doc } = get();
     if (!yDoc || !doc) return;
 
     if (existing) existing.destroy();
+    cancelRoomState();
     const epoch = ++connectEpoch;
-    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions) => {
+    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array) => {
     const provider = new SyncProvider({
       url: websocketUrl,
       doc: yDoc,
       awarenessIdentity,
       refreshUrl,
       offline,
+      base,
       onStatusChange: (status) => {
         emitSyncE2EEvent("status", { status });
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
@@ -647,9 +673,67 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     }
     };
 
+    // Only for a cloud note without any input so far: a local file must never be replaced by the
+    // state of a room, and neither must a document that holds edits or an open editor.
+    const { editRevision, autoEditNodeId, undoManager } = get();
+    const input = roomState && doc.storage?.mode === "database" && !editRevision && !autoEditNodeId
+      && !undoManager?.undoStack.length && !isTypingFocused()
+      ? watchForInput(yDoc)
+      : null;
+    // Taken before anything is awaited: an edit made while waiting must not count as agreed.
+    const startState = input && yDoc.getMap("nodes").size > 0 ? Y.encodeStateAsUpdate(yDoc) : undefined;
+    const isStale = () => epoch !== connectEpoch || get().yDoc !== yDoc;
+
+    /** Replaces the freshly loaded document by the state of the room and keeps the view. */
+    const adoptRoomState = (roomDoc: Y.Doc): boolean => {
+      const current = get().document;
+      if (!current?.storage) return false;
+      const room = yDocToDocument(roomDoc);
+      if (room.filePath !== current.filePath || !room.nodes.has(room.rootId)) return false;
+      const { selectedNodeId, selectedNodeIds, focusNodeId, collapsedIds, mapViewport, restoreViewport, statusMessage } = get();
+      const readOnly = roomState?.permission === "read" || current.storage.permission === "read";
+      set({ syncProvider: null });
+      get().setDocument({ ...room, storage: { ...current.storage, ...(readOnly ? { permission: "read" as const } : {}) } }, roomDoc);
+      const next = get().document!;
+      const kept = selectedNodeIds.filter((id) => next.nodes.has(id));
+      const selected = selectedNodeId && next.nodes.has(selectedNodeId) ? selectedNodeId : next.rootId;
+      const focus = focusNodeId && next.nodes.has(focusNodeId) ? focusNodeId : null;
+      const { nodes, edges } = computeLayout(next, collapsedIds, focus, get().edgeMode);
+      set({ collapsedIds, focusNodeId: focus, nodes, edges, selectedNodeId: selected, selectedNodeIds: kept.length ? kept : [selected], mapViewport, restoreViewport, statusMessage });
+      if (selected !== next.rootId) requestNodeFocus(selected);
+      return true;
+    };
+
+    const start = async (offline?: OfflineQueueOptions) => {
+      if (!input) {
+        launch(yDoc, offline);
+        return;
+      }
+      const request = input.touched() ? null : requestRoomState(websocketUrl);
+      pendingRoomState = request;
+      // An input ends the waiting at once, so the session starts without further delay.
+      input.onInput(() => request?.cancel());
+      const roomDoc = (await request?.doc) ?? null;
+      input.stop();
+      if (pendingRoomState === request) pendingRoomState = null;
+      if (isStale()) {
+        roomDoc?.destroy();
+        return;
+      }
+      if (roomDoc && !input.touched() && adoptRoomState(roomDoc)) {
+        launch(roomDoc, offline);
+        return;
+      }
+      roomDoc?.destroy();
+      const base = input.touched() ? startState : undefined;
+      if (offline) launch(yDoc, base ? { ...offline, base } : offline);
+      else launch(yDoc, undefined, base);
+    };
+
     const storage = getOfflineStorage();
     if (!storage) {
-      launch(yDoc);
+      if (input) set({ syncProvider: null, syncStatus: "connecting" });
+      void start();
       return;
     }
     // Offline edits queued by an earlier session replace the freshly loaded document before the
@@ -662,7 +746,10 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     });
     set({ syncStatus: "connecting" });
     void storage.load(key).catch(() => null).then((record) => {
-      if (epoch !== connectEpoch || get().yDoc !== yDoc) return;
+      if (isStale()) {
+        input?.stop();
+        return;
+      }
       const offline: OfflineQueueOptions = {
         key,
         storage,
@@ -671,9 +758,10 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         onQueueChange: (pending) => set({ offlinePending: pending }),
       };
       if (!hasQueuedEdits(record)) {
-        launch(yDoc, offline);
+        void start(offline);
         return;
       }
+      input?.stop();
       const restored = docFromRecord(record);
       const currentStorage = get().document?.storage ?? null;
       const meta = restored.getMap("meta");
@@ -696,6 +784,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
   disconnectSync: async () => {
     connectEpoch += 1;
+    await cancelRoomState()?.closed;
     const { syncProvider } = get();
     if (syncProvider) await syncProvider.disconnectAndWait();
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });

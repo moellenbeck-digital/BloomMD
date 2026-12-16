@@ -1,0 +1,261 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as Y from "yjs";
+import * as syncProtocol from "y-protocols/sync";
+import * as encoding from "lib0/encoding";
+import * as decoding from "lib0/decoding";
+import { documentToYDoc, parseFile, yDocToDocument, yRenameNode, type MindMapDocument } from "@bloommd/core";
+import { createMemoryOfflineStorage } from "../sync/offline-queue";
+import { MSG_RECONCILE, MSG_SYNC, SYNC_ORIGIN } from "../sync/types";
+import { setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
+
+const MARKDOWN = `---
+title: Raum
+id: room-1
+created: 2026-11-20
+updated: 2026-11-20
+---
+
+# Wurzel <!-- bloommd:id=root -->
+
+## Alpha <!-- bloommd:id=alpha -->
+`;
+
+class FakeWebSocket {
+  static OPEN = 1;
+  static CONNECTING = 0;
+  static CLOSED = 3;
+  static instances: FakeWebSocket[] = [];
+  readyState = FakeWebSocket.CONNECTING;
+  binaryType = "";
+  sent: Uint8Array[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: ArrayBuffer }) => void) | null = null;
+  onclose: ((event: { code: number; reason?: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(public url: string) {
+    FakeWebSocket.instances.push(this);
+  }
+  send(data: Uint8Array) {
+    this.sent.push(data);
+  }
+  open() {
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.();
+  }
+  close() {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code: 1000 });
+  }
+  addEventListener(_type: string, listener: () => void) {
+    listener();
+  }
+  deliver(write: (encoder: encoding.Encoder) => void) {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MSG_SYNC);
+    write(encoder);
+    const bytes = encoding.toUint8Array(encoder);
+    this.onmessage?.({ data: bytes.slice().buffer as ArrayBuffer });
+  }
+}
+
+const globals = globalThis as unknown as { WebSocket: unknown; window?: unknown };
+let originalWebSocket: unknown;
+let originalWindow: unknown;
+beforeEach(() => {
+  originalWebSocket = globals.WebSocket;
+  originalWindow = globals.window;
+  globals.WebSocket = FakeWebSocket;
+  FakeWebSocket.instances = [];
+  setOfflineStorageForTests(createMemoryOfflineStorage());
+});
+afterEach(async () => {
+  await useMindMapStore.getState().disconnectSync();
+  useMindMapStore.getState().setDocument(null);
+  setOfflineStorageForTests(undefined);
+  globals.WebSocket = originalWebSocket;
+  globals.window = originalWindow;
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const store = () => useMindMapStore.getState();
+const titles = () => [...(store().document?.nodes.values() ?? [])].map((node) => node.title).sort();
+
+/** The note as the app loads it over HTTP: with the right of this person. */
+function loaded(permission: "read" | "write" = "write", mode: "database" | "local" = "database"): MindMapDocument {
+  return {
+    ...parseFile("raum.md", MARKDOWN),
+    storage: { mode, documentId: "doc-1", workspaceId: "ws-1", version: 1, permission } as MindMapDocument["storage"],
+  };
+}
+
+/** The room of the server: same note, own history, no right in its metadata. */
+function room(): Y.Doc {
+  return documentToYDoc({ ...parseFile("raum.md", MARKDOWN), storage: { mode: "database", documentId: "doc-1", workspaceId: "ws-1", version: 1 } });
+}
+
+function answer(socket: FakeWebSocket, server: Y.Doc) {
+  socket.open();
+  socket.deliver((encoder) => syncProtocol.writeSyncStep2(encoder, server));
+}
+
+const sameHistory = (left: Y.Doc, right: Y.Doc) =>
+  Y.equalSnapshots(Y.snapshot(left), Y.snapshot(right));
+
+async function connect(permission: "read" | "write" = "write", document = loaded(permission)) {
+  store().setDocument(document);
+  store().connectSyncUrl("ws://test/ws/doc-1", undefined, undefined, { permission });
+  await settle();
+  return store().yDoc!;
+}
+
+describe("store: document from the room state", () => {
+  test("builds the document from the history of the room before any input", async () => {
+    const server = room();
+    const first = await connect();
+    answer(FakeWebSocket.instances[0]!, server);
+    await settle();
+
+    expect(store().yDoc).not.toBe(first);
+    expect(sameHistory(store().yDoc!, server)).toBe(true);
+    expect(titles()).toEqual(["Alpha", "Wurzel"]);
+    expect(store().readOnly).toBe(false);
+    expect(store().syncProvider).not.toBeNull();
+    // The reading connection sent one SyncStep1 and nothing else, and is closed.
+    expect(FakeWebSocket.instances[0]!.sent).toHaveLength(1);
+    expect(FakeWebSocket.instances[0]!.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  test("keeps the selected node", async () => {
+    const server = room();
+    await connect();
+    store().setSelectedNodeId("alpha");
+    answer(FakeWebSocket.instances[0]!, server);
+    await settle();
+
+    expect(sameHistory(store().yDoc!, server)).toBe(true);
+    expect(store().selectedNodeId).toBe("alpha");
+  });
+
+  test("a reader stays read-only, also after a change from the room", async () => {
+    const server = room();
+    await connect("read");
+    answer(FakeWebSocket.instances[0]!, server);
+    await settle();
+    expect(store().readOnly).toBe(true);
+
+    const before = Y.encodeStateVector(store().yDoc!);
+    yRenameNode(server, "alpha", "Alpha-Raum");
+    Y.applyUpdate(store().yDoc!, Y.encodeStateAsUpdate(server, before), SYNC_ORIGIN);
+
+    expect(titles()).toContain("Alpha-Raum");
+    expect(store().document?.storage?.permission).toBe("read");
+    expect(store().readOnly).toBe(true);
+  });
+
+  test("a ticket for reading makes the document read-only", async () => {
+    store().setDocument(loaded("write"));
+    store().connectSyncUrl("ws://test/ws/doc-1", undefined, undefined, { permission: "read" });
+    await settle();
+    answer(FakeWebSocket.instances[0]!, room());
+    await settle();
+
+    expect(store().readOnly).toBe(true);
+  });
+
+  test("an input before the answer keeps the document, is announced, and a late answer is ignored", async () => {
+    const server = room();
+    const first = await connect();
+    const reading = FakeWebSocket.instances[0]!;
+    reading.open();
+    store().renameNode("alpha", "Alpha getippt");
+    await settle();
+    reading.deliver((encoder) => syncProtocol.writeSyncStep2(encoder, server));
+    await settle();
+
+    expect(store().yDoc).toBe(first);
+    expect(titles()).toContain("Alpha getippt");
+    expect(store().canUndo()).toBe(true);
+    const live = FakeWebSocket.instances[1]!;
+    live.open();
+    const types = live.sent.map((message) => decoding.readVarUint(decoding.createDecoder(message)));
+    expect(types).toContain(MSG_RECONCILE);
+  });
+
+  test("a key press before the answer keeps the document", async () => {
+    globals.window = new EventTarget();
+    const first = await connect();
+    FakeWebSocket.instances[0]!.open();
+    (globals.window as EventTarget).dispatchEvent(new Event("keydown"));
+    await settle();
+
+    expect(store().yDoc).toBe(first);
+    expect(store().syncProvider).not.toBeNull();
+  });
+
+  test("an edit made before connecting keeps the document", async () => {
+    store().setDocument(loaded());
+    const first = store().yDoc;
+    store().renameNode("alpha", "Alpha früh");
+    store().connectSyncUrl("ws://test/ws/doc-1", undefined, undefined, { permission: "write" });
+    await settle();
+
+    expect(store().yDoc).toBe(first);
+    // Only the live connection, no reading one.
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+
+  test("an error of the reading connection leaves the way as before", async () => {
+    const first = await connect();
+    FakeWebSocket.instances[0]!.close();
+    await settle();
+
+    expect(store().yDoc).toBe(first);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(store().syncProvider).not.toBeNull();
+  });
+
+  test("without an answer the session starts after the timeout", async () => {
+    const first = await connect();
+    FakeWebSocket.instances[0]!.open();
+    await new Promise((resolve) => setTimeout(resolve, 2700));
+
+    expect(store().yDoc).toBe(first);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+  }, 10_000);
+
+  test("disconnecting while reading starts no session", async () => {
+    await connect();
+    await store().disconnectSync();
+    await settle();
+
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(FakeWebSocket.instances[0]!.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(store().syncProvider).toBeNull();
+  });
+
+  test("a local file is never read from a room", async () => {
+    const first = await connect("write", loaded("write", "local"));
+
+    expect(store().yDoc).toBe(first);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(store().syncProvider).not.toBeNull();
+  });
+
+  test("queued offline edits survive without duplicates", async () => {
+    const server = room();
+    const base = Y.encodeStateAsUpdate(server);
+    const local = new Y.Doc();
+    Y.applyUpdate(local, base);
+    yRenameNode(local, "alpha", "Alpha offline");
+    const storage = createMemoryOfflineStorage();
+    await storage.save("ws-1:doc-1", { state: Y.encodeStateAsUpdate(local), base, savedAt: Date.now() });
+    setOfflineStorageForTests(storage);
+
+    await connect();
+
+    expect(titles()).toEqual(["Alpha offline", "Wurzel"]);
+    expect(yDocToDocument(store().yDoc!).nodes.size).toBe(2);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+});

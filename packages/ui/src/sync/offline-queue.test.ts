@@ -5,7 +5,7 @@ import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
 import { documentToYDoc, parseFile, planOfflineMerge, yDocToDocument, yRenameNode, yAddNode } from "@bloommd/core";
 import { SyncProvider } from "./SyncProvider";
-import { MSG_DEVICE, MSG_RECONCILE, MSG_SYNC } from "./types";
+import { MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_SYNC } from "./types";
 import {
   createIndexedDbOfflineStorage,
   createMemoryOfflineStorage,
@@ -94,6 +94,76 @@ function seed() {
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server));
   return { server, doc };
 }
+
+describe("the history id of the room (#861)", () => {
+  const claimOf = (bytes: Uint8Array) => {
+    const decoder = decoding.createDecoder(bytes);
+    decoding.readVarUint(decoder);
+    return decoding.readVarString(decoder);
+  };
+
+  test("is sent first on every connect, before the device and the offline state", async () => {
+    const { doc } = seed();
+    yRenameNode(doc, "alpha", "Offline");
+    const storage = createMemoryOfflineStorage();
+    const base = Y.encodeStateAsUpdate(seed().doc);
+    const provider = new SyncProvider({ url: "ws://test", doc, lineageId: "room-history-1", reconnectBaseDelayMs: 1, offline: { key: "k", storage, device: "Gerät A", base } });
+    provider.connect();
+    latest().open();
+    expect(latest().sent.map(messageType).slice(0, 3)).toEqual([MSG_LINEAGE, MSG_DEVICE, MSG_RECONCILE]);
+    expect(claimOf(latest().sent[0]!)).toBe("room-history-1");
+    latest().close(1006);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    latest().open();
+    expect(claimOf(latest().sent[0]!)).toBe("room-history-1");
+    provider.destroy();
+  });
+
+  test("without an id nothing is sent: a state built on this device names no history", () => {
+    const { doc } = seed();
+    const storage = createMemoryOfflineStorage();
+    const provider = new SyncProvider({ url: "ws://test", doc, offline: { key: "k", storage, device: "Gerät A" } });
+    provider.connect();
+    latest().open();
+    expect(latest().sent.map(messageType)).not.toContain(MSG_LINEAGE);
+    provider.destroy();
+  });
+
+  test("is stored with the record and restored from it; a record without one stays without", async () => {
+    const { doc } = seed();
+    const storage = createMemoryOfflineStorage();
+    const named = new SyncProvider({ url: "ws://test", doc, lineageId: "room-history-1", offline: { key: "named", storage, device: "A", saveDebounceMs: 0 } });
+    named.connect();
+    latest().open();
+    yRenameNode(doc, "alpha", "Offline");
+    await settle();
+    expect(storage.records.get("named")?.lineageId).toBe("room-history-1");
+    named.destroy();
+
+    const own = new SyncProvider({ url: "ws://test", doc: seed().doc, offline: { key: "own", storage, device: "A", saveDebounceMs: 0 } });
+    own.connect();
+    latest().open();
+    yRenameNode((own as unknown as { doc: Y.Doc }).doc, "alpha", "Offline");
+    await settle();
+    expect(storage.records.get("own")).toBeDefined();
+    expect("lineageId" in storage.records.get("own")!).toBe(false);
+    own.destroy();
+  });
+
+  test("the id of the server is not taken over by the provider", () => {
+    const { doc } = seed();
+    const provider = new SyncProvider({ url: "ws://test", doc, offline: { key: "k", storage: createMemoryOfflineStorage(), device: "A" } });
+    provider.connect();
+    latest().open();
+    const answer = encoding.createEncoder();
+    encoding.writeVarUint(answer, MSG_LINEAGE);
+    encoding.writeVarString(answer, "room-history-9");
+    latest().deliver(encoding.toUint8Array(answer));
+    latest().close(1006);
+    expect(FakeWebSocket.instances.length).toBe(1);
+    provider.destroy();
+  });
+});
 
 describe("offline queue provider", () => {
   test("announces the device first and sends no offline state while nothing is queued", async () => {

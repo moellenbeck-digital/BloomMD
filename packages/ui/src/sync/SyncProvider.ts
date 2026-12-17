@@ -53,6 +53,8 @@ export interface SyncProviderOptions {
   /** Maximum automatic attempts before requiring an explicit retry. */
   maxReconnectAttempts?: number;
   offline?: OfflineQueueOptions;
+  /** Base without a queue, for a document that was edited before this provider existed. */
+  base?: Uint8Array;
 }
 
 const DEFAULT_RESYNC_INTERVAL_MS = 20_000;
@@ -139,7 +141,7 @@ export class SyncProvider {
     // differ, and an edit that only travels with the handshake would be put back by the server.
     // A note that is still empty gives no base: Obsidian and the store fill the document after the
     // socket opened, and the server cannot read a root from an empty base.
-    this.base = opts.offline?.base ?? this.startBase();
+    this.base = opts.offline?.base ?? opts.base ?? this.startBase();
     // Without a local queue (no IndexedDB) nothing stored the base, so it is a guess until the
     // first server answer. The fallback in `onclose` relies on that.
     this.baseIsStartState = !opts.offline && this.base !== null;

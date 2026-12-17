@@ -1572,10 +1572,11 @@ function HomeContent({
             if (!response.ok) throw new Error(await response.text());
             return response.json() as Promise<{
               websocketUrl: string;
+              permission?: "read" | "write";
               identity?: { name?: string | null; email?: string | null };
             }>;
           });
-        const { websocketUrl, identity } = await requestTicket();
+        const { websocketUrl, permission, identity } = await requestTicket();
         if (!isCurrent()) return;
         useMindMapStore
           .getState()
@@ -1583,6 +1584,7 @@ function HomeContent({
             websocketUrl,
             async () => (await requestTicket()).websocketUrl,
             identity,
+            { permission },
           );
         return;
       }

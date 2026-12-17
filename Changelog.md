@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Sync (Ticket 1097): Das Verhalten für alte Clients ohne Verlaufs-Angabe ist festgelegt und mit Tests abgesichert (alter Weg, auch in gemischten Räumen). Zwei neue Zähler, `sync_handshake_guarded_total` und `sync_handshake_repaired_total`, zeigen, wie oft der Handshake-Schutz noch greift. / Sync (ticket 1097): the behaviour for old clients that send no history claim is defined and covered by tests (old path, also in mixed rooms). Two new counters, `sync_handshake_guarded_total` and `sync_handshake_repaired_total`, show how often the handshake guard still acts.
 
 ## [Web-App 0.8.0-develop.66, Marketing 0.8.0-develop.66, Sync 0.8.0-develop.66] - 17.12.2026
 - Keine Änderungen für Anwender (Ticket 921: der nächtliche E2E-Lauf übergibt Playwright einen Standardgrund für `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY`, damit `@t894` hinter dem Sidecar `csp-proxy` nur die Prüfung auf `upgrade-insecure-requests` überspringt; Skript, Test und README). / No user-facing changes (ticket 921: the nightly E2E run passes Playwright a default reason for `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY`, so `@t894` behind the `csp-proxy` sidecar skips only the `upgrade-insecure-requests` check; script, test and README).

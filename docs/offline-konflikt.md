@@ -77,6 +77,36 @@ Sonst bleibt es bei der Ablehnung mit 4014 („Datei extern verändert“). Ein 
 sich dann ohne Startbasis neu und übernimmt den Raum. Eingaben vor dem ersten Abgleich gehen in diesem Fall verloren;
 die Konsole meldet `first-sync-edit-dropped`.
 
+## Alte Clients ohne Verlaufs-Angabe (#861, #1097)
+
+Ein Client, der die Verlaufs-Angabe nicht sendet (`MSG_LINEAGE`), bleibt auf dem alten Weg. Der Server schließt nichts
+aus dem Zustand des Clients. Das gilt für jede Verbindung einzeln; eine Angabe eines anderen Clients im selben Raum
+hilft ihm nicht.
+
+| Verhalten | Alter Client (ohne Angabe) | Neuer Client (richtige Angabe) |
+|---|---|---|
+| Abgleich mit anderen Knoten-IDs | 4014, sonst nur nach der Regel „Raum zeigt noch die Ausgangsnotiz“ | wird als Löschung und Neuanlage zusammengeführt |
+| Antwort auf den Handshake (SyncStep2) ohne Offline-Abgleich | Die Knoten, die sie ändert, werden zurückgesetzt (Handshake-Schutz, #261) | wird übernommen |
+| Antwort des Servers mit der Raum-ID | keine, der Client fragt nicht | ja |
+| Eine falsche oder unlesbare Angabe | zählt als keine Angabe | – |
+
+Gemischte Räume (alt und neu) halten beide Regeln: Der Schutz setzt nur die Knoten zurück, die die Antwort des alten
+Clients ändert; Eingaben des neuen Clients bleiben. Ein Betrachter ändert den Raum in keinem der beiden Fälle.
+
+Warum kein Schluss aus dem Zustand: Ob ein Client dieselbe Historie hat, lässt sich aus seinem Yjs-Zustand nicht sicher
+ablesen. Ein Gerät mit eigener Historie und gleichen IDs gewänne sonst jeden Eintrag. Der Handshake-Schutz wäre
+wirkungslos.
+
+Messen, wann der alte Weg entfallen kann (Zähler im Betreiberlog und unter `/metrics`, ohne Inhalte):
+
+| Zähler | Bedeutung |
+|---|---|
+| `sync_handshake_guarded_total` | Handshake-Antworten von Verbindungen ohne Offline-Abgleich und ohne Verlaufs-Angabe |
+| `sync_handshake_repaired_total` | davon Antworten, die einen Knoten geändert hatten und zurückgesetzt wurden |
+
+Sinkt `sync_handshake_repaired_total` auf null und bleibt dort, trägt der Handshake-Schutz keinen Fall mehr. Die
+Entscheidung, ihn dann zu entfernen oder alten Clients eine Frist zu setzen, ist eine Produktentscheidung und steht noch aus.
+
 ## Neustart des Sync-Servers (#493)
 
 Ein Gerät, das offline war, bringt einen Stand mit, der auf der Yjs-Historie des Raums aufbaut. Regel A greift nur,

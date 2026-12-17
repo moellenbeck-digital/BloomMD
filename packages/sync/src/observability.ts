@@ -8,6 +8,8 @@ export type SyncMetricName =
   | "sync_pending_persistence_rooms"
   | "sync_messages_total"
   | "sync_messages_dropped_total"
+  | "sync_handshake_guarded_total"
+  | "sync_handshake_repaired_total"
   | "sync_persistence_errors_total"
   | "sync_persistence_quota_rejections_total"
   | "sync_persistence_retries_total"
@@ -62,6 +64,8 @@ const metricHelp: Record<SyncMetricName, string> = {
   sync_pending_persistence_rooms: "Rooms with one debounced persistence revision waiting to run.",
   sync_messages_total: "Processed WebSocket sync messages.",
   sync_messages_dropped_total: "Dropped or rejected WebSocket sync messages.",
+  sync_handshake_guarded_total: "Handshake answers from connections with neither an offline reconcile nor a lineage claim (legacy path).",
+  sync_handshake_repaired_total: "Guarded handshake answers that changed a node and were reverted.",
   sync_persistence_errors_total: "Persistence operations that ended in an error.",
   sync_persistence_quota_rejections_total: "Saves refused because the account's storage quota is reached.",
   sync_persistence_retries_total: "Safe persistence retries attempted.",

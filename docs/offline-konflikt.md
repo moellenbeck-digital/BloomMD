@@ -91,12 +91,15 @@ zwischen Gerät und Server (Ticket 1099):
 | Ein anderes Gerät setzt dasselbe Feld, das Gerät sah den Wert und tippt darauf, dann bricht die Leitung | Konfliktkopie des fremden Werts | Neuer Wert ohne Kopie |
 | Zwei Geräte setzen dasselbe Feld, die eigene Client-ID ist kleiner | Der eigene Wert ist im Y.Doc des Geräts weg, es bleibt nur der fremde | Beide Werte bleiben |
 | Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
+| Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
 | Notiz ab etwa 420 KB Markdown | Reconcile über 1 MiB, der Server schließt mit 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
 
 Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
 geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand den Text sonst geändert hat.
 Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des Raums nicht; der Merge schreibt den Text des Geräts
-deshalb selbst. Erneute Zustellung ändert nichts.
+deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
+und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
+Erneute Zustellung ändert nichts, außer im Fall der letzten Zeile der Tabelle.
 
 ## Neustart des Sync-Servers (#493)
 

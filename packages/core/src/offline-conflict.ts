@@ -552,10 +552,23 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
    * text the room has replaced since (full write, guard repair) only marks already deleted
    * characters. The CRDT then sees "nothing new", yet the node still shows the old text. A node the
    * client changed against the base and the room did not change since shows a different text than
-   * the client's: that edit is still to be written (#861). A node the room changed too is not
-   * included: that is a conflict or an edit the room already has, and repeated delivery must stay a no-op.
+   * the client's: that edit is still to be written (#861).
+   *
+   * Only for a pure deletion: the client wrote no new Yjs entry since the base. An edit with new
+   * entries (typed text, a new title) that the room does not show is an edit the room already had
+   * and another device took back. Writing it again would undo that. A node the room changed too is
+   * not included either: that is a conflict, or an edit the room already has.
+   * Known limit: a deletion the room already had, taken back by a write of exactly the base text,
+   * cannot be told from a deletion that never arrived. It is written again.
    */
-  const unwritten = baseDocument !== null && [...baseDocument.nodes].some(([id, base]) => {
+  const deletesOnly = baseY !== null && (() => {
+    const known = Y.decodeStateVector(Y.encodeStateVector(baseY));
+    for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(localY))) {
+      if (clock > (known.get(client) ?? 0)) return false;
+    }
+    return true;
+  })();
+  const unwritten = deletesOnly && baseDocument !== null && [...baseDocument.nodes].some(([id, base]) => {
     const local = localDocument.nodes.get(id);
     const current = serverDocument.nodes.get(id);
     if (!local || !current) return false;

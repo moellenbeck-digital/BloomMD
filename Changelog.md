@@ -1,7 +1,7 @@
 # Changelog
 
 ## In Entwicklung
-- Sync (Ticket 1096): Eine Textlöschung, die offline gemacht wurde, kommt an, auch wenn der Raum den Eintrag inzwischen voll neu geschrieben hat (Wiederherstellen aus der Versionshistorie). Sieben weitere Fälle sind als bekannte Grenzen festgehalten (Ticket 1099). / Sync (ticket 1096): a text deletion made offline now arrives even when the room has meanwhile rewritten the entry in full (restore from the version history). Seven more cases are recorded as known limits (ticket 1099).
+- Sync (Ticket 1096): Eine Textlöschung, die offline gemacht wurde, kommt an, auch wenn der Raum den Eintrag inzwischen voll neu geschrieben hat (Wiederherstellen aus der Versionshistorie). Weitere Fälle sind als bekannte Grenzen festgehalten (Ticket 1099). / Sync (ticket 1096): a text deletion made offline now arrives even when the room has meanwhile rewritten the entry in full (restore from the version history). Further cases are recorded as known limits (ticket 1099).
 
 ## [Web-App 0.8.0-develop.66, Marketing 0.8.0-develop.66, Sync 0.8.0-develop.66] - 17.12.2026
 - Keine Änderungen für Anwender (Ticket 921: der nächtliche E2E-Lauf übergibt Playwright einen Standardgrund für `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY`, damit `@t894` hinter dem Sidecar `csp-proxy` nur die Prüfung auf `upgrade-insecure-requests` überspringt; Skript, Test und README). / No user-facing changes (ticket 921: the nightly E2E run passes Playwright a default reason for `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY`, so `@t894` behind the `csp-proxy` sidecar skips only the `upgrade-insecure-requests` check; script, test and README).

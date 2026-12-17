@@ -270,6 +270,42 @@ describe("the running room rewrites its entries while a device is offline (#861)
     });
   }
 
+  // An edit that carries new entries and is already in the room is not written again after another
+  // device took it back to the base value. Only a pure deletion is written again (see below).
+  const takenBack: Array<[string, (device: Device) => void, (other: Device) => void, () => string, string]> = [
+    ["a title", (device) => device.rename("Alpha 1"), (other) => other.rename("Alpha"), () => roomNode(currentRoom).title, "Alpha"],
+    ["an insertion", (device) => device.write("Alter Text und mehr"), (other) => other.write("Alter Text"), () => roomNode(currentRoom).content, "Alter Text"],
+  ];
+  let currentRoom: SyncRoom;
+  for (const [name, edit, takeBack, read, base] of takenBack) {
+    test(`an edit that arrived live and was taken back by another device stays taken back: ${name}`, async () => {
+      const { room } = await openRoom();
+      currentRoom = room;
+      const device = new Device(room);
+      device.sendLive(() => edit(device));
+      const other = new Device(room, 200);
+      other.sendLive(() => takeBack(other));
+      expect(read()).toBe(base);
+      device.reconnect();
+      expect(read()).toBe(base);
+      expect(copies(room)).toEqual([]);
+    });
+  }
+
+  // Known limit (#1099): a deletion that arrived live and was taken back by a write of exactly the base
+  // text. Its entries are known to the room, so nothing tells it from a deletion that never arrived.
+  // Wanted: the text of the other device. Today: the deletion is written again.
+  test("a pure deletion that arrived live and was taken back by another device is written again (known limit)", async () => {
+    const { room } = await openRoom();
+    const device = new Device(room);
+    device.sendLive(() => device.write("Alter"));
+    const other = new Device(room, 200);
+    other.sendLive(() => other.write("Alter Text"));
+    expect(roomNode(room).content).toBe("Alter Text");
+    device.reconnect();
+    expect(roomNode(room).content).toBe("Alter");
+  });
+
   test("control: without a rewrite the pure text deletion arrives", async () => {
     const { room } = await openRoom();
     const device = new Device(room);

@@ -1903,6 +1903,39 @@ describe("offline merge after a restart of the sync server (#493)", () => {
       expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.title === "Ganz anderer Inhalt")).toBe(true);
     });
 
+    test("a history that no longer fits is removed when the room opens, and a failing removal does not keep it closed", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      await editAndSave(first, "Alt");
+      await first.shutdown();
+      expect(world.rows.size).toBe(1);
+      world.db.document = { ...world.db.document, storage: { ...world.db.document.storage!, version: 5 } };
+      const reopened = await world.open().getOrCreateRoom(descriptor);
+      expect(world.calls.remove).toBe(1);
+      // The new room has not been saved yet, so the stale row is gone and nothing replaced it.
+      expect(world.rows.has(descriptor.key)).toBe(false);
+      expect(reopened.version).toBe(5);
+
+      const failing = cloudWorld();
+      const opening = failing.open();
+      await editAndSave(opening, "Alt");
+      await opening.shutdown();
+      failing.db.document = { ...failing.db.document, storage: { ...failing.db.document.storage!, version: 7 } };
+      failing.store.remove = async () => { throw new Error("database unavailable"); };
+      const again = await failing.open().getOrCreateRoom(descriptor);
+      expect(again.version).toBe(7);
+    });
+
+    test("a history that fits is kept when the room opens", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      await editAndSave(first, "Passt");
+      await first.shutdown();
+      await world.open().getOrCreateRoom(descriptor);
+      expect(world.calls.remove).toBe(0);
+      expect(world.rows.size).toBe(1);
+    });
+
     test("a store that fails to read or write never keeps the room closed or fails a save", async () => {
       const world = cloudWorld();
       world.behaviour.failSave = true;

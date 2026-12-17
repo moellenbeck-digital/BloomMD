@@ -242,10 +242,28 @@ export function createRoomManager(
       return null;
     }
     // A history that belongs to another version of the document (saved elsewhere since) is not used.
-    if (!stored || stored.version !== cloudVersion) return null;
-    if (stored.content !== lineageFingerprint(document)) return null;
+    if (!stored) return null;
+    if (stored.version !== cloudVersion || stored.content !== lineageFingerprint(document)) {
+      await discardStaleLineage(key);
+      return null;
+    }
     const yDoc = lineageDoc(key, stored);
+    if (!yDoc) await discardStaleLineage(key);
     return yDoc ? { yDoc, lineage: stored } : null;
+  }
+
+  /**
+   * A stored history of the database that no longer shows its document is removed at once: it is no use
+   * and would keep an older state of the document until the next save. A failure is only logged (#861).
+   * The folder store is left alone; its file is replaced by the next save as before.
+   */
+  async function discardStaleLineage(key: string): Promise<void> {
+    if (!lineageStore || lineageStore.versioned !== true) return;
+    try {
+      await lineageStore.remove(key);
+    } catch (error) {
+      telemetry.event({ operation: "lineage.remove", outcome: "error", roomKey: key, error });
+    }
   }
 
   /**

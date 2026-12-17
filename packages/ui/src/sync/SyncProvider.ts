@@ -57,6 +57,8 @@ export interface SyncProviderOptions {
   base?: Uint8Array;
 }
 
+/** Standard WebSocket close code "message too big"; the sync server sends it above SYNC_MAX_MESSAGE_BYTES. */
+const MESSAGE_TOO_LARGE_CLOSE_CODE = 1009;
 const DEFAULT_RESYNC_INTERVAL_MS = 20_000;
 const DEFAULT_CONNECTION_TIMEOUT_MS = 60_000;
 
@@ -730,6 +732,10 @@ export class SyncProvider {
     // The server refused to save because the account's storage quota is reached (#380). Reconnecting
     // cannot help until the account shrinks, so this is shown, not retried; "reconnect" tries again.
     if (code === QUOTA_EXCEEDED_CLOSE_CODE) return { kind: "quota-exceeded", code, reason: this.closeReasonCategory(code, reason) };
+    // The server closes with 1009 when one message is larger than its limit (SYNC_MAX_MESSAGE_BYTES,
+    // 1 MiB by default). The same state would be sent again on every reconnect, so retrying only
+    // repeats the failure; this is shown instead (#1077).
+    if (code === MESSAGE_TOO_LARGE_CLOSE_CODE) return { kind: "message-too-large", code, reason: "message-too-large" };
     return null;
   }
 
@@ -742,6 +748,7 @@ export class SyncProvider {
       4004: "file-not-found",
       4008: "room-capacity",
       [QUOTA_EXCEEDED_CLOSE_CODE]: "quota-exceeded",
+      [MESSAGE_TOO_LARGE_CLOSE_CODE]: "message-too-large",
       1006: "abnormal-closure",
     }[code];
     if (knownReason) return knownReason;

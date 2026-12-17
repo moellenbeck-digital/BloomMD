@@ -173,15 +173,15 @@ export function createRoomManager(
   const recoveryAttempts = new WeakMap<SyncRoom, number>();
   const keyLocks = new Map<string, Promise<void>>();
   const lineages = new Map<string, RememberedLineage>();
-  // Survives a restart of the server (#493), in the folder mode only: the file holds the whole
-  // document, and a cloud document must not get a copy outside the database (see `lineage.ts`).
+  // Survives a restart of the server (#493). The folder mode keeps a file beside the document; a cloud
+  // document keeps its history in the database (#861), never in a file outside it (see `lineage.ts`).
   // Dot directories are not listed as documents.
   const lineageWrites = new Map<string, Promise<void>>();
   // `baseDir` is required in production (`types.ts`); a partial config (library consumer, test)
   // simply keeps no history file instead of failing when the manager is created.
-  const lineageStore = config.databaseUrl
+  const lineageStore = persistence.lineage ?? (config.databaseUrl
     ? null
-    : (config.lineageStore ?? (config.baseDir ? createFileLineageStore(join(config.baseDir, ".bloommd", "sync-lineage")) : null));
+    : (config.lineageStore ?? (config.baseDir ? createFileLineageStore(join(config.baseDir, ".bloommd", "sync-lineage")) : null)));
   const mutatingKeys = new Set<string>();
   let draining = false;
 
@@ -230,7 +230,9 @@ export function createRoomManager(
       if (yDoc) return { yDoc, lineage: remembered };
     }
     // The file after a restart (#493): its document was read again, so its node ids are new.
-    if (!lineageStore || document.storage?.version != null) return null;
+    // A cloud document has a version and is only restored from a store that keeps versions (the database); the folder the other way round.
+    const cloudVersion = document.storage?.version;
+    if (!lineageStore || (cloudVersion != null) !== (lineageStore.versioned === true)) return null;
     let stored: RoomLineage | null;
     try {
       stored = await lineageStore.load(key);
@@ -239,10 +241,29 @@ export function createRoomManager(
       telemetry.event({ operation: "lineage.load", outcome: "error", roomKey: key, error });
       return null;
     }
-    if (!stored || stored.version !== undefined) return null;
-    if (stored.content !== lineageFingerprint(document)) return null;
+    // A history that belongs to another version of the document (saved elsewhere since) is not used.
+    if (!stored) return null;
+    if (stored.version !== cloudVersion || stored.content !== lineageFingerprint(document)) {
+      await discardStaleLineage(key);
+      return null;
+    }
     const yDoc = lineageDoc(key, stored);
+    if (!yDoc) await discardStaleLineage(key);
     return yDoc ? { yDoc, lineage: stored } : null;
+  }
+
+  /**
+   * A stored history of the database that no longer shows its document is removed at once: it is no use
+   * and would keep an older state of the document until the next save. A failure is only logged (#861).
+   * The folder store is left alone; its file is replaced by the next save as before.
+   */
+  async function discardStaleLineage(key: string): Promise<void> {
+    if (!lineageStore || lineageStore.versioned !== true) return;
+    try {
+      await lineageStore.remove(key);
+    } catch (error) {
+      telemetry.event({ operation: "lineage.remove", outcome: "error", roomKey: key, error });
+    }
   }
 
   /**
@@ -304,7 +325,7 @@ export function createRoomManager(
    * room, so a slow disk never delays a save and a failure never fails it.
    */
   function storeLineage(room: SyncRoom): void {
-    if (!lineageStore || room.version != null) return;
+    if (!lineageStore || (room.version != null) !== (lineageStore.versioned === true)) return;
     const store = lineageStore;
     const lineage = currentLineage(room);
     const { key, correlationId } = room;

@@ -61,7 +61,7 @@ const answerOf = (message: Uint8Array) => {
 const titles = (room: SyncRoom) => [...yDocToDocument(room.yDoc).nodes.values()].map((node) => node.title);
 
 /** A device with the room's state that is offline; another device then deletes Beta and adds Delta. */
-async function otherNodeIds() {
+async function otherNodeIds(offlineNode = "alpha") {
   const { manager } = open();
   const room = await manager.getOrCreateRoom(FILE);
   room.yDoc.clientID = 1;
@@ -69,7 +69,7 @@ async function otherNodeIds() {
   device.clientID = 100;
   Y.applyUpdate(device, Y.encodeStateAsUpdate(room.yDoc));
   const base = Y.encodeStateAsUpdate(device);
-  yRenameNode(device, "alpha", "Offline");
+  yRenameNode(device, offlineNode, "Offline");
   yDeleteNode(room.yDoc, "beta");
   yAddNode(room.yDoc, "root", "Delta");
   const reconnect = (claim: string | null) => {
@@ -152,6 +152,15 @@ describe("what a claim changes", () => {
     expect(titles(room)).toContain("Offline");
     expect(titles(room)).toContain("Delta");
     expect(titles(room)).not.toContain("Beta");
+  });
+
+  test("a right claim: an offline edit of a node another device deleted is dropped, as it is for the same id (delete wins)", async () => {
+    // Pinned on purpose (review of #1093): the claim widens the cases that follow this existing rule.
+    const { room, reconnect } = await otherNodeIds("beta");
+    expect(reconnect(room.lineageId)).toEqual([]);
+    expect(titles(room)).not.toContain("Offline");
+    expect(titles(room)).not.toContain("Beta");
+    expect(titles(room)).toContain("Delta");
   });
 
   test("no claim: the connection is refused as before (4014), nothing is merged", async () => {

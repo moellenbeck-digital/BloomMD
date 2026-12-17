@@ -150,9 +150,9 @@ describe("the history id of the room (#861)", () => {
     own.destroy();
   });
 
-  test("the id of the server is not taken over by the provider", () => {
+  test("the id of the server is not taken over by the provider", async () => {
     const { doc } = seed();
-    const provider = new SyncProvider({ url: "ws://test", doc, offline: { key: "k", storage: createMemoryOfflineStorage(), device: "A" } });
+    const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1, offline: { key: "k", storage: createMemoryOfflineStorage(), device: "A" } });
     provider.connect();
     latest().open();
     const answer = encoding.createEncoder();
@@ -160,7 +160,11 @@ describe("the history id of the room (#861)", () => {
     encoding.writeVarString(answer, "room-history-9");
     latest().deliver(encoding.toUint8Array(answer));
     latest().close(1006);
-    expect(FakeWebSocket.instances.length).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(FakeWebSocket.instances.length).toBe(2);
+    latest().open();
+    // The name the server sent is not adopted: a state built on this device names no history, also on the next connect.
+    expect(latest().sent.map(messageType)).not.toContain(MSG_LINEAGE);
     provider.destroy();
   });
 });

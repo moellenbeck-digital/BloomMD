@@ -22,7 +22,6 @@ import {
 
 test("@t261 two clients edit offline, conflict is visible and resolvable, nothing is lost", async ({ browser }, testInfo) => {
   if (process.env.CI && testInfo.project.name === "chromium-offline") throw new Error("Gegenprobe #862: absichtlich rot im Datei-Modus (wird zurückgenommen)");
-  if (process.env.CI) throw new Error("Gegenprobe #862: absichtlich rot (wird zurückgenommen)");
   let run: Run | undefined;
   try {
     const started = await startRun(browser, testInfo);

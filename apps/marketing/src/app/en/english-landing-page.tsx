@@ -940,7 +940,7 @@ export function EnglishLandingPage() {
     <main className="min-h-screen overflow-x-hidden bg-[#F8F5F0] text-[#1A1A1A]">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(productJsonLd) }} />
       <Header />
-      <section className="relative bg-[#FFFDFB] motion-safe:animate-[sectionIn_.45s_ease-out_both]">
+      <section className="relative bg-[#FFFDFB]">
         <div className="mx-auto grid max-w-7xl gap-8 px-5 py-10 lg:grid-cols-[0.8fr_1.2fr] lg:items-center lg:py-16">
           <div>
             <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-[#FFD4BF] bg-[#FFF4EE] px-3 py-1 text-sm font-semibold text-[#B64A1F]">

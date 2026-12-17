@@ -1,4 +1,5 @@
 import type { ServerWebSocket } from "bun";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
@@ -52,6 +53,7 @@ function documentContent(document: MindMapDocument): string {
 /** The history of a room as it is now; `lineage.ts` explains why a reopened room needs it. */
 function currentLineage(room: SyncRoom): RoomLineage {
   return {
+    id: room.lineageId,
     state: Y.encodeStateAsUpdate(room.yDoc),
     content: lineageFingerprint(yDocToDocument(room.yDoc)),
     version: room.version,
@@ -371,6 +373,8 @@ export function createRoomManager(
       documentId: descriptor.documentId,
       userId: descriptor.userId,
       version: doc.storage?.version,
+      // The history of a restored room goes on under its name; a room seeded from the document starts a new one (#861).
+      lineageId: restored?.lineage.id ?? randomUUID(),
       yDoc,
       clients: new Set(),
       awareness,

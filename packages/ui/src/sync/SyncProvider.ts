@@ -8,6 +8,7 @@ import {
   MSG_SYNC,
   MSG_AWARENESS,
   MSG_DEVICE,
+  MSG_LINEAGE,
   MSG_RECONCILE,
   AWARENESS_COLORS,
   type SyncStatus,
@@ -55,6 +56,12 @@ export interface SyncProviderOptions {
   offline?: OfflineQueueOptions;
   /** Base without a queue, for a document that was edited before this provider existed. */
   base?: Uint8Array;
+  /**
+   * The room history this document was built from (#861): the id the server gave when the state was
+   * taken from the room, or the one stored with a queued record. Sent on every connect, before
+   * anything else. Never taken from the server later, so a state of another history is not claimed.
+   */
+  lineageId?: string;
 }
 
 /** Standard WebSocket close code "message too big"; the sync server sends it above SYNC_MAX_MESSAGE_BYTES. */
@@ -95,6 +102,7 @@ export class SyncProvider {
   private readonly maxReconnectAttempts: number;
   private reconcilingColor = false;
   private readonly offline: OfflineQueueOptions | null;
+  private lineageId: string | undefined;
   /** State both sides last agreed on; stays put while offline. */
   private base: Uint8Array | null;
   /** True while connected and something was exchanged since `base` was taken. */
@@ -143,6 +151,7 @@ export class SyncProvider {
     // differ, and an edit that only travels with the handshake would be put back by the server.
     // A note that is still empty gives no base: Obsidian and the store fill the document after the
     // socket opened, and the server cannot read a root from an empty base.
+    this.lineageId = opts.lineageId;
     this.base = opts.offline?.base ?? opts.base ?? this.startBase();
     // Without a local queue (no IndexedDB) nothing stored the base, so it is a guess until the
     // first server answer. The fallback in `onclose` relies on that.
@@ -378,6 +387,7 @@ export class SyncProvider {
           });
         }
         this.base = null;
+        this.lineageId = undefined;
         this.baseIsStartState = false;
         this.baseDirty = false;
       }
@@ -533,6 +543,12 @@ export class SyncProvider {
   }
 
   private announceOfflineState(ws: WebSocket): void {
+    if (this.lineageId) {
+      const claim = encoding.createEncoder();
+      encoding.writeVarUint(claim, MSG_LINEAGE);
+      encoding.writeVarString(claim, this.lineageId);
+      ws.send(encoding.toUint8Array(claim));
+    }
     if (this.offline) {
       const device = encoding.createEncoder();
       encoding.writeVarUint(device, MSG_DEVICE);
@@ -609,7 +625,7 @@ export class SyncProvider {
     const state = Y.encodeStateAsUpdate(this.doc);
     const base = this.base;
     try {
-      await offline.storage.save(offline.key, { state, base, savedAt: Date.now() });
+      await offline.storage.save(offline.key, { state, base, savedAt: Date.now(), ...(this.lineageId ? { lineageId: this.lineageId } : {}) });
     } catch (error) {
       console.warn("[bloommd] Offline queue could not be saved:", { error: error instanceof Error ? error.name : "unknown" });
       return;

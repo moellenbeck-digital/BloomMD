@@ -27,6 +27,8 @@ export interface OfflineRoomState {
   now: () => number;
   /** Connections that sent an offline reconcile (also a failed one); their ordinary sync is not held back. */
   reconciled?: WeakSet<object>;
+  /** Connections whose device named the room's lineage id: its state is built on the room's history (#861). */
+  sharedHistory?: WeakSet<object>;
   /** Rejected offline identities: ignore queued frames until the socket finishes closing. */
   rejected?: WeakSet<object>;
 }
@@ -40,6 +42,12 @@ export interface SyncRoom {
   /** Opaque server-generated trace id of the operation that last changed this room. */
   correlationId?: string;
   version?: number;
+  /**
+   * Names the Yjs history of this room. It changes whenever the history starts anew (a room rebuilt
+   * from Markdown). A device that built its document from the room's state names it, and only then
+   * counts as continuing the room's history (#861).
+   */
+  lineageId: string;
   yDoc: Y.Doc;
   clients: Set<ServerWebSocket<WebSocketData>>;
   /**

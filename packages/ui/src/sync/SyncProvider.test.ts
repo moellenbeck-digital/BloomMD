@@ -47,6 +47,14 @@ class FakeWebSocket {
 
 const globals = globalThis as unknown as { WebSocket: unknown };
 let originalWebSocket: unknown;
+// Every provider of a test is destroyed in afterEach, also when an assertion throws first. A provider
+// left behind keeps its reconnect timer and would open sockets inside a later test, which shares
+// FakeWebSocket.instances (#1077: a red test made "stops after a refreshed ticket…" fail as well).
+const providers: SyncProvider[] = [];
+const track = (provider: SyncProvider) => {
+  providers.push(provider);
+  return provider;
+};
 
 beforeEach(() => {
   originalWebSocket = globals.WebSocket;
@@ -55,6 +63,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const provider of providers.splice(0)) provider.destroy();
   globals.WebSocket = originalWebSocket;
 });
 
@@ -69,7 +78,7 @@ function syncStep1(doc: Y.Doc) {
 
 describe("SyncProvider presence", () => {
   test("accepts a freshly minted ticket URL before connecting", () => {
-    const provider = new SyncProvider({ url: "ws://placeholder", doc: new Y.Doc() });
+    const provider = track(new SyncProvider({ url: "ws://placeholder", doc: new Y.Doc() }));
     provider.setConnectionUrl("wss://sync.example/ws/document?ticket=short-lived");
     expect((provider as unknown as { url: string }).url).toBe("wss://sync.example/ws/document?ticket=short-lived");
     provider.destroy();
@@ -77,11 +86,11 @@ describe("SyncProvider presence", () => {
 
   test("announces the supplied identity for hover labels", () => {
     const doc = new Y.Doc();
-    const provider = new SyncProvider({
+    const provider = track(new SyncProvider({
       url: "ws://test",
       doc,
       awarenessIdentity: { name: "Martin Moellenbeck", email: "martin@example.test" },
-    });
+    }));
     provider.connect();
     latest().open();
 
@@ -95,7 +104,7 @@ describe("SyncProvider presence", () => {
 
   test("announces the local user when the connection opens", () => {
     const doc = new Y.Doc();
-    const provider = new SyncProvider({ url: "ws://test", doc });
+    const provider = track(new SyncProvider({ url: "ws://test", doc }));
     provider.connect();
     latest().open();
 
@@ -108,7 +117,7 @@ describe("SyncProvider presence", () => {
     // Regression: cleanup() cleared the local awareness state and nothing restored it, so a
     // reconnected client stayed invisible to every peer for the rest of the session.
     const doc = new Y.Doc();
-    const provider = new SyncProvider({ url: "ws://test", doc });
+    const provider = track(new SyncProvider({ url: "ws://test", doc }));
     provider.connect();
     latest().open();
     provider.setLocalAwarenessField("selectedNodeId", "node-7");
@@ -128,7 +137,7 @@ describe("SyncProvider presence", () => {
   test("does not stack awareness listeners across reconnects", () => {
     const doc = new Y.Doc();
     let notifications = 0;
-    const provider = new SyncProvider({ url: "ws://test", doc, onAwarenessChange: () => { notifications += 1; } });
+    const provider = track(new SyncProvider({ url: "ws://test", doc, onAwarenessChange: () => { notifications += 1; } }));
 
     provider.connect();
     latest().open();
@@ -149,7 +158,7 @@ describe("SyncProvider presence", () => {
 describe("SyncProvider connection health", () => {
   test("keeps local changes and advertises them after reconnect", () => {
     const doc = new Y.Doc();
-    const provider = new SyncProvider({ url: "ws://test", doc });
+    const provider = track(new SyncProvider({ url: "ws://test", doc }));
     provider.connect();
     latest().open();
     latest().close(1006, "network interruption");
@@ -169,7 +178,7 @@ describe("SyncProvider connection health", () => {
   test("refreshes the URL before an automatic reconnect", async () => {
     const doc = new Y.Doc();
     let refreshCount = 0;
-    const provider = new SyncProvider({
+    const provider = track(new SyncProvider({
       url: "ws://stale",
       doc,
       refreshUrl: async () => {
@@ -177,7 +186,7 @@ describe("SyncProvider connection health", () => {
         return "ws://fresh";
       },
       reconnectBaseDelayMs: 1,
-    });
+    }));
     provider.connect();
     latest().open();
     latest().close(1006, "network interruption");
@@ -195,7 +204,7 @@ describe("SyncProvider connection health", () => {
     const doc = new Y.Doc();
     const failures: string[] = [];
     let failureReason: string | undefined;
-    const provider = new SyncProvider({
+    const provider = track(new SyncProvider({
       url: "ws://test",
       doc,
       refreshUrl: async () => "ws://fresh",
@@ -204,7 +213,7 @@ describe("SyncProvider connection health", () => {
         failureReason = failure.reason;
       },
       reconnectBaseDelayMs: 1,
-    });
+    }));
     provider.connect();
     latest().open();
     latest().close(4004, "File not found; token=must-not-leak");
@@ -228,7 +237,7 @@ describe("SyncProvider connection health", () => {
     doc.getText("draft").insert(0, "My offline work");
     const before = Y.encodeStateAsUpdate(doc);
     const failures: string[] = [];
-    const provider = new SyncProvider({ url: "ws://test", doc, onFailure: (failure) => failures.push(failure.kind), reconnectBaseDelayMs: 1 });
+    const provider = track(new SyncProvider({ url: "ws://test", doc, onFailure: (failure) => failures.push(failure.kind), reconnectBaseDelayMs: 1 }));
     provider.connect();
     latest().open();
     latest().close(4014, "document-conflict");
@@ -244,13 +253,13 @@ describe("SyncProvider connection health", () => {
   test("a save refused by the storage quota (close 4013) is a terminal failure of its own, not a silent reconnect (#380)", async () => {
     const doc = new Y.Doc();
     const failures: Array<{ kind: string; reason?: string }> = [];
-    const provider = new SyncProvider({
+    const provider = track(new SyncProvider({
       url: "ws://test",
       doc,
       refreshUrl: async () => "ws://fresh",
       onFailure: (failure) => failures.push({ kind: failure.kind, reason: failure.reason }),
       reconnectBaseDelayMs: 1,
-    });
+    }));
     provider.connect();
     latest().open();
     latest().close(4013, "QUOTA_EXCEEDED");
@@ -265,13 +274,13 @@ describe("SyncProvider connection health", () => {
   test("a message above the server limit (close 1009) is a terminal failure of its own, not a retry loop (#1077)", async () => {
     const doc = new Y.Doc();
     const failures: Array<{ kind: string; reason?: string }> = [];
-    const provider = new SyncProvider({
+    const provider = track(new SyncProvider({
       url: "ws://test",
       doc,
       refreshUrl: async () => "ws://fresh",
       onFailure: (failure) => failures.push({ kind: failure.kind, reason: failure.reason }),
       reconnectBaseDelayMs: 1,
-    });
+    }));
     provider.connect();
     latest().open();
     latest().close(1009, "Message too large");
@@ -286,11 +295,11 @@ describe("SyncProvider connection health", () => {
   test("fails immediately on unauthorized close when no ticket refresh is available", () => {
     const doc = new Y.Doc();
     let failureKind: string | undefined;
-    const provider = new SyncProvider({
+    const provider = track(new SyncProvider({
       url: "ws://test",
       doc,
       onFailure: (failure) => { failureKind = failure.kind; },
-    });
+    }));
     provider.connect();
     latest().open();
     latest().close(4001, "token=must-not-leak");
@@ -304,7 +313,7 @@ describe("SyncProvider connection health", () => {
     const doc = new Y.Doc();
     let refreshCount = 0;
     let failureKind: string | undefined;
-    const provider = new SyncProvider({
+    const provider = track(new SyncProvider({
       url: "ws://stale",
       doc,
       refreshUrl: async () => {
@@ -313,7 +322,7 @@ describe("SyncProvider connection health", () => {
       },
       reconnectBaseDelayMs: 1,
       onFailure: (failure) => { failureKind = failure.kind; },
-    });
+    }));
 
     provider.connect();
     latest().open();
@@ -336,13 +345,13 @@ describe("SyncProvider connection health", () => {
   test("bounds automatic reconnect attempts", async () => {
     const doc = new Y.Doc();
     let failureKind: string | undefined;
-    const provider = new SyncProvider({
+    const provider = track(new SyncProvider({
       url: "ws://test",
       doc,
       maxReconnectAttempts: 1,
       reconnectBaseDelayMs: 1,
       onFailure: (failure) => { failureKind = failure.kind; },
-    });
+    }));
     provider.connect();
     latest().open();
     latest().close(1006);
@@ -359,7 +368,7 @@ describe("SyncProvider connection health", () => {
 
   test("does not reconnect after an explicit disconnect", async () => {
     const doc = new Y.Doc();
-    const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });
+    const provider = track(new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 }));
     provider.connect();
     latest().open();
     latest().close(1006);
@@ -376,12 +385,12 @@ describe("SyncProvider connection health", () => {
     const doc = new Y.Doc();
     let revoked = 0;
     let failureKind: string | undefined;
-    const provider = new SyncProvider({
+    const provider = track(new SyncProvider({
       url: "ws://test",
       doc,
       onAccessRevoked: () => { revoked += 1; },
       onFailure: (failure) => { failureKind = failure.kind; },
-    });
+    }));
     provider.connect();
     latest().open();
 
@@ -401,7 +410,7 @@ describe("SyncProvider connection health", () => {
 
   test("sends a resync probe while the connection is quiet", async () => {
     const doc = new Y.Doc();
-    const provider = new SyncProvider({ url: "ws://test", doc, resyncIntervalMs: 5, connectionTimeoutMs: 10_000 });
+    const provider = track(new SyncProvider({ url: "ws://test", doc, resyncIntervalMs: 5, connectionTimeoutMs: 10_000 }));
     provider.connect();
     const socket = latest();
     socket.open();
@@ -414,7 +423,7 @@ describe("SyncProvider connection health", () => {
 
   test("closes a silent connection so the reconnect path can run", async () => {
     const doc = new Y.Doc();
-    const provider = new SyncProvider({ url: "ws://test", doc, resyncIntervalMs: 5, connectionTimeoutMs: 10 });
+    const provider = track(new SyncProvider({ url: "ws://test", doc, resyncIntervalMs: 5, connectionTimeoutMs: 10 }));
     provider.connect();
     const socket = latest();
     socket.open();
@@ -427,7 +436,7 @@ describe("SyncProvider connection health", () => {
 
   test("keeps a connection alive while the server keeps answering", async () => {
     const doc = new Y.Doc();
-    const provider = new SyncProvider({ url: "ws://test", doc, resyncIntervalMs: 5, connectionTimeoutMs: 30 });
+    const provider = track(new SyncProvider({ url: "ws://test", doc, resyncIntervalMs: 5, connectionTimeoutMs: 30 }));
     provider.connect();
     const socket = latest();
     socket.open();
@@ -444,7 +453,7 @@ describe("SyncProvider connection health", () => {
 
   test("stops probing after destroy", async () => {
     const doc = new Y.Doc();
-    const provider = new SyncProvider({ url: "ws://test", doc, resyncIntervalMs: 5 });
+    const provider = track(new SyncProvider({ url: "ws://test", doc, resyncIntervalMs: 5 }));
     provider.connect();
     const socket = latest();
     socket.open();

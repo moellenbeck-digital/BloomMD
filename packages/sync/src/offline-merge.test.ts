@@ -58,6 +58,7 @@ function makeRoom(yDoc: Y.Doc, snapshots: ReturnType<typeof createFileSnapshotSt
     clients: new Set(),
     awareness,
     awarenessClients: new Map(),
+    lineageId: "test-lineage",
     offline: { devices: new Map(), authors: new Map(), snapshots, now: () => clock.t },
     persistTimer: null,
     persistenceTimeoutTimer: null,

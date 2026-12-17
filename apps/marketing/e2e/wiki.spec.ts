@@ -15,13 +15,28 @@ test.describe("Wiki previews stay opt-in", () => {
       external.push(route.request().url());
       return route.abort();
     });
+    await page.clock.install();
 
     await page.goto("/wiki");
     await expect(page.getByTestId("wiki-search")).toBeVisible();
     await page.getByRole("button", { name: "Graph" }).first().click();
-    await page.waitForTimeout(500);
+    // The page with the remote image is rendered: an eager <img> would be in the DOM from here on.
+    await expect(page.getByTestId("wiki-preview-request").first()).toBeVisible();
+    // Fire anything deferred by a timer or an animation frame, without waiting in real time.
+    await page.clock.runFor(1_000);
+    // A request of our own, issued last. Once it has been intercepted, every earlier one has been too.
+    // It also proves that the interception is live, so an empty result cannot pass by accident.
+    const barrier = "https://example.com/barrier.png";
+    await page.evaluate(
+      (url) => new Promise((settled) => {
+        const image = new Image();
+        image.onload = image.onerror = settled;
+        image.src = url;
+      }),
+      barrier,
+    );
 
-    expect(external, `No request may leave the page before a click: ${external.join(", ")}`).toEqual([]);
+    expect(external, `No request may leave the page before a click: ${external.join(", ")}`).toEqual([barrier]);
   });
 
   test("a remote preview loads only after the reader asks for it", async ({ page }) => {
@@ -41,8 +56,7 @@ test.describe("Wiki previews stay opt-in", () => {
     expect(requested).toBe(false);
 
     await request.click();
-    await page.waitForTimeout(500);
-    expect(requested).toBe(true);
+    await expect.poll(() => requested).toBe(true);
   });
 });
 

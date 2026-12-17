@@ -17,6 +17,11 @@ export interface OfflineRecord {
   /** Full Yjs state at the last point both sides agreed on; null before the first sync. */
   base: Uint8Array | null;
   savedAt: number;
+  /**
+   * The name of the room history the state was built from (#861), when it came from the room. Absent
+   * for a state built on this device. Sent to the server, which compares it with its own.
+   */
+  lineageId?: string;
 }
 
 export interface OfflineStorage {
@@ -98,7 +103,7 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
     async load(key) {
       const value = (await request((await store("readonly")).get(key))) as OfflineRecord | undefined;
       if (!value?.state) return null;
-      return { state: new Uint8Array(value.state), base: value.base ? new Uint8Array(value.base) : null, savedAt: value.savedAt };
+      return { state: new Uint8Array(value.state), base: value.base ? new Uint8Array(value.base) : null, savedAt: value.savedAt, ...(typeof value.lineageId === "string" ? { lineageId: value.lineageId } : {}) };
     },
     async save(key, record) {
       await request((await store("readwrite")).put(record, key));

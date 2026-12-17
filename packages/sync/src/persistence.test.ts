@@ -1,5 +1,5 @@
 import { describe, expect, mock, test } from "bun:test";
-import { parseFile } from "@bloommd/core";
+import { parseFile, signSyncTicket } from "@bloommd/core";
 
 let queryCount = 0;
 let queryTexts: string[] = [];
@@ -16,6 +16,8 @@ mock.module("./sql-client", () => ({
 }));
 
 const { createDatabasePersistence, SyncDocumentVersionConflictError, SyncDocumentNotFoundError, SyncWriteForbiddenError } = await import("./persistence");
+const { createRoomManager } = await import("./rooms");
+const { createSyncServer } = await import("./server");
 const { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError } = await import("@bloommd/core/account-quota");
 
 describe("database persistence conflict handling", () => {
@@ -305,5 +307,39 @@ describe("database persistence: versions into the history (#492)", () => {
     const persistence = createDatabasePersistence("postgres://test.invalid/bloommd");
     await expect(persistence.addHistory!(descriptor, [parseFile("test.md", "# Server")], Date.now())).rejects.toThrow("version is missing");
     expect(queryCount).toBe(0);
+  });
+});
+
+describe("reading the room state with an agent token", () => {
+  test("an agent without access to the area gets no state and no room", async () => {
+    const secret = "room-state-test-secret-with-enough-entropy-123456";
+    const workspaceId = "00000000-0000-4000-8000-000000000001";
+    const tokenId = "00000000-0000-4000-8000-000000000002";
+    queryCount = 0;
+    queryResults = [
+      [{ role: "editor", filename: "plan.md", token_id: tokenId, agent_name: "agent", scope: "write" }],
+      [{ default_access: "kein" }],
+      [],
+    ];
+    const config = { baseDir: "/nonexistent", port: 0, persistDebounceMs: 10, destroyDelayMs: 10, syncSecret: secret };
+    const manager = createRoomManager(config as never, createDatabasePersistence("postgres://test.invalid/bloommd"));
+    const { app, websocket } = createSyncServer(manager, config as never);
+    const server = Bun.serve({ port: 0, fetch: app.fetch, websocket });
+    const ticket = signSyncTicket(
+      { userId: "user-1", workspaceId, documentId: "doc-1", filename: "plan.md", permission: "read", tokenId, exp: Date.now() / 1000 + 60 },
+      secret,
+    );
+    let frames = 0;
+    const ws = new WebSocket(`${server.url.toString().replace(/^http/, "ws")}ws/doc-1?ticket=${ticket}`);
+    ws.onopen = () => ws.send(new Uint8Array([0, 0, 1, 0]));
+    ws.onmessage = () => { frames += 1; };
+    const code = await new Promise<number>((resolve) => { ws.onclose = (event) => resolve(event.code); });
+    server.stop(true);
+
+    expect(code).toBeGreaterThanOrEqual(4000);
+    expect(frames).toBe(0);
+    // Membership and the two rights queries: refused there, the note is never read.
+    expect(queryCount).toBe(3);
+    expect(manager.getRooms().size).toBe(0);
   });
 });

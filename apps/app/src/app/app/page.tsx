@@ -548,7 +548,10 @@ function HomeContent({
     if (!node) return null;
     const titles: string[] = [];
     let current: MindMapNode | undefined = node;
-    while (current) {
+    // Crossed moves of two devices leave a circle of parents until the server repair arrives (#860).
+    const seen = new Set<string>();
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
       titles.unshift(current.title);
       current = current.parentId
         ? document.nodes.get(current.parentId)
@@ -1569,10 +1572,11 @@ function HomeContent({
             if (!response.ok) throw new Error(await response.text());
             return response.json() as Promise<{
               websocketUrl: string;
+              permission?: "read" | "write";
               identity?: { name?: string | null; email?: string | null };
             }>;
           });
-        const { websocketUrl, identity } = await requestTicket();
+        const { websocketUrl, permission, identity } = await requestTicket();
         if (!isCurrent()) return;
         useMindMapStore
           .getState()
@@ -1580,6 +1584,7 @@ function HomeContent({
             websocketUrl,
             async () => (await requestTicket()).websocketUrl,
             identity,
+            { permission },
           );
         return;
       }

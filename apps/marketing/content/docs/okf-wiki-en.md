@@ -112,6 +112,18 @@ output of `approve` says through `reviewerChecked` whether the name was checked.
 without `--wiki`) it is **not** checked and any name is accepted. This is not authentication: whoever
 runs the command chooses the name.
 
+**Creating the list:** Open `index.md` in the bundle folder and add this to the frontmatter, between
+the two `---` lines:
+
+```yaml
+reviewers:
+  - ada
+  - grace
+```
+
+While the list is missing, `bloommd-wiki lint` says so in a line on stderr starting with `Hinweis:`.
+It is advice, not a finding: the output and the exit code stay the same.
+
 `apply` does not write `verified`. Approving a proposal is not a review of the page; whoever
 reviewed the page sets `verified` on it themselves. Download
 and first steps are under [Optional command-line tools](/docs/command-line-tools?lang=en).

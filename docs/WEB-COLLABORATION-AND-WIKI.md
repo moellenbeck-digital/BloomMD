@@ -46,6 +46,8 @@ Unset or empty: the route answers with an empty bundle. The same filter applies 
 
 For agents the same rule applies to `bloommd-wiki mcp <wiki>`: with `BLOOMMD_AGENT_KEY` the server answers with the areas that agent may read (rights from `<wiki>/.bloommd/agents.json`, set with `bloommd-wiki agent setup <wiki> --agent <name> --area <bereich>=<recht>`); an unknown key gets `kein`. Without a key the server is the person's and unrestricted. `propose` needs `propose` or `write` in the area of each page, `apply` needs `write`.
 
+`knowledge_wiki_approve` and `knowledge_wiki_apply` check in a fixed order for an agent with rights: (1) `write` on every page of the proposal, which needs at least one page and a path per entry; (2) a non-empty reviewer name (`reviewer` for approve, `approvedBy` for apply); (3) the `reviewers` list in `index.md`. `apply` then validates approval, sources and page hashes and writes. A call that fails at step 1 never reads the list. A refusal at step 3 is the same message for every cause. The acting agent's own name plays no part in step 3.
+
 For deterministic source drift checks, provide a server-side JSON register. The file is never sent directly to the browser:
 
 ```env

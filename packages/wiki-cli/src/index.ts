@@ -20,6 +20,7 @@ import {
   applyWikiProposal,
   approveWikiProposal,
   checkWikiReviewer,
+  readWikiReviewers,
   createWikiProposal,
   getWikiStatus,
   initWikiBundle,
@@ -415,6 +416,16 @@ async function sourceInputs(root: string, jsonPath: string | undefined, sourcesD
   return { hashes: { ...fromFile, ...live.sourceHashes }, live };
 }
 
+/** `lint` advice for a bundle whose approvals are not checked against a reviewer list. */
+async function reviewerListHint(root: string): Promise<string | null> {
+  try {
+    if ((await readWikiReviewers(root)) !== null) return null;
+    return "index.md hat keine Prüferliste (reviewers), approve und apply nehmen jeden Namen an. Anlegen: `reviewers: [name]` in den Kopf (Frontmatter) von index.md eintragen.";
+  } catch {
+    return "`reviewers` in index.md ist nicht lesbar; erlaubt ist ein Name oder eine Liste von Namen.";
+  }
+}
+
 function requiredArgument(args: string[], index: number, label: string): string {
   const value = args[index];
   if (!value) throw new WikiUsageError(`Fehlt: ${label}.`);
@@ -597,6 +608,9 @@ export async function runWikiCommand(args: string[]): Promise<number> {
     const root = requiredArgument(positional, 1, "Bundle-Ordner");
     const { hashes, live } = await sourceInputs(root, positional[2], options.sources);
     const issues = await lintWikiBundle(root, hashes, live ? wikiSourceCheckOf(live) : {});
+    // Advice, not a finding: it goes to stderr, so output, `ok` and the exit code stay as they are.
+    const hint = await reviewerListHint(root);
+    if (hint) console.error(`Hinweis: ${hint}`);
     if (options.format === "json") {
       console.log(JSON.stringify({ ok: issues.length === 0, issues }, null, 2));
     } else {
@@ -654,7 +668,7 @@ export async function runWikiCommand(args: string[]): Promise<number> {
     const hinweis = reviewerChecked
       ? undefined
       : options.wiki
-        ? `Der Name wurde nicht geprüft: index.md in ${options.wiki} hat keine Prüferliste (reviewers). apply prüft nur, wenn eine Liste da ist.`
+        ? "Der Name wurde nicht geprüft: index.md des Bundles hat keine Prüferliste (reviewers). apply prüft nur, wenn eine Liste da ist."
         : "Der Name wurde nicht geprüft: ohne --wiki <pfad> kennt approve das Bundle nicht. apply prüft gegen die Prüferliste (reviewers in index.md), wenn es eine gibt.";
     console.log(JSON.stringify({ ok: true, command: "wiki approve", proposalId: approved.id, approvedBy: approved.approvedBy, reviewerChecked, ...(hinweis ? { hinweis } : {}) }, null, 2));
     return 0;

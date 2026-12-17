@@ -289,6 +289,7 @@ describe("sync health", () => {
       clients: new Set<ServerWebSocket<WebSocketData>>(),
       awareness,
       awarenessClients: new Map<ServerWebSocket<WebSocketData>, Set<number>>(),
+    lineageId: "test-lineage",
       persistTimer: null,
       persistenceTimeoutTimer: null,
       destroyTimer: null,

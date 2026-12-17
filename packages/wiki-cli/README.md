@@ -63,6 +63,7 @@ Names are trimmed and compared exactly (case matters). Then:
 - `apply` refuses a proposal whose `approvedBy` is not on the list, writes nothing and names the name and `index.md`. This check is binding and applies to every route to the bundle: the CLI, the MCP tool `knowledge_wiki_apply` and the web app.
 - `approve <proposal.json> <reviewer> --wiki ./wiki` checks the name up front: a name that is not listed ends with a non-zero exit code and the proposal file stays untouched. Without `--wiki` the command does not know the bundle and cannot check. The MCP tool `knowledge_wiki_approve` always checks, because it knows the bundle folder.
 - The JSON output of `approve` says whether the name was checked: `"reviewerChecked": true`, or `false` with a `hinweis`. `false` means there is no list (or no `--wiki`), so any non-empty name is accepted. An empty list counts as no list; a `reviewers` value that is not a name or a list of names is an error.
+- While there is no list, `lint` says so in a line on stderr starting with `Hinweis:` and shows how to create one. It is advice, not a finding: stdout, `ok` and the exit code do not change. To create the list, add the `reviewers:` line above to the frontmatter of `index.md`.
 - This is not authentication: whoever runs the command chooses the name. The list only stops a name nobody put on it.
 
 `apply` does not write `verified`. Approving a proposal is not a sign-off of the page; whoever reviewed a page sets `verified` on that page themselves.

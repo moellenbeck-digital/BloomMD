@@ -16,6 +16,7 @@ import { createStage, gitSha, logTiming, STAGE_CLIENT_VIEWPORT } from "./offline
 // active device and the current step (see `offline-t346-stage.ts`); without it the same steps run without pauses.
 
 test("@t346 offline conflict end to end: conflict, resolution, export, restore, error cases, repetition", async ({ browser }, testInfo) => {
+  if (process.env.CI) throw new Error("Gegenprobe #862: absichtlich rot im t346-Fall (wird zurückgenommen)");
   let run: Run | undefined;
   let stage: Awaited<ReturnType<typeof createStage>> | undefined;
   try {

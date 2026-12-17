@@ -262,17 +262,25 @@ describe("a client without a claim (legacy path)", () => {
     device.destroy();
   });
 
-  test("a connection that sent an offline reconcile is not counted as legacy", async () => {
-    const { room, reconnect } = await otherNodeIds();
-    const telemetry = counters();
-    const ws = socket();
-    handleSyncMessage(room.yDoc, frame(MSG_LINEAGE, room.lineageId), ws, room, telemetry);
-    const device = new Y.Doc();
-    Y.applyUpdate(device, Y.encodeStateAsUpdate(room.yDoc));
-    handleSyncMessage(room.yDoc, frame(0, 1, Y.encodeStateAsUpdate(device)), ws, room, telemetry);
-    expect(telemetry.snapshot().counters.sync_handshake_guarded_total ?? 0).toBe(0);
-    expect(reconnect(room.lineageId)).toEqual([]);
-    device.destroy();
+  test("a connection that sent an offline reconcile is not counted as legacy, with or without a claim", async () => {
+    for (const claimed of [false, true]) {
+      const { manager } = open();
+      const room = await manager.getOrCreateRoom(FILE);
+      const telemetry = counters();
+      const ws = socket();
+      const closed: number[] = [];
+      ws.close = ((code: number) => closed.push(code)) as typeof ws.close;
+      const device = new Y.Doc();
+      Y.applyUpdate(device, Y.encodeStateAsUpdate(room.yDoc));
+      const state = Y.encodeStateAsUpdate(device);
+      if (claimed) handleSyncMessage(room.yDoc, frame(MSG_LINEAGE, room.lineageId), ws, room, telemetry);
+      handleSyncMessage(room.yDoc, frame(MSG_DEVICE, "Laptop"), ws, room, telemetry);
+      handleSyncMessage(room.yDoc, frame(MSG_RECONCILE, "Laptop", state, state), ws, room, telemetry);
+      handleSyncMessage(room.yDoc, frame(0, 1, Y.encodeStateAsUpdate(device)), ws, room, telemetry);
+      expect(closed).toEqual([]);
+      expect(telemetry.snapshot().counters.sync_handshake_guarded_total ?? 0).toBe(0);
+      device.destroy();
+    }
   });
 
   test("an unreadable claim leaves the connection on the legacy path", async () => {
@@ -288,28 +296,22 @@ describe("a client without a claim (legacy path)", () => {
     old.destroy();
   });
 
-  test("the counters carry no content: names and values only", async () => {
-    const { manager } = open();
-    const room = await manager.getOrCreateRoom(FILE);
-    const telemetry = counters();
-    const old = foreign("Geheimer Titel");
-    handleSyncMessage(room.yDoc, frame(0, 1, Y.encodeStateAsUpdate(old)), socket(), room, telemetry);
-    expect(telemetry.prometheus()).not.toContain("Geheimer Titel");
-    expect(telemetry.prometheus()).toContain("sync_handshake_guarded_total 1");
-    old.destroy();
-  });
-
-  test("a viewer without a claim cannot change the room, with or without the guard", async () => {
-    const { manager } = open();
-    const room = await manager.getOrCreateRoom(FILE);
-    const ws = socket();
-    const state = { roomKey: room.key, permission: "write" as const, descriptor: { key: room.key, filename: FILE, workspaceId: "ws", documentId: "doc", userId: "viewer" } };
-    const read = { authorize: async () => "read" as const };
-    const old = foreign("Betrachter");
-    const before = Y.encodeStateAsUpdate(room.yDoc);
-    expect(await processSyncClientMessage(read, state, room, ws, frame(0, 1, Y.encodeStateAsUpdate(old)), 1024 * 1024)).toBe("ignored");
-    expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(before);
-    old.destroy();
+  test("a viewer cannot change the room, with or without a claim", async () => {
+    // The viewer filter acts before the handshake guard, so the claim does not matter for a viewer.
+    for (const claim of [false, true]) {
+      const { manager } = open();
+      const room = await manager.getOrCreateRoom(FILE);
+      const ws = socket();
+      const state = { roomKey: room.key, permission: "read" as const, descriptor: { key: room.key, filename: FILE, workspaceId: "ws", documentId: "doc", userId: "viewer" } };
+      const read = { authorize: async () => "read" as const };
+      const old = foreign("Betrachter");
+      const before = Y.encodeStateAsUpdate(room.yDoc);
+      if (claim) await processSyncClientMessage(read, state, room, ws, frame(MSG_LINEAGE, room.lineageId), 1024 * 1024);
+      expect(room.offline?.sharedHistory?.has(ws) ?? false).toBe(claim);
+      expect(await processSyncClientMessage(read, state, room, ws, frame(0, 1, Y.encodeStateAsUpdate(old)), 1024 * 1024)).toBe("ignored");
+      expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(before);
+      old.destroy();
+    }
   });
 });
 

@@ -91,13 +91,13 @@ hilft ihm nicht.
 | Eine falsche oder unlesbare Angabe | zählt als keine Angabe | – |
 
 Gemischte Räume (alt und neu) halten beide Regeln: Der Schutz setzt nur die Knoten zurück, die die Antwort des alten
-Clients ändert; Eingaben des neuen Clients bleiben. Ein Betrachter ändert den Raum in keinem der beiden Fälle.
+Clients ändert; Eingaben des neuen Clients bleiben. Ein Betrachter ändert den Raum in keinem der beiden Fälle: Der Betrachter-Filter greift vor dem Handshake-Schutz, die Angabe spielt für ihn keine Rolle.
 
 Warum kein Schluss aus dem Zustand: Ob ein Client dieselbe Historie hat, lässt sich aus seinem Yjs-Zustand nicht sicher
 ablesen. Ein Gerät mit eigener Historie und gleichen IDs gewänne sonst jeden Eintrag. Der Handshake-Schutz wäre
 wirkungslos.
 
-Messen, wann der alte Weg entfallen kann (Zähler im Betreiberlog und unter `/metrics`, ohne Inhalte):
+Messen, wann der Handshake-Schutz entfallen kann (Zähler unter `/metrics`, nur mit Bearer-Schlüssel, ohne Inhalte und ohne Raumschlüssel):
 
 | Zähler | Bedeutung |
 |---|---|
@@ -105,7 +105,9 @@ Messen, wann der alte Weg entfallen kann (Zähler im Betreiberlog und unter `/me
 | `sync_handshake_repaired_total` | davon Antworten, die einen Knoten geändert hatten und zurückgesetzt wurden |
 
 Sinkt `sync_handshake_repaired_total` auf null und bleibt dort, trägt der Handshake-Schutz keinen Fall mehr. Die
-Entscheidung, ihn dann zu entfernen oder alten Clients eine Frist zu setzen, ist eine Produktentscheidung und steht noch aus.
+Ablehnung mit 4014 und die Regel „Raum zeigt noch die Ausgangsnotiz“ haben keinen Zähler; ein alter Client mit erfolgreichem
+Offline-Abgleich erscheint in keinem der beiden Zähler. Die Entscheidung, den alten Weg zu entfernen oder alten Clients eine
+Frist zu setzen, ist eine Produktentscheidung und steht noch aus.
 
 ## Neustart des Sync-Servers (#493)
 

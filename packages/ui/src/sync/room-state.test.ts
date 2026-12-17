@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
+import * as decoding from "lib0/decoding";
 import { requestRoomState } from "./room-state";
-import { MSG_SYNC } from "./types";
+import { MSG_LINEAGE, MSG_SYNC } from "./types";
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
@@ -50,7 +51,15 @@ function source(): Y.Doc {
 }
 
 describe("requestRoomState", () => {
-  test("applies only the SyncStep2 and sends only its SyncStep1", async () => {
+  const typesOf = (socket: FakeWebSocket) => socket.sent.map((bytes) => decoding.readVarUint(decoding.createDecoder(bytes)));
+  const deliverLineage = (socket: FakeWebSocket, id: string) => {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MSG_LINEAGE);
+    encoding.writeVarString(encoder, id);
+    socket.onmessage?.({ data: encoding.toUint8Array(encoder).slice().buffer as ArrayBuffer });
+  };
+
+  test("applies only the SyncStep2 and sends only its SyncStep1 and a request for the history id", async () => {
     const request = requestRoomState("ws://test/ws/doc-1");
     const socket = FakeWebSocket.instances[0]!;
     socket.onopen?.();
@@ -63,8 +72,40 @@ describe("requestRoomState", () => {
     const doc = await request.doc;
     await request.closed;
     expect([...doc!.getMap("nodes").keys()]).toEqual(["root"]);
-    expect(socket.sent).toHaveLength(1);
+    expect(typesOf(socket)).toEqual([MSG_LINEAGE, MSG_SYNC]);
     expect(socket.closes).toBe(1);
+  });
+
+  test("the history id of the server is available with the state", async () => {
+    const request = requestRoomState("ws://test/ws/doc-1");
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.();
+    // The request asks without naming an id.
+    const asked = decoding.createDecoder(socket.sent[0]!);
+    decoding.readVarUint(asked);
+    expect(decoding.hasContent(asked)).toBe(false);
+    deliverLineage(socket, "room-history-1");
+    socket.deliver((encoder) => syncProtocol.writeSyncStep2(encoder, source()));
+    expect(await request.doc).not.toBeNull();
+    expect(request.lineageId()).toBe("room-history-1");
+  });
+
+  test("an older server does not answer: the state is used, without an id", async () => {
+    const request = requestRoomState("ws://test/ws/doc-1");
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.();
+    socket.deliver((encoder) => syncProtocol.writeSyncStep2(encoder, source()));
+    expect(await request.doc).not.toBeNull();
+    expect(request.lineageId()).toBeNull();
+  });
+
+  test("an unreadable answer gives nothing and no id", async () => {
+    const request = requestRoomState("ws://test/ws/doc-1");
+    const socket = FakeWebSocket.instances[0]!;
+    socket.onopen?.();
+    socket.onmessage?.({ data: new Uint8Array([MSG_LINEAGE, 200]).buffer as ArrayBuffer });
+    expect(await request.doc).toBeNull();
+    expect(request.lineageId()).toBeNull();
   });
 
   test("gives nothing for an empty note", async () => {

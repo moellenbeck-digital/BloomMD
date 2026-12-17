@@ -427,6 +427,13 @@ export interface OfflineMergeInput {
   at: number;
   /** Who last changed which node on the server; updated by `commit`. */
   authors?: Map<string, ConflictAuthor>;
+  /**
+   * The device built its state from the history of this room (#861): its lineage id is the room's.
+   * Other node ids than the room's are then a deletion and an addition by someone else, not another
+   * note, so the identity check does not apply. The merge itself is unchanged: the stored base stays
+   * the base.
+   */
+  sharedHistory?: boolean;
 }
 
 export interface OfflineMergePlan {
@@ -531,6 +538,7 @@ function rebaseOnRoom(server: Y.Doc, room: MindMapDocument, base: MindMapDocumen
 export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): OfflineMergePlan {
   const localY = docFromUpdate(input.local);
   const baseY = input.base ? docFromUpdate(input.base) : null;
+  const shared = input.sharedHistory === true;
 
   const merged = docFromUpdate(Y.encodeStateAsUpdate(server));
   Y.applyUpdate(merged, input.local);
@@ -540,7 +548,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
   const localDocument = yDocToDocument(localY);
   const baseDocument = baseY ? yDocToDocument(baseY) : null;
 
-  if (baseDocument && (
+  if (!shared && baseDocument && (
     !serverDocument.nodes.has(baseDocument.rootId)
     || ([...baseDocument.nodes.keys()].some((id) => !serverDocument.nodes.has(id))
       && [...serverDocument.nodes.keys()].some((id) => !baseDocument.nodes.has(id)))

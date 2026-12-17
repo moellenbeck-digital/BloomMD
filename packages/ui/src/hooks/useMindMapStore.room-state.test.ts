@@ -5,7 +5,7 @@ import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
 import { documentToYDoc, parseFile, yDocToDocument, yRenameNode, type MindMapDocument } from "@bloommd/core";
 import { createMemoryOfflineStorage } from "../sync/offline-queue";
-import { MSG_RECONCILE, MSG_SYNC, SYNC_ORIGIN } from "../sync/types";
+import { MSG_LINEAGE, MSG_RECONCILE, MSG_SYNC, SYNC_ORIGIN } from "../sync/types";
 import { setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
 
 const MARKDOWN = `---
@@ -93,8 +93,14 @@ function room(): Y.Doc {
   return documentToYDoc({ ...parseFile("raum.md", MARKDOWN), storage: { mode: "database", documentId: "doc-1", workspaceId: "ws-1", version: 1 } });
 }
 
-function answer(socket: FakeWebSocket, server: Y.Doc) {
+function answer(socket: FakeWebSocket, server: Y.Doc, lineageId?: string) {
   socket.open();
+  if (lineageId) {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MSG_LINEAGE);
+    encoding.writeVarString(encoder, lineageId);
+    socket.onmessage?.({ data: encoding.toUint8Array(encoder).slice().buffer as ArrayBuffer });
+  }
   socket.deliver((encoder) => syncProtocol.writeSyncStep2(encoder, server));
 }
 
@@ -120,10 +126,45 @@ describe("store: document from the room state", () => {
     expect(titles()).toEqual(["Alpha", "Wurzel"]);
     expect(store().readOnly).toBe(false);
     expect(store().syncProvider).not.toBeNull();
-    // The reading connection sent one SyncStep1 and nothing else, and is closed.
-    expect(FakeWebSocket.instances[0]!.sent).toHaveLength(1);
+    // The reading connection sent a request for the history id and one SyncStep1, nothing else, and is closed.
+    const asked = FakeWebSocket.instances[0]!.sent.map((message) => decoding.readVarUint(decoding.createDecoder(message)));
+    expect(asked).toEqual([MSG_LINEAGE, MSG_SYNC]);
     expect(FakeWebSocket.instances[0]!.readyState).toBe(FakeWebSocket.CLOSED);
     expect(FakeWebSocket.instances).toHaveLength(2);
+  });
+
+  test("the live connection names the history the room told", async () => {
+    const server = room();
+    await connect();
+    answer(FakeWebSocket.instances[0]!, server, "room-history-1");
+    await settle();
+    const live = FakeWebSocket.instances[1]!;
+    live.open();
+    const first = decoding.createDecoder(live.sent[0]!);
+    expect(decoding.readVarUint(first)).toBe(MSG_LINEAGE);
+    expect(decoding.readVarString(first)).toBe("room-history-1");
+  });
+
+  test("an older server that gives no id: the live connection names no history", async () => {
+    const server = room();
+    await connect();
+    answer(FakeWebSocket.instances[0]!, server);
+    await settle();
+    const live = FakeWebSocket.instances[1]!;
+    live.open();
+    const types = live.sent.map((message) => decoding.readVarUint(decoding.createDecoder(message)));
+    expect(types).not.toContain(MSG_LINEAGE);
+  });
+
+  test("a document that was not taken from the room names no history", async () => {
+    store().setDocument(loaded());
+    store().renameNode("alpha", "Alpha früh");
+    store().connectSyncUrl("ws://test/ws/doc-1", undefined, undefined, { permission: "write" });
+    await settle();
+    const live = FakeWebSocket.instances[FakeWebSocket.instances.length - 1]!;
+    live.open();
+    const types = live.sent.map((message) => decoding.readVarUint(decoding.createDecoder(message)));
+    expect(types).not.toContain(MSG_LINEAGE);
   });
 
   test("keeps the selected node", async () => {

@@ -10,15 +10,18 @@ import {
   yAddNode, yDeleteNode, yDocToDocument, yRenameNode, yUpdateContentDiff,
 } from "@bloommd/core";
 import { handleSyncMessage } from "./sync-handler";
-import { MSG_DEVICE, MSG_RECONCILE } from "./offline-merge";
+import { MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE } from "./offline-merge";
 import { createRoomManager, type RoomManager } from "./rooms";
 import { processSyncClientMessage } from "./server";
 import type { SyncRoom, WebSocketData } from "./types";
 
 // Counterexamples for the shared Yjs history (#861): the test device builds its Y.Doc from the room's
 // state. Every test states the wanted behaviour; `test.failing` marks what does not work yet.
-// "PR 3" = the server takes the device's update log and builds the effective base from it. The
-// later PR changes only `Device` (what it records and sends), not the expectations.
+// PR 3 (server checks the history id the device names): a device that names the room's history is
+// not another note when ids differ, and its handshake answer is not repaired. "Later PR (client log)"
+// = the device says which edits it has seen; only then can the server tell an edit made on top of
+// the room's change from a concurrent one. That changes `Device` (what it records and sends), not
+// the expectations.
 
 const FILE = "shared.md";
 const MAX_MESSAGE_BYTES = 1024 * 1024; // default of SYNC_MAX_MESSAGE_BYTES
@@ -64,7 +67,10 @@ class Device {
   doc = new Y.Doc();
   base: Uint8Array;
   closed: number[] = [];
-  constructor(private room: SyncRoom, clientID = 100) {
+  /** The history id a client keeps from the room state it built its document from; null: a client that sends no claim. */
+  claim: string | null;
+  constructor(private room: SyncRoom, clientID = 100, claimsHistory = true) {
+    this.claim = claimsHistory ? room.lineageId : null;
     this.doc.clientID = clientID;
     this.receive();
     this.base = Y.encodeStateAsUpdate(this.doc);
@@ -86,6 +92,7 @@ class Device {
   reconnect({ answerLost = false } = {}) {
     const ws = socket(this.closed);
     const serverVector = Y.encodeStateVector(this.room.yDoc);
+    if (this.claim !== null) handleSyncMessage(this.room.yDoc, frame(MSG_LINEAGE, this.claim), ws, this.room);
     handleSyncMessage(this.room.yDoc, frame(MSG_DEVICE, "Laptop"), ws, this.room);
     handleSyncMessage(this.room.yDoc, reconcileFrame(this.base, Y.encodeStateAsUpdate(this.doc)), ws, this.room);
     if (answerLost) return;
@@ -106,7 +113,8 @@ describe("answer lost: the edit arrived, the device does not know (#861)", () =>
     ["a reconcile", (device, title) => { device.rename(title); device.reconnect({ answerLost: true }); }],
   ];
   for (const [name, send] of paths) {
-    // PR 3: the room has the first edit, so the effective base includes it.
+    // Later PR (client log): the device must say which edits it has seen; the history alone cannot
+    // tell an edit made on top of the room from a concurrent one.
     test.failing(`after ${name}: taken back offline, the old title returns`, async () => {
       const { room } = await openRoom();
       const device = new Device(room);
@@ -117,7 +125,7 @@ describe("answer lost: the edit arrived, the device does not know (#861)", () =>
       expect(roomNode(room).title).toBe("Alpha");
     });
 
-    // PR 3
+    // Later PR (client log)
     test.failing(`after ${name}: typed further offline, no conflict copy`, async () => {
       const { room } = await openRoom();
       const device = new Device(room);
@@ -160,7 +168,7 @@ describe("a change of another device arrives, then the line drops (#861)", () =>
     expect(allTitles(room).join("\n")).toContain("Eigen");
   });
 
-  // PR 3: the received change is part of the effective base.
+  // Later PR (client log): see above.
   test.failing("typed on top of the other value after the drop: no conflict copy", async () => {
     const { room } = await openRoom();
     const own = new Device(room);
@@ -268,7 +276,7 @@ describe("large note: one small offline edit, 1000 nodes (#861)", () => {
     expect(roomNode(room, "n0").title).toBe("Offline");
   }, 30_000);
 
-  // PR 3: the reconcile must not carry the whole state twice (e.g. local as a diff against base).
+  // Later PR (diff format, needs a capability exchange): the reconcile must not carry the whole state twice (e.g. local as a diff against base).
   test.failing("about 420 KB of Markdown: the reconcile fits into one message", async () => {
     const { room, result, closed, markdownBytes } = await reconnectLarge(400);
     expect(markdownBytes).toBeLessThan(MAX_MESSAGE_BYTES / 2);
@@ -278,8 +286,8 @@ describe("large note: one small offline edit, 1000 nodes (#861)", () => {
   }, 30_000);
 });
 
-// PR 3: with the same history, missing and new ids are a delete and an add, not another note.
-test.failing("another device deletes a node and adds one: the offline edit is merged", async () => {
+// PR 3: with the same history (named by the device), missing and new ids are a delete and an add, not another note.
+test("another device deletes a node and adds one: the offline edit is merged", async () => {
   const { room } = await openRoom();
   const device = new Device(room);
   const other = new Device(room, 200);
@@ -289,7 +297,7 @@ test.failing("another device deletes a node and adds one: the offline edit is me
     yAddNode(other.doc, "root", "Delta");
   });
   device.reconnect();
-  expect(device.closed).toEqual([]); // today 4014 "document-conflict"
+  expect(device.closed).toEqual([]); // without the claim: 4014 "document-conflict"
   expect(roomNode(room).title).toBe("Offline");
   const titles = [...yDocToDocument(room.yDoc).nodes.values()].map((node) => node.title);
   expect(titles).toContain("Delta");

@@ -1,6 +1,7 @@
 import type * as Y from "yjs";
 import type { ServerWebSocket } from "bun";
 import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
 import { planOfflineMerge, serializeToMarkdown, UNKNOWN_DEVICE, OfflineIdentityConflictError, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE } from "@bloommd/core";
 import type { OfflineRoomState, SyncRoom, WebSocketData } from "./types";
 import type { SyncTelemetry } from "./observability";
@@ -9,6 +10,11 @@ import type { SyncTelemetry } from "./observability";
 export const MSG_DEVICE = 2;
 /** Client brings its offline state before the normal sync: device, base, full local state. */
 export const MSG_RECONCILE = 3;
+/**
+ * Client names the history it built its state from (optional varString); the server always answers
+ * with the id of the room's history. No claim, or another id, means the device is treated as before.
+ */
+export const MSG_LINEAGE = 4;
 
 const MAX_DEVICE_LENGTH = 40;
 
@@ -25,6 +31,20 @@ export function offlineState(room: SyncRoom): OfflineRoomState {
 
 export function handleDeviceMessage(room: SyncRoom, ws: ServerWebSocket<WebSocketData>, decoder: decoding.Decoder): void {
   offlineState(room).devices.set(ws, sanitizeDeviceLabel(decoding.readVarString(decoder)));
+}
+
+export function handleLineageMessage(room: SyncRoom, ws: ServerWebSocket<WebSocketData>, decoder: decoding.Decoder): void {
+  const state = offlineState(room);
+  try {
+    const claim = decoding.hasContent(decoder) ? decoding.readVarString(decoder) : "";
+    if (claim && claim === room.lineageId) (state.sharedHistory ??= new WeakSet()).add(ws);
+  } catch {
+    // An unreadable claim counts as no claim.
+  }
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, MSG_LINEAGE);
+  encoding.writeVarString(encoder, room.lineageId);
+  ws.sendBinary(encoding.toUint8Array(encoder));
 }
 
 export function releaseDevice(room: SyncRoom, ws: ServerWebSocket<WebSocketData>): void {
@@ -106,6 +126,7 @@ export function handleReconcileMessage(
       device,
       at,
       authors: state.authors,
+      sharedHistory: state.sharedHistory?.has(ws) === true,
     });
     // Other node ids than the room (#861): the handshake answer that follows would add the whole note
     // a second time, so it stays guarded.

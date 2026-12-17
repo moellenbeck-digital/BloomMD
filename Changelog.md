@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 921: der nächtliche E2E-Lauf übergibt Playwright einen Standardgrund für `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY`, damit `@t894` hinter dem Sidecar `csp-proxy` nur die Prüfung auf `upgrade-insecure-requests` überspringt; Skript, Test und README). / No user-facing changes (ticket 921: the nightly E2E run passes Playwright a default reason for `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY`, so `@t894` behind the `csp-proxy` sidecar skips only the `upgrade-insecure-requests` check; script, test and README).
 - Wiki (Ticket 709): Unter `/wiki` erscheinen mit `?lang=en` die englischen Texte, auch bei veralteten und fehlenden Quellen. / Wiki (ticket 709): `/wiki` shows the English texts with `?lang=en`, including the stale and missing source states.
 - Website (Ticket 496): „Datenschutz“ und „AGB“ scrollen auf schmalen Telefonen nicht mehr seitlich. / Website (ticket 496): the privacy policy and terms pages no longer scroll sideways on narrow phones.
 - Wiki (Ticket 983): Scheitert `apply` schon an der ersten Seite, heißt die Meldung jetzt richtig, dass nichts geändert wurde, und es bleibt keine temporäre Datei zurück. / Wiki (ticket 983): when `apply` fails on the very first page, the message now correctly says nothing was changed, and no temporary file is left behind.

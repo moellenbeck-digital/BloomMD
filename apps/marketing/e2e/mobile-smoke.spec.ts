@@ -104,3 +104,45 @@ for (const path of ["/", "/en"]) {
     await expect(page.locator("img.bloommd-logo-light").first()).toBeVisible();
   });
 }
+
+// #498 (criterion 3): header logo and hero keep their look after loading, in light and dark mode, without a layout shift.
+for (const scheme of ["light", "dark"] as const) {
+  test.describe(`hero and header logo, ${scheme} mode @t498`, () => {
+    test.use({ colorScheme: scheme });
+    for (const path of ["/", "/en"]) {
+      test(`${path} shows logo and hero without layout shift (${scheme}) @t498`, async ({ page }) => {
+        await page.addInitScript(() => {
+          const w = window as unknown as { __cls: number };
+          w.__cls = 0;
+          new PerformanceObserver((list) => {
+            for (const entry of list.getEntries() as unknown as Array<{ value: number; hadRecentInput: boolean }>) {
+              if (!entry.hadRecentInput) w.__cls += entry.value;
+            }
+          }).observe({ type: "layout-shift", buffered: true });
+        });
+        await page.goto(path, { waitUntil: "load" });
+        const h1 = page.locator("main h1").first();
+        await expect(h1).toBeVisible();
+        await expect(page.locator(`img.bloommd-logo-${scheme}`).first()).toBeVisible();
+        await expect(page.locator(`img.bloommd-logo-${scheme === "light" ? "dark" : "light"}`).first()).toBeHidden();
+        await page.waitForTimeout(1500);
+        const { cls, opacity, animationName } = await h1.evaluate((el) => {
+          let node: HTMLElement | null = el as HTMLElement;
+          let o = 1;
+          while (node) {
+            o *= Number(getComputedStyle(node).opacity);
+            node = node.parentElement;
+          }
+          return {
+            cls: (window as unknown as { __cls: number }).__cls,
+            opacity: o,
+            animationName: getComputedStyle(el.closest("section") as HTMLElement).animationName,
+          };
+        });
+        expect(opacity).toBe(1);
+        expect(animationName).toBe("none");
+        expect(cls, `${path} layout shift (${scheme})`).toBeLessThan(0.01);
+      });
+    }
+  });
+}

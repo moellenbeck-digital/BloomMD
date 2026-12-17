@@ -542,11 +542,27 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
 
   const merged = docFromUpdate(Y.encodeStateAsUpdate(server));
   Y.applyUpdate(merged, input.local);
-  const changed = !sameState(merged, server);
+  const brings = !sameState(merged, server);
 
   const serverDocument = yDocToDocument(server);
   const localDocument = yDocToDocument(localY);
   const baseDocument = baseY ? yDocToDocument(baseY) : null;
+  /**
+   * An offline edit can change nothing in the room's Yjs state: a pure text deletion that hits a
+   * text the room has replaced since (full write, guard repair) only marks already deleted
+   * characters. The CRDT then sees "nothing new", yet the node still shows the old text. A node the
+   * client changed against the base and the room did not change since shows a different text than
+   * the client's: that edit is still to be written (#861). A node the room changed too is not
+   * included: that is a conflict or an edit the room already has, and repeated delivery must stay a no-op.
+   */
+  const unwritten = baseDocument !== null && [...baseDocument.nodes].some(([id, base]) => {
+    const local = localDocument.nodes.get(id);
+    const current = serverDocument.nodes.get(id);
+    if (!local || !current) return false;
+    const sameAsBase = (node: MindMapNode) => node.title === base.title && node.content === base.content;
+    return !sameAsBase(local) && sameAsBase(current);
+  });
+  const changed = brings || unwritten;
 
   if (!shared && baseDocument && (
     !serverDocument.nodes.has(baseDocument.rootId)

@@ -2,6 +2,7 @@
 
 ## In Entwicklung
 - Sync (Ticket 1096): Eine Textlöschung, die offline gemacht wurde, kommt an, auch wenn der Raum den Eintrag inzwischen voll neu geschrieben hat (Wiederherstellen aus der Versionshistorie). Weitere Fälle sind als bekannte Grenzen festgehalten (Ticket 1099). / Sync (ticket 1096): a text deletion made offline now arrives even when the room has meanwhile rewritten the entry in full (restore from the version history). Further cases are recorded as known limits (ticket 1099).
+- Keine Änderungen für Anwender (Ticket 1092: in `ios.yml` läuft `release-build` erst nach `simulator`, damit je Lauf nur ein macOS-Runner angefordert wird; bisher brachen Jobs ohne Runner-Zuteilung nach 15 Minuten ab). / No user-facing changes (ticket 1092: in `ios.yml` `release-build` now runs after `simulator`, so a run requests only one macOS runner at a time; jobs that never got a runner used to be cancelled after 15 minutes).
 
 ## [Web-App 0.8.0-develop.67, Marketing 0.8.0-develop.67, Sync 0.8.0-develop.67] - 17.12.2026
 - Website (Ticket 498): Auf `/` und `/en` ist die Hero-Überschrift ab dem ersten Bild sichtbar; die Einblend-Animation entfällt, damit der größte sichtbare Inhalt (LCP) auf Mobilgeräten früher zählt. / Website (ticket 498): on `/` and `/en` the hero heading is visible from the first frame; the fade-in animation is gone so the largest contentful paint (LCP) counts earlier on mobile.

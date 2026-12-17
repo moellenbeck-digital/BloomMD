@@ -10,7 +10,7 @@ import * as Y from "yjs";
 import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
-import { MSG_SYNC } from "./types";
+import { MSG_LINEAGE, MSG_SYNC } from "./types";
 
 export const ROOM_STATE_TIMEOUT_MS = 2500;
 const CLOSE_TIMEOUT_MS = 1000;
@@ -18,6 +18,11 @@ const CLOSE_TIMEOUT_MS = 1000;
 export interface RoomStateRequest {
   /** The room state, or null after an error, a close, a timeout, `cancel()` or for an empty note. */
   doc: Promise<Y.Doc | null>;
+  /**
+   * The name of the room's history, as the server told it on this connection; null when it did not
+   * (an older server). Read it after `doc` resolved.
+   */
+  lineageId: () => string | null;
   /** Resolves when the connection is gone, so that it no longer counts as a client of the room. */
   closed: Promise<void>;
   /** Gives up: `doc` resolves to null and a later answer is ignored. */
@@ -36,11 +41,12 @@ export function requestRoomState(url: string, timeoutMs: number = ROOM_STATE_TIM
   } catch {
     resolveDoc(null);
     resolveClosed();
-    return { doc, closed, cancel: () => {} };
+    return { doc, closed, lineageId: () => null, cancel: () => {} };
   }
   ws.binaryType = "arraybuffer";
 
   const received = new Y.Doc();
+  let lineageId: string | null = null;
   let settled = false;
   const settle = (result: Y.Doc | null) => {
     if (settled) return;
@@ -60,6 +66,10 @@ export function requestRoomState(url: string, timeoutMs: number = ROOM_STATE_TIM
   const timer = setTimeout(() => settle(null), timeoutMs);
 
   ws.onopen = () => {
+    // Asks for the name of the room's history (no claim); an older server ignores the message.
+    const lineage = encoding.createEncoder();
+    encoding.writeVarUint(lineage, MSG_LINEAGE);
+    ws.send(encoding.toUint8Array(lineage));
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, MSG_SYNC);
     syncProtocol.writeSyncStep1(encoder, received);
@@ -68,7 +78,12 @@ export function requestRoomState(url: string, timeoutMs: number = ROOM_STATE_TIM
   ws.onmessage = (event: MessageEvent) => {
     try {
       const decoder = decoding.createDecoder(new Uint8Array(event.data as ArrayBuffer));
-      if (decoding.readVarUint(decoder) !== MSG_SYNC) return;
+      const type = decoding.readVarUint(decoder);
+      if (type === MSG_LINEAGE) {
+        lineageId = decoding.readVarString(decoder) || null;
+        return;
+      }
+      if (type !== MSG_SYNC) return;
       if (decoding.readVarUint(decoder) !== syncProtocol.messageYjsSyncStep2) return;
       Y.applyUpdate(received, decoding.readVarUint8Array(decoder));
       settle(received.getMap("nodes").size > 0 ? received : null);
@@ -83,7 +98,7 @@ export function requestRoomState(url: string, timeoutMs: number = ROOM_STATE_TIM
   };
   ws.onerror = () => settle(null);
 
-  return { doc, closed, cancel: () => settle(null) };
+  return { doc, closed, lineageId: () => lineageId, cancel: () => settle(null) };
 }
 
 const INPUT_EVENTS = ["keydown", "beforeinput", "compositionstart", "pointerdown", "paste", "drop"] as const;

@@ -624,7 +624,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (roomState?.permission === "read" && doc.storage) {
       set({ document: { ...doc, storage: { ...doc.storage, permission: "read" } }, readOnly: true });
     }
-    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array) => {
+    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string) => {
     const provider = new SyncProvider({
       url: websocketUrl,
       doc: yDoc,
@@ -632,6 +632,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       refreshUrl,
       offline,
       base,
+      lineageId,
       onStatusChange: (status) => {
         emitSyncE2EEvent("status", { status });
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
@@ -726,7 +727,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         return;
       }
       if (roomDoc && !input.touched() && adoptRoomState(roomDoc)) {
-        launch(roomDoc, offline);
+        // The document is the room's own history now: name it, so the server need not guess.
+        launch(roomDoc, offline, undefined, request?.lineageId() ?? undefined);
         return;
       }
       roomDoc?.destroy();
@@ -779,7 +781,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       if (meta.get("filePath") !== openFilePath) meta.set("filePath", openFilePath);
       get().setDocument(yDocToDocument(restored), restored);
       set({ offlinePending: true });
-      launch(restored, { ...offline, base: record.base });
+      launch(restored, { ...offline, base: record.base }, undefined, record.lineageId);
     });
   },
 

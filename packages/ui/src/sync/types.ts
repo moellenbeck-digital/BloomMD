@@ -27,6 +27,8 @@ export const MSG_AWARENESS = 1;
 export const MSG_DEVICE = 2;
 /** Client hands over its queued offline edits; must match packages/sync `MSG_RECONCILE`. */
 export const MSG_RECONCILE = 3;
+/** Client names the room history its state was built from; the server answers with its own id. Must match packages/sync `MSG_LINEAGE`. */
+export const MSG_LINEAGE = 4;
 
 export interface AwarenessUserState {
   name: string;

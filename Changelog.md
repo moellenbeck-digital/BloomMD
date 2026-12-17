@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Website (Ticket 498): Auf `/` und `/en` ist die Hero-Überschrift ab dem ersten Bild sichtbar; die Einblend-Animation entfällt, damit der größte sichtbare Inhalt (LCP) auf Mobilgeräten früher zählt. / Website (ticket 498): on `/` and `/en` the hero heading is visible from the first frame; the fade-in animation is gone so the largest contentful paint (LCP) counts earlier on mobile.
 
 ## [Web-App 0.8.0-develop.66, Marketing 0.8.0-develop.66, Sync 0.8.0-develop.66] - 17.12.2026
 - Keine Änderungen für Anwender (Ticket 921: der nächtliche E2E-Lauf übergibt Playwright einen Standardgrund für `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY`, damit `@t894` hinter dem Sidecar `csp-proxy` nur die Prüfung auf `upgrade-insecure-requests` überspringt; Skript, Test und README). / No user-facing changes (ticket 921: the nightly E2E run passes Playwright a default reason for `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY`, so `@t894` behind the `csp-proxy` sidecar skips only the `upgrade-insecure-requests` check; script, test and README).

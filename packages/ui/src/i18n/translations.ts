@@ -262,6 +262,7 @@ export interface Translations {
   syncFailureFileNotFound: string;
   syncFailureRoomCapacity: string;
   syncFailureQuotaExceeded: string;
+  syncFailureMessageTooLarge: string;
   syncFailureDocumentConflict: string;
   syncFailureAccessRevoked: string;
   syncFailureUnauthorized: string;
@@ -881,6 +882,7 @@ export const translations: Record<Locale, Translations> = {
   syncFailureRoomCapacity: "Workspace ist voll",
   syncFailureDocumentConflict: "Datei extern verändert – Offline-Kopie vor dem Neuladen exportieren. Automatisches Zusammenführen gestoppt.",
   syncFailureQuotaExceeded: "Speicherplatz erreicht – Änderung nicht gespeichert",
+  syncFailureMessageTooLarge: "Notiz zu groß für den Abgleich – bitte Notiz teilen oder kürzen",
   syncFailureAccessRevoked: "Zugriff auf diesen Workspace wurde entzogen",
   syncFailureUnauthorized: "Zugriff nicht autorisiert",
     syncFailureTicketRefresh: "Sync-Ticket konnte nicht erneuert werden",
@@ -1493,6 +1495,7 @@ export const translations: Record<Locale, Translations> = {
   syncFailureRoomCapacity: "Workspace is full",
   syncFailureDocumentConflict: "File changed externally – export your offline copy before reloading. Automatic merging stopped.",
   syncFailureQuotaExceeded: "Storage quota reached – change not saved",
+  syncFailureMessageTooLarge: "Note too large to sync – please split or shorten the note",
   syncFailureAccessRevoked: "Access to this workspace was revoked",
   syncFailureUnauthorized: "Access not authorized",
     syncFailureTicketRefresh: "Could not renew sync ticket",

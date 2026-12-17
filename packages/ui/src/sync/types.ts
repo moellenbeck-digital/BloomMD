@@ -5,6 +5,7 @@ export type SyncFailureKind =
   | "file-not-found"
   | "room-capacity"
   | "quota-exceeded"
+  | "message-too-large"
   | "document-conflict"
   | "unauthorized"
   | "ticket-refresh-failed"

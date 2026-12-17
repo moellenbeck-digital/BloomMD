@@ -21,6 +21,7 @@ import {
 // In both modes both clients use the same account, so they share the cloud document there.
 
 test("@t261 two clients edit offline, conflict is visible and resolvable, nothing is lost", async ({ browser }, testInfo) => {
+  if (process.env.CI) throw new Error("Gegenprobe #862: absichtlich rot (wird zurückgenommen)");
   let run: Run | undefined;
   try {
     const started = await startRun(browser, testInfo);

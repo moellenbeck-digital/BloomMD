@@ -776,6 +776,23 @@ jobs:
           [ "$((failed + interrupted + notrun))" -eq 0 ] || { echo "::error title=offline file mode::failed, interrupted or not run cases found"; exit 1; }
           [ "$skipped" -eq 0 ] || { echo "::error title=offline file mode::skipped cases found; a skipped case proves nothing"; exit 1; }
           [ "$passed" -eq 18 ] && [ "$flaky" -eq 0 ] || { echo "::error title=offline file mode::expected 18 passed and 0 flaky, got $passed passed, $flaky flaky (known flake causes: #1010 cold start, #1015 @t551)"; exit 1; }
+      # The offline acceptance @t346 (#862): playwright.offline-t346.config.ts has its own sync server and app on ports 3613 and
+      # 4613 (300 s per test, no retries) and runs after the file-mode step, never beside it (two `next dev` in the same project
+      # refuse to start). Two cases: offline-t346.spec.ts (conflict, resolution, export, restore, error cases, repetition) and
+      # history-restore-t505.spec.ts (@t505). Strict like the step above: ci-playwright-summary.sh fails unless exactly 2 cases
+      # passed and nothing was skipped, flaky, failed, interrupted or did not run.
+      - name: Run offline acceptance end-to-end tests (@t346, @t505, #862)
+        working-directory: apps/app
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/offline-t346.log"
+          bun run test:e2e:offline-t346 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline t346" 2 0
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

@@ -152,7 +152,7 @@ describe("feedback persistence", () => {
 
     expect(feedback.userEmail).toBe("tester@example.test");
     expect(statements.some((statement) => statement.includes("object_key"))).toBe(true);
-    expect(statements.some((statement) => statement.includes("bytea"))).toBe(false);
+    expect(statements.some((statement) => statement.includes("bytea") && statement.includes("attachment"))).toBe(false);
   });
 });
 
@@ -641,6 +641,27 @@ describe("agent token rights, proposals and log", () => {
     }) as unknown as SqlClient);
     await migrateMarketSchema();
     for (const statement of fileStatements) expect(statements).toContain(statement);
+  });
+
+  test("db/024 and the schema db:migrate applies create the same room history table, additive and idempotent (#861)", async () => {
+    process.env.DATABASE_URL = "postgresql://test:test@localhost:5432/test?sslmode=require";
+    const normalize = (text: string) => text.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
+    const file = readFileSync(join(import.meta.dir, "../../db/024_document_lineage.sql"), "utf8");
+    const fileStatements = file.split("\n").filter((line) => !line.trim().startsWith("--")).join("\n").split(";").map(normalize).filter(Boolean);
+    expect(fileStatements).toHaveLength(1);
+    const statements: string[] = [];
+    __setMarketSqlForTest(((parts: TemplateStringsArray) => {
+      statements.push(normalize(parts.join("?")));
+      return Promise.resolve([]);
+    }) as unknown as SqlClient);
+    await migrateMarketSchema();
+    for (const statement of fileStatements) expect(statements).toContain(statement);
+    const table = fileStatements[0]!;
+    // Idempotent and additive: it creates one table, changes no existing one, copies no data.
+    expect(table).toMatch(/^create table if not exists bloom_document_lineage /);
+    expect(fileStatements.some((statement) => /^(alter|drop|update|insert|delete)/.test(statement))).toBe(false);
+    // The row belongs to its document: removed with it, and only for the workspace the document is in.
+    expect(table).toContain("foreign key (document_id, workspace_id) references bloom_documents (id, workspace_id) on delete cascade");
   });
 
   test("the migration file and the schema db:migrate applies create the same embedding index, queue, switch and trigger (#691)", async () => {

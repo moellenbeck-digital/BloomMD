@@ -46,6 +46,11 @@ export function lineageFingerprint(document: MindMapDocument): string {
 }
 
 export interface LineageStore {
+  /**
+   * True for a store that keeps the history of cloud documents together with their version (#861).
+   * Such a store is only used for rooms that have a version; the folder store only for rooms without one.
+   */
+  versioned?: boolean;
   save(roomKey: string, lineage: RoomLineage): Promise<void>;
   /** The stored history of a room, or null if there is none. */
   load(roomKey: string): Promise<RoomLineage | null>;

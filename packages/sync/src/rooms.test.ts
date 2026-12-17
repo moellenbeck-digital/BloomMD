@@ -1818,6 +1818,138 @@ describe("offline merge after a restart of the sync server (#493)", () => {
     expect(closed).toEqual([4014]);
   });
 
+  describe("history of a cloud document in the database (#861)", () => {
+    /** A database of one document and a store that keeps histories with their version, as `lineage-database.ts` does. */
+    function cloudWorld() {
+      const db = { document: { ...parseFile("test.md", SAMPLE_MD), storage: { mode: "database" as const, documentId: "document-id", workspaceId: "workspace-id", version: 1 } } as MindMapDocument };
+      const rows = new Map<string, Awaited<ReturnType<LineageStore["load"]>>>();
+      const calls = { save: 0, load: 0, remove: 0 };
+      const behaviour = { failLoad: false, failSave: false };
+      const store: LineageStore = {
+        versioned: true,
+        save: async (key, lineage) => {
+          calls.save += 1;
+          if (behaviour.failSave) throw new Error("table unavailable");
+          rows.set(key, lineage);
+        },
+        load: async (key) => {
+          calls.load += 1;
+          if (behaviour.failLoad) throw new Error("table unavailable");
+          return rows.get(key) ?? null;
+        },
+        remove: async (key) => { calls.remove += 1; rows.delete(key); },
+        move: async () => undefined,
+      };
+      const persistence: DocumentPersistence = {
+        lineage: store,
+        authorize: async () => "write",
+        // What the database holds is read again from its Markdown: node ids are derived from the text anew.
+        load: async (descriptor) => ({ ...parseFile(descriptor.filename, serializeToMarkdown(db.document)), storage: db.document.storage }),
+        save: async (_descriptor, document) => {
+          db.document = { ...document, storage: { ...document.storage!, version: document.storage!.version + 1 } };
+          return db.document;
+        },
+      };
+      const open = () => {
+        const manager = createRoomManager(config, persistence, clock);
+        managers.push(manager);
+        return manager;
+      };
+      return { db, rows, calls, behaviour, store, persistence, open };
+    }
+    const descriptor = { key: "00000000-0000-4000-8000-000000000001", filename: "test.md", documentId: "00000000-0000-4000-8000-000000000001", workspaceId: "workspace-id", userId: "user-id" };
+
+    async function editAndSave(manager: RoomManager, title: string) {
+      const room = await manager.getOrCreateRoom(descriptor);
+      room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, title));
+      await manager.persistRoom(room);
+      return room;
+    }
+
+    test("the history is stored with the saved version, and a restarted server goes on with the same history id", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      const room = await editAndSave(first, "Nach Neustart");
+      const id = room.lineageId;
+      await first.shutdown();
+      expect(world.rows.get(descriptor.key)).toMatchObject({ id, version: 2 });
+
+      const second = world.open();
+      const reopened = await second.getOrCreateRoom(descriptor);
+      expect(reopened.lineageId).toBe(id);
+      expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.title === "Nach Neustart")).toBe(true);
+    });
+
+    test("a document saved elsewhere since (other version) gets a new history", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      const id = (await editAndSave(first, "Alt")).lineageId;
+      await first.shutdown();
+      world.db.document = { ...world.db.document, storage: { ...world.db.document.storage!, version: 5 } };
+
+      const reopened = await world.open().getOrCreateRoom(descriptor);
+      expect(reopened.lineageId).not.toBe(id);
+    });
+
+    test("the same version with other content (fingerprint differs) gets a new history", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      const id = (await editAndSave(first, "Alt")).lineageId;
+      await first.shutdown();
+      world.db.document = { ...parseFile("test.md", "# Ganz anderer Inhalt"), storage: world.db.document.storage };
+
+      const reopened = await world.open().getOrCreateRoom(descriptor);
+      expect(reopened.lineageId).not.toBe(id);
+      expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.title === "Ganz anderer Inhalt")).toBe(true);
+    });
+
+    test("a store that fails to read or write never keeps the room closed or fails a save", async () => {
+      const world = cloudWorld();
+      world.behaviour.failSave = true;
+      const first = world.open();
+      const room = await editAndSave(first, "Speichern geht weiter");
+      expect(room.lastPersistError).toBeNull();
+      expect(world.db.document.storage!.version).toBe(2);
+      await first.shutdown();
+
+      world.behaviour.failLoad = true;
+      const reopened = await world.open().getOrCreateRoom(descriptor);
+      expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.title === "Speichern geht weiter")).toBe(true);
+    });
+
+    test("a document without an id (create:) has nothing to restore and a folder room never uses the database store", async () => {
+      const world = cloudWorld();
+      // A folder document (no storage version) is not written to a store that keeps versions.
+      const folderPersistence: DocumentPersistence = {
+        lineage: world.store,
+        authorize: async () => "write",
+        load: async (d) => parseFile(d.filename, SAMPLE_MD),
+        save: async (_d, document) => document,
+      };
+      const manager = createRoomManager(config, folderPersistence, clock);
+      managers.push(manager);
+      const room = await manager.getOrCreateRoom("test.md");
+      room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "Ordner"));
+      await manager.persistRoom(room);
+      await manager.shutdown();
+      expect(world.calls.save).toBe(0);
+    });
+
+    test("deleting a document removes its history", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      await editAndSave(first, "Wird gelöscht");
+      await first.shutdown();
+      expect(world.rows.size).toBe(1);
+      const deleting: DocumentPersistence = { ...world.persistence, delete: async () => undefined };
+      const manager = createRoomManager(config, deleting, clock);
+      managers.push(manager);
+      await manager.deleteDocument(descriptor);
+      expect(world.calls.remove).toBeGreaterThan(0);
+      expect(world.rows.size).toBe(0);
+    });
+  });
+
   test("a room manager without a base directory keeps no history file and still works", async () => {
     // A library consumer or a test can build the manager with a partial config. The history file
     // is optional, so a missing `baseDir` must not stop the manager from being created (#493).

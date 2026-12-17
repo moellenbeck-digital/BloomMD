@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Sync (Ticket 861): Reißt die Verbindung ab, bevor der Server eine Eingabe beantwortet hat, wird sie beim nächsten Verbinden erneut gesendet. Bisher galt sie als zugestellt und ging still verloren. / Sync (ticket 861): when the connection drops before the server answered for an edit, the edit is sent again on the next connection. Before, it counted as delivered and was silently lost.
 - Wiki (Ticket 709): Unter `/wiki` erscheinen mit `?lang=en` die englischen Texte, auch bei veralteten und fehlenden Quellen. / Wiki (ticket 709): `/wiki` shows the English texts with `?lang=en`, including the stale and missing source states.
 - Website (Ticket 496): „Datenschutz“ und „AGB“ scrollen auf schmalen Telefonen nicht mehr seitlich. / Website (ticket 496): the privacy policy and terms pages no longer scroll sideways on narrow phones.
 - Wiki (Ticket 983): Scheitert `apply` schon an der ersten Seite, heißt die Meldung jetzt richtig, dass nichts geändert wurde, und es bleibt keine temporäre Datei zurück. / Wiki (ticket 983): when `apply` fails on the very first page, the message now correctly says nothing was changed, and no temporary file is left behind.

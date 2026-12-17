@@ -64,6 +64,22 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 Der Reconnect läuft über den normalen Yjs-Sync (State-Vector-Abgleich) und ist idempotent:
 erneute Zustellung erzeugt keine doppelten Knoten.
 
+## Wann eine Eingabe als zugestellt gilt (#861)
+
+`base` rückt nur vor, wenn der Server geantwortet hat. Bei jedem `SyncStep1` merkt sich der Client seinen Stand; erst die
+zugehörige `SyncStep2` macht ihn zum gemeinsamen Stand, zusammen mit allem, was der Server geschickt hat. Nach einer
+Eingabe fragt der Client sofort nach (höchstens eine offene Anfrage). Reißt die Verbindung vorher ab, bleibt die Eingabe
+offen und geht beim nächsten Verbinden mit (`base`, Stand) wieder zum Server. War sie doch angekommen, ändert das nichts.
+
+Speicherformat und Protokoll sind unverändert.
+
+Grenzen:
+
+- Kam nur ein Teil an, kann ein späterer Wert eines anderen Geräts in einer Konfliktkopie landen.
+- Lud der Server den Raum dazwischen neu aus der Datei oder Datenbank, erkennt er Zugestelltes nicht immer wieder.
+- Tippen während des ersten Abgleichs kann noch Zeichen verlieren, und bei anderen Knoten-IDs gehen noch Eingaben
+  verloren. Beides ist in #861 offen.
+
 ## Andere Knoten-IDs auf dem Gerät (#861)
 
 Im Datei-Modus stehen keine Knoten-IDs in der Datei (#560). Ein Gerät, das die Notiz lädt, leitet sie aus den

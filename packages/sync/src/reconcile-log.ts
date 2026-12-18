@@ -55,6 +55,11 @@ class RoomKnowledge {
     this.stateVector = Y.decodeStateVector(Y.encodeStateVector(room));
   }
 
+  /** How many structures of `client` the room has. */
+  clockOf(client: number): number {
+    return this.stateVector.get(client) ?? 0;
+  }
+
   hasStructure(client: number, end: number): boolean {
     return (this.stateVector.get(client) ?? 0) >= end;
   }
@@ -114,6 +119,48 @@ function roomHasEntry(known: RoomKnowledge, entry: Uint8Array, spend: (units: nu
   return true;
 }
 
+/** What the log gives the merge (#861, #1099). */
+export interface LoggedStates {
+  /** The state both sides agree on: `base` plus the longest prefix of the log the room already has. */
+  base: Uint8Array;
+  /**
+   * `base` plus the entries of the log that the room does not have, without the entries the device
+   * received; null when the log gives none or cannot give a sound one. It shows an own value that
+   * the device's document lost to a value it received.
+   */
+  ownEdits: Uint8Array | null;
+  /** Why `ownEdits` is null although the log was read (a budget or a decode error); not for "nothing to add". */
+  ownEditsError?: unknown;
+}
+
+const hasPending = (doc: Y.Doc) => doc.store.pendingStructs !== null || doc.store.pendingDs !== null;
+
+/**
+ * Whether the room has the structures of an entry the device received or sent earlier (#1099): it
+ * carries structures and all are in the room's state vector. Unlike `roomHasEntry`, a deletion of a
+ * structure the room does not have does not count against it: the device's document deletes its own
+ * value when a received one wins in Yjs, and the update of that receipt carries this deletion.
+ * Deletions of structures the room has must be deleted there, as before.
+ */
+function roomReceivedEntry(known: RoomKnowledge, entry: Uint8Array, spend: (units: number) => void): boolean {
+  spend(1);
+  const { structs, ds } = Y.decodeUpdate(entry);
+  if (structs.length === 0) return false;
+  spend(structs.length);
+  for (const struct of structs) {
+    if (!known.hasStructure(struct.id.client, struct.id.clock + struct.length)) return false;
+  }
+  for (const [client, ranges] of ds.clients) {
+    spend(ranges.length);
+    const end = known.clockOf(client);
+    for (const range of ranges) {
+      const length = Math.min(range.len, end - range.clock);
+      if (length > 0 && !known.hasDeleted(client, range.clock, length)) return false;
+    }
+  }
+  return true;
+}
+
 /**
  * The state both sides agree on: `base` plus the longest prefix of `log` the room already has.
  * The prefix ends before the first entry the room does not have: that one may be an edit the room
@@ -128,6 +175,28 @@ export function baseWithLoggedEdits(
   log: readonly Uint8Array[],
   workLimit = MAX_RECONCILE_LOG_WORK,
 ): Uint8Array {
+  return statesFromLog(room, base, undefined, log, workLimit).base;
+}
+
+/**
+ * `baseWithLoggedEdits`, and with `local` (the device's full state) also the state of its own edits
+ * the room lacks (#1099). The device's document shows only one value of a field two devices set
+ * concurrently; when the other value wins in Yjs, the own value is gone from `local`, yet its entry
+ * is still in the log. `ownEdits` applies, on top of the agreed state, every entry the room does not
+ * have. An entry the room has is left out (its edit is in the room: no copy, also not after a second
+ * delivery) unless a left-in entry builds on it: then exactly the entries that close the gap are
+ * applied. When the gap does not close, or the result holds a structure or a deletion that `local`
+ * does not hold (a log that does not match its device), there is no `ownEdits`.
+ * The work budget covers both parts. Running out of it in the first part throws (as before); in the
+ * second part it only costs `ownEdits`.
+ */
+export function statesFromLog(
+  room: Y.Doc,
+  base: Uint8Array,
+  local: Uint8Array | undefined,
+  log: readonly Uint8Array[],
+  workLimit = MAX_RECONCILE_LOG_WORK,
+): LoggedStates {
   const known = new RoomKnowledge(room);
   let work = 0;
   const spend = (units: number) => {
@@ -135,15 +204,84 @@ export function baseWithLoggedEdits(
     if (work > workLimit) throw new ReconcileWorkExceeded();
   };
   let prefix = 0;
-  while (prefix < log.length && roomHasEntry(known, log[prefix]!, spend)) prefix++;
-  if (prefix === 0) return base;
-  const doc = new Y.Doc();
+  while (prefix < log.length) {
+    if (!roomHasEntry(known, log[prefix]!, spend)) break;
+    prefix++;
+  }
+  let agreed = base;
+  if (prefix > 0) {
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, base);
+      for (const entry of log.slice(0, prefix)) Y.applyUpdate(doc, entry);
+      if (hasPending(doc)) prefix = 0;
+      else agreed = Y.encodeStateAsUpdate(doc);
+    } finally {
+      doc.destroy();
+    }
+  }
+  if (local === undefined || prefix >= log.length) return { base: agreed, ownEdits: null };
   try {
-    Y.applyUpdate(doc, base);
-    for (const entry of log.slice(0, prefix)) Y.applyUpdate(doc, entry);
-    if (doc.store.pendingStructs || doc.store.pendingDs) return base;
+    return { base: agreed, ownEdits: ownEditsOf(known, agreed, local, log.slice(prefix), spend) };
+  } catch (error) {
+    return { base: agreed, ownEdits: null, ownEditsError: error };
+  }
+}
+
+function ownEditsOf(
+  known: RoomKnowledge,
+  agreed: Uint8Array,
+  local: Uint8Array,
+  rest: readonly Uint8Array[],
+  spend: (units: number) => void,
+): Uint8Array | null {
+  const doc = new Y.Doc();
+  const device = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, agreed);
+    const received: Uint8Array[] = [];
+    let lacking = 0;
+    for (const entry of rest) {
+      if (roomReceivedEntry(known, entry, spend)) {
+        received.push(entry);
+      } else {
+        Y.applyUpdate(doc, entry);
+        lacking++;
+      }
+    }
+    if (lacking === 0) return null;
+    // An entry that builds on one the room has: bring in exactly the entries that close the gap. A
+    // gap in structures names the structure it waits for; a gap in deletions does not, then the
+    // entries come in log order.
+    const pool = received.map((entry) => {
+      const { structs } = Y.decodeUpdate(entry);
+      spend(structs.length);
+      return { entry, structs, used: false };
+    });
+    while (hasPending(doc)) {
+      const missing = doc.store.pendingStructs?.missing;
+      const pick =
+        pool.find((candidate) => !candidate.used && missing !== undefined && candidate.structs.some((struct) => {
+          const clock = missing.get(struct.id.client);
+          return clock !== undefined && struct.id.clock <= clock && clock < struct.id.clock + struct.length;
+        })) ?? pool.find((candidate) => !candidate.used);
+      if (!pick) return null;
+      pick.used = true;
+      Y.applyUpdate(doc, pick.entry);
+    }
+    // The own edits may only hold what the device holds.
+    Y.applyUpdate(device, local);
+    const mine = new RoomKnowledge(device);
+    const vector = Y.decodeStateVector(Y.encodeStateVector(doc));
+    spend(vector.size);
+    for (const [client, clock] of vector) if (!mine.hasStructure(client, clock)) return null;
+    for (const [client, runs] of Y.createDeleteSetFromStructStore(doc.store).clients) {
+      spend(runs.length);
+      for (const run of runs) if (!mine.hasDeleted(client, run.clock, run.len)) return null;
+    }
     return Y.encodeStateAsUpdate(doc);
   } finally {
     doc.destroy();
+    device.destroy();
   }
 }

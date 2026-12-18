@@ -434,6 +434,14 @@ export interface OfflineMergeInput {
    * the base.
    */
   sharedHistory?: boolean;
+  /**
+   * Yjs state of the device's own edits that the room lacks, built on `base` (#1099): the base plus
+   * the entries of the device's change log that the room does not have, without the entries the
+   * device received. It shows an own value that the device's Y.Doc lost to a value it received (the
+   * other value won in Yjs). Only read with `sharedHistory`; the caller has checked that it holds
+   * nothing the device does not hold.
+   */
+  ownEdits?: Uint8Array;
 }
 
 export interface OfflineMergePlan {
@@ -575,7 +583,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
     const sameAsBase = (node: MindMapNode) => node.title === base.title && node.content === base.content;
     return !sameAsBase(local) && sameAsBase(current);
   });
-  const changed = brings || unwritten;
+  let changed = brings || unwritten;
 
   if (!shared && baseDocument && (
     !serverDocument.nodes.has(baseDocument.rootId)
@@ -626,6 +634,41 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       if (!current || (current.title === base.title && current.content === base.content)) continue;
       if (current.title === local.title && current.content === local.content) continue;
       conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
+    }
+  }
+
+  if (shared && baseDocument && input.ownEdits) {
+    // An own value the device lost to a received one (#1099). The device's Y.Doc shows the other
+    // value, so the comparison above saw no change of its own. The own edits show the value: a field
+    // that differs from the base, the device's text and the room's text was written by the device and
+    // then replaced by a value the room has. It goes into the node (rule A: the device's text stays,
+    // the room's text becomes the copy), so both values survive.
+    const ownY = docFromUpdate(input.ownEdits);
+    const ownDocument = yDocToDocument(ownY);
+    ownY.destroy();
+    for (const [id, base] of baseDocument.nodes) {
+      const own = ownDocument.nodes.get(id);
+      const local = localDocument.nodes.get(id);
+      const current = serverDocument.nodes.get(id);
+      if (!own || !local || !current) continue;
+      const lost = (field: "title" | "content") =>
+        own[field] !== base[field] && own[field] !== local[field] && own[field] !== current[field];
+      const title = lost("title");
+      const content = lost("content");
+      if (!title && !content) continue;
+      const { updatedAt } = nodeText(own);
+      const wanted: NodeText = {
+        title: title ? own.title : local.title,
+        content: content ? own.content : local.content,
+        ...(updatedAt ? { updatedAt } : {}),
+      };
+      const open = conflicts.find((conflict) => conflict.nodeId === id);
+      if (open) open.local = wanted;
+      else conflicts.push({ nodeId: id, local: wanted, server: nodeText(current) });
+      localUnchanged.delete(id);
+      localEdits.delete(id);
+      localChanged.add(id);
+      changed = true;
     }
   }
 

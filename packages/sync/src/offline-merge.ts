@@ -5,7 +5,7 @@ import * as encoding from "lib0/encoding";
 import { planOfflineMerge, serializeToMarkdown, UNKNOWN_DEVICE, OfflineIdentityConflictError, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE } from "@bloommd/core";
 import type { OfflineRoomState, SyncRoom, WebSocketData } from "./types";
 import type { SyncTelemetry } from "./observability";
-import { baseWithLoggedEdits, readReconcileLog } from "./reconcile-log";
+import { readReconcileLog, statesFromLog } from "./reconcile-log";
 
 /** Client announces the label of its device (varString), once per connection. */
 export const MSG_DEVICE = 2;
@@ -125,11 +125,18 @@ export function handleReconcileMessage(
     const local = decoding.readVarUint8Array(decoder);
     const sharedHistory = state.sharedHistory?.has(ws) === true;
     let compareWith = base;
+    let ownEdits: Uint8Array | undefined;
     // The log counts only for a device that built its state on this room's history. An unreadable or
     // oversized one is no log: the merge then runs against `base`, as before.
     if (sharedHistory && base.length > 0) {
       try {
-        compareWith = baseWithLoggedEdits(room.yDoc, base, readReconcileLog(decoder));
+        const states = statesFromLog(room.yDoc, base, local, readReconcileLog(decoder));
+        compareWith = states.base;
+        // Its own value that the device lost to a received one (#1099); without it the merge is as before.
+        if (states.ownEdits) ownEdits = states.ownEdits;
+        if (states.ownEditsError !== undefined) {
+          telemetry?.event({ operation: "offline.log", outcome: "dropped", roomKey: room.key, correlationId, error: states.ownEditsError });
+        }
       } catch (error) {
         telemetry?.event({ operation: "offline.log", outcome: "dropped", roomKey: room.key, correlationId, error });
       }
@@ -142,6 +149,7 @@ export function handleReconcileMessage(
       at,
       authors: state.authors,
       sharedHistory,
+      ownEdits,
     });
     // Other node ids than the room (#861): the handshake answer that follows would add the whole note
     // a second time, so it stays guarded.

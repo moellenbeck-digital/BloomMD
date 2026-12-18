@@ -178,14 +178,222 @@ describe("a change of another device arrives, then the line drops (#861)", () =>
     expect(copies(room)[0]).toContain("Fremd");
   });
 
-  // Known limit (design §3, decision §9.3; #1099): the own value is gone from the device's Y.Doc, so
-  // nothing is left to send. Wanted: both values survive. Today: only the other one.
-  test("own client id lower: only the other value survives (known limit)", async () => {
+  // The own value is gone from the device's Y.Doc (the other value wins in Yjs), but its log entry holds
+  // it and the room lacks it (#1099). Rule A as for the higher id: the device's value stays in the node,
+  // the room's value becomes the copy. The result does not depend on the random client id.
+  test("own client id lower: both values survive, as with the higher id (node and conflict copy)", async () => {
     const { room, own } = await concurrent(100);
     expect(own.title()).toBe("Fremd");
     own.reconnect();
-    expect(allTitles(room).join("\n")).toContain("Fremd");
-    expect(allTitles(room).join("\n")).not.toContain("Eigen");
+    expect(roomNode(room).title).toBe("Eigen");
+    expect(copies(room)).toHaveLength(1);
+    expect(copies(room)[0]).toContain("Fremd");
+    expect(own.closed).toEqual([]);
+  });
+
+  test("own client id lower: the same reconcile delivered again changes nothing", async () => {
+    const { room, own } = await concurrent(100);
+    own.reconnect({ answerLost: true });
+    expect(roomNode(room).title).toBe("Eigen");
+    const after = Y.encodeStateAsUpdate(room.yDoc);
+    own.reconnect({ answerLost: true });
+    expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(after);
+    expect(copies(room)).toHaveLength(1);
+  });
+
+  test("own client id lower: after the answer, a later reconnect with an empty log adds no copy", async () => {
+    const { room, own } = await concurrent(100);
+    own.reconnect();
+    own.reconnect();
+    expect(roomNode(room).title).toBe("Eigen");
+    expect(copies(room)).toHaveLength(1);
+  });
+
+  test("own client id lower: the room's value changed again before the reconcile, both its newest value and the own one survive", async () => {
+    const { room, own } = await concurrent(100);
+    const third = new Device(room, 250);
+    third.sendLive(() => third.rename("Dritt"));
+    own.reconnect();
+    expect(roomNode(room).title).toBe("Eigen");
+    expect(copies(room)).toHaveLength(1);
+    expect(copies(room)[0]).toContain("Dritt");
+  });
+
+  test("own client id lower, a field of the same node typed after the drop: the node keeps the own title, the content edit", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    own.write("Alter Text, ergänzt");
+    own.reconnect();
+    expect(roomNode(room).title).toBe("Eigen");
+    expect(roomNode(room).content).toBe("Alter Text, ergänzt");
+    expect(copies(room)).toHaveLength(1);
+    expect(copies(room)[0]).toContain("Fremd");
+  });
+
+  test("own client id lower: a lost value on one node does not touch another node the room changed", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    other.sendLive(() => { other.rename("Fremd"); other.rename("Beta neu", "beta"); });
+    own.receive();
+    own.reconnect();
+    expect(roomNode(room).title).toBe("Eigen");
+    expect(roomNode(room, "beta").title).toBe("Beta neu");
+    expect(copies(room)).toHaveLength(1);
+  });
+
+  test("an entry the room has makes no copy: the device's value arrived, the other one came later", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.sendLive(() => own.rename("Eigen")); // arrived, the answer was lost
+    other.sendLive(() => other.rename("Fremd")); // concurrent: the room settles it as live editing does
+    own.receive();
+    const settled = roomNode(room).title;
+    own.reconnect();
+    expect(roomNode(room).title).toBe(settled);
+    expect(copies(room)).toEqual([]);
+  });
+
+  test("a received value the device then took back: no copy of the first own value", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    own.rename("Eigen"); // typed on top of the received value, the same words again
+    own.reconnect();
+    expect(roomNode(room).title).toBe("Eigen");
+    expect(copies(room).filter((title) => title.includes("Eigen"))).toEqual([]);
+  });
+
+  // An own edit that builds on a received value needs that value in the own edits. Only the entries
+  // that close the gap come in: the value another client wrote on another node does not bring back
+  // the received value of the first node.
+  test("own client id lower: an edit typed on top of a received value of a third client does not bring back the lost one", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    const third = new Device(room, 250);
+    own.rename("Eigen");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    third.sendLive(() => third.rename("Beta neu", "beta"));
+    own.receive();
+    own.rename("Beta neu, ergänzt", "beta");
+    own.reconnect();
+    expect(roomNode(room).title).toBe("Eigen");
+    expect(roomNode(room, "beta").title).toBe("Beta neu, ergänzt");
+    // The copy of beta is today's: the first entry the room lacks, so "Beta neu" is not in the agreed state.
+    expect(copies(room).filter((title) => title.includes("Fremd"))).toHaveLength(1);
+    expect(copies(room).filter((title) => title.includes("Beta neu"))).toHaveLength(1);
+    expect(copies(room)).toHaveLength(2);
+  });
+
+  // Known limit (#1099): a client's entries build on each other, so an own edit on top of its later value
+  // needs all its earlier entries, and with them the received value that wins over the own one. The
+  // own edits then show the received value, too. Wanted: the lost "Eigen" as a copy. Today: as before the log.
+  test("own client id lower: an edit typed on top of a later value of the same other client keeps the old result (known limit)", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    other.sendLive(() => other.rename("Beta neu", "beta"));
+    own.receive();
+    own.rename("Beta neu, ergänzt", "beta");
+    own.reconnect();
+    expect(roomNode(room).title).toBe("Fremd");
+    expect(roomNode(room, "beta").title).toBe("Beta neu, ergänzt");
+    expect(copies(room).filter((title) => title.includes("Eigen") || title.includes("Fremd"))).toEqual([]);
+  });
+
+  /** The lost-value case of above plus a change to how the device reports it; `old` is today's result. */
+  async function lostWith(configure: (device: Device, room: SyncRoom) => void) {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    configure(own, room);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    own.reconnect();
+    return { room, own };
+  }
+  const today = (room: SyncRoom) => {
+    expect(roomNode(room).title).toBe("Fremd");
+    expect(copies(room)).toEqual([]);
+  };
+
+  test("a lost value: a device without a log gets today's result", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100, true, false);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    own.reconnect();
+    today(room);
+  });
+
+  test("a lost value: a device without a claim gets today's result", async () => {
+    const { room } = await lostWith((device) => { device.claim = null; });
+    today(room);
+  });
+
+  test("a lost value: a device that names another history gets today's result", async () => {
+    const { room } = await lostWith((device) => { device.claim = "another-history"; });
+    today(room);
+  });
+
+  const damagedLog: Array<[string, () => Array<number | Uint8Array>]> = [
+    ["a count above the entries that follow", () => [5, new Uint8Array([0, 0])]],
+    ["an entry that is no update", () => [1, new Uint8Array([255, 255, 255, 255])]],
+  ];
+  for (const [name, appendix] of damagedLog) {
+    test(`a lost value: a damaged appendix (${name}) gives today's result, the reconcile still arrives`, async () => {
+      const { room, own } = await lostWith((device) => { device.appendix = appendix; });
+      today(room);
+      expect(own.closed).toEqual([]);
+    });
+  }
+
+  test("a lost value: a log over the cap gives today's result", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    own.write("x".repeat(MAX_RECONCILE_LOG_BYTES), "beta");
+    own.reconnect();
+    today(room);
+    expect(own.closed).toEqual([]);
+  });
+
+  test("a lost value: a log with structures the device does not hold gives today's result", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    const stranger = new Y.Doc();
+    stranger.clientID = 777;
+    Y.applyUpdate(stranger, Y.encodeStateAsUpdate(room.yDoc));
+    const before = Y.encodeStateVector(stranger);
+    yRenameNode(stranger, "beta", "Fake");
+    own.rename("Eigen");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    own.log.unshift(Y.encodeStateAsUpdate(stranger, before));
+    own.reconnect();
+    today(room);
+    expect(allTitles(room).join("\n")).not.toContain("Fake");
   });
 
   // The log holds the other value the device received, and the room has it: the merge starts from it.

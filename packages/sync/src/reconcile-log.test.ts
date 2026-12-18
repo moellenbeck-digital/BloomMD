@@ -4,6 +4,7 @@ import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import {
   baseWithLoggedEdits,
+  statesFromLog,
   MAX_RECONCILE_LOG_BYTES,
   MAX_RECONCILE_LOG_ENTRIES,
   MAX_RECONCILE_LOG_WORK,
@@ -233,5 +234,91 @@ describe("baseWithLoggedEdits, work per entry", () => {
     Y.applyUpdate(room, Y.encodeStateAsUpdate(device));
     expect(() => baseWithLoggedEdits(room, base, log, 3)).toThrow("more work");
     expect(baseWithLoggedEdits(room, base, log, MAX_RECONCILE_LOG_WORK)).not.toBe(base);
+  });
+});
+
+describe("statesFromLog: the device's own edits the room lacks (#1099)", () => {
+  /** The device writes "A", another client writes "B" at the same place, the room has only "B", the device received it. */
+  function lostValue() {
+    const room = new Y.Doc();
+    room.clientID = 1;
+    room.getMap("m").set("k", "start");
+    const device = new Y.Doc();
+    device.clientID = 100; // lower than the other: the other value wins in Yjs
+    Y.applyUpdate(device, Y.encodeStateAsUpdate(room));
+    const base = Y.encodeStateAsUpdate(room);
+    const other = new Y.Doc();
+    other.clientID = 200;
+    Y.applyUpdate(other, base);
+    const log: Uint8Array[] = [];
+    device.on("update", (next: Uint8Array) => log.push(next));
+    device.getMap("m").set("k", "A");
+    const received = update(other, () => other.getMap("m").set("k", "B"));
+    Y.applyUpdate(room, received);
+    Y.applyUpdate(device, received);
+    return { room, device, base, log };
+  }
+  const value = (state: Uint8Array | null) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, state!);
+    return doc.getMap("m").get("k");
+  };
+
+  test("the own value is in the state, the received one is not", () => {
+    const { room, device, base, log } = lostValue();
+    expect(device.getMap("m").get("k")).toBe("B");
+    const states = statesFromLog(room, base, Y.encodeStateAsUpdate(device), log);
+    expect(value(states.base)).toBe("start");
+    expect(value(states.ownEdits)).toBe("A");
+  });
+
+  test("an entry the room has is no own edit", () => {
+    const { room, device, base, log } = lostValue();
+    Y.applyUpdate(room, Y.encodeStateAsUpdate(device)); // the first delivery was merged
+    const states = statesFromLog(room, base, Y.encodeStateAsUpdate(device), log);
+    expect(states.ownEdits).toBeNull();
+    expect(value(states.base)).toBe("B");
+  });
+
+  test("a log without entries the room lacks gives no own edits", () => {
+    const { room, device, base } = pair();
+    const entry = update(device, () => device.getText("t").insert(10, "!"));
+    Y.applyUpdate(room, entry);
+    expect(statesFromLog(room, base, Y.encodeStateAsUpdate(device), [entry]).ownEdits).toBeNull();
+  });
+
+  test("an entry that holds a structure the device does not hold gives no own edits", () => {
+    const { room, device, base, log } = lostValue();
+    const stranger = new Y.Doc();
+    stranger.clientID = 777;
+    Y.applyUpdate(stranger, base);
+    const fake = update(stranger, () => stranger.getMap("m").set("k", "Fake"));
+    const states = statesFromLog(room, base, Y.encodeStateAsUpdate(device), [fake, ...log]);
+    expect(states.ownEdits).toBeNull();
+    expect(states.ownEditsError).toBeUndefined();
+  });
+
+  test("without the device's state there are no own edits (the base alone, as before)", () => {
+    const { room, base, log } = lostValue();
+    expect(statesFromLog(room, base, undefined, log).ownEdits).toBeNull();
+  });
+
+  test("running out of work costs the own edits, not the base", () => {
+    const { room, device, base, log } = lostValue();
+    const local = Y.encodeStateAsUpdate(device);
+    // One unit per entry and one per structure and range for the first part: here it ends at the first entry.
+    const first = statesFromLog(room, base, local, log, MAX_RECONCILE_LOG_WORK);
+    expect(first.ownEdits).not.toBeNull();
+    let spent: Error | undefined;
+    for (let limit = 1; limit < 40 && !spent; limit++) {
+      try {
+        const states = statesFromLog(room, base, local, log, limit);
+        if (states.ownEditsError) spent = states.ownEditsError as Error;
+      } catch {
+        // the first part ran out: the caller falls back to the base
+      }
+    }
+    expect(spent?.message).toContain("more work");
+    expect(statesFromLog(room, base, local, log, 1e9).base).toEqual(first.base);
   });
 });

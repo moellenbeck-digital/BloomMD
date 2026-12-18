@@ -261,8 +261,10 @@ function ownEditsOf(
     const pool: Pooled[] = [];
     const poolDeletions: Pooled[] = [];
     const roomLacksDeletions: Uint8Array[] = [];
-    let lacking = 0;
-    for (const entry of rest) {
+    const lackingEntries: Array<{ entry: Uint8Array; order: number }> = [];
+    // `order` is the position in the log: a deletion comes in only with an entry that follows it.
+    for (let order = 0; order < rest.length; order++) {
+      const entry = rest[order]!;
       spend(1);
       const { structs } = Y.decodeUpdate(entry);
       if (structs.length === 0) {
@@ -271,35 +273,54 @@ function ownEditsOf(
         // it comes in after the entries with structures; otherwise it comes in only together with an
         // entry that closes a gap (see `apply`).
         if (roomHasDeletionsOf(known, entry, spend)) {
-          const pooled = { entry, structs, used: false, order: pool.length };
+          const pooled = { entry, structs, used: false, order };
           pool.push(pooled);
           poolDeletions.push(pooled);
         } else roomLacksDeletions.push(entry);
       } else if (roomReceivedEntry(known, entry, spend)) {
         spend(structs.length);
-        pool.push({ entry, structs, used: false, order: pool.length });
-      } else {
-        Y.applyUpdate(doc, entry);
-        lacking++;
-      }
+        pool.push({ entry, structs, used: false, order });
+      } else lackingEntries.push({ entry, order });
     }
-    if (lacking === 0) return null;
+    if (lackingEntries.length === 0) return null;
     for (const entry of roomLacksDeletions) Y.applyUpdate(doc, entry);
-    // An entry that comes in for a gap brings the deletions of the room's entries before it: the
-    // state then never shows a text that never existed on the device (typed after a backspace).
+    // Every entry that comes in, a lacking one or one that closes a gap, brings the deletions of the
+    // room's entries before it in the log: the state then never shows a text that never existed on
+    // the device (typed after a backspace), and `ownEdits` never falls behind the device's state.
     let nextDeletion = 0;
-    const apply = (pick: Pooled) => {
-      pick.used = true;
+    const flushDeletionsBefore = (order: number) => {
       while (nextDeletion < poolDeletions.length) {
         const deletion = poolDeletions[nextDeletion]!;
-        if (!deletion.used && deletion.order > pick.order) break;
+        if (!deletion.used && deletion.order > order) break;
         nextDeletion++;
         if (deletion.used) continue;
         deletion.used = true;
         Y.applyUpdate(doc, deletion.entry);
       }
+    };
+    const apply = (pick: Pooled) => {
+      pick.used = true;
+      flushDeletionsBefore(pick.order);
       Y.applyUpdate(doc, pick.entry);
     };
+    // A lacking entry may build on text a deletion removed. From the first deletion before it, the
+    // entries the room has come in with it, so the state on the device is whole: a deletion alone
+    // would leave out the typing after it that the room has (the device would show less than it has).
+    let nextPooled = 0;
+    for (const lacking of lackingEntries) {
+      const first = poolDeletions.find((deletion) => !deletion.used && deletion.order < lacking.order);
+      if (first) {
+        while (nextPooled < pool.length && pool[nextPooled]!.order < first.order) nextPooled++;
+        for (let index = nextPooled; index < pool.length && pool[index]!.order < lacking.order; index++) {
+          const pooled = pool[index]!;
+          if (pooled.used) continue;
+          pooled.used = true;
+          Y.applyUpdate(doc, pooled.entry);
+        }
+      }
+      flushDeletionsBefore(lacking.order);
+      Y.applyUpdate(doc, lacking.entry);
+    }
     // Per client, the pooled structure ranges by start clock: the entry that holds a missing clock is
     // found by bisection, not by a scan of the whole pool.
     type Range = { start: number; end: number; pooled: Pooled };
@@ -325,7 +346,9 @@ function ownEditsOf(
         if (ranges[middle]!.start <= clock) low = middle + 1;
         else high = middle;
       }
-      // Entries may overlap: walk back to one that holds the clock and is not yet applied.
+      // Entries may overlap: walk back to one that holds the clock and is not yet applied. The walk
+      // stops after 9 entries: with more overlapping entries of one client the entry is not found and
+      // the old result stands (no `ownEdits`), which costs a copy, never an edit.
       for (let index = low - 1; index >= 0; index--) {
         spend(1);
         const range = ranges[index]!;

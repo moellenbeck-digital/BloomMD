@@ -126,6 +126,7 @@ class Device {
 
 const roomNode = (room: SyncRoom, id = "alpha") => yDocToDocument(room.yDoc).nodes.get(id)!;
 const copies = (room: SyncRoom) => listConflictCopies(yDocToDocument(room.yDoc)).map((copy) => copy.title);
+const copyContents = (room: SyncRoom) => listConflictCopies(yDocToDocument(room.yDoc)).map((copy) => copy.content);
 const allTitles = (room: SyncRoom) => [roomNode(room).title, ...copies(room)];
 
 describe("answer lost: the edit arrived, the device does not know (#861)", () => {
@@ -599,6 +600,43 @@ describe("the device's change log (#1099)", () => {
       expect(roomNode(room).content).toBe("Alter!");
       expect(copies(room)).toEqual([]);
     });
+
+    // The deletion arrived, the typing after it did not (its answer was lost): the log holds the
+    // deletion, the typing is lacking. The own edits must not show the text that was deleted.
+    test("own backspace arrived live, the typing after it was lost: the node has the typing, no revived text (R2)", async () => {
+      const { room } = await openRoom();
+      const device = new Device(room);
+      device.sendLive(() => device.rename("Beta 1", "beta")); // an entry before the deletion
+      device.sendLive(() => device.write("Alter"));
+      device.write("Alter!"); // never reached the room
+      device.reconnect();
+      expect(roomNode(room).content).toBe("Alter!");
+      expect(copyContents(room)).toEqual(["Alter"]);
+    });
+
+    test("the deletion is the first entry of the log, the typing was lost: no revived text (R4)", async () => {
+      const { room } = await openRoom();
+      const device = new Device(room);
+      device.sendLive(() => device.write("Alter Tex"));
+      device.write("Alter Tex!");
+      device.reconnect();
+      expect(roomNode(room).content).toBe("Alter Tex!");
+      expect(copyContents(room)).toEqual(["Alter Tex"]);
+    });
+
+    for (const clientID of [100, 300]) {
+      test(`another device's deletion seen, an own typing lost (client id ${clientID}): no revived text (R5)`, async () => {
+        const { room } = await openRoom();
+        const device = new Device(room, clientID);
+        const other = new Device(room, 200);
+        other.sendLive(() => other.write("Alte"));
+        device.receive();
+        device.write("Alte?"); // never reached the room
+        device.reconnect();
+        expect(roomNode(room).content).toBe("Alte?");
+        expect(copyContents(room)).toEqual(["Alte"]);
+      });
+    }
 
     test("the answer was lost after the deletion and the typing arrived: the same", async () => {
       const { room } = await openRoom();

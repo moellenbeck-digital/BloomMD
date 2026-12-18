@@ -5,7 +5,7 @@ import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
 import { documentToYDoc, parseFile, planOfflineMerge, yDocToDocument, yRenameNode, yAddNode } from "@bloommd/core";
 import { SyncProvider } from "./SyncProvider";
-import { MAX_RECONCILE_LOG_BYTES, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_SYNC } from "./types";
+import { MAX_RECONCILE_LOG_BYTES, MAX_RECONCILE_LOG_ENTRIES, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_SYNC } from "./types";
 import {
   createIndexedDbOfflineStorage,
   createMemoryOfflineStorage,
@@ -630,6 +630,62 @@ describe("the change log of the device (#1099)", () => {
     // The record is still complete without the log.
     expect(hasQueuedEdits(storage.records.get("k")!)).toBe(true);
     expect(storage.records.get("k")!.base).toEqual(base);
+    provider.destroy();
+  });
+
+  // One typed character is one update of about 18 bytes, so `count` of them are `count` log entries and the
+  // byte cap (26 bytes per entry at 10,000 entries) is not reached first. A rename (about 30 bytes) would reach it.
+  const editTimes = (doc: Y.Doc, count: number) => {
+    const text = doc.getText("probe");
+    for (let i = 0; i < count; i++) text.insert(text.length, "x");
+  };
+
+  test("exactly the most entries are still sent", () => {
+    const { provider, doc } = offlineProvider("room-history-1", () => undefined);
+    editTimes(doc, MAX_RECONCILE_LOG_ENTRIES);
+    provider.connect();
+    latest().open();
+    const log = reconcilesOf(latest())[0]!.log;
+    expect(log).toHaveLength(MAX_RECONCILE_LOG_ENTRIES);
+    expect(log!.reduce((sum, entry) => sum + entry.length, 0)).toBeLessThanOrEqual(MAX_RECONCILE_LOG_BYTES);
+    provider.destroy();
+  });
+
+  test("one entry over the limit: no appendix, and none after a later small edit either", async () => {
+    const { provider, doc, storage } = offlineProvider("room-history-1", () => undefined);
+    editTimes(doc, MAX_RECONCILE_LOG_ENTRIES + 1);
+    const internals = provider as unknown as { logGone: boolean; log: Uint8Array[] };
+    expect(internals.logGone).toBe(true);
+    expect(internals.log).toHaveLength(0);
+    provider.connect();
+    latest().open();
+    expect(reconcilesOf(latest())[0]!.log).toBeNull();
+    latest().close(1006);
+    yRenameNode(doc, "beta", "Beta-A");
+    await settle();
+    expect(internals.logGone).toBe(true);
+    expect(storage.records.get("k")!.logGone).toBe(true);
+    expect(storage.records.get("k")!.log).toBeUndefined();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    latest().open();
+    expect(reconcilesOf(latest()).at(-1)!.log).toBeNull();
+    expect(hasQueuedEdits(storage.records.get("k")!)).toBe(true);
+    provider.destroy();
+  });
+
+  test("a stored log over the entry limit loads as dropped", () => {
+    const { doc } = seed();
+    const base = Y.encodeStateAsUpdate(doc);
+    const entry = new Uint8Array([0, 0]);
+    const provider = new SyncProvider({
+      url: "ws://test",
+      doc,
+      lineageId: "room-history-1",
+      offline: { key: "k", storage: createMemoryOfflineStorage(), device: "Gerät A", base, log: new Array(MAX_RECONCILE_LOG_ENTRIES + 1).fill(entry), saveDebounceMs: 1 },
+    });
+    const internals = provider as unknown as { logGone: boolean; log: Uint8Array[] };
+    expect(internals.logGone).toBe(true);
+    expect(internals.log).toHaveLength(0);
     provider.destroy();
   });
 

@@ -126,11 +126,24 @@ den Eintrag neu schreibt, also sagt „gelöscht“ nichts darüber, ob die Lös
 |---|---|
 | Kein Anhängsel (alter Client) | wie bisher, nur `base` |
 | Verlaufs-Angabe fehlt oder ist falsch | Anhängsel wird nicht gelesen |
-| Anhängsel unlesbar, Eintrag kein Update, Summe der Einträge über 256 KiB | gilt als kein Protokoll; der Abgleich läuft gegen `base`; Betriebsereignis `offline.log` (`dropped`) |
+| Anhängsel unlesbar, Eintrag kein Update, Summe der Einträge über 256 KiB, mehr als 10.000 Einträge, Rechenaufwand über der Grenze | gilt als kein Protokoll; der Abgleich läuft gegen `base`; Betriebsereignis `offline.log` (`dropped`) |
 | Eintrag, den der Raum nicht hat | Der Anfang endet davor |
 
-Der Deckel gilt für die Summe der Bytes. Das Gerät sendet bei Überschreitung gar kein Protokoll und verwirft nie einzelne
-Einträge. Ein alter Server liest nur bis `local` und ignoriert das Anhängsel.
+Es gibt zwei Obergrenzen für das Protokoll: die Summe der Bytes (256 KiB) und die Anzahl der Einträge
+(`MAX_RECONCILE_LOG_ENTRIES`, 10.000). Ein Texteintrag braucht etwa 15 bis 30 Byte, die Bytegrenze erlaubt also 9.000 bis
+17.000 Einträge. 10.000 reichen für eine lange Sitzung mit Einzeltasten-Einträgen. Das Gerät sendet bei Überschreitung
+einer der beiden Grenzen gar kein Protokoll und verwirft nie einzelne Einträge. Ein alter Server liest nur bis `local`
+und ignoriert das Anhängsel.
+
+Der Rechenaufwand je Eintrag richtet sich nach dem Eintrag selbst. Der Server prüft jede Struktur gegen den State-Vector des
+Raums und jeden Löschbereich des Eintrags per Suche in den gelöschten Bereichen des Raums. Beides wird je Aufruf einmal
+aufgebaut. Das Löschset des Raums wird nie je Eintrag neu zusammengeführt. Zusätzlich gilt ein Rechenbudget je Protokoll
+(`MAX_RECONCILE_LOG_WORK`, 100.000 Einheiten: eine je Eintrag, je Struktur und je Löschbereich). Reicht es nicht, bricht die
+Prüfung ab, der Abgleich läuft gegen `base` und der Server meldet `offline.log` (`dropped`). Der Abgleich selbst geht nie
+verloren.
+
+Jede reine Löschung (ein Eintrag ohne Strukturen) beendet den genutzten Anfang des Protokolls. Sie zählt nie als „der Raum
+hat den Eintrag“, auch alle Einträge danach bleiben ungenutzt. Der Vergleichsstand bleibt dann beim Stand vor der Löschung.
 
 ### Client-Seite (Teil 1b)
 
@@ -140,9 +153,9 @@ Einträge. Ein alter Server liest nur bis `local` und ignoriert das Anhängsel.
 | Wann es leer beginnt | Sobald `base` vorrückt (Antwort des Servers auf den Handshake mit Speichern, Ende einer bestätigten Verbindung) und bei `base = null` (4014-Rückfall) |
 | Wann es mitgesendet wird | Nur wenn das Gerät den Verlauf des Raums benennt (`lineageId`, der Claim geht in derselben Verbindung vorab raus), beim Abgleich nach dem Verbinden und bei Eingaben während des Handshakes |
 | Handshake-Abgleich | Das Protokoll beginnt beim Stand, den dieser Frame als `base` trägt; ein späterer Frame sendet nur, was seit dem früheren dazukam |
-| Deckel | Summe der Bytes höchstens 256 KiB (`MAX_RECONCILE_LOG_BYTES`, gespiegelt in `packages/ui/src/sync/types.ts`). Darüber verwirft das Gerät das ganze Protokoll und merkt „verworfen“; es baut es erst wieder auf, wenn `base` vorrückt. Es sendet dann kein Anhängsel |
+| Deckel | Summe der Bytes höchstens 256 KiB (`MAX_RECONCILE_LOG_BYTES`) und höchstens 10.000 Einträge (`MAX_RECONCILE_LOG_ENTRIES`); beide gespiegelt in `packages/ui/src/sync/types.ts`. Darüber verwirft das Gerät das ganze Protokoll und merkt „verworfen“; es baut es erst wieder auf, wenn `base` vorrückt. Es sendet dann kein Anhängsel. Der Server verwirft ein Protokoll mit mehr Einträgen als Ganzes; das Gerät sendet es gar nicht erst |
 | Rahmen | Das Anhängsel macht keinen Frame größer als 1 MiB (Standard von `SYNC_MAX_MESSAGE_BYTES`): Würde es das tun, entfällt es, und der Frame ist der alte |
-| Speicher | Im selben Datensatz wie `state`, `base` und `lineageId`: Feld `log` (Liste von Updates) oder `logGone`. Beides ist optional |
+| Speicher | Im selben Datensatz wie `state`, `base` und `lineageId`: Feld `log` (Liste von Updates) oder `logGone`. Beides ist optional. Die Obergrenze für Einträge begrenzt auch die Größe des Datensatzes; ein gespeichertes Protokoll darüber lädt als verworfen |
 | Alter Datensatz ohne Feld | Lädt wie bisher. Hat er offene Eingaben, gilt das Protokoll als verworfen (was seit `base` geschah, ist unbekannt), bis `base` vorrückt |
 | Beschädigtes Feld | Gilt als verworfen, kein Fehler |
 | Ohne `lineageId` | Das Gerät führt und speichert kein Protokoll; Verhalten und Datensatz wie vor Teil 1b |

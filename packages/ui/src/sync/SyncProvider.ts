@@ -12,6 +12,7 @@ import {
   MSG_RECONCILE,
   AWARENESS_COLORS,
   MAX_RECONCILE_LOG_BYTES,
+  MAX_RECONCILE_LOG_ENTRIES,
   RECONCILE_FRAME_BUDGET_BYTES,
   type SyncStatus,
   type SyncFailure,
@@ -115,7 +116,7 @@ export class SyncProvider {
   /**
    * Change log (#1099): every update of the document since `base`, own and received, in order. Kept
    * only with a `lineageId`: the server compares a log with the room's history only then. It goes
-   * out with the reconcile, never alone. Over the cap it is dropped as a whole (`logGone`) and not
+   * out with the reconcile, never alone. Over a cap (bytes or entries) it is dropped as a whole (`logGone`) and not
    * rebuilt until `base` moves, because a log with holes would give a wrong starting point.
    */
   private log: Uint8Array[] = [];
@@ -182,7 +183,7 @@ export class SyncProvider {
       if (restored?.log) {
         this.log = [...restored.log];
         this.logBytes = restored.log.reduce((sum, entry) => sum + entry.length, 0);
-        this.logGone = restored.logGone === true || this.logBytes > MAX_RECONCILE_LOG_BYTES;
+        this.logGone = restored.logGone === true || this.logBytes > MAX_RECONCILE_LOG_BYTES || this.log.length > MAX_RECONCILE_LOG_ENTRIES;
       } else if (restored) {
         // A record without a log: whatever happened since its base is unknown.
         this.logGone = restored.logGone === true || hasPendingChanges(Y.encodeStateAsUpdate(this.doc), restored.base!);
@@ -622,21 +623,21 @@ export class SyncProvider {
 
   /**
    * The log to append: only for a device that names the room's history, only whole and within the
-   * cap, and only when the frame stays within the size budget. Otherwise nothing: the server then
+   * caps (bytes and entries), and only when the frame stays within the size budget. Otherwise nothing: the server then
    * compares with `base` alone, as before the log.
    */
   private logToSend(from: number, frameBytes: number): Uint8Array[] {
     if (!this.lineageId || this.logGone) return [];
     const log = this.log.slice(from);
     const bytes = log.reduce((sum, entry) => sum + entry.length, 0);
-    if (bytes > MAX_RECONCILE_LOG_BYTES || frameBytes + bytes > RECONCILE_FRAME_BUDGET_BYTES) return [];
+    if (log.length > MAX_RECONCILE_LOG_ENTRIES || bytes > MAX_RECONCILE_LOG_BYTES || frameBytes + bytes > RECONCILE_FRAME_BUDGET_BYTES) return [];
     return log;
   }
 
   private recordUpdate(update: Uint8Array): void {
     // Without a base there is nothing to be "since" (the note is still empty).
     if (!this.base || this.logGone) return;
-    if (this.logBytes + update.length > MAX_RECONCILE_LOG_BYTES) {
+    if (this.logBytes + update.length > MAX_RECONCILE_LOG_BYTES || this.log.length >= MAX_RECONCILE_LOG_ENTRIES) {
       this.log = [];
       this.logBytes = 0;
       this.logGone = true;

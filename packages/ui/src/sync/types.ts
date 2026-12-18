@@ -37,6 +37,12 @@ export const MSG_LINEAGE = 4;
 export const MAX_RECONCILE_LOG_BYTES = 256 * 1024;
 
 /**
+ * Most entries the change log of a device may hold (#1099); must match packages/sync
+ * `MAX_RECONCILE_LOG_ENTRIES`. A device over it sends no log at all (the server would drop the whole log).
+ */
+export const MAX_RECONCILE_LOG_ENTRIES = 10_000;
+
+/**
  * The log never makes a reconcile frame grow past this size: the default of the server's
  * SYNC_MAX_MESSAGE_BYTES (1 MiB). A frame that fits without the log must not be closed with 1009 with it.
  */

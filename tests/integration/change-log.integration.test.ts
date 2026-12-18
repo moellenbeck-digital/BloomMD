@@ -21,10 +21,13 @@ import {
 } from "../../packages/core/src/index";
 import { SyncProvider } from "../../packages/ui/src/sync/SyncProvider";
 import { createMemoryOfflineStorage } from "../../packages/ui/src/sync/offline-queue";
-import { MAX_RECONCILE_LOG_BYTES as UI_MAX_RECONCILE_LOG_BYTES } from "../../packages/ui/src/sync/types";
+import {
+  MAX_RECONCILE_LOG_BYTES as UI_MAX_RECONCILE_LOG_BYTES,
+  MAX_RECONCILE_LOG_ENTRIES as UI_MAX_RECONCILE_LOG_ENTRIES,
+} from "../../packages/ui/src/sync/types";
 import { createRoomManager } from "../../packages/sync/src/rooms";
 import { createSyncServer } from "../../packages/sync/src/server";
-import { MAX_RECONCILE_LOG_BYTES } from "../../packages/sync/src/reconcile-log";
+import { MAX_RECONCILE_LOG_BYTES, MAX_RECONCILE_LOG_ENTRIES } from "../../packages/sync/src/reconcile-log";
 import type { DocumentPersistence } from "../../packages/sync/src/persistence";
 import type { SyncServerConfig } from "../../packages/sync/src/types";
 
@@ -155,6 +158,7 @@ const titleOf = (doc: YDoc) => yDocToDocument(doc).nodes.get("alpha")?.title;
 describe("the change log of the device against the real server (#1099)", () => {
   test("the limit of the log is the same in the client and on the server", () => {
     expect(UI_MAX_RECONCILE_LOG_BYTES).toBe(MAX_RECONCILE_LOG_BYTES);
+    expect(UI_MAX_RECONCILE_LOG_ENTRIES).toBe(MAX_RECONCILE_LOG_ENTRIES);
   });
 
   test("answer lost, taken back offline: the room has Alpha, no conflict copy", async () => {

@@ -7,7 +7,7 @@ import * as decoding from "lib0/decoding";
 import type { SyncRoom, WebSocketData } from "./types";
 import type { SyncTelemetry } from "./observability";
 import { repairHandshake, snapshotNodes } from "./handshake-guard";
-import { handleDeviceMessage, handleLineageMessage, handleReconcileMessage, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, releaseDevice } from "./offline-merge";
+import { handleDeviceMessage, handleLineageMessage, handleReconcileMessage, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_RECONCILE_DIFF, releaseDevice } from "./offline-merge";
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -87,6 +87,8 @@ export function handleSyncMessage(
     handleLineageMessage(room, ws, decoder);
   } else if (messageType === MSG_RECONCILE && room) {
     handleReconcileMessage(room, ws, decoder, telemetry, correlationId);
+  } else if (messageType === MSG_RECONCILE_DIFF && room) {
+    handleReconcileMessage(room, ws, decoder, telemetry, correlationId, true);
   } else if (messageType === MSG_AWARENESS && room) {
     const update = decoding.readVarUint8Array(decoder);
     // Mirror into the room state first so a later joiner sees this client without waiting for its

@@ -1,4 +1,4 @@
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import type { ServerWebSocket } from "bun";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
@@ -19,6 +19,20 @@ export const MSG_RECONCILE = 3;
  * with the id of the room's history. No claim, or another id, means the device is treated as before.
  */
 export const MSG_LINEAGE = 4;
+/**
+ * Like MSG_RECONCILE, but the local state travels as a difference to `base` (#1099): device
+ * (varString), base (varUint8Array), difference (varUint8Array), state vector of the local state
+ * (varUint8Array), optionally the log as in MSG_RECONCILE. A device sends it only when the server
+ * named the capability in its MSG_LINEAGE answer; an older server never gets it.
+ */
+export const MSG_RECONCILE_DIFF = 5;
+
+/**
+ * Capabilities the server names after the history id of its MSG_LINEAGE answer (varUint, a bit set).
+ * A client that reads only the id never reads them; an answer without them names none.
+ */
+export const CAPABILITY_RECONCILE_DIFF = 1;
+export const SERVER_CAPABILITIES = CAPABILITY_RECONCILE_DIFF;
 
 const MAX_DEVICE_LENGTH = 40;
 
@@ -48,7 +62,38 @@ export function handleLineageMessage(room: SyncRoom, ws: ServerWebSocket<WebSock
   const encoder = encoding.createEncoder();
   encoding.writeVarUint(encoder, MSG_LINEAGE);
   encoding.writeVarString(encoder, room.lineageId);
+  // An older client reads only the id above and never reaches the capabilities.
+  encoding.writeVarUint(encoder, SERVER_CAPABILITIES);
   ws.sendBinary(encoding.toUint8Array(encoder));
+}
+
+/**
+ * The local state of a device that sent `base` plus a difference: `base`, then the difference on top
+ * of it. The result is the state the device meant only if the difference applies completely (no open
+ * dependency) and the state vector is the one the device claims. Otherwise it throws, and the caller falls back to the ordinary sync: nothing is lost.
+ * The work is that of the message itself (at most the message limit); the room is not read.
+ */
+export function stateFromDifference(base: Uint8Array, difference: Uint8Array, claimedVector: Uint8Array): Uint8Array {
+  if (base.length === 0) throw new Error("difference without base");
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, base);
+    if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("base is incomplete");
+    Y.applyUpdate(doc, difference);
+    if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("difference does not apply to base");
+    const claimed = Y.decodeStateVector(claimedVector);
+    const actual = Y.decodeStateVector(Y.encodeStateVector(doc));
+    if (claimed.size !== actual.size || [...actual].some(([client, clock]) => claimed.get(client) !== clock)) {
+      throw new Error("difference does not give the claimed state");
+    }
+    // No bound on the size of the state: Yjs splits structures when it takes a difference in (order of
+    // 10 to 20 bytes per change) and keeps deleted ranges, so the state can be bigger than base plus
+    // difference by more than any fixed slack. The message limit bounds the input size; the compute
+    // time depends on the structure of the difference and is that of an ordinary sync update of the same size.
+    return Y.encodeStateAsUpdate(doc);
+  } finally {
+    doc.destroy();
+  }
 }
 
 export function releaseDevice(room: SyncRoom, ws: ServerWebSocket<WebSocketData>): void {
@@ -107,6 +152,8 @@ export function trackNodeAuthors(room: SyncRoom, yDoc: Y.Doc): void {
  * Merges the offline state of one client into the room (rule A): snapshot of both starting versions
  * first, then the CRDT merge with the conflict copies. Repeated delivery changes nothing.
  * A message that cannot be read or merged falls back to the ordinary sync that follows it.
+ * `asDifference`: the message is a MSG_RECONCILE_DIFF; the local state is rebuilt from base and
+ * difference first, everything after that is the same.
  */
 export function handleReconcileMessage(
   room: SyncRoom,
@@ -114,6 +161,7 @@ export function handleReconcileMessage(
   decoder: decoding.Decoder,
   telemetry?: SyncTelemetry,
   correlationId?: string,
+  asDifference = false,
 ): void {
   const state = offlineState(room);
   // Even a reconcile that fails below hands over to the ordinary sync that follows it.
@@ -122,7 +170,9 @@ export function handleReconcileMessage(
     const device = sanitizeDeviceLabel(decoding.readVarString(decoder));
     state.devices.set(ws, device);
     const base = decoding.readVarUint8Array(decoder);
-    const local = decoding.readVarUint8Array(decoder);
+    const local = asDifference
+      ? stateFromDifference(base, decoding.readVarUint8Array(decoder), decoding.readVarUint8Array(decoder))
+      : decoding.readVarUint8Array(decoder);
     const sharedHistory = state.sharedHistory?.has(ws) === true;
     let compareWith = base;
     // The log counts only for a device that built its state on this room's history. An unreadable or

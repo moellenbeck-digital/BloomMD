@@ -29,6 +29,13 @@ export const MSG_DEVICE = 2;
 export const MSG_RECONCILE = 3;
 /** Client names the room history its state was built from; the server answers with its own id. Must match packages/sync `MSG_LINEAGE`. */
 export const MSG_LINEAGE = 4;
+/**
+ * Like MSG_RECONCILE, but the local state travels as a difference to `base` (#1099). Only sent when
+ * the server named CAPABILITY_RECONCILE_DIFF; must match packages/sync `MSG_RECONCILE_DIFF`.
+ */
+export const MSG_RECONCILE_DIFF = 5;
+/** Capability bit after the history id in the server's MSG_LINEAGE answer; must match packages/sync. */
+export const CAPABILITY_RECONCILE_DIFF = 1;
 
 /**
  * Most bytes the change log of a device may hold, summed over its entries (#1099); must match

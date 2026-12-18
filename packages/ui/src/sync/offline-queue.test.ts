@@ -5,7 +5,7 @@ import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
 import { documentToYDoc, parseFile, planOfflineMerge, yDocToDocument, yRenameNode, yAddNode } from "@bloommd/core";
 import { SyncProvider } from "./SyncProvider";
-import { MAX_RECONCILE_LOG_BYTES, MAX_RECONCILE_LOG_ENTRIES, RECONCILE_FRAME_BUDGET_BYTES, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_SYNC } from "./types";
+import { MAX_RECONCILE_LOG_BYTES, MAX_RECONCILE_LOG_ENTRIES, RECONCILE_FRAME_BUDGET_BYTES, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_RECONCILE_DIFF, CAPABILITY_RECONCILE_DIFF, MSG_SYNC } from "./types";
 import {
   createIndexedDbOfflineStorage,
   createMemoryOfflineStorage,
@@ -84,6 +84,15 @@ function serverStep2(server: Y.Doc, clientStateVector: Uint8Array): Uint8Array {
   encoding.writeVarUint(encoder, MSG_SYNC);
   syncProtocol.writeSyncStep2(encoder, server, clientStateVector);
   return encoding.toUint8Array(encoder);
+}
+
+/** The server's MSG_LINEAGE answer; `capabilities` null: the answer of a server from before them (the id only). */
+function lineageAnswer(capabilities: number | null, id = "room-history-1"): Uint8Array {
+  const answer = encoding.createEncoder();
+  encoding.writeVarUint(answer, MSG_LINEAGE);
+  encoding.writeVarString(answer, id);
+  if (capabilities !== null) encoding.writeVarUint(answer, capabilities);
+  return encoding.toUint8Array(answer);
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
@@ -705,6 +714,8 @@ describe("the change log of the device (#1099)", () => {
       if (!withLog) (provider as unknown as { logGone: boolean }).logGone = true;
       provider.connect();
       latest().open();
+      // A frame over the budget waits for the server's capability answer; this server names none.
+      if (!latest().sent.some((bytes) => messageType(bytes) === MSG_RECONCILE)) latest().deliver(lineageAnswer(0));
       const frame = latest().sent.find((bytes) => messageType(bytes) === MSG_RECONCILE)!;
       provider.destroy();
       return { frame, log: reconcileOf(frame).log };
@@ -882,6 +893,176 @@ function syncStep1Of(server: Y.Doc): Uint8Array {
   syncProtocol.writeSyncStep1(encoder, server);
   return encoding.toUint8Array(encoder);
 }
+
+describe("a reconcile over the size budget: the difference format (#1099)", () => {
+  const BIG = 540_000; // base and local, each whole, are over 1 MiB together; base and the difference are not
+
+  /** A device with a note of `size` characters and one offline edit; `extra` runs before the connection. */
+  function device({ size = BIG, lineageId, waitMs = 5_000, extra }: { size?: number; lineageId?: string; waitMs?: number; extra?: (doc: Y.Doc) => void } = {}) {
+    const { doc } = seed();
+    doc.getText("big").insert(0, "x".repeat(size));
+    const base = Y.encodeStateAsUpdate(doc);
+    extra?.(doc);
+    const provider = new SyncProvider({
+      url: "ws://test",
+      doc,
+      ...(lineageId ? { lineageId } : {}),
+      capabilityWaitMs: waitMs,
+      reconnectBaseDelayMs: 1,
+      offline: { key: "k", storage: createMemoryOfflineStorage(), device: "Gerät A", base, saveDebounceMs: 1 },
+    });
+    doc.getText("probe").insert(0, "y");
+    provider.connect();
+    latest().open();
+    return { provider, doc, base };
+  }
+  const types = () => latest().sent.map(messageType);
+
+  /** The local state of a difference frame, rebuilt the way the server does it, and whether the vector matches. */
+  function stateOfDifference(bytes: Uint8Array) {
+    const decoder = decoding.createDecoder(bytes);
+    expect(decoding.readVarUint(decoder)).toBe(MSG_RECONCILE_DIFF);
+    decoding.readVarString(decoder);
+    const base = decoding.readVarUint8Array(decoder);
+    const difference = decoding.readVarUint8Array(decoder);
+    const vector = decoding.readVarUint8Array(decoder);
+    const rebuilt = new Y.Doc();
+    Y.applyUpdate(rebuilt, base);
+    Y.applyUpdate(rebuilt, difference);
+    expect(rebuilt.store.pendingStructs).toBeNull();
+    expect(Y.decodeStateVector(Y.encodeStateVector(rebuilt))).toEqual(Y.decodeStateVector(vector));
+    return { rebuilt, base, difference };
+  }
+
+  test("a small note sends the whole frame at once: no question, no waiting", () => {
+    const { provider } = device({ size: 100 });
+    expect(types().slice(0, 3)).toEqual([MSG_DEVICE, MSG_RECONCILE, MSG_SYNC]);
+    expect(types()).not.toContain(MSG_LINEAGE);
+    provider.destroy();
+  });
+
+  test("a big note without a claim asks once and sends nothing else until the answer is here", () => {
+    const { provider } = device();
+    expect(types()).toEqual([MSG_DEVICE, MSG_LINEAGE]); // the handshake waits behind the reconcile
+    const ask = decoding.createDecoder(latest().sent[1]!);
+    decoding.readVarUint(ask);
+    expect(decoding.readVarString(ask)).toBe(""); // an empty claim names no history
+    provider.destroy();
+  });
+
+  test("a big note with a claim does not ask a second time", () => {
+    const { provider } = device({ lineageId: "room-history-1" });
+    expect(types()).toEqual([MSG_LINEAGE, MSG_DEVICE]);
+    provider.destroy();
+  });
+
+  test("the answer names the capability: the difference goes first, within the budget, then the waiting frames in order", () => {
+    const { provider, doc } = device({ lineageId: "room-history-1" });
+    latest().deliver(lineageAnswer(CAPABILITY_RECONCILE_DIFF));
+    const sent = types();
+    expect(sent.slice(0, 3)).toEqual([MSG_LINEAGE, MSG_DEVICE, MSG_RECONCILE_DIFF]);
+    expect(sent).not.toContain(MSG_RECONCILE);
+    expect(sent.indexOf(MSG_RECONCILE_DIFF)).toBeLessThan(sent.indexOf(MSG_SYNC));
+    const frame = latest().sent[2]!;
+    expect(frame.length).toBeLessThan(RECONCILE_FRAME_BUDGET_BYTES);
+    const { rebuilt } = stateOfDifference(frame);
+    expect(Y.encodeStateAsUpdate(rebuilt)).toEqual(Y.encodeStateAsUpdate(doc));
+    expect(rebuilt.getText("probe").toString()).toBe("y");
+    provider.destroy();
+  });
+
+  test("the difference frame carries the log, as the whole frame does", () => {
+    const { provider } = device({ lineageId: "room-history-1" });
+    latest().deliver(lineageAnswer(CAPABILITY_RECONCILE_DIFF));
+    const decoder = decoding.createDecoder(latest().sent[2]!);
+    decoding.readVarUint(decoder);
+    decoding.readVarString(decoder);
+    for (let index = 0; index < 3; index++) decoding.readVarUint8Array(decoder);
+    expect(decoding.hasContent(decoder)).toBe(true);
+    expect(decoding.readVarUint(decoder)).toBe(1); // the one typed character
+    provider.destroy();
+  });
+
+  test("an older server answers with the id only: the whole frame goes, as before", () => {
+    const { provider } = device({ lineageId: "room-history-1" });
+    latest().deliver(lineageAnswer(null));
+    expect(types().slice(0, 3)).toEqual([MSG_LINEAGE, MSG_DEVICE, MSG_RECONCILE]);
+    expect(types()).not.toContain(MSG_RECONCILE_DIFF);
+    provider.destroy();
+  });
+
+  test("an answer without the capability bit: the whole frame goes", () => {
+    const { provider } = device();
+    latest().deliver(lineageAnswer(2));
+    expect(types()).toContain(MSG_RECONCILE);
+    expect(types()).not.toContain(MSG_RECONCILE_DIFF);
+    provider.destroy();
+  });
+
+  test("a server that never answers: after the wait the whole frame goes, then the rest", async () => {
+    const { provider } = device({ waitMs: 20 });
+    expect(types()).not.toContain(MSG_RECONCILE);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(types().slice(0, 3)).toEqual([MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE]);
+    expect(types()).toContain(MSG_SYNC);
+    provider.destroy();
+  });
+
+  test("an answer that arrived before the frame is built: no waiting, the difference goes at once", () => {
+    const { provider } = device({ lineageId: "room-history-1", size: 100 });
+    latest().deliver(lineageAnswer(CAPABILITY_RECONCILE_DIFF));
+    expect(types()).toContain(MSG_RECONCILE); // a small frame stays whole even when the capability is known
+    expect(types()).not.toContain(MSG_RECONCILE_DIFF);
+    provider.destroy();
+  });
+
+  test("an edit made while the reconcile waits is not lost: it goes out after the release", () => {
+    const { provider, doc } = device({ lineageId: "room-history-1" });
+    doc.getText("probe").insert(1, "z"); // during the wait
+    latest().deliver(lineageAnswer(CAPABILITY_RECONCILE_DIFF));
+    // The handshake goes on: the server answers the device's SyncStep1.
+    latest().deliver(serverStep2(seed().server, Y.encodeStateVector(doc)));
+    const frames = latest().sent.filter((bytes) => messageType(bytes) === MSG_RECONCILE_DIFF);
+    expect(frames.length).toBe(2);
+    expect(stateOfDifference(frames[0]!).rebuilt.getText("probe").toString()).toBe("y");
+    expect(stateOfDifference(frames[1]!).rebuilt.getText("probe").toString()).toBe("yz");
+    provider.destroy();
+  });
+
+  test("the capability is asked again on the next connection", async () => {
+    const { provider } = device({ lineageId: "room-history-1" });
+    latest().deliver(lineageAnswer(CAPABILITY_RECONCILE_DIFF));
+    latest().close(1006);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    latest().open();
+    expect(types()).toEqual([MSG_LINEAGE, MSG_DEVICE]); // held again, nothing assumed from the old connection
+    provider.destroy();
+  });
+
+  test("a base the local state does not contain gives no difference: the whole frame goes", () => {
+    const stray = new Y.Doc();
+    stray.getMap("x").set("a", 1);
+    const { doc } = seed();
+    doc.getText("big").insert(0, "x".repeat(BIG));
+    const base = new Y.Doc();
+    Y.applyUpdate(base, Y.encodeStateAsUpdate(doc));
+    Y.applyUpdate(base, Y.encodeStateAsUpdate(stray));
+    const other = new SyncProvider({
+      url: "ws://test",
+      doc,
+      lineageId: "room-history-1",
+      reconnectBaseDelayMs: 1,
+      offline: { key: "k2", storage: createMemoryOfflineStorage(), device: "Gerät A", base: Y.encodeStateAsUpdate(base), saveDebounceMs: 1 },
+    });
+    doc.getText("probe").insert(0, "y");
+    other.connect();
+    latest().open();
+    latest().deliver(lineageAnswer(CAPABILITY_RECONCILE_DIFF));
+    expect(types()).toContain(MSG_RECONCILE);
+    expect(types()).not.toContain(MSG_RECONCILE_DIFF);
+    other.destroy();
+  });
+});
 
 describe("the stored record of the log (IndexedDB)", () => {
   /** The smallest IDBFactory the storage needs: one store, get/put/delete by key. */

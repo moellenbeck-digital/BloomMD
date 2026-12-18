@@ -303,6 +303,63 @@ describe("statesFromLog: the device's own edits the room lacks (#1099)", () => {
     expect(statesFromLog(room, base, undefined, log).ownEdits).toBeNull();
   });
 
+  // The loop that closes a gap must not scan the whole pool for each entry it applies. An entry that
+  // never closes (it waits for a structure that is in no entry) makes the loop take every entry of
+  // the pool in turn.
+  test("a large pool and an entry that never closes: bounded work, fast", () => {
+    const { room, device, base } = pair();
+    const stranger = new Y.Doc();
+    stranger.clientID = 999;
+    Y.applyUpdate(stranger, base);
+    const unseen = update(stranger, () => stranger.getText("t").insert(0, "?"));
+    Y.applyUpdate(device, unseen); // received, but in no entry of the log
+    const log: Uint8Array[] = [];
+    device.on("update", (next: Uint8Array) => log.push(next));
+    device.getText("t").insert(0, "x"); // builds on the unseen structure; the room lacks it
+    // Small entries of another client that the room has and the device received.
+    const other = new Y.Doc();
+    other.clientID = 3;
+    Y.applyUpdate(other, base);
+    for (let index = 0; index < 10_000; index++) {
+      const entry = update(other, () => other.getText("t").insert(other.getText("t").length, "."));
+      Y.applyUpdate(room, entry);
+      Y.applyUpdate(device, entry);
+    }
+    expect(log).toHaveLength(10_001);
+    const local = Y.encodeStateAsUpdate(device);
+    const started = performance.now();
+    const states = statesFromLog(room, base, local, log, MAX_RECONCILE_LOG_WORK);
+    const elapsed = performance.now() - started;
+    expect(states.ownEdits).toBeNull();
+    expect(elapsed).toBeLessThan(250);
+  });
+
+  // The entries that close a gap are applied one by one and Yjs merges its pending state again with
+  // each: that work is charged, so a long chain costs the own edits and not the room's time.
+  test("closing a long gap counts against the budget", () => {
+    const { room, device, base } = pair();
+    const log: Uint8Array[] = [];
+    device.on("update", (next: Uint8Array) => log.push(next));
+    const chain = 300;
+    device.getText("t").insert(0, "a"); // lacking in the room, so the log is not a prefix the room has
+    const other = new Y.Doc();
+    other.clientID = 3;
+    Y.applyUpdate(other, base);
+    for (let index = 0; index < chain; index++) {
+      const entry = update(other, () => other.getText("t").insert(other.getText("t").length, "."));
+      Y.applyUpdate(room, entry);
+      Y.applyUpdate(device, entry);
+    }
+    // The last entry never reached the room; it builds on the chain the room has.
+    device.getText("t").insert(device.getText("t").length, "x");
+    const local = Y.encodeStateAsUpdate(device);
+    const closed = statesFromLog(room, base, local, log, MAX_RECONCILE_LOG_WORK);
+    expect(closed.ownEdits).not.toBeNull();
+    const starved = statesFromLog(room, base, local, log, 3_000);
+    expect(starved.ownEdits).toBeNull();
+    expect((starved.ownEditsError as Error | undefined)?.message).toContain("more work");
+  });
+
   test("running out of work costs the own edits, not the base", () => {
     const { room, device, base, log } = lostValue();
     const local = Y.encodeStateAsUpdate(device);

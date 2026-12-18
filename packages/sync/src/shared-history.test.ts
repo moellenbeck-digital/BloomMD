@@ -25,7 +25,8 @@ import type { SyncRoom, WebSocketData } from "./types";
 // against the base plus the longest prefix of the log the room already has.
 // Known limits (#1096): a test named "known limit" pins today's result on purpose; its comment says
 // the wanted result. What is left needs a change of the protocol that the log does not cover: the
-// device's own value that is gone from its Y.Doc, and the state as a difference (#1099).
+// state as a difference (#1099). The device's own value that is gone from its Y.Doc is solved: the
+// log holds it (#1099, part 2).
 // When such a limit is solved, the test flips: replace the pinned result by the wanted one.
 
 const FILE = "shared.md";
@@ -544,6 +545,73 @@ describe("the device's change log (#1099)", () => {
       expect(copies(room)).toEqual([]);
     });
   }
+
+  // A pure deletion (a backspace) has no structures. It is no proof that the room lacks an edit: a
+  // later entry with structures that the room has builds on it.
+  describe("a deletion without structures, then typing; both are in the room", () => {
+    test("own backspace, then typing, both arrived live: no copy, the newest text", async () => {
+      const { room } = await openRoom();
+      const device = new Device(room);
+      device.sendLive(() => device.write("Alter"));
+      device.sendLive(() => device.write("Alter!"));
+      expect(roomNode(room).content).toBe("Alter!");
+      device.reconnect();
+      expect(roomNode(room).content).toBe("Alter!");
+      expect(copies(room)).toEqual([]);
+    });
+
+    test("the same, with an own edit of another node offline: no copy of the text", async () => {
+      const { room } = await openRoom();
+      const device = new Device(room);
+      device.sendLive(() => device.write("Alter"));
+      device.sendLive(() => device.write("Alter!"));
+      device.rename("Beta neu", "beta");
+      device.reconnect();
+      expect(roomNode(room).content).toBe("Alter!");
+      expect(roomNode(room, "beta").title).toBe("Beta neu");
+      expect(copies(room)).toEqual([]);
+    });
+
+    test("another device's deletion, then its typing; the device saw both: no copy", async () => {
+      const { room } = await openRoom();
+      const device = new Device(room);
+      const other = new Device(room, 200);
+      // The device sees each live update of the other one as its own entry in its log.
+      other.doc.on("update", (update: Uint8Array) => Y.applyUpdate(device.doc, update));
+      other.sendLive(() => other.write("Alter"));
+      other.sendLive(() => other.write("Alter!"));
+      expect(device.log).toHaveLength(2);
+      expect(yDocToDocument(device.doc).nodes.get("alpha")!.content).toBe("Alter!");
+      device.reconnect();
+      expect(roomNode(room).content).toBe("Alter!");
+      expect(copies(room)).toEqual([]);
+    });
+
+    test("another device's deletion and typing, an own edit of another node offline: no copy of the text", async () => {
+      const { room } = await openRoom();
+      const device = new Device(room);
+      const other = new Device(room, 200);
+      other.doc.on("update", (update: Uint8Array) => Y.applyUpdate(device.doc, update));
+      other.sendLive(() => other.write("Alter"));
+      other.sendLive(() => other.write("Alter!"));
+      device.rename("Beta neu", "beta");
+      device.reconnect();
+      expect(roomNode(room).content).toBe("Alter!");
+      expect(copies(room)).toEqual([]);
+    });
+
+    test("the answer was lost after the deletion and the typing arrived: the same", async () => {
+      const { room } = await openRoom();
+      const device = new Device(room);
+      device.write("Alter");
+      device.write("Alter!");
+      device.reconnect({ answerLost: true });
+      expect(roomNode(room).content).toBe("Alter!");
+      device.reconnect({ answerLost: true });
+      expect(roomNode(room).content).toBe("Alter!");
+      expect(copies(room)).toEqual([]);
+    });
+  });
 });
 
 describe("the running room rewrites its entries while a device is offline (#861)", () => {

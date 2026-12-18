@@ -136,6 +136,23 @@ export interface LoggedStates {
 const hasPending = (doc: Y.Doc) => doc.store.pendingStructs !== null || doc.store.pendingDs !== null;
 
 /**
+ * Whether the room has the deletions of an entry without structures: every range names structures the
+ * room knows, and they are deleted there. A range over structures the room does not know counts as lacking.
+ */
+function roomHasDeletionsOf(known: RoomKnowledge, entry: Uint8Array, spend: (units: number) => void): boolean {
+  const { ds } = Y.decodeUpdate(entry);
+  for (const [client, ranges] of ds.clients) {
+    spend(ranges.length);
+    const end = known.clockOf(client);
+    for (const range of ranges) {
+      const length = Math.min(range.len, end - range.clock);
+      if (length < range.len || !known.hasDeleted(client, range.clock, length)) return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Whether the room has the structures of an entry the device received or sent earlier (#1099): it
  * carries structures and all are in the room's state vector. Unlike `roomHasEntry`, a deletion of a
  * structure the room does not have does not count against it: the device's document deletes its own
@@ -239,35 +256,106 @@ function ownEditsOf(
   const device = new Y.Doc();
   try {
     Y.applyUpdate(doc, agreed);
-    const received: Uint8Array[] = [];
+    // Entries the room has, in log order: they only close gaps.
+    type Pooled = { entry: Uint8Array; structs: ReturnType<typeof Y.decodeUpdate>["structs"]; used: boolean; order: number };
+    const pool: Pooled[] = [];
+    const poolDeletions: Pooled[] = [];
+    const roomLacksDeletions: Uint8Array[] = [];
     let lacking = 0;
     for (const entry of rest) {
-      if (roomReceivedEntry(known, entry, spend)) {
-        received.push(entry);
+      spend(1);
+      const { structs } = Y.decodeUpdate(entry);
+      if (structs.length === 0) {
+        // A deletion without structures is no proof that the room lacks an own value: a later entry
+        // the room has may build on it. It never counts as lacking. When the room lacks its deletions,
+        // it comes in after the entries with structures; otherwise it comes in only together with an
+        // entry that closes a gap (see `apply`).
+        if (roomHasDeletionsOf(known, entry, spend)) {
+          const pooled = { entry, structs, used: false, order: pool.length };
+          pool.push(pooled);
+          poolDeletions.push(pooled);
+        } else roomLacksDeletions.push(entry);
+      } else if (roomReceivedEntry(known, entry, spend)) {
+        spend(structs.length);
+        pool.push({ entry, structs, used: false, order: pool.length });
       } else {
         Y.applyUpdate(doc, entry);
         lacking++;
       }
     }
     if (lacking === 0) return null;
-    // An entry that builds on one the room has: bring in exactly the entries that close the gap. A
-    // gap in structures names the structure it waits for; a gap in deletions does not, then the
-    // entries come in log order.
-    const pool = received.map((entry) => {
-      const { structs } = Y.decodeUpdate(entry);
-      spend(structs.length);
-      return { entry, structs, used: false };
-    });
-    while (hasPending(doc)) {
-      const missing = doc.store.pendingStructs?.missing;
-      const pick =
-        pool.find((candidate) => !candidate.used && missing !== undefined && candidate.structs.some((struct) => {
-          const clock = missing.get(struct.id.client);
-          return clock !== undefined && struct.id.clock <= clock && clock < struct.id.clock + struct.length;
-        })) ?? pool.find((candidate) => !candidate.used);
-      if (!pick) return null;
+    for (const entry of roomLacksDeletions) Y.applyUpdate(doc, entry);
+    // An entry that comes in for a gap brings the deletions of the room's entries before it: the
+    // state then never shows a text that never existed on the device (typed after a backspace).
+    let nextDeletion = 0;
+    const apply = (pick: Pooled) => {
       pick.used = true;
+      while (nextDeletion < poolDeletions.length) {
+        const deletion = poolDeletions[nextDeletion]!;
+        if (!deletion.used && deletion.order > pick.order) break;
+        nextDeletion++;
+        if (deletion.used) continue;
+        deletion.used = true;
+        Y.applyUpdate(doc, deletion.entry);
+      }
       Y.applyUpdate(doc, pick.entry);
+    };
+    // Per client, the pooled structure ranges by start clock: the entry that holds a missing clock is
+    // found by bisection, not by a scan of the whole pool.
+    type Range = { start: number; end: number; pooled: Pooled };
+    const byClient = new Map<number, Range[]>();
+    for (const pooled of pool) {
+      for (const struct of pooled.structs) {
+        const ranges = byClient.get(struct.id.client) ?? [];
+        ranges.push({ start: struct.id.clock, end: struct.id.clock + struct.length, pooled });
+        byClient.set(struct.id.client, ranges);
+      }
+    }
+    for (const ranges of byClient.values()) {
+      spend(ranges.length);
+      ranges.sort((left, right) => left.start - right.start || left.pooled.order - right.pooled.order);
+    }
+    const holding = (client: number, clock: number): Pooled | undefined => {
+      const ranges = byClient.get(client);
+      if (!ranges) return undefined;
+      let low = 0;
+      let high = ranges.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (ranges[middle]!.start <= clock) low = middle + 1;
+        else high = middle;
+      }
+      // Entries may overlap: walk back to one that holds the clock and is not yet applied.
+      for (let index = low - 1; index >= 0; index--) {
+        spend(1);
+        const range = ranges[index]!;
+        if (range.end > clock && !range.pooled.used) return range.pooled;
+        if (low - 1 - index > 8) break;
+      }
+      return undefined;
+    };
+    let nextUnused = 0;
+    let applied = 0;
+    while (hasPending(doc)) {
+      // Yjs merges its pending state again with every update it applies, so n applications cost n^2.
+      spend(1 + applied);
+      applied++;
+      let pick: Pooled | undefined;
+      const missing = doc.store.pendingStructs?.missing;
+      if (missing !== undefined) {
+        // A gap in structures names what it waits for: no entry holds it, no entry closes the gap.
+        for (const [client, clock] of missing) {
+          pick = holding(client, clock);
+          if (pick) break;
+        }
+        if (!pick) return null;
+      } else {
+        // A gap in deletions does not name a structure: the entries come in log order.
+        while (nextUnused < pool.length && pool[nextUnused]!.used) nextUnused++;
+        pick = pool[nextUnused];
+      }
+      if (!pick) return null;
+      apply(pick);
     }
     // The own edits may only hold what the device holds.
     Y.applyUpdate(device, local);

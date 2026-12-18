@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,6 +6,12 @@ import path from "node:path";
 // Entry point of the cluster run (#687): exit-code rules, redaction and issue dry-runs without a test system.
 // The suite itself (Playwright against the test system) only runs in the cluster; here the script either stops before
 // it (configuration, reachability) or processes a fixture report (--from-report).
+
+// Every test starts bash, which starts several bun processes and a DNS lookup (getent) of its own. That takes 0.03-0.6 s
+// on an idle machine and up to 3 s with the CPU oversubscribed twice (measured in #1121). Once in CI (verify, run
+// 50333642098) a child process stalled until the 5 s default cut it (exit 143 instead of 1). The limit is a safety net
+// against a real hang, not an expectation of speed; no expectation changes. It applies to this file only.
+setDefaultTimeout(30_000);
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 const SCRIPT = path.join(ROOT, "scripts/qa/e2e-regression-run.sh");

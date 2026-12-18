@@ -12,6 +12,7 @@ import { MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE } from "./offline-merge";
 import { createRoomManager, type RoomManager } from "./rooms";
 import { processSyncClientMessage } from "./server";
 import { createFileLineageStore } from "./lineage";
+import { createSyncTelemetry } from "./observability";
 import type { SyncRoom, WebSocketData } from "./types";
 
 // The device names the history it built its state from (#861, PR 3). The server compares the name
@@ -196,6 +197,119 @@ describe("what a claim changes", () => {
       yRenameNode(old, "alpha", "Aus fremder Historie");
       handleSyncMessage(room.yDoc, frame(0, 1, Y.encodeStateAsUpdate(old)), ws, room);
       expect(yDocToDocument(room.yDoc).nodes.get("alpha")!.title).toBe(claimed ? "Aus fremder Historie" : "Alpha");
+      old.destroy();
+    }
+  });
+});
+
+// Old clients send no claim (#861, #1097). The server treats them as it did before the claim existed:
+// a handshake answer may not change a node, and a reconcile with other ids is refused (4014).
+// Nothing is inferred from what the client holds. Rooms with old and new clients side by side keep both rules.
+describe("a client without a claim (legacy path)", () => {
+  const counters = () => {
+    const telemetry = createSyncTelemetry({ write: () => undefined });
+    return telemetry;
+  };
+  /** A device with its own history (same ids, other seed) that renamed Alpha. */
+  const foreign = (title: string, clientID = 0xffffffff) => {
+    const old = new Y.Doc();
+    old.clientID = clientID;
+    documentToYDoc(parseFile(FILE, NOTE), old);
+    yRenameNode(old, "alpha", title);
+    return old;
+  };
+
+  test("old and new client in one room: the claim of the new client does not reach the old one", async () => {
+    const { manager } = open();
+    const room = await manager.getOrCreateRoom(FILE);
+    const modern = socket();
+    const legacy = socket();
+    handleSyncMessage(room.yDoc, frame(MSG_LINEAGE, room.lineageId), modern, room);
+    handleSyncMessage(room.yDoc, frame(MSG_DEVICE, "Alt"), legacy, room);
+    expect(room.offline?.sharedHistory?.has(modern)).toBe(true);
+    expect(room.offline?.sharedHistory?.has(legacy) ?? false).toBe(false);
+  });
+
+  test("old and new client in one room: the old client's handshake answer is repaired, the new client's edit stays", async () => {
+    const { manager } = open();
+    const room = await manager.getOrCreateRoom(FILE);
+    const modern = socket();
+    const legacy = socket();
+    const telemetry = counters();
+    handleSyncMessage(room.yDoc, frame(MSG_LINEAGE, room.lineageId), modern, room, telemetry);
+    const first = foreign("Vom neuen Client", 0xfffffffd);
+    handleSyncMessage(room.yDoc, frame(0, 1, Y.encodeStateAsUpdate(first)), modern, room, telemetry);
+    expect(yDocToDocument(room.yDoc).nodes.get("alpha")!.title).toBe("Vom neuen Client");
+    expect(telemetry.snapshot().counters.sync_handshake_guarded_total ?? 0).toBe(0);
+    const second = foreign("Vom alten Client");
+    handleSyncMessage(room.yDoc, frame(0, 1, Y.encodeStateAsUpdate(second)), legacy, room, telemetry);
+    expect(yDocToDocument(room.yDoc).nodes.get("alpha")!.title).toBe("Vom neuen Client");
+    expect(telemetry.snapshot().counters.sync_handshake_guarded_total).toBe(1);
+    expect(telemetry.snapshot().counters.sync_handshake_repaired_total).toBe(1);
+    first.destroy();
+    second.destroy();
+  });
+
+  test("a handshake answer without a change is counted as guarded, not as repaired", async () => {
+    const { manager } = open();
+    const room = await manager.getOrCreateRoom(FILE);
+    const telemetry = counters();
+    const device = new Y.Doc();
+    Y.applyUpdate(device, Y.encodeStateAsUpdate(room.yDoc));
+    handleSyncMessage(room.yDoc, frame(0, 1, Y.encodeStateAsUpdate(device)), socket(), room, telemetry);
+    expect(telemetry.snapshot().counters.sync_handshake_guarded_total).toBe(1);
+    expect(telemetry.snapshot().counters.sync_handshake_repaired_total ?? 0).toBe(0);
+    device.destroy();
+  });
+
+  test("a connection that sent an offline reconcile is not counted as legacy, with or without a claim", async () => {
+    for (const claimed of [false, true]) {
+      const { manager } = open();
+      const room = await manager.getOrCreateRoom(FILE);
+      const telemetry = counters();
+      const ws = socket();
+      const closed: number[] = [];
+      ws.close = ((code: number) => closed.push(code)) as typeof ws.close;
+      const device = new Y.Doc();
+      Y.applyUpdate(device, Y.encodeStateAsUpdate(room.yDoc));
+      const state = Y.encodeStateAsUpdate(device);
+      if (claimed) handleSyncMessage(room.yDoc, frame(MSG_LINEAGE, room.lineageId), ws, room, telemetry);
+      handleSyncMessage(room.yDoc, frame(MSG_DEVICE, "Laptop"), ws, room, telemetry);
+      handleSyncMessage(room.yDoc, frame(MSG_RECONCILE, "Laptop", state, state), ws, room, telemetry);
+      handleSyncMessage(room.yDoc, frame(0, 1, Y.encodeStateAsUpdate(device)), ws, room, telemetry);
+      expect(closed).toEqual([]);
+      expect(telemetry.snapshot().counters.sync_handshake_guarded_total ?? 0).toBe(0);
+      device.destroy();
+    }
+  });
+
+  test("an unreadable claim leaves the connection on the legacy path", async () => {
+    const { manager } = open();
+    const room = await manager.getOrCreateRoom(FILE);
+    const telemetry = counters();
+    const ws = socket();
+    handleSyncMessage(room.yDoc, new Uint8Array([MSG_LINEAGE, 200]), ws, room, telemetry);
+    const old = foreign("Unlesbar");
+    handleSyncMessage(room.yDoc, frame(0, 1, Y.encodeStateAsUpdate(old)), ws, room, telemetry);
+    expect(yDocToDocument(room.yDoc).nodes.get("alpha")!.title).toBe("Alpha");
+    expect(telemetry.snapshot().counters.sync_handshake_guarded_total).toBe(1);
+    old.destroy();
+  });
+
+  test("a viewer cannot change the room, with or without a claim", async () => {
+    // The viewer filter acts before the handshake guard, so the claim does not matter for a viewer.
+    for (const claim of [false, true]) {
+      const { manager } = open();
+      const room = await manager.getOrCreateRoom(FILE);
+      const ws = socket();
+      const state = { roomKey: room.key, permission: "read" as const, descriptor: { key: room.key, filename: FILE, workspaceId: "ws", documentId: "doc", userId: "viewer" } };
+      const read = { authorize: async () => "read" as const };
+      const old = foreign("Betrachter");
+      const before = Y.encodeStateAsUpdate(room.yDoc);
+      if (claim) await processSyncClientMessage(read, state, room, ws, frame(MSG_LINEAGE, room.lineageId), 1024 * 1024);
+      expect(room.offline?.sharedHistory?.has(ws) ?? false).toBe(claim);
+      expect(await processSyncClientMessage(read, state, room, ws, frame(0, 1, Y.encodeStateAsUpdate(old)), 1024 * 1024)).toBe("ignored");
+      expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(before);
       old.destroy();
     }
   });

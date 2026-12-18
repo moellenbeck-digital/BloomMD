@@ -54,6 +54,7 @@ export function handleSyncMessage(
       decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2 &&
       !room!.offline?.reconciled?.has(ws) &&
       !room!.offline?.sharedHistory?.has(ws);
+    if (guardsHandshake) telemetry?.increment("sync_handshake_guarded_total");
     const nodesBefore = guardsHandshake ? snapshotNodes(yDoc) : null;
     const authorsBefore = guardsHandshake && room!.offline ? new Map(room!.offline.authors) : null;
     const encoder = encoding.createEncoder();
@@ -62,6 +63,7 @@ export function handleSyncMessage(
     if (nodesBefore) {
       const repaired = repairHandshake(yDoc, nodesBefore);
       if (repaired.length > 0) {
+        telemetry?.increment("sync_handshake_repaired_total");
         // The answer was not an edit, so the device that sent it is not the author of what it touched.
         for (const id of repaired) {
           const previous = authorsBefore?.get(id);

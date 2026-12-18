@@ -90,7 +90,7 @@ am Protokoll zwischen Gerät und Server (Ticket 1099):
 | Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
 | Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
 | Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
-| Notiz ab etwa 420 KB Markdown | Gelöst (#1099, Teil 3): Der Reconcile geht als Differenz (`MSG_RECONCILE_DIFF`) und passt bis etwa 860 KB Markdown (1.000 Knoten) in eine Nachricht. Ohne Fähigkeit des Servers (älterer Server) bleibt es bei 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
+| Notiz ab etwa 420 KB Markdown | Gelöst (#1099, Teil 3): Der Reconcile geht als Differenz (`MSG_RECONCILE_DIFF`) und passt bei 1.000 Knoten bis mindestens 700 KB Markdown (getestet) in eine Nachricht; die rechnerische Grenze steht unten. Ohne Fähigkeit des Servers (älterer Server) bleibt es bei 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
 
 Gelöst (#1099, Teil 1a Server, Teil 1b Client): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
 Eine Eingabe kam an, die Antwort ging verloren, und das Gerät nimmt sie offline zurück (die Rücknahme gilt) oder tippt weiter
@@ -137,15 +137,25 @@ Der Server baut `local` aus `base` und der Differenz in einem temporären Y.Doc 
 | `base` ist nicht leer | Ausweichpfad |
 | Nach `base` und nach der Differenz bleiben keine offenen Strukturen und keine offenen Löschbereiche | Ausweichpfad |
 | State-Vector des Ergebnisses gleich dem genannten | Ausweichpfad |
-| Ergebnis höchstens `base` + Differenz + 1.024 Byte (Obergrenze für die Größe) | Ausweichpfad |
 
-Der Aufwand ist durch das Nachrichtenlimit begrenzt, der Raum wird dafür nicht gelesen. Im Ausweichpfad gilt das Gerät als
-abgeglichen; der gewöhnliche Handshake führt die Zustände ohne Verlust zusammen. Erneute Zustellung ändert nichts.
+Eine Obergrenze für die Größe des Ergebnisses gibt es nicht: Yjs teilt beim Einarbeiten Strukturen (17 bis 20 Byte je
+Änderung) und behält Löschbereiche, das Ergebnis kann also um mehr als jede feste Zugabe über `base` + Differenz liegen
+(Test: 150 verstreute Änderungen und ein gelöschter Knoten bei etwa 430 KB). Eingabe und Aufwand sind durch das
+Nachrichtenlimit (1 MiB) gedeckt; der Raum wird dafür nicht gelesen.
+
+Im Ausweichpfad gilt das Gerät als abgeglichen; der gewöhnliche Handshake führt die Zustände ohne Verlust zusammen.
+Der Ausweichpfad bildet keine Konfliktkopie: Die Zustände verschmelzen still nach Regel A, ohne Verlust. Erneute Zustellung
+ändert nichts.
 Ein Client mit nur lesendem Zugriff darf die Nachricht nicht senden; sie wird ignoriert.
 
 Warum `base` voll bleibt: Die Räume laufen mit `gc` an, gelöschter Inhalt geht dort verloren. Der Server kann `base` deshalb
 nicht aus dem Raum bilden, und ein Speicher je Gerät ist nicht vorgesehen. Daraus folgt die Grenze: `base` allein muss in
-eine Nachricht passen (etwa 860 KB Markdown bei 1.000 Knoten; je Knoten rund 145 Byte Aufbau, dazu ein Byte je Zeichen).
+eine Nachricht passen (je Knoten rund 145 Byte Aufbau, dazu ein Byte je Zeichen; getestet bis 700 KB Markdown bei
+1.000 Knoten, die Rechnung ergibt etwas mehr, ist aber nicht belegt).
+
+Bekannte Grenze: Kommt die Antwort des Servers auf `MSG_LINEAGE` erst nach `capabilityWaitMs` (5 s), geht der ganze Frame.
+Ist er größer als 1 MiB, schließt der Server mit 1009 (die App zeigt „Notiz zu groß“, #1077). Das betrifft große Notizen
+bei sehr langsamer Verbindung.
 
 Ältere Beteiligte: Ein älterer Server kennt die Fähigkeit nicht und bekommt den neuen Typ nie. Ein älteres Gerät liest die
 Antwort auf `MSG_LINEAGE` gar nicht; das angehängte Feld stört nicht.

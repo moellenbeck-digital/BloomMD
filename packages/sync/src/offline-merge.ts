@@ -34,13 +34,6 @@ export const MSG_RECONCILE_DIFF = 5;
 export const CAPABILITY_RECONCILE_DIFF = 1;
 export const SERVER_CAPABILITIES = CAPABILITY_RECONCILE_DIFF;
 
-/**
- * Upper bound for what a difference may add to the size of the reconstructed state: the state built
- * from `base` and the difference is never bigger than both together (shared structures and deleted
- * ranges merge), so a state above that sum plus this slack is not the state the device meant.
- */
-const MAX_DIFF_STATE_SLACK_BYTES = 1024;
-
 const MAX_DEVICE_LENGTH = 40;
 
 /** A device label ends up in a node title, so it may not contain the frame characters. */
@@ -77,8 +70,7 @@ export function handleLineageMessage(room: SyncRoom, ws: ServerWebSocket<WebSock
 /**
  * The local state of a device that sent `base` plus a difference: `base`, then the difference on top
  * of it. The result is the state the device meant only if the difference applies completely (no open
- * dependency), the state vector is the one the device claims, and the size stays within the upper
- * bound. Otherwise it throws, and the caller falls back to the ordinary sync: nothing is lost.
+ * dependency) and the state vector is the one the device claims. Otherwise it throws, and the caller falls back to the ordinary sync: nothing is lost.
  * The work is that of the message itself (at most the message limit); the room is not read.
  */
 export function stateFromDifference(base: Uint8Array, difference: Uint8Array, claimedVector: Uint8Array): Uint8Array {
@@ -94,9 +86,10 @@ export function stateFromDifference(base: Uint8Array, difference: Uint8Array, cl
     if (claimed.size !== actual.size || [...actual].some(([client, clock]) => claimed.get(client) !== clock)) {
       throw new Error("difference does not give the claimed state");
     }
-    const state = Y.encodeStateAsUpdate(doc);
-    if (state.length > base.length + difference.length + MAX_DIFF_STATE_SLACK_BYTES) throw new Error("difference state over the upper bound");
-    return state;
+    // No bound on the size of the state: Yjs splits structures when it takes a difference in (17 to 20
+    // bytes per change) and keeps deleted ranges, so the state can be bigger than base plus difference
+    // by more than any fixed slack. Input and work are covered by the message limit.
+    return Y.encodeStateAsUpdate(doc);
   } finally {
     doc.destroy();
   }

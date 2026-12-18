@@ -10,7 +10,7 @@ import {
   yAddNode, yDeleteNode, yDocToDocument, yRenameNode, yUpdateContentDiff,
 } from "@bloommd/core";
 import { handleSyncMessage } from "./sync-handler";
-import { CAPABILITY_RECONCILE_DIFF, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_RECONCILE_DIFF } from "./offline-merge";
+import { CAPABILITY_RECONCILE_DIFF, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_RECONCILE_DIFF, stateFromDifference } from "./offline-merge";
 import * as decoding from "lib0/decoding";
 import { createRoomManager, type RoomManager } from "./rooms";
 import { processSyncClientMessage } from "./server";
@@ -573,6 +573,62 @@ describe("large note: one small offline edit, 1000 nodes (#861, #1099)", () => {
     const difference = await outcome(true);
     expect(difference).toEqual(whole);
     expect(whole.copies).toHaveLength(1);
+  });
+
+  // Yjs splits structures when it takes a difference in (17 to 20 bytes per change), and deleted ranges
+  // come with it. A reconstructed state may therefore be bigger than base plus difference by far more
+  // than a fixed slack; a bound of that kind rejected honest sessions with ~100 scattered edits.
+  describe("many scattered edits in a large note: the difference is as good as the whole frame", () => {
+    /** 999 nodes of 400 characters (about 430 KB); the device edits `edits` of them and deletes one node. */
+    async function scattered(edits: number) {
+      const nodes = Array.from({ length: 999 }, (_, i) => `## Knoten ${i} <!-- bloommd:id=n${i} -->\n\n${"x".repeat(400)}\n`);
+      const { room } = await openRoom(note(nodes.join("\n")));
+      const device = new Device(room);
+      const contents = device.doc.getMap<Y.Text>("nodeContents");
+      for (let k = 0; k < edits; k++) {
+        const text = contents.get(`n${(k * 6) % 997}`)!;
+        const at = 10 + ((k * 13) % 300);
+        if (k % 2) text.delete(at, 2);
+        else text.insert(at, `ä${k}`);
+      }
+      yDeleteNode(device.doc, "n998");
+      return { room, device, local: Y.encodeStateAsUpdate(device.doc) };
+    }
+
+    for (const edits of [5, 50, 100, 150, 300]) {
+      test(`${edits} scattered edits and a deleted node: the state from the difference is the local state`, async () => {
+        const { device, local } = await scattered(edits);
+        const difference = Y.diffUpdate(local, Y.encodeStateVectorFromUpdate(device.base));
+        const state = stateFromDifference(device.base, difference, Y.encodeStateVector(device.doc));
+        const rebuilt = new Y.Doc();
+        Y.applyUpdate(rebuilt, state);
+        expect(Y.encodeStateVector(rebuilt)).toEqual(Y.encodeStateVector(device.doc));
+        expect(yDocToDocument(rebuilt)).toEqual(yDocToDocument(device.doc));
+        expect(device.base.length + difference.length).toBeGreaterThan(400_000);
+      }, 30_000);
+    }
+
+    test("the room is the same after the difference and after the whole frame, with a node deleted and a conflict", async () => {
+      const outcome = async (asDifference: boolean) => {
+        const { room, device } = await scattered(150);
+        const other = new Device(room, 200);
+        other.sendLive(() => other.rename("Fremd", "n0"));
+        device.rename("Offline", "n0");
+        const local = Y.encodeStateAsUpdate(device.doc);
+        const message = (asDifference ? differenceFrame : reconcileFrame)(device.base, local, logAppendix(device.log));
+        const closed: number[] = [];
+        const ws = socket(closed);
+        handleSyncMessage(room.yDoc, frame(MSG_LINEAGE, room.lineageId), ws, room);
+        handleSyncMessage(room.yDoc, message, ws, room);
+        const document = yDocToDocument(room.yDoc);
+        return { title: roomNode(room, "n0").title, copies: copies(room), closed, nodes: document.nodes.size, content: document.nodes.get("n6")!.content, gone: document.nodes.has("n998") };
+      };
+      const whole = await outcome(false);
+      const difference = await outcome(true);
+      expect(difference).toEqual(whole);
+      expect(whole.gone).toBe(false);
+      expect(whole.copies).toHaveLength(1);
+    }, 60_000);
   });
 
   test("the same message again changes nothing", async () => {

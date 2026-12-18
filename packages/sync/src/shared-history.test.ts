@@ -13,16 +13,19 @@ import { handleSyncMessage } from "./sync-handler";
 import { MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE } from "./offline-merge";
 import { createRoomManager, type RoomManager } from "./rooms";
 import { processSyncClientMessage } from "./server";
+import { createSyncTelemetry } from "./observability";
+import { MAX_RECONCILE_LOG_BYTES } from "./reconcile-log";
 import type { SyncRoom, WebSocketData } from "./types";
 
 // Counterexamples for the shared Yjs history (#861): the test device builds its Y.Doc from the room's
-// state. Every test states what happens today.
+// state and keeps the log of its changes (own and received), as the real client will (#1099).
 // PR 3 (server checks the history id the device names): a device that names the room's history is
 // not another note when ids differ, and its handshake answer is not repaired.
+// PR 1a (#1099, server takes the log): the device sends the log after `local`; the server compares
+// against the base plus the longest prefix of the log the room already has.
 // Known limits (#1096): a test named "known limit" pins today's result on purpose; its comment says
-// the wanted result. All of them need a change of the protocol between device and server (#1099):
-// the device says which edits it has seen (client log), or sends its state as a difference. Only
-// then can the server tell an edit made on top of the room's change from a concurrent one.
+// the wanted result. What is left needs a change of the protocol that the log does not cover: the
+// device's own value that is gone from its Y.Doc, and the state as a difference (#1099).
 // When such a limit is solved, the test flips: replace the pinned result by the wanted one.
 
 const FILE = "shared.md";
@@ -62,20 +65,34 @@ function frame(...parts: Array<number | string | Uint8Array>) {
 
 /** MSG_SYNC (0): 1 answers the server's SyncStep1, 2 is a live update. */
 const syncFrame = (type: 1 | 2, update: Uint8Array) => frame(0, type, update);
-const reconcileFrame = (base: Uint8Array, local: Uint8Array) => frame(MSG_RECONCILE, "Laptop", base, local);
+/** The log appendix after `local`: a count, then the updates (varUint8Array each). */
+const logAppendix = (entries: Uint8Array[]): Array<number | Uint8Array> => [entries.length, ...entries];
+const reconcileFrame = (base: Uint8Array, local: Uint8Array, appendix: Array<number | Uint8Array> = []) =>
+  frame(MSG_RECONCILE, "Laptop", base, local, ...appendix);
 
-/** A client that got the room's history (applyUpdate only). `base` moves only with a server answer. */
+/**
+ * A client that got the room's history (applyUpdate only). `base` moves only with a server answer.
+ * `log` holds every update of its document since `base`, own and received, in order.
+ * `sendsLog` false: a client from before the log (it sends nothing after `local`).
+ */
 class Device {
   doc = new Y.Doc();
   base: Uint8Array;
+  log: Uint8Array[] = [];
   closed: number[] = [];
+  /** Technical events the server wrote while it handled this device's messages (JSON lines). */
+  events: string[] = [];
+  private telemetry = createSyncTelemetry({ write: (line) => this.events.push(line) });
+  /** The bytes after `local` in the reconcile frame; a test replaces it to send a damaged appendix. */
+  appendix = (): Array<number | Uint8Array> => (this.sendsLog ? logAppendix(this.log) : []);
   /** The history id a client keeps from the room state it built its document from; null: a client that sends no claim. */
   claim: string | null;
-  constructor(private room: SyncRoom, clientID = 100, claimsHistory = true) {
+  constructor(private room: SyncRoom, clientID = 100, claimsHistory = true, private sendsLog = true) {
     this.claim = claimsHistory ? room.lineageId : null;
     this.doc.clientID = clientID;
     this.receive();
     this.base = Y.encodeStateAsUpdate(this.doc);
+    this.doc.on("update", (update: Uint8Array) => this.log.push(update));
   }
   /** What the room has and the device does not arrives. */
   receive() {
@@ -96,12 +113,13 @@ class Device {
     const serverVector = Y.encodeStateVector(this.room.yDoc);
     if (this.claim !== null) handleSyncMessage(this.room.yDoc, frame(MSG_LINEAGE, this.claim), ws, this.room);
     handleSyncMessage(this.room.yDoc, frame(MSG_DEVICE, "Laptop"), ws, this.room);
-    handleSyncMessage(this.room.yDoc, reconcileFrame(this.base, Y.encodeStateAsUpdate(this.doc)), ws, this.room);
+    handleSyncMessage(this.room.yDoc, reconcileFrame(this.base, Y.encodeStateAsUpdate(this.doc), this.appendix()), ws, this.room, this.telemetry);
     if (answerLost) return;
     handleSyncMessage(this.room.yDoc, syncFrame(1, Y.encodeStateAsUpdate(this.doc, serverVector)), ws, this.room);
     if (this.closed.length > 0) return;
     this.receive();
     this.base = Y.encodeStateAsUpdate(this.doc);
+    this.log = [];
   }
 }
 
@@ -115,29 +133,26 @@ describe("answer lost: the edit arrived, the device does not know (#861)", () =>
     ["a reconcile", (device, title) => { device.rename(title); device.reconnect({ answerLost: true }); }],
   ];
   for (const [name, send] of paths) {
-    // Known limit (#1099, client log): the history alone cannot tell an edit made on top of the room
-    // from a concurrent one. Wanted: the taken-back title "Alpha". Today: the room keeps "Alpha 1".
-    test(`after ${name}: taken back offline, the room keeps the title that arrived (known limit)`, async () => {
+    // The log names the edit that arrived, so the merge starts from "Alpha 1" and the take-back counts.
+    test(`after ${name}: taken back offline, the take-back holds`, async () => {
       const { room } = await openRoom();
       const device = new Device(room);
       send(device, "Alpha 1");
       expect(roomNode(room).title).toBe("Alpha 1");
       device.rename("Alpha");
       device.reconnect();
-      expect(roomNode(room).title).toBe("Alpha 1");
+      expect(roomNode(room).title).toBe("Alpha");
+      expect(copies(room)).toEqual([]);
     });
 
-    // Known limit (#1099, client log). Wanted: "Alpha 12" and no conflict copy. Today: the device's
-    // value stays and the title that arrived becomes a conflict copy.
-    test(`after ${name}: typed further offline, a conflict copy of the title that arrived (known limit)`, async () => {
+    test(`after ${name}: typed further offline, the new value and no conflict copy`, async () => {
       const { room } = await openRoom();
       const device = new Device(room);
       send(device, "Alpha 1");
       device.rename("Alpha 12");
       device.reconnect();
       expect(roomNode(room).title).toBe("Alpha 12");
-      expect(copies(room)).toHaveLength(1);
-      expect(copies(room)[0]).toContain("Alpha 1");
+      expect(copies(room)).toEqual([]);
     });
   }
 });
@@ -173,9 +188,8 @@ describe("a change of another device arrives, then the line drops (#861)", () =>
     expect(allTitles(room).join("\n")).not.toContain("Eigen");
   });
 
-  // Known limit (#1099, client log): the room has the other value, the device saw it, but the room
-  // does not know that. Wanted: "Fremd, ergänzt" and no conflict copy. Today: a copy of "Fremd".
-  test("typed on top of the other value after the drop: a conflict copy of the other value (known limit)", async () => {
+  // The log holds the other value the device received, and the room has it: the merge starts from it.
+  test("typed on top of the other value after the drop: the new value and no conflict copy", async () => {
     const { room } = await openRoom();
     const own = new Device(room);
     const other = new Device(room, 200);
@@ -184,9 +198,144 @@ describe("a change of another device arrives, then the line drops (#861)", () =>
     own.rename("Fremd, ergänzt");
     own.reconnect();
     expect(roomNode(room).title).toBe("Fremd, ergänzt");
+    expect(copies(room)).toEqual([]);
+  });
+});
+
+describe("the device's change log (#1099)", () => {
+  /** Arrived live: "Alpha 1". Offline: "Alpha 12". With the log the title is the new value and there is no copy. */
+  async function typedFurther(configure: (device: Device, room: SyncRoom) => void = () => undefined) {
+    const { room } = await openRoom();
+    const device = new Device(room);
+    configure(device, room);
+    device.sendLive(() => device.rename("Alpha 1"));
+    device.rename("Alpha 12");
+    device.reconnect();
+    return { room, device };
+  }
+  const withoutLog = (room: SyncRoom) => {
+    expect(roomNode(room).title).toBe("Alpha 12");
+    expect(copies(room)).toHaveLength(1);
+    expect(copies(room)[0]).toContain("Alpha 1");
+  };
+
+  test("an entry the room does not have keeps its edit: the other value is a conflict copy, nothing is lost", async () => {
+    const { room } = await openRoom();
+    const device = new Device(room);
+    const other = new Device(room, 200);
+    device.rename("Offline"); // never reached the room
+    other.sendLive(() => other.rename("Fremd"));
+    device.reconnect();
+    expect(roomNode(room).title).toBe("Offline");
     expect(copies(room)).toHaveLength(1);
     expect(copies(room)[0]).toContain("Fremd");
   });
+
+  test("an offline edit the room lacks is not hidden by a change received after it", async () => {
+    const { room } = await openRoom();
+    const device = new Device(room, 300); // its own value wins in Yjs
+    const other = new Device(room, 200);
+    device.rename("Offline"); // first entry: the room lacks it
+    other.sendLive(() => other.rename("Fremd"));
+    device.receive(); // second entry: the room has it
+    expect(device.title()).toBe("Offline");
+    device.reconnect();
+    expect(roomNode(room).title).toBe("Offline");
+    expect(copies(room)).toHaveLength(1);
+    expect(copies(room)[0]).toContain("Fremd");
+  });
+
+  test("a log with structures the room does not know is ignored", async () => {
+    const { room } = await openRoom();
+    const device = new Device(room);
+    const stranger = new Y.Doc();
+    stranger.clientID = 777;
+    Y.applyUpdate(stranger, Y.encodeStateAsUpdate(room.yDoc));
+    const before = Y.encodeStateVector(stranger);
+    yRenameNode(stranger, "alpha", "Fake");
+    device.sendLive(() => device.rename("Alpha 1"));
+    device.log.unshift(Y.encodeStateAsUpdate(stranger, before));
+    device.rename("Alpha 12");
+    device.reconnect();
+    withoutLog(room);
+    expect(allTitles(room).join("\n")).not.toContain("Fake");
+  });
+
+  const damaged: Array<[string, () => Array<number | Uint8Array>]> = [
+    ["a count above the entries that follow", () => [5, new Uint8Array([0, 0])]],
+    ["a count no message could hold", () => [1_000_000_000, new Uint8Array([0, 0])]],
+    ["an entry that is no update", () => [1, new Uint8Array([255, 255, 255, 255])]],
+  ];
+  for (const [name, appendix] of damaged) {
+    test(`a damaged appendix (${name}) counts as no log, the reconcile still arrives`, async () => {
+      const { room, device } = await typedFurther((device) => { device.appendix = appendix; });
+      withoutLog(room);
+      expect(device.closed).toEqual([]);
+      expect(device.events.some((line) => line.includes('"offline.log"') && line.includes('"dropped"'))).toBe(true);
+    });
+  }
+
+  test("a log over the cap is ignored as a whole, the reconcile still arrives", async () => {
+    const { room } = await openRoom();
+    const device = new Device(room);
+    device.sendLive(() => device.rename("Alpha 1"));
+    device.rename("Alpha 12");
+    device.write("x".repeat(MAX_RECONCILE_LOG_BYTES)); // one valid entry that alone fills the cap
+    device.reconnect();
+    withoutLog(room);
+    expect(roomNode(room).content).toHaveLength(MAX_RECONCILE_LOG_BYTES);
+    expect(device.closed).toEqual([]);
+    expect(device.events.some((line) => line.includes('"offline.log"') && line.includes('"dropped"'))).toBe(true);
+  });
+
+  test("the log of a device that names another history is ignored", async () => {
+    const { room, device } = await typedFurther((device) => { device.claim = "another-history"; });
+    withoutLog(room);
+    expect(device.events.some((line) => line.includes('"offline.log"'))).toBe(false);
+  });
+
+  test("a device without a claim sends its log for nothing: the old result", async () => {
+    const { room } = await typedFurther((device) => { device.claim = null; });
+    withoutLog(room);
+  });
+
+  test("an old device that sends no appendix gets the old result", async () => {
+    const { room } = await openRoom();
+    const device = new Device(room, 100, true, false);
+    device.sendLive(() => device.rename("Alpha 1"));
+    device.rename("Alpha 12");
+    device.reconnect();
+    withoutLog(room);
+  });
+
+  test("an empty log changes nothing", async () => {
+    const { room } = await openRoom();
+    const device = new Device(room);
+    device.rename("Offline");
+    device.appendix = () => logAppendix([]);
+    device.reconnect();
+    expect(roomNode(room).title).toBe("Offline");
+    expect(copies(room)).toEqual([]);
+  });
+
+  const deliveries: Array<[string, (device: Device) => void, string]> = [
+    ["taken back", (device) => device.rename("Alpha"), "Alpha"],
+    ["typed further", (device) => device.rename("Alpha 12"), "Alpha 12"],
+  ];
+  for (const [name, edit, title] of deliveries) {
+    test(`the same reconcile delivered again changes nothing: ${name}`, async () => {
+      const { room } = await openRoom();
+      const device = new Device(room);
+      device.sendLive(() => device.rename("Alpha 1"));
+      edit(device);
+      device.reconnect({ answerLost: true });
+      expect(roomNode(room).title).toBe(title);
+      const after = Y.encodeStateAsUpdate(room.yDoc);
+      device.reconnect({ answerLost: true });
+      expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(after);
+      expect(copies(room)).toEqual([]);
+    });
+  }
 });
 
 describe("the running room rewrites its entries while a device is offline (#861)", () => {

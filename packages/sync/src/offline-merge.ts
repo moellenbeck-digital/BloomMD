@@ -5,10 +5,14 @@ import * as encoding from "lib0/encoding";
 import { planOfflineMerge, serializeToMarkdown, UNKNOWN_DEVICE, OfflineIdentityConflictError, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE } from "@bloommd/core";
 import type { OfflineRoomState, SyncRoom, WebSocketData } from "./types";
 import type { SyncTelemetry } from "./observability";
+import { baseWithLoggedEdits, readReconcileLog } from "./reconcile-log";
 
 /** Client announces the label of its device (varString), once per connection. */
 export const MSG_DEVICE = 2;
-/** Client brings its offline state before the normal sync: device, base, full local state. */
+/**
+ * Client brings its offline state before the normal sync: device, base, full local state, and
+ * optionally (after `local`) the log of its changes since `base` (see reconcile-log.ts).
+ */
 export const MSG_RECONCILE = 3;
 /**
  * Client names the history it built its state from (optional varString); the server always answers
@@ -119,14 +123,25 @@ export function handleReconcileMessage(
     state.devices.set(ws, device);
     const base = decoding.readVarUint8Array(decoder);
     const local = decoding.readVarUint8Array(decoder);
+    const sharedHistory = state.sharedHistory?.has(ws) === true;
+    let compareWith = base;
+    // The log counts only for a device that built its state on this room's history. An unreadable or
+    // oversized one is no log: the merge then runs against `base`, as before.
+    if (sharedHistory && base.length > 0) {
+      try {
+        compareWith = baseWithLoggedEdits(room.yDoc, base, readReconcileLog(decoder));
+      } catch (error) {
+        telemetry?.event({ operation: "offline.log", outcome: "dropped", roomKey: room.key, correlationId, error });
+      }
+    }
     const at = state.now();
     const plan = planOfflineMerge(room.yDoc, {
-      base: base.length > 0 ? base : null,
+      base: compareWith.length > 0 ? compareWith : null,
       local,
       device,
       at,
       authors: state.authors,
-      sharedHistory: state.sharedHistory?.has(ws) === true,
+      sharedHistory,
     });
     // Other node ids than the room (#861): the handshake answer that follows would add the whole note
     // a second time, so it stays guarded.

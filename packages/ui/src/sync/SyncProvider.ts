@@ -10,6 +10,8 @@ import {
   MSG_DEVICE,
   MSG_LINEAGE,
   MSG_RECONCILE,
+  MSG_RECONCILE_DIFF,
+  CAPABILITY_RECONCILE_DIFF,
   AWARENESS_COLORS,
   MAX_RECONCILE_LOG_BYTES,
   MAX_RECONCILE_LOG_ENTRIES,
@@ -72,12 +74,25 @@ export interface SyncProviderOptions {
    * anything else. Never taken from the server later, so a state of another history is not claimed.
    */
   lineageId?: string;
+  /**
+   * How long a reconcile that is over the size budget waits for the server's capability answer
+   * (#1099) before it goes out as before (default 5000). Small reconciles never wait.
+   */
+  capabilityWaitMs?: number;
+}
+
+/** A reconcile that waits for the capability answer: what it is built from, not yet its frame. */
+interface PendingReconcile {
+  base: Uint8Array;
+  state: Uint8Array;
+  logFrom: number;
 }
 
 /** Standard WebSocket close code "message too big"; the sync server sends it above SYNC_MAX_MESSAGE_BYTES. */
 const MESSAGE_TOO_LARGE_CLOSE_CODE = 1009;
 const DEFAULT_RESYNC_INTERVAL_MS = 20_000;
 const DEFAULT_CONNECTION_TIMEOUT_MS = 60_000;
+const DEFAULT_CAPABILITY_WAIT_MS = 5_000;
 
 /** Bytes a length or count takes as a varuint (7 bits per byte). */
 const varUintSize = (value: number): number => (value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3 : value < 0x10000000 ? 4 : 5);
@@ -116,6 +131,20 @@ export class SyncProvider {
   private reconcilingColor = false;
   private readonly offline: OfflineQueueOptions | null;
   private lineageId: string | undefined;
+  private readonly capabilityWaitMs: number;
+  /**
+   * What the server named in its MSG_LINEAGE answer on this connection (a bit set); null until it
+   * answered. An older server names nothing (0) or never answers.
+   */
+  private serverCapabilities: number | null = null;
+  /** A MSG_LINEAGE message went out on this connection, so an answer is on its way. */
+  private lineageAsked = false;
+  /**
+   * Set while a reconcile over the size budget waits for the capability answer. Everything this
+   * connection sends meanwhile waits behind it, in order: the server must see the reconcile before
+   * the handshake answer, which would otherwise merge the offline edits unseen (#861).
+   */
+  private held: { queue: Array<Uint8Array<ArrayBuffer> | PendingReconcile>; timer: ReturnType<typeof setTimeout> } | null = null;
   /**
    * Change log (#1099): every update of the document since `base`, own and received, in order. Kept
    * only with a `lineageId`: the server compares a log with the room's history only then. It goes
@@ -176,6 +205,7 @@ export class SyncProvider {
     // A note that is still empty gives no base: Obsidian and the store fill the document after the
     // socket opened, and the server cannot read a root from an empty base.
     this.lineageId = opts.lineageId;
+    this.capabilityWaitMs = opts.capabilityWaitMs ?? DEFAULT_CAPABILITY_WAIT_MS;
     this.base = opts.offline?.base ?? opts.base ?? this.startBase();
     // Without a local queue (no IndexedDB) nothing stored the base, so it is a guess until the
     // first server answer. The fallback in `onclose` relies on that.
@@ -269,6 +299,9 @@ export class SyncProvider {
     this.ws = ws;
 
     ws.onopen = () => {
+      this.serverCapabilities = null;
+      this.lineageAsked = false;
+      this.dropHold();
       // The device and the queued offline edits go first. The server handles one connection's
       // messages in order, so the ordinary handshake below cannot merge them silently before the
       // server has compared them with the base (conflict rule A).
@@ -293,7 +326,7 @@ export class SyncProvider {
         const enc = encoding.createEncoder();
         encoding.writeVarUint(enc, MSG_SYNC);
         syncProtocol.writeUpdate(enc, update);
-        this.ws.send(encoding.toUint8Array(enc));
+        this.transmit(this.ws, encoding.toUint8Array(enc));
         if (this.acked) this.baseDirty = true;
       };
       this.doc.on("update", this.updateHandler);
@@ -309,7 +342,7 @@ export class SyncProvider {
         const enc = encoding.createEncoder();
         encoding.writeVarUint(enc, MSG_AWARENESS);
         encoding.writeVarUint8Array(enc, encodeAwarenessUpdate(this.awareness, changedClients));
-        this.ws.send(encoding.toUint8Array(enc));
+        this.transmit(this.ws, encoding.toUint8Array(enc));
         // Also notify UI
         this.notifyAwarenessChange();
       };
@@ -332,7 +365,7 @@ export class SyncProvider {
         awarenessEnc,
         encodeAwarenessUpdate(this.awareness, [this.doc.clientID]),
       );
-      ws.send(encoding.toUint8Array(awarenessEnc));
+      this.transmit(ws, encoding.toUint8Array(awarenessEnc));
 
       this.setStatus("connected");
       this.lastMessageAt = Date.now();
@@ -378,7 +411,7 @@ export class SyncProvider {
         encoding.writeVarUint(enc, MSG_SYNC);
         syncProtocol.readSyncMessage(decoder, enc, this.doc, SYNC_ORIGIN);
         if (encoding.length(enc) > 1) {
-          ws.send(encoding.toUint8Array(enc));
+          this.transmit(ws, encoding.toUint8Array(enc));
         }
         if (this.handshake) {
           // A probe behind our answer to the server's SyncStep1.
@@ -389,6 +422,8 @@ export class SyncProvider {
           this.handshake.base = Y.encodeStateAsUpdate(this.doc);
           this.handshake.logFrom = this.log.length;
         }
+      } else if (messageType === MSG_LINEAGE) {
+        this.readLineageAnswer(ws, decoder);
       } else if (messageType === MSG_AWARENESS) {
         const update = decoding.readVarUint8Array(decoder);
         try {
@@ -524,6 +559,7 @@ export class SyncProvider {
   private cleanup(): void {
     this.stopResyncTimer();
     this.sendWaitingEdits();
+    this.dropHold();
     this.handshake = null;
     // The state at the moment the connection ends is what both sides agreed on; everything after
     // it is queued. Taken before the handlers are removed.
@@ -595,13 +631,14 @@ export class SyncProvider {
       const claim = encoding.createEncoder();
       encoding.writeVarUint(claim, MSG_LINEAGE);
       encoding.writeVarString(claim, this.lineageId);
-      ws.send(encoding.toUint8Array(claim));
+      this.transmit(ws, encoding.toUint8Array(claim));
+      this.lineageAsked = true;
     }
     if (this.offline) {
       const device = encoding.createEncoder();
       encoding.writeVarUint(device, MSG_DEVICE);
       encoding.writeVarString(device, this.offline.device);
-      ws.send(encoding.toUint8Array(device));
+      this.transmit(ws, encoding.toUint8Array(device));
     }
 
     const state = Y.encodeStateAsUpdate(this.doc);
@@ -609,21 +646,120 @@ export class SyncProvider {
     this.sendReconcile(ws, this.base, state, 0);
   }
 
-  /** `logFrom`: the log entries from this index on are the updates since `base`. */
+  /**
+   * `logFrom`: the log entries from this index on are the updates since `base`.
+   * A frame within the size budget goes out at once, as before. A bigger one needs the server's
+   * capability answer (#1099): with the capability the local state goes as a difference to `base`
+   * (MSG_RECONCILE_DIFF); without it (older server, no answer) the frame is the one sent before,
+   * which the server closes with 1009 above its limit.
+   */
   private sendReconcile(ws: WebSocket, base: Uint8Array, state: Uint8Array, logFrom: number): void {
+    if (this.held) {
+      this.held.queue.push({ base, state, logFrom });
+      return;
+    }
+    const whole = this.reconcileFrame(MSG_RECONCILE, base, state, logFrom);
+    if (whole.length <= RECONCILE_FRAME_BUDGET_BYTES) {
+      ws.send(whole);
+      return;
+    }
+    if (this.serverCapabilities === null) {
+      this.holdForCapabilities(ws, { base, state, logFrom });
+      return;
+    }
+    const difference = this.serverCapabilities & CAPABILITY_RECONCILE_DIFF ? this.differenceFrame(base, state, logFrom) : null;
+    ws.send(difference ?? whole);
+  }
+
+  private reconcileFrame(type: number, base: Uint8Array, state: Uint8Array, logFrom: number, vector?: Uint8Array): Uint8Array<ArrayBuffer> {
     const reconcile = encoding.createEncoder();
-    encoding.writeVarUint(reconcile, MSG_RECONCILE);
+    encoding.writeVarUint(reconcile, type);
     // An empty label becomes the server's "unknown device".
     encoding.writeVarString(reconcile, this.offline?.device ?? "");
     encoding.writeVarUint8Array(reconcile, base);
     encoding.writeVarUint8Array(reconcile, state);
+    // The state vector of the local state, so the server can check that the difference gave that state.
+    if (vector) encoding.writeVarUint8Array(reconcile, vector);
     // An old server never reads past `local`; a frame without the appendix is the old frame.
     const log = this.logToSend(logFrom, encoding.length(reconcile));
     if (log.length > 0) {
       encoding.writeVarUint(reconcile, log.length);
       for (const entry of log) encoding.writeVarUint8Array(reconcile, entry);
     }
-    ws.send(encoding.toUint8Array(reconcile));
+    return encoding.toUint8Array(reconcile);
+  }
+
+  /**
+   * The difference frame: `base` whole, the local state as what `base` does not have. Null when the
+   * local state does not contain `base` (it then is no difference) or the update cannot be read;
+   * the caller sends the whole frame.
+   */
+  private differenceFrame(base: Uint8Array, state: Uint8Array, logFrom: number): Uint8Array<ArrayBuffer> | null {
+    try {
+      const baseVector = Y.encodeStateVectorFromUpdate(base);
+      const vector = Y.encodeStateVectorFromUpdate(state);
+      const local = Y.decodeStateVector(vector);
+      for (const [client, clock] of Y.decodeStateVector(baseVector)) {
+        if ((local.get(client) ?? 0) < clock) return null;
+      }
+      return this.reconcileFrame(MSG_RECONCILE_DIFF, base, Y.diffUpdate(state, baseVector), logFrom, vector);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Asks the server for its capabilities if that has not happened yet, then waits for the answer. */
+  private holdForCapabilities(ws: WebSocket, reconcile: PendingReconcile): void {
+    if (!this.lineageAsked) {
+      // An empty claim names no history; the server answers it all the same.
+      const ask = encoding.createEncoder();
+      encoding.writeVarUint(ask, MSG_LINEAGE);
+      encoding.writeVarString(ask, "");
+      ws.send(encoding.toUint8Array(ask));
+      this.lineageAsked = true;
+    }
+    // An older server never answers, or answers without capabilities: the wait ends and the frame goes as before.
+    const timer = setTimeout(() => {
+      if (this.ws === ws) this.releaseHold(ws, 0);
+    }, this.capabilityWaitMs);
+    this.held = { queue: [reconcile], timer };
+  }
+
+  /** The server's MSG_LINEAGE answer: the history id (not used here) and, after it, the capabilities. */
+  private readLineageAnswer(ws: WebSocket, decoder: decoding.Decoder): void {
+    let capabilities = 0;
+    try {
+      decoding.readVarString(decoder);
+      if (decoding.hasContent(decoder)) capabilities = decoding.readVarUint(decoder);
+    } catch {
+      // An unreadable answer names no capability.
+    }
+    this.releaseHold(ws, capabilities);
+  }
+
+  /** Records the capabilities and sends what waited, in the order it was produced. */
+  private releaseHold(ws: WebSocket, capabilities: number): void {
+    this.serverCapabilities = capabilities;
+    const held = this.held;
+    if (!held) return;
+    clearTimeout(held.timer);
+    this.held = null;
+    for (const item of held.queue) {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (item instanceof Uint8Array) ws.send(item);
+      else this.sendReconcile(ws, item.base, item.state, item.logFrom);
+    }
+  }
+
+  private dropHold(): void {
+    if (this.held) clearTimeout(this.held.timer);
+    this.held = null;
+  }
+
+  /** Sends a frame, or puts it behind a reconcile that waits for the capability answer. */
+  private transmit(ws: WebSocket, frame: Uint8Array<ArrayBuffer>): void {
+    if (this.held) this.held.queue.push(frame);
+    else ws.send(frame);
   }
 
   /**
@@ -681,7 +817,7 @@ export class SyncProvider {
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, MSG_SYNC);
     syncProtocol.writeSyncStep1(encoder, this.doc);
-    ws.send(encoding.toUint8Array(encoder));
+    this.transmit(ws, encoding.toUint8Array(encoder));
     this.step1Sent += 1;
   }
 

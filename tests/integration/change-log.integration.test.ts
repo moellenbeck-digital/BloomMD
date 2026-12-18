@@ -167,7 +167,8 @@ describe("the change log of the device against the real server (#1099)", () => {
     // The server entry point starts a server when imported, so its default is read from the source line.
     const source = readFileSync(new URL("../../packages/sync/src/index.ts", import.meta.url), "utf8");
     const match = source.match(/maxMessageBytes:\s*parseInt\(process\.env\.SYNC_MAX_MESSAGE_BYTES \|\| String\(([\d\s*]+)\), 10\)/);
-    expect(match).not.toBeNull();
+    // If the server entry point changes its default line, this fails here and says what to adapt.
+    if (!match) throw new Error("maxMessageBytes default not found in packages/sync/src/index.ts: adapt the pattern in this test");
     const serverDefault = match![1]!.split("*").reduce((product, factor) => product * Number(factor.trim()), 1);
     expect(serverDefault).toBe(1024 * 1024);
     expect(RECONCILE_FRAME_BUDGET_BYTES).toBe(serverDefault);

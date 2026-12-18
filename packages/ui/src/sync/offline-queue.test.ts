@@ -395,6 +395,34 @@ describe("offline queue provider", () => {
     provider.destroy();
   });
 
+  test("recordUpdate itself collects nothing without a history id; the guard and doc.off are both intended (#861)", () => {
+    // The 4014 fallback also detaches the handler (`doc.off`), so that path alone cannot show the guard in
+    // `recordUpdate`. Here the handler stays attached and only the id is gone: the guard must hold alone.
+    const doc = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const provider = new SyncProvider({ url: "ws://test", doc, lineageId: "room-history-1", reconnectBaseDelayMs: 1 });
+    const internals = provider as unknown as {
+      log: Uint8Array[];
+      logBytes: number;
+      lineageId: string | undefined;
+      base: Uint8Array | null;
+      recordUpdate: (update: Uint8Array) => void;
+    };
+    expect(internals.base).not.toBeNull();
+    // Control: with the id, the same call collects, so the test below cannot pass for another reason.
+    internals.recordUpdate(new Uint8Array([1, 2, 3]));
+    expect(internals.log).toHaveLength(1);
+    expect(internals.logBytes).toBe(3);
+    internals.log = [];
+    internals.logBytes = 0;
+
+    internals.lineageId = undefined;
+    internals.recordUpdate(new Uint8Array([1, 2, 3]));
+    yRenameNode(doc, "alpha", "Alpha lokal"); // the attached handler calls recordUpdate too
+    expect(internals.log).toHaveLength(0);
+    expect(internals.logBytes).toBe(0);
+    provider.destroy();
+  });
+
   test("the 4014 fallback that drops an edit logs one line with a fixed category and no content (#861)", async () => {
     const doc = documentToYDoc(parseFile("offline.md", MARKDOWN));
     const provider = new SyncProvider({ url: "ws://test", doc, reconnectBaseDelayMs: 1 });

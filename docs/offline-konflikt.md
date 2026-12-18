@@ -86,7 +86,6 @@ am Protokoll zwischen Gerät und Server (Ticket 1099):
 
 | Fall | Heute | Gewünscht |
 |---|---|---|
-| Zwei Geräte setzen dasselbe Feld, die eigene Client-ID ist kleiner | Der eigene Wert ist im Y.Doc des Geräts weg, es bleibt nur der fremde | Beide Werte bleiben |
 | Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
 | Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
 | Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
@@ -99,12 +98,18 @@ Protokoll seit Teil 1b (nur mit Verlaufs-Angabe, siehe „Änderungsprotokoll de
 des Geräts bis dahin nicht vorgerückt ist, etwa bei einer Eingabe im Handshake oder einem Abbruch vor der Antwort auf den
 Abgleich. Rückt er beim Abbruch vor (siehe unten, offene Grenze), hilft das Protokoll nicht.
 
+Gelöst (#1099, Teil 2): Zwei Geräte setzen dasselbe Feld, der Wert des anderen Geräts kommt beim Gerät an und gewinnt in Yjs (die
+eigene Client-ID ist kleiner), die eigene Eingabe kommt im Raum nicht an. Der eigene Wert ist dann im Y.Doc des Geräts nur noch
+als gelöschter Eintrag vorhanden, steht aber im Protokoll. Der Server bildet daraus den Verlaufsstand (siehe „Verlaufsstand
+aus dem Protokoll“). Beide Werte bleiben: der eigene im Knoten, der fremde als Konfliktkopie, so wie bei der größeren Client-ID.
+Für den Fall „verlorener Eigenwert“ hängt das Ergebnis damit nicht mehr von der zufälligen Client-ID ab. Offene Grenzen dazu stehen im selben Abschnitt.
+
 Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
 geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand den Text sonst geändert hat.
 Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des Raums nicht; der Merge schreibt den Text des Geräts
 deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
 und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
-Erneute Zustellung ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
+Erneute Zustellung ohne neue Eingabe dazwischen ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
 
 ## Große Notizen: Reconcile als Differenz (#1099)
 
@@ -200,6 +205,38 @@ verloren.
 
 Jede reine Löschung (ein Eintrag ohne Strukturen) beendet den genutzten Anfang des Protokolls. Sie zählt nie als „der Raum
 hat den Eintrag“, auch alle Einträge danach bleiben ungenutzt. Der Vergleichsstand bleibt dann beim Stand vor der Löschung.
+
+### Verlaufsstand aus dem Protokoll (Teil 2)
+
+Neben dem Vergleichsstand bildet der Server einen Verlaufsstand: den Vergleichsstand plus alle Einträge des Protokolls, die der
+Raum nicht hat, ohne die Einträge, die das Gerät empfangen hat. Er zeigt einen eigenen Wert, den das Y.Doc des Geräts an einen
+empfangenen Wert verloren hat. Der Server liest ihn nur zusätzlich: Gerätestand (`local`) und Merge bleiben, was sie waren.
+
+| Schritt | Regel |
+|---|---|
+| Einträge einteilen | Ein Eintrag mit Strukturen gilt als „vom Raum empfangen“, wenn alle Strukturen im State-Vector des Raums liegen. Löschbereiche zählen nur für Strukturen, die der Raum hat. Das Y.Doc des Geräts löscht beim Empfang eines gewinnenden Fremdwerts den eigenen Eintrag und schreibt diese Löschung in dasselbe Update. Der Raum hat diesen Eintrag nie. Alle anderen Einträge mit Strukturen gelten als „der Raum hat sie nicht“ und werden angewandt. Eine reine Löschung (Eintrag ohne Strukturen) zählt nie als „fehlt im Raum“, sie ist keine eigene Eingabe. Fehlen dem Raum ihre Löschungen, kommt sie nach den Einträgen mit Strukturen dazu; hat der Raum sie, kommt sie nur zusammen mit einem Eintrag dazu, der eine Lücke schließt, oder mit einem Eintrag, den der Raum nicht hat (jeweils zusammen mit den reinen Löschungen davor und den Einträgen, die der Raum hat und die ab der ersten solchen Löschung folgen). So zeigt der Verlaufsstand nie einen Text, den es auf dem Gerät nie gab (getippt nach einem Backspace, dessen Antwort ankam). Gibt es keinen Eintrag mit Strukturen, den der Raum nicht hat, gibt es keinen Verlaufsstand |
+| Abhängigkeit | Baut ein angewandter Eintrag auf einem empfangenen auf, kommen genau die empfangenen Einträge dazu, die die Lücke schließen. Ein Client schreibt seine Einträge in lückenloser Folge: Wer einen späteren Eintrag braucht, braucht auch die früheren desselben Clients |
+| Schließt sich die Lücke nicht | Es gibt keinen Verlaufsstand; das Ergebnis ist das von vorher. Nennt die Lücke eine Struktur, die kein Eintrag enthält, bricht der Server sofort ab |
+| Stimmigkeit | Der Verlaufsstand darf nur Strukturen und Löschungen enthalten, die auch `local` enthält. Sonst passt das Protokoll nicht zum Gerät: kein Verlaufsstand, das Ergebnis ist das von vorher |
+| Vergleich je Feld | Titel und Inhalt werden einzeln verglichen. Ein Feld gilt als verloren, wenn der Verlaufsstand einen Wert hat, der vom Vergleichsstand, vom Gerätestand und vom Raum abweicht. Der Knoten bekommt dann den eigenen Wert, der Raum-Wert wird Konfliktkopie (Regel A) |
+| Einträge, die der Raum hat | Sie fehlen im Verlaufsstand. Eine Eingabe, die angekommen ist, erzeugt so keine Kopie, und eine Rücknahme durch ein anderes Gerät bleibt gültig |
+| Erneute Zustellung | Der Merge hat die Strukturen des Geräts in den Raum geschrieben. Beim zweiten Mal hat der Raum alle Einträge: Der Vergleichsstand schließt sie ein, es gibt keinen Verlaufsstand und keine zweite Kopie |
+| Alte Geräte, Geräte ohne Verlaufs-Angabe, Protokoll unlesbar, zu groß oder über dem Rechenbudget | Wie vorher. Läuft nur der Teil des Verlaufsstands in das Rechenbudget oder in einen Fehler, bleibt der Vergleichsstand aus dem Protokoll bestehen, und der Server meldet `offline.log` (`dropped`) |
+
+Die Obergrenzen (10.000 Einträge, 256 KiB, `MAX_RECONCILE_LOG_WORK`) gelten für beide Teile zusammen. Auch das Schließen von Lücken ist im Rechenbudget (jeder angewandte Eintrag kostet mehr als der vorige, weil Yjs seinen offenen Zustand jedes Mal neu zusammenführt). Wire-Format, Speicher
+und `SYNC_MAX_MESSAGE_BYTES` bleiben unverändert; es gibt keine Migration.
+
+Offene Grenzen:
+
+| Fall | Ergebnis |
+|---|---|
+| Das Gerät tippt auf einem späteren Wert desselben fremden Clients (anderer Knoten), nachdem es den verlorenen Wert verloren hat | Der spätere Eintrag braucht auch den früheren desselben Clients, der den eigenen Wert überdeckt. Der Verlaufsstand zeigt dann den fremden Wert. Das Ergebnis ist das von vorher: nur der fremde Wert, keine Kopie des eigenen. Der Test „known limit“ in `shared-history.test.ts` hält es fest |
+| Das Gerät tippt auf dem fremden Wert desselben Knotens, nachdem es den eigenen verloren hat | Der neue Wert gilt; der überdeckte erste eigene Wert wird nicht gerettet (nur der letzte Wert je Feld) |
+| Mehr als etwa 450 angewandte Lückeneinträge in einem Protokoll | Grenze des Rechenbudgets (`MAX_RECONCILE_LOG_WORK`): Die Anwendung der Lückeneinträge kostet 1 + 2 + … + n Einheiten, bei 100.000 Einheiten also rechnerisch rund 450 Einträge (Rechnung, nicht gemessen). Darüber gibt es keinen Verlaufsstand; das Ergebnis ist das von vorher. Ein Test (`closing a long gap counts against the budget`) belegt nur das Abbrechen bei einem kleinen Budget |
+| Mehr als neun überlappende Einträge eines Clients um dieselbe Stelle | Die Suche nach dem Eintrag, der eine fehlende Struktur enthält, geht höchstens neun Einträge zurück. Findet sie ihn nicht, gibt es keinen Verlaufsstand; das Ergebnis ist das von vorher (eine Kopie zu viel oder ein verlorener Eigenwert, kein Verlust im Raum). Kein Test deckt diese Grenze ab |
+| Reine Löschung, dann Tippen im selben Feld, das Tippen kam nicht an; zwischen beiden liegen Einträge anderer Felder, die der Raum hat | Die Löschung und die Einträge dazwischen, die der Raum hat, kommen in den Verlaufsstand. Getestet für den Anfang des Protokolls, für eine eigene Löschung nach einem früheren Eintrag und für eine fremde Löschung (zwei Client-IDs). Andere Verschachtelungen sind nicht einzeln getestet |
+| Gleichzeitige Textänderung an verschiedenen Stellen desselben Knotens, das Gerät hat die fremde Änderung empfangen | Der Knoten zeigt beide Änderungen (Yjs behält beide); der eigene Wert gilt nur als verloren, wenn der Gerätestand seine Einträge nicht mehr hält. Es bleibt die Kopie des Raumtexts, die der einfache Vergleich schon immer erzeugt (eine Kopie zu viel, kein Verlust) |
+| Der Abgleich beginnt erst, nachdem der Vergleichsstand des Geräts beim Abbruch vorgerückt ist (siehe unten) | Das Protokoll ist dann leer; der verlorene Wert ist nicht mehr zu finden |
 
 ### Client-Seite (Teil 1b)
 

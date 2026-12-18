@@ -89,7 +89,7 @@ am Protokoll zwischen Gerät und Server (Ticket 1099):
 | Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
 | Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
 | Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
-| Notiz ab etwa 420 KB Markdown | Reconcile über 1 MiB, der Server schließt mit 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
+| Notiz ab etwa 420 KB Markdown | Gelöst (#1099, Teil 3): Der Reconcile geht als Differenz (`MSG_RECONCILE_DIFF`) und passt bei 1.000 Knoten bis mindestens 700 KB Markdown (getestet) in eine Nachricht; die rechnerische Grenze steht unten. Ohne Fähigkeit des Servers (älterer Server) bleibt es bei 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
 
 Gelöst (#1099, Teil 1a Server, Teil 1b Client): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
 Eine Eingabe kam an, die Antwort ging verloren, und das Gerät nimmt sie offline zurück (die Rücknahme gilt) oder tippt weiter
@@ -110,6 +110,62 @@ Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des
 deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
 und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
 Erneute Zustellung ohne neue Eingabe dazwischen ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
+
+## Große Notizen: Reconcile als Differenz (#1099)
+
+Der Abgleich trägt `base` und `local` je als vollen Zustand. Ab etwa 420 KB Markdown ist der Frame größer als 1 MiB
+(`SYNC_MAX_MESSAGE_BYTES`), und der Server schließt mit 1009. Die Grenze bleibt bei 1 MiB. Stattdessen schickt das Gerät
+`base` voll und `local` als Differenz.
+
+| Nachricht | Inhalt |
+|---|---|
+| `MSG_RECONCILE_DIFF` (Typ 5) | Gerät, `base` (voll), Differenz (`Y.diffUpdate(local, Zustand von base)`), State-Vector von `local`, danach optional das Anhängsel mit dem Protokoll wie bei `MSG_RECONCILE` |
+| `MSG_LINEAGE`, Antwort des Servers | Verlaufs-Id (`varString`), danach optional die Fähigkeiten (`varUint`). Bit 1 (`CAPABILITY_RECONCILE_DIFF`): Der Server liest `MSG_RECONCILE_DIFF` |
+
+Ablauf auf dem Gerät:
+
+| Fall | Verhalten |
+|---|---|
+| Ganzer Frame höchstens 1 MiB (`RECONCILE_FRAME_BUDGET_BYTES`) | Der ganze Frame geht sofort, ohne Roundtrip |
+| Größer, Fähigkeit schon bekannt | Differenz geht sofort |
+| Größer, Fähigkeit noch nicht bekannt | Das Gerät hält den Reconcile. Hat es noch keine Verlaufs-Angabe gesendet, fragt es mit einer leeren Angabe. Alle weiteren ausgehenden Frames warten dahinter, damit der Server den Reconcile vor der Antwort des Handshakes sieht |
+| Antwort ohne Bit (älterer Server) oder keine Antwort nach `capabilityWaitMs` (5 s) | Der ganze Frame geht, danach die wartenden Frames in Reihenfolge. Ergebnis wie bisher (1009 bei zu großem Frame) |
+| `local` enthält `base` nicht | Der ganze Frame geht |
+
+Die Fähigkeit gilt je Verbindung und wird nach dem Wiederverbinden neu erfragt. Ein Roundtrip entsteht nur bei großen Notizen,
+und nur, wenn die Antwort noch nicht da ist.
+
+Der Server baut `local` aus `base` und der Differenz in einem temporären Y.Doc und prüft es wie jeden Client-Zustand:
+
+| Prüfung | Bei Verstoß |
+|---|---|
+| `base` ist nicht leer | Ausweichpfad |
+| Nach `base` und nach der Differenz bleiben keine offenen Strukturen und keine offenen Löschbereiche | Ausweichpfad |
+| State-Vector des Ergebnisses gleich dem genannten | Ausweichpfad |
+
+Eine Obergrenze für die Größe des Ergebnisses gibt es nicht: Yjs teilt beim Einarbeiten Strukturen (Größenordnung 10 bis 20
+Byte je Änderung, netto gemessen etwa 13 Byte) und behält Löschbereiche, das Ergebnis kann also um mehr als jede feste
+Zugabe über `base` + Differenz liegen (Test: 150 verstreute Änderungen und ein gelöschter Knoten bei etwa 430 KB Markdown).
+Die Nachrichtengrenze (1 MiB) begrenzt die Eingabegröße; die Rechenzeit hängt von der Struktur der Differenz ab und
+entspricht der eines normalen Sync-Updates gleicher Größe. Der Raum wird dafür nicht gelesen.
+
+Im Ausweichpfad gilt das Gerät als abgeglichen; danach läuft der gewöhnliche Yjs-Merge. Der Ausweichpfad ist der
+gewöhnliche Yjs-Merge, nicht Regel A. Eine Konfliktkopie entsteht nicht; ändern beide Seiten dasselbe Feld, gilt eine
+Seite. Nur Text-Einfügungen an verschiedenen Stellen bleiben beide erhalten. Erneute Zustellung ändert nichts.
+Ein Client mit nur lesendem Zugriff darf die Nachricht nicht senden; sie wird ignoriert.
+
+Warum `base` voll bleibt: Die Räume laufen mit `gc` an, gelöschter Inhalt geht dort verloren. Der Server kann `base` deshalb
+nicht aus dem Raum bilden, und ein Speicher je Gerät ist nicht vorgesehen. Daraus folgt die Grenze: `base` allein muss in
+eine Nachricht passen (je Knoten rund 145 Byte Aufbau, dazu ein Byte je Zeichen; getestet sind mindestens 700 KB Markdown
+bei 1.000 Knoten; rechnerisch bleiben von 1 MiB nach 1.000 Knoten × ca. 145 Byte rund 900 KB für `base`, das ist nicht
+belegt).
+
+Bekannte Grenze: Kommt die Antwort des Servers auf `MSG_LINEAGE` erst nach `capabilityWaitMs` (5 s), geht der ganze Frame.
+Ist er größer als 1 MiB, schließt der Server mit 1009 (die App zeigt „Notiz zu groß“, #1077). Das betrifft große Notizen
+bei sehr langsamer Verbindung.
+
+Ältere Beteiligte: Ein älterer Server kennt die Fähigkeit nicht und bekommt den neuen Typ nie. Ein älteres Gerät liest die
+Antwort auf `MSG_LINEAGE` gar nicht; das angehängte Feld stört nicht.
 
 ## Änderungsprotokoll des Geräts (#1099)
 

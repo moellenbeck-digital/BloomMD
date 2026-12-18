@@ -10,7 +10,8 @@ import {
   yAddNode, yDeleteNode, yDocToDocument, yRenameNode, yUpdateContentDiff,
 } from "@bloommd/core";
 import { handleSyncMessage } from "./sync-handler";
-import { MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE } from "./offline-merge";
+import { CAPABILITY_RECONCILE_DIFF, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_RECONCILE_DIFF, stateFromDifference } from "./offline-merge";
+import * as decoding from "lib0/decoding";
 import { createRoomManager, type RoomManager } from "./rooms";
 import { processSyncClientMessage } from "./server";
 import { createSyncTelemetry } from "./observability";
@@ -70,6 +71,13 @@ const syncFrame = (type: 1 | 2, update: Uint8Array) => frame(0, type, update);
 const logAppendix = (entries: Uint8Array[]): Array<number | Uint8Array> => [entries.length, ...entries];
 const reconcileFrame = (base: Uint8Array, local: Uint8Array, appendix: Array<number | Uint8Array> = []) =>
   frame(MSG_RECONCILE, "Laptop", base, local, ...appendix);
+
+/**
+ * The frame of a device that sends its local state as a difference to `base` (MSG_RECONCILE_DIFF,
+ * #1099): base whole, what `base` does not have, the state vector of the local state, the log.
+ */
+const differenceFrame = (base: Uint8Array, local: Uint8Array, appendix: Array<number | Uint8Array> = []) =>
+  frame(MSG_RECONCILE_DIFF, "Laptop", base, Y.diffUpdate(local, Y.encodeStateVectorFromUpdate(base)), Y.encodeStateVectorFromUpdate(local), ...appendix);
 
 /**
  * A client that got the room's history (applyUpdate only). `base` moves only with a server answer.
@@ -793,36 +801,248 @@ test("a viewer cannot change the room through reconcile, handshake answer or upd
   expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(before);
 });
 
-describe("large note: one small offline edit, 1000 nodes (#861)", () => {
-  async function reconnectLarge(contentBytes: number) {
+describe("large note: one small offline edit, 1000 nodes (#861, #1099)", () => {
+  /** A room with 999 nodes of `contentBytes` characters each; the device renames the first node offline. */
+  async function largeNote(contentBytes: number) {
     const nodes = Array.from({ length: 999 }, (_, i) => `## Knoten ${i} <!-- bloommd:id=n${i} -->\n\n${"x".repeat(contentBytes)}\n`);
     const { room } = await openRoom(note(nodes.join("\n")));
     const device = new Device(room);
     device.rename("Offline", "n0");
-    const frame = reconcileFrame(device.base, Y.encodeStateAsUpdate(device.doc));
+    const markdownBytes = serializeToMarkdown(yDocToDocument(room.yDoc)).length;
+    return { room, device, markdownBytes, local: Y.encodeStateAsUpdate(device.doc) };
+  }
+  async function send(room: SyncRoom, message: Uint8Array) {
     const closed: number[] = [];
     const state = { roomKey: room.key, permission: "write" as const, descriptor: { key: room.key, filename: FILE } };
-    const result = await processSyncClientMessage({ authorize: async () => "write" }, state, room, socket(closed), frame, MAX_MESSAGE_BYTES);
-    return { room, result, closed, markdownBytes: serializeToMarkdown(yDocToDocument(room.yDoc)).length };
+    const result = await processSyncClientMessage({ authorize: async () => "write" }, state, room, socket(closed), message, MAX_MESSAGE_BYTES);
+    return { result, closed };
+  }
+  async function reconnectLarge(contentBytes: number) {
+    const { room, device, markdownBytes, local } = await largeNote(contentBytes);
+    const { result, closed } = await send(room, reconcileFrame(device.base, local));
+    return { room, result, closed, markdownBytes };
   }
 
-  test("about 290 KB of Markdown: the reconcile fits into one message", async () => {
+  test("about 290 KB of Markdown: the whole reconcile fits into one message", async () => {
     const { room, result, markdownBytes } = await reconnectLarge(270);
     expect(markdownBytes).toBeGreaterThan(280_000);
     expect(result).toBe("processed");
     expect(roomNode(room, "n0").title).toBe("Offline");
   }, 30_000);
 
-  // Known limit (#1099, diff format, needs a capability exchange): the reconcile carries the whole
-  // state twice (base and local). Wanted: the device sends local as a difference to base, and the
-  // reconcile fits. Today: the message is over the limit (1 MiB, not raised) and the connection closes.
-  test("about 420 KB of Markdown: the reconcile is over the message limit (known limit)", async () => {
+  // The whole frame (base and local, each whole) is over the limit from about 420 KB of Markdown;
+  // without the capability the connection closes, as before the difference format.
+  test("about 420 KB of Markdown, whole frame (a server without the capability is not asked): over the limit, as before", async () => {
     const { room, result, closed, markdownBytes } = await reconnectLarge(400);
     expect(markdownBytes).toBeLessThan(MAX_MESSAGE_BYTES / 2);
     expect(closed).toEqual([1009]); // "Message too large"
     expect(result).not.toBe("processed");
     expect(roomNode(room, "n0").title).toBe("Knoten 0");
   }, 30_000);
+
+  test("about 420 KB of Markdown: the reconcile fits into one message", async () => {
+    const { room, device, markdownBytes, local } = await largeNote(400);
+    const message = differenceFrame(device.base, local);
+    expect(markdownBytes).toBeGreaterThan(400_000);
+    expect(message.length).toBeLessThan(MAX_MESSAGE_BYTES);
+    const { result, closed } = await send(room, message);
+    expect(closed).toEqual([]);
+    expect(result).toBe("processed");
+    expect(roomNode(room, "n0").title).toBe("Offline");
+    expect(copies(room)).toEqual([]);
+  }, 30_000);
+
+  test("about 700 KB of Markdown, 1000 nodes: the reconcile fits into one message", async () => {
+    const { room, device, markdownBytes, local } = await largeNote(700);
+    const message = differenceFrame(device.base, local);
+    expect(markdownBytes).toBeGreaterThan(700_000);
+    expect(message.length).toBeLessThan(MAX_MESSAGE_BYTES);
+    const { result, closed } = await send(room, message);
+    expect(closed).toEqual([]);
+    expect(result).toBe("processed");
+    expect(roomNode(room, "n0").title).toBe("Offline");
+    expect(yDocToDocument(room.yDoc).nodes.size).toBe(1000);
+  }, 30_000);
+
+  test("the difference gives the same room as the whole frame, with a conflict (rule A) and a log", async () => {
+    const edit = (device: Device, other: Device) => {
+      device.rename("Offline", "n0");
+      other.sendLive(() => other.rename("Fremd", "n0"));
+    };
+    const outcome = async (asDifference: boolean) => {
+      const nodes = Array.from({ length: 50 }, (_, i) => `## Knoten ${i} <!-- bloommd:id=n${i} -->\n\ntext ${i}\n`);
+      const { room } = await openRoom(note(nodes.join("\n")));
+      const device = new Device(room);
+      const other = new Device(room, 200);
+      edit(device, other);
+      const local = Y.encodeStateAsUpdate(device.doc);
+      const message = (asDifference ? differenceFrame : reconcileFrame)(device.base, local, logAppendix(device.log));
+      const closed: number[] = [];
+      const ws = socket(closed);
+      handleSyncMessage(room.yDoc, frame(MSG_LINEAGE, room.lineageId), ws, room);
+      handleSyncMessage(room.yDoc, message, ws, room);
+      return { title: roomNode(room, "n0").title, copies: copies(room), closed };
+    };
+    const whole = await outcome(false);
+    const difference = await outcome(true);
+    expect(difference).toEqual(whole);
+    expect(whole.copies).toHaveLength(1);
+  });
+
+  // Yjs splits structures when it takes a difference in (order of 10 to 20 bytes per change), and deleted ranges
+  // come with it. A reconstructed state may therefore be bigger than base plus difference by far more
+  // than a fixed slack; a bound of that kind rejected honest sessions with ~100 scattered edits.
+  describe("many scattered edits in a large note: the difference is as good as the whole frame", () => {
+    /** 999 nodes of 400 characters (about 430 KB); the device edits `edits` of them and deletes one node. */
+    async function scattered(edits: number) {
+      const nodes = Array.from({ length: 999 }, (_, i) => `## Knoten ${i} <!-- bloommd:id=n${i} -->\n\n${"x".repeat(400)}\n`);
+      const { room } = await openRoom(note(nodes.join("\n")));
+      const device = new Device(room);
+      const contents = device.doc.getMap<Y.Text>("nodeContents");
+      for (let k = 0; k < edits; k++) {
+        const text = contents.get(`n${(k * 6) % 997}`)!;
+        const at = 10 + ((k * 13) % 300);
+        if (k % 2) text.delete(at, 2);
+        else text.insert(at, `ä${k}`);
+      }
+      yDeleteNode(device.doc, "n998");
+      return { room, device, local: Y.encodeStateAsUpdate(device.doc) };
+    }
+
+    for (const edits of [5, 50, 100, 150, 300]) {
+      test(`${edits} scattered edits and a deleted node: the state from the difference is the local state`, async () => {
+        const { device, local } = await scattered(edits);
+        const difference = Y.diffUpdate(local, Y.encodeStateVectorFromUpdate(device.base));
+        const state = stateFromDifference(device.base, difference, Y.encodeStateVector(device.doc));
+        const rebuilt = new Y.Doc();
+        Y.applyUpdate(rebuilt, state);
+        expect(Y.encodeStateVector(rebuilt)).toEqual(Y.encodeStateVector(device.doc));
+        expect(yDocToDocument(rebuilt)).toEqual(yDocToDocument(device.doc));
+        expect(device.base.length + difference.length).toBeGreaterThan(400_000);
+      }, 30_000);
+    }
+
+    test("the room is the same after the difference and after the whole frame, with a node deleted and a conflict", async () => {
+      const outcome = async (asDifference: boolean) => {
+        const { room, device } = await scattered(150);
+        const other = new Device(room, 200);
+        other.sendLive(() => other.rename("Fremd", "n0"));
+        device.rename("Offline", "n0");
+        const local = Y.encodeStateAsUpdate(device.doc);
+        const message = (asDifference ? differenceFrame : reconcileFrame)(device.base, local, logAppendix(device.log));
+        const closed: number[] = [];
+        const ws = socket(closed);
+        handleSyncMessage(room.yDoc, frame(MSG_LINEAGE, room.lineageId), ws, room);
+        handleSyncMessage(room.yDoc, message, ws, room);
+        const document = yDocToDocument(room.yDoc);
+        return { title: roomNode(room, "n0").title, copies: copies(room), closed, nodes: document.nodes.size, content: document.nodes.get("n6")!.content, gone: document.nodes.has("n998") };
+      };
+      const whole = await outcome(false);
+      const difference = await outcome(true);
+      expect(difference).toEqual(whole);
+      expect(whole.gone).toBe(false);
+      expect(whole.copies).toHaveLength(1);
+    }, 60_000);
+  });
+
+  test("the same message again changes nothing", async () => {
+    const { room, device, local } = await largeNote(100);
+    const message = differenceFrame(device.base, local);
+    await send(room, message);
+    const afterFirst = Y.encodeStateAsUpdate(room.yDoc);
+    await send(room, message);
+    await send(room, message);
+    expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(afterFirst);
+    expect(roomNode(room, "n0").title).toBe("Offline");
+    expect(copies(room)).toEqual([]);
+  }, 30_000);
+
+  describe("a difference that does not fit: no loss, the ordinary sync follows", () => {
+    const attempt = async (build: (device: Device, local: Uint8Array) => Uint8Array) => {
+      const { room } = await openRoom();
+      const device = new Device(room);
+      device.rename("Offline");
+      const local = Y.encodeStateAsUpdate(device.doc);
+      const closed: number[] = [];
+      const ws = socket(closed);
+      const before = Y.encodeStateAsUpdate(room.yDoc);
+      handleSyncMessage(room.yDoc, build(device, local), ws, room);
+      expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(before); // nothing taken from the broken message
+      // The ordinary sync that follows brings the edit in; it is not guarded away (the connection did reconcile).
+      handleSyncMessage(room.yDoc, syncFrame(1, Y.encodeStateAsUpdate(device.doc, Y.encodeStateVector(room.yDoc))), ws, room);
+      return { room, closed };
+    };
+
+    test("a difference that builds on structures the base does not have (open dependency)", async () => {
+      // Two entries of another client; only the second is sent, so its predecessor is missing.
+      const other = new Y.Doc();
+      other.clientID = 778;
+      other.getMap("m").set("a", 1);
+      const afterFirst = Y.encodeStateVector(other);
+      other.getMap("m").set("b", 2);
+      const orphan = Y.encodeStateAsUpdate(other, afterFirst);
+      const { room, closed } = await attempt((device, local) =>
+        frame(MSG_RECONCILE_DIFF, "Laptop", device.base, orphan, Y.encodeStateVectorFromUpdate(local)));
+      expect(closed).toEqual([]);
+      expect(roomNode(room).title).toBe("Offline"); // the ordinary sync merged it
+    });
+
+    test("a state vector that is not the one the difference gives", async () => {
+      const { room, closed } = await attempt((device, local) =>
+        frame(MSG_RECONCILE_DIFF, "Laptop", device.base, Y.diffUpdate(local, Y.encodeStateVectorFromUpdate(device.base)), Y.encodeStateVectorFromUpdate(device.base)));
+      expect(closed).toEqual([]);
+      expect(roomNode(room).title).toBe("Offline");
+    });
+
+    test("a message that cuts off inside the difference", async () => {
+      const { room, closed } = await attempt((device, local) =>
+        differenceFrame(device.base, local).slice(0, -20));
+      expect(closed).toEqual([]);
+      expect(roomNode(room).title).toBe("Offline");
+    });
+
+    test("a difference without a base", async () => {
+      const { room, closed } = await attempt((_device, local) =>
+        frame(MSG_RECONCILE_DIFF, "Laptop", new Uint8Array(0), local, Y.encodeStateVectorFromUpdate(local)));
+      expect(closed).toEqual([]);
+      expect(roomNode(room).title).toBe("Offline");
+    });
+  });
+
+  test("a client that may only read: the difference changes nothing", async () => {
+    const { room, device, local } = await largeNote(100);
+    const closed: number[] = [];
+    const state = { roomKey: room.key, permission: "read" as const, descriptor: { key: room.key, filename: FILE } };
+    const result = await processSyncClientMessage({ authorize: async () => "read" }, state, room, socket(closed), differenceFrame(device.base, local), MAX_MESSAGE_BYTES);
+    expect(result).toBe("ignored");
+    expect(roomNode(room, "n0").title).toBe("Knoten 0");
+  }, 30_000);
+});
+
+describe("capability in the MSG_LINEAGE answer (#1099)", () => {
+  function answerOf(room: SyncRoom, claim = "") {
+    const sent: Uint8Array[] = [];
+    const ws = { data: { roomName: FILE }, readyState: 1, send: () => 0, sendBinary: (data: Uint8Array) => sent.push(data), close: () => undefined } as unknown as ServerWebSocket<WebSocketData>;
+    handleSyncMessage(room.yDoc, frame(MSG_LINEAGE, claim), ws, room);
+    return sent[0]!;
+  }
+
+  test("the answer names the history id and the capability", async () => {
+    const { room } = await openRoom();
+    const decoder = decoding.createDecoder(answerOf(room, room.lineageId));
+    expect(decoding.readVarUint(decoder)).toBe(MSG_LINEAGE);
+    expect(decoding.readVarString(decoder)).toBe(room.lineageId);
+    expect(decoding.readVarUint(decoder) & CAPABILITY_RECONCILE_DIFF).toBe(CAPABILITY_RECONCILE_DIFF);
+    expect(decoding.hasContent(decoder)).toBe(false);
+  });
+
+  test("a client that reads only the id (as before the capabilities) gets the same id and no error", async () => {
+    const { room } = await openRoom();
+    const decoder = decoding.createDecoder(answerOf(room));
+    // The old reading: type, id, nothing else.
+    expect(decoding.readVarUint(decoder)).toBe(MSG_LINEAGE);
+    expect(decoding.readVarString(decoder)).toBe(room.lineageId);
+  });
 });
 
 // PR 3: with the same history (named by the device), missing and new ids are a delete and an add, not another note.

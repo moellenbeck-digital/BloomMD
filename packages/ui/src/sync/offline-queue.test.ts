@@ -5,7 +5,7 @@ import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
 import { documentToYDoc, parseFile, planOfflineMerge, yDocToDocument, yRenameNode, yAddNode } from "@bloommd/core";
 import { SyncProvider } from "./SyncProvider";
-import { MAX_RECONCILE_LOG_BYTES, MAX_RECONCILE_LOG_ENTRIES, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_SYNC } from "./types";
+import { MAX_RECONCILE_LOG_BYTES, MAX_RECONCILE_LOG_ENTRIES, RECONCILE_FRAME_BUDGET_BYTES, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_SYNC } from "./types";
 import {
   createIndexedDbOfflineStorage,
   createMemoryOfflineStorage,
@@ -687,6 +687,45 @@ describe("the change log of the device (#1099)", () => {
     expect(internals.logGone).toBe(true);
     expect(internals.log).toHaveLength(0);
     provider.destroy();
+  });
+
+  test("the appendix never takes a frame over the budget, prefixes included: the log goes first at the border", () => {
+    // A frame that carries `size` characters twice (base and local); one typed character is the only log entry.
+    const frameAt = (size: number, withLog: boolean) => {
+      const { doc } = seed();
+      doc.getText("big").insert(0, "x".repeat(size));
+      const base = Y.encodeStateAsUpdate(doc);
+      const provider = new SyncProvider({
+        url: "ws://test",
+        doc,
+        lineageId: "room-history-1",
+        offline: { key: "k", storage: createMemoryOfflineStorage(), device: "Gerät A", base, saveDebounceMs: 1 },
+      });
+      doc.getText("probe").insert(0, "y");
+      if (!withLog) (provider as unknown as { logGone: boolean }).logGone = true;
+      provider.connect();
+      latest().open();
+      const frame = latest().sent.find((bytes) => messageType(bytes) === MSG_RECONCILE)!;
+      provider.destroy();
+      return { frame, log: reconcileOf(frame).log };
+    };
+    const probe = 400_000;
+    const perChar = (frameAt(probe + 1000, false).frame.length - frameAt(probe, false).frame.length) / 1000;
+    const border = Math.floor(probe + (RECONCILE_FRAME_BUDGET_BYTES - frameAt(probe, false).frame.length) / perChar);
+    let withLog = 0;
+    let withoutLog = 0;
+    for (let size = border - 40; size <= border + 40; size += 4) {
+      const { frame, log } = frameAt(size, true);
+      const plain = frameAt(size, false).frame.length;
+      // A frame that fits without the log fits with it; one that is over without it (#1077) gets no appendix either.
+      if (plain <= RECONCILE_FRAME_BUDGET_BYTES) expect(frame.length).toBeLessThanOrEqual(RECONCILE_FRAME_BUDGET_BYTES);
+      else expect(log).toBeNull();
+      if (log) withLog++;
+      else if (plain <= RECONCILE_FRAME_BUDGET_BYTES) withoutLog++;
+    }
+    // The sweep crosses the border: some frames still carry the log, and the larger ones do not.
+    expect(withLog).toBeGreaterThan(0);
+    expect(withoutLog).toBeGreaterThan(0);
   });
 
   test("the sum counts, not one entry: two entries under the cap, together over it, are dropped whole", () => {

@@ -79,6 +79,9 @@ const MESSAGE_TOO_LARGE_CLOSE_CODE = 1009;
 const DEFAULT_RESYNC_INTERVAL_MS = 20_000;
 const DEFAULT_CONNECTION_TIMEOUT_MS = 60_000;
 
+/** Bytes a length or count takes as a varuint (7 bits per byte). */
+const varUintSize = (value: number): number => (value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3 : value < 0x10000000 ? 4 : 5);
+
 export class SyncProvider {
   private ws: WebSocket | null = null;
   private doc: Y.Doc;
@@ -613,7 +616,7 @@ export class SyncProvider {
     encoding.writeVarUint8Array(reconcile, base);
     encoding.writeVarUint8Array(reconcile, state);
     // An old server never reads past `local`; a frame without the appendix is the old frame.
-    const log = this.logToSend(logFrom, base.length + state.length);
+    const log = this.logToSend(logFrom, encoding.length(reconcile));
     if (log.length > 0) {
       encoding.writeVarUint(reconcile, log.length);
       for (const entry of log) encoding.writeVarUint8Array(reconcile, entry);
@@ -630,7 +633,10 @@ export class SyncProvider {
     if (!this.lineageId || this.logGone) return [];
     const log = this.log.slice(from);
     const bytes = log.reduce((sum, entry) => sum + entry.length, 0);
-    if (log.length > MAX_RECONCILE_LOG_ENTRIES || bytes > MAX_RECONCILE_LOG_BYTES || frameBytes + bytes > RECONCILE_FRAME_BUDGET_BYTES) return [];
+    if (log.length > MAX_RECONCILE_LOG_ENTRIES || bytes > MAX_RECONCILE_LOG_BYTES) return [];
+    // `frameBytes` is the frame so far, prefixes included; the appendix adds the count and, per entry, its length prefix.
+    const appendix = varUintSize(log.length) + log.reduce((sum, entry) => sum + varUintSize(entry.length) + entry.length, 0);
+    if (frameBytes + appendix > RECONCILE_FRAME_BUDGET_BYTES) return [];
     return log;
   }
 

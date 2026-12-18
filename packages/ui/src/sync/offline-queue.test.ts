@@ -97,9 +97,11 @@ function lineageAnswer(capabilities: number | null, id = "room-history-1"): Uint
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
 
-function seed() {
+function seed(clientID?: number) {
   const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
   const doc = new Y.Doc();
+  // A fixed id keeps byte-exact frame sizes the same on every run (the id is stored as a varint).
+  if (clientID !== undefined) doc.clientID = clientID;
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server));
   return { server, doc };
 }
@@ -364,6 +366,32 @@ describe("offline queue provider", () => {
     expect(provider.getStatus()).toBe("connected");
     // The local state is untouched.
     expect(yDocToDocument(doc).nodes.get("alpha")!.title).toBe("Alpha lokal");
+    provider.destroy();
+  });
+
+  test("after the 4014 fallback to plain sync, later edits are not collected in the log (#861)", async () => {
+    const doc = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const provider = new SyncProvider({ url: "ws://test", doc, lineageId: "room-history-1", reconnectBaseDelayMs: 1 });
+    const internals = provider as unknown as { log: Uint8Array[]; logBytes: number; lineageId: string | undefined };
+    yRenameNode(doc, "alpha", "Alpha lokal");
+    expect(internals.log.length).toBeGreaterThan(0);
+    provider.connect();
+    latest().open();
+    latest().close(4014, "document-conflict");
+    expect(internals.lineageId).toBeUndefined();
+    expect(internals.log).toHaveLength(0);
+    // The plain connection comes up, the server answers, and the connection drops: now `base` is set again.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    latest().open();
+    expect(latest().sent.map(messageType)).not.toContain(MSG_RECONCILE);
+    latest().deliver(serverStep2(new Y.Doc(), Y.encodeStateVector(doc)));
+    latest().close(1006);
+    expect((provider as unknown as { base: Uint8Array | null }).base).not.toBeNull();
+    // Edits from here on are neither sent nor saved as a log, so nothing is collected for them.
+    yRenameNode(doc, "beta", "Beta lokal");
+    doc.getText("probe").insert(0, "y");
+    expect(internals.log).toHaveLength(0);
+    expect(internals.logBytes).toBe(0);
     provider.destroy();
   });
 
@@ -698,10 +726,15 @@ describe("the change log of the device (#1099)", () => {
     provider.destroy();
   });
 
-  test("the appendix never takes a frame over the budget, prefixes included: the log goes first at the border", () => {
+  // The client id is stored as a varint, so it moves the frame size by a few bytes. The border is estimated
+  // with the same id that is measured, once with a small and once with a very large id.
+  test.each([
+    ["small client id", 1],
+    ["very large client id", 4_000_000_000],
+  ])("the appendix never takes a frame over the budget, prefixes included: the log goes first at the border (%s)", (_name, clientID) => {
     // A frame that carries `size` characters twice (base and local); one typed character is the only log entry.
     const frameAt = (size: number, withLog: boolean) => {
-      const { doc } = seed();
+      const { doc } = seed(clientID);
       doc.getText("big").insert(0, "x".repeat(size));
       const base = Y.encodeStateAsUpdate(doc);
       const provider = new SyncProvider({

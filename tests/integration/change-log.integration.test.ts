@@ -19,11 +19,13 @@ import {
   yDocToDocument,
   yRenameNode,
 } from "../../packages/core/src/index";
+import { readFileSync } from "node:fs";
 import { SyncProvider } from "../../packages/ui/src/sync/SyncProvider";
 import { createMemoryOfflineStorage } from "../../packages/ui/src/sync/offline-queue";
 import {
   MAX_RECONCILE_LOG_BYTES as UI_MAX_RECONCILE_LOG_BYTES,
   MAX_RECONCILE_LOG_ENTRIES as UI_MAX_RECONCILE_LOG_ENTRIES,
+  RECONCILE_FRAME_BUDGET_BYTES,
 } from "../../packages/ui/src/sync/types";
 import { createRoomManager } from "../../packages/sync/src/rooms";
 import { createSyncServer } from "../../packages/sync/src/server";
@@ -159,6 +161,16 @@ describe("the change log of the device against the real server (#1099)", () => {
   test("the limit of the log is the same in the client and on the server", () => {
     expect(UI_MAX_RECONCILE_LOG_BYTES).toBe(MAX_RECONCILE_LOG_BYTES);
     expect(UI_MAX_RECONCILE_LOG_ENTRIES).toBe(MAX_RECONCILE_LOG_ENTRIES);
+  });
+
+  test("the frame budget of the device equals the default message limit of the server", () => {
+    // The server entry point starts a server when imported, so its default is read from the source line.
+    const source = readFileSync(new URL("../../packages/sync/src/index.ts", import.meta.url), "utf8");
+    const match = source.match(/maxMessageBytes:\s*parseInt\(process\.env\.SYNC_MAX_MESSAGE_BYTES \|\| String\(([\d\s*]+)\), 10\)/);
+    expect(match).not.toBeNull();
+    const serverDefault = match![1]!.split("*").reduce((product, factor) => product * Number(factor.trim()), 1);
+    expect(serverDefault).toBe(1024 * 1024);
+    expect(RECONCILE_FRAME_BUDGET_BYTES).toBe(serverDefault);
   });
 
   test("answer lost, taken back offline: the room has Alpha, no conflict copy", async () => {

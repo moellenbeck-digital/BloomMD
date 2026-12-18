@@ -151,7 +151,8 @@ entspricht der eines normalen Sync-Updates gleicher Größe. Der Raum wird dafü
 
 Im Ausweichpfad gilt das Gerät als abgeglichen; danach läuft der gewöhnliche Yjs-Merge. Der Ausweichpfad ist der
 gewöhnliche Yjs-Merge, nicht Regel A. Eine Konfliktkopie entsteht nicht; ändern beide Seiten dasselbe Feld, gilt eine
-Seite. Nur Text-Einfügungen an verschiedenen Stellen bleiben beide erhalten. Erneute Zustellung ändert nichts.
+Seite. Änderungen an verschiedenen Feldern und Text-Änderungen (Einfügen und Löschen) an verschiedenen Stellen
+bleiben beide erhalten. Erneute Zustellung ändert nichts.
 Ein Client mit nur lesendem Zugriff darf die Nachricht nicht senden; sie wird ignoriert.
 
 Warum `base` voll bleibt: Die Räume laufen mit `gc` an, gelöschter Inhalt geht dort verloren. Der Server kann `base` deshalb

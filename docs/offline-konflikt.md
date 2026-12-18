@@ -92,10 +92,12 @@ am Protokoll zwischen Gerät und Server (Ticket 1099):
 | Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
 | Notiz ab etwa 420 KB Markdown | Reconcile über 1 MiB, der Server schließt mit 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
 
-Gelöst (#1099, Teil 1a, nur Server): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
+Gelöst (#1099, Teil 1a Server, Teil 1b Client): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
 Eine Eingabe kam an, die Antwort ging verloren, und das Gerät nimmt sie offline zurück (die Rücknahme gilt) oder tippt weiter
-(neuer Wert); und das Gerät sah den Wert eines anderen Geräts und tippt darauf, dann bricht die Leitung. Den echten Client
-liefert Teil 1b; bis dahin sendet ihn kein Gerät.
+(neuer Wert); und das Gerät sah den Wert eines anderen Geräts und tippt darauf, dann bricht die Leitung. Der Client sendet das
+Protokoll seit Teil 1b (nur mit Verlaufs-Angabe, siehe „Änderungsprotokoll des Geräts“). Das greift, wenn der Vergleichsstand
+des Geräts bis dahin nicht vorgerückt ist, etwa bei einer Eingabe im Handshake oder einem Abbruch vor der Antwort auf den
+Abgleich. Rückt er beim Abbruch vor (siehe unten, offene Grenze), hilft das Protokoll nicht.
 
 Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
 geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand den Text sonst geändert hat.
@@ -142,6 +144,25 @@ verloren.
 
 Jede reine Löschung (ein Eintrag ohne Strukturen) beendet den genutzten Anfang des Protokolls. Sie zählt nie als „der Raum
 hat den Eintrag“, auch alle Einträge danach bleiben ungenutzt. Der Vergleichsstand bleibt dann beim Stand vor der Löschung.
+
+### Client-Seite (Teil 1b)
+
+| Thema | Regel |
+|---|---|
+| Was das Gerät führt | Jedes Update seines Y.Doc seit `base` (Event `update`), eigene und empfangene, in der Reihenfolge der Übernahme |
+| Wann es leer beginnt | Sobald `base` vorrückt (Antwort des Servers auf den Handshake mit Speichern, Ende einer bestätigten Verbindung) und bei `base = null` (4014-Rückfall) |
+| Wann es mitgesendet wird | Nur wenn das Gerät den Verlauf des Raums benennt (`lineageId`, der Claim geht in derselben Verbindung vorab raus), beim Abgleich nach dem Verbinden und bei Eingaben während des Handshakes |
+| Handshake-Abgleich | Das Protokoll beginnt beim Stand, den dieser Frame als `base` trägt; ein späterer Frame sendet nur, was seit dem früheren dazukam |
+| Deckel | Summe der Bytes höchstens 256 KiB (`MAX_RECONCILE_LOG_BYTES`) und höchstens 10.000 Einträge (`MAX_RECONCILE_LOG_ENTRIES`); beide gespiegelt in `packages/ui/src/sync/types.ts`. Darüber verwirft das Gerät das ganze Protokoll und merkt „verworfen“; es baut es erst wieder auf, wenn `base` vorrückt. Es sendet dann kein Anhängsel. Der Server verwirft ein Protokoll mit mehr Einträgen als Ganzes; das Gerät sendet es gar nicht erst |
+| Rahmen | Das Anhängsel macht keinen Frame größer als 1 MiB (Standard von `SYNC_MAX_MESSAGE_BYTES`): Würde es das tun, entfällt es, und der Frame ist der alte. Gezählt wird der ganze Frame mit Kopf, Gerätename und Längenpräfixen, auch die der Einträge. Ein Frame, der schon ohne Anhängsel über 1 MiB liegt (#1077), bleibt, wie er war. Das Budget steht fest im Gerät (`RECONCILE_FRAME_BUDGET_BYTES`); ein kleineres Server-Limit braucht ein kleineres Budget |
+| Speicher | Im selben Datensatz wie `state`, `base` und `lineageId`: Feld `log` (Liste von Updates) oder `logGone`. Beides ist optional. Die Obergrenze für Einträge begrenzt auch die Größe des Datensatzes; ein gespeichertes Protokoll darüber lädt als verworfen |
+| Alter Datensatz ohne Feld | Lädt wie bisher. Hat er offene Eingaben, gilt das Protokoll als verworfen (was seit `base` geschah, ist unbekannt), bis `base` vorrückt |
+| Beschädigtes Feld | Gilt als verworfen, kein Fehler |
+| Ohne `lineageId` | Das Gerät führt und speichert kein Protokoll; Verhalten und Datensatz wie vor Teil 1b |
+
+Das Gerät markiert eigene Einträge nicht als „gesendet“: Der Server prüft selbst, was der Raum hat. Teil 1b ändert weder Wire-Format
+noch `SYNC_MAX_MESSAGE_BYTES`. Offene Grenze: Das Gerät nimmt beim Abbruch weiter den ganzen lokalen Stand als abgeglichen (`base`
+rückt vor), auch eine live gesendete Eingabe ohne Antwort; erst ein späterer Teil ändert das (#861, Punkt 3).
 
 ## Alte Clients ohne Verlaufs-Angabe (#861, #1097)
 

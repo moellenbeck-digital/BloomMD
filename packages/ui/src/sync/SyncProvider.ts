@@ -11,6 +11,9 @@ import {
   MSG_LINEAGE,
   MSG_RECONCILE,
   AWARENESS_COLORS,
+  MAX_RECONCILE_LOG_BYTES,
+  MAX_RECONCILE_LOG_ENTRIES,
+  RECONCILE_FRAME_BUDGET_BYTES,
   type SyncStatus,
   type SyncFailure,
   type AwarenessIdentity,
@@ -29,6 +32,13 @@ export interface OfflineQueueOptions {
   device: string;
   /** Base restored from the storage together with queued edits; null for a document without any. */
   base?: Uint8Array | null;
+  /**
+   * Change log restored with `base` (#1099). Absent for a record from before the log: the provider
+   * cannot know what happened since `base`, so it sends no log until `base` moves.
+   */
+  log?: Uint8Array[];
+  /** The restored log was dropped at its cap. */
+  logGone?: boolean;
   /** Delay before a change is written locally. */
   saveDebounceMs?: number;
   /** Called whenever the number of queued (not yet delivered) state changes between none and some. */
@@ -69,6 +79,9 @@ const MESSAGE_TOO_LARGE_CLOSE_CODE = 1009;
 const DEFAULT_RESYNC_INTERVAL_MS = 20_000;
 const DEFAULT_CONNECTION_TIMEOUT_MS = 60_000;
 
+/** Bytes a length or count takes as a varuint (7 bits per byte). */
+const varUintSize = (value: number): number => (value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3 : value < 0x10000000 ? 4 : 5);
+
 export class SyncProvider {
   private ws: WebSocket | null = null;
   private doc: Y.Doc;
@@ -103,6 +116,16 @@ export class SyncProvider {
   private reconcilingColor = false;
   private readonly offline: OfflineQueueOptions | null;
   private lineageId: string | undefined;
+  /**
+   * Change log (#1099): every update of the document since `base`, own and received, in order. Kept
+   * only with a `lineageId`: the server compares a log with the room's history only then. It goes
+   * out with the reconcile, never alone. Over a cap (bytes or entries) it is dropped as a whole (`logGone`) and not
+   * rebuilt until `base` moves, because a log with holes would give a wrong starting point.
+   */
+  private log: Uint8Array[] = [];
+  private logBytes = 0;
+  private logGone = false;
+  private logHandler: ((update: Uint8Array) => void) | null = null;
   /** State both sides last agreed on; stays put while offline. */
   private base: Uint8Array | null;
   /** True while connected and something was exchanged since `base` was taken. */
@@ -119,8 +142,9 @@ export class SyncProvider {
    * plain update can build on structures the room does not have, and the handshake guard of the
    * server then puts it back (#861). Local edits wait here and go out as offline state instead.
    * `base` is the state the edits are compared with, `edited` says that one still waits.
+   * `logFrom` is the length of the log when `base` was taken: the log of such a reconcile starts there.
    */
-  private handshake: { base: Uint8Array; edited: boolean } | null = null;
+  private handshake: { base: Uint8Array; edited: boolean; logFrom: number } | null = null;
   /** SyncStep1 sent and SyncStep2 received on the current connection; answers come in order. */
   private step1Sent = 0;
   private step2Seen = 0;
@@ -156,6 +180,24 @@ export class SyncProvider {
     // Without a local queue (no IndexedDB) nothing stored the base, so it is a guess until the
     // first server answer. The fallback in `onclose` relies on that.
     this.baseIsStartState = !opts.offline && this.base !== null;
+
+    if (this.lineageId) {
+      const restored = opts.offline?.base ? opts.offline : null;
+      if (restored?.log) {
+        this.log = [...restored.log];
+        this.logBytes = restored.log.reduce((sum, entry) => sum + entry.length, 0);
+        this.logGone = restored.logGone === true || this.logBytes > MAX_RECONCILE_LOG_BYTES || this.log.length > MAX_RECONCILE_LOG_ENTRIES;
+      } else if (restored) {
+        // A record without a log: whatever happened since its base is unknown.
+        this.logGone = restored.logGone === true || hasPendingChanges(Y.encodeStateAsUpdate(this.doc), restored.base!);
+      }
+      if (this.logGone) {
+        this.log = [];
+        this.logBytes = 0;
+      }
+      this.logHandler = (update) => this.recordUpdate(update);
+      this.doc.on("update", this.logHandler);
+    }
 
     if (this.offline) {
       this.persistHandler = () => this.scheduleSave();
@@ -232,7 +274,7 @@ export class SyncProvider {
       // server has compared them with the base (conflict rule A).
       this.announceOfflineState(ws);
       // Without a base (the note is still empty) there is nothing to compare an edit with.
-      this.handshake = this.base ? { base: Y.encodeStateAsUpdate(this.doc), edited: false } : null;
+      this.handshake = this.base ? { base: Y.encodeStateAsUpdate(this.doc), edited: false, logFrom: this.log.length } : null;
       this.step1Sent = 0;
       this.step2Seen = 0;
       this.settleAt = 1;
@@ -345,6 +387,7 @@ export class SyncProvider {
             this.settleAt = this.step1Sent;
           }
           this.handshake.base = Y.encodeStateAsUpdate(this.doc);
+          this.handshake.logFrom = this.log.length;
         }
       } else if (messageType === MSG_AWARENESS) {
         const update = decoding.readVarUint8Array(decoder);
@@ -388,6 +431,9 @@ export class SyncProvider {
         }
         this.base = null;
         this.lineageId = undefined;
+        if (this.logHandler) this.doc.off("update", this.logHandler);
+        this.logHandler = null;
+        this.resetLog();
         this.baseIsStartState = false;
         this.baseDirty = false;
       }
@@ -447,6 +493,8 @@ export class SyncProvider {
 
   destroy(): void {
     this.disconnect();
+    if (this.logHandler) this.doc.off("update", this.logHandler);
+    this.logHandler = null;
     if (this.offline) {
       void this.saveNow();
       if (this.persistHandler) this.doc.off("update", this.persistHandler);
@@ -558,17 +606,62 @@ export class SyncProvider {
 
     const state = Y.encodeStateAsUpdate(this.doc);
     if (!this.base || !hasPendingChanges(state, this.base)) return;
-    this.sendReconcile(ws, this.base, state);
+    this.sendReconcile(ws, this.base, state, 0);
   }
 
-  private sendReconcile(ws: WebSocket, base: Uint8Array, state: Uint8Array): void {
+  /** `logFrom`: the log entries from this index on are the updates since `base`. */
+  private sendReconcile(ws: WebSocket, base: Uint8Array, state: Uint8Array, logFrom: number): void {
     const reconcile = encoding.createEncoder();
     encoding.writeVarUint(reconcile, MSG_RECONCILE);
     // An empty label becomes the server's "unknown device".
     encoding.writeVarString(reconcile, this.offline?.device ?? "");
     encoding.writeVarUint8Array(reconcile, base);
     encoding.writeVarUint8Array(reconcile, state);
+    // An old server never reads past `local`; a frame without the appendix is the old frame.
+    const log = this.logToSend(logFrom, encoding.length(reconcile));
+    if (log.length > 0) {
+      encoding.writeVarUint(reconcile, log.length);
+      for (const entry of log) encoding.writeVarUint8Array(reconcile, entry);
+    }
     ws.send(encoding.toUint8Array(reconcile));
+  }
+
+  /**
+   * The log to append: only for a device that names the room's history, only whole and within the
+   * caps (bytes and entries), and only when the frame stays within the size budget. Otherwise nothing: the server then
+   * compares with `base` alone, as before the log.
+   */
+  private logToSend(from: number, frameBytes: number): Uint8Array[] {
+    if (!this.lineageId || this.logGone) return [];
+    const log = this.log.slice(from);
+    const bytes = log.reduce((sum, entry) => sum + entry.length, 0);
+    if (log.length > MAX_RECONCILE_LOG_ENTRIES || bytes > MAX_RECONCILE_LOG_BYTES) return [];
+    // `frameBytes` is the frame so far, prefixes included; the appendix adds the count and, per entry, its length prefix.
+    const appendix = varUintSize(log.length) + log.reduce((sum, entry) => sum + varUintSize(entry.length) + entry.length, 0);
+    if (frameBytes + appendix > RECONCILE_FRAME_BUDGET_BYTES) return [];
+    return log;
+  }
+
+  private recordUpdate(update: Uint8Array): void {
+    // Without a history id (the plain-sync fallback) the log is neither sent nor saved: do not collect it.
+    if (!this.lineageId) return;
+    // Without a base there is nothing to be "since" (the note is still empty).
+    if (!this.base || this.logGone) return;
+    if (this.logBytes + update.length > MAX_RECONCILE_LOG_BYTES || this.log.length >= MAX_RECONCILE_LOG_ENTRIES) {
+      this.log = [];
+      this.logBytes = 0;
+      this.logGone = true;
+      return;
+    }
+    this.log.push(update);
+    this.logBytes += update.length;
+  }
+
+  /** `base` moved: what happened since it is nothing yet. */
+  private resetLog(): void {
+    this.log = [];
+    this.logBytes = 0;
+    this.logGone = false;
   }
 
   /** Sends edits made during the handshake as offline state, so that the server merges them. */
@@ -577,8 +670,9 @@ export class SyncProvider {
     if (!handshake?.edited || ws?.readyState !== WebSocket.OPEN) return;
     handshake.edited = false;
     const state = Y.encodeStateAsUpdate(this.doc);
-    this.sendReconcile(ws, handshake.base, state);
+    this.sendReconcile(ws, handshake.base, state, handshake.logFrom);
     handshake.base = state;
+    handshake.logFrom = this.log.length;
     // The server does not send this connection what it wrote while merging.
     this.sendSyncStep1(ws);
   }
@@ -603,6 +697,7 @@ export class SyncProvider {
     // A note that is still empty is no base (see `startBase`).
     if (this.doc.getMap("nodes").size === 0) return;
     this.base = Y.encodeStateAsUpdate(this.doc);
+    this.resetLog();
   }
 
   private scheduleSave(): void {
@@ -625,7 +720,12 @@ export class SyncProvider {
     const state = Y.encodeStateAsUpdate(this.doc);
     const base = this.base;
     try {
-      await offline.storage.save(offline.key, { state, base, savedAt: Date.now(), ...(this.lineageId ? { lineageId: this.lineageId } : {}) });
+      await offline.storage.save(offline.key, {
+        state,
+        base,
+        savedAt: Date.now(),
+        ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
+      });
     } catch (error) {
       console.warn("[bloommd] Offline queue could not be saved:", { error: error instanceof Error ? error.name : "unknown" });
       return;

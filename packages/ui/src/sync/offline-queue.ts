@@ -22,6 +22,14 @@ export interface OfflineRecord {
    * for a state built on this device. Sent to the server, which compares it with its own.
    */
   lineageId?: string;
+  /**
+   * The change log (#1099): every update of the document since `base`, own and received, in order.
+   * Stored in the same record as `base`, so a reload keeps both. Absent in a record from before the
+   * log and for a device without `lineageId`.
+   */
+  log?: Uint8Array[];
+  /** The log went over its cap and was dropped; it stays dropped until `base` moves. */
+  logGone?: true;
 }
 
 export interface OfflineStorage {
@@ -103,7 +111,13 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
     async load(key) {
       const value = (await request((await store("readonly")).get(key))) as OfflineRecord | undefined;
       if (!value?.state) return null;
-      return { state: new Uint8Array(value.state), base: value.base ? new Uint8Array(value.base) : null, savedAt: value.savedAt, ...(typeof value.lineageId === "string" ? { lineageId: value.lineageId } : {}) };
+      return {
+        state: new Uint8Array(value.state),
+        base: value.base ? new Uint8Array(value.base) : null,
+        savedAt: value.savedAt,
+        ...(typeof value.lineageId === "string" ? { lineageId: value.lineageId } : {}),
+        ...restoredLog(value),
+      };
     },
     async save(key, record) {
       await request((await store("readwrite")).put(record, key));
@@ -115,6 +129,15 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
 }
 
 const DEVICE_STORAGE_KEY = "bloommd-device-label";
+
+/** The log of a stored record. A record from before the log has none; a damaged one counts as dropped. */
+function restoredLog(value: OfflineRecord): Pick<OfflineRecord, "log" | "logGone"> {
+  if (value.log === undefined && value.logGone === undefined) return {};
+  if (value.logGone === true) return { logGone: true };
+  const entries: unknown = value.log;
+  if (!Array.isArray(entries) || !entries.every((entry) => entry instanceof Uint8Array || entry instanceof ArrayBuffer)) return { logGone: true };
+  return { log: entries.map((entry: Uint8Array | ArrayBuffer) => new Uint8Array(entry)) };
+}
 
 /**
  * The label of this browser/device as shown in conflict copies. A person may set it with

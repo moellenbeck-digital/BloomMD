@@ -781,7 +781,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       if (meta.get("filePath") !== openFilePath) meta.set("filePath", openFilePath);
       get().setDocument(yDocToDocument(restored), restored);
       set({ offlinePending: true });
-      launch(restored, { ...offline, base: record.base }, undefined, record.lineageId);
+      launch(restored, { ...offline, base: record.base, log: record.log, logGone: record.logGone }, undefined, record.lineageId);
     });
   },
 

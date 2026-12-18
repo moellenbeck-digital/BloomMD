@@ -431,6 +431,8 @@ export class SyncProvider {
         }
         this.base = null;
         this.lineageId = undefined;
+        if (this.logHandler) this.doc.off("update", this.logHandler);
+        this.logHandler = null;
         this.resetLog();
         this.baseIsStartState = false;
         this.baseDirty = false;
@@ -641,6 +643,8 @@ export class SyncProvider {
   }
 
   private recordUpdate(update: Uint8Array): void {
+    // Without a history id (the plain-sync fallback) the log is neither sent nor saved: do not collect it.
+    if (!this.lineageId) return;
     // Without a base there is nothing to be "since" (the note is still empty).
     if (!this.base || this.logGone) return;
     if (this.logBytes + update.length > MAX_RECONCILE_LOG_BYTES || this.log.length >= MAX_RECONCILE_LOG_ENTRIES) {

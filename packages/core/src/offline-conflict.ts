@@ -645,14 +645,40 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
     // the room's text becomes the copy), so both values survive.
     const ownY = docFromUpdate(input.ownEdits);
     const ownDocument = yDocToDocument(ownY);
-    ownY.destroy();
+    // A differing text is not enough: Yjs keeps edits at different places of a text, so the device
+    // can show the own change inside a longer text. Only an own entry that the device state no
+    // longer holds (replaced, or deleted by someone else) counts as lost.
+    const localDeletions = Y.createDeleteSetFromStructStore(localY.store);
+    const baseState = Y.decodeStateVector(Y.encodeStateVector(baseY!));
+    const heldByDevice = (item: Y.Item): boolean => {
+      if (Y.getState(localY.store, item.id.client) < item.id.clock + item.length) return false;
+      for (let offset = 0; offset < item.length; offset++) {
+        if (Y.isDeleted(localDeletions, Y.createID(item.id.client, item.id.clock + offset))) return false;
+      }
+      return true;
+    };
+    /** Entries the device wrote since the base that are still alive in the own edits. */
+    const ownNewItems = (id: string, field: "title" | "content"): Y.Item[] => {
+      const items: Y.Item[] = [];
+      const fresh = (item: Y.Item) => !item.deleted && item.id.clock >= (baseState.get(item.id.client) ?? 0);
+      if (field === "title") {
+        const item = ownY.getMap<Y.Map<unknown>>("nodes").get(id)?._map.get("title");
+        if (item && fresh(item)) items.push(item);
+      } else {
+        for (let item = ownY.getMap<Y.Text>("nodeContents").get(id)?._start ?? null; item; item = item.right) {
+          if (fresh(item)) items.push(item);
+        }
+      }
+      return items;
+    };
     for (const [id, base] of baseDocument.nodes) {
       const own = ownDocument.nodes.get(id);
       const local = localDocument.nodes.get(id);
       const current = serverDocument.nodes.get(id);
       if (!own || !local || !current) continue;
       const lost = (field: "title" | "content") =>
-        own[field] !== base[field] && own[field] !== local[field] && own[field] !== current[field];
+        own[field] !== base[field] && own[field] !== local[field] && own[field] !== current[field]
+        && ownNewItems(id, field).some((item) => !heldByDevice(item));
       const title = lost("title");
       const content = lost("content");
       if (!title && !content) continue;
@@ -670,6 +696,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       localChanged.add(id);
       changed = true;
     }
+    ownY.destroy();
   }
 
   return {

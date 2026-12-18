@@ -124,11 +124,24 @@ den Eintrag neu schreibt, also sagt „gelöscht“ nichts darüber, ob die Lös
 |---|---|
 | Kein Anhängsel (alter Client) | wie bisher, nur `base` |
 | Verlaufs-Angabe fehlt oder ist falsch | Anhängsel wird nicht gelesen |
-| Anhängsel unlesbar, Eintrag kein Update, Summe der Einträge über 256 KiB | gilt als kein Protokoll; der Abgleich läuft gegen `base`; Betriebsereignis `offline.log` (`dropped`) |
+| Anhängsel unlesbar, Eintrag kein Update, Summe der Einträge über 256 KiB, mehr als 10.000 Einträge, Rechenaufwand über der Grenze | gilt als kein Protokoll; der Abgleich läuft gegen `base`; Betriebsereignis `offline.log` (`dropped`) |
 | Eintrag, den der Raum nicht hat | Der Anfang endet davor |
 
-Der Deckel gilt für die Summe der Bytes. Das Gerät sendet bei Überschreitung gar kein Protokoll und verwirft nie einzelne
-Einträge. Ein alter Server liest nur bis `local` und ignoriert das Anhängsel.
+Es gibt zwei Obergrenzen für das Protokoll: die Summe der Bytes (256 KiB) und die Anzahl der Einträge
+(`MAX_RECONCILE_LOG_ENTRIES`, 10.000). Ein Texteintrag braucht etwa 15 bis 30 Byte, die Bytegrenze erlaubt also 9.000 bis
+17.000 Einträge. 10.000 reichen für eine lange Sitzung mit Einzeltasten-Einträgen. Das Gerät sendet bei Überschreitung
+einer der beiden Grenzen gar kein Protokoll und verwirft nie einzelne Einträge. Ein alter Server liest nur bis `local`
+und ignoriert das Anhängsel.
+
+Der Rechenaufwand je Eintrag richtet sich nach dem Eintrag selbst. Der Server prüft jede Struktur gegen den State-Vector des
+Raums und jeden Löschbereich des Eintrags per Suche in den gelöschten Bereichen des Raums. Beides wird je Aufruf einmal
+aufgebaut. Das Löschset des Raums wird nie je Eintrag neu zusammengeführt. Zusätzlich gilt ein Rechenbudget je Protokoll
+(`MAX_RECONCILE_LOG_WORK`, 100.000 Einheiten: eine je Eintrag, je Struktur und je Löschbereich). Reicht es nicht, bricht die
+Prüfung ab, der Abgleich läuft gegen `base` und der Server meldet `offline.log` (`dropped`). Der Abgleich selbst geht nie
+verloren.
+
+Jede reine Löschung (ein Eintrag ohne Strukturen) beendet den genutzten Anfang des Protokolls. Sie zählt nie als „der Raum
+hat den Eintrag“, auch alle Einträge danach bleiben ungenutzt. Der Vergleichsstand bleibt dann beim Stand vor der Löschung.
 
 ## Alte Clients ohne Verlaufs-Angabe (#861, #1097)
 

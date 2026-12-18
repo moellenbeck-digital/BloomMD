@@ -138,20 +138,22 @@ Der Server baut `local` aus `base` und der Differenz in einem temporären Y.Doc 
 | Nach `base` und nach der Differenz bleiben keine offenen Strukturen und keine offenen Löschbereiche | Ausweichpfad |
 | State-Vector des Ergebnisses gleich dem genannten | Ausweichpfad |
 
-Eine Obergrenze für die Größe des Ergebnisses gibt es nicht: Yjs teilt beim Einarbeiten Strukturen (17 bis 20 Byte je
-Änderung) und behält Löschbereiche, das Ergebnis kann also um mehr als jede feste Zugabe über `base` + Differenz liegen
-(Test: 150 verstreute Änderungen und ein gelöschter Knoten bei etwa 430 KB). Eingabe und Aufwand sind durch das
-Nachrichtenlimit (1 MiB) gedeckt; der Raum wird dafür nicht gelesen.
+Eine Obergrenze für die Größe des Ergebnisses gibt es nicht: Yjs teilt beim Einarbeiten Strukturen (Größenordnung 10 bis 20
+Byte je Änderung, netto gemessen etwa 13 Byte) und behält Löschbereiche, das Ergebnis kann also um mehr als jede feste
+Zugabe über `base` + Differenz liegen (Test: 150 verstreute Änderungen und ein gelöschter Knoten bei etwa 430 KB Markdown).
+Die Nachrichtengrenze (1 MiB) begrenzt die Eingabegröße; die Rechenzeit hängt von der Struktur der Differenz ab und
+entspricht der eines normalen Sync-Updates gleicher Größe. Der Raum wird dafür nicht gelesen.
 
-Im Ausweichpfad gilt das Gerät als abgeglichen; der gewöhnliche Handshake führt die Zustände ohne Verlust zusammen.
-Der Ausweichpfad bildet keine Konfliktkopie: Die Zustände verschmelzen still nach Regel A, ohne Verlust. Erneute Zustellung
-ändert nichts.
+Im Ausweichpfad gilt das Gerät als abgeglichen; danach läuft der gewöhnliche Yjs-Merge. Der Ausweichpfad ist der
+gewöhnliche Yjs-Merge, nicht Regel A. Eine Konfliktkopie entsteht nicht; ändern beide Seiten dasselbe Feld, gilt eine
+Seite. Nur Text-Einfügungen an verschiedenen Stellen bleiben beide erhalten. Erneute Zustellung ändert nichts.
 Ein Client mit nur lesendem Zugriff darf die Nachricht nicht senden; sie wird ignoriert.
 
 Warum `base` voll bleibt: Die Räume laufen mit `gc` an, gelöschter Inhalt geht dort verloren. Der Server kann `base` deshalb
 nicht aus dem Raum bilden, und ein Speicher je Gerät ist nicht vorgesehen. Daraus folgt die Grenze: `base` allein muss in
-eine Nachricht passen (je Knoten rund 145 Byte Aufbau, dazu ein Byte je Zeichen; getestet bis 700 KB Markdown bei
-1.000 Knoten, die Rechnung ergibt etwas mehr, ist aber nicht belegt).
+eine Nachricht passen (je Knoten rund 145 Byte Aufbau, dazu ein Byte je Zeichen; getestet sind mindestens 700 KB Markdown
+bei 1.000 Knoten; rechnerisch bleiben von 1 MiB nach 1.000 Knoten × ca. 145 Byte rund 900 KB für `base`, das ist nicht
+belegt).
 
 Bekannte Grenze: Kommt die Antwort des Servers auf `MSG_LINEAGE` erst nach `capabilityWaitMs` (5 s), geht der ganze Frame.
 Ist er größer als 1 MiB, schließt der Server mit 1009 (die App zeigt „Notiz zu groß“, #1077). Das betrifft große Notizen

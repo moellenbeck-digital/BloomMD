@@ -86,9 +86,10 @@ export function stateFromDifference(base: Uint8Array, difference: Uint8Array, cl
     if (claimed.size !== actual.size || [...actual].some(([client, clock]) => claimed.get(client) !== clock)) {
       throw new Error("difference does not give the claimed state");
     }
-    // No bound on the size of the state: Yjs splits structures when it takes a difference in (17 to 20
-    // bytes per change) and keeps deleted ranges, so the state can be bigger than base plus difference
-    // by more than any fixed slack. Input and work are covered by the message limit.
+    // No bound on the size of the state: Yjs splits structures when it takes a difference in (order of
+    // 10 to 20 bytes per change) and keeps deleted ranges, so the state can be bigger than base plus
+    // difference by more than any fixed slack. The message limit bounds the input size; the compute
+    // time depends on the structure of the difference and is that of an ordinary sync update of the same size.
     return Y.encodeStateAsUpdate(doc);
   } finally {
     doc.destroy();

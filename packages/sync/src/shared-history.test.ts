@@ -575,7 +575,7 @@ describe("large note: one small offline edit, 1000 nodes (#861, #1099)", () => {
     expect(whole.copies).toHaveLength(1);
   });
 
-  // Yjs splits structures when it takes a difference in (17 to 20 bytes per change), and deleted ranges
+  // Yjs splits structures when it takes a difference in (order of 10 to 20 bytes per change), and deleted ranges
   // come with it. A reconstructed state may therefore be bigger than base plus difference by far more
   // than a fixed slack; a bound of that kind rejected honest sessions with ~100 scattered edits.
   describe("many scattered edits in a large note: the difference is as good as the whole frame", () => {

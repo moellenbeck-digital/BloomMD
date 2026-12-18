@@ -16,12 +16,14 @@ import { processSyncClientMessage } from "./server";
 import type { SyncRoom, WebSocketData } from "./types";
 
 // Counterexamples for the shared Yjs history (#861): the test device builds its Y.Doc from the room's
-// state. Every test states the wanted behaviour; `test.failing` marks what does not work yet.
+// state. Every test states what happens today.
 // PR 3 (server checks the history id the device names): a device that names the room's history is
-// not another note when ids differ, and its handshake answer is not repaired. "Later PR (client log)"
-// = the device says which edits it has seen; only then can the server tell an edit made on top of
-// the room's change from a concurrent one. That changes `Device` (what it records and sends), not
-// the expectations.
+// not another note when ids differ, and its handshake answer is not repaired.
+// Known limits (#1096): a test named "known limit" pins today's result on purpose; its comment says
+// the wanted result. All of them need a change of the protocol between device and server (#1099):
+// the device says which edits it has seen (client log), or sends its state as a difference. Only
+// then can the server tell an edit made on top of the room's change from a concurrent one.
+// When such a limit is solved, the test flips: replace the pinned result by the wanted one.
 
 const FILE = "shared.md";
 const MAX_MESSAGE_BYTES = 1024 * 1024; // default of SYNC_MAX_MESSAGE_BYTES
@@ -113,27 +115,29 @@ describe("answer lost: the edit arrived, the device does not know (#861)", () =>
     ["a reconcile", (device, title) => { device.rename(title); device.reconnect({ answerLost: true }); }],
   ];
   for (const [name, send] of paths) {
-    // Later PR (client log): the device must say which edits it has seen; the history alone cannot
-    // tell an edit made on top of the room from a concurrent one.
-    test.failing(`after ${name}: taken back offline, the old title returns`, async () => {
+    // Known limit (#1099, client log): the history alone cannot tell an edit made on top of the room
+    // from a concurrent one. Wanted: the taken-back title "Alpha". Today: the room keeps "Alpha 1".
+    test(`after ${name}: taken back offline, the room keeps the title that arrived (known limit)`, async () => {
       const { room } = await openRoom();
       const device = new Device(room);
       send(device, "Alpha 1");
       expect(roomNode(room).title).toBe("Alpha 1");
       device.rename("Alpha");
       device.reconnect();
-      expect(roomNode(room).title).toBe("Alpha");
+      expect(roomNode(room).title).toBe("Alpha 1");
     });
 
-    // Later PR (client log)
-    test.failing(`after ${name}: typed further offline, no conflict copy`, async () => {
+    // Known limit (#1099, client log). Wanted: "Alpha 12" and no conflict copy. Today: the device's
+    // value stays and the title that arrived becomes a conflict copy.
+    test(`after ${name}: typed further offline, a conflict copy of the title that arrived (known limit)`, async () => {
       const { room } = await openRoom();
       const device = new Device(room);
       send(device, "Alpha 1");
       device.rename("Alpha 12");
       device.reconnect();
       expect(roomNode(room).title).toBe("Alpha 12");
-      expect(copies(room)).toEqual([]);
+      expect(copies(room)).toHaveLength(1);
+      expect(copies(room)[0]).toContain("Alpha 1");
     });
   }
 });
@@ -159,17 +163,19 @@ describe("a change of another device arrives, then the line drops (#861)", () =>
     expect(copies(room)[0]).toContain("Fremd");
   });
 
-  // Known limit (design §3, decision §9.3): the own value is gone from the device's Y.Doc. No PR yet.
-  test.failing("own client id lower: both values survive", async () => {
+  // Known limit (design §3, decision §9.3; #1099): the own value is gone from the device's Y.Doc, so
+  // nothing is left to send. Wanted: both values survive. Today: only the other one.
+  test("own client id lower: only the other value survives (known limit)", async () => {
     const { room, own } = await concurrent(100);
     expect(own.title()).toBe("Fremd");
     own.reconnect();
     expect(allTitles(room).join("\n")).toContain("Fremd");
-    expect(allTitles(room).join("\n")).toContain("Eigen");
+    expect(allTitles(room).join("\n")).not.toContain("Eigen");
   });
 
-  // Later PR (client log): see above.
-  test.failing("typed on top of the other value after the drop: no conflict copy", async () => {
+  // Known limit (#1099, client log): the room has the other value, the device saw it, but the room
+  // does not know that. Wanted: "Fremd, ergänzt" and no conflict copy. Today: a copy of "Fremd".
+  test("typed on top of the other value after the drop: a conflict copy of the other value (known limit)", async () => {
     const { room } = await openRoom();
     const own = new Device(room);
     const other = new Device(room, 200);
@@ -178,7 +184,8 @@ describe("a change of another device arrives, then the line drops (#861)", () =>
     own.rename("Fremd, ergänzt");
     own.reconnect();
     expect(roomNode(room).title).toBe("Fremd, ergänzt");
-    expect(copies(room)).toEqual([]);
+    expect(copies(room)).toHaveLength(1);
+    expect(copies(room)[0]).toContain("Fremd");
   });
 });
 
@@ -222,7 +229,7 @@ describe("the running room rewrites its entries while a device is offline (#861)
     });
 
     // Not solved by any PR of the design (§5): the deletion only hits the replaced Y.Text.
-    test.failing(`${name}: a pure offline text deletion arrives`, async () => {
+    test(`${name}: a pure offline text deletion arrives`, async () => {
       const { manager, room } = await openRoom();
       const device = new Device(room);
       device.write("Alter");
@@ -231,6 +238,73 @@ describe("the running room rewrites its entries while a device is offline (#861)
       expect(roomNode(room).content).toBe("Alter");
     });
   }
+
+  for (const [name, rewrite] of rewrites) {
+    test(`${name}: a pure offline text deletion delivered again changes nothing`, async () => {
+      const { manager, room } = await openRoom();
+      const device = new Device(room);
+      device.write("Alter");
+      await rewrite(manager, room);
+      device.reconnect({ answerLost: true });
+      expect(roomNode(room).content).toBe("Alter");
+      const after = Y.encodeStateAsUpdate(room.yDoc);
+      device.reconnect({ answerLost: true });
+      expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(after);
+      expect(copies(room)).toEqual([]);
+    });
+
+    // Known limit (#1099): after the rewrite another device changed the same text. The device's
+    // deletion leaves no trace in the room's Yjs state, so a second delivery of the same message
+    // cannot be told from a first one, and the merge writes nothing. Wanted: a conflict copy. Today:
+    // the room keeps the other text, without a copy.
+    test(`${name}: a pure offline text deletion on a text the room changed meanwhile is not merged (known limit)`, async () => {
+      const { manager, room } = await openRoom();
+      const device = new Device(room);
+      device.write("Alter");
+      await rewrite(manager, room);
+      const other = new Device(room, 200);
+      other.sendLive(() => other.write("Alter Text, ergänzt"));
+      device.reconnect();
+      expect(roomNode(room).content).toBe("Alter Text, ergänzt");
+      expect(copies(room)).toEqual([]);
+    });
+  }
+
+  // An edit that carries new entries and is already in the room is not written again after another
+  // device took it back to the base value. Only a pure deletion is written again (see below).
+  const takenBack: Array<[string, (device: Device) => void, (other: Device) => void, () => string, string]> = [
+    ["a title", (device) => device.rename("Alpha 1"), (other) => other.rename("Alpha"), () => roomNode(currentRoom).title, "Alpha"],
+    ["an insertion", (device) => device.write("Alter Text und mehr"), (other) => other.write("Alter Text"), () => roomNode(currentRoom).content, "Alter Text"],
+  ];
+  let currentRoom: SyncRoom;
+  for (const [name, edit, takeBack, read, base] of takenBack) {
+    test(`an edit that arrived live and was taken back by another device stays taken back: ${name}`, async () => {
+      const { room } = await openRoom();
+      currentRoom = room;
+      const device = new Device(room);
+      device.sendLive(() => edit(device));
+      const other = new Device(room, 200);
+      other.sendLive(() => takeBack(other));
+      expect(read()).toBe(base);
+      device.reconnect();
+      expect(read()).toBe(base);
+      expect(copies(room)).toEqual([]);
+    });
+  }
+
+  // Known limit (#1099): a deletion that arrived live and was taken back by a write of exactly the base
+  // text. Its entries are known to the room, so nothing tells it from a deletion that never arrived.
+  // Wanted: the text of the other device. Today: the deletion is written again.
+  test("a pure deletion that arrived live and was taken back by another device is written again (known limit)", async () => {
+    const { room } = await openRoom();
+    const device = new Device(room);
+    device.sendLive(() => device.write("Alter"));
+    const other = new Device(room, 200);
+    other.sendLive(() => other.write("Alter Text"));
+    expect(roomNode(room).content).toBe("Alter Text");
+    device.reconnect();
+    expect(roomNode(room).content).toBe("Alter");
+  });
 
   test("control: without a rewrite the pure text deletion arrives", async () => {
     const { room } = await openRoom();
@@ -276,13 +350,15 @@ describe("large note: one small offline edit, 1000 nodes (#861)", () => {
     expect(roomNode(room, "n0").title).toBe("Offline");
   }, 30_000);
 
-  // Later PR (diff format, needs a capability exchange): the reconcile must not carry the whole state twice (e.g. local as a diff against base).
-  test.failing("about 420 KB of Markdown: the reconcile fits into one message", async () => {
+  // Known limit (#1099, diff format, needs a capability exchange): the reconcile carries the whole
+  // state twice (base and local). Wanted: the device sends local as a difference to base, and the
+  // reconcile fits. Today: the message is over the limit (1 MiB, not raised) and the connection closes.
+  test("about 420 KB of Markdown: the reconcile is over the message limit (known limit)", async () => {
     const { room, result, closed, markdownBytes } = await reconnectLarge(400);
     expect(markdownBytes).toBeLessThan(MAX_MESSAGE_BYTES / 2);
-    expect(closed).toEqual([]); // today 1009 "Message too large"
-    expect(result).toBe("processed");
-    expect(roomNode(room, "n0").title).toBe("Offline");
+    expect(closed).toEqual([1009]); // "Message too large"
+    expect(result).not.toBe("processed");
+    expect(roomNode(room, "n0").title).toBe("Knoten 0");
   }, 30_000);
 });
 

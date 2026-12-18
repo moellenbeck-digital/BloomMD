@@ -77,6 +77,31 @@ Sonst bleibt es bei der Ablehnung mit 4014 („Datei extern verändert“). Ein 
 sich dann ohne Startbasis neu und übernimmt den Raum. Eingaben vor dem ersten Abgleich gehen in diesem Fall verloren;
 die Konsole meldet `first-sync-edit-dropped`.
 
+## Gemeinsame Historie: bekannte Grenzen (#861, #1096)
+
+Nennt ein Gerät die Historie des Raums (`MSG_LINEAGE`), gelten andere Knoten-IDs als Löschen und Anlegen durch ein anderes
+Gerät, und der Handshake-Wächter greift für seine Verbindung nicht. Die Tests dazu stehen in `packages/sync/src/shared-history.test.ts`.
+Folgende Fälle sind dort mit ihrem heutigen Ergebnis festgehalten („known limit“). Sie brauchen eine Protokolländerung
+zwischen Gerät und Server (Ticket 1099):
+
+| Fall | Heute | Gewünscht |
+|---|---|---|
+| Eine Eingabe kam an, die Antwort ging verloren; das Gerät nimmt sie offline zurück | Der Raum behält den angekommenen Titel | Die Rücknahme gilt |
+| Dasselbe, das Gerät tippt weiter | Der Titel, der ankam, wird eine Konfliktkopie | Neuer Wert ohne Kopie |
+| Ein anderes Gerät setzt dasselbe Feld, das Gerät sah den Wert und tippt darauf, dann bricht die Leitung | Konfliktkopie des fremden Werts | Neuer Wert ohne Kopie |
+| Zwei Geräte setzen dasselbe Feld, die eigene Client-ID ist kleiner | Der eigene Wert ist im Y.Doc des Geräts weg, es bleibt nur der fremde | Beide Werte bleiben |
+| Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
+| Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
+| Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
+| Notiz ab etwa 420 KB Markdown | Reconcile über 1 MiB, der Server schließt mit 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
+
+Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
+geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand den Text sonst geändert hat.
+Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des Raums nicht; der Merge schreibt den Text des Geräts
+deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
+und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
+Erneute Zustellung ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
+
 ## Alte Clients ohne Verlaufs-Angabe (#861, #1097)
 
 Ein Client, der die Verlaufs-Angabe nicht sendet (`MSG_LINEAGE`), bleibt auf dem alten Weg. Der Server schließt nichts

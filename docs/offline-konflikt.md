@@ -81,19 +81,21 @@ die Konsole meldet `first-sync-edit-dropped`.
 
 Nennt ein Gerät die Historie des Raums (`MSG_LINEAGE`), gelten andere Knoten-IDs als Löschen und Anlegen durch ein anderes
 Gerät, und der Handshake-Wächter greift für seine Verbindung nicht. Die Tests dazu stehen in `packages/sync/src/shared-history.test.ts`.
-Folgende Fälle sind dort mit ihrem heutigen Ergebnis festgehalten („known limit“). Sie brauchen eine Protokolländerung
-zwischen Gerät und Server (Ticket 1099):
+Folgende Fälle sind dort mit ihrem heutigen Ergebnis festgehalten („known limit“). Sie brauchen weitere Änderungen
+am Protokoll zwischen Gerät und Server (Ticket 1099):
 
 | Fall | Heute | Gewünscht |
 |---|---|---|
-| Eine Eingabe kam an, die Antwort ging verloren; das Gerät nimmt sie offline zurück | Der Raum behält den angekommenen Titel | Die Rücknahme gilt |
-| Dasselbe, das Gerät tippt weiter | Der Titel, der ankam, wird eine Konfliktkopie | Neuer Wert ohne Kopie |
-| Ein anderes Gerät setzt dasselbe Feld, das Gerät sah den Wert und tippt darauf, dann bricht die Leitung | Konfliktkopie des fremden Werts | Neuer Wert ohne Kopie |
 | Zwei Geräte setzen dasselbe Feld, die eigene Client-ID ist kleiner | Der eigene Wert ist im Y.Doc des Geräts weg, es bleibt nur der fremde | Beide Werte bleiben |
 | Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
 | Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
 | Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
 | Notiz ab etwa 420 KB Markdown | Reconcile über 1 MiB, der Server schließt mit 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
+
+Gelöst (#1099, Teil 1a, nur Server): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
+Eine Eingabe kam an, die Antwort ging verloren, und das Gerät nimmt sie offline zurück (die Rücknahme gilt) oder tippt weiter
+(neuer Wert); und das Gerät sah den Wert eines anderen Geräts und tippt darauf, dann bricht die Leitung. Den echten Client
+liefert Teil 1b; bis dahin sendet ihn kein Gerät.
 
 Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
 geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand den Text sonst geändert hat.
@@ -101,6 +103,32 @@ Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des
 deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
 und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
 Erneute Zustellung ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
+
+## Änderungsprotokoll des Geräts (#1099)
+
+Das Gerät kann an den Abgleich (`MSG_RECONCILE`) ein Protokoll anhängen: die Updates seines Y.Doc seit `base`, eigene und
+empfangene, in der Reihenfolge, in der das Dokument sie übernommen hat.
+
+| Feld im Frame | Inhalt |
+|---|---|
+| Gerät, `base`, `local` | wie bisher |
+| Anhängsel (optional, nur lesen wenn noch Bytes folgen) | Anzahl (`varUint`), danach je Eintrag ein `varUint8Array` |
+
+Der Server bildet den Vergleichsstand aus `base` und dem längsten Anfang des Protokolls, den der Raum schon hat. Danach
+läuft Regel A gegen diesen Stand statt gegen `base`. „Der Raum hat einen Eintrag“ heißt: Er enthält Strukturen, alle liegen
+im State-Vector des Raums, und alle seine Löschbereiche sind dort gelöscht. Der Anfang endet vor dem ersten Eintrag, den der
+Raum nicht hat. Ein Eintrag ohne Strukturen (reine Textlöschung) zählt nie: Der Raum löscht denselben Text auch selbst, wenn er
+den Eintrag neu schreibt, also sagt „gelöscht“ nichts darüber, ob die Löschung ankam.
+
+| Fall | Verhalten |
+|---|---|
+| Kein Anhängsel (alter Client) | wie bisher, nur `base` |
+| Verlaufs-Angabe fehlt oder ist falsch | Anhängsel wird nicht gelesen |
+| Anhängsel unlesbar, Eintrag kein Update, Summe der Einträge über 256 KiB | gilt als kein Protokoll; der Abgleich läuft gegen `base`; Betriebsereignis `offline.log` (`dropped`) |
+| Eintrag, den der Raum nicht hat | Der Anfang endet davor |
+
+Der Deckel gilt für die Summe der Bytes. Das Gerät sendet bei Überschreitung gar kein Protokoll und verwirft nie einzelne
+Einträge. Ein alter Server liest nur bis `local` und ignoriert das Anhängsel.
 
 ## Alte Clients ohne Verlaufs-Angabe (#861, #1097)
 

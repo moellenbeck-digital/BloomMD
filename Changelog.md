@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Mindmap (Ticket 1131): Beim Öffnen einer Karte fehlten selten die Kanten zwischen den Knoten. Die Ansicht behält jetzt die gemessene Größe der Knoten, wenn der Speicher die Knoten neu liefert. / Mind map (ticket 1131): when a map was opened, the edges between the nodes were rarely missing. The view now keeps the measured size of the nodes when the store hands over new nodes.
 - Keine Änderungen für Anwender (Ticket 861: neue Oberflächentests `@t861` für den Sync, nämlich Eingabe vor der ersten Antwort, Verbindungsabbruch vor der Antwort, zwei Geräte an einer Notiz und eine große Notiz von rund 600 KB; Spec, Config, CI-Fallzahl und README). / No user-facing changes (ticket 861: new UI tests `@t861` for sync: input before the first answer, connection lost before the answer, two devices on one note and a large note of about 600 KB; spec, config, CI case count and README).
 
 ## [Web-App 0.8.0-develop.69, Marketing 0.8.0-develop.69, Sync 0.8.0-develop.69] - 19.12.2026

@@ -20,6 +20,7 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { keepMeasuredSizes } from "./canvas-measured";
 import {
   BookmarkPlus,
   BookOpen,
@@ -226,7 +227,13 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
   const documentViewKey = document ? `${document.frontmatter.id}:${document.filePath}` : null;
   const initialViewportReady = useInitialCanvasViewport(documentViewKey, canvasMode, isOverview, storeNodes, layoutPending, onlyRenderVisibleElements);
 
-  useEffect(() => { setNodes(storeNodes); setEdges(storeEdges); }, [storeNodes, storeEdges, setNodes, setEdges]);
+  useEffect(() => {
+    // The store builds its nodes without a measured size. Taking them over as they are drops the sizes React Flow
+    // has just measured. If that happens in the same tick as the measurement, the node counts as unmeasured, its size
+    // does not change, nothing measures it again, and its edges stay hidden (#1131). So keep the measured size.
+    setNodes((current) => keepMeasuredSizes(current, storeNodes));
+    setEdges(storeEdges);
+  }, [storeNodes, storeEdges, setNodes, setEdges]);
   useEffect(() => {
     if (canvasMode !== "map") return;
     const nodesContainer = window.document.querySelector<HTMLElement>("#mindmap-canvas .react-flow__nodes");

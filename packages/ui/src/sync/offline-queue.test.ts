@@ -1069,7 +1069,7 @@ describe("a reconcile over the size budget: the difference format (#1099)", () =
     provider.destroy();
   });
 
-  test("an answer that arrived before the frame is built: no waiting, the difference goes at once", () => {
+  test("an answer that arrived before the frame is built: no waiting, and a small frame stays whole", () => {
     const { provider } = device({ lineageId: "room-history-1", size: 100 });
     latest().deliver(lineageAnswer(CAPABILITY_RECONCILE_DIFF));
     expect(types()).toContain(MSG_RECONCILE); // a small frame stays whole even when the capability is known

@@ -346,7 +346,7 @@ export async function labels(page: Page): Promise<string[]> {
 
 export interface ServerDocument {
   frontmatter: unknown;
-  nodes: Record<string, { title: string }>;
+  nodes: Record<string, { title: string; content?: string }>;
   rootId: string;
   storage?: { version?: number };
 }

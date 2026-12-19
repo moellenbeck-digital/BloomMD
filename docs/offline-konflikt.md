@@ -392,6 +392,8 @@ bun run --cwd apps/app test:e2e:offline
 bun run --cwd apps/app test:e2e:offline -- --grep @t493
 # nur @t860: zwei Clients verschieben gegenläufig (A unter B, B unter A): beide online, einer oder beide offline
 bun run --cwd apps/app test:e2e:offline -- --grep @t860
+# nur @t861: gemeinsame Historie von Raum und Geräten (Eingabe vor der ersten Antwort, Abbruch vor der Antwort, zwei Geräte an einer Notiz, große Notiz)
+bun run --cwd apps/app test:e2e:offline -- --grep @t861
 
 # E2E @t261 im Cloud-Modus, lokal (#492): eigener Sync-Server und App auf einer migrierten Wegwerf-Postgres,
 # echte Anmeldung über die Mail-Outbox (kein Sitzungs-Bypass)

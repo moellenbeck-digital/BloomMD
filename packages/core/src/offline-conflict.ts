@@ -657,7 +657,8 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       }
       return true;
     };
-    /** Entries the device wrote since the base that are still alive in the own edits. */
+    /** Entries the device wrote since the base that are still alive in the own edits.
+     *  Reads Yjs internals (`_map`, `_start`, `Item.right`): check this block when Yjs is upgraded. */
     const ownNewItems = (id: string, field: "title" | "content"): Y.Item[] => {
       const items: Y.Item[] = [];
       const fresh = (item: Y.Item) => !item.deleted && item.id.clock >= (baseState.get(item.id.client) ?? 0);

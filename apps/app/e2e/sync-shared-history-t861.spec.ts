@@ -8,8 +8,8 @@ import {
   finish,
   node,
   openClient,
-  readServerDocument,
   openDocument,
+  readServerDocument,
   serverTitles,
   startRun,
   type Client,
@@ -27,7 +27,7 @@ import {
 //     file have both changes, without a conflict copy and without the notice "File changed externally".
 //  4. A large note (several hundred nodes): input before the first answer and after reconnecting is kept; the
 //     connection stays stable (no loop of aborted connections).
-// Not covered here: the known limit "same field, connection lost" (PR 5), foreign node IDs of old clients, file mode
+// Not covered here: which frame the device sends for the large note (no frame capture; see the case), the known limit "same field, connection lost" (PR 5), foreign node IDs of old clients, file mode
 // of a folder / Obsidian.
 //
 // Pattern of @t1060 (`sync-first-edits-t1060.spec.ts`): locally with `playwright.offline.config.ts`
@@ -98,8 +98,10 @@ async function reloadHeld(device: Client, run: Run) {
  * A large note, large in bytes (not in nodes): the three known nodes of the run plus `groups` branches, each with
  * `branches` sub-branches of four nodes in a row (headings of level 3 to 6). Every sub-branch node carries a body of
  * about `BODY_BYTES`. The map stays small (a few dozen nodes, so Alpha, Beta and Gamma stay in the viewport that is
- * fitted once when the map opens), but the note is about 580 KB: the whole reconcile frame (base and local state, both in
- * full) is over the message limit of the sync server (1 MiB, as in production), the difference alone is not.
+ * fitted once when the map opens), but the note is about 600 KB: the whole reconcile frame (base and local state, both in
+ * full, measured about 1.2 MB) is over the message limit of the sync server (1 MiB, as in production), the note alone is not.
+ * The case does not capture frames, so it does not prove which frame the device sent; it proves input, nodes, text and a
+ * stable connection for a note of this size (before this size was handled, the server closed the connection with 1009).
  */
 const LARGE_GROUPS = 3;
 const LARGE_BRANCHES = 3;
@@ -157,11 +159,16 @@ function largeMarkdown(run: Pick<Run, "tag" | "rootTitle">, groups: number, bran
   return lines.join("\n");
 }
 
-/** Bytes of all node titles and bodies of the stored file (what the sync room holds for the note, about). */
-async function storedBytes(run: Run, filename: string): Promise<number> {
+/**
+ * Every non-empty body text of the stored file, sorted. Not by node id: the ids of text nodes follow the path of the
+ * node (`node-identity.ts`), so they change with a rename. The list shows a lost, doubled or changed body.
+ */
+async function storedBodies(run: Run, filename: string): Promise<string[]> {
   const doc = await readServerDocument(run, filename);
-  return Object.values(doc.nodes).reduce((sum, entry) => sum + Buffer.byteLength(entry.title) + Buffer.byteLength(entry.content ?? ""), 0);
+  return Object.values(doc.nodes).map((entry) => entry.content ?? "").filter((body) => body !== "").sort();
 }
+
+const bodyBytes = (bodies: string[]) => bodies.reduce((sum, body) => sum + Buffer.byteLength(body), 0);
 
 /** Root, Alpha, Beta, Gamma, the branches and their sub-branches of four nodes. */
 function largeMarkdownNodeCount(groups: number, branches: number): number {
@@ -296,14 +303,15 @@ test("@t861 large note: input before the first answer and after reconnecting is 
     const started = await startRun(browser, testInfo);
     run = started.run;
     testInfo.setTimeout(420_000);
-    // The large note is its own file (own room, no state of the small starting file): 43 nodes, about 580 KB of Markdown, more than half of the message limit.
+    // The large note is its own file (own room, no state of the small starting file): 43 nodes, about 600 KB of Markdown, more than half of the message limit.
     await started.a.close();
     await started.b.close();
     large = { ...run, alphaFile: `offline-gross-${run.tag}.md`, rootTitle: `Offline Gross ${run.tag}` };
     await createFile(large, large.alphaFile, largeMarkdown(large, LARGE_GROUPS, LARGE_BRANCHES));
     const device = await openClient(browser, large, "A", undefined, { holdServerFrames: true });
     await openDocument(device.page, large, { requireSync: true });
-    const bytes = await storedBytes(large, large.alphaFile);
+    const bodiesBefore = await storedBodies(large, large.alphaFile);
+    const bytes = bodyBytes(bodiesBefore);
     expect(bytes, "the stored note is large in bytes").toBeGreaterThan(LARGE_MIN_BYTES);
     expect(bytes, "and below the message limit of one sync message").toBeLessThan(MESSAGE_LIMIT_BYTES);
     expect((await serverTitles(large, large.alphaFile)).length, "the stored note has all nodes").toBe(largeMarkdownNodeCount(LARGE_GROUPS, LARGE_BRANCHES));
@@ -340,7 +348,11 @@ test("@t861 large note: input before the first answer and after reconnecting is 
     await expect(node(device.page, "Alpha"), "old title after the reload").toHaveCount(0);
     const stored = await serverTitles(large, large.alphaFile);
     expect(stored, "last node of the large note is kept").toContain("Blatt 03-03-3");
-    expect(await storedBytes(large, large.alphaFile), "no body lost: the note is still large in bytes").toBeGreaterThan(LARGE_MIN_BYTES);
+    // The inputs only changed titles: every body is still there, unchanged, and none appears twice.
+    const bodiesAfter = await storedBodies(large, large.alphaFile);
+    expect(bodiesAfter.length, "number of bodies as before the inputs").toBe(bodiesBefore.length);
+    expect(bodiesAfter.filter((body, index) => body !== bodiesBefore[index]).length, "bodies that differ from before the inputs").toBe(0);
+    expect(bodyBytes(bodiesAfter), "same amount of text as before the inputs").toBe(bytes);
     expect(stored.length, "no node lost or doubled").toBe(largeMarkdownNodeCount(LARGE_GROUPS, LARGE_BRANCHES));
     await expectStoredOnce(large, [first, second]);
     await expect(device.page.getByTestId("sync-status")).toContainText("Synced");

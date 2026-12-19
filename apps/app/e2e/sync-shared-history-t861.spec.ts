@@ -93,8 +93,12 @@ async function reloadHeld(device: Client, run: Run) {
   await expect.poll(() => device.heldServerFrames(), { message: "the first answer of the server is held back", timeout: 30_000 }).toBeGreaterThan(0);
 }
 
-/** A large note: the three known nodes of the run plus `groups` x `perGroup` nodes below own branches. */
-function largeMarkdown(run: Run, groups: number, perGroup: number): string {
+/**
+ * A large note: the three known nodes of the run plus `groups` branches, each with `branches` sub-branches of four
+ * nodes in a row (headings of level 3 to 6). The note is deep rather than tall: the map is fitted once when it opens
+ * (zoom 0.1 at least), so a flat list of hundreds of nodes would leave Alpha, Beta and Gamma outside the viewport.
+ */
+function largeMarkdown(run: Pick<Run, "tag" | "rootTitle">, groups: number, branches: number): string {
   const lines = [
     "---",
     `title: ${run.rootTitle}`,
@@ -117,12 +121,20 @@ function largeMarkdown(run: Run, groups: number, perGroup: number): string {
   for (let group = 1; group <= groups; group += 1) {
     const g = String(group).padStart(2, "0");
     lines.push(`## Sammlung ${g} <!-- bloommd:id=big-g${g} -->`, "");
-    for (let item = 1; item <= perGroup; item += 1) {
-      const i = String(item).padStart(3, "0");
-      lines.push(`### Blatt ${g}-${i} <!-- bloommd:id=big-g${g}-n${i} -->`, "", `Inhalt des Blatts ${g}-${i}.`, "");
+    for (let branch = 1; branch <= branches; branch += 1) {
+      const b = String(branch).padStart(2, "0");
+      lines.push(`### Zweig ${g}-${b} <!-- bloommd:id=big-g${g}-b${b} -->`, "");
+      for (let level = 1; level <= 3; level += 1) {
+        lines.push(`${"#".repeat(3 + level)} Blatt ${g}-${b}-${level} <!-- bloommd:id=big-g${g}-b${b}-l${level} -->`, "");
+      }
     }
   }
   return lines.join("\n");
+}
+
+/** Root, Alpha, Beta, Gamma, the branches and their sub-branches of four nodes. */
+function largeMarkdownNodeCount(groups: number, branches: number): number {
+  return 4 + groups + groups * branches * 4;
 }
 
 test("@t861 input before the first server answer: rename and new node are kept, also after a reload", async ({ browser }, testInfo) => {
@@ -248,28 +260,28 @@ test("@t861 two devices edit different nodes of the same note, one offline: both
 
 test("@t861 large note: input before the first answer and after reconnecting is kept, the connection stays stable", async ({ browser }, testInfo) => {
   let run: Run | undefined;
+  let large: Run | undefined;
   try {
     const started = await startRun(browser, testInfo);
     run = started.run;
     testInfo.setTimeout(420_000);
-    // Replace the small starting file by a large one (8 branches of 50 nodes, 400 nodes and more): the clients are
-    // closed first so that the room is empty and the file can be recreated.
+    // The large note is its own file (own room, no state of the small starting file): 8 branches with 8 sub-branches of four nodes, 268 nodes.
     await started.a.close();
     await started.b.close();
-    await deleteFile(run, run.alphaFile);
-    await createFile(run, run.alphaFile, largeMarkdown(run, 8, 50));
-    const device = await openClient(browser, run, "A", undefined, { holdServerFrames: true });
-    await openDocument(device.page, run, { requireSync: true });
-    expect((await serverTitles(run)).length, "the stored note is large").toBeGreaterThan(400);
+    large = { ...run, alphaFile: `offline-gross-${run.tag}.md`, rootTitle: `Offline Gross ${run.tag}` };
+    await createFile(large, large.alphaFile, largeMarkdown(large, 8, 8));
+    const device = await openClient(browser, large, "A", undefined, { holdServerFrames: true });
+    await openDocument(device.page, large, { requireSync: true });
+    expect((await serverTitles(large, large.alphaFile)).length, "the stored note is large").toBe(largeMarkdownNodeCount(8, 8));
 
     // First input: before the first answer of the server after a reload.
-    await reloadHeld(device, run);
+    await reloadHeld(device, large);
     const first = "Alpha-t861-gross";
     await typeTitle(device.page, "Alpha", first);
-    expect(await serverTitles(run), "the server does not have the first input yet").not.toContain(first);
+    expect(await serverTitles(large, large.alphaFile), "the server does not have the first input yet").not.toContain(first);
     device.releaseServerFrames();
     await expectSynced(device);
-    await expectStoredTitle(run, first);
+    await expectStoredTitle(large, first);
 
     // Second input: the connection is lost, the person types offline, and the device connects again.
     const second = "Beta-t861-gross-offline";
@@ -278,7 +290,7 @@ test("@t861 large note: input before the first answer and after reconnecting is 
     await expectQueued(device.page);
     await device.goOnline();
     await expectSynced(device);
-    await expectStoredTitle(run, second);
+    await expectStoredTitle(large, second);
 
     // No loop of aborted connections: after the reconnect the number of connections stays the same for a while.
     const connections = device.syncConnections();
@@ -286,24 +298,24 @@ test("@t861 large note: input before the first answer and after reconnecting is 
     expect(device.syncConnections(), "no new connection while idle (no abort loop)").toBe(connections);
     await expect(device.page.getByTestId("sync-status")).toContainText("Synced");
 
-    // After a reload both inputs are in the large note, and the last branch is complete.
+    // After a reload both inputs are in the large note, and nothing of it is lost or doubled.
     await device.page.reload();
-    await openDocument(device.page, run, { requireSync: true, titles: [first, second, "Gamma"] });
+    await openDocument(device.page, large, { requireSync: true, titles: [first, second, "Gamma"] });
     await expect(node(device.page, first), "first input after the reload").toBeVisible();
     await expect(node(device.page, second), "second input after the reload").toBeVisible();
     await expect(node(device.page, "Alpha"), "old title after the reload").toHaveCount(0);
-    const stored = await serverTitles(run);
-    expect(stored, "last node of the large note is kept").toContain("Blatt 08-050");
-    expect(stored.length, "no node lost or doubled").toBe(largeMarkdownNodeCount(8, 50));
-    await expectStoredOnce(run, [first, second]);
+    const stored = await serverTitles(large, large.alphaFile);
+    expect(stored, "last node of the large note is kept").toContain("Blatt 08-08-3");
+    expect(stored.length, "no node lost or doubled").toBe(largeMarkdownNodeCount(8, 8));
+    await expectStoredOnce(large, [first, second]);
     await expect(device.page.getByTestId("sync-status")).toContainText("Synced");
-    await expectNoConflict(run, [device]);
+    await expectNoConflict(large, [device]);
   } finally {
+    // The large file is removed here (finish only knows the files of the start run); its room needs no client left.
+    if (run && large) {
+      for (const context of run.contexts) await context.close().catch(() => undefined);
+      await deleteFile(run, large.alphaFile).catch(() => undefined);
+    }
     await finish(run, testInfo);
   }
 });
-
-/** Root, Alpha, Beta, Gamma, the branches and their nodes. */
-function largeMarkdownNodeCount(groups: number, perGroup: number): number {
-  return 4 + groups + groups * perGroup;
-}

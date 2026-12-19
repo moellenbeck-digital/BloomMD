@@ -8,6 +8,7 @@ import {
   finish,
   node,
   openClient,
+  readServerDocument,
   openDocument,
   serverTitles,
   startRun,
@@ -94,22 +95,46 @@ async function reloadHeld(device: Client, run: Run) {
 }
 
 /**
- * A large note: the three known nodes of the run plus `groups` branches, each with `branches` sub-branches of four
- * nodes in a row (headings of level 3 to 6). The note is deep rather than tall: the map is fitted once when it opens
- * (zoom 0.1 at least), so a flat list of hundreds of nodes would leave Alpha, Beta and Gamma outside the viewport.
+ * A large note, large in bytes (not in nodes): the three known nodes of the run plus `groups` branches, each with
+ * `branches` sub-branches of four nodes in a row (headings of level 3 to 6). Every sub-branch node carries a body of
+ * about `BODY_BYTES`. The map stays small (a few dozen nodes, so Alpha, Beta and Gamma stay in the viewport that is
+ * fitted once when the map opens), but the note is about 580 KB: the whole reconcile frame (base and local state, both in
+ * full) is over the message limit of the sync server (1 MiB, as in production), the difference alone is not.
  */
+const LARGE_GROUPS = 3;
+const LARGE_BRANCHES = 3;
+const BODY_BYTES = 16_000;
+/** Smallest size of the stored note in bytes and the message limit of the sync server (default of SYNC_MAX_MESSAGE_BYTES). */
+const LARGE_MIN_BYTES = 500_000;
+const MESSAGE_LIMIT_BYTES = 1024 * 1024;
+/** How long the connection count must stay the same after the reconnect (a loop of aborted connections would show within this time). */
+const IDLE_CHECK_MS = 8_000;
+
+/** A body of about `bytes` characters in paragraphs; `seed` makes every body different. */
+function bodyText(seed: string, bytes: number): string {
+  const sentence = `Absatz ${seed} mit Text für eine große Notiz im Test von Ticket 861. `;
+  const paragraph = sentence.repeat(6).trim();
+  const paragraphs: string[] = [];
+  let size = 0;
+  while (size < bytes) {
+    paragraphs.push(paragraph);
+    size += paragraph.length + 2;
+  }
+  return paragraphs.join("\n\n");
+}
+
 function largeMarkdown(run: Pick<Run, "tag" | "rootTitle">, groups: number, branches: number): string {
   const lines = [
     "---",
     `title: ${run.rootTitle}`,
-    `id: offline-alpha-${run.tag}`,
+    `id: offline-gross-${run.tag}`,
     "layout:",
     "  direction: LR",
     "---",
     "",
     `# ${run.rootTitle} <!-- bloommd:id=off-root -->`,
     "",
-    "Große Notiz für #861: mehrere hundert Knoten.",
+    "Große Notiz für #861: viele Bytes, wenige Knoten.",
     "",
     "## Alpha <!-- bloommd:id=off-alpha -->",
     "",
@@ -123,13 +148,19 @@ function largeMarkdown(run: Pick<Run, "tag" | "rootTitle">, groups: number, bran
     lines.push(`## Sammlung ${g} <!-- bloommd:id=big-g${g} -->`, "");
     for (let branch = 1; branch <= branches; branch += 1) {
       const b = String(branch).padStart(2, "0");
-      lines.push(`### Zweig ${g}-${b} <!-- bloommd:id=big-g${g}-b${b} -->`, "");
+      lines.push(`### Zweig ${g}-${b} <!-- bloommd:id=big-g${g}-b${b} -->`, "", bodyText(`${g}-${b}`, BODY_BYTES), "");
       for (let level = 1; level <= 3; level += 1) {
-        lines.push(`${"#".repeat(3 + level)} Blatt ${g}-${b}-${level} <!-- bloommd:id=big-g${g}-b${b}-l${level} -->`, "");
+        lines.push(`${"#".repeat(3 + level)} Blatt ${g}-${b}-${level} <!-- bloommd:id=big-g${g}-b${b}-l${level} -->`, "", bodyText(`${g}-${b}-${level}`, BODY_BYTES), "");
       }
     }
   }
   return lines.join("\n");
+}
+
+/** Bytes of all node titles and bodies of the stored file (what the sync room holds for the note, about). */
+async function storedBytes(run: Run, filename: string): Promise<number> {
+  const doc = await readServerDocument(run, filename);
+  return Object.values(doc.nodes).reduce((sum, entry) => sum + Buffer.byteLength(entry.title) + Buffer.byteLength(entry.content ?? ""), 0);
 }
 
 /** Root, Alpha, Beta, Gamma, the branches and their sub-branches of four nodes. */
@@ -265,14 +296,17 @@ test("@t861 large note: input before the first answer and after reconnecting is 
     const started = await startRun(browser, testInfo);
     run = started.run;
     testInfo.setTimeout(420_000);
-    // The large note is its own file (own room, no state of the small starting file): 8 branches with 8 sub-branches of four nodes, 268 nodes.
+    // The large note is its own file (own room, no state of the small starting file): 43 nodes, about 580 KB of Markdown, more than half of the message limit.
     await started.a.close();
     await started.b.close();
     large = { ...run, alphaFile: `offline-gross-${run.tag}.md`, rootTitle: `Offline Gross ${run.tag}` };
-    await createFile(large, large.alphaFile, largeMarkdown(large, 8, 8));
+    await createFile(large, large.alphaFile, largeMarkdown(large, LARGE_GROUPS, LARGE_BRANCHES));
     const device = await openClient(browser, large, "A", undefined, { holdServerFrames: true });
     await openDocument(device.page, large, { requireSync: true });
-    expect((await serverTitles(large, large.alphaFile)).length, "the stored note is large").toBe(largeMarkdownNodeCount(8, 8));
+    const bytes = await storedBytes(large, large.alphaFile);
+    expect(bytes, "the stored note is large in bytes").toBeGreaterThan(LARGE_MIN_BYTES);
+    expect(bytes, "and below the message limit of one sync message").toBeLessThan(MESSAGE_LIMIT_BYTES);
+    expect((await serverTitles(large, large.alphaFile)).length, "the stored note has all nodes").toBe(largeMarkdownNodeCount(LARGE_GROUPS, LARGE_BRANCHES));
 
     // First input: before the first answer of the server after a reload.
     await reloadHeld(device, large);
@@ -294,7 +328,7 @@ test("@t861 large note: input before the first answer and after reconnecting is 
 
     // No loop of aborted connections: after the reconnect the number of connections stays the same for a while.
     const connections = device.syncConnections();
-    await device.page.waitForTimeout(8_000);
+    await device.page.waitForTimeout(IDLE_CHECK_MS);
     expect(device.syncConnections(), "no new connection while idle (no abort loop)").toBe(connections);
     await expect(device.page.getByTestId("sync-status")).toContainText("Synced");
 
@@ -305,8 +339,9 @@ test("@t861 large note: input before the first answer and after reconnecting is 
     await expect(node(device.page, second), "second input after the reload").toBeVisible();
     await expect(node(device.page, "Alpha"), "old title after the reload").toHaveCount(0);
     const stored = await serverTitles(large, large.alphaFile);
-    expect(stored, "last node of the large note is kept").toContain("Blatt 08-08-3");
-    expect(stored.length, "no node lost or doubled").toBe(largeMarkdownNodeCount(8, 8));
+    expect(stored, "last node of the large note is kept").toContain("Blatt 03-03-3");
+    expect(await storedBytes(large, large.alphaFile), "no body lost: the note is still large in bytes").toBeGreaterThan(LARGE_MIN_BYTES);
+    expect(stored.length, "no node lost or doubled").toBe(largeMarkdownNodeCount(LARGE_GROUPS, LARGE_BRANCHES));
     await expectStoredOnce(large, [first, second]);
     await expect(device.page.getByTestId("sync-status")).toContainText("Synced");
     await expectNoConflict(large, [device]);

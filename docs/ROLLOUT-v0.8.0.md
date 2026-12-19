@@ -1,15 +1,16 @@
-# Rollout-Plan v0.8.0 (Migrationen 018–023)
+# Rollout-Plan v0.8.0 (Migrationen 018–024)
 
-Ticket: #943. Stand des Plans: 16.12.2026, geprüft gegen `main` `1939c9cf`.
+Ticket: #943 (Migration 024: #861, PR #1094). Stand des Plans: 16.12.2026, geprüft gegen `main` `1939c9cf`;
+Migration 024 ergänzt am 19.12.2026 (Abschnitt 10), geprüft gegen `main` `07d791a`.
 
-**Freigabe Max steht aus.** Dieser Plan führt nichts aus. Ohne Freigabe in `FREIGABEN.md` startet kein Schritt an der
+**Freigabe Max steht aus.** Dieser Plan führt nichts aus. Das Wartungsfenster für Migration 024 ist freigegeben (Abschnitt 10). Ohne Freigabe in `FREIGABEN.md` startet kein Schritt an der
 Produktion.
 
 ## 1. Kurzfassung
 
 | Frage | Antwort |
 | --- | --- |
-| Was ändert sich an der Datenbank? | Sechs Migrationen. Sie ergänzen Spalten, Tabellen, Trigger und Prüfregeln. Sie löschen keine Daten. |
+| Was ändert sich an der Datenbank? | Sieben Migrationen (018–024). Sie ergänzen Spalten, Tabellen, Trigger und Prüfregeln. Sie löschen keine Daten. |
 | Reihenfolge | Sichern → Erweiterung `vector` anlegen → `db:migrate` → prüfen → App und Sync-Server ausrollen |
 | Läuft der alte Stand auf dem neuen Schema? | Ja, lokal geprüft ([Nachweis](nachweise/t943.md)). Nicht geprüft: Browser und Live-Sync. |
 | Größtes Risiko | Die Migration wartet auf eine Sperre und hält dabei alle neuen Zugriffe auf die Maps auf (Abschnitt 4). |
@@ -82,6 +83,7 @@ die fertigen Schritte bestehen. Ein zweiter Lauf holt den Rest nach.
 | 021 | Erweiterung `vector`; Spalte `semantic_search_enabled` (aus); zwei neue Tabellen; Funktion; zwei Trigger auf den Maps | Braucht Vorbedingung 4. Keine Daten werden umgeschrieben. Die Trigger sperren Schreibzugriffe auf Maps kurz. | ja |
 | 022 | Spaltenvorgabe neuer Rechte-Zeilen: `kein` statt `propose` | Nur Metadaten, kurz. Gespeicherte Zeilen bleiben. | ja |
 | 023 | Spalten `failed_attempts`, `last_error_code` in der neuen Warteschlange | Neue, leere Tabelle. Risiko gering. | ja |
+| 024 | Neue Tabelle `bloom_document_lineage` (Raum-Verlauf des Sync-Servers, #861) | `create table if not exists`, kein Backfill, keine bestehende Tabelle wird geändert. Sperre nur kurz auf `bloom_documents` (Fremdschlüssel). Risiko gering. | ja |
 
 „ja“ heißt: Der Code von `v0.7.0` arbeitet mit dem Schema. Belege und Grenzen stehen im [Nachweis](nachweise/t943.md).
 
@@ -188,6 +190,8 @@ select '022', column_default from information_schema.columns
  where table_name = 'bloom_agent_token_rights' and column_name = 'default_access';
 select '023', count(*) from information_schema.columns
  where table_name = 'bloom_embedding_queue' and column_name in ('failed_attempts', 'last_error_code');
+select '024', to_regclass('public.bloom_document_lineage') is not null,
+ (select count(*) from information_schema.columns where table_name = 'bloom_document_lineage');
 ```
 
 | Nr. | vorher (`v0.7.0`) | nachher |
@@ -198,6 +202,7 @@ select '023', count(*) from information_schema.columns
 | 021 | `f`, 0 | `t`, 2 |
 | 022 | `'propose'::text` | `'kein'::text` |
 | 023 | 0 | 2 |
+| 024 | `f`, 0 | `t`, 8 |
 
 Agent-Zugänge ohne Rechte-Eintrag (Vorbedingung 6):
 
@@ -225,6 +230,132 @@ where t.agent_name is not null and t.revoked_at is null and r.access_token_id is
 | nach Rollout | Daten fehlen oder sind falsch | Schreiben anhalten, Max entscheidet über Restore |
 
 `ready` = 200 belegt **nicht**, dass die Migration gelaufen ist. Dafür gilt Abschnitt 8.
+
+## 10. Rollout Migration 024 (Prod, `bloommd-prod`)
+
+Stand 19.12.2026. Ergänzt Abschnitte 2–9 für Migration 024 (`bloom_document_lineage`, PR #1094, Ticket #861).
+Wo dieser Abschnitt von den Abschnitten 3 und 5 abweicht, gilt dieser Abschnitt für Prod.
+
+**Wartungsfenster:** So 20.12.2026, 10:00–11:00 Uhr Berlin (von Max freigegeben).
+
+**Harte Regeln**
+
+- Auf Prod **nie** `db:verify` ausführen: Es legt Konten und Daten an und löscht sie.
+- **Nie** SQL von Hand ausführen. Erlaubt sind nur die lesenden Abfragen aus Abschnitt 8 und der reguläre Befehl `db:migrate`.
+- `SYNC_MAX_MESSAGE_BYTES` bleibt in Prod bei 1 MiB (Standard). Nicht ändern.
+- Keine Zugangsdaten, Personendaten oder Befunde in Tickets, Chat oder Dateien dieses Repos.
+
+### 10.1 Was 024 ändert
+
+- Eine neue Tabelle `bloom_document_lineage` (Fremdschlüssel auf `bloom_documents`, `on delete cascade`). Quelle: `apps/app/db/024_document_lineage.sql`.
+- Rein additiv und idempotent (`create table if not exists`). Kein Backfill, keine Änderung an bestehenden Tabellen.
+- Nur der Sync-Server liest und schreibt die Tabelle. Fehlt sie, öffnet er den Raum wie bisher aus dem Markdown.
+- Die Prüfung beim Start der App (`verifyMarketSchema`) und `GET /api/health/ready` kennen die Tabelle **nicht**.
+  `ready` = 200 belegt 024 nicht. Dafür gilt die Abfrage aus Abschnitt 8.
+
+### 10.2 Prod-Version vor dem Lauf prüfen (nur lesend)
+
+Prod läuft auf `f74d817`. Dieser Stand enthält den Code für 018–023, aber nicht für 024. Das Repo hat **keine Tabelle und keinen
+Befehl für den Migrationsstand**: `db:migrate` führt bei jedem Lauf alle Schema-Anweisungen aus. Welche Migrationen angewendet
+sind, zeigen nur die Abfragen aus Abschnitt 8.
+
+1. `GET /api/version` notieren (erwartet: Stand von `f74d817`).
+2. Abfragen aus Abschnitt 8 ausführen und je Zeile „vorher“/„nachher“ vergleichen. Erwartet für 018–023: „nachher“; für 024: `f`, 0.
+3. Ist eine der Zeilen 018–023 noch „vorher“, holt `db:migrate` sie im selben Lauf nach. Dann gelten die Vorbedingungen und
+   Sperrhinweise aus den Abschnitten 2 und 4 (insbesondere pgvector für 021), und das Fenster reicht ggf. nicht: Max entscheidet.
+4. Diff prüfen: `git diff f74d817..<Release> -- apps/app/db apps/app/src/lib/db.ts`. Erwartet sind 024 und der Tausch der
+   Prüfregeln aus #943 in je einer Anweisung. Andere Änderungen an Migrationen: Plan gilt nicht ungeprüft.
+
+Nur lesende Abfragen, ausgeführt über den vorhandenen Weg der Betriebsumgebung (nicht über `db:verify`, nicht über Schreib-Skripte).
+
+### 10.3 Reihenfolge
+
+| # | Schritt | Weiter, wenn |
+| --- | --- | --- |
+| 1 | Prod-Version prüfen (10.2) | Ausgangsstand wie erwartet |
+| 2 | Sicherung mit Restore-Probe (10.4) | Probe grün, Probe-Cluster entfernt |
+| 3 | Migration als Kubernetes-Job mit dem Image des neuen Release (10.5) | Job `Complete`, Log `BloomMD database schema is up to date.` |
+| 4 | Schema prüfen (Abschnitt 8, Zeile 024) | `t`, 8 |
+| 5 | Code ausrollen: Argo CD, Repo `bloommd-cluster` (App **und** Sync-Server auf dasselbe Release) | `GET /api/health/ready` = 200 |
+| 6 | Prüfung nach dem Rollout (10.7) | alles grün |
+
+**Erst migrieren, dann den Code ausrollen.** Läuft der neue Sync-Server vor der Migration, fällt er auf das Markdown zurück und
+speichert keinen Verlauf. Das ist kein Fehler, aber der Zweck von 024 fehlt dann.
+
+### 10.4 Sicherung mit Restore-Probe (CNPG)
+
+Cluster `bloommd-postgres`, Namespace `bloommd-prod`, Sicherung über das barman-cloud-Plugin. Ersetzt die `pg_dump`-Schritte aus
+Abschnitt 5; die Marker-Skripte aus Abschnitt 5 bleiben. Alle Namen in `<…>` vor dem Lauf aus dem Cluster lesen
+(`kubectl -n bloommd-prod get cluster,objectstore`), nicht raten.
+
+1. **Marker anlegen** (Skripte aus dem Release-Image, als Job wie in 10.5): `bun run --cwd apps/app db:restore-drill-marker seed`.
+   Kennung notieren.
+2. **On-Demand-Backup** (Backup-CR, `method: plugin`), Name mit Datum, z. B. `bloommd-postgres-vor-024`:
+
+   ```yaml
+   apiVersion: postgresql.cnpg.io/v1
+   kind: Backup
+   metadata:
+     name: bloommd-postgres-vor-024
+     namespace: bloommd-prod
+   spec:
+     method: plugin
+     cluster:
+       name: bloommd-postgres
+     pluginConfiguration:
+       name: barman-cloud.cloudnative-pg.io
+   ```
+
+   Weiter, wenn `kubectl -n bloommd-prod get backup bloommd-postgres-vor-024` die Phase `completed` zeigt.
+3. **Restore in einen neuen, getrennten Cluster** `bloommd-postgres-probe` (eigener Name, 1 Instanz, kleiner Speicher, kein
+   Zugriff der App darauf). `bootstrap.recovery` mit `source: bloommd-postgres` und `externalClusters` über das Plugin
+   (`barmanObjectName: <ObjectStore>`, `serverName: bloommd-postgres`), Zielzeit = Backup. Weiter, wenn der Cluster `healthy` ist.
+4. **Probe:** `db:verify-restore` gegen den Probe-Cluster (`RESTORE_DATABASE_URL` aus dem Secret des Probe-Clusters,
+   `RESTORE_EXPECT_EVENT_ID` = Kennung), als Job. Grün heißt: Exit 0, `markerVerified`, `exportVerified`, `deletionVerified`,
+   `agentRightsVerified` = `true`.
+5. **Probe-Cluster entfernen:** erst prüfen, dass der Name `bloommd-postgres-probe` lautet (nicht `bloommd-postgres`), dann
+   `kubectl -n bloommd-prod delete cluster bloommd-postgres-probe`. Das Backup-Objekt und die Sicherung bleiben bis nach dem Rollout.
+6. **Marker in Prod entfernen:** `RESTORE_DRILL_EVENT_ID="<Kennung>" bun run --cwd apps/app db:restore-drill-marker cleanup`.
+
+Ist die Probe nicht grün, beginnt die Migration nicht (Abschnitt 9).
+
+### 10.5 Migration als Kubernetes-Job
+
+- Befehl: `bun run --cwd apps/app db:migrate` (regulärer Migrationsbefehl, Abschnitt 3). Kein anderer Weg.
+- Image: das des neuen Release (Tag aus dem Release-Commit, nicht `latest`). Namespace `bloommd-prod`.
+- `DATABASE_URL` mit `?lock_timeout=5000` (Abschnitt 3) aus dem vorhandenen Secret der App; Werte nie ausgeben.
+- `backoffLimit: 0`, `activeDeadlineSeconds: 300`. Der Prozess endet etwa 20 Sekunden nach der Erfolgsmeldung (Abschnitt 3).
+- Schreibzugriffe vorher anhalten (Abschnitt 3, Schritt 2): App und Sync-Server stoppen oder sperren.
+- Erfolg: Job `Complete`, Log enthält `BloomMD database schema is up to date.`. Danach Abschnitt 8 prüfen.
+- Bei `canceling statement due to lock timeout`: blockierende Transaktion suchen, Job neu starten (idempotent). Nach dreimal
+  verschieben (Abschnitt 9). Den Job danach löschen (`ttlSecondsAfterFinished` oder von Hand nach Prüfung des Logs).
+
+### 10.6 Rückweg für 024
+
+024 ist rein additiv und idempotent (siehe `apps/app/db/024_document_lineage.sql`).
+
+| Lage | Weg | Datenverlust |
+| --- | --- | --- |
+| Job bricht ab oder Lock-Timeout | Neuen Code **nicht** ausrollen. Ursache beheben, Job wiederholen. | keiner |
+| Neuer Code zeigt Fehler, Daten korrekt | **Code-Rollback** auf `f74d817` (App und Sync-Server, Argo CD, Repo `bloommd-cluster`). Die Tabelle `bloom_document_lineage` **bleibt**. | keiner |
+| Daten falsch oder fehlend | **Restore** aus dem Backup von 10.4 in einen neuen Cluster (Entscheidung Max), App danach umstellen | alles seit dem Backup |
+
+- `f74d817` kennt die Tabelle nicht und nutzt sie nicht. Die leere oder gefüllte Tabelle stört den alten Stand nicht; ihr
+  Fremdschlüssel löscht Verlaufszeilen mit dem Dokument mit (`on delete cascade`).
+- Die Tabelle wird **nicht** von Hand entfernt (keine SQL von Hand). Sie bleibt für den nächsten Rollout.
+- Ein Restore ist für 024 allein nicht nötig: Die Migration ändert keine Daten. Er gilt nur bei Schäden, die nicht von 024 stammen.
+- Verlust beginnt mit dem ersten Schreibzugriff nach dem Backup. Bleibt das Wartungsfenster bis nach Schritt 4 offen, geht bis dahin nichts verloren.
+- Vor dem Restore App und Sync-Server stoppen und in einen neuen Cluster spielen, nicht über den migrierten (Abschnitt 6).
+
+### 10.7 Prüfung nach dem Rollout (nur lesend)
+
+1. `GET /api/health/ready` = 200 und `GET /api/version` zeigt das neue Release.
+2. Abfrage `024` aus Abschnitt 8: `t`, 8.
+3. Prüfliste aus Abschnitt 7 (Anmeldung, Map öffnen, Sync, Suche, Export), Logs von App und Sync-Server ohne
+   `relation "bloom_document_lineage" does not exist`.
+4. Ergebnis in Ticket #861 festhalten, Backup-Objekt aus 10.4 nach Freigabe Max aufbewahren oder entfernen.
+
+Abbruch und Folge: wie Abschnitt 9. Zusätzlich: Abfrage `024` weicht ab → neuen Code nicht ausrollen.
 
 ## Offen: am Testsystem noch durchzuspielen
 

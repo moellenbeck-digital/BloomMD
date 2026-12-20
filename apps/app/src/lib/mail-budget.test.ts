@@ -51,6 +51,11 @@ describe("planMailBudget", () => {
     expect(planMailBudget(301, limits)).toMatchObject({ fitsDay: false, daysNeeded: 2 });
   });
 
+  test("hoursNeeded respects the daily limit: 600 mails need 29 hours, not 10", () => {
+    expect(planMailBudget(600, limits)).toMatchObject({ fitsDay: false, daysNeeded: 2, hoursNeeded: 29 });
+    expect(planMailBudget(301, limits)).toMatchObject({ daysNeeded: 2, hoursNeeded: 25 });
+  });
+
   test("an invalid count counts as zero", () => {
     expect(planMailBudget(-5, limits).mails).toBe(0);
     expect(planMailBudget(Number.NaN, limits).mails).toBe(0);

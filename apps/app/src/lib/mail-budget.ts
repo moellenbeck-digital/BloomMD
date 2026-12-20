@@ -25,6 +25,14 @@ export class MailBudgetError extends Error {
   }
 }
 
+/** Shortest time to send `count` mails under both limits: each full day sends `daily` mails, the rest needs `hourly` per hour. */
+function hoursNeeded(count: number, limits: { hourly: number; daily: number }) {
+  if (count === 0) return 0;
+  const fullDays = Math.floor((count - 1) / limits.daily);
+  const rest = count - fullDays * limits.daily;
+  return fullDays * 24 + Math.ceil(rest / limits.hourly);
+}
+
 /**
  * Planning aid for the dry run of the trial reminders (#948): does a number of mails fit into the
  * hourly and daily limit? Other account mails (sign-up, password reset) use the same budget, so the
@@ -38,7 +46,7 @@ export function planMailBudget(mails: number, limits: { hourly: number; daily: n
     daily: limits.daily,
     fitsHour: count <= limits.hourly,
     fitsDay: count <= limits.daily,
-    hoursNeeded: Math.ceil(count / limits.hourly),
+    hoursNeeded: hoursNeeded(count, limits),
     daysNeeded: Math.ceil(count / limits.daily),
   };
 }

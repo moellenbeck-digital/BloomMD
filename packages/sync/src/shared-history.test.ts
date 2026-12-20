@@ -420,6 +420,182 @@ describe("a change of another device arrives, then the line drops (#861)", () =>
   });
 });
 
+describe("the device's own value that lost to another value: deletion, partial loss, restore (#1099, #861)", () => {
+  /** The device (client id 100) typed "Eigen" offline; the room has "Fremd" instead; the device received it. */
+  async function lostTitle() {
+    const { manager, room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    expect(own.title()).toBe("Fremd");
+    return { manager, room, own, other };
+  }
+  const nodeIds = (room: SyncRoom) => [...yDocToDocument(room.yDoc).nodes.keys()];
+  /** Every title in the room: all nodes (conflict copies are nodes, too). */
+  const everyTitle = (room: SyncRoom) => [...yDocToDocument(room.yDoc).nodes.values()].map((node) => node.title);
+
+  test("lost value, then another device deletes the node: the node stays deleted, nothing is revived", async () => {
+    const { room, own, other } = await lostTitle();
+    other.sendLive(() => yDeleteNode(other.doc, "alpha"));
+    own.receive();
+    own.reconnect();
+    expect(nodeIds(room)).not.toContain("alpha");
+    expect(nodeIds(room)).toContain("beta");
+    expect(everyTitle(room).join("\n")).not.toContain("Eigen");
+    expect(own.closed).toEqual([]);
+  });
+
+  test("lost value, then the device deletes the node itself: the node stays deleted, nothing is revived", async () => {
+    const { room, own } = await lostTitle();
+    yDeleteNode(own.doc, "alpha");
+    own.reconnect();
+    expect(nodeIds(room)).not.toContain("alpha");
+    expect(nodeIds(room)).toContain("beta");
+    expect(everyTitle(room).join("\n")).not.toContain("Eigen");
+    expect(own.closed).toEqual([]);
+  });
+
+  test("lost value, the node deleted, the same reconcile delivered again changes nothing", async () => {
+    const { room, own, other } = await lostTitle();
+    other.sendLive(() => yDeleteNode(other.doc, "alpha"));
+    own.receive();
+    own.reconnect({ answerLost: true });
+    const after = Y.encodeStateAsUpdate(room.yDoc);
+    own.reconnect({ answerLost: true });
+    expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(after);
+    expect(nodeIds(room)).not.toContain("alpha");
+  });
+
+  test("partial loss, two fields of one node: only the lost title is saved, the content stays, one copy", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    own.write("Alter Text, ergänzt");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    own.reconnect();
+    expect(roomNode(room).title).toBe("Eigen");
+    expect(roomNode(room).content).toBe("Alter Text, ergänzt");
+    expect(copies(room)).toHaveLength(1);
+    expect(copies(room)[0]).toContain("Fremd");
+    expect(copyContents(room).filter((content) => content.includes("ergänzt"))).toEqual([]);
+  });
+
+  test("partial loss, two nodes: only the lost node is saved, the other keeps the own value, no copy of it", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    own.rename("Beta eigen", "beta");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    own.reconnect();
+    expect(roomNode(room).title).toBe("Eigen");
+    expect(roomNode(room, "beta").title).toBe("Beta eigen");
+    expect(copies(room)).toHaveLength(1);
+    expect(copies(room)[0]).toContain("Fremd");
+    expect(everyTitle(room).filter((title) => title.includes("Beta"))).toEqual(["Beta eigen"]);
+  });
+
+  test("partial loss: the same reconcile delivered again adds no second copy", async () => {
+    const { room } = await openRoom();
+    const own = new Device(room, 100);
+    const other = new Device(room, 200);
+    own.rename("Eigen");
+    own.rename("Beta eigen", "beta");
+    other.sendLive(() => other.rename("Fremd"));
+    own.receive();
+    own.reconnect({ answerLost: true });
+    const after = Y.encodeStateAsUpdate(room.yDoc);
+    own.reconnect({ answerLost: true });
+    expect(Y.encodeStateAsUpdate(room.yDoc)).toEqual(after);
+    expect(copies(room)).toHaveLength(1);
+  });
+
+  /** Restore from the version history: the open room's document is replaced as a whole. */
+  async function restore(manager: RoomManager, room: SyncRoom, change: (nodes: ReturnType<typeof yDocToDocument>["nodes"]) => void) {
+    const next = yDocToDocument(room.yDoc);
+    change(next.nodes);
+    expect((await manager.replaceRoomDocument(FILE, next)).replaced).toBe(true);
+  }
+
+  // Known limit (#1099): a pure deletion that arrived live, then a restore from the version history puts
+  // back exactly the base text (as a full write; the Y.Text is replaced). The deletion's entries are known
+  // to the room, so nothing tells it from a deletion that never arrived. Wanted: the restored text
+  // "Alter Text" holds, as it does after the take-back by an input (see #1100). Today: the deletion is
+  // written again, the restored text is gone (the restore is undone without a trace).
+  test("a pure deletion that arrived live, taken back by a restore from the version history, is written again (known limit)", async () => {
+    const { manager, room } = await openRoom();
+    const device = new Device(room);
+    device.sendLive(() => device.write("Alter"));
+    expect(roomNode(room).content).toBe("Alter");
+    await restore(manager, room, (nodes) => { nodes.get("alpha")!.content = "Alter Text"; });
+    expect(roomNode(room).content).toBe("Alter Text");
+    device.reconnect();
+    expect(roomNode(room).content).toBe("Alter");
+    expect(copies(room)).toEqual([]);
+  });
+
+  test("a title that arrived live, taken back by a restore from the version history: the take-back holds", async () => {
+    const { manager, room } = await openRoom();
+    const device = new Device(room);
+    device.sendLive(() => device.rename("Alpha 1"));
+    await restore(manager, room, (nodes) => { nodes.get("alpha")!.title = "Alpha"; });
+    expect(roomNode(room).title).toBe("Alpha");
+    device.reconnect();
+    expect(roomNode(room).title).toBe("Alpha");
+    expect(copies(room)).toEqual([]);
+  });
+
+  // Known limit (#1099): the device has an input in one node that already arrived (a typed text) and a
+  // pure deletion in a node the room replaced (restore from the version history). The deletion has no
+  // structures and leaves no trace in the room; next to the input that arrived it is not written
+  // again. Wanted: the deletion arrives ("Alter"), as it does without the other input (#1096, see
+  // "a pure offline text deletion arrives"). Today: the room keeps "Alter Text"; the deletion is
+  // lost, nothing else. The input that arrived stays.
+  test("an input that arrived in one node and a pure deletion in a node the room replaced: the deletion does not arrive (known limit)", async () => {
+    const { manager, room } = await openRoom();
+    const device = new Device(room);
+    device.sendLive(() => device.write("Neu", "beta"));
+    device.write("Alter");
+    await restore(manager, room, (nodes) => { nodes.get("alpha")!.title = "Alpha 2"; });
+    device.reconnect();
+    expect(roomNode(room, "beta").content).toBe("Neu");
+    expect(roomNode(room).content).toBe("Alter Text");
+    expect(copies(room)).toEqual([]);
+  });
+
+  // Found with the test above (#1099): the loss does not need the other input. A pure deletion in a node
+  // whose entry the room replaced by a restore (here: the restore changes its title) does not arrive
+  // either; the room keeps the text the device deleted. Wanted: "Alter", as the guard's rewrite of an
+  // entry arrives (#1096, "a pure offline text deletion arrives"). Today: the deletion is lost.
+  test("a pure deletion in a node whose title the room changed by a restore does not arrive (known limit)", async () => {
+    const { manager, room } = await openRoom();
+    const device = new Device(room);
+    device.write("Alter");
+    await restore(manager, room, (nodes) => { nodes.get("alpha")!.title = "Alpha 2"; });
+    device.reconnect();
+    expect(roomNode(room).title).toBe("Alpha 2");
+    expect(roomNode(room).content).toBe("Alter Text");
+    expect(copies(room)).toEqual([]);
+  });
+
+  // Control: the restore replaces another node; the deletion arrives next to the input that arrived.
+  test("control: an input that arrived and a pure deletion, the room replaced another node: the deletion arrives", async () => {
+    const { manager, room } = await openRoom();
+    const device = new Device(room);
+    device.sendLive(() => device.write("Neu", "beta"));
+    device.write("Alter");
+    await restore(manager, room, (nodes) => { nodes.get("beta")!.title = "Beta 2"; });
+    device.reconnect();
+    expect(roomNode(room, "beta").content).toBe("Neu");
+    expect(roomNode(room).content).toBe("Alter");
+  });
+});
+
 describe("the device's change log (#1099)", () => {
   /** Arrived live: "Alpha 1". Offline: "Alpha 12". With the log the title is the new value and there is no copy. */
   async function typedFurther(configure: (device: Device, room: SyncRoom) => void = () => undefined) {

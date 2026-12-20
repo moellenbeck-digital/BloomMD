@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { __setMarketSqlForTest } from "./db";
-import { accountMailLimits, assertAccountMailBudget, MailBudgetError, resetMailBudgetForTests } from "./mail-budget";
+import { accountMailLimits, assertAccountMailBudget, MailBudgetError, planMailBudget, resetMailBudgetForTests } from "./mail-budget";
 import type { SqlClient } from "./sql-client";
 
 const mutableEnv = process.env as Record<string, string | undefined>;
@@ -34,6 +34,31 @@ describe("account mail limits", () => {
     for (const invalid of ["0", "-1", "abc", "1.5", ""]) {
       expect(accountMailLimits({ BLOOMMD_MAIL_DAILY_LIMIT: invalid, BLOOMMD_MAIL_HOURLY_LIMIT: invalid })).toEqual({ hourly: 60, daily: 300 });
     }
+  });
+});
+
+describe("planMailBudget", () => {
+  const limits = { hourly: 60, daily: 300 };
+
+  test("a number within both limits fits", () => {
+    expect(planMailBudget(60, limits)).toEqual({ mails: 60, hourly: 60, daily: 300, fitsHour: true, fitsDay: true, hoursNeeded: 1, daysNeeded: 1 });
+    expect(planMailBudget(0, limits)).toMatchObject({ mails: 0, fitsHour: true, fitsDay: true, hoursNeeded: 0, daysNeeded: 0 });
+  });
+
+  test("the limits are inclusive: 61 do not fit the hour, 301 do not fit the day", () => {
+    expect(planMailBudget(61, limits)).toMatchObject({ fitsHour: false, fitsDay: true, hoursNeeded: 2 });
+    expect(planMailBudget(300, limits)).toMatchObject({ fitsDay: true, daysNeeded: 1 });
+    expect(planMailBudget(301, limits)).toMatchObject({ fitsDay: false, daysNeeded: 2 });
+  });
+
+  test("hoursNeeded respects the daily limit: 600 mails need 29 hours, not 10", () => {
+    expect(planMailBudget(600, limits)).toMatchObject({ fitsDay: false, daysNeeded: 2, hoursNeeded: 29 });
+    expect(planMailBudget(301, limits)).toMatchObject({ daysNeeded: 2, hoursNeeded: 25 });
+  });
+
+  test("an invalid count counts as zero", () => {
+    expect(planMailBudget(-5, limits).mails).toBe(0);
+    expect(planMailBudget(Number.NaN, limits).mails).toBe(0);
   });
 });
 

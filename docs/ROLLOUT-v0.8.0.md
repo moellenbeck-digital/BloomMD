@@ -255,12 +255,16 @@ Wo dieser Abschnitt von den Abschnitten 3 und 5 abweicht, gilt dieser Abschnitt 
 
 ### 10.2 Prod-Version vor dem Lauf prüfen (nur lesend)
 
-Prod läuft auf `f74d817`. Dieser Stand enthält den Code für 018–023, aber nicht für 024. Das Repo hat **keine Tabelle und keinen
-Befehl für den Migrationsstand**: `db:migrate` führt bei jedem Lauf alle Schema-Anweisungen aus. Welche Migrationen angewendet
-sind, zeigen nur die Abfragen aus Abschnitt 8.
+Prod läuft auf `f74d817`. Dieser Stand enthält den Code für 018–023, aber nicht für 024. Das Repo hat **keine Tabelle für den
+Migrationsstand**: `db:migrate` führt bei jedem Lauf alle Schema-Anweisungen aus. Welche Migrationen angewendet sind, zeigt
+der lesende Befehl `db:schema-status` (er führt die Abfragen aus Abschnitt 8 in einer Nur-Lese-Transaktion aus).
 
 1. `GET /api/version` notieren (erwartet: Stand von `f74d817`).
-2. Abfragen aus Abschnitt 8 ausführen und je Zeile „vorher“/„nachher“ vergleichen. Erwartet für 018–023: „nachher“; für 024: `f`, 0.
+2. Stand lesen: `bun run --cwd apps/app db:schema-status` (als Job wie in 10.5, `DATABASE_URL` aus dem Secret der App, nur lesend).
+   Erwartet für 018–023: `nachher`; für 024: `vorher`. Der Befehl prüft auch die Voraussetzungen von 024: die Eindeutigkeit
+   `(id, workspace_id)` auf `bloom_documents` (aus Migration 005, der Fremdschlüssel von 024 braucht sie) und die Spalte
+   `deleted_at`. Steht dort `FEHLT`, beginnt die Migration nicht. Dieselben Abfragen stehen in Abschnitt 8, falls der Befehl
+   nicht läuft. Ausgabe: nur Schema-Fakten, keine Daten der Tabellen, keine Zugangsdaten.
 3. Ist eine der Zeilen 018–023 noch „vorher“, holt `db:migrate` sie im selben Lauf nach. Dann gelten die Vorbedingungen und
    Sperrhinweise aus den Abschnitten 2 und 4 (insbesondere pgvector für 021), und das Fenster reicht ggf. nicht: Max entscheidet.
 4. Diff prüfen: `git diff f74d817..<Release> -- apps/app/db apps/app/src/lib/db.ts`. Erwartet sind 024 und der Tausch der
@@ -275,7 +279,7 @@ Nur lesende Abfragen, ausgeführt über den vorhandenen Weg der Betriebsumgebung
 | 1 | Prod-Version prüfen (10.2) | Ausgangsstand wie erwartet |
 | 2 | Sicherung mit Restore-Probe (10.4) | Probe grün, Probe-Cluster entfernt |
 | 3 | Migration als Kubernetes-Job mit dem Image des neuen Release (10.5) | Job `Complete`, Log `BloomMD database schema is up to date.` |
-| 4 | Schema prüfen (Abschnitt 8, Zeile 024) | `t`, 8 |
+| 4 | Schema prüfen: `db:schema-status --erwarte-nachher` (Abschnitt 8, Zeile 024) | Exit 0, `ERGEBNIS: 018 bis 024 sind angewendet.` |
 | 5 | Code ausrollen: Argo CD, Repo `bloommd-cluster` (App **und** Sync-Server auf dasselbe Release) | `GET /api/health/ready` = 200 |
 | 6 | Prüfung nach dem Rollout (10.7) | alles grün |
 
@@ -350,7 +354,7 @@ Ist die Probe nicht grün, beginnt die Migration nicht (Abschnitt 9).
 ### 10.7 Prüfung nach dem Rollout (nur lesend)
 
 1. `GET /api/health/ready` = 200 und `GET /api/version` zeigt das neue Release.
-2. Abfrage `024` aus Abschnitt 8: `t`, 8.
+2. `db:schema-status --erwarte-nachher`: Exit 0 (Zeile 024 `nachher`; entspricht Abschnitt 8: `t`, 8).
 3. Prüfliste aus Abschnitt 7 (Anmeldung, Map öffnen, Sync, Suche, Export), Logs von App und Sync-Server ohne
    `relation "bloom_document_lineage" does not exist`.
 4. Ergebnis in Ticket #861 festhalten, Backup-Objekt aus 10.4 nach Freigabe Max aufbewahren oder entfernen.

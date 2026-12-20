@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { Node } from "@xyflow/react";
-import { keepMeasuredSizes } from "./canvas-measured";
+import type { InternalNode, Node } from "@xyflow/react";
+import { keepMeasuredSizes, nodeIdsWithoutHandleBounds } from "./canvas-measured";
 
 const node = (id: string, extra: Partial<Node> = {}): Node => ({ id, position: { x: 0, y: 0 }, data: {}, ...extra });
 
@@ -42,5 +42,38 @@ describe("keepMeasuredSizes (#1131)", () => {
   test("without any measured node the store nodes come back as they are", () => {
     const next = [node("a")];
     expect(keepMeasuredSizes([node("a")], next)).toBe(next);
+  });
+});
+
+describe("nodeIdsWithoutHandleBounds (#1135)", () => {
+  const internal = (id: string, measured: { width?: number; height?: number }, handleBounds: unknown, extra: Record<string, unknown> = {}): [string, InternalNode] => [
+    id,
+    { id, position: { x: 0, y: 0 }, data: {}, measured, internals: { handleBounds, positionAbsolute: { x: 0, y: 0 }, z: 0, userNode: node(id) }, ...extra } as InternalNode,
+  ];
+  const handles = { source: [], target: [] };
+
+  test("a node with a size but without handle bounds is listed", () => {
+    const lookup = new Map([internal("a", { width: 140, height: 44 }, undefined)]);
+    expect(nodeIdsWithoutHandleBounds(lookup)).toEqual(["a"]);
+  });
+
+  test("a node with size and handle bounds is not listed", () => {
+    const lookup = new Map([internal("a", { width: 140, height: 44 }, handles)]);
+    expect(nodeIdsWithoutHandleBounds(lookup)).toEqual([]);
+  });
+
+  test("a node without a size is left to React Flow", () => {
+    const lookup = new Map([internal("a", {}, undefined), internal("b", { width: 140 }, undefined)]);
+    expect(nodeIdsWithoutHandleBounds(lookup)).toEqual([]);
+  });
+
+  test("a hidden node is not listed", () => {
+    const lookup = new Map([internal("a", { width: 140, height: 44 }, undefined, { hidden: true })]);
+    expect(nodeIdsWithoutHandleBounds(lookup)).toEqual([]);
+  });
+
+  test("only the nodes that miss handle bounds are listed", () => {
+    const lookup = new Map([internal("a", { width: 140, height: 44 }, handles), internal("b", { width: 90, height: 40 }, undefined), internal("c", { width: 90, height: 40 }, undefined)]);
+    expect(nodeIdsWithoutHandleBounds(lookup)).toEqual(["b", "c"]);
   });
 });

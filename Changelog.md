@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Mindmap (Ticket 1135): Auch nach Ticket 1131 fehlten Kanten selten, wenn der Speicher die Knoten im selben Moment wie die erste Messung neu lieferte. Die Ansicht erkennt jetzt Knoten, die eine Größe, aber keine Anschlusspunkte haben, und misst sie neu. / Mind map (ticket 1135): even after ticket 1131 edges were rarely missing when the store handed over new nodes at the same moment as the first measurement. The view now detects nodes that have a size but no handle bounds and measures them again.
 
 ## [Web-App 0.8.0-develop.70, Marketing 0.8.0-develop.70, Sync 0.8.0-develop.70] - 19.12.2026
 - Mindmap (Ticket 1131): Beim Öffnen einer Karte fehlten selten die Kanten zwischen den Knoten. Die Ansicht behält jetzt die gemessene Größe der Knoten, wenn der Speicher die Knoten neu liefert. / Mind map (ticket 1131): when a map was opened, the edges between the nodes were rarely missing. The view now keeps the measured size of the nodes when the store hands over new nodes.

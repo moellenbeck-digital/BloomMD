@@ -11,6 +11,8 @@ import {
   useNodesState,
   useEdgesState,
   useReactFlow,
+  useStoreApi,
+  useUpdateNodeInternals,
   ReactFlowProvider,
   PanOnScrollMode,
   type NodeTypes,
@@ -20,7 +22,7 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { keepMeasuredSizes } from "./canvas-measured";
+import { keepMeasuredSizes, nodeIdsWithoutHandleBounds } from "./canvas-measured";
 import {
   BookmarkPlus,
   BookOpen,
@@ -218,6 +220,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
   const [selectedViewId, setSelectedViewId] = useState("");
   const draggedNodeRef = useRef<string | null>(null);
   const pendingFocusRef = useRef<NodeFocusRequest | null>(null);
+  const rfStore = useStoreApi();
+  const updateNodeInternals = useUpdateNodeInternals();
   const { getNode, getViewport, getNodesBounds, fitBounds, setCenter, setViewport } = useReactFlow();
   // Node controls cancel the zoom on touch screens (see `CANVAS_ZOOM_VAR`), so the variable follows every viewport change.
   const publishZoom = useCallback((_event: unknown, viewport: Viewport) => {
@@ -234,6 +238,13 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
     setNodes((current) => keepMeasuredSizes(current, storeNodes));
     setEdges(storeEdges);
   }, [storeNodes, storeEdges, setNodes, setEdges]);
+  useEffect(() => {
+    // Replacing the nodes in the same tick as the first measurement can leave a node with a size but without handle
+    // bounds. React Flow hides its edges and measures it again only on a size change, so measure it by hand (#1135).
+    // This effect runs after the effects of React Flow, which have taken the nodes over by then.
+    const unmeasured = nodeIdsWithoutHandleBounds(rfStore.getState().nodeLookup);
+    if (unmeasured.length > 0) updateNodeInternals(unmeasured);
+  }, [nodes, rfStore, updateNodeInternals]);
   useEffect(() => {
     if (canvasMode !== "map") return;
     const nodesContainer = window.document.querySelector<HTMLElement>("#mindmap-canvas .react-flow__nodes");

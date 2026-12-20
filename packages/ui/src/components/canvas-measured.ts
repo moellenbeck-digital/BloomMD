@@ -1,4 +1,4 @@
-import type { Node } from "@xyflow/react";
+import type { InternalNode, Node } from "@xyflow/react";
 
 /**
  * Takes the nodes of the store over into the canvas and keeps the size React Flow measured for a node
@@ -23,4 +23,25 @@ export function keepMeasuredSizes<T extends Node>(current: readonly T[], next: r
     const measured = measuredById.get(node.id);
     return measured && node.measured === undefined ? { ...node, measured } : node;
   });
+}
+
+/**
+ * Ids of the nodes React Flow holds with a measured size but without handle bounds (#1135).
+ *
+ * `keepMeasuredSizes` does not cover this case. If the store replaces the nodes between the moment React
+ * Flow measures them and the moment that size reaches the node state, React Flow adopts the new nodes
+ * without a size and drops the handle bounds. The size arrives afterwards, the handle bounds stay empty,
+ * and React Flow hides the edges of the node. It measures a node again only if its size changes, so nothing
+ * repairs this. A node in this state needs a forced measurement (`updateNodeInternals`).
+ *
+ * A hidden node has no handle bounds by design and is left out.
+ */
+export function nodeIdsWithoutHandleBounds(nodeLookup: ReadonlyMap<string, InternalNode>): string[] {
+  const ids: string[] = [];
+  for (const node of nodeLookup.values()) {
+    if (node.hidden) continue;
+    if (!node.measured.width || !node.measured.height) continue;
+    if (!node.internals.handleBounds) ids.push(node.id);
+  }
+  return ids;
 }

@@ -29,6 +29,7 @@ import {
   resolveDeviceLabel,
   type OfflineStorage,
 } from "../sync/offline-queue";
+import { isTypingFocused, requestRoomState, watchForInput, type RoomStateRequest } from "../sync/room-state";
 import { SYNC_ORIGIN, type AwarenessIdentity, type SyncFailure, type SyncStatus } from "../sync/types";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
 
@@ -40,7 +41,30 @@ export interface RemoteUser {
   selectedNodeId: string | null;
 }
 
-export type CanvasMode = "map" | "outline" | "presentation";
+export type CanvasMode = "map" | "outline" | "presentation" | "reading";
+
+/** Pan/zoom of the map canvas, mirrors the React Flow viewport. */
+export interface MapViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+/** What "Back to map" restores after the read-only reading mode. */
+export interface ReadingReturnState {
+  mode: Exclude<CanvasMode, "reading">;
+  /** Identifies the document the state belongs to; selection and position only apply to that document. */
+  documentKey: string | null;
+  selectedNodeId: string | null;
+  selectedNodeIds: string[];
+  focusNodeId: string | null;
+  editorVisible: boolean;
+  viewport: MapViewport | null;
+}
+
+function documentKeyOf(doc: MindMapDocument | null): string | null {
+  return doc ? `${doc.frontmatter.id}:${doc.filePath}` : null;
+}
 
 export interface BranchSnapshot {
   title: string;
@@ -80,6 +104,12 @@ interface MindMapState {
   remoteUsers: RemoteUser[];
   edgeMode: EdgeMode;
   canvasMode: CanvasMode;
+  /** Set while the reading mode is open; "Back to map" restores it. */
+  readingReturn: ReadingReturnState | null;
+  /** Last pan/zoom of the map canvas of the open document. */
+  mapViewport: MapViewport | null;
+  /** One-shot: the map canvas mounts with this viewport instead of fitting the whole map. */
+  restoreViewport: MapViewport | null;
   /** While a map export runs, the canvas mounts every node instead of only those in view. */
   exportRenderAll: boolean;
   focusNodeId: string | null;
@@ -104,7 +134,11 @@ interface MindMapState {
   setStorageMetadata: (storage: MindMapDocument["storage"]) => void;
   loadFromSync: (filePath: string, syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   connectSync: (syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
-  connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity) => void;
+  /**
+   * `roomState` is for cloud notes only: the document is then built from the state of the room, if
+   * that is possible before any input. `permission` is the right named by the ticket.
+   */
+  connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write" }) => void;
   retrySync: () => void;
   disconnectSync: () => Promise<void>;
   setSelectedNodeId: (id: string | null) => void;
@@ -130,6 +164,11 @@ interface MindMapState {
   relayout: () => void;
   setEdgeMode: (mode: EdgeMode) => void;
   setCanvasMode: (mode: CanvasMode) => void;
+  /** Opens the read-only reading mode and remembers where "Back to map" returns to. */
+  enterReadingMode: () => void;
+  /** Leaves the reading mode and restores the previous mode, selection and map position. */
+  exitReadingMode: () => void;
+  setMapViewport: (viewport: MapViewport) => void;
   setExportRenderAll: (renderAll: boolean) => void;
   setFocusNodeId: (nodeId: string | null) => void;
   copyBranches: (nodeIds?: string[]) => BranchSnapshot[];
@@ -230,6 +269,23 @@ function buildSyncWebSocketUrl(syncUrl: string, filename: string): string {
 
 /** Bumped by every connect and disconnect; a connect that waits for the local queue checks it. */
 let connectEpoch = 0;
+let pendingRoomState: RoomStateRequest | null = null;
+
+/** Gives up a running read of the room state; its connection is closed. */
+function cancelRoomState(): RoomStateRequest | null {
+  const pending = pendingRoomState;
+  pendingRoomState = null;
+  pending?.cancel();
+  return pending;
+}
+
+/** The right comes from the ticket or the loaded note, never from the metadata of the Y.Doc. */
+function keepPermission(next: MindMapDocument, current: MindMapDocument | null): MindMapDocument {
+  const permission = current?.storage?.permission;
+  if (!next.storage || next.storage.permission === permission) return next;
+  const { permission: _fromYDoc, ...storage } = next.storage;
+  return { ...next, storage: { ...storage, ...(permission ? { permission } : {}) } };
+}
 let offlineStorage: OfflineStorage | null | undefined;
 function getOfflineStorage(): OfflineStorage | null {
   if (offlineStorage === undefined) offlineStorage = createIndexedDbOfflineStorage();
@@ -314,6 +370,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   remoteUsers: [],
   edgeMode: "hierarchy",
   canvasMode: "map",
+  readingReturn: null,
+  mapViewport: null,
+  restoreViewport: null,
   exportRenderAll: false,
   focusNodeId: null,
   copiedBranches: [],
@@ -330,12 +389,13 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   },
 
   setDocument: (doc, yDocOverride) => {
+    cancelRoomState();
     cancelPendingNodeFocus();
     requestAutoEditToken += 1;
     set({ autoEditNodeId: null });
     cancelLayout();
     // A status message belongs to the document it was raised for; never carry it across navigation.
-    set({ layoutPending: false, layoutFailed: false, statusMessage: null, editRevision: 0, savedRevision: 0, offlinePending: false });
+    set({ layoutPending: false, layoutFailed: false, statusMessage: null, editRevision: 0, savedRevision: 0, offlinePending: false, mapViewport: null, restoreViewport: null });
     // Cleanup previous sync provider FIRST (before destroying Y.Doc)
     const prevProvider = get().syncProvider;
     if (prevProvider) prevProvider.destroy();
@@ -363,7 +423,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const yNodes = yDoc.getMap("nodes");
     let observedDocument: MindMapDocument | null = doc;
     yNodes.observeDeep((_events, transaction) => {
-      const currentDoc = yDocToDocument(yDoc);
+      const currentDoc = keepPermission(yDocToDocument(yDoc), get().document);
       const { collapsedIds, focusNodeId, edgeMode } = get();
       const { nodes, edges } = computeLayout(currentDoc, collapsedIds, focusNodeId, edgeMode);
 
@@ -427,6 +487,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   },
 
   loadFromSync: (filePath, syncUrl, awarenessIdentity) => {
+    cancelRoomState();
     cancelPendingNodeFocus();
     cancelLayout();
     set({ layoutPending: false, layoutFailed: false });
@@ -551,19 +612,27 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     get().connectSyncUrl(websocketUrl, undefined, awarenessIdentity);
   },
 
-  connectSyncUrl: (websocketUrl, refreshUrl, awarenessIdentity) => {
+  connectSyncUrl: (websocketUrl, refreshUrl, awarenessIdentity, roomState) => {
     const { yDoc, syncProvider: existing, document: doc } = get();
     if (!yDoc || !doc) return;
 
     if (existing) existing.destroy();
+    cancelRoomState();
     const epoch = ++connectEpoch;
-    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions) => {
+    // A ticket for reading holds for every way into the session. Only the store changes: the right
+    // to write never comes from here, nor from the Y.Doc.
+    if (roomState?.permission === "read" && doc.storage) {
+      set({ document: { ...doc, storage: { ...doc.storage, permission: "read" } }, readOnly: true });
+    }
+    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string) => {
     const provider = new SyncProvider({
       url: websocketUrl,
       doc: yDoc,
       awarenessIdentity,
       refreshUrl,
       offline,
+      base,
+      lineageId,
       onStatusChange: (status) => {
         emitSyncE2EEvent("status", { status });
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
@@ -610,9 +679,68 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     }
     };
 
+    // Only for a cloud note without any input so far: a local file must never be replaced by the
+    // state of a room, and neither must a document that holds edits or an open editor.
+    const { editRevision, autoEditNodeId, undoManager } = get();
+    const input = roomState && doc.storage?.mode === "database" && !editRevision && !autoEditNodeId
+      && !undoManager?.undoStack.length && !isTypingFocused()
+      ? watchForInput(yDoc)
+      : null;
+    // Taken before anything is awaited: an edit made while waiting must not count as agreed.
+    const startState = input && yDoc.getMap("nodes").size > 0 ? Y.encodeStateAsUpdate(yDoc) : undefined;
+    const isStale = () => epoch !== connectEpoch || get().yDoc !== yDoc;
+
+    /** Replaces the freshly loaded document by the state of the room and keeps the view. */
+    const adoptRoomState = (roomDoc: Y.Doc): boolean => {
+      const current = get().document;
+      if (!current?.storage) return false;
+      const room = yDocToDocument(roomDoc);
+      if (room.filePath !== current.filePath || !room.nodes.has(room.rootId)) return false;
+      const { selectedNodeId, selectedNodeIds, focusNodeId, collapsedIds, mapViewport, restoreViewport, statusMessage } = get();
+      const readOnly = roomState?.permission === "read" || current.storage.permission === "read";
+      set({ syncProvider: null });
+      get().setDocument({ ...room, storage: { ...current.storage, ...(readOnly ? { permission: "read" as const } : {}) } }, roomDoc);
+      const next = get().document!;
+      const kept = selectedNodeIds.filter((id) => next.nodes.has(id));
+      const selected = selectedNodeId && next.nodes.has(selectedNodeId) ? selectedNodeId : next.rootId;
+      const focus = focusNodeId && next.nodes.has(focusNodeId) ? focusNodeId : null;
+      const { nodes, edges } = computeLayout(next, collapsedIds, focus, get().edgeMode);
+      set({ collapsedIds, focusNodeId: focus, nodes, edges, selectedNodeId: selected, selectedNodeIds: kept.length ? kept : [selected], mapViewport, restoreViewport, statusMessage });
+      if (selected !== next.rootId) requestNodeFocus(selected);
+      return true;
+    };
+
+    const start = async (offline?: OfflineQueueOptions) => {
+      if (!input) {
+        launch(yDoc, offline);
+        return;
+      }
+      const request = input.touched() ? null : requestRoomState(websocketUrl);
+      pendingRoomState = request;
+      // An input ends the waiting at once, so the session starts without further delay.
+      input.onInput(() => request?.cancel());
+      const roomDoc = (await request?.doc) ?? null;
+      input.stop();
+      if (pendingRoomState === request) pendingRoomState = null;
+      if (isStale()) {
+        roomDoc?.destroy();
+        return;
+      }
+      if (roomDoc && !input.touched() && adoptRoomState(roomDoc)) {
+        // The document is the room's own history now: name it, so the server need not guess.
+        launch(roomDoc, offline, undefined, request?.lineageId() ?? undefined);
+        return;
+      }
+      roomDoc?.destroy();
+      const base = input.touched() ? startState : undefined;
+      if (offline) launch(yDoc, base ? { ...offline, base } : offline);
+      else launch(yDoc, undefined, base);
+    };
+
     const storage = getOfflineStorage();
     if (!storage) {
-      launch(yDoc);
+      if (input) set({ syncProvider: null, syncStatus: "connecting" });
+      void start();
       return;
     }
     // Offline edits queued by an earlier session replace the freshly loaded document before the
@@ -625,7 +753,10 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     });
     set({ syncStatus: "connecting" });
     void storage.load(key).catch(() => null).then((record) => {
-      if (epoch !== connectEpoch || get().yDoc !== yDoc) return;
+      if (isStale()) {
+        input?.stop();
+        return;
+      }
       const offline: OfflineQueueOptions = {
         key,
         storage,
@@ -634,18 +765,23 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         onQueueChange: (pending) => set({ offlinePending: pending }),
       };
       if (!hasQueuedEdits(record)) {
-        launch(yDoc, offline);
+        void start(offline);
         return;
       }
+      input?.stop();
       const restored = docFromRecord(record);
       const currentStorage = get().document?.storage ?? null;
       const meta = restored.getMap("meta");
       if (JSON.stringify(meta.get("storage") ?? null) !== JSON.stringify(currentStorage)) {
         meta.set("storage", currentStorage ? structuredClone(currentStorage) : null);
       }
+      // A rename keeps the document id, and with it the queue. The queued edits bring content; which
+      // file is open stays as it is, or the old name would be connected and written again (#798).
+      const openFilePath = get().document?.filePath ?? doc.filePath;
+      if (meta.get("filePath") !== openFilePath) meta.set("filePath", openFilePath);
       get().setDocument(yDocToDocument(restored), restored);
       set({ offlinePending: true });
-      launch(restored, { ...offline, base: record.base });
+      launch(restored, { ...offline, base: record.base, log: record.log, logGone: record.logGone }, undefined, record.lineageId);
     });
   },
 
@@ -655,6 +791,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
   disconnectSync: async () => {
     connectEpoch += 1;
+    await cancelRoomState()?.closed;
     const { syncProvider } = get();
     if (syncProvider) await syncProvider.disconnectAndWait();
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });
@@ -740,14 +877,15 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       parent = doc.nodes.get(parent)?.parentId;
     }
     const layout = computeLayout(doc, next, null, edgeMode);
-    set({ ...layout, collapsedIds: next, focusNodeId: null, canvasMode: "map", editorVisible: false });
+    set({ ...layout, collapsedIds: next, focusNodeId: null, canvasMode: "map", editorVisible: false, readingReturn: null, restoreViewport: null });
     get().setSelectedNodeId(id);
     requestNodeFocus(id, true, true);
   },
-  setEditorVisible: (visible) => set({ editorVisible: visible }),
+  // The reading mode shows no editor panel; nothing opens it while reading.
+  setEditorVisible: (visible) => set((state) => ({ editorVisible: visible && state.canvasMode !== "reading" })),
   toggleEditor: () => {
-    const { selectedNodeId, editorVisible } = get();
-    if (!selectedNodeId) return;
+    const { selectedNodeId, editorVisible, canvasMode } = get();
+    if (!selectedNodeId || canvasMode === "reading") return;
     set({ editorVisible: !editorVisible });
   },
 
@@ -961,7 +1099,64 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     set({ edgeMode, nodes, edges });
   },
 
-  setCanvasMode: (canvasMode) => set({ canvasMode }),
+  setCanvasMode: (canvasMode) => {
+    const current = get().canvasMode;
+    if (canvasMode === current) return;
+    if (canvasMode === "reading") {
+      get().enterReadingMode();
+      return;
+    }
+    if (current === "reading") {
+      get().exitReadingMode();
+      // A host that asks for a specific mode (e.g. the export, which needs the map) wins over the remembered one.
+      if (get().canvasMode !== canvasMode) set({ canvasMode, restoreViewport: null });
+      return;
+    }
+    set({ canvasMode, restoreViewport: null });
+  },
+  setMapViewport: (mapViewport) => set({ mapViewport }),
+  enterReadingMode: () => {
+    const state = get();
+    if (state.canvasMode === "reading") return;
+    const readingReturn: ReadingReturnState = {
+      mode: state.canvasMode,
+      documentKey: documentKeyOf(state.document),
+      selectedNodeId: state.selectedNodeId,
+      selectedNodeIds: state.selectedNodeIds,
+      focusNodeId: state.focusNodeId,
+      editorVisible: state.editorVisible,
+      viewport: state.canvasMode === "map" ? state.mapViewport : null,
+    };
+    set({ canvasMode: "reading", readingReturn, editorVisible: false, restoreViewport: null });
+  },
+  exitReadingMode: () => {
+    const state = get();
+    if (state.canvasMode !== "reading") return;
+    const saved = state.readingReturn;
+    if (!saved) {
+      set({ canvasMode: "map", restoreViewport: null });
+      return;
+    }
+    const doc = state.document;
+    const sameDocument = doc !== null && saved.documentKey === documentKeyOf(doc);
+    if (!sameDocument || !doc) {
+      // The document was switched while reading (tab, link, file browser): only the mode returns.
+      set({ canvasMode: saved.mode, readingReturn: null, restoreViewport: null });
+      return;
+    }
+    const selectedNodeIds = saved.selectedNodeIds.filter((id) => doc.nodes.has(id));
+    const selectedNodeId = saved.selectedNodeId && doc.nodes.has(saved.selectedNodeId) ? saved.selectedNodeId : null;
+    const focusNodeId = saved.focusNodeId && doc.nodes.has(saved.focusNodeId) ? saved.focusNodeId : null;
+    set({
+      canvasMode: saved.mode,
+      readingReturn: null,
+      selectedNodeId,
+      selectedNodeIds,
+      editorVisible: saved.editorVisible && selectedNodeId !== null,
+      restoreViewport: saved.mode === "map" ? saved.viewport : null,
+    });
+    if (focusNodeId !== state.focusNodeId) get().setFocusNodeId(focusNodeId);
+  },
   setExportRenderAll: (exportRenderAll) => set({ exportRenderAll }),
 
   setFocusNodeId: (focusNodeId) => {
@@ -979,22 +1174,26 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const selected = new Set(requested.length ? requested : get().selectedNodeId ? [get().selectedNodeId!] : []);
     const roots = [...selected].filter((id) => {
       let parentId = doc.nodes.get(id)?.parentId ?? null;
-      while (parentId) {
+      // Merged collaboration data can hold a circle of parents (#860).
+      const seen = new Set([id]);
+      while (parentId && !seen.has(parentId)) {
         if (selected.has(parentId)) return false;
+        seen.add(parentId);
         parentId = doc.nodes.get(parentId)?.parentId ?? null;
       }
       return doc.nodes.has(id);
     });
-    const snapshot = (id: string): BranchSnapshot => {
+    const snapshot = (id: string, path = new Set<string>()): BranchSnapshot => {
       const node = doc.nodes.get(id)!;
+      const below = new Set(path).add(id);
       return {
         title: node.title,
         content: node.content,
         ...(node.metadata ? { metadata: structuredClone(node.metadata) } : {}),
-        children: node.children.map(snapshot),
+        children: node.children.filter((child) => !below.has(child)).map((child) => snapshot(child, below)),
       };
     };
-    const copiedBranches = roots.map(snapshot);
+    const copiedBranches = roots.map((id) => snapshot(id));
     set({ copiedBranches });
     return copiedBranches;
   },

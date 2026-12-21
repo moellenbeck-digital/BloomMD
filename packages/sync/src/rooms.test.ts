@@ -1,18 +1,20 @@
 import { describe, expect, test, beforeEach, afterEach } from "bun:test";
-import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rename, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as Y from "yjs";
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from "y-protocols/awareness";
 import type { ServerWebSocket } from "bun";
-import { createRoomManager, SyncNodeConflictError, SyncRoomBusyError, SyncServerDrainingError, type RoomManager } from "./rooms";
+import { createRoomManager, SyncNodeConflictError, SyncReadOnlyError, SyncRoomBusyError, SyncServerDrainingError, type RoomManager } from "./rooms";
 import { TestClock } from "./clock";
 import { createSyncTelemetry } from "./observability";
 import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
+import * as decoding from "lib0/decoding";
 import { handleSyncMessage, releaseAwarenessClients } from "./sync-handler";
 import { MSG_RECONCILE } from "./offline-merge";
-import { documentToYDoc, listConflictCopies, parseFile, serializeForTransport, yDocToDocument, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
+import { documentToYDoc, listConflictCopies, parseFile, serializeForTransport, serializeToMarkdown, yAddNode, yDocToDocument, yMoveNode, yRenameNode, yUpdateContentDiff } from "@bloommd/core";
 import { KnowledgeNodeNotFoundError, parseKnowledgeNodePatch } from "@bloommd/core/knowledge";
 import {
   SyncDocumentVersionConflictError,
@@ -23,7 +25,11 @@ import {
   type DocumentPersistence,
 } from "./persistence";
 import { AccountQuotaExceededError, QUOTA_EXCEEDED_CLOSE_CODE } from "@bloommd/core/account-quota";
-import type { RoomDescriptor, SyncServerConfig, WebSocketData } from "./types";
+import type { MindMapDocument } from "@bloommd/core";
+import type { RoomDescriptor, SyncRoom, SyncServerConfig, WebSocketData } from "./types";
+import { createFileLineageStore, lineageFingerprint, type LineageStore } from "./lineage";
+import { readdir, rename as renameFile } from "node:fs/promises";
+import { createFilePersistence } from "./persistence";
 
 function createMockWs(roomName: string) {
   return {
@@ -528,6 +534,47 @@ describe("createRoomManager", () => {
     await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Stale"), 4)).rejects.toBeInstanceOf(SyncDocumentVersionConflictError);
   });
 
+  test("@t926 refuses a snapshot from a read-only caller without opening a room or touching persistence", async () => {
+    let loads = 0;
+    let saves = 0;
+    let permission: "read" | "write" = "read";
+    const persistence: DocumentPersistence = {
+      authorize: async () => permission,
+      load: async (descriptor) => {
+        loads += 1;
+        return {
+          ...parseFile(descriptor.filename, SAMPLE_MD),
+          storage: { mode: "database", documentId: descriptor.documentId!, workspaceId: descriptor.workspaceId!, version: 3 },
+        };
+      },
+      save: async (_descriptor, document) => {
+        saves += 1;
+        return { ...document, storage: { ...document.storage!, version: document.storage!.version + 1 } };
+      },
+    };
+    const manager = createRoomManager(config, persistence);
+    managers.push(manager);
+    const descriptor: RoomDescriptor = {
+      key: "document-id",
+      filename: "test.md",
+      documentId: "document-id",
+      workspaceId: "workspace-id",
+      userId: "viewer-user",
+    };
+
+    await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Viewer"), 3)).rejects.toBeInstanceOf(SyncReadOnlyError);
+    expect(manager.getRooms().has("document-id")).toBe(false);
+    expect(loads).toBe(0);
+    expect(saves).toBe(0);
+
+    // No degraded room is left behind: the next write by an owner/editor works.
+    permission = "write";
+    const saved = await manager.writeDocumentSnapshot({ ...descriptor, userId: "editor-user" }, parseFile("test.md", "# Editor"), 3);
+    expect(saved.storage?.version).toBe(4);
+    expect(saves).toBe(1);
+    expect(manager.getRooms().get("document-id")?.lastPersistError).toBeFalsy();
+  });
+
   test("does not replace a document while a client is connected", async () => {
     const persistence: DocumentPersistence = {
       authorize: async () => "write",
@@ -858,7 +905,9 @@ describe("createRoomManager", () => {
     const manager = createRoomManager(config, persistence);
     managers.push(manager);
     const descriptor: RoomDescriptor = { key: "document-id", filename: "test.md", documentId: "document-id", workspaceId: "workspace-id", userId: "user-a" };
-    await manager.getOrCreateRoom(descriptor);
+    const room = await manager.getOrCreateRoom(descriptor);
+    // An unchanged room saves nothing, so only a changed one has a post-flush version.
+    room.yDoc.getMap("meta").set("note", "changed");
 
     await manager.renameDocument(descriptor, "renamed.md", 1);
 
@@ -1298,7 +1347,7 @@ describe("websocket updates reach storage", () => {
     expect(room.lastPersistError).toBeNull();
   });
 
-  test("keeps the version chain intact although the persisted version is not broadcast", async () => {
+  test("keeps the version chain intact and relays the persisted version", async () => {
     const { stored, persistence } = createVersionedStorage();
     const manager = createRoomManager(config, persistence, clock);
     managers.push(manager);
@@ -1309,8 +1358,8 @@ describe("websocket updates reach storage", () => {
     editFromClient(room, author, "\nfirst");
     await clock.advanceBy(config.persistDebounceMs);
     await settle();
-    // The PERSISTENCE_ORIGIN transaction (new storage.version) is filtered out of the broadcast.
-    expect(peer.received.length).toBe(1);
+    // The edit, then the PERSISTENCE_ORIGIN transaction (new storage.version): relayed, but not a new edit.
+    expect(peer.received.length).toBe(2);
     editFromClient(room, author, "\nsecond");
     await clock.advanceBy(config.persistDebounceMs);
     await settle();
@@ -1319,6 +1368,38 @@ describe("websocket updates reach storage", () => {
     expect(stored.version).toBe(3);
     expect(stored.rootContent).toContain("first");
     expect(stored.rootContent).toContain("second");
+  });
+
+  test("@t261 a peer that only gets the relayed updates applies a change the server makes after a save", async () => {
+    const { stored, persistence } = createVersionedStorage();
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom(descriptor);
+    const author = connectClient(manager, room);
+    const peer = connectClient(manager, room);
+    const applyReceived = () => {
+      for (const message of peer.received.splice(0)) {
+        const decoder = decoding.createDecoder(message);
+        expect(decoding.readVarUint(decoder)).toBe(0);
+        syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), peer.doc, "server");
+      }
+    };
+
+    editFromClient(room, author, "\nfirst");
+    await clock.advanceBy(config.persistDebounceMs);
+    await settle();
+    expect(stored.saves).toBe(1);
+    // A change the server makes itself (like an offline merge's conflict copy) continues the clock the
+    // save's storage update started. Without that update the peer would keep this one as pending.
+    const rootId = room.yDoc.getMap("meta").get("rootId") as string;
+    room.yDoc.transact(() => {
+      (room.yDoc.getMap("nodeContents").get(rootId) as Y.Text).insert(0, "server-made ");
+    }, author.ws);
+    applyReceived();
+
+    expect(peer.doc.store.pendingStructs).toBeNull();
+    expect((peer.doc.getMap("meta").get("storage") as { version?: number }).version).toBe(2);
+    expect((peer.doc.getMap("nodeContents").get(rootId) as Y.Text).toString()).toStartWith("server-made ");
   });
 
   test("saves a client update that arrives while the server is draining", async () => {
@@ -1555,6 +1636,525 @@ describe("reopened room keeps its Yjs history (#261)", () => {
   });
 });
 
+describe("offline merge after a restart of the sync server (#493)", () => {
+  function reconcile(device: string, base: Uint8Array, local: Uint8Array): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MSG_RECONCILE);
+    encoding.writeVarString(encoder, device);
+    encoding.writeVarUint8Array(encoder, base);
+    encoding.writeVarUint8Array(encoder, local);
+    return encoding.toUint8Array(encoder);
+  }
+
+  function closingWs(closed: number[]) {
+    return { ...createMockWs("test.md"), close: (code: number) => closed.push(code) } as unknown as ServerWebSocket<WebSocketData>;
+  }
+
+  /** Both clients take the room's state, the room is saved, then both edit offline (the #261 case). */
+  async function offlineEdits(manager: RoomManager) {
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const base = Y.encodeStateAsUpdate(room.yDoc);
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    Y.applyUpdate(a, base);
+    Y.applyUpdate(b, base);
+    const childId = [...yDocToDocument(a).nodes.values()].find((node) => node.title === "Child A")!.id;
+    yRenameNode(a, childId, "Child A-A");
+    yAddNode(a, yDocToDocument(a).rootId, "Delta");
+    yRenameNode(b, childId, "Child A-B");
+    manager.removeClient(room, ws);
+    // The last client leaving starts a save; wait for it, so the next save holds the merge.
+    await manager.persistRoom(room);
+    return { base, a, b };
+  }
+
+  /** The history file is written beside the save; a crash test needs it on disk first. */
+  async function lineageOnDisk(room: SyncRoom) {
+    const store = createFileLineageStore(join(tempDir, ".bloommd", "sync-lineage"));
+    const expected = lineageFingerprint(yDocToDocument(room.yDoc));
+    for (let attempt = 0; attempt < 200; attempt++) {
+      if ((await store.load(room.key))?.content === expected) return;
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    throw new Error("lineage file was not written");
+  }
+
+  function expectRuleA(document: ReturnType<typeof yDocToDocument>) {
+    const titles = [...document.nodes.values()].map((node) => node.title);
+    expect(titles.filter((title) => title === "Child A-B")).toHaveLength(1);
+    expect(titles.filter((title) => title === "Delta")).toHaveLength(1);
+    expect(titles).not.toContain("Child A-A");
+    expect(listConflictCopies(document).map((copy) => [copy.title, copy.device])).toEqual([["Child A-A", "Gerät A"]]);
+  }
+
+  test("restart between the reconnects of A and B: B's state stays in the node, A's becomes the copy", async () => {
+    // Several runs: the outcome of an unrelated history depends on random client ids.
+    for (let run = 0; run < 10; run++) {
+      await rm(join(tempDir, ".bloommd"), { recursive: true, force: true });
+      await writeFile(join(tempDir, "test.md"), SAMPLE_MD, "utf-8");
+      const before = newManager();
+      const { base, a, b } = await offlineEdits(before);
+      const room = await before.getOrCreateRoom("test.md");
+      handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), createMockWs("test.md"), room);
+      await before.persistRoom(room);
+      expect(await readFile(join(tempDir, "test.md"), "utf-8")).toContain("## Child A-A");
+      await before.shutdown();
+
+      const after = newManager();
+      const reopened = await after.getOrCreateRoom("test.md");
+      const closed: number[] = [];
+      handleSyncMessage(reopened.yDoc, reconcile("Gerät B", base, Y.encodeStateAsUpdate(b)), closingWs(closed), reopened);
+      expect(closed).toEqual([]);
+      expectRuleA(yDocToDocument(reopened.yDoc));
+      await after.persistRoom(reopened);
+      const stored = await readFile(join(tempDir, "test.md"), "utf-8");
+      expect(stored).toContain("## Child A-B");
+      expect(stored).toContain("## Konflikt: Child A-A (");
+      expect(stored).toContain("## Delta");
+      await after.shutdown();
+    }
+  });
+
+  test("restart before any reconnect: both clients merge by rule A", async () => {
+    for (let run = 0; run < 10; run++) {
+      await rm(join(tempDir, ".bloommd"), { recursive: true, force: true });
+      await writeFile(join(tempDir, "test.md"), SAMPLE_MD, "utf-8");
+      const before = newManager();
+      const { base, a, b } = await offlineEdits(before);
+      await before.shutdown();
+
+      const after = newManager();
+      const room = await after.getOrCreateRoom("test.md");
+      const closed: number[] = [];
+      handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), closingWs(closed), room);
+      handleSyncMessage(room.yDoc, reconcile("Gerät B", base, Y.encodeStateAsUpdate(b)), closingWs(closed), room);
+      expect(closed).toEqual([]);
+      expectRuleA(yDocToDocument(room.yDoc));
+      await after.shutdown();
+    }
+  });
+
+  test("a crash without shutdown keeps the history of the last save", async () => {
+    const before = newManager();
+    const { base, a, b } = await offlineEdits(before);
+    const room = await before.getOrCreateRoom("test.md");
+    handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), createMockWs("test.md"), room);
+    await before.persistRoom(room);
+    await lineageOnDisk(room);
+    // No shutdown: the new manager only has what the last save left on disk.
+    const after = newManager();
+    const reopened = await after.getOrCreateRoom("test.md");
+    const closed: number[] = [];
+    handleSyncMessage(reopened.yDoc, reconcile("Gerät B", base, Y.encodeStateAsUpdate(b)), closingWs(closed), reopened);
+    expect(closed).toEqual([]);
+    expectRuleA(yDocToDocument(reopened.yDoc));
+  });
+
+  test("a file changed while the server was down starts a new history; a stale client is refused, nothing is merged", async () => {
+    const before = newManager();
+    const { base, a } = await offlineEdits(before);
+    const room = await before.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yRenameNode(room.yDoc, [...yDocToDocument(room.yDoc).nodes.values()].find((node) => node.title === "Child A")!.id, "Child A-Server"));
+    await before.persistRoom(room);
+    await before.shutdown();
+    await writeFile(join(tempDir, "test.md"), SAMPLE_MD.replace("## Child A", "## Child A outside"), "utf-8");
+
+    const after = newManager();
+    const reopened = await after.getOrCreateRoom("test.md");
+    const stored = Y.encodeStateAsUpdate(reopened.yDoc);
+    const closed: number[] = [];
+    handleSyncMessage(reopened.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), closingWs(closed), reopened);
+    expect(closed).toEqual([4014]);
+    expect(Y.encodeStateAsUpdate(reopened.yDoc)).toEqual(stored);
+  });
+
+  const lineageDir = () => join(tempDir, ".bloommd", "sync-lineage");
+
+  test("cloud mode keeps no history file: it neither writes one nor reads one left by the folder mode", async () => {
+    // With a database the history file would be a copy of the document outside the database.
+    const cloudConfig = { ...config, databaseUrl: "postgres://example.invalid/bloommd" };
+    const cloud = createRoomManager(cloudConfig, undefined, clock);
+    managers.push(cloud);
+    const { base, a } = await offlineEdits(cloud);
+    const room = await cloud.getOrCreateRoom("test.md");
+    handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), createMockWs("test.md"), room);
+    await cloud.persistRoom(room);
+    await cloud.shutdown();
+    expect(await readdir(join(tempDir, ".bloommd")).catch(() => [])).not.toContain("sync-lineage");
+
+    // A room with a storage version (a cloud document) writes none either, even without the setting.
+    const versioned: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => ({
+        ...parseFile(descriptor.filename, SAMPLE_MD),
+        storage: { mode: "database", documentId: "document-id", workspaceId: "workspace-id", version: 1 },
+      }),
+      save: async (_descriptor, document) => ({ ...document, storage: { ...document.storage!, version: document.storage!.version + 1 } }),
+    };
+    const versionedManager = createRoomManager(config, versioned, clock);
+    managers.push(versionedManager);
+    const versionedRoom = await versionedManager.getOrCreateRoom("test.md");
+    versionedRoom.yDoc.transact(() => yAddNode(versionedRoom.yDoc, yDocToDocument(versionedRoom.yDoc).rootId, "Cloud"));
+    await versionedManager.persistRoom(versionedRoom);
+    await versionedManager.shutdown();
+    expect(await readdir(join(tempDir, ".bloommd")).catch(() => [])).not.toContain("sync-lineage");
+
+    // A file the folder mode left is not read in cloud mode: B is refused as before #493.
+    await writeFile(join(tempDir, "test.md"), SAMPLE_MD, "utf-8");
+    const folder = newManager();
+    const second = await offlineEdits(folder);
+    const folderRoom = await folder.getOrCreateRoom("test.md");
+    handleSyncMessage(folderRoom.yDoc, reconcile("Gerät A", second.base, Y.encodeStateAsUpdate(second.a)), createMockWs("test.md"), folderRoom);
+    await folder.persistRoom(folderRoom);
+    await folder.shutdown();
+    expect(await readdir(lineageDir())).toHaveLength(1);
+    const cloudAfter = createRoomManager(cloudConfig, undefined, clock);
+    managers.push(cloudAfter);
+    const reopened = await cloudAfter.getOrCreateRoom("test.md");
+    const closed: number[] = [];
+    handleSyncMessage(reopened.yDoc, reconcile("Gerät B", second.base, Y.encodeStateAsUpdate(second.b)), closingWs(closed), reopened);
+    expect(closed).toEqual([4014]);
+  });
+
+  describe("history of a cloud document in the database (#861)", () => {
+    /** A database of one document and a store that keeps histories with their version, as `lineage-database.ts` does. */
+    function cloudWorld() {
+      const db = { document: { ...parseFile("test.md", SAMPLE_MD), storage: { mode: "database" as const, documentId: "document-id", workspaceId: "workspace-id", version: 1 } } as MindMapDocument };
+      const rows = new Map<string, Awaited<ReturnType<LineageStore["load"]>>>();
+      const calls = { save: 0, load: 0, remove: 0 };
+      const behaviour = { failLoad: false, failSave: false };
+      const store: LineageStore = {
+        versioned: true,
+        save: async (key, lineage) => {
+          calls.save += 1;
+          if (behaviour.failSave) throw new Error("table unavailable");
+          rows.set(key, lineage);
+        },
+        load: async (key) => {
+          calls.load += 1;
+          if (behaviour.failLoad) throw new Error("table unavailable");
+          return rows.get(key) ?? null;
+        },
+        remove: async (key) => { calls.remove += 1; rows.delete(key); },
+        move: async () => undefined,
+      };
+      const persistence: DocumentPersistence = {
+        lineage: store,
+        authorize: async () => "write",
+        // What the database holds is read again from its Markdown: node ids are derived from the text anew.
+        load: async (descriptor) => ({ ...parseFile(descriptor.filename, serializeToMarkdown(db.document)), storage: db.document.storage }),
+        save: async (_descriptor, document) => {
+          db.document = { ...document, storage: { ...document.storage!, version: document.storage!.version + 1 } };
+          return db.document;
+        },
+      };
+      const open = () => {
+        const manager = createRoomManager(config, persistence, clock);
+        managers.push(manager);
+        return manager;
+      };
+      return { db, rows, calls, behaviour, store, persistence, open };
+    }
+    const descriptor = { key: "00000000-0000-4000-8000-000000000001", filename: "test.md", documentId: "00000000-0000-4000-8000-000000000001", workspaceId: "workspace-id", userId: "user-id" };
+
+    async function editAndSave(manager: RoomManager, title: string) {
+      const room = await manager.getOrCreateRoom(descriptor);
+      room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, title));
+      await manager.persistRoom(room);
+      return room;
+    }
+
+    test("the history is stored with the saved version, and a restarted server goes on with the same history id", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      const room = await editAndSave(first, "Nach Neustart");
+      const id = room.lineageId;
+      await first.shutdown();
+      expect(world.rows.get(descriptor.key)).toMatchObject({ id, version: 2 });
+
+      const second = world.open();
+      const reopened = await second.getOrCreateRoom(descriptor);
+      expect(reopened.lineageId).toBe(id);
+      expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.title === "Nach Neustart")).toBe(true);
+    });
+
+    test("a document saved elsewhere since (other version) gets a new history", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      const id = (await editAndSave(first, "Alt")).lineageId;
+      await first.shutdown();
+      world.db.document = { ...world.db.document, storage: { ...world.db.document.storage!, version: 5 } };
+
+      const reopened = await world.open().getOrCreateRoom(descriptor);
+      expect(reopened.lineageId).not.toBe(id);
+    });
+
+    test("the same version with other content (fingerprint differs) gets a new history", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      const id = (await editAndSave(first, "Alt")).lineageId;
+      await first.shutdown();
+      world.db.document = { ...parseFile("test.md", "# Ganz anderer Inhalt"), storage: world.db.document.storage };
+
+      const reopened = await world.open().getOrCreateRoom(descriptor);
+      expect(reopened.lineageId).not.toBe(id);
+      expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.title === "Ganz anderer Inhalt")).toBe(true);
+    });
+
+    test("a history that no longer fits is removed when the room opens, and a failing removal does not keep it closed", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      await editAndSave(first, "Alt");
+      await first.shutdown();
+      expect(world.rows.size).toBe(1);
+      world.db.document = { ...world.db.document, storage: { ...world.db.document.storage!, version: 5 } };
+      const reopened = await world.open().getOrCreateRoom(descriptor);
+      expect(world.calls.remove).toBe(1);
+      // The new room has not been saved yet, so the stale row is gone and nothing replaced it.
+      expect(world.rows.has(descriptor.key)).toBe(false);
+      expect(reopened.version).toBe(5);
+
+      const failing = cloudWorld();
+      const opening = failing.open();
+      await editAndSave(opening, "Alt");
+      await opening.shutdown();
+      failing.db.document = { ...failing.db.document, storage: { ...failing.db.document.storage!, version: 7 } };
+      failing.store.remove = async () => { throw new Error("database unavailable"); };
+      const again = await failing.open().getOrCreateRoom(descriptor);
+      expect(again.version).toBe(7);
+    });
+
+    test("a history that fits is kept when the room opens", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      await editAndSave(first, "Passt");
+      await first.shutdown();
+      await world.open().getOrCreateRoom(descriptor);
+      expect(world.calls.remove).toBe(0);
+      expect(world.rows.size).toBe(1);
+    });
+
+    test("a store that fails to read or write never keeps the room closed or fails a save", async () => {
+      const world = cloudWorld();
+      world.behaviour.failSave = true;
+      const first = world.open();
+      const room = await editAndSave(first, "Speichern geht weiter");
+      expect(room.lastPersistError).toBeNull();
+      expect(world.db.document.storage!.version).toBe(2);
+      await first.shutdown();
+
+      world.behaviour.failLoad = true;
+      const reopened = await world.open().getOrCreateRoom(descriptor);
+      expect([...yDocToDocument(reopened.yDoc).nodes.values()].some((node) => node.title === "Speichern geht weiter")).toBe(true);
+    });
+
+    test("a document without an id (create:) has nothing to restore and a folder room never uses the database store", async () => {
+      const world = cloudWorld();
+      // A folder document (no storage version) is not written to a store that keeps versions.
+      const folderPersistence: DocumentPersistence = {
+        lineage: world.store,
+        authorize: async () => "write",
+        load: async (d) => parseFile(d.filename, SAMPLE_MD),
+        save: async (_d, document) => document,
+      };
+      const manager = createRoomManager(config, folderPersistence, clock);
+      managers.push(manager);
+      const room = await manager.getOrCreateRoom("test.md");
+      room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "Ordner"));
+      await manager.persistRoom(room);
+      await manager.shutdown();
+      expect(world.calls.save).toBe(0);
+    });
+
+    test("deleting a document removes its history", async () => {
+      const world = cloudWorld();
+      const first = world.open();
+      await editAndSave(first, "Wird gelöscht");
+      await first.shutdown();
+      expect(world.rows.size).toBe(1);
+      const deleting: DocumentPersistence = { ...world.persistence, delete: async () => undefined };
+      const manager = createRoomManager(config, deleting, clock);
+      managers.push(manager);
+      await manager.deleteDocument(descriptor);
+      expect(world.calls.remove).toBeGreaterThan(0);
+      expect(world.rows.size).toBe(0);
+    });
+  });
+
+  test("a room manager without a base directory keeps no history file and still works", async () => {
+    // A library consumer or a test can build the manager with a partial config. The history file
+    // is optional, so a missing `baseDir` must not stop the manager from being created (#493).
+    const { baseDir: _omitted, ...partial } = config;
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (descriptor) => parseFile(descriptor.filename, SAMPLE_MD),
+      save: async (_descriptor, document) => document,
+    };
+    const manager = createRoomManager(partial as never, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "No base directory"));
+    await manager.persistRoom(room);
+    await manager.shutdown();
+    expect(await readdir(tempDir).catch(() => [])).not.toContain(".bloommd");
+  });
+
+  test("a hanging history write does not hold the shutdown past its time limit", async () => {
+    const lines: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => void lines.push(line) });
+    const hanging: LineageStore = {
+      save: () => new Promise<void>(() => undefined),
+      load: async () => null,
+      remove: async () => undefined,
+      move: async () => undefined,
+    };
+    // Not added to `managers`: the hanging write never ends, so a second shutdown would wait on it.
+    const manager = createRoomManager({ ...config, telemetry, lineageStore: hanging }, undefined, clock);
+    const room = await manager.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "Hanging disk"));
+    await manager.persistRoom(room);
+
+    const shutdown = manager.shutdown({ timeoutMs: 50 });
+    for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    await clock.advanceBy(50);
+    const result = await shutdown;
+
+    expect(result.failedRoomKeys).toEqual([]);
+    expect(lines.some((line) => line.includes("shutdown.lineage") && line.includes("error"))).toBe(true);
+    expect(manager.getRooms().size).toBe(0);
+    expect(clock.pendingTaskCount()).toBe(0);
+  });
+
+  // Loading the document reads a file, so the time limit starts a moment after the call.
+  async function untilTimerIsSet(): Promise<void> {
+    for (let attempt = 0; attempt < 200 && clock.pendingTaskCount() === 0; attempt += 1) await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+
+  test("a hanging history write does not block opening the room again", async () => {
+    const lines: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => void lines.push(line) });
+    const hanging: LineageStore = {
+      save: () => new Promise<void>(() => undefined),
+      load: async () => null,
+      remove: async () => undefined,
+      move: async () => undefined,
+    };
+    // Not added to `managers`: the hanging write never ends, so a shutdown would wait on it.
+    const manager = createRoomManager({ ...config, telemetry, lineageStore: hanging, shutdownTimeoutMs: 50 }, undefined, clock);
+    const room = await manager.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "Hanging disk"));
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    manager.removeClient(room, ws);
+    await manager.persistRoom(room);
+    await Promise.resolve();
+    await clock.advanceBy(config.destroyDelayMs);
+    expect(manager.getRooms().has("test.md")).toBe(false);
+
+    let reopened = false;
+    const reopening = manager.getOrCreateRoom("test.md").then(() => { reopened = true; });
+    await untilTimerIsSet();
+    await clock.advanceBy(50);
+    for (let tick = 0; tick < 20; tick += 1) await Promise.resolve();
+
+    expect(reopened).toBe(true);
+    await reopening;
+    expect(manager.getRooms().has("test.md")).toBe(true);
+    expect(lines.some((line) => line.includes("lineage.wait") && line.includes("error"))).toBe(true);
+    expect(lines.join("\n")).not.toContain(tempDir);
+  });
+
+  test("a hanging history write does not block renaming the document", async () => {
+    const hanging: LineageStore = {
+      save: () => new Promise<void>(() => undefined),
+      load: async () => null,
+      remove: async () => undefined,
+      move: async () => undefined,
+    };
+    const files = createFilePersistence(config);
+    const persistence: DocumentPersistence = {
+      ...files,
+      async rename(descriptor, newFilename) {
+        await renameFile(join(tempDir, descriptor.filename), join(tempDir, newFilename));
+        return { documentId: newFilename, filename: newFilename, version: 0 };
+      },
+    };
+    const manager = createRoomManager({ ...config, lineageStore: hanging, shutdownTimeoutMs: 50 }, persistence, clock);
+    const room = await manager.getOrCreateRoom("test.md");
+    room.yDoc.transact(() => yAddNode(room.yDoc, yDocToDocument(room.yDoc).rootId, "Hanging disk"));
+    await manager.persistRoom(room);
+
+    let renamed = false;
+    const renaming = manager.renameDocument({ key: "test.md", filename: "test.md" }, "moved.md").then(() => { renamed = true; });
+    // Flushing and renaming read and write files, so the time limit starts a moment later.
+    for (let attempt = 0; attempt < 200 && !renamed; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      await clock.advanceBy(50);
+    }
+
+    expect(renamed).toBe(true);
+    await renaming;
+  });
+
+  test("renaming a document moves its history file, deleting it removes the file", async () => {
+    const files = createFilePersistence(config);
+    const persistence: DocumentPersistence = {
+      ...files,
+      async rename(descriptor, newFilename) {
+        await renameFile(join(tempDir, descriptor.filename), join(tempDir, newFilename));
+        return { documentId: newFilename, filename: newFilename, version: 0 };
+      },
+      async delete(descriptor) {
+        await rm(join(tempDir, descriptor.filename));
+      },
+    };
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const store = createFileLineageStore(lineageDir());
+    const { base, a } = await offlineEdits(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    handleSyncMessage(room.yDoc, reconcile("Gerät A", base, Y.encodeStateAsUpdate(a)), createMockWs("test.md"), room);
+    await manager.persistRoom(room);
+    await lineageOnDisk(room);
+
+    await manager.renameDocument({ key: "test.md", filename: "test.md" }, "moved.md");
+    expect(await store.load("test.md")).toBeNull();
+    expect((await store.load("moved.md"))?.content).toBe(lineageFingerprint(await files.load({ key: "moved.md", filename: "moved.md" })));
+    expect(await readdir(lineageDir())).toHaveLength(1);
+
+    await manager.deleteDocument({ key: "moved.md", filename: "moved.md" });
+    expect(await store.load("moved.md")).toBeNull();
+    expect(await readdir(lineageDir())).toEqual([]);
+  });
+
+  test("a damaged history file does not block the room: it opens from Markdown, the error is logged without content", async () => {
+    const stored = await createFilePersistence(config).load({ key: "test.md", filename: "test.md" });
+    const other = documentToYDoc(parseFile("test.md", SAMPLE_MD.replace("## Child A", "## Other")));
+    // Bytes Yjs cannot read, and a readable history of another document.
+    for (const state of [new Uint8Array([1, 2, 3]), Y.encodeStateAsUpdate(other)]) {
+      await createFileLineageStore(lineageDir()).save("test.md", {
+        state,
+        content: lineageFingerprint(stored),
+        version: undefined,
+        authors: [["node-1", { device: "Gerät A", at: 1 }]],
+      });
+      const lines: string[] = [];
+      const manager = createRoomManager({ ...config, telemetry: createSyncTelemetry({ write: (line) => lines.push(line) }) }, undefined, clock);
+      managers.push(manager);
+      const room = await manager.getOrCreateRoom("test.md");
+      expect(lineageFingerprint(yDocToDocument(room.yDoc))).toBe(lineageFingerprint(stored));
+      expect(room.offline?.authors.size).toBe(0);
+      const events = lines.map((line) => JSON.parse(line) as { operation: string; outcome: string }).filter((event) => event.operation === "lineage.load");
+      expect(events.map((event) => event.outcome)).toEqual(["error"]);
+      expect(lines.join("\n")).not.toContain("Child A");
+      expect(lines.join("\n")).not.toContain("Gerät A");
+      await manager.shutdown();
+    }
+  });
+});
+
 describe("a room without storage metadata still saves (#562)", () => {
   const HIGHEST_CLIENT_ID = 0xffffffff;
   const CLOUD_MD = `---
@@ -1679,5 +2279,674 @@ Offen.
     documentToYDoc(parseFile("cloud.md", CLOUD_MD), client);
     Y.applyUpdate(server, Y.encodeStateAsUpdate(client));
     expect(server.getMap("meta").get("storage")).toBeNull();
+  });
+});
+
+describe("file storage writes to the room's own file (#798)", () => {
+  // The browser sets `meta.filePath` to the bare filename after a rename.
+  async function editWithClientPath(manager: RoomManager, clientPath: string) {
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const rootId = room.yDoc.getMap("meta").get("rootId") as string;
+    room.yDoc.getMap("meta").set("filePath", clientPath);
+    (room.yDoc.getMap("nodeContents").get(rootId) as Y.Text).insert(0, "Edited after rename. ");
+    manager.removeClient(room, ws);
+    await manager.persistRoom(room).catch(() => undefined);
+    return room;
+  }
+
+  test("saves and releases a room whose client sent a relative file path", async () => {
+    const manager = newManager();
+    const room = await editWithClientPath(manager, "test.md");
+
+    expect(room.lastPersistError).toBeFalsy();
+    expect(await readFile(join(tempDir, "test.md"), "utf-8")).toContain("Edited after rename.");
+
+    await clock.advanceBy(config.destroyDelayMs);
+    expect(manager.getRooms().has("test.md")).toBe(false);
+  });
+
+  test("takes no document snapshots", async () => {
+    const manager = newManager();
+    const descriptor: RoomDescriptor = { key: "test.md", filename: "test.md", workspaceId: "w", userId: "u" };
+
+    await expect(manager.writeDocumentSnapshot(descriptor, parseFile("test.md", "# Replacement"))).rejects.toThrow("not supported");
+    expect(await readFile(join(tempDir, "test.md"), "utf-8")).toBe(SAMPLE_MD);
+  });
+
+  test("does not write a second time after the last client left, so a renamed file stays gone", async () => {
+    const manager = newManager();
+    const room = await manager.getOrCreateRoom("test.md");
+    const ws = createMockWs("test.md");
+    manager.addClient(room, ws);
+    const rootId = room.yDoc.getMap("meta").get("rootId") as string;
+    (room.yDoc.getMap("nodeContents").get(rootId) as Y.Text).insert(0, "Edited before leaving. ");
+
+    manager.removeClient(room, ws);
+    while (!(await readFile(join(tempDir, "test.md"), "utf-8")).includes("Edited before leaving.")) await Bun.sleep(5);
+    await Bun.sleep(20);
+    await rename(join(tempDir, "test.md"), join(tempDir, "renamed.md"));
+    await clock.advanceBy(config.persistDebounceMs);
+    await Bun.sleep(50);
+
+    expect(existsSync(join(tempDir, "test.md"))).toBe(false);
+  });
+});
+
+describe("crossed moves (#860)", () => {
+  /** Delivers a client's whole state the way onMessage does (MSG_SYNC update). */
+  function deliver(room: Awaited<ReturnType<RoomManager["getOrCreateRoom"]>>, doc: Y.Doc) {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc));
+    handleSyncMessage(room.yDoc, encoding.toUint8Array(encoder), createMockWs(room.key), room);
+  }
+
+  /** Two rooms with the same start state; two clients move against each other; each room takes the moves in its own order. */
+  async function crossedMoves() {
+    const first = await newManager().getOrCreateRoom("test.md");
+    const second = await newManager().getOrCreateRoom("test.md");
+    const rootId = first.yDoc.getMap("meta").get("rootId") as string;
+    const alpha = yAddNode(first.yDoc, rootId, "Alpha", "Alpha-Text.");
+    const beta = yAddNode(first.yDoc, rootId, "Beta", "Beta-Text.");
+    Y.applyUpdate(second.yDoc, Y.encodeStateAsUpdate(first.yDoc));
+    const clientA = new Y.Doc();
+    const clientB = new Y.Doc();
+    Y.applyUpdate(clientA, Y.encodeStateAsUpdate(first.yDoc));
+    Y.applyUpdate(clientB, Y.encodeStateAsUpdate(first.yDoc));
+    yMoveNode(clientA, alpha, beta);
+    yMoveNode(clientB, beta, alpha);
+    const relayed: Uint8Array[] = [];
+    first.yDoc.on("update", (update: Uint8Array) => relayed.push(update));
+    deliver(first, clientA);
+    deliver(first, clientB);
+    deliver(second, clientB);
+    deliver(second, clientA);
+    return { first, second, rootId, relayed };
+  }
+
+  test("A under B and B under A: both branches stay in the room and in the saved Markdown", async () => {
+    const { first, rootId } = await crossedMoves();
+    const document = yDocToDocument(first.yDoc);
+
+    // "Child A" plus the branch that hung in the circle.
+    expect(document.nodes.get(rootId)!.children).toHaveLength(2);
+    const markdown = serializeToMarkdown(document);
+    for (const text of ["## Alpha", "Alpha-Text.", "Beta-Text.", "Child A"]) expect(markdown).toContain(text);
+    expect(markdown.match(/^#+ (Alpha|Beta)$/gm)).toHaveLength(2);
+  });
+
+  test("the repair is relayed like an edit, and the order of delivery does not change the result", async () => {
+    const { first, second, relayed } = await crossedMoves();
+    const text = (room: typeof first) => serializeToMarkdown(yDocToDocument(room.yDoc)).replace(/^updated:.*$/m, "");
+
+    expect(text(second)).toBe(text(first));
+    // A device that connects later gets the tree, and the repair went out as an update (moves of both clients plus the repair).
+    const online = new Y.Doc();
+    Y.applyUpdate(online, Y.encodeStateAsUpdate(first.yDoc));
+    expect(serializeToMarkdown(yDocToDocument(online))).toContain("Beta-Text.");
+    expect(relayed.length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("a late seed with other node ids (#996)", () => {
+  /** Delivers a client's whole state the way onMessage does (MSG_SYNC update). */
+  function deliver(room: Awaited<ReturnType<RoomManager["getOrCreateRoom"]>>, doc: Y.Doc) {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, 0);
+    syncProtocol.writeUpdate(encoder, Y.encodeStateAsUpdate(doc));
+    handleSyncMessage(room.yDoc, encoding.toUint8Array(encoder), createMockWs(room.key), room);
+  }
+
+  test("the room keeps its root; the client's own seed of the same text is dropped", async () => {
+    // The room was opened from a file that still had heading ids; the file saved later has none.
+    await writeFile(join(tempDir, "test.md"), "# Wurzel <!-- bloommd:id=old-root -->\n\n## Beta <!-- bloommd:id=old-beta -->\n");
+    const room = await newManager().getOrCreateRoom("test.md");
+    const roomRoot = room.yDoc.getMap("meta").get("rootId") as string;
+    expect(roomRoot).toBe("old-root");
+    yAddNode(room.yDoc, roomRoot, "Alpha", "Alpha-Text.");
+    const saved = serializeToMarkdown(yDocToDocument(room.yDoc));
+
+    // A client reads the saved file: it has no ids, so it derives its own and seeds them.
+    const clientDocument = parseFile("test.md", saved);
+    expect(clientDocument.rootId).not.toBe(roomRoot);
+    const client = documentToYDoc(clientDocument);
+    // The client's root entry is written last, as when its seed wins the merge.
+    Y.applyUpdate(client, Y.encodeStateAsUpdate(room.yDoc));
+    client.getMap("meta").set("rootId", clientDocument.rootId);
+    deliver(room, client);
+
+    const document = yDocToDocument(room.yDoc);
+    expect(document.rootId).toBe(roomRoot);
+    expect([...document.nodes.values()].filter((node) => node.parentId === null)).toHaveLength(1);
+    expect([...document.nodes.values()].map((node) => node.title).filter((title) => title === "Alpha")).toHaveLength(1);
+  });
+
+  test("a room restored from a state with two roots keeps the root of the loaded file as its anchor (#1001)", async () => {
+    const fileA = parseFile("test.md", "# Wurzel <!-- bloommd:id=root-a -->\n\n## Alpha <!-- bloommd:id=a1 -->\n");
+    const seedB = parseFile("test.md", "# Wurzel <!-- bloommd:id=root-b -->\n\n## Alpha <!-- bloommd:id=b1 -->\n");
+    // The stored state holds both trees, and its root entry names the second root.
+    const state = documentToYDoc(fileA);
+    Y.applyUpdate(state, Y.encodeStateAsUpdate(documentToYDoc(seedB)));
+    state.getMap("meta").set("rootId", "root-b");
+    // The loaded file is the document of the first root; the store keeps every node of the state.
+    const loaded: MindMapDocument = { ...fileA, nodes: new Map([...fileA.nodes, ...seedB.nodes]) };
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async () => structuredClone(loaded),
+      save: async (_d, document) => document,
+    };
+    await createFileLineageStore(join(tempDir, ".bloommd", "sync-lineage")).save("test.md", {
+      state: Y.encodeStateAsUpdate(state),
+      content: lineageFingerprint(loaded),
+      version: undefined,
+      authors: [],
+    });
+
+    const manager = createRoomManager(config, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom("test.md");
+    // Setup check: the room really holds the restored state with the wrong root entry.
+    expect(room.yDoc.getMap("meta").get("rootId")).toBe("root-b");
+    expect(room.yDoc.getMap("nodes").size).toBe(4);
+
+    // Any write to the tree makes the room check it.
+    room.yDoc.getMap<Y.Map<unknown>>("nodes").get("a1")!.set("parentId", "root-a");
+
+    const document = yDocToDocument(room.yDoc);
+    expect(document.rootId).toBe("root-a");
+    expect([...document.nodes.values()].filter((node) => node.parentId === null).map((node) => node.id)).toEqual(["root-a"]);
+    expect([...document.nodes.keys()].sort()).toEqual(["a1", "root-a"]);
+  });
+});
+
+describe("conflict versions in the cloud version history (#492)", () => {
+  const CLOUD_MD = `---
+title: Cloud
+id: "cloud492"
+created: "2026-12-08T00:00:00Z"
+updated: "2026-12-08T00:00:00Z"
+---
+
+# Cloud <!-- bloommd:id=root -->
+
+## Alpha <!-- bloommd:id=alpha -->
+
+## Beta <!-- bloommd:id=beta -->
+`;
+  const descriptor: RoomDescriptor = { key: "doc-492", filename: "cloud.md", workspaceId: "ws-1", documentId: "doc-492", userId: "user-1", permission: "write" };
+
+  function reconcile(device: string, base: Uint8Array, local: Uint8Array): Uint8Array {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, MSG_RECONCILE);
+    encoding.writeVarString(encoder, device);
+    encoding.writeVarUint8Array(encoder, base);
+    encoding.writeVarUint8Array(encoder, local);
+    return encoding.toUint8Array(encoder);
+  }
+
+  /**
+   * Behaves like the database adapter: a save keeps the replaced state as a revision at its version,
+   * a history write stores each version as a revision at the next version and moves the document on;
+   * both refuse a version that is not the current one.
+   */
+  function databaseLikePersistence() {
+    const stored = { markdown: CLOUD_MD, version: 5 };
+    const revisions: Array<{ version: number; markdown: string; historyAt?: number }> = [];
+    const historyCalls: Array<{ expectedVersion: number | undefined; count: number }> = [];
+    const persistence: DocumentPersistence = {
+      authorize: async () => "write",
+      load: async (d) => {
+        const document = parseFile(d.filename, stored.markdown);
+        document.storage = { mode: "database", documentId: "doc-492", workspaceId: "ws-1", version: stored.version };
+        return document;
+      },
+      save: async (_d, document) => {
+        if (document.storage?.version !== stored.version) throw new SyncDocumentVersionConflictError();
+        revisions.push({ version: stored.version, markdown: stored.markdown });
+        stored.markdown = serializeForTransport(document);
+        stored.version += 1;
+        return { ...document, storage: { mode: "database", documentId: "doc-492", workspaceId: "ws-1", version: stored.version } };
+      },
+      addHistory: async (_d, versions, at, expectedVersion) => {
+        historyCalls.push({ expectedVersion, count: versions.length });
+        if (expectedVersion !== stored.version) throw new SyncDocumentVersionConflictError();
+        for (const markdown of versions.map(serializeForTransport)) {
+          revisions.push({ version: stored.version, markdown, historyAt: at });
+          stored.version += 1;
+        }
+        return stored.version;
+      },
+      confirmHistory: async (_d, expectedVersion, count, at) => {
+        const written = revisions.filter((revision) => revision.historyAt === at && revision.version >= expectedVersion && revision.version < expectedVersion + count);
+        return stored.version === expectedVersion + count && written.length === count ? stored.version : null;
+      },
+    };
+    return { stored, revisions, historyCalls, persistence };
+  }
+
+  async function scenario(persistence: DocumentPersistence, overrides: Partial<typeof config> = {}, opened: RoomDescriptor = descriptor) {
+    const manager = createRoomManager({ ...config, ...overrides }, persistence, clock);
+    managers.push(manager);
+    const room = await manager.getOrCreateRoom(opened);
+    const base = Y.encodeStateAsUpdate(room.yDoc);
+    const a = new Y.Doc();
+    const b = new Y.Doc();
+    Y.applyUpdate(a, base);
+    Y.applyUpdate(b, base);
+    yRenameNode(a, "alpha", "Alpha-A");
+    yRenameNode(b, "alpha", "Alpha-B");
+    const wsA = createMockWs("doc-492");
+    const wsB = createMockWs("doc-492");
+    const merge = (device: string, ws: ServerWebSocket<WebSocketData>, doc: Y.Doc, telemetry?: ReturnType<typeof createSyncTelemetry>) => {
+      handleSyncMessage(room.yDoc, reconcile(device, base, Y.encodeStateAsUpdate(doc)), ws, room, telemetry);
+    };
+    const settle = async () => {
+      await (room.offline!.historyPending ?? Promise.resolve());
+      await manager.persistRoom(room);
+    };
+    return { manager, room, a, b, wsA, wsB, merge, settle };
+  }
+  const titlesOf = (markdown: string) => [...parseFile("cloud.md", markdown).nodes.values()].map((node) => node.title);
+
+  test("a merge with a conflict adds exactly the server's and the device's version; a save afterwards uses the new version", async () => {
+    const { stored, revisions, historyCalls, persistence } = databaseLikePersistence();
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    await settle();
+    // The first merge has no conflict: only the ordinary save keeps the old state.
+    expect(historyCalls).toHaveLength(0);
+    const before = revisions.length;
+
+    merge("Gerät B", wsB, b);
+    await settle();
+
+    // The server's version is what storage holds: the save of the merge keeps it, the history write
+    // adds the device's version only.
+    expect(historyCalls).toEqual([{ expectedVersion: 6, count: 1 }]);
+    const added = revisions.slice(before);
+    expect(added).toHaveLength(2);
+    const device = added.find((revision) => titlesOf(revision.markdown).includes("Alpha-B"))!;
+    const server = added.find((revision) => titlesOf(revision.markdown).includes("Alpha-A") && !titlesOf(revision.markdown).includes("Alpha-B"))!;
+    expect(device).toBeDefined();
+    expect(server).toBeDefined();
+    expect(titlesOf(device.markdown)).not.toContain("Alpha-A");
+    // Order in cloud mode: the save of the merge stores the server's version after the history write,
+    // so the device's version is the older entry (offline-merge.ts, docs/offline-konflikt.md).
+    expect(device.version).toBeLessThan(server.version);
+    // Version numbers stay unique and the room follows the document's version.
+    expect(new Set(revisions.map((revision) => revision.version)).size).toBe(revisions.length);
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(yDocToDocument(room.yDoc).storage?.version).toBe(stored.version);
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+  });
+
+  test("repeated delivery adds nothing", async () => {
+    const { revisions, historyCalls, persistence } = databaseLikePersistence();
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settle();
+    const after = revisions.length;
+    const revision = room.revision;
+    for (const [device, ws, doc] of [["Gerät B", wsB, b], ["Gerät A", wsA, a], ["Gerät B", wsB, b]] as const) merge(device, ws, doc);
+    await room.offline!.historyPending;
+    expect(historyCalls).toHaveLength(1);
+    expect(revisions).toHaveLength(after);
+    expect(room.revision).toBe(revision);
+  });
+
+  test("both versions are written when storage holds neither (the room had not saved yet)", async () => {
+    const { revisions, historyCalls, persistence } = databaseLikePersistence();
+    const { a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settle();
+    expect(historyCalls).toEqual([{ expectedVersion: 5, count: 2 }]);
+    const [server, device, original] = revisions;
+    expect(titlesOf(server!.markdown)).toContain("Alpha-A");
+    expect(titlesOf(device!.markdown)).toContain("Alpha-B");
+    // The ordinary save of the merge keeps what storage held before, as it always does.
+    expect(titlesOf(original!.markdown)).toContain("Alpha");
+    expect(revisions.map((entry) => entry.version)).toEqual([5, 6, 7]);
+  });
+
+  test("a failing history write does not stop the merge or the save; it is reported as telemetry", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    persistence.addHistory = async () => {
+      throw new Error("connection reset");
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await settle();
+    expect(events.join("\n")).toContain("offline.history");
+    expect(room.lastPersistError).toBeNull();
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+    expect(revisions).toHaveLength(1);
+  });
+
+  test("a hanging history write times out; the merge is saved anyway at the room's version", async () => {
+    const { stored, revisions, historyCalls, persistence } = databaseLikePersistence();
+    let releaseHistory: () => void = () => undefined;
+    persistence.addHistory = async (_d, versions, _at, expectedVersion) => {
+      historyCalls.push({ expectedVersion, count: versions.length });
+      await new Promise<void>((resolve) => { releaseHistory = resolve; });
+      return undefined;
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence, { persistenceSaveTimeoutMs: 25 });
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await Bun.sleep(5);
+    expect(historyCalls).toHaveLength(1);
+    const saving = manager.persistRoom(room);
+    await clock.advanceBy(25);
+    await room.offline!.historyPending;
+    await saving;
+    // Nothing was confirmed: the room kept its version, and the save of the merge used it.
+    expect(events.join("\n")).toContain("offline.history");
+    expect(events.join("\n")).toContain("PERSISTENCE_TIMEOUT");
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(stored.version).toBe(6);
+    expect(revisions).toHaveLength(1);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+    releaseHistory();
+  });
+
+  test("a history write that committed but lost its answer is confirmed; the next save succeeds", async () => {
+    const { stored, revisions, historyCalls, persistence } = databaseLikePersistence();
+    const addHistory = persistence.addHistory!.bind(persistence);
+    persistence.addHistory = async (d, versions, at, expectedVersion) => {
+      await addHistory(d, versions, at, expectedVersion);
+      throw new Error("connection reset");
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence, { telemetry });
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await settle();
+    expect(historyCalls).toEqual([{ expectedVersion: 5, count: 2 }]);
+    // The room took the version the write left: the save after it succeeds and is not a conflict.
+    expect(events.join("\n")).toContain('"outcome":"recovered"');
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(revisions.map((entry) => entry.version)).toEqual([5, 6, 7]);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+  });
+
+  test("a history write that failed before its commit keeps the room's version", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    let confirmCalls = 0;
+    const confirmHistory = persistence.confirmHistory!.bind(persistence);
+    persistence.confirmHistory = async (...args) => {
+      confirmCalls += 1;
+      return confirmHistory(...args);
+    };
+    persistence.addHistory = async () => {
+      throw new Error("connection reset");
+    };
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settle();
+    expect(confirmCalls).toBe(1);
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(revisions.map((entry) => entry.version)).toEqual([5]);
+  });
+
+  /** Lets the promise chains behind a fired timer run; the test clock only gives them one step. */
+  const settleChains = () => Bun.sleep(5);
+
+  test("a confirmation that hangs ends after the second time limit; the merge is saved and the entry is cleaned up (#997)", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    let confirmCalls = 0;
+    // Neither call answers: the write and its confirmation each get 15 s (the default of the save).
+    persistence.addHistory = () => new Promise<number | undefined>(() => undefined);
+    persistence.confirmHistory = () => {
+      confirmCalls += 1;
+      return new Promise<number | null>(() => undefined);
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await settleChains();
+    let settled = false;
+    void room.offline!.historyPending!.then(() => { settled = true; });
+    // A save waits for the history write; it must not run before the limits are over.
+    let saved = false;
+    const saving = manager.persistRoom(room).then(() => { saved = true; });
+
+    await clock.advanceBy(14_999);
+    await settleChains();
+    expect(confirmCalls).toBe(0);
+    expect(settled).toBe(false);
+
+    // First limit over: the room asks storage whether the entries were written.
+    await clock.advanceBy(1);
+    await settleChains();
+    expect(confirmCalls).toBe(1);
+    expect(settled).toBe(false);
+    expect(saved).toBe(false);
+
+    await clock.advanceBy(14_999);
+    await settleChains();
+    expect(settled).toBe(false);
+    expect(saved).toBe(false);
+
+    // Second limit over: nothing is proved, the room keeps its version, the save of the merge runs.
+    await clock.advanceBy(1);
+    await settleChains();
+    await room.offline!.historyPending;
+    await saving;
+    expect(settled).toBe(true);
+    expect(confirmCalls).toBe(1);
+    expect(events.join("\n")).toContain("offline.history");
+    expect(events.join("\n")).toContain("PERSISTENCE_TIMEOUT");
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(stored.version).toBe(6);
+    expect(revisions).toHaveLength(1);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+
+    // The entry of the write is gone: a room nobody holds is closed again after the destroy delay.
+    expect(manager.getRooms().has(descriptor.key)).toBe(true);
+    await clock.advanceBy(config.destroyDelayMs);
+    await settleChains();
+    expect(manager.getRooms().has(descriptor.key)).toBe(false);
+  });
+
+  test("a confirmation that throws counts as not proved; the merge is saved and the entry is cleaned up (#997)", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    let confirmCalls = 0;
+    persistence.addHistory = async () => {
+      throw new Error("connection reset");
+    };
+    persistence.confirmHistory = async () => {
+      confirmCalls += 1;
+      throw new Error("storage unreachable");
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    // No time has to pass: both calls fail at once, so the write ends without the limits.
+    await settle();
+    expect(confirmCalls).toBe(1);
+    expect(events.join("\n")).toContain("offline.history");
+    expect(events.join("\n")).not.toContain('"outcome":"recovered"');
+    // The merge reports the failure of the write, not the failure of the question about it.
+    expect(events.join("\n")).toContain("connection reset");
+    expect(events.join("\n")).not.toContain("storage unreachable");
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(revisions.map((entry) => entry.version)).toEqual([5]);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+
+    // The entry of the write is gone: a room nobody holds is closed again after the destroy delay.
+    await clock.advanceBy(config.persistDebounceMs);
+    await settleChains();
+    await clock.advanceBy(config.destroyDelayMs);
+    await settleChains();
+    expect(manager.getRooms().has(descriptor.key)).toBe(false);
+  });
+
+  test("a hanging confirmation does not hold the shutdown longer than the shutdown time (#997)", async () => {
+    const { persistence } = databaseLikePersistence();
+    persistence.addHistory = () => new Promise<number | undefined>(() => undefined);
+    persistence.confirmHistory = () => new Promise<number | null>(() => undefined);
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence, { telemetry });
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await settleChains();
+    let result: Awaited<ReturnType<typeof manager.shutdown>> | undefined;
+    const shutdown = manager.shutdown().then((value) => { result = value; });
+
+    // The history needs 30 s at most, the shutdown 20 s: the shutdown ends first and says so.
+    await clock.advanceBy(15_000);
+    await settleChains();
+    await clock.advanceBy(4_999);
+    await settleChains();
+    expect(result).toBeUndefined();
+    await clock.advanceBy(1);
+    await settleChains();
+    await shutdown;
+    expect(result).toEqual({ flushedRooms: 0, failedRoomKeys: [], timedOutRoomKeys: [descriptor.key] });
+    expect(events.join("\n")).toContain("shutdown.flush");
+    expect(manager.getRooms().size).toBe(0);
+
+    // The write that is still running ends at its own limits (30 s in all) and reports the failure.
+    await clock.advanceBy(10_000);
+    await settleChains();
+    await room.offline!.historyPending;
+    expect(events.join("\n")).toContain("offline.history");
+    expect(manager.getRooms().size).toBe(0);
+  });
+
+  test("the history is written with the current writer, not the user who opened the room", async () => {
+    const { persistence } = databaseLikePersistence();
+    const addHistory = persistence.addHistory!.bind(persistence);
+    const confirmHistory = persistence.confirmHistory!.bind(persistence);
+    const seen: Array<{ call: string; userId: string | undefined }> = [];
+    // Like the database adapter, which checks membership of the user it is given.
+    persistence.addHistory = async (d, versions, at, expectedVersion) => {
+      seen.push({ call: "add", userId: d.userId });
+      if (d.userId !== "editor-now") throw new Error("not a member");
+      await addHistory(d, versions, at, expectedVersion);
+      throw new Error("connection reset");
+    };
+    persistence.confirmHistory = async (d, expectedVersion, count, at) => {
+      seen.push({ call: "confirm", userId: d.userId });
+      if (d.userId !== "editor-now") return null;
+      return confirmHistory(d, expectedVersion, count, at);
+    };
+    const { room, a, b, wsA, wsB, merge, settle } = await scenario(persistence, {}, { ...descriptor, userId: "opener-first" });
+    // A later writer; the save of the merge uses this user as well.
+    room.userId = "editor-now";
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settle();
+    expect(seen).toEqual([{ call: "add", userId: "editor-now" }, { call: "confirm", userId: "editor-now" }]);
+    expect(room.lastPersistError).toBeNull();
+  });
+
+  test("a history write waits for a running save", async () => {
+    const { stored, historyCalls, persistence } = databaseLikePersistence();
+    const save = persistence.save.bind(persistence);
+    let releaseSave: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { releaseSave = resolve; });
+    let holdNext = false;
+    persistence.save = async (d, document, operation) => {
+      if (holdNext) {
+        holdNext = false;
+        await held;
+      }
+      return save(d, document, operation);
+    };
+    const { manager, room, a, b, wsA, wsB, merge, settle } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    holdNext = true;
+    const running = manager.persistRoom(room);
+    merge("Gerät B", wsB, b);
+    await Bun.sleep(5);
+    expect(historyCalls).toHaveLength(0);
+    releaseSave();
+    await running;
+    await settle();
+    expect(historyCalls).toEqual([{ expectedVersion: 6, count: 1 }]);
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+  });
+
+  test("a save that starts during a history write waits for it and uses the version it left", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    const addHistory = persistence.addHistory!.bind(persistence);
+    let releaseHistory: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => { releaseHistory = resolve; });
+    persistence.addHistory = async (d, versions, at, expectedVersion) => {
+      await held;
+      return addHistory(d, versions, at, expectedVersion);
+    };
+    const savedVersions: number[] = [];
+    const save = persistence.save.bind(persistence);
+    persistence.save = async (d, document, operation) => {
+      savedVersions.push(document.storage!.version);
+      return save(d, document, operation);
+    };
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await Bun.sleep(5);
+    const saving = manager.persistRoom(room);
+    await Bun.sleep(5);
+    expect(savedVersions).toHaveLength(0);
+    releaseHistory();
+    await saving;
+    expect(savedVersions).toEqual([7]);
+    expect(room.lastPersistError).toBeNull();
+    expect(room.version).toBe(stored.version);
+    expect(revisions.map((entry) => entry.version)).toEqual([5, 6, 7]);
+  });
+
+  test("a room whose last save failed writes no history and keeps the merge", async () => {
+    const { revisions, historyCalls, persistence } = databaseLikePersistence();
+    const save = persistence.save.bind(persistence);
+    let failSaves = true;
+    persistence.save = async (d, document, operation) => {
+      if (failSaves) throw new SyncDocumentVersionConflictError();
+      return save(d, document, operation);
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a, telemetry);
+    await manager.persistRoom(room).catch(() => undefined);
+    expect(room.lastPersistError).not.toBeNull();
+    merge("Gerät B", wsB, b, telemetry);
+    await room.offline!.historyPending;
+    expect(historyCalls).toHaveLength(0);
+    expect(events.join("\n")).toContain("offline.history");
+    expect(titlesOf(serializeForTransport(yDocToDocument(room.yDoc)))).toContain("Alpha-B");
+    failSaves = false;
+    expect(revisions).toHaveLength(0);
   });
 });

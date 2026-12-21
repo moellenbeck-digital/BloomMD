@@ -1,0 +1,49 @@
+# Overlay for the throwaway test environment (deploy/local/testenv.sh). Do not start it by hand.
+#
+# The app runs as `next dev` in the workspace stage: no production build in Docker (which no memory limit
+# can hold back on a shared VM), and the dev server stays inside `mem_limit` (opening /app peaks near 2.8 GB; 2.5 GB was killed).
+
+services:
+  postgres:
+    restart: "no"
+
+  migrate:
+    build:
+      context: ../..
+      target: workspace
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-bloommd}:${POSTGRES_PASSWORD:-bloommd-local-dev}@postgres:5432/${POSTGRES_DB:-bloommd}?sslmode=disable
+    command: ["bun", "run", "--cwd", "apps/app", "db:migrate"]
+    restart: "no"
+
+  sync:
+    restart: "no"
+    mem_limit: 512m
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: ../..
+      target: workspace
+    command: ["bun", "run", "--cwd", "apps/app", "next", "dev", "--turbopack", "-H", "0.0.0.0", "-p", "3000"]
+    restart: "no"
+    mem_limit: ${TESTENV_WEB_MEMORY:-3584m}
+    memswap_limit: ${TESTENV_WEB_MEMORY:-3584m}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      BLOOMMD_REQUIRE_AUTH: "1"
+      BLOOMMD_PLAUSIBLE_DISABLED: "true"
+      NEXT_TELEMETRY_DISABLED: "1"
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:3000/api/version').then((r) => { if (!r.ok) process.exit(1); })"]
+      interval: 5s
+      timeout: 30s
+      retries: 40
+      start_period: 20s

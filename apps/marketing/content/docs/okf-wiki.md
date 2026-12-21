@@ -51,8 +51,8 @@ Mit dem optionalen Kommandozeilen-Werkzeug `bloommd-wiki` (Download und Prüfsum
 4. Befunde im Einzelnen: `bloommd-wiki lint ./wiki`. Der Befehl endet mit Exit-Code 1, sobald es
    Befunde gibt — brauchbar für eine CI-Prüfung.
 5. Quell-Hashes vergleichen: `status` und `lint` nehmen eine Datei `source-hashes.json` oder mit
-   `--sources <ordner>` einen Ordner mit den Quelldateien. Ohne beides bleibt der Vergleich aus. `--sources` ist erst in
-   der nächsten Version nach 0.4.4 enthalten; das aktuelle Release `cli-v0.4.4` nimmt nur `source-hashes.json`.
+   `--sources <ordner>` einen Ordner mit den Quelldateien. Ohne beides bleibt der Vergleich aus. `--sources` gibt es seit
+   `cli-v0.4.5`.
 
 So sieht der Kopf einer geprüften Seite aus:
 
@@ -118,6 +118,18 @@ geprüft, und bei Ablehnung bleibt die Vorschlagsdatei unverändert. Die Ausgabe
 mit `reviewerChecked`, ob der Name geprüft wurde. Fehlt die Liste (oder `--wiki`), wird er **nicht**
 geprüft, und jeder Name ist erlaubt. Eine Anmeldung ist das nicht: Den Namen gibt an, wer den Befehl
 ausführt.
+
+**Liste anlegen:** Öffne die `index.md` im Bundle-Ordner und ergänze im Kopf zwischen den beiden
+`---`-Zeilen:
+
+```yaml
+reviewers:
+  - ada
+  - grace
+```
+
+Solange die Liste fehlt, weist `bloommd-wiki lint` mit einer Zeile `Hinweis:` auf stderr darauf hin.
+Das ist kein Befund: Ausgabe und Exit-Code bleiben gleich.
 
 `apply` schreibt kein `verified`. Die Freigabe eines Vorschlags ist keine Prüfung der Seite; das
 `verified` setzt, wer die Seite geprüft hat, selbst auf der Seite. Download und Einstieg stehen unter

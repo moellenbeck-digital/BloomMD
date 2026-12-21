@@ -7,10 +7,12 @@ let tokenWorkspaceIds: string[] | null = [WORKSPACE_A];
 let requested: Array<string | null | undefined> = [];
 let trialEndsAt: string | null = null;
 let hasPlan = false;
+/** null is a person's own token (desktop or mobile app), a name makes it an agent token. */
+let agentName: string | null = "OpenClaw";
 let rights: { access: "read" | "propose" | "write"; areas: Record<string, "read" | "propose" | "write"> } = { access: "write", areas: {} };
 
 mock.module("../../../lib/auth", () => ({
-  getApiRequestIdentity: async () => ({ authKind: "access-token", userId: USER, tokenId: "tok-1", tokenScope: "write", tokenWorkspaceIds, agentName: "OpenClaw" }),
+  getApiRequestIdentity: async () => ({ authKind: "access-token", userId: USER, tokenId: "tok-1", tokenScope: "write", tokenWorkspaceIds, agentName }),
 }));
 
 mock.module("../../../lib/db", () => ({
@@ -43,6 +45,7 @@ describe("POST /api/sync-ticket with a workspace-bound token", () => {
     tokenWorkspaceIds = [WORKSPACE_A];
     requested = [];
     rights = { access: "write", areas: {} };
+    agentName = "OpenClaw";
     trialEndsAt = null;
     hasPlan = false;
     delete process.env.BLOOMMD_TRIAL_READONLY;
@@ -66,17 +69,21 @@ describe("POST /api/sync-ticket with a workspace-bound token", () => {
     expect(requested).toEqual([WORKSPACE_B]);
   });
 
-  test("a live editing ticket is read-only where the agent token may not write", async () => {
+  test("an agent token never gets a live editing ticket, also not with the write right", async () => {
     rights = { access: "write", areas: { Arbeit: "propose", Learnings: "read" } };
     const permission = async (filename: string) => ((await (await ticket({ filename })).json()) as { permission: string }).permission;
     expect(await permission("Arbeit – Plan.md")).toBe("read");
     expect(await permission("Learnings – Idee.md")).toBe("read");
-    expect(await permission("Privat – Plan.md")).toBe("write");
+    expect(await permission("Privat – Plan.md")).toBe("read");
     rights = { access: "propose", areas: {} };
     expect(await permission("Privat – Plan.md")).toBe("read");
+    // The same person with their own token keeps editing live.
+    agentName = null;
+    expect(await permission("Privat – Plan.md")).toBe("write");
   });
 
   test("an account whose trial has ended gets a read-only ticket, but only with the read-only switch on (#274)", async () => {
+    agentName = null;
     const permission = async () => ((await (await ticket({ filename: "plan.md" })).json()) as { permission: string }).permission;
     trialEndsAt = new Date(Date.now() - 1000).toISOString();
     expect(await permission()).toBe("write");
@@ -89,6 +96,7 @@ describe("POST /api/sync-ticket with a workspace-bound token", () => {
   });
 
   test("an expired account with an active plan keeps a write ticket, without one it is read-only (#378)", async () => {
+    agentName = null;
     const permission = async () => ((await (await ticket({ filename: "plan.md" })).json()) as { permission: string }).permission;
     process.env.BLOOMMD_TRIAL_READONLY = "1";
     trialEndsAt = new Date(Date.now() - 1000).toISOString();
@@ -96,9 +104,9 @@ describe("POST /api/sync-ticket with a workspace-bound token", () => {
     expect(await permission()).toBe("write");
     hasPlan = false;
     expect(await permission()).toBe("read");
-    // The plan does not lift a read-only right the agent token itself has.
+    // The plan does not give an agent token a live write.
     hasPlan = true;
-    rights = { access: "read", areas: {} };
+    agentName = "OpenClaw";
     expect(await permission()).toBe("read");
   });
 });

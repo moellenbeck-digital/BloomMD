@@ -243,12 +243,12 @@ export interface SyncKnowledgeNodesResult {
 /** Agent node operations, merged into the live document even while it is being edited. */
 export async function applyKnowledgeNodesThroughSyncServer(
   documentId: string,
-  input: SyncDocumentInput & { nodes: unknown[] },
+  input: SyncDocumentInput & { nodes: unknown[]; agent?: string },
   env: SyncMutationEnv = process.env as SyncMutationEnv,
   fetcher: FetchLike = fetch,
 ): Promise<SyncKnowledgeNodesResult> {
   return requestSyncMutation<SyncKnowledgeNodesResult>(
-    `/internal/documents/${encodeURIComponent(documentId)}/nodes`,
+    `/internal/documents/${encodeURIComponent(documentId)}/${input.agent ? "agent-nodes" : "nodes"}`,
     "POST",
     input,
     env,

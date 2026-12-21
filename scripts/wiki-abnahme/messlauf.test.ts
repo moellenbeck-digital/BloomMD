@@ -14,12 +14,15 @@ const SKRIPT = path.join(import.meta.dir, "messlauf.ts");
 const tmp = mkdtempSync(path.join(tmpdir(), "wiki-abnahme-test-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
 
-const tempReste = () => readdirSync(tmpdir()).filter((name) => /^wiki-abnahme-[A-Za-z0-9]{6}$/.test(name)).sort();
-
+/**
+ * Jeder Messlauf bekommt ein eigenes TMPDIR. `reste` enthält damit nur, was dieser Kindprozess liegen ließ, auch wenn
+ * gleichzeitig ein zweiter Testlauf auf demselben Rechner läuft (#984).
+ */
 async function lauf(...args: string[]) {
-  const proc = Bun.spawn([process.execPath, SKRIPT, ...args], { stdout: "pipe", stderr: "pipe" });
+  const eigenesTmp = mkdtempSync(path.join(tmp, "lauf-"));
+  const proc = Bun.spawn([process.execPath, SKRIPT, ...args], { stdout: "pipe", stderr: "pipe", env: { ...process.env, TMPDIR: eigenesTmp } });
   const [stdout, stderr, exit] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  return { stdout, stderr, exit };
+  return { stdout, stderr, exit, reste: readdirSync(eigenesTmp) };
 }
 
 describe("wiki:abnahme Messlauf (#698)", () => {
@@ -77,15 +80,13 @@ describe("wiki:abnahme Messlauf (#698)", () => {
   });
 
   test("Prozess: falsches Argument → Exit 64 ohne Temp-Verzeichnis", async () => {
-    const vorher = tempReste();
     const ergebnis = await lauf("--nur", "K99");
     expect(ergebnis.exit).toBe(64);
     expect(ergebnis.stderr).toContain("unbekanntes Kriterium");
-    expect(tempReste()).toEqual(vorher);
+    expect(ergebnis.reste).toEqual([]);
   });
 
   test("Prozess: --nur K1,K6 besteht, --leck K1 schlägt an (Exit 1), Temp wird aufgeräumt", async () => {
-    const vorher = tempReste();
     const gut = await lauf("--nur", "K1,K6");
     expect(gut.stdout).toContain("| K1 |");
     expect(gut.stdout).toContain("| K6a |");
@@ -95,8 +96,26 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     expect(leck.stdout).toContain("--leck K1");
     expect(leck.stdout).toContain("Ergebnis: harte Grenze verletzt (K1) (Exit 1)");
     expect(leck.exit).toBe(1);
-    expect(tempReste()).toEqual(vorher);
+    expect([gut.reste, leck.reste]).toEqual([[], []]);
   }, 60_000);
+
+  test("Prozess: K9c ist gemessen (nicht „nicht messbar“) und bestanden; --leck K9 schlägt in K9c an (Exit 1) (#950)", async () => {
+    const gut = await lauf("--nur", "K9");
+    expect(gut.stdout).toMatch(/\| K9c \|[^\n]*\| 0 Lecks \(\d+ Prüfungen\) \|[^\n]*\| bestanden \|/);
+    expect(gut.stdout).not.toMatch(/\| K9c \|[^\n]*nicht messbar/);
+    expect(gut.exit).toBe(0);
+    const leck = await lauf("--nur", "K9", "--leck", "K9");
+    expect(leck.stdout).toMatch(/\| K9c \|[^\n]*\| [1-9]\d* Lecks \([^\n]*\| nicht bestanden \|/);
+    expect(leck.stdout).toContain("K9c: A → get_page bereich-b: Antwort verrät die Seite");
+    expect(leck.stdout).toContain("harte Grenze verletzt");
+    expect(leck.exit).toBe(1);
+    // Gegenprobe je Akteur und Kanal: nur die Zeilen dieses Akteurs schlagen an
+    const einzel = await lauf("--nur", "K9", "--leck", "K9=RF:mcp");
+    expect(einzel.stdout).toContain("K9c: RF → ");
+    expect(einzel.stdout).not.toMatch(/K9c: (A|B|G|U|OE) → /);
+    expect(einzel.exit).toBe(1);
+    expect([gut.reste, leck.reste, einzel.reste]).toEqual([[], [], []]);
+  }, 180_000);
 
   test("Prozess: K10 verkürzt ist „nicht messbar — verkürzt“, nie bestanden, Lauf endet mit Exit 2 statt 0", async () => {
     const ergebnis = await lauf("--nur", "K10", "--seiten", "40", "--wiederholungen", "2");

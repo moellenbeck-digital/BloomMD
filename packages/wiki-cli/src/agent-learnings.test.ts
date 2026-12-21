@@ -610,7 +610,7 @@ describe("agent decide", () => {
     expect(parseWikiPage(PFAD, text).trustTier).toBe("verified");
     for (const line of ["- Datum: 2026-10-31", "- Entscheid: bestätigt", "- Grund: Zweiter Vorfall belegt die Regel.", "- Quelle: https://github.com/moellenbeck-digital/BloomMD/issues/176", "- Wer: chief-of-staff"]) expect(text).toContain(line);
     // The result is found by the status filter of the preflight.
-    const found = await agent(["search", "--status", "bestätigt", "--vault", root]);
+    const found = await agent(["search", "--status", "bestätigt", "--vault", root], deps);
     expect(found.json.treffer.map((hit: { pfad: string }) => hit.pfad)).toEqual([PFAD]);
     expect(found.json.treffer[0]).toMatchObject({ status: "bestätigt", stale_after: addDays("2026-10-31", 90), abgelaufen: false });
   });
@@ -793,7 +793,7 @@ describe("agent review", () => {
     expect(wide).toContain("Läuft in den nächsten 61 Tagen ab (2):");
     expect(wide).toContain("Branch benennen");
     // Same set as agent stale.
-    const stale = (await agent(["stale", "--vault", root, "--days", "14"])).json.stale.map((entry: { pfad: string }) => entry.pfad).sort();
+    const stale = (await agent(["stale", "--vault", root, "--days", "14"], deps)).json.stale.map((entry: { pfad: string }) => entry.pfad).sort();
     expect(stale).toEqual(["Learnings/architect/Bald.md", "Learnings/architect/Bestaetigt.md"]);
   });
 

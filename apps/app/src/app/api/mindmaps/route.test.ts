@@ -17,6 +17,8 @@ mock.module("../../../lib/auth", () => ({
 }));
 
 mock.module("../../../lib/db", () => ({
+  listCloudDocuments: async () => ({ documents: [] }),
+  readCloudDocument: async () => null,
   // Bun shares module mocks across test files; keep what request-security and the rights check need from lib/db.
   consumeRateLimit: async () => null,
   normalizeUuid: (value: string | undefined) => value ?? null,

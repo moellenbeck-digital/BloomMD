@@ -37,6 +37,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  ArrowUpRight,
   ClipboardPaste,
   Cloud,
   Copy,
@@ -82,7 +83,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
-import { withTaskStatus, type MarkdownNodeKind, type MarkdownNodeMetadata } from "./markdown-document";
+import { parseCrossMapRelationTarget, withTaskStatus, type CrossMapRelationTarget, type MarkdownNodeKind, type MarkdownNodeMetadata } from "./markdown-document";
 import { toPng, toSvg } from "html-to-image";
 import { InkEditor } from "./ink-editor";
 import { composeMapSvg, dataUrlToBytes, exportBounds, exportSize, jpegToPdf, type MapExportEdge, type MapExportOverlayPath } from "./map-export";
@@ -91,7 +92,8 @@ import { MapInkLayer } from "./map-ink-layer";
 import { inkContentBounds, serializeInkSvg, type InkDocument } from "./ink-document";
 import { InkDrawingList, nodeDrawings, useInkSession, type InkVaultActions } from "./ink-panel";
 import { backlinkEdges, floatingEdgeEnds, freePosition, relationEdges, studyCards, studyProgress, withKind, withRelations, type BacklinkResolver, type NodeRelation, type UnresolvedBacklink } from "./concept-map";
-import { LinkedNoteSection, RelationsSection, hoverNoteHandler, type LinkedNoteHandlers } from "./concept-map-panel";
+import { LinkedNoteSection, RelationsSection, hoverNoteHandler, type CrossMapHandlers, type LinkedNoteHandlers } from "./concept-map-panel";
+import type { CrossMapView } from "./cross-map-target";
 import { dayKey, isDue, levelOn, studyOrder, summarize, type LearningDisplay, type LearningEntry, type StudyOrder } from "./learning";
 import { LearningStatus, RatingButtons, branchProgress, learnColor, type CanvasLearning } from "./learning-panel";
 
@@ -162,6 +164,10 @@ export interface CanvasActions {
   /** Opens the note in the BloomMD app, at the given node when there is one. */
   openBloomMD: (nodeId?: string | null) => void;
   openWikiLink: (target: string) => void;
+  /** Where a relation into another map (`<note path>#<node id>`) leads now: read from the vault, nothing is stored. */
+  resolveCrossMapTarget?: (target: CrossMapRelationTarget) => Promise<CrossMapView>;
+  /** Opens the note at `path` and focuses the node; the note of this map: focuses the node. */
+  openMapNode?: (path: string, nodeId: string) => void;
   openExternalLink: (url: string) => void;
   switchFile: (path: string) => void;
   openFile: (path: string) => void;
@@ -207,6 +213,8 @@ export interface CanvasProps {
   overview?: boolean;
   initialSelection?: string | null;
   initialEditor?: boolean;
+  /** Open the branches above the initial selection (a node reached from another map). */
+  initialReveal?: boolean;
   filePath: string;
   headings: CanvasHeading[];
   rootId: string;
@@ -318,6 +326,9 @@ interface BloomNodeData extends Record<string, unknown> {
   collapsed: boolean;
   externalLinkCount: number;
   wikiLinkCount: number;
+  /** Relations of this node into other notes (`<path>#<id>`); the inspector lists them. */
+  crossMapCount: number;
+  crossMapLabel: (count: number) => string;
   /** Links from this node that backlink mode could not turn into an edge. */
   unresolvedLinks: UnresolvedBacklink[];
   showContent: boolean;
@@ -925,6 +936,22 @@ function BloomNode({ id, data, selected }: NodeProps<BloomFlowNode>) {
             {data.externalLinkCount + data.wikiLinkCount}
           </button>
         )}
+        {data.crossMapCount > 0 && (
+          <button
+            type="button"
+            className="bloommd-node-meta-button bloommd-node-cross-map nodrag"
+            data-testid="node-cross-map-marker"
+            title={data.crossMapLabel(data.crossMapCount)}
+            aria-label={data.crossMapLabel(data.crossMapCount)}
+            onClick={(event) => {
+              event.stopPropagation();
+              data.onOpenInspector(id);
+            }}
+          >
+            <ArrowUpRight size={13} />
+            {data.crossMapCount}
+          </button>
+        )}
         {data.unresolvedLinks.length > 0 && (
           <span
             className="bloommd-backlink-warning"
@@ -1065,6 +1092,8 @@ function Inspector({
   ink,
   candidates,
   onLinkNote,
+  crossMap,
+  locale,
 }: {
   heading: CanvasHeading;
   files: Array<{ path: string; title: string }>;
@@ -1083,6 +1112,8 @@ function Inspector({
   /** Other nodes of this map, for concept-map connections. */
   candidates: Array<{ id: string; title: string }>;
   onLinkNote: (note: string | null, expected: MarkdownNodeMetadata | undefined) => Promise<boolean>;
+  crossMap?: CrossMapHandlers;
+  locale?: string;
 }) {
   const [title, setTitle] = useState(heading.title);
   const [titleBaseline, setTitleBaseline] = useState(heading.title);
@@ -1351,7 +1382,7 @@ function Inspector({
         onLink={() => void pickLinkedNote()}
         onUnlink={() => void linkNote(null)}
       />
-      <RelationsSection relations={metadataDraft?.relations ?? []} candidates={candidates} onChange={changeRelations} />
+      <RelationsSection relations={metadataDraft?.relations ?? []} candidates={candidates} onChange={changeRelations} crossMap={crossMap} locale={locale} />
 
       {metadataDraft?.kind === "web" || metadataDraft?.kind === "source" ? (
         <section className="bloommd-inspector-section">
@@ -2271,9 +2302,11 @@ function CanvasInner(props: CanvasProps) {
           collapsed: collapsed.has(heading.id),
           externalLinkCount: externalLinks(heading.content).length,
           wikiLinkCount: wikiLinks(heading.content).length,
+          crossMapLabel: (count: number) => (props.locale?.startsWith("de") ? `${count} Verweis(e) in andere Notizen` : `${count} connection${count === 1 ? "" : "s"} to other notes`),
+          crossMapCount: (heading.metadata?.relations ?? []).filter((relation) => parseCrossMapRelationTarget(relation.target)).length,
           unresolvedLinks: [
             ...backlinkModel.unresolved.filter((link) => link.source === heading.id),
-            ...(heading.metadata?.relations ?? []).filter((relation) => !headingsById.has(relation.target)).map((relation) => ({ source: heading.id, link: relation.label ?? "Connection", reason: "broken" as const })),
+            ...(heading.metadata?.relations ?? []).filter((relation) => !headingsById.has(relation.target) && !parseCrossMapRelationTarget(relation.target)).map((relation) => ({ source: heading.id, link: relation.label ?? "Connection", reason: "broken" as const })),
           ],
           // Study mode always shows content once revealed; that is what one studies.
           showContent: props.showNodeContent || study,
@@ -2386,7 +2419,7 @@ function CanvasInner(props: CanvasProps) {
     latestLayout.current = props.layout ?? EMPTY_LAYOUT;
     setCollapsed(new Set(props.layout.collapsed ?? []));
     const initial = props.initialSelection && headingsById.has(props.initialSelection) ? props.initialSelection : props.rootId;
-    if (props.initialEditor && initial) setCollapsed((current) => {
+    if ((props.initialEditor || props.initialReveal) && initial) setCollapsed((current) => {
       const next = new Set(current); let parent = headingsById.get(initial)?.parentId;
       while (parent) { next.delete(parent); parent = headingsById.get(parent)?.parentId; }
       return next;
@@ -2455,6 +2488,12 @@ function CanvasInner(props: CanvasProps) {
     selectNode(id);
     setPendingReveal(id);
   }, [collapsed, headingsById, persist, selectNode]);
+
+  // A relation into another note (#522): read and shown here, the click opens that note and focuses the node.
+  const crossMap = useMemo<CrossMapHandlers | undefined>(() => props.actions.resolveCrossMapTarget ? {
+    resolve: props.actions.resolveCrossMapTarget,
+    open: (path, nodeId) => { if (path === props.filePath) focusNode(nodeId); else props.actions.openMapNode?.(path, nodeId); },
+  } : undefined, [props.actions, props.filePath, focusNode]);
 
   useEffect(() => {
     if (!pendingReveal || mode !== "map" || !flowSized || !nodesInitialized) return;
@@ -3124,6 +3163,8 @@ function CanvasInner(props: CanvasProps) {
             }}
             candidates={props.headings.filter((heading) => heading.kind === "heading" && heading.id !== selectedHeading.id).map((heading) => ({ id: heading.id, title: heading.title }))}
             onLinkNote={(note, expected) => run(() => props.actions.linkNote(selectedHeading.id, note, expected))}
+            crossMap={crossMap}
+            locale={props.locale}
           />
         )}
       </div>

@@ -3,11 +3,15 @@ import {
   FileStore,
   NOTE_HISTORY_LIMIT,
   parseFile,
+  resolveMarkdownPath,
   serializeForTransport,
+  serializeToMarkdown,
   type MindMapDocument,
 } from "@bloommd/core";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, quotaBytes } from "@bloommd/core/account-quota";
 import { accessFor, CLOUD_ACCESS, cloudAreaOf, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
+import { createDatabaseLineageStore } from "./lineage-database";
+import type { LineageStore } from "./lineage";
 import type { PersistenceOperation, RoomDescriptor, SyncServerConfig } from "./types";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -28,6 +32,14 @@ export class SyncDocumentNotFoundError extends Error {
   constructor() {
     super("DOCUMENT_NOT_FOUND");
     this.name = "SyncDocumentNotFoundError";
+  }
+}
+
+/** The member exists but has the role viewer: the call may not change the document. */
+export class SyncWriteForbiddenError extends Error {
+  constructor() {
+    super("WRITE_FORBIDDEN");
+    this.name = "SyncWriteForbiddenError";
   }
 }
 
@@ -86,7 +98,15 @@ export interface DocumentRenameResult {
 }
 
 export interface DocumentPersistence {
+  /** Where the history of a room is kept (#861). The database keeps it in its own table; the folder uses a store of its own. */
+  lineage?: LineageStore;
   authorize(descriptor: RoomDescriptor): Promise<"read" | "write">;
+  /**
+   * Whether the actor may change the document at all, asked before a room is opened or touched.
+   * Resolves for owners and editors, throws `SyncWriteForbiddenError` for a viewer and
+   * `SyncDocumentNotFoundError` for someone who is no member. Folder storage has no roles and omits it.
+   */
+  assertCanWrite?(descriptor: RoomDescriptor): Promise<void>;
   load(descriptor: RoomDescriptor): Promise<MindMapDocument>;
   save(descriptor: RoomDescriptor, document: MindMapDocument, operation?: PersistenceOperation): Promise<MindMapDocument>;
   /**
@@ -98,22 +118,43 @@ export interface DocumentPersistence {
   rename?(descriptor: RoomDescriptor, newFilename: string, expectedVersion?: number): Promise<DocumentRenameResult>;
   delete?(descriptor: RoomDescriptor, expectedVersion?: number): Promise<void>;
   /**
-   * Puts versions into the note's version history (#261). Only the folder persistence has one that
-   * is written here; cloud documents keep their revisions in the database and offer none.
+   * Puts versions into the note's version history, oldest first (#261, #492). The folder writes them
+   * as backups next to the file. The database stores them as revisions of the document, which takes
+   * version numbers: the write needs the document's current version, moves it on by one per version
+   * and returns the new one.
    */
-  addHistory?(descriptor: RoomDescriptor, versions: readonly string[], at: number): Promise<void>;
+  addHistory?(
+    descriptor: RoomDescriptor,
+    versions: readonly MindMapDocument[],
+    at: number,
+    expectedVersion?: number,
+  ): Promise<number | undefined>;
+  /**
+   * Confirms a history write whose outcome is unknown (a timeout, a connection lost after the
+   * commit). Returns the document's version only when it stands at `expectedVersion + count` and
+   * holds the `count` revisions of that write (no author, saved at `at`); otherwise null.
+   */
+  confirmHistory?(descriptor: RoomDescriptor, expectedVersion: number, count: number, at: number): Promise<number | null>;
+  /** Document snapshots are a cloud operation. Folder storage sets this to `false`: there a room is its file. */
+  readonly snapshots?: false;
 }
 
 export function createFilePersistence(config: SyncServerConfig): DocumentPersistence {
   const store = new FileStore({ baseDir: config.baseDir, backupsEnabled: false });
   return {
+    snapshots: false,
     authorize: async (descriptor) => descriptor.permission ?? "write",
     load: (descriptor) => store.read(descriptor.filename),
-    async save(_descriptor, document) {
-      await store.write(document);
+    async save(descriptor, document) {
+      // Where to write follows from the room, like where to read. The document's `filePath` is no
+      // reliable source: the browser sets it to the bare filename after a rename (#798).
+      await store.write({ ...document, filePath: resolveMarkdownPath(config.baseDir, descriptor.filename) });
       return document;
     },
-    addHistory: (descriptor, versions, at) => store.addBackups(descriptor.filename, versions, at),
+    async addHistory(descriptor, versions, at) {
+      await store.addBackups(descriptor.filename, versions.map(serializeToMarkdown), at);
+      return undefined;
+    },
   };
 }
 
@@ -167,6 +208,7 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
   const jsonb = (value: unknown) => sql.json(value as Parameters<SqlClient["json"]>[0]);
 
   return {
+    lineage: createDatabaseLineageStore(sql),
     async authorize(descriptor) {
       if (!descriptor.documentId || !descriptor.workspaceId || !descriptor.userId) {
         throw new Error("Cloud sync requires document, workspace, and user ids.");
@@ -175,7 +217,7 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
       // now (not revoked, not expired, still bound to this workspace) and, for an agent token, the
       // right of its owner for the map's area. The ticket lifetime does not matter for that.
       const tokenId = descriptor.tokenId ?? null;
-      if (tokenId !== null && !UUID.test(tokenId)) throw new Error("Cloud document not found or access denied.");
+      if (tokenId !== null && !UUID.test(tokenId)) throw new SyncPersistenceAuthorizationError("Cloud document not found or access denied.");
       const rows = await sql`
         select m.role, d.filename, t.id as token_id, t.agent_name, t.scope
         from bloom_documents d
@@ -193,10 +235,10 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
         limit 1
       `;
       const row = rows[0] as { role?: string; filename?: string; token_id?: string | null; agent_name?: string | null; scope?: string | null } | undefined;
-      if (!row?.role) throw new Error("Cloud document not found or access denied.");
-      if (tokenId !== null && !row.token_id) throw new Error("Access token revoked, expired or not valid for this workspace.");
-      let agentAccess: CloudAccess | null = null;
-      if (tokenId !== null && row.agent_name) {
+      if (!row?.role) throw new SyncPersistenceAuthorizationError("Cloud document not found or access denied.");
+      if (tokenId !== null && !row.token_id) throw new SyncPersistenceAuthorizationError("Access token revoked, expired or not valid for this workspace.");
+      const isAgent = tokenId !== null && Boolean(row.agent_name);
+      if (isAgent) {
         // The map's current file name decides the area (it can have been renamed since the ticket).
         const [defaults, areas] = await Promise.all([
           sql`select default_access from bloom_agent_token_rights where access_token_id = ${tokenId} and workspace_id = ${descriptor.workspaceId}`,
@@ -206,15 +248,43 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
           access: agentAccessOrKein((defaults[0] as { default_access?: string } | undefined)?.default_access),
           areas: Object.fromEntries((areas as unknown as Array<{ area: string; access: string }>).map((entry) => [entry.area, agentAccessOrKein(entry.access)])),
         };
-        agentAccess = accessFor(rights, cloudAreaOf(row.filename ?? ""));
         // `kein`: no live session at all, the answer is the one for a map that does not exist (#598). It comes
         // before any read-only shortcut, so a token limited to reading cannot see such a map either.
-        if (agentAccess === "kein") throw new Error("Cloud document not found or access denied.");
+        if (accessFor(rights, cloudAreaOf(row.filename ?? "")) === "kein") throw new SyncPersistenceAuthorizationError("Cloud document not found or access denied.");
       }
       if (row.role === "viewer" || row.scope === "read") return "read";
-      // A live session would bypass proposals and the change log: an agent edits live only where it may write.
-      if (agentAccess !== null && agentAccess !== "write") return "read";
+      // An agent never edits live, whatever its right: a live edit is a raw document change, which would skip
+      // proposals, the change log and the knowledge release (state and reviewer list). It writes over the
+      // HTTP API, where those rules are checked.
+      if (isAgent) return "read";
       return "write";
+    },
+    async assertCanWrite(descriptor) {
+      if (!descriptor.workspaceId || !descriptor.userId) {
+        throw new Error("Cloud sync requires workspace and user ids.");
+      }
+      // A new document has no id yet: the workspace role decides. Otherwise the document must be in that workspace.
+      const rows = descriptor.documentId
+        ? await sql`
+          select m.role
+          from bloom_documents d
+          join bloom_workspace_members m on m.workspace_id = d.workspace_id
+          where d.id = ${descriptor.documentId}
+            and d.workspace_id = ${descriptor.workspaceId}
+            and m.user_id = ${descriptor.userId}
+            and d.deleted_at is null
+          limit 1
+        `
+        : await sql`
+          select m.role
+          from bloom_workspace_members m
+          where m.workspace_id = ${descriptor.workspaceId}
+            and m.user_id = ${descriptor.userId}
+          limit 1
+        `;
+      const role = (rows[0] as { role?: string } | undefined)?.role;
+      if (!role) throw new SyncDocumentNotFoundError();
+      if (role !== "owner" && role !== "editor") throw new SyncWriteForbiddenError();
     },
     async load(descriptor) {
       if (!descriptor.documentId || !descriptor.workspaceId || !descriptor.userId) {
@@ -356,6 +426,103 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
         version: Number(row.version),
       };
       return document;
+    },
+    async addHistory(descriptor, versions, at, expectedVersion) {
+      if (!descriptor.documentId || !descriptor.workspaceId || !descriptor.userId) {
+        throw new Error("Cloud sync requires document, workspace, and user ids.");
+      }
+      if (expectedVersion == null) throw new Error("Cloud document version is missing.");
+      const markdowns = versions.map(serializeForTransport);
+      // One statement, like a save: `prev` locks the document at the version the room holds (a
+      // concurrent write makes it empty, and with it everything below). Each version becomes a
+      // revision at the next free version number, the document moves on by as many (its content
+      // stays as it is) and `pruned` keeps the newest NOTE_HISTORY_LIMIT revisions together with the
+      // new ones. A revision has no author here: the versions are the inputs of a merge, not a save
+      // by one user.
+      const rows = await sql`
+        with prev as (
+          select d.id, d.workspace_id, d.version, d.markdown
+          from bloom_documents d
+          where d.id = ${descriptor.documentId}
+            and d.workspace_id = ${descriptor.workspaceId}
+            and d.version = ${expectedVersion}
+            and d.deleted_at is null
+            and exists (
+              select 1
+              from bloom_workspace_members m
+              where m.workspace_id = d.workspace_id
+                and m.user_id = ${descriptor.userId}
+                and m.role in ('owner', 'editor')
+            )
+          for update of d
+        ),
+        entries as (
+          select v.markdown, row_number() over (order by v.ord) - 1 as offset_by
+          from prev, jsonb_array_elements_text(${jsonb(markdowns)}) with ordinality as v(markdown, ord)
+        ),
+        updated as (
+          update bloom_documents
+          set version = version + (select count(*) from entries),
+              sync_persistence_operation_id = null,
+              sync_persistence_base_version = null
+          where id in (select id from prev)
+          returning version
+        ),
+        revision as (
+          insert into bloom_document_revisions (workspace_id, document_id, version, markdown, saved_by, saved_at)
+          select prev.workspace_id, prev.id, prev.version + entries.offset_by, entries.markdown, null,
+                 to_timestamp(${at}::double precision / 1000)
+          from prev, entries
+          returning id
+        ),
+        pruned as (
+          delete from bloom_document_revisions
+          where document_id = ${descriptor.documentId}
+            and exists (select 1 from entries)
+            and id in (
+              select ranked.id
+              from (
+                select id, row_number() over (order by version desc) as rank
+                from bloom_document_revisions
+                where document_id = ${descriptor.documentId}
+              ) ranked
+              where ranked.rank > ${NOTE_HISTORY_LIMIT} - (select count(*) from entries)
+            )
+          returning id
+        )
+        select version from updated
+      `;
+      const row = rows[0] as { version: string | number } | undefined;
+      if (!row) throw new SyncDocumentVersionConflictError();
+      return Number(row.version);
+    },
+    async confirmHistory(descriptor, expectedVersion, count, at) {
+      if (!descriptor.documentId || !descriptor.workspaceId || !descriptor.userId) {
+        throw new Error("Cloud sync requires document, workspace, and user ids.");
+      }
+      const rows = await sql`
+        select d.version
+        from bloom_documents d
+        join bloom_workspace_members m on m.workspace_id = d.workspace_id
+        where d.id = ${descriptor.documentId}
+          and d.workspace_id = ${descriptor.workspaceId}
+          and d.version = ${expectedVersion + count}
+          and d.deleted_at is null
+          and m.user_id = ${descriptor.userId}
+          and m.role in ('owner', 'editor')
+          and (
+            select count(*)
+            from bloom_document_revisions r
+            where r.document_id = d.id
+              and r.version >= ${expectedVersion}
+              and r.version < ${expectedVersion + count}
+              and r.saved_by is null
+              and r.saved_at = to_timestamp(${at}::double precision / 1000)
+          ) = ${count}
+        limit 1
+      `;
+      const row = rows[0] as { version: string | number } | undefined;
+      return row ? Number(row.version) : null;
     },
     async create(descriptor, document) {
       if (!descriptor.workspaceId || !descriptor.userId) {

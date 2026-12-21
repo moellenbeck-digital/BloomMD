@@ -404,7 +404,7 @@ export function App() {
         const doc = await client.read(remoteFiles[0].filename);
         setDocument(doc);
         const ticket = await client.ticket(remoteFiles[0].filename);
-        useMindMapStore.getState().connectSyncUrl(ticket.websocketUrl, undefined, ticket.identity);
+        useMindMapStore.getState().connectSyncUrl(ticket.websocketUrl, undefined, ticket.identity, { permission: ticket.permission });
       }
       setDrawerOpen(false);
     } catch (connectionError) {

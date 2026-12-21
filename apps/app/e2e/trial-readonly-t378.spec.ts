@@ -5,7 +5,7 @@ import { latestLink } from "./fixtures/mail-outbox";
 /**
  * Read-only mode after the trial and its exception for accounts with an active plan (#274, #378).
  * Real database and auth, BLOOMMD_TRIAL_READONLY=1, no bypass. Run with `bun run test:e2e:trial-readonly`;
- * see playwright.trial-readonly.config.ts. Not part of the CI job `full-e2e` (it has no database).
+ * see playwright.trial-readonly.config.ts. Runs in the CI job `full-e2e` against its own throwaway database.
  *
  * Both accounts are registered and confirmed for real; the trial end (in the past) and the plan
  * (`bloom_entitlements` row) are set per SQL, which stands in for what the billing ticket will write.
@@ -49,7 +49,7 @@ async function signedInAccount(page: Page, label: string) {
   });
   expect(signup.status()).toBe(303);
   await expect.poll(() => latestLink(email, "/api/auth/verify-email")).not.toBeNull();
-  await page.request.get(latestLink(email, "/api/auth/verify-email")!, { headers: { "X-Forwarded-For": address } });
+  await page.request.get((await latestLink(email, "/api/auth/verify-email"))!, { headers: { "X-Forwarded-For": address } });
 
   const login = await page.request.post("/api/auth/login", { headers, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(login.status()).toBe(303);

@@ -4,6 +4,7 @@ import {
   type Bibliography,
   type MindMapDocument,
   type MindMapListEntry,
+  type WorkspaceFileInput,
 } from "@bloommd/core/browser";
 
 /**
@@ -27,6 +28,21 @@ export function bibliographyForDocument(document: MindMapDocument, maps: MindMap
         ...Object.fromEntries(others.map((entry) => [entry.filename, { ...entry.frontmatter }])),
       },
     },
+  );
+}
+
+/**
+ * The literature list of the open map in a folder opened from disk: the folder's own files, with the
+ * open map taken as it is now (unsaved edits count). The list of the server's maps does not know
+ * these files, so the one-hop links of a local map could never be followed from it (#5).
+ */
+export function bibliographyForWorkspace(document: MindMapDocument, files: WorkspaceFileInput[]): Bibliography {
+  const rootPath = document.filePath;
+  const others = files.filter((file) => file.path !== rootPath);
+  return buildBibliography(
+    rootPath,
+    [{ path: rootPath, markdown: serializeToMarkdown(document) }, ...others],
+    { frontmatter: { [rootPath]: { ...document.frontmatter } } },
   );
 }
 

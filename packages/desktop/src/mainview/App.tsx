@@ -1977,7 +1977,7 @@ export function App() {
           </text>
         </svg>
         {document && (
-          <div className="ml-3 flex items-center gap-2">
+          <div className="ml-3 flex min-w-0 items-center gap-2">
             {(canReturnToWorkspace || canForwardToFile) && (
               <div className="inline-flex items-center gap-1" role="group" aria-label={t.workspace}>
                 <button
@@ -2005,12 +2005,12 @@ export function App() {
               </div>
             )}
             <div className="w-px h-5 bg-[var(--color-border)]" />
-            <div className="min-w-0 text-sm text-[var(--color-ink-muted)]">
+            <div className="min-w-0 truncate text-sm text-[var(--color-ink-muted)]">
               {canReturnToWorkspace && <button type="button" disabled={workspaceNavigationPending} onClick={() => void handleReturnToWorkspace()} className="mr-2 underline underline-offset-4" data-testid="workspace-breadcrumb">{t.backToWorkspace}</button>}
               <span className="font-[var(--font-display,Outfit,sans-serif)]" data-testid="document-title">{isWorkspaceMindMap(document) ? document.frontmatter.title : activeDocumentFilename ?? document.frontmatter.title}</span>
             </div>
             {!isWorkspaceMindMap(document) && (
-              <span role="status" data-testid="autosave-status" className="text-xs text-[var(--color-ink-muted)]">
+              <span role="status" data-testid="autosave-status" className="truncate text-xs text-[var(--color-ink-muted)]">
                 {autosaveStatusText({ error: Boolean(autosave.error), saving: autosave.saving, dirty: autosave.dirty, enabled: autosave.enabled, switchable: autosave.switchable, locale, labels: t })}
               </span>
             )}
@@ -2031,7 +2031,7 @@ export function App() {
             )}
           </div>
         )}
-        <div className="ml-auto flex items-center gap-1.5">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
           <Toolbar
             autosave={autosave.switchable ? { enabled: autosave.enabled, onChange: (enabled) => {
               try { autosave.setEnabled(enabled); }
@@ -2417,7 +2417,7 @@ export function App() {
         )}
 
         {/* Canvas + Editor */}
-        <div className={`flex-1 h-full ${showConflictBanner ? "flex min-w-0 flex-col" : ""}`}>
+        <div className={`h-full min-w-0 flex-1 ${showConflictBanner ? "flex flex-col" : ""}`}>
           {showConflictBanner && document && activeDocumentFilename && (
             <ConflictCopyBanner
               filename={activeDocumentFilename}

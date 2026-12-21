@@ -68,7 +68,7 @@ jobs:
           while IFS= read -r path; do
             [[ -z "$path" ]] && continue
             case "$path" in
-              apps/app/**|apps/app/e2e/**|apps/marketing/**|apps/marketing/e2e/**|packages/core/**|packages/ui/**|packages/agent-runtime/**|packages/wiki-cli/**|packages/sync/**|plugins/openclaw/**|deploy/openclaw/**|scripts/**|.github/workflows/ci.yml|.github/workflows/desktop.yml|Dockerfile|package.json|bun.lock|tsconfig.base.json)
+              apps/app/**|apps/app/e2e/**|apps/marketing/**|apps/marketing/e2e/**|packages/core/**|packages/ui/**|packages/agent-runtime/**|packages/wiki-cli/**|packages/sync/**|plugins/openclaw/**|deploy/openclaw/**|scripts/**|.github/workflows/ci.yml|.github/workflows/desktop.yml|.github/actions/**|Dockerfile|package.json|bun.lock|tsconfig.base.json)
                 critical=true
                 ;;
             esac
@@ -107,10 +107,11 @@ jobs:
       # Throwaway database below; tests/integration/*-db.integration.test.ts fail in CI without it.
       BLOOMMD_TEST_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_test
     services:
-      # Same image tag as deploy/local/docker-compose.yml. Database and credentials exist only for the
+      # Same image tag as deploy/local/docker-compose.yml, pulled through the Docker Hub mirror (service containers
+      # start before any step can configure the daemon). Database and credentials exist only for the
       # lifetime of this job and are not secrets.
       postgres:
-        image: pgvector/pgvector:pg17
+        image: mirror.gcr.io/pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
         env:
           POSTGRES_USER: bloommd
           POSTGRES_PASSWORD: bloommd-ci-only
@@ -124,14 +125,15 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/docker-hub-mirror
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
       - name: Cache Bun dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'plugins/obsidian/bun.lock') }}
@@ -230,6 +232,10 @@ jobs:
       - name: Build desktop renderer
         working-directory: packages/desktop
         run: bun run build:renderer
+      - name: Preload the image build bases from the mirror
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          preload: oven/bun:1.4.4-slim oven/bun:1.4.4-alpine library/node:22.23.4-slim docker/dockerfile:1
       - name: Build and smoke-test OpenClaw workspace-agent image
         run: |
           set -euo pipefail
@@ -288,8 +294,11 @@ jobs:
       )
     # 30 -> 40: the agent-gate cloud run (#600) adds a dev-server start and a migrated database.
     # 40 -> 55: the trial suites (#274, #378) add two more dev-server starts, each with its own migrated database.
-    # 55 -> 65: the abuse-protection suite (#277) adds an app and a marketing dev-server start and a migrated database.
-    timeout-minutes: 65
+    # 55 -> 65: the abuse-protection suite (#277) adds an app build, an app and a marketing server start and a migrated database.
+    # 65 -> 75: the offline suites in file mode (#862, #1003) add one sync server and one dev server, and run about 5–6.5 minutes
+    # locally (CI: about 9.8 minutes measured).
+    # 75 stays (#862): the t346 acceptance step adds about 3.7 minutes in CI; the whole job took about 39 minutes measured.
+    timeout-minutes: 75
     env:
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
       BLOOMMD_REQUIRE_AUTH: "1"
@@ -300,7 +309,7 @@ jobs:
       # Throwaway database for the agent-gate cloud E2E (#599 K6, #600 K8); same image as the verify job. The
       # credentials exist only for the lifetime of this job and are not secrets.
       postgres:
-        image: pgvector/pgvector:pg17
+        image: mirror.gcr.io/pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
         env:
           POSTGRES_USER: bloommd
           POSTGRES_PASSWORD: bloommd-ci-only
@@ -314,14 +323,15 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: ./.github/actions/docker-hub-mirror
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
       - name: Cache Bun dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'plugins/obsidian/bun.lock') }}
@@ -330,7 +340,7 @@ jobs:
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile
       - name: Cache Playwright browsers
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('bun.lock') }}
@@ -402,10 +412,51 @@ jobs:
           e2e/accessibility.spec.ts
           e2e/auth-shortcuts.spec.ts
           e2e/theme-custom.spec.ts
+          e2e/theme-custom-t328.spec.ts
           e2e/release-contracts.spec.ts
           e2e/mobile-smoke.spec.ts
           e2e/workspace-agent-node.spec.ts
           e2e/link-preview-abuse-t210.spec.ts
+      # Mobile touch matrix (@t66, #1034; Refs #862, #1003): e2e/mobile-matrix.spec.ts in the project chromium-mobile (Pixel 5,
+      # portrait and landscape, zoom, gestures, keyboard). The run above only has mobile-smoke; the matrix ran nowhere in CI, so
+      # the landscape case could be red on main unnoticed (#1024, PR #1030). It reuses the production build above and costs
+      # about 40 s plus one server start (measured locally under load, 14 cases).
+      # The step is strict (scripts/ci-playwright-summary.sh): exactly 12 passed and exactly 2 skipped. The two skips are known
+      # and stay, because they cannot run on this device profile; a third skip turns the step red:
+      #   1. "toolbar menus in portrait": test.skip when the toolbar is hidden on narrow phones (below 640 px). The case runs in
+      #      landscape.
+      #   2. "pinch with both fingers on the same node zooms": test.fixme, a known deviation (React Flow marks draggable nodes
+      #      `nopan`, which also blocks the zoom gesture); see docs/MOBILE-MATRIX.md.
+      # A flaky case (passed only on a retry; CI: 2 retries) turns the step red, like in the offline file-mode step (#1049); look
+      # at the retry traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 12. If a skip is removed or
+      # added on purpose, change the two numbers here and the comment together.
+      - name: Run mobile touch matrix end-to-end tests (@t66, #1034)
+        working-directory: apps/app
+        timeout-minutes: 10
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_TEST_MODE: "1"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/mobile-matrix.log"
+          bun run test:e2e -- --project=chromium-mobile e2e/mobile-matrix.spec.ts 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "mobile-matrix" 12 2
+      # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
+      # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
+      # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
+      # targets are requested, so nothing leaves the runner. A skipped case proves nothing: exactly four tests must pass.
+      - name: Run link preview rate limit end-to-end tests (@t208)
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+        run: |
+          set -o pipefail
+          bun run test:e2e:link-preview-rate-limit 2>&1 | tee "$RUNNER_TEMP/link-preview-rate-limit.log"
+          grep -Eq "^ +4 passed" "$RUNNER_TEMP/link-preview-rate-limit.log" || { echo "::error title=link preview rate limit::expected 4 passed, none skipped"; exit 1; }
       # Plausible tracking (#299): the spec starts the production build above twice with different env
       # (tracking on, then BLOOMMD_PLAUSIBLE_DISABLED=true) and a local counterpart, so it needs no rebuild.
       # The default run above cannot cover it: its servers run in E2E test mode, which switches tracking off.
@@ -423,6 +474,11 @@ jobs:
         run: |
           docker system prune --all --force --volumes
           docker builder prune --all --force
+      - name: Preload the agent stack images from the mirror
+        # After the prune above, which would delete them again.
+        uses: ./.github/actions/docker-hub-mirror
+        with:
+          preload: pgvector/pgvector:pg17 oven/bun:1.4.4-slim oven/bun:1.4.4-alpine docker/dockerfile:1
       - name: Run OpenClaw workspace-agent Docker end-to-end test
         # This covers the actual plugin image, pairing, realtime task wake, agent isolation,
         # human proposal application through sync and token revocation. It uses a deterministic
@@ -492,8 +548,27 @@ jobs:
         run: bun run test:e2e:beta
       # Separate run: the Wiki suite needs a server with the public Wiki enabled, and the main run
       # asserts it stays disabled. Next also refuses a second `next dev` for one project.
+      # It runs against a production build, not `next dev` (#866): the dev server compiled /wiki on the first
+      # request, which exceeded the 30 s test timeout in every run (first test only passed on a retry).
+      # The build before this one is the closed-beta build with other NEXT_PUBLIC_* values baked in, and the
+      # next build overwrites .next, so this suite gets its own. NEXT_PUBLIC_* must match
+      # playwright.wiki.config.ts (port 3311); BLOOMMD_WIKI_PUBLIC and BLOOMMD_WIKI_DIR are read at runtime
+      # (/api/wiki is force-dynamic) and are set by that config, not here.
+      - name: Build app production server for Wiki end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_AUTH_BYPASS: "1"
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          BLOOMMD_REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3311
+          NEXT_PUBLIC_APP_URL: http://localhost:3311
+          NEXT_PUBLIC_MARKETING_URL: http://localhost:3211
+        run: bun run build
       - name: Run Wiki end-to-end tests
         working-directory: apps/app
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
         run: bun run test:e2e:wiki
       # Cloud mode of `agent gate start` / `agent gate finish` (#599 K6, #600 K8): real auth, a real agent token,
       # the migrated database above (migrations 019 and 020) and the sync server of that database. The Playwright
@@ -541,7 +616,7 @@ jobs:
           PGPASSWORD: bloommd-ci-only
         run: |
           set -euo pipefail
-          for db in bloommd_trial_reminders bloommd_trial_readonly bloommd_account_abuse; do
+          for db in bloommd_trial_reminders bloommd_trial_readonly bloommd_open_signup bloommd_account_abuse; do
             psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database $db"
             DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/$db" bun run --cwd apps/app db:migrate
           done
@@ -575,9 +650,24 @@ jobs:
       # DE and EN on app and marketing. Real auth, own migrated database, mails only into the file outbox (the config sets
       # PLAYWRIGHT_MAIL_OUTBOX itself and starts the marketing site for K6). A skipped case proves nothing, so the run
       # must report exactly six passed tests.
+      # This suite runs against a production build, not `next dev`: the dev server restarts itself once its heap passes
+      # 80 % of the limit, which closed the port in the middle of K5 (ERR_CONNECTION_REFUSED). `next start` has no such
+      # restart and compiles nothing on demand. NEXT_PUBLIC_* are baked in here and must match the ports of
+      # playwright.account-abuse.config.ts. The marketing server for K6 serves the marketing build from above.
+      - name: Build app production server for account abuse end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          BLOOMMD_REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3513
+          NEXT_PUBLIC_APP_URL: http://localhost:3513
+          NEXT_PUBLIC_MARKETING_URL: http://localhost:3514
+        run: bun run build
       - name: Run account abuse protection end-to-end tests (@t277 K1-K6)
         working-directory: apps/app
         env:
+          PLAYWRIGHT_SERVER_MODE: production
           PLAYWRIGHT_ACCOUNT_ABUSE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_account_abuse
           RESEND_API_KEY: ""
           RESEND_FROM_EMAIL: ""
@@ -590,6 +680,122 @@ jobs:
             exit "$code"
           }
           grep -Eq "^ +6 passed" "$RUNNER_TEMP/account-abuse.log" || { echo "::error title=account abuse::expected 6 passed (K1-K6), none skipped"; exit 1; }
+      # Open self-registration (#104, #169): consent, no login before confirmation, signup rate limits, cleanup of
+      # unconfirmed accounts and the global mail cap. Real auth and its own migrated database (created above; the mail cap
+      # counts in the database), mails only into the file outbox of the E2E test mode (RESEND_* are empty).
+      # This step reuses the production build of the account abuse suite above, hence its port 3513 (NEXT_PUBLIC_* are
+      # baked in) and hence its place after that suite. Under `next dev` the first case ran into its 60 s timeout, because
+      # each route compiles on first use.
+      # The step is strict (scripts/ci-playwright-summary.sh): exactly 7 passed, none skipped. If a case is added or
+      # removed on purpose, change the number here.
+      - name: Run open signup end-to-end tests (#169)
+        working-directory: apps/app
+        timeout-minutes: 10
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          PLAYWRIGHT_OPEN_SIGNUP_PORT: "3513"
+          PLAYWRIGHT_OPEN_SIGNUP_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_open_signup
+          RESEND_API_KEY: ""
+          RESEND_FROM_EMAIL: ""
+        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/open-signup.log"
+          bun run test:e2e:open-signup 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "open signup" 7 0
+      # @t261 in cloud mode (#492): the offline conflict spec against its own throwaway database. The Playwright config
+      # (playwright.offline-cloud.config.ts) starts its own sync server and app on that database, with real auth.
+      - name: Create and migrate offline cloud database
+        env:
+          PGPASSWORD: bloommd-ci-only
+        run: |
+          set -euo pipefail
+          psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
+          DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
+      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 2 passed and exactly 2 skipped. The spec has four
+      # cases; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
+      # they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
+      # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
+      # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049); look at the retry
+      # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 2.
+      # If a skip is removed or added on purpose, change the two numbers and this comment together.
+      - name: Run offline conflict end-to-end tests in cloud mode (@t261, #492)
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud
+          RESEND_API_KEY: ""
+          RESEND_FROM_EMAIL: ""
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/offline-cloud.log"
+          bun run test:e2e:offline-cloud 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 2 2
+      # The offline specs in file mode (#862, #1003): @t261 (offline-collaboration), the first sync after offline work
+      # (@t529, @t551), crossed moves of two devices (@t860, three cases) and the first edits before the first server
+      # answer with the offline merge of node metadata (@t1060, #1060), and the shared history of room and devices
+      # (@t861, four cases: input before the first answer, connection lost before the answer, two devices on one note,
+      # large note). No database: playwright.offline.config.ts
+      # starts its own sync server and app on ports 3612, 4612 and 4622, apart from the cloud run above (3614, 4614).
+      # The suites run one after the other, and the config resets
+      # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on
+      # ports 3613, 4613, 300 s per test instead of 180 s; the run with video is test:e2e:offline-t346:video). It has its
+      # own strict step right below; its CI run time was measured at about 3.7 minutes (#862).
+      # The step is strict: the run must report exactly 22 passed and no flaky, skipped, failed, interrupted or did-not-run
+      # case. A skipped case proves nothing (@t493 skips itself unless the project is chromium-offline). Playwright counts a
+      # case that passed on a retry (CI: 2 retries) as flaky, not as passed, so a flaky case fails the step. The known
+      # flakes are fixed: #1010 (cold start of the dev server, first @t261 case) in PR #1017 and #1015 (@t551) in PR #1016.
+      # The run takes about 5–6.5 minutes locally (CI: about 9.8 minutes measured) with one sync server and one dev server.
+      - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, @t861, @t1060, #862)
+        working-directory: apps/app
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/offline.log"
+          # Number from a Playwright summary line such as "  12 passed (6.5m)" or "  1 flaky"; 0 if the line is missing.
+          count() { sed -nE "s/^ +([0-9]+) $1( \(.*\))?\$/\1/p" "$log" | head -n 1; }
+          bun run test:e2e:offline 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            echo "offline flaky cases: $(count flaky || true)"
+            exit "$code"
+          }
+          passed=$(count passed || true); flaky=$(count flaky || true); skipped=$(count skipped || true)
+          failed=$(count failed || true); interrupted=$(count interrupted || true); notrun=$(count "did not run" || true)
+          passed=${passed:-0}; flaky=${flaky:-0}; skipped=${skipped:-0}
+          failed=${failed:-0}; interrupted=${interrupted:-0}; notrun=${notrun:-0}
+          echo "offline: $passed passed, $flaky flaky, $skipped skipped, $failed failed, $interrupted interrupted, $notrun did not run"
+          {
+            echo "### Offline file mode"
+            echo "$passed passed, $flaky flaky, $skipped skipped, $failed failed, $interrupted interrupted, $notrun did not run"
+          } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          [ "$((failed + interrupted + notrun))" -eq 0 ] || { echo "::error title=offline file mode::failed, interrupted or not run cases found"; exit 1; }
+          [ "$skipped" -eq 0 ] || { echo "::error title=offline file mode::skipped cases found; a skipped case proves nothing"; exit 1; }
+          [ "$passed" -eq 22 ] && [ "$flaky" -eq 0 ] || { echo "::error title=offline file mode::expected 22 passed and 0 flaky, got $passed passed, $flaky flaky (known flake causes: #1010 cold start, #1015 @t551)"; exit 1; }
+      # The offline acceptance @t346 (#862): playwright.offline-t346.config.ts has its own sync server and app on ports 3613 and
+      # 4613 (300 s per test, no retries) and runs after the file-mode step, never beside it (two `next dev` in the same project
+      # refuse to start). Two cases: offline-t346.spec.ts (conflict, resolution, export, restore, error cases, repetition) and
+      # history-restore-t505.spec.ts (@t505). Strict like the step above: ci-playwright-summary.sh fails unless exactly 2 cases
+      # passed and nothing was skipped, flaky, failed, interrupted or did not run.
+      - name: Run offline acceptance end-to-end tests (@t346, @t505, #862)
+        working-directory: apps/app
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/offline-t346.log"
+          bun run test:e2e:offline-t346 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline t346" 2 0
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of
@@ -604,9 +810,10 @@ jobs:
       MODEL_SHA256: 0826f8c1ab9edf1801db86c61919d4d108e8bfc0b809ec823ad366882ff0b77d
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/docker-hub-mirror
       - name: Cache the embedding model
         id: model-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/bloommd/bge-m3-int8
           key: bge-m3-int8-${{ env.MODEL_REVISION }}
@@ -664,14 +871,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
       - name: Cache Bun dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'plugins/obsidian/bun.lock') }}

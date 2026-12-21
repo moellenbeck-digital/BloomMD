@@ -50,8 +50,8 @@ With the optional command-line tool `bloommd-wiki` (download and checksum:
 4. Findings in detail: `bloommd-wiki lint ./wiki`. The command exits with code 1 as soon as there
    are findings, which suits a CI check.
 5. Compare source hashes: `status` and `lint` accept a `source-hashes.json` file or, with
-   `--sources <folder>`, a folder with the source files. Without either, the comparison stays off. `--sources` ships with
-   the next version after 0.4.4; the current release `cli-v0.4.4` only accepts `source-hashes.json`.
+   `--sources <folder>`, a folder with the source files. Without either, the comparison stays off. `--sources` is available
+   since `cli-v0.4.5`.
 
 The head of a reviewed page looks like this:
 
@@ -111,6 +111,18 @@ the name is checked at approval time, and a rejected name leaves the proposal fi
 output of `approve` says through `reviewerChecked` whether the name was checked. Without a list (or
 without `--wiki`) it is **not** checked and any name is accepted. This is not authentication: whoever
 runs the command chooses the name.
+
+**Creating the list:** Open `index.md` in the bundle folder and add this to the frontmatter, between
+the two `---` lines:
+
+```yaml
+reviewers:
+  - ada
+  - grace
+```
+
+While the list is missing, `bloommd-wiki lint` says so in a line on stderr starting with `Hinweis:`.
+It is advice, not a finding: the output and the exit code stay the same.
 
 `apply` does not write `verified`. Approving a proposal is not a review of the page; whoever
 reviewed the page sets `verified` on it themselves. Download

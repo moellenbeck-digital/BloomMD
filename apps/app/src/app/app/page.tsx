@@ -50,6 +50,9 @@ import {
   type RootRenameEvent,
   useTheme,
   requestNodeFocus,
+  OPEN_MAP_LINK_EVENT,
+  mapLinkSelection,
+  type OpenMapLinkRequest,
   useVisualViewport,
   VIEWPORT_ROOT_CLASS,
   type ToolbarHandle,
@@ -57,6 +60,11 @@ import {
   ConflictDialog,
   PlatformProvider,
   createWebPlatformAdapter,
+  resolveWorkspaceSourceNode,
+  workspaceCreationFolder,
+  type WorkspaceSourceTarget,
+  type WorkspaceMapViewport,
+  type LocalViewState,
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
@@ -82,6 +90,7 @@ import {
 import { getBuildInfo, type BloomMDBuildInfo } from "@/lib/build-info";
 import { createStarterMarkdown } from "@/lib/starter-markdown";
 import { publicMarketingUrl } from "@/lib/deployment";
+import { withAppLocale } from "@/lib/locale";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
 import { ShareLinksDialog } from "./ShareLinksDialog";
@@ -407,18 +416,32 @@ async function loadInitialMindmap(
  */
 export default function Home() {
   const workspaceIdRef = useRef<string | null>(null);
-  const platformAdapter = useMemo(
+  const baseAdapter = useMemo(
     () => createWebPlatformAdapter({ workspaceId: () => workspaceIdRef.current }),
     [],
   );
+  // The opened folder is host state: it decides how the overview opens a source file and whether it promises editing.
+  const [workspaceHost, setWorkspaceHost] = useState<WebWorkspaceHost | undefined>(undefined);
+  const platformAdapter = useMemo(
+    () => (workspaceHost ? { ...baseAdapter, workspace: workspaceHost } : baseAdapter),
+    [baseAdapter, workspaceHost],
+  );
   return (
     <PlatformProvider adapter={platformAdapter}>
-      <HomeContent workspaceIdRef={workspaceIdRef} />
+      <HomeContent workspaceIdRef={workspaceIdRef} onWorkspaceHost={setWorkspaceHost} />
     </PlatformProvider>
   );
 }
 
-function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | null } }) {
+type WebWorkspaceHost = NonNullable<ReturnType<typeof createWebPlatformAdapter>["workspace"]>;
+
+function HomeContent({
+  workspaceIdRef,
+  onWorkspaceHost,
+}: {
+  workspaceIdRef: { current: string | null };
+  onWorkspaceHost: (host: WebWorkspaceHost | undefined) => void;
+}) {
   const { t, locale } = useLocale();
   const copy = appCopy[locale];
   const localizedDocsUrl = `${docsUrl}${locale === "en" ? "?lang=en" : "?lang=de"}`;
@@ -427,6 +450,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
   const setDocumentFilePath = useMindMapStore((s) => s.setDocumentFilePath);
   const selectedNodeId = useMindMapStore((s) => s.selectedNodeId);
   const editorVisible = useMindMapStore((s) => s.editorVisible);
+  const readingMode = useMindMapStore((s) => s.canvasMode === "reading");
   const setEditorVisible = useMindMapStore((s) => s.setEditorVisible);
   const document = useMindMapStore((s) => s.document);
   const [loading, setLoading] = useState(true);
@@ -483,6 +507,10 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
   const [workspaceNavigationPending, setWorkspaceNavigationPending] =
     useState(false);
   const forwardLocalFileRef = useRef<string | null>(null);
+  /** Selection and view of the file left via Back, handed back when Forward reopens it. */
+  const leftFileStateRef = useRef<{ filePath: string; selection: string | null; view: LocalViewState } | null>(null);
+  /** View of the workspace map on its last visit; Back restores it instead of fitting again. */
+  const workspaceMapViewportRef = useRef<WorkspaceMapViewport | null>(null);
   const [forwardLocalFileAvailable, setForwardLocalFileAvailable] =
     useState(false);
   const syncDisconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
@@ -520,7 +548,10 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
     if (!node) return null;
     const titles: string[] = [];
     let current: MindMapNode | undefined = node;
-    while (current) {
+    // Crossed moves of two devices leave a circle of parents until the server repair arrives (#860).
+    const seen = new Set<string>();
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
       titles.unshift(current.title);
       current = current.parentId
         ? document.nodes.get(current.parentId)
@@ -692,6 +723,8 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
   const [mapView, setMapView] = useState<"document" | "workspace">("document");
   const [healthOpen, setHealthOpen] = useState(false);
   const [createKind, setCreateKind] = useState<CreateEntryKind | null>(null);
+  /** Folder preselected in the create dialog: the folder selected in the overview, otherwise the top level. */
+  const [createParent, setCreateParent] = useState("");
   const [workspaceGraphFiles, setWorkspaceGraphFiles] = useState<
     WorkspaceFileInput[]
   >([]);
@@ -899,6 +932,35 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
     [clearLocalForwardNavigation, rememberTabOrigin, setDocument, settleCurrentDocument],
   );
 
+  /** Opens the real file behind an overview node; for a heading it selects exactly that section (fails closed if it changed). */
+  const openOverviewSource = useCallback(
+    async (target: WorkspaceSourceTarget) => {
+      const origin: TabOrigin | undefined = activeTabKeyRef.current
+        ? { kind: "document", key: activeTabKeyRef.current }
+        : undefined;
+      const opened = await openLocalFile(target.file, false, origin);
+      if (!opened || !target.heading) return;
+      const store = useMindMapStore.getState();
+      const current = store.document;
+      const nodeId = current && !isWorkspaceMindMap(current) ? resolveWorkspaceSourceNode(current, target) : undefined;
+      if (!nodeId) {
+        store.setStatusMessage(t.sourceHeadingChanged);
+        return;
+      }
+      store.setSelectedNodeId(nodeId);
+      requestNodeFocus(nodeId);
+    },
+    [openLocalFile, t.sourceHeadingChanged],
+  );
+
+  useEffect(() => {
+    onWorkspaceHost(
+      browserWorkspaceName
+        ? { openSource: openOverviewSource, canEdit: workspacePermission === "readwrite" }
+        : undefined,
+    );
+  }, [browserWorkspaceName, onWorkspaceHost, openOverviewSource, workspacePermission]);
+
   const loadBrowserWorkspaceDocument = useCallback(
     async (
       workspace: BrowserWorkspace,
@@ -945,6 +1007,8 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
       const workspace = await openBrowserWorkspace();
       const files = await workspace.refresh();
       browserWorkspaceRef.current = workspace;
+      workspaceMapViewportRef.current = null;
+      leftFileStateRef.current = null;
       clearLocalForwardNavigation();
       updateTabs((tabs) => (tabs.some((tab) => tab.source === "local") ? tabs.filter((tab) => tab.source !== "local") : tabs));
       setBrowserWorkspaceName(workspace.name);
@@ -1001,7 +1065,13 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         templateContent ?? `# ${path.split("/").pop()?.replace(/\.md$/i, "") ?? "Neu"}\n\n`,
       );
       setBrowserWorkspaceFiles(await workspace.refresh());
-      await openLocalFile(created);
+      if (!(await openLocalFile(created))) return;
+      // Same one-shot as the desktop app: the new file's title starts in rename mode with keyboard focus.
+      const state = useMindMapStore.getState();
+      const rootId = state.document?.rootId;
+      if (rootId && currentFileRef.current === created && state.selectedNodeId === rootId && !state.editorVisible) {
+        state.requestAutoEditNode(rootId);
+      }
     },
     [locale, openLocalFile],
   );
@@ -1011,6 +1081,21 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
     async () => (await browserWorkspaceRef.current?.readTemplates()) ?? [],
     [],
   );
+
+  /** The Markdown files of the folder opened from disk, for the literature list (#5). */
+  const loadLocalMapFiles = useCallback(async (): Promise<WorkspaceFileInput[]> => {
+    const workspace = browserWorkspaceRef.current;
+    if (!workspace) return [];
+    const loaded: WorkspaceFileInput[] = [];
+    for (const entry of browserWorkspaceFiles.slice(0, 500)) {
+      try {
+        loaded.push({ path: entry.path, markdown: await workspace.read(entry.path) });
+      } catch {
+        loaded.push({ path: entry.path, markdown: "" });
+      }
+    }
+    return loaded;
+  }, [browserWorkspaceFiles]);
 
   /**
    * Reads the whole workspace so cross-file links can be extracted.
@@ -1185,6 +1270,12 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
       return false;
     }
 
+    const store = useMindMapStore.getState();
+    leftFileStateRef.current = {
+      filePath: current.filePath,
+      selection: store.selectedNodeId,
+      view: { collapsedIds: [...store.collapsedIds], focusNodeId: store.focusNodeId, edgeMode: store.edgeMode },
+    };
     forwardLocalFileRef.current = current.filePath;
     setForwardLocalFileAvailable(true);
     setHealthOpen(false);
@@ -1209,6 +1300,14 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
 
     setWorkspaceNavigationPending(true);
     void openLocalFile(path, true)
+      .then((opened) => {
+        const saved = leftFileStateRef.current;
+        const store = useMindMapStore.getState();
+        const reopened = store.document;
+        if (!opened || !saved || saved.filePath !== path || !reopened || reopened.filePath !== path) return;
+        store.applyViewState(saved.view);
+        if (saved.selection && reopened.nodes.has(saved.selection)) store.setSelectedNodeId(saved.selection);
+      })
       .catch((error: unknown) => {
         console.error(
           "[BloomMD] Returning to the previously opened local file failed:",
@@ -1330,11 +1429,35 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         })
         .catch((openError) => showNotice(String(openError), detail.nodeId));
     };
+    // A map-link card in the node panel pointing at another cloud map. The switch goes through
+    // openMindmapChecked like every other cloud navigation (pending edits saved, tab origin,
+    // current file for the sync ticket); the target node is selected once that document is active.
+    // Local workspace files are left to the panel's own loader.
+    const openMapLinkRequest = (event: Event) => {
+      const { file, link } = (event as CustomEvent<OpenMapLinkRequest>).detail;
+      const workspace = browserWorkspaceRef.current;
+      const resolvedPath = workspace?.resolvePath(file) ?? null;
+      if (resolvedPath && browserWorkspaceFiles.some((entry) => entry.path === resolvedPath)) return;
+      event.preventDefault();
+      void openMindmapChecked(file, linkOrigin())
+        .then((opened) => {
+          if (!opened) return;
+          const store = useMindMapStore.getState();
+          const active = store.document;
+          if (!active) return;
+          const nodeId = mapLinkSelection(link, file, active);
+          store.setSelectedNodeId(nodeId);
+          requestNodeFocus(nodeId);
+        })
+        .catch((openError) => showNotice(String(openError)));
+    };
     window.addEventListener("bloommd:open-url", openUrl);
     window.addEventListener("bloommd:open-resource", openResource);
+    window.addEventListener(OPEN_MAP_LINK_EVENT, openMapLinkRequest);
     return () => {
       window.removeEventListener("bloommd:open-url", openUrl);
       window.removeEventListener("bloommd:open-resource", openResource);
+      window.removeEventListener(OPEN_MAP_LINK_EVENT, openMapLinkRequest);
     };
   }, [
     browserWorkspaceFiles,
@@ -1449,10 +1572,11 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
             if (!response.ok) throw new Error(await response.text());
             return response.json() as Promise<{
               websocketUrl: string;
+              permission?: "read" | "write";
               identity?: { name?: string | null; email?: string | null };
             }>;
           });
-        const { websocketUrl, identity } = await requestTicket();
+        const { websocketUrl, permission, identity } = await requestTicket();
         if (!isCurrent()) return;
         useMindMapStore
           .getState()
@@ -1460,6 +1584,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
             websocketUrl,
             async () => (await requestTicket()).websocketUrl,
             identity,
+            { permission },
           );
         return;
       }
@@ -1500,12 +1625,36 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
       const newFilename = filenameForTitleInPath(oldFilename, title);
       const store = useMindMapStore.getState();
       const isActiveFile = currentFileRef.current === oldFilename;
-      const activeDocument = isActiveFile ? store.document : null;
-      const reconnectRemote =
+      // A file of the local folder exists only in that folder: the server API knows neither file nor
+      // directory (its PUT answered 500/ENOENT). Set the title and save it into the folder like any
+      // other edit; the filename stays, the folder has no rename.
+      const localWorkspace = browserWorkspaceRef.current;
+      if (
         isActiveFile &&
-        activeDocument?.storage?.mode === "database" &&
+        localWorkspace &&
+        store.document &&
+        browserWorkspaceFiles.some((entry) => entry.path === oldFilename)
+      ) {
+        try {
+          store.renameNode(store.document.rootId, title);
+          const after = useMindMapStore.getState();
+          const revision = after.editRevision;
+          if (after.document) await localWorkspace.write(oldFilename, serializeToMarkdown(after.document));
+          useMindMapStore.getState().markSaved(revision);
+          return { success: true, filename: oldFilename };
+        } catch (error) {
+          console.error("[BloomMD] Saving the title into the local folder failed:", error instanceof Error ? error.name : "unknown");
+          return { success: false, message: copy.fileRenameFailed };
+        }
+      }
+      const activeDocument = isActiveFile ? store.document : null;
+      const inSyncRoom =
+        isActiveFile &&
         Boolean(syncUrl) &&
         (store.syncProvider !== null || store.syncStatus !== "disconnected");
+      const reconnectRemote =
+        inSyncRoom && activeDocument?.storage?.mode === "database";
+      let leftRoom = false;
       let targetDocument = activeDocument;
       let renamedInactiveDocument: MindMapDocument | null = null;
       let previousTitle: string | undefined;
@@ -1554,6 +1703,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
           // Closing the room first lets the sync server flush the title change before the filename
           // mutation. Refresh only the storage metadata afterwards; the local Y.Doc remains active.
           await store.disconnectSync();
+          leftRoom = true;
           const latest = await loadMindmap(
             oldFilename,
             activeDocument?.storage?.workspaceId ?? cloudWorkspace?.id,
@@ -1562,6 +1712,12 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
             useMindMapStore.getState().setStorageMetadata(latest.storage);
         } else {
           await persistRenamedDocument();
+          // A file's room is addressed by its filename. Leave it before the rename: whatever it
+          // received afterwards would be saved under the old name (#798).
+          if (inSyncRoom) {
+            await store.disconnectSync();
+            leftRoom = true;
+          }
         }
 
         const response = await fetch(
@@ -1648,7 +1804,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
           ? copy.fileRenameConflict
           : copy.fileRenameFailed;
         showNotice(message, activeDocument?.rootId);
-        if (reconnectRemote && activeDocument) {
+        if (leftRoom && activeDocument) {
           try {
             await connectDocumentSync(
               activeDocument,
@@ -1665,6 +1821,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
       }
     },
     [
+      browserWorkspaceFiles,
       cloudWorkspace?.id,
       connectDocumentSync,
       copy.fileRenameConflict,
@@ -2111,13 +2268,17 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
     [cloudWorkspace, showNotice, workspaceNameDraft],
   );
 
-  const switchCloudWorkspace = useCallback((workspace: WorkspaceInfo) => {
-    window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspace.id);
-    setActiveWorkspaceCookie(workspace.id);
-    window.location.assign(
-      `/app?workspace=${encodeURIComponent(workspace.id)}`,
-    );
-  }, []);
+  const switchCloudWorkspace = useCallback(
+    (workspace: WorkspaceInfo) => {
+      window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspace.id);
+      setActiveWorkspaceCookie(workspace.id);
+      // The language lives in `?lang=` (#1026); carry it over or the new page starts on German (#1036).
+      window.location.assign(
+        withAppLocale(`/app?workspace=${encodeURIComponent(workspace.id)}`, locale),
+      );
+    },
+    [locale],
+  );
 
   const submitFeedback = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {
@@ -2447,7 +2608,10 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
             <button
               type="button"
               data-testid="create-file"
-              onClick={() => setCreateKind("file")}
+              onClick={() => {
+                setCreateParent(workspaceCreationFolder(useMindMapStore.getState().document, useMindMapStore.getState().selectedNodeId));
+                setCreateKind("file");
+              }}
               title={copy.createFile}
               className="h-7 pointer-coarse:h-11 rounded px-2 text-xs font-semibold text-[var(--color-ink-faint)] hover:text-[var(--color-ink)]"
             >
@@ -2813,6 +2977,8 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         onReload={() => void reload()}
         onOpenHistory={historyAvailable ? () => void openHistory() : undefined}
         onOpenMindmap={openMindmap}
+        searchContents
+        loadLocalMaps={browserWorkspaceFiles.length > 0 ? loadLocalMapFiles : undefined}
       />
       {historyOpen && document && (
         <NoteHistoryDialog
@@ -3265,6 +3431,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         <CreateEntryDialog
           kind={createKind}
           folders={browserWorkspaceRef.current?.folders() ?? []}
+          defaultParent={createKind === "file" ? createParent : ""}
           loadCustomTemplates={loadCustomTemplates}
           onClose={() => setCreateKind(null)}
           onCreate={async (path, content) => {
@@ -3308,7 +3475,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
 
       {/* Main area */}
       <div className="flex flex-1 min-h-0">
-        <div className={`flex-1 h-full ${showConflictBanner ? "flex min-w-0 flex-col" : ""}`}>
+        <div className={`h-full min-w-0 flex-1 ${showConflictBanner ? "flex flex-col" : ""}`}>
           {showConflictBanner && conflictCopyOriginal && (
             <ConflictCopyBanner
               filename={conflictCopyOriginal.filename}
@@ -3330,6 +3497,8 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
               <WorkspaceMap
                 files={workspaceGraphFiles}
                 workspaceKey={browserWorkspaceName ?? "cloud"}
+                viewport={workspaceMapViewportRef.current}
+                onViewportChange={(view) => { workspaceMapViewportRef.current = view; }}
                 onOpenFile={(path) => {
                   void openLocalFile(path, false, { kind: "map" }).catch((openError: unknown) => {
                     console.error("[BloomMD] Opening a file from the map failed:", openError);
@@ -3375,6 +3544,7 @@ function HomeContent({ workspaceIdRef }: { workspaceIdRef: { current: string | n
         )}
         {mapView === "document" &&
           !healthOpen &&
+          !readingMode &&
           selectedNodeId &&
           (editorVisible || nodeAgentOpen) && (
             <ResizableEditor

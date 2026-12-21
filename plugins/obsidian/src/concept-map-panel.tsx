@@ -1,6 +1,7 @@
-import { referenceLabel } from "./markdown-document";
-import { useState, type PointerEvent as ReactPointerEvent } from "react";
-import { FileText, Link2, Plus, Unlink, X } from "lucide-react";
+import { parseCrossMapRelationTarget, referenceLabel, type CrossMapRelationTarget } from "./markdown-document";
+import type { CrossMapView } from "./cross-map-target";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { ArrowUpRight, FileText, Link2, Plus, Unlink, X } from "lucide-react";
 import type { NodeRelation } from "./concept-map";
 
 export interface LinkedNoteHandlers {
@@ -49,27 +50,69 @@ export function LinkedNoteSection({
   );
 }
 
+export interface CrossMapHandlers {
+  resolve: (target: CrossMapRelationTarget) => Promise<CrossMapView>;
+  /** Opens the note of the target map with that node focused (the same map: focuses the node). */
+  open: (path: string, nodeId: string) => void;
+}
+
+/** The words of an entry; the plugin UI is English except where the canvas knows the language. */
+export function crossMapCopy(locale: string | undefined) {
+  return locale?.startsWith("de")
+    ? { from: (map: string) => `aus ${map}`, missing: "Ziel fehlt", unavailable: "nicht verfügbar", loading: "…", open: (title: string) => `Zum Zielknoten „${title}“` }
+    : { from: (map: string) => `from ${map}`, missing: "Target missing", unavailable: "Not available", loading: "…", open: (title: string) => `Go to target node “${title}”` };
+}
+
 export function RelationsSection({
   relations,
   candidates,
   onChange,
+  crossMap,
+  locale,
 }: {
   relations: NodeRelation[];
   /** Other nodes of this map that can be connected. */
   candidates: Array<{ id: string; title: string }>;
   onChange: (relations: NodeRelation[]) => void;
+  /** Without it a connection into another map is shown by its stored target only. */
+  crossMap?: CrossMapHandlers;
+  locale?: string;
 }) {
   const [target, setTarget] = useState("");
   const [label, setLabel] = useState("");
+  const [views, setViews] = useState<Map<string, CrossMapView>>(new Map());
   const titles = new Map(candidates.map((candidate) => [candidate.id, candidate.title]));
   const available = candidates.filter((candidate) => !relations.some((relation) => relation.target === candidate.id));
+  const copy = crossMapCopy(locale);
+  const crossTargets = relations.filter((relation) => parseCrossMapRelationTarget(relation.target));
+  const crossKey = crossTargets.map((relation) => relation.target).join("\n");
+
+  // The handlers change identity with every render of the map; only a change of the stored targets reads the notes again.
+  const handlers = useRef(crossMap);
+  handlers.current = crossMap;
+  const resolvable = Boolean(crossMap);
+  useEffect(() => {
+    const current = handlers.current;
+    if (!current || !crossKey) { setViews(new Map()); return; }
+    let cancelled = false;
+    void Promise.all(crossKey.split("\n").map(async (stored): Promise<[string, CrossMapView]> => {
+      try { return [stored, await current.resolve(parseCrossMapRelationTarget(stored)!)]; }
+      catch { return [stored, { resolution: { state: "unavailable" } }]; }
+    })).then((entries) => { if (!cancelled) setViews(new Map(entries)); });
+    return () => { cancelled = true; };
+  }, [crossKey, resolvable]);
 
   return (
     <section className="bloommd-inspector-section bloommd-relations">
       <h4>Connections</h4>
       {relations.length > 0 && (
         <ul className="bloommd-relation-list">
-          {relations.map((relation) => (
+          {relations.map((relation) => parseCrossMapRelationTarget(relation.target) ? (
+            // Shown, not edited: a connection into another map is stored as written and only displayed here.
+            <li key={relation.target} className="bloommd-cross-map-relation" data-state={views.get(relation.target)?.resolution.state ?? "loading"}>
+              <CrossMapEntry relation={relation} view={views.get(relation.target)} open={(path, nodeId) => handlers.current?.open(path, nodeId)} copy={copy} />
+            </li>
+          ) : (
             <li key={relation.target}>
               <span className="bloommd-relation-target">{titles.get(relation.target) ?? `Unresolved: ${referenceLabel(relation.target)}`}</span>
               <input
@@ -112,5 +155,30 @@ export function RelationsSection({
       )}
       <p className="bloommd-inspector-note">Connections link any two nodes of this map, next to the heading structure.</p>
     </section>
+  );
+}
+
+function CrossMapEntry({ relation, view, open, copy }: { relation: NodeRelation; view: CrossMapView | undefined; open: (path: string, nodeId: string) => void; copy: ReturnType<typeof crossMapCopy> }) {
+  const target = parseCrossMapRelationTarget(relation.target)!;
+  const resolution = view?.resolution;
+  const note = relation.label ? <small className="bloommd-relation-label">{relation.label}</small> : null;
+  if (resolution?.state === "ok") {
+    return (
+      <button type="button" className="bloommd-cross-map-open" title={copy.open(resolution.title)} onClick={() => open(resolution.path, resolution.nodeId)}>
+        <Link2 size={15} />
+        <span className="bloommd-relation-target">{resolution.title}</span>
+        <small>{copy.from(view?.mapTitle ?? resolution.path)}</small>
+        {note}
+      </button>
+    );
+  }
+  // Nothing to open: a missing target is named with what is stored, a map the reader may not open has no title at all.
+  return (
+    <span className="bloommd-cross-map-closed">
+      <ArrowUpRight size={15} />
+      <span className="bloommd-relation-target">{resolution?.state === "missing" ? copy.missing : resolution?.state === "unavailable" ? copy.unavailable : copy.loading}</span>
+      {resolution?.state === "missing" && <small>{`${target.path}#${target.nodeId}`}</small>}
+      {note}
+    </span>
   );
 }

@@ -733,7 +733,7 @@ function LocalFirstAndWikiSection() {
             BloomMD reads and writes Open Knowledge Format bundles: Markdown pages, source hashes, trust signals and explicit approval before agent proposals are applied.
           </p>
           <p className="mt-4 text-sm leading-6 text-[#666666]">
-            Our <Link href="/en/roadmap" className="font-semibold text-[#B94316] underline-offset-4 hover:underline">knowledge platform roadmap</Link> outlines sources and sync, rights and cited search, and later agent workflows. The learnings pilot is the first internal backend use case; local Markdown remains the core.
+            Our <Link href="/en/roadmap" className="font-semibold text-[#B94316] underline-offset-4 hover:underline">knowledge platform roadmap</Link> sorts the knowledge layer into “Available today”, “Pilot (from Dec 22, 2026)” and “Not yet available”. Local Markdown remains the core.
           </p>
           <p className="mt-4 text-sm leading-6 text-[#666666]">
             This works through BloomMD and OpenClaw without Bun, a terminal, or access to a source checkout.
@@ -940,7 +940,7 @@ export function EnglishLandingPage() {
     <main className="min-h-screen overflow-x-hidden bg-[#F8F5F0] text-[#1A1A1A]">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(productJsonLd) }} />
       <Header />
-      <section className="relative bg-[#FFFDFB] motion-safe:animate-[sectionIn_.45s_ease-out_both]">
+      <section className="relative bg-[#FFFDFB]">
         <div className="mx-auto grid max-w-7xl gap-8 px-5 py-10 lg:grid-cols-[0.8fr_1.2fr] lg:items-center lg:py-16">
           <div>
             <div className="mb-5 inline-flex items-center gap-2 rounded-full border border-[#FFD4BF] bg-[#FFF4EE] px-3 py-1 text-sm font-semibold text-[#B64A1F]">

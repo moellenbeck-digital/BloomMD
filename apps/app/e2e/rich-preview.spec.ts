@@ -270,9 +270,10 @@ test.describe("Rich Preview für Mermaid, Bilder und Diagramme @t53", () => {
     await expect(page.getByTestId("mermaid-diagram")).toBeFocused();
     await expect(page.getByTestId("node-editor")).toBeVisible();
 
-    // Zweisprachig: dieselbe Ansicht auf Englisch. Die App startet immer auf Deutsch (Sprache aus `?lang=`, nicht aus
-    // localStorage), und `prepare()` setzt `bloommd-locale=de` bei jeder Navigation neu. Ein Reload mit gesetztem
-    // localStorage liefert deshalb nie Englisch; umgestellt wird wie im Betrieb über das Hilfe-Menü (#579).
+    // Zweisprachig: dieselbe Ansicht auf Englisch. Die Sprache kommt aus `?lang=`, nicht aus localStorage: /app ohne
+    // `?lang` startet auf Deutsch (bewusst, kein Cookie; #1026/#1036), und `prepare()` setzt `bloommd-locale=de` bei
+    // jeder Navigation neu. Ein Reload mit gesetztem localStorage liefert deshalb kein Englisch; umgestellt wird wie im
+    // Betrieb über das Hilfe-Menü (#579). Der Umschalter schreibt dabei `?lang=en` in die URL.
     await page.getByTestId("toolbar-help-menu").click();
     await page.getByTestId("toolbar-locale").click();
     await expect.poll(() => page.evaluate(() => window.localStorage.getItem("bloommd-locale"))).toBe("en");

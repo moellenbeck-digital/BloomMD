@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -6,6 +6,12 @@ import path from "node:path";
 // Entry point of the cluster run (#687): exit-code rules, redaction and issue dry-runs without a test system.
 // The suite itself (Playwright against the test system) only runs in the cluster; here the script either stops before
 // it (configuration, reachability) or processes a fixture report (--from-report).
+
+// Every test starts bash, which starts several bun processes and a DNS lookup (getent) of its own. That takes 0.03-0.6 s
+// on an idle machine and up to 3 s with the CPU oversubscribed twice (measured in #1121). Once in CI (verify, run
+// 50333642098) a child process stalled until the 5 s default cut it (exit 143 instead of 1). The limit is a safety net
+// against a real hang, not an expectation of speed; no expectation changes. It applies to this file only.
+setDefaultTimeout(30_000);
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 const SCRIPT = path.join(ROOT, "scripts/qa/e2e-regression-run.sh");
@@ -280,9 +286,10 @@ describe("review hints #706 (#714)", () => {
   });
 
   /** Fake `bun` in front of the real one: records the arguments of the suite call and writes a green report. */
-  function fakeBun(): { bin: string; argsFile: string } {
+  function fakeBun(): { bin: string; argsFile: string; envFile: string } {
     const bin = tempDir();
     const argsFile = path.join(bin, "suite-args.txt");
+    const envFile = path.join(bin, "suite-env.txt");
     const green = reportWith("    at x");
     const report = JSON.parse(readFileSync(green, "utf8"));
     report.suites[0].specs[0].tests = [{ projectName: "chromium", status: "expected", results: [{ status: "passed", duration: 5 }] }];
@@ -293,6 +300,7 @@ describe("review hints #706 (#714)", () => {
         "#!/usr/bin/env bash",
         'if [[ "${1:-}" == "run" && "${2:-}" == "test:e2e:testsystem" ]]; then',
         `  printf '%s\\n' "$@" > "${argsFile}"`,
+        `  printf '%s' "\${PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY-<unset>}" > "${envFile}"`,
         `  cp "${green}" "$PLAYWRIGHT_JSON_OUTPUT_NAME"`,
         "  exit 0",
         "fi",
@@ -301,7 +309,7 @@ describe("review hints #706 (#714)", () => {
       ].join("\n"),
     );
     chmodSync(path.join(bin, "bun"), 0o755);
-    return { bin, argsFile };
+    return { bin, argsFile, envFile };
   }
 
   test("5: the suite gets --global-timeout (default 135 min), so Playwright still writes its report", async () => {
@@ -322,6 +330,28 @@ describe("review hints #706 (#714)", () => {
       expect(b.code).toBe(2);
       expect(b.stderr).toContain("E2E_REGRESSION_GLOBAL_TIMEOUT_MIN");
     }
+  });
+
+  test("#921: PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY unset or blank: the suite gets the default reason", async () => {
+    const DEFAULT_REASON = "Testsystem: nginx-Sidecar csp-proxy entfernt upgrade-insecure-requests";
+    for (const extra of [{}, { PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY: "" }, { PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY: "  " }]) {
+      const { bin, envFile } = fakeBun();
+      const r = await run([], { E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: `http://127.0.0.1:${server.port}`, PATH: `${bin}:${process.env.PATH ?? ""}`, ...extra });
+      expect(r.code).toBe(0);
+      expect(readFileSync(envFile, "utf8")).toBe(DEFAULT_REASON);
+      expect(r.stdout).toContain("PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY: Standard");
+      expect(r.stdout).not.toContain(DEFAULT_REASON);
+    }
+  });
+
+  test("#921: a PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY from outside stays unchanged and is not printed", async () => {
+    const { bin, envFile } = fakeBun();
+    const reason = "anderer Proxy schreibt die CSP um";
+    const r = await run([], { E2E_REGRESSION_DRY_RUN: "1", PLAYWRIGHT_BASE_URL: `http://127.0.0.1:${server.port}`, PATH: `${bin}:${process.env.PATH ?? ""}`, PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY: reason });
+    expect(r.code).toBe(0);
+    expect(readFileSync(envFile, "utf8")).toBe(reason);
+    expect(r.stdout).toContain("PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY: gesetzt");
+    expect(r.stdout).not.toContain(reason);
   });
 
   test("5: --from-report runs no suite, so an invalid time limit does not stop it", async () => {

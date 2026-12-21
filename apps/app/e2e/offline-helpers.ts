@@ -1,6 +1,7 @@
-import { expect as baseExpect, type Browser, type BrowserContext, type Locator, type Page, type TestInfo, type WebSocketRoute } from "@playwright/test";
+import { chromium, expect as baseExpect, type Browser, type BrowserContext, type BrowserContextOptions, type Locator, type Page, type TestInfo, type WebSocketRoute } from "@playwright/test";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
+import { latestLink } from "./fixtures/mail-outbox";
 
 // Shared helpers of the offline conflict E2E specs: @t261 (`offline-collaboration.spec.ts`) and @t346
 // (`offline-t346.spec.ts`). Extracted unchanged from the @t261 spec so that both run on the same code.
@@ -34,8 +35,23 @@ export interface Client {
   page: Page;
   /** Cuts the connection to the sync server (and HTTP) like a lost network. */
   goOffline(): Promise<void>;
-  /** Only the sync server is unreachable; the page itself can still load (used to reload "offline"). */
+  /**
+   * Only the sync server is unreachable; the page itself can still load (used to reload "offline").
+   * It does not close a connection that is already open. For a client that must never have reached the
+   * sync server, open it with `openClient(..., { syncBlocked: true })` instead.
+   */
   blockSyncOnly(): Promise<void>;
+  /** Number of sync connections this client has established to the sync server so far. */
+  syncConnections(): number;
+  /**
+   * Holds back everything the sync server sends this client (the page sees an open connection, but no answer),
+   * until `releaseServerFrames`. Only for a client opened with `openClient(..., { holdServerFrames: true })` (#1060).
+   */
+  holdServerFrames(): void;
+  /** Delivers the frames held back so far, in order, and passes later ones through again. */
+  releaseServerFrames(): void;
+  /** Number of server frames of the current connection that are held back right now. */
+  heldServerFrames(): number;
   goOnline(): Promise<void>;
   /** Interrupts the established connection once; the provider reconnects by itself. */
   dropConnection(): Promise<void>;
@@ -115,12 +131,22 @@ export async function startRun(browser: Browser, testInfo: TestInfo, options: { 
   await openDocument(a.page, run);
   const b = await openClient(browser, run, "B", options.viewport);
   await openDocument(b.page, run);
+  // A second client can make the dev server reload the first one (hot-reload sync message after a build
+  // on a cold server). Wait until A shows the document again and is synced before a test cuts its network.
+  await openDocument(a.page, run);
   return { run, a, b };
 }
 
 export interface Viewport { width: number; height: number }
 
-export async function openClient(browser: Browser, run: Run, label: "A" | "B", viewport: Viewport = { width: 1600, height: 900 }): Promise<Client> {
+export interface OpenClientOptions {
+  /** The sync server is unreachable from the first request on: the client never reaches it (first sync, #551). */
+  syncBlocked?: boolean;
+  /** The client can hold back the answers of the sync server (`holdServerFrames`, #1060). Without it frames pass unchanged. */
+  holdServerFrames?: boolean;
+}
+
+export async function openClient(browser: Browser, run: Run, label: "A" | "B", viewport: Viewport = { width: 1600, height: 900 }, options: OpenClientOptions = {}): Promise<Client> {
   // The sync status is only shown from the 2xl breakpoint (1536px), so the width must stay at 1536 or more.
   let context: BrowserContext;
   // The first client signs the account up; a client that opens later (after a restore) uses the account.
@@ -133,14 +159,29 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
   }
   run.contexts.push(context);
   const page = await context.newPage();
-  const state = { blocked: false, route: null as WebSocketRoute | null };
+  const state = {
+    blocked: options.syncBlocked ?? false,
+    route: null as WebSocketRoute | null,
+    connections: 0,
+    hold: false,
+    held: [] as Array<{ route: WebSocketRoute; message: string | Buffer }>,
+  };
   await page.routeWebSocket(/\/ws\//, (route) => {
     if (state.blocked) {
       void route.close({ code: 1000, reason: "offline" });
       return;
     }
     state.route = route;
-    route.connectToServer();
+    state.connections += 1;
+    const server = route.connectToServer();
+    if (options.holdServerFrames) {
+      // Only server -> page is taken over; the other directions keep Playwright's default forwarding.
+      state.held.length = 0;
+      server.onMessage((message) => {
+        if (state.hold) state.held.push({ route, message });
+        else route.send(message);
+      });
+    }
     route.onClose(() => {
       if (state.route === route) state.route = null;
     });
@@ -157,7 +198,12 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
     await page.getByLabel("Email").fill(run.email);
     await page.getByLabel("Password").fill(PASSWORD);
     await page.getByTestId("signup-consent").check();
+    // Real auth refuses a form sent faster than a person could (human form signal, at least 800 ms after it opened).
+    await page.waitForTimeout(1_500);
     await page.getByRole("button", { name: "Create account" }).click();
+    await page.waitForURL((url) => url.pathname === "/app" || url.pathname === "/login", { timeout: 30_000 });
+    // Real auth (local cloud run, #492): the account is confirmed through the mail outbox, then logged in.
+    if (new URL(page.url()).pathname === "/login") await confirmAndLogin(page, run.email);
     await expect(page).toHaveURL((url) => url.pathname === "/app");
     await expect(page.getByTestId("mindmap-canvas")).toBeVisible({ timeout: 90_000 });
     run.origin = new URL(page.url()).origin;
@@ -185,6 +231,16 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
       state.blocked = true;
       await context.setOffline(false);
     },
+    syncConnections: () => state.connections,
+    holdServerFrames() {
+      if (!options.holdServerFrames) throw new Error("Client was not opened with { holdServerFrames: true }.");
+      state.hold = true;
+    },
+    releaseServerFrames() {
+      state.hold = false;
+      for (const { route, message } of state.held.splice(0)) route.send(message);
+    },
+    heldServerFrames: () => state.held.length,
     async goOnline() {
       state.blocked = false;
       await context.setOffline(false);
@@ -214,6 +270,17 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
     },
     close: () => context.close(),
   };
+}
+
+/** Opens the confirmation link of the signup mail (outbox file of the E2E test mode) and logs the account in. */
+async function confirmAndLogin(page: Page, email: string) {
+  await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `confirmation mail to ${email}`, timeout: 15_000 }).not.toBeNull();
+  await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
+  const origin = new URL(page.url()).origin;
+  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  expect(response.status(), "login").toBe(303);
+  expect(decodeURIComponent(response.headers().location ?? ""), "login redirect").not.toContain("error");
+  await page.goto("/app?lang=en");
 }
 
 /**
@@ -279,7 +346,7 @@ export async function labels(page: Page): Promise<string[]> {
 
 export interface ServerDocument {
   frontmatter: unknown;
-  nodes: Record<string, { title: string }>;
+  nodes: Record<string, { title: string; content?: string }>;
   rootId: string;
   storage?: { version?: number };
 }
@@ -378,6 +445,41 @@ export async function waitForEmptyRoom(run: Run) {
 }
 
 /**
+ * Restarts the local sync server process (#493): SIGTERM, wait for the exit, start a new process,
+ * wait until it is healthy (`e2e/sync-restart-server.ts`). Only the local mode has a server to restart.
+ */
+export async function restartSyncServer(): Promise<{ restarts: number; exitCode: number | null; pid: number }> {
+  const controlPort = process.env.PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT ?? "4622";
+  const response = await fetch(`http://127.0.0.1:${controlPort}/restart`, { method: "POST" });
+  const body = (await response.json()) as { restarts: number; exitCode: number | null; pid: number; error?: string };
+  expect(response.ok, `sync server restart: ${body.error ?? response.status}`).toBe(true);
+  return body;
+}
+
+/**
+ * After a restart of the sync server (#493): waits until the client is connected to the new process
+ * and its offline queue has reached it. "Synced" alone is not enough: a connection can open and drop
+ * again while the new process starts, and the provider then sits in its reconnect backoff (up to
+ * 30 s per attempt). Done when the client shows "Synced" without the "Saved locally" marker and the
+ * server counts it in a room; a failed connection is retried with "Reconnect".
+ */
+export async function expectReconnected(client: Client) {
+  const syncPort = process.env.PLAYWRIGHT_OFFLINE_SYNC_PORT ?? "4612";
+  const retry = client.page.getByRole("button", { name: "Reconnect" });
+  await expect
+    .poll(async () => {
+      if (await retry.isVisible().catch(() => false)) await retry.click();
+      const status = await client.page.getByTestId("sync-status").innerText().catch(() => "");
+      const pending = await client.page.getByTestId("sync-offline-pending").count();
+      const health = await fetch(`http://localhost:${syncPort}/health`)
+        .then((response) => response.json() as Promise<{ clients: number }>)
+        .catch(() => ({ clients: 0 }));
+      return { synced: status.includes("Synced"), pending, serverClients: health.clients > 0 };
+    }, { message: `client ${client.label} reconnected to the restarted sync server`, timeout: 90_000, intervals: [250, 500, 1_000] })
+    .toEqual({ synced: true, pending: 0, serverClients: true });
+}
+
+/**
  * Restores every stored version of the file one after the other (version history API) and returns the
  * node titles each of them yields. Needs the room to be empty, so the clients are closed first.
  *
@@ -408,6 +510,33 @@ export async function deleteFile(run: Run, filename: string) {
       return response.ok() || response.status() === 404;
     }, { timeout: 30_000, intervals: [1_000, 2_000] })
     .toBe(true);
+}
+
+/**
+ * Runs one full start (signup, two clients, offline and back) against the fresh dev server before the first test.
+ * `next dev` compiles a route on first use, and every build sends the open pages a hot-reload message; a page
+ * whose build is stale then reloads itself (the same effect that WIKI_ROUTE_WARMUP_PATHS describes). On a cold
+ * server this hit the first @t261 case in the middle of a step (#1010). The setup requests the server routes first;
+ * that alone does not prevent it, because the client chunks only compile when a browser asks for them.
+ */
+export async function warmUpDevServer(baseURL: string): Promise<void> {
+  const browser = await chromium.launch();
+  // Contexts made outside the test runner do not inherit `use.baseURL`.
+  const withBase = { newContext: (options: BrowserContextOptions = {}) => browser.newContext({ baseURL, ...options }) } as unknown as Browser;
+  const testInfo = { setTimeout: () => undefined, annotations: [], project: { name: LOCAL_PROJECT } } as unknown as TestInfo;
+  let run: Run | undefined;
+  try {
+    const started = await startRun(withBase, testInfo);
+    run = started.run;
+    await started.a.goOffline();
+    await started.a.goOnline();
+    await started.a.page.reload();
+    await started.b.page.reload();
+    for (const client of [started.a, started.b]) await openDocument(client.page, run);
+  } finally {
+    await finish(run, testInfo);
+    await browser.close();
+  }
 }
 
 /** Removes the run's files and, where the system allows it, the test account. */

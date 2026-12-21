@@ -38,6 +38,9 @@ function getShortcuts(t: Translations, showWorkspaceNavigationShortcut: boolean)
           ]
         : []),
       { keys: "Escape", action: t.shortcutBackToCanvas },
+      { keys: "Alt+L", action: t.shortcutReadingMode },
+      { keys: "Escape", action: t.shortcutExitReading },
+      { keys: "↑ ↓ / Page Up / Page Down", action: t.shortcutReadingScroll },
       { keys: t.shortcutClick, action: t.shortcutSelectNode },
       { keys: "ArrowRight", action: t.shortcutSelectChild },
       { keys: "ArrowLeft", action: t.shortcutSelectParent },
@@ -96,7 +99,7 @@ export function HelpModal({ open, onClose, versionLabel, showWorkspaceNavigation
                 <div className="space-y-2">
                   {section.items.map((item) => (
                     <div
-                      key={item.keys}
+                      key={`${item.keys}|${item.action}`}
                       className="flex items-center justify-between"
                     >
                       <span className="text-sm text-[var(--color-ink)]">

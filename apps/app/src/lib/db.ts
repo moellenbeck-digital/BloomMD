@@ -6,7 +6,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { parseFile, serializeToMarkdown } from "@bloommd/core/parser";
 import { NOTE_HISTORY_LIMIT } from "@bloommd/core/note-history";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, isAccountQuotaEnforced, quotaBytes } from "@bloommd/core/account-quota";
-import { areaKey, CLOUD_ACCESS, normalizeAreaPath, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
+import { areaKey, CLOUD_ACCESS, storedAreaName, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   hashSecret,
   isValidAuthCode,
@@ -814,7 +814,8 @@ async function createMarketSchema() {
     )
   `;
   // #598: `kein` joined the allowed agent rights. Tables created before carry the old check; replace it once
-  // (the lookup keeps this a no-op on every later start, so no lock is taken).
+  // (the lookup keeps this a no-op on every later start, so no lock is taken). Drop and add are one statement
+  // (#943), here and for the event check below: a failed add must not leave the table without its check.
   const staleRightChecks = new Set(
     (await sql`
       select conname from pg_constraint
@@ -823,12 +824,10 @@ async function createMarketSchema() {
     `).map((row) => (row as { conname: string }).conname),
   );
   if (staleRightChecks.has("bloom_agent_token_rights_default_access_check")) {
-    await sql`alter table bloom_agent_token_rights drop constraint bloom_agent_token_rights_default_access_check`;
-    await sql`alter table bloom_agent_token_rights add constraint bloom_agent_token_rights_default_access_check check (default_access in ('kein', 'read', 'propose', 'write'))`;
+    await sql`alter table bloom_agent_token_rights drop constraint bloom_agent_token_rights_default_access_check, add constraint bloom_agent_token_rights_default_access_check check (default_access in ('kein', 'read', 'propose', 'write'))`;
   }
   if (staleRightChecks.has("bloom_agent_token_area_rights_access_check")) {
-    await sql`alter table bloom_agent_token_area_rights drop constraint bloom_agent_token_area_rights_access_check`;
-    await sql`alter table bloom_agent_token_area_rights add constraint bloom_agent_token_area_rights_access_check check (access in ('kein', 'read', 'propose', 'write'))`;
+    await sql`alter table bloom_agent_token_area_rights drop constraint bloom_agent_token_area_rights_access_check, add constraint bloom_agent_token_area_rights_access_check check (access in ('kein', 'read', 'propose', 'write'))`;
   }
   // E4 = V2 (#705): a row without an explicit right defaults to `kein` (db/022_agent_rights_default_kein.sql; the create
   // table above has it for new databases; the alter below catches up older ones). Only the column default changes, no stored row: a token the owner set to
@@ -900,8 +899,7 @@ async function createMarketSchema() {
       and pg_get_constraintdef(oid) not like '%gate_finish%'
   `;
   if (staleEventCheck.length > 0) {
-    await sql`alter table bloom_agent_token_changes drop constraint bloom_agent_token_changes_event_check`;
-    await sql`alter table bloom_agent_token_changes add constraint bloom_agent_token_changes_event_check check (event in ('written', 'proposed', 'approved', 'rejected', 'undone', 'renamed', 'deleted', 'gate_start', 'gate_denied', 'gate_finish'))`;
+    await sql`alter table bloom_agent_token_changes drop constraint bloom_agent_token_changes_event_check, add constraint bloom_agent_token_changes_event_check check (event in ('written', 'proposed', 'approved', 'rejected', 'undone', 'renamed', 'deleted', 'gate_start', 'gate_denied', 'gate_finish'))`;
   }
   await sql`create index if not exists bloom_agent_token_changes_workspace_idx on bloom_agent_token_changes(workspace_id, created_at desc)`;
   await sql`create index if not exists bloom_agent_token_changes_token_idx on bloom_agent_token_changes(access_token_id, workspace_id, created_at desc)`;
@@ -1141,6 +1139,23 @@ async function createMarketSchema() {
     create or replace trigger bloom_documents_embedding_update_trg
       after update of version on bloom_documents
       for each row when (old.version is distinct from new.version) execute function bloom_embedding_enqueue()
+  `;
+  // History of a document's room, for the sync server (#861, migration 024). Additive; nothing reads it but the sync server.
+  await sql`
+    create table if not exists bloom_document_lineage (
+      document_id uuid primary key,
+      workspace_id uuid not null,
+      lineage_id uuid not null,
+      version bigint not null,
+      fingerprint text not null,
+      state bytea not null,
+      authors jsonb not null default '[]'::jsonb,
+      updated_at timestamptz not null default now(),
+      constraint bloom_document_lineage_document_workspace_fk
+        foreign key (document_id, workspace_id)
+        references bloom_documents (id, workspace_id)
+        on delete cascade
+    )
   `;
 }
 
@@ -5364,7 +5379,7 @@ export async function setAgentTokenRights(input: { userId: string; workspaceId: 
     limit 1
   `;
   if (!eligible[0]) throw new Error("Agent token not found.");
-  const areas = Object.entries(input.rights.areas ?? {}).map(([area, access]) => ({ area: normalizeAreaPath(area), access }));
+  const areas = Object.entries(input.rights.areas ?? {}).map(([area, access]) => ({ area: storedAreaName(area, access), access }));
   await sql.begin(async (transaction) => {
     await transaction`
       insert into bloom_agent_token_rights (access_token_id, workspace_id, default_access, updated_by, updated_at)

@@ -847,3 +847,110 @@ describe("same note under other node ids (#861)", () => {
     }
   }
 });
+
+describe("planOfflineMerge: own edits the device's Y.Doc lost to a received value (#1099)", () => {
+  /** The device writes "Eigen", another client writes "Fremd" on the same node, only the other one is in the room. */
+  function lost() {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    server.clientID = 1;
+    const base = Y.encodeStateAsUpdate(server);
+    const device = replica(server);
+    device.clientID = 100; // lower than the other client: the other value wins in Yjs
+    const other = replica(server);
+    other.clientID = 200;
+    yRenameNode(device, "alpha", "Eigen");
+    const ownEdits = Y.encodeStateAsUpdate(device);
+    yRenameNode(other, "alpha", "Fremd");
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(other));
+    Y.applyUpdate(device, Y.encodeStateAsUpdate(other));
+    expect(yDocToDocument(device).nodes.get("alpha")!.title).toBe("Fremd");
+    return { server, base, device, ownEdits };
+  }
+  const run = (extra: { sharedHistory?: boolean; ownEdits?: Uint8Array | undefined }) => {
+    const { server, base, device, ownEdits } = lost();
+    const plan = planOfflineMerge(server, {
+      base,
+      local: Y.encodeStateAsUpdate(device),
+      device: "Laptop",
+      at: AT_A,
+      sharedHistory: extra.sharedHistory ?? true,
+      ownEdits: "ownEdits" in extra ? extra.ownEdits : ownEdits,
+    });
+    plan.commit();
+    return { plan, server };
+  };
+
+  test("the own value stays in the node, the received value becomes the conflict copy", () => {
+    const { plan, server } = run({});
+    expect(plan.conflicts).toHaveLength(1);
+    expect(yDocToDocument(server).nodes.get("alpha")!.title).toBe("Eigen");
+    expect(listConflictCopies(yDocToDocument(server)).map((copy) => copy.title)).toEqual([expect.stringContaining("Fremd")]);
+  });
+
+  test("without own edits the result is as before: only the received value", () => {
+    const { plan, server } = run({ ownEdits: undefined });
+    expect(plan.conflicts).toEqual([]);
+    expect(yDocToDocument(server).nodes.get("alpha")!.title).toBe("Fremd");
+    expect(listConflictCopies(yDocToDocument(server))).toEqual([]);
+  });
+
+  test("own edits count only for a device that names the room's history", () => {
+    const { plan, server } = run({ sharedHistory: false });
+    expect(plan.conflicts).toEqual([]);
+    expect(yDocToDocument(server).nodes.get("alpha")!.title).toBe("Fremd");
+  });
+
+  test("own edits that show the value the room has make no conflict", () => {
+    const { server, base, device } = lost();
+    const same = replica(documentToYDoc(parseFile("offline.md", MARKDOWN)));
+    same.clientID = 100;
+    Y.applyUpdate(same, base);
+    yRenameNode(same, "alpha", "Fremd"); // the own edit and the room's value are the same words
+    const plan = planOfflineMerge(server, {
+      base, local: Y.encodeStateAsUpdate(device), device: "Laptop", at: AT_A, sharedHistory: true, ownEdits: Y.encodeStateAsUpdate(same),
+    });
+    expect(plan.conflicts).toEqual([]);
+  });
+
+  // Text edits at different places: Yjs keeps both, the device shows both. The own edits hold only
+  // the own part, so a text comparison alone would call the own value lost.
+  for (const deviceId of [100, 300]) {
+    test(`texts changed at different places keep both changes in the node (device ${deviceId})`, () => {
+      const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+      server.clientID = 1;
+      yUpdateContentDiff(server, "alpha", "", "Alter Text");
+      const base = Y.encodeStateAsUpdate(server);
+      const device = replica(server);
+      device.clientID = deviceId;
+      const other = replica(server);
+      other.clientID = 200;
+      yUpdateContentDiff(device, "alpha", "Alter Text", "Neu Alter Text");
+      const ownEdits = Y.encodeStateAsUpdate(device);
+      yUpdateContentDiff(other, "alpha", "Alter Text", "Alter Text Ende");
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(other));
+      Y.applyUpdate(device, Y.encodeStateAsUpdate(other));
+      expect(yDocToDocument(device).nodes.get("alpha")!.content).toBe("Neu Alter Text Ende");
+      const plan = planOfflineMerge(server, {
+        base, local: Y.encodeStateAsUpdate(device), device: "Laptop", at: AT_A, sharedHistory: true, ownEdits,
+      });
+      plan.commit();
+      expect(yDocToDocument(server).nodes.get("alpha")!.content).toBe("Neu Alter Text Ende");
+      // The own value is not lost, so the own-edits path adds nothing: the conflict is the one the
+      // plain comparison finds (the device's text against the room's).
+      expect(plan.conflicts).toHaveLength(1);
+      expect(plan.conflicts[0]!.local.content).toBe("Neu Alter Text Ende");
+      expect(listConflictCopies(yDocToDocument(server))).toHaveLength(1);
+    });
+  }
+
+  test("delivered again, the second run changes nothing", () => {
+    const { server, base, device, ownEdits } = lost();
+    const input = { base, local: Y.encodeStateAsUpdate(device), device: "Laptop", at: AT_A, sharedHistory: true, ownEdits };
+    planOfflineMerge(server, input).commit();
+    const after = Y.encodeStateAsUpdate(server);
+    // The second delivery: the room has the entry now, so the server finds no own edits to send along.
+    const again = planOfflineMerge(server, { ...input, ownEdits: undefined });
+    expect(again.changed).toBe(false);
+    expect(Y.encodeStateAsUpdate(server)).toEqual(after);
+  });
+});

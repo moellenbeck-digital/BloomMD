@@ -128,6 +128,13 @@ jobs:
             --extra "signed builds and the TestFlight upload (ios-release.yml)" >> "$GITHUB_STEP_SUMMARY"
 
   release-build:
+    # Runs after the simulator job on purpose: both jobs ask for a macOS arm64 runner, and when GitHub
+    # has no macOS capacity a job is never acquired and is cancelled after ~15 minutes with no step run
+    # (main runs 50151583822, 50112397327, 50056179499, 49922736779, 49893933591). One runner at a time
+    # halves the demand. needs: waits for success, so !cancelled() lets the release build still run, and
+    # report its own result, when the simulator job fails.
+    needs: simulator
+    if: ${{ !cancelled() }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:

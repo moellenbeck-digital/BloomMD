@@ -10,6 +10,8 @@ import {
 } from "@bloommd/core";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, quotaBytes } from "@bloommd/core/account-quota";
 import { accessFor, CLOUD_ACCESS, cloudAreaOf, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
+import { createDatabaseLineageStore } from "./lineage-database";
+import type { LineageStore } from "./lineage";
 import type { PersistenceOperation, RoomDescriptor, SyncServerConfig } from "./types";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -96,6 +98,8 @@ export interface DocumentRenameResult {
 }
 
 export interface DocumentPersistence {
+  /** Where the history of a room is kept (#861). The database keeps it in its own table; the folder uses a store of its own. */
+  lineage?: LineageStore;
   authorize(descriptor: RoomDescriptor): Promise<"read" | "write">;
   /**
    * Whether the actor may change the document at all, asked before a room is opened or touched.
@@ -204,6 +208,7 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
   const jsonb = (value: unknown) => sql.json(value as Parameters<SqlClient["json"]>[0]);
 
   return {
+    lineage: createDatabaseLineageStore(sql),
     async authorize(descriptor) {
       if (!descriptor.documentId || !descriptor.workspaceId || !descriptor.userId) {
         throw new Error("Cloud sync requires document, workspace, and user ids.");

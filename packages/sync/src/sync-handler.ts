@@ -7,7 +7,7 @@ import * as decoding from "lib0/decoding";
 import type { SyncRoom, WebSocketData } from "./types";
 import type { SyncTelemetry } from "./observability";
 import { repairHandshake, snapshotNodes } from "./handshake-guard";
-import { handleDeviceMessage, handleReconcileMessage, MSG_DEVICE, MSG_RECONCILE, releaseDevice } from "./offline-merge";
+import { handleDeviceMessage, handleLineageMessage, handleReconcileMessage, MSG_DEVICE, MSG_LINEAGE, MSG_RECONCILE, MSG_RECONCILE_DIFF, releaseDevice } from "./offline-merge";
 
 const MSG_SYNC = 0;
 const MSG_AWARENESS = 1;
@@ -17,7 +17,7 @@ export function isReadOnlyMessageAllowed(message: Uint8Array) {
   try {
     const decoder = decoding.createDecoder(message);
     const messageType = decoding.readVarUint(decoder);
-    if (messageType === MSG_AWARENESS) return true;
+    if (messageType === MSG_AWARENESS || messageType === MSG_LINEAGE) return true;
     if (messageType !== MSG_SYNC) return false;
     return decoding.readVarUint(decoder) === SYNC_STEP_1;
   } catch {
@@ -52,7 +52,9 @@ export function handleSyncMessage(
     const guardsHandshake =
       Boolean(room) &&
       decoding.peekVarUint(decoder) === syncProtocol.messageYjsSyncStep2 &&
-      !room!.offline?.reconciled?.has(ws);
+      !room!.offline?.reconciled?.has(ws) &&
+      !room!.offline?.sharedHistory?.has(ws);
+    if (guardsHandshake) telemetry?.increment("sync_handshake_guarded_total");
     const nodesBefore = guardsHandshake ? snapshotNodes(yDoc) : null;
     const authorsBefore = guardsHandshake && room!.offline ? new Map(room!.offline.authors) : null;
     const encoder = encoding.createEncoder();
@@ -61,6 +63,7 @@ export function handleSyncMessage(
     if (nodesBefore) {
       const repaired = repairHandshake(yDoc, nodesBefore);
       if (repaired.length > 0) {
+        telemetry?.increment("sync_handshake_repaired_total");
         // The answer was not an edit, so the device that sent it is not the author of what it touched.
         for (const id of repaired) {
           const previous = authorsBefore?.get(id);
@@ -80,8 +83,12 @@ export function handleSyncMessage(
     } catch {
       telemetry?.increment("sync_messages_dropped_total");
     }
+  } else if (messageType === MSG_LINEAGE && room) {
+    handleLineageMessage(room, ws, decoder);
   } else if (messageType === MSG_RECONCILE && room) {
     handleReconcileMessage(room, ws, decoder, telemetry, correlationId);
+  } else if (messageType === MSG_RECONCILE_DIFF && room) {
+    handleReconcileMessage(room, ws, decoder, telemetry, correlationId, true);
   } else if (messageType === MSG_AWARENESS && room) {
     const update = decoding.readVarUint8Array(decoder);
     // Mirror into the room state first so a later joiner sees this client without waiting for its

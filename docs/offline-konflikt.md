@@ -66,17 +66,39 @@ erneute Zustellung erzeugt keine doppelten Knoten.
 
 ## Wann eine Eingabe als zugestellt gilt (#861)
 
-`base` rückt nur vor, wenn der Server geantwortet hat. Bei jedem `SyncStep1` merkt sich der Client seinen Stand; erst die
-zugehörige `SyncStep2` macht ihn zum gemeinsamen Stand, zusammen mit allem, was der Server geschickt hat. Nach einer
-Eingabe fragt der Client sofort nach (höchstens eine offene Anfrage). Reißt die Verbindung vorher ab, bleibt die Eingabe
-offen und geht beim nächsten Verbinden mit (`base`, Stand) wieder zum Server. War sie doch angekommen, ändert das nichts.
+Ob eine Eingabe beim Server ankam, weiß das Gerät erst mit der Antwort (`SyncStep2`). Reißt die Verbindung vorher ab, ist
+offen, ob sie ankam. Das Gerät entscheidet danach nach der Lage, die es kennt:
+
+- **Gerät benennt den Verlauf des Raums (`MSG_LINEAGE`) und führt ein vollständiges Änderungsprotokoll (#1099):**
+  `base` rückt beim Abbruch nur bis zum letzten beantworteten Stand vor. Jede Antwort auf einen `SyncStep1` („Probe“, nach
+  einer Eingabe höchstens eine offen) macht den damals gesendeten Stand zum gemeinsamen Stand. Beim nächsten Verbinden geht
+  die unbeantwortete Eingabe mit (`base`, Stand, Protokoll) zum Server. Der Server bildet den Vergleichsstand aus `base` und
+  dem Protokoll und erkennt so, ob die Eingabe ankam. Kam sie an und wurde offline zurückgenommen oder weitergetippt, gibt es
+  keine Konfliktkopie. Kam sie nicht an und ein anderes Gerät änderte denselben Knoten, bleiben beide Texte (Konfliktkopie).
+- **Sonst (keine Verlaufs-Angabe, Protokoll verworfen, Gerät ohne Warteschlange):** wie vor #861. `base` rückt beim Abbruch
+  auf den ganzen Stand vor, es gibt keine Proben und kein erneutes Senden. Eine Eingabe, die der Server nicht bekam, geht
+  über den normalen Yjs-Abgleich trotzdem hin, nur ohne Konflikterkennung.
+- **Der Raum hat inzwischen einen anderen Verlauf** (der Server lud ihn ohne Verlauf neu): Das Gerät wartet mit dem
+  Abgleich auf die Antwort auf `MSG_LINEAGE` (eine Roundtrip-Zeit; bei einem Server ohne Antwort bis `capabilityWaitMs`).
+  Nennt der Raum eine andere ID, rückt `base` auf den Stand des Verbindungsendes vor und das Gerät arbeitet wie im zweiten
+  Punkt. Ein erneutes Senden gegen einen fremden Verlauf ließe gelöschte Knoten wieder auftauchen und fremde Umbenennungen
+  verlieren. Das Gerät kennt den Stand des Verbindungsendes nur im Arbeitsspeicher (das Speicherformat ändert sich nicht);
+  nach einem Neustart der App zwischen Abbruch und Verbinden gilt der Abgleich mit dem zurückliegenden `base` ohne diese Prüfung.
+- **Passt der Abgleich (`base` und Stand) nicht in eine Nachricht** (1 MiB, ohne Differenz-Antwort des Servers), rückt `base`
+  ebenfalls vor. Sonst endete jede Verbindung in der Schleife „Nachricht zu groß“.
 
 Speicherformat und Protokoll sind unverändert.
 
-Grenzen:
+Was das löst und was nicht (Stufen und Belege nach `trh-ebe`):
 
+- Gelöst (Stufe T, Beleg E: `tests/integration/unconfirmed-edits-log.integration.test.ts`, Fälle 1 bis 5): Ankommen und
+  Antwort verloren, offline zurückgenommen oder weitergetippt: keine Konfliktkopie. Sehr große Notiz: keine
+  Wiederverbindungs-Schleife. Raum ohne Verlauf neu geladen: fremde Umbenennung bleibt, gelöschter Knoten bleibt gelöscht.
+  Eingabe kam nie an und ein anderes Gerät änderte denselben Knoten: beide Texte bleiben (`main` verliert einen still).
+- Nicht gelöst: Geräte ohne Verlaufs-Angabe (Datei-Modus, Obsidian-Plugin) bleiben bei `main`. Die dort in der Gegenprobe
+  der ersten Fassung gemessenen Gewinne (`first-sync-edits`, `unconfirmed-edits`) entfallen, weil ohne Verlauf und Protokoll
+  nicht zu erkennen ist, ob eine Eingabe ankam. Das ist mit dem jetzigen Speicherformat und Protokoll nicht zu beheben.
 - Kam nur ein Teil an, kann ein späterer Wert eines anderen Geräts in einer Konfliktkopie landen.
-- Lud der Server den Raum dazwischen neu aus der Datei oder Datenbank, erkennt er Zugestelltes nicht immer wieder.
 - Tippen während des ersten Abgleichs kann noch Zeichen verlieren, und bei anderen Knoten-IDs gehen noch Eingaben
   verloren. Beides ist in #861 offen.
 
@@ -92,6 +114,219 @@ Zeigt der Raum noch genau die Notiz, von der das Gerät ausging (Knoten, Vorspan
 Sonst bleibt es bei der Ablehnung mit 4014 („Datei extern verändert“). Ein Gerät ohne Offline-Warteschlange verbindet
 sich dann ohne Startbasis neu und übernimmt den Raum. Eingaben vor dem ersten Abgleich gehen in diesem Fall verloren;
 die Konsole meldet `first-sync-edit-dropped`.
+
+## Gemeinsame Historie: bekannte Grenzen (#861, #1096)
+
+Nennt ein Gerät die Historie des Raums (`MSG_LINEAGE`), gelten andere Knoten-IDs als Löschen und Anlegen durch ein anderes
+Gerät, und der Handshake-Wächter greift für seine Verbindung nicht. Die Tests dazu stehen in `packages/sync/src/shared-history.test.ts`.
+Folgende Fälle sind dort mit ihrem heutigen Ergebnis festgehalten („known limit“). Sie brauchen weitere Änderungen
+am Protokoll zwischen Gerät und Server (Ticket 1099):
+
+| Fall | Heute | Gewünscht |
+|---|---|---|
+| Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
+| Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
+| Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
+| Notiz ab etwa 420 KB Markdown | Gelöst (#1099, Teil 3): Der Reconcile geht als Differenz (`MSG_RECONCILE_DIFF`) und passt bei 1.000 Knoten bis mindestens 700 KB Markdown (getestet) in eine Nachricht; die rechnerische Grenze steht unten. Ohne Fähigkeit des Servers (älterer Server) bleibt es bei 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
+
+Gelöst (#1099, Teil 1a Server, Teil 1b Client): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
+Eine Eingabe kam an, die Antwort ging verloren, und das Gerät nimmt sie offline zurück (die Rücknahme gilt) oder tippt weiter
+(neuer Wert); und das Gerät sah den Wert eines anderen Geräts und tippt darauf, dann bricht die Leitung. Der Client sendet das
+Protokoll seit Teil 1b (nur mit Verlaufs-Angabe, siehe „Änderungsprotokoll des Geräts“). Das greift, wenn der Vergleichsstand
+des Geräts bis dahin nicht vorgerückt ist, etwa bei einer Eingabe im Handshake oder einem Abbruch vor der Antwort auf den
+Abgleich. Rückt er beim Abbruch vor (siehe unten, offene Grenze), hilft das Protokoll nicht.
+
+Gelöst (#1099, Teil 2): Zwei Geräte setzen dasselbe Feld, der Wert des anderen Geräts kommt beim Gerät an und gewinnt in Yjs (die
+eigene Client-ID ist kleiner), die eigene Eingabe kommt im Raum nicht an. Der eigene Wert ist dann im Y.Doc des Geräts nur noch
+als gelöschter Eintrag vorhanden, steht aber im Protokoll. Der Server bildet daraus den Verlaufsstand (siehe „Verlaufsstand
+aus dem Protokoll“). Beide Werte bleiben: der eigene im Knoten, der fremde als Konfliktkopie, so wie bei der größeren Client-ID.
+Für den Fall „verlorener Eigenwert“ hängt das Ergebnis damit nicht mehr von der zufälligen Client-ID ab. Offene Grenzen dazu stehen im selben Abschnitt.
+
+Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
+geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand den Text sonst geändert hat.
+Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des Raums nicht; der Merge schreibt den Text des Geräts
+deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
+und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
+Erneute Zustellung ohne neue Eingabe dazwischen ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
+
+## Große Notizen: Reconcile als Differenz (#1099)
+
+Der Abgleich trägt `base` und `local` je als vollen Zustand. Ab etwa 420 KB Markdown ist der Frame größer als 1 MiB
+(`SYNC_MAX_MESSAGE_BYTES`), und der Server schließt mit 1009. Die Grenze bleibt bei 1 MiB. Stattdessen schickt das Gerät
+`base` voll und `local` als Differenz.
+
+| Nachricht | Inhalt |
+|---|---|
+| `MSG_RECONCILE_DIFF` (Typ 5) | Gerät, `base` (voll), Differenz (`Y.diffUpdate(local, Zustand von base)`), State-Vector von `local`, danach optional das Anhängsel mit dem Protokoll wie bei `MSG_RECONCILE` |
+| `MSG_LINEAGE`, Antwort des Servers | Verlaufs-Id (`varString`), danach optional die Fähigkeiten (`varUint`). Bit 1 (`CAPABILITY_RECONCILE_DIFF`): Der Server liest `MSG_RECONCILE_DIFF` |
+
+Ablauf auf dem Gerät:
+
+| Fall | Verhalten |
+|---|---|
+| Ganzer Frame höchstens 1 MiB (`RECONCILE_FRAME_BUDGET_BYTES`) | Der ganze Frame geht sofort, ohne Roundtrip |
+| Größer, Fähigkeit schon bekannt | Differenz geht sofort |
+| Größer, Fähigkeit noch nicht bekannt | Das Gerät hält den Reconcile. Hat es noch keine Verlaufs-Angabe gesendet, fragt es mit einer leeren Angabe. Alle weiteren ausgehenden Frames warten dahinter, damit der Server den Reconcile vor der Antwort des Handshakes sieht |
+| Antwort ohne Bit (älterer Server) oder keine Antwort nach `capabilityWaitMs` (5 s) | Der ganze Frame geht, danach die wartenden Frames in Reihenfolge. Ergebnis wie bisher (1009 bei zu großem Frame) |
+| `local` enthält `base` nicht | Der ganze Frame geht |
+
+Die Fähigkeit gilt je Verbindung und wird nach dem Wiederverbinden neu erfragt. Ein Roundtrip entsteht nur bei großen Notizen,
+und nur, wenn die Antwort noch nicht da ist.
+
+Der Server baut `local` aus `base` und der Differenz in einem temporären Y.Doc und prüft es wie jeden Client-Zustand:
+
+| Prüfung | Bei Verstoß |
+|---|---|
+| `base` ist nicht leer | Ausweichpfad |
+| Nach `base` und nach der Differenz bleiben keine offenen Strukturen und keine offenen Löschbereiche | Ausweichpfad |
+| State-Vector des Ergebnisses gleich dem genannten | Ausweichpfad |
+
+Eine Obergrenze für die Größe des Ergebnisses gibt es nicht: Yjs teilt beim Einarbeiten Strukturen (Größenordnung 10 bis 20
+Byte je Änderung, netto gemessen etwa 13 Byte) und behält Löschbereiche, das Ergebnis kann also um mehr als jede feste
+Zugabe über `base` + Differenz liegen (Test: 150 verstreute Änderungen und ein gelöschter Knoten bei etwa 430 KB Markdown).
+Die Nachrichtengrenze (1 MiB) begrenzt die Eingabegröße; die Rechenzeit hängt von der Struktur der Differenz ab und
+entspricht der eines normalen Sync-Updates gleicher Größe. Der Raum wird dafür nicht gelesen.
+
+Im Ausweichpfad gilt das Gerät als abgeglichen; danach läuft der gewöhnliche Yjs-Merge. Der Ausweichpfad ist der
+gewöhnliche Yjs-Merge, nicht Regel A. Eine Konfliktkopie entsteht nicht; ändern beide Seiten dasselbe Feld, gilt eine
+Seite. Änderungen an verschiedenen Feldern und Text-Änderungen (Einfügen und Löschen) an verschiedenen Stellen
+bleiben beide erhalten. Erneute Zustellung ändert nichts.
+Ein Client mit nur lesendem Zugriff darf die Nachricht nicht senden; sie wird ignoriert.
+
+Warum `base` voll bleibt: Die Räume laufen mit `gc` an, gelöschter Inhalt geht dort verloren. Der Server kann `base` deshalb
+nicht aus dem Raum bilden, und ein Speicher je Gerät ist nicht vorgesehen. Daraus folgt die Grenze: `base` allein muss in
+eine Nachricht passen (je Knoten rund 145 Byte Aufbau, dazu ein Byte je Zeichen; getestet sind mindestens 700 KB Markdown
+bei 1.000 Knoten; rechnerisch bleiben von 1 MiB nach 1.000 Knoten × ca. 145 Byte rund 900 KB für `base`, das ist nicht
+belegt).
+
+Bekannte Grenze: Kommt die Antwort des Servers auf `MSG_LINEAGE` erst nach `capabilityWaitMs` (5 s), geht der ganze Frame.
+Ist er größer als 1 MiB, schließt der Server mit 1009 (die App zeigt „Notiz zu groß“, #1077). Das betrifft große Notizen
+bei sehr langsamer Verbindung.
+
+Ältere Beteiligte: Ein älterer Server kennt die Fähigkeit nicht und bekommt den neuen Typ nie. Ein älteres Gerät liest die
+Antwort auf `MSG_LINEAGE` gar nicht; das angehängte Feld stört nicht.
+
+## Änderungsprotokoll des Geräts (#1099)
+
+Das Gerät kann an den Abgleich (`MSG_RECONCILE`) ein Protokoll anhängen: die Updates seines Y.Doc seit `base`, eigene und
+empfangene, in der Reihenfolge, in der das Dokument sie übernommen hat.
+
+| Feld im Frame | Inhalt |
+|---|---|
+| Gerät, `base`, `local` | wie bisher |
+| Anhängsel (optional, nur lesen wenn noch Bytes folgen) | Anzahl (`varUint`), danach je Eintrag ein `varUint8Array` |
+
+Der Server bildet den Vergleichsstand aus `base` und dem längsten Anfang des Protokolls, den der Raum schon hat. Danach
+läuft Regel A gegen diesen Stand statt gegen `base`. „Der Raum hat einen Eintrag“ heißt: Er enthält Strukturen, alle liegen
+im State-Vector des Raums, und alle seine Löschbereiche sind dort gelöscht. Der Anfang endet vor dem ersten Eintrag, den der
+Raum nicht hat. Ein Eintrag ohne Strukturen (reine Textlöschung) zählt nie: Der Raum löscht denselben Text auch selbst, wenn er
+den Eintrag neu schreibt, also sagt „gelöscht“ nichts darüber, ob die Löschung ankam.
+
+| Fall | Verhalten |
+|---|---|
+| Kein Anhängsel (alter Client) | wie bisher, nur `base` |
+| Verlaufs-Angabe fehlt oder ist falsch | Anhängsel wird nicht gelesen |
+| Anhängsel unlesbar, Eintrag kein Update, Summe der Einträge über 256 KiB, mehr als 10.000 Einträge, Rechenaufwand über der Grenze | gilt als kein Protokoll; der Abgleich läuft gegen `base`; Betriebsereignis `offline.log` (`dropped`) |
+| Eintrag, den der Raum nicht hat | Der Anfang endet davor |
+
+Es gibt zwei Obergrenzen für das Protokoll: die Summe der Bytes (256 KiB) und die Anzahl der Einträge
+(`MAX_RECONCILE_LOG_ENTRIES`, 10.000). Ein Texteintrag braucht etwa 15 bis 30 Byte, die Bytegrenze erlaubt also 9.000 bis
+17.000 Einträge. 10.000 reichen für eine lange Sitzung mit Einzeltasten-Einträgen. Das Gerät sendet bei Überschreitung
+einer der beiden Grenzen gar kein Protokoll und verwirft nie einzelne Einträge. Ein alter Server liest nur bis `local`
+und ignoriert das Anhängsel.
+
+Der Rechenaufwand je Eintrag richtet sich nach dem Eintrag selbst. Der Server prüft jede Struktur gegen den State-Vector des
+Raums und jeden Löschbereich des Eintrags per Suche in den gelöschten Bereichen des Raums. Beides wird je Aufruf einmal
+aufgebaut. Das Löschset des Raums wird nie je Eintrag neu zusammengeführt. Zusätzlich gilt ein Rechenbudget je Protokoll
+(`MAX_RECONCILE_LOG_WORK`, 100.000 Einheiten: eine je Eintrag, je Struktur und je Löschbereich). Reicht es nicht, bricht die
+Prüfung ab, der Abgleich läuft gegen `base` und der Server meldet `offline.log` (`dropped`). Der Abgleich selbst geht nie
+verloren.
+
+Jede reine Löschung (ein Eintrag ohne Strukturen) beendet den genutzten Anfang des Protokolls. Sie zählt nie als „der Raum
+hat den Eintrag“, auch alle Einträge danach bleiben ungenutzt. Der Vergleichsstand bleibt dann beim Stand vor der Löschung.
+
+### Verlaufsstand aus dem Protokoll (Teil 2)
+
+Neben dem Vergleichsstand bildet der Server einen Verlaufsstand: den Vergleichsstand plus alle Einträge des Protokolls, die der
+Raum nicht hat, ohne die Einträge, die das Gerät empfangen hat. Er zeigt einen eigenen Wert, den das Y.Doc des Geräts an einen
+empfangenen Wert verloren hat. Der Server liest ihn nur zusätzlich: Gerätestand (`local`) und Merge bleiben, was sie waren.
+
+| Schritt | Regel |
+|---|---|
+| Einträge einteilen | Ein Eintrag mit Strukturen gilt als „vom Raum empfangen“, wenn alle Strukturen im State-Vector des Raums liegen. Löschbereiche zählen nur für Strukturen, die der Raum hat. Das Y.Doc des Geräts löscht beim Empfang eines gewinnenden Fremdwerts den eigenen Eintrag und schreibt diese Löschung in dasselbe Update. Der Raum hat diesen Eintrag nie. Alle anderen Einträge mit Strukturen gelten als „der Raum hat sie nicht“ und werden angewandt. Eine reine Löschung (Eintrag ohne Strukturen) zählt nie als „fehlt im Raum“, sie ist keine eigene Eingabe. Fehlen dem Raum ihre Löschungen, kommt sie nach den Einträgen mit Strukturen dazu; hat der Raum sie, kommt sie nur zusammen mit einem Eintrag dazu, der eine Lücke schließt, oder mit einem Eintrag, den der Raum nicht hat (jeweils zusammen mit den reinen Löschungen davor und den Einträgen, die der Raum hat und die ab der ersten solchen Löschung folgen). So zeigt der Verlaufsstand nie einen Text, den es auf dem Gerät nie gab (getippt nach einem Backspace, dessen Antwort ankam). Gibt es keinen Eintrag mit Strukturen, den der Raum nicht hat, gibt es keinen Verlaufsstand |
+| Abhängigkeit | Baut ein angewandter Eintrag auf einem empfangenen auf, kommen genau die empfangenen Einträge dazu, die die Lücke schließen. Ein Client schreibt seine Einträge in lückenloser Folge: Wer einen späteren Eintrag braucht, braucht auch die früheren desselben Clients |
+| Schließt sich die Lücke nicht | Es gibt keinen Verlaufsstand; das Ergebnis ist das von vorher. Nennt die Lücke eine Struktur, die kein Eintrag enthält, bricht der Server sofort ab |
+| Stimmigkeit | Der Verlaufsstand darf nur Strukturen und Löschungen enthalten, die auch `local` enthält. Sonst passt das Protokoll nicht zum Gerät: kein Verlaufsstand, das Ergebnis ist das von vorher |
+| Vergleich je Feld | Titel und Inhalt werden einzeln verglichen. Ein Feld gilt als verloren, wenn der Verlaufsstand einen Wert hat, der vom Vergleichsstand, vom Gerätestand und vom Raum abweicht. Der Knoten bekommt dann den eigenen Wert, der Raum-Wert wird Konfliktkopie (Regel A) |
+| Einträge, die der Raum hat | Sie fehlen im Verlaufsstand. Eine Eingabe, die angekommen ist, erzeugt so keine Kopie, und eine Rücknahme durch ein anderes Gerät bleibt gültig |
+| Erneute Zustellung | Der Merge hat die Strukturen des Geräts in den Raum geschrieben. Beim zweiten Mal hat der Raum alle Einträge: Der Vergleichsstand schließt sie ein, es gibt keinen Verlaufsstand und keine zweite Kopie |
+| Alte Geräte, Geräte ohne Verlaufs-Angabe, Protokoll unlesbar, zu groß oder über dem Rechenbudget | Wie vorher. Läuft nur der Teil des Verlaufsstands in das Rechenbudget oder in einen Fehler, bleibt der Vergleichsstand aus dem Protokoll bestehen, und der Server meldet `offline.log` (`dropped`) |
+
+Die Obergrenzen (10.000 Einträge, 256 KiB, `MAX_RECONCILE_LOG_WORK`) gelten für beide Teile zusammen. Auch das Schließen von Lücken ist im Rechenbudget (jeder angewandte Eintrag kostet mehr als der vorige, weil Yjs seinen offenen Zustand jedes Mal neu zusammenführt). Wire-Format, Speicher
+und `SYNC_MAX_MESSAGE_BYTES` bleiben unverändert; es gibt keine Migration.
+
+Offene Grenzen:
+
+| Fall | Ergebnis |
+|---|---|
+| Das Gerät tippt auf einem späteren Wert desselben fremden Clients (anderer Knoten), nachdem es den verlorenen Wert verloren hat | Der spätere Eintrag braucht auch den früheren desselben Clients, der den eigenen Wert überdeckt. Der Verlaufsstand zeigt dann den fremden Wert. Das Ergebnis ist das von vorher: nur der fremde Wert, keine Kopie des eigenen. Der Test „known limit“ in `shared-history.test.ts` hält es fest |
+| Das Gerät tippt auf dem fremden Wert desselben Knotens, nachdem es den eigenen verloren hat | Der neue Wert gilt; der überdeckte erste eigene Wert wird nicht gerettet (nur der letzte Wert je Feld) |
+| Mehr als etwa 450 angewandte Lückeneinträge in einem Protokoll | Grenze des Rechenbudgets (`MAX_RECONCILE_LOG_WORK`): Die Anwendung der Lückeneinträge kostet 1 + 2 + … + n Einheiten, bei 100.000 Einheiten also rechnerisch rund 450 Einträge (Rechnung, nicht gemessen). Darüber gibt es keinen Verlaufsstand; das Ergebnis ist das von vorher. Ein Test (`closing a long gap counts against the budget`) belegt nur das Abbrechen bei einem kleinen Budget |
+| Mehr als neun überlappende Einträge eines Clients um dieselbe Stelle | Die Suche nach dem Eintrag, der eine fehlende Struktur enthält, geht höchstens neun Einträge zurück. Findet sie ihn nicht, gibt es keinen Verlaufsstand; das Ergebnis ist das von vorher (eine Kopie zu viel oder ein verlorener Eigenwert, kein Verlust im Raum). Kein Test deckt diese Grenze ab |
+| Reine Löschung, dann Tippen im selben Feld, das Tippen kam nicht an; zwischen beiden liegen Einträge anderer Felder, die der Raum hat | Die Löschung und die Einträge dazwischen, die der Raum hat, kommen in den Verlaufsstand. Getestet für den Anfang des Protokolls, für eine eigene Löschung nach einem früheren Eintrag und für eine fremde Löschung (zwei Client-IDs). Andere Verschachtelungen sind nicht einzeln getestet |
+| Gleichzeitige Textänderung an verschiedenen Stellen desselben Knotens, das Gerät hat die fremde Änderung empfangen | Der Knoten zeigt beide Änderungen (Yjs behält beide); der eigene Wert gilt nur als verloren, wenn der Gerätestand seine Einträge nicht mehr hält. Es bleibt die Kopie des Raumtexts, die der einfache Vergleich schon immer erzeugt (eine Kopie zu viel, kein Verlust) |
+| Der Abgleich beginnt erst, nachdem der Vergleichsstand des Geräts beim Abbruch vorgerückt ist (siehe unten) | Das Protokoll ist dann leer; der verlorene Wert ist nicht mehr zu finden |
+
+### Client-Seite (Teil 1b)
+
+| Thema | Regel |
+|---|---|
+| Was das Gerät führt | Jedes Update seines Y.Doc seit `base` (Event `update`), eigene und empfangene, in der Reihenfolge der Übernahme |
+| Wann es leer beginnt | Sobald `base` vorrückt (Antwort des Servers auf den Handshake mit Speichern, Ende einer bestätigten Verbindung) und bei `base = null` (4014-Rückfall) |
+| Wann es mitgesendet wird | Nur wenn das Gerät den Verlauf des Raums benennt (`lineageId`, der Claim geht in derselben Verbindung vorab raus), beim Abgleich nach dem Verbinden und bei Eingaben während des Handshakes |
+| Handshake-Abgleich | Das Protokoll beginnt beim Stand, den dieser Frame als `base` trägt; ein späterer Frame sendet nur, was seit dem früheren dazukam |
+| Deckel | Summe der Bytes höchstens 256 KiB (`MAX_RECONCILE_LOG_BYTES`) und höchstens 10.000 Einträge (`MAX_RECONCILE_LOG_ENTRIES`); beide gespiegelt in `packages/ui/src/sync/types.ts`. Darüber verwirft das Gerät das ganze Protokoll und merkt „verworfen“; es baut es erst wieder auf, wenn `base` vorrückt. Es sendet dann kein Anhängsel. Der Server verwirft ein Protokoll mit mehr Einträgen als Ganzes; das Gerät sendet es gar nicht erst |
+| Rahmen | Das Anhängsel macht keinen Frame größer als 1 MiB (Standard von `SYNC_MAX_MESSAGE_BYTES`): Würde es das tun, entfällt es, und der Frame ist der alte. Gezählt wird der ganze Frame mit Kopf, Gerätename und Längenpräfixen, auch die der Einträge. Ein Frame, der schon ohne Anhängsel über 1 MiB liegt (#1077), bleibt, wie er war. Das Budget steht fest im Gerät (`RECONCILE_FRAME_BUDGET_BYTES`); ein kleineres Server-Limit braucht ein kleineres Budget |
+| Speicher | Im selben Datensatz wie `state`, `base` und `lineageId`: Feld `log` (Liste von Updates) oder `logGone`. Beides ist optional. Die Obergrenze für Einträge begrenzt auch die Größe des Datensatzes; ein gespeichertes Protokoll darüber lädt als verworfen |
+| Alter Datensatz ohne Feld | Lädt wie bisher. Hat er offene Eingaben, gilt das Protokoll als verworfen (was seit `base` geschah, ist unbekannt), bis `base` vorrückt |
+| Beschädigtes Feld | Gilt als verworfen, kein Fehler |
+| Ohne `lineageId` | Das Gerät führt und speichert kein Protokoll; Verhalten und Datensatz wie vor Teil 1b |
+
+Das Gerät markiert eigene Einträge nicht als „gesendet“: Der Server prüft selbst, was der Raum hat. Teil 1b ändert weder Wire-Format
+noch `SYNC_MAX_MESSAGE_BYTES`. Offene Grenze: Das Gerät nimmt beim Abbruch weiter den ganzen lokalen Stand als abgeglichen (`base`
+rückt vor), auch eine live gesendete Eingabe ohne Antwort; erst ein späterer Teil ändert das (#861, Punkt 3).
+
+## Alte Clients ohne Verlaufs-Angabe (#861, #1097)
+
+Ein Client, der die Verlaufs-Angabe nicht sendet (`MSG_LINEAGE`), bleibt auf dem alten Weg. Der Server schließt nichts
+aus dem Zustand des Clients. Das gilt für jede Verbindung einzeln; eine Angabe eines anderen Clients im selben Raum
+hilft ihm nicht.
+
+| Verhalten | Alter Client (ohne Angabe) | Neuer Client (richtige Angabe) |
+|---|---|---|
+| Abgleich mit anderen Knoten-IDs | 4014, sonst nur nach der Regel „Raum zeigt noch die Ausgangsnotiz“ | wird als Löschung und Neuanlage zusammengeführt |
+| Antwort auf den Handshake (SyncStep2) ohne Offline-Abgleich | Die Knoten, die sie ändert, werden zurückgesetzt (Handshake-Schutz, #261) | wird übernommen |
+| Antwort des Servers mit der Raum-ID | keine, der Client fragt nicht | ja |
+| Eine falsche oder unlesbare Angabe | zählt als keine Angabe | – |
+
+Gemischte Räume (alt und neu) halten beide Regeln: Der Schutz setzt nur die Knoten zurück, die die Antwort des alten
+Clients ändert; Eingaben des neuen Clients bleiben. Ein Betrachter ändert den Raum in keinem der beiden Fälle: Der Betrachter-Filter greift vor dem Handshake-Schutz, die Angabe spielt für ihn keine Rolle.
+
+Warum kein Schluss aus dem Zustand: Ob ein Client dieselbe Historie hat, lässt sich aus seinem Yjs-Zustand nicht sicher
+ablesen. Ein Gerät mit eigener Historie und gleichen IDs gewänne sonst jeden Eintrag. Der Handshake-Schutz wäre
+wirkungslos.
+
+Messen, wann der Handshake-Schutz entfallen kann (Zähler unter `/metrics`, nur mit Bearer-Schlüssel, ohne Inhalte und ohne Raumschlüssel):
+
+| Zähler | Bedeutung |
+|---|---|
+| `sync_handshake_guarded_total` | Handshake-Antworten von Verbindungen ohne Offline-Abgleich und ohne Verlaufs-Angabe |
+| `sync_handshake_repaired_total` | davon Antworten, die einen Knoten geändert hatten und zurückgesetzt wurden |
+
+Sinkt `sync_handshake_repaired_total` auf null und bleibt dort, trägt der Handshake-Schutz keinen Fall mehr. Die
+Ablehnung mit 4014 und die Regel „Raum zeigt noch die Ausgangsnotiz“ haben keinen Zähler; ein alter Client mit erfolgreichem
+Offline-Abgleich erscheint in keinem der beiden Zähler. Die Entscheidung, den alten Weg zu entfernen oder alten Clients eine
+Frist zu setzen, ist eine Produktentscheidung und steht noch aus.
 
 ## Neustart des Sync-Servers (#493)
 
@@ -193,6 +428,10 @@ bun run --cwd apps/app test:e2e:offline
 # über `POST /restart` am Steuer-Port (nur 127.0.0.1, Standard 4622, `PLAYWRIGHT_OFFLINE_SYNC_CONTROL_PORT`) wirklich
 # neu (SIGTERM, neuer Prozess). Nur im lokalen Modus.
 bun run --cwd apps/app test:e2e:offline -- --grep @t493
+# nur @t860: zwei Clients verschieben gegenläufig (A unter B, B unter A): beide online, einer oder beide offline
+bun run --cwd apps/app test:e2e:offline -- --grep @t860
+# nur @t861: gemeinsame Historie von Raum und Geräten (Eingabe vor der ersten Antwort, Abbruch vor der Antwort, zwei Geräte an einer Notiz, große Notiz)
+bun run --cwd apps/app test:e2e:offline -- --grep @t861
 
 # E2E @t261 im Cloud-Modus, lokal (#492): eigener Sync-Server und App auf einer migrierten Wegwerf-Postgres,
 # echte Anmeldung über die Mail-Outbox (kein Sitzungs-Bypass)

@@ -24,6 +24,10 @@
 #   PLAYWRIGHT_MARKETING_URL, PLAYWRIGHT_RESEND_API_KEY, PLAYWRIGHT_T274_DATABASE_URL,
 #   PLAYWRIGHT_T274_RESEND_FROM_EMAIL, PLAYWRIGHT_T274_MAIL_BASE, PLAYWRIGHT_MAIL_OUTBOX
 #                           optional, for single cases; empty ones are unset so those cases skip themselves
+#   PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY
+#                           reason why the CSP is rewritten in front of the app (@t894 skips only the check for
+#                           upgrade-insecure-requests). Unset or blank: the script passes a default reason (the test
+#                           system's nginx sidecar csp-proxy removes the directive on purpose); a value from outside stays
 #
 # Exit codes:
 #   0  suite green (flaky cases count as green), no issues
@@ -91,6 +95,17 @@ for name in PLAYWRIGHT_MARKETING_URL PLAYWRIGHT_RESEND_API_KEY PLAYWRIGHT_T274_D
   PLAYWRIGHT_T274_RESEND_FROM_EMAIL PLAYWRIGHT_T274_MAIL_BASE PLAYWRIGHT_MAIL_OUTBOX; do
   if [[ -n "${!name:-}" ]]; then say "$name: gesetzt"; else unset "$name"; say "$name: nicht gesetzt"; fi
 done
+
+# The nginx sidecar csp-proxy of the test system removes upgrade-insecure-requests on purpose (#921), so @t894 must skip
+# only that check there. A value from outside stays; unset or blank (the spec trims it, blank would not skip) gets the default.
+csp_reason="${PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY:-}"
+if [[ -n "${csp_reason//[[:space:]]/}" ]]; then
+  say "PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY: gesetzt"
+else
+  PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY="Testsystem: nginx-Sidecar csp-proxy entfernt upgrade-insecure-requests"
+  say "PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY: Standard"
+fi
+export PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY
 
 out_dir="${E2E_REGRESSION_OUT_DIR:-./e2e-regression}"
 mkdir -p "$out_dir" || fail 2 "Ausgabeordner nicht anlegbar."

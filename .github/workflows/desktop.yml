@@ -62,7 +62,7 @@ jobs:
           bun-version: 1.4.4
 
       - name: Cache Bun dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'plugins/obsidian/bun.lock') }}
@@ -95,7 +95,7 @@ jobs:
       - name: Load macOS release credentials from 1Password
         id: signing-secrets
         if: github.event_name == 'workflow_dispatch' && inputs.signed
-        uses: 1password/load-secrets-action@70062d7a876d3eb6334754fa26efd2fbd90c32f2 # v5
+        uses: 1password/load-secrets-action@55bb48c218ea7595f76ba4566718d9d09d9ab9c8 # v5
         with:
           export-env: false
           version: 2.39.0
@@ -210,7 +210,7 @@ jobs:
           bun-version: 1.4.4
 
       - name: Cache Bun dependencies
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ matrix.electrobun_arch }}-${{ hashFiles('bun.lock', 'plugins/obsidian/bun.lock') }}
@@ -289,7 +289,8 @@ jobs:
   package:
     name: Pacman (${{ matrix.label }})
     runs-on: ubuntu-24.04
-    container: archlinux:base-devel
+    # Through the Docker Hub mirror: hosted runners get 429/401 from Docker Hub.
+    container: mirror.gcr.io/library/archlinux:base-devel
     needs: linux
     timeout-minutes: 15
     strategy:

@@ -108,7 +108,8 @@ Nutzer es sehen. Genau dieser Fehler war das Produktionsproblem [#46](https://gi
 - Zähler und Verteilungen: `sync_degraded_rooms`, `sync_pending_persistence_rooms`, `sync_active_rooms`,
   `sync_active_clients`, `sync_persistence_errors_total`, `sync_persistence_retries_total`,
   `sync_persistence_recoveries_total`, `sync_room_flush_errors_total`, `sync_messages_dropped_total`,
-  `sync_persistence_duration_ms` (Verteilung) (`packages/sync/src/observability.ts:6-20`, Beschreibungen `:60-65`).
+  `sync_handshake_guarded_total`, `sync_handshake_repaired_total` (alte Clients ohne Verlaufs-Angabe, `docs/offline-konflikt.md`),
+  `sync_persistence_duration_ms` (Verteilung) (`packages/sync/src/observability.ts:3-17`, Beschreibungen `:59-73`).
 - Die Quote-Ablehnung wird getrennt gezählt (`sync_persistence_quota_rejections_total`) und macht den Raum nicht
   „degraded“ (`QUOTA.md:43`).
 - Die App hat ihre eigene Bereitschaftsprüfung `/api/health/ready` (Konfiguration und Datenbank; Warnungen getrennt)

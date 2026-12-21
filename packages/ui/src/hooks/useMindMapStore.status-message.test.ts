@@ -59,3 +59,26 @@ describe("@t19 status message follows the document", () => {
     expect(useMindMapStore.getState().readOnly).toBe(false);
   });
 });
+
+describe("@t19 clearStatusMessageIf drops only the named message", () => {
+  test("@t19 the named message goes", () => {
+    const store = useMindMapStore.getState();
+    store.setStatusMessage(MESSAGE);
+    store.clearStatusMessageIf(MESSAGE);
+    expect(useMindMapStore.getState().statusMessage).toBeNull();
+  });
+
+  test("@t19 another message stays", () => {
+    const store = useMindMapStore.getState();
+    store.setStatusMessage("Der Zugriff auf diesen Workspace wurde entzogen.");
+    store.clearStatusMessageIf(MESSAGE);
+    expect(useMindMapStore.getState().statusMessage).toBe("Der Zugriff auf diesen Workspace wurde entzogen.");
+  });
+
+  test("@t19 no message stays no message", () => {
+    const store = useMindMapStore.getState();
+    store.setStatusMessage(null);
+    store.clearStatusMessageIf(MESSAGE);
+    expect(useMindMapStore.getState().statusMessage).toBeNull();
+  });
+});

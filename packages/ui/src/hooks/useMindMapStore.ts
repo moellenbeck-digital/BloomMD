@@ -124,6 +124,8 @@ interface MindMapState {
   savedRevision: number;
 
   setStatusMessage: (message: string | null) => void;
+  /** Drops the status message only while it is exactly `message`; any other message stays. */
+  clearStatusMessageIf: (message: string) => void;
   /** Records that everything up to `revision` is persisted (saved, or held by a connected sync room). */
   markSaved: (revision: number) => void;
   /** `yDocOverride` installs an existing Y.Doc (restored offline state) instead of building one from `doc`. */
@@ -381,6 +383,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   savedRevision: 0,
 
   setStatusMessage: (statusMessage) => set({ statusMessage }),
+  clearStatusMessageIf: (message) => set((state) => (state.statusMessage === message ? { statusMessage: null } : {})),
   markSaved: (revision) => set((state) => (revision > state.savedRevision ? { savedRevision: Math.min(revision, state.editRevision) } : {})),
 
   resolveConflict: (copyId, resolution) => {

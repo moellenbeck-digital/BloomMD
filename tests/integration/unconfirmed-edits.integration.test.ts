@@ -8,7 +8,7 @@
  * with `BLOOMMD_861_OPEN=1`.
  */
 import { afterEach, describe, expect } from "bun:test";
-import { testWithOpenCases as test } from "./open-861-cases";
+import { guardOpenCases, openCases } from "./open-861-cases";
 import {
   documentToYDoc,
   listConflictCopies,
@@ -24,6 +24,7 @@ import { createSyncServer } from "../../packages/sync/src/server";
 import type { DocumentPersistence } from "../../packages/sync/src/persistence";
 import type { SyncServerConfig } from "../../packages/sync/src/types";
 
+const { test, registered: registeredOpenCases } = openCases("unconfirmed-edits");
 const MARKDOWN = `---
 title: Erster Abgleich
 id: erster-abgleich-1
@@ -423,3 +424,5 @@ describe("foreign node ids: no title is ever emptied", () => {
     }
   }
 });
+
+guardOpenCases("unconfirmed-edits", registeredOpenCases);

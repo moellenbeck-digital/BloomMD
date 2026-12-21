@@ -146,6 +146,9 @@ Neue Spalten, Tabellen und Trigger bleiben bestehen. Der alte Stand nutzt sie ni
   Code-Rollbacks). Soll v0.8.0 laufen, vor der Freigabe erneut `db:migrate` ausführen und Abschnitt 8 prüfen.
 - In eine **neue, leere** Datenbank zurückspielen (Befehle aus Abschnitt 5), prüfen, dann die App darauf umstellen. Nicht über
   die migrierte Datenbank spielen.
+- Die neue Datenbank braucht die Erweiterung `vector`, sonst scheitert Migration 021 beim erneuten `db:migrate`. Die App-Rolle
+  darf sie nicht anlegen (Abschnitt 2, Punkt 4). Reihenfolge: neue Datenbank anlegen → Datenbank-Administrator führt dort
+  `create extension if not exists vector;` aus → Restore → bei v0.8.0 `db:migrate` → Abschnitt 8 prüfen.
 - Danach neu ausführen: Widerrufe (Tokens, Freigabelinks, Sitzungen) und Löschungen seit der Sicherung. Zahlungs- und
   Mail-Ereignisse seit der Sicherung prüfen.
 

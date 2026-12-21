@@ -4,7 +4,7 @@ Messung vom 10.12.2026, Entwurf. Der Pilot (Start 22.12.2026) läuft nur mit der
 
 ## Ergebnis
 
-**Ja, mit Grenzen.** Bildet der Agent selbst bis zu 3 kurze Suchen und prüft er die Treffer, findet er mit dem größeren Modell 23–24 von 32 Belegen; vorher 0 (Frage roh), 15 (Füllwörter streichen plus Einzelwörter, ohne Agent). Er hat in keinem gemessenen Fall einen falschen Beleg genannt und kein gesperrtes Dokument gesehen. Schwach bleibt er bei Fragen in Alltagssprache (10 von 16) und mit dem kleinen Modell (18 von 32).
+**Ja, mit Grenzen.** Bildet der Agent selbst bis zu 3 kurze Suchen und prüft er die Treffer, findet er mit dem größeren Modell 23–24 von 32 Belegen; vorher 0 (Frage roh), 15 (Füllwörter streichen plus Einzelwörter, ohne Agent). Er hat in keinem gemessenen Fall einen falschen Beleg genannt und in den 817 gewerteten Suchen kein gesperrtes Dokument gesehen (die übrigen 219 Suchaufrufe sind nicht neu gemessen, siehe unten). Schwach bleibt er bei Fragen in Alltagssprache (10 von 16) und mit dem kleinen Modell (18 von 32).
 
 ## Zahlen
 
@@ -19,7 +19,7 @@ Messung vom 10.12.2026, Entwurf. Der Pilot (Start 22.12.2026) läuft nur mit der
 | (c) Agent, Sonnet, Lauf 2 | **23** | 13 | 10 | 0 | 14 | 14 | 2,5 |
 | (c) Agent, Haiku | **18** | 11 | 7 | 0 | 14 | 14 | 2,6 |
 
-- **Gesperrte Inhalte gesehen: 0** in 817 gewerteten Suchanfragen über alle Varianten (E: 60 + 60 + 157 + 3 × 180, aus den Suchdateien nachgerechnet). **Nicht gezählt (N):** 219 weitere Suchen, die der Messlauf ausführte: 23 bei (b2), die nach dem ersten Treffer gekappt wurden, und 196 der Gegenprobe (14 gesperrte Fragen je Variante). Das frühere Skript zählte dort keine Funde. Die „0“ gilt für die 817 gewerteten; für alle 1036 ausgeführten Suchen ist sie **nicht neu gemessen** (dazu braucht es eine Livesuche). Das Skript zählt jetzt über alle ausgeführten Suchen und nennt gewertete und ausgeführte getrennt.
+- **Gesperrte Inhalte gesehen: 0** in 817 gewerteten Suchanfragen über alle Varianten (E: 60 + 60 + 540 aus den Suchdateien nachgerechnet; die 157 bei (b2) hängen von den Livetreffern ab und stammen aus dem früheren Lauf, also B). **Nicht gezählt (N):** 219 weitere Suchaufrufe, die der Messlauf ausführte (Aufrufe, nicht verschiedene Suchen: wiederholte Anfragen kamen aus einem Zwischenspeicher, insgesamt etwa 628 verschiedene Rolle-und-Anfrage-Paare bei 1036 Aufrufen): 23 bei (b2), die nach dem ersten Treffer gekappt wurden, und 196 der Gegenprobe (14 gesperrte Fragen mit je 14 Aufrufen über alle Varianten). Das frühere Skript zählte dort keine Funde. Die „0“ gilt für die 817 gewerteten; für alle 1036 ausgeführten Suchen ist sie **nicht neu gemessen** (dazu braucht es eine Livesuche). Das Skript zählt jetzt über alle ausgeführten Suchen und nennt gewertete Suchen und ausgeführte Aufrufe getrennt.
 - Gegenprobe: Mit berechtigter Rolle stehen bei (c) alle 14 gesperrten Belege in den Treffern. Das „nichts“ kommt also vom Recht, nicht von schlechten Suchwörtern.
 - ¹ (b2) liefert nur Trefferlisten. In 8 von 14 Fragen ohne Beleg und 4 von 14 gesperrten Fragen kamen Treffer aus anderen, erlaubten Karten. Wer die ungeprüft als Beleg nimmt, belegt falsch.
 

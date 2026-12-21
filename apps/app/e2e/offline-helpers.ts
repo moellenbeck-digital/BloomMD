@@ -346,7 +346,7 @@ export async function labels(page: Page): Promise<string[]> {
 
 export interface ServerDocument {
   frontmatter: unknown;
-  nodes: Record<string, { title: string; content?: string }>;
+  nodes: Record<string, { title: string; level: number; children: string[]; content?: string }>;
   rootId: string;
   storage?: { version?: number };
 }
@@ -356,6 +356,36 @@ export async function readServerDocument(run: Run, filename: string): Promise<Se
   const response = await run.api.request.get(apiUrl(filename), { headers: { Origin: run.origin } });
   expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
   return (await response.json()) as ServerDocument;
+}
+
+/** Heading lines without id comments: level and order of the headings are the tree. */
+export const markdownOutline = (markdown: string) => markdown.split("\n").filter((line) => /^#{1,6} /.test(line)).map((line) => line.replace(/\s*<!--.*$/, "").trimEnd());
+
+/**
+ * The outline (`markdownOutline`) of what the app stores for the file: depth-first from the root, one heading per
+ * node reached through the child lists, level and order as stored. A node that no list from the root reaches is
+ * missing from it, as it would be missing from the saved file. A circle in the child lists is an error.
+ */
+export function documentOutline(doc: Pick<ServerDocument, "nodes" | "rootId">): string[] {
+  const lines: string[] = [];
+  const visit = (id: string, path: string[]) => {
+    const entry = doc.nodes[id];
+    if (!entry) throw new Error(`node ${id} is listed as a child but missing (${path.join(" > ")})`);
+    if (path.includes(id)) throw new Error(`circle in the stored file: ${[...path, id].join(" > ")}`);
+    lines.push(`${"#".repeat(entry.level)} ${entry.title}`.trimEnd());
+    for (const child of entry.children) visit(child, [...path, id]);
+  };
+  visit(doc.rootId, []);
+  return lines;
+}
+
+/**
+ * The saved file as an outline (level and order of the headings). Locally (`run.local`) the file is read from the
+ * workspace on disk; against a running system it lies on the server, so it is read through the app API (#1081).
+ */
+export async function savedOutline(run: Run, filename = run.alphaFile): Promise<string[]> {
+  if (run.local) return markdownOutline(await readFile(resolve(localWorkspace, filename), "utf8"));
+  return documentOutline(await readServerDocument(run, filename));
 }
 
 /** All node titles of the stored file (with duplicates), sorted. */

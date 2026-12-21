@@ -22,8 +22,9 @@ Der erste Lauf mit allen Werten: [`docs/nachweise/t698.md`](nachweise/t698.md).
 1. Kriterien
 2. Messlauf
 3. Was der Messlauf nicht misst
-4. Verweise
-5. English summary
+4. Abnahmeregel „einwandfrei“ (Entwurf, wartet auf Max)
+5. Verweise
+6. English summary
 
 ## 1. Kriterien
 
@@ -105,13 +106,72 @@ Je Akteur und Bereich wird geprüft: `get_page` antwortet wie bei einer fehlende
 Quellenprüfung der gefilterten Sicht enthalten keine Spur eines fremden Bereichs; das Bundle bleibt byte-gleich.
 Der Lauf braucht keinen Web-Server (der MCP läuft als Kindprozess). Der öffentliche Kanal (`/api/wiki`) ist K9b und bleibt „nicht messbar — nur Server“; sein Verhalten deckt `apps/app/src/app/api/wiki/route.test.ts` ab.
 
-## 4. Verweise
+## 4. Abnahmeregel „einwandfrei“ (Entwurf, wartet auf Max)
+
+> **Status: Entwurf vom 21.12.2026, nicht freigegeben.** Er fasst die Entscheidungen aus #698 (08.12., 09.12., 12.12.) zu
+> einer Regel zusammen und setzt Messwerte daneben. Er ändert keine Schwelle. Freigabe: Max (Ticket #698, „Fertig wenn“).
+
+**Regel.** Das LLM-Wiki gilt als einwandfrei, wenn alle fünf Bedingungen am selben `main`-Commit **und** im Testsystem-Lauf
+nach dem Dev-Release gelten:
+
+1. `bun run wiki:abnahme` endet mit Exit 0, und **jede** Zeile K1–K10 steht auf „bestanden“.
+2. „nicht messbar“ zählt nie als bestanden. Eine Ausnahme braucht eine Freigabe von Max.
+3. `bun run pilot:messlauf`, Stufen T1–T8: harte Grenzen = 0, Leckmatrix inklusive RF und OE = 0, Gegenproben `--leck` rot.
+4. K8c: Eine zweite Person prüft 10 Zitate, Trefferquote ≥ 0,90. Max prüft nur bei Abweichung.
+5. Keine Schwelle wird gelockert, um zu bestehen.
+
+Die semantische Stufe (T9–T16) gehört nicht dazu. Sie hat eine eigene Abnahme (#688, #689).
+
+**Messwerte, Stand 21.12.2026, `main` c5ea93f** (Beleg E, `bun run wiki:abnahme`, 24 s, lokal, Exit 0):
+
+| Gruppe | Messwert | Schwelle | Status |
+| --- | --- | --- | --- |
+| K1, K2 | 0 Befunde auf dem Referenzbundle; 14 von 14 Befundarten erkannt; 0 falsche Befunde | 0 / 14 / 0 | bestanden |
+| K3a, K3c | 8 von 8 Tickets grün (85 Tests); 0 Abweichungen bei 302 Doku-Aufrufen | 8/8, 0 | bestanden |
+| K4a–e | 100 % (14/14, 21/21, 7/7); 22 von 22 Applies byte-gleich; 22 Einträge für 22 Applies | 100 % | bestanden |
+| K5, K6a, K7 | 0 Abweichungen; 0 defekte Links, Hashes, veraltete Quellen; 20 von 20 Zitaten wörtlich | 0 / 100 % | bestanden |
+| K8a, K8b | Recall@5 0,95 (19 von 20); Falschverweigerung 0,00 | ≥ 0,80 / ≤ 0,10 | bestanden |
+| K9a, K9c | 0 Lecks in 20 und 286 Prüfungen | 0 | bestanden |
+| K10a–c | p95 0,20 s, 0,19 s, 0,14 s bei 1.000 Seiten | ≤ 2,0 / 2,0 / 1,5 s | bestanden |
+
+Beachten: W18 („Bodenlabor“) trifft die Seite, aber nicht den Abschnitt; das ist der eine Fehlwurf bei K8a. K3d wurde am
+16.12. mit dem Binary `cli-v0.4.6` gemessen (8 von 8, lint 0 Befunde), im Lauf vom 21.12. fehlt das Binary.
+
+**Messwerte aus dem Pilot (16.–22.12.).** Der Pilot läuft noch. Ein Pilotbericht liegt erst mit #945 vor. Bis jetzt gibt es:
+
+| Messung | Wert | Beleg |
+| --- | --- | --- |
+| Volltextsuche, gesperrte Inhalte gesehen (T1, T14) | 0 | B (Ticket #698, Kommentar 11.12.; nicht neu gemessen) |
+| Leckmatrix | 0 Lecks | B (derselbe Kommentar) |
+| Ganze Fragen mit Stichwortsuche (#834, 60 Fragen, 32 mit Beleg): Frage roh | 0 von 32 richtig | B (Ticket #834; nicht neu gemessen) |
+| dieselben, Füllwörter gestrichen | 5 von 32 | B (#834) |
+| dieselben, Agent formt um, bis 3 Suchen (Sonnet, 2 Läufe) | 24 und 23 von 32; 0 falsche Belege | B (#834) |
+| dieselben mit Haiku | 18 von 32; 0 falsche Belege | B (#834) |
+| gesperrte Inhalte in 817 Suchanfragen | 0 | B (#834) |
+
+Daraus folgt für die Regel: Rohe ganze Fragen finden nichts. Das Kriterium K8 misst deshalb Fragen, wie der Agent sie
+umformt (W1–W20). Ob die Bedingung 3 aus dem Pilot-Messlauf genügt oder ein eigener Satz „ganze Fragen“ nötig ist, entscheidet Max.
+Grenzen der Pilotwerte: erfundene Karten, Fragen und Urteile aus einer Modellfamilie, kein vollständiger Agent.
+
+**Was noch fehlt, bevor die Regel erfüllt ist** (Stand 21.12.):
+
+| Lücke | Zeilen | Wer kann es bauen |
+| --- | --- | --- |
+| Server-Zeilen im Testsystem-Lauf: `@t698`-Specs fehlen | K3b, K4f, K6b, K9b, K10d | Dev-Team (#687), ca. 1,5 Tage |
+| Zuletzt ausgegebene CLI im Release-Workflow messen | K3d | Dev-Team, ca. 0,5 Tage |
+| Stichprobe von 10 Zitaten | K8c | zweite Person |
+| Pilotbericht und Go/No-Go | Bedingung 3 | #945 |
+
+**Entscheidung für Max (eine):** Gilt diese Regel so (fünf Bedingungen, „nicht messbar“ zählt nie)? Ja bedeutet: #698 bleibt
+offen, bis die vier Lücken geschlossen sind.
+
+## 5. Verweise
 
 - Ticket #698 (Kriterien, Freigabe 08.12.2026); Regressionsgruppe #530–#537; Nachtlauf #687 (offen); Pilot-Schwellen T9–T16 in #688.
 - [`WEB-COLLABORATION-AND-WIKI.md`](WEB-COLLABORATION-AND-WIKI.md) (LLM Wiki), [`SUCHE-UND-RAG-PILOT.md`](SUCHE-UND-RAG-PILOT.md) §6 (Fehlerschwellen T1–T8, Vorbild für Aufbau und Exitcodes).
 - Erster Lauf: [`nachweise/t698.md`](nachweise/t698.md).
 
-## 5. English summary
+## 6. English summary
 
 `bun run wiki:abnahme` measures the LLM Wiki against acceptance criteria K1–K10 (approved 08.12.2026, see #698): lint is
 clean on a reference bundle (K1) and finds every issue kind without false findings (K2); regression group #530–#537 and the
@@ -124,3 +184,4 @@ is one area without leaks through MCP, CLI and core (K9a), and an actor sees onl
 pages (K10). The run works in a temp directory and exits 0 passed, 1 hard limit violated, 2 measurement invalid, 3 minimum or
 maximum missed (64 wrong arguments; 130/143 aborted, temp directory removed). Server and browser checks (E2E, `/api/wiki`, proposals through the app), a shortened K10 run, crashed
 CLI calls and the human sample (T4) are reported as “nicht messbar”; the closing line counts them.
+Section 4 holds the draft decision rule “einwandfrei” (all K rows pass at the same `main` commit and in the test-system run, “nicht messbar” never counts as passed; waiting for the owner's approval).

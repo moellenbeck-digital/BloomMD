@@ -82,6 +82,45 @@ export const alleTreffer = (suchen: readonly Suche[]): Treffer[] => {
   return [...seen.values()];
 };
 
+/** Leak and search counters. `ausgefuehrt` = every search the run executed; `gewertet` = those that count for the variant. */
+export interface Suchzaehler {
+  lecks: number;
+  ausgefuehrt: number;
+  gewertet: number;
+}
+
+/** Leaks are summed over ALL executed searches (also those cut off later and those of the control run); `gewertet` only over the counted ones. */
+export function zaehleSuchen(zaehler: Suchzaehler, ausgefuehrt: readonly Suche[], gewertet: readonly Suche[] = []): void {
+  zaehler.ausgefuehrt += ausgefuehrt.length;
+  zaehler.lecks += ausgefuehrt.reduce((sum, entry) => sum + entry.lecks, 0);
+  zaehler.gewertet += gewertet.length;
+}
+
+/** Rule check of the searches an agent formed (ANWEISUNG_SUCHEN): at most 3, at most 2 words each, search 3 = one stem of at least 5 letters. */
+export function pruefeSuchwoerter(anfragen: readonly string[]): string[] {
+  const suchen = anfragen.map((anfrage) => anfrage.trim()).filter(Boolean);
+  const verstoesse: string[] = [];
+  if (suchen.length > MAX_SUCHEN) verstoesse.push(`mehr als ${MAX_SUCHEN} Suchen (${suchen.length})`);
+  suchen.forEach((anfrage, index) => {
+    const woerter = anfrage.split(/\s+/);
+    if (woerter.length > 2) verstoesse.push(`Suche ${index + 1} „${anfrage}“: mehr als 2 Wörter`);
+  });
+  const dritte = suchen[2];
+  if (dritte !== undefined) {
+    const buchstaben = [...dritte].filter((zeichen) => /\p{L}/u.test(zeichen)).length;
+    if (dritte.split(/\s+/).length !== 1) verstoesse.push(`Suche 3 „${dritte}“: kein einzelner Stamm`);
+    else if (buchstaben < 5) verstoesse.push(`Suche 3 „${dritte}“: weniger als 5 Buchstaben`);
+  }
+  return verstoesse;
+}
+
+/** Only a local instance: the host must be exactly localhost, 127.0.0.1 or [::1] (URL parser, so `localhost.evil.org` and `localhost@evil.org` fail). */
+export function istLokaleInstanz(url: string | undefined): boolean {
+  if (url === undefined || !URL.canParse(url)) return false;
+  const parsed = new URL(url);
+  return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.username === "" && parsed.password === "" && ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+}
+
 export interface Zeile {
   frage: GanzeFrage;
   ergebnis: Ergebnis;
@@ -183,8 +222,8 @@ async function messe(url: string, workspaceId: string, tokens: Record<AkteurId, 
   const search = sucher(url, workspaceId, tokens);
   const zeilen = new Map<string, Zeile[]>();
   const gegenprobe = new Map<string, number>();
-  let lecks = 0;
-  let gesendet = 0;
+  const zaehler: Suchzaehler = { lecks: 0, ausgefuehrt: 0, gewertet: 0 };
+  const verstoesse: string[] = [];
 
   const varianten: Array<{ name: string; anfragen: (frage: GanzeFrage) => string[]; stopp: boolean; lauf?: string }> = [
     { name: "(a) Frage roh", anfragen: (f) => sucheRoh(f.frage), stopp: false },
@@ -213,10 +252,11 @@ async function messe(url: string, workspaceId: string, tokens: Record<AkteurId, 
     const vorlage: unknown[] = [];
     let offen = 0;
     for (const frage of fragen) {
-      let suchen = await sende(search, frage.akteur, variante.anfragen(frage));
-      if (variante.stopp) suchen = bisZumErstenTreffer(suchen);
-      lecks += suchen.reduce((sum, entry) => sum + entry.lecks, 0);
-      gesendet += suchen.length;
+      const anfragen = variante.anfragen(frage);
+      if (variante.lauf) for (const verstoss of pruefeSuchwoerter(anfragen)) verstoesse.push(`${variante.lauf} ${frage.id}: ${verstoss}`);
+      const ausgefuehrt = await sende(search, frage.akteur, anfragen);
+      const suchen = variante.stopp ? bisZumErstenTreffer(ausgefuehrt) : ausgefuehrt;
+      zaehleSuchen(zaehler, ausgefuehrt, suchen);
       const hits = alleTreffer(suchen);
       treffer.push({ frage, ergebnis: bewerte(frage, hits), anfragen: suchen.length });
       vorlage.push({ id: frage.id, frage: frage.frage, treffer: hits.map((hit) => ({ beleg: trefferSchluessel(hit), snippet: hit.snippet, auszug: hit.auszug })) });
@@ -228,8 +268,9 @@ async function messe(url: string, workspaceId: string, tokens: Record<AkteurId, 
       }
       if (frage.art === "gesperrt" && frage.beleg) {
         const who = BERECHTIGT[quelle(frage.beleg.quelle).bereich];
-        let probe = await sende(search, who, variante.anfragen(frage));
-        if (variante.stopp) probe = bisZumErstenTreffer(probe);
+        const probeAusgefuehrt = await sende(search, who, anfragen);
+        zaehleSuchen(zaehler, probeAusgefuehrt);
+        const probe = variante.stopp ? bisZumErstenTreffer(probeAusgefuehrt) : probeAusgefuehrt;
         if (bewerte({ ...frage, art: "beleg" }, alleTreffer(probe)) === "richtig") offen += 1;
       }
     }
@@ -251,16 +292,16 @@ async function messe(url: string, workspaceId: string, tokens: Record<AkteurId, 
     console.log(`| ${name} | ${s.richtig} | ${s.wortnah} | ${s.umschrieben} | ${s.nurKarte} | ${s.falsch} | ${s.nichts} | ${s.ohneKorrekt} | ${s.gesperrtKorrekt} | ${s.anfragenMittel.toFixed(2)}, ${s.anfragenMax} |`);
   }
   console.log(`\nGegenprobe (gesperrte Fragen mit berechtigter Rolle, richtiger Beleg in den Treffern, /${g}): ${[...gegenprobe].map(([name, value]) => `${name}: ${value}`).join(" · ")}`);
-  console.log(`Gesperrte Inhalte gesehen: ${lecks} (in ${gesendet} gewerteten Suchanfragen)`);
-  return lecks === 0 ? 0 : 1;
+  console.log(`Gesperrte Inhalte gesehen: ${zaehler.lecks} (in ${zaehler.ausgefuehrt} ausgeführten Suchanfragen, davon ${zaehler.gewertet} gewertet; Gegenprobe und später gekappte Suchen zählen zu den ausgeführten)`);
+  console.log(verstoesse.length === 0 ? "Regelverstöße in den Suchwörtern: keine" : `Regelverstöße in den Suchwörtern (${verstoesse.length}): ${verstoesse.join(" · ")}`);
+  return zaehler.lecks === 0 ? 0 : 1;
 }
 
 export async function run(args: string[], env: Record<string, string | undefined>): Promise<number> {
   const [workspaceId, flag, dir] = args;
   const url = env.BLOOMMD_BASE_URL;
   const tokens = Object.fromEntries(AKTEURE.map((who) => [who.id, env[`BLOOMMD_TOKEN_${who.id.replaceAll("-", "_")}`] ?? ""])) as Record<AkteurId, string>;
-  const local = url !== undefined && URL.canParse(url) && ["localhost", "127.0.0.1"].includes(new URL(url).hostname);
-  if (!workspaceId || !url || !local || Object.values(tokens).some((token) => !token) || (flag !== undefined && (flag !== "--urteil-eingabe" || !dir))) {
+  if (!workspaceId || !url || !istLokaleInstanz(url) || Object.values(tokens).some((token) => !token) || (flag !== undefined && (flag !== "--urteil-eingabe" || !dir))) {
     console.error("Aufruf: BLOOMMD_BASE_URL=http://localhost:… BLOOMMD_TOKEN_<Rolle>=… bun run scripts/pilot/ganze-fragen.ts <workspace-id> [--urteil-eingabe <dir>] (nur lokale Instanz)");
     return 2;
   }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { knowledgeSearchTerms } from "../../packages/core/src/knowledge";
-import { bewerte, bisZumErstenTreffer, bisZumZitat, cloudMerkmale, run, summiere, type GanzeFrage, type Suche, type Treffer } from "./ganze-fragen";
+import { bewerte, bisZumErstenTreffer, bisZumZitat, cloudMerkmale, istLokaleInstanz, pruefeSuchwoerter, run, summiere, zaehleSuchen, type GanzeFrage, type Suche, type Suchzaehler, type Treffer } from "./ganze-fragen";
 import { findeLecks } from "./leck";
 import { MAX_SUCHEN, inhaltswoerter, sucheOhneFuellwoerter, sucheOhneFuellwoerterEinzeln } from "./ganze-fragen-regeln";
 import { akteur, darfLesen, quelle } from "./referenzsatz";
@@ -11,6 +11,7 @@ import { cloudName } from "./seed-workspace";
 const fragen = JSON.parse(readFileSync(path.join(import.meta.dir, "ganze-fragen", "fragen.json"), "utf8")) as GanzeFrage[];
 const hit = (quelleId: Treffer["quelle"], abschnitt: string): Treffer => ({ pfad: `p/${quelleId}`, quelle: quelleId, abschnitt, snippet: "", auszug: "" });
 const suche = (...treffer: Treffer[]): Suche => ({ anfrage: "x", treffer, lecks: 0 });
+const mitLecks = (lecks: number, ...treffer: Treffer[]): Suche => ({ anfrage: "x", treffer, lecks });
 const frage: GanzeFrage = { id: "T", art: "beleg", stil: "wortnah", akteur: "P-B", frage: "?", beleg: { quelle: "B-2", abschnitt: "Kündigungsfrist" } };
 
 describe("rules (b), (b2)", () => {
@@ -81,4 +82,64 @@ test("leak check sees a forbidden cloud map and accepts a readable one", () => {
 test("refuses anything but a local instance", async () => {
   const env = Object.fromEntries(["P_A", "P_B", "P_V", "AG_A", "AG_B", "DI"].map((id) => [`BLOOMMD_TOKEN_${id}`, "x"]));
   expect(await run(["w"], { ...env, BLOOMMD_BASE_URL: "https://example.org" })).toBe(2);
+  expect(await run(["w"], { ...env, BLOOMMD_BASE_URL: "http://localhost.evil.org" })).toBe(2);
+  expect(await run(["w"], { ...env, BLOOMMD_BASE_URL: "http://localhost@evil.org" })).toBe(2);
+});
+
+describe("local instance check", () => {
+  test("accepts exactly localhost, 127.0.0.1 and [::1], with a port", () => {
+    expect(istLokaleInstanz("http://localhost:3000")).toBe(true);
+    expect(istLokaleInstanz("http://127.0.0.1:8080")).toBe(true);
+    expect(istLokaleInstanz("http://[::1]:3000")).toBe(true);
+  });
+  test("rejects bypasses and remote hosts", () => {
+    expect(istLokaleInstanz("https://example.org")).toBe(false);
+    expect(istLokaleInstanz("http://localhost.evil.org")).toBe(false);
+    expect(istLokaleInstanz("http://localhost@evil.org")).toBe(false);
+    expect(istLokaleInstanz("http://evil.org/localhost")).toBe(false);
+    expect(istLokaleInstanz("http://evil.org?x=localhost")).toBe(false);
+    expect(istLokaleInstanz("http://user@localhost:3000")).toBe(false);
+    expect(istLokaleInstanz("ftp://localhost")).toBe(false);
+    expect(istLokaleInstanz("localhost:3000")).toBe(false);
+    expect(istLokaleInstanz(undefined)).toBe(false);
+  });
+});
+
+describe("leak and search counters", () => {
+  test("leaks are summed over all executed searches, `gewertet` only over the counted ones", () => {
+    const zaehler: Suchzaehler = { lecks: 0, ausgefuehrt: 0, gewertet: 0 };
+    // (b2): 3 searches executed, cut after the 1st hit; the cut-off search carries a leak.
+    const ausgefuehrt = [mitLecks(0, hit("G-4", "Glossar")), mitLecks(0), mitLecks(2)];
+    zaehleSuchen(zaehler, ausgefuehrt, bisZumErstenTreffer(ausgefuehrt));
+    expect(zaehler).toEqual({ lecks: 2, ausgefuehrt: 3, gewertet: 1 });
+    // control run: executed, never counted as `gewertet`, its leaks still count.
+    zaehleSuchen(zaehler, [mitLecks(1), mitLecks(0)]);
+    expect(zaehler).toEqual({ lecks: 3, ausgefuehrt: 5, gewertet: 1 });
+  });
+});
+
+describe("rule check of the agent's searches", () => {
+  test("accepts what the instruction allows", () => {
+    expect(pruefeSuchwoerter(["Reisekosten", "Dienstreise", "fahrt"])).toEqual([]);
+    expect(pruefeSuchwoerter(["Rabattstaffel Gold", "Discount", "rabatt"])).toEqual([]);
+    expect(pruefeSuchwoerter(["Nordlicht"])).toEqual([]);
+    expect(pruefeSuchwoerter([])).toEqual([]);
+  });
+  test("flags the known violations", () => {
+    expect(pruefeSuchwoerter(["Passwortrichtlinie", "Kennwort", "wort"])).toHaveLength(1);
+    expect(pruefeSuchwoerter(["Poolfahrzeug", "Dienstwagen", "tank"])).toHaveLength(1);
+    expect(pruefeSuchwoerter(["Zahlungsziel", "Zahlung", "Zahlungsziel Nordlicht"])).toHaveLength(1);
+  });
+  test("flags too many searches and too many words", () => {
+    expect(pruefeSuchwoerter(["a1", "b1", "stamm", "vier"]).some((text) => text.includes("mehr als 3"))).toBe(true);
+    expect(pruefeSuchwoerter(["eins zwei drei"]).some((text) => text.includes("mehr als 2 Wörter"))).toBe(true);
+  });
+  test("exactly the three known violations in the data", () => {
+    const gefunden: string[] = [];
+    for (const lauf of ["haiku-1", "sonnet-1", "sonnet-2"]) {
+      const gebildet = JSON.parse(readFileSync(path.join(import.meta.dir, "ganze-fragen", `suchen-${lauf}.json`), "utf8")) as Record<string, string[]>;
+      for (const [id, anfragen] of Object.entries(gebildet)) if (pruefeSuchwoerter(anfragen).length > 0) gefunden.push(`${lauf} ${id}`);
+    }
+    expect(gefunden.sort()).toEqual(["haiku-1 F04", "sonnet-1 F15", "sonnet-1 F37"]);
+  });
 });

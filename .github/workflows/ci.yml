@@ -796,6 +796,24 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline t346" 2 0
+      # Two browser contexts against one sync server (#993, Refs #989, #996): collaboration.spec.ts with the four @t46 cases
+      # (rename, room teardown, close tab, reload) and the two awareness and reconnect cases. playwright.collaboration.config.ts
+      # starts its own sync server and app on ports 3611 and 4611, so it runs after the steps above, never beside them (two
+      # `next dev` in the same project refuse to start). Strict like the offline steps: exactly 6 passed, nothing skipped or
+      # flaky. The cause of the former red runs (two competing roots, #996) is fixed in PR #1000. If a case is added or
+      # removed on purpose, change the number here and this comment together.
+      - name: Run multi-device sync end-to-end tests (@t46, #993)
+        working-directory: apps/app
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/collaboration.log"
+          bun run test:e2e:collaboration 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "collaboration t46" 6 0
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

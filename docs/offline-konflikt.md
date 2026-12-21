@@ -86,7 +86,7 @@ offen, ob sie ankam. Das Gerät entscheidet danach nach der Lage, die es kennt:
   nach einem Neustart der App zwischen Abbruch und Verbinden gilt der Abgleich mit dem zurückliegenden `base` ohne diese Prüfung
   (der Raum mit anderem Verlauf bekommt dann die Eingabe noch einmal; festgehalten in `offline-queue.test.ts`, „where the last
   connection ended“). **Nach einem Neustart der App ist dieser Fall schlechter als `main`:** gelöschte Knoten können wieder
-  auftauchen und fremde Umbenennungen verloren gehen. Das ist eine Verhaltensänderung, die Max vor dem Merge bestätigen muss.
+  auftauchen und fremde Umbenennungen verloren gehen.
   Der Stand im Speicherformat abzulegen hieße, das Format zu ändern; das ist hier nicht Teil der Änderung.
 - **Passt der Abgleich (`base` und Stand) nicht in eine Nachricht** (1 MiB, ohne Differenz-Antwort des Servers), rückt `base`
   ebenfalls vor. Sonst endete jede Verbindung in der Schleife „Nachricht zu groß“.

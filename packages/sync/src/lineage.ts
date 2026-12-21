@@ -11,6 +11,8 @@ import type { ConflictAuthor, MindMapDocument } from "@bloommd/core";
  * node ids are derived from the text again and the client is refused (`OfflineIdentityConflictError`).
  */
 export interface RoomLineage {
+  /** Name of this history, handed to devices (#861); a history stored before it existed has none. */
+  id?: string;
   state: Uint8Array;
   /** `lineageFingerprint` of the document the history shows. */
   content: string;
@@ -44,6 +46,11 @@ export function lineageFingerprint(document: MindMapDocument): string {
 }
 
 export interface LineageStore {
+  /**
+   * True for a store that keeps the history of cloud documents together with their version (#861).
+   * Such a store is only used for rooms that have a version; the folder store only for rooms without one.
+   */
+  versioned?: boolean;
   save(roomKey: string, lineage: RoomLineage): Promise<void>;
   /** The stored history of a room, or null if there is none. */
   load(roomKey: string): Promise<RoomLineage | null>;
@@ -55,6 +62,7 @@ export interface LineageStore {
 
 interface StoredLineage {
   roomKey: string;
+  id?: string;
   content: string;
   version: number | null;
   authors: Array<[string, ConflictAuthor]>;
@@ -78,6 +86,7 @@ export function createFileLineageStore(directory: string): LineageStore {
       const file = fileOf(roomKey);
       const stored: StoredLineage = {
         roomKey,
+        ...(lineage.id ? { id: lineage.id } : {}),
         content: lineage.content,
         version: lineage.version ?? null,
         authors: lineage.authors,
@@ -99,6 +108,7 @@ export function createFileLineageStore(directory: string): LineageStore {
       const stored = JSON.parse(raw) as StoredLineage;
       if (stored.roomKey !== roomKey) return null;
       return {
+        ...(typeof stored.id === "string" && stored.id ? { id: stored.id } : {}),
         state: new Uint8Array(Buffer.from(stored.state, "base64")),
         content: stored.content,
         version: stored.version ?? undefined,

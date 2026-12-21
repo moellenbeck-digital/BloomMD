@@ -6,7 +6,7 @@ import { getWorkspaceInvitationPreviewById } from "../../lib/db";
 import { authCopy, formatAuthDate, SIGNUP_CONSENT_FIELD, getAuthLocale, languageLabel, localizeAuthError, otherAuthLocale, roleLabel } from "../../lib/auth-copy";
 import { appendAuthParams, parseWorkspaceInviteHandoff } from "../../lib/invite-intent";
 import { isDatabaseConfigured } from "../../lib/db";
-import { withAppLocale } from "../../lib/locale";
+import { appStartPath, withAppLocale } from "../../lib/locale";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -32,7 +32,7 @@ export default async function SignupPage({
   const params = await searchParams;
   const locale = getAuthLocale(params.lang);
   const copy = authCopy[locale];
-  const next = safeNextPath(params.next);
+  const next = safeNextPath(params.next, appStartPath(locale));
   const inviteHandoff = parseWorkspaceInviteHandoff(params.invite);
   const invitation = inviteHandoff ? await getWorkspaceInvitationPreviewById(inviteHandoff.invitationId) : null;
   const hasInviteParam = Boolean(params.invite);

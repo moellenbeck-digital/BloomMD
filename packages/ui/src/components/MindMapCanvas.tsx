@@ -11,6 +11,8 @@ import {
   useNodesState,
   useEdgesState,
   useReactFlow,
+  useStoreApi,
+  useUpdateNodeInternals,
   ReactFlowProvider,
   PanOnScrollMode,
   type NodeTypes,
@@ -20,6 +22,7 @@ import {
   type Viewport,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import { keepMeasuredSizes, nodeIdsWithoutHandleBounds } from "./canvas-measured";
 import {
   BookmarkPlus,
   BookOpen,
@@ -217,6 +220,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
   const [selectedViewId, setSelectedViewId] = useState("");
   const draggedNodeRef = useRef<string | null>(null);
   const pendingFocusRef = useRef<NodeFocusRequest | null>(null);
+  const rfStore = useStoreApi();
+  const updateNodeInternals = useUpdateNodeInternals();
   const { getNode, getViewport, getNodesBounds, fitBounds, setCenter, setViewport } = useReactFlow();
   // Node controls cancel the zoom on touch screens (see `CANVAS_ZOOM_VAR`), so the variable follows every viewport change.
   const publishZoom = useCallback((_event: unknown, viewport: Viewport) => {
@@ -226,7 +231,20 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
   const documentViewKey = document ? `${document.frontmatter.id}:${document.filePath}` : null;
   const initialViewportReady = useInitialCanvasViewport(documentViewKey, canvasMode, isOverview, storeNodes, layoutPending, onlyRenderVisibleElements);
 
-  useEffect(() => { setNodes(storeNodes); setEdges(storeEdges); }, [storeNodes, storeEdges, setNodes, setEdges]);
+  useEffect(() => {
+    // The store builds its nodes without a measured size. Taking them over as they are drops the sizes React Flow
+    // has just measured. If that happens in the same tick as the measurement, the node counts as unmeasured, its size
+    // does not change, nothing measures it again, and its edges stay hidden (#1131). So keep the measured size.
+    setNodes((current) => keepMeasuredSizes(current, storeNodes));
+    setEdges(storeEdges);
+  }, [storeNodes, storeEdges, setNodes, setEdges]);
+  useEffect(() => {
+    // Replacing the nodes in the same tick as the first measurement can leave a node with a size but without handle
+    // bounds. React Flow hides its edges and measures it again only on a size change, so measure it by hand (#1135).
+    // This effect runs after the effects of React Flow, which have taken the nodes over by then.
+    const unmeasured = nodeIdsWithoutHandleBounds(rfStore.getState().nodeLookup);
+    if (unmeasured.length > 0) updateNodeInternals(unmeasured);
+  }, [nodes, rfStore, updateNodeInternals]);
   useEffect(() => {
     if (canvasMode !== "map") return;
     const nodesContainer = window.document.querySelector<HTMLElement>("#mindmap-canvas .react-flow__nodes");
@@ -407,6 +425,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
       id="mindmap-canvas"
       tabIndex={-1}
       data-testid="mindmap-canvas"
+      // "true" once the initial view of this document is applied (fit or restored); lets E2E wait for it instead of guessing.
+      data-viewport-fitted={initialViewportReady ? "true" : "false"}
       onKeyDown={(event) => {
         if (isOverview && event.key === "Enter" && event.target === event.currentTarget && selectedNodeId && !event.repeat && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
           event.preventDefault();
@@ -419,6 +439,9 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
           onAskAgent?.();
           return;
         }
+        // On touch screens Chrome moves a tap near a node onto the node's action bar (touch adjustment). The bar
+        // is no empty canvas: such a click must keep the node selected.
+        if (target?.closest('[data-testid="node-action-toolbar"]')) return;
         if (target?.closest(".react-flow__pane")) setSelectedNodeId(null);
       }}
     >

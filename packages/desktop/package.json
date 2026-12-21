@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/desktop",
-  "version": "0.8.0-develop.58",
+  "version": "0.8.0-develop.63",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",
@@ -269,6 +269,6 @@
     "happy-dom": "^21.0.4",
     "tailwindcss": "^4.3.3",
     "typescript": "^7.0.2",
-    "vite": "8.2.4"
+    "vite": "8.2.6"
   }
 }

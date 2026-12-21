@@ -44,6 +44,21 @@ test("mobile editorial, download and OpenClaw docs keep their next action reacha
   }
 });
 
+// Long German compounds in a legal headline must wrap instead of widening the page on small phones.
+for (const path of ["/datenschutz", "/impressum", "/agb", "/widerruf", "/cookies", "/lizenz"]) {
+  test(`legal page ${path} has no horizontal overflow on narrow phones @t496`, async ({ page }) => {
+    for (const lang of ["de", "en"]) {
+      await page.goto(lang === "de" ? path : `${path}?lang=en`);
+      await expect(page.locator("h1")).toBeVisible();
+      for (const width of [320, 360, 390]) {
+        await page.setViewportSize({ width, height: 700 });
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        expect(overflow, `${path} (${lang}) should fit ${width}px`).toBeLessThanOrEqual(1);
+      }
+    }
+  });
+}
+
 // Keep each route's navigation and scan inside its own unchanged test budget.
 // Readiness follows visible content, not analytics/media network activity.
 for (const path of ["/", "/en", "/demo", "/templates"]) {
@@ -65,5 +80,69 @@ for (const path of ["/", "/en", "/demo", "/templates"]) {
       .filter((violation) => ["serious", "critical"].includes(violation.impact ?? ""))
       .map((violation) => ({ id: violation.id, targets: violation.nodes.map((node) => node.target.join(" ")) }));
     expect(summary, path).toEqual([]);
+  });
+}
+
+// #498: The hero heading is visible from the first frame (no fade-in animation, no opacity-0 start), so it counts as LCP early.
+for (const path of ["/", "/en"]) {
+  test(`hero heading is visible from the first frame on ${path} @t498`, async ({ page }) => {
+    await page.goto(path, { waitUntil: "domcontentloaded" });
+    const h1 = page.locator("main h1").first();
+    await expect(h1).toBeVisible();
+    const state = await h1.evaluate((el) => {
+      const section = el.closest("section") as HTMLElement;
+      let node: HTMLElement | null = el as HTMLElement;
+      let opacity = 1;
+      while (node) {
+        opacity *= Number(getComputedStyle(node).opacity);
+        node = node.parentElement;
+      }
+      return { opacity, animationName: getComputedStyle(section).animationName };
+    });
+    expect(state.animationName).toBe("none");
+    expect(state.opacity).toBe(1);
+    await expect(page.locator("img.bloommd-logo-light").first()).toBeVisible();
+  });
+}
+
+// #498 (criterion 3): header logo and hero keep their look after loading, in light and dark mode, without a layout shift.
+for (const scheme of ["light", "dark"] as const) {
+  test.describe(`hero and header logo, ${scheme} mode @t498`, () => {
+    test.use({ colorScheme: scheme });
+    for (const path of ["/", "/en"]) {
+      test(`${path} shows logo and hero without layout shift (${scheme}) @t498`, async ({ page }) => {
+        await page.addInitScript(() => {
+          const w = window as unknown as { __cls: number };
+          w.__cls = 0;
+          new PerformanceObserver((list) => {
+            for (const entry of list.getEntries() as unknown as Array<{ value: number; hadRecentInput: boolean }>) {
+              if (!entry.hadRecentInput) w.__cls += entry.value;
+            }
+          }).observe({ type: "layout-shift", buffered: true });
+        });
+        await page.goto(path, { waitUntil: "load" });
+        const h1 = page.locator("main h1").first();
+        await expect(h1).toBeVisible();
+        await expect(page.locator(`img.bloommd-logo-${scheme}`).first()).toBeVisible();
+        await expect(page.locator(`img.bloommd-logo-${scheme === "light" ? "dark" : "light"}`).first()).toBeHidden();
+        await page.waitForTimeout(1500);
+        const { cls, opacity, animationName } = await h1.evaluate((el) => {
+          let node: HTMLElement | null = el as HTMLElement;
+          let o = 1;
+          while (node) {
+            o *= Number(getComputedStyle(node).opacity);
+            node = node.parentElement;
+          }
+          return {
+            cls: (window as unknown as { __cls: number }).__cls,
+            opacity: o,
+            animationName: getComputedStyle(el.closest("section") as HTMLElement).animationName,
+          };
+        });
+        expect(opacity).toBe(1);
+        expect(animationName).toBe("none");
+        expect(cls, `${path} layout shift (${scheme})`).toBeLessThan(0.01);
+      });
+    }
   });
 }

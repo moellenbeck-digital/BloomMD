@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useLocale } from "@bloommd/ui";
+import { withAppLocale } from "../../lib/locale";
 import { removeMemberLabel } from "./member-labels";
 import { Bot, Check, ChevronDown, Cloud, Mail, Pencil, RefreshCw, Shield, UserMinus, UserPlus, Users, X } from "lucide-react";
 
@@ -261,7 +262,7 @@ export function WorkspaceManager({ activeWorkspace, onWorkspaceChange, onRename,
       const response = await fetch(`/api/workspaces/${encodeURIComponent(activeWorkspace.id)}/leave`, { method: "POST" });
       const payload = await response.json() as { error?: string };
       if (!response.ok) throw new Error(errorMessage(payload, copy.leave));
-      window.location.assign("/app");
+      window.location.assign(withAppLocale("/app", locale));
     } catch (leaveError) {
       setError(leaveError instanceof Error ? leaveError.message : copy.leave);
       setSaving(false);

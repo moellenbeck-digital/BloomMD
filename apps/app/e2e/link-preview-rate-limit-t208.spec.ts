@@ -62,7 +62,9 @@ test.describe("Link-Vorschau Begrenzung @t208", () => {
     await api.dispose();
   });
 
-  test("bis zur Grenze: 30 Anfragen eines Clients werden bearbeitet, die 31. ist 429 mit Retry-After @t208", async () => {
+  test("bis zur Grenze: 30 Anfragen eines Clients werden bearbeitet, die 31. ist 429 mit Retry-After, nach dem Fenster wieder angenommen @t208", async () => {
+    // Fensterstart (bis 45 s) + Wartezeit bis zum Fensterende (bis 60 s).
+    test.setTimeout(150_000);
     await startInFreshWindow();
     const address = randomAddress();
     const responses = await burst(address, ANONYMOUS_LIMIT + 1);
@@ -87,8 +89,12 @@ test.describe("Link-Vorschau Begrenzung @t208", () => {
     expect(text).not.toContain(address);
     expect(text).not.toContain("127.0.0.1");
 
-    // Der Client bleibt bis zum Ende des Fensters begrenzt.
+    // Der Client bleibt bis zum Ende des Fensters begrenzt ...
     expect((await preview(address)).status()).toBe(429);
+
+    // ... und wird nach Ablauf des Fensters (Retry-After) wieder angenommen: 422 = wegen des privaten Ziels abgelehnt, nicht begrenzt.
+    await new Promise((resolve) => setTimeout(resolve, (retryAfter + 1) * 1000));
+    expect((await preview(address)).status()).toBe(422);
   });
 
   test("die Begrenzung zählt vor der URL-Prüfung: auch ohne url-Parameter ist die 31. Anfrage 429 @t208", async () => {

@@ -90,6 +90,7 @@ import {
 import { getBuildInfo, type BloomMDBuildInfo } from "@/lib/build-info";
 import { createStarterMarkdown } from "@/lib/starter-markdown";
 import { publicMarketingUrl } from "@/lib/deployment";
+import { withAppLocale } from "@/lib/locale";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
 import { ShareLinksDialog } from "./ShareLinksDialog";
@@ -547,7 +548,10 @@ function HomeContent({
     if (!node) return null;
     const titles: string[] = [];
     let current: MindMapNode | undefined = node;
-    while (current) {
+    // Crossed moves of two devices leave a circle of parents until the server repair arrives (#860).
+    const seen = new Set<string>();
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
       titles.unshift(current.title);
       current = current.parentId
         ? document.nodes.get(current.parentId)
@@ -1568,10 +1572,11 @@ function HomeContent({
             if (!response.ok) throw new Error(await response.text());
             return response.json() as Promise<{
               websocketUrl: string;
+              permission?: "read" | "write";
               identity?: { name?: string | null; email?: string | null };
             }>;
           });
-        const { websocketUrl, identity } = await requestTicket();
+        const { websocketUrl, permission, identity } = await requestTicket();
         if (!isCurrent()) return;
         useMindMapStore
           .getState()
@@ -1579,6 +1584,7 @@ function HomeContent({
             websocketUrl,
             async () => (await requestTicket()).websocketUrl,
             identity,
+            { permission },
           );
         return;
       }
@@ -2262,13 +2268,17 @@ function HomeContent({
     [cloudWorkspace, showNotice, workspaceNameDraft],
   );
 
-  const switchCloudWorkspace = useCallback((workspace: WorkspaceInfo) => {
-    window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspace.id);
-    setActiveWorkspaceCookie(workspace.id);
-    window.location.assign(
-      `/app?workspace=${encodeURIComponent(workspace.id)}`,
-    );
-  }, []);
+  const switchCloudWorkspace = useCallback(
+    (workspace: WorkspaceInfo) => {
+      window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, workspace.id);
+      setActiveWorkspaceCookie(workspace.id);
+      // The language lives in `?lang=` (#1026); carry it over or the new page starts on German (#1036).
+      window.location.assign(
+        withAppLocale(`/app?workspace=${encodeURIComponent(workspace.id)}`, locale),
+      );
+    },
+    [locale],
+  );
 
   const submitFeedback = useCallback(
     async (event: FormEvent<HTMLFormElement>) => {

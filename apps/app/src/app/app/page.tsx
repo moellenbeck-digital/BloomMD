@@ -721,9 +721,11 @@ function HomeContent({
   const [workspaceRenaming, setWorkspaceRenaming] = useState(false);
 
   const [mapView, setMapView] = useState<"document" | "workspace">("document");
-  // A status message belongs to the view it was raised in (the derived-view save hint of the graph).
+  // Only the save hint of the derived graph view belongs to that view; every other message stays.
+  const derivedSaveHintRef = useRef(t.derivedWorkspaceSave);
+  derivedSaveHintRef.current = t.derivedWorkspaceSave;
   useEffect(() => {
-    useMindMapStore.getState().setStatusMessage(null);
+    useMindMapStore.getState().clearStatusMessageIf(derivedSaveHintRef.current);
   }, [mapView]);
   const [healthOpen, setHealthOpen] = useState(false);
   const [createKind, setCreateKind] = useState<CreateEntryKind | null>(null);

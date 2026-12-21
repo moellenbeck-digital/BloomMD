@@ -1,7 +1,5 @@
 import { test, type Page, type TestInfo, type Browser } from "@playwright/test";
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { addChild, expect, expectQueued, exportMarkdown, finish, localWorkspace, node, openDocument, startRun, type Client, type Run } from "./offline-helpers";
+import { addChild, expect, expectQueued, exportMarkdown, finish, markdownOutline, node, openDocument, savedOutline, startRun, type Client, type Run } from "./offline-helpers";
 
 // @t860 — two devices move two branches against each other (Alpha under Beta, Beta under Alpha). Merged, the
 // child lists form a circle that no list from the root reaches. Both maps and the saved file must still show
@@ -10,8 +8,8 @@ import { addChild, expect, expectQueued, exportMarkdown, finish, localWorkspace,
 
 const TITLES = ["Alpha", "Alpha Kind", "Beta", "Beta Kind", "Gamma"];
 
-/** Heading lines without id comments: level and order of the headings are the tree. */
-const outline = (markdown: string) => markdown.split("\n").filter((line) => /^#{1,6} /.test(line)).map((line) => line.replace(/\s*<!--.*$/, "").trimEnd());
+// The saved file is read with `savedOutline`: from disk in the local run, through the app API against a running system (#1081).
+const outline = markdownOutline;
 
 /** Uncaught page errors and failed layouts; a UI that cannot show a merged state lands here. */
 function watchErrors(clients: Client[]): string[] {
@@ -55,7 +53,7 @@ async function dragOnto(page: Page, source: string, target: string) {
 /** The saved file has every node exactly once, both maps draw it, and both show the file's tree. */
 async function expectSameCompleteTree(run: Run, a: Client, b: Client) {
   const expected = [run.rootTitle, ...TITLES].sort();
-  const file = async () => outline(await readFile(resolve(localWorkspace, run.alphaFile), "utf8"));
+  const file = () => savedOutline(run);
   // The file first: what it lacks is lost for good, and the message names it.
   await expect(async () => {
     const lines = await file();
@@ -143,7 +141,7 @@ test("@t860 one device offline: its crossed move comes back without losing a nod
   await dragOnto(b.page, "Beta", "Alpha");
   await expectQueued(b.page);
   await dragOnto(a.page, "Alpha", "Beta");
-  await expect.poll(async () => outline(await readFile(resolve(localWorkspace, run.alphaFile), "utf8")), { timeout: 15_000 }).toContain("### Alpha");
+  await expect.poll(() => savedOutline(run), { timeout: 15_000 }).toContain("### Alpha");
   await b.goOnline();
 
   await expectSameCompleteTree(run, a, b);
@@ -162,7 +160,7 @@ test("@t860 both devices offline: crossed moves merge into one complete tree", a
   await expectQueued(a.page);
   await expectQueued(b.page);
   await a.goOnline();
-  await expect.poll(async () => outline(await readFile(resolve(localWorkspace, run.alphaFile), "utf8")), { timeout: 15_000 }).toContain("### Alpha");
+  await expect.poll(() => savedOutline(run), { timeout: 15_000 }).toContain("### Alpha");
   await b.goOnline();
 
   await expectSameCompleteTree(run, a, b);

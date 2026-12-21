@@ -279,3 +279,22 @@ test("@t556 every autosave text exists in German and English", () => {
   expect(translations.de.autosaveDisabled).toBe("Autosave aus");
   expect(translations.en.autosaveDisabled).toBe("Autosave off");
 });
+
+test("@t19 saving in the derived graph view shows the hint and writes nothing, even with a file document in the store", async () => {
+  const win = new Window({ url: "https://bloommd.test/desktop" });
+  globalThis.window = win as unknown as Window & typeof globalThis.window;
+  globalThis.document = win.document as unknown as Document;
+  globalThis.localStorage = win.localStorage;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const ref = createRef<ToolbarHandle>();
+  let saves = 0;
+  useMindMapStore.getState().setDocument(parseFile("digitaler-avatar.md", "# Digitaler Avatar\n"));
+  root = createRoot(container);
+  flushSync(() => root!.render(<Toolbar ref={ref} derivedViewActive onSaveFile={() => { saves += 1; }} />));
+  await ref.current!.triggerSave();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(useMindMapStore.getState().statusMessage).toBe(translations.de.derivedWorkspaceSave);
+  expect(saves).toBe(0);
+  expect(container.querySelector(".lucide-check")).toBeNull();
+});

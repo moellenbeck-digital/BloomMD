@@ -884,6 +884,9 @@ export class SyncProvider {
     this.log = [];
     this.logBytes = 0;
     this.logGone = false;
+    // Positions of the old log mean nothing in the new one.
+    this.logCovered = 0;
+    this.candidates.clear();
   }
 
   /** Sends edits made during the handshake as offline state, so that the server merges them. */
@@ -983,6 +986,8 @@ export class SyncProvider {
     this.log = log;
     this.logBytes = logBytes;
     if (this.cutAt !== null) this.cutAt = Math.max(0, this.cutAt - this.logCovered);
+    // A probe still waiting for its answer counts log entries from the old start: count them from the new one.
+    for (const candidate of this.candidates.values()) candidate.logLength = Math.max(0, candidate.logLength - this.logCovered);
     this.logCovered = 0;
   }
 

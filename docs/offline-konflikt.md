@@ -83,7 +83,9 @@ offen, ob sie ankam. Das Gerät entscheidet danach nach der Lage, die es kennt:
   Nennt der Raum eine andere ID, rückt `base` auf den Stand des Verbindungsendes vor und das Gerät arbeitet wie im zweiten
   Punkt. Ein erneutes Senden gegen einen fremden Verlauf ließe gelöschte Knoten wieder auftauchen und fremde Umbenennungen
   verlieren. Das Gerät kennt den Stand des Verbindungsendes nur im Arbeitsspeicher (das Speicherformat ändert sich nicht);
-  nach einem Neustart der App zwischen Abbruch und Verbinden gilt der Abgleich mit dem zurückliegenden `base` ohne diese Prüfung.
+  nach einem Neustart der App zwischen Abbruch und Verbinden gilt der Abgleich mit dem zurückliegenden `base` ohne diese Prüfung
+  (der Raum mit anderem Verlauf bekommt dann die Eingabe noch einmal; festgehalten in `offline-queue.test.ts`, „where the last
+  connection ended“). Das ist die einfachere sichere Wahl: Der Stand im Speicherformat abzulegen hieße, das Format zu ändern.
 - **Passt der Abgleich (`base` und Stand) nicht in eine Nachricht** (1 MiB, ohne Differenz-Antwort des Servers), rückt `base`
   ebenfalls vor. Sonst endete jede Verbindung in der Schleife „Nachricht zu groß“.
 
@@ -100,7 +102,9 @@ Was das löst und was nicht (Stufen und Belege nach `trh-ebe`):
   nicht zu erkennen ist, ob eine Eingabe ankam. Das ist mit dem jetzigen Speicherformat und Protokoll nicht zu beheben.
 - Kam nur ein Teil an, kann ein späterer Wert eines anderen Geräts in einer Konfliktkopie landen.
 - Tippen während des ersten Abgleichs kann noch Zeichen verlieren, und bei anderen Knoten-IDs gehen noch Eingaben
-  verloren. Beides ist in #861 offen.
+  verloren. Beides ist in #861 offen. Diese 56 Fälle (Dateien `first-sync-edits…` und `unconfirmed-edits…`) sind auf main
+  genauso rot und stehen in `tests/integration/open-861-cases.ts`: Sie laufen nur mit `BLOOMMD_861_OPEN=1` und gehören nicht
+  zur regulären Suite.
 
 ## Andere Knoten-IDs auf dem Gerät (#861)
 

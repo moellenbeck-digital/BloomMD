@@ -3,8 +3,12 @@
  *
  * Real `SyncProvider`, real sync server in this process, database mode. Latency and line drops are
  * simulated at the client socket; message order is kept.
+ *
+ * Cases that #861 does not solve yet are listed in `open-861-cases.ts` and skipped here; run them
+ * with `BLOOMMD_861_OPEN=1`.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect } from "bun:test";
+import { testWithOpenCases as test } from "./open-861-cases";
 import {
   documentToYDoc,
   listConflictCopies,

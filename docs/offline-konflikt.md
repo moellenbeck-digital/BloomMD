@@ -64,6 +64,50 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 Der Reconnect läuft über den normalen Yjs-Sync (State-Vector-Abgleich) und ist idempotent:
 erneute Zustellung erzeugt keine doppelten Knoten.
 
+## Wann eine Eingabe als zugestellt gilt (#861)
+
+Ob eine Eingabe beim Server ankam, weiß das Gerät erst mit der Antwort (`SyncStep2`). Reißt die Verbindung vorher ab, ist
+offen, ob sie ankam. Das Gerät entscheidet danach nach der Lage, die es kennt:
+
+- **Gerät benennt den Verlauf des Raums (`MSG_LINEAGE`) und führt ein vollständiges Änderungsprotokoll (#1099):**
+  `base` rückt beim Abbruch nur bis zum letzten beantworteten Stand vor. Jede Antwort auf einen `SyncStep1` („Probe“, nach
+  einer Eingabe höchstens eine offen) macht den damals gesendeten Stand zum gemeinsamen Stand. Beim nächsten Verbinden geht
+  die unbeantwortete Eingabe mit (`base`, Stand, Protokoll) zum Server. Der Server bildet den Vergleichsstand aus `base` und
+  dem Protokoll und erkennt so, ob die Eingabe ankam. Kam sie an und wurde offline zurückgenommen oder weitergetippt, gibt es
+  keine Konfliktkopie. Kam sie nicht an und ein anderes Gerät änderte denselben Knoten, bleiben beide Texte (Konfliktkopie).
+- **Sonst (keine Verlaufs-Angabe, Protokoll verworfen, Gerät ohne Warteschlange):** wie vor #861. `base` rückt beim Abbruch
+  auf den ganzen Stand vor, es gibt keine Proben und kein erneutes Senden. Eine Eingabe, die der Server nicht bekam, geht
+  über den normalen Yjs-Abgleich trotzdem hin, nur ohne Konflikterkennung.
+- **Der Raum hat inzwischen einen anderen Verlauf** (der Server lud ihn ohne Verlauf neu): Das Gerät wartet mit dem
+  Abgleich auf die Antwort auf `MSG_LINEAGE` (eine Roundtrip-Zeit; bei einem Server ohne Antwort bis `capabilityWaitMs`).
+  Nennt der Raum eine andere ID, rückt `base` auf den Stand des Verbindungsendes vor und das Gerät arbeitet wie im zweiten
+  Punkt. Ein erneutes Senden gegen einen fremden Verlauf ließe gelöschte Knoten wieder auftauchen und fremde Umbenennungen
+  verlieren. Das Gerät kennt den Stand des Verbindungsendes nur im Arbeitsspeicher (das Speicherformat ändert sich nicht);
+  nach einem Neustart der App zwischen Abbruch und Verbinden gilt der Abgleich mit dem zurückliegenden `base` ohne diese Prüfung
+  (der Raum mit anderem Verlauf bekommt dann die Eingabe noch einmal; festgehalten in `offline-queue.test.ts`, „where the last
+  connection ended“). **Nach einem Neustart der App ist dieser Fall schlechter als `main`:** gelöschte Knoten können wieder
+  auftauchen und fremde Umbenennungen verloren gehen. Das ist eine Verhaltensänderung, die Max vor dem Merge bestätigen muss.
+  Der Stand im Speicherformat abzulegen hieße, das Format zu ändern; das ist hier nicht Teil der Änderung.
+- **Passt der Abgleich (`base` und Stand) nicht in eine Nachricht** (1 MiB, ohne Differenz-Antwort des Servers), rückt `base`
+  ebenfalls vor. Sonst endete jede Verbindung in der Schleife „Nachricht zu groß“.
+
+Speicherformat und Protokoll sind unverändert.
+
+Was das löst und was nicht (Stufen und Belege nach `trh-ebe`):
+
+- Gelöst (Stufe T, Beleg E: `tests/integration/unconfirmed-edits-log.integration.test.ts`, Fälle 1 bis 5): Ankommen und
+  Antwort verloren, offline zurückgenommen oder weitergetippt: keine Konfliktkopie. Sehr große Notiz: keine
+  Wiederverbindungs-Schleife. Raum ohne Verlauf neu geladen: fremde Umbenennung bleibt, gelöschter Knoten bleibt gelöscht.
+  Eingabe kam nie an und ein anderes Gerät änderte denselben Knoten: beide Texte bleiben (`main` verliert einen still).
+- Nicht gelöst: Geräte ohne Verlaufs-Angabe (Datei-Modus, Obsidian-Plugin) bleiben bei `main`. Die dort in der Gegenprobe
+  der ersten Fassung gemessenen Gewinne (`first-sync-edits`, `unconfirmed-edits`) entfallen, weil ohne Verlauf und Protokoll
+  nicht zu erkennen ist, ob eine Eingabe ankam. Das ist mit dem jetzigen Speicherformat und Protokoll nicht zu beheben.
+- Kam nur ein Teil an, kann ein späterer Wert eines anderen Geräts in einer Konfliktkopie landen.
+- Tippen während des ersten Abgleichs kann noch Zeichen verlieren, und bei anderen Knoten-IDs gehen noch Eingaben
+  verloren. Beides ist in #861 offen. Diese 56 Fälle (Dateien `first-sync-edits…` und `unconfirmed-edits…`) sind auf main
+  genauso rot und stehen in `tests/integration/open-861-cases.ts`: Sie laufen nur mit `BLOOMMD_861_OPEN=1` und gehören nicht
+  zur regulären Suite.
+
 ## Andere Knoten-IDs auf dem Gerät (#861)
 
 Im Datei-Modus stehen keine Knoten-IDs in der Datei (#560). Ein Gerät, das die Notiz lädt, leitet sie aus den

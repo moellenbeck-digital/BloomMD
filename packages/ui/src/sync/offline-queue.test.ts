@@ -817,12 +817,14 @@ describe("the change log of the device (#1099)", () => {
     const logOf = () => (provider as unknown as { log: Uint8Array[] }).log;
     provider.connect();
     latest().open();
-    // Typed before the handshake was answered: one entry since the base.
+    latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
+    await settle();
+    // Typed after the handshake was answered: one entry since the base.
     yRenameNode(doc, "alpha", "Alpha-A");
     await settle();
     expect(logOf()).toHaveLength(1);
     expect(storage.records.get("k")!.log).toHaveLength(1);
-    // The server answers: the local state counts as agreed, the base moves, the log starts again.
+    // The server answers for that edit (#861: only an answer moves the base): the base moves, the log starts again.
     latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
     await settle();
     expect(logOf()).toHaveLength(0);
@@ -840,6 +842,8 @@ describe("the change log of the device (#1099)", () => {
     const internals = provider as unknown as { logGone: boolean };
     provider.connect();
     latest().open();
+    latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
+    await settle();
     yRenameNode(doc, "alpha", "x".repeat(MAX_RECONCILE_LOG_BYTES + 1));
     expect(internals.logGone).toBe(true);
     latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
@@ -944,6 +948,160 @@ describe("the change log of the device (#1099)", () => {
     latest().close(4014);
     expect(internals.log).toHaveLength(0);
     provider.destroy();
+  });
+});
+
+describe("the change log while a probe is unanswered (#861)", () => {
+  /** A device with a history id and an offline queue whose handshake was answered. */
+  function connected(extra?: (doc: Y.Doc) => void) {
+    const { server, doc } = seed();
+    extra?.(doc);
+    const base = Y.encodeStateAsUpdate(doc);
+    const storage = createMemoryOfflineStorage();
+    const provider = new SyncProvider({
+      url: "ws://test",
+      doc,
+      lineageId: "room-history-1",
+      reconnectBaseDelayMs: 1,
+      offline: { key: "k", storage, device: "Gerät A", base, saveDebounceMs: 1 },
+    });
+    const internals = provider as unknown as { log: Uint8Array[]; base: Uint8Array; logCovered: number; candidates: Map<number, unknown> };
+    provider.connect();
+    latest().open();
+    latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
+    return { server, doc, provider, internals, storage };
+  }
+  const answer = (server: Y.Doc, doc: Y.Doc) => latest().deliver(serverStep2(server, Y.encodeStateVector(doc)));
+  /** What the server sends live when another device changed a node. */
+  function liveRename(server: Y.Doc, id: string, title: string): Uint8Array {
+    const before = Y.encodeStateVector(server);
+    yRenameNode(server, id, title);
+    const live = encoding.createEncoder();
+    encoding.writeVarUint(live, MSG_SYNC);
+    syncProtocol.writeUpdate(live, Y.encodeStateAsUpdate(server, before));
+    return encoding.toUint8Array(live);
+  }
+  const reconcileLog = (bytes: Uint8Array) => {
+    const decoder = decoding.createDecoder(bytes);
+    decoding.readVarUint(decoder);
+    decoding.readVarString(decoder);
+    const base = decoding.readVarUint8Array(decoder);
+    decoding.readVarUint8Array(decoder);
+    const log: Uint8Array[] = [];
+    if (decoding.hasContent(decoder)) {
+      const count = decoding.readVarUint(decoder);
+      for (let index = 0; index < count; index++) log.push(decoding.readVarUint8Array(decoder));
+    }
+    return { base, log };
+  };
+  const stateWith = (base: Uint8Array, log: Uint8Array[]) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, base);
+    for (const entry of log) Y.applyUpdate(doc, entry);
+    return Y.encodeStateAsUpdate(doc);
+  };
+
+  test("an answer that comes after the base moved does not take an unanswered edit out of the log", async () => {
+    const { server, doc, provider, internals } = connected();
+    await settle();
+    // First edit: answered. The answer makes it known to the room and the save is still waiting
+    // when the second edit leaves, so its probe notes a log of two entries.
+    yRenameNode(doc, "alpha", "A1");
+    answer(server, doc);
+    yRenameNode(doc, "beta", "B1");
+    // The save moves the base past the first entry: the second probe now stands for a log of one.
+    await settle();
+    expect(internals.log).toHaveLength(1);
+    // A third edit, then the answer for the second probe. It confirms the second edit and not the third.
+    yRenameNode(doc, "gamma", "C1");
+    answer(server, doc);
+    await settle();
+    expect(internals.log).toHaveLength(1);
+    // The next connection carries the third edit in the log.
+    latest().close(1006);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    latest().open();
+    // The reconcile waits for the room's history id.
+    latest().deliver(lineageAnswer(0, "room-history-1"));
+    const { base, log } = reconcileLog(latest().sent.filter((bytes) => messageType(bytes) === MSG_RECONCILE).at(-1)!);
+    expect(stateWith(base, log)).toEqual(Y.encodeStateAsUpdate(doc));
+    provider.destroy();
+  });
+
+  test("a note whose reconcile does not fit one frame: the log starts from nothing and later edits stay in it", async () => {
+    // The server names no difference frames yet, so base and state together are over the budget.
+    const { server, doc, provider, internals } = connected((doc) => doc.getText("big").insert(0, "x".repeat(540_000)));
+    await settle();
+    yRenameNode(doc, "alpha", "A1");
+    answer(server, doc);
+    // The save finds a reconcile that cannot be sent: the base takes the whole state, the log is empty.
+    await settle();
+    expect(internals.log).toHaveLength(0);
+    expect(internals.logCovered).toBe(0);
+    expect(internals.candidates.size).toBe(0);
+    // Now the server names difference frames: the reconcile fits again.
+    latest().deliver(lineageAnswer(CAPABILITY_RECONCILE_DIFF));
+    yRenameNode(doc, "beta", "B1");
+    latest().deliver(liveRename(server, "gamma", "G-fremd"));
+    await settle();
+    // The edit after the fallback is still in the log: base and log together are the local state, and
+    // the base did not move past the edit.
+    expect(stateWith(internals.base, internals.log)).toEqual(Y.encodeStateAsUpdate(doc));
+    const baseDoc = new Y.Doc();
+    Y.applyUpdate(baseDoc, internals.base);
+    expect(yDocToDocument(baseDoc).nodes.get("beta")!.title).toBe("Beta");
+    provider.destroy();
+  });
+
+  // Where the last connection ended is kept in memory only (the stored format does not change).
+  describe("where the last connection ended (memory only)", () => {
+    const reconcilesAfterDrop = async () => {
+      const { server, doc, provider, storage } = connected();
+      await settle();
+      yRenameNode(doc, "alpha", "A1");
+      await settle();
+      latest().close(1006);
+      await settle();
+      return { server, doc, provider, storage };
+    };
+    const reconcileFrames = () => latest().sent.filter((bytes) => messageType(bytes) === MSG_RECONCILE).map(reconcileLog);
+    const baseTitle = (base: Uint8Array) => {
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, base);
+      return yDocToDocument(doc).nodes.get("alpha")!.title;
+    };
+
+    test("the same provider, a room with another history: the edit is not sent again, as on main", async () => {
+      const { provider } = await reconcilesAfterDrop();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      latest().open();
+      // The reconcile waits for the room's history id.
+      expect(reconcileFrames()).toHaveLength(0);
+      latest().deliver(lineageAnswer(0, "another-room-history"));
+      // The base moved to the end of the last connection, so nothing is left to reconcile.
+      expect(reconcileFrames()).toHaveLength(0);
+      expect(baseTitle((provider as unknown as { base: Uint8Array }).base)).toBe("A1");
+      provider.destroy();
+    });
+
+    test("after a restart that point is unknown: the reconcile goes out at once with the older base", async () => {
+      const { storage, provider } = await reconcilesAfterDrop();
+      provider.destroy();
+      const record = storage.records.get("k")!;
+      const second = new SyncProvider({
+        url: "ws://test",
+        doc: docFromRecord(record),
+        lineageId: record.lineageId,
+        offline: { key: "k", storage, device: "Gerät A", base: record.base, log: record.log, logGone: record.logGone, saveDebounceMs: 1 },
+      });
+      second.connect();
+      latest().open();
+      const frames = reconcileFrames();
+      expect(frames).toHaveLength(1);
+      // The base is the older one: it does not hold the edit the last connection sent.
+      expect(baseTitle(frames[0]!.base)).toBe("Alpha");
+      second.destroy();
+    });
   });
 });
 

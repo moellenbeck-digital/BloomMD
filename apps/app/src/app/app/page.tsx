@@ -107,6 +107,7 @@ import {
   type TabIdentity,
   type TabOrigin,
 } from "./document-tabs";
+import { isHistoryAvailable } from "./history-access";
 
 const ONBOARDING_STORAGE_KEY = "bloommd_onboarding_seen";
 const OPEN_TABS_STORAGE_KEY = "bloommd_open_tabs";
@@ -1855,9 +1856,12 @@ function HomeContent({
   );
 
   // Version history of the open note (local folder or cloud; notes of a browser-local workspace have none)
-  const historyAvailable = Boolean(
-    document && !isWorkspaceMindMap(document) && !localWorkspaceActive,
-  );
+  const historyAvailable = isHistoryAvailable({
+    mapView,
+    hasDocument: Boolean(document),
+    isWorkspaceMindMap: Boolean(document && isWorkspaceMindMap(document)),
+    localWorkspaceActive,
+  });
   // The banner shares the column with the canvas only while it is shown, so other notes keep their layout.
   const showConflictBanner = Boolean(
     mapView === "document" &&
@@ -1872,6 +1876,7 @@ function HomeContent({
   }, []);
 
   const openHistory = useCallback(async () => {
+    if (!historyAvailable) return;
     const store = useMindMapStore.getState();
     const current = store.document;
     if (!current || isWorkspaceMindMap(current)) return;
@@ -1882,7 +1887,7 @@ function HomeContent({
     }
     setHistoryCanRestore(true);
     setHistoryOpen(true);
-  }, []);
+  }, [historyAvailable]);
 
   const loadHistory = useCallback(async (): Promise<NoteRevision[]> => {
     const response = await fetch(historyUrl());

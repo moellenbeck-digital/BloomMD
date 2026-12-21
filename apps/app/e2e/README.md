@@ -202,7 +202,7 @@ Nicht ausgewählt sind Fälle ohne `@t<nr>` im Titel und die Specs, die diese Co
 
 ## Sync-Persistenz am Testsystem (#46)
 
-`sync-persistence-t46.spec.ts` (`@t46`) läuft mit der Testsystem-Config (`--grep @t46`) gegen ein System mit Sync-Server (`/api/config` nennt `syncUrl`). Vier Fälle: Reload bei zwei Clients samt Weiterbearbeiten, Wiederverbindung nach getrennter WebSocket, Raumabbau nach Weggang aller Clients (`/health` des Sync-Servers: `rooms` 0, `persistenceFailures` 0), Tab-Schluss im Debounce-Fenster. Der Knoten „Overloads“ wird je Fall auf ein eindeutiges `T46 …` umbenannt und am Ende zurückgesetzt. Die Konten `e2e-t46-…@bloommd.local` bleiben (Löschen liefert dort 401). Ohne Sync-Server und Datei: `collaboration.spec.ts` mit `playwright.collaboration.config.ts`.
+`sync-persistence-t46.spec.ts` (`@t46`) läuft mit der Testsystem-Config (`--grep @t46`) gegen ein System mit Sync-Server (`/api/config` nennt `syncUrl`). Vier Fälle: Reload bei zwei Clients samt Weiterbearbeiten, Wiederverbindung nach getrennter WebSocket, Raumabbau nach Weggang aller Clients (`/health` des Sync-Servers: `rooms` 0, `persistenceFailures` 0), Tab-Schluss im Debounce-Fenster. Der Knoten „Overloads“ wird je Fall auf ein eindeutiges `T46 …` umbenannt und am Ende zurückgesetzt. Vor jedem Fall werden übrig gebliebene `T46 …`-Knoten (Präfix-Suche) auf „Overloads“ zurückgesetzt (#1107), damit ein einmal gescheiterter Reset nicht jeden folgenden Lauf an der Vorbedingung scheitern lässt. Die Konten `e2e-t46-…@bloommd.local` bleiben (Löschen liefert dort 401). Ohne Sync-Server und Datei: `collaboration.spec.ts` mit `playwright.collaboration.config.ts`.
 
 ## Testkonto: Testzeitraum und Hinweis-Mails (#274)
 

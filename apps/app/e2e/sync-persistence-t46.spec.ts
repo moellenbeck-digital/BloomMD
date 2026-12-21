@@ -8,6 +8,7 @@ import { expect, test, type Browser, type BrowserContext, type Page, type TestIn
  * Only the UI and the sync server's /health are used. Test data: one throwaway account per client
  * (`e2e-t46-…@bloommd.local`; the test system answers POST /api/account/delete with 401, so they stay, deletion is
  * attempted anyway) and one node that is renamed to a unique `T46 …` label and renamed back afterwards (reset).
+ * Before every case, leftover `T46 …` nodes of a former run are renamed back to "Overloads" (#1107).
  * Not checkable here: the persisted file/database content itself and the error path of a failing save (unit-tested in
  * packages/sync).
  */
@@ -151,6 +152,32 @@ async function resetNode(browser: Browser, leftover: string[]) {
   }
 }
 
+/** Labels of all `T46 …` nodes in the workspace the client has open (prefix search, #1107). */
+async function leftoverLabels(page: Page): Promise<string[]> {
+  return page.locator('[data-node-label^="T46 "]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-node-label") ?? ""));
+}
+
+/**
+ * Before every case (#1107): all `T46 …` nodes a former run left in the shared workspace go back to "Overloads". Without
+ * this, one failed reset (a run aborted by timeout, a lost connection) makes every following run fail at its precondition
+ * ("Overloads" missing) and the failure keeps itself alive. The flow of the cases itself is unchanged.
+ */
+async function resetLeftovers(browser: Browser) {
+  const client = await signUpAndOpenApp(browser, "reset-pre");
+  try {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const [label] = await leftoverLabels(client.page);
+      if (!label) break;
+      await renameNode(client.page, label, ORIGINAL_LABEL);
+    }
+    await reloadSynced(client.page);
+    expect(await leftoverLabels(client.page)).toEqual([]);
+    await expect(nodeByLabel(client.page, ORIGINAL_LABEL)).toBeVisible();
+  } finally {
+    await dispose(browser, client);
+  }
+}
+
 /**
  * After a failed test only: rename the leftover back. A failing reset is recorded and must not replace the error of the
  * test itself — in the finally block it would hide which step failed (#798).
@@ -167,6 +194,10 @@ test.setTimeout(150_000);
 // Playwright has no action limit by default: a click that never succeeds then only ends with the 150 s test timeout,
 // which does not name the step (#798). The test timeout stays unchanged.
 test.use({ actionTimeout: 30_000, navigationTimeout: 45_000 });
+
+test.beforeEach(async ({ browser }) => {
+  await resetLeftovers(browser);
+});
 
 test("@t46 rename at client A is persisted: reload at A and B shows it, editing continues afterwards", async ({ browser }, testInfo) => {
   const clientA = await signUpAndOpenApp(browser, "reload-a");

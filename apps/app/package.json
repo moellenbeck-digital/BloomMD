@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/web-app",
-  "version": "0.8.0-develop.65",
+  "version": "0.8.0-develop.70",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",
@@ -11,6 +11,7 @@
     "release:check": "bun run scripts/release-check.ts",
     "production-auth-smoke": "bun run scripts/production-auth-smoke.ts",
     "db:migrate": "bun run scripts/migrate.ts",
+    "db:schema-status": "bun run scripts/schema-status.ts",
     "db:verify": "bun run scripts/verify-database.ts",
     "db:verify-restore": "bun run scripts/verify-restore.ts",
     "db:restore-drill-marker": "bun run scripts/restore-drill-marker.ts",

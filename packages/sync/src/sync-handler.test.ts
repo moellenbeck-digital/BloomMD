@@ -52,6 +52,7 @@ function createRoom(yDoc: Y.Doc): SyncRoom {
     clients: new Set(),
     awareness: serverAwareness(yDoc),
     awarenessClients: new Map(),
+    lineageId: "test-lineage",
     persistTimer: null,
     persistenceTimeoutTimer: null,
     destroyTimer: null,

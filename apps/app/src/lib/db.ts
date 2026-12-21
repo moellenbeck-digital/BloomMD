@@ -1140,6 +1140,23 @@ async function createMarketSchema() {
       after update of version on bloom_documents
       for each row when (old.version is distinct from new.version) execute function bloom_embedding_enqueue()
   `;
+  // History of a document's room, for the sync server (#861, migration 024). Additive; nothing reads it but the sync server.
+  await sql`
+    create table if not exists bloom_document_lineage (
+      document_id uuid primary key,
+      workspace_id uuid not null,
+      lineage_id uuid not null,
+      version bigint not null,
+      fingerprint text not null,
+      state bytea not null,
+      authors jsonb not null default '[]'::jsonb,
+      updated_at timestamptz not null default now(),
+      constraint bloom_document_lineage_document_workspace_fk
+        foreign key (document_id, workspace_id)
+        references bloom_documents (id, workspace_id)
+        on delete cascade
+    )
+  `;
 }
 
 export interface WorkspaceRecord {

@@ -1,4 +1,5 @@
 import { isMailDeliveryAvailable } from "../src/lib/email";
+import { accountMailLimits, planMailBudget } from "../src/lib/mail-budget";
 import { runTrialReminders } from "../src/lib/trial-reminders";
 import { parseAccountId, TrialAdminError } from "../src/lib/trial-admin";
 
@@ -23,6 +24,7 @@ import { parseAccountId, TrialAdminError } from "../src/lib/trial-admin";
  * (BLOOMMD_E2E_TEST_MODE=1 and BLOOMMD_E2E_MAIL_OUTBOX=<file>) or to delivered@resend.dev; never run it
  * with `--apply` against the production database, a claim made at a made-up time stays.
  *
+ * The dry run adds `mailPlan`: all due mails against the hourly and daily mail limit (`fitsDay`, `hoursNeeded`).
  * The output is one line of numbers; no address is printed. The exit code is 1 when a mail failed or
  * the run stopped early (run it again; finished reminders are skipped).
  */
@@ -75,5 +77,6 @@ for (let index = 0; index < args.length; index += 1) {
 if (apply && !isMailDeliveryAvailable()) fail("RESEND_API_KEY and RESEND_FROM_EMAIL (or the E2E outbox of a test system) are missing: nothing is sent and nothing is claimed.");
 
 const result = await runTrialReminders({ apply, limit, now, userId, includeExisting: process.env.BLOOMMD_TRIAL_REMINDERS_EXISTING === "1" });
-console.log(JSON.stringify(result));
+// Dry run: also say whether all due mails (after the admin's go) fit into the mail budget (#948).
+console.log(JSON.stringify(apply ? result : { ...result, mailPlan: planMailBudget(result.due, accountMailLimits()) }));
 process.exit(result.mailFailed > 0 || result.deferred > 0 ? 1 : 0);

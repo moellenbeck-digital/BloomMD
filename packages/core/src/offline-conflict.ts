@@ -427,6 +427,21 @@ export interface OfflineMergeInput {
   at: number;
   /** Who last changed which node on the server; updated by `commit`. */
   authors?: Map<string, ConflictAuthor>;
+  /**
+   * The device built its state from the history of this room (#861): its lineage id is the room's.
+   * Other node ids than the room's are then a deletion and an addition by someone else, not another
+   * note, so the identity check does not apply. The merge itself is unchanged: the stored base stays
+   * the base.
+   */
+  sharedHistory?: boolean;
+  /**
+   * Yjs state of the device's own edits that the room lacks, built on `base` (#1099): the base plus
+   * the entries of the device's change log that the room does not have, without the entries the
+   * device received. It shows an own value that the device's Y.Doc lost to a value it received (the
+   * other value won in Yjs). Only read with `sharedHistory`; the caller has checked that it holds
+   * nothing the device does not hold.
+   */
+  ownEdits?: Uint8Array;
 }
 
 export interface OfflineMergePlan {
@@ -531,16 +546,46 @@ function rebaseOnRoom(server: Y.Doc, room: MindMapDocument, base: MindMapDocumen
 export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): OfflineMergePlan {
   const localY = docFromUpdate(input.local);
   const baseY = input.base ? docFromUpdate(input.base) : null;
+  const shared = input.sharedHistory === true;
 
   const merged = docFromUpdate(Y.encodeStateAsUpdate(server));
   Y.applyUpdate(merged, input.local);
-  const changed = !sameState(merged, server);
+  const brings = !sameState(merged, server);
 
   const serverDocument = yDocToDocument(server);
   const localDocument = yDocToDocument(localY);
   const baseDocument = baseY ? yDocToDocument(baseY) : null;
+  /**
+   * An offline edit can change nothing in the room's Yjs state: a pure text deletion that hits a
+   * text the room has replaced since (full write, guard repair) only marks already deleted
+   * characters. The CRDT then sees "nothing new", yet the node still shows the old text. A node the
+   * client changed against the base and the room did not change since shows a different text than
+   * the client's: that edit is still to be written (#861).
+   *
+   * Only for a pure deletion: the client wrote no new Yjs entry since the base. An edit with new
+   * entries (typed text, a new title) that the room does not show is an edit the room already had
+   * and another device took back. Writing it again would undo that. A node the room changed too is
+   * not included either: that is a conflict, or an edit the room already has.
+   * Known limit: a deletion the room already had, taken back by a write of exactly the base text,
+   * cannot be told from a deletion that never arrived. It is written again.
+   */
+  const deletesOnly = baseY !== null && (() => {
+    const known = Y.decodeStateVector(Y.encodeStateVector(baseY));
+    for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(localY))) {
+      if (clock > (known.get(client) ?? 0)) return false;
+    }
+    return true;
+  })();
+  const unwritten = deletesOnly && baseDocument !== null && [...baseDocument.nodes].some(([id, base]) => {
+    const local = localDocument.nodes.get(id);
+    const current = serverDocument.nodes.get(id);
+    if (!local || !current) return false;
+    const sameAsBase = (node: MindMapNode) => node.title === base.title && node.content === base.content;
+    return !sameAsBase(local) && sameAsBase(current);
+  });
+  let changed = brings || unwritten;
 
-  if (baseDocument && (
+  if (!shared && baseDocument && (
     !serverDocument.nodes.has(baseDocument.rootId)
     || ([...baseDocument.nodes.keys()].some((id) => !serverDocument.nodes.has(id))
       && [...serverDocument.nodes.keys()].some((id) => !baseDocument.nodes.has(id)))
@@ -590,6 +635,69 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       if (current.title === local.title && current.content === local.content) continue;
       conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
     }
+  }
+
+  if (shared && baseDocument && input.ownEdits) {
+    // An own value the device lost to a received one (#1099). The device's Y.Doc shows the other
+    // value, so the comparison above saw no change of its own. The own edits show the value: a field
+    // that differs from the base, the device's text and the room's text was written by the device and
+    // then replaced by a value the room has. It goes into the node (rule A: the device's text stays,
+    // the room's text becomes the copy), so both values survive.
+    const ownY = docFromUpdate(input.ownEdits);
+    const ownDocument = yDocToDocument(ownY);
+    // A differing text is not enough: Yjs keeps edits at different places of a text, so the device
+    // can show the own change inside a longer text. Only an own entry that the device state no
+    // longer holds (replaced, or deleted by someone else) counts as lost.
+    const localDeletions = Y.createDeleteSetFromStructStore(localY.store);
+    const baseState = Y.decodeStateVector(Y.encodeStateVector(baseY!));
+    const heldByDevice = (item: Y.Item): boolean => {
+      if (Y.getState(localY.store, item.id.client) < item.id.clock + item.length) return false;
+      for (let offset = 0; offset < item.length; offset++) {
+        if (Y.isDeleted(localDeletions, Y.createID(item.id.client, item.id.clock + offset))) return false;
+      }
+      return true;
+    };
+    /** Entries the device wrote since the base that are still alive in the own edits.
+     *  Reads Yjs internals (`_map`, `_start`, `Item.right`): check this block when Yjs is upgraded. */
+    const ownNewItems = (id: string, field: "title" | "content"): Y.Item[] => {
+      const items: Y.Item[] = [];
+      const fresh = (item: Y.Item) => !item.deleted && item.id.clock >= (baseState.get(item.id.client) ?? 0);
+      if (field === "title") {
+        const item = ownY.getMap<Y.Map<unknown>>("nodes").get(id)?._map.get("title");
+        if (item && fresh(item)) items.push(item);
+      } else {
+        for (let item = ownY.getMap<Y.Text>("nodeContents").get(id)?._start ?? null; item; item = item.right) {
+          if (fresh(item)) items.push(item);
+        }
+      }
+      return items;
+    };
+    for (const [id, base] of baseDocument.nodes) {
+      const own = ownDocument.nodes.get(id);
+      const local = localDocument.nodes.get(id);
+      const current = serverDocument.nodes.get(id);
+      if (!own || !local || !current) continue;
+      const lost = (field: "title" | "content") =>
+        own[field] !== base[field] && own[field] !== local[field] && own[field] !== current[field]
+        && ownNewItems(id, field).some((item) => !heldByDevice(item));
+      const title = lost("title");
+      const content = lost("content");
+      if (!title && !content) continue;
+      const { updatedAt } = nodeText(own);
+      const wanted: NodeText = {
+        title: title ? own.title : local.title,
+        content: content ? own.content : local.content,
+        ...(updatedAt ? { updatedAt } : {}),
+      };
+      const open = conflicts.find((conflict) => conflict.nodeId === id);
+      if (open) open.local = wanted;
+      else conflicts.push({ nodeId: id, local: wanted, server: nodeText(current) });
+      localUnchanged.delete(id);
+      localEdits.delete(id);
+      localChanged.add(id);
+      changed = true;
+    }
+    ownY.destroy();
   }
 
   return {

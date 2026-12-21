@@ -90,7 +90,7 @@ async function signUpInContext(context: BrowserContext, label: string, expectTim
 // which can take longer than the 12 s expect timeout. One full sign-up before the first test compiles
 // those routes and the auth path, so the tests below measure sync and not compilation.
 test.beforeAll(async ({ browser }) => {
-  test.setTimeout(180_000);
+  test.setTimeout(400_000); // covers four expectations of 90 s each plus sign-up
   try {
     const warmup = await signUpAndOpenApp(browser, "warmup", 90_000);
     await warmup.context.close();

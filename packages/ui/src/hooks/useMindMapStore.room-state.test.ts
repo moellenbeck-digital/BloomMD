@@ -58,6 +58,24 @@ class FakeWebSocket {
   }
 }
 
+/**
+ * A window that needs no global `Event`. Other test files put a happy-dom `Event` on `globalThis`;
+ * the native `EventTarget` refuses it, so a run of all files in one process failed here (#1152).
+ */
+class FakeWindow {
+  private listeners = new Map<string, Set<() => void>>();
+  addEventListener(type: string, listener: () => void) {
+    if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+    this.listeners.get(type)!.add(listener);
+  }
+  removeEventListener(type: string, listener: () => void) {
+    this.listeners.get(type)?.delete(listener);
+  }
+  dispatch(type: string) {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) listener();
+  }
+}
+
 const globals = globalThis as unknown as { WebSocket: unknown; window?: unknown };
 let originalWebSocket: unknown;
 let originalWindow: unknown;
@@ -239,7 +257,7 @@ describe("store: document from the room state", () => {
   test.each<[string, (reading: FakeWebSocket) => Promise<void>]>([
     ["an input before the answer", async (reading) => {
       reading.open();
-      (globals.window as EventTarget).dispatchEvent(new Event("keydown"));
+      (globals.window as FakeWindow).dispatch("keydown");
       await settle();
     }],
     ["no answer in time", async (reading) => {
@@ -251,7 +269,7 @@ describe("store: document from the room state", () => {
       await settle();
     }],
   ])("a ticket for reading holds after %s", async (_case, fallBack) => {
-    globals.window = new EventTarget();
+    globals.window = new FakeWindow();
     store().setDocument(loaded("write"));
     store().connectSyncUrl("ws://test/ws/doc-1", undefined, undefined, { permission: "read" });
     await settle();
@@ -292,10 +310,10 @@ describe("store: document from the room state", () => {
   });
 
   test("a key press before the answer keeps the document", async () => {
-    globals.window = new EventTarget();
+    globals.window = new FakeWindow();
     const first = await connect();
     FakeWebSocket.instances[0]!.open();
-    (globals.window as EventTarget).dispatchEvent(new Event("keydown"));
+    (globals.window as FakeWindow).dispatch("keydown");
     await settle();
 
     expect(store().yDoc).toBe(first);

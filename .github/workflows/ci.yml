@@ -97,7 +97,7 @@ jobs:
 
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
       BLOOMMD_REQUIRE_AUTH: "1"

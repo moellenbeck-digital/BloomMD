@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Browser, type BrowserContext, type Page, type WebSocketRoute } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -29,6 +29,16 @@ async function syncEvents(page: Page) {
 
 async function signUpAndOpenApp(browser: Browser, label: string) {
   const context = await browser.newContext();
+  try {
+    return await signUpInContext(context, label);
+  } catch (error) {
+    // A failed start must not leave a connected page behind: in a retry it would count as a ghost user (#1146).
+    await context.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function signUpInContext(context: BrowserContext, label: string) {
   const page = await context.newPage();
   let syncRoute: WebSocketRoute | null = null;
   await page.routeWebSocket(/\/ws\//, (route) => {
@@ -63,13 +73,25 @@ async function signUpAndOpenApp(browser: Browser, label: string) {
   };
 }
 
+// Cold start (#1146): on a fresh CI runner `next dev` compiles /signup and /app on the first visit,
+// which can take longer than the 12 s expect timeout. One full sign-up before the first test compiles
+// those routes and the auth path, so the tests below measure sync and not compilation.
+test.beforeAll(async ({ browser }) => {
+  test.setTimeout(120_000);
+  const warmup = await signUpAndOpenApp(browser, "warmup");
+  await warmup.context.close();
+});
+
 test("two clients exchange awareness, sync edits and persist Markdown", async ({ browser }) => {
+  // The room can still list a user whose connection was cut a moment ago (earlier failed start or the
+  // warm-up client). The server removes that user on close, so the count falls to 2 within a few seconds.
+  test.setTimeout(90_000);
   const clientA = await signUpAndOpenApp(browser, "a");
   const clientB = await signUpAndOpenApp(browser, "b");
 
   try {
-    await expect(clientA.page.getByTestId("sync-status")).toContainText("(2)");
-    await expect(clientB.page.getByTestId("sync-status")).toContainText("(2)");
+    await expect(clientA.page.getByTestId("sync-status")).toContainText("(2)", { timeout: 30_000 });
+    await expect(clientB.page.getByTestId("sync-status")).toContainText("(2)", { timeout: 30_000 });
 
     await clientA.page.locator('[data-node-label="Branch A"]').first().click();
     await expect(

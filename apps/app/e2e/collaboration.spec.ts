@@ -27,10 +27,10 @@ async function syncEvents(page: Page) {
   return page.evaluate(() => (window as unknown as { __bloommdSyncEvents?: unknown[] }).__bloommdSyncEvents ?? []);
 }
 
-async function signUpAndOpenApp(browser: Browser, label: string) {
+async function signUpAndOpenApp(browser: Browser, label: string, expectTimeout?: number) {
   const context = await browser.newContext();
   try {
-    return await signUpInContext(context, label);
+    return await signUpInContext(context, label, expectTimeout);
   } catch (error) {
     // A failed start must not leave a connected page behind: in a retry it would count as a ghost user (#1146).
     await context.close().catch(() => undefined);
@@ -38,7 +38,20 @@ async function signUpAndOpenApp(browser: Browser, label: string) {
   }
 }
 
-async function signUpInContext(context: BrowserContext, label: string) {
+async function signUpAndOpenPair(browser: Browser, labelA: string, labelB: string) {
+  const clientA = await signUpAndOpenApp(browser, labelA);
+  try {
+    const clientB = await signUpAndOpenApp(browser, labelB);
+    return { clientA, clientB };
+  } catch (error) {
+    // Client A must not stay connected when B fails to start: it would be a ghost user in the next attempt.
+    await clientA.context.close().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function signUpInContext(context: BrowserContext, label: string, expectTimeout?: number) {
+  const wait = expectTimeout === undefined ? undefined : { timeout: expectTimeout };
   const page = await context.newPage();
   let syncRoute: WebSocketRoute | null = null;
   await page.routeWebSocket(/\/ws\//, (route) => {
@@ -59,10 +72,10 @@ async function signUpInContext(context: BrowserContext, label: string) {
   await page.getByLabel("Password").fill(PASSWORD);
   await page.getByTestId("signup-consent").check();
   await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page).toHaveURL((url) => url.pathname === "/app");
-  await expect(page.getByTestId("mindmap-canvas")).toBeVisible();
-  await expect(page.locator('[data-node-label="Collaboration Shared"]').first()).toBeVisible();
-  await expect(page.getByTestId("sync-status"), `Sync events: ${JSON.stringify(await syncEvents(page))}`).toContainText("Synced");
+  await expect(page).toHaveURL((url) => url.pathname === "/app", wait);
+  await expect(page.getByTestId("mindmap-canvas")).toBeVisible(wait);
+  await expect(page.locator('[data-node-label="Collaboration Shared"]').first()).toBeVisible(wait);
+  await expect(page.getByTestId("sync-status"), `Sync events: ${JSON.stringify(await syncEvents(page))}`).toContainText("Synced", wait);
   return {
     context,
     page,
@@ -77,17 +90,22 @@ async function signUpInContext(context: BrowserContext, label: string) {
 // which can take longer than the 12 s expect timeout. One full sign-up before the first test compiles
 // those routes and the auth path, so the tests below measure sync and not compilation.
 test.beforeAll(async ({ browser }) => {
-  test.setTimeout(120_000);
-  const warmup = await signUpAndOpenApp(browser, "warmup");
-  await warmup.context.close();
+  test.setTimeout(180_000);
+  try {
+    const warmup = await signUpAndOpenApp(browser, "warmup", 90_000);
+    await warmup.context.close();
+  } catch (error) {
+    // Only the compilation matters here. A broken app fails the tests below with their own messages;
+    // a failure in this hook would only move the cold-start flake from the first test into the hook.
+    console.warn("[collaboration warm-up] did not finish:", error instanceof Error ? error.message : error);
+  }
 });
 
 test("two clients exchange awareness, sync edits and persist Markdown", async ({ browser }) => {
-  // The room can still list a user whose connection was cut a moment ago (earlier failed start or the
-  // warm-up client). The server removes that user on close, so the count falls to 2 within a few seconds.
+  // Retry #1 of this test once saw a third user in the room ("Synced(3)"). The cause is not proven. The server
+  // removes a user on close, so a leftover count falls to 2 within a few seconds; this window waits for that.
   test.setTimeout(90_000);
-  const clientA = await signUpAndOpenApp(browser, "a");
-  const clientB = await signUpAndOpenApp(browser, "b");
+  const { clientA, clientB } = await signUpAndOpenPair(browser, "a", "b");
 
   try {
     await expect(clientA.page.getByTestId("sync-status")).toContainText("(2)", { timeout: 30_000 });
@@ -203,8 +221,7 @@ async function expectRoomsTornDown() {
 }
 
 test("@t46 rename at client A is persisted: reload at A and at B shows the new state", async ({ browser }) => {
-  const clientA = await signUpAndOpenApp(browser, "t46-reload-a");
-  const clientB = await signUpAndOpenApp(browser, "t46-reload-b");
+  const { clientA, clientB } = await signUpAndOpenPair(browser, "t46-reload-a", "t46-reload-b");
 
   try {
     const label = t46Label("reload");
@@ -224,8 +241,7 @@ test("@t46 rename at client A is persisted: reload at A and at B shows the new s
 });
 
 test("@t46 state survives room teardown after all clients left", async ({ browser }) => {
-  const clientA = await signUpAndOpenApp(browser, "t46-teardown-a");
-  const clientB = await signUpAndOpenApp(browser, "t46-teardown-b");
+  const { clientA, clientB } = await signUpAndOpenPair(browser, "t46-teardown-a", "t46-teardown-b");
   const label = t46Label("teardown");
 
   try {
@@ -274,8 +290,7 @@ test("@t46 change right before closing the tab is persisted", async ({ browser }
 });
 
 test("@t46 editing continues after reload without error and the next reload shows the newest state", async ({ browser }) => {
-  const clientA = await signUpAndOpenApp(browser, "t46-edit-a");
-  const clientB = await signUpAndOpenApp(browser, "t46-edit-b");
+  const { clientA, clientB } = await signUpAndOpenPair(browser, "t46-edit-a", "t46-edit-b");
 
   try {
     const first = t46Label("edit-1");

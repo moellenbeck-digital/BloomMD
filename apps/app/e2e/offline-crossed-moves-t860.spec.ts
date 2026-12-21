@@ -109,7 +109,7 @@ test.afterEach(async ({}, testInfo) => {
   current = undefined;
 });
 
-test("@t860 both online, moves cross in transit: both maps and the file keep every node", async ({ browser }, testInfo) => {
+test("@t860 @t1081 both online, moves cross in transit: both maps and the file keep every node", async ({ browser }, testInfo) => {
   const { run, a, b, errors } = await start(browser, testInfo);
   current = run;
   const lineA = await delayLine(a);
@@ -133,7 +133,7 @@ test("@t860 both online, moves cross in transit: both maps and the file keep eve
   expect(errors).toEqual([]);
 });
 
-test("@t860 one device offline: its crossed move comes back without losing a node", async ({ browser }, testInfo) => {
+test("@t860 @t1081 one device offline: its crossed move comes back without losing a node", async ({ browser }, testInfo) => {
   const { run, a, b, errors } = await start(browser, testInfo);
   current = run;
 
@@ -149,7 +149,7 @@ test("@t860 one device offline: its crossed move comes back without losing a nod
   expect(errors).toEqual([]);
 });
 
-test("@t860 both devices offline: crossed moves merge into one complete tree", async ({ browser }, testInfo) => {
+test("@t860 @t1081 both devices offline: crossed moves merge into one complete tree", async ({ browser }, testInfo) => {
   const { run, a, b, errors } = await start(browser, testInfo);
   current = run;
 

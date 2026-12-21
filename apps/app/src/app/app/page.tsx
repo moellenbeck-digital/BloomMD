@@ -721,6 +721,12 @@ function HomeContent({
   const [workspaceRenaming, setWorkspaceRenaming] = useState(false);
 
   const [mapView, setMapView] = useState<"document" | "workspace">("document");
+  // Only the save hint of the derived graph view belongs to that view; every other message stays.
+  const derivedSaveHintRef = useRef(t.derivedWorkspaceSave);
+  derivedSaveHintRef.current = t.derivedWorkspaceSave;
+  useEffect(() => {
+    useMindMapStore.getState().clearStatusMessageIf(derivedSaveHintRef.current);
+  }, [mapView]);
   const [healthOpen, setHealthOpen] = useState(false);
   const [createKind, setCreateKind] = useState<CreateEntryKind | null>(null);
   /** Folder preselected in the create dialog: the folder selected in the overview, otherwise the top level. */
@@ -2834,6 +2840,7 @@ function HomeContent({
               ref={toolbarRef}
               onReload={reload}
               onSaveFile={saveDocument}
+              derivedViewActive={mapView === "workspace"}
               onToggleHelp={() => setHelpOpen((o) => !o)}
               onOpenAbout={() => setAboutOpen(true)}
               onToggleCommandPalette={() => setCommandPaletteOpen(true)}

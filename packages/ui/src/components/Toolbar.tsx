@@ -38,6 +38,8 @@ interface ToolbarProps {
   onShareLink?: () => void | Promise<void>;
   /** Opens the version history of the open note (notes in a local folder or the cloud). */
   onOpenHistory?: () => void;
+  /** True while the host shows the derived workspace overview (graph view): saving there only shows the hint. */
+  derivedViewActive?: boolean;
 }
 
 export interface ToolbarHandle {
@@ -124,7 +126,7 @@ function ToolbarMenu({ label, Icon, testId, children }: ToolbarMenuProps) {
 
 const toolbarMenuItemClass = "flex w-full items-center gap-2 rounded-md px-2.5 py-2 pointer-coarse:min-h-11 text-left text-sm text-[var(--color-ink-muted)] transition-colors hover:bg-[var(--color-surface-sunken)] hover:text-[var(--color-ink)]";
 
-export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar({ autosave, onReload, onToggleHelp, onOpenAbout, onToggleCommandPalette, onOpenFeedback, feedbackTestId, onOpenOnboarding, docsHref, accountHref, onCreateFolder, onCreateFromTemplate, onNewFile, onSaveFile, onImportFile, onCreateNew, onDeliverExport, onShareLink, onOpenHistory }, ref) {
+export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar({ autosave, onReload, onToggleHelp, onOpenAbout, onToggleCommandPalette, onOpenFeedback, feedbackTestId, onOpenOnboarding, docsHref, accountHref, onCreateFolder, onCreateFromTemplate, onNewFile, onSaveFile, onImportFile, onCreateNew, onDeliverExport, onShareLink, onOpenHistory, derivedViewActive }, ref) {
   const { t, locale, toggleLocale } = useLocale();
   const platform = usePlatform();
   const { theme, toggleTheme, customTheme, saveCustomTheme, resetCustomTheme } = useTheme();
@@ -179,12 +181,12 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
   }, [t, setDocument, onNewFile, onCreateNew, platform]);
 
   const onSave = useCallback(async () => {
-    if (!document) return;
-    if (isWorkspaceMindMap(document)) {
+    if (derivedViewActive || (document && isWorkspaceMindMap(document))) {
       setSaved(false);
       useMindMapStore.getState().setStatusMessage(t.derivedWorkspaceSave);
       return;
     }
+    if (!document) return;
     setSaving(true);
     setSaveError(false);
 
@@ -206,7 +208,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
     } finally {
       setSaving(false);
     }
-  }, [document, onSaveFile, platform, setStorageMetadata, t.derivedWorkspaceSave]);
+  }, [derivedViewActive, document, onSaveFile, platform, setStorageMetadata, t.derivedWorkspaceSave]);
 
   const [exportOpen, setExportOpen] = useState(false);
   const exportMenuRef = useRef<HTMLDivElement>(null);

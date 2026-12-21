@@ -1,37 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { productionConfigErrors, productionConfigWarnings } from "./production-config";
-
-function appEnv(): NodeJS.ProcessEnv {
-  return {
-    DATABASE_URL: "postgresql://u:p@app-db:5432/bloommd?sslmode=require",
-    BLOOMMD_AUTH_SECRET: "Uz8v-71mQp4R_yB6tK2sL9wX0c3D5e7F",
-    BLOOMMD_REQUIRE_AUTH: "1",
-    BLOOMMD_BETA_ACCESS: "1",
-    BLOOMMD_BETA_ALLOWED_EMAILS: "tester@bloommd.local",
-    BLOOMMD_BILLING_ENABLED: "0",
-    BLOOMMD_FEEDBACK_ENABLED: "1",
-    BLOOMMD_FEEDBACK_GITHUB_TOKEN: "github_pat_feedback_token_with_entropy_123456789",
-    BLOOMMD_FEEDBACK_GITHUB_REPO: "moellenbeck-digital/BloomMD",
-    BLOOMMD_FEEDBACK_S3_ENDPOINT: "https://s3.bloommd.app",
-    BLOOMMD_FEEDBACK_S3_REGION: "eu-central-1",
-    BLOOMMD_FEEDBACK_S3_BUCKET: "bloommd-feedback",
-    BLOOMMD_FEEDBACK_S3_ACCESS_KEY_ID: "feedback-access",
-    BLOOMMD_FEEDBACK_S3_SECRET_ACCESS_KEY: "fdbk-N8vQ4mR2zP7xL9cT6yA3wH5uJ1sK",
-    RESEND_API_KEY: "re_app",
-    RESEND_FROM_EMAIL: "BloomMD <app@bloommd.app>",
-    SENTRY_DSN: "https://abc@example.ingest.sentry.io/1",
-    NEXT_PUBLIC_SENTRY_DSN: "https://abc@example.ingest.sentry.io/1",
-    NEXT_PUBLIC_SITE_URL: "https://bloommd.app",
-    NEXT_PUBLIC_APP_URL: "https://bloommd.app",
-    NEXT_PUBLIC_MARKETING_URL: "https://bloommd.io",
-    BLOOMMD_LEGAL_BUSINESS_NAME: "BloomMD",
-    BLOOMMD_LEGAL_OWNER_NAME: "Dennis Moellenbeck",
-    BLOOMMD_LEGAL_STREET: "Hauptweg 7",
-    BLOOMMD_LEGAL_POSTAL_CITY: "48143 Muenster",
-    BLOOMMD_LEGAL_EMAIL: "legal@bloommd.app",
-    BLOOMMD_LEGAL_RESPONSIBLE_CONTENT: "Dennis Moellenbeck",
-  } as unknown as NodeJS.ProcessEnv;
-}
+import { appEnv } from "./production-config.fixture";
 
 describe("product app production config", () => {
   test("accepts a complete private app configuration", () => {

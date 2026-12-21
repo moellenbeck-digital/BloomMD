@@ -2,7 +2,7 @@
  * Ticket #19 — Der Workspace-Speicherhinweis („Workspace-Ansichten sind abgeleitet“) gehört nur zum
  * Workspace-Dokument, für das er entstand, und verschwindet beim Öffnen einer Datei. Alle Fälle tragen @t19.
  *
- * Kriterien K1–K4 stehen im Testtitel, je Kriterium ein eigenes `expect`. Der lokale Ordner kommt aus dem
+ * Kriterien K1–K6 stehen im Testtitel, je Kriterium ein eigenes `expect`. Der lokale Ordner kommt aus dem
  * In-Memory-Ordner-Mock (`showDirectoryPicker`, wie in document-tabs.spec.ts); auf dem Server wird nichts
  * geschrieben. Jeder Fall legt ein eigenes Konto an (Repo-Konvention).
  *
@@ -199,6 +199,19 @@ const folderState = (page: Page) =>
     return JSON.stringify({ files: mock.files, created: mock.created });
   });
 
+/** Öffnet den Ordner-Mock, geht über eine Datei in die Übersicht zurück (dann ist die Werkzeugleiste zum Speichern da). */
+async function openOverviewAfterFile(page: Page) {
+  await page.getByTestId("open-browser-workspace").click();
+  await expect(page.getByTestId("workspace-readonly")).toBeVisible();
+  await page.getByTestId("map-view-workspace").click();
+  await expect(page.getByTestId("workspace-map")).toBeVisible();
+  await page.locator(".react-flow__node").filter({ has: page.getByTestId("workspace-node-file"), hasText: "overview" }).first().dblclick({ delay: 80 });
+  await expect(page.getByTestId("map-view-document")).toHaveAttribute("aria-pressed", "true");
+  await expect(rootOf(page, "Local Overview")).toBeVisible();
+  await page.getByTestId("workspace-navigation-back").click();
+  await expect(page.getByTestId("workspace-map")).toBeVisible();
+}
+
 test.describe("Workspace-Speicherhinweis folgt dem Dokument @t19", () => {
   test.setTimeout(120_000);
 
@@ -249,5 +262,45 @@ test.describe("Workspace-Speicherhinweis folgt dem Dokument @t19", () => {
     await page.getByTestId("toolbar-save").click();
     await expect.poll(() => folderState(page)).not.toBe(before);
     await expect(hint).toHaveCount(0);
+  });
+  test("K5: der Schließen-Knopf entfernt den Hinweis, die Übersicht bleibt @t19", async ({ page, request }) => {
+    const email = uniqueEmail("close");
+    await createAccount(request, email);
+    await prepare(page);
+    await installBrowserWorkspaceMock(page);
+    await login(page, email);
+
+    const hint = page.getByRole("status").filter({ hasText: HINT });
+
+    await openOverviewAfterFile(page);
+    const before = await folderState(page);
+
+    await page.getByTestId("toolbar-save").click();
+    await expect(hint).toBeVisible();
+
+    await hint.getByRole("button", { name: "Meldung schließen" }).click();
+    await expect(hint).toHaveCount(0);
+    await expect(page.getByTestId("workspace-map")).toBeVisible();
+    expect(await folderState(page)).toBe(before);
+  });
+
+  test("K6: der Wechsel in die Dokumentansicht entfernt den Hinweis @t19", async ({ page, request }) => {
+    const email = uniqueEmail("switch");
+    await createAccount(request, email);
+    await prepare(page);
+    await installBrowserWorkspaceMock(page);
+    await login(page, email);
+
+    const hint = page.getByRole("status").filter({ hasText: HINT });
+
+    await openOverviewAfterFile(page);
+
+    await page.getByTestId("toolbar-save").click();
+    await expect(hint).toBeVisible();
+
+    await page.getByTestId("map-view-document").click();
+    await expect(page.getByTestId("workspace-map")).toHaveCount(0);
+    await expect(hint).toHaveCount(0);
+    await expect(page.getByText(HINT)).toHaveCount(0);
   });
 });

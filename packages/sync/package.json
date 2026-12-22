@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@bloommd/core": "workspace:*",
-    "hono": "^4.13.12",
+    "hono": "^4.13.26",
     "lib0": "^0.2.117",
     "postgres": "^3.4.9",
     "y-protocols": "^1.0.7",

@@ -26,6 +26,8 @@ export function workspaceErrorResponse(error: unknown, fallback: string, request
       "Invalid agent task.",
       "Invalid agent proposal.",
       "Invalid shared document.",
+      "Invalid comment target.",
+      "Comment must contain between 1 and 4000 characters.",
     ]);
     if (badRequest.has(error.message)) return NextResponse.json({ error: error.message }, { status: 400 });
     if (error.message === "LAST_OWNER") return NextResponse.json({ error: "The last workspace owner cannot leave, be removed, or be demoted." }, { status: 409 });
@@ -41,6 +43,7 @@ export function workspaceErrorResponse(error: unknown, fallback: string, request
       error.message === "Personal workspaces cannot be left." ||
       error.message === "Workspace agent or document not found." ||
       error.message === "Shared document not found." ||
+      error.message === "Comment document not found." ||
       error.message === "Agent task is not available." ||
       error.message === "Agent proposal is not available." ||
       error.message === "Agent token not found."

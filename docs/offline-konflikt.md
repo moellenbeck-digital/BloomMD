@@ -302,6 +302,47 @@ Das Gerät markiert eigene Einträge nicht als „gesendet“: Der Server prüft
 noch `SYNC_MAX_MESSAGE_BYTES`. Offene Grenze: Das Gerät nimmt beim Abbruch weiter den ganzen lokalen Stand als abgeglichen (`base`
 rückt vor), auch eine live gesendete Eingabe ohne Antwort; erst ein späterer Teil ändert das (#861, Punkt 3).
 
+## Aufwand je Meldung (#1125)
+
+Eine Meldung mit Geräte-Angaben ist `MSG_RECONCILE` oder `MSG_RECONCILE_DIFF`. Der Test
+`packages/sync/src/reconcile-message-cost.test.ts` misst, wie lange der Server an einer solchen Meldung arbeitet, und hält
+je Fall eine grobe Obergrenze fest. Die Obergrenzen liegen weit über den Messwerten, damit ein langsamerer CI-Rechner den
+Test nicht rot macht. Sie fangen eine Änderung, die einen Fall um ein Mehrfaches verschlechtert. Gemessen wurde nur; am
+Produktcode ändert dieser Stand nichts.
+
+Messwerte vom 22.12.2026, ein Mac mit Apple-Chip, bun 1.4.5, Raum im Arbeitsspeicher, ohne Netz. Die Zahlen sind
+Größenordnungen aus wenigen Läufen, keine Zusagen für Prod. Ausgabe der Werte: `COST_REPORT=1 bun test packages/sync/src/reconcile-message-cost.test.ts`.
+
+| Fall (eine Meldung) | Frame | Gemessen | Obergrenze im Test |
+|---|---|---|---|
+| Ganzer Frame nahe am Limit (999 Knoten, kein Konflikt) | 904 KB | rund 40–60 ms | 2 s |
+| Differenz-Frame, Notiz von etwa 700 KB (999 Knoten, kein Konflikt) | 882 KB | rund 40–60 ms | 2 s |
+| Frame über 1 MiB | über 1 MiB | wird mit 1009 abgewiesen, bevor der Server ihn liest | 2 s |
+| Änderungsprotokoll mit 10.000 Einträgen (Obergrenze) | 147 KB | rund 40–100 ms | 2 s |
+| Änderungsprotokoll mit 10.001 Einträgen | 147 KB | wird verworfen (`offline.log`, `dropped`), rund 1 ms; der Abgleich läuft wie vorher | 2 s |
+| 300 Konflikte (jeder Knoten auf beiden Seiten umbenannt) | 66 KB | rund 0,3–0,6 s | 10 s |
+| 1.000 Konflikte | 224 KB | rund 4–6 s | 60 s |
+| 2.000 Konflikte | 459 KB | rund 19–20 s (einzelner Handlauf, nicht im Test) | – |
+
+Lesart:
+
+- **Größe und Protokoll:** In den gemessenen Fällen (neue Einträge ohne Konflikt) hängt die Arbeit an der Größe der Meldung. Das Nachrichtenlimit (1 MiB) und die
+  Grenzen des Protokolls (10.000 Einträge, 256 KiB, Rechenbudget) begrenzen sie. Die Rechenzeit liegt im Bereich
+  von Millisekunden bis wenigen Zehntel Sekunden. Das stützt die Aussage weiter oben: Die Zeit entspricht der eines
+  normalen Sync-Updates gleicher Größe.
+- **Konflikte:** Mit der Zahl der Konflikte wächst die Zeit etwa mit dem Quadrat (300 → 1.000 Konflikte: gut zehnfache Zeit
+  bei gut dreifacher Zahl; 1.000 → 2.000: gut vierfach). Der Frame bleibt dabei weit unter dem Nachrichtenlimit. Die
+  Nachrichtengrenze begrenzt also die Eingabegröße, aber nicht die Rechenzeit im Konfliktpfad. Der Server arbeitet an einer
+  Meldung in einem Stück; währenddessen bearbeitet derselbe Prozess keine anderen Meldungen. Nichts geht verloren: Jeder
+  Konflikt bekommt seine Kopie (der Test prüft die Zahl).
+- **Was daraus folgt:** Eine feste Obergrenze je Schritt im Konfliktpfad ist ein eigenes Vorhaben (#1124). Es braucht erst
+  einen Entwurf, weil sich bei sehr vielen Konflikten das Verhalten ändern würde. Die Messwerte oben sind der Ausgangswert
+  dafür. Die Ursache des Anstiegs ist nicht per Profil belegt. Aus dem Code liegt nahe (B): Der Konfliktpfad baut je Konflikt das Dokument des Raums neu auf
+  (`packages/core/src/offline-conflict.ts`, `commit`) und öffnet je Konflikt eine Transaktion. Das kostet je Konflikt Zeit in der Größe der Notiz.
+- **Nicht gemessen:** Das Schließen von Lücken im Änderungsprotokoll (teurer Pfad, Rechenbudget 100.000 Einheiten),
+  Verteilung der Änderungen an andere verbundene Clients, Zeit im Prod-Betrieb (Datenbank, mehrere Räume gleichzeitig), Last durch viele Meldungen kurz
+  hintereinander, Speicherbedarf.
+
 ## Alte Clients ohne Verlaufs-Angabe (#861, #1097)
 
 Ein Client, der die Verlaufs-Angabe nicht sendet (`MSG_LINEAGE`), bleibt auf dem alten Weg. Der Server schließt nichts
@@ -426,6 +467,8 @@ alten Stand behalten, daher vorher alle Clients schließen und warten, bis der R
 # Unit-/Integrationstests (gezielt)
 bun test packages/core/src/offline-conflict.test.ts
 bun test packages/sync/src/offline-merge.test.ts
+# Aufwand je Meldung (#1125); mit COST_REPORT=1 gibt der Test die Messwerte aus
+bun test packages/sync/src/reconcile-message-cost.test.ts
 bun test packages/ui/src/sync/offline-queue.test.ts packages/ui/src/hooks/useMindMapStore.offline.test.ts
 
 # E2E @t261 und @t493, lokal (eigener Sync-Server und Arbeitsordner, zwei Browser-Kontexte, Offline über Playwright)

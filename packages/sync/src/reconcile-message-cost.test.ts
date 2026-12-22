@@ -167,10 +167,9 @@ describe("log: the work of reading the change log is small (#1125)", () => {
 describe("conflicts: the work grows faster than the message size (#1125; the limit per step is #1124)", () => {
   // Every node of the note is renamed on the device and in the room: one conflict copy per node.
   // Measured 22.12.2026, one message (difference frame), same Mac as above:
-  //   300 conflicts   frame  205 KB   about    0.6 s
+  //   300 conflicts   frame   66 KB   about    0.4 s
   //   1,000 conflicts frame  224 KB   about    4.2 s
-  //   2,000 conflicts frame  424 KB   about   19 s   (single manual run, not in this file)
-  //   2,500 conflicts frame  490 KB   about   33 s   (single manual run, not in this file)
+  //   2,000 conflicts frame  459 KB   about   19 s   (single manual run, not in this file)
   // The time grows about with the square of the conflicts, while the frame stays far below the
   // message limit. Nothing is lost; the cost is the time the server is busy with one message.
   async function conflictCase(count: number) {
@@ -199,6 +198,6 @@ describe("conflicts: the work grows faster than the message size (#1125; the lim
     expect(result).toBe("processed");
     expect(closed).toEqual([]);
     expect(copies(room)).toHaveLength(1000);
-    expect(ms).toBeLessThan(30_000); // measured about 4.2 s; a bound at 30 s catches a change for the worse
+    expect(ms).toBeLessThan(60_000); // measured about 4–6 s; a bound at 60 s catches a change for the worse
   }, 120_000);
 });

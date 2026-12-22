@@ -318,28 +318,29 @@ Größenordnungen aus wenigen Läufen, keine Zusagen für Prod. Ausgabe der Wert
 | Ganzer Frame nahe am Limit (999 Knoten, kein Konflikt) | 904 KB | rund 40–60 ms | 2 s |
 | Differenz-Frame, Notiz von etwa 700 KB (999 Knoten, kein Konflikt) | 882 KB | rund 40–60 ms | 2 s |
 | Frame über 1 MiB | über 1 MiB | wird mit 1009 abgewiesen, bevor der Server ihn liest | 2 s |
-| Änderungsprotokoll mit 10.000 Einträgen (Obergrenze) | 147 KB | rund 60–120 ms | 2 s |
+| Änderungsprotokoll mit 10.000 Einträgen (Obergrenze) | 147 KB | rund 40–100 ms | 2 s |
 | Änderungsprotokoll mit 10.001 Einträgen | 147 KB | wird verworfen (`offline.log`, `dropped`), rund 1 ms; der Abgleich läuft wie vorher | 2 s |
-| 300 Konflikte (jeder Knoten auf beiden Seiten umbenannt) | 205 KB | rund 0,3–0,6 s | 10 s |
-| 1.000 Konflikte | 224 KB | rund 4–5 s | 30 s |
-| 2.000 Konflikte | 424 KB | rund 19 s (einzelner Handlauf, nicht im Test) | – |
-| 2.500 Konflikte | 490 KB | rund 33 s (einzelner Handlauf, nicht im Test) | – |
+| 300 Konflikte (jeder Knoten auf beiden Seiten umbenannt) | 66 KB | rund 0,3–0,6 s | 10 s |
+| 1.000 Konflikte | 224 KB | rund 4–6 s | 60 s |
+| 2.000 Konflikte | 459 KB | rund 19–20 s (einzelner Handlauf, nicht im Test) | – |
 
 Lesart:
 
-- **Größe und Protokoll:** Ohne Konflikte hängt die Arbeit an der Größe der Meldung. Das Nachrichtenlimit (1 MiB) und die
+- **Größe und Protokoll:** In den gemessenen Fällen (neue Einträge ohne Konflikt) hängt die Arbeit an der Größe der Meldung. Das Nachrichtenlimit (1 MiB) und die
   Grenzen des Protokolls (10.000 Einträge, 256 KiB, Rechenbudget) begrenzen sie. Die Rechenzeit liegt im Bereich
   von Millisekunden bis wenigen Zehntel Sekunden. Das stützt die Aussage weiter oben: Die Zeit entspricht der eines
   normalen Sync-Updates gleicher Größe.
-- **Konflikte:** Mit der Zahl der Konflikte wächst die Zeit etwa mit dem Quadrat (300 → 1.000 Konflikte: gut siebenfache Zeit
-  bei gut dreifacher Zahl; 1.000 → 2.000: knapp fünffach). Der Frame bleibt dabei weit unter dem Nachrichtenlimit. Die
+- **Konflikte:** Mit der Zahl der Konflikte wächst die Zeit etwa mit dem Quadrat (300 → 1.000 Konflikte: gut zehnfache Zeit
+  bei gut dreifacher Zahl; 1.000 → 2.000: gut vierfach). Der Frame bleibt dabei weit unter dem Nachrichtenlimit. Die
   Nachrichtengrenze begrenzt also die Eingabegröße, aber nicht die Rechenzeit im Konfliktpfad. Der Server arbeitet an einer
   Meldung in einem Stück; währenddessen bearbeitet derselbe Prozess keine anderen Meldungen. Nichts geht verloren: Jeder
   Konflikt bekommt seine Kopie (der Test prüft die Zahl).
 - **Was daraus folgt:** Eine feste Obergrenze je Schritt im Konfliktpfad ist ein eigenes Vorhaben (#1124). Es braucht erst
   einen Entwurf, weil sich bei sehr vielen Konflikten das Verhalten ändern würde. Die Messwerte oben sind der Ausgangswert
-  dafür. Die Ursache des Anstiegs (welcher Schritt im Konfliktpfad) ist hier nicht eingegrenzt.
-- **Nicht gemessen:** Zeit im Prod-Betrieb (Datenbank, mehrere Räume gleichzeitig), Last durch viele Meldungen kurz
+  dafür. Die Ursache des Anstiegs ist nicht per Profil belegt. Aus dem Code liegt nahe (B): Der Konfliktpfad baut je Konflikt das Dokument des Raums neu auf
+  (`packages/core/src/offline-conflict.ts`, `commit`) und öffnet je Konflikt eine Transaktion. Das kostet je Konflikt Zeit in der Größe der Notiz.
+- **Nicht gemessen:** Das Schließen von Lücken im Änderungsprotokoll (teurer Pfad, Rechenbudget 100.000 Einheiten),
+  Verteilung der Änderungen an andere verbundene Clients, Zeit im Prod-Betrieb (Datenbank, mehrere Räume gleichzeitig), Last durch viele Meldungen kurz
   hintereinander, Speicherbedarf.
 
 ## Alte Clients ohne Verlaufs-Angabe (#861, #1097)

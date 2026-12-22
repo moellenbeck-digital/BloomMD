@@ -360,6 +360,96 @@ describe("statesFromLog: the device's own edits the room lacks (#1099)", () => {
     expect((starved.ownEditsError as Error | undefined)?.message).toContain("more work");
   });
 
+  // The chain of the test above, with `chain` entries the room has and one entry it lacks.
+  function gapChain(chain: number) {
+    const { room, device, base } = pair();
+    const log: Uint8Array[] = [];
+    device.on("update", (next: Uint8Array) => log.push(next));
+    device.getText("t").insert(0, "a");
+    const other = new Y.Doc();
+    other.clientID = 3;
+    Y.applyUpdate(other, base);
+    for (let index = 0; index < chain; index++) {
+      const entry = update(other, () => other.getText("t").insert(other.getText("t").length, "."));
+      Y.applyUpdate(room, entry);
+      Y.applyUpdate(device, entry);
+    }
+    device.getText("t").insert(device.getText("t").length, "x");
+    return { room, base, log, local: Y.encodeStateAsUpdate(device) };
+  }
+
+  // Measured with MAX_RECONCILE_LOG_WORK (100,000 units). The count is in work units, not time, so
+  // the numbers are the same on every machine. If the cost per entry changes, this test names the new limit.
+  test("the work budget closes a gap of 440 entries and not 441", () => {
+    const ownEditsAt = (chain: number) => {
+      const { room, base, log, local } = gapChain(chain);
+      return statesFromLog(room, base, local, log, MAX_RECONCILE_LOG_WORK);
+    };
+    const GAP_LIMIT = 440;
+    expect(ownEditsAt(GAP_LIMIT - 1).ownEdits).not.toBeNull();
+    expect(ownEditsAt(GAP_LIMIT).ownEdits).not.toBeNull();
+    const over = ownEditsAt(GAP_LIMIT + 1);
+    expect(over.ownEdits).toBeNull();
+    expect((over.ownEditsError as Error | undefined)?.message).toContain("more work");
+    // The agreed state stays the one from before: the budget costs only the own edits.
+    const { room, base, log } = gapChain(GAP_LIMIT + 1);
+    expect(baseWithLoggedEdits(room, base, log)).toEqual(over.base);
+  });
+
+  // Client 3 has one entry [30, 100) in the log (the room has all of it) and `skipped` single-clock
+  // entries [31, 32), [32, 33), ... that start after it and end before clock 50. The base holds
+  // client 3 up to clock 50, so the entry the device lacks, which builds on clock 99, waits for
+  // clock 50: the walk back over the ranges that start at or before 50 must pass the `skipped`
+  // entries to reach [30, 100).
+  function overlapping(skipped: number) {
+    const { room, device, base: start } = pair();
+    const other = new Y.Doc();
+    other.clientID = 3;
+    Y.applyUpdate(other, start);
+    const lacking = update(device, () => device.getText("t").insert(0, "a")); // the room lacks it
+    const singles: Uint8Array[] = [];
+    let vectorAt30: Uint8Array | undefined;
+    for (let index = 0; index < 100; index++) {
+      if (index === 30) vectorAt30 = Y.encodeStateVector(other);
+      singles.push(update(other, () => other.getText("t").insert(other.getText("t").length, ".")));
+    }
+    const wide = Y.encodeStateAsUpdate(other, vectorAt30);
+    const baseDoc = new Y.Doc();
+    Y.applyUpdate(baseDoc, start);
+    for (const entry of singles.slice(0, 50)) Y.applyUpdate(baseDoc, entry);
+    const base = Y.encodeStateAsUpdate(baseDoc);
+    for (const entry of singles) {
+      Y.applyUpdate(room, entry);
+      Y.applyUpdate(device, entry);
+    }
+    // The last entry never reached the room; it builds on clock 99 of client 3.
+    const building = update(device, () => device.getText("t").insert(device.getText("t").length, "x"));
+    const log = [lacking, wide, ...singles.slice(31, 31 + skipped), building];
+    return { room, base, log, local: Y.encodeStateAsUpdate(device) };
+  }
+
+  test("the search for the entry that closes a gap passes nine overlapping entries of one client", () => {
+    const { room, base, log, local } = overlapping(9);
+    const states = statesFromLog(room, base, local, log, MAX_RECONCILE_LOG_WORK);
+    expect(states.ownEditsError).toBeUndefined();
+    expect(states.ownEdits).not.toBeNull();
+    const merged = new Y.Doc();
+    Y.applyUpdate(merged, states.ownEdits!);
+    const device = new Y.Doc();
+    Y.applyUpdate(device, local);
+    expect(text(merged)).toBe(text(device));
+  });
+
+  test("ten overlapping entries of one client end the search: no own edits, the agreed state stays", () => {
+    const { room, base, log, local } = overlapping(10);
+    const states = statesFromLog(room, base, local, log, MAX_RECONCILE_LOG_WORK);
+    expect(states.ownEdits).toBeNull();
+    expect(states.ownEditsError).toBeUndefined();
+    // Same result as before the log: the agreed state is the base, and the room is not touched.
+    expect(states.base).toEqual(base);
+    expect(baseWithLoggedEdits(room, base, log)).toEqual(base);
+  });
+
   test("running out of work costs the own edits, not the base", () => {
     const { room, device, base, log } = lostValue();
     const local = Y.encodeStateAsUpdate(device);

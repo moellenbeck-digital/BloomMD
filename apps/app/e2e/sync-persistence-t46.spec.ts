@@ -9,6 +9,8 @@ import { expect, test, type Browser, type BrowserContext, type Page, type TestIn
  * (`e2e-t46-…@bloommd.local`; the test system answers POST /api/account/delete with 401, so they stay, deletion is
  * attempted anyway) and one node that is renamed to a unique `T46 …` label and renamed back afterwards (reset).
  * Before every case, leftover `T46 …` nodes of a former run are renamed back to "Overloads" (#1107).
+ * Do not start this spec while a second @t46 run uses the same test system: both runs rename nodes in the one shared
+ * workspace, and the reset before each case would rename the other run's `T46 …` node back (Refs #1107, #1150).
  * Not checkable here: the persisted file/database content itself and the error path of a failing save (unit-tested in
  * packages/sync).
  */

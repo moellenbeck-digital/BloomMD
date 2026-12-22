@@ -814,6 +814,34 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "collaboration t46" 6 0
+      # Area rights of the wiki bundle (#992, Refs #950): wiki-bereichsrechte-t950.spec.ts, the cases K1–K5 (without, alpha,
+      # all, spelling variants of BLOOMMD_WIKI_PUBLIC_AREAS). The variable is read once when the server starts, so the spec
+      # needs four runs, one per PLAYWRIGHT_T950_MODE (the same loop as the package script test:e2e:wiki-bereichsrechte-t950,
+      # but each run writes its own log, because ci-playwright-summary.sh reads only the first summary line of a log).
+      # playwright.wiki-bereichsrechte-t950.config.ts starts its own app on port 3314, so the runs go one after the other
+      # and after the steps above, never beside them (two `next dev` in the same project refuse to start). Strict like the
+      # steps above: exactly 2 (ohne) + 4 (alpha) + 2 (alles) + 2 (varianten) = 10 passed; nothing skipped or flaky (the spec
+      # registers only the cases of the current mode, so there is no intended skip). Typically the step takes about 1 to
+      # 1.5 minutes; the worst case is 4 x 180 s server start timeout = 12 minutes, hence the limit of 15 minutes. If a
+      # case is added or removed on purpose, change the numbers here and this comment together. The mode list in the loop
+      # below must stay in sync with T950_MODES (apps/app/e2e/wiki-bereichsrechte-t950-paths.ts) and with the package
+      # script test:e2e:wiki-bereichsrechte-t950.
+      - name: Run wiki bundle area rights end-to-end tests (@t950, #992)
+        working-directory: apps/app
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          fail=0
+          for entry in ohne:2 alpha:4 alles:2 varianten:2; do
+            mode="${entry%%:*}"; expected="${entry##*:}"
+            log="$RUNNER_TEMP/wiki-bereichsrechte-t950-$mode.log"
+            if ! PLAYWRIGHT_T950_MODE="$mode" bunx playwright test --config playwright.wiki-bereichsrechte-t950.config.ts 2>&1 | tee "$log"; then
+              for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+              fail=1
+            fi
+            "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki area rights t950 ($mode)" "$expected" 0 || fail=1
+          done
+          exit "$fail"
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

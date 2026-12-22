@@ -16,9 +16,9 @@ import type { SyncRoom, WebSocketData } from "./types";
 
 // Cost of one incoming message that carries device details (MSG_RECONCILE, MSG_RECONCILE_DIFF), #1125
 // (follow-up to #861 and #1099). The tests measure how long the server works on one such message and
-// pin a loose upper bound for each case. The bounds are far above the values measured on 22.12.2026
+// pin a loose upper bound for the size and log cases. The bounds are far above the values measured on 22.12.2026
 // (they stand in docs/offline-konflikt.md, "Aufwand je Meldung"), so a slower CI machine does not
-// turn them red; they catch a change that makes a case several times worse.
+// turn them red; they catch a change that makes a case several times worse. The conflict cases check the copies only.
 // Measuring changes no behavior: the product code is not touched.
 
 const FILE = "cost.md";

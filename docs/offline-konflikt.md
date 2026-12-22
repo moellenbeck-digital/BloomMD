@@ -306,7 +306,7 @@ rückt vor), auch eine live gesendete Eingabe ohne Antwort; erst ein späterer T
 
 Eine Meldung mit Geräte-Angaben ist `MSG_RECONCILE` oder `MSG_RECONCILE_DIFF`. Der Test
 `packages/sync/src/reconcile-message-cost.test.ts` misst, wie lange der Server an einer solchen Meldung arbeitet, und hält
-je Fall eine grobe Obergrenze fest. Die Obergrenzen liegen weit über den Messwerten, damit ein langsamerer CI-Rechner den
+für die Fälle zu Größe und Änderungsprotokoll eine grobe Obergrenze fest. Bei Meldungen mit Konflikten prüft er die Kopien. Die Obergrenzen liegen weit über den Messwerten, damit ein langsamerer CI-Rechner den
 Test nicht rot macht. Sie fangen eine Änderung, die einen Fall um ein Mehrfaches verschlechtert. Gemessen wurde nur; am
 Produktcode ändert dieser Stand nichts.
 
@@ -329,7 +329,6 @@ Lesart:
   normalen Sync-Updates gleicher Größe.
 - **Konflikte:** Der Test prüft, dass bei vielen Konflikten in einer Meldung jeder Konflikt seine Kopie bekommt (der Test
   prüft die Zahl). Nichts geht verloren. Zeiten für Meldungen mit Konflikten sind hier nicht festgehalten.
-- **Was daraus folgt:** Der Aufwand im Konfliktpfad ist ein eigenes Vorhaben (#1124).
 - **Nicht gemessen:** Das Schließen von Lücken im Änderungsprotokoll (teurer Pfad, Rechenbudget 100.000 Einheiten),
   Verteilung der Änderungen an andere verbundene Clients, Zeit im Prod-Betrieb (Datenbank, mehrere Räume gleichzeitig), Last durch viele Meldungen kurz
   hintereinander, Speicherbedarf.

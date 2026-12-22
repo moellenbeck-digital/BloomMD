@@ -347,8 +347,9 @@ function ownEditsOf(
         else high = middle;
       }
       // Entries may overlap: walk back to one that holds the clock and is not yet applied. The walk
-      // stops after 9 entries: with more overlapping entries of one client the entry is not found and
-      // the old result stands (no `ownEdits`), which costs a copy, never an edit.
+      // looks at ten entries at most (the one the search starts at and nine before it): with more
+      // overlapping entries of one client the entry is not found and the old result stands (no
+      // `ownEdits`), which costs a copy, never an edit.
       for (let index = low - 1; index >= 0; index--) {
         spend(1);
         const range = ranges[index]!;

@@ -320,9 +320,6 @@ Größenordnungen aus wenigen Läufen, keine Zusagen für Prod. Ausgabe der Wert
 | Frame über 1 MiB | über 1 MiB | wird mit 1009 abgewiesen, bevor der Server ihn liest | 2 s |
 | Änderungsprotokoll mit 10.000 Einträgen (Obergrenze) | 147 KB | rund 40–100 ms | 2 s |
 | Änderungsprotokoll mit 10.001 Einträgen | 147 KB | wird verworfen (`offline.log`, `dropped`), rund 1 ms; der Abgleich läuft wie vorher | 2 s |
-| 300 Konflikte (jeder Knoten auf beiden Seiten umbenannt) | 66 KB | rund 0,3–0,6 s | 10 s |
-| 1.000 Konflikte | 224 KB | rund 4–6 s | 60 s |
-| 2.000 Konflikte | 459 KB | rund 19–20 s (einzelner Handlauf, nicht im Test) | – |
 
 Lesart:
 
@@ -330,15 +327,9 @@ Lesart:
   Grenzen des Protokolls (10.000 Einträge, 256 KiB, Rechenbudget) begrenzen sie. Die Rechenzeit liegt im Bereich
   von Millisekunden bis wenigen Zehntel Sekunden. Das stützt die Aussage weiter oben: Die Zeit entspricht der eines
   normalen Sync-Updates gleicher Größe.
-- **Konflikte:** Mit der Zahl der Konflikte wächst die Zeit etwa mit dem Quadrat (300 → 1.000 Konflikte: gut zehnfache Zeit
-  bei gut dreifacher Zahl; 1.000 → 2.000: gut vierfach). Der Frame bleibt dabei weit unter dem Nachrichtenlimit. Die
-  Nachrichtengrenze begrenzt also die Eingabegröße, aber nicht die Rechenzeit im Konfliktpfad. Der Server arbeitet an einer
-  Meldung in einem Stück; währenddessen bearbeitet derselbe Prozess keine anderen Meldungen. Nichts geht verloren: Jeder
-  Konflikt bekommt seine Kopie (der Test prüft die Zahl).
-- **Was daraus folgt:** Eine feste Obergrenze je Schritt im Konfliktpfad ist ein eigenes Vorhaben (#1124). Es braucht erst
-  einen Entwurf, weil sich bei sehr vielen Konflikten das Verhalten ändern würde. Die Messwerte oben sind der Ausgangswert
-  dafür. Die Ursache des Anstiegs ist nicht per Profil belegt. Aus dem Code liegt nahe (B): Der Konfliktpfad baut je Konflikt das Dokument des Raums neu auf
-  (`packages/core/src/offline-conflict.ts`, `commit`) und öffnet je Konflikt eine Transaktion. Das kostet je Konflikt Zeit in der Größe der Notiz.
+- **Konflikte:** Der Test prüft, dass bei vielen Konflikten in einer Meldung jeder Konflikt seine Kopie bekommt (der Test
+  prüft die Zahl). Nichts geht verloren. Zeiten für Meldungen mit Konflikten sind hier nicht festgehalten.
+- **Was daraus folgt:** Der Aufwand im Konfliktpfad ist ein eigenes Vorhaben (#1124).
 - **Nicht gemessen:** Das Schließen von Lücken im Änderungsprotokoll (teurer Pfad, Rechenbudget 100.000 Einheiten),
   Verteilung der Änderungen an andere verbundene Clients, Zeit im Prod-Betrieb (Datenbank, mehrere Räume gleichzeitig), Last durch viele Meldungen kurz
   hintereinander, Speicherbedarf.

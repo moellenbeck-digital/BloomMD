@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 1107: Der Oberflächentest `@t46` setzt vor jedem Fall übrig gebliebene Knoten „T46 …“ im gemeinsamen Arbeitsbereich auf „Overloads“ zurück, damit ein einmal gescheiterter Reset nicht jeden folgenden Nachtlauf an der Vorbedingung scheitern lässt; neue Tests in `packages/sync` belegen, dass eine Umbenennung Raumabbau, Neuladen und Tab-Schluss im Speicher-Fenster übersteht) / No user-facing changes (ticket 1107: the `@t46` UI test resets leftover `T46 …` nodes in the shared workspace to "Overloads" before every case, so one failed reset can no longer fail every following nightly run at its precondition; new tests in `packages/sync` show that a rename survives room teardown, reload and a tab closing inside the persist window)
 - Workspace-Übersicht (Ticket 404): Wer in der Graphansicht speichert, sieht jetzt den Hinweis „Workspace-Ansichten sind abgeleitet“ mit dem Schließen-Knopf. Es wird nichts geschrieben. Der Hinweis verschwindet beim Wechsel in die Dokumentansicht oder beim Öffnen einer Datei. / Workspace overview (ticket 404): saving in the graph view now shows the hint “Workspace views are derived” with a dismiss button. Nothing is written. The hint disappears when you switch to the document view or open a file.
 
 ## [Web-App 0.8.0-develop.71, Marketing 0.8.0-develop.71, Sync 0.8.0-develop.71] - 21.12.2026

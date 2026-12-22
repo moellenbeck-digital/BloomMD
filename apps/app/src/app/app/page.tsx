@@ -94,6 +94,7 @@ import { withAppLocale } from "@/lib/locale";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
 import { ShareLinksDialog } from "./ShareLinksDialog";
+import { NodeComments } from "./NodeComments";
 import {
   backTarget,
   closeTab,
@@ -3566,6 +3567,19 @@ function HomeContent({
                 selectedAgentActivity.pendingProposals
               }
               onAgentOpenChange={setNodeAgentOpen}
+              footer={
+                cloudWorkspace &&
+                !localWorkspaceActive &&
+                document?.storage?.mode === "database" &&
+                document.storage.workspaceId === cloudWorkspace.id ? (
+                  <NodeComments
+                    workspaceId={document.storage.workspaceId}
+                    filename={document.filePath}
+                    nodeId={selectedNodeId}
+                    locale={locale}
+                  />
+                ) : undefined
+              }
               agentPanel={
                 cloudWorkspace &&
                 !localWorkspaceActive &&

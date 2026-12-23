@@ -3,6 +3,7 @@ import * as Y from "yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
 import type { MindMapDocument } from "./types";
 import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
+import { yUpdateNodeMetadata } from "./yjs-operations";
 import { yEnsureTree } from "./yjs-tree-repair";
 
 // #996: a client opens a file whose heading ids were not saved (#560). It derives other node ids
@@ -148,6 +149,52 @@ describe("#996 a late seed with other ids", () => {
     const document = yDocToDocument(merged);
     expect(titlesOf(document).filter((title) => title === "Zweig B")).toHaveLength(1);
     expect(walk(document)).toHaveLength(document.nodes.size);
+  });
+
+  /** The client seeds from `file`, `edit` changes its copy, then it merges into the room and the tree is repaired. */
+  function lateSeed(live: Y.Doc, file: string, edit?: (client: Y.Doc, idOf: (title: string) => string) => void): MindMapDocument {
+    const clientDoc = parseFile("shared.md", file);
+    const client = documentToYDoc(clientDoc);
+    edit?.(client, (title) => [...clientDoc.nodes.values()].find((n) => n.title === title)!.id);
+    const merged = copy(live);
+    Y.applyUpdate(merged, Y.encodeStateAsUpdate(client));
+    merged.getMap("meta").set("rootId", "collab-root");
+    yEnsureTree(merged, undefined, "collab-root");
+    const document = yDocToDocument(merged);
+    expect(walk(document)).toHaveLength(document.nodes.size);
+    return document;
+  }
+  const copiesOf = (document: MindMapDocument, title: string) => titlesOf(document).filter((t) => t === title).length;
+
+  test("metadata the room got meanwhile: a late seed without it is dropped, the metadata stays (#1001)", () => {
+    const { room: live, saved } = room();
+    yUpdateNodeMetadata(live, "collab-b", { kind: "task", status: "done" });
+    const document = lateSeed(live, saved);
+    expect(titlesOf(document)).toEqual(TEXTS);
+    expect(document.nodes.get("collab-b")!.metadata).toEqual({ kind: "task", status: "done" });
+  });
+
+  test("metadata the room got meanwhile and a text change in the late seed: the copy stays (#1001)", () => {
+    const { room: live, saved } = room();
+    yUpdateNodeMetadata(live, "collab-b", { kind: "task", status: "done" });
+    const document = lateSeed(live, saved.replace("Text A.", "Text A, neu."));
+    expect([...document.nodes.values()].some((n) => n.content.includes("Text A, neu."))).toBe(true);
+    expect(copiesOf(document, "Zweig B")).toBe(2);
+  });
+
+  test("metadata the room was seeded with and the late file no longer has: the copy stays (#1001)", () => {
+    const { saved } = room();
+    const withMetadata = documentToYDoc(parseFile("shared.md", WITH_IDS.replace("collab-b -->", 'collab-b --> <!-- bloommd:meta={"kind":"task","status":"done"} -->')));
+    expect(yDocToDocument(withMetadata).nodes.get("collab-b")!.metadata?.status).toBe("done");
+    expect(copiesOf(lateSeed(withMetadata, saved), "Zweig B")).toBe(2);
+  });
+
+  test("metadata the late client removed itself: the copy stays (#1001)", () => {
+    const { room: live } = room();
+    yUpdateNodeMetadata(live, "collab-b", { kind: "task", status: "done" });
+    const { saved } = room();
+    const document = lateSeed(live, saved, (client, idOf) => yUpdateNodeMetadata(client, idOf("Zweig B"), undefined));
+    expect(copiesOf(document, "Zweig B")).toBe(2);
   });
 
   test("a kept second root and then a flip of the root entry: still one tree, no circle between the roots", () => {

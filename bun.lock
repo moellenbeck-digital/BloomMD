@@ -527,7 +527,7 @@
     },
     "packages/wiki-cli": {
       "name": "@bloommd/wiki-cli",
-      "version": "0.8.0-develop.44",
+      "version": "0.8.0-develop.73",
       "bin": {
         "bloommd-wiki": "./src/cli.ts",
       },

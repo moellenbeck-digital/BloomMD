@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+- Behoben: Öffnet ein Gerät eine Datei ohne gespeicherte Kennungen und unterscheiden sich die Metadaten eines Knotens nur in der Reihenfolge ihrer Felder, entsteht kein doppelter Zweig mehr (Ticket 1001). / Fixed: when a device opens a file without saved ids and node metadata differs only in the order of its fields, no duplicate branch is created anymore (ticket 1001).
+- Keine Änderungen für Anwender (Ticket 492: E2E stellt im Cloud-Modus beide Konfliktfassungen im Versionsdialog wieder her; Schließen der Verbindung im Testhelfer erreicht den Server). / No user-facing changes (ticket 492: E2E restores both conflict versions in the version dialog in cloud mode; closing the connection in the test helper reaches the server).
+
 ## [Web-App 0.8.0-develop.72, Marketing 0.8.0-develop.72, Sync 0.8.0-develop.72] - 23.12.2026
 - Sync (Ticket 798): `hono` im Sync-Dienst auf 4.13.28 aktualisiert (Abhängigkeitspflege). / Sync (ticket 798): `hono` in the sync service updated to 4.13.28 (dependency maintenance).
 - Workspace-Übersicht (Ticket 404): In der Graphansicht wird „Verlauf öffnen“ nicht mehr angeboten; der Verlauf gehört zur geöffneten Notiz in der Dokumentansicht. / Workspace overview (ticket 404): the graph view no longer offers “open history”; history belongs to the open note in the document view.

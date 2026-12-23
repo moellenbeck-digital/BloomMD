@@ -182,8 +182,12 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
         else route.send(message);
       });
     }
-    route.onClose(() => {
+    // With an `onClose` handler Playwright no longer forwards the closing, so it is passed on to the server here
+    // (#492); else the sync server would keep the client. A WebSocket only accepts 1000 or 3000-4999 as own code.
+    route.onClose((code, reason) => {
       if (state.route === route) state.route = null;
+      const allowed = code === 1000 || (code !== undefined && code >= 3000 && code <= 4999);
+      void server.close({ code: allowed ? code : 1000, reason });
     });
   });
   await page.addInitScript((deviceLabel) => {
@@ -528,6 +532,25 @@ export async function restoreAllVersions(run: Run, filename: string): Promise<st
   const results: string[][] = [];
   for (const revision of source === "cloud" ? [...revisions].reverse() : revisions) results.push(await restoreVersion(run, filename, revision.id));
   return results;
+}
+
+// --- restore through the version history dialog -----------------------------------------------------
+
+/** Restores the n-th entry of the open version-history dialog (newest first); retries while the sync room is still occupied. */
+export async function restoreViaDialog(page: Page, index: number): Promise<void> {
+  const success = page.getByTestId("note-history-success");
+  const failure = page.getByTestId("note-history-error");
+  await expect
+    .poll(
+      async () => {
+        await page.getByTestId("note-history-restore").nth(index).click();
+        await page.getByTestId("note-history-confirm-restore").click();
+        await expect(success.or(failure)).toBeVisible();
+        return success.isVisible();
+      },
+      { timeout: 60_000, intervals: [1_500, 2_500, 3_500] },
+    )
+    .toBe(true);
 }
 
 // --- cleanup --------------------------------------------------------------------------------------

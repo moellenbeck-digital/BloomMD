@@ -2,9 +2,9 @@ name: iOS
 
 # Native build of the BloomMD iPad/iPhone app (Capacitor) plus an on-simulator self-test of the
 # folder plugin: open a vault folder, list, read, write in place, refuse stale writes, open a node.
-# The release-build job builds the unsigned Release app the store upload would ship and checks it
-# (privacy manifests, review keys, version, no self-test code). Signing and the TestFlight upload
-# live in ios-release.yml and never run on pull requests.
+# After the self-test, the same job builds the unsigned Release app the store upload would ship and
+# checks it (privacy manifests, review keys, version, no self-test code). Signing and the TestFlight
+# upload live in ios-release.yml and never run on pull requests.
 on:
   pull_request:
     paths:
@@ -40,6 +40,10 @@ permissions:
 jobs:
   simulator:
     runs-on: macos-26
+    # Both parts in one job. Last green runs: simulator part 8.8 to 13.2 min, release part 2.0 to 2.4 min
+    # (runs 51256253400, 51255933709, 51246401171, 51237313470, 51188995087), so about 16 min at most.
+    # 45 min is almost 3 times that and leaves room for a slow runner without letting a hung xcodebuild
+    # hold a macOS runner for an hour.
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,48 +131,45 @@ jobs:
             --extra "the iPhone form factor (the self-test runs on an iPad simulator only)" \
             --extra "signed builds and the TestFlight upload (ios-release.yml)" >> "$GITHUB_STEP_SUMMARY"
 
-  release-build:
-    # Runs after the simulator job on purpose: both jobs ask for a macOS arm64 runner, and when GitHub
-    # has no macOS capacity a job is never acquired and is cancelled after ~15 minutes with no step run
-    # (main runs 50151583822, 50112397327, 50056179499, 49922736779, 49893933591). One runner at a time
-    # halves the demand. needs: waits for success, so !cancelled() lets the release build still run, and
-    # report its own result, when the simulator job fails.
-    needs: simulator
-    if: ${{ !cancelled() }}
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: 1.4.4
-      - name: Install workspace dependencies
-        run: bun install --frozen-lockfile
+      # Release part (was the separate release-build job until #1092). It runs in the same job on purpose:
+      # every job asks GitHub for a macOS arm64 runner, and when GitHub has no macOS capacity a job is never
+      # acquired and is cancelled after ~15 minutes with no step run (main runs 50151583822, 50112397327,
+      # 50056179499, 49922736779, 49893933591). #1104 ran the two jobs one after the other, which still made
+      # two requests per run (14 % of the jobs were lost afterwards); one job makes it one. A failed step
+      # skips the steps after it, so every release step runs when the run was not cancelled (!cancelled())
+      # and the release step before it passed: a red self-test no longer skips the release build, the job
+      # stays red, and a failed release step still stops the release steps after it.
       - name: Xcode version matches package.json
         id: xcode
+        if: ${{ !cancelled() }}
         working-directory: packages/mobile
         run: bun scripts/ios-version.ts --check
       - name: Build web assets (no self-test)
-        id: web
+        id: release_web
+        if: ${{ !cancelled() && steps.xcode.outcome == 'success' }}
         working-directory: packages/mobile
         run: bun run build
-      - name: Sync Capacitor iOS project
-        id: sync
+      - name: Sync Capacitor iOS project (release)
+        id: release_sync
+        if: ${{ !cancelled() && steps.release_web.outcome == 'success' }}
         working-directory: packages/mobile
         run: bunx cap sync ios
+      # Own derivedDataPath: the Debug build above keeps its products in "$RUNNER_TEMP/dd".
       - name: Build Release for iOS devices (unsigned)
-        id: build
+        id: release_build
+        if: ${{ !cancelled() && steps.release_sync.outcome == 'success' }}
         working-directory: packages/mobile/ios/App
         run: |
           set -euo pipefail
           xcodebuild -workspace App.xcworkspace -scheme App -configuration Release \
             -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/dd" CODE_SIGNING_ALLOWED=NO build | tail -20
+            -derivedDataPath "$RUNNER_TEMP/dd-release" CODE_SIGNING_ALLOWED=NO build | tail -20
       - name: Check the Release app
-        id: check
+        id: release_check
+        if: ${{ !cancelled() && steps.release_build.outcome == 'success' }}
         working-directory: packages/mobile
-        run: scripts/check-ios-release.sh "$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/App.app"
-      - name: Job summary
+        run: scripts/check-ios-release.sh "$RUNNER_TEMP/dd-release/Build/Products/Release-iphoneos/App.app"
+      - name: Job summary (release build)
         if: always()
         working-directory: packages/mobile
         env:
@@ -176,9 +177,9 @@ jobs:
         run: |
           node scripts/ci-summary.mjs --title "iOS: unsigned release build" \
             --step xcode="Xcode version matches package.json" \
-            --step web="Web assets (no self-test)" \
-            --step sync="Capacitor iOS sync" \
-            --step build="Release build for devices (unsigned)" \
-            --step check="Release app check (scripts/check-ios-release.sh)" \
+            --step release_web="Web assets (no self-test)" \
+            --step release_sync="Capacitor iOS sync" \
+            --step release_build="Release build for devices (unsigned)" \
+            --step release_check="Release app check (scripts/check-ios-release.sh)" \
             --extra "starting the unsigned release app (it is built and inspected, never run)" \
             --extra "signing, the store review checks and the TestFlight upload (ios-release.yml)" >> "$GITHUB_STEP_SUMMARY"

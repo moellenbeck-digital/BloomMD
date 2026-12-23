@@ -728,6 +728,20 @@ async function createMarketSchema() {
   await sql`alter table bloom_documents add column if not exists sync_persistence_operation_id uuid`;
   await sql`alter table bloom_documents add column if not exists sync_persistence_base_version bigint`;
 
+  // Comments of workspace members on one node of a cloud map (#469); see db/025_node_comments.sql, which explains the table.
+  await sql`
+    create table if not exists bloom_node_comments (
+      id uuid primary key default gen_random_uuid(),
+      workspace_id uuid not null references bloom_workspaces(id) on delete cascade,
+      document_path text not null,
+      node_id text not null,
+      body text not null,
+      author_id uuid references bloom_users(id) on delete set null,
+      created_at timestamptz not null default now()
+    )
+  `;
+  await sql`create index if not exists bloom_node_comments_node_idx on bloom_node_comments(workspace_id, lower(document_path), node_id, created_at)`;
+
   // A task retains the human request and bounded document context. The agent never receives a
   // mutation credential; a reviewer later applies a proposal through the sync server.
   await sql`
@@ -2603,6 +2617,86 @@ export async function readCloudDocument(
     version: Number(row.version),
     updatedAt: row.updated_at,
   };
+}
+
+export const NODE_COMMENT_MAX_LENGTH = 4000;
+
+export interface NodeCommentRecord {
+  id: string;
+  nodeId: string;
+  body: string;
+  /** Display name of the author: name, else the part of the address before the `@`; null once the account is gone. */
+  authorName: string | null;
+  createdAt: string;
+}
+
+function nodeCommentTarget(filename: string, nodeId: string) {
+  const path = typeof filename === "string" ? filename.trim() : "";
+  const node = typeof nodeId === "string" ? nodeId.trim() : "";
+  if (!path || path.length > 512 || !/^[A-Za-z0-9_-]{1,128}$/.test(node)) throw new Error("Invalid comment target.");
+  return { path, node };
+}
+
+function nodeCommentFromRow(row: { id: string; node_id: string; body: string; author_name: string | null; author_email: string | null; created_at: Date | string }): NodeCommentRecord {
+  const email = row.author_email?.trim();
+  return {
+    id: row.id,
+    nodeId: row.node_id,
+    body: row.body,
+    authorName: row.author_name?.trim() || (email ? email.split("@")[0]! : null),
+    createdAt: toIsoStringOrNull(row.created_at)!,
+  };
+}
+
+/**
+ * Comments on one node of a cloud map, oldest first (#469). The node is addressed by its stable `bloommd:id`, not by its
+ * heading; the Markdown never holds a comment. Every workspace member (owner, editor, viewer) may read; the workspace is
+ * resolved from the caller's membership, so a non-member gets "Workspace not found or access denied." and no row.
+ */
+export async function listNodeComments(input: { userId: string; workspaceId: string; filename: string; nodeId: string }): Promise<NodeCommentRecord[]> {
+  const workspace = await getWorkspaceForUser(input.userId, input.workspaceId);
+  const { path, node } = nodeCommentTarget(input.filename, input.nodeId);
+  const rows = await getSql()`
+    select c.id, c.node_id, c.body, c.created_at, u.name as author_name, u.email as author_email
+    from bloom_node_comments c
+    left join bloom_users u on u.id = c.author_id
+    where c.workspace_id = ${workspace.id} and lower(c.document_path) = lower(${path}) and c.node_id = ${node}
+    order by c.created_at asc, c.id asc
+  `;
+  return (rows as unknown as Array<Parameters<typeof nodeCommentFromRow>[0]>).map(nodeCommentFromRow);
+}
+
+/**
+ * Adds a comment to a node of an existing cloud map (#469). Every member may comment, viewers included: a comment changes
+ * neither the map nor its version. Empty text (after trimming) and text over `NODE_COMMENT_MAX_LENGTH` characters are refused.
+ */
+export async function createNodeComment(input: { userId: string; workspaceId: string; filename: string; nodeId: string; body: string }): Promise<NodeCommentRecord> {
+  const workspace = await getWorkspaceForUser(input.userId, input.workspaceId);
+  const { path, node } = nodeCommentTarget(input.filename, input.nodeId);
+  const body = typeof input.body === "string" ? input.body.trim() : "";
+  if (body.length < 1 || body.length > NODE_COMMENT_MAX_LENGTH) throw new Error("Comment must contain between 1 and 4000 characters.");
+  const authorId = normalizeUuid(input.userId);
+  const sql = getSql();
+  const documents = await sql`
+    select filename from bloom_documents
+    where workspace_id = ${workspace.id} and lower(filename) = lower(${path}) and deleted_at is null
+    limit 1
+  `;
+  const document = documents[0] as { filename: string } | undefined;
+  if (!document) throw new Error("Comment document not found.");
+  const rows = await sql`
+    with inserted as (
+      insert into bloom_node_comments (workspace_id, document_path, node_id, body, author_id)
+      values (${workspace.id}, ${document.filename}, ${node}, ${body}, ${authorId})
+      returning id, node_id, body, author_id, created_at
+    )
+    select i.id, i.node_id, i.body, i.created_at, u.name as author_name, u.email as author_email
+    from inserted i
+    left join bloom_users u on u.id = i.author_id
+  `;
+  const row = rows[0] as Parameters<typeof nodeCommentFromRow>[0] | undefined;
+  if (!row) throw new Error("Comment could not be stored.");
+  return nodeCommentFromRow(row);
 }
 
 export interface CloudRevisionSummary {

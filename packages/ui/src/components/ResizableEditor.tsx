@@ -14,9 +14,11 @@ interface ResizableEditorProps {
   agentOpen?: boolean;
   agentBadge?: number;
   onAgentOpenChange?: (open: boolean) => void;
+  /** Host content below the content editor (not below the agent panel), e.g. the comments of the node. */
+  footer?: ReactNode;
 }
 
-export function ResizableEditor({ agentPanel, agentOpen = false, agentBadge = 0, onAgentOpenChange }: ResizableEditorProps) {
+export function ResizableEditor({ agentPanel, agentOpen = false, agentBadge = 0, onAgentOpenChange, footer }: ResizableEditorProps) {
   const { t } = useLocale();
   const [width, setWidth] = useState(() => {
     if (typeof window === "undefined") return DEFAULT_WIDTH;
@@ -112,9 +114,18 @@ export function ResizableEditor({ agentPanel, agentOpen = false, agentBadge = 0,
             </button>
           </div>
         )}
-        <div className={`${agentPanel && onAgentOpenChange ? "h-[calc(100%-2.75rem)]" : "h-full"} overflow-y-auto`}>
-          {agentPanel && agentOpen ? agentPanel : <LazyNodeEditor />}
-        </div>
+        {footer && !(agentPanel && agentOpen) ? (
+          <div className={`${agentPanel && onAgentOpenChange ? "h-[calc(100%-2.75rem)]" : "h-full"} flex flex-col`}>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <LazyNodeEditor />
+            </div>
+            <div className="shrink-0" data-testid="node-editor-footer">{footer}</div>
+          </div>
+        ) : (
+          <div className={`${agentPanel && onAgentOpenChange ? "h-[calc(100%-2.75rem)]" : "h-full"} overflow-y-auto`}>
+            {agentPanel && agentOpen ? agentPanel : <LazyNodeEditor />}
+          </div>
+        )}
       </div>
     </div>
   );

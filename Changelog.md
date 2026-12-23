@@ -2,7 +2,7 @@
 
 ## In Entwicklung
 
-- Behoben: Bekommt ein geteiltes Dokument Metadaten (etwa einen Aufgabenstatus) und kommt danach ein Gerät mit dem älteren Dateistand ohne gespeicherte Kennungen dazu, steht nicht mehr jeder Text doppelt da. Auch eine nur andere Reihenfolge der Metadatenfelder gilt beim Verbindungsaufbau nicht mehr als Änderung (Ticket 1001). / Fixed: when a shared document gets metadata (such as a task status) and a device with the older file without saved ids joins afterwards, texts are no longer shown twice. A merely different order of metadata fields is also no longer treated as a change while connecting (ticket 1001).
+- Behoben: Eine nur andere Reihenfolge der Metadatenfelder gilt beim Verbindungsaufbau eines geteilten Dokuments nicht mehr als Änderung (Ticket 1001). / Fixed: a merely different order of metadata fields is no longer treated as a change while a shared document connects (ticket 1001).
 
 ## [Web-App 0.8.0-develop.75, Marketing 0.8.0-develop.75, Sync 0.8.0-develop.75] - 23.12.2026
 - Keine Änderungen für Anwender (Ticket 798: E2E-Regression @t46 @t760, Raumabbau und Sync-Zustand im Testsystem; nur Tests und Diagnose). / No user-facing changes (ticket 798: E2E regression @t46 @t760, room teardown and sync state on the test system; tests and diagnostics only).

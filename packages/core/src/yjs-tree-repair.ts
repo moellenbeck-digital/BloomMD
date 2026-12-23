@@ -43,9 +43,8 @@ export const stableJson = (value: unknown): string =>
  * - `anchorRootId` is the root the room has been using. If the root entry names another node and
  *   the anchor still exists, the anchor is put back: a late seed never takes the room over.
  * - A tree under a second root with the same titles and texts as the root's tree is such a seed
- *   and is dropped (nodes and texts), so every text is shown once. It may lack metadata that the
- *   root's tree got by an edit after it was seeded (#1001). A second root whose tree differs
- *   otherwise (an edit that only lives there) is hung under the root like any other lost branch;
+ *   and is dropped (nodes and texts), so every text is shown once. A second root whose tree
+ *   differs (an edit that only lives there) is hung under the root like any other lost branch;
  *   nothing is lost.
  * - The root itself never has a parent. A parent entry on the root would close a circle.
  *
@@ -102,38 +101,25 @@ export function yEnsureTree(yDoc: Y.Doc, origin: unknown = TREE_REPAIR_ORIGIN, a
     return 1 + deepest;
   };
 
-  /** Whether the metadata entry was written after the node entry itself was created, not along with it. */
-  const metadataEdited = (node: Y.Map<unknown>): boolean => {
-    const written = node._map.get("metadata");
-    return written !== undefined && written.id.client !== node._map.get("id")?.id.client;
-  };
-
   /**
-   * Whether the subtree of `copy` holds nothing that the subtree of `kept` does not: the same title,
-   * text, metadata and children, in order. The level is not compared: a copy under another parent has
-   * other levels. A change in the copy (also in a status or a tag) keeps the copy as a branch.
-   *
-   * One difference is allowed (#1001): the copy has no metadata, and never had any since it was
-   * seeded, while the kept node got its metadata by a later edit. That copy is older. Metadata that
-   * was seeded from the file, or removed by an edit in the copy, keeps the copy.
+   * Everything a user can edit on a subtree, in order: title, text, metadata and the shapes of the
+   * children. The level is not compared: a copy under another parent has other levels. A node met
+   * twice ends the walk (a circle). Two subtrees count as the same copy only if this is equal, so a
+   * change in a copy (also in a status or a tag) keeps the copy as a branch and loses nothing.
    */
-  const covers = (kept: string, copy: string, seenKept: Set<string>, seenCopy: Set<string>): boolean => {
-    const keptEnd = seenKept.has(kept) || !yNodes.has(kept);
-    const copyEnd = seenCopy.has(copy) || !yNodes.has(copy);
-    if (keptEnd || copyEnd) return keptEnd && copyEnd;
-    seenKept.add(kept);
-    seenCopy.add(copy);
-    const a = yNodes.get(kept)!;
-    const b = yNodes.get(copy)!;
-    if (String(a.get("title") ?? "") !== String(b.get("title") ?? "")) return false;
-    if ((yContents.get(kept)?.toString() ?? "") !== (yContents.get(copy)?.toString() ?? "")) return false;
-    const older = (b.get("metadata") ?? null) === null && !metadataEdited(b) && metadataEdited(a);
-    if (!older && stableJson(a.get("metadata") ?? null) !== stableJson(b.get("metadata") ?? null)) return false;
-    const keptChildren = childrenOf(kept);
-    const copyChildren = childrenOf(copy);
-    return keptChildren.length === copyChildren.length &&
-      keptChildren.every((child, index) => covers(child, copyChildren[index]!, seenKept, seenCopy));
+  const shapeOf = (id: string, seen: Set<string>): unknown => {
+    if (seen.has(id) || !yNodes.has(id)) return null;
+    seen.add(id);
+    const node = yNodes.get(id)!;
+    return [
+      String(node.get("title") ?? ""),
+      yContents.get(id)?.toString() ?? "",
+      node.get("metadata") ?? null,
+      childrenOf(id).map((child) => shapeOf(child, seen)),
+    ];
   };
+  // Only a second head needs it; a tree with one root never pays for the walk.
+  let rootShape: string | undefined;
 
   /** The nodes of the subtree under `id` that no earlier step has taken. */
   const subtreeOf = (id: string): string[] => {
@@ -163,8 +149,8 @@ export function yEnsureTree(yDoc: Y.Doc, origin: unknown = TREE_REPAIR_ORIGIN, a
     }
 
     const named = parentOf(head);
-    if (named === null && covers(rootId, head, new Set(), new Set())) {
-      // A second root that adds nothing to the root's tree: a late seed of the same file.
+    if (named === null && stableJson(shapeOf(head, new Set())) === (rootShape ??= stableJson(shapeOf(rootId, new Set())))) {
+      // A second root with the root's own titles and texts: a late seed of the same file.
       for (const dropped of subtreeOf(head)) {
         visited.add(dropped);
         drops.push(dropped);

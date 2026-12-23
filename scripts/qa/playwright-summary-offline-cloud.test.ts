@@ -4,7 +4,8 @@ import path from "node:path";
 // scripts/ci-playwright-summary.sh for the offline conflict run in cloud mode (#1014): 2 passed (@t261), 2 skipped (@t493,
 // both skip themselves unless the project is chromium-offline, because they restart a local sync server). Playwright exits 0
 // for skipped and flaky cases, so the old step (exit code only) stayed green when a case stopped running.
-// offline-cloud-ok.txt has the lines of a real run of the job (main, 35561fc7).
+// offline-cloud-ok.txt has the lines of a real run of the job (main, 35561fc7). The fixtures keep the case count of that
+// run; the numbers the CI step expects today are in .github/workflows/ci.yml.
 
 const ROOT = path.resolve(import.meta.dir, "../..");
 const SCRIPT = path.join(ROOT, "scripts/ci-playwright-summary.sh");

@@ -475,6 +475,7 @@ bun run --cwd apps/app test:e2e:offline -- --grep @t861
 # E2E @t261 im Cloud-Modus, lokal (#492): eigener Sync-Server und App auf einer migrierten Wegwerf-Postgres,
 # echte Anmeldung über die Mail-Outbox (kein Sitzungs-Bypass)
 PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL=<Postgres-URL> bun run --cwd apps/app test:e2e:offline-cloud
+# Nur dort läuft der Fall „@cloud-only“: beide Fassungen eines Konflikts per Klick im Versionsdialog wiederherstellen.
 
 # E2E @t261 gegen ein laufendes System (Testsystem/Dev); startet nichts, nutzt nur UI und App-API
 cd apps/app

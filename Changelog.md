@@ -1,9 +1,22 @@
 # Changelog
 
 ## In Entwicklung
+
+- Behoben: Eine nur andere Reihenfolge der Metadatenfelder gilt beim Verbindungsaufbau eines geteilten Dokuments nicht mehr als Änderung (Ticket 1001). / Fixed: a merely different order of metadata fields is no longer treated as a change while a shared document connects (ticket 1001).
+
+## [Web-App 0.8.0-develop.75, Marketing 0.8.0-develop.75, Sync 0.8.0-develop.75] - 23.12.2026
+- Keine Änderungen für Anwender (Ticket 798: E2E-Regression @t46 @t760, Raumabbau und Sync-Zustand im Testsystem; nur Tests und Diagnose). / No user-facing changes (ticket 798: E2E regression @t46 @t760, room teardown and sync state on the test system; tests and diagnostics only).
+
+## [Web-App 0.8.0-develop.74, Marketing 0.8.0-develop.74, Sync 0.8.0-develop.74] - 23.12.2026
+- Keine Änderungen für Anwender (Ticket 1092: in `ios.yml` laufen Simulator-Selbsttest und unsignierter Release-Build in einem Job `simulator` auf einem macOS-Runner, statt in zwei Jobs nacheinander; ein roter Selbsttest überspringt den Release-Teil nicht, der Job bleibt rot. Je Lauf wird so nur noch ein Runner angefordert; nach PR #1104 brachen noch 14 % der Jobs ohne Runner-Zuteilung nach 15 Minuten ab). / No user-facing changes (ticket 1092: in `ios.yml` the simulator self-test and the unsigned release build run in one job `simulator` on one macOS runner instead of two jobs one after the other; a red self-test does not skip the release part, the job stays red. A run now requests one runner; after PR #1104 14 % of the jobs were still cancelled after 15 minutes without a runner).
+
+## [Web-App 0.8.0-develop.73, Marketing 0.8.0-develop.73, Sync 0.8.0-develop.73, Wiki-CLI 0.8.0-develop.73] - 23.12.2026
 - Wiki (Tickets 958, 960, 961, 962): Die Vorschlagsliste zeigt Angemeldeten, die nicht auf der Reviewerliste der `index.md` stehen, nur Vorschläge aus den öffentlich freigegebenen Bereichen (ohne Reviewerliste wie bisher). Pfade mit `..` gelten in der Bereichsprüfung als nicht lesbar, Dateien unter Punkt-Ordnern wie `.bloommd/` in der Verweisvorschau als nicht vorhanden. Seiten der obersten Ebene gibt in `BLOOMMD_WIKI_PUBLIC_AREAS` nur noch `*` frei, nicht mehr `/`. / Wiki (tickets 958, 960, 961, 962): the proposal list shows signed-in users who are not on the reviewers list of `index.md` only proposals from the publicly released areas (unchanged without a list). Paths with `..` are not readable for the area check, files below dot folders such as `.bloommd/` count as missing in reference previews. In `BLOOMMD_WIKI_PUBLIC_AREAS` only `*` releases top-level pages now, no longer `/`.
 - CLI (Ticket 963): Ist `BLOOMMD_AGENT_KEY` gesetzt, aber leer, liefert die Vault-Suche wie das Wiki keine Treffer. Ohne die Variable bleibt alles unverändert. / CLI (ticket 963): when `BLOOMMD_AGENT_KEY` is set but empty, the vault search returns no hits, like the Wiki. Without the variable nothing changes.
 - Kommentare an Knoten (Ticket 469, Schritt 1): Mitglieder eines Cloud-Workspace (Owner, Editor und Viewer) können in der Knotenansicht von `/app` einen Kommentar zu einem Knoten schreiben. Die Liste darunter zeigt Verfasser und Zeit (Europe/Berlin) in zeitlicher Reihenfolge; ein leerer Kommentar lässt sich nicht absenden. Der Kommentar hängt an der stabilen Knoten-ID, nicht an der Überschrift, und steht nicht im Markdown der Map. Antworten, „erledigt“ und Hinweise folgen in späteren Schritten.
+
+- Behoben: Öffnet ein Gerät eine Datei ohne gespeicherte Kennungen und unterscheiden sich die Metadaten eines Knotens nur in der Reihenfolge ihrer Felder, entsteht kein doppelter Zweig mehr (Ticket 1001). / Fixed: when a device opens a file without saved ids and node metadata differs only in the order of its fields, no duplicate branch is created anymore (ticket 1001).
+- Keine Änderungen für Anwender (Ticket 492: E2E stellt im Cloud-Modus beide Konfliktfassungen im Versionsdialog wieder her; Schließen der Verbindung im Testhelfer erreicht den Server). / No user-facing changes (ticket 492: E2E restores both conflict versions in the version dialog in cloud mode; closing the connection in the test helper reaches the server).
 
 ## [Web-App 0.8.0-develop.72, Marketing 0.8.0-develop.72, Sync 0.8.0-develop.72] - 23.12.2026
 - Sync (Ticket 798): `hono` im Sync-Dienst auf 4.13.28 aktualisiert (Abhängigkeitspflege). / Sync (ticket 798): `hono` in the sync service updated to 4.13.28 (dependency maintenance).

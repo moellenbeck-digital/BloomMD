@@ -17,6 +17,13 @@ export function touchesTree(yDoc: Y.Doc, transaction: Y.Transaction): boolean {
   return false;
 }
 
+/** JSON with sorted object keys, so that the same metadata written in another key order compares equal (#1001). */
+export const stableJson = (value: unknown): string =>
+  JSON.stringify(value, (_key, entry: unknown) =>
+    entry !== null && typeof entry === "object" && !Array.isArray(entry)
+      ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : entry);
+
 /**
  * Makes the child lists of a Y.Doc a tree again (#860).
  *
@@ -142,7 +149,7 @@ export function yEnsureTree(yDoc: Y.Doc, origin: unknown = TREE_REPAIR_ORIGIN, a
     }
 
     const named = parentOf(head);
-    if (named === null && JSON.stringify(shapeOf(head, new Set())) === (rootShape ??= JSON.stringify(shapeOf(rootId, new Set())))) {
+    if (named === null && stableJson(shapeOf(head, new Set())) === (rootShape ??= stableJson(shapeOf(rootId, new Set())))) {
       // A second root with the root's own titles and texts: a late seed of the same file.
       for (const dropped of subtreeOf(head)) {
         visited.add(dropped);

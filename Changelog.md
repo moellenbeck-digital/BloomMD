@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.75, Marketing 0.8.0-develop.75, Sync 0.8.0-develop.75] - 23.12.2026
+- Keine Änderungen für Anwender (Ticket 798: E2E-Regression @t46 @t760, Raumabbau und Sync-Zustand im Testsystem; nur Tests und Diagnose). / No user-facing changes (ticket 798: E2E regression @t46 @t760, room teardown and sync state on the test system; tests and diagnostics only).
+
 ## [Web-App 0.8.0-develop.74, Marketing 0.8.0-develop.74, Sync 0.8.0-develop.74] - 23.12.2026
 - Keine Änderungen für Anwender (Ticket 1092: in `ios.yml` laufen Simulator-Selbsttest und unsignierter Release-Build in einem Job `simulator` auf einem macOS-Runner, statt in zwei Jobs nacheinander; ein roter Selbsttest überspringt den Release-Teil nicht, der Job bleibt rot. Je Lauf wird so nur noch ein Runner angefordert; nach PR #1104 brachen noch 14 % der Jobs ohne Runner-Zuteilung nach 15 Minuten ab). / No user-facing changes (ticket 1092: in `ios.yml` the simulator self-test and the unsigned release build run in one job `simulator` on one macOS runner instead of two jobs one after the other; a red self-test does not skip the release part, the job stays red. A run now requests one runner; after PR #1104 14 % of the jobs were still cancelled after 15 minutes without a runner).
 

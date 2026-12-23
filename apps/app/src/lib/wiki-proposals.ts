@@ -1,4 +1,6 @@
-import { applyWikiProposal, approveWikiProposal, parseWikiPage, readWikiBundle, validateWikiProposal, wikiApplyLogFields, WikiReviewerError, type WikiPage, type WikiProposal } from "@bloommd/core/wiki";
+import { applyWikiProposal, approveWikiProposal, checkWikiReviewer, parseWikiPage, readWikiBundleFor, validateWikiProposal, wikiApplyLogFields, WikiReviewerError, type WikiPage, type WikiProposal } from "@bloommd/core/wiki";
+import type { ReadBoundary } from "@bloommd/core/read-boundary";
+import { publicWikiBoundary } from "@bloommd/core/wiki-boundary";
 import { pageCitations } from "@bloommd/core/wiki-preview";
 import {
   discardWikiProposal,
@@ -133,9 +135,25 @@ async function validationErrorsOf(wikiDir: string, proposal: WikiProposal): Prom
   }
 }
 
+/**
+ * What a signed-in user may read in the proposal list (#958). Whoever may approve (on `reviewers` in index.md, or anyone
+ * when there is no list) sees every area; everyone else sees only what the public Wiki releases.
+ */
+export async function wikiProposalReadBoundary(wikiDir: string, reviewer: string, publicAreas = process.env.BLOOMMD_WIKI_PUBLIC_AREAS): Promise<ReadBoundary | undefined> {
+  try {
+    await checkWikiReviewer(wikiDir, reviewer);
+    return undefined;
+  } catch (error) {
+    if (!(error instanceof WikiReviewerError)) throw error;
+    return publicWikiBoundary(publicAreas).readBoundary;
+  }
+}
+
 /** Builds what the review UI needs: diffs against the current pages, cited sources and apply-ability. */
-export async function buildWikiProposalViews(config: WikiProposalsConfig, known: Record<string, string>): Promise<WikiProposalViewResult> {
-  const [records, bundle] = await Promise.all([listOpenWikiProposals(config.proposalsDir), readWikiBundle(config.wikiDir)]);
+export async function buildWikiProposalViews(config: WikiProposalsConfig, known: Record<string, string>, readBoundary?: ReadBoundary): Promise<WikiProposalViewResult> {
+  const [allRecords, bundle] = await Promise.all([listOpenWikiProposals(config.proposalsDir), readWikiBundleFor(config.wikiDir, readBoundary)]);
+  // A proposal shows its pages as a whole, so one page outside the boundary hides all of it.
+  const records = readBoundary ? allRecords.filter((record) => record.changes.every((change) => readBoundary.canRead(change.path))) : allRecords;
   const current = new Map(bundle.pages.map((page) => [page.path, page.raw]));
   const proposals: WikiProposalView[] = [];
   for (const record of records) {

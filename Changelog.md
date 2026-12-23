@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+- Wiki (Tickets 958, 960, 961, 962): Die Vorschlagsliste zeigt Angemeldeten, die nicht auf der Reviewerliste der `index.md` stehen, nur Vorschläge aus den öffentlich freigegebenen Bereichen (ohne Reviewerliste wie bisher). Pfade mit `..` gelten in der Bereichsprüfung als nicht lesbar, Dateien unter Punkt-Ordnern wie `.bloommd/` in der Verweisvorschau als nicht vorhanden. Seiten der obersten Ebene gibt in `BLOOMMD_WIKI_PUBLIC_AREAS` nur noch `*` frei, nicht mehr `/`. / Wiki (tickets 958, 960, 961, 962): the proposal list shows signed-in users who are not on the reviewers list of `index.md` only proposals from the publicly released areas (unchanged without a list). Paths with `..` are not readable for the area check, files below dot folders such as `.bloommd/` count as missing in reference previews. In `BLOOMMD_WIKI_PUBLIC_AREAS` only `*` releases top-level pages now, no longer `/`.
+- CLI (Ticket 963): Ist `BLOOMMD_AGENT_KEY` gesetzt, aber leer, liefert die Vault-Suche wie das Wiki keine Treffer. Ohne die Variable bleibt alles unverändert. / CLI (ticket 963): when `BLOOMMD_AGENT_KEY` is set but empty, the vault search returns no hits, like the Wiki. Without the variable nothing changes.
 
 ## [Web-App 0.8.0-develop.72, Marketing 0.8.0-develop.72, Sync 0.8.0-develop.72] - 23.12.2026
 - Sync (Ticket 798): `hono` im Sync-Dienst auf 4.13.28 aktualisiert (Abhängigkeitspflege). / Sync (ticket 798): `hono` in the sync service updated to 4.13.28 (dependency maintenance).

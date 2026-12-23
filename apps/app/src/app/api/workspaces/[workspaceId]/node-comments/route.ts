@@ -36,7 +36,7 @@ export async function GET(request: Request, { params }: RouteParams) {
   }
 }
 
-/** POST { file, node, body } → 201 { comment }. */
+/** POST { file, node, body, parent? } → 201 { comment }. `parent` is the id of the comment that is answered (a reply). */
 export async function POST(request: Request, { params }: RouteParams) {
   const caller = await sessionUser(request);
   if (caller.error) return caller.error;
@@ -44,13 +44,14 @@ export async function POST(request: Request, { params }: RouteParams) {
   try {
     assertSameOriginForIdentity(request, caller.identity);
     await assertRateLimit(request, { action: "node-comment", identifier: caller.identity.email ?? caller.userId, limit: 60, windowMs: 10 * 60 * 1000 });
-    const body = await readJsonBody<{ file?: unknown; node?: unknown; body?: unknown }>(request, 32 * 1024);
+    const body = await readJsonBody<{ file?: unknown; node?: unknown; body?: unknown; parent?: unknown }>(request, 32 * 1024);
     const comment = await createNodeComment({
       userId: caller.userId,
       workspaceId,
       filename: typeof body.file === "string" ? body.file : "",
       nodeId: typeof body.node === "string" ? body.node : "",
       body: typeof body.body === "string" ? body.body : "",
+      ...(body.parent === undefined || body.parent === null ? {} : { parentId: typeof body.parent === "string" ? body.parent : "" }),
     });
     return NextResponse.json({ comment }, { status: 201 });
   } catch (error) {

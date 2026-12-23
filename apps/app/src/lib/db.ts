@@ -741,6 +741,9 @@ async function createMarketSchema() {
     )
   `;
   await sql`create index if not exists bloom_node_comments_node_idx on bloom_node_comments(workspace_id, lower(document_path), node_id, created_at)`;
+  // Replies (#469, PR 2); see db/026_node_comment_replies.sql. An optional column, existing rows stay top-level comments.
+  await sql`alter table bloom_node_comments add column if not exists parent_id uuid references bloom_node_comments(id) on delete cascade`;
+  await sql`create index if not exists bloom_node_comments_parent_idx on bloom_node_comments(parent_id) where parent_id is not null`;
 
   // A task retains the human request and bounded document context. The agent never receives a
   // mutation credential; a reviewer later applies a proposal through the sync server.
@@ -2624,6 +2627,8 @@ export const NODE_COMMENT_MAX_LENGTH = 4000;
 export interface NodeCommentRecord {
   id: string;
   nodeId: string;
+  /** The comment this one replies to; null for a comment on the top level. Replies have one level only. */
+  parentId: string | null;
   body: string;
   /** Display name of the author: name, else the part of the address before the `@`; null once the account is gone. */
   authorName: string | null;
@@ -2637,11 +2642,12 @@ function nodeCommentTarget(filename: string, nodeId: string) {
   return { path, node };
 }
 
-function nodeCommentFromRow(row: { id: string; node_id: string; body: string; author_name: string | null; author_email: string | null; created_at: Date | string }): NodeCommentRecord {
+function nodeCommentFromRow(row: { id: string; node_id: string; parent_id: string | null; body: string; author_name: string | null; author_email: string | null; created_at: Date | string }): NodeCommentRecord {
   const email = row.author_email?.trim();
   return {
     id: row.id,
     nodeId: row.node_id,
+    parentId: row.parent_id ?? null,
     body: row.body,
     authorName: row.author_name?.trim() || (email ? email.split("@")[0]! : null),
     createdAt: toIsoStringOrNull(row.created_at)!,
@@ -2657,7 +2663,7 @@ export async function listNodeComments(input: { userId: string; workspaceId: str
   const workspace = await getWorkspaceForUser(input.userId, input.workspaceId);
   const { path, node } = nodeCommentTarget(input.filename, input.nodeId);
   const rows = await getSql()`
-    select c.id, c.node_id, c.body, c.created_at, u.name as author_name, u.email as author_email
+    select c.id, c.node_id, c.parent_id, c.body, c.created_at, u.name as author_name, u.email as author_email
     from bloom_node_comments c
     left join bloom_users u on u.id = c.author_id
     where c.workspace_id = ${workspace.id} and lower(c.document_path) = lower(${path}) and c.node_id = ${node}
@@ -2669,8 +2675,10 @@ export async function listNodeComments(input: { userId: string; workspaceId: str
 /**
  * Adds a comment to a node of an existing cloud map (#469). Every member may comment, viewers included: a comment changes
  * neither the map nor its version. Empty text (after trimming) and text over `NODE_COMMENT_MAX_LENGTH` characters are refused.
+ * With `parentId` the new comment is a reply: the parent must be a top-level comment of the same workspace, map and node
+ * (replies have one level; a reply to a reply, a foreign or an unknown parent is "Comment parent not found.").
  */
-export async function createNodeComment(input: { userId: string; workspaceId: string; filename: string; nodeId: string; body: string }): Promise<NodeCommentRecord> {
+export async function createNodeComment(input: { userId: string; workspaceId: string; filename: string; nodeId: string; body: string; parentId?: string | null }): Promise<NodeCommentRecord> {
   const workspace = await getWorkspaceForUser(input.userId, input.workspaceId);
   const { path, node } = nodeCommentTarget(input.filename, input.nodeId);
   const body = typeof input.body === "string" ? input.body.trim() : "";
@@ -2684,13 +2692,25 @@ export async function createNodeComment(input: { userId: string; workspaceId: st
   `;
   const document = documents[0] as { filename: string } | undefined;
   if (!document) throw new Error("Comment document not found.");
+  let parentId: string | null = null;
+  if (input.parentId !== undefined && input.parentId !== null) {
+    parentId = normalizeUuid(input.parentId);
+    if (!parentId) throw new Error("Comment parent not found.");
+    const parents = await sql`
+      select id from bloom_node_comments
+      where id = ${parentId} and workspace_id = ${workspace.id} and lower(document_path) = lower(${document.filename})
+        and node_id = ${node} and parent_id is null
+      limit 1
+    `;
+    if (!parents[0]) throw new Error("Comment parent not found.");
+  }
   const rows = await sql`
     with inserted as (
-      insert into bloom_node_comments (workspace_id, document_path, node_id, body, author_id)
-      values (${workspace.id}, ${document.filename}, ${node}, ${body}, ${authorId})
-      returning id, node_id, body, author_id, created_at
+      insert into bloom_node_comments (workspace_id, document_path, node_id, body, author_id, parent_id)
+      values (${workspace.id}, ${document.filename}, ${node}, ${body}, ${authorId}, ${parentId})
+      returning id, node_id, parent_id, body, author_id, created_at
     )
-    select i.id, i.node_id, i.body, i.created_at, u.name as author_name, u.email as author_email
+    select i.id, i.node_id, i.parent_id, i.body, i.created_at, u.name as author_name, u.email as author_email
     from inserted i
     left join bloom_users u on u.id = i.author_id
   `;

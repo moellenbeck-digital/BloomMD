@@ -18,6 +18,7 @@
  *  - R3  Eine leere Antwort lässt sich nicht absenden (Knopf gesperrt, die API lehnt mit 400 ab).
  *  - R4  Das Markdown der Map enthält weder Kommentar noch Antwort.
  *  - R5  Eine Antwort auf eine Antwort oder auf einen fremden Kommentar lehnt die API ab (404).
+ *  - R6  (im ersten Test, K8) Ein viewer antwortet auf einen Kommentar, ändert den Knoten aber nicht (PUT 403, Markdown unverändert).
  *
  * Die Konten bleiben bestehen: Die Datenbank dieser Config ist ein Wegwerf-Stand, und Kontolöschungen sind je Stunde begrenzt.
  */
@@ -174,6 +175,25 @@ test("@t469 K1–K7: Kommentare an einem Knoten anlegen und anzeigen, mit Owner,
     expect(empty.status()).toBe(400);
     const stillTwo = (await (await page.request.get(`${commentsApi}${query}`)).json()) as { comments: unknown[] };
     expect(stillTwo.comments).toHaveLength(2);
+
+    // K8 (PR 2): das viewer-Konto antwortet auf den Kommentar des Owners, ändert den Knoten aber weiterhin nicht.
+    const VIEWER_REPLY = `Viewer-Antwort ${run}`;
+    await openNodeEditor(viewerPage, GOAL);
+    const ownerItem = viewerPage.getByTestId("node-comment-item").filter({ hasText: OWNER_TEXT });
+    await ownerItem.getByTestId("node-comment-reply-open").click();
+    await ownerItem.getByTestId("node-comment-reply-input").fill(VIEWER_REPLY);
+    await ownerItem.getByTestId("node-comment-reply-submit").click();
+    await expect(ownerItem.getByTestId("node-comment-reply-body")).toHaveText(VIEWER_REPLY);
+    await expect(ownerItem.getByTestId("node-comment-reply-author")).toHaveText("T469 Viewer");
+    await expect(viewerPage.getByTestId("node-comment-item"), "die Antwort ist kein weiterer Kommentar auf oberster Ebene").toHaveCount(2);
+    const changed = await viewerContext.request.put(`/api/mindmaps/${encodeURIComponent(FILE)}?workspace=${workspaceId}`, {
+      headers: SAME_ORIGIN,
+      data: { markdown: `${MARKDOWN}\nVom Viewer geändert.\n` },
+    });
+    expect(changed.status(), "ein viewer ändert den Knoten nicht").toBe(403);
+    const afterViewer = await (await page.request.get(`/api/mindmaps/${encodeURIComponent(FILE)}?workspace=${workspaceId}`)).text();
+    expect(afterViewer).not.toContain("Vom Viewer geändert.");
+    expect(afterViewer).not.toContain(VIEWER_REPLY);
 
     await page.request.delete(`/api/mindmaps/${encodeURIComponent(FILE)}?workspace=${workspaceId}`, { headers: SAME_ORIGIN, data: {} }).catch(() => undefined);
   } finally {

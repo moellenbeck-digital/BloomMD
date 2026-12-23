@@ -145,8 +145,10 @@ describe.skipIf(!url)("@t469 node comments (Postgres)", () => {
   });
 
   test("when the workspace is deleted, its comments go with it; the comments of another workspace stay", async () => {
+    // The other workspace may already hold comments of earlier tests (e.g. the foreign parent of the reply test): count before and after.
+    const otherBefore = await commentCount(otherTeamId);
     await db.createNodeComment({ userId: outsiderId, ...target("ziel0001", "plan.md", otherTeamId), body: "Anderer Workspace." });
-    expect(await commentCount(otherTeamId)).toBe(1);
+    expect(await commentCount(otherTeamId)).toBe(otherBefore + 1);
     const before = await commentCount(teamId);
     await sql`delete from bloom_workspaces where id = ${otherTeamId}`;
     expect(await commentCount(otherTeamId)).toBe(0);

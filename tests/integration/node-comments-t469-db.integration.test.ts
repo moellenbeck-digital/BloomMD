@@ -108,6 +108,42 @@ describe.skipIf(!url)("@t469 node comments (Postgres)", () => {
     expect(await commentCount(teamId)).toBe(before);
   });
 
+  test("a reply is stored under its comment, listed for every member, and the Markdown stays untouched (PR 2)", async () => {
+    const before = await db.readCloudDocument(ownerId, "plan.md", teamId);
+    const parent = await db.createNodeComment({ userId: ownerId, ...target("risiko01"), body: "Frage zum Risiko." });
+    expect(parent.parentId).toBeNull();
+    const reply = await db.createNodeComment({ userId: viewerId, ...target("risiko01"), body: "  Antwort vom Viewer.  ", parentId: parent.id });
+    expect(reply).toMatchObject({ parentId: parent.id, body: "Antwort vom Viewer.", authorName: "Vera Viewer" });
+    for (const userId of [ownerId, editorId, viewerId]) {
+      const listed = await db.listNodeComments({ userId, ...target("risiko01") });
+      expect(listed.find((comment) => comment.id === reply.id)?.parentId).toBe(parent.id);
+    }
+    const after = await db.readCloudDocument(ownerId, "plan.md", teamId);
+    expect(after?.markdown).toBe(before?.markdown!);
+    expect(after?.version).toBe(before!.version);
+    expect(after?.markdown).not.toContain("Antwort vom Viewer");
+  });
+
+  test("comments from before the migration stay top-level comments", async () => {
+    const [row] = await sql`select count(*)::int as n from bloom_node_comments where workspace_id = ${teamId} and parent_id is null and body = 'Erster Gedanke.'`;
+    expect(Number(row!.n)).toBe(1);
+  });
+
+  test("an empty reply, a reply to a reply and a foreign or unknown parent are refused, nothing is stored", async () => {
+    const parent = await db.createNodeComment({ userId: ownerId, ...target("ziel0001"), body: "Eltern." });
+    const reply = await db.createNodeComment({ userId: ownerId, ...target("ziel0001"), body: "Kind.", parentId: parent.id });
+    const otherNode = await db.createNodeComment({ userId: ownerId, ...target("risiko01"), body: "Anderer Knoten." });
+    const otherMap = await db.createNodeComment({ userId: ownerId, ...target("ziel0001", "andere.md"), body: "Andere Map." });
+    const foreign = await db.createNodeComment({ userId: outsiderId, ...target("ziel0001", "plan.md", otherTeamId), body: "Fremder Workspace." });
+    const before = await commentCount(teamId);
+    await expect(db.createNodeComment({ userId: ownerId, ...target("ziel0001"), body: "  ", parentId: parent.id })).rejects.toThrow("Comment must contain between 1 and 4000 characters.");
+    for (const parentId of [reply.id, otherNode.id, otherMap.id, foreign.id, "00000000-0000-4000-8000-000000000000", "kein-uuid"]) {
+      await expect(db.createNodeComment({ userId: ownerId, ...target("ziel0001"), body: "Antwort", parentId })).rejects.toThrow("Comment parent not found.");
+    }
+    await expect(db.createNodeComment({ userId: outsiderId, ...target("ziel0001"), body: "Antwort", parentId: parent.id })).rejects.toThrow(NOT_MEMBER);
+    expect(await commentCount(teamId)).toBe(before);
+  });
+
   test("when the workspace is deleted, its comments go with it; the comments of another workspace stay", async () => {
     await db.createNodeComment({ userId: outsiderId, ...target("ziel0001", "plan.md", otherTeamId), body: "Anderer Workspace." });
     expect(await commentCount(otherTeamId)).toBe(1);

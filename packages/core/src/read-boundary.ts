@@ -30,5 +30,6 @@ export function unrestrictedReadBoundary(actor: string, now: Date = new Date()):
  * store does (vault: folder, cloud: the prefix of the file name). `kein` removes the path.
  */
 export function readBoundaryFromRights(actor: string, rights: { access: VaultAccess; areas?: Record<string, VaultAccess> }, areaOf: (path: string) => string, now: Date = new Date()): ReadBoundary {
-  return { actor, now, canRead: (path) => accessFor(rights, areaOf(path)) !== "kein" };
+  // A ".." segment names no area of its own, so such a path is closed whatever the rights say (#960).
+  return { actor, now, canRead: (path) => !path.split(/[\\/]/).includes("..") && accessFor(rights, areaOf(path)) !== "kein" };
 }

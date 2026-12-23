@@ -205,6 +205,32 @@ describe("CLI search with an agent key (#668)", () => {
     expect(JSON.parse(wrong.stdout)).toEqual([]);
   });
 
+  test("a key that is set but empty gets nothing, as in the Wiki (#963)", async () => {
+    const root = await vault(true);
+    for (const key of ["", "  "]) {
+      expect((await vaultReadBoundary(root, key, ["Offen/Eins.md"])).canRead("Offen/Eins.md")).toBe(false);
+      const answer = await search(root, "Gemeinwort", key, ["--format", "json"]);
+      expect(answer.code).toBe(0);
+      expect(JSON.parse(answer.stdout)).toEqual([]);
+    }
+  });
+
+  test("wiki mcp says on stderr when the key is missing or empty (#963)", async () => {
+    const root = await vault(true);
+    const start = async (key?: string) => {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env[AGENT_KEY_ENV];
+      if (key !== undefined) env[AGENT_KEY_ENV] = key;
+      const proc = Bun.spawn(["bun", "run", join(import.meta.dir, "cli.ts"), "mcp", root], { stdin: new Blob([""]), stdout: "pipe", stderr: "pipe", env: env as Record<string, string> });
+      const [stderr] = await Promise.all([new Response(proc.stderr).text(), new Response(proc.stdout).text()]);
+      await proc.exited;
+      return stderr;
+    };
+    expect(await start()).toContain(`${AGENT_KEY_ENV} ist nicht gesetzt. Der Server läuft uneingeschränkt`);
+    expect(await start("")).toContain(`${AGENT_KEY_ENV} ist leer. Der Server liefert keine Seiten`);
+    expect(await start("bmk_" + "x".repeat(43))).not.toContain(AGENT_KEY_ENV);
+  });
+
   test("the vault boundary logs one decision per area, without content", async () => {
     const root = await vault(true);
     const key = await agentKey(root);

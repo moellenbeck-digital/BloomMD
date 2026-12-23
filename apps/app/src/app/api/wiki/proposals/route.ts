@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getSession } from "../../../../lib/auth";
-import { buildWikiProposalViews, readWikiSourceHashes, reviewerName, wikiProposalsConfig } from "../../../../lib/wiki-proposals";
+import { buildWikiProposalViews, readWikiSourceHashes, reviewerName, wikiProposalReadBoundary, wikiProposalsConfig } from "../../../../lib/wiki-proposals";
 
 export const dynamic = "force-dynamic";
 
@@ -18,8 +18,10 @@ export async function GET() {
   if (!session) return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers: NO_STORE });
 
   try {
-    const result = await buildWikiProposalViews(config, await readWikiSourceHashes());
-    return NextResponse.json({ enabled: true, reviewer: reviewerName(session), ...result }, { headers: NO_STORE });
+    const reviewer = reviewerName(session);
+    const readBoundary = await wikiProposalReadBoundary(config.wikiDir, reviewer);
+    const result = await buildWikiProposalViews(config, await readWikiSourceHashes(), readBoundary);
+    return NextResponse.json({ enabled: true, reviewer, ...result }, { headers: NO_STORE });
   } catch (error) {
     console.error("[BloomMD] Wiki proposals could not be listed:", error instanceof Error ? error.message : "unknown");
     return NextResponse.json({ enabled: true, error: "Wiki proposals could not be read." }, { status: 500, headers: NO_STORE });

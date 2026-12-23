@@ -18,7 +18,7 @@ export function touchesTree(yDoc: Y.Doc, transaction: Y.Transaction): boolean {
 }
 
 /** JSON with sorted object keys, so that the same metadata written in another key order compares equal (#1001). */
-const stableJson = (value: unknown): string =>
+export const stableJson = (value: unknown): string =>
   JSON.stringify(value, (_key, entry: unknown) =>
     entry !== null && typeof entry === "object" && !Array.isArray(entry)
       ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))

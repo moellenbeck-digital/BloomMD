@@ -132,7 +132,7 @@ am Protokoll zwischen Gerät und Server (Ticket 1099):
 |---|---|---|
 | Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
 | Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
-| Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
+| Reine Textlöschung offline in einem Knoten, dessen Titel der Raum inzwischen per Wiederherstellung geändert hat, auch neben einer schon angekommenen Eingabe in einem anderen Knoten (#1139) | Die Löschung kommt nicht an, der Raum behält den Text, keine Kopie | Offen (#1139): Die Löschung geht nicht still verloren |
 | Notiz ab etwa 420 KB Markdown | Gelöst (#1099, Teil 3): Der Reconcile geht als Differenz (`MSG_RECONCILE_DIFF`) und passt bei 1.000 Knoten bis mindestens 700 KB Markdown (getestet) in eine Nachricht; die rechnerische Grenze steht unten. Ohne Fähigkeit des Servers (älterer Server) bleibt es bei 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
 
 Gelöst (#1099, Teil 1a Server, Teil 1b Client): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
@@ -149,7 +149,8 @@ aus dem Protokoll“). Beide Werte bleiben: der eigene im Knoten, der fremde als
 Für den Fall „verlorener Eigenwert“ hängt das Ergebnis damit nicht mehr von der zufälligen Client-ID ab. Offene Grenzen dazu stehen im selben Abschnitt.
 
 Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
-geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand den Text sonst geändert hat.
+geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand Titel oder Text des Knotens sonst geändert hat.
+Hat die Wiederherstellung den Titel geändert, kommt die Löschung nicht an (Tabellenzeile oben, #1139).
 Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des Raums nicht; der Merge schreibt den Text des Geräts
 deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
 und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.

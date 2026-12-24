@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 943: Rollout-Plan v0.8.0 auf den Stand der Produktion gebracht, Migrationen 025 und 026 ergänzt; nur Dokumentation). / No user-facing changes (ticket 943: rollout plan v0.8.0 updated to the current production state, migrations 025 and 026 added; documentation only).
 
 ## [Web-App 0.8.0-develop.76, Marketing 0.8.0-develop.76, Sync 0.8.0-develop.76] - 24.12.2026
 - Kommentare an Knoten (Ticket 469): Zu einem Knoten lassen sich Kommentare anlegen und anzeigen. / Comments on nodes (ticket 469): comments can be created and displayed on a node.

@@ -1,10 +1,88 @@
-# Rollout-Plan v0.8.0 (Migrationen 018–024)
+# Rollout-Plan v0.8.0 (Migrationen 018–026)
 
 Ticket: #943 (Migration 024: #861, PR #1094). Stand des Plans: 16.12.2026, geprüft gegen `main` `1939c9cf`;
 Migration 024 ergänzt am 19.12.2026 (Abschnitt 10), geprüft gegen `main` `07d791a`.
 
 **Freigabe Max steht aus.** Dieser Plan führt nichts aus. Das Wartungsfenster für Migration 024 ist freigegeben (Abschnitt 10). Ohne Freigabe in `FREIGABEN.md` startet kein Schritt an der
 Produktion.
+
+## Aktueller Stand und Restplan (24.12.2026)
+
+**Dieser Abschnitt gilt. Weicht er von den Abschnitten 1–10 ab, gilt er.** Die Abschnitte 1–10 beschreiben den Weg von
+`v0.7.0` (018–023) und den Rollout von 024. Sie bleiben als Nachweis und für Befehle und Verfahren stehen.
+Dieser Plan führt nichts aus. **Die Freigabe von Max für v0.8.0 steht aus.**
+
+### Stand
+
+| Ort | Stand | Beleg |
+| --- | --- | --- |
+| Produktion | `0.8.0-develop.71` (`156c7d6`), `ready` | `GET /api/version` und `/api/health/ready`, 24.12. |
+| Schema Produktion | 018–024 angewendet (21.12.) | Ticket #861 |
+| Testsystem | `0.8.0-develop.76` (`b9d1857`) | Ticket #1176 |
+| Letztes Stable-Release | `v0.7.0` | Tags |
+
+Release-Kandidat ist `b9d1857`. Der wirkliche Release-Commit wird bei der Freigabe festgelegt.
+
+### Offene Migrationen
+
+| Nr. | Was sie ändert | Sperre und Risiko |
+| --- | --- | --- |
+| 025 | Neue Tabelle `bloom_node_comments` mit Index (Kommentare an Knoten) | Rein additiv, kein Backfill. Kurze Sperre auf den Tabellen der Fremdschlüssel (Workspaces, Konten). |
+| 026 | Neue Spalte `parent_id` mit Teil-Index (Antworten) | Rein additiv, auf der neuen Tabelle. |
+
+Das Sperr-Risiko aus Abschnitt 4 gilt weiter: `db:migrate` führt alle Anweisungen erneut aus. Darum `lock_timeout=5000`.
+
+### Reihenfolge
+
+1. `GET /api/version` notieren (erwartet `156c7d6`). `db:schema-status` lesen: 018–024 `nachher`.
+2. `git diff 156c7d6..<Release> -- apps/app/db apps/app/src/lib/db.ts`: erwartet nur 025 und 026.
+3. Sicherung mit Restore-Probe (Verfahren aus 10.4, Name mit Datum, z. B. `bloommd-postgres-vor-v080`).
+4. `db:migrate` als Job (10.5) mit dem Image des Releases.
+5. 025 und 026 lesend prüfen (`db:schema-status` kennt sie noch nicht):
+
+   ```sql
+   select to_regclass('public.bloom_node_comments') is not null,
+     exists(select 1 from information_schema.columns
+       where table_name = 'bloom_node_comments' and column_name = 'parent_id');
+   ```
+
+   Erwartet: vorher `f`, `f`; nachher `t`, `t`.
+6. App **und** Sync-Server auf dasselbe Release (Argo CD, `bloommd-cluster`).
+7. Prüfliste aus Abschnitt 7.
+
+Erst migrieren, dann ausrollen. Fehlt das Schema, legt die App es beim ersten Zugriff selbst an; darauf baut der Plan nicht.
+
+### Rückweg
+
+| Lage | Weg | Datenverlust |
+| --- | --- | --- |
+| Job bricht ab | Neuen Code nicht ausrollen, Ursache beheben, Job wiederholen | keiner |
+| Neuer Code zeigt Fehler, Daten korrekt | **Code-Rollback auf `156c7d6`** (develop.71), App und Sync-Server. Tabelle und Spalte bleiben. | keiner; Kommentare bleiben gespeichert, der alte Stand zeigt sie nicht |
+| Daten falsch oder fehlend | Restore aus Schritt 3 in eine neue Datenbank (Entscheidung Max), Abschnitt 6 | alles seit der Sicherung |
+
+Der Rückweg auf `156c7d6` ist aus der Art der Änderung abgeleitet (rein additiv), nicht durchgespielt.
+
+### Verhalten, das sich gegenüber der Produktion ändert
+
+- Kommentare und Antworten an Knoten einer Cloud-Map (#469).
+- Public Wiki: In `BLOOMMD_WIKI_PUBLIC_AREAS` gibt nur noch `*` Seiten der obersten Ebene frei, nicht mehr `/`.
+  Vor dem Rollout den gesetzten Wert prüfen.
+- Alle Einträge im CHANGELOG ab `0.8.0-develop.72`.
+
+### Offene Voraussetzungen
+
+| Punkt | Wer |
+| --- | --- |
+| Durchlauf am Testsystem: Ausgangsstand `156c7d6`, Migration, Prüfliste im Browser, Live-Sync, Code-Rollback | Betrieb |
+| `db:schema-status` um 025 und 026 ergänzen (oder Abfrage oben nutzen) | Dev-Team |
+| Abhängigkeiten aus #943: #801, #927, #940 geschlossen; #698, #274 offen: vor dem Release erledigen oder ausnehmen | Max |
+
+### Was Max freigeben muss (`FREIGABEN.md`)
+
+1. Prod-Rollout von v0.8.0 einschließlich Migration 025 und 026.
+2. Zeitfenster.
+3. Stable-Tag und GitHub-Release v0.8.0.
+4. Umgang mit #698 und #274 (erledigen oder aus dem Release ausnehmen).
 
 ## 1. Kurzfassung
 

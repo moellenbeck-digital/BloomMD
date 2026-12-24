@@ -150,15 +150,16 @@ Für den Fall „verlorener Eigenwert“ hängt das Ergebnis damit nicht mehr vo
 
 Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
 geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand Titel oder Text des Knotens sonst geändert hat.
-Hat die Wiederherstellung den Titel geändert, kommt die Löschung nur an, wenn das Gerät in einem anderen Knoten eines davon mitbringt:
-neuen Text, Titel oder Status, der dem Raum fehlt, oder eine reine Löschung in einem Knoten, dessen Titel und Text der Raum nicht
-geändert hat. Dann wird der wiederhergestellte Stand des Knotens zur Konfliktkopie. Sonst kommt die Löschung nicht an (Tabellenzeile
-oben, #1139). Eine reine Löschung in einem weiteren Knoten, dessen Titel ebenfalls wiederhergestellt wurde, hilft nicht: Beide
-Löschungen gehen verloren, ohne Konfliktkopie.
 Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des Raums nicht; der Merge schreibt den Text des Geräts
 deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
 und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
 Erneute Zustellung ohne neue Eingabe dazwischen ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
+
+Ausnahme (#1139): Hat die Wiederherstellung den Titel geändert, kommt die Löschung nur an, wenn das Gerät in einem anderen Knoten eines davon mitbringt:
+neuen Text, Titel oder Status, der dem Raum fehlt, oder eine reine Löschung in einem Knoten, dessen Titel und Text der Raum nicht
+geändert hat. Dann wird der wiederhergestellte Stand des Knotens zur Konfliktkopie. Sonst kommt die Löschung nicht an (Tabellenzeile
+oben, #1139). Eine reine Löschung in einem weiteren Knoten, dessen Titel ebenfalls wiederhergestellt wurde, hilft nicht: Beide
+Löschungen gehen verloren, ohne Konfliktkopie.
 
 ## Große Notizen: Reconcile als Differenz (#1099)
 

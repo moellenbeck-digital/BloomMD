@@ -14,7 +14,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { extractWikiResources, isSafeWikiResourceTarget, type WikiPage, type WikiResourceKind, type WikiResourceReference } from "./wiki";
-import { normalizeWikiPath, type WikiBoundaryOptions } from "./wiki-boundary";
+import { isInternalWikiPath, normalizeWikiPath, type WikiBoundaryOptions } from "./wiki-boundary";
 import { citationSourceState, type WikiCitationSourceState, type WikiLiveSources } from "./wiki-sources";
 
 export type PreviewAvailability =
@@ -136,7 +136,7 @@ export async function describePageResources(rootDir: string, page: Pick<WikiPage
   return previews.map((preview): ResourcePreview => {
     const local = preview.reference.kind !== "wiki" && (preview.availability === "available" || preview.availability === "missing");
     const target = normalizeWikiPath(preview.reference.target.split(/[?#]/, 1)[0] ?? "");
-    const internal = target.split("/").some((segment) => segment.startsWith(".") && segment !== "..");
+    const internal = isInternalWikiPath(target);
     if (!local || (!internal && (!boundary || boundary.canRead(target)))) return preview;
     return { reference: preview.reference, availability: "missing", reason: "Datei existiert im Bundle nicht.", resolvedPath: null, byteSize: null };
   });

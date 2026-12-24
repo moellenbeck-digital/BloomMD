@@ -187,6 +187,32 @@ describe("files below a dot segment are not shown (#961)", () => {
   });
 });
 
+describe("the lint does not tell whether a file below a dot segment exists (#961)", () => {
+  test("existing and absent targets are both reported as broken links, with and without a boundary", async () => {
+    const own = await mkdtemp(join(tmpdir(), "bloommd-wiki-dot-"));
+    try {
+      await mkdir(join(own, ".bloommd"), { recursive: true });
+      await mkdir(join(own, "alpha", ".intern"), { recursive: true });
+      await writeFile(join(own, ".bloommd", "agents.pdf"), "PDF");
+      await writeFile(join(own, "alpha", ".intern", "x.png"), "PNG");
+      await writeFile(join(own, "alpha", "offen.png"), "PNG");
+      // Lint targets are relative to the page: start.md points into the root, alpha/seite.md below alpha/.
+      const targets = [".intern/x.png", ".intern/fehlt.png", "./.intern/x.png"];
+      await writeFile(join(own, "start.md"), "---\ntype: concept\n---\n![A](.bloommd/agents.pdf) ![B](.bloommd/fehlt.pdf)\n");
+      await writeFile(join(own, "alpha", "seite.md"), `---\ntype: concept\n---\n${targets.map((target) => `![x](${target})`).join(" ")} ![O](offen.png)\n`);
+      const rights = publicWikiRights("*");
+      for (const options of [{ readBoundary: readBoundaryFromRights(rights.actor, rights, wikiPageArea) }, {}]) {
+        const broken = (await lintWikiBundle(own, {}, {}, options)).filter((issue) => issue.code === "broken-link");
+        expect(broken.map((issue) => `${issue.path} ${issue.relatedPath}`).sort()).toEqual(
+          ["start.md .bloommd/agents.pdf", "start.md .bloommd/fehlt.pdf", ...targets.map((target) => `alpha/seite.md ${target}`)].sort(),
+        );
+      }
+    } finally {
+      await rm(own, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("references from a readable page to files of another area", () => {
   const page = { content: "![Bild](beta/bild.png) und ![Offen](alpha/bild.png) und ![Nichts](beta/gibt-es-nicht.png)" };
 

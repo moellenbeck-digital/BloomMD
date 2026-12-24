@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Wiki (Ticket 961): Die Wiki-Prüfung (Lint) meldet Verweise auf Dateien unter Punkt-Ordnern wie `.bloommd/` immer als defekt, wie die Verweisvorschau, ob die Datei existiert oder nicht. / Wiki (ticket 961): the Wiki lint always reports references to files below dot folders such as `.bloommd/` as broken, like the reference preview, whether the file exists or not.
 - Keine Änderungen für Anwender (Ticket 943: Rollout-Plan v0.8.0 auf den Stand der Produktion gebracht, Migrationen 025 und 026 ergänzt; nur Dokumentation). / No user-facing changes (ticket 943: rollout plan v0.8.0 updated to the current production state, migrations 025 and 026 added; documentation only).
 - Keine Änderungen für Anwender (Ticket 1092: die macOS-Jobs des Desktop-Builds laufen auf `macos-26` wie der iOS-Build statt auf `macos-latest`, weil GitHub für `macos-latest` seit dem 23.12. keine Runner zuteilt). / No user-facing changes (ticket 1092: the macOS jobs of the desktop build run on `macos-26` like the iOS build instead of `macos-latest`, because GitHub has not assigned runners for `macos-latest` since 23.12.).
 

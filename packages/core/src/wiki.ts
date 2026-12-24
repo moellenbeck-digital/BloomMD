@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
 import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
 import type { ReadBoundary } from "./read-boundary";
-import { normalizeWikiPath, restrictWikiBundle, type WikiBoundaryOptions } from "./wiki-boundary";
+import { isInternalWikiPath, normalizeWikiPath, restrictWikiBundle, type WikiBoundaryOptions } from "./wiki-boundary";
 import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
 
 export { hashWikiBody };
@@ -768,7 +768,7 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
         const target = resource.target.split("#", 1)[0] ?? resource.target;
         const pageRelativeTarget = normalizedPath(join(dirname(page.path), target));
         const existsInBundle = bundle.pages.some((candidate) => candidate.path === pageRelativeTarget || candidate.path === target);
-        const existsOnDisk = isSafeWikiResourceTarget(target) && !/^[a-z][a-z\d+.-]*:/i.test(target) && (!boundary || boundary.canRead(pageRelativeTarget))
+        const existsOnDisk = isSafeWikiResourceTarget(target) && !/^[a-z][a-z\d+.-]*:/i.test(target) && !isInternalWikiPath(pageRelativeTarget) && (!boundary || boundary.canRead(pageRelativeTarget))
           ? await fileExists(resolve(rootDir, dirname(page.path), target))
           : false;
         const isExternalTarget = /^[a-z][a-z\d+.-]*:/i.test(target);

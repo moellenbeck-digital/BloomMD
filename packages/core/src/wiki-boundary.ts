@@ -18,6 +18,11 @@ export function normalizeWikiPath(path: string): string {
   return (unified.startsWith("/") ? "/" : "") + segments.join("/");
 }
 
+/** True for a path below a dot segment (`.bloommd/`). Preview and lint treat such a file as not existing (#961). */
+export function isInternalWikiPath(path: string): boolean {
+  return normalizeWikiPath(path).split("/").some((segment) => segment.startsWith(".") && segment !== "..");
+}
+
 /** Area of a bundle page, named like a vault area: the folder of the page ("" at top level). */
 export function wikiPageArea(path: string): string {
   return vaultAreaPath(normalizeWikiPath(path));

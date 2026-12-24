@@ -126,13 +126,13 @@ die Konsole meldet `first-sync-edit-dropped`.
 Nennt ein Gerät die Historie des Raums (`MSG_LINEAGE`), gelten andere Knoten-IDs als Löschen und Anlegen durch ein anderes
 Gerät, und der Handshake-Wächter greift für seine Verbindung nicht. Die Tests dazu stehen in `packages/sync/src/shared-history.test.ts`.
 Folgende Fälle sind dort mit ihrem heutigen Ergebnis festgehalten („known limit“). Sie brauchen weitere Änderungen
-am Protokoll zwischen Gerät und Server (Ticket 1099):
+am Protokoll zwischen Gerät und Server (Ticket 1099). Ausgenommen ist die Zeile zu #1139: Für sie ist offen, was zu ändern ist.
 
 | Fall | Heute | Gewünscht |
 |---|---|---|
 | Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
 | Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
-| Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
+| Reine Textlöschung offline in einem Knoten, dessen Titel der Raum inzwischen per Wiederherstellung geändert hat, auch neben einer schon angekommenen Eingabe in einem anderen Knoten. Das gilt nur, wenn das Gerät sonst weder eine neue Eingabe mitbringt, die dem Raum fehlt, noch eine reine Textlöschung in einem Knoten, dessen Titel und Text der Raum nicht geändert hat (#1139) | Die Löschung kommt nicht an, der Raum behält den Text, keine Kopie | Offen (#1139): Die Löschung geht nicht still verloren |
 | Notiz ab etwa 420 KB Markdown | Gelöst (#1099, Teil 3): Der Reconcile geht als Differenz (`MSG_RECONCILE_DIFF`) und passt bei 1.000 Knoten bis mindestens 700 KB Markdown (getestet) in eine Nachricht; die rechnerische Grenze steht unten. Ohne Fähigkeit des Servers (älterer Server) bleibt es bei 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
 
 Gelöst (#1099, Teil 1a Server, Teil 1b Client): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
@@ -149,11 +149,17 @@ aus dem Protokoll“). Beide Werte bleiben: der eigene im Knoten, der fremde als
 Für den Fall „verlorener Eigenwert“ hängt das Ergebnis damit nicht mehr von der zufälligen Client-ID ab. Offene Grenzen dazu stehen im selben Abschnitt.
 
 Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
-geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand den Text sonst geändert hat.
+geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand Titel oder Text des Knotens sonst geändert hat.
 Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des Raums nicht; der Merge schreibt den Text des Geräts
 deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
 und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
 Erneute Zustellung ohne neue Eingabe dazwischen ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
+
+Ausnahme (#1139): Hat die Wiederherstellung den Titel geändert, kommt die Löschung nur an, wenn das Gerät eines davon mitbringt:
+eine neue Eingabe, die dem Raum fehlt (in beliebigem Knoten, auch im selben, etwa Status oder Fälligkeit), oder eine reine Textlöschung
+in einem anderen Knoten, dessen Titel und Text der Raum nicht geändert hat. Dann wird der wiederhergestellte Stand des Knotens zur Konfliktkopie. Sonst kommt die Löschung nicht an (Tabellenzeile
+oben, #1139). Eine reine Löschung in einem weiteren Knoten, dessen Titel ebenfalls wiederhergestellt wurde, hilft nicht: Beide
+Löschungen gehen verloren, ohne Konfliktkopie.
 
 ## Große Notizen: Reconcile als Differenz (#1099)
 

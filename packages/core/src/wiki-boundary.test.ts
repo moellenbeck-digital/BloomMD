@@ -201,11 +201,15 @@ describe("the lint does not tell whether a file below a dot segment exists (#961
       await writeFile(join(own, "start.md"), "---\ntype: concept\n---\n![A](.bloommd/agents.pdf) ![B](.bloommd/fehlt.pdf)\n");
       await writeFile(join(own, "alpha", "seite.md"), `---\ntype: concept\n---\n${targets.map((target) => `![x](${target})`).join(" ")} ![O](offen.png)\n`);
       const rights = publicWikiRights("*");
+      // A target that is also a source with a current hash must not count as present either.
+      const hashed = Object.fromEntries([".bloommd/agents.pdf", ".intern/x.png", "./.intern/x.png"].map((target) => [target, "sha256:abc"]));
       for (const options of [{ readBoundary: readBoundaryFromRights(rights.actor, rights, wikiPageArea) }, {}]) {
-        const broken = (await lintWikiBundle(own, {}, {}, options)).filter((issue) => issue.code === "broken-link");
-        expect(broken.map((issue) => `${issue.path} ${issue.relatedPath}`).sort()).toEqual(
-          ["start.md .bloommd/agents.pdf", "start.md .bloommd/fehlt.pdf", ...targets.map((target) => `alpha/seite.md ${target}`)].sort(),
-        );
+        for (const sourceHashes of [{}, hashed]) {
+          const broken = (await lintWikiBundle(own, sourceHashes, {}, options)).filter((issue) => issue.code === "broken-link");
+          expect(broken.map((issue) => `${issue.path} ${issue.relatedPath}`).sort()).toEqual(
+            ["start.md .bloommd/agents.pdf", "start.md .bloommd/fehlt.pdf", ...targets.map((target) => `alpha/seite.md ${target}`)].sort(),
+          );
+        }
       }
     } finally {
       await rm(own, { recursive: true, force: true });

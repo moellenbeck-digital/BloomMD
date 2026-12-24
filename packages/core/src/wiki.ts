@@ -772,8 +772,8 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
           ? await fileExists(resolve(rootDir, dirname(page.path), target))
           : false;
         const isExternalTarget = /^[a-z][a-z\d+.-]*:/i.test(target);
-        if (isSafeWikiResourceTarget(target) && !isExternalTarget && !sourceHashes[target] && !existsInBundle && !existsOnDisk) {
-          issues.push({ code: "broken-link", path: page.path, relatedPath: target, message: `Referenced local resource does not exist: ${target}` });
+        if (isSafeWikiResourceTarget(target) && !isExternalTarget && (!sourceHashes[target] || isInternalWikiPath(pageRelativeTarget)) && !existsInBundle && !existsOnDisk) {
+          issues.push({ code: "broken-link", path: page.path, relatedPath: target, message: `Referenced local resource does not exist or is internal: ${target}` });
         }
       }
     }

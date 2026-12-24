@@ -844,6 +844,26 @@ jobs:
           done
           exit "$fail"
 
+      # Source requirement in the review view (#533, Refs #698): the two UI cases K1+K2 and K3 of wiki-proposals-t533.spec.ts.
+      # The default run ignores the spec, because the view only exists with BLOOMMD_WIKI_PROPOSALS_DIR and BLOOMMD_WIKI_DIR
+      # set; playwright.wiki-proposals-t533.config.ts sets both to temp folders and starts its own app on port 3313. So it
+      # runs after the steps above, never beside them (two `next dev` in the same project refuse to start). Strict like the
+      # steps above: exactly 2 passed; nothing skipped or flaky. If a case is added or removed on purpose, change the number
+      # here and this comment together. The worst case is 120 s server start timeout plus 2 x 90 s test timeout, hence the
+      # limit of 10 minutes.
+      - name: Run wiki proposal source requirement end-to-end tests (@t533)
+        working-directory: apps/app
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/wiki-proposals-t533.log"
+          bun run test:e2e:wiki-proposals-t533 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki proposals t533" 2 0
+
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of
     # deploy/local/embedding/README.md, then http-probe.py against it.

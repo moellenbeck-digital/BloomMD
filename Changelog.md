@@ -2,6 +2,7 @@
 
 ## In Entwicklung
 - Keine Änderungen für Anwender (Ticket 943: Rollout-Plan v0.8.0 auf den Stand der Produktion gebracht, Migrationen 025 und 026 ergänzt; nur Dokumentation). / No user-facing changes (ticket 943: rollout plan v0.8.0 updated to the current production state, migrations 025 and 026 added; documentation only).
+- Keine Änderungen für Anwender (Ticket 1092: die macOS-Jobs des Desktop-Builds laufen auf `macos-26` wie der iOS-Build statt auf `macos-latest`, weil GitHub für `macos-latest` seit dem 23.12. keine Runner zuteilt). / No user-facing changes (ticket 1092: the macOS jobs of the desktop build run on `macos-26` like the iOS build instead of `macos-latest`, because GitHub has not assigned runners for `macos-latest` since 23.12.).
 
 ## [Web-App 0.8.0-develop.76, Marketing 0.8.0-develop.76, Sync 0.8.0-develop.76] - 24.12.2026
 - Kommentare an Knoten (Ticket 469): Zu einem Knoten lassen sich Kommentare anlegen und anzeigen. / Comments on nodes (ticket 469): comments can be created and displayed on a node.

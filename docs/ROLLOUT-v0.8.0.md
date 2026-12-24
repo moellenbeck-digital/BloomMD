@@ -35,10 +35,12 @@ Das Sperr-Risiko aus Abschnitt 4 gilt weiter: `db:migrate` führt alle Anweisung
 ### Reihenfolge
 
 1. `GET /api/version` notieren (erwartet `156c7d6`). `db:schema-status` lesen: 018–024 `nachher`.
-2. `git diff 156c7d6..<Release> -- apps/app/db apps/app/src/lib/db.ts`: erwartet nur 025 und 026.
-3. Sicherung mit Restore-Probe (Verfahren aus 10.4, Name mit Datum, z. B. `bloommd-postgres-vor-v080`).
-4. `db:migrate` als Job (10.5) mit dem Image des Releases.
-5. 025 und 026 lesend prüfen (`db:schema-status` kennt sie noch nicht):
+2. `git diff 156c7d6..<Release> -- apps/app/db apps/app/src/lib/db.ts`: an Migrationen nur 025 und 026
+   (`db.ts` enthält daneben die neuen Kommentar-Funktionen).
+3. Wartungsfenster: Schreibzugriffe anhalten (Abschnitt 3, Schritt 2). Offen bis nach Schritt 7.
+4. Sicherung mit Restore-Probe (Verfahren aus 10.4, Name mit Datum, z. B. `bloommd-postgres-vor-v080`).
+5. `db:migrate` als Job (10.5) mit dem Image des Releases.
+6. 025 und 026 lesend prüfen (`db:schema-status` kennt sie noch nicht):
 
    ```sql
    select to_regclass('public.bloom_node_comments') is not null,
@@ -47,10 +49,15 @@ Das Sperr-Risiko aus Abschnitt 4 gilt weiter: `db:migrate` führt alle Anweisung
    ```
 
    Erwartet: vorher `f`, `f`; nachher `t`, `t`.
-6. App **und** Sync-Server auf dasselbe Release (Argo CD, `bloommd-cluster`).
-7. Prüfliste aus Abschnitt 7.
+7. App **und** Sync-Server auf dasselbe Release (Argo CD, `bloommd-cluster`).
+8. Wartungsfenster beenden, Prüfliste aus Abschnitt 7.
 
-Erst migrieren, dann ausrollen. Fehlt das Schema, legt die App es beim ersten Zugriff selbst an; darauf baut der Plan nicht.
+Erst migrieren, dann ausrollen. In der Produktion legt die App das Schema **nicht** selbst an (`BLOOMMD_AUTO_MIGRATE=1` ist
+dort verboten). `GET /api/health/ready` prüft 025 und 026 nicht: `ready` belegt sie nicht, dafür gilt die Abfrage in Schritt 6.
+
+Laut Ticket #861 hat die App in `bloommd-cluster` außerdem einen Init-Container für die Migration. Dann läuft `db:migrate`
+auch beim Ausrollen, bei Neustarts und beim Code-Rollback. Vor dem Rollout im Cluster-Repo prüfen, ob er vorhanden ist und
+`lock_timeout` setzt (hier nicht geprüft).
 
 ### Rückweg
 
@@ -58,7 +65,7 @@ Erst migrieren, dann ausrollen. Fehlt das Schema, legt die App es beim ersten Zu
 | --- | --- | --- |
 | Job bricht ab | Neuen Code nicht ausrollen, Ursache beheben, Job wiederholen | keiner |
 | Neuer Code zeigt Fehler, Daten korrekt | **Code-Rollback auf `156c7d6`** (develop.71), App und Sync-Server. Tabelle und Spalte bleiben. | keiner; Kommentare bleiben gespeichert, der alte Stand zeigt sie nicht |
-| Daten falsch oder fehlend | Restore aus Schritt 3 in eine neue Datenbank (Entscheidung Max), Abschnitt 6 | alles seit der Sicherung |
+| Daten falsch oder fehlend | Restore aus Schritt 4 in eine neue Datenbank (Entscheidung Max), Verfahren aus Abschnitt 6, danach `156c7d6` statt `v0.7.0` ausrollen | alles seit der Sicherung |
 
 Der Rückweg auf `156c7d6` ist aus der Art der Änderung abgeleitet (rein additiv), nicht durchgespielt.
 

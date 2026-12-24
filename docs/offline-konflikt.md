@@ -132,7 +132,7 @@ am Protokoll zwischen Gerät und Server (Ticket 1099). Ausgenommen ist die Zeile
 |---|---|---|
 | Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
 | Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
-| Reine Textlöschung offline in einem Knoten, dessen Titel der Raum inzwischen per Wiederherstellung geändert hat, auch neben einer schon angekommenen Eingabe in einem anderen Knoten. Das gilt nur, wenn das Gerät sonst weder eine neue Eingabe mitbringt, die dem Raum fehlt, noch eine reine Löschung in einem Knoten, dessen Titel und Text der Raum nicht geändert hat (#1139) | Die Löschung kommt nicht an, der Raum behält den Text, keine Kopie | Offen (#1139): Die Löschung geht nicht still verloren |
+| Reine Textlöschung offline in einem Knoten, dessen Titel der Raum inzwischen per Wiederherstellung geändert hat, auch neben einer schon angekommenen Eingabe in einem anderen Knoten. Das gilt nur, wenn das Gerät sonst weder eine neue Eingabe mitbringt, die dem Raum fehlt, noch eine reine Textlöschung in einem Knoten, dessen Titel und Text der Raum nicht geändert hat (#1139) | Die Löschung kommt nicht an, der Raum behält den Text, keine Kopie | Offen (#1139): Die Löschung geht nicht still verloren |
 | Notiz ab etwa 420 KB Markdown | Gelöst (#1099, Teil 3): Der Reconcile geht als Differenz (`MSG_RECONCILE_DIFF`) und passt bei 1.000 Knoten bis mindestens 700 KB Markdown (getestet) in eine Nachricht; die rechnerische Grenze steht unten. Ohne Fähigkeit des Servers (älterer Server) bleibt es bei 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
 
 Gelöst (#1099, Teil 1a Server, Teil 1b Client): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
@@ -155,9 +155,9 @@ deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Bas
 und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
 Erneute Zustellung ohne neue Eingabe dazwischen ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
 
-Ausnahme (#1139): Hat die Wiederherstellung den Titel geändert, kommt die Löschung nur an, wenn das Gerät in einem anderen Knoten eines davon mitbringt:
-neuen Text, Titel oder Status, der dem Raum fehlt, oder eine reine Löschung in einem Knoten, dessen Titel und Text der Raum nicht
-geändert hat. Dann wird der wiederhergestellte Stand des Knotens zur Konfliktkopie. Sonst kommt die Löschung nicht an (Tabellenzeile
+Ausnahme (#1139): Hat die Wiederherstellung den Titel geändert, kommt die Löschung nur an, wenn das Gerät eines davon mitbringt:
+eine neue Eingabe, die dem Raum fehlt (in beliebigem Knoten, auch im selben, etwa Status oder Fälligkeit), oder eine reine Textlöschung
+in einem anderen Knoten, dessen Titel und Text der Raum nicht geändert hat. Dann wird der wiederhergestellte Stand des Knotens zur Konfliktkopie. Sonst kommt die Löschung nicht an (Tabellenzeile
 oben, #1139). Eine reine Löschung in einem weiteren Knoten, dessen Titel ebenfalls wiederhergestellt wurde, hilft nicht: Beide
 Löschungen gehen verloren, ohne Konfliktkopie.
 

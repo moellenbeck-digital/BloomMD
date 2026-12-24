@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 698: die zwei Oberflächentests `@t533` zur Quellenpflicht in Wiki → Vorschläge laufen jetzt im CI-Job `full-e2e` mit; bisher rief sie kein automatischer Lauf auf). / No user-facing changes (ticket 698: the two `@t533` UI tests for the source requirement in Wiki → Proposals now run in the CI job `full-e2e`; no automated run called them before).
 - Keine Änderungen für Anwender (Ticket 1092: die macOS-Jobs des Desktop-Builds laufen auf `macos-26` wie der iOS-Build statt auf `macos-latest`, weil GitHub für `macos-latest` seit dem 23.12. keine Runner zuteilt). / No user-facing changes (ticket 1092: the macOS jobs of the desktop build run on `macos-26` like the iOS build instead of `macos-latest`, because GitHub has not assigned runners for `macos-latest` since 23.12.).
 
 ## [Web-App 0.8.0-develop.76, Marketing 0.8.0-develop.76, Sync 0.8.0-develop.76] - 24.12.2026

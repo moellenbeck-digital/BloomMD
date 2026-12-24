@@ -44,6 +44,7 @@ export function workspaceErrorResponse(error: unknown, fallback: string, request
       error.message === "Workspace agent or document not found." ||
       error.message === "Shared document not found." ||
       error.message === "Comment document not found." ||
+      error.message === "Comment parent not found." ||
       error.message === "Agent task is not available." ||
       error.message === "Agent proposal is not available." ||
       error.message === "Agent token not found."

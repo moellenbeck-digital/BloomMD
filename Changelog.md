@@ -2,6 +2,7 @@
 
 ## In Entwicklung
 
+- Kommentare an Knoten (Ticket 469, Schritt 2): Unter jedem Kommentar gibt es „Antworten“. Die Antwort erscheint direkt darunter, eingerückt, mit Verfasser und Zeit (Europe/Berlin); die Antworten bleiben nach dem Neuladen in zeitlicher Reihenfolge erhalten. Alle Mitglieder des Cloud-Workspace (Owner, Editor und Viewer) können antworten, ein Viewer ändert den Knoten dadurch nicht. Eine leere Antwort lässt sich nicht absenden. Antworten haben eine Ebene (keine Antwort auf Antworten) und stehen nicht im Markdown der Map. / Comments on nodes (ticket 469, step 2): every comment has a "Reply" action. The reply appears indented right below it with author and time (Europe/Berlin); replies stay in time order after a reload. All members of the cloud workspace (owner, editor and viewer) can reply, a viewer still cannot change the node. An empty reply cannot be sent. Replies have one level (no replies to replies) and are not part of the map's Markdown.
 - Behoben: Eine nur andere Reihenfolge der Metadatenfelder gilt beim Verbindungsaufbau eines geteilten Dokuments nicht mehr als Änderung (Ticket 1001). / Fixed: a merely different order of metadata fields is no longer treated as a change while a shared document connects (ticket 1001).
 
 ## [Web-App 0.8.0-develop.75, Marketing 0.8.0-develop.75, Sync 0.8.0-develop.75] - 23.12.2026

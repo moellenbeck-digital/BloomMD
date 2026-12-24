@@ -12,7 +12,15 @@
  *  - K6  Wer nicht Mitglied ist, kann Kommentare weder lesen noch anlegen (404).
  *  - K7  Ein leerer Kommentar lässt sich nicht absenden (Knopf gesperrt, die API lehnt mit 400 ab).
  *
- * Die drei Konten bleiben bestehen: Die Datenbank dieser Config ist ein Wegwerf-Stand, und Kontolöschungen sind je Stunde begrenzt.
+ * PR 2 — auf einen Kommentar antworten (zweiter Test in dieser Datei):
+ *  - R1  Konto A kommentiert, Konto B (zweites Konto im selben Workspace) antwortet; die Antwort steht sofort eingerückt unter dem Kommentar, mit Verfasser und Zeit.
+ *  - R2  Nach dem Neuladen ist die Antwort noch da, bei B und bei A; beide sehen den Verlauf.
+ *  - R3  Eine leere Antwort lässt sich nicht absenden (Knopf gesperrt, die API lehnt mit 400 ab).
+ *  - R4  Das Markdown der Map enthält weder Kommentar noch Antwort.
+ *  - R5  Eine Antwort auf eine Antwort oder auf einen fremden Kommentar lehnt die API ab (404).
+ *  - R6  (im ersten Test, K8) Ein viewer antwortet auf einen Kommentar, ändert den Knoten aber nicht (PUT 403, Markdown unverändert).
+ *
+ * Die Konten bleiben bestehen: Die Datenbank dieser Config ist ein Wegwerf-Stand, und Kontolöschungen sind je Stunde begrenzt.
  */
 import { expect, test, type APIRequestContext, type BrowserContext, type Page } from "@playwright/test";
 import { latestLink } from "./fixtures/mail-outbox";
@@ -168,9 +176,131 @@ test("@t469 K1–K7: Kommentare an einem Knoten anlegen und anzeigen, mit Owner,
     const stillTwo = (await (await page.request.get(`${commentsApi}${query}`)).json()) as { comments: unknown[] };
     expect(stillTwo.comments).toHaveLength(2);
 
+    // K8 (PR 2): das viewer-Konto antwortet auf den Kommentar des Owners, ändert den Knoten aber weiterhin nicht.
+    const VIEWER_REPLY = `Viewer-Antwort ${run}`;
+    await openNodeEditor(viewerPage, GOAL);
+    const ownerItem = viewerPage.getByTestId("node-comment-item").filter({ hasText: OWNER_TEXT });
+    await ownerItem.getByTestId("node-comment-reply-open").click();
+    await ownerItem.getByTestId("node-comment-reply-input").fill(VIEWER_REPLY);
+    await ownerItem.getByTestId("node-comment-reply-submit").click();
+    await expect(ownerItem.getByTestId("node-comment-reply-body")).toHaveText(VIEWER_REPLY);
+    await expect(ownerItem.getByTestId("node-comment-reply-author")).toHaveText("T469 Viewer");
+    await expect(viewerPage.getByTestId("node-comment-item"), "die Antwort ist kein weiterer Kommentar auf oberster Ebene").toHaveCount(2);
+    const changed = await viewerContext.request.put(`/api/mindmaps/${encodeURIComponent(FILE)}?workspace=${workspaceId}`, {
+      headers: SAME_ORIGIN,
+      data: { markdown: `${MARKDOWN}\nVom Viewer geändert.\n` },
+    });
+    expect(changed.status(), "ein viewer ändert den Knoten nicht").toBe(403);
+    const afterViewer = await (await page.request.get(`/api/mindmaps/${encodeURIComponent(FILE)}?workspace=${workspaceId}`)).text();
+    expect(afterViewer).not.toContain("Vom Viewer geändert.");
+    expect(afterViewer).not.toContain(VIEWER_REPLY);
+
     await page.request.delete(`/api/mindmaps/${encodeURIComponent(FILE)}?workspace=${workspaceId}`, { headers: SAME_ORIGIN, data: {} }).catch(() => undefined);
   } finally {
     await viewerContext.close();
     await strangerContext.close();
+  }
+});
+
+test("@t469 R1–R5: Konto A kommentiert, Konto B antwortet, beide sehen den Verlauf", async ({ page, browser }) => {
+  test.setTimeout(480_000);
+  const ownerEmail = `e2e-t469-a-${run}@bloommd.local`;
+  const replierEmail = `e2e-t469-b-${run}@bloommd.local`;
+  const COMMENT_TEXT = `Frage von A ${run}`;
+  const REPLY_TEXT = `Antwort von B ${run}`;
+  const replierContext = await browser.newContext();
+  try {
+    await signUp(page.request, "T469 Anna", ownerEmail);
+    await signUp(replierContext.request, "T469 Ben", replierEmail);
+    const created = await page.request.post("/api/workspaces", { headers: SAME_ORIGIN, data: { name: `T469 Antworten ${run}` } });
+    expect(created.status(), await created.text()).toBe(201);
+    const workspaceId = ((await created.json()) as { workspace: { id: string } }).workspace.id;
+    const map = await page.request.post(`/api/mindmaps?workspace=${workspaceId}`, { headers: SAME_ORIGIN, data: { filename: FILE, markdown: MARKDOWN } });
+    expect(map.status(), await map.text()).toBe(201);
+    const invited = await page.request.post(`/api/workspaces/${workspaceId}/invitations`, { headers: SAME_ORIGIN, data: { email: replierEmail, role: "editor" } });
+    expect(invited.status(), await invited.text()).toBe(201);
+    await expect.poll(() => latestLink(replierEmail, "/invite/"), { message: `Einladungsmail an ${replierEmail}`, timeout: 15_000 }).not.toBeNull();
+    const inviteToken = (await latestLink(replierEmail, "/invite/"))!.split("?")[0]!.split("/invite/")[1]!;
+    const accepted = await replierContext.request.post(`/api/workspace-invitations/${inviteToken}/accept`, { headers: SAME_ORIGIN });
+    expect(accepted.status(), await accepted.text()).toBe(200);
+
+    const commentsApi = `/api/workspaces/${workspaceId}/node-comments`;
+    const query = `?file=${encodeURIComponent(FILE)}&node=${GOAL_ID}`;
+
+    // A kommentiert.
+    const ownerPage = await openAppAs(page.context(), workspaceId);
+    await openNodeEditor(ownerPage, GOAL);
+    await comment(ownerPage, COMMENT_TEXT);
+    await expect(ownerPage.getByTestId("node-comment-item")).toHaveCount(1);
+    await expect(ownerPage.getByTestId("node-comment-reply")).toHaveCount(0);
+
+    // R1: B sieht den Kommentar, antwortet; die Antwort steht eingerückt darunter, mit Verfasser und Zeit.
+    const replierPage = await openAppAs(replierContext, workspaceId);
+    await openNodeEditor(replierPage, GOAL);
+    const item = replierPage.getByTestId("node-comment-item");
+    await expect(item).toHaveCount(1);
+    await expect(item.getByTestId("node-comment-body").first()).toHaveText(COMMENT_TEXT);
+    await expect(item.getByTestId("node-comment-reply-open")).toHaveText("Antworten");
+    await item.getByTestId("node-comment-reply-open").click();
+    const replyInput = item.getByTestId("node-comment-reply-input");
+    const replySubmit = item.getByTestId("node-comment-reply-submit");
+    // R3 (Oberfläche): leer und nur Leerzeichen sind gesperrt.
+    await expect(replySubmit, "leer: gesperrt").toBeDisabled();
+    await replyInput.fill("   ");
+    await expect(replySubmit, "nur Leerzeichen: gesperrt").toBeDisabled();
+    await replyInput.fill(REPLY_TEXT);
+    await expect(replySubmit).toBeEnabled();
+    const before = new Date();
+    await replySubmit.click();
+    await expect(item, "Antwort ist kein weiterer Kommentar auf oberster Ebene").toHaveCount(1);
+    const reply = item.getByTestId("node-comment-replies").getByTestId("node-comment-reply");
+    await expect(reply).toHaveCount(1);
+    await expect(reply.getByTestId("node-comment-reply-body")).toHaveText(REPLY_TEXT);
+    await expect(reply.getByTestId("node-comment-reply-author")).toHaveText("T469 Ben");
+    const shownTime = (await reply.getByTestId("node-comment-reply-time").textContent())!.trim();
+    expect([berlinTime(before), berlinTime(new Date())], "Uhrzeit in Europe/Berlin").toContain(shownTime);
+    await expect(replyInput, "das Antwortfeld schließt nach dem Senden").toHaveCount(0);
+
+    // R2: nach dem Neuladen noch da, bei B und bei A.
+    await replierPage.reload({ waitUntil: "domcontentloaded" });
+    await expect(replierPage.locator("#mindmap-canvas")).toBeVisible();
+    await openNodeEditor(replierPage, GOAL);
+    await expect(replierPage.getByTestId("node-comment-item")).toHaveCount(1);
+    await expect(replierPage.getByTestId("node-comment-reply-body")).toHaveText(REPLY_TEXT);
+
+    await ownerPage.reload({ waitUntil: "domcontentloaded" });
+    await expect(ownerPage.locator("#mindmap-canvas")).toBeVisible();
+    await openNodeEditor(ownerPage, GOAL);
+    await expect(ownerPage.getByTestId("node-comment-item")).toHaveCount(1);
+    await expect(ownerPage.getByTestId("node-comment-body").first()).toHaveText(COMMENT_TEXT);
+    await expect(ownerPage.getByTestId("node-comment-reply-body")).toHaveText(REPLY_TEXT);
+    await expect(ownerPage.getByTestId("node-comment-reply-author")).toHaveText("T469 Ben");
+
+    // R3 (API) und R5: leere Antwort 400; Antwort auf eine Antwort und auf einen Kommentar eines anderen Knotens 404; nichts wird gespeichert.
+    const listed = (await (await page.request.get(`${commentsApi}${query}`)).json()) as { comments: Array<{ id: string; body: string; parentId: string | null }> };
+    expect(listed.comments.map((c) => [c.body, c.parentId === null])).toEqual([[COMMENT_TEXT, true], [REPLY_TEXT, false]]);
+    const parent = listed.comments[0]!;
+    const replyRecord = listed.comments[1]!;
+    expect(replyRecord.parentId).toBe(parent.id);
+    const emptyReply = await page.request.post(commentsApi, { headers: SAME_ORIGIN, data: { file: FILE, node: GOAL_ID, body: "   ", parent: parent.id } });
+    expect(emptyReply.status()).toBe(400);
+    const replyToReply = await page.request.post(commentsApi, { headers: SAME_ORIGIN, data: { file: FILE, node: GOAL_ID, body: "Antwort auf Antwort", parent: replyRecord.id } });
+    expect(replyToReply.status()).toBe(404);
+    const wrongNode = await page.request.post(commentsApi, { headers: SAME_ORIGIN, data: { file: FILE, node: RISK_ID, body: "Falscher Knoten", parent: parent.id } });
+    expect(wrongNode.status()).toBe(404);
+    const stillTwo = (await (await page.request.get(`${commentsApi}${query}`)).json()) as { comments: unknown[] };
+    expect(stillTwo.comments).toHaveLength(2);
+
+    // R4: im Markdown steht weder Kommentar noch Antwort.
+    const read = await page.request.get(`/api/mindmaps/${encodeURIComponent(FILE)}?workspace=${workspaceId}`);
+    expect(read.ok(), await read.text()).toBe(true);
+    const stored = await read.text();
+    expect(stored).toContain(GOAL_ID);
+    expect(stored).not.toContain(COMMENT_TEXT);
+    expect(stored).not.toContain(REPLY_TEXT);
+
+    await page.request.delete(`/api/mindmaps/${encodeURIComponent(FILE)}?workspace=${workspaceId}`, { headers: SAME_ORIGIN, data: {} }).catch(() => undefined);
+  } finally {
+    await replierContext.close();
   }
 });

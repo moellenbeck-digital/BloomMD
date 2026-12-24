@@ -33,12 +33,12 @@ mock.module("../../../../../lib/db", () => ({
   listNodeComments: async (input: unknown) => {
     listed.push(input);
     if (failWith) throw failWith;
-    return [{ id: "c1", nodeId: "n1", body: "Hallo", authorName: "Ada", createdAt: "2026-12-22T17:05:00.000Z" }];
+    return [{ id: "c1", nodeId: "n1", parentId: null, body: "Hallo", authorName: "Ada", createdAt: "2026-12-22T17:05:00.000Z" }];
   },
   createNodeComment: async (input: unknown) => {
     created.push(input);
     if (failWith) throw failWith;
-    return { id: "c2", nodeId: "n1", body: "Neu", authorName: "Ada", createdAt: "2026-12-22T17:06:00.000Z" };
+    return { id: "c2", nodeId: "n1", parentId: (input as { parentId?: string }).parentId ?? null, body: "Neu", authorName: "Ada", createdAt: "2026-12-22T17:06:00.000Z" };
   },
 }));
 
@@ -59,7 +59,7 @@ describe("node comments API (#469) @t469", () => {
   test("GET lists the comments of one node of one map", async () => {
     const response = await route.GET(new Request(`${url}?file=plan.md&node=n1`), params);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ comments: [{ id: "c1", nodeId: "n1", body: "Hallo", authorName: "Ada", createdAt: "2026-12-22T17:05:00.000Z" }] });
+    expect(await response.json()).toEqual({ comments: [{ id: "c1", nodeId: "n1", parentId: null, body: "Hallo", authorName: "Ada", createdAt: "2026-12-22T17:05:00.000Z" }] });
     expect(listed).toEqual([{ userId: USER, workspaceId: WORKSPACE, filename: "plan.md", nodeId: "n1" }]);
   });
 
@@ -68,6 +68,20 @@ describe("node comments API (#469) @t469", () => {
     expect(response.status).toBe(201);
     expect(await response.json()).toMatchObject({ comment: { id: "c2", body: "Neu" } });
     expect(created).toEqual([{ userId: USER, workspaceId: WORKSPACE, filename: "plan.md", nodeId: "n1", body: "Neu" }]);
+  });
+
+  test("POST with a parent stores a reply and passes the parent id on", async () => {
+    const response = await post({ file: "plan.md", node: "n1", body: "Antwort", parent: "c1" });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ comment: { parentId: "c1" } });
+    expect(created).toEqual([{ userId: USER, workspaceId: WORKSPACE, filename: "plan.md", nodeId: "n1", body: "Antwort", parentId: "c1" }]);
+  });
+
+  test("a parent that is not text reaches the store as an invalid parent; an unknown parent is 404", async () => {
+    await post({ file: "plan.md", node: "n1", body: "Antwort", parent: 7 });
+    expect(created).toEqual([{ userId: USER, workspaceId: WORKSPACE, filename: "plan.md", nodeId: "n1", body: "Antwort", parentId: "" }]);
+    failWith = new Error("Comment parent not found.");
+    expect((await post({ file: "plan.md", node: "n1", body: "Antwort", parent: "c9" })).status).toBe(404);
   });
 
   test("without a session nothing is read or written (401)", async () => {

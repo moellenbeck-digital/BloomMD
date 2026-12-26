@@ -1,10 +1,11 @@
 import { reconcileDocumentIds } from "./reconcile-document";
 import { constants } from "node:fs";
-import { access, copyFile, mkdir, readdir, readFile, stat, writeFile, unlink  } from "node:fs/promises";
+import { access, copyFile, mkdir, readdir, readFile, rename, stat, writeFile, unlink  } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { assertPathInDirectory, normalizeMarkdownFilename, resolveMarkdownPath, normalizeMarkdownPath, normalizeFolderPath, resolveFolderPath } from "./paths";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteRevision } from "./note-history";
+import { moveSyncLineageFile, removeSyncLineageFile, syncLineageDirectory } from "./sync-lineage-file";
 import { DEFAULT_TEMPLATE_FOLDER, selectTemplatePaths, type CustomNoteTemplate } from "./note-templates";
 import { buildWorkspaceMindMap, WorkspaceDocumentCache } from "./workspace-document";
 import type {
@@ -208,6 +209,27 @@ export class FileStore {
   async delete(filename: string): Promise<void> {
     const filePath = resolveMarkdownPath(this.baseDir, filename);
     await unlink(filePath);
+    await this.followSyncHistory(normalizeMarkdownPath(filename), null);
+  }
+
+  /** Renames or moves a note. The caller has checked that nothing is at the target. */
+  async rename(filename: string, newFilename: string): Promise<void> {
+    await rename(resolveMarkdownPath(this.baseDir, filename), resolveMarkdownPath(this.baseDir, newFilename));
+    await this.followSyncHistory(normalizeMarkdownPath(filename), normalizeMarkdownPath(newFilename));
+  }
+
+  /**
+   * Removes or moves the sync server's history of a note (#986). The note itself is already deleted
+   * or renamed, so a failure is only logged: reporting it would call a done change failed.
+   */
+  private async followSyncHistory(filename: string, newFilename: string | null): Promise<void> {
+    const directory = syncLineageDirectory(this.baseDir);
+    try {
+      if (newFilename === null) await removeSyncLineageFile(directory, filename);
+      else await moveSyncLineageFile(directory, filename, newFilename);
+    } catch (error) {
+      console.warn("[BloomMD] Sync history file could not be cleaned up:", (error as NodeJS.ErrnoException).code ?? (error as Error).name);
+    }
   }
 
   /**

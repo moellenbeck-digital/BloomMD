@@ -1,6 +1,5 @@
 import type { ServerWebSocket } from "bun";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { TREE_REPAIR_ORIGIN, documentToYDoc, touchesTree, yAddNode, yDocToDocument, yEnsureTree, yUpdateContentDiff, type MindMapDocument, type MindMapNodeMetadata } from "@bloommd/core";
@@ -9,6 +8,7 @@ import type { KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { broadcastUpdate } from "./sync-handler";
 import { trackNodeAuthors } from "./offline-merge";
 import { createFileSnapshotStore } from "./snapshots";
+import { syncLineageDirectory } from "@bloommd/core/sync-lineage-file";
 import { createFileLineageStore, lineageFingerprint, type RoomLineage } from "./lineage";
 import { systemClock, type SyncClock } from "./clock";
 import { createSyncTelemetry, type SyncTelemetry } from "./observability";
@@ -181,7 +181,7 @@ export function createRoomManager(
   // simply keeps no history file instead of failing when the manager is created.
   const lineageStore = persistence.lineage ?? (config.databaseUrl
     ? null
-    : (config.lineageStore ?? (config.baseDir ? createFileLineageStore(join(config.baseDir, ".bloommd", "sync-lineage")) : null)));
+    : (config.lineageStore ?? (config.baseDir ? createFileLineageStore(syncLineageDirectory(config.baseDir), config.baseDir) : null)));
   const mutatingKeys = new Set<string>();
   let draining = false;
   /** Resolves when a shutdown stops waiting for hanging history writes (#1008). */
@@ -308,12 +308,12 @@ export function createRoomManager(
   /**
    * Waits for a running history write of a room, then removes or moves its file (folder mode).
    * Only takes effect when a delete or rename runs through the sync server. In folder mode the app
-   * deletes and renames files directly, so the history file stays behind there (follow-up).
+   * deletes and renames files directly; there `FileStore` takes the history along (#986).
    */
   async function settleLineageFile(key: string, newKey: string | null): Promise<void> {
     lineages.delete(key);
     if (!lineageStore) return;
-    // After a hung write the file is left as it is (follow-up #986): the rename or delete goes on.
+    // After a hung write the file is left as it is: the rename or delete goes on.
     if (!(await settleLineageWrite(key))) return;
     try {
       if (newKey === null) await lineageStore.remove(key);

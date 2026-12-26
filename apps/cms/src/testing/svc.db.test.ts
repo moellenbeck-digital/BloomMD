@@ -6,7 +6,7 @@
  * Runs in a process of its own (see "test" in package.json): it sets the environment first and then imports the
  * configuration, which other test files import without it (module cache of one bun process).
  */
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import type { Payload } from "payload";
@@ -83,6 +83,28 @@ describe.skipIf(!adminUrl)("/svc/v1 and the CMS data model (Postgres)", () => {
     const confirmed = await redeem(reply.json.token);
     expect(confirmed.status).toBe(200);
     return id;
+  }
+
+  /**
+   * Runs `action` with the database clock of the rate limit statements stopped at one instant. The windows
+   * are fixed (aligned to the epoch), so a series of calls on the real clock splits its count whenever it
+   * runs across a boundary. `frozen` counts the statements that ran on the stopped clock.
+   */
+  async function atOneInstant(action: () => Promise<void>): Promise<{ frozen: number }> {
+    const instant = String((await pool.query("select now()::text as now")).rows[0]?.now);
+    const real = pool.query.bind(pool) as (...args: unknown[]) => any;
+    let frozen = 0;
+    const spy = spyOn(pool, "query").mockImplementation(((text: unknown, ...rest: unknown[]) => {
+      if (typeof text !== "string" || !text.includes("svc_rate_limits") || !text.includes("now()")) return real(text, ...rest);
+      frozen += 1;
+      return real(text.replaceAll("now()", `'${instant}'::timestamptz`), ...rest);
+    }) as never);
+    try {
+      await action();
+    } finally {
+      spy.mockRestore();
+    }
+    return { frozen };
   }
 
   const stripRequestId = (json: Record<string, any>) => {
@@ -328,7 +350,10 @@ describe.skipIf(!adminUrl)("/svc/v1 and the CMS data model (Postgres)", () => {
       const email = mail("ratelimit");
       await verifiedUser(email);
       const replies: Reply[] = [];
-      for (let attempt = 0; attempt < 12; attempt += 1) replies.push(await login(email, "falsch12345"));
+      const { frozen } = await atOneInstant(async () => {
+        for (let attempt = 0; attempt < 12; attempt += 1) replies.push(await login(email, "falsch12345"));
+      });
+      expect(frozen).toBe(12);
       expect(replies.slice(0, 10).every((reply) => reply.status === 401)).toBe(true);
       expect(replies[10]?.status).toBe(429);
       expect(replies[10]?.json.error).toBe("rate_limited");
@@ -645,13 +670,17 @@ describe.skipIf(!adminUrl)("/svc/v1 and the CMS data model (Postgres)", () => {
     test("the rate limit of a token is a shared counter: 429 once the window is full", async () => {
       const limited = generateToken();
       const created = await payload.create({ collection: "read-tokens", data: { label: "limited", tokenHash: hashToken(limited) }, overrideAccess: true });
-      await pool.query(
-        "insert into svc_rate_limits (bucket, window_start, count) values ($1, to_timestamp(floor(extract(epoch from now()) / 60) * 60), 600) on conflict (bucket, window_start) do update set count = 600",
-        [`content:${created.id}`],
-      );
-      const blocked = await read("blog", limited);
-      expect(blocked.status).toBe(429);
-      expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
+      // Filling the window and reading happen at one instant: a new minute in between would open an empty window.
+      const { frozen } = await atOneInstant(async () => {
+        await pool.query(
+          "insert into svc_rate_limits (bucket, window_start, count) values ($1, to_timestamp(floor(extract(epoch from now()) / 60) * 60), 600) on conflict (bucket, window_start) do update set count = 600",
+          [`content:${created.id}`],
+        );
+        const blocked = await read("blog", limited);
+        expect(blocked.status).toBe(429);
+        expect(Number(blocked.headers.get("retry-after"))).toBeGreaterThan(0);
+      });
+      expect(frozen).toBe(2);
       expect((await read("blog", readToken)).status).toBe(200);
     });
 

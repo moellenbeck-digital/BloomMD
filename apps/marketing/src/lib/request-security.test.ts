@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   assertHumanFormSignal,
   assertRateLimit,
@@ -20,8 +20,16 @@ const originalBypass = process.env.BLOOMMD_E2E_AUTH_BYPASS;
 const originalWaitlistDatabaseUrl = process.env.BLOOMMD_WAITLIST_DATABASE_URL;
 const originalNodeEnv = process.env.NODE_ENV;
 const mutableEnv = process.env as Record<string, string | undefined>;
+const realNow = Date.now;
+
+beforeEach(() => {
+  // The limiter counts in fixed windows of the clock: stop it, so that no series of calls runs across a boundary.
+  const now = realNow();
+  Date.now = () => now;
+});
 
 afterEach(() => {
+  Date.now = realNow;
   if (originalDatabaseUrl == null) delete process.env.DATABASE_URL;
   else process.env.DATABASE_URL = originalDatabaseUrl;
   process.env.BLOOMMD_E2E_AUTH_BYPASS = originalBypass;

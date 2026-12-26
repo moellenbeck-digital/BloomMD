@@ -1,8 +1,9 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben (Datei-Modus): Wird eine Notiz in BloomMD gelöscht, wird auch die Historien-Datei des Sync-Servers mit ihrem Inhalt gelöscht; beim Umbenennen zieht sie mit um. Vorher blieb sie im Datenverzeichnis liegen (Ticket 986). / Fixed (folder mode): deleting a note in BloomMD now also deletes the sync server's history file with its content; renaming moves it along. Before, it stayed in the data directory (ticket 986).
+- Keine Änderungen für Anwender (Ticket 978: die Wiki-Messung K9c prüft jetzt auch `approve` und `apply` mit Bereichsrechten; nur Messung, Test und Dokumentation). / No user-facing changes (ticket 978: the Wiki measurement K9c now also covers `approve` and `apply` with area rights; measurement, test and documentation only).
 - Behoben: Hängt beim Herunterfahren des Sync-Servers das Schreiben oder Nachprüfen der Versionshistorie, wird ein gerade zusammengeführter Stand in der Regel trotzdem gespeichert (Ticket 1008). / Fixed: when writing or confirming the version history hangs while the sync server shuts down, a just merged state is usually still saved (ticket 1008).
-
 - Keine Änderungen für Anwender (Ticket 1186: die Tests in `team-bereich` haben 30 s statt 5 s Zeitlimit, weil sie unter hoher Last abbrachen; nur Tests). / No user-facing changes (ticket 1186: the `team-bereich` tests get a 30 s instead of a 5 s timeout because they timed out under high load; tests only).
 
 ## [Web-App 0.8.0-develop.78, Marketing 0.8.0-develop.78, Sync 0.8.0-develop.78] - 26.12.2026

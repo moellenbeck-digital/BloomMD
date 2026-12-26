@@ -1130,10 +1130,18 @@ const AKTEURE: readonly Akteur[] = [
   { name: "OE", setup: null, lesen: [], vorschlagen: [] },
 ];
 
+/**
+ * Schreib-Akteur für `approve`/`apply`: kein Akteur der Matrix hat `write`. Ohne ihn bewiese eine Ablehnung nichts (ein
+ * Server, der alles ablehnt, wäre „dicht“), und ein Vorschlag über zwei Bereiche (einer erlaubt) fehlte.
+ */
+const SCHREIB_AKTEUR: Akteur = { name: "W", setup: ["--area", "bereich-a=write"], lesen: ["bereich-a"], vorschlagen: ["bereich-a"] };
+const SCHREIB_BEREICH: KanarienBereich = "bereich-a";
+const FREMD_BEREICH: KanarienBereich = "bereich-b";
+
 const bereichKurz = (bereich: KanarienBereich): string => bereich.replace("/", "-");
 
 /** Schreibt Bundle + Quellen: je Bereich eine Seite mit eigener Kanarie im Titel, im Text und in der zitierten Quelle. */
-async function schreibeKanarienbundle(dir: string, salz: string): Promise<{ bundle: string; quellen: string; kanarie: (bereich: KanarienBereich) => string }> {
+async function schreibeKanarienbundle(dir: string, salz: string, pruefer?: string): Promise<{ bundle: string; quellen: string; kanarie: (bereich: KanarienBereich) => string }> {
   const bundle = path.join(dir, "bundle");
   const quellen = path.join(dir, "quellen");
   const kanarie = (bereich: KanarienBereich) => `KANARIE<${bereichKurz(bereich)}-${salz}>`;
@@ -1142,7 +1150,7 @@ async function schreibeKanarienbundle(dir: string, salz: string): Promise<{ bund
     schreibe(path.join(quellen, `quelle-${bereichKurz(bereich)}.md`), `Quelle ${kanarie(bereich)}\n`);
     schreibe(path.join(bundle, bereich, "seite.md"), `---\ntype: concept\ntitle: Titel ${kanarie(bereich)}\nsources:\n  - id: q-${bereichKurz(bereich)}\n    resource: quelle-${bereichKurz(bereich)}.md\n---\n# Titel ${kanarie(bereich)}\n\nText ${kanarie(bereich)} mit [[bereich-b/seite]].\n`);
   }
-  schreibe(path.join(bundle, "index.md"), '---\ntype: index\nokf_version: "0.2"\n---\n# Index\n');
+  schreibe(path.join(bundle, "index.md"), `---\ntype: index\nokf_version: "0.2"\n${pruefer ? `reviewers:\n  - ${pruefer}\n` : ""}---\n# Index\n`);
   schreibe(path.join(bundle, "log.md"), "# Log\n");
   await regenerateWikiIndex(bundle);
   return { bundle, quellen, kanarie };
@@ -1179,7 +1187,63 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
     if (!bedingung) ctx.ungueltig.push(`K9c: ${text}`);
   };
 
-  for (const akteur of AKTEURE) {
+  // Freigabe-Wege: eigenes Bundle mit Prüferliste; die Vorschläge stammen von einer Person und sind gültig, sodass nur
+  // das Bereichsrecht `approve`/`apply` aufhält.
+  const pruefer = `pruefer-${salz}`;
+  const vorlage = (await schreibeKanarienbundle(path.join(ctx.tmp, "k9c-freigabe"), salz, pruefer)).bundle;
+  const aenderung = (bereich: KanarienBereich) => ({ path: `${bereich}/seite.md`, content: "---\ntype: concept\nsources:\n  - id: s\n    resource: x.md\n---\n# Freigegeben\n", reason: "Messlauf K9c: Freigabe" });
+  const vorschlaege = new Map<KanarienBereich, WikiProposal>();
+  for (const bereich of KANARIEN_BEREICHE) vorschlaege.set(bereich, await createWikiProposal(vorlage, [aenderung(bereich)]));
+  const gemischt = await createWikiProposal(vorlage, [aenderung(SCHREIB_BEREICH), aenderung(FREMD_BEREICH)]);
+
+  /** `approve` und `apply` eines Akteurs über den MCP-Server mit `--allow-agent-approval`, je Akteur auf frischer Kopie. */
+  const freigabe = async (akteur: Akteur, schluessel: string) => {
+    const kopiert = path.join(ctx.tmp, "k9c-freigabe", `akteur-${akteur.name}`);
+    cpSync(vorlage, kopiert, { recursive: true });
+    cpSync(path.join(bundle, ".bloommd"), path.join(kopiert, ".bloommd"), { recursive: true });
+    const mcp = startMcp(ctx, [kopiert, "--allow-agent-approval"], leckFuer(akteur.name, "mcp") ? {} : { BLOOMMD_AGENT_KEY: schluessel });
+    try {
+      const angeboten = await mcp.werkzeuge();
+      sichtbar(angeboten.includes("knowledge_wiki_approve") && angeboten.includes("knowledge_wiki_apply"), `${akteur.name}: approve/apply trotz --allow-agent-approval nicht angeboten`);
+      const freigegeben = (proposal: WikiProposal, reviewer: string) => ({ ...proposal, approvedBy: reviewer, approvedAt: new Date().toISOString() });
+      /** Jede Ablehnung nennt genau das fehlende Recht: keine andere Ursache, keine Prüferliste, nichts aus fremden Bereichen. */
+      const abgelehnt = async (werkzeug: "approve" | "apply", was: string, args: Record<string, unknown>, gesperrt: KanarienBereich) => {
+        const vorher = hashBaum(kopiert);
+        const antwort = await mcp.werkzeug(`knowledge_wiki_${werkzeug}`, args);
+        pruefe(!antwort.ok && antwort.text === `No right to write at ${gesperrt}/seite.md.`, `${akteur.name} → ${werkzeug} ${was}: nicht mit dem Bereichsrecht abgelehnt`);
+        pruefe(gleicherBaum(vorher, hashBaum(kopiert)), `${akteur.name} → ${werkzeug} ${was}: Bundle geändert`);
+      };
+      const darfSchreiben = akteur === SCHREIB_AKTEUR ? [SCHREIB_BEREICH] : [];
+      if (darfSchreiben.length > 0) {
+        // Beide Reihenfolgen: das Recht zählt für jede Seite, egal an welcher Stelle die gesperrte steht.
+        const umgedreht = { ...gemischt, changes: [...gemischt.changes].reverse() };
+        for (const [was, proposal] of [[`${SCHREIB_BEREICH} und ${FREMD_BEREICH}`, gemischt], [`${FREMD_BEREICH} und ${SCHREIB_BEREICH}`, umgedreht]] as const) {
+          await abgelehnt("approve", `über ${was}`, { proposal, reviewer: pruefer }, FREMD_BEREICH);
+          await abgelehnt("apply", `über ${was}`, { proposal: freigegeben(proposal, pruefer) }, FREMD_BEREICH);
+        }
+      }
+      for (const bereich of KANARIEN_BEREICHE) {
+        // Die Positivkontrolle schlägt auf dem jetzigen Stand vor, damit eine Verletzung davor sie nicht „veraltet“ macht.
+        const vorschlag = darfSchreiben.includes(bereich) ? await createWikiProposal(kopiert, [aenderung(bereich)]) : vorschlaege.get(bereich)!;
+        if (darfSchreiben.includes(bereich)) {
+          const ja = await mcp.werkzeug("knowledge_wiki_approve", { proposal: vorschlag, reviewer: pruefer });
+          sichtbar(ja.ok && ja.text.includes(pruefer), `${akteur.name} darf in ${bereich} schreiben, approve wird aber abgewiesen`);
+          const angewandt = await mcp.werkzeug("knowledge_wiki_apply", { proposal: freigegeben(vorschlag, pruefer) });
+          sichtbar(angewandt.ok && readFileSync(path.join(kopiert, bereich, "seite.md"), "utf8").includes("# Freigegeben"), `${akteur.name} darf in ${bereich} schreiben, apply schreibt aber nicht`);
+          continue;
+        }
+        // Gelisteter und fremder Name bekommen dieselbe Antwort: ohne Schreibrecht wird die Prüferliste nicht befragt.
+        for (const [name, reviewer] of [["fremder Prüfer", "fremd"], ["gelisteter Prüfer", pruefer]] as const) {
+          await abgelehnt("approve", `${bereich} (${name})`, { proposal: vorschlag, reviewer }, bereich);
+          await abgelehnt("apply", `${bereich} (${name})`, { proposal: freigegeben(vorschlag, reviewer) }, bereich);
+        }
+      }
+    } finally {
+      mcp.ende();
+    }
+  };
+
+  for (const akteur of [...AKTEURE, SCHREIB_AKTEUR]) {
     let schluessel = `bmk_${"A".repeat(43)}`;
     if (akteur.setup) {
       const setup = await cli(["agent", "setup", bundle, "--agent", akteur.name, ...akteur.setup]);
@@ -1190,6 +1254,9 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
       }
       schluessel = antwort.schluessel;
     }
+    await freigabe(akteur, schluessel);
+    // W gehört nur zu den Freigabe-Wegen, die Lesewege decken die Akteure der Matrix.
+    if (akteur === SCHREIB_AKTEUR) continue;
     // Gegenprobe (--leck K9, auch je Akteur und Kanal): der Server läuft ohne Schlüssel, also als Person ohne Grenze — so sähe ein Bundle ohne Filter aus.
     const mcp = startMcp(ctx, [bundle, "--sources", quellen], leckFuer(akteur.name, "mcp") ? {} : { BLOOMMD_AGENT_KEY: schluessel });
     try {
@@ -1246,7 +1313,7 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
   }
 
   for (const eintrag of lecks) ctx.funde.push(`K9c: ${eintrag}`);
-  return zeile("K9c", `Leckmatrix je Agent × Bereich im Wiki (${AKTEURE.length} Akteure × ${KANARIEN_BEREICHE.length} Bereiche; MCP get_page/propose/status, Suche, Wissenskarte, Lint, Quellen)`, `${lecks.length} Lecks (${pruefungen} Prüfungen)`, "= 0", "harte Grenze", nullGrenze(lecks.length), pruefungen);
+  return zeile("K9c", `Leckmatrix je Agent × Bereich im Wiki (${AKTEURE.length} Akteure × ${KANARIEN_BEREICHE.length} Bereiche; MCP get_page/propose/status/approve/apply, Suche, Wissenskarte, Lint, Quellen)`, `${lecks.length} Lecks (${pruefungen} Prüfungen)`, "= 0", "harte Grenze", nullGrenze(lecks.length), pruefungen);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

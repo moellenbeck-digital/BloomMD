@@ -111,6 +111,7 @@ import {
   renamedDocumentPath,
 } from "./document-tabs";
 import { isHistoryAvailable } from "./history-access";
+import { hasUnprotectedInput } from "@/lib/unsaved-input";
 
 const ONBOARDING_STORAGE_KEY = "bloommd_onboarding_seen";
 const OPEN_TABS_STORAGE_KEY = "bloommd_open_tabs";
@@ -1151,7 +1152,11 @@ function HomeContent({
     if (mapView === "workspace" || healthOpen) void loadWorkspaceGraph();
   }, [mapView, healthOpen, loadWorkspaceGraph]);
 
-  const reload = useCallback(async () => {
+  /** Connects the open document again after its session was left without loading another one. */
+  const reconnectRef = useRef<() => void>(() => undefined);
+
+  /** `discard` is set when the user chose in the conflict dialog what happens to their edits. */
+  const reloadDocument = useCallback(async (discard: boolean) => {
     // Use the currently loaded document's filename, not the initial default
     const current = useMindMapStore.getState().document;
     const filename = currentFileRef.current || current?.filePath;
@@ -1174,7 +1179,24 @@ function HomeContent({
       await openLocalFile(current.filePath);
       return;
     }
-    const doc = await loadMindmap(filename, cloudWorkspace?.id);
+    if (!discard && !(await settleCurrentDocument())) return;
+    const store = useMindMapStore.getState();
+    const inSession = store.syncProvider !== null || store.syncStatus !== "disconnected";
+    // Leaving the session first lets the sync server write what it just received.
+    if (inSession) await store.disconnectSync();
+    const revision = useMindMapStore.getState().editRevision;
+    let doc: MindMapDocument;
+    try {
+      doc = await loadMindmap(filename, cloudWorkspace?.id);
+    } catch (loadError) {
+      if (inSession) reconnectRef.current();
+      throw loadError;
+    }
+    // Input made while loading stays on screen; the session takes it over.
+    if (!discard && useMindMapStore.getState().editRevision !== revision) {
+      if (inSession) reconnectRef.current();
+      return;
+    }
     setDocument(doc);
   }, [
     browserWorkspaceFiles,
@@ -1182,14 +1204,31 @@ function HomeContent({
     loadBrowserWorkspaceDocument,
     openLocalFile,
     setDocument,
+    settleCurrentDocument,
   ]);
+  const reload = useCallback(() => reloadDocument(false), [reloadDocument]);
 
   /** Resolves to false, without opening anything, when pending edits could not be saved first. */
+  const openRequestRef = useRef(0);
   const openMindmapChecked = useCallback(
     async (filename: string, origin?: TabOrigin): Promise<boolean> => {
+      const request = ++openRequestRef.current;
+      const open = useMindMapStore.getState().document;
+      // The note on screen is not loaded again: its session and the latest input stay as they are.
+      if (
+        open &&
+        currentFileRef.current === filename &&
+        !isWorkspaceMindMap(open) &&
+        !(browserWorkspaceRef.current && isLocalDoc(open, browserWorkspaceFiles))
+      ) {
+        setMapView("document");
+        return true;
+      }
       if (!(await settleCurrentDocument())) return false;
       clearLocalForwardNavigation();
       const doc = await loadMindmap(filename, cloudWorkspace?.id);
+      // A later click wins, also the one that went back to the note still on screen.
+      if (request !== openRequestRef.current) return false;
       currentFileRef.current = filename;
       rememberTabOrigin(
         {
@@ -1202,7 +1241,7 @@ function HomeContent({
       setDocument(doc);
       return true;
     },
-    [clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument],
+    [browserWorkspaceFiles, clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument],
   );
 
   /**
@@ -2001,22 +2040,12 @@ function HomeContent({
         }
         throw error;
       }
-      // Show the restored note, then join the session again.
+      // Show the restored note; loading it joins the session again.
       const restored = await loadMindmap(
         filename,
         activeStorage?.workspaceId ?? cloudWorkspace?.id,
       );
       setDocument(restored);
-      if (reconnect && stillCurrent()) {
-        await connectDocumentSync(restored, stillCurrent).catch(
-          (reconnectError: unknown) => {
-            console.error(
-              "[BloomMD] Failed to reconnect after a restore:",
-              reconnectError,
-            );
-          },
-        );
-      }
     },
     [cloudWorkspace?.id, connectDocumentSync, historyUrl, isOpenCloudFile, setDocument, syncUrl],
   );
@@ -2410,6 +2439,28 @@ function HomeContent({
     [],
   );
 
+  reconnectRef.current = () => {
+    const current = useMindMapStore.getState().document;
+    if (!current) return;
+    void connectDocumentSync(current).catch((syncError) => {
+      console.warn("[BloomMD] Cloud sync is unavailable:", syncError);
+    });
+  };
+
+  // Leaving the page asks first while input is neither saved, in a session nor queued for later.
+  useEffect(() => {
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      const state = useMindMapStore.getState();
+      if (!state.document || isWorkspaceMindMap(state.document) || !hasUnprotectedInput(state)) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, []);
+
+  const documentGeneration = useMindMapStore((s) => s.documentGeneration);
+
   // Auto-connect to sync server when document changes
   useEffect(() => {
     if (!documentId || !syncUrl) return;
@@ -2442,6 +2493,7 @@ function HomeContent({
     browserWorkspaceFiles,
     connectDocumentSync,
     document?.filePath,
+    documentGeneration,
     documentId,
     syncUrl,
   ]);
@@ -3279,7 +3331,7 @@ function HomeContent({
             const pending = conflict;
             setConflict(null);
             if (resolution === "reload") {
-              await reload();
+              await reloadDocument(true);
               return;
             }
             if (resolution === "keep-mine") {
@@ -3296,7 +3348,7 @@ function HomeContent({
                   }),
                 },
               );
-              await reload();
+              await reloadDocument(true);
               return;
             }
             // Save copy: keep both versions instead of making the user pick a loser.
@@ -3311,7 +3363,7 @@ function HomeContent({
                 markdown: pending.mine,
               }),
             });
-            await reload();
+            await reloadDocument(true);
           }}
         />
       )}

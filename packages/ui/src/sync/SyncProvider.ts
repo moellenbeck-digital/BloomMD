@@ -21,7 +21,7 @@ import {
   type AwarenessIdentity,
   type AwarenessUserState,
 } from "./types";
-import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE } from "@bloommd/core/browser";
+import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE, yDocToDocument } from "@bloommd/core/browser";
 import { getAwarenessColor } from "./presence";
 import { hasPendingChanges, type OfflineStorage } from "./offline-queue";
 
@@ -86,6 +86,11 @@ interface PendingReconcile {
   base: Uint8Array;
   state: Uint8Array;
   logFrom: number;
+}
+
+/** Everything about the nodes except what is typed into them. */
+function treeShape(doc: Y.Doc): string {
+  return JSON.stringify([...yDocToDocument(doc).nodes.values()].map(({ title: _title, content: _content, ...shape }) => shape));
 }
 
 /** Standard WebSocket close code "message too big"; the sync server sends it above SYNC_MAX_MESSAGE_BYTES. */
@@ -198,8 +203,10 @@ export class SyncProvider {
    * server then puts it back (#861). Local edits wait here and go out as offline state instead.
    * `base` is the state the edits are compared with, `edited` says that one still waits.
    * `logFrom` is the length of the log when `base` was taken: the log of such a reconcile starts there.
+   * `own` is the device's note without anything from the server: the state at open or at the last
+   * reconcile, plus the edits made since (#1199, see `ownTreeEdits`).
    */
-  private handshake: { base: Uint8Array; edited: boolean; logFrom: number } | null = null;
+  private handshake: { base: Uint8Array; edited: boolean; logFrom: number; own: { state: Uint8Array; updates: Uint8Array[] } | null } | null = null;
   /** SyncStep1 sent and SyncStep2 received on the current connection; answers come in order. */
   private step1Sent = 0;
   private step2Seen = 0;
@@ -334,7 +341,8 @@ export class SyncProvider {
       // server has compared them with the base (conflict rule A).
       this.announceOfflineState(ws);
       // Without a base (the note is still empty) there is nothing to compare an edit with.
-      this.handshake = this.base ? { base: Y.encodeStateAsUpdate(this.doc), edited: false, logFrom: this.log.length } : null;
+      const opened = this.base ? Y.encodeStateAsUpdate(this.doc) : null;
+      this.handshake = opened ? { base: opened, edited: false, logFrom: this.log.length, own: { state: opened, updates: [] } } : null;
       this.step1Sent = 0;
       this.step2Seen = 0;
       this.settleAt = 1;
@@ -350,6 +358,7 @@ export class SyncProvider {
         if (this.ws?.readyState !== WebSocket.OPEN) return;
         if (this.handshake) {
           this.handshake.edited = true;
+          this.handshake.own?.updates.push(update);
           return;
         }
         const enc = encoding.createEncoder();
@@ -895,11 +904,46 @@ export class SyncProvider {
     if (!handshake?.edited || ws?.readyState !== WebSocket.OPEN) return;
     handshake.edited = false;
     const state = Y.encodeStateAsUpdate(this.doc);
-    this.sendReconcile(ws, handshake.base, state, handshake.logFrom);
+    const own = this.ownTreeEdits(handshake.own);
+    // The log holds what came from the server since `base`; it does not belong to the own tree.
+    if (own && this.hasSecondTree()) this.sendReconcile(ws, own.base, own.state, this.log.length);
+    else this.sendReconcile(ws, handshake.base, state, handshake.logFrom);
+    handshake.own = own && { state: own.state, updates: [] };
     handshake.base = state;
     handshake.logFrom = this.log.length;
     // The server does not send this connection what it wrote while merging.
     this.sendSyncStep1(ws);
+  }
+
+  /**
+   * The edits of `own` applied to the device's own note: what it was before and after them. Null
+   * once an edit builds on something the server sent, which the own note does not hold, or changes
+   * more than titles and contents: a node added here would collide with the copy the server writes
+   * under the room's ids.
+   */
+  private ownTreeEdits(own: { state: Uint8Array; updates: Uint8Array[] } | null): { base: Uint8Array; state: Uint8Array } | null {
+    if (!own) return null;
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, own.state);
+      const before = treeShape(doc);
+      for (const update of own.updates) Y.applyUpdate(doc, update);
+      if (doc.store.pendingStructs || doc.store.pendingDs || treeShape(doc) !== before) return null;
+      return { base: own.state, state: Y.encodeStateAsUpdate(doc) };
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  /**
+   * Two root entries: room and device built the note with other node ids (a late seed, #996). The
+   * server drops the device's tree, and an edit inside it with it (#1199). A reconcile from the own
+   * note alone lets the server carry the edit over to the room's ids.
+   */
+  private hasSecondTree(): boolean {
+    let roots = 0;
+    for (const node of this.doc.getMap<Y.Map<unknown>>("nodes").values()) if (node.get("parentId") === null) roots += 1;
+    return roots > 1;
   }
 
   private sendSyncStep1(ws: WebSocket): void {

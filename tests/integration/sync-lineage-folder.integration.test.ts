@@ -11,14 +11,21 @@ import { createRoomManager } from "../../packages/sync/src/rooms";
 import { createFileLineageStore, type LineageStore } from "../../packages/sync/src/lineage";
 import type { SyncServerConfig } from "../../packages/sync/src/types";
 
-// The handlers are called without a Next.js server, so there is no request scope: a request that
-// carries no cookie. The sign-in check itself stays the real one.
-mock.module("next/headers", () => ({ cookies: async () => ({ get: () => undefined }), headers: async () => new Headers() }));
+// The handlers are called without a Next.js server, so there is no request scope to read a session
+// cookie from. Only the requests of this file get a fixed identity (no database, no sign-in); every
+// other request still goes to the real check, because all integration files share one process.
+const DIRECT_CALL = "x-test-direct-call";
+const auth = { ...(await import("../../apps/app/src/lib/auth")) };
+mock.module("../../apps/app/src/lib/auth", () => ({
+  ...auth,
+  getApiRequestIdentity: async (request: Request) =>
+    request.headers.has(DIRECT_CALL) ? { authKind: "anonymous" as const } : auth.getApiRequestIdentity(request),
+}));
 const { DELETE, PATCH } = await import("../../apps/app/src/app/api/mindmaps/[filename]/route");
 
 let directory: string;
-// The app without a database: folder storage in BLOOMMD_DIR, no sign-in.
-const ENV = ["BLOOMMD_DIR", "BLOOMMD_STORAGE_MODE", "BLOOMMD_REQUIRE_AUTH"] as const;
+// The app without a database: folder storage in BLOOMMD_DIR.
+const ENV = ["BLOOMMD_DIR", "BLOOMMD_STORAGE_MODE"] as const;
 let previous: Array<string | undefined>;
 
 beforeEach(async () => {
@@ -26,7 +33,6 @@ beforeEach(async () => {
   previous = ENV.map((name) => process.env[name]);
   process.env.BLOOMMD_DIR = directory;
   process.env.BLOOMMD_STORAGE_MODE = "filesystem";
-  process.env.BLOOMMD_REQUIRE_AUTH = "0";
 });
 
 afterEach(async () => {
@@ -64,7 +70,7 @@ async function syncNote(filename: string, lineageStore?: LineageStore): Promise<
 function call(handler: typeof DELETE, method: string, filename: string, body?: object) {
   const request = new Request(`http://localhost/api/mindmaps/${filename}`, {
     method,
-    headers: { origin: "http://localhost", "content-type": "application/json" },
+    headers: { origin: "http://localhost", "content-type": "application/json", [DIRECT_CALL]: "1" },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   return handler(request, { params: Promise.resolve({ filename }) });

@@ -1454,7 +1454,11 @@ function HomeContent({
         );
         return;
       }
+      // Like a map link: a cloud map's portal means the cloud map, even if the folder has that name too.
+      const source = useMindMapStore.getState().document;
+      const fromFolder = Boolean(source && (isWorkspaceMindMap(source) || isLocalDoc(source, browserWorkspaceFiles)));
       const localMapPath =
+        fromFolder &&
         resolvedPath &&
         browserWorkspaceFiles.some((entry) => entry.path === resolvedPath)
           ? resolvedPath
@@ -1582,7 +1586,7 @@ function HomeContent({
       ),
     );
     // tabIdentityOf reads exactly the values listed here.
-  }, [browserWorkspaceFiles, currentWorkspaceId, document?.filePath, document?.frontmatter.title, updateTabs]);
+  }, [activeTabKey, browserWorkspaceFiles, currentWorkspaceId, document?.filePath, document?.frontmatter.title, updateTabs]);
 
   useKeyboardShortcuts({
     onNew: () => toolbarRef.current?.triggerNew(),
@@ -1641,6 +1645,18 @@ function HomeContent({
     [syncUrl],
   );
 
+  // A file name alone does not say which document is open: a folder file and a cloud map can share it.
+  const openDocumentIsLocal = useCallback(() => {
+    const doc = useMindMapStore.getState().document;
+    return Boolean(
+      doc && browserWorkspaceRef.current && !isWorkspaceMindMap(doc) && isLocalDoc(doc, browserWorkspaceFiles),
+    );
+  }, [browserWorkspaceFiles]);
+  const isOpenCloudFile = useCallback(
+    (filename: string) => currentFileRef.current === filename && !openDocumentIsLocal(),
+    [openDocumentIsLocal],
+  );
+
   const persistDocumentBeforeRename = useCallback(
     async (doc: MindMapDocument, filename: string) => {
       const response = await fetch(
@@ -1661,26 +1677,28 @@ function HomeContent({
       if (!response.ok) throw new Error(payload.error || copy.fileRenameFailed);
       // Renaming an inactive file must not overwrite the storage metadata of the file currently
       // open in the canvas.
-      if (payload.storage && currentFileRef.current === filename)
+      if (payload.storage && isOpenCloudFile(filename))
         useMindMapStore.getState().setStorageMetadata(payload.storage);
     },
-    [copy.fileRenameFailed],
+    [copy.fileRenameFailed, isOpenCloudFile],
   );
 
   const renameFileForTitle = useCallback(
-    async (oldFilename: string, title: string): Promise<RenameResult> => {
+    // `fromOpenDocument`: the title of the open document changed. The file list only ever names cloud maps.
+    async (oldFilename: string, title: string, fromOpenDocument = false): Promise<RenameResult> => {
       const newFilename = filenameForTitleInPath(oldFilename, title);
       const store = useMindMapStore.getState();
-      const isActiveFile = currentFileRef.current === oldFilename;
+      const isActiveFile = isOpenCloudFile(oldFilename);
       // A file of the local folder exists only in that folder: the server API knows neither file nor
       // directory (its PUT answered 500/ENOENT). Set the title and save it into the folder like any
       // other edit; the filename stays, the folder has no rename.
       const localWorkspace = browserWorkspaceRef.current;
       if (
-        isActiveFile &&
+        fromOpenDocument &&
+        currentFileRef.current === oldFilename &&
         localWorkspace &&
         store.document &&
-        browserWorkspaceFiles.some((entry) => entry.path === oldFilename)
+        openDocumentIsLocal()
       ) {
         try {
           store.renameNode(store.document.rootId, title);
@@ -1816,7 +1834,7 @@ function HomeContent({
         if (isActiveFile && reconnectRemote) {
           await connectDocumentSync(
             useMindMapStore.getState().document!,
-            () => currentFileRef.current === actualFilename,
+            () => isOpenCloudFile(actualFilename),
           );
         }
         return { success: true, filename: actualFilename };
@@ -1855,7 +1873,7 @@ function HomeContent({
           try {
             await connectDocumentSync(
               activeDocument,
-              () => currentFileRef.current === oldFilename,
+              () => isOpenCloudFile(oldFilename),
             );
           } catch (reconnectError) {
             console.error(
@@ -1871,6 +1889,8 @@ function HomeContent({
       browserWorkspaceFiles,
       cloudWorkspace?.id,
       connectDocumentSync,
+      isOpenCloudFile,
+      openDocumentIsLocal,
       copy.fileRenameConflict,
       copy.fileRenameFailed,
       persistDocumentBeforeRename,
@@ -1890,7 +1910,7 @@ function HomeContent({
         if (current) store.renameNode(current.rootId, newTitle);
         return;
       }
-      await renameFileForTitle(filename, newTitle);
+      await renameFileForTitle(filename, newTitle, true);
     },
     [renameFileForTitle],
   );
@@ -1949,7 +1969,7 @@ function HomeContent({
         syncUrl &&
         (store.syncProvider !== null || store.syncStatus !== "disconnected"),
       );
-      const stillCurrent = () => currentFileRef.current === filename;
+      const stillCurrent = () => isOpenCloudFile(filename);
       try {
         // The sync server rejects document mutations while this client still occupies the room.
         if (reconnect) await store.disconnectSync();
@@ -1994,7 +2014,7 @@ function HomeContent({
         );
       }
     },
-    [cloudWorkspace?.id, connectDocumentSync, historyUrl, setDocument, syncUrl],
+    [cloudWorkspace?.id, connectDocumentSync, historyUrl, isOpenCloudFile, setDocument, syncUrl],
   );
 
   // Conflict copies point to their original, when it still exists.
@@ -2028,14 +2048,14 @@ function HomeContent({
       }
       const store = useMindMapStore.getState();
       const currentTitle =
-        currentFileRef.current === filename
+        isOpenCloudFile(filename)
           ? store.document?.frontmatter.title
           : undefined;
       setRenameError(null);
       setRenameTarget({ filename, title: currentTitle || title });
       setFileBrowserOpen(false);
     },
-    [cloudWorkspace?.role, copy.readDenied, showNotice],
+    [cloudWorkspace?.role, copy.readDenied, isOpenCloudFile, showNotice],
   );
 
   const handleDeleteMindmap = useCallback(
@@ -2046,7 +2066,7 @@ function HomeContent({
       }
 
       const store = useMindMapStore.getState();
-      const isActiveFile = currentFileRef.current === filename;
+      const isActiveFile = isOpenCloudFile(filename);
       const activeDocument = isActiveFile ? store.document : null;
       const activeStorage =
         activeDocument?.storage?.mode === "database"
@@ -2103,12 +2123,12 @@ function HomeContent({
           !deleteCompleted &&
           reconnectRemote &&
           activeDocument &&
-          currentFileRef.current === filename
+          isOpenCloudFile(filename)
         ) {
           try {
             await connectDocumentSync(
               activeDocument,
-              () => currentFileRef.current === filename,
+              () => isOpenCloudFile(filename),
             );
           } catch (reconnectError) {
             console.error(
@@ -2134,6 +2154,7 @@ function HomeContent({
       cloudWorkspace?.role,
       connectDocumentSync,
       copy.readDenied,
+      isOpenCloudFile,
       openMindmap,
       setDocument,
       showNotice,
@@ -2151,7 +2172,7 @@ function HomeContent({
     async (title: string) => {
       if (!renameTarget) return false;
       const renameStore = useMindMapStore.getState();
-      const wasActiveFile = currentFileRef.current === renameTarget.filename;
+      const wasActiveFile = isOpenCloudFile(renameTarget.filename);
       const focusNodeId = wasActiveFile
         ? (renameStore.selectedNodeId ?? renameStore.document?.rootId ?? null)
         : null;
@@ -2168,7 +2189,7 @@ function HomeContent({
       setRenameTarget(null);
       return true;
     },
-    [renameFileForTitle, renameTarget],
+    [isOpenCloudFile, renameFileForTitle, renameTarget],
   );
 
   useEffect(() => {
@@ -2841,13 +2862,7 @@ function HomeContent({
                   </button>
                 )}
                 <select
-                  value={
-                    browserWorkspaceFiles.some(
-                      (entry) => entry.path === document?.filePath,
-                    )
-                      ? document?.filePath
-                      : ""
-                  }
+                  value={localFileOpen ? document?.filePath : ""}
                   onChange={(event) => void openLocalFile(event.target.value)}
                   className="hidden h-8 pointer-coarse:h-11 max-w-44 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-xs text-[var(--color-ink)] md:block"
                   title={browserWorkspaceName}

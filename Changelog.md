@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben: Nach einem Klick auf eine Relation oder einen Backlink in eine andere Mindmap übernimmt die Web-App den Dateiwechsel selbst. Speichern schreibt dadurch nicht mehr in die zuvor geöffnete Datei (Ticket 882). / Fixed: after clicking a relation or backlink into another mind map, the web app now switches files itself, so saving no longer writes into the previously opened file (ticket 882).
 - Behoben: Hängt beim Herunterfahren des Sync-Servers das Schreiben oder Nachprüfen der Versionshistorie, wird ein gerade zusammengeführter Stand in der Regel trotzdem gespeichert (Ticket 1008). / Fixed: when writing or confirming the version history hangs while the sync server shuts down, a just merged state is usually still saved (ticket 1008).
 
 - Keine Änderungen für Anwender (Ticket 1186: die Tests in `team-bereich` haben 30 s statt 5 s Zeitlimit, weil sie unter hoher Last abbrachen; nur Tests). / No user-facing changes (ticket 1186: the `team-bereich` tests get a 30 s instead of a 5 s timeout because they timed out under high load; tests only).

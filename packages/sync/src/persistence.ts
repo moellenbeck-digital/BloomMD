@@ -141,6 +141,8 @@ export interface DocumentPersistence {
 
 export function createFilePersistence(config: SyncServerConfig): DocumentPersistence {
   const store = new FileStore({ baseDir: config.baseDir, backupsEnabled: false });
+  /** History entry that holds the unsaved state of a note whose file is gone, by file name. */
+  const unwritten = new Map<string, number>();
   return {
     snapshots: false,
     authorize: async (descriptor) => descriptor.permission ?? "write",
@@ -148,7 +150,15 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
     async save(descriptor, document) {
       // Where to write follows from the room, like where to read. The document's `filePath` is no
       // reliable source: the browser sets it to the bare filename after a rename (#798).
-      await store.write({ ...document, filePath: resolveMarkdownPath(config.baseDir, descriptor.filename) });
+      const target = { ...document, filePath: resolveMarkdownPath(config.baseDir, descriptor.filename) };
+      // A room saves only a file it has loaded. If that file is gone, the note was deleted or renamed:
+      // writing would bring it back. The input goes into the version history instead.
+      if (await store.overwrite(target)) {
+        unwritten.delete(descriptor.filename);
+      } else {
+        const entry = await store.keepUnwritten(descriptor.filename, serializeToMarkdown(target), unwritten.get(descriptor.filename));
+        unwritten.set(descriptor.filename, entry);
+      }
       return document;
     },
     async addHistory(descriptor, versions, at) {

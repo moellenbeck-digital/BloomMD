@@ -128,6 +128,8 @@ interface MindMapState {
   clearStatusMessageIf: (message: string) => void;
   /** Records that everything up to `revision` is persisted (saved, or held by a connected sync room). */
   markSaved: (revision: number) => void;
+  /** Counts the documents loaded from outside; the host connects the sync session anew for each. */
+  documentGeneration: number;
   /** `yDocOverride` installs an existing Y.Doc (restored offline state) instead of building one from `doc`. */
   setDocument: (doc: MindMapDocument | null, yDocOverride?: Y.Doc) => void;
   /** Resolves an offline conflict copy: adopt its version into the node, or just delete the copy. */
@@ -367,6 +369,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   undoManager: null,
   syncProvider: null,
   syncStatus: "disconnected" as SyncStatus,
+  documentGeneration: 0,
   offlinePending: false,
   syncFailure: null,
   remoteUsers: [],
@@ -470,7 +473,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const collapsedIds = initialWorkspaceCollapse(doc, get().document, get().collapsedIds);
     const edgeMode = doc.derived?.kind === "workspace" ? "all" : get().edgeMode;
     const { nodes, edges } = computeLayout(doc, collapsedIds, null, edgeMode);
-    set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
+    // A room document handed in by the store itself already has its session; only a load from outside needs a new one.
+    const documentGeneration = get().documentGeneration + (yDocOverride ? 0 : 1);
+    set({ documentGeneration, collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
   },
 
   setStorageMetadata: (storage) => {

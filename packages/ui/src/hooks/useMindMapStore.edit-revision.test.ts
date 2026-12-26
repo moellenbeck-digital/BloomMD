@@ -81,3 +81,18 @@ describe("@t52 unsaved-state revision", () => {
     expect(after.editRevision).toBe(0);
   });
 });
+
+describe("@t1213 documentGeneration", () => {
+  test("every load from outside counts, also of the same file; closing does not", () => {
+    const first = load().documentGeneration;
+    expect(load().documentGeneration).toBe(first + 1);
+    useMindMapStore.getState().setDocument(null);
+    expect(useMindMapStore.getState().documentGeneration).toBe(first + 1);
+  });
+
+  test("a room document handed in with its own Y.Doc does not count", () => {
+    const before = load();
+    useMindMapStore.getState().setDocument(before.document, new Y.Doc());
+    expect(useMindMapStore.getState().documentGeneration).toBe(before.documentGeneration);
+  });
+});

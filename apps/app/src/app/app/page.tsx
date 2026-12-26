@@ -156,6 +156,7 @@ const appCopy = {
       "Diese Datei liegt in einem lokalen Ordner. Öffne zuerst einen Ordner, dann lässt sie sich anzeigen.",
     renameFailed: "Workspace konnte nicht umbenannt werden.",
     fileRenameFailed: "Datei konnte nicht umbenannt werden.",
+    createFailed: "Die Mindmap konnte nicht angelegt werden. Die geöffnete Mindmap bleibt unverändert.",
     fileRenameConflict: "Eine Mindmap mit diesem Dateinamen existiert bereits.",
     feedbackFailed: "Feedback konnte nicht gesendet werden.",
     feedbackThanks: "Danke, dein Feedback ist im Beta-Board angekommen.",
@@ -221,6 +222,7 @@ const appCopy = {
       "This file is in a local folder. Open a folder first to view it.",
     renameFailed: "Could not rename workspace.",
     fileRenameFailed: "Could not rename the file.",
+    createFailed: "Could not create the mind map. The open mind map stays as it is.",
     fileRenameConflict: "A mindmap with this filename already exists.",
     feedbackFailed: "Could not send feedback.",
     feedbackThanks: "Thanks, your feedback reached the beta board.",
@@ -1200,6 +1202,40 @@ function HomeContent({
       return true;
     },
     [clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument],
+  );
+
+  /**
+   * New map, import and template: saves the open document, creates the file and then opens it under
+   * the name the server gave it, so document and save target change together. When creating fails,
+   * the open document stays.
+   */
+  const createMindmap = useCallback(
+    async (draft: MindMapDocument): Promise<boolean> => {
+      if (!(await settleCurrentDocument())) return false;
+      try {
+        const response = await fetch(`/api/mindmaps${workspaceQuery(cloudWorkspace?.id)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: draft.filePath.endsWith(".md") ? draft.filePath : `${draft.filePath}.md`,
+            markdown: serializeToMarkdown(draft),
+          }),
+        });
+        const created = (await response.json().catch(() => ({}))) as { filePath?: string; code?: string; error?: string };
+        if (!response.ok || !created.filePath) {
+          showNotice(created.code === "QUOTA_EXCEEDED" && created.error ? created.error : copy.createFailed, null);
+          return false;
+        }
+        const opened = await openMindmapChecked(created.filePath.split("/").pop() || created.filePath);
+        if (opened) setMapView("document");
+        return opened;
+      } catch (createError) {
+        console.error("[BloomMD] Creating a map failed:", createError);
+        showNotice(copy.createFailed, null);
+        return false;
+      }
+    },
+    [cloudWorkspace?.id, copy.createFailed, openMindmapChecked, settleCurrentDocument, showNotice],
   );
 
   const openMindmap = useCallback(
@@ -2860,6 +2896,7 @@ function HomeContent({
               ref={toolbarRef}
               onReload={reload}
               onSaveFile={saveDocument}
+              onNewFile={createMindmap}
               derivedViewActive={mapView === "workspace"}
               onToggleHelp={() => setHelpOpen((o) => !o)}
               onOpenAbout={() => setAboutOpen(true)}
@@ -2998,6 +3035,7 @@ function HomeContent({
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         onNew={() => toolbarRef.current?.triggerNew()}
+        onNewFile={createMindmap}
         onSave={() => void toolbarRef.current?.triggerSave()}
         onImport={() => toolbarRef.current?.triggerImport()}
         onExport={() => toolbarRef.current?.triggerExport()}

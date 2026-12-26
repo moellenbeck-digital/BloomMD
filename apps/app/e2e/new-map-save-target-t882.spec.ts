@@ -1,0 +1,213 @@
+/**
+ * Ticket #882 — „Neue Mindmap“, Import und Vorlage wechseln das Speicherziel mit: die zuvor offene Datei bleibt erhalten.
+ *
+ * Geprüft wird die Schreibwirkung an den Dateien des Servers (Bytes auf der Platte) und im lokalen Ordner
+ * (In-Memory-Mock von `showDirectoryPicker`).
+ */
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+
+const PASSWORD = "Testpass12345";
+const API_ORIGIN = (process.env.PLAYWRIGHT_BASE_URL?.trim() || `http://localhost:${process.env.PLAYWRIGHT_PORT ?? "3211"}`).replace(/\/$/, "");
+const HEADERS = { Origin: API_ORIGIN };
+const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const UNSAVED = "Offene Aenderung in A";
+const LATER = "Spaeter in der neuen Map";
+const FAILED = /konnte nicht angelegt werden|Could not create the mind map/;
+
+function markdown(title: string) {
+  const now = new Date().toISOString();
+  return ["---", `title: ${title}`, `id: ${title.replace(/[^a-z0-9]/gi, "-")}-${runId}`, `created: "${now}"`, `updated: "${now}"`, "---", "", `# ${title}`, "", "## Plan", "", "Inhalt von A", ""].join("\n");
+}
+
+/** Every Markdown file of this run below the server data folder, by path. */
+function serverFiles(marker: string): Map<string, string> {
+  const root = path.resolve(process.env.BLOOMMD_DIR || "data");
+  const found = new Map<string, string>();
+  for (const entry of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+    if (!entry.endsWith(".md") || entry.includes("backups") || !entry.includes(marker)) continue;
+    found.set(entry, readFileSync(path.join(root, entry), "utf8"));
+  }
+  return found;
+}
+const fileNamed = (filename: string) => [...serverFiles(filename).values()][0] ?? "";
+const withoutUpdated = (content: string) => content.replace(/^updated:.*$/m, "");
+
+async function prepare(page: Page, request: APIRequestContext, caseId: string, folder: Record<string, string> = {}) {
+  const email = `e2e-t882n-${caseId}-${runId}@bloommd.local`;
+  const signup = await request.post("/api/auth/signup", {
+    headers: HEADERS,
+    form: { name: "E2E Test", email, password: PASSWORD, acceptTerms: "1", next: "/app" },
+    maxRedirects: 0,
+  });
+  expect(signup.status()).toBe(303);
+  await page.addInitScript((initial) => {
+    window.localStorage.setItem("bloommd_onboarding_seen", "1");
+    const files: Record<string, string> = { ...initial };
+    class MockFile {
+      kind = "file";
+      constructor(public name: string) {}
+      async getFile() {
+        const content = files[this.name] ?? "";
+        return { text: async () => content, lastModified: 1, size: content.length };
+      }
+      async queryPermission() { return "granted"; }
+      async requestPermission() { return "granted"; }
+      async createWritable() {
+        const name = this.name;
+        return { async write(value: string) { files[name] = value; }, async close() {}, async abort() {} };
+      }
+    }
+    class MockDirectory {
+      kind = "directory";
+      name = "Mock Workspace";
+      async queryPermission() { return "granted"; }
+      async requestPermission() { return "granted"; }
+      async *entries() { for (const name of Object.keys(files)) yield [name, new MockFile(name)]; }
+      async getFileHandle(name: string) { return new MockFile(name); }
+    }
+    Object.defineProperty(window, "__folder", { value: files, configurable: true });
+    Object.defineProperty(window, "showDirectoryPicker", { value: async () => new MockDirectory(), configurable: true });
+  }, folder);
+  await page.goto("/login?next=/app", { waitUntil: "domcontentloaded" });
+  await page.getByLabel("E-Mail", { exact: true }).fill(email);
+  await page.getByLabel("Passwort").fill(PASSWORD);
+  await page.locator('form[action="/api/auth/login"]').evaluate((form) => (form as HTMLFormElement).requestSubmit());
+  await expect(page.locator("#mindmap-canvas")).toBeVisible();
+}
+
+const node = (page: Page, title: string) => page.locator(`[data-testid="mindmap-node"][data-node-label="${title}"]`).first();
+
+async function addChild(page: Page, parent: string, title: string) {
+  await page.locator(parent).first().click();
+  await page.getByTestId("node-action-add-child").click();
+  const input = page.locator('[data-testid="mindmap-node"] input').first();
+  await input.fill(title);
+  await input.press("Enter");
+  await expect(node(page, title)).toBeVisible();
+}
+const nodeSelector = (title: string) => `[data-testid="mindmap-node"][data-node-label="${title}"]`;
+
+async function openA(page: Page, request: APIRequestContext, filename: string) {
+  const response = await request.post("/api/mindmaps", { headers: HEADERS, data: { filename, markdown: markdown("Alpha") } });
+  expect(response.ok(), `create ${filename}: ${response.status()}`).toBe(true);
+  await page.reload();
+  await page.getByTitle(/Open file browser|Datei-Browser/).click();
+  await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).press("Enter");
+  await expect(node(page, "Alpha")).toBeVisible();
+}
+
+type Action = { id: string; run: (page: Page, importName: string) => Promise<void> };
+const importFile = (extension: string, body: string) => async (page: Page, importName: string) => {
+  await page.locator('[data-testid="toolbar"] input[type="file"]').setInputFiles({
+    name: `${importName}${extension}`,
+    mimeType: extension === ".md" ? "text/markdown" : "text/xml",
+    buffer: Buffer.from(body),
+  });
+};
+const ACTIONS: Action[] = [
+  { id: "neu", run: (page) => page.getByTestId("toolbar-new").click() },
+  { id: "md", run: importFile(".md", "# Importiert\n\n## Zweig\n") },
+  { id: "opml", run: importFile(".opml", '<?xml version="1.0"?><opml version="2.0"><head><title>Gliederung</title></head><body><outline text="Aus OPML"/></body></opml>') },
+  {
+    id: "vorlage",
+    run: async (page) => {
+      await page.keyboard.press("ControlOrMeta+k");
+      await page.getByTestId("command-palette-item-action").filter({ hasText: /Recherche|research/i }).first().click();
+    },
+  },
+];
+
+/** The map that is shown is no longer A. */
+async function expectLeftA(page: Page) {
+  await expect(node(page, "Alpha")).toHaveCount(0);
+  await expect(page.locator('[data-testid="mindmap-node"]').first()).toBeVisible();
+  // „Neue Mindmap“ selects the new root 100 ms after switching; typing earlier would lose the name field.
+  await page.waitForTimeout(300);
+}
+
+async function save(page: Page) {
+  const written = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().includes("/api/mindmaps/"));
+  await page.getByTestId("toolbar-save").click();
+  expect((await written).ok()).toBe(true);
+}
+
+test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
+  test.setTimeout(120_000);
+
+  for (const action of ACTIONS) {
+    test(`@t882 ${action.id}: speichern lässt A bytegleich`, async ({ page, request }) => {
+      const a = `t882n-${action.id}-a-${runId}.md`;
+      await prepare(page, request, `${action.id}-a`);
+      await openA(page, request, a);
+      const before = fileNamed(a);
+
+      await action.run(page, `t882n-${action.id}-frisch-${runId}`);
+      await expectLeftA(page);
+      await save(page);
+
+      expect(fileNamed(a)).toBe(before);
+    });
+
+    test(`@t882 ${action.id}: offene Änderung bleibt in A, Name schon vergeben`, async ({ page, request }) => {
+      const stem = `t882n-${action.id}-b-${runId}`;
+      const a = `${stem}.md`;
+      await prepare(page, request, `${action.id}-b`);
+      await openA(page, request, a);
+      await addChild(page, nodeSelector("Plan"), UNSAVED);
+
+      // Imports carry A's own file name.
+      await action.run(page, stem);
+      await expectLeftA(page);
+      await expect(node(page, UNSAVED)).toHaveCount(0);
+      const settled = fileNamed(a);
+      expect(settled).toContain(UNSAVED);
+      expect(settled).toContain("Inhalt von A");
+
+      await addChild(page, '[data-testid="mindmap-node"]', LATER);
+      await save(page);
+
+      expect(fileNamed(a)).toBe(settled);
+      // A new file (with a suffix where the name was taken) holds what was typed afterwards.
+      await expect.poll(() => [...serverFiles("").values()].filter((content) => content.includes(LATER)).length).toBeGreaterThan(0);
+    });
+
+    test(`@t882 ${action.id}: Anlegen schlägt fehl, A bleibt offen und unversehrt`, async ({ page, request }) => {
+      const a = `t882n-${action.id}-f-${runId}.md`;
+      await prepare(page, request, `${action.id}-f`);
+      await openA(page, request, a);
+      const before = fileNamed(a);
+      await page.route(/\/api\/mindmaps(\?.*)?$/, (route) =>
+        route.request().method() === "POST" ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.fallback());
+
+      await action.run(page, `t882n-${action.id}-frisch-f-${runId}`);
+      await expect(page.getByText(FAILED).first()).toBeVisible();
+      await expect(node(page, "Alpha")).toBeVisible();
+      await save(page);
+
+      expect(withoutUpdated(fileNamed(a))).toBe(withoutUpdated(before));
+    });
+  }
+
+  test("@t882 Datei aus dem lokalen Ordner offen, gleicher Name auf dem Server: beide bleiben erhalten", async ({ page, request }) => {
+    const a = `t882n-ordner-${runId}.md`;
+    const folder = { [a]: markdown("Alpha") };
+    await prepare(page, request, "ordner", folder);
+    const response = await request.post("/api/mindmaps", { headers: HEADERS, data: { filename: a, markdown: markdown("Server") } });
+    expect(response.ok()).toBe(true);
+    const before = fileNamed(a);
+    await page.reload();
+    await page.getByTestId("open-browser-workspace").click();
+    await expect(page.getByRole("combobox", { name: "Local workspace file" })).toBeVisible();
+    await page.evaluate((file) => window.dispatchEvent(new CustomEvent("bloommd:open-resource", { detail: { kind: "portal", file } })), a);
+    await expect(node(page, "Alpha")).toBeVisible();
+
+    await page.getByTestId("toolbar-new").click();
+    await expectLeftA(page);
+    await save(page);
+
+    expect(fileNamed(a)).toBe(before);
+    expect(await page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder)).toEqual(folder);
+  });
+});

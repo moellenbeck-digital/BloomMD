@@ -117,6 +117,7 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     }
     expect(leck.stdout).toContain("K9c: A → apply bereich-b (gelisteter Prüfer): Bundle geändert");
     expect(leck.stdout).toContain("K9c: W → approve über bereich-a und bereich-b: nicht mit dem Bereichsrecht abgelehnt");
+    expect(leck.stdout).toContain("K9c: W → approve über bereich-b und bereich-a: nicht mit dem Bereichsrecht abgelehnt");
     expect(leck.stdout).toContain("harte Grenze verletzt");
     expect(leck.exit).toBe(1);
     // Gegenprobe je Akteur und Kanal: nur die Zeilen dieses Akteurs schlagen an

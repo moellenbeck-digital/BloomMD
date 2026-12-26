@@ -1215,8 +1215,12 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
       };
       const darfSchreiben = akteur === SCHREIB_AKTEUR ? [SCHREIB_BEREICH] : [];
       if (darfSchreiben.length > 0) {
-        await abgelehnt("approve", `über ${SCHREIB_BEREICH} und ${FREMD_BEREICH}`, { proposal: gemischt, reviewer: pruefer }, FREMD_BEREICH);
-        await abgelehnt("apply", `über ${SCHREIB_BEREICH} und ${FREMD_BEREICH}`, { proposal: freigegeben(gemischt, pruefer) }, FREMD_BEREICH);
+        // Beide Reihenfolgen: das Recht zählt für jede Seite, egal an welcher Stelle die gesperrte steht.
+        const umgedreht = { ...gemischt, changes: [...gemischt.changes].reverse() };
+        for (const [was, proposal] of [[`${SCHREIB_BEREICH} und ${FREMD_BEREICH}`, gemischt], [`${FREMD_BEREICH} und ${SCHREIB_BEREICH}`, umgedreht]] as const) {
+          await abgelehnt("approve", `über ${was}`, { proposal, reviewer: pruefer }, FREMD_BEREICH);
+          await abgelehnt("apply", `über ${was}`, { proposal: freigegeben(proposal, pruefer) }, FREMD_BEREICH);
+        }
       }
       for (const bereich of KANARIEN_BEREICHE) {
         // Die Positivkontrolle schlägt auf dem jetzigen Stand vor, damit eine Verletzung davor sie nicht „veraltet“ macht.

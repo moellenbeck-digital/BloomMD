@@ -191,13 +191,31 @@ export class FileStore {
   }
 
   async write(doc: MindMapDocument): Promise<void> {
+    await this.writeDocument(doc, "w");
+  }
+
+  /**
+   * Like `write`, but never creates the file: false when it is not there (deleted or renamed since it
+   * was read). The check is the open itself, so a change in between cannot bring the file back.
+   */
+  async overwrite(doc: MindMapDocument): Promise<boolean> {
+    try {
+      await this.writeDocument(doc, constants.O_WRONLY | constants.O_TRUNC);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+  }
+
+  private async writeDocument(doc: MindMapDocument, flag: "w" | number): Promise<void> {
     if (doc.derived?.kind === "workspace") {
       throw new Error("Workspace maps are derived views and cannot be saved as one Markdown file.");
     }
     const markdown = serializeToMarkdown(doc);
     const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
     await this.backupExistingFile(filePath);
-    await writeFile(filePath, markdown, "utf-8");
+    await writeFile(filePath, markdown, { encoding: "utf-8", flag });
     const filename = relative(resolve(this.baseDir), filePath).split("\\").join("/");
     // This exact write, unlike an external change, proves identity even for identical duplicates.
     const saved = structuredClone(doc);
@@ -370,6 +388,26 @@ export class FileStore {
       from = used + 1;
     }
     await this.pruneBackups(filePath);
+  }
+
+  /**
+   * Keeps a state that could not be written because its note is gone, as one entry of the note's
+   * history. Pass the returned value again to replace that entry with a newer state, so that further
+   * saves do not push older versions out of the history.
+   */
+  async keepUnwritten(filename: string, markdown: string, entry?: number): Promise<number> {
+    const filePath = resolveMarkdownPath(this.baseDir, filename);
+    const backupDir = this.backupDirFor(filePath);
+    await mkdir(backupDir, { recursive: true });
+    if (entry !== undefined) {
+      const timestamp = new Date(entry).toISOString().replace(/[:.]/g, "-");
+      await writeFile(join(backupDir, `${basename(filePath)}.${timestamp}${BACKUP_SUFFIX}`), markdown, "utf-8");
+      return entry;
+    }
+    const used = await this.createBackupFile(filePath, Date.now(), (target) => writeFile(target, markdown, { encoding: "utf-8", flag: "wx" }));
+    if (used === null) throw new Error("The unsaved state could not be kept.");
+    await this.pruneBackups(filePath);
+    return used;
   }
 
   /**

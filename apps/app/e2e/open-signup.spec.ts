@@ -302,7 +302,9 @@ test.describe("global cap for account mails (#169)", () => {
     expect(location(response)).toContain("/signup");
     expect(location(response)).toContain("Die Registrierung ist vorübergehend nicht verfügbar.");
     expect(Number(response.headers()["retry-after"])).toBeGreaterThan(0);
-    expect(response.headers()["set-cookie"]).toBeUndefined();
+    // The refusal keeps name and consent in a short-lived cookie (#838): never a session, never the password.
+    expect(response.headers()["set-cookie"] ?? "").not.toContain("bloommd_session");
+    expect(response.headers()["set-cookie"] ?? "").not.toContain(PASSWORD);
 
     // No mail and no account for the refused address: the outbox is empty and it cannot sign in.
     expect(await readMails(email)).toHaveLength(0);

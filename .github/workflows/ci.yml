@@ -298,7 +298,9 @@ jobs:
     # 65 -> 75: the offline suites in file mode (#862, #1003) add one sync server and one dev server, and run about 5–6.5 minutes
     # locally (CI: about 9.8 minutes measured).
     # 75 stays (#862): the t346 acceptance step adds about 3.7 minutes in CI; the whole job took about 39 minutes measured.
-    timeout-minutes: 75
+    # 75 -> 85: recent runs took 47-64 minutes; the specs for #5, #53, #882, #556 and #894 add test time plus one more app
+    # build (http on an IP), so the margin would have been too small.
+    timeout-minutes: 85
     env:
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
       BLOOMMD_REQUIRE_AUTH: "1"
@@ -447,6 +449,24 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "mobile-matrix" 12 2
+      # Source links to PDFs (@t5), rich preview (@t53), relations into other maps (#882) and the desktop autosave switch
+      # (#556). Strict: exactly 31 cases, none skipped. They reuse the production build above. K1 of the autosave spec runs a
+      # short `bun test` in packages/desktop.
+      - name: Run source link, preview, cross-map and autosave end-to-end tests (@t5, @t53, #882, #556)
+        working-directory: apps/app
+        timeout-minutes: 10
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_TEST_MODE: "1"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/feature-specs.log"
+          bun run test:e2e -- --project=chromium e2e/pdf-quell-links.spec.ts e2e/rich-preview.spec.ts e2e/cross-map-relations-t882.spec.ts e2e/desktop-autosave-schalter-t556.spec.ts 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "feature specs" 31 0
       # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
       # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
       # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
@@ -527,6 +547,26 @@ jobs:
           e2e/waitlist-noindex.spec.ts
           e2e/mobile-smoke.spec.ts
           e2e/vision-tiers-t1031.spec.ts
+      # CSP and HSTS over plain http on an IP address (#894). The case "real http IP" skips itself unless PLAYWRIGHT_BASE_URL
+      # is a non-loopback http address, so the runner's own address is used. Reuses the marketing build above.
+      # Strict: 3 cases, none skipped.
+      - name: Run marketing http-on-IP header end-to-end tests (#894)
+        working-directory: apps/marketing
+        timeout-minutes: 10
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+        run: |
+          set -o pipefail
+          ip="$(hostname -I | awk '{print $1}')"
+          [ -n "$ip" ] || { echo "::error title=http header marketing::no runner IP address"; exit 1; }
+          export PLAYWRIGHT_BASE_URL="http://$ip:3211"
+          log="$RUNNER_TEMP/http-ip-header-marketing.log"
+          bun run test:e2e -- --project=chromium e2e/http-ip-header-t894.spec.ts 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "http header marketing" 3 0
       # Separate run: the default E2E server keeps the beta gate off for local development.
       # This run turns it on and proves the invitation boundary itself.
       - name: Build app production server for closed-beta end-to-end tests
@@ -865,6 +905,30 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki proposals t533" 2 0
+      # Same #894 check for the app. It stays last: it needs its own build, because NEXT_PUBLIC_* is baked in and both the
+      # origin check of the forms and the login redirect use it; the build overwrites .next. Strict: 3 cases, none skipped.
+      - name: Run app http-on-IP header end-to-end tests (#894)
+        working-directory: apps/app
+        timeout-minutes: 15
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_AUTH_BYPASS: "1"
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          NEXT_PUBLIC_MARKETING_URL: https://bloommd.io
+        run: |
+          set -o pipefail
+          ip="$(hostname -I | awk '{print $1}')"
+          [ -n "$ip" ] || { echo "::error title=http header app::no runner IP address"; exit 1; }
+          export PLAYWRIGHT_BASE_URL="http://$ip:3211" NEXT_PUBLIC_SITE_URL="http://$ip:3211" NEXT_PUBLIC_APP_URL="http://$ip:3211"
+          bun run build
+          log="$RUNNER_TEMP/http-ip-header-app.log"
+          bun run test:e2e -- --project=chromium e2e/http-ip-header-t894.spec.ts 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "http header app" 3 0
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

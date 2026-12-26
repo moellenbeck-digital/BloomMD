@@ -2107,6 +2107,7 @@ function HomeContent({
     ],
   );
 
+  const renameFocusNodeIdRef = useRef<string | null>(null);
   const submitRename = useCallback(
     async (title: string) => {
       if (!renameTarget) return false;
@@ -2122,12 +2123,22 @@ function HomeContent({
         return false;
       }
       setRenameRevealFilename(result.filename);
+      // The dialog is still mounted in this tick. Focus the node once it is gone (effect below),
+      // otherwise the unmount and the re-measure after the rename can undo the focus (#1187).
+      renameFocusNodeIdRef.current = focusNodeId;
       setRenameTarget(null);
-      if (focusNodeId) requestNodeFocus(focusNodeId);
       return true;
     },
     [renameFileForTitle, renameTarget],
   );
+
+  useEffect(() => {
+    if (renameTarget) return;
+    const nodeId = renameFocusNodeIdRef.current;
+    if (!nodeId) return;
+    renameFocusNodeIdRef.current = null;
+    requestNodeFocus(nodeId);
+  }, [renameTarget]);
 
   useEffect(() => {
     if (initialLoadStartedRef.current) return;

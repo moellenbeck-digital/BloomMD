@@ -166,7 +166,7 @@ test("a missing file is logged once per history entry, without name or content",
   const lines: string[] = [];
   await manager.shutdown();
   manager = createRoomManager(
-    { baseDir: dir, port: 0, persistDebounceMs: DEBOUNCE_MS, telemetry: createSyncTelemetry({ write: (line) => lines.push(line) }) },
+    { baseDir: dir, port: 0, persistDebounceMs: DEBOUNCE_MS, destroyDelayMs: 100, telemetry: createSyncTelemetry({ write: (line) => lines.push(line) }) },
     undefined,
     clock,
   );

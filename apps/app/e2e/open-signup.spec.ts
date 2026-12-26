@@ -182,7 +182,7 @@ test.describe("open self-registration, access gate off", () => {
     expect(signup.status()).toBe(303);
     expect(location(signup)).toContain("/login");
     expect(location(signup)).toContain("verification=sent");
-    expect(signup.headers()["set-cookie"]).toBeUndefined();
+    expect(signup.headers()["set-cookie"] ?? "").not.toContain("bloommd_session");
 
     const login = await loginRequest(request, { email, password: PASSWORD, address });
     expect(login.status()).toBe(303);

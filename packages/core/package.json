@@ -88,6 +88,10 @@
       "import": "./src/parser.ts",
       "types": "./src/parser.ts"
     },
+    "./sync-lineage-file": {
+      "import": "./src/sync-lineage-file.ts",
+      "types": "./src/sync-lineage-file.ts"
+    },
     "./file-store": {
       "import": "./src/fileStore.ts",
       "types": "./src/fileStore.ts"

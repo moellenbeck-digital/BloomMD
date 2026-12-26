@@ -3,6 +3,7 @@ import {
   MAX_OPEN_TABS,
   backTarget,
   closeTab,
+  leaveMapLinkToPanel,
   parseStoredTabs,
   renameTabFile,
   serializeTabs,
@@ -197,5 +198,19 @@ describe("@t52 storage", () => {
     tabs = upsertTab(tabs, cloud("a.md", "w1"), { activeKey: null, unsavedKeys: none });
     tabs = upsertTab(tabs, cloud("b.md", "w1"), { activeKey: null, unsavedKeys: none });
     expect(parseStoredTabs(serializeTabs(tabs)).map((tab) => [tab.workspaceId, tab.filename])).toEqual([["w1", "a.md"], ["w1", "b.md"]]);
+  });
+});
+
+describe("leaveMapLinkToPanel (#882)", () => {
+  const local = ["a.md", "b.md"];
+  test("local to local stays with the panel", () => {
+    expect(leaveMapLinkToPanel("a.md", "b.md", local)).toBe(true);
+  });
+  test("cloud to local is switched by the page", () => {
+    expect(leaveMapLinkToPanel("cloud.md", "b.md", local)).toBe(false);
+    expect(leaveMapLinkToPanel(undefined, "b.md", local)).toBe(false);
+  });
+  test("no local target is switched by the page", () => {
+    expect(leaveMapLinkToPanel("a.md", null, local)).toBe(false);
   });
 });

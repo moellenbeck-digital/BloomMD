@@ -173,3 +173,11 @@ export function parseStoredTabs(raw: string | null): OpenTab[] {
   }
   return tabs.slice(0, MAX_OPEN_TABS * 4);
 }
+
+/**
+ * A map link may stay with the node panel only when the open document and the target both live in
+ * the local folder. Otherwise the page has to switch, so that the save target moves with the map.
+ */
+export function leaveMapLinkToPanel(activePath: string | undefined, targetPath: string | null, localPaths: readonly string[]): boolean {
+  return Boolean(activePath && targetPath && localPaths.includes(activePath) && localPaths.includes(targetPath));
+}

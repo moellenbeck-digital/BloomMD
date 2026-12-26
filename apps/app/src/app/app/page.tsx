@@ -107,6 +107,7 @@ import {
   type OpenTab,
   type TabIdentity,
   type TabOrigin,
+  leaveMapLinkToPanel,
 } from "./document-tabs";
 import { isHistoryAvailable } from "./history-access";
 
@@ -1445,7 +1446,10 @@ function HomeContent({
       const { file, link } = (event as CustomEvent<OpenMapLinkRequest>).detail;
       const workspace = browserWorkspaceRef.current;
       const resolvedPath = workspace?.resolvePath(file) ?? null;
-      if (resolvedPath && browserWorkspaceFiles.some((entry) => entry.path === resolvedPath)) return;
+      const source = useMindMapStore.getState().document;
+      // A cloud map is never local, even when the folder holds a file of the same name.
+      const activePath = source?.storage?.mode === "database" ? undefined : source?.filePath;
+      if (leaveMapLinkToPanel(activePath, resolvedPath, browserWorkspaceFiles.map((entry) => entry.path))) return;
       event.preventDefault();
       void openMindmapChecked(file, linkOrigin())
         .then((opened) => {

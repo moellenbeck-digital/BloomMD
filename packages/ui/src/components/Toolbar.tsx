@@ -28,7 +28,8 @@ interface ToolbarProps {
   onCreateFolder?: () => void;
   /** Opens the new-file dialog, which offers the templates. */
   onCreateFromTemplate?: () => void;
-  onNewFile?: (doc: ReturnType<typeof parseFile>) => void | Promise<void>;
+  /** Given, the host creates the new or imported map and switches to it; `false` means it did not switch. */
+  onNewFile?: (doc: ReturnType<typeof parseFile>) => boolean | Promise<boolean>;
   onSaveFile?: (doc: ReturnType<typeof parseFile>) => void | Promise<void>;
   onImportFile?: () => Promise<void>;
   onCreateNew?: () => Promise<void>;
@@ -165,19 +166,21 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
 
     const filename = `${slug}.md`;
     const doc = parseFile(filename, markdown);
-    setDocument(doc);
+    // Select root node so user can immediately rename with the canvas shortcut.
+    const selectRoot = () => setTimeout(() => {
+      const store = useMindMapStore.getState();
+      if (store.document) store.setSelectedNodeId(store.document.rootId);
+    }, 100);
 
     if (onNewFile) {
-      Promise.resolve(onNewFile(doc)).catch(() => {});
-    } else {
-      platform.files.create(filename, serializeToMarkdown(doc)).catch((error: unknown) => console.error("[BloomMD] New map could not be saved:", error));
+      Promise.resolve(onNewFile(doc))
+        .then((switched) => { if (switched) selectRoot(); })
+        .catch((error: unknown) => console.error("[BloomMD] New map could not be saved:", error));
+      return;
     }
-
-    // Select root node so user can immediately rename with the canvas shortcut.
-    setTimeout(() => {
-      const rootId = doc.rootId;
-      useMindMapStore.getState().setSelectedNodeId(rootId);
-    }, 100);
+    setDocument(doc);
+    platform.files.create(filename, serializeToMarkdown(doc)).catch((error: unknown) => console.error("[BloomMD] New map could not be saved:", error));
+    selectRoot();
   }, [t, setDocument, onNewFile, onCreateNew, platform]);
 
   const onSave = useCallback(async () => {
@@ -316,16 +319,16 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
           name = name.replace(/\.opml$/i, ".md");
         }
         const doc = parseFile(name, raw);
+        if (onNewFile) {
+          Promise.resolve(onNewFile(doc)).catch((err: unknown) => console.error("Import save failed:", err));
+          return;
+        }
         setDocument(doc);
 
         const markdown = serializeToMarkdown(doc);
         const filename = name.endsWith(".md") ? name : `${name}.md`;
 
-        if (onNewFile) {
-          onNewFile(doc);
-        } else {
-          platform.files.create(filename, markdown).catch((err: unknown) => console.error("Import save failed:", err));
-        }
+        platform.files.create(filename, markdown).catch((err: unknown) => console.error("Import save failed:", err));
       };
       reader.readAsText(file);
       e.target.value = "";

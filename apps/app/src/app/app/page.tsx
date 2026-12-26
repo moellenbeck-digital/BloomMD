@@ -107,6 +107,8 @@ import {
   type OpenTab,
   type TabIdentity,
   type TabOrigin,
+  isLocalDoc,
+  renamedDocumentPath,
 } from "./document-tabs";
 import { isHistoryAvailable } from "./history-access";
 
@@ -155,6 +157,7 @@ const appCopy = {
       "Diese Datei liegt in einem lokalen Ordner. Öffne zuerst einen Ordner, dann lässt sie sich anzeigen.",
     renameFailed: "Workspace konnte nicht umbenannt werden.",
     fileRenameFailed: "Datei konnte nicht umbenannt werden.",
+    createFailed: "Die Mindmap konnte nicht angelegt werden. Die geöffnete Mindmap bleibt unverändert.",
     fileRenameConflict: "Eine Mindmap mit diesem Dateinamen existiert bereits.",
     feedbackFailed: "Feedback konnte nicht gesendet werden.",
     feedbackThanks: "Danke, dein Feedback ist im Beta-Board angekommen.",
@@ -220,6 +223,7 @@ const appCopy = {
       "This file is in a local folder. Open a folder first to view it.",
     renameFailed: "Could not rename workspace.",
     fileRenameFailed: "Could not rename the file.",
+    createFailed: "Could not create the mind map. The open mind map stays as it is.",
     fileRenameConflict: "A mindmap with this filename already exists.",
     feedbackFailed: "Could not send feedback.",
     feedbackThanks: "Thanks, your feedback reached the beta board.",
@@ -571,7 +575,7 @@ function HomeContent({
     browserWorkspaceName &&
     document &&
     (isWorkspaceMindMap(document) ||
-      browserWorkspaceFiles.some((entry) => entry.path === document.filePath)),
+      isLocalDoc(document, browserWorkspaceFiles)),
   );
 
   const editRevision = useMindMapStore((s) => s.editRevision);
@@ -595,7 +599,7 @@ function HomeContent({
   const currentWorkspaceId = cloudWorkspace?.id ?? null;
   const tabIdentityOf = (doc: MindMapDocument): TabIdentity =>
     browserWorkspaceRef.current &&
-    browserWorkspaceFiles.some((entry) => entry.path === doc.filePath)
+    isLocalDoc(doc, browserWorkspaceFiles)
       ? { source: "local", workspaceId: null, filename: doc.filePath }
       : {
           source: "cloud",
@@ -803,7 +807,7 @@ function HomeContent({
       const workspace = browserWorkspaceRef.current;
       if (
         workspace &&
-        browserWorkspaceFiles.some((entry) => entry.path === doc.filePath)
+        isLocalDoc(doc, browserWorkspaceFiles)
       ) {
         await workspace.write(doc.filePath, serializeToMarkdown(doc));
         return saved();
@@ -1166,7 +1170,7 @@ function HomeContent({
     if (
       current &&
       browserWorkspaceRef.current &&
-      browserWorkspaceFiles.some((entry) => entry.path === current.filePath)
+      isLocalDoc(current, browserWorkspaceFiles)
     ) {
       await openLocalFile(current.filePath);
       return;
@@ -1200,6 +1204,40 @@ function HomeContent({
       return true;
     },
     [clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument],
+  );
+
+  /**
+   * New map, import and template: saves the open document, creates the file and then opens it under
+   * the name the server gave it, so document and save target change together. When creating fails,
+   * the open document stays.
+   */
+  const createMindmap = useCallback(
+    async (draft: MindMapDocument): Promise<boolean> => {
+      if (!(await settleCurrentDocument())) return false;
+      try {
+        const response = await fetch(`/api/mindmaps${workspaceQuery(cloudWorkspace?.id)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            filename: draft.filePath.endsWith(".md") ? draft.filePath : `${draft.filePath}.md`,
+            markdown: serializeToMarkdown(draft),
+          }),
+        });
+        const created = (await response.json().catch(() => ({}))) as { filePath?: string; code?: string; error?: string };
+        if (!response.ok || !created.filePath) {
+          showNotice(created.code === "QUOTA_EXCEEDED" && created.error ? created.error : copy.createFailed, null);
+          return false;
+        }
+        const opened = await openMindmapChecked(created.filePath.split("/").pop() || created.filePath);
+        if (opened) setMapView("document");
+        return opened;
+      } catch (createError) {
+        console.error("[BloomMD] Creating a map failed:", createError);
+        showNotice(copy.createFailed, null);
+        return false;
+      }
+    },
+    [cloudWorkspace?.id, copy.createFailed, openMindmapChecked, settleCurrentDocument, showNotice],
   );
 
   const openMindmap = useCallback(
@@ -1274,7 +1312,7 @@ function HomeContent({
       !workspace ||
       !current ||
       isWorkspaceMindMap(current) ||
-      !browserWorkspaceFiles.some((entry) => entry.path === current.filePath)
+      !isLocalDoc(current, browserWorkspaceFiles)
     ) {
       return false;
     }
@@ -1418,7 +1456,11 @@ function HomeContent({
         );
         return;
       }
+      // Like a map link: a cloud map's portal means the cloud map, even if the folder has that name too.
+      const source = useMindMapStore.getState().document;
+      const fromFolder = Boolean(source && (isWorkspaceMindMap(source) || isLocalDoc(source, browserWorkspaceFiles)));
       const localMapPath =
+        fromFolder &&
         resolvedPath &&
         browserWorkspaceFiles.some((entry) => entry.path === resolvedPath)
           ? resolvedPath
@@ -1438,23 +1480,25 @@ function HomeContent({
         })
         .catch((openError) => showNotice(String(openError), detail.nodeId));
     };
-    // A map-link card in the node panel pointing at another cloud map. The switch goes through
-    // openMindmapChecked like every other cloud navigation (pending edits saved, tab origin,
-    // current file for the sync ticket); the target node is selected once that document is active.
-    // Local workspace files are left to the panel's own loader.
+    // A map link in the node panel (card, backlink, relation) pointing at another map. The page does
+    // every such switch itself, so the save target moves with the map: a local file from a local
+    // document, otherwise the cloud map. Both save pending edits first and record the tab origin.
     const openMapLinkRequest = (event: Event) => {
       const { file, link } = (event as CustomEvent<OpenMapLinkRequest>).detail;
-      const workspace = browserWorkspaceRef.current;
-      const resolvedPath = workspace?.resolvePath(file) ?? null;
-      if (resolvedPath && browserWorkspaceFiles.some((entry) => entry.path === resolvedPath)) return;
+      const source = useMindMapStore.getState().document;
+      const localPath =
+        source && isLocalDoc(source, browserWorkspaceFiles)
+          ? (browserWorkspaceRef.current?.resolvePath(file) ?? null)
+          : null;
+      const target = browserWorkspaceFiles.some((entry) => entry.path === localPath) ? localPath : null;
       event.preventDefault();
-      void openMindmapChecked(file, linkOrigin())
+      void (target ? openLocalFile(target, false, linkOrigin()) : openMindmapChecked(file, linkOrigin()))
         .then((opened) => {
           if (!opened) return;
           const store = useMindMapStore.getState();
           const active = store.document;
           if (!active) return;
-          const nodeId = mapLinkSelection(link, file, active);
+          const nodeId = mapLinkSelection(link, target ?? file, active);
           store.setSelectedNodeId(nodeId);
           requestNodeFocus(nodeId);
         })
@@ -1544,7 +1588,7 @@ function HomeContent({
       ),
     );
     // tabIdentityOf reads exactly the values listed here.
-  }, [browserWorkspaceFiles, currentWorkspaceId, document?.filePath, document?.frontmatter.title, updateTabs]);
+  }, [activeTabKey, browserWorkspaceFiles, currentWorkspaceId, document?.filePath, document?.frontmatter.title, updateTabs]);
 
   useKeyboardShortcuts({
     onNew: () => toolbarRef.current?.triggerNew(),
@@ -1603,6 +1647,18 @@ function HomeContent({
     [syncUrl],
   );
 
+  // A file name alone does not say which document is open: a folder file and a cloud map can share it.
+  const openDocumentIsLocal = useCallback(() => {
+    const doc = useMindMapStore.getState().document;
+    return Boolean(
+      doc && browserWorkspaceRef.current && !isWorkspaceMindMap(doc) && isLocalDoc(doc, browserWorkspaceFiles),
+    );
+  }, [browserWorkspaceFiles]);
+  const isOpenCloudFile = useCallback(
+    (filename: string) => currentFileRef.current === filename && !openDocumentIsLocal(),
+    [openDocumentIsLocal],
+  );
+
   const persistDocumentBeforeRename = useCallback(
     async (doc: MindMapDocument, filename: string) => {
       const response = await fetch(
@@ -1623,26 +1679,28 @@ function HomeContent({
       if (!response.ok) throw new Error(payload.error || copy.fileRenameFailed);
       // Renaming an inactive file must not overwrite the storage metadata of the file currently
       // open in the canvas.
-      if (payload.storage && currentFileRef.current === filename)
+      if (payload.storage && isOpenCloudFile(filename))
         useMindMapStore.getState().setStorageMetadata(payload.storage);
     },
-    [copy.fileRenameFailed],
+    [copy.fileRenameFailed, isOpenCloudFile],
   );
 
   const renameFileForTitle = useCallback(
-    async (oldFilename: string, title: string): Promise<RenameResult> => {
+    // `fromOpenDocument`: the title of the open document changed. The file list only ever names cloud maps.
+    async (oldFilename: string, title: string, fromOpenDocument = false): Promise<RenameResult> => {
       const newFilename = filenameForTitleInPath(oldFilename, title);
       const store = useMindMapStore.getState();
-      const isActiveFile = currentFileRef.current === oldFilename;
+      const isActiveFile = isOpenCloudFile(oldFilename);
       // A file of the local folder exists only in that folder: the server API knows neither file nor
       // directory (its PUT answered 500/ENOENT). Set the title and save it into the folder like any
       // other edit; the filename stays, the folder has no rename.
       const localWorkspace = browserWorkspaceRef.current;
       if (
-        isActiveFile &&
+        fromOpenDocument &&
+        currentFileRef.current === oldFilename &&
         localWorkspace &&
         store.document &&
-        browserWorkspaceFiles.some((entry) => entry.path === oldFilename)
+        openDocumentIsLocal()
       ) {
         try {
           store.renameNode(store.document.rootId, title);
@@ -1764,7 +1822,10 @@ function HomeContent({
         );
         if (isActiveFile) {
           currentFileRef.current = actualFilename;
-          setDocumentFilePath(payload.newFilePath);
+          // Keep the directory the server document was loaded with: in file mode it is what sets the
+          // path apart from a folder file of the new name (see isLocalDoc).
+          const loadedPath = useMindMapStore.getState().document?.filePath ?? "";
+          setDocumentFilePath(renamedDocumentPath(loadedPath, oldFilename, actualFilename));
           const currentStorage = useMindMapStore.getState().document?.storage;
           if (payload.version != null && currentStorage?.mode === "database") {
             useMindMapStore
@@ -1778,7 +1839,7 @@ function HomeContent({
         if (isActiveFile && reconnectRemote) {
           await connectDocumentSync(
             useMindMapStore.getState().document!,
-            () => currentFileRef.current === actualFilename,
+            () => isOpenCloudFile(actualFilename),
           );
         }
         return { success: true, filename: actualFilename };
@@ -1817,7 +1878,7 @@ function HomeContent({
           try {
             await connectDocumentSync(
               activeDocument,
-              () => currentFileRef.current === oldFilename,
+              () => isOpenCloudFile(oldFilename),
             );
           } catch (reconnectError) {
             console.error(
@@ -1833,6 +1894,8 @@ function HomeContent({
       browserWorkspaceFiles,
       cloudWorkspace?.id,
       connectDocumentSync,
+      isOpenCloudFile,
+      openDocumentIsLocal,
       copy.fileRenameConflict,
       copy.fileRenameFailed,
       persistDocumentBeforeRename,
@@ -1852,7 +1915,7 @@ function HomeContent({
         if (current) store.renameNode(current.rootId, newTitle);
         return;
       }
-      await renameFileForTitle(filename, newTitle);
+      await renameFileForTitle(filename, newTitle, true);
     },
     [renameFileForTitle],
   );
@@ -1911,7 +1974,7 @@ function HomeContent({
         syncUrl &&
         (store.syncProvider !== null || store.syncStatus !== "disconnected"),
       );
-      const stillCurrent = () => currentFileRef.current === filename;
+      const stillCurrent = () => isOpenCloudFile(filename);
       try {
         // The sync server rejects document mutations while this client still occupies the room.
         if (reconnect) await store.disconnectSync();
@@ -1956,7 +2019,7 @@ function HomeContent({
         );
       }
     },
-    [cloudWorkspace?.id, connectDocumentSync, historyUrl, setDocument, syncUrl],
+    [cloudWorkspace?.id, connectDocumentSync, historyUrl, isOpenCloudFile, setDocument, syncUrl],
   );
 
   // Conflict copies point to their original, when it still exists.
@@ -1990,14 +2053,14 @@ function HomeContent({
       }
       const store = useMindMapStore.getState();
       const currentTitle =
-        currentFileRef.current === filename
+        isOpenCloudFile(filename)
           ? store.document?.frontmatter.title
           : undefined;
       setRenameError(null);
       setRenameTarget({ filename, title: currentTitle || title });
       setFileBrowserOpen(false);
     },
-    [cloudWorkspace?.role, copy.readDenied, showNotice],
+    [cloudWorkspace?.role, copy.readDenied, isOpenCloudFile, showNotice],
   );
 
   const handleDeleteMindmap = useCallback(
@@ -2008,7 +2071,7 @@ function HomeContent({
       }
 
       const store = useMindMapStore.getState();
-      const isActiveFile = currentFileRef.current === filename;
+      const isActiveFile = isOpenCloudFile(filename);
       const activeDocument = isActiveFile ? store.document : null;
       const activeStorage =
         activeDocument?.storage?.mode === "database"
@@ -2065,12 +2128,12 @@ function HomeContent({
           !deleteCompleted &&
           reconnectRemote &&
           activeDocument &&
-          currentFileRef.current === filename
+          isOpenCloudFile(filename)
         ) {
           try {
             await connectDocumentSync(
               activeDocument,
-              () => currentFileRef.current === filename,
+              () => isOpenCloudFile(filename),
             );
           } catch (reconnectError) {
             console.error(
@@ -2096,6 +2159,7 @@ function HomeContent({
       cloudWorkspace?.role,
       connectDocumentSync,
       copy.readDenied,
+      isOpenCloudFile,
       openMindmap,
       setDocument,
       showNotice,
@@ -2113,7 +2177,7 @@ function HomeContent({
     async (title: string) => {
       if (!renameTarget) return false;
       const renameStore = useMindMapStore.getState();
-      const wasActiveFile = currentFileRef.current === renameTarget.filename;
+      const wasActiveFile = isOpenCloudFile(renameTarget.filename);
       const focusNodeId = wasActiveFile
         ? (renameStore.selectedNodeId ?? renameStore.document?.rootId ?? null)
         : null;
@@ -2130,7 +2194,7 @@ function HomeContent({
       setRenameTarget(null);
       return true;
     },
-    [renameFileForTitle, renameTarget],
+    [isOpenCloudFile, renameFileForTitle, renameTarget],
   );
 
   useEffect(() => {
@@ -2359,7 +2423,7 @@ function HomeContent({
     if (!current) return;
     if (
       browserWorkspaceRef.current &&
-      browserWorkspaceFiles.some((entry) => entry.path === current.filePath)
+      isLocalDoc(current, browserWorkspaceFiles)
     )
       return;
 
@@ -2436,7 +2500,7 @@ function HomeContent({
     browserWorkspaceName &&
     document &&
     !isWorkspaceMindMap(document) &&
-    browserWorkspaceFiles.some((entry) => entry.path === document.filePath),
+    isLocalDoc(document, browserWorkspaceFiles),
   );
   const canNavigateBack =
     localFileOpen && mapView === "document" && !workspaceNavigationPending;
@@ -2839,13 +2903,7 @@ function HomeContent({
                   </button>
                 )}
                 <select
-                  value={
-                    browserWorkspaceFiles.some(
-                      (entry) => entry.path === document?.filePath,
-                    )
-                      ? document?.filePath
-                      : ""
-                  }
+                  value={localFileOpen ? document?.filePath : ""}
                   onChange={(event) => void openLocalFile(event.target.value)}
                   className="hidden h-8 pointer-coarse:h-11 max-w-44 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-xs text-[var(--color-ink)] md:block"
                   title={browserWorkspaceName}
@@ -2894,6 +2952,7 @@ function HomeContent({
               ref={toolbarRef}
               onReload={reload}
               onSaveFile={saveDocument}
+              onNewFile={createMindmap}
               derivedViewActive={mapView === "workspace"}
               onToggleHelp={() => setHelpOpen((o) => !o)}
               onOpenAbout={() => setAboutOpen(true)}
@@ -3032,6 +3091,7 @@ function HomeContent({
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         onNew={() => toolbarRef.current?.triggerNew()}
+        onNewFile={createMindmap}
         onSave={() => void toolbarRef.current?.triggerSave()}
         onImport={() => toolbarRef.current?.triggerImport()}
         onExport={() => toolbarRef.current?.triggerExport()}

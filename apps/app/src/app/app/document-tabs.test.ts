@@ -3,7 +3,7 @@ import {
   MAX_OPEN_TABS,
   backTarget,
   closeTab,
-  leaveMapLinkToPanel,
+  isLocalDoc,
   parseStoredTabs,
   renameTabFile,
   serializeTabs,
@@ -201,16 +201,18 @@ describe("@t52 storage", () => {
   });
 });
 
-describe("leaveMapLinkToPanel (#882)", () => {
-  const local = ["a.md", "b.md"];
-  test("local to local stays with the panel", () => {
-    expect(leaveMapLinkToPanel("a.md", "b.md", local)).toBe(true);
+describe("isLocalDoc", () => {
+  const files = [{ path: "Ziel.md" }];
+
+  test("a folder file is local", () => {
+    expect(isLocalDoc({ filePath: "Ziel.md" }, files)).toBe(true);
   });
-  test("cloud to local is switched by the page", () => {
-    expect(leaveMapLinkToPanel("cloud.md", "b.md", local)).toBe(false);
-    expect(leaveMapLinkToPanel(undefined, "b.md", local)).toBe(false);
+
+  test("a cloud map is not local, even with the same name in the folder", () => {
+    expect(isLocalDoc({ filePath: "Ziel.md", storage: { mode: "database" } }, files)).toBe(false);
   });
-  test("no local target is switched by the page", () => {
-    expect(leaveMapLinkToPanel("a.md", null, local)).toBe(false);
+
+  test("a file outside the folder is not local", () => {
+    expect(isLocalDoc({ filePath: "Quelle.md" }, files)).toBe(false);
   });
 });

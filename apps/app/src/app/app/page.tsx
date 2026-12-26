@@ -107,7 +107,7 @@ import {
   type OpenTab,
   type TabIdentity,
   type TabOrigin,
-  leaveMapLinkToPanel,
+  isLocalDoc,
 } from "./document-tabs";
 import { isHistoryAvailable } from "./history-access";
 
@@ -571,7 +571,7 @@ function HomeContent({
     browserWorkspaceName &&
     document &&
     (isWorkspaceMindMap(document) ||
-      browserWorkspaceFiles.some((entry) => entry.path === document.filePath)),
+      isLocalDoc(document, browserWorkspaceFiles)),
   );
 
   const editRevision = useMindMapStore((s) => s.editRevision);
@@ -595,7 +595,7 @@ function HomeContent({
   const currentWorkspaceId = cloudWorkspace?.id ?? null;
   const tabIdentityOf = (doc: MindMapDocument): TabIdentity =>
     browserWorkspaceRef.current &&
-    browserWorkspaceFiles.some((entry) => entry.path === doc.filePath)
+    isLocalDoc(doc, browserWorkspaceFiles)
       ? { source: "local", workspaceId: null, filename: doc.filePath }
       : {
           source: "cloud",
@@ -803,7 +803,7 @@ function HomeContent({
       const workspace = browserWorkspaceRef.current;
       if (
         workspace &&
-        browserWorkspaceFiles.some((entry) => entry.path === doc.filePath)
+        isLocalDoc(doc, browserWorkspaceFiles)
       ) {
         await workspace.write(doc.filePath, serializeToMarkdown(doc));
         return saved();
@@ -1166,7 +1166,7 @@ function HomeContent({
     if (
       current &&
       browserWorkspaceRef.current &&
-      browserWorkspaceFiles.some((entry) => entry.path === current.filePath)
+      isLocalDoc(current, browserWorkspaceFiles)
     ) {
       await openLocalFile(current.filePath);
       return;
@@ -1274,7 +1274,7 @@ function HomeContent({
       !workspace ||
       !current ||
       isWorkspaceMindMap(current) ||
-      !browserWorkspaceFiles.some((entry) => entry.path === current.filePath)
+      !isLocalDoc(current, browserWorkspaceFiles)
     ) {
       return false;
     }
@@ -1438,26 +1438,25 @@ function HomeContent({
         })
         .catch((openError) => showNotice(String(openError), detail.nodeId));
     };
-    // A map-link card in the node panel pointing at another cloud map. The switch goes through
-    // openMindmapChecked like every other cloud navigation (pending edits saved, tab origin,
-    // current file for the sync ticket); the target node is selected once that document is active.
-    // Local workspace files are left to the panel's own loader.
+    // A map link in the node panel (card, backlink, relation) pointing at another map. The page does
+    // every such switch itself, so the save target moves with the map: a local file from a local
+    // document, otherwise the cloud map. Both save pending edits first and record the tab origin.
     const openMapLinkRequest = (event: Event) => {
       const { file, link } = (event as CustomEvent<OpenMapLinkRequest>).detail;
-      const workspace = browserWorkspaceRef.current;
-      const resolvedPath = workspace?.resolvePath(file) ?? null;
       const source = useMindMapStore.getState().document;
-      // A cloud map is never local, even when the folder holds a file of the same name.
-      const activePath = source?.storage?.mode === "database" ? undefined : source?.filePath;
-      if (leaveMapLinkToPanel(activePath, resolvedPath, browserWorkspaceFiles.map((entry) => entry.path))) return;
+      const localPath =
+        source && isLocalDoc(source, browserWorkspaceFiles)
+          ? (browserWorkspaceRef.current?.resolvePath(file) ?? null)
+          : null;
+      const target = browserWorkspaceFiles.some((entry) => entry.path === localPath) ? localPath : null;
       event.preventDefault();
-      void openMindmapChecked(file, linkOrigin())
+      void (target ? openLocalFile(target, false, linkOrigin()) : openMindmapChecked(file, linkOrigin()))
         .then((opened) => {
           if (!opened) return;
           const store = useMindMapStore.getState();
           const active = store.document;
           if (!active) return;
-          const nodeId = mapLinkSelection(link, file, active);
+          const nodeId = mapLinkSelection(link, target ?? file, active);
           store.setSelectedNodeId(nodeId);
           requestNodeFocus(nodeId);
         })
@@ -2362,7 +2361,7 @@ function HomeContent({
     if (!current) return;
     if (
       browserWorkspaceRef.current &&
-      browserWorkspaceFiles.some((entry) => entry.path === current.filePath)
+      isLocalDoc(current, browserWorkspaceFiles)
     )
       return;
 
@@ -2411,7 +2410,7 @@ function HomeContent({
     browserWorkspaceName &&
     document &&
     !isWorkspaceMindMap(document) &&
-    browserWorkspaceFiles.some((entry) => entry.path === document.filePath),
+    isLocalDoc(document, browserWorkspaceFiles),
   );
   const canNavigateBack =
     localFileOpen && mapView === "document" && !workspaceNavigationPending;

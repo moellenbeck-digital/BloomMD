@@ -417,6 +417,7 @@ jobs:
           e2e/mobile-smoke.spec.ts
           e2e/workspace-agent-node.spec.ts
           e2e/link-preview-abuse-t210.spec.ts
+          e2e/cross-map-save-target-t882.spec.ts
       # Mobile touch matrix (@t66, #1034; Refs #862, #1003): e2e/mobile-matrix.spec.ts in the project chromium-mobile (Pixel 5,
       # portrait and landscape, zoom, gestures, keyboard). The run above only has mobile-smoke; the matrix ran nowhere in CI, so
       # the landscape case could be red on main unnoticed (#1024, PR #1030). It reuses the production build above and costs

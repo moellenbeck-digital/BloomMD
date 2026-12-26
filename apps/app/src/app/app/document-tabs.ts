@@ -175,9 +175,12 @@ export function parseStoredTabs(raw: string | null): OpenTab[] {
 }
 
 /**
- * A map link may stay with the node panel only when the open document and the target both live in
- * the local folder. Otherwise the page has to switch, so that the save target moves with the map.
+ * Whether the open document is a file of the local folder. A cloud map is never local, even when
+ * the folder holds a file with the same name; saving it must not write into that file.
  */
-export function leaveMapLinkToPanel(activePath: string | undefined, targetPath: string | null, localPaths: readonly string[]): boolean {
-  return Boolean(activePath && targetPath && localPaths.includes(activePath) && localPaths.includes(targetPath));
+export function isLocalDoc(
+  doc: { filePath: string; storage?: { mode?: string } },
+  localFiles: readonly { path: string }[],
+): boolean {
+  return doc.storage?.mode !== "database" && localFiles.some((entry) => entry.path === doc.filePath);
 }

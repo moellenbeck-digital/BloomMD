@@ -508,6 +508,7 @@ function HomeContent({
   /** Origin to attach to the tab of the next document opened from the map or from another document. */
   const pendingTabOriginRef = useRef<{ key: string; origin: TabOrigin } | null>(null);
   const toolbarRef = useRef<ToolbarHandle>(null);
+  const tabScrollerRef = useRef<HTMLDivElement>(null);
   const initialLoadStartedRef = useRef(false);
   const currentFileRef = useRef("typescript-basics.md");
   const [workspaceNavigationPending, setWorkspaceNavigationPending] =
@@ -2446,6 +2447,34 @@ function HomeContent({
     syncUrl,
   ]);
 
+  // The active tab must always be in the visible part of the tab scroller (#1209): after every tab switch,
+  // after tabs open, close or get renamed, and whenever the scroller or a tab changes its size (window resize,
+  // header re-wrap, unsaved dot). Only `scrollLeft` of the scroller moves; the page itself never scrolls.
+  const tabScrollSignature = visibleTabs.map((tab) => `${tab.key}\u0000${tab.title}`).join("\u0001");
+  useEffect(() => {
+    const scroller = tabScrollerRef.current;
+    if (!scroller || typeof ResizeObserver === "undefined") return;
+    const reveal = () => {
+      const tabs = [...scroller.querySelectorAll<HTMLElement>('[role="tab"]')];
+      const index = tabs.findIndex((tab) => tab.getAttribute("aria-selected") === "true");
+      if (index < 0) return;
+      const close = scroller.querySelectorAll<HTMLElement>('[data-testid="mindmap-tab-close"]')[index];
+      const frame = scroller.getBoundingClientRect();
+      const left = tabs[index]!.getBoundingClientRect().left - frame.left + scroller.scrollLeft;
+      const right = (close ?? tabs[index]!).getBoundingClientRect().right - frame.left + scroller.scrollLeft;
+      if (left < scroller.scrollLeft) scroller.scrollLeft = left;
+      else if (right > scroller.scrollLeft + scroller.clientWidth) {
+        // Not wider than the scroller: otherwise the start of the tab wins.
+        scroller.scrollLeft = Math.min(left, right - scroller.clientWidth);
+      }
+    };
+    const observer = new ResizeObserver(reveal);
+    observer.observe(scroller);
+    for (const tab of scroller.querySelectorAll('[role="tab"]')) observer.observe(tab);
+    reveal();
+    return () => observer.disconnect();
+  }, [activeTabKey, tabScrollSignature, loading, hasUnsavedChanges]);
+
   if (loading) {
     return (
       <div className="h-dvh flex items-center justify-center">
@@ -2506,7 +2535,11 @@ function HomeContent({
   return (
     <div className={`${VIEWPORT_ROOT_CLASS} flex flex-col bg-[var(--color-surface)]`} data-testid="app-root">
       {/* Header */}
-      <header className="relative z-40 h-13 shrink-0 overflow-visible border-b border-[var(--color-border)] bg-[var(--color-surface-raised)] flex items-center px-2 sm:px-4">
+      {/*
+        From `sm` the header wraps instead of overflowing (#1209): a full row keeps its single 52 px height, a crowded one
+        gets a second row. Items never shrink below their content, so nothing covers the tab bar and nothing leaves the window.
+      */}
+      <header className="relative z-40 min-h-13 shrink-0 overflow-visible border-b border-[var(--color-border)] bg-[var(--color-surface-raised)] flex items-center px-2 sm:flex-wrap sm:gap-y-1 sm:px-4 sm:py-1 h-13 sm:h-auto" data-testid="app-header">
         <button
           onClick={() => setFileBrowserOpen(true)}
           data-testid="open-file-browser"
@@ -2747,7 +2780,11 @@ function HomeContent({
         )}
         {visibleTabs.length > 0 && (
           <div
-            className="ml-3 flex min-w-0 max-w-[42vw] items-center gap-1"
+            className={`ml-3 flex min-w-0 max-w-[42vw] items-center gap-1 ${
+              // With two or more tabs the bar keeps room for the active tab, its close button and the back button
+              // (160 + 24 + 4 px, plus 28 + 4 px); on touch screens the controls are 44 px.
+              visibleTabs.length > 1 ? "sm:min-w-[15rem] sm:pointer-coarse:min-w-[17rem]" : ""
+            }`}
             data-testid="mindmap-tabs"
           >
             {tabBack && (
@@ -2767,7 +2804,7 @@ function HomeContent({
               tabs, and a button inside a tab is a nested control. `contents` keeps both groups in the
               grid so each close button still sits right behind its tab.
             */}
-            <div className="grid min-w-0 auto-cols-max grid-flow-col items-stretch overflow-x-auto">
+            <div ref={tabScrollerRef} data-testid="mindmap-tab-scroller" className="grid min-w-0 auto-cols-max grid-flow-col items-stretch overflow-x-auto">
               <div role="tablist" aria-label={copy.documentTabs} className="contents">
                 {visibleTabs.map((tab, index) => {
                   const active = tab.key === activeTabKey;

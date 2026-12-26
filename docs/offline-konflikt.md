@@ -443,11 +443,14 @@ Oberfläche zeigen. Jedes Speichern in der Cloud legt den ersetzten Stand ohnehi
   Standard 20 s): Nach der halben Shutdown-Zeit (10 s) wartet das Speichern des Merges nicht länger auf den
   Eintrag, sondern läuft mit der bisherigen Version (#1008). Bewegt der Eintrag die Version noch innerhalb der
   Shutdown-Zeit weiter, wird das Speichern wiederholt; bestätigt er sich erst nach dem Speichern, wird er
-  abgelehnt und fehlt in der Historie. Offene Ausnahme: Ist der Eintrag in der Datenbank angekommen, seine
-  Antwort aber bis zum Ende der Shutdown-Zeit ausgeblieben, scheitert das Speichern am Versionskonflikt
-  (`shutdown.flush`), und der Merge wird nicht gespeichert. Scheitert der Eintrag oder läuft die Zeit ab,
+  abgelehnt und fehlt in der Historie. Scheitert der Eintrag oder läuft die Zeit ab,
   liest der Server die Version des Dokuments neu: Stehen die Einträge nachweislich in der Datenbank, übernimmt
-  der Raum die neue Version, sonst behält er die alte. Der Merge wird in beiden Fällen gespeichert.
+  der Raum die neue Version, sonst behält er die alte. Der Merge wird in beiden Fällen gespeichert. Das gilt beim
+  Herunterfahren auch, wenn der Eintrag in der Datenbank ankommt und nie antwortet: Er läuft nach 15 s ab, die
+  Nachprüfung belegt ihn, und die Wiederholung speichert den Merge. Offene Ausnahme: Ist der Eintrag in der
+  Datenbank angekommen und belegt ihn auch die Nachprüfung nicht innerhalb der Shutdown-Zeit, scheitert das
+  Speichern am Versionskonflikt, und der Merge wird nicht gespeichert (`shutdown.flush`; der Raum steht in
+  `timedOutRoomKeys`, wenn die Nachprüfung noch läuft, und in `failedRoomKeys`, wenn sie vorher ohne Beleg endet).
 - Die Einträge haben fortlaufende Versionsnummern. Die Version des Dokuments steigt je Eintrag um eins (eine
   Anweisung, geprüft gegen die erwartete Version wie beim Speichern). Autor ist leer (`saved_by` null), Zeitpunkt
   ist der Zeitpunkt des Merges.

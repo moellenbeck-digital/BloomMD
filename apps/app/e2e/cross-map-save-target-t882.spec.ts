@@ -300,6 +300,60 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="zweitname-${runId}.md"]`)).toHaveCount(1);
   });
 
+  // Nur mit Datenbank und Sync gibt es das Ticket: bis es da ist, ist die Map noch in keinem Raum.
+  if (process.env.PLAYWRIGHT_MAIL_OUTBOX) {
+    for (const action of ["umbenennen", "löschen"] as const) {
+      test(`@t882 Cloud-Map ${action}, während das Sync-Ticket noch unterwegs ist: kein später Beitritt in den Raum`, async ({ page }) => {
+        const request = page.request;
+        const goal = `e2e-t882s-w${action === "umbenennen" ? "u" : "l"}-${runId}.md`;
+        await prepare(page, action === "umbenennen" ? "wait-rename" : "wait-delete", {});
+        await createCloudMap(request, goal, goalMarkdown("CLOUD"));
+        // Das erste Ticket für diese Map bleibt liegen und kommt erst an, wenn schon geändert wird:
+        // genau dann trat der Client bisher bei, und der Sync-Server lehnte die Änderung ab.
+        let release = () => {};
+        const held = new Promise<void>((resolve) => { release = resolve; });
+        let asked = false;
+        await page.route("**/api/sync-ticket", async (route) => {
+          if (asked || !route.request().postData()?.includes(goal)) return route.continue();
+          asked = true;
+          await held;
+          await route.continue();
+        });
+        let mutated = false;
+        await page.route(`**/api/mindmaps/${goal}*`, async (route) => {
+          if (mutated || !["PUT", "PATCH", "DELETE"].includes(route.request().method())) return route.continue();
+          mutated = true;
+          release();
+          // Zeit für Ticket und Beitritt, falls der alte Versuch noch gilt.
+          await page.waitForTimeout(2_500);
+          await route.continue();
+        });
+        await page.reload();
+        await page.getByTitle(/Open file browser|Datei-Browser/).click();
+        await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+        await expect(node(page, "CLOUD Ziel")).toBeVisible();
+        await expect.poll(() => asked).toBe(true);
+
+        await page.getByTitle(/Open file browser|Datei-Browser/).click();
+        await page.locator(`[data-testid="file-drawer-item"][data-filename="${goal}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+        if (action === "umbenennen") {
+          await page.getByTestId("file-context-rename").click();
+          await page.getByTestId("rename-mindmap-input").fill(`Wartename ${runId}`);
+          await page.getByTestId("rename-mindmap-submit").click();
+          await expect(page.getByTestId("rename-mindmap-input")).toHaveCount(0);
+          await expect.poll(() => allCloudTitles(request)).toContain(`Wartename ${runId}`);
+        } else {
+          await page.getByTestId("file-context-delete").click();
+          await page.getByTestId("file-context-confirm-delete").click();
+          await expect
+            .poll(async () => (await request.get(`/api/mindmaps/${encodeURIComponent(goal)}`, { headers: HEADERS })).status())
+            .toBe(404);
+        }
+        expect(mutated).toBe(true);
+      });
+    }
+  }
+
   test("@t882 gleicher Name und Titel im Ordner und in der Cloud: beide bekommen einen Tab", async ({ page }) => {
     const request = page.request;
     const goal = `e2e-t882s-bz-${runId}.md`;

@@ -1629,8 +1629,9 @@ function HomeContent({
               identity?: { name?: string | null; email?: string | null };
             }>;
           });
+        const roomWasLeft = useMindMapStore.getState().watchRoomDeparture();
         const { websocketUrl, permission, identity } = await requestTicket();
-        if (!isCurrent()) return;
+        if (roomWasLeft() || !isCurrent()) return;
         useMindMapStore
           .getState()
           .connectSyncUrl(
@@ -1715,12 +1716,17 @@ function HomeContent({
         }
       }
       const activeDocument = isActiveFile ? store.document : null;
+      // A cloud map joins its room after a ticket request, and nothing in the store shows that
+      // request. So it is always left, which also gives up a join that is still on its way.
       const inSyncRoom =
         isActiveFile &&
         Boolean(syncUrl) &&
-        (store.syncProvider !== null || store.syncStatus !== "disconnected");
+        (activeDocument?.storage?.mode === "database" || store.syncProvider !== null || store.syncStatus !== "disconnected");
       const reconnectRemote =
         inSyncRoom && activeDocument?.storage?.mode === "database";
+      // Only a connected room holds the new title. Otherwise it is saved like that of any other map,
+      // after the room was left.
+      const roomTakesTitle = store.syncStatus === "connected";
       let leftRoom = false;
       let targetDocument = activeDocument;
       let renamedInactiveDocument: MindMapDocument | null = null;
@@ -1739,6 +1745,12 @@ function HomeContent({
         // The whole open document was written, so its edits up to here are saved.
         if (isActiveFile) useMindMapStore.getState().markSaved(revisionBeforeSave);
       };
+
+      // The rename is done by then: a session that cannot be joined again does not undo it.
+      const rejoinRoom = (filename: string) =>
+        connectDocumentSync(useMindMapStore.getState().document!, () => isOpenCloudFile(filename)).catch(
+          (reconnectError: unknown) => console.warn("[BloomMD] Cloud sync is unavailable:", reconnectError),
+        );
 
       try {
         // A sidebar rename may target a file that is not open. Load that document so its root node
@@ -1763,6 +1775,12 @@ function HomeContent({
 
         if (newFilename === oldFilename) {
           if (!reconnectRemote) await persistRenamedDocument();
+          else if (!roomTakesTitle && titleChanged) {
+            await store.disconnectSync();
+            leftRoom = true;
+            await persistRenamedDocument();
+            await rejoinRoom(oldFilename);
+          }
           return { success: true, filename: oldFilename };
         }
 
@@ -1771,6 +1789,7 @@ function HomeContent({
           // mutation. Refresh only the storage metadata afterwards; the local Y.Doc remains active.
           await store.disconnectSync();
           leftRoom = true;
+          if (!roomTakesTitle) await persistRenamedDocument();
           const latest = await loadMindmap(
             oldFilename,
             activeDocument?.storage?.workspaceId ?? cloudWorkspace?.id,
@@ -1836,12 +1855,7 @@ function HomeContent({
               });
           }
         }
-        if (isActiveFile && reconnectRemote) {
-          await connectDocumentSync(
-            useMindMapStore.getState().document!,
-            () => isOpenCloudFile(actualFilename),
-          );
-        }
+        if (isActiveFile && reconnectRemote) await rejoinRoom(actualFilename);
         return { success: true, filename: actualFilename };
       } catch (error) {
         console.error("[BloomMD] File rename failed:", error);
@@ -1972,7 +1986,7 @@ function HomeContent({
         activeDocument.storage?.mode === "database" ? activeDocument.storage : null;
       const reconnect = Boolean(
         syncUrl &&
-        (store.syncProvider !== null || store.syncStatus !== "disconnected"),
+        (activeStorage || store.syncProvider !== null || store.syncStatus !== "disconnected"),
       );
       const stillCurrent = () => isOpenCloudFile(filename);
       try {
@@ -2077,12 +2091,7 @@ function HomeContent({
         activeDocument?.storage?.mode === "database"
           ? activeDocument.storage
           : null;
-      const reconnectRemote = Boolean(
-        isActiveFile &&
-        activeStorage &&
-        syncUrl &&
-        (store.syncProvider !== null || store.syncStatus !== "disconnected"),
-      );
+      const reconnectRemote = Boolean(isActiveFile && activeStorage && syncUrl);
       let deleteCompleted = false;
       const workspaceId = activeStorage?.workspaceId ?? cloudWorkspace?.id;
       const query = workspaceQuery(workspaceId);

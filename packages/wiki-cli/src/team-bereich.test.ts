@@ -2,7 +2,7 @@
  * Ticket #596 — team areas: `agent team init`, MCP `bloommd_team_init`, owner and review_by of maps made
  * from an area template, vault and cloud names, and the lint of the example area.
  */
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,9 @@ import { knowledgeServerOptions, KNOWLEDGE_TOOLS } from "./knowledge-mcp";
 import { KnowledgeService } from "./knowledge-service";
 import { CloudKnowledgeStore, VaultKnowledgeStore, writeAccessConfig } from "./knowledge-store";
 import { readWorkspace } from "./workspace";
+
+// Several cases start the CLI in a child process or write whole team areas; on a loaded runner that exceeds bun's 5 s default (#1186).
+setDefaultTimeout(30_000);
 
 type Access = "read" | "propose" | "write";
 

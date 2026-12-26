@@ -440,8 +440,12 @@ Oberfläche zeigen. Jedes Speichern in der Cloud legt den ersetzten Stand ohnehi
 - Der Historien-Eintrag und seine Nachprüfung haben je dieselbe Zeitgrenze wie ein Speichern
   (`SYNC_PERSIST_SAVE_TIMEOUT_MS`). Ein hängender Aufruf hält das Speichern des Merges also höchstens doppelt so
   lange auf (Standard 2 × 15 s). Beim Herunterfahren gilt dagegen die Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`,
-  Standard 20 s): Ein hängender Eintrag samt Nachprüfung kann sie überschreiten. Der Raum gilt dann als
-  zeitüberschritten (`shutdown.flush`), und das Speichern des Merges kann entfallen. Scheitert der Eintrag oder läuft die Zeit ab,
+  Standard 20 s): Nach der halben Shutdown-Zeit (10 s) wartet das Speichern des Merges nicht länger auf den
+  Eintrag, sondern läuft mit der bisherigen Version (#1008). Bewegt der Eintrag die Version noch innerhalb der
+  Shutdown-Zeit weiter, wird das Speichern wiederholt; bestätigt er sich erst nach dem Speichern, wird er
+  abgelehnt und fehlt in der Historie. Offene Ausnahme: Ist der Eintrag in der Datenbank angekommen, seine
+  Antwort aber bis zum Ende der Shutdown-Zeit ausgeblieben, scheitert das Speichern am Versionskonflikt
+  (`shutdown.flush`), und der Merge wird nicht gespeichert. Scheitert der Eintrag oder läuft die Zeit ab,
   liest der Server die Version des Dokuments neu: Stehen die Einträge nachweislich in der Datenbank, übernimmt
   der Raum die neue Version, sonst behält er die alte. Der Merge wird in beiden Fällen gespeichert.
 - Die Einträge haben fortlaufende Versionsnummern. Die Version des Dokuments steigt je Eintrag um eins (eine

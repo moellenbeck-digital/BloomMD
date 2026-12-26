@@ -3,8 +3,12 @@
  *
  * Geprüft wird die Schreibwirkung: Inhalt der Cloud-Maps (API) und des lokalen Ordners (In-Memory-Mock von
  * `showDirectoryPicker`), auch bei gleichen Dateinamen in Cloud und Ordner.
+ *
+ * Läuft zweimal: im Haupt-E2E (Datei-Modus) und in `playwright.agent-gate-t599.config.ts` mit Datenbank, Sync und
+ * echter Anmeldung. Nur dort tragen Cloud-Maps `storage.mode: "database"` und als Pfad den bloßen Dateinamen.
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { latestLink } from "./fixtures/mail-outbox";
 
 const PASSWORD = "Testpass12345";
 const API_ORIGIN = (process.env.PLAYWRIGHT_BASE_URL?.trim() || `http://localhost:${process.env.PLAYWRIGHT_PORT ?? "3211"}`).replace(/\/$/, "");
@@ -24,14 +28,25 @@ const sourceMarkdown = (who: string, goal: string, relation?: string) =>
     : ["## Plan", "", `[[${goal}]]`]);
 const goalMarkdown = (who: string) => markdown(`${who} Ziel`, ["## Ergebnis"]);
 
-async function prepare(page: Page, request: APIRequestContext, caseId: string, folder: Record<string, string>) {
+async function prepare(page: Page, caseId: string, folder: Record<string, string>) {
+  // `page.request` teilt die Cookies mit der Seite: eine Anmeldung gilt für API und Oberfläche.
+  const request = page.request;
+  // Eigene Quelladresse je Fall: das Anmelde-Limit zählt sonst alle Specs des Laufs zusammen.
+  const headers = { ...HEADERS, "x-forwarded-for": `10.82.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` };
   const email = `e2e-t882s-${caseId}-${runId}@bloommd.local`;
   const signup = await request.post("/api/auth/signup", {
-    headers: HEADERS,
-    form: { name: "E2E Test", email, password: PASSWORD, acceptTerms: "1", next: "/app" },
+    headers,
+    form: { name: "E2E Test", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) },
     maxRedirects: 0,
   });
   expect(signup.status()).toBe(303);
+  // Nur mit echter Anmeldung (Datenbank-Lauf) gibt es eine Bestätigungsmail.
+  if (process.env.PLAYWRIGHT_MAIL_OUTBOX) {
+    await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { timeout: 15_000 }).not.toBeNull();
+    expect((await request.get((await latestLink(email, "/api/auth/verify-email"))!, { headers })).ok()).toBe(true);
+    const loggedIn = await request.post("/api/auth/login", { headers, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+    expect(loggedIn.status()).toBe(303);
+  }
   await page.addInitScript((initial) => {
     window.localStorage.setItem("bloommd_onboarding_seen", "1");
     const files: Record<string, string> = { ...initial };
@@ -60,10 +75,14 @@ async function prepare(page: Page, request: APIRequestContext, caseId: string, f
     Object.defineProperty(window, "__folder", { value: files, configurable: true });
     Object.defineProperty(window, "showDirectoryPicker", { value: async () => new MockDirectory(), configurable: true });
   }, folder);
-  await page.goto("/login?next=/app", { waitUntil: "domcontentloaded" });
-  await page.getByLabel("E-Mail", { exact: true }).fill(email);
-  await page.getByLabel("Passwort").fill(PASSWORD);
-  await page.locator('form[action="/api/auth/login"]').evaluate((form) => (form as HTMLFormElement).requestSubmit());
+  if (process.env.PLAYWRIGHT_MAIL_OUTBOX) {
+    await page.goto("/app", { waitUntil: "domcontentloaded" });
+  } else {
+    await page.goto("/login?next=/app", { waitUntil: "domcontentloaded" });
+    await page.getByLabel("E-Mail", { exact: true }).fill(email);
+    await page.getByLabel("Passwort").fill(PASSWORD);
+    await page.locator('form[action="/api/auth/login"]').evaluate((form) => (form as HTMLFormElement).requestSubmit());
+  }
   await expect(page.locator("#mindmap-canvas")).toBeVisible();
 }
 
@@ -95,6 +114,22 @@ async function openCloudMap(page: Page, filename: string) {
   await expect(node(page, "CLOUD Quelle")).toBeVisible();
 }
 
+const openLocal = (page: Page, filename: string) => page.getByRole("combobox", { name: "Local workspace file" }).selectOption(filename);
+
+async function openFolder(page: Page) {
+  await page.getByTestId("open-browser-workspace").click();
+  await expect(page.getByRole("combobox", { name: "Local workspace file" })).toBeVisible();
+}
+
+/** Titel aller Cloud-Maps: Umbenennen ändert den Dateinamen, deshalb wird die Liste gelesen. */
+async function allCloudTitles(request: APIRequestContext): Promise<string[]> {
+  const response = await request.get("/api/mindmaps", { headers: HEADERS });
+  // Während des Umbenennens kann die Liste kurz fehlschlagen (Dateimodus); der Aufrufer fragt erneut.
+  if (!response.ok()) return [];
+  const { files } = (await response.json()) as { files: Array<{ filename: string }> };
+  return (await Promise.all(files.filter((file) => file.filename.includes(runId) || file.filename.includes("Neuer")).map((file) => cloudTitles(request, file.filename)))).flat();
+}
+
 async function clickEditAndSave(page: Page, link: "node-cross-map-relation" | "map-link-resource") {
   await node(page, "Plan").click();
   if (!(await page.getByTestId("node-editor").isVisible())) await page.getByTestId("node-action-open-editor").click();
@@ -113,10 +148,11 @@ async function clickEditAndSave(page: Page, link: "node-cross-map-relation" | "m
 test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
   test.setTimeout(120_000);
 
-  test("@t882 ohne lokalen Ordner: Klick auf eine Relation, geschrieben wird die Zielmap", async ({ page, request }) => {
+  test("@t882 ohne lokalen Ordner: Klick auf eine Relation, geschrieben wird die Zielmap", async ({ page }) => {
+    const request = page.request;
     const source = `e2e-t882s-rq-${runId}.md`;
     const goal = `e2e-t882s-rz-${runId}.md`;
-    await prepare(page, request, "relation", {});
+    await prepare(page, "relation", {});
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await createCloudMap(request, source, sourceMarkdown("CLOUD", goal, `${goal}#${await cloudNodeId(request, goal, "Ergebnis")}`));
     await page.reload();
@@ -128,11 +164,12 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     expect(await cloudTitles(request, source)).not.toContain(EDIT);
   });
 
-  test("@t882 Cloud-Map offen, gleicher Name im Ordner: geschrieben wird die Cloud-Map", async ({ page, request }) => {
+  test("@t882 Cloud-Map offen, gleicher Name im Ordner: geschrieben wird die Cloud-Map", async ({ page }) => {
+    const request = page.request;
     const source = `e2e-t882s-cq-${runId}.md`;
     const goal = `e2e-t882s-cz-${runId}.md`;
     const folder = { [goal]: goalMarkdown("LOKAL") };
-    await prepare(page, request, "cloud", folder);
+    await prepare(page, "cloud", folder);
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await createCloudMap(request, source, sourceMarkdown("CLOUD", goal));
     await page.reload();
@@ -147,17 +184,18 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     expect(await folderFiles(page)).toEqual(folder);
   });
 
-  test("@t882 lokale Datei offen, gleiche Namen in der Cloud: geschrieben wird die lokale Zieldatei", async ({ page, request }) => {
+  test("@t882 lokale Datei offen, gleiche Namen in der Cloud: geschrieben wird die lokale Zieldatei", async ({ page }) => {
+    const request = page.request;
     const source = `e2e-t882s-lq-${runId}.md`;
     const goal = `e2e-t882s-lz-${runId}.md`;
     const folder = { [source]: sourceMarkdown("LOKAL", goal), [goal]: goalMarkdown("LOKAL") };
-    await prepare(page, request, "local", folder);
+    await prepare(page, "local", folder);
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await createCloudMap(request, source, sourceMarkdown("CLOUD", goal));
     await page.reload();
     await page.getByTestId("open-browser-workspace").click();
     await expect(page.getByRole("combobox", { name: "Local workspace file" })).toBeVisible();
-    await page.evaluate((file) => window.dispatchEvent(new CustomEvent("bloommd:open-resource", { detail: { kind: "portal", file } })), source);
+    await openLocal(page, source);
     await expect(node(page, "LOKAL Quelle")).toBeVisible();
 
     await clickEditAndSave(page, "map-link-resource");
@@ -167,5 +205,64 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await expect(node(page, "LOKAL Ziel")).toBeVisible();
     expect(await cloudTitles(request, source)).not.toContain(EDIT);
     expect(await cloudTitles(request, goal)).not.toContain(EDIT);
+  });
+
+  test("@t882 Cloud-Map offen, gleicher Name im Ordner: Titel ändern lässt den Ordner unberührt", async ({ page }) => {
+    const request = page.request;
+    const goal = `e2e-t882s-tz-${runId}.md`;
+    const folder = { [goal]: goalMarkdown("LOKAL") };
+    await prepare(page, "title", folder);
+    await createCloudMap(request, goal, goalMarkdown("CLOUD"));
+    await page.reload();
+    await openFolder(page);
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+
+    await node(page, "CLOUD Ziel").dblclick();
+    const input = page.locator('[data-testid="mindmap-node"] input').first();
+    await input.fill(`Neuer Titel ${runId}`);
+    await input.press("Enter");
+
+    await expect.poll(() => allCloudTitles(request)).toContain(`Neuer Titel ${runId}`);
+    expect(await folderFiles(page)).toEqual(folder);
+  });
+
+  test("@t882 lokale Datei offen: Umbenennen der gleichnamigen Cloud-Map lässt den Ordner unberührt", async ({ page }) => {
+    const request = page.request;
+    const goal = `e2e-t882s-uz-${runId}.md`;
+    const folder = { [goal]: goalMarkdown("LOKAL") };
+    await prepare(page, "sidebar", folder);
+    await createCloudMap(request, goal, goalMarkdown("CLOUD"));
+    await page.reload();
+    await openFolder(page);
+    await openLocal(page, goal);
+    await expect(node(page, "LOKAL Ziel")).toBeVisible();
+
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-item"][data-filename="${goal}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+    await page.getByTestId("file-context-rename").click();
+    await page.getByTestId("rename-mindmap-input").fill(`Neuer Name ${runId}`);
+    await page.getByTestId("rename-mindmap-submit").click();
+
+    await expect.poll(() => allCloudTitles(request)).toContain(`Neuer Name ${runId}`);
+    expect(await folderFiles(page)).toEqual(folder);
+    await expect(node(page, "LOKAL Ziel")).toBeVisible();
+  });
+
+  test("@t882 gleicher Name und Titel im Ordner und in der Cloud: beide bekommen einen Tab", async ({ page }) => {
+    const request = page.request;
+    const goal = `e2e-t882s-bz-${runId}.md`;
+    await prepare(page, "tabs", { [goal]: goalMarkdown("GLEICH") });
+    await createCloudMap(request, goal, goalMarkdown("GLEICH"));
+    await page.reload();
+    await openFolder(page);
+    const tabs = page.locator(`[data-testid="mindmap-tab"][data-filename="${goal}"]`);
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+    await expect(tabs).toHaveCount(1);
+
+    await openLocal(page, goal);
+
+    await expect(tabs).toHaveCount(2);
   });
 });

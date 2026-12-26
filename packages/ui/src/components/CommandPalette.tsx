@@ -18,6 +18,8 @@ interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   onNew: () => void;
+  /** Given, the host creates the map of a template and switches to it, as for the toolbar. */
+  onNewFile?: (doc: ReturnType<typeof parseFile>) => boolean | Promise<boolean>;
   onSave: () => void;
   onImport: () => void;
   /** False for a member who may only read the workspace: nothing here creates or saves a map (#838). */
@@ -48,6 +50,7 @@ export function CommandPalette({
   open,
   onClose,
   onNew,
+  onNewFile,
   onSave,
   onImport,
   canWrite = true,
@@ -167,11 +170,15 @@ export function CommandPalette({
         ...sections,
       ].join("\n");
       const doc = parseFile(filename, markdown);
+      if (onNewFile) {
+        await onNewFile(doc);
+        return;
+      }
       const serialized = serializeToMarkdown(doc);
       await platform.files.create(filename, serialized);
       setDocument(doc);
     },
-    [platform, setDocument, t],
+    [onNewFile, platform, setDocument, t],
   );
 
   const exportBibliography = useCallback(

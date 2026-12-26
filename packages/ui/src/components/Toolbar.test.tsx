@@ -209,9 +209,9 @@ test("@t6 a map export without a mounted map reports it instead of failing silen
 });
 
 test("@t6 import accepts .opml and opens a new map titled by the file name", async () => {
-  const created: string[] = [];
+  const created: Parameters<NonNullable<React.ComponentProps<typeof Toolbar>["onNewFile"]>>[0][] = [];
   let onCreated: () => void = () => {};
-  const { win, container } = mountToolbar({ onNewFile: (doc) => { created.push(doc.filePath); onCreated(); } });
+  const { win, container } = mountToolbar({ onNewFile: (doc) => { created.push(doc); onCreated(); return true; } });
   const input = container.querySelector<HTMLInputElement>("input[type='file']")!;
   expect(input.getAttribute("accept")).toContain(".opml");
   const file = new win.File([`<opml version="2.0"><head><title>Plan</title></head><body><outline text="Root"><outline text="Kind" _note="Notiz"/></outline></body></opml>`], "Wechsel.opml");
@@ -219,15 +219,15 @@ test("@t6 import accepts .opml and opens a new map titled by the file name", asy
   const imported = new Promise<void>((resolve) => { onCreated = resolve; });
   input.dispatchEvent(new win.Event("change", { bubbles: true }));
   await imported;
-  const doc = useMindMapStore.getState().document!;
+  const doc = created[0]!;
   expect(doc.frontmatter.title).toBe("Wechsel");
   expect([...doc.nodes.values()].map((node) => node.title)).toEqual(["Root", "Kind"]);
-  expect(created).toEqual(["Wechsel.md"]);
+  expect(created.map((entry) => entry.filePath)).toEqual(["Wechsel.md"]);
 });
 
 test("@t6 a broken OPML file shows a clear message and opens nothing", async () => {
   const created: string[] = [];
-  const { win, container } = mountToolbar({ onNewFile: (doc) => { created.push(doc.filePath); } });
+  const { win, container } = mountToolbar({ onNewFile: (doc) => { created.push(doc.filePath); return true; } });
   flushSync(() => useMindMapStore.getState().setDocument(parseFile("alt.md", "# Alt\n")));
   const input = container.querySelector<HTMLInputElement>("input[type='file']")!;
   Object.defineProperty(input, "files", { value: [new win.File(["<opml><body><outline text='x'>"], "kaputt.opml")] });
@@ -337,4 +337,22 @@ test("@t838 an editor keeps the buttons and can create a map in an area", async 
   flushSync(() => item.click());
   expect(created).toHaveLength(1);
   expect(created[0]).toStartWith("Team › ops – mindmap-");
+});
+
+test("#882 a host that creates new maps gets the draft; the open document is left to the host", async () => {
+  const win = new Window({ url: "https://bloommd.test/app" });
+  globalThis.window = win as unknown as Window & typeof globalThis.window;
+  globalThis.document = win.document as unknown as Document;
+  globalThis.localStorage = win.localStorage;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const ref = createRef<ToolbarHandle>();
+  const drafts: string[] = [];
+  useMindMapStore.getState().setDocument(parseFile("alpha.md", "# Alpha\n"));
+  root = createRoot(container);
+  flushSync(() => root!.render(<Toolbar ref={ref} onNewFile={(doc) => { drafts.push(doc.filePath); return false; }} />));
+  ref.current!.triggerNew();
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(drafts).toHaveLength(1);
+  expect(useMindMapStore.getState().document?.filePath).toBe("alpha.md");
 });

@@ -310,6 +310,11 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         focusMapNode(entry.nodeId);
         return;
       }
+      // As for map links: the host has to switch, otherwise it keeps saving under the file name of
+      // the map that was left and overwrites it with this one.
+      const link: MapLinkResource = { raw: "", targetFile: entry.filename, targetNodeId: entry.nodeId, label: entry.nodeTitle };
+      if (requestHostMapLink(link, entry.filename)) return;
+
       try {
         const nextDoc = await loadMapDocument(entry.filename);
         setDocument(nextDoc);

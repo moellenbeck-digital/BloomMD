@@ -1784,7 +1784,10 @@ function HomeContent({
         );
         if (isActiveFile) {
           currentFileRef.current = actualFilename;
-          setDocumentFilePath(payload.newFilePath);
+          // Keep the directory the server document was loaded with: in file mode it is what sets the
+          // path apart from a folder file of the new name (see isLocalDoc).
+          const loadedPath = useMindMapStore.getState().document?.filePath ?? "";
+          setDocumentFilePath(loadedPath.replace(/[^/\\]*$/, actualFilename));
           const currentStorage = useMindMapStore.getState().document?.storage;
           if (payload.version != null && currentStorage?.mode === "database") {
             useMindMapStore

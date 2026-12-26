@@ -127,7 +127,9 @@ async function allCloudTitles(request: APIRequestContext): Promise<string[]> {
   // Während des Umbenennens kann die Liste kurz fehlschlagen (Dateimodus); der Aufrufer fragt erneut.
   if (!response.ok()) return [];
   const { files } = (await response.json()) as { files: Array<{ filename: string }> };
-  return (await Promise.all(files.filter((file) => file.filename.includes(runId) || file.filename.includes("Neuer")).map((file) => cloudTitles(request, file.filename)))).flat();
+  const mine = files.filter((file) => file.filename.includes(runId) || file.filename.includes("Neuer"));
+  // Zwischen Liste und Lesen kann die Datei schon umbenannt sein; auch dann fragt der Aufrufer erneut.
+  return (await Promise.all(mine.map((file) => cloudTitles(request, file.filename).catch(() => [] as string[])))).flat();
 }
 
 async function clickEditAndSave(page: Page, link: "node-cross-map-relation" | "map-link-resource") {
@@ -147,6 +149,16 @@ async function clickEditAndSave(page: Page, link: "node-cross-map-relation" | "m
 
 test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
   test.setTimeout(120_000);
+
+  // Im Dateimodus liegen die Maps unter apps/app/data: nur die Dateien dieses Laufs wieder löschen.
+  test.afterEach(async ({ page }) => {
+    const response = await page.request.get("/api/mindmaps", { headers: HEADERS });
+    if (!response.ok()) return;
+    const { files } = (await response.json()) as { files: Array<{ filename: string }> };
+    for (const { filename } of files.filter((file) => file.filename.includes(runId))) {
+      await page.request.delete(`/api/mindmaps/${encodeURIComponent(filename)}`, { headers: HEADERS });
+    }
+  });
 
   test("@t882 ohne lokalen Ordner: Klick auf eine Relation, geschrieben wird die Zielmap", async ({ page }) => {
     const request = page.request;
@@ -247,6 +259,43 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await expect.poll(() => allCloudTitles(request)).toContain(`Neuer Name ${runId}`);
     expect(await folderFiles(page)).toEqual(folder);
     await expect(node(page, "LOKAL Ziel")).toBeVisible();
+  });
+
+  test("@t882 Cloud-Map auf einen Namen aus dem Ordner umbenannt: gespeichert wird weiter in die Cloud-Map", async ({ page }) => {
+    const request = page.request;
+    const goal = `e2e-t882s-nz-${runId}.md`;
+    // Der Name, den die Cloud-Map beim Umbenennen bekommt, liegt schon im Ordner.
+    const folder = { [`zweitname-${runId}.md`]: goalMarkdown("LOKAL") };
+    await prepare(page, "renamed", folder);
+    await createCloudMap(request, goal, goalMarkdown("CLOUD"));
+    await page.reload();
+    await openFolder(page);
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+    await expect(node(page, "CLOUD Ziel")).toBeVisible();
+
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-item"][data-filename="${goal}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+    await page.getByTestId("file-context-rename").click();
+    await page.getByTestId("rename-mindmap-input").fill(`Zweitname ${runId}`);
+    await page.getByTestId("rename-mindmap-submit").click();
+    await expect.poll(() => allCloudTitles(request)).toContain(`Zweitname ${runId}`);
+    await page.keyboard.press("Escape");
+
+    await node(page, "Ergebnis").click();
+    await page.getByTestId("node-action-add-child").click();
+    const input = page.locator('[data-testid="mindmap-node"] input').first();
+    await input.fill(EDIT);
+    await input.press("Enter");
+    await expect(node(page, EDIT)).toBeVisible();
+    const save = page.getByTestId("toolbar-save");
+    if ((await save.count()) && (await save.isEnabled())) await save.click();
+
+    // Zuerst der Ordner: ohne Fix landet die Eingabe dort.
+    await page.waitForTimeout(1_500);
+    expect(await folderFiles(page)).toEqual(folder);
+    await expect.poll(async () => (await allCloudTitles(request)).includes(EDIT)).toBe(true);
+    await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="zweitname-${runId}.md"]`)).toHaveCount(1);
   });
 
   test("@t882 gleicher Name und Titel im Ordner und in der Cloud: beide bekommen einen Tab", async ({ page }) => {

@@ -24,7 +24,7 @@ export class CloudAgentError extends Error {
 
 export async function cloudRequest(options: CloudOptions, path: string, init: RequestInit = {}): Promise<Response> {
   if (!options.token) throw new Error("BloomMD cloud needs an access token in BLOOMMD_TOKEN.");
-  const response = await (options.fetch ?? fetch)(new URL(path, options.url), {
+  return (options.fetch ?? fetch)(new URL(path, options.url), {
     ...init,
     headers: {
       Authorization: `Bearer ${options.token}`,
@@ -33,9 +33,6 @@ export async function cloudRequest(options: CloudOptions, path: string, init: Re
       ...(init.headers ?? {}),
     },
   });
-  // One place for CLI and MCP: a bare "Unauthorized" does not say what to do (#838).
-  if (response.status === 401) throw new CloudAgentError(TOKEN_REFUSED_MESSAGE, 401);
-  return response;
 }
 
 export const TOKEN_REFUSED_MESSAGE =
@@ -45,6 +42,8 @@ export const TOKEN_REFUSED_MESSAGE =
 /** The JSON body of a response; a refusal becomes a `CloudAgentError` with the server's message. */
 export async function cloudJson<T>(response: Response, fallback: string): Promise<T> {
   const body = (await response.json().catch(() => ({}))) as T & { error?: string; code?: string };
+  // A bare "Unauthorized" does not say what to do (#838).
+  if (response.status === 401) throw new CloudAgentError(TOKEN_REFUSED_MESSAGE, 401);
   if (!response.ok) {
     const { error, code, ...details } = body as { error?: string; code?: string } & Record<string, unknown>;
     throw new CloudAgentError(error ?? `${fallback} (${response.status}).`, response.status, code, details);

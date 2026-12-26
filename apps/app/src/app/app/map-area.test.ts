@@ -29,4 +29,20 @@ describe("area of a cloud map (#838)", () => {
     expect(cloudAreaOf(filenameInArea("Kunde – Nord", "plan.md"))).toBe("Kunde-Nord");
     expect(cloudAreaOf(renamedCloudFilename("alt.md", "Plan", "Team/Kunde – Nord"))).toBe("Team/Kunde-Nord");
   });
+
+  test("keeps the title separator out of the start of a sub-area, stable across renames", () => {
+    for (const [typed, area] of [
+      ["Team/– Nord", "Team/-Nord"],
+      ["Kunde › – Nord", "Kunde/-Nord"],
+      ["– Nord", "-Nord"],
+      ["Team/–/Nord", "Team/-/Nord"],
+    ] as const) {
+      const filename = filenameInArea(typed, "plan.md");
+      expect(filename.split(" – ")).toHaveLength(2);
+      expect(cloudAreaOf(filename)).toBe(area);
+      // Reopened and saved again: the stored name stays the same.
+      expect(renamedCloudFilename(filename, "Plan")).toBe(filename);
+      expect(renamedCloudFilename(renamedCloudFilename(filename, "Neu"), "Plan")).toBe(filename);
+    }
+  });
 });

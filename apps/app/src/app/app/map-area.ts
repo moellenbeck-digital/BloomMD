@@ -14,7 +14,11 @@ export function areasOfFiles(filenames: readonly string[]): string[] {
 /** "mindmap-1.md" in the area "Team/ops" is "Team › ops – mindmap-1.md"; without an area the name stays. */
 export function filenameInArea(area: string, filename: string): string {
   // " – " ends the area in a file name, so it cannot be part of an area name.
-  const normalized = normalizeAreaName(area).replace(/\s+–(?=\s|\/|$)\s*/g, "-");
+  // At the start of a sub-area too: the " › " in front of it would supply the leading space.
+  const normalized = normalizeAreaName(area)
+    .split("/")
+    .map((segment) => segment.replace(/(^|\s+)–(?=\s|$)\s*/g, "-"))
+    .join("/");
   return normalized ? cloudFilenameFromPath(`${normalized}/${filename}`) : filename;
 }
 

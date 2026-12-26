@@ -1,46 +1,20 @@
-/** #838 — an agent without rights gets told why nothing is found, and a refused token says what to do. */
+/** #838 — the owner is told when an agent may read nothing, and a refused token says what to do. */
 import { describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NO_ACCESS_SEARCH_HINT } from "./access-hint";
+import { NO_ACCESS_NOTE, noAccessNote } from "./access-hint";
 import { CloudAgentApi, TOKEN_REFUSED_MESSAGE } from "./cloud-agent";
-import { KnowledgeService } from "./knowledge-service";
-import { CloudKnowledgeStore, VaultKnowledgeStore } from "./knowledge-store";
-import { resolveVaultIdentity, setAgentRights, vaultKeyHasNoAccess } from "./vault-agents";
+import { CloudKnowledgeStore } from "./knowledge-store";
 
-async function vault() {
-  const root = await mkdtemp(join(tmpdir(), "bloommd-t838-"));
-  await mkdir(join(root, "Offen"), { recursive: true });
-  await writeFile(join(root, "Offen/Eins.md"), "# Eins\n\n## Gemeinwort\n", "utf8");
-  return root;
-}
-
-async function search(root: string, access: "kein" | "read", query: string) {
-  const key = (await setAgentRights(join(root, ".bloommd"), "A", { access, areas: {} })).key!;
-  const store = new VaultKnowledgeStore(root);
-  const service = new KnowledgeService(store, "A", { identity: () => resolveVaultIdentity(store.stateDir, key, "A") });
-  return { key, answer: await service.search(query) };
-}
-
-describe("search of an agent without rights (#838)", () => {
-  test("says that there are no rights, the same for a word that exists and one that does not", async () => {
-    const root = await vault();
-    const existing = await search(root, "kein", "Gemeinwort");
-    expect(existing.answer.hits).toEqual([]);
-    expect(existing.answer.hint).toBe(NO_ACCESS_SEARCH_HINT);
-    expect(await vaultKeyHasNoAccess(root, existing.key)).toBe(true);
-
-    const other = await vault();
-    expect((await search(other, "kein", "Nirgendwo")).answer.hint).toBe(NO_ACCESS_SEARCH_HINT);
+describe("agent without read access (#838)", () => {
+  test("the setup output names it to the owner", () => {
+    expect(noAccessNote({ access: "kein" })).toEqual({ leserechte: NO_ACCESS_NOTE });
+    expect(noAccessNote({ access: "kein", areas: { Offen: "kein" } })).toEqual({ leserechte: NO_ACCESS_NOTE });
   });
 
-  test("stays quiet for an agent that may read", async () => {
-    const root = await vault();
-    const { key, answer } = await search(root, "read", "Nirgendwo");
-    expect(answer.hits).toEqual([]);
-    expect(answer.hint ?? "").not.toContain("Leserechte");
-    expect(await vaultKeyHasNoAccess(root, key)).toBe(false);
+  test("stays quiet as soon as anything may be read", () => {
+    expect(noAccessNote({ access: "read" })).toEqual({});
+    expect(noAccessNote({ access: "kein", areas: { Offen: "read" } })).toEqual({});
   });
 });
 

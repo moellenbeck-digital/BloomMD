@@ -1,11 +1,12 @@
 /**
- * Said when an agent finds nothing because it may read nothing (#838). It depends on the configured
- * rights alone, never on which maps or areas exist, so it cannot reveal them (#598).
+ * Said to the owner in the output of `agent setup` when the rights allow no reading (#838). Search
+ * answers stay as they are: without read rights they look like a search without hits.
  */
-export const NO_ACCESS_SEARCH_HINT =
-  "Dieser Agent hat noch keine Leserechte: leere Ergebnisse sagen nichts über den Inhalt. Der Workspace-Inhaber vergibt Rechte unter „Agent-Zugriff“ oder mit `bloommd-wiki agent setup`. · " +
-  "This agent has no read access yet: empty results say nothing about the content. The workspace owner grants access under “Agent access” or with `bloommd-wiki agent setup`.";
+export const NO_ACCESS_NOTE =
+  "Dieser Agent hat keine Leserechte: seine Suche liefert keine Treffer. · " +
+  "This agent has no read access: its search returns no hits.";
 
-export function hasNoAccess(rights: { access: string; areas?: Record<string, string> }): boolean {
-  return rights.access === "kein" && Object.values(rights.areas ?? {}).every((access) => access === "kein");
+export function noAccessNote(rights: { access: string; areas?: Record<string, string> }): { leserechte?: string } {
+  const none = rights.access === "kein" && Object.values(rights.areas ?? {}).every((access) => access === "kein");
+  return none ? { leserechte: NO_ACCESS_NOTE } : {};
 }

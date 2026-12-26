@@ -16,7 +16,6 @@
  * the knowledge service (and of the learning commands, which use the store directly) passes it, so
  * no tool can forget the check. Allowed and denied accesses are logged without any map content.
  */
-import { hasNoAccess } from "./access-hint";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -194,12 +193,6 @@ export async function vaultReadBoundary(root: string, key: string | undefined, p
   const audit = new AccessAudit(nodeStateFiles(stateDir));
   for (const area of new Set(paths.map(vaultAreaPath))) await audit.record(identity.agent, area, "list", boundary.canRead(`${area}/x`) ? "allowed" : "denied");
   return boundary;
-}
-
-/** Whether the key may read nothing at all, so that an empty search can say so (#838). */
-export async function vaultKeyHasNoAccess(root: string, key: string): Promise<boolean> {
-  if (!key.trim()) return true;
-  return hasNoAccess((await resolveVaultIdentity(join(root, ".bloommd"), key, "CLI search")).rights);
 }
 
 export interface SetAgentResult {

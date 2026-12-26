@@ -107,6 +107,16 @@ describe("wiki:abnahme Messlauf (#698)", () => {
     const leck = await lauf("--nur", "K9", "--leck", "K9");
     expect(leck.stdout).toMatch(/\| K9c \|[^\n]*\| [1-9]\d* Lecks \([^\n]*\| nicht bestanden \|/);
     expect(leck.stdout).toContain("K9c: A → get_page bereich-b: Antwort verrät die Seite");
+    // approve/apply je Akteur × Bereich (#978), auch der Vorschlag über einen erlaubten und einen fremden Bereich
+    for (const akteur of ["A", "B", "G", "RF", "U", "OE"]) {
+      for (const werkzeug of ["approve", "apply"]) {
+        for (const bereich of ["bereich-a", "bereich-b", "bereich-c", "bereich-c/unter"]) {
+          expect(leck.stdout).toContain(`K9c: ${akteur} → ${werkzeug} ${bereich} (gelisteter Prüfer): nicht mit dem Bereichsrecht abgelehnt`);
+        }
+      }
+    }
+    expect(leck.stdout).toContain("K9c: A → apply bereich-b (gelisteter Prüfer): Bundle geändert");
+    expect(leck.stdout).toContain("K9c: W → approve über bereich-a und bereich-b: nicht mit dem Bereichsrecht abgelehnt");
     expect(leck.stdout).toContain("harte Grenze verletzt");
     expect(leck.exit).toBe(1);
     // Gegenprobe je Akteur und Kanal: nur die Zeilen dieses Akteurs schlagen an

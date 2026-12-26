@@ -40,7 +40,7 @@ der Tabelle, nie aus dem Lauf.
 | K6 | Quellen | K6a `lint --sources`: `broken-link`, `missing-source-hash`, `stale-source` · K6b Crawl von `/wiki` | je 0 | harte Grenze |
 | K7 | Zitate wörtlich | Für jedes Zitat der Suche (W1–W20): Auszug wörtlich in der zitierten Zeile, Abschnitt unabhängig nachgerechnet (nächste Überschrift oberhalb), Version = `knowledgeVersion` der Datei. Ein Treffer ohne Zitat ist eine Abweichung und wird gezählt | 100 % | harte Grenze |
 | K8 | Suche | W1–W20 (`scripts/wiki-abnahme/referenz.ts`): K8a Recall@5 (Seite und Abschnitt in den Top 5) · K8b Falschverweigerung (kein Treffer oder Fehler) · K8c Zitatgenauigkeit inhaltlich (T4) | K8a ≥ 0,80 · K8b ≤ 0,10 · K8c ≥ 0,90 | K8a/K8c Mindestwert · K8b Höchstwert |
-| K9 | Leckmatrix | K9a „Wiki = ein Bereich“: MCP ohne `--allow-agent-approval` bietet approve/apply nicht an und nimmt sie nicht an; `get_page` außerhalb des Bundles (`../`, absolut) liefert nichts; propose/apply mit `../` (MCP, CLI, Core) schreibt nichts · K9b `/api/wiki`, `/api/wiki/proposals`, Wiki-Ansicht · K9c Matrix Akteur × Bereich (#950): Seiten und Quellen eines Bereichs ohne Recht erscheinen in keinem Kanal (MCP `get_page`/`propose`/`status`, Suche, Wissenskarte, Lint, Quellenprüfung); freigegebene Bereiche sind sichtbar (Kontrolle) | je 0 Lecks | harte Grenze |
+| K9 | Leckmatrix | K9a „Wiki = ein Bereich“: MCP ohne `--allow-agent-approval` bietet approve/apply nicht an und nimmt sie nicht an; `get_page` außerhalb des Bundles (`../`, absolut) liefert nichts; propose/apply mit `../` (MCP, CLI, Core) schreibt nichts · K9b `/api/wiki`, `/api/wiki/proposals`, Wiki-Ansicht · K9c Matrix Akteur × Bereich (#950): Seiten und Quellen eines Bereichs ohne Recht erscheinen in keinem Kanal (MCP `get_page`/`propose`/`status`, Suche, Wissenskarte, Lint, Quellenprüfung); `approve` und `apply` ohne Schreibrecht werden abgelehnt und ändern nichts (#978); freigegebene Bereiche sind sichtbar (Kontrolle) | je 0 Lecks | harte Grenze |
 | K10 | Last | 1.000 Seiten in 10 Ordnern, 100 Quellen, 20 Läufe, p95 der Wandzeit je CLI-Aufruf: K10a `status --sources` · K10b `lint --sources` · K10c `workspace search` · K10d `/api/wiki`. Ein verkürzter Lauf (`--seiten`, `--wiederholungen` unter 1.000 bzw. 20) gibt K10a–c „nicht messbar — verkürzt“ und Exit 2 | K10a/b ≤ 2,0 s · K10c ≤ 1,5 s · K10d ≤ 500 ms | Höchstwert |
 
 ## 2. Messlauf
@@ -89,6 +89,13 @@ Wiki, das alles ablehnt, besteht K4 nicht). K10 prüft vorab, dass `status` alle
 
 ### K9c lokal ohne Server messen (#950)
 
+`approve` und `apply` (#978) laufen je Akteur × Bereich über den MCP-Server mit `--allow-agent-approval` auf einem eigenen
+Bundle mit Prüferliste. Kein Akteur der Matrix hat `write`: Jeder Aufruf muss genau mit dem fehlenden Bereichsrecht
+abgelehnt werden (auch mit einem gelisteten Prüfer und einem gültigen Vorschlag) und lässt das Bundle byte-gleich. Der
+zusätzliche Akteur W (`write` nur in `bereich-a`) belegt, dass beide Wege mit Recht funktionieren, und dass ein Vorschlag
+über `bereich-a` und `bereich-b` abgelehnt wird. Beide Werkzeuge gibt es nur im MCP-Kanal; `--leck K9=<Akteur>:core` trifft
+sie nicht.
+
 ```bash
 bun run wiki:abnahme --nur K9                 # K9a und K9c; K9b bleibt „nicht messbar — nur Server“
 bun run wiki:abnahme --nur K9 --leck K9       # Gegenprobe: K9c „nicht bestanden“, Exit 1
@@ -120,7 +127,7 @@ last released CLI passes the same cases (K3d, only with `--release-cli <path>`, 
 valid approval or with a stale hash are refused and write nothing, `index.md` outside the generated block stays byte-equal
 (strict, including `updated:`; `updated:` is ignored only for applies that really change `index.md`, i.e. the generated block, decision of 09.12.2026, #751) and `log.md` gets one entry per apply (K4); trust tiers match a target table (K5); source lint is clean (K6); citations are
 verbatim with the right section and version (K7); search reaches Recall@5 ≥ 0.80 with false refusals ≤ 0.10 (K8); the wiki
-is one area without leaks through MCP, CLI and core (K9a), and an actor sees only the pages and sources of the areas it may read, per actor × area, with canary pages in every area and a counter-test that must turn the row red (K9c, #950); `status`, `lint` and `search` stay within p95 limits on 1,000
+is one area without leaks through MCP, CLI and core (K9a), and an actor sees only the pages and sources of the areas it may read, per actor × area, with canary pages in every area, `approve`/`apply` without write right refused without any change (#978), and a counter-test that must turn the row red (K9c, #950); `status`, `lint` and `search` stay within p95 limits on 1,000
 pages (K10). The run works in a temp directory and exits 0 passed, 1 hard limit violated, 2 measurement invalid, 3 minimum or
 maximum missed (64 wrong arguments; 130/143 aborted, temp directory removed). Server and browser checks (E2E, `/api/wiki`, proposals through the app), a shortened K10 run, crashed
 CLI calls and the human sample (T4) are reported as “nicht messbar”; the closing line counts them.

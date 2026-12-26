@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 978: die Wiki-Messung K9c prüft jetzt auch `approve` und `apply` mit Bereichsrechten; nur Messung, Test und Dokumentation). / No user-facing changes (ticket 978: the Wiki measurement K9c now also covers `approve` and `apply` with area rights; measurement, test and documentation only).
 
 ## [Web-App 0.8.0-develop.78, Marketing 0.8.0-develop.78, Sync 0.8.0-develop.78] - 26.12.2026
 - Behoben: Nach dem Umbenennen der geöffneten Mindmap aus der Dateiliste liegt der Tastaturfokus wieder zuverlässig auf dem zuvor ausgewählten Knoten (der Wurzel), auch wenn die Ansicht den Knoten nach dem Umbenennen neu aufbaut; man kann direkt mit den Pfeiltasten weiterarbeiten (Ticket 1187). / Fixed: after renaming the open mind map from the file list, keyboard focus reliably returns to the previously selected node (the root), even if the view rebuilds the node after the rename, so you can keep working with the arrow keys (ticket 1187).

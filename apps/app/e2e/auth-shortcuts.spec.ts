@@ -647,7 +647,7 @@ test.describe("discoverable workflows", () => {
     }
   });
 
-  test("covers toolbar actions, file drawer keyboard, context delete, tabs, theme, locale and account link @t564", async ({ page, request }) => {
+  test("covers toolbar actions, file drawer keyboard, context delete, tabs, theme, locale and account link @t564 @t1187", async ({ page, request }) => {
     const email = uniqueEmail("toolbar-files");
     const runId = Date.now();
     const alphaFilename = `toolbar-alpha-${runId}.md`;

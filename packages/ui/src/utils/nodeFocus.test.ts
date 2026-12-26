@@ -119,3 +119,40 @@ test("pointer selection requests focus without moving the viewport", () => {
   expect(reveal).toBe(false);
   expect(document.activeElement).toBe(node);
 });
+
+describe("focus after a node becomes focusable late (#1187)", () => {
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  test("keeps retrying past the old 200 ms window until the node is focusable", async () => {
+    const node = addNode("root", -1);
+    requestNodeFocus("root");
+    expect(document.activeElement).not.toBe(node);
+    await sleep(350);
+    expect(document.activeElement).not.toBe(node);
+    node.tabIndex = 0;
+    await sleep(120);
+    expect(document.activeElement).toBe(node);
+  });
+
+  test("does not take focus back from a field the user moved into meanwhile", async () => {
+    const node = addNode("root", -1);
+    requestNodeFocus("root");
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    input.focus();
+    await sleep(120);
+    node.tabIndex = 0;
+    await sleep(120);
+    expect(document.activeElement).toBe(input);
+  });
+
+  test("a newer request ends the retries of the older one", async () => {
+    const first = addNode("first", -1);
+    addNode("second", 0);
+    requestNodeFocus("first");
+    requestNodeFocus("second");
+    first.tabIndex = 0;
+    await sleep(150);
+    expect(document.activeElement?.getAttribute("data-node-id")).toBe("second");
+  });
+});

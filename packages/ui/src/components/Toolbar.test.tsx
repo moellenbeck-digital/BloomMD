@@ -299,6 +299,46 @@ test("@t19 saving in the derived graph view shows the hint and writes nothing, e
   expect(container.querySelector(".lucide-check")).toBeNull();
 });
 
+async function renderToolbar(props: React.ComponentProps<typeof Toolbar>) {
+  const win = new Window({ url: "https://bloommd.test/app" });
+  globalThis.window = win as unknown as Window & typeof globalThis.window;
+  globalThis.document = win.document as unknown as Document;
+  globalThis.localStorage = win.localStorage;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const ref = createRef<ToolbarHandle>();
+  useMindMapStore.getState().setDocument(parseFile("plan.md", "# Plan\n"));
+  root = createRoot(container);
+  flushSync(() => root!.render(<Toolbar ref={ref} {...props} />));
+  const button = (testId: string) => container.querySelector<HTMLButtonElement>(`[data-testid="${testId}"]`);
+  return { ref, container, button };
+}
+
+test("@t838 a viewer gets no active New, Save or Import, also not by shortcut", async () => {
+  let writes = 0;
+  const { ref, button } = await renderToolbar({ canWrite: false, onSaveFile: () => { writes += 1; }, onCreateNew: async () => { writes += 1; }, onImportFile: async () => { writes += 1; } });
+  for (const testId of ["toolbar-new", "toolbar-save", "toolbar-import"]) expect(button(testId)?.disabled).toBe(true);
+  ref.current!.triggerNew();
+  await ref.current!.triggerSave();
+  ref.current!.triggerImport();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(writes).toBe(0);
+});
+
+test("@t838 an editor keeps the buttons and can create a map in an area", async () => {
+  const created: string[] = [];
+  const { button, container } = await renderToolbar({
+    onNewFile: (doc) => { created.push(doc.filePath); },
+    newMapAreas: [{ label: "Team/ops", filenameFor: (filename) => `Team › ops – ${filename}` }],
+  });
+  for (const testId of ["toolbar-new", "toolbar-save", "toolbar-import"]) expect(button(testId)?.disabled).toBe(false);
+  flushSync(() => button("toolbar-new-in-area")!.click());
+  const item = [...container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((entry) => entry.textContent === "Team/ops")!;
+  flushSync(() => item.click());
+  expect(created).toHaveLength(1);
+  expect(created[0]).toStartWith("Team › ops – mindmap-");
+});
+
 test("#882 a host that creates new maps gets the draft; the open document is left to the host", async () => {
   const win = new Window({ url: "https://bloommd.test/app" });
   globalThis.window = win as unknown as Window & typeof globalThis.window;

@@ -52,3 +52,31 @@ describe("RenameMindmapDialog", () => {
     expect(container.querySelector<HTMLInputElement>("[data-testid='rename-mindmap-input']")?.value).toBe("Kapitel 3");
   });
 });
+
+describe("RenameMindmapDialog with a cloud area (#838)", () => {
+  test("offers the area with suggestions and shows the resulting file", () => {
+    installDom();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    flushSync(() => root.render(
+      <LocaleProvider initialLocale="en">
+        <RenameMindmapDialog
+          open
+          filename="Team – plan.md"
+          title="Plan"
+          area={{ initial: "Team", suggestions: ["Team", "Arbeit"], filenameFor: (title, area) => `${area} – ${title}.md` }}
+          onSubmit={async () => true}
+          onClose={() => undefined}
+        />
+      </LocaleProvider>,
+    ));
+
+    expect(container.querySelector<HTMLInputElement>("[data-testid='rename-mindmap-area']")?.value).toBe("Team");
+    expect(container.querySelectorAll("datalist option")).toHaveLength(2);
+    expect(container.textContent).toContain("Area (optional)");
+    expect(container.textContent).toContain("Team – Plan.md");
+    root.unmount();
+    document.body.innerHTML = "";
+  });
+});

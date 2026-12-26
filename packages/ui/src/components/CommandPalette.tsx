@@ -22,6 +22,8 @@ interface CommandPaletteProps {
   onNewFile?: (doc: ReturnType<typeof parseFile>) => boolean | Promise<boolean>;
   onSave: () => void;
   onImport: () => void;
+  /** False for a member who may only read the workspace: nothing here creates or saves a map (#838). */
+  canWrite?: boolean;
   onExport: () => void;
   onReload: () => void;
   /** Opens the version history of the open note; the action is only listed when it is given. */
@@ -51,6 +53,7 @@ export function CommandPalette({
   onNewFile,
   onSave,
   onImport,
+  canWrite = true,
   onExport,
   onReload,
   onOpenHistory,
@@ -221,9 +224,11 @@ export function CommandPalette({
 
   const items = useMemo<PaletteItem[]>(() => {
     const actions: PaletteItem[] = [
-      { id: "action-new", category: t.categoryCommands, title: t.newMindmap, subtitle: "Cmd/Ctrl+N", kind: "action", icon: Plus, run: onNew },
-      { id: "action-save", category: t.categoryCommands, title: t.save, subtitle: "Cmd/Ctrl+S", kind: "action", icon: Save, run: onSave },
-      { id: "action-import", category: t.categoryCommands, title: t.importMd, subtitle: "Cmd/Ctrl+I", kind: "action", icon: Upload, run: onImport },
+      ...(canWrite ? [
+        { id: "action-new", category: t.categoryCommands, title: t.newMindmap, subtitle: "Cmd/Ctrl+N", kind: "action" as const, icon: Plus, run: onNew },
+        { id: "action-save", category: t.categoryCommands, title: t.save, subtitle: "Cmd/Ctrl+S", kind: "action" as const, icon: Save, run: onSave },
+        { id: "action-import", category: t.categoryCommands, title: t.importMd, subtitle: "Cmd/Ctrl+I", kind: "action" as const, icon: Upload, run: onImport },
+      ] : []),
       { id: "action-export", category: t.categoryCommands, title: t.exportMenu, subtitle: "Cmd/Ctrl+E", kind: "action", icon: Download, run: onExport },
       { id: "action-reload", category: t.categoryCommands, title: t.reload, subtitle: "Cmd/Ctrl+R", kind: "action", icon: RefreshCw, run: onReload },
       ...(document
@@ -241,8 +246,10 @@ export function CommandPalette({
             { id: "action-bibliography-markdown", category: t.categoryCommands, title: t.exportBibliographyMd, subtitle: t.bibliographyHint, kind: "action" as const, icon: BookOpen, keepOpen: true, run: async () => { if (await exportBibliography("md")) onClose(); } },
           ]
         : []),
-      { id: "action-template-research", category: t.categoryCommands, title: t.researchTemplate, subtitle: t.template, kind: "action", icon: FileText, run: () => createTemplateMindmap("research") },
-      { id: "action-template-project", category: t.categoryCommands, title: t.projectTemplate, subtitle: t.template, kind: "action", icon: FileText, run: () => createTemplateMindmap("project") },
+      ...(canWrite ? [
+        { id: "action-template-research", category: t.categoryCommands, title: t.researchTemplate, subtitle: t.template, kind: "action" as const, icon: FileText, run: () => createTemplateMindmap("research") },
+        { id: "action-template-project", category: t.categoryCommands, title: t.projectTemplate, subtitle: t.template, kind: "action" as const, icon: FileText, run: () => createTemplateMindmap("project") },
+      ] : []),
     ];
 
     const mindmaps: PaletteItem[] = files.map((file) => ({
@@ -279,7 +286,7 @@ export function CommandPalette({
       : [];
 
     return [...actions, ...mindmaps, ...nodes];
-  }, [createTemplateMindmap, document, enterReadingMode, exportBibliography, files, onClose, onExport, onImport, onNew, onOpenHistory, onReload, onSave, readOnly, t]);
+  }, [canWrite, createTemplateMindmap, document, enterReadingMode, exportBibliography, files, onClose, onExport, onImport, onNew, onOpenHistory, onReload, onSave, readOnly, t]);
 
   // "Nodes only" hides the contents without dropping what was already read for this opening.
   const content = useContentSearch({ enabled: open && searchContents && !nodesOnly, query: scope === "all" ? query : "", files: platform.files, openDocument: document });

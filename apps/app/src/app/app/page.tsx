@@ -28,6 +28,8 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { cloudAreaOf } from "@bloommd/core/agent-ledger";
+import { areasOfFiles, filenameInArea, renamedCloudFilename } from "./map-area";
 import {
   MindMapCanvas,
   ResizableEditor,
@@ -59,6 +61,7 @@ import {
   type AboutBuildInfo,
   ConflictDialog,
   PlatformProvider,
+  usePlatform,
   createWebPlatformAdapter,
   resolveWorkspaceSourceNode,
   workspaceCreationFolder,
@@ -449,6 +452,7 @@ function HomeContent({
   onWorkspaceHost: (host: WebWorkspaceHost | undefined) => void;
 }) {
   const { t, locale } = useLocale();
+  const platformAdapter = usePlatform();
   const copy = appCopy[locale];
   const localizedDocsUrl = `${docsUrl}${locale === "en" ? "?lang=en" : "?lang=de"}`;
   const { theme } = useTheme();
@@ -581,6 +585,8 @@ function HomeContent({
   const savedRevision = useMindMapStore((s) => s.savedRevision);
   const syncStatus = useMindMapStore((s) => s.syncStatus);
   const documentReadOnly = useMindMapStore((s) => s.readOnly);
+  // A viewer of a cloud workspace creates and saves nothing there; a local folder is the person's own (#838).
+  const canWrite = localWorkspaceActive || cloudWorkspace?.role !== "viewer";
   // A connected sync room already holds every edit, so only unsynced or offline edits are "unsaved".
   const hasUnsavedChanges = Boolean(
     document &&
@@ -596,6 +602,26 @@ function HomeContent({
   }, [editRevision, savedRevision, syncStatus]);
 
   const currentWorkspaceId = cloudWorkspace?.id ?? null;
+  // Areas of the cloud maps, for "new map in area" and the area field of the rename dialog (#838).
+  const [cloudAreas, setCloudAreas] = useState<string[]>([]);
+  useEffect(() => {
+    setCloudAreas([]);
+    if (!currentWorkspaceId) return;
+    let cancelled = false;
+    platformAdapter.files
+      .list()
+      .then((files) => {
+        if (!cancelled) setCloudAreas(areasOfFiles(files.map((file) => file.filename)));
+      })
+      .catch((error: unknown) => console.error("[BloomMD] Areas could not be loaded:", error instanceof Error ? error.name : "unknown"));
+    return () => {
+      cancelled = true;
+    };
+  }, [currentWorkspaceId, document?.filePath, platformAdapter]);
+  const newMapAreas = useMemo(
+    () => cloudAreas.map((area) => ({ label: area, filenameFor: (filename: string) => filenameInArea(area, filename) })),
+    [cloudAreas],
+  );
   const tabIdentityOf = (doc: MindMapDocument): TabIdentity =>
     browserWorkspaceRef.current &&
     isLocalDoc(doc, browserWorkspaceFiles)
@@ -1686,8 +1712,13 @@ function HomeContent({
 
   const renameFileForTitle = useCallback(
     // `fromOpenDocument`: the title of the open document changed. The file list only ever names cloud maps.
-    async (oldFilename: string, title: string, fromOpenDocument = false): Promise<RenameResult> => {
-      const newFilename = filenameForTitleInPath(oldFilename, title);
+    async (oldFilename: string, title: string, options: { area?: string; fromOpenDocument?: boolean } = {}): Promise<RenameResult> => {
+      const { area, fromOpenDocument = false } = options;
+      // In a cloud workspace the area is the front of the file name; a rename must not drop it (#838).
+      const newFilename =
+        cloudWorkspace && !(fromOpenDocument && openDocumentIsLocal())
+          ? renamedCloudFilename(oldFilename, title, area)
+          : filenameForTitleInPath(oldFilename, title);
       const store = useMindMapStore.getState();
       const isActiveFile = isOpenCloudFile(oldFilename);
       // A file of the local folder exists only in that folder: the server API knows neither file nor
@@ -1891,7 +1922,7 @@ function HomeContent({
     },
     [
       browserWorkspaceFiles,
-      cloudWorkspace?.id,
+      cloudWorkspace,
       connectDocumentSync,
       isOpenCloudFile,
       openDocumentIsLocal,
@@ -1914,7 +1945,7 @@ function HomeContent({
         if (current) store.renameNode(current.rootId, newTitle);
         return;
       }
-      await renameFileForTitle(filename, newTitle, true);
+      await renameFileForTitle(filename, newTitle, { fromOpenDocument: true });
     },
     [renameFileForTitle],
   );
@@ -2173,7 +2204,7 @@ function HomeContent({
 
   const renameFocusNodeIdRef = useRef<string | null>(null);
   const submitRename = useCallback(
-    async (title: string) => {
+    async (title: string, area?: string) => {
       if (!renameTarget) return false;
       const renameStore = useMindMapStore.getState();
       const wasActiveFile = isOpenCloudFile(renameTarget.filename);
@@ -2181,7 +2212,7 @@ function HomeContent({
         ? (renameStore.selectedNodeId ?? renameStore.document?.rootId ?? null)
         : null;
       setRenameError(null);
-      const result = await renameFileForTitle(renameTarget.filename, title);
+      const result = await renameFileForTitle(renameTarget.filename, title, { area });
       if (!result.success) {
         setRenameError(result.message);
         return false;
@@ -2904,7 +2935,8 @@ function HomeContent({
           <button
             type="button"
             onClick={() => void toolbarRef.current?.triggerSave()}
-            className="flex h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] sm:hidden"
+            disabled={!canWrite || documentReadOnly}
+            className="disabled:opacity-30 flex h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] sm:hidden"
             title={copy.save}
             aria-label={copy.save}
           >
@@ -2917,6 +2949,8 @@ function HomeContent({
               onSaveFile={saveDocument}
               onNewFile={createMindmap}
               derivedViewActive={mapView === "workspace"}
+              canWrite={canWrite}
+              newMapAreas={newMapAreas}
               onToggleHelp={() => setHelpOpen((o) => !o)}
               onOpenAbout={() => setAboutOpen(true)}
               onToggleCommandPalette={() => setCommandPaletteOpen(true)}
@@ -3043,6 +3077,15 @@ function HomeContent({
           filename={renameTarget.filename}
           title={renameTarget.title}
           error={renameError}
+          area={
+            cloudWorkspace
+              ? {
+                  initial: cloudAreaOf(renameTarget.filename),
+                  suggestions: cloudAreas,
+                  filenameFor: (title, area) => renamedCloudFilename(renameTarget.filename, title, area),
+                }
+              : undefined
+          }
           onSubmit={submitRename}
           onClose={() => {
             setRenameTarget(null);
@@ -3057,6 +3100,7 @@ function HomeContent({
         onNewFile={createMindmap}
         onSave={() => void toolbarRef.current?.triggerSave()}
         onImport={() => toolbarRef.current?.triggerImport()}
+        canWrite={canWrite}
         onExport={() => toolbarRef.current?.triggerExport()}
         onReload={() => void reload()}
         onOpenHistory={historyAvailable ? () => void openHistory() : undefined}

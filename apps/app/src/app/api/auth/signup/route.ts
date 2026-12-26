@@ -10,17 +10,27 @@ import { assertAccountMailBudget, MailBudgetError } from "../../../../lib/mail-b
 import { hashPassword } from "../../../../lib/passwordAuth";
 import { appendAuthParams, parseWorkspaceInviteHandoff, serializeAuthParams } from "../../../../lib/invite-intent";
 import { appStartPath } from "../../../../lib/locale";
+import { serializeSignupDraft, SIGNUP_DRAFT_COOKIE, SIGNUP_DRAFT_MAX_AGE_SECONDS, type SignupDraft } from "../../../../lib/signup-draft";
 import { assertHumanFormSignal, assertRateLimit, assertSameOrigin, FormSpamError, RateLimitError, readUrlEncodedForm, RequestSecurityError, SIGNUP_RATE_LIMIT } from "../../../../lib/request-security";
+
+/** An accepted signup needs no kept form values any more (#838). */
+function discardSignupDraft(response: NextResponse): NextResponse {
+  response.cookies.set(SIGNUP_DRAFT_COOKIE, "", { path: "/signup", maxAge: 0 });
+  return response;
+}
 
 export async function POST(request: Request) {
   let next = "/app";
   let emailForRedirect = "";
   let invite = "";
   let lang: "de" | "en" = "de";
+  const draft: SignupDraft = { name: "", consent: false };
 
   try {
     assertSameOrigin(request);
     const form = await readUrlEncodedForm(request);
+    draft.name = String(form.get("name") || "").trim();
+    draft.consent = form.get(SIGNUP_CONSENT_FIELD) === "1";
     assertHumanFormSignal(form);
     invite = String(form.get("invite") || "");
     lang = form.get("lang") === "en" ? "en" : "de";
@@ -68,7 +78,7 @@ export async function POST(request: Request) {
         path: "/",
         maxAge: 60 * 60 * 24 * 30,
       });
-      return response;
+      return discardSignupDraft(response);
     }
     const passwordHash = hashPassword(password);
     const existing = await findPasswordUserByEmail(email);
@@ -78,7 +88,7 @@ export async function POST(request: Request) {
       const twinParams = new URLSearchParams({ next, verification: "sent", lang });
       if (invite) twinParams.set("invite", invite);
       twinParams.set("email", email);
-      return NextResponse.redirect(appRedirectUrl(`/login?${serializeAuthParams(twinParams)}`, request.url), 303);
+      return discardSignupDraft(NextResponse.redirect(appRedirectUrl(`/login?${serializeAuthParams(twinParams)}`, request.url), 303));
     }
     // Global mail cap (#169), checked before the account is created: when it is reached no mail
     // goes out, and no unconfirmed account is left behind that could never be confirmed.
@@ -109,7 +119,7 @@ export async function POST(request: Request) {
     const loginParams = new URLSearchParams({ next, verification: "sent", lang });
     if (invite) loginParams.set("invite", invite);
     loginParams.set("email", email);
-    return NextResponse.redirect(appRedirectUrl(`/login?${serializeAuthParams(loginParams)}`, request.url), 303);
+    return discardSignupDraft(NextResponse.redirect(appRedirectUrl(`/login?${serializeAuthParams(loginParams)}`, request.url), 303));
   } catch (err) {
     if (err instanceof RequestSecurityError) return NextResponse.json({ error: err.message }, { status: err.status });
     const params = new URLSearchParams({ next, lang });
@@ -117,6 +127,13 @@ export async function POST(request: Request) {
     if (invite) params.set("invite", invite);
     params.set("error", err instanceof FormSpamError ? "Bitte lade die Seite neu und versuche es erneut." : err instanceof MailBudgetError ? SIGNUP_UNAVAILABLE_ERROR : err instanceof Error ? err.message : "Registrierung fehlgeschlagen.");
     const response = NextResponse.redirect(appRedirectUrl(`/signup?${serializeAuthParams(params)}`, request.url), 303);
+    response.cookies.set(SIGNUP_DRAFT_COOKIE, serializeSignupDraft(draft), {
+      httpOnly: true,
+      sameSite: "lax",
+      secure: shouldUseSecureCookies(request.url),
+      path: "/signup",
+      maxAge: SIGNUP_DRAFT_MAX_AGE_SECONDS,
+    });
     if (err instanceof RateLimitError || err instanceof MailBudgetError) response.headers.set("Retry-After", String(err.retryAfterSeconds));
     return response;
   }

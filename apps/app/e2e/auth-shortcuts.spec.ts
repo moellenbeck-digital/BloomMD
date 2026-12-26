@@ -1296,7 +1296,11 @@ test.describe("focus after renaming from the file list (#1187)", () => {
       // länger als das Nachfassen der App (1,5 s)
       await page.waitForTimeout(2000);
       await expect(search).toBeFocused();
-      renamed = await renamedFilenameFor(page, newTitle);
+      // Die Dateiliste ist schon offen (der Knopf schaltet um): Dateiname direkt aus der offenen Liste lesen.
+      await search.fill(newTitle);
+      const renamedRow = page.locator('[data-testid="file-drawer-item"]').first();
+      await expect(renamedRow).toBeVisible();
+      renamed = (await renamedRow.getAttribute("data-filename")) ?? "";
     } finally {
       await removeRenameFocusMaps(request, filename, renamed);
     }

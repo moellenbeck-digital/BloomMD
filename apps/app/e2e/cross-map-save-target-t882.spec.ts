@@ -167,7 +167,9 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await prepare(page, "relation", {});
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await createCloudMap(request, source, sourceMarkdown("CLOUD", goal, `${goal}#${await cloudNodeId(request, goal, "Ergebnis")}`));
-    await page.reload();
+    // Kein Neuladen: sonst steht „Plan“ schon als Startmap da, `openCloudMap` wartet dann nicht auf das Öffnen,
+    // und dessen späte Antwort setzt die Auswahl nach dem Klick auf die Wurzel zurück.
+    await expect(node(page, "CLOUD Quelle")).toHaveCount(0);
     await openCloudMap(page, source);
 
     await clickEditAndSave(page, "node-cross-map-relation");

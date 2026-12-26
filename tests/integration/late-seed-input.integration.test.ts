@@ -15,6 +15,7 @@ import {
   yDocToDocument,
   yRenameNode,
   yUpdateContentDiff,
+  yUpdateFrontmatter,
 } from "../../packages/core/src/index";
 import { SyncProvider } from "../../packages/ui/src/sync/SyncProvider";
 import { createMemoryOfflineStorage } from "../../packages/ui/src/sync/offline-queue";
@@ -22,6 +23,8 @@ import { createRoomManager } from "../../packages/sync/src/rooms";
 import { createSyncServer } from "../../packages/sync/src/server";
 import type { DocumentPersistence } from "../../packages/sync/src/persistence";
 import type { SyncServerConfig } from "../../packages/sync/src/types";
+
+const { applyUpdate } = (await import(Bun.resolveSync("yjs", new URL("../../packages/core/src", import.meta.url).pathname))) as typeof import("../../packages/core/node_modules/yjs");
 
 type Doc = ReturnType<typeof documentToYDoc>;
 
@@ -39,6 +42,10 @@ const ROOM_MARKDOWN = `${frontmatter}
 ## Alpha <!-- bloommd:id=alpha -->
 
 Text
+
+## Beta <!-- bloommd:id=beta -->
+
+B
 `;
 const DEVICE_MARKDOWN = `${frontmatter}
 # Wurzel
@@ -46,6 +53,10 @@ const DEVICE_MARKDOWN = `${frontmatter}
 ## Alpha
 
 Text
+
+## Beta
+
+B
 `;
 const SECRET = "test-only-sync-secret-with-enough-length";
 
@@ -107,7 +118,19 @@ function typeIntoAlpha(doc: Doc): string {
   return node.id;
 }
 
-const TYPED = ["Alpha getippt: Text getippt", "Wurzel: "];
+const TYPED = ["Alpha getippt: Text getippt", "Beta: B", "Wurzel: "];
+const RENAMED = ["Alpha: Text", "Beta: B", "Wurzel neu: "];
+const UNTOUCHED = ["Alpha: Text", "Beta: B", "Wurzel: "];
+
+/** What the store does when the root is renamed: the title of the node and of the note. */
+function renameRoot(doc: Doc): string {
+  const { rootId } = yDocToDocument(doc);
+  doc.transact(() => {
+    yRenameNode(doc, rootId, "Wurzel neu");
+    yUpdateFrontmatter(doc, "title", "Wurzel neu");
+  });
+  return rootId;
+}
 
 /**
  * `before-connect`: before anything was exchanged. `room-state-arrived`: the room's note is here,
@@ -116,8 +139,12 @@ const TYPED = ["Alpha getippt: Text getippt", "Wurzel: "];
  */
 type Moment = "before-connect" | "room-state-arrived" | "both" | "seed-removed";
 
-async function run(moment: Moment, shownIds: "seed" | "room", withOfflineQueue: boolean) {
-  const server = startServer();
+async function run(
+  moment: Moment,
+  shownIds: "seed" | "room",
+  withOfflineQueue: boolean,
+  { edit = typeIntoAlpha, expected = TYPED, server = startServer(), storage = createMemoryOfflineStorage(), thenClose = false } = {},
+) {
   const Doc = documentToYDoc(parseFile("spaeter-seed.md", ROOM_MARKDOWN)).constructor as new () => Doc;
   const doc = new Doc();
   // Which of the two root entries the merged Y.Doc shows depends on the client id of the seed.
@@ -132,7 +159,8 @@ async function run(moment: Moment, shownIds: "seed" | "room", withOfflineQueue: 
   const failures: string[] = [];
   let typedInto: string | null = null;
   const type = () => {
-    typedInto = typeIntoAlpha(doc);
+    typedInto = edit(doc);
+    if (thenClose) internals().ws.close();
   };
   let provider: SyncProvider | null = null;
   const internals = () => provider as unknown as { ws: WebSocket; acked: boolean };
@@ -143,7 +171,7 @@ async function run(moment: Moment, shownIds: "seed" | "room", withOfflineQueue: 
     connectionTimeoutMs: 10_000,
     reconnectBaseDelayMs: 20,
     maxReconnectAttempts: 6,
-    ...(withOfflineQueue ? { offline: { key: "k", storage: createMemoryOfflineStorage(), device: "Laptop", base: null } } : {}),
+    ...(withOfflineQueue ? { offline: { key: "k", storage, device: "Laptop", base: null } } : {}),
     onFailure: (failure) => failures.push(failure.kind),
     onStatusChange: (status) => {
       if (status !== "connected") return;
@@ -165,11 +193,12 @@ async function run(moment: Moment, shownIds: "seed" | "room", withOfflineQueue: 
     type();
   }
 
-  await waitFor(() => failures.length > 0 || (typedInto !== null && internals().acked && shown(server.doc()).join() === TYPED.join()));
+  await waitFor(() => failures.length > 0 || (typedInto !== null && internals().acked && shown(server.doc()).join() === expected.join()));
   await Bun.sleep(100);
   return {
     typedIntoSeed: typedInto !== null && seedIds.includes(typedInto),
     result: { failures, room: shown(server.doc()), device: shown(doc) },
+    title: (server.doc()?.getMap("meta").get("frontmatter") as { title?: string } | undefined)?.title,
   };
 }
 
@@ -209,4 +238,52 @@ describe("input into a node of a late seed (#1199, real SyncProvider over WebSoc
       expect(outcome.result).toEqual(KEPT);
     }, 20_000);
   }
+
+  for (const withOfflineQueue of [false, true]) {
+    const queue = withOfflineQueue ? "with offline queue" : "without offline queue";
+    for (const moment of ["before-connect", "room-state-arrived"] as const) {
+      test(`root renamed ${moment}: kept, ${queue} (#1211)`, async () => {
+        const outcome = await run(moment, "seed", withOfflineQueue, { edit: renameRoot, expected: RENAMED });
+        expect(outcome.typedIntoSeed).toBe(true);
+        expect(outcome.result).toEqual({ failures: [], room: RENAMED, device: RENAMED });
+        expect(outcome.title).toBe("Wurzel neu");
+      }, 20_000);
+    }
+  }
+});
+
+/** Cases that still lose input. They pin today's behaviour; see #1211 for the decision. */
+describe("late seed: known limits (#1211)", () => {
+  const typeInto = (title: string) => (doc: Doc) => {
+    const node = [...yDocToDocument(doc).nodes.values()].find((candidate) => candidate.title === title)!;
+    yUpdateContentDiff(doc, node.id, node.content, `${title} getippt`);
+    return node.id;
+  };
+
+  test("two devices type into different nodes: one is kept, the other gets document-conflict", async () => {
+    const server = startServer();
+    const first = await run("room-state-arrived", "seed", true, { server, edit: typeInto("Alpha"), expected: ["Alpha: Alpha getippt", "Beta: B", "Wurzel: "] });
+    expect(first.result.failures).toEqual([]);
+    // The second device opened the note before the first one typed.
+    const second = await run("before-connect", "seed", true, { server, edit: typeInto("Beta") });
+    expect(second.result.failures).toEqual(["document-conflict"]);
+    expect(second.result.room).toEqual(["Alpha: Alpha getippt", "Beta: B", "Wurzel: "]);
+  }, 20_000);
+
+  test("socket closes right after the input, with offline queue: reported, the input stays in the queue", async () => {
+    const storage = createMemoryOfflineStorage();
+    const outcome = await run("room-state-arrived", "seed", true, { storage, thenClose: true });
+    expect(outcome.result.failures).toEqual(["document-conflict"]);
+    expect(outcome.result.room).toEqual(UNTOUCHED);
+    const record = await storage.load("k");
+    const queued = new (documentToYDoc(parseFile("spaeter-seed.md", ROOM_MARKDOWN)).constructor as new () => Doc)();
+    applyUpdate(queued, record!.state);
+    expect(shown(queued)).toContain("Alpha getippt: Text getippt");
+  }, 20_000);
+
+  // The web, desktop and mobile apps always have a queue (IndexedDB).
+  test("socket closes right after the input, without offline queue: gone without a report", async () => {
+    const outcome = await run("room-state-arrived", "seed", false, { thenClose: true });
+    expect(outcome.result).toEqual({ failures: [], room: UNTOUCHED, device: UNTOUCHED });
+  }, 20_000);
 });

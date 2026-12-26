@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben: Wird eine Notiz unmittelbar beim Öffnen umbenannt, bleibt der neue Name erhalten (Ticket 1211). / Fixed: renaming a note right as it opens keeps the new name (ticket 1211).
 - Behoben (Datei-Modus): Wird eine Notiz gelöscht oder umbenannt, während sie noch geöffnet ist, entsteht sie durch den Sync-Server nicht mehr neu. Noch nicht gespeicherte Eingaben bleiben als Version in der Historie des bisherigen Namens erhalten; sie ist wieder sichtbar, sobald es eine Notiz mit diesem Namen gibt (Ticket 1206). / Fixed (folder mode): when a note is deleted or renamed while it is still open, the sync server no longer creates it again. Input not saved yet is kept as a version in the history of the former name; it shows again once a note with that name exists (ticket 1206).
 - Behoben (Datei-Modus): Wird eine Notiz in BloomMD gelöscht, wird auch die Historien-Datei des Sync-Servers mit ihrem Inhalt gelöscht; beim Umbenennen zieht sie mit um. Vorher blieb sie im Datenverzeichnis liegen (Ticket 986). / Fixed (folder mode): deleting a note in BloomMD now also deletes the sync server's history file with its content; renaming moves it along. Before, it stayed in the data directory (ticket 986).
 - Keine Änderungen für Anwender (Ticket 978: die Wiki-Messung K9c prüft jetzt auch `approve` und `apply` mit Bereichsrechten; nur Messung, Test und Dokumentation). / No user-facing changes (ticket 978: the Wiki measurement K9c now also covers `approve` and `apply` with area rights; measurement, test and documentation only).

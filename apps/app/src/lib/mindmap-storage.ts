@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { access, rename } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { FileStore } from "@bloommd/core/file-store";
 import { parseFile } from "@bloommd/core/parser";
@@ -89,7 +89,6 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
     async rename(filename, newFilename) {
       const safeName = normalizeMarkdownPath(filename);
       const safeNewName = normalizeMarkdownPath(newFilename);
-      const oldPath = resolveMarkdownPath(baseDir, safeName);
       const newPath = resolveMarkdownPath(baseDir, safeNewName);
       try {
         await access(newPath);
@@ -98,7 +97,7 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
         if (error instanceof Error && error.message === "DOCUMENT_NAME_CONFLICT") throw error;
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
-      await rename(oldPath, newPath);
+      await store.rename(safeName, safeNewName);
       return { filename: safeNewName };
     },
     async delete(filename) {

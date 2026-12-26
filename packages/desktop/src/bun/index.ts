@@ -16,7 +16,7 @@ import { watchWorkspace } from "./workspace-watcher";
 import { createLocalMindmap } from "./create-local-mindmap";
 import { openFolderDialog } from "./folder-dialog";
 import { saveExportFile } from "./save-export";
-import { copyFile, mkdir, readFile, rename, access, stat } from "node:fs/promises";
+import { copyFile, mkdir, readFile, access, stat } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { arch, homedir, platform, release, tmpdir, userInfo } from "node:os";
@@ -1503,7 +1503,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
           }
 
-          await rename(oldPath, newPath);
+          await localStore.rename(safeOldFilename, safeNewFilename);
           console.log(`[BloomMD] renameMindmap: ${safeOldFilename} → ${safeNewFilename}`);
           return { success: true, newFilePath: newPath, newFilename: safeNewFilename };
         } catch (err) {

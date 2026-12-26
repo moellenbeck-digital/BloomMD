@@ -391,7 +391,8 @@ abgelehnt. Ist die Historie beschädigt oder zeigt sie ein anderes Dokument, öf
 Historie (Telemetrie-Event `lineage.load`, ohne Inhalte). `shutdown` wartet auf laufende Schreibvorgänge höchstens bis zum Ende der
 Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`), sonst Telemetrie-Event `shutdown.lineage`. Dieselbe Zeit gilt, wenn ein Raum geöffnet oder ein Dokument umbenannt oder gelöscht wird, während ein
 Schreibvorgang der Historie hängt: Der Server wartet nicht länger, öffnet den Raum aus dem Markdown ohne Historie
-(Umbenennen und Löschen laufen weiter, die Historien-Datei bleibt dann liegen) und schreibt Telemetrie-Event
+(Umbenennen und Löschen laufen weiter; kehrt der hängende Schreibvorgang später zurück, entfernt er seine Datei
+wieder, wenn es die Notiz unter diesem Namen nicht mehr gibt) und schreibt Telemetrie-Event
 `lineage.wait` (ohne Pfade und Inhalte).
 
 Die Historien-Datei enthält den ganzen Inhalt der Notiz. Der Ordner `.bloommd/` gehört deshalb nicht in geteilte Ordner,
@@ -403,13 +404,10 @@ ohne dauerhaftes Volume ohnehin wirkungslos. Dort gilt nach einem Neustart weite
 braucht eine Tabelle und eine Migration; der Entwurf steht als Kommentar in #493 und braucht eine Entscheidung.
 
 Grenzen (Datei-Modus): Bei einem Absturz zählt die Historie des letzten Speicherns, dessen Datei schon geschrieben war.
-Wird eine Notiz gelöscht oder umbenannt, bleibt ihre Historien-Datei liegen, mit dem ganzen Inhalt und den Gerätenamen
-(lokal im Datenverzeichnis). Das gilt für Löschen und Umbenennen in BloomMD (die App ändert die Datei im Datei-Modus
-direkt, nicht über den Sync-Server) und außerhalb (Finder, Obsidian). Das Aufräumen ist ein Folgethema. Der Code in
-`rooms.ts` (`settleLineageFile`) räumt nur auf, wenn das Löschen oder Umbenennen über den Sync-Server läuft; das kommt
-im Datei-Modus heute nicht vor. Eine liegengebliebene Historie stört den Merge nicht (der Datenschutz-Aspekt steht im Löschkonzept, `docs/LOESCHKONZEPT.md`, Abschnitt 1, als Ausnahme für den Datei-Modus): Entsteht später eine Datei mit demselben
-Namen (also demselben Schlüssel), nimmt der Server die alte Historie nur, wenn der Fingerabdruck zum neuen Inhalt passt;
-sonst beginnt eine neue Historie. Jede Speicherung schreibt den ganzen Yjs-Zustand des Raums neu (keine Obergrenze).
+Wird eine Notiz in BloomMD gelöscht oder umbenannt (Web-App, Desktop-App), wird ihre Historien-Datei mit gelöscht oder
+umbenannt (#986), samt liegengebliebener temporärer Dateien. Liegen bleibt sie, wenn die Notiz außerhalb von BloomMD
+gelöscht oder umbenannt wird (z. B. Finder, Obsidian) oder das Aufräumen fehlschlägt (Warnung im Log, die Notiz wird
+trotzdem gelöscht); schon früher liegengebliebene Dateien werden nicht nachträglich entfernt. Jede Speicherung schreibt den ganzen Yjs-Zustand des Raums neu (keine Obergrenze).
 
 ## Snapshots und Wiederherstellung
 

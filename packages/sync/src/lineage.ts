@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import type { ConflictAuthor, MindMapDocument } from "@bloommd/core";
+import { resolveMarkdownPath } from "@bloommd/core/paths";
+import { moveSyncLineageFile, removeSyncLineageFile, syncLineagePath } from "@bloommd/core/sync-lineage-file";
 
 /**
  * The Yjs history of a room together with the stored document it belongs to (#261, #493).
@@ -77,10 +78,23 @@ interface StoredLineage {
  * Only for the folder mode (#493): the file holds the whole document and the device names of its
  * authors. The folder mode keeps the document itself as a plain file beside it; cloud documents
  * must not get a copy outside the database. Directory and files are readable by the owner only.
+ *
+ * With `documentsDir` a written history is removed again if its document is gone by then: the app
+ * deletes and renames documents itself (#986), and a slow write must not bring their history back.
  */
-export function createFileLineageStore(directory: string): LineageStore {
-  const fileOf = (roomKey: string) => join(directory, `${createHash("sha256").update(roomKey).digest("hex")}.json`);
-  const store: LineageStore = {
+export function createFileLineageStore(directory: string, documentsDir?: string): LineageStore {
+  const fileOf = (roomKey: string) => syncLineagePath(directory, roomKey);
+  async function documentIsGone(roomKey: string): Promise<boolean> {
+    if (!documentsDir) return false;
+    try {
+      await access(resolveMarkdownPath(documentsDir, roomKey));
+      return false;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
+      throw error;
+    }
+  }
+  return {
     async save(roomKey, lineage) {
       await mkdir(directory, { recursive: true, mode: 0o700 });
       const file = fileOf(roomKey);
@@ -96,6 +110,8 @@ export function createFileLineageStore(directory: string): LineageStore {
       const temporary = `${file}.${process.pid}.tmp`;
       await writeFile(temporary, JSON.stringify(stored), { mode: 0o600 });
       await rename(temporary, file);
+      // Checked after the write: a delete that comes later removes the file itself.
+      if (await documentIsGone(roomKey)) await removeSyncLineageFile(directory, roomKey);
     },
     async load(roomKey) {
       let raw: string;
@@ -115,16 +131,7 @@ export function createFileLineageStore(directory: string): LineageStore {
         authors: Array.isArray(stored.authors) ? stored.authors : [],
       };
     },
-    async remove(roomKey) {
-      await rm(fileOf(roomKey), { force: true });
-    },
-    async move(fromKey, toKey) {
-      if (fromKey === toKey) return;
-      // The file names its room: a copy under the new key is written first, then the old one goes.
-      const lineage = await store.load(fromKey);
-      if (lineage) await store.save(toKey, lineage);
-      await store.remove(fromKey);
-    },
+    remove: (roomKey) => removeSyncLineageFile(directory, roomKey),
+    move: (fromKey, toKey) => moveSyncLineageFile(directory, fromKey, toKey),
   };
-  return store;
 }

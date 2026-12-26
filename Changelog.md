@@ -2,6 +2,9 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.79, Marketing 0.8.0-develop.79, Sync 0.8.0-develop.79] - 26.12.2026
+- Keine Änderungen für Anwender (Ticket 1187: nur E2E-Test @t564 korrigiert; der Fix steckt bereits in 0.8.0-develop.78). / No user-facing changes (ticket 1187: only E2E test @t564 corrected; the fix is already in 0.8.0-develop.78).
+
 ## [Web-App 0.8.0-develop.78, Marketing 0.8.0-develop.78, Sync 0.8.0-develop.78] - 26.12.2026
 - Behoben: Nach dem Umbenennen der geöffneten Mindmap aus der Dateiliste liegt der Tastaturfokus wieder zuverlässig auf dem zuvor ausgewählten Knoten (der Wurzel), auch wenn die Ansicht den Knoten nach dem Umbenennen neu aufbaut; man kann direkt mit den Pfeiltasten weiterarbeiten (Ticket 1187). / Fixed: after renaming the open mind map from the file list, keyboard focus reliably returns to the previously selected node (the root), even if the view rebuilds the node after the rename, so you can keep working with the arrow keys (ticket 1187).
 - Keine Änderungen für Anwender (Ticket 1139: Doku zur bekannten Grenze korrigiert: Eine offline gemachte Textlöschung kommt nicht an, wenn eine Wiederherstellung den Titel des Knotens geändert hat und das Gerät weder eine neue Eingabe noch eine reine Textlöschung in einem vom Raum nicht geänderten Knoten mitbringt; nur Dokumentation). / No user-facing changes (ticket 1139: corrected the documented limit: an offline text deletion does not arrive when a restore changed the node's title and the device brings neither a new input nor a pure text deletion in a node the room did not change; documentation only).

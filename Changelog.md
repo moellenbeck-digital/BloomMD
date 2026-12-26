@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben: Stolpersteine beim Einstieg (Ticket 838): Ein Agent ohne Leserechte nennt das bei leerer Suche; ein abgelehntes Zugriffstoken wird in CLI/MCP verständlich gemeldet; die Registrierung behält Name und Häkchen nach einem Fehler; Betrachter sehen keine aktiven Schreib-Knöpfe; der Kontotext passt zum Testzeitraum; in der Cloud ist der Bereich beim Anlegen und Umbenennen wählbar (Umbenennen verliert ihn nicht mehr); Agent-Rechte schlagen vorhandene Bereiche vor. / Fixed: onboarding stumbling blocks (ticket 838): an agent without read access says so on an empty search; a refused access token is explained in CLI/MCP; signup keeps name and consent after an error; viewers see no active write buttons; the account text matches the trial period; in the cloud the area can be chosen when creating and renaming a map (renaming no longer drops it); agent rights suggest existing areas.
+
 - Behoben: Hängt beim Herunterfahren des Sync-Servers das Schreiben oder Nachprüfen der Versionshistorie, wird ein gerade zusammengeführter Stand in der Regel trotzdem gespeichert (Ticket 1008). / Fixed: when writing or confirming the version history hangs while the sync server shuts down, a just merged state is usually still saved (ticket 1008).
 
 - Keine Änderungen für Anwender (Ticket 1186: die Tests in `team-bereich` haben 30 s statt 5 s Zeitlimit, weil sie unter hoher Last abbrachen; nur Tests). / No user-facing changes (ticket 1186: the `team-bereich` tests get a 30 s instead of a 5 s timeout because they timed out under high load; tests only).

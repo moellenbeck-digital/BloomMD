@@ -37,7 +37,8 @@ import { createWikiSourceCache, readLiveWikiSources, refreshWikiSources, seriali
 import { exportWikiBundle } from "@bloommd/core/wiki-export";
 import { readWorkspace } from "./workspace";
 import { staleMarkText } from "./stale-mark";
-import { AGENT_KEY_ENV, vaultReadBoundary } from "./vault-agents";
+import { NO_ACCESS_SEARCH_HINT } from "./access-hint";
+import { AGENT_KEY_ENV, vaultKeyHasNoAccess, vaultReadBoundary } from "./vault-agents";
 import { wikiAgentRights } from "./wiki-rights";
 import { formatFindings, formatGithub, formatIndex, formatJson, indexReport, plural } from "./report";
 import { forwardToRunningDesktop } from "./desktop-handoff";
@@ -337,6 +338,9 @@ async function runSearch(text: string, path: string, options: Options): Promise<
     console.log("");
     console.log(plural(hits.length, "Treffer", "Treffer"));
   }
+  // On stderr, so that `--format json` stays the list of hits (#838).
+  const key = process.env[AGENT_KEY_ENV];
+  if (hits.length === 0 && key !== undefined && (await vaultKeyHasNoAccess(workspace.root, key))) console.error(NO_ACCESS_SEARCH_HINT);
   // Finding nothing is a valid answer to a question, not a failure.
   return 0;
 }

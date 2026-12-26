@@ -83,6 +83,7 @@ import { backlinksFor } from "@bloommd/core/workspace-search";
 import { collectChangedMaps } from "./changed-maps";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
+import { hasNoAccess, NO_ACCESS_SEARCH_HINT } from "./access-hint";
 import { keywordSearchHint } from "@bloommd/core/search-hint";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
@@ -843,6 +844,9 @@ export class KnowledgeService {
     // #821 (E11, lexical pilot): 0 hits for an input written as a question get the keyword hint. In `semantic` and `hybrid` a question is the
     // intended input, so the hint comes only where the semantic side is missing (there it is added to `semantisch nicht verfügbar`).
     const hint = mode === "keyword" || answer.hint !== undefined ? keywordSearchHint(query, answer.hits.length, answer.hint) : undefined;
+    if (answer.hits.length === 0 && (this.options.identity || this.cloud)) {
+      if (hasNoAccess(await this.rights())) return { ...answer, hint: NO_ACCESS_SEARCH_HINT };
+    }
     return hint === undefined ? answer : { ...answer, hint };
   }
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { DUPLICATE_TRIAL_ERROR, localizeAuthError, MAIL_UNAVAILABLE_ERROR, SIGNUP_CONSENT_REQUIRED_ERROR, SIGNUP_UNAVAILABLE_ERROR, VERIFICATION_NOT_SENT_ERROR } from "../../../lib/auth-copy";
 import { canonicalEmail } from "../../../lib/email-canonical";
+import { parseSignupDraft } from "../../../lib/signup-draft";
 import { resetMailBudgetForTests } from "../../../lib/mail-budget";
 import { RateLimitError, SIGNUP_RATE_LIMIT, resetMemoryRateLimitsForTests } from "../../../lib/request-security";
 
@@ -362,7 +363,7 @@ describe("email confirmation stays mandatory", () => {
     const response = await signup(formRequest("/api/auth/signup", signupForm("nomail@example.test")));
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("set-cookie")).toBeNull();
+    expect(response.headers.get("set-cookie") ?? "").not.toContain("bloommd_session");
     expect(decodedLocation(response)).toContain(`${ORIGIN}/signup?`);
     expect(decodedLocation(response)).toContain("Bestätigungs-E-Mail konnte nicht gesendet werden.");
     expect(decodedLocation(response)).not.toContain("verification=sent");
@@ -460,7 +461,7 @@ describe("global cap for outgoing account mails (#169)", () => {
     expect(decodedLocation(refused)).toContain(`${ORIGIN}/signup?`);
     expect(decodedLocation(refused)).toContain(SIGNUP_UNAVAILABLE_ERROR);
     expect(Number(refused.headers.get("retry-after"))).toBeGreaterThan(0);
-    expect(refused.headers.get("set-cookie")).toBeNull();
+    expect(refused.headers.get("set-cookie") ?? "").not.toContain("bloommd_session");
     expect(mails).toHaveLength(2);
     expect(users.has("c@example.test")).toBe(false);
   });
@@ -605,5 +606,36 @@ describe("several addresses of one mailbox (#277)", () => {
   test("the refusal has English wording", () => {
     expect(localizeAuthError(DUPLICATE_TRIAL_ERROR, "de")).toBe(DUPLICATE_TRIAL_ERROR);
     expect(localizeAuthError(DUPLICATE_TRIAL_ERROR, "en")).not.toBe(DUPLICATE_TRIAL_ERROR);
+  });
+});
+
+describe("refused signup keeps name and consent (#838)", () => {
+  const draftOf = (response: Response) => {
+    const value = /bloommd_signup_draft=([^;]*)/.exec(response.headers.get("set-cookie") ?? "")?.[1];
+    return parseSignupDraft(value === undefined ? undefined : decodeURIComponent(value));
+  };
+
+  test("a password without digits keeps both, never the password", async () => {
+    const response = await signup(formRequest("/api/auth/signup", signupForm("draft@example.test", { name: "Alex Beispiel", password: "onlyletters" })));
+
+    expect(response.status).toBe(303);
+    expect(decodedLocation(response)).toContain("/signup?");
+    expect(decodedLocation(response)).not.toContain("Alex");
+    expect(draftOf(response)).toEqual({ name: "Alex Beispiel", consent: true });
+    const cookie = response.headers.get("set-cookie") ?? "";
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("Path=/signup");
+    expect(cookie).not.toContain("onlyletters");
+  });
+
+  test("consent that was not given stays unchecked", async () => {
+    const response = await signup(formRequest("/api/auth/signup", { email: "draft2@example.test", password: PASSWORD, next: "/app", name: "Alex" }));
+
+    expect(draftOf(response)).toEqual({ name: "Alex", consent: false });
+  });
+
+  test("an unreadable cookie is an empty form", () => {
+    expect(parseSignupDraft("{nope")).toEqual({ name: "", consent: false });
+    expect(parseSignupDraft(undefined)).toEqual({ name: "", consent: false });
   });
 });

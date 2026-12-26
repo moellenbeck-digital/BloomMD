@@ -6,6 +6,7 @@ import {
   isLocalDoc,
   parseStoredTabs,
   renameTabFile,
+  renamedDocumentPath,
   serializeTabs,
   tabKey,
   upsertTab,
@@ -214,5 +215,13 @@ describe("isLocalDoc", () => {
 
   test("a file outside the folder is not local", () => {
     expect(isLocalDoc({ filePath: "Quelle.md" }, files)).toBe(false);
+  });
+});
+
+describe("renamedDocumentPath", () => {
+  test("keeps the data directory, also for maps in sub-folders", () => {
+    expect(renamedDocumentPath("/srv/data/alt.md", "alt.md", "neu.md")).toBe("/srv/data/neu.md");
+    expect(renamedDocumentPath("/srv/data/sub/alt.md", "sub/alt.md", "sub/neu.md")).toBe("/srv/data/sub/neu.md");
+    expect(renamedDocumentPath("alt.md", "alt.md", "neu.md")).toBe("neu.md");
   });
 });

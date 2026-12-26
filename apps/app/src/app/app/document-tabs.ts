@@ -184,3 +184,15 @@ export function isLocalDoc(
 ): boolean {
   return doc.storage?.mode !== "database" && localFiles.some((entry) => entry.path === doc.filePath);
 }
+
+/**
+ * The path of the open document after its file was renamed. Both file names are relative to the
+ * data directory and may hold sub-folders; the directory in front of them stays, because in file
+ * mode it is what sets a server document apart from a folder file of the same name.
+ */
+export function renamedDocumentPath(loadedPath: string, oldFilename: string, newFilename: string): string {
+  const root = loadedPath.endsWith(oldFilename)
+    ? loadedPath.slice(0, -oldFilename.length)
+    : loadedPath.replace(/[^/\\]*$/, "");
+  return root + newFilename;
+}

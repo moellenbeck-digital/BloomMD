@@ -4,7 +4,7 @@
  * Geprüft wird die Schreibwirkung an den Dateien des Servers (Bytes auf der Platte) und im lokalen Ordner
  * (In-Memory-Mock von `showDirectoryPicker`).
  */
-import { readFileSync, readdirSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 
@@ -33,6 +33,17 @@ function serverFiles(marker: string): Map<string, string> {
 }
 const fileNamed = (filename: string) => [...serverFiles(filename).values()][0] ?? "";
 const withoutUpdated = (content: string) => content.replace(/^updated:.*$/m, "");
+
+// Im Dateimodus liegen die Maps unter apps/app/data: nur die Dateien dieses Laufs wieder löschen.
+let filesBefore = new Set<string>();
+test.beforeAll(() => { filesBefore = new Set(serverFiles("").keys()); });
+test.afterAll(() => {
+  const root = path.resolve(process.env.BLOOMMD_DIR || "data");
+  for (const entry of serverFiles("").keys()) {
+    const ownName = entry.includes(runId) || /(^|\/)(mindmap|research)-\d+\.md$/.test(entry);
+    if (ownName && !filesBefore.has(entry)) rmSync(path.join(root, entry), { force: true });
+  }
+});
 
 async function prepare(page: Page, request: APIRequestContext, caseId: string, folder: Record<string, string> = {}) {
   const email = `e2e-t882n-${caseId}-${runId}@bloommd.local`;
@@ -208,6 +219,25 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
     await save(page);
 
     expect(fileNamed(a)).toBe(before);
+    expect(await page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder)).toEqual(folder);
+  });
+
+  test("@t882 Import mit dem Namen einer Datei im lokalen Ordner: die Ordner-Datei bleibt unberührt", async ({ page, request }) => {
+    const stem = `t882n-import-ordner-${runId}`;
+    const a = `${stem}.md`;
+    const folder = { [a]: markdown("Alpha") };
+    await prepare(page, request, "import-ordner", folder);
+    await page.getByTestId("open-browser-workspace").click();
+    await expect(page.getByRole("combobox", { name: "Local workspace file" })).toBeVisible();
+    await page.evaluate((file) => window.dispatchEvent(new CustomEvent("bloommd:open-resource", { detail: { kind: "portal", file } })), a);
+    await expect(node(page, "Alpha")).toBeVisible();
+
+    await importFile(".md", markdown("Import"))(page, stem);
+    await expect(node(page, "Alpha")).toHaveCount(0);
+    await addChild(page, '[data-testid="mindmap-node"]', LATER);
+    await save(page);
+
+    await expect.poll(() => fileNamed(a)).toContain(LATER);
     expect(await page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder)).toEqual(folder);
   });
 });

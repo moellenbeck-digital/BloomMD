@@ -108,6 +108,7 @@ import {
   type TabIdentity,
   type TabOrigin,
   isLocalDoc,
+  renamedDocumentPath,
 } from "./document-tabs";
 import { isHistoryAvailable } from "./history-access";
 
@@ -1823,7 +1824,7 @@ function HomeContent({
           // Keep the directory the server document was loaded with: in file mode it is what sets the
           // path apart from a folder file of the new name (see isLocalDoc).
           const loadedPath = useMindMapStore.getState().document?.filePath ?? "";
-          setDocumentFilePath(loadedPath.replace(/[^/\\]*$/, actualFilename));
+          setDocumentFilePath(renamedDocumentPath(loadedPath, oldFilename, actualFilename));
           const currentStorage = useMindMapStore.getState().document?.storage;
           if (payload.version != null && currentStorage?.mode === "database") {
             useMindMapStore

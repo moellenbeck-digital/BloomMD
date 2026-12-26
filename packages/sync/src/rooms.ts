@@ -184,6 +184,9 @@ export function createRoomManager(
     : (config.lineageStore ?? (config.baseDir ? createFileLineageStore(syncLineageDirectory(config.baseDir), config.baseDir) : null)));
   const mutatingKeys = new Set<string>();
   let draining = false;
+  /** Resolves when a shutdown stops waiting for hanging history writes (#1008). */
+  let endHistoryWait!: () => void;
+  const historyWaitOver = new Promise<void>((resolve) => { endHistoryWait = resolve; });
 
   function refreshGauges(): void {
     let clients = 0;
@@ -814,7 +817,7 @@ export function createRoomManager(
       // A history write moves the version on; the save must start from the version it left. Only
       // then is there a wait, so a save otherwise takes the room's state at once, as before.
       const pendingHistory = historyWrites.get(room);
-      if (pendingHistory) await pendingHistory;
+      if (pendingHistory) await Promise.race([pendingHistory, historyWaitOver]);
       const startedAt = clock.now();
       const wasDegraded = room.lastPersistError !== null;
       const revision = room.revision;
@@ -1074,7 +1077,17 @@ export function createRoomManager(
    */
   async function flushRoom(room: SyncRoom) {
     while (room.persistedRevision !== room.revision || room.lastPersistError !== null) {
-      await persistRoom(room);
+      const version = room.version;
+      try {
+        await persistRoom(room);
+      } catch (error) {
+        // A shutdown saves beside a slow history write (#1008). If that write has moved the version
+        // on meanwhile, the save is repeated from the new version.
+        if (!draining || !(error instanceof SyncDocumentVersionConflictError)) throw error;
+        await historyWrites.get(room);
+        if (room.version === version) throw error;
+        room.persistenceOperation = null;
+      }
     }
   }
 
@@ -1135,6 +1148,9 @@ export function createRoomManager(
       refreshGauges();
 
       const timeoutMs = options.timeoutMs ?? config.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
+      // A hanging history write and its confirmation may outlast the shutdown (2 x 15 s against 20 s).
+      // Half of the time is left for the save, so the merged state reaches storage (#1008).
+      const historyTimer = clock.setTimeout(endHistoryWait, timeoutMs / 2);
       const results = await Promise.all(activeRooms.map(async (room) => {
         const startedAt = clock.now();
         try {
@@ -1150,6 +1166,7 @@ export function createRoomManager(
           return { key: room.key, status: timedOut ? "timed-out" as const : "failed" as const };
         }
       }));
+      clock.clearTimeout(historyTimer);
       for (const room of activeRooms) destroyRoom(room.key);
       // The history of the last saves is what lets offline clients merge after the restart. A hung
       // disk must not outlast the shutdown time: the process then exits without the newest history.

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileStore, parseFile, yAddNode, yDocToDocument } from "@bloommd/core";
 import { TestClock } from "./clock";
+import { createSyncTelemetry } from "./observability";
 import { createRoomManager, type RoomManager } from "./rooms";
 import type { SyncRoom, SyncServerConfig } from "./types";
 
@@ -139,4 +140,46 @@ test("a new note can still be created and edited, also under a deleted name", as
     await saveBy("debounce", room);
     expect(await readFile(join(dir, filename), "utf-8")).toContain("Typed into the new note");
   }
+});
+
+test("a later note under the same name does not replace what was kept for the earlier one", async () => {
+  const first = await manager.getOrCreateRoom("test.md");
+  type(first, "Input of the first note");
+  await store.delete("test.md");
+  await saveBy("debounce", first);
+  clock.advanceBy(100);
+  await until(() => manager.getRooms().size === 0);
+
+  await store.write({ ...parseFile("test.md", "# Second"), filePath: join(dir, "test.md") });
+  const second = await manager.getOrCreateRoom("test.md");
+  type(second, "Input of the second note");
+  await store.delete("test.md");
+  await saveBy("debounce", second);
+
+  const kept = await history("test.md");
+  expect(kept).toHaveLength(2);
+  expect(kept[0]).toContain("Input of the second note");
+  expect(kept[1]).toContain("Input of the first note");
+});
+
+test("a missing file is logged once per history entry, without name or content", async () => {
+  const lines: string[] = [];
+  await manager.shutdown();
+  manager = createRoomManager(
+    { baseDir: dir, port: 0, persistDebounceMs: DEBOUNCE_MS, telemetry: createSyncTelemetry({ write: (line) => lines.push(line) }) },
+    undefined,
+    clock,
+  );
+  const room = await manager.getOrCreateRoom("test.md");
+  await store.delete("test.md");
+
+  type(room, "First");
+  await saveBy("debounce", room);
+  type(room, "Second");
+  await saveBy("debounce", room);
+
+  const logged = lines.filter((line) => line.includes('"document.unwritten"'));
+  expect(logged).toHaveLength(1);
+  expect(logged[0]).not.toContain("test.md");
+  expect(logged[0]).not.toContain("First");
 });

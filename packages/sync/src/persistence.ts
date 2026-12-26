@@ -146,7 +146,12 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
   return {
     snapshots: false,
     authorize: async (descriptor) => descriptor.permission ?? "write",
-    load: (descriptor) => store.read(descriptor.filename),
+    async load(descriptor) {
+      const document = await store.read(descriptor.filename);
+      // A newly loaded note gets an entry of its own: what was kept for an earlier note of this name stays.
+      unwritten.delete(descriptor.filename);
+      return document;
+    },
     async save(descriptor, document) {
       // Where to write follows from the room, like where to read. The document's `filePath` is no
       // reliable source: the browser sets it to the bare filename after a rename (#798).
@@ -156,7 +161,10 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
       if (await store.overwrite(target)) {
         unwritten.delete(descriptor.filename);
       } else {
-        const entry = await store.keepUnwritten(descriptor.filename, serializeToMarkdown(target), unwritten.get(descriptor.filename));
+        const previous = unwritten.get(descriptor.filename);
+        const entry = await store.keepUnwritten(descriptor.filename, serializeToMarkdown(target), previous);
+        // Once per entry, and without name or content.
+        if (previous === undefined) config.telemetry?.event({ operation: "document.unwritten", outcome: "dropped" });
         unwritten.set(descriptor.filename, entry);
       }
       return document;

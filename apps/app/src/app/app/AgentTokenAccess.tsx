@@ -276,6 +276,9 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
 
   return (
     <section className="mt-5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4" data-testid="agent-token-access">
+      <datalist id={`agent-areas-${workspaceId}`} data-testid="agent-area-suggestions">
+        {(knownAreas ?? []).filter(Boolean).map((known) => <option key={known} value={known} />)}
+      </datalist>
       <h3 className="flex items-center gap-2 text-sm font-semibold">
         <ShieldCheck size={15} />
         {text.title}
@@ -354,7 +357,7 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
                         const warning = areaWarning(row, knownAreas);
                         return (
                         <div key={index} className="flex flex-wrap items-center gap-2">
-                          <input value={row.area} placeholder={text.areaPlaceholder} aria-label={text.area} onChange={(event) => setDraft(token.tokenId, (current) => ({ ...current, rows: current.rows.map((entry, position) => (position === index ? { ...entry, area: event.target.value } : entry)) }))} className={`${selectClass} min-w-48 flex-1`} />
+                          <input value={row.area} list={`agent-areas-${workspaceId}`} placeholder={text.areaPlaceholder} aria-label={text.area} onChange={(event) => setDraft(token.tokenId, (current) => ({ ...current, rows: current.rows.map((entry, position) => (position === index ? { ...entry, area: event.target.value } : entry)) }))} className={`${selectClass} min-w-48 flex-1`} />
                           <select value={row.access} aria-label={`${text.area} ${row.area}`} onChange={(event) => setDraft(token.tokenId, (current) => ({ ...current, rows: current.rows.map((entry, position) => (position === index ? { ...entry, access: event.target.value as AgentAccessLevel } : entry)) }))} className={selectClass}>
                             {AGENT_ACCESS_LEVELS.map((level) => <option key={level} value={level}>{accessLabel(level, locale)}</option>)}
                           </select>

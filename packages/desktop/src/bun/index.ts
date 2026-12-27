@@ -1967,8 +1967,15 @@ async function openExternalTarget(filePath: string | null, nodeId: string | null
   pendingExternalFilename = externalFilename;
   pendingExternalKind = externalKind;
   pendingExternalNodeId = externalNodeId;
-  const externalDirectoryFiles = isDirectory ? await localStore.list().catch(() => []) : [];
-  const emptyWorkspace = isDirectory ? externalDirectoryFiles.length === 0 : false;
+  // A note that cannot be read is still a note: the folder is not empty then (#1261). The list view names it.
+  let unreadable = 0;
+  const externalDirectoryFiles = isDirectory
+    ? await localStore.list(() => { unreadable += 1; }).catch((error: unknown) => {
+        console.error("[BloomMD] Opened folder could not be listed:", error instanceof Error ? error.name : "unknown");
+        return [];
+      })
+    : [];
+  const emptyWorkspace = isDirectory ? externalDirectoryFiles.length + unreadable === 0 : false;
   // Merge: opening a file must not forget which remote server the user was connected to.
   await updateSettings({ localDir: bloommdDir });
   await appendDesktopE2EEvent(desktopArgs.e2e, "openExternalTarget", {

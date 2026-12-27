@@ -1,6 +1,7 @@
 import { parseFile } from "@bloommd/core/parser";
 import { cloudFilenameFromPath } from "@bloommd/core/agent-ledger";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
+import { workspaceLoadIssue, type WorkspaceLoadIssue } from "@bloommd/core/browser";
 import type { MindMapDocument, MindMapNode } from "@bloommd/core/types";
 import { NextResponse } from "next/server";
 import { getApiRequestIdentity } from "../../../lib/auth";
@@ -53,10 +54,15 @@ export async function GET(request: Request) {
       });
     }
 
-    const files = await store.list();
+    const loadIssues: WorkspaceLoadIssue[] = [];
+    const files = await store.list((path, error) => {
+      console.warn("[BloomMD] A note could not be read:", error instanceof Error ? error.name : "unknown");
+      loadIssues.push(workspaceLoadIssue(path, error));
+    });
 
     return NextResponse.json({
       files,
+      loadIssues,
       storageMode: store.mode,
       workspace: store.workspace ?? null,
     });
@@ -88,8 +94,10 @@ export async function POST(request: Request) {
     // before the name is compared with the existing maps, so a refused area never tells whether a name is taken (#598).
     const gate = store.mode === "database" ? await agentGate(identity, store.workspace?.id, safeName) : null;
     if (gate?.access === "kein") return agentNoAccessResponse(gate);
-    const existing = await store.list();
-    if (existing.some((entry) => entry.filename.toLowerCase() === safeName.toLowerCase())) {
+    // Unreadable files are not listed, but their names are taken.
+    const unreadable: string[] = [];
+    const existing = await store.list((path) => unreadable.push(path));
+    if ([...existing.map((entry) => entry.filename), ...unreadable].some((name) => name.toLowerCase() === safeName.toLowerCase())) {
       const extension = safeName.toLowerCase().endsWith(".markdown") ? ".markdown" : ".md";
       const stem = safeName.slice(0, -extension.length);
       safeName = `${stem}-${crypto.randomUUID().slice(0, 8)}${extension}`;

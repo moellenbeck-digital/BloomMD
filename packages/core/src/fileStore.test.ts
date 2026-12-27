@@ -394,3 +394,22 @@ describe("readTemplates", () => {
     await expect(new FileStore({ baseDir: tempDir }).readTemplates("../outside")).rejects.toThrow();
   });
 });
+
+describe("a note with invalid YAML (#1261)", () => {
+  const broken = "---\ntitle: Synthetic: broken\n---\n# Broken\n";
+
+  test("is never saved over", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "bloommd-yaml-"));
+    try {
+      const path = join(directory, "broken.md");
+      await writeFile(path, broken, "utf-8");
+      const store = new FileStore({ baseDir: directory });
+      const replacement = parser.parseFile(path, "# Replacement\n");
+      await expect(store.write(replacement)).rejects.toThrow("YAML");
+      await expect(store.overwrite(replacement)).rejects.toThrow("YAML");
+      expect(await readFile(path, "utf-8")).toBe(broken);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

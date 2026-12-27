@@ -21,6 +21,17 @@ export function parseFrontmatter(raw: string): ParsedFrontmatter {
   return { data, content: raw.slice(match[0].length) };
 }
 
+/** False when the YAML header cannot be parsed: such a note is reported to the user and never saved over (#1261). */
+export function hasReadableFrontmatter(raw: string): boolean {
+  try {
+    parseFrontmatter(raw);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "YAMLException") return false;
+    throw error;
+  }
+}
+
 export function stringifyFrontmatter(content: string, data: Record<string, unknown>): string {
   const yaml = dump(data, {
     schema: JSON_SCHEMA,

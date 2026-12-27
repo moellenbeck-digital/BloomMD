@@ -4,6 +4,7 @@ import { access, copyFile, mkdir, readdir, readFile, rename, stat, writeFile, un
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { assertPathInDirectory, normalizeMarkdownFilename, resolveMarkdownPath, normalizeMarkdownPath, normalizeFolderPath, resolveFolderPath } from "./paths";
 import { parseFile, serializeToMarkdown } from "./parser";
+import { hasReadableFrontmatter } from "./frontmatter";
 import { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteRevision } from "./note-history";
 import { moveSyncLineageFile, removeSyncLineageFile, syncLineageDirectory } from "./sync-lineage-file";
 import { DEFAULT_TEMPLATE_FOLDER, selectTemplatePaths, type CustomNoteTemplate } from "./note-templates";
@@ -214,6 +215,14 @@ export class FileStore {
     }
     const markdown = serializeToMarkdown(doc);
     const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
+    // A broken header means the editor never loaded this file, so saving would replace unseen content (#1261).
+    const existing = await readFile(filePath, "utf-8").catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing !== null && !hasReadableFrontmatter(existing)) {
+      throw new Error("Not saved: the YAML header of this note is invalid. The file stays unchanged.");
+    }
     await this.backupExistingFile(filePath);
     await writeFile(filePath, markdown, { encoding: "utf-8", flag });
     const filename = relative(resolve(this.baseDir), filePath).split("\\").join("/");

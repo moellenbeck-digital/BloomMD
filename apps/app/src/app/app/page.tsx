@@ -46,6 +46,7 @@ import {
   NoteHistoryDialog,
   RenameMindmapDialog,
   SyncStatus,
+  UnsentChangeBanner,
   useMindMapStore,
   useKeyboardShortcuts,
   useLocale,
@@ -3232,6 +3233,7 @@ function HomeContent({
           </div>
         </div>
       </header>
+      <UnsentChangeBanner />
 
       {/* Modals */}
       {closeRequestTab && (

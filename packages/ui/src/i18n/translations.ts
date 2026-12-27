@@ -263,6 +263,9 @@ export interface Translations {
   syncFailureRoomCapacity: string;
   syncFailureQuotaExceeded: string;
   syncFailureMessageTooLarge: string;
+  syncUnsentLargeChange: string;
+  syncUnsentLargeChangeWarning: string;
+  syncUnsentLargeChangeDownload: string;
   syncFailureDocumentConflict: string;
   syncFailureAccessRevoked: string;
   syncFailureUnauthorized: string;
@@ -886,6 +889,9 @@ export const translations: Record<Locale, Translations> = {
   syncFailureDocumentConflict: "Datei extern verändert – Offline-Kopie vor dem Neuladen exportieren. Automatisches Zusammenführen gestoppt.",
   syncFailureQuotaExceeded: "Speicherplatz erreicht – Änderung nicht gespeichert",
   syncFailureMessageTooLarge: "Notiz zu groß für den Abgleich – bitte in mehrere Notizen aufteilen",
+  syncUnsentLargeChange: "Noch nicht gespeichert",
+  syncUnsentLargeChangeWarning: "Eine große Eingabe ist nicht auf dem Server gespeichert. Lade die Notiz herunter, bevor du die Seite schließt.",
+  syncUnsentLargeChangeDownload: "Notiz herunterladen",
   syncFailureAccessRevoked: "Zugriff auf diesen Workspace wurde entzogen",
   syncFailureUnauthorized: "Zugriff nicht autorisiert",
     syncFailureTicketRefresh: "Sync-Ticket konnte nicht erneuert werden",
@@ -1502,6 +1508,9 @@ export const translations: Record<Locale, Translations> = {
   syncFailureDocumentConflict: "File changed externally – export your offline copy before reloading. Automatic merging stopped.",
   syncFailureQuotaExceeded: "Storage quota reached – change not saved",
   syncFailureMessageTooLarge: "Note too large to sync – please split it into several notes",
+  syncUnsentLargeChange: "Not saved yet",
+  syncUnsentLargeChangeWarning: "A large input is not saved on the server. Download the note before you close the page.",
+  syncUnsentLargeChangeDownload: "Download note",
   syncFailureAccessRevoked: "Access to this workspace was revoked",
   syncFailureUnauthorized: "Access not authorized",
     syncFailureTicketRefresh: "Could not renew sync ticket",

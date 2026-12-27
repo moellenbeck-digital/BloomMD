@@ -43,6 +43,7 @@ export { VIEWPORT_ROOT_CLASS, VIEWPORT_ROOT_FILL_CLASS } from "./utils/visual-vi
 export { type Locale, type Translations } from "./i18n/translations";
 export { SyncProvider } from "./sync/SyncProvider";
 export { SyncStatus } from "./components/SyncStatus";
+export { UnsentChangeBanner } from "./components/UnsentChangeBanner";
 export {
   SYNC_ORIGIN,
   type SyncStatus as SyncStatusType,

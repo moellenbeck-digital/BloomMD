@@ -103,6 +103,8 @@ interface MindMapState {
   syncFailure: SyncFailure | null;
   /** Edits made while disconnected that the server has not merged yet (kept locally across reloads). */
   offlinePending: boolean;
+  /** A change too large for one sync message is not confirmed by the server (#1274). */
+  unsentLargeChange: boolean;
   remoteUsers: RemoteUser[];
   edgeMode: EdgeMode;
   canvasMode: CanvasMode;
@@ -386,6 +388,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   syncProvider: null,
   syncStatus: "disconnected" as SyncStatus,
   offlinePending: false,
+  unsentLargeChange: false,
   syncFailure: null,
   remoteUsers: [],
   edgeMode: "hierarchy",
@@ -432,7 +435,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
     // Handle null/reset case
     if (!doc) {
-      set({ yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: null, readOnly: false, nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
+      set({ yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: null, readOnly: false, nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
       return;
     }
 
@@ -494,7 +497,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const edgeMode = doc.derived?.kind === "workspace" ? "all" : get().edgeMode;
     const { nodes, edges } = computeLayout(doc, collapsedIds, null, edgeMode);
     loadedState = !yDocOverride && doc.storage?.mode === "database" ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) } : null;
-    set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
+    set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
   },
 
   setStorageMetadata: (storage) => {
@@ -576,7 +579,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Set initial empty state
     set({
       yDoc, undoManager,
-      syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [],
+      syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [],
       document: null, readOnly: false, nodes: [], edges: [],
       selectedNodeId: null,
       selectedNodeIds: [],
@@ -594,6 +597,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       url,
       doc: yDoc,
       awarenessIdentity,
+      onUnsentLargeChange: (unsent) => set({ unsentLargeChange: unsent }),
       onStatusChange: (status) => {
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
         // Keep the last known collaborators during an automatic reconnect. Explicit provider
@@ -651,6 +655,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // A session of another document is not carried over: `existing` is always the open document's.
     const unsent = previous?.unsent() ?? null;
     previous?.destroy();
+    set({ unsentLargeChange: false });
     cancelRoomState();
     const epoch = ++connectEpoch;
     // A ticket for reading holds for every way into the session. Only the store changes: the right
@@ -669,6 +674,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       base,
       lineageId,
       baseIsGuess,
+      onUnsentLargeChange: (unsent) => set({ unsentLargeChange: unsent }),
       onStatusChange: (status) => {
         emitSyncE2EEvent("status", { status });
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
@@ -885,7 +891,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Another document may have been opened and joined meanwhile: its session stays.
     const joined = get().syncProvider;
     if (joined && joined !== syncProvider) return;
-    set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });
+    set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [] });
   },
 
   setSelectedNodeId: (id) => {

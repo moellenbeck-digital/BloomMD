@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Keine Änderungen für Anwender (Ticket 1255: Die Testserver der E2E-Läufe halten ungenutzte Verbindungen 65 s statt 5 s offen; bisher brachen Läufe mit „read ECONNRESET“ oder „socket hang up“ ab, wenn der Server beschäftigt war; nur Test-Werkzeuge, keine Retries). / No user-facing changes (ticket 1255: the E2E test servers keep idle connections for 65 s instead of 5 s; before, runs broke off with "read ECONNRESET" or "socket hang up" when the server was busy; test tooling only, no retries).
 
 ## [Web-App 0.8.0-develop.80, Marketing 0.8.0-develop.80, Sync 0.8.0-develop.80] - 27.12.2026
 - Behoben: In der Web-App bleibt die Synchronisation erhalten, wenn die schon geöffnete Notiz erneut angeklickt oder ausgewählt wird. Vorher gingen danach getippte Änderungen verloren (Ticket 1213). / Fixed: in the web app, sync stays on when the note already open is clicked or picked again. Before, changes typed afterwards were lost (ticket 1213).

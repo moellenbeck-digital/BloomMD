@@ -30,6 +30,7 @@ import {
   type OfflineStorage,
 } from "../sync/offline-queue";
 import { isTypingFocused, requestRoomState, watchForInput, type RoomStateRequest } from "../sync/room-state";
+import { mergeUnsentWithQueue } from "../sync/merge-unsent";
 import { SYNC_ORIGIN, type AwarenessIdentity, type SyncFailure, type SyncStatus } from "../sync/types";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
 
@@ -713,7 +714,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Taken before anything is awaited: an edit made while waiting must not count as agreed.
     const startState = input && yDoc.getMap("nodes").size > 0 ? Y.encodeStateAsUpdate(yDoc) : undefined;
     const isStale = () => epoch !== connectEpoch || get().yDoc !== yDoc;
-    const unsent = editRevision && loadedState?.doc === yDoc ? loadedState.state : undefined;
+    // The state the note was loaded with, if something was typed since: what is compared with that
+    // state has not reached any server. Asked late, as typing goes on while the queue is read.
+    const typedSince = () => (get().editRevision && loadedState?.doc === yDoc ? loadedState.state : undefined);
 
     /** Replaces the freshly loaded document by the state of the room and keeps the view. */
     const adoptRoomState = (roomDoc: Y.Doc): boolean => {
@@ -737,7 +740,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
     const start = async (offline?: OfflineQueueOptions) => {
       if (!input) {
-        launch(yDoc, offline, unsent);
+        launch(yDoc, offline, typedSince());
         return;
       }
       const request = input.touched() ? null : requestRoomState(websocketUrl);
@@ -794,6 +797,22 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         return;
       }
       input?.stop();
+      const loaded = typedSince();
+      if (loaded) {
+        // Both the queue and what was typed here are unsaved: neither may replace the other (#1248).
+        const merged = mergeUnsentWithQueue({ screen: Y.encodeStateAsUpdate(yDoc), loaded, queue: record, device: offline.device });
+        if (merged && adoptRoomState(merged)) {
+          void storage.save(key, { state: Y.encodeStateAsUpdate(merged), base: loaded, savedAt: Date.now() }).catch(() => undefined);
+          set({ offlinePending: true });
+          launch(merged, { ...offline, base: loaded });
+          return;
+        }
+        // They cannot be brought together: the typed input goes out without the queue, which stays
+        // stored as it is and is delivered when the note is opened the next time.
+        merged?.destroy();
+        launch(yDoc, undefined, loaded);
+        return;
+      }
       const restored = docFromRecord(record);
       const currentStorage = get().document?.storage ?? null;
       const meta = restored.getMap("meta");
@@ -822,7 +841,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   disconnectSync: async () => {
     leaveCount += 1;
     connectEpoch += 1;
-    const { syncProvider } = get();
+    const { syncProvider, yDoc, document: doc } = get();
+    // What is typed from here on reaches no server until the next session: compare it with this state.
+    if (syncProvider && yDoc && doc?.storage?.mode === "database") loadedState = { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) };
     await cancelRoomState()?.closed;
     if (syncProvider) await syncProvider.disconnectAndWait();
     // Another document may have been opened and joined meanwhile: its session stays.

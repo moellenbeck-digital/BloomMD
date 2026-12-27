@@ -1,5 +1,22 @@
 import { test, type Page } from "@playwright/test";
-import { addChild, expect, finish, node, openDocument, rename, serverTitles, startRun, type Run } from "./offline-helpers";
+import {
+  addChild,
+  alphaMarkdown,
+  apiUrl,
+  expect,
+  expectQueued,
+  finish,
+  node,
+  openClient,
+  openDocument,
+  readHistory,
+  rename,
+  restoreViaDialog,
+  serverTitles,
+  startRun,
+  waitForEmptyRoom,
+  type Run,
+} from "./offline-helpers";
 
 // @t1248 — input without a standing sync session (cloud storage). The ticket request fails (no network, or
 // status 500), the user edits, the network comes back. The edit must reach the server without any action of the
@@ -111,6 +128,104 @@ test("@t1248 Save pressed without a session, then the session: the edit stays on
     await a.page.reload();
     await openDocument(a.page, run, { requireSync: true, titles: ["Delta", "Beta B"] });
     expect(await serverTitles(run)).toEqual([run.rootTitle, "Alpha", "Beta B", "Delta", "Gamma"].sort());
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1248 an older offline queue and input typed before the ticket are both kept", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    // An earlier visit: an edit made offline stays in the queue of this browser, the tab is closed.
+    await a.goOffline();
+    await rename(a.page, "Alpha", "Alpha Q");
+    await expectQueued(a.page);
+    const context = a.page.context();
+    await a.page.close();
+    await context.route(TICKET, (route) => route.fulfill({ status: 500, body: "ticket failed" }));
+    await context.setOffline(false);
+
+    const page = await context.newPage();
+    await page.goto("/app?lang=en");
+    await openDocument(page, run, { requireSync: false });
+    await rename(page, "Beta", "Beta NEU");
+    await addChild(page, "Gamma", "Kind NEU");
+    await context.unroute(TICKET);
+
+    await expectStoredTitles(run, ["Alpha Q", "Beta NEU", "Gamma", "Kind NEU"]);
+    for (const title of ["Alpha Q", "Beta NEU", "Kind NEU"]) await expect(node(page, title)).toBeVisible();
+    await page.reload();
+    await openDocument(page, run, { requireSync: false });
+    for (const title of ["Alpha Q", "Beta NEU", "Kind NEU"]) await expect(node(page, title)).toBeVisible();
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+for (const [status, hint] of [[401, "sign-in has expired"], [403, "do not have access"], [404, "was not found"]] as const) {
+  test(`@t1248 a ticket refused with ${status} is not asked again and says why`, async ({ browser }, testInfo) => {
+    let run: Run | undefined;
+    try {
+      const started = await startRun(browser, testInfo);
+      run = started.run;
+      const { a, b } = started;
+      await b.close();
+      let asked = 0;
+      await a.page.route(TICKET, (route) => {
+        asked += 1;
+        return route.fulfill({ status, body: "refused" });
+      });
+      await a.page.reload();
+      await openDocument(a.page, run, { requireSync: false });
+      await expect.poll(() => asked).toBeGreaterThan(0);
+      await rename(a.page, "Alpha", "Alpha A");
+      await expect(a.page.getByTestId("unsaved-no-session")).toContainText(hint);
+      const before = asked;
+      // Longer than the first three waits of the retry loop (1, 2, 4 s).
+      await a.page.waitForTimeout(8_000);
+      expect(asked, "no further requests").toBe(before);
+    } finally {
+      await finish(run, testInfo);
+    }
+  });
+}
+
+test("@t1248 a rejoin that fails after a restore is retried", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    await started.a.close();
+    await started.b.close();
+    await waitForEmptyRoom(run);
+    const changed = alphaMarkdown(run).replace(/^## Alpha </m, "## Alpha-X <");
+    const saved = await run.api.request.put(apiUrl(run.alphaFile), { headers: { Origin: run.origin }, data: { markdown: changed, overwrite: true } });
+    expect(saved.ok(), `overwrite: ${saved.status()}`).toBe(true);
+    const oldest = (await readHistory(run, run.alphaFile)).revisions.length - 1;
+    const a = await openClient(browser, run, "A");
+    await openDocument(a.page, run, { requireSync: true, titles: ["Alpha-X", "Beta", "Gamma"] });
+
+    let failed = 0;
+    await a.page.route(TICKET, (route) => {
+      failed += 1;
+      return route.fulfill({ status: 500, body: "ticket failed" });
+    });
+    await a.page.getByTestId("toolbar-history").click();
+    await restoreViaDialog(a.page, oldest);
+    await a.page.getByTestId("note-history-close").click();
+    await expect(node(a.page, "Alpha")).toBeVisible();
+    await expect.poll(() => failed, { message: "the rejoin is asked again" }).toBeGreaterThan(2);
+    await rename(a.page, "Alpha", "Alpha R");
+    await expect(a.page.getByTestId("unsaved-no-session")).toContainText("not saved");
+
+    await a.page.unroute(TICKET);
+    await expectStoredTitles(run, ["Alpha R", "Beta", "Gamma"]);
+    await expect(a.page.getByTestId("sync-status")).toContainText("Synced", { timeout: 45_000 });
+    await expect(a.page.getByTestId("unsaved-no-session")).toHaveCount(0);
   } finally {
     await finish(run, testInfo);
   }

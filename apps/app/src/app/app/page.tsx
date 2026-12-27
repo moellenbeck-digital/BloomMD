@@ -91,6 +91,7 @@ import { getBuildInfo, type BloomMDBuildInfo } from "@/lib/build-info";
 import { createStarterMarkdown } from "@/lib/starter-markdown";
 import { publicMarketingUrl } from "@/lib/deployment";
 import { withAppLocale } from "@/lib/locale";
+import { keepJoining, SyncTicketError, type SessionProblem } from "@/lib/sync-join";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
 import { ShareLinksDialog } from "./ShareLinksDialog";
@@ -145,6 +146,12 @@ const appCopy = {
       "Dieses Dokument ist gerade in einer Sync-Sitzung aktiv. Änderungen werden über die Verbindung gespeichert.",
     noSession:
       "Noch nicht gespeichert: Es besteht keine Sync-Verbindung. Die App versucht es weiter. Bitte die Seite nicht neu laden.",
+    noSessionSignIn:
+      "Noch nicht gespeichert: Deine Anmeldung ist abgelaufen. Lade die Seite nicht neu. Melde dich in einem neuen Tab an und klicke dann hier auf Speichern.",
+    noSessionForbidden:
+      "Noch nicht gespeichert: Du hast keinen Zugriff auf diese Notiz. Sichere deine Eingabe, bevor du die Seite verlässt.",
+    noSessionNotFound:
+      "Noch nicht gespeichert: Die Notiz wurde nicht gefunden. Sichere deine Eingabe, bevor du die Seite verlässt.",
     reloadKept: "Nicht neu geladen, damit deine inzwischen gemachte Eingabe erhalten bleibt.",
     syncFailed:
       "Dieses Dokument konnte nicht über die aktive Sync-Sitzung gespeichert werden. Bitte Verbindung prüfen und erneut versuchen.",
@@ -215,6 +222,12 @@ const appCopy = {
       "This document is active in a sync session. Changes are saved through the connection.",
     noSession:
       "Your changes are not saved: there is no sync connection. The app keeps trying. Do not reload the page.",
+    noSessionSignIn:
+      "Your changes are not saved: your sign-in has expired. Do not reload the page. Sign in in a new tab, then click Save here.",
+    noSessionForbidden:
+      "Your changes are not saved: you do not have access to this note. Keep a copy of your input before you leave the page.",
+    noSessionNotFound:
+      "Your changes are not saved: the note was not found. Keep a copy of your input before you leave the page.",
     reloadKept: "Not reloaded, so that what you typed meanwhile is kept.",
     syncFailed:
       "This document could not be saved through the active sync session. Check the connection and try again.",
@@ -763,7 +776,9 @@ function HomeContent({
     null,
   );
   const [syncUrl, setSyncUrl] = useState("");
-  const [sessionMissing, setSessionMissing] = useState(false);
+  // Why the open cloud note has no sync session, and a counter that starts joining it anew.
+  const [sessionProblem, setSessionProblem] = useState<SessionProblem | null>(null);
+  const [sessionAttempt, setSessionAttempt] = useState(0);
 
   const showNotice = useCallback((message: string, nodeId?: string | null) => {
     const state = useMindMapStore.getState();
@@ -785,7 +800,18 @@ function HomeContent({
     if (syncFailureKind === "quota-exceeded") showNotice(copy.quotaReached);
   }, [copy.quotaReached, showNotice, syncFailureKind]);
 
-  const notSaving = sessionMissing && hasUnsavedChanges;
+  const hasSession = useMindMapStore((s) => s.syncProvider !== null);
+  const notSaving = sessionProblem !== null && !hasSession && hasUnsavedChanges;
+  const noSessionText = {
+    retry: copy.noSession,
+    "sign-in": copy.noSessionSignIn,
+    forbidden: copy.noSessionForbidden,
+    "not-found": copy.noSessionNotFound,
+  }[sessionProblem ?? "retry"];
+  // A session set up by someone else (rejoin after a restore or rename) settles the problem.
+  useEffect(() => {
+    if (hasSession) setSessionProblem(null);
+  }, [hasSession]);
 
   /** A read-only link to the open cloud map, copied for sending to colleagues. */
   const [shareLinksTarget, setShareLinksTarget] = useState<{ filename: string; workspaceId: string | null } | null>(null);
@@ -1666,7 +1692,7 @@ function HomeContent({
               workspaceId: current.storage?.workspaceId,
             }),
           }).then(async (response) => {
-            if (!response.ok) throw new Error(await response.text());
+            if (!response.ok) throw new SyncTicketError(response.status, await response.text());
             return response.json() as Promise<{
               websocketUrl: string;
               permission?: "read" | "write";
@@ -1690,6 +1716,17 @@ function HomeContent({
       if (isCurrent()) useMindMapStore.getState().connectSync(syncUrl);
     },
     [syncUrl],
+  );
+
+  /** Joins the room again after an action that had to leave it; a failure is retried like a first join. */
+  const rejoinSession = useCallback(
+    async (current: MindMapDocument, isCurrent: () => boolean, failure: string) => {
+      await connectDocumentSync(current, isCurrent).catch((reconnectError: unknown) => {
+        console.warn(failure, reconnectError);
+        setSessionAttempt((attempt) => attempt + 1);
+      });
+    },
+    [connectDocumentSync],
   );
 
   // A file name alone does not say which document is open: a folder file and a cloud map can share it.
@@ -1819,8 +1856,10 @@ function HomeContent({
       // The rename is done by then: a session that cannot be joined again does not undo it.
       const rejoinRoom = async (filename: string) => {
         if (!isStillOpen(filename, workspaceId)) return;
-        await connectDocumentSync(useMindMapStore.getState().document!, () => isStillOpen(filename, workspaceId)).catch(
-          (reconnectError: unknown) => console.warn("[BloomMD] Cloud sync is unavailable:", reconnectError),
+        await rejoinSession(
+          useMindMapStore.getState().document!,
+          () => isStillOpen(filename, workspaceId),
+          "[BloomMD] Cloud sync is unavailable:",
         );
       };
 
@@ -1967,17 +2006,11 @@ function HomeContent({
           : copy.fileRenameFailed;
         showNotice(message, activeDocument?.rootId);
         if (leftRoom && activeDocument && isStillOpen(oldFilename, workspaceId)) {
-          try {
-            await connectDocumentSync(
-              activeDocument,
-              () => isOpenCloudFile(oldFilename),
-            );
-          } catch (reconnectError) {
-            console.error(
-              "[BloomMD] Failed to reconnect after rename error:",
-              reconnectError,
-            );
-          }
+          await rejoinSession(
+            activeDocument,
+            () => isOpenCloudFile(oldFilename),
+            "[BloomMD] Failed to reconnect after rename error:",
+          );
         }
         return { success: false, message };
       }
@@ -1986,6 +2019,7 @@ function HomeContent({
       browserWorkspaceFiles,
       cloudWorkspace?.id,
       connectDocumentSync,
+      rejoinSession,
       isOpenCloudFile,
       isStillOpen,
       openDocumentIsLocal,
@@ -2072,9 +2106,7 @@ function HomeContent({
       const url = historyUrl();
       const rejoin = async (current: MindMapDocument, failure: string) => {
         if (!reconnect || !stillCurrent()) return;
-        await connectDocumentSync(current, stillCurrent).catch((reconnectError: unknown) => {
-          console.error(failure, reconnectError);
-        });
+        await rejoinSession(current, stillCurrent, failure);
       };
       try {
         // The sync server rejects document mutations while this client still occupies the room.
@@ -2108,7 +2140,7 @@ function HomeContent({
       setDocument(restored);
       await rejoin(restored, "[BloomMD] Failed to reconnect after a restore:");
     },
-    [cloudWorkspace?.id, connectDocumentSync, historyUrl, isStillOpen, setDocument, syncUrl],
+    [cloudWorkspace?.id, connectDocumentSync, historyUrl, isStillOpen, rejoinSession, setDocument, syncUrl],
   );
 
   // Conflict copies point to their original, when it still exists.
@@ -2214,17 +2246,11 @@ function HomeContent({
           activeDocument &&
           isStillOpen(filename, activeDocument.storage?.workspaceId)
         ) {
-          try {
-            await connectDocumentSync(
-              activeDocument,
-              () => isStillOpen(filename, activeDocument.storage?.workspaceId),
-            );
-          } catch (reconnectError) {
-            console.error(
-              "[BloomMD] Failed to reconnect after delete error:",
-              reconnectError,
-            );
-          }
+          await rejoinSession(
+            activeDocument,
+            () => isStillOpen(filename, activeDocument.storage?.workspaceId),
+            "[BloomMD] Failed to reconnect after delete error:",
+          );
         }
         const errorCode = error instanceof Error ? error.name : "";
         const message =
@@ -2242,6 +2268,7 @@ function HomeContent({
       cloudWorkspace?.id,
       cloudWorkspace?.role,
       connectDocumentSync,
+      rejoinSession,
       copy.readDenied,
       isOpenCloudFile,
       isStillOpen,
@@ -2514,37 +2541,31 @@ function HomeContent({
 
     // Without a ticket there is no session and nothing would ever send what the user types (#1248):
     // ask again until it works, at once when the network comes back.
-    const roomWasLeft = useMindMapStore.getState().watchRoomDeparture();
-    let retryTimer: ReturnType<typeof setTimeout> | undefined;
-    let delay = 1_000;
-    const join = () => {
-      clearTimeout(retryTimer);
-      retryTimer = undefined;
-      void connectDocumentSync(current, () => !cancelled)
-        .then(() => {
-          if (!cancelled) setSessionMissing(false);
-        })
-        .catch((syncError) => {
-          if (cancelled || roomWasLeft()) return;
-          console.warn("[BloomMD] Cloud sync is unavailable:", syncError);
-          setSessionMissing(true);
-          retryTimer = setTimeout(join, delay);
-          delay = Math.min(delay * 2, 15_000);
-        });
-    };
+    const loop = keepJoining({
+      join: (isCurrent) => connectDocumentSync(current, () => !cancelled && isCurrent()),
+      hasSession: () => {
+        const state = useMindMapStore.getState();
+        return state.syncProvider !== null || state.syncStatus !== "disconnected";
+      },
+      wasLeft: useMindMapStore.getState().watchRoomDeparture(),
+      onProblem: (problem, syncError) => {
+        if (cancelled) return;
+        if (problem) console.warn("[BloomMD] Cloud sync is unavailable:", syncError);
+        setSessionProblem(problem);
+      },
+    });
     const reconnect = () => {
       const state = useMindMapStore.getState();
       if (state.syncProvider) state.retrySync();
-      else if (retryTimer && !roomWasLeft()) join();
+      else loop.reconnect();
     };
     window.addEventListener("online", reconnect);
-    join();
 
     return () => {
       cancelled = true;
-      clearTimeout(retryTimer);
+      loop.stop();
       window.removeEventListener("online", reconnect);
-      setSessionMissing(false);
+      setSessionProblem(null);
       syncDisconnectTimerRef.current = setTimeout(() => {
         syncDisconnectTimerRef.current = null;
         useMindMapStore.getState().disconnectSync();
@@ -2555,6 +2576,7 @@ function HomeContent({
     connectDocumentSync,
     document?.filePath,
     documentId,
+    sessionAttempt,
     syncUrl,
   ]);
 
@@ -3680,7 +3702,7 @@ function HomeContent({
           data-testid="unsaved-no-session"
           className="pointer-events-none fixed inset-x-4 bottom-20 z-50 mx-auto max-w-lg rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-center text-sm text-amber-900 shadow-lg"
         >
-          {copy.noSession}
+          {noSessionText}
         </div>
       )}
       {notice && (

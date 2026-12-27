@@ -542,6 +542,15 @@ export class SyncProvider {
     };
   }
 
+  /**
+   * The state to compare later edits with, when the room is left: what counts as agreed with the
+   * server. Edits that were not delivered are not part of it (#1248).
+   */
+  agreedBase(): Uint8Array | null {
+    this.refreshBase();
+    return this.base;
+  }
+
   disconnect(): void {
     this.shouldReconnect = false;
     this.clearReconnectTimer();

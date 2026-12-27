@@ -231,3 +231,70 @@ describe("store: offline queue and input typed before the session (#1248)", () =
     expect(FakeWebSocket.instances).toHaveLength(1);
   });
 });
+
+describe("store: input not yet delivered when the room is left (#1248)", () => {
+  const cloud = () => ({ ...parseFile("offline.md", MARKDOWN), storage: { mode: "database" as const, documentId: "offline-1", workspaceId: "w1", version: 1 } });
+  const key = offlineKey({ workspaceId: "w1", documentId: "offline-1", filename: "offline.md" });
+  const join = () => useMindMapStore.getState().connectSyncUrl("ws://test/ws/offline.md", undefined, undefined, { permission: "write" });
+  const store = () => useMindMapStore.getState();
+  const titlesOf = (state: Uint8Array) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, state);
+    return [...yDocToDocument(doc).nodes.values()].map((node) => node.title).sort();
+  };
+  const loaded = ["Alpha", "Beta", "Gamma", "Wurzel"];
+
+  // The socket never opens: the sync server is not reachable, so nothing typed here gets delivered.
+  async function leaveAndJoinAgain(before: () => void, between: () => void = () => undefined) {
+    const storage = createMemoryOfflineStorage();
+    setOfflineStorageForTests(storage);
+    store().setDocument(cloud());
+    join();
+    await settle();
+    before();
+    await settle();
+    await store().disconnectSync();
+    between();
+    await settle();
+    join();
+    await settle();
+    await settle();
+    return (await storage.load(key))!;
+  }
+
+  function expectStillQueued(record: { state: Uint8Array; base: Uint8Array | null }, expected: string[]) {
+    expect(titlesOf(record.base!)).toEqual(loaded);
+    expect(titlesOf(record.state)).toEqual(expected);
+    expect(titles().sort()).toEqual(expected);
+    expect(store().offlinePending).toBe(true);
+    // What the server makes of it: everything typed arrives, nothing twice, no conflict copy.
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    planOfflineMerge(server, { base: record.base!, local: record.state, device: "x", at: Date.now() }).commit();
+    expect([...yDocToDocument(server).nodes.values()].map((node) => node.title).sort()).toEqual(expected);
+  }
+
+  test("a changed title stays queued", async () => {
+    const record = await leaveAndJoinAgain(() => store().renameNode("alpha", "Alpha OFFLINE"));
+    expectStillQueued(record, ["Alpha OFFLINE", "Beta", "Gamma", "Wurzel"]);
+  });
+
+  test("an added, a deleted and a moved node stay queued", async () => {
+    const record = await leaveAndJoinAgain(() => {
+      store().addChildNode("alpha", "Neu");
+      store().deleteNodeAction("beta");
+      store().moveNode("gamma", "alpha");
+    });
+    expectStillQueued(record, ["Alpha", "Gamma", "Neu", "Wurzel"]);
+  });
+
+  test("input between leaving and joining again is queued too", async () => {
+    const record = await leaveAndJoinAgain(
+      () => store().renameNode("alpha", "Alpha OFFLINE"),
+      () => {
+        store().renameNode("alpha", "Alpha SPAETER");
+        store().addChildNode("gamma", "Danach");
+      },
+    );
+    expectStillQueued(record, ["Alpha SPAETER", "Beta", "Danach", "Gamma", "Wurzel"]);
+  });
+});

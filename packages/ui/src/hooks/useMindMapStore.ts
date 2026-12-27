@@ -25,6 +25,7 @@ import {
   createIndexedDbOfflineStorage,
   docFromRecord,
   hasQueuedEdits,
+  isContainedIn,
   offlineKey,
   resolveDeviceLabel,
   type OfflineStorage,
@@ -312,7 +313,7 @@ export function setOfflineStorageForTests(storage: OfflineStorage | null | undef
  * be set up (no network, no ticket) are compared with this state, so the server merges them like
  * offline edits instead of taking them as already agreed (#1248).
  */
-let loadedState: { doc: Y.Doc; state: Uint8Array } | null = null;
+let loadedState: { doc: Y.Doc; state: Uint8Array; left?: SyncProvider } | null = null;
 
 function emitSyncE2EEvent(name: string, detail: Record<string, unknown>) {
   if (typeof window === "undefined") return;
@@ -402,7 +403,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   markSaved: (revision) => {
     // Saved without a session (Save button): the server holds this state now, later edits compare with it.
     const { yDoc, editRevision } = get();
-    if (yDoc && loadedState?.doc === yDoc && revision >= editRevision) loadedState = { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) };
+    if (yDoc && loadedState?.doc === yDoc && revision >= editRevision) loadedState = { ...loadedState, state: Y.encodeStateAsUpdate(yDoc) };
     set((state) => (revision > state.savedRevision ? { savedRevision: Math.min(revision, state.editRevision) } : {}));
   },
 
@@ -649,6 +650,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       set({ document: { ...doc, storage: { ...doc.storage, permission: "read" } }, readOnly: true });
     }
     const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string) => {
+    // The session that left this document still stores its updates: only the new one may.
+    if (loadedState?.doc === yDoc) loadedState.left?.destroy();
     loadedState = null;
     const provider = new SyncProvider({
       url: websocketUrl,
@@ -799,8 +802,17 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       input?.stop();
       const loaded = typedSince();
       if (loaded) {
+        const screen = Y.encodeStateAsUpdate(yDoc);
+        if (isContainedIn(record.state, screen)) {
+          // The room was left and joined again on this page: the screen already holds the queue, and
+          // merging the two would compare the document with itself. The log only fits if it is complete.
+          const log = isContainedIn(screen, record.state) ? { log: record.log, logGone: record.logGone } : {};
+          launch(yDoc, { ...offline, base: record.base, ...log }, undefined, record.lineageId);
+          set({ offlinePending: true });
+          return;
+        }
         // Both the queue and what was typed here are unsaved: neither may replace the other (#1248).
-        const merged = mergeUnsentWithQueue({ screen: Y.encodeStateAsUpdate(yDoc), loaded, queue: record, device: offline.device });
+        const merged = mergeUnsentWithQueue({ screen, loaded, queue: record, device: offline.device });
         if (merged && adoptRoomState(merged)) {
           void storage.save(key, { state: Y.encodeStateAsUpdate(merged), base: loaded, savedAt: Date.now() }).catch(() => undefined);
           set({ offlinePending: true });
@@ -842,8 +854,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     leaveCount += 1;
     connectEpoch += 1;
     const { syncProvider, yDoc, document: doc } = get();
-    // What is typed from here on reaches no server until the next session: compare it with this state.
-    if (syncProvider && yDoc && doc?.storage?.mode === "database") loadedState = { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) };
+    // What is not delivered now, and what is typed from here on, reaches no server until the next
+    // session. It is compared with the last agreed state; the screen may hold more than that.
+    if (syncProvider && yDoc && doc?.storage?.mode === "database") {
+      const agreed = syncProvider.agreedBase();
+      loadedState = agreed ? { doc: yDoc, state: agreed, left: syncProvider } : null;
+    }
     await cancelRoomState()?.closed;
     if (syncProvider) await syncProvider.disconnectAndWait();
     // Another document may have been opened and joined meanwhile: its session stays.

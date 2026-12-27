@@ -50,6 +50,14 @@ export function hasPendingChanges(state: Uint8Array, base: Uint8Array | null): b
   return !Y.equalSnapshots(Y.snapshot(docFromState(state)), Y.snapshot(docFromState(base)));
 }
 
+/** True when `state` has nothing, neither text nor deletion, that `other` does not have. */
+export function isContainedIn(state: Uint8Array, other: Uint8Array): boolean {
+  const doc = docFromState(other);
+  const before = Y.snapshot(doc);
+  Y.applyUpdate(doc, state);
+  return Y.equalSnapshots(before, Y.snapshot(doc));
+}
+
 /** A persisted record is worth restoring over a freshly loaded document only when it holds queued edits. */
 export function hasQueuedEdits(record: OfflineRecord | null): record is OfflineRecord & { base: Uint8Array } {
   return Boolean(record && record.base && hasPendingChanges(record.state, record.base));

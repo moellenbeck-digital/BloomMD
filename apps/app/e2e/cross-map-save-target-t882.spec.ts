@@ -355,6 +355,63 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await expect(node(page, "CLOUD Ziel")).toBeVisible();
   });
 
+  test("@t838 abgelehntes Umbenennen mit zweitem Client im Raum: der alte Titel bleibt überall", async ({ page }) => {
+    test.skip(!process.env.PLAYWRIGHT_MAIL_OUTBOX, "Sync-Raum gibt es nur mit Cloud-Workspace (Datenbank-Lauf)");
+    const request = page.request;
+    const source = `Team – e2e-t882s-zq-${runId}.md`;
+    await prepare(page, "second", {});
+    await createCloudMap(request, source, goalMarkdown("CLOUD"));
+    await createCloudMap(request, `Team – e2e-t882s-zt-${runId}.md`, goalMarkdown("BELEGT"));
+    const open = async (tab: Page) => {
+      await tab.reload();
+      await tab.getByTitle(/Open file browser|Datei-Browser/).click();
+      await tab.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).press("Enter");
+      await expect(node(tab, "CLOUD Ziel")).toBeVisible();
+      await expect(tab.getByTestId("sync-status")).toContainText(/Synced|Synchronisiert/);
+    };
+    const second = await page.context().newPage();
+    // Die Bestätigung zum Umbenennen erreicht den ersten Client nicht mehr (langsames Netz): es wartet dann
+    // in der Offline-Warteschlange und kommt beim Wiedereintritt ohne die Rücknahme zurück.
+    let holdBackServer = () => {};
+    await page.routeWebSocket((url) => !url.pathname.startsWith("/_next"), (socket) => {
+      const server = socket.connectToServer();
+      let held = false;
+      server.onMessage((message) => {
+        if (!held) socket.send(message);
+      });
+      holdBackServer = () => (held = true);
+    });
+    await second.goto("/app", { waitUntil: "domcontentloaded" });
+    await open(page);
+    await open(second);
+    const addChild = async (text: string) => {
+      await node(second, "Ergebnis").click();
+      await second.getByTestId("node-action-add-child").click();
+      const input = second.locator('[data-testid="mindmap-node"] input').first();
+      await input.fill(text);
+      await input.press("Enter");
+    };
+
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-item"][data-filename="${source}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+    await page.getByTestId("file-context-rename").click();
+    await page.getByTestId("rename-mindmap-input").fill(`e2e-t882s-zt-${runId}`);
+    await addChild("B vorher");
+    const refused = page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes("/api/mindmaps/"));
+    holdBackServer();
+    await page.getByTestId("rename-mindmap-submit").click();
+    // Der zweite Client schreibt, während der erste nicht im Raum ist.
+    await addChild("B dabei");
+    expect((await refused).ok()).toBe(false);
+
+    // Kein sichtbarer Zustand meldet, dass die Räume zusammengeführt und gespeichert sind.
+    await page.waitForTimeout(5_000);
+    for (const tab of [page, second]) await expect(node(tab, "CLOUD Ziel")).toBeVisible({ timeout: 5_000 });
+    await expect.poll(() => cloudTitles(request, source), { timeout: 10_000 }).toEqual(expect.arrayContaining(["CLOUD Ziel", "B vorher", "B dabei"]));
+    for (const tab of [page, second]) await open(tab);
+    expect(await cloudTitles(request, source)).toEqual(expect.arrayContaining(["CLOUD Ziel", "B vorher", "B dabei"]));
+  });
+
   test("@t882 Cloud-Map auf einen Namen aus dem Ordner umbenannt: gespeichert wird weiter in die Cloud-Map", async ({ page }) => {
     const request = page.request;
     const goal = `e2e-t882s-nz-${runId}.md`;

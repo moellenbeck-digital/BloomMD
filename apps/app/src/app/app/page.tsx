@@ -359,6 +359,34 @@ function loadMindmap(
     }));
 }
 
+/**
+ * A refused rename can still sit in a shared room: another client kept it open, and a rename that was
+ * not confirmed yet can come back on rejoining without the undo made while away (#838). Once the room shows the refused title again, it is
+ * undone there like any edit. Only exactly that title is replaced, once; returns how to stop watching.
+ */
+function undoRefusedTitle(refused: string, previous: string, stillOpen: () => boolean): () => void {
+  let unsubscribe = () => {};
+  let done = false;
+  const stop = () => {
+    done = true;
+    clearTimeout(timer);
+    unsubscribe();
+  };
+  // The state of the room arrives right after joining; later the title is left to the people in it.
+  const timer = setTimeout(stop, 10_000);
+  const check = () => {
+    const { document, syncStatus, renameNode } = useMindMapStore.getState();
+    if (done || syncStatus !== "connected" || !document || !stillOpen()) return;
+    if (document.nodes.get(document.rootId)?.title !== refused && document.frontmatter.title !== refused) return;
+    stop();
+    renameNode(document.rootId, previous);
+  };
+  // Not inside the store update that reports the merge.
+  unsubscribe = useMindMapStore.subscribe(() => queueMicrotask(check));
+  check();
+  return stop;
+}
+
 function documentWithRootTitle(
   doc: MindMapDocument,
   title: string,
@@ -1741,6 +1769,7 @@ function HomeContent({
     [copy.fileRenameFailed, isOpenCloudFile],
   );
 
+  const stopTitleUndoRef = useRef<() => void>(() => {});
   const renameFileForTitle = useCallback(
     // `fromOpenDocument`: the title of the open document changed. The file list only ever names cloud maps.
     async (oldFilename: string, title: string, options: { area?: string; fromOpenDocument?: boolean } = {}): Promise<RenameResult> => {
@@ -1750,6 +1779,8 @@ function HomeContent({
         cloudWorkspace && !(fromOpenDocument && openDocumentIsLocal())
           ? renamedCloudFilename(oldFilename, title, area)
           : filenameForTitleInPath(oldFilename, title);
+      // A new rename decides the title again.
+      stopTitleUndoRef.current();
       const store = useMindMapStore.getState();
       const isActiveFile = isOpenCloudFile(oldFilename);
       // A file of the local folder exists only in that folder: the server API knows neither file nor
@@ -1992,6 +2023,8 @@ function HomeContent({
               activeDocument,
               () => isOpenCloudFile(oldFilename),
             );
+            if (titleChanged && previousTitle && previousTitle !== title)
+              stopTitleUndoRef.current = undoRefusedTitle(title, previousTitle, () => isStillOpen(oldFilename, workspaceId));
           } catch (reconnectError) {
             console.error(
               "[BloomMD] Failed to reconnect after rename error:",

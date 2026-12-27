@@ -187,19 +187,26 @@ function unescapeObsidianSyntax(markdown: string): string {
 }
 
 /**
- * `\|` keeps a pipe from ending a table cell. The Markdown parser drops the backslash and the serializer
- * never adds it back, so the escape travels through both as a private-use marker (#1265).
- * A pipe after an escaped backslash (`\\|`) is not masked and stays as it is.
+ * The source text from the line of the first block to the end of the last one. The blocks of a node are
+ * neighbours in the file, so this is the node content exactly as written.
  */
-const MASKED_PIPE_RE = /(?<!\\)((?:\\\\)*)\\\|/g;
-const MASKED_PIPE_MARKER = "\uE000bloommd-pipe\uE001";
+function sourceSlice(nodes: Content[], source: string): string {
+  const from = nodes[0]!.position!.start.offset!;
+  const lineStart = Math.max(source.lastIndexOf("\n", from - 1), source.lastIndexOf("\r", from - 1)) + 1;
+  return source.slice(lineStart, nodes[nodes.length - 1]!.position!.end.offset!).trimEnd();
+}
 
-function serializeContent(nodes: Content[]): string {
+function serializeContent(nodes: Content[], source: string): string {
   if (nodes.length === 0) return "";
+
+  // `\|` keeps a pipe from ending a table cell. The parser drops the backslash and the serializer never
+  // adds it back, so content that has one is taken from the file instead of being written anew (#1265).
+  const written = sourceSlice(nodes, source);
+  if (written.includes("\\|")) return written;
 
   const tree: Root = { type: "root", children: nodes };
   const result = unified().use(remarkStringify, STRINGIFY_OPTIONS).stringify(tree);
-  return unescapeObsidianSyntax(result).replaceAll(MASKED_PIPE_MARKER, "\\|").trim();
+  return unescapeObsidianSyntax(result).trim();
 }
 
 export function parseFile(filePath: string, raw: string): MindMapDocument {
@@ -209,8 +216,9 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
   const ast = unified()
     .use(remarkParse)
     .use(remarkFrontmatter)
-    // Line numbers stay the same, so titles are still read from the untouched source lines.
-    .parse(content.replace(MASKED_PIPE_RE, `$1${MASKED_PIPE_MARKER}`)) as Root;
+    .parse(content) as Root;
+  // The parser's offsets do not count a byte order mark.
+  const source = content.replace(/^\uFEFF/, "");
 
   const sourceLines = content.split(/\r?\n/);
   const nodeMap = new Map<string, MindMapNode>();
@@ -224,7 +232,7 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
 
   function flushContent() {
     if (currentNode) {
-      currentNode.content = serializeContent(currentContent);
+      currentNode.content = serializeContent(currentContent, source);
     }
     currentContent = [];
   }
@@ -234,7 +242,7 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
       if (currentNode) {
         flushContent();
       } else {
-        preamble = serializeContent(currentContent);
+        preamble = serializeContent(currentContent, source);
         currentContent = [];
       }
 
@@ -300,7 +308,8 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
       level: 1,
       title: frontmatter.title || "Untitled",
       content: serializeContent(
-        ast.children.filter((c): c is Exclude<Content, { type: "yaml" }> => c.type !== "yaml")
+        ast.children.filter((c): c is Exclude<Content, { type: "yaml" }> => c.type !== "yaml"),
+        source,
       ),
       children: [],
     };

@@ -34,6 +34,7 @@
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
+        "@bloommd/wiki-cli": "workspace:*",
         "@sentry/nextjs": "^10.76.2",
         "fumadocs-core": "^16.14.2",
         "import-in-the-middle": "^3.3.3",

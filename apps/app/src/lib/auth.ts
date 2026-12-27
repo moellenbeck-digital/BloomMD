@@ -49,6 +49,9 @@ function pathOf(request: Request): string | null {
 /** Rights, proposals and change log of agent tokens: tools of the workspace owner, never of an agent. */
 const AGENT_OWNER_PATH = /^\/api\/workspaces\/[^/]+\/(agent-rights|agent-token-proposals|agent-log)(\/|$)/;
 
+/** The remote MCP endpoint (`remote-mcp.ts`); the route itself decides between 401 and 403. */
+export const REMOTE_MCP_PATH = "/mcp";
+
 /**
  * The semantic side of the search (#805): a read-only POST, the same reading as `GET /api/mindmaps` (the question goes in the body, not in a URL
  * that logs keep). Limited tokens, also read-only ones, may use it; what they find is decided by the rights of the token, as everywhere.
@@ -64,13 +67,16 @@ const SEMANTIC_SEARCH_PATH = /^\/api\/workspaces\/[^/]+\/semantic-search\/?$/;
 export function accessTokenAllows(request: Request, token: { scope: "read" | "write"; workspaceIds: string[] | null; agentName?: string | null }): boolean {
   const requestPath = pathOf(request);
   const isSemanticSearch = request.method.toUpperCase() === "POST" && requestPath !== null && SEMANTIC_SEARCH_PATH.test(requestPath);
-  if (token.scope === "read" && !READ_METHODS.has(request.method.toUpperCase()) && !isSemanticSearch) return false;
+  // The remote MCP endpoint (#1301) is a POST by protocol, also for a token of scope `read`: every tool call
+  // goes on as a REST call with this same token, so what the token may not write is refused there.
+  const isRemoteMcp = request.method.toUpperCase() === "POST" && requestPath === REMOTE_MCP_PATH;
+  if (token.scope === "read" && !READ_METHODS.has(request.method.toUpperCase()) && !isSemanticSearch && !isRemoteMcp) return false;
   const limited = token.scope === "read" || Boolean(token.workspaceIds?.length) || Boolean(token.agentName);
   if (!limited) return true;
   try {
     const path = new URL(request.url).pathname;
     if (!token.agentName && AGENT_OWNER_PATH.test(path)) return true;
-    return isSemanticSearch || path === "/api/mindmaps" || path.startsWith("/api/mindmaps/") || (token.scope === "write" && path === "/api/sync-ticket");
+    return isSemanticSearch || isRemoteMcp || path === "/api/mindmaps" || path.startsWith("/api/mindmaps/") || (token.scope === "write" && path === "/api/sync-ticket");
   } catch {
     return false;
   }

@@ -201,8 +201,8 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_get_map",
     title: "Map lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "A map as outline: every node with id, parent, title, content and metadata, plus the version for safe updates. updatedAt (YYYY-MM-DD) is the day an agent write last changed the node, present only when known; people's edits do not set it, so the node may be newer, and a missing value means unknown.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, ...loopProperty, ...targetProperty }, required: ["path"] },
+    description: "A map as outline: every node with id, parent, title, content and metadata, plus the version for safe updates. updatedAt (YYYY-MM-DD) is the day an agent write last changed the node, present only when known; people's edits do not set it, so the node may be newer, and a missing value means unknown. For a large map pass nodeId: only that node and everything below it (title, rootId and version stay those of the map); an unknown nodeId is refused.",
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Only this node and everything below it (id from bloommd_search or bloommd_get_map)." }, ...loopProperty, ...targetProperty }, required: ["path"] },
   },
   {
     name: "bloommd_get_node",
@@ -297,7 +297,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_update_map",
     title: "Map ergänzen",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-    description: "Add nodes to or update nodes of an existing map by id, and/or set frontmatter fields (status, stale_after, owner, review_by, verified, scope, replaced_by): only the fields you pass change, the rest of the map stays as it is; give nodes, frontmatter fields or both. verified appends one sign-off to the list. review_by later than the date in force extends the review period and is refused without a non-empty source (the evidence; it goes into the change log). Pass the version from bloommd_get_map to avoid overwriting edits made meanwhile.",
+    description: "Add nodes to or update nodes of an existing map by id, and/or set frontmatter fields (status, stale_after, owner, review_by, verified, scope, replaced_by): only the fields you pass change, the rest of the map stays as it is; give nodes, frontmatter fields or both. verified appends one sign-off to the list. review_by later than the date in force extends the review period and is refused without a non-empty source (the evidence; it goes into the change log). Pass the version from bloommd_get_map to avoid overwriting edits made meanwhile. The answer is compact: status (applied or proposed), changeId or proposalId, the new version and only the created and changed nodes (ids maps your refs to node ids), never the whole map.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -574,7 +574,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
         case "bloommd_release_request": return service.requestRelease({ path: string(args, "path", true)!, version: string(args, "version"), ...meta });
         case "bloommd_release_grant": return service.decideRelease({ path: string(args, "path", true)!, action: "freigeben", version: string(args, "version"), ...meta });
         case "bloommd_release_decline": return service.decideRelease({ path: string(args, "path", true)!, action: "ablehnen", version: string(args, "version"), ...meta });
-        case "bloommd_get_map": return service.getMap(string(args, "path", true)!);
+        case "bloommd_get_map": return service.getMap(string(args, "path", true)!, string(args, "nodeId"));
         case "bloommd_get_node": return service.getNode(string(args, "path", true)!, string(args, "nodeId", true)!);
         case "bloommd_backlinks": return service.backlinks(string(args, "path", true)!);
         case "bloommd_workspace_index": return service.workspaceIndex(string(args, "path"));

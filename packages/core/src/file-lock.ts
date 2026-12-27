@@ -200,7 +200,12 @@ async function lockKey(path: string): Promise<string> {
   return createHash("sha256").update(name).digest("hex").slice(0, 32);
 }
 
-async function acquire(path: string, waitMs: number): Promise<string> {
+function timedOut(path: string, waitMs: number, folder: string): FileLockTimeoutError {
+  return new FileLockTimeoutError(`${basename(path)} is being written by another process and did not become free within ${Math.round(waitMs / 1000)}s; nothing was written. Try again. (Lock: ${folder})`);
+}
+
+/** `waitMs` is the whole time the caller waits, `deadline` when it ends. */
+async function acquire(path: string, waitMs: number, deadline: number): Promise<string> {
   let directory = fileLockDirectory();
   const key = await lockKey(path);
   let folder = join(directory, key);
@@ -218,8 +223,7 @@ async function acquire(path: string, waitMs: number): Promise<string> {
   }
   ownStart ??= processStart(process.pid);
   const content = JSON.stringify({ pid: process.pid, host: hostname(), started: await ownStart } satisfies Holder);
-  const begun = Date.now();
-  let startChecked = begun;
+  let startChecked = Date.now();
   for (let attempt = 0; ; attempt += 1) {
     const top = (await claims(folder)).at(-1);
     let next: number | null = top === undefined ? 0 : null;
@@ -242,9 +246,7 @@ async function acquire(path: string, waitMs: number): Promise<string> {
         await rm(claim, { force: true });
       }
     }
-    if (Date.now() - begun > waitMs) {
-      throw new FileLockTimeoutError(`${basename(path)} is being written by another process and did not become free within ${Math.round(waitMs / 1000)}s; nothing was written. Try again. (Lock: ${folder})`);
-    }
+    if (Date.now() > deadline) throw timedOut(path, waitMs, folder);
     await new Promise((done) => setTimeout(done, Math.min(5 + attempt * 2, 40) * (0.5 + Math.random())));
   }
 }
@@ -268,7 +270,16 @@ async function release(claim: string): Promise<void> {
 
 /** Runs `task` while no other process (or call in this one) holds the lock of `path`. Do not nest it for one file. */
 export async function withFileLock<T>(path: string, task: () => Promise<T>, options: FileLockOptions = {}): Promise<T> {
-  const claim = await acquire(path, options.waitMs ?? WAIT_MS);
+  const waitMs = options.waitMs ?? WAIT_MS;
+  const deadline = Date.now() + waitMs;
+  let claim = await acquire(path, waitMs, deadline);
+  // The path may have come to name another file while we waited (a link replaced by a file): the
+  // lock just taken is then not the one a newcomer takes.
+  while (basename(dirname(claim)) !== (await lockKey(path))) {
+    await release(claim);
+    if (Date.now() > deadline) throw timedOut(path, waitMs, dirname(claim));
+    claim = await acquire(path, waitMs, deadline);
+  }
   const heartbeat = setInterval(() => {
     const now = new Date();
     utimes(claim, now, now).catch((error: unknown) => console.warn("[BloomMD] Lock heartbeat failed:", (error as NodeJS.ErrnoException).code ?? "unknown error"));

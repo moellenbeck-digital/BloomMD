@@ -82,6 +82,32 @@ describe("lock between processes (#1260)", () => {
     });
   });
 
+  test.skipIf(process.platform === "win32")("a waiter whose path stops being a link takes the lock of the new file", async () => {
+    const vault = await mkdtemp(join(root, "vault-"));
+    const real = join(vault, "echt.md");
+    const linked = join(vault, "link.md");
+    await writeFile(real, "# Echt\n");
+    await symlink(real, linked);
+    let finish!: () => void;
+    const held = new Promise<void>((done) => (finish = done));
+    let entered = false;
+    let waiter!: Promise<void>;
+    await withFileLock(linked, async () => {
+      waiter = withFileLock(linked, async () => { entered = true; await held; });
+      await Bun.sleep(200);
+      // Another program puts a regular file where the link was.
+      await rm(linked);
+      await writeFile(linked, "# Eigene Datei\n");
+    });
+    while (!entered) await Bun.sleep(5);
+    try {
+      await expect(withFileLock(linked, async () => "in", { waitMs: 300 })).rejects.toBeInstanceOf(FileLockTimeoutError);
+    } finally {
+      finish();
+      await waiter;
+    }
+  });
+
   test("an app save waits for the writer that holds the file, so it cannot land between its check and its write", async () => {
     const vault = await mkdtemp(join(root, "vault-"));
     const file = join(vault, "karte.md");

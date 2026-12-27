@@ -22,7 +22,8 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
 import { accessFor, checkAccessConfig, foldName, strictVaultAccessConfig, vaultAreaPath, type AgentStateFiles, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
-import { nodeStateFiles, type KnowledgeDocument, type KnowledgeFileTimes, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
+import { VaultFileNotDownloadedError } from "./icloud-files";
+import { nodeStateFiles, safeVaultPath, type KnowledgeDocument, type KnowledgeFileTimes, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
 
 export const AGENTS_FILE = "agents.json";
 export const ACCESS_LOG_FILE = "access-log.jsonl";
@@ -333,7 +334,11 @@ export class GuardedVaultStore implements KnowledgeStore {
 
   private async accessOf(path: string): Promise<{ access: VaultAccess; area: string; safe: string }> {
     const { rights } = await this.identity();
-    const { safe } = await this.inner.resolve(path);
+    const { safe } = await this.inner.resolve(path).catch((error: unknown) => {
+      // A folder that could not be loaded: for an area without access the answer stays the uniform one.
+      if (error instanceof VaultFileNotDownloadedError && accessFor(rights, vaultAreaPath(safeVaultPath(path))) === "kein") return { safe: safeVaultPath(path) };
+      throw error;
+    });
     const area = vaultAreaPath(safe);
     return { access: accessFor(rights, area), area, safe };
   }

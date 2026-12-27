@@ -1,9 +1,10 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isNotDownloaded, VaultFileNotDownloadedError } from "./icloud-files";
 import { VaultKnowledgeStore, type VaultFileAccess } from "./knowledge-store";
+import { GuardedVaultStore, type VaultIdentity } from "./vault-agents";
 
 let root: string;
 const previousLockDir = process.env.BLOOMMD_LOCK_DIR;
@@ -70,5 +71,28 @@ describe("files iCloud has not downloaded (#1257)", () => {
   test("other errors are not repeated", () => {
     expect(isNotDownloaded(deadlock())).toBe(true);
     expect(isNotDownloaded(Object.assign(new Error("EACCES: permission denied"), { code: "EACCES", errno: -13 }))).toBe(false);
+  });
+});
+
+describe("a folder that is not loaded, under area rights (#1257)", () => {
+  async function guarded() {
+    const dir = await mkdtemp(join(root, "vault-"));
+    const inner = new VaultKnowledgeStore(dir);
+    spyOn(inner, "resolve").mockRejectedValue(new VaultFileNotDownloadedError("Privat", join(dir, "Privat")));
+    const rights = { access: "write" as const, areas: { Privat: "kein" as const } };
+    return new GuardedVaultStore(inner, async () => ({ agent: "Test", rights }) as unknown as VaultIdentity, { record: async () => {} } as never);
+  }
+
+  test("an area without access answers with the uniform message", async () => {
+    const store = await guarded();
+    await expect(store.read("Privat/Plan.md")).rejects.toThrow('Map "Privat/Plan.md" not found.');
+    expect(await store.fileTimes("Privat/Plan.md")).toBeNull();
+    await expect(store.write("Privat/Plan.md", "# Plan\n", null)).rejects.toThrow('No access to "Privat".');
+    await expect(store.remove("Privat/Plan.md")).rejects.toThrow('No access to "Privat".');
+  });
+
+  test("an area with access still gets the message with file and remedy", async () => {
+    const store = await guarded();
+    await expect(store.read("Arbeit/Plan.md")).rejects.toBeInstanceOf(VaultFileNotDownloadedError);
   });
 });

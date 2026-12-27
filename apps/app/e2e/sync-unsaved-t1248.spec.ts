@@ -115,3 +115,38 @@ test("@t1248 Save pressed without a session, then the session: the edit stays on
     await finish(run, testInfo);
   }
 });
+
+test("@t1247 text typed in an open field survives a reload of the note that answers late", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a } = started;
+    let release: () => void = () => undefined;
+    const answer = new Promise<void>((resolve) => (release = resolve));
+    let held = 0;
+    await a.page.route(`**/api/mindmaps/${run.alphaFile}?*`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      held += 1;
+      await answer;
+      await route.fallback();
+    });
+    await a.page.getByTestId("toolbar-reload").click();
+    await expect.poll(() => held, { message: "the reload is waiting for the server" }).toBe(1);
+
+    await node(a.page, "Alpha").click();
+    await node(a.page, "Alpha").press("r");
+    const input = a.page.getByTestId("node-rename-input");
+    await input.fill("Alpha typed");
+    const answered = a.page.waitForResponse((response) => response.url().includes(run!.alphaFile) && response.request().method() === "GET");
+    release();
+    await (await answered).finished();
+    await a.page.waitForTimeout(1_000);
+
+    await expect(input, "the field stays open with its text").toHaveValue("Alpha typed");
+    await input.press("Enter");
+    await expectStoredTitles(run, ["Alpha typed", "Beta", "Gamma"]);
+  } finally {
+    await finish(run, testInfo);
+  }
+});

@@ -145,6 +145,7 @@ const appCopy = {
       "Dieses Dokument ist gerade in einer Sync-Sitzung aktiv. Änderungen werden über die Verbindung gespeichert.",
     noSession:
       "Noch nicht gespeichert: Es besteht keine Sync-Verbindung. Die App versucht es weiter. Bitte die Seite nicht neu laden.",
+    reloadKept: "Nicht neu geladen, damit deine inzwischen gemachte Eingabe erhalten bleibt.",
     syncFailed:
       "Dieses Dokument konnte nicht über die aktive Sync-Sitzung gespeichert werden. Bitte Verbindung prüfen und erneut versuchen.",
     quotaReached:
@@ -214,6 +215,7 @@ const appCopy = {
       "This document is active in a sync session. Changes are saved through the connection.",
     noSession:
       "Your changes are not saved: there is no sync connection. The app keeps trying. Do not reload the page.",
+    reloadKept: "Not reloaded, so that what you typed meanwhile is kept.",
     syncFailed:
       "This document could not be saved through the active sync session. Check the connection and try again.",
     quotaReached:
@@ -949,12 +951,15 @@ function HomeContent({
       path: string,
       preserveForwardNavigation = false,
       origin?: TabOrigin,
+      /** Asked after the read: true leaves the open document on screen. */
+      keepScreen?: () => boolean,
     ): Promise<boolean> => {
       const workspace = browserWorkspaceRef.current;
       if (!workspace) return false;
       if (!(await settleCurrentDocument())) return false;
       if (!preserveForwardNavigation) clearLocalForwardNavigation();
       const doc = parseFile(path, await workspace.read(path));
+      if (keepScreen?.()) return false;
       currentFileRef.current = path;
       rememberTabOrigin({ source: "local", workspaceId: null, filename: path }, origin);
       setDocument(doc);
@@ -1171,7 +1176,20 @@ function HomeContent({
     if (mapView === "workspace" || healthOpen) void loadWorkspaceGraph();
   }, [mapView, healthOpen, loadWorkspaceGraph]);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (keepInput?: boolean) => {
+    // Input made while the answer is on its way would be lost with the replaced document (#1247).
+    const before = useMindMapStore.getState();
+    const keepScreen = () => {
+      if (keepInput !== true) return false;
+      const now = useMindMapStore.getState();
+      const keep =
+        now.yDoc !== before.yDoc ||
+        now.editRevision !== before.editRevision ||
+        window.document.querySelector('[data-testid="node-rename-input"]') !== null ||
+        window.document.activeElement?.matches('[data-testid="node-editor"] :is(input, textarea, [contenteditable="true"])') === true;
+      if (keep && now.yDoc === before.yDoc) showNotice(copy.reloadKept);
+      return keep;
+    };
     // Use the currently loaded document's filename, not the initial default
     const current = useMindMapStore.getState().document;
     const filename = currentFileRef.current || current?.filePath;
@@ -1191,22 +1209,24 @@ function HomeContent({
       browserWorkspaceRef.current &&
       isLocalDoc(current, browserWorkspaceFiles)
     ) {
-      await openLocalFile(current.filePath);
+      await openLocalFile(current.filePath, false, undefined, keepScreen);
       return;
     }
     const doc = await loadMindmap(filename, cloudWorkspace?.id);
-    setDocument(doc);
+    if (!keepScreen()) setDocument(doc);
   }, [
     browserWorkspaceFiles,
     cloudWorkspace?.id,
+    copy.reloadKept,
     loadBrowserWorkspaceDocument,
     openLocalFile,
     setDocument,
+    showNotice,
   ]);
 
   /** Reload by toolbar or shortcut: refused while the edits exist on this screen only (#1248). */
   const reloadOnRequest = useCallback(async () => {
-    if (!notSaving) await reload();
+    if (!notSaving) await reload(true);
   }, [notSaving, reload]);
 
   /** Resolves to false, without opening anything, when pending edits could not be saved first. */

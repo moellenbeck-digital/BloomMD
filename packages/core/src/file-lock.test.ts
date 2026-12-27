@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs/promises";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileLockTimeoutError, withFileLock } from "./file-lock";
@@ -206,21 +206,22 @@ describe("writing a note (#1288)", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
-  test("a reader without the lock never sees an empty or half written file", async () => {
-    const file = join(dir, "gross.md");
-    await writeFile(file, `# Karte\n\n${"Zeile\n".repeat(200_000)}Ende\n`);
+  // Deterministic stand-in for "never half written": the content is never changed in place.
+  test("a save replaces the file: a reader that already has it open still gets the complete old content", async () => {
+    const file = join(dir, "offen.md");
+    await writeFile(file, "# Vorher\n");
     const store = new FileStore({ baseDir: dir, backupsEnabled: false });
-    const doc = await store.read("gross.md");
-    let writing = true;
-    const writes = (async () => {
-      for (let index = 0; index < 10; index += 1) await store.write(doc);
-      writing = false;
-    })();
-    let broken = 0;
-    while (writing) if (!(await readFile(file, "utf8")).trimEnd().endsWith("Ende")) broken += 1;
-    await writes;
-    expect(broken).toBe(0);
-  }, 30_000);
+    const doc = await store.read("offen.md");
+    doc.nodes.get(doc.rootId)!.title = "Nachher";
+    const handle = await open(file, "r");
+    try {
+      await store.write(doc);
+      expect(await handle.readFile("utf8")).toBe("# Vorher\n");
+    } finally {
+      await handle.close();
+    }
+    expect(await readFile(file, "utf8")).toContain("Nachher");
+  });
 
   test("permissions and links survive, a read-only file is refused, no temp file stays", async () => {
     const vault = await mkdtemp(join(dir, "vault-"));

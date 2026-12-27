@@ -252,6 +252,13 @@ test("@t1220 connect only the note the ticket was requested for", async ({ brows
     const title = `Ordner ${run.tag}`;
     await offerFolder(a.page, filename, `---\ntitle: ${title}\nid: ordner-${run.tag}\n---\n\n# ${title}\n`);
 
+    // The folder is already open, so the local file is one choice away while the ticket is on its way.
+    const folder = a.page.getByRole("combobox", { name: "Local workspace file" });
+    await a.page.getByTestId("open-browser-workspace").click();
+    await expect(folder).toBeVisible();
+    await openFromFileList(a.page, run.alphaFile, run.rootTitle);
+    await synced(a);
+
     // Input while the note loads again: it connects afterwards without loading another document.
     const load = await hold(a.page, fileRequest(run.alphaFile), "GET");
     await a.page.getByTestId("toolbar-reload").click();
@@ -261,8 +268,7 @@ test("@t1220 connect only the note the ticket was requested for", async ({ brows
     await load.release();
     await expect.poll(() => tickets.count()).toBeGreaterThan(0);
 
-    await a.page.getByTestId("open-browser-workspace").click();
-    await a.page.getByRole("combobox", { name: "Local workspace file" }).selectOption(filename);
+    await folder.selectOption(filename);
     await expect(node(a.page, title)).toBeVisible();
     const before = a.syncConnections();
     await tickets.release();

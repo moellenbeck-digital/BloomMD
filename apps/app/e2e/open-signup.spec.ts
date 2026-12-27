@@ -297,6 +297,8 @@ test.describe("global cap for account mails (#169)", () => {
   test("refuses the registration at the hourly cap, sends no mail and counts in the database", async ({ request }) => {
     test.setTimeout(240_000 + MIN_WINDOW_LEFT_MS);
     await waitForRoomInHourWindow();
+    // After a new full hour the day count still holds the mails of the earlier tests: both windows start at zero.
+    await resetMailBudget();
     let accepted = 0;
     let refused: { email: string; response: APIResponse } | null = null;
 

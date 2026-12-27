@@ -24,10 +24,15 @@ const API_ORIGIN = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${proces
 const RATE_LIMIT = Number(process.env.BLOOMMD_MCP_RATE_LIMIT ?? 12);
 const DOC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../docs/REMOTE-MCP.md");
 
+// Anmeldung und Registrierung zählen je Client-Adresse (Login: 10 je 15 Minuten). Die Suite teilt sich eine Adresse; weitere
+// Konten dieser Suite stoßen sonst an die Grenze und lassen fremde Fälle scheitern. Der Testserver (`next dev`) wertet
+// `X-Forwarded-For` aus, dieser Fall bekommt damit eine eigene Adresse.
+const OWN_SOURCE = { "X-Forwarded-For": `198.51.100.${1 + Math.floor(Math.random() * 250)}` };
+
 const json = () => ({ headers: { Origin: API_ORIGIN, "Content-Type": "application/json" } });
 
 async function login(page: Page, email: string) {
-  const response = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  const response = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(response.status(), "Login-Antwort").toBe(303);
   expect(decodeURIComponent(response.headers().location ?? ""), "Login-Weiterleitung").not.toContain("error");
 }
@@ -88,7 +93,7 @@ test.describe("Remote-MCP (Cloud)", () => {
     const big = "Team – Gross.md";
     const addition = `Ergänzung ${run}`;
 
-    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN }, form: { name: "T1301 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
+    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { name: "T1301 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
     expect(signup.status()).toBe(303);
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
     await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
@@ -254,7 +259,7 @@ test.describe("Remote-MCP (Cloud)", () => {
       });
     } finally {
       for (const tokenId of tokenIds) await owner.delete("/api/account/access-tokens", { ...json(), data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
-      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN, ...OWN_SOURCE }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
       expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
     }
   });

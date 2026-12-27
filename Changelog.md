@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben: Hat iCloud eine Datei des Vaults ausgelagert (EDEADLK), lädt der Agent sie nach und versucht es erneut. Klappt das nicht, nennt die Meldung Datei, Grund und Abhilfe (`brctl download`). / Fixed: when iCloud has offloaded a vault file (EDEADLK), the agent downloads it and retries. If that fails, the message names the file, the reason and the remedy. (Ticket 1257)
 - Behoben: Schreiben mehrere Agenten gleichzeitig dieselbe Vault-Karte, gehen bestätigte Änderungen nicht mehr still verloren; wer zu spät kommt, bekommt einen Konflikt. / Fixed: several agents writing the same vault map at once no longer lose confirmed changes silently; the later writer gets a conflict. (Ticket 1260)
 - Behoben: In der Web-App bleibt die Synchronisation erhalten, wenn die schon geöffnete Notiz erneut angeklickt oder ausgewählt wird. Vorher gingen danach getippte Änderungen verloren (Ticket 1213). / Fixed: in the web app, sync stays on when the note already open is clicked or picked again. Before, changes typed afterwards were lost (ticket 1213).
 - Behoben (Datei-Modus): Speicherst du eine Notiz und wechselst zu einer anderen, stellt der Sync-Server nicht mehr den alten Stand wieder her, wenn sich die Datei inzwischen geändert hat und kein Gerät mehr in der Notiz ist (Ticket 1214). / Fixed (file mode): after a note was changed on disk while no device had it open, the sync server no longer writes its older state back over it (ticket 1214).

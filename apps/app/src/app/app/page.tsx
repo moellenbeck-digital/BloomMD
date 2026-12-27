@@ -1667,6 +1667,23 @@ function HomeContent({
     [isOpenCloudFile],
   );
 
+  // After a rename that succeeded: the dialog does not wait for the ticket. Only for a document that
+  // shares the history of its room, so that input made meanwhile is merged when the join arrives.
+  // A join that fails shows in the sync indicator, which offers to try again.
+  const rejoinInBackground = useCallback(
+    function join(current: MindMapDocument, isCurrent: () => boolean) {
+      const roomWasLeft = useMindMapStore.getState().watchRoomDeparture();
+      void connectDocumentSync(current, isCurrent).catch((reconnectError: unknown) => {
+        console.warn("[BloomMD] Cloud sync is unavailable:", reconnectError);
+        if (roomWasLeft() || !isCurrent()) return;
+        useMindMapStore.getState().failRoomJoin(() => {
+          if (isCurrent()) join(useMindMapStore.getState().document!, isCurrent);
+        });
+      });
+    },
+    [connectDocumentSync],
+  );
+
   const persistDocumentBeforeRename = useCallback(
     async (doc: MindMapDocument, filename: string) => {
       const response = await fetch(
@@ -1775,8 +1792,12 @@ function HomeContent({
       // The rename is done by then: a session that cannot be joined again does not undo it.
       const rejoinRoom = async (filename: string) => {
         if (!isStillOpen(filename, workspaceId)) return;
-        await connectDocumentSync(useMindMapStore.getState().document!, () => isStillOpen(filename, workspaceId)).catch(
-          (reconnectError: unknown) => console.warn("[BloomMD] Cloud sync is unavailable:", reconnectError),
+        const current = useMindMapStore.getState().document!;
+        const isCurrent = () => isStillOpen(filename, workspaceId);
+        if (roomTakesTitle) return rejoinInBackground(current, isCurrent);
+        // This note was not connected yet: input made before the join would be lost, so the dialog waits.
+        await connectDocumentSync(current, isCurrent).catch((reconnectError: unknown) =>
+          console.warn("[BloomMD] Cloud sync is unavailable:", reconnectError),
         );
       };
 
@@ -1926,7 +1947,7 @@ function HomeContent({
           try {
             await connectDocumentSync(
               activeDocument,
-              () => isOpenCloudFile(oldFilename),
+              () => isStillOpen(oldFilename, workspaceId),
             );
           } catch (reconnectError) {
             console.error(
@@ -1945,6 +1966,7 @@ function HomeContent({
       isOpenCloudFile,
       isStillOpen,
       openDocumentIsLocal,
+      rejoinInBackground,
       copy.fileRenameConflict,
       copy.fileRenameFailed,
       persistDocumentBeforeRename,

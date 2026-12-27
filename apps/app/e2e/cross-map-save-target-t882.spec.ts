@@ -583,6 +583,137 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
       await page.waitForTimeout(3_000);
       expect(await cloudTitles(request, goal)).not.toContain("Zweiter Stand");
     });
+    /** Öffnet eine Map und wartet auf den Sync-Raum; danach bleiben alle weiteren Tickets liegen. */
+    async function openThenHoldTickets(page: Page, caseId: string) {
+      const request = page.request;
+      const goal = `e2e-t882s-${caseId}-${runId}.md`;
+      await prepare(page, caseId, {});
+      await createCloudMap(request, goal, goalMarkdown("CLOUD"));
+      const current = (await (await request.get(`/api/mindmaps/${goal}`, { headers: HEADERS })).json()) as { storage: { version: number } };
+      expect((await request.put(`/api/mindmaps/${goal}`, {
+        headers: HEADERS,
+        data: { markdown: goalMarkdown("CLOUD").replace("## Ergebnis", "## Ergebnis\n\n## Zweiter Stand"), expectedVersion: current.storage.version },
+      })).ok()).toBe(true);
+      const other = `e2e-t882s-${caseId}-other-${runId}.md`;
+      await createCloudMap(request, other, sourceMarkdown("CLOUD", goal));
+      let hold = false;
+      let waiting = 0;
+      let release = () => {};
+      const released = new Promise<void>((resolve) => { release = resolve; });
+      await page.route("**/api/sync-ticket", async (route) => {
+        if (hold) {
+          waiting += 1;
+          await released;
+        }
+        await route.continue();
+      });
+      await page.reload();
+      await page.getByTitle(/Open file browser|Datei-Browser/).click();
+      await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+      await expect(node(page, "Zweiter Stand")).toBeVisible();
+      await expect(page.getByTestId("sync-status")).toContainText(/Synchronisiert|Synced/);
+      hold = true;
+      return { request, goal, other, release, waiting: () => waiting };
+    }
+
+    const renameOpenMap = async (page: Page, filename: string, title: string) => {
+      await page.getByTitle(/Open file browser|Datei-Browser/).click();
+      await page.locator(`[data-testid="file-drawer-item"][data-filename="${filename}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+      await page.getByTestId("file-context-rename").click();
+      await page.getByTestId("rename-mindmap-input").fill(title);
+      await page.getByTestId("rename-mindmap-submit").click();
+    };
+
+    /** Eingabe ohne „Speichern“: sie darf nur über die später stehende Verbindung zum Server kommen. */
+    const typeChild = async (page: Page, title: string) => {
+      await closeOverlays(page);
+      await node(page, "Ergebnis").click();
+      await page.getByTestId("node-action-add-child").click();
+      const input = page.locator('[data-testid="mindmap-node"] input').first();
+      await input.fill(title);
+      await input.press("Enter");
+      await expect(node(page, title)).toBeVisible();
+    };
+
+    const count = (titles: string[], title: string) => titles.filter((entry) => entry === title).length;
+
+    test("@t882 Umbenennen: Dialog zu ohne Verbindung, spätere Eingabe kommt genau einmal an", async ({ page }) => {
+      const { request, goal, release, waiting } = await openThenHoldTickets(page, "bg-rename");
+      const patched = page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes(goal));
+      await renameOpenMap(page, goal, `Hintergrund ${runId}`);
+      const newName = ((await (await patched).json()) as { newFilename: string }).newFilename;
+      await expect(page.getByTestId("rename-mindmap-input")).toHaveCount(0, { timeout: 15_000 });
+      await expect.poll(waiting).toBeGreaterThan(0);
+
+      await typeChild(page, EDIT);
+      release();
+
+      await expect.poll(() => cloudTitles(request, newName), { timeout: 30_000 }).toContain(EDIT);
+      await page.waitForTimeout(3_000);
+      const titles = await cloudTitles(request, newName);
+      for (const title of [EDIT, `Hintergrund ${runId}`, "Ergebnis", "Zweiter Stand"]) expect(count(titles, title), title).toBe(1);
+      await expect(node(page, EDIT)).toHaveCount(1);
+    });
+
+    test("@t882 Neuaufbau scheitert nach dem Umbenennen: die Sync-Anzeige meldet es und verbindet neu", async ({ page }) => {
+      // Die Sync-Anzeige steht erst ab 1536 px Breite in der Kopfzeile.
+      await page.setViewportSize({ width: 1600, height: 900 });
+      const { request, goal } = await openThenHoldTickets(page, "bg-failed");
+      let broken = true;
+      await page.route("**/api/sync-ticket", (route) => (broken ? route.fulfill({ status: 500, body: "{}" }) : route.fallback()));
+      const patched = page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes(goal));
+      await renameOpenMap(page, goal, `Ohne Ticket ${runId}`);
+      const newName = ((await (await patched).json()) as { newFilename: string }).newFilename;
+      await expect(page.getByTestId("rename-mindmap-input")).toHaveCount(0);
+      const status = page.getByTestId("sync-status");
+      const retry = status.getByRole("button");
+      await expect(retry).toBeVisible();
+      // Ohne Verbindung getippt und gespeichert, danach neu verbunden: genau einmal.
+      await typeChild(page, EDIT);
+      await page.getByTestId("toolbar-save").click();
+      await expect.poll(() => cloudTitles(request, newName)).toContain(EDIT);
+      broken = false;
+      await page.unroute("**/api/sync-ticket");
+      await retry.click();
+      await expect(status).toContainText(/Synchronisiert|Synced/, { timeout: 30_000 });
+      await page.waitForTimeout(3_000);
+      const titles = await cloudTitles(request, newName);
+      for (const title of [EDIT, `Ohne Ticket ${runId}`, "Ergebnis", "Zweiter Stand"]) expect(count(titles, title), title).toBe(1);
+      await expect(node(page, EDIT)).toHaveCount(1);
+    });
+
+    test("@t882 Umbenennen, tippen und wechseln, bevor das Ticket da ist: nichts geht verloren, die andere Map bleibt", async ({ page }) => {
+      const { request, goal, other, release, waiting } = await openThenHoldTickets(page, "bg-switch");
+      const before = await cloudTitles(request, other);
+      const patched = page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes(goal));
+      await renameOpenMap(page, goal, `Gewechselt ${runId}`);
+      const newName = ((await (await patched).json()) as { newFilename: string }).newFilename;
+      await expect(page.getByTestId("rename-mindmap-input")).toHaveCount(0, { timeout: 15_000 });
+      await expect.poll(waiting).toBeGreaterThan(0);
+
+      await typeChild(page, EDIT);
+      await closeOverlays(page);
+      await openCloudMap(page, other);
+      release();
+
+      await expect.poll(() => cloudTitles(request, newName), { timeout: 30_000 }).toContain(EDIT);
+      await page.waitForTimeout(3_000);
+      expect(count(await cloudTitles(request, newName), EDIT)).toBe(1);
+      expect((await cloudTitles(request, other)).sort()).toEqual(before.sort());
+    });
+
+    test("@t882 Löschen: fertig ohne Verbindung zur nächsten Map", async ({ page }) => {
+      const { request, goal, release } = await openThenHoldTickets(page, "bg-delete");
+      const deleted = page.waitForResponse((response) => response.request().method() === "DELETE" && response.url().includes(goal));
+      await page.getByTitle(/Open file browser|Datei-Browser/).click();
+      await page.locator(`[data-testid="file-drawer-item"][data-filename="${goal}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+      await page.getByTestId("file-context-delete").click();
+      await page.getByTestId("file-context-confirm-delete").click();
+      expect((await deleted).ok()).toBe(true);
+      await expect(node(page, "CLOUD Quelle")).toBeVisible({ timeout: 15_000 });
+      release();
+      expect((await request.get(`/api/mindmaps/${goal}`, { headers: HEADERS })).status()).toBe(404);
+    });
   }
 
   test("@t882 gleicher Name und Titel im Ordner und in der Cloud: beide bekommen einen Tab", async ({ page }) => {

@@ -601,6 +601,8 @@ export class KnowledgeService {
     } catch {
       // An invalid path fails in the store; it still needs some key.
     }
+    // Verknüpfte Dateien: Änderung landet in der verknüpften Datei.
+    if (!key.startsWith("create:")) normalized = (await this.store.canonicalPath?.(normalized).catch(() => null)) ?? normalized;
     const lockKey = foldName(normalized);
     const previous = this.locks.get(lockKey) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(task);

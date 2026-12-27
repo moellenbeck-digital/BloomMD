@@ -1,6 +1,6 @@
 /**
  * One writer process of `vault-parallel.test.ts`: adds its own nodes to a shared synthetic map and
- * prints which changes were confirmed as written. Arguments: vault, map path, writer name, count.
+ * prints which changes were confirmed as written. Arguments: vault, map path (several names of one map joined by "|" take turns), writer name, count.
  */
 import { KnowledgeConflictError, VaultKnowledgeStore } from "./knowledge-store";
 import { KnowledgeService } from "./knowledge-service";
@@ -13,7 +13,8 @@ for (let index = 0; index < Number(count); index += 1) {
   const title = `Eintrag ${writer}-${index}`;
   for (let attempt = 0; attempt < 500; attempt += 1) {
     try {
-      const result = await service.updateMap({ path, nodes: [{ title }] });
+      const paths = path.split("|");
+      const result = await service.updateMap({ path: paths[index % paths.length]!, nodes: [{ title }] });
       if (result.mode === "written") confirmed.push(title);
       break;
     } catch (error) {

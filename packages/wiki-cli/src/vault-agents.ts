@@ -383,13 +383,20 @@ export class GuardedVaultStore implements KnowledgeStore {
     return written;
   }
 
+  async canonicalPath(path: string): Promise<string> {
+    return (await this.accessOf(path)).safe;
+  }
+
   async freePath(area: string, title: string): Promise<string> {
     const { rights } = await this.identity();
-    if (accessFor(rights, area) === "kein") {
+    const refuse = async () => {
       await this.record(area, "write", "denied");
-      throw new Error(`No access to "${area || "(top level)"}".`);
-    }
-    return this.inner.freePath(area, title);
+      return new Error(`No access to "${area || "(top level)"}".`);
+    };
+    if (accessFor(rights, area) === "kein") throw await refuse();
+    const path = await this.inner.freePath(area, title);
+    if (accessFor(rights, vaultAreaPath(path)) === "kein") throw await refuse();
+    return path;
   }
 
   async remove(path: string, expectedVersion?: string): Promise<void> {

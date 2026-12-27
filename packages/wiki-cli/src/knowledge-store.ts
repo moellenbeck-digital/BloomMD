@@ -3,7 +3,7 @@
  * cloud workspace. Both expose the same small interface; access rules, the change log, undo and
  * proposals are handled once in `KnowledgeService`.
  */
-import { appendFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { appendFile, chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { accessFor, AgentLedger, areaSegments, CLOUD_AREA_SEPARATOR, cloudAreaOf, foldName, vaultAreaPath, type AgentAccessConfig, type AgentStateFiles } from "@bloommd/core/agent-ledger";
 import { withFileLock } from "@bloommd/core/file-lock";
@@ -62,6 +62,8 @@ export interface KnowledgeStore {
   read(path: string): Promise<KnowledgeDocument>;
   /** Writes when `expectedVersion` still matches (null = must not exist yet). */
   write(path: string, markdown: string, expectedVersion: string | null, meta?: KnowledgeWriteMeta): Promise<KnowledgeWriteResult>;
+  /** The one path a vault map is known by, however it was asked for (vault only). */
+  canonicalPath?(path: string): Promise<string>;
   /** A free path for a new map of `title` in `area`. */
   freePath(area: string, title: string): Promise<string>;
   /** When a map last changed, without opening it (vault only); null for a missing map. */
@@ -98,14 +100,6 @@ export class KnowledgeMapOpenError extends Error {
   }
 }
 
-/** Saving a map replaces its file, which would turn a link into a second file; the link is left alone. */
-export class KnowledgeLinkError extends Error {
-  constructor(path: string) {
-    super(`„${path}“ ist eine Datei-Verknüpfung; bitte unter dem echten Pfad bearbeiten. Nichts wurde geschrieben. / "${path}" is a file link; please edit it under its real path. Nothing was written.`);
-    this.name = "KnowledgeLinkError";
-  }
-}
-
 export { foldName };
 
 /** True when `path` is `root` or lies inside it (both absolute, already resolved). */
@@ -135,18 +129,24 @@ export function safeSegment(value: string): string {
 
 /**
  * Writes next to the target and renames: Obsidian, iCloud and other processes never see a half-written
- * file, and the content is on disk before the new name points to it.
+ * file, and the content is on disk before the new name points to it. Rechte der Zieldatei übernehmen.
  */
 async function writeAtomically(full: string, text: string): Promise<void> {
   const temp = join(dirname(full), `.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.bloommd-tmp`);
+  const existing = await stat(full).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  });
   try {
-    const handle = await open(temp, "wx");
+    // Rechte der Zieldatei übernehmen.
+    const handle = await open(temp, "wx", existing ? existing.mode & 0o777 : 0o666);
     try {
       await handle.writeFile(text, "utf8");
       await handle.sync();
     } finally {
       await handle.close();
     }
+    if (existing) await chmod(temp, existing.mode & 0o7777);
     await rename(temp, full);
   } finally {
     // Gone after the rename; left over only when something failed.
@@ -235,29 +235,50 @@ export class VaultKnowledgeStore implements KnowledgeStore {
   /**
    * The vault path as it is on disk: every existing folder or file is matched case- and
    * Unicode-insensitively, so `arbeit/plan.md` names `Arbeit/Plan.md` (on APFS they are the same
-   * file, and the area rules must see the real folder). Symlinks that lead out of the vault are
-   * refused: the nearest existing ancestor must resolve inside the vault.
+   * file, and the area rules must see the real folder).
+   * Verknüpfte Dateien: Änderung landet in der verknüpften Datei.
    */
   async resolve(path: string): Promise<{ safe: string; full: string }> {
-    const parts = safeVaultPath(path).split("/").map((part) => part.normalize("NFC"));
-    const resolved: string[] = [];
+    const notFound = () => new Error(`Map "${path}" not found.`);
+    const asked = await this.onDisk(safeVaultPath(path).split("/"));
+    const realRoot = await realpath(this.root);
+    // Asked of the file system itself, not of the folder listings: those may be a moment old.
+    let count = asked.length;
+    let real: string | null = null;
+    while ((real = await realpath(join(this.root, ...asked.slice(0, count))).catch(() => null)) === null) {
+      // Something is there but leads nowhere.
+      if (count === 0 || (await lstat(join(this.root, ...asked.slice(0, count))).then(() => true, () => false))) throw notFound();
+      count -= 1;
+    }
+    if (!isInside(realRoot, real)) throw notFound();
+    const target = [...relative(realRoot, real).split(sep).filter(Boolean), ...asked.slice(count)];
+    const found = await this.onDisk(target);
+    let safe: string;
+    try {
+      safe = safeVaultPath(found.join("/"));
+    } catch {
+      throw notFound();
+    }
+    return { safe, full: join(this.root, safe) };
+  }
+
+  async canonicalPath(path: string): Promise<string> {
+    return (await this.resolve(path)).safe;
+  }
+
+  /** `parts` in the spelling on disk, as far as they exist. */
+  private async onDisk(parts: string[]): Promise<string[]> {
+    const wanted = parts.map((part) => part.normalize("NFC"));
+    const spelled: string[] = [];
     let dir = this.root;
-    let existing = this.root;
-    for (const part of parts) {
+    for (const part of wanted) {
       const names = await this.names(dir);
       const match = names?.find((name) => name.normalize("NFC") === part) ?? names?.find((name) => foldName(name) === foldName(part));
-      resolved.push(match ?? part);
-      dir = join(dir, match ?? part);
-      if (!match) {
-        resolved.push(...parts.slice(resolved.length));
-        break;
-      }
-      existing = dir;
+      if (!match) break;
+      spelled.push(match);
+      dir = join(dir, match);
     }
-    const safe = safeVaultPath(resolved.join("/"));
-    const [realRoot, realExisting] = await Promise.all([realpath(this.root), realpath(existing).catch(() => null)]);
-    if (!realExisting || !isInside(realRoot, realExisting)) throw new Error(`"${path}" leads outside the vault.`);
-    return { safe, full: join(this.root, safe) };
+    return [...spelled, ...wanted.slice(spelled.length)];
   }
 
   private async names(dir: string): Promise<string[] | null> {
@@ -289,7 +310,6 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     // Several agents run as several processes: reading, comparing the version and replacing the
     // file happen under one lock, or the later write drops the earlier one without notice (#1260).
     return withFileLock(full, async () => {
-      if ((await lstat(full).catch(() => null))?.isSymbolicLink()) throw new KnowledgeLinkError(safe);
       const exists = await stat(full).then(() => true, () => false);
       const current = exists ? await this.readText(safe, full) : null;
       if (expectedVersion === null ? current !== null : current === null || knowledgeVersion(current) !== expectedVersion) {

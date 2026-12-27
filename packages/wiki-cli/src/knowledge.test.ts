@@ -1,7 +1,7 @@
 import { hashWikiBody } from "@bloommd/core/wiki";
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
-import { chmod, lstat, mkdtemp, truncate, readdir, readFile, symlink, writeFile, mkdir } from "node:fs/promises";
+import { chmod, mkdtemp, truncate, readdir, readFile, symlink, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentLedger, knowledgeVersion, vaultArea, type AgentDocuments, type AgentStateFiles } from "@bloommd/core/agent-ledger";
@@ -375,10 +375,10 @@ describe("review hardening", () => {
     const outside = await mkdtemp(join(tmpdir(), "bloommd-outside-"));
     await writeFile(join(outside, "Geheim.md"), "# Geheim\n", "utf8");
     await symlink(outside, join(root, "Link"));
-    await expect(service.getMap("Link/Geheim.md")).rejects.toThrow(/outside the vault/);
-    await expect(service.createMap({ area: "Link", title: "Neu" })).rejects.toThrow(/outside the vault/);
+    await expect(service.getMap("Link/Geheim.md")).rejects.toThrow(/not found/);
+    await expect(service.createMap({ area: "Link", title: "Neu" })).rejects.toThrow(/not found/);
     await symlink(join(outside, "Geheim.md"), join(root, "Schule", "Verlinkt.md"));
-    await expect(service.getMap("Schule/Verlinkt.md")).rejects.toThrow(/outside the vault/);
+    await expect(service.getMap("Schule/Verlinkt.md")).rejects.toThrow(/not found/);
     expect(await readdir(outside)).toEqual(["Geheim.md"]);
   });
 
@@ -1527,23 +1527,5 @@ describe("status spelling of hand-written maps", () => {
     const names = (hits: Array<{ path: string }>) => [...new Set(hits.map((hit) => hit.path))].sort();
     expect(names((await service.search("schreibweise")).hits)).toEqual(["Learnings/Gueltig.md"]);
     expect(names((await service.search("schreibweise", { includeStale: true })).hits)).toEqual(["Learnings/Alles-Gross.md", "Learnings/Gross.md", "Learnings/Gueltig.md", "Learnings/Klein.md"]);
-  });
-});
-
-describe("a map that is a file link", () => {
-  test.skipIf(process.platform === "win32")("is not replaced by an agent; the change goes through the real path", async () => {
-    const { root, service } = await vault();
-    const { path } = await service.createMap({ area: "Schule", title: "Physik" });
-    const linked = "Schule/Verweis.md";
-    await symlink(join(root, path), join(root, linked));
-    const before = await readFile(join(root, path), "utf8");
-
-    await expect(service.updateMap({ path: linked, nodes: [{ title: "Optik" }] })).rejects.toThrow("bitte unter dem echten Pfad bearbeiten");
-    expect((await lstat(join(root, linked))).isSymbolicLink()).toBe(true);
-    expect(await readFile(join(root, path), "utf8")).toBe(before);
-    expect((await readdir(join(root, "Schule"))).filter((name) => name.endsWith(".bloommd-tmp"))).toEqual([]);
-
-    await service.updateMap({ path, nodes: [{ title: "Optik" }] });
-    expect(await readFile(join(root, linked), "utf8")).toContain("Optik");
   });
 });

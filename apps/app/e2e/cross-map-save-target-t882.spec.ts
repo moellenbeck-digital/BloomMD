@@ -702,6 +702,62 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
       expect((await cloudTitles(request, other)).sort()).toEqual(before.sort());
     });
 
+    for (const ticket of ["verzögert", "gescheitert"] as const) {
+      test(`@t882 Ticket ${ticket}: Löschen, Titel, Inhalt und Neu vor dem Beitritt bleiben`, async ({ page }) => {
+        await page.setViewportSize({ width: 1600, height: 900 });
+        const { request, goal, release, waiting } = await openThenHoldTickets(page, `bg-lost-${ticket === "verzögert" ? "slow" : "broken"}`);
+        let broken = ticket === "gescheitert";
+        if (broken) await page.route("**/api/sync-ticket", (route) => (broken ? route.fulfill({ status: 500, body: "{}" }) : route.fallback()));
+        const patched = page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes(goal));
+        await renameOpenMap(page, goal, `Verlust ${ticket} ${runId}`);
+        const newName = ((await (await patched).json()) as { newFilename: string }).newFilename;
+        await expect(page.getByTestId("rename-mindmap-input")).toHaveCount(0, { timeout: 30_000 });
+        const status = page.getByTestId("sync-status");
+        if (broken) await expect(status.getByRole("button")).toBeVisible();
+        else await expect.poll(waiting).toBeGreaterThan(0);
+        await closeOverlays(page);
+
+        await typeChild(page, EDIT);
+        await node(page, "Ergebnis").dblclick();
+        const input = page.locator('[data-testid="mindmap-node"] input').first();
+        await input.fill("Umbenannt");
+        await input.press("Enter");
+        await expect(node(page, "Umbenannt")).toBeVisible();
+        await node(page, "Zweiter Stand").click();
+        await page.keyboard.press("Delete");
+        const confirm = page.getByRole("button", { name: /^(Löschen|Delete)$/ });
+        if (await confirm.count()) await confirm.first().click();
+        await expect(node(page, "Zweiter Stand")).toHaveCount(0);
+        await node(page, "Umbenannt").click();
+        await page.getByTestId("node-action-open-editor").click();
+        const editor = page.locator(".mdxeditor [contenteditable]").first();
+        await editor.click();
+        await page.keyboard.type("Inhalt ohne Verbindung");
+        await expect(editor).toContainText("Inhalt ohne Verbindung");
+
+        // Schließen oder Neuladen vor dem Beitritt fragt nach.
+        const warns = () => page.evaluate(() => !window.dispatchEvent(new Event("beforeunload", { cancelable: true })));
+        expect(await warns()).toBe(true);
+
+        if (broken) {
+          broken = false;
+          release();
+          await status.getByRole("button").click();
+        } else release();
+        await expect(status).toContainText(/Synchronisiert|Synced/, { timeout: 60_000 });
+        await page.waitForTimeout(8_000);
+
+        const stored = (await (await request.get(`/api/mindmaps/${newName}`, { headers: HEADERS })).json()) as { nodes: Record<string, { title: string; content: string }> };
+        const titles = Object.values(stored.nodes).map((entry) => entry.title);
+        expect(titles.sort()).toEqual([EDIT, "Umbenannt", `Verlust ${ticket} ${runId}`].sort());
+        expect(Object.values(stored.nodes).find((entry) => entry.title === "Umbenannt")?.content).toContain("Inhalt ohne Verbindung");
+        await expect(node(page, "Zweiter Stand")).toHaveCount(0);
+        await expect(node(page, "Umbenannt")).toHaveCount(1);
+        await expect(node(page, EDIT)).toHaveCount(1);
+        expect(await warns()).toBe(false);
+      });
+    }
+
     test("@t882 Löschen: fertig ohne Verbindung zur nächsten Map", async ({ page }) => {
       const { request, goal, release } = await openThenHoldTickets(page, "bg-delete");
       const deleted = page.waitForResponse((response) => response.request().method() === "DELETE" && response.url().includes(goal));

@@ -97,6 +97,8 @@ async function setup() {
   await writeFile(join(baseDir, "start.md"), MARKDOWN);
   const config = { baseDir, port: 0, persistDebounceMs: 50, destroyDelayMs: 100 };
   const manager = createRoomManager(config, createFilePersistence(config));
+  // Runs before the folder is removed, so no late write creates it again.
+  cleanups.push(() => manager.shutdown());
   const { app, websocket } = createSyncServer(manager, config);
   const server = Bun.serve({ port: 0, fetch: app.fetch, websocket });
   cleanups.push(() => server.stop(true));

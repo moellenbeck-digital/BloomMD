@@ -108,7 +108,7 @@ export interface AgentDocuments {
   /** Writes when `expectedVersion` still matches (null = must not exist yet). */
   write(path: string, markdown: string, expectedVersion: string | null): Promise<{ version: string; /** The file time this write left behind, for stores with files. */ fileChangedAt?: number }>;
   /** Deletes a document; without it, undoing a created document is refused. */
-  remove?(path: string): Promise<void>;
+  remove?(path: string, expectedVersion?: string): Promise<void>;
 }
 
 export const AGENT_HISTORY_LIMIT = 300;
@@ -560,7 +560,7 @@ export class AgentLedger {
     let fileChangedAt: number | undefined;
     if (record.before === null) {
       if (!store.remove) throw new Error("Removing a created cloud map is not supported; delete it in BloomMD.");
-      await store.remove(record.path);
+      await store.remove(record.path, current.version);
     } else {
       ({ version: restored, fileChangedAt } = await store.write(record.path, record.before, current.version));
     }

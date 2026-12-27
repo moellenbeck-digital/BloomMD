@@ -147,6 +147,11 @@ interface MindMapState {
   disconnectSync: () => Promise<void>;
   /** Takes back a session left with `disconnectSync`. False, without effect, when another one is in place. */
   resumeSync: (session: SyncProvider) => boolean;
+  /**
+   * Call before fetching a sync ticket. The returned check is true once the room was left in the
+   * meantime: that ticket must not be used to join it any more.
+   */
+  watchRoomDeparture: () => () => boolean;
   setSelectedNodeId: (id: string | null) => void;
   revealNode: (id: string) => void;
   setSelectedNodeIds: (ids: string[]) => void;
@@ -275,6 +280,8 @@ function buildSyncWebSocketUrl(syncUrl: string, filename: string): string {
 
 /** Bumped by every connect and disconnect; a connect that waits for the local queue checks it. */
 let connectEpoch = 0;
+// Counts the times the room was left: a ticket that arrives afterwards must not join again.
+let leaveCount = 0;
 let pendingRoomState: RoomStateRequest | null = null;
 
 /** Gives up a running read of the room state; its connection is closed. */
@@ -799,11 +806,20 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     get().syncProvider?.retry();
   },
 
+  watchRoomDeparture: () => {
+    const seen = leaveCount;
+    return () => seen !== leaveCount;
+  },
+
   disconnectSync: async () => {
+    leaveCount += 1;
     connectEpoch += 1;
-    await cancelRoomState()?.closed;
     const { syncProvider } = get();
+    await cancelRoomState()?.closed;
     if (syncProvider) await syncProvider.disconnectAndWait();
+    // Another document may have been opened and joined meanwhile: its session stays.
+    const joined = get().syncProvider;
+    if (joined && joined !== syncProvider) return;
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });
   },
 

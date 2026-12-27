@@ -1687,8 +1687,9 @@ function HomeContent({
               identity?: { name?: string | null; email?: string | null };
             }>;
           });
+        const roomWasLeft = useMindMapStore.getState().watchRoomDeparture();
         const { websocketUrl, permission, identity } = await requestTicket();
-        if (attempt !== connectAttemptRef.current || useMindMapStore.getState().yDoc !== yDoc || !isCurrent()) return;
+        if (attempt !== connectAttemptRef.current || roomWasLeft() || useMindMapStore.getState().yDoc !== yDoc || !isCurrent()) return;
         useMindMapStore
           .getState()
           .connectSyncUrl(
@@ -1717,6 +1718,13 @@ function HomeContent({
     [openDocumentIsLocal],
   );
 
+  // Rename, delete and restore wait for the server; the user may open another note meanwhile.
+  const isStillOpen = useCallback(
+    (filename: string, workspaceId: string | undefined) =>
+      isOpenCloudFile(filename) && useMindMapStore.getState().document?.storage?.workspaceId === workspaceId,
+    [isOpenCloudFile],
+  );
+
   const persistDocumentBeforeRename = useCallback(
     async (doc: MindMapDocument, filename: string) => {
       const response = await fetch(
@@ -1739,6 +1747,7 @@ function HomeContent({
       // open in the canvas.
       if (payload.storage && isOpenCloudFile(filename))
         useMindMapStore.getState().setStorageMetadata(payload.storage);
+      return payload.storage;
     },
     [copy.fileRenameFailed, isOpenCloudFile],
   );
@@ -1773,29 +1782,60 @@ function HomeContent({
         }
       }
       const activeDocument = isActiveFile ? store.document : null;
+      // A cloud map joins its room after a ticket request, and nothing in the store shows that
+      // request. So it is always left, which also gives up a join that is still on its way.
       const inSyncRoom =
         isActiveFile &&
         Boolean(syncUrl) &&
-        (store.syncProvider !== null || store.syncStatus !== "disconnected");
+        (activeDocument?.storage?.mode === "database" || store.syncProvider !== null || store.syncStatus !== "disconnected");
       const reconnectRemote =
         inSyncRoom && activeDocument?.storage?.mode === "database";
+      // Only a connected room holds the new title. Otherwise it is saved like that of any other map,
+      // after the room was left.
+      const roomTakesTitle = store.syncStatus === "connected";
       let leftRoom = false;
       let targetDocument = activeDocument;
       let renamedInactiveDocument: MindMapDocument | null = null;
       let previousTitle: string | undefined;
       let titleChanged = false;
       let titlePersistedBeforeRename = false;
+      // Held before the first await: only this note is written, whatever is open later.
+      const session = isActiveFile ? store.yDoc : null;
+      const workspaceId = activeDocument?.storage?.workspaceId;
+      const sameSession = () => useMindMapStore.getState().yDoc === session;
+      let heldDocument: MindMapDocument | null = null;
 
-      const persistRenamedDocument = async () => {
-        const documentToPersist = isActiveFile
-          ? useMindMapStore.getState().document
-          : renamedInactiveDocument;
-        if (!documentToPersist || !titleChanged) return;
+      const persistRenamedDocument = async (rollback = false) => {
+        if (!titleChanged) return;
+        let documentToPersist = isActiveFile ? heldDocument : renamedInactiveDocument;
+        if (!documentToPersist) return;
+        if (isActiveFile && sameSession()) {
+          documentToPersist = useMindMapStore.getState().document!;
+        } else if (isActiveFile) {
+          // Leaving the note saves its pending edits, so the title may be stored already.
+          const stored = await loadMindmap(oldFilename, workspaceId ?? cloudWorkspace?.id);
+          if (stored.frontmatter.title === documentToPersist.frontmatter.title) {
+            heldDocument = stored;
+            titlePersistedBeforeRename = true;
+            return;
+          }
+          if (rollback) documentToPersist = documentWithRootTitle(stored, documentToPersist.frontmatter.title!);
+        }
         const revisionBeforeSave = useMindMapStore.getState().editRevision;
-        await persistDocumentBeforeRename(documentToPersist, oldFilename);
+        const storage = await persistDocumentBeforeRename(documentToPersist, oldFilename);
         titlePersistedBeforeRename = true;
+        if (!isActiveFile) return;
+        heldDocument = { ...documentToPersist, storage: storage ?? documentToPersist.storage };
         // The whole open document was written, so its edits up to here are saved.
-        if (isActiveFile) useMindMapStore.getState().markSaved(revisionBeforeSave);
+        if (sameSession()) useMindMapStore.getState().markSaved(revisionBeforeSave);
+      };
+
+      // The rename is done by then: a session that cannot be joined again does not undo it.
+      const rejoinRoom = async (filename: string) => {
+        if (!isStillOpen(filename, workspaceId)) return;
+        await connectDocumentSync(useMindMapStore.getState().document!, () => isStillOpen(filename, workspaceId)).catch(
+          (reconnectError: unknown) => console.warn("[BloomMD] Cloud sync is unavailable:", reconnectError),
+        );
       };
 
       try {
@@ -1811,6 +1851,7 @@ function HomeContent({
         if (titleChanged) {
           if (isActiveFile) {
             store.renameNode(targetDocument.rootId, title);
+            heldDocument = useMindMapStore.getState().document;
           } else {
             renamedInactiveDocument = documentWithRootTitle(
               targetDocument,
@@ -1821,6 +1862,12 @@ function HomeContent({
 
         if (newFilename === oldFilename) {
           if (!reconnectRemote) await persistRenamedDocument();
+          else if (!roomTakesTitle && titleChanged) {
+            await store.disconnectSync();
+            leftRoom = true;
+            await persistRenamedDocument();
+            await rejoinRoom(oldFilename);
+          }
           return { success: true, filename: oldFilename };
         }
 
@@ -1829,17 +1876,18 @@ function HomeContent({
           // mutation. Refresh only the storage metadata afterwards; the local Y.Doc remains active.
           await store.disconnectSync();
           leftRoom = true;
+          if (!roomTakesTitle) await persistRenamedDocument();
           const latest = await loadMindmap(
             oldFilename,
             activeDocument?.storage?.workspaceId ?? cloudWorkspace?.id,
           );
-          if (latest.storage)
+          if (latest.storage && isStillOpen(oldFilename, workspaceId))
             useMindMapStore.getState().setStorageMetadata(latest.storage);
         } else {
           await persistRenamedDocument();
           // A file's room is addressed by its filename. Leave it before the rename: whatever it
           // received afterwards would be saved under the old name (#798).
-          if (inSyncRoom) {
+          if (inSyncRoom && isStillOpen(oldFilename, workspaceId)) {
             await store.disconnectSync();
             leftRoom = true;
           }
@@ -1878,7 +1926,8 @@ function HomeContent({
             actualFilename,
           ),
         );
-        if (isActiveFile) {
+        const stillOpen = isActiveFile && isStillOpen(oldFilename, workspaceId);
+        if (stillOpen) {
           currentFileRef.current = actualFilename;
           // Keep the directory the server document was loaded with: in file mode it is what sets the
           // path apart from a folder file of the new name (see isLocalDoc).
@@ -1894,23 +1943,22 @@ function HomeContent({
               });
           }
         }
-        if (isActiveFile && reconnectRemote) {
-          await connectDocumentSync(
-            useMindMapStore.getState().document!,
-            () => isOpenCloudFile(actualFilename),
-          );
-        }
+        if (stillOpen && reconnectRemote) await rejoinRoom(actualFilename);
         return { success: true, filename: actualFilename };
       } catch (error) {
         console.error("[BloomMD] File rename failed:", error);
         const current = useMindMapStore.getState();
         if (activeDocument && titleChanged && previousTitle) {
-          current.renameNode(activeDocument.rootId, previousTitle);
+          if (sameSession()) {
+            current.renameNode(activeDocument.rootId, previousTitle);
+          } else if (heldDocument) {
+            heldDocument = documentWithRootTitle(heldDocument, previousTitle);
+          }
         }
         if (titlePersistedBeforeRename) {
           try {
             if (isActiveFile && activeDocument) {
-              await persistRenamedDocument();
+              await persistRenamedDocument(true);
             } else if (renamedInactiveDocument && previousTitle) {
               await persistDocumentBeforeRename(
                 documentWithRootTitle(renamedInactiveDocument, previousTitle),
@@ -1932,7 +1980,7 @@ function HomeContent({
           ? copy.fileRenameConflict
           : copy.fileRenameFailed;
         showNotice(message, activeDocument?.rootId);
-        if (leftRoom && activeDocument) {
+        if (leftRoom && activeDocument && isStillOpen(oldFilename, workspaceId)) {
           try {
             await connectDocumentSync(
               activeDocument,
@@ -1953,6 +2001,7 @@ function HomeContent({
       cloudWorkspace?.id,
       connectDocumentSync,
       isOpenCloudFile,
+      isStillOpen,
       openDocumentIsLocal,
       copy.fileRenameConflict,
       copy.fileRenameFailed,
@@ -2030,13 +2079,21 @@ function HomeContent({
         activeDocument.storage?.mode === "database" ? activeDocument.storage : null;
       const reconnect = Boolean(
         syncUrl &&
-        (store.syncProvider !== null || store.syncStatus !== "disconnected"),
+        (activeStorage || store.syncProvider !== null || store.syncStatus !== "disconnected"),
       );
-      const stillCurrent = () => isOpenCloudFile(filename);
+      const stillCurrent = () => isStillOpen(filename, activeDocument.storage?.workspaceId);
+      // Built before the first await: it names the open document.
+      const url = historyUrl();
+      const rejoin = async (current: MindMapDocument, failure: string) => {
+        if (!reconnect || !stillCurrent()) return;
+        await connectDocumentSync(current, stillCurrent).catch((reconnectError: unknown) => {
+          console.error(failure, reconnectError);
+        });
+      };
       try {
         // The sync server rejects document mutations while this client still occupies the room.
         if (reconnect) await store.disconnectSync();
-        const response = await fetch(historyUrl(), {
+        const response = await fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ revisionId: revision.id }),
@@ -2048,26 +2105,23 @@ function HomeContent({
           throw new Error(payload?.code ?? "RESTORE_FAILED");
         }
       } catch (error) {
-        if (reconnect && stillCurrent()) {
-          await connectDocumentSync(activeDocument, stillCurrent).catch(
-            (reconnectError: unknown) => {
-              console.error(
-                "[BloomMD] Failed to reconnect after a failed restore:",
-                reconnectError,
-              );
-            },
-          );
-        }
+        await rejoin(activeDocument, "[BloomMD] Failed to reconnect after a failed restore:");
         throw error;
       }
+      // Another note was opened meanwhile: it stays as it is.
+      if (!stillCurrent()) return;
       // Show the restored note; loading it joins the session again.
-      const restored = await loadMindmap(
-        filename,
-        activeStorage?.workspaceId ?? cloudWorkspace?.id,
-      );
+      let restored: MindMapDocument;
+      try {
+        restored = await loadMindmap(filename, activeStorage?.workspaceId ?? cloudWorkspace?.id);
+      } catch (error) {
+        await rejoin(activeDocument, "[BloomMD] Failed to reconnect after a restore:");
+        throw error;
+      }
+      if (!stillCurrent()) return;
       setDocument(restored);
     },
-    [cloudWorkspace?.id, connectDocumentSync, historyUrl, isOpenCloudFile, setDocument, syncUrl],
+    [cloudWorkspace?.id, connectDocumentSync, historyUrl, isStillOpen, setDocument, syncUrl],
   );
 
   // Conflict copies point to their original, when it still exists.
@@ -2125,12 +2179,7 @@ function HomeContent({
         activeDocument?.storage?.mode === "database"
           ? activeDocument.storage
           : null;
-      const reconnectRemote = Boolean(
-        isActiveFile &&
-        activeStorage &&
-        syncUrl &&
-        (store.syncProvider !== null || store.syncStatus !== "disconnected"),
-      );
+      const reconnectRemote = Boolean(isActiveFile && activeStorage && syncUrl);
       let deleteCompleted = false;
       const workspaceId = activeStorage?.workspaceId ?? cloudWorkspace?.id;
       const query = workspaceQuery(workspaceId);
@@ -2159,7 +2208,7 @@ function HomeContent({
           removeTab(tabs, tabKey({ source: "cloud", workspaceId: cloudWorkspace?.id ?? null, filename })),
         );
 
-        if (!isActiveFile) return;
+        if (!isActiveFile || !isStillOpen(filename, activeDocument?.storage?.workspaceId)) return;
 
         currentFileRef.current = "";
         setDocument(null);
@@ -2169,19 +2218,19 @@ function HomeContent({
           files?: Array<{ filename: string }>;
         };
         const nextFile = filesPayload.files?.[0];
-        if (nextFile) await openMindmap(nextFile.filename);
+        if (nextFile && !currentFileRef.current) await openMindmap(nextFile.filename);
       } catch (error) {
         console.error("[BloomMD] Delete mindmap failed:", error);
         if (
           !deleteCompleted &&
           reconnectRemote &&
           activeDocument &&
-          isOpenCloudFile(filename)
+          isStillOpen(filename, activeDocument.storage?.workspaceId)
         ) {
           try {
             await connectDocumentSync(
               activeDocument,
-              () => isOpenCloudFile(filename),
+              () => isStillOpen(filename, activeDocument.storage?.workspaceId),
             );
           } catch (reconnectError) {
             console.error(
@@ -2208,6 +2257,7 @@ function HomeContent({
       connectDocumentSync,
       copy.readDenied,
       isOpenCloudFile,
+      isStillOpen,
       openMindmap,
       setDocument,
       showNotice,

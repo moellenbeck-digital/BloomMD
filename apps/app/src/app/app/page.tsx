@@ -65,6 +65,7 @@ import {
   type WorkspaceSourceTarget,
   type WorkspaceMapViewport,
   type LocalViewState,
+  fileBaseRevisions,
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
@@ -824,6 +825,7 @@ function HomeContent({
           body: JSON.stringify({
             markdown: serializeForTransport(doc),
             expectedVersion: doc.storage?.version,
+            baseRevisions: fileBaseRevisions(doc),
           }),
         },
       );
@@ -868,9 +870,12 @@ function HomeContent({
       if (!response.ok) throw new Error(await response.text());
       const result = (await response.json()) as {
         storage?: MindMapDocument["storage"];
+        fileRevision?: string;
       };
       if (result.storage)
         useMindMapStore.getState().setStorageMetadata(result.storage);
+      if (result.fileRevision && useMindMapStore.getState().document?.filePath === doc.filePath)
+        useMindMapStore.getState().setFileRevision(doc.filePath, result.fileRevision);
       return saved();
     },
     [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.syncActive, copy.syncFailed, showNotice],
@@ -1677,19 +1682,23 @@ function HomeContent({
           body: JSON.stringify({
             markdown: serializeForTransport(doc),
             expectedVersion: doc.storage?.version,
+            baseRevisions: fileBaseRevisions(doc),
           }),
         },
       );
       const payload = (await response.json().catch(() => ({}))) as {
         storage?: MindMapDocument["storage"];
+        fileRevision?: string;
         error?: string;
       };
       if (!response.ok) throw new Error(payload.error || copy.fileRenameFailed);
+      if (payload.fileRevision && useMindMapStore.getState().document?.filePath === doc.filePath)
+        useMindMapStore.getState().setFileRevision(doc.filePath, payload.fileRevision);
       // Renaming an inactive file must not overwrite the storage metadata of the file currently
       // open in the canvas.
       if (payload.storage && isOpenCloudFile(filename))
         useMindMapStore.getState().setStorageMetadata(payload.storage);
-      return payload.storage;
+      return { storage: payload.storage, fileRevision: payload.fileRevision };
     },
     [copy.fileRenameFailed, isOpenCloudFile],
   );
@@ -1761,13 +1770,18 @@ function HomeContent({
             titlePersistedBeforeRename = true;
             return;
           }
-          if (rollback) documentToPersist = documentWithRootTitle(stored, documentToPersist.frontmatter.title!);
+          // A file may have changed meanwhile: only the title goes onto what it holds now.
+          if (rollback || !stored.storage) documentToPersist = documentWithRootTitle(stored, documentToPersist.frontmatter.title!);
         }
         const revisionBeforeSave = useMindMapStore.getState().editRevision;
-        const storage = await persistDocumentBeforeRename(documentToPersist, oldFilename);
+        const { storage, fileRevision } = await persistDocumentBeforeRename(documentToPersist, oldFilename);
         titlePersistedBeforeRename = true;
-        if (!isActiveFile) return;
-        heldDocument = { ...documentToPersist, storage: storage ?? documentToPersist.storage };
+        if (!isActiveFile) {
+          // A rollback writes over what was just saved.
+          if (renamedInactiveDocument) renamedInactiveDocument = { ...renamedInactiveDocument, fileRevision };
+          return;
+        }
+        heldDocument = { ...documentToPersist, storage: storage ?? documentToPersist.storage, fileRevision };
         // The whole open document was written, so its edits up to here are saved.
         if (sameSession()) useMindMapStore.getState().markSaved(revisionBeforeSave);
       };
@@ -3356,14 +3370,24 @@ function HomeContent({
           onResolve={async (resolution) => {
             const pending = conflict;
             setConflict(null);
-            if (resolution === "reload") {
+            // A file note: its queued edits and its room still hold "mine", which would return over the
+            // chosen version with the next keystroke (#1251). Drop the session, load, join again.
+            const showStored = async () => {
+              const current = useMindMapStore.getState().document;
+              const rejoinFile = Boolean(syncUrl && current && !current.storage && !isLocalDoc(current, browserWorkspaceFiles));
+              if (rejoinFile) await useMindMapStore.getState().discardSync();
               await reload();
+              const next = useMindMapStore.getState().document;
+              if (rejoinFile && next) await connectDocumentSync(next);
+            };
+            if (resolution === "reload") {
+              await showStored();
               return;
             }
             if (resolution === "keep-mine") {
               // The user saw the diff and chose: save against the current version instead of the
               // stale one they started from.
-              await fetch(
+              const kept = await fetch(
                 `/api/mindmaps/${encodeURIComponent(pending.filename)}`,
                 {
                   method: "PUT",
@@ -3374,14 +3398,16 @@ function HomeContent({
                   }),
                 },
               );
-              await reload();
+              // Nothing is dropped before "mine" is stored.
+              if (!kept.ok) return setConflict(pending);
+              await showStored();
               return;
             }
             // Save copy: keep both versions instead of making the user pick a loser.
             const copyName =
               pending.filename.replace(/\.md$/i, "") +
               `-kopie-${Date.now()}.md`;
-            await fetch("/api/mindmaps", {
+            const copied = await fetch("/api/mindmaps", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3389,7 +3415,8 @@ function HomeContent({
                 markdown: pending.mine,
               }),
             });
-            await reload();
+            if (!copied.ok) return setConflict(pending);
+            await showStored();
           }}
         />
       )}

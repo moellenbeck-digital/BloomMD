@@ -134,7 +134,7 @@ export class SyncProvider {
   private readonly reconnectBaseDelayMs: number;
   private readonly maxReconnectAttempts: number;
   private reconcilingColor = false;
-  private readonly offline: OfflineQueueOptions | null;
+  private offline: OfflineQueueOptions | null;
   private lineageId: string | undefined;
   private readonly capabilityWaitMs: number;
   /**
@@ -571,6 +571,19 @@ export class SyncProvider {
       setTimeout(finish, 1000);
       this.disconnect();
     });
+  }
+
+  /** Destroys the session and drops its queued edits: the user chose another version over them (#1251). */
+  async discardAndDestroy(): Promise<void> {
+    const offline = this.offline;
+    // Cleared first, so that leaving does not queue the discarded state again.
+    this.offline = null;
+    if (this.persistHandler) this.doc.off("update", this.persistHandler);
+    if (this.pageHideHandler && typeof window !== "undefined") window.removeEventListener("pagehide", this.pageHideHandler);
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.persistHandler = this.pageHideHandler = this.saveTimer = null;
+    this.destroy();
+    await offline?.storage.clear(offline.key);
   }
 
   destroy(): void {

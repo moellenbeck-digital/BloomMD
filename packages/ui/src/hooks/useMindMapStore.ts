@@ -7,6 +7,8 @@ import {
   isWorkspaceMindMap,
   documentToYDoc,
   yDocToDocument,
+  contentRevision,
+  serializeToMarkdown,
   yRenameNode,
   yMoveNode,
   yUpdateContentDiff,
@@ -134,6 +136,11 @@ interface MindMapState {
   resolveConflict: (copyId: string, resolution: "adopt" | "discard") => void;
   setDocumentFilePath: (filePath: string) => void;
   setStorageMetadata: (storage: MindMapDocument["storage"]) => void;
+  /** File mode (#1251): the content of the file this session may write over. `shared` is what it held when it left the room, which the sync server writes into the file. */
+  fileBase: { path: string; saved: string; shared?: string } | null;
+  setFileRevision: (filePath: string, revision: string) => void;
+  /** Leaves the room and drops the queued edits of this note: the user chose another version. */
+  discardSync: () => Promise<void>;
   loadFromSync: (filePath: string, syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   connectSync: (syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   /**
@@ -306,6 +313,35 @@ export function setOfflineStorageForTests(storage: OfflineStorage | null | undef
   offlineStorage = storage;
 }
 
+function revisionOfState(state: Uint8Array): string {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, state);
+    return contentRevision(serializeToMarkdown(yDocToDocument(doc)));
+  } catch {
+    return ""; // Unreadable: the next save asks instead of overwriting.
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** Called before the status leaves "connected": until then the sync server wrote what this session shows. */
+function keepSharedRevision(): void {
+  const { syncStatus, document: doc, fileBase } = useMindMapStore.getState();
+  if (syncStatus !== "connected" || !doc || doc.storage || fileBase?.path !== doc.filePath) return;
+  useMindMapStore.setState({ fileBase: { ...fileBase, shared: contentRevision(serializeToMarkdown(doc)) } });
+}
+
+/** The versions of a file the client may write over; undefined for cloud notes (they carry a version). */
+export function fileBaseRevisions(doc: MindMapDocument): string[] | undefined {
+  if (doc.storage) return undefined;
+  if (doc.fileRevision) return [doc.fileRevision];
+  const { fileBase: base, syncStatus } = useMindMapStore.getState();
+  // A connected room is authoritative, and it writes the file itself: there is nothing to compare.
+  if (base?.path !== doc.filePath || syncStatus === "connected") return undefined;
+  return base.shared ? [base.saved, base.shared] : [base.saved];
+}
+
 function emitSyncE2EEvent(name: string, detail: Record<string, unknown>) {
   if (typeof window === "undefined") return;
   try {
@@ -398,7 +434,24 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (yDoc) yResolveConflict(yDoc, copyId, resolution);
   },
 
-  setDocument: (doc, yDocOverride) => {
+  fileBase: null,
+
+  setFileRevision: (path, saved) => set({ fileBase: { path, saved } }),
+
+  discardSync: async () => {
+    leaveCount += 1;
+    connectEpoch += 1;
+    const { syncProvider } = get();
+    set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], offlinePending: false });
+    await syncProvider?.discardAndDestroy();
+  },
+
+  setDocument: (loaded, yDocOverride) => {
+    // The revision is kept beside the document: the Y.Doc does not carry it, and every save moves it.
+    const { fileRevision, ...rest } = loaded ?? ({} as Partial<MindMapDocument>);
+    const doc = loaded && (rest as MindMapDocument);
+    if (fileRevision) set({ fileBase: { path: doc!.filePath, saved: fileRevision } });
+    else if (get().fileBase?.path !== doc?.filePath) set({ fileBase: null });
     cancelRoomState();
     cancelPendingNodeFocus();
     requestAutoEditToken += 1;
@@ -493,7 +546,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { document: doc, yDoc } = get();
     if (!doc) return;
     if (yDoc) yDoc.getMap("meta").set("filePath", filePath);
-    set({ document: { ...doc, filePath } });
+    const base = get().fileBase;
+    set({ document: { ...doc, filePath }, ...(base?.path === doc.filePath ? { fileBase: { ...base, path: filePath } } : {}) });
   },
 
   loadFromSync: (filePath, syncUrl, awarenessIdentity) => {
@@ -645,6 +699,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       lineageId,
       onStatusChange: (status) => {
         emitSyncE2EEvent("status", { status });
+        if (status !== "connected") keepSharedRevision();
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
         // Keep the last known collaborators during an automatic reconnect. Explicit provider
         // destruction and access revocation clear presence below.
@@ -790,6 +845,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       const openFilePath = get().document?.filePath ?? doc.filePath;
       if (meta.get("filePath") !== openFilePath) meta.set("filePath", openFilePath);
       get().setDocument(yDocToDocument(restored), restored);
+      // The queued edits were made on an older state of the file than the one just read (#1251).
+      const fileBase = get().fileBase;
+      if (fileBase) set({ fileBase: { path: fileBase.path, saved: record.base ? revisionOfState(record.base) : "" } });
       set({ offlinePending: true });
       launch(restored, { ...offline, base: record.base, log: record.log, logGone: record.logGone }, undefined, record.lineageId);
     });
@@ -809,6 +867,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     connectEpoch += 1;
     const { syncProvider } = get();
     await cancelRoomState()?.closed;
+    keepSharedRevision();
     if (syncProvider) await syncProvider.disconnectAndWait();
     // Another document may have been opened and joined meanwhile: its session stays.
     const joined = get().syncProvider;

@@ -1,3 +1,4 @@
+import { contentRevision } from "@bloommd/core";
 import { parseFile, serializeForTransport, serializeToMarkdown } from "@bloommd/core/parser";
 import { cloudFilenameFromPath } from "@bloommd/core/agent-ledger";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
@@ -67,6 +68,7 @@ export async function GET(request: Request, { params }: RouteParams) {
       rootId: doc.rootId,
       preamble: doc.preamble ?? "",
       storage: doc.storage,
+      ...(doc.storage ? {} : { fileRevision: contentRevision(serializeToMarkdown(doc)) }),
     });
   } catch (err) {
     console.error("[BloomMD] Mindmap read failed:", err instanceof Error ? err.name : "unknown");
@@ -91,7 +93,7 @@ export async function PUT(request: Request, { params }: RouteParams) {
       console.error("[BloomMD] Mindmap workspace resolution failed:", err instanceof Error ? err.name : "unknown");
       return workspaceErrorResponse(err, "Mindmap not found.");
     }
-    const { markdown, expectedVersion, overwrite, agentMeta } = await readJsonBody<{ markdown?: string; expectedVersion?: number; overwrite?: boolean; agentMeta?: unknown }>(request, 11 * 1024 * 1024);
+    const { markdown, expectedVersion, baseRevisions, overwrite, agentMeta } = await readJsonBody<{ markdown?: string; expectedVersion?: number; baseRevisions?: unknown; overwrite?: boolean; agentMeta?: unknown }>(request, 11 * 1024 * 1024);
     if (!markdown) return NextResponse.json({ error: "markdown field is required" }, { status: 400 });
     const current = await store.read(filename);
     if (current.storage?.mode === "database") {
@@ -159,12 +161,19 @@ export async function PUT(request: Request, { params }: RouteParams) {
     if (doc.storage && expectedVersion != null && !overwrite) {
       doc.storage = { ...doc.storage, version: expectedVersion };
     }
+    // A file has no version counter: the client names the content it may write over (#1251). A
+    // client that names none (mobile, desktop) writes as before.
+    if (!doc.storage && !overwrite && Array.isArray(baseRevisions)) {
+      const stored = contentRevision(serializeToMarkdown(current));
+      if (!baseRevisions.includes(stored) && stored !== contentRevision(serializeToMarkdown(doc))) throw new Error("VERSION_CONFLICT");
+    }
     const saved = await store.write(doc);
 
     return NextResponse.json({
       filePath: saved.filePath,
       frontmatter: saved.frontmatter,
       storage: saved.storage,
+      ...(saved.storage ? {} : { fileRevision: contentRevision(serializeToMarkdown(saved)) }),
     });
   } catch (err) {
     if (err instanceof RequestSecurityError) return NextResponse.json({ error: err.message }, { status: err.status });

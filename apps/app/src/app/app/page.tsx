@@ -1878,6 +1878,20 @@ function HomeContent({
             title,
           );
           if (stored) return;
+          // The room saves on its own time and may write between our read and our write: then the server
+          // answers with a version conflict. Take the version it stored and write once more; if the title is
+          // there by now, nothing is left to do (#1249).
+          try {
+            await persistRenamedDocument();
+          } catch (error) {
+            const latest = await loadMindmap(oldFilename, workspaceId ?? cloudWorkspace?.id).catch(() => null);
+            if (!latest) throw error;
+            if (latest.storage && sameSession() && isStillOpen(oldFilename, workspaceId))
+              useMindMapStore.getState().setStorageMetadata(latest.storage);
+            if (latest.frontmatter.title === title) return;
+            await persistRenamedDocument();
+          }
+          return;
         }
         await persistRenamedDocument();
       };

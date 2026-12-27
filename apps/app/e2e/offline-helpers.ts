@@ -284,7 +284,10 @@ async function confirmAndLogin(page: Page, email: string) {
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `confirmation mail to ${email}`, timeout: 15_000 }).not.toBeNull();
   await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
   const origin = new URL(page.url()).origin;
-  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  // Sign-in is rate limited per client address (10 per 15 minutes) and every case signs in from localhost, so a
+  // suite with more cases would be refused. Each sign-in counts for its own address (honoured outside production).
+  const client = `10.48.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
+  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin, "x-forwarded-for": client }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(response.status(), "login").toBe(303);
   expect(decodeURIComponent(response.headers().location ?? ""), "login redirect").not.toContain("error");
   await page.goto("/app?lang=en");

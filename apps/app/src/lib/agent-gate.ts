@@ -1,4 +1,4 @@
-import { accessFor, allowedAreasOf, cloudAreaOf, hasAreaRule, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
+import { accessFor, allowedAreasOf, AREA_REQUEST_TOOL, cloudAreaOf, hasAreaRule, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
 import { normalizeMarkdownFilename } from "@bloommd/core/paths";
 import { NextResponse } from "next/server";
 import type { ApiRequestIdentity } from "./auth";
@@ -123,9 +123,6 @@ export function agentReadOnlyResponse(gate: AgentGate) {
   return denied(gate, `The agent "${gate.agentName}" may only read in "${areaLabel(gate.area)}". Ask the workspace owner to allow proposals or writing there.`, "AGENT_READ_ONLY");
 }
 
-/** Asking for the area: the tool of the agent, named in the answer for an area the token has no rule for. */
-export const PROPOSE_AREA_TOOL = "bloommd_propose_area";
-
 /**
  * An agent with `kein` for the area of a new or renamed map. The answer depends on the rights of the token only, never on
  * maps that exist (#598, #705): without an own rule for the area (the default `kein` applies) the area does not exist for
@@ -137,7 +134,7 @@ export function agentNoAccessResponse(gate: AgentGate) {
   if (gate.rights && !hasAreaRule(gate.rights, gate.area)) {
     const label = areaLabel(gate.area);
     return NextResponse.json(
-      { error: `Bereich „${label}“ existiert für dich nicht / The area "${label}" does not exist for you. Use one of allowedAreas, or ask the workspace owner for this area with ${PROPOSE_AREA_TOOL}.`, code: "AREA_UNKNOWN", allowedAreas },
+      { error: `Bereich „${label}“ existiert für dich nicht / The area "${label}" does not exist for you. Use one of allowedAreas, or ask the workspace owner for this area with ${AREA_REQUEST_TOOL}.`, code: "AREA_UNKNOWN", allowedAreas },
       { status: 404 },
     );
   }

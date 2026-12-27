@@ -182,6 +182,9 @@ export function cloudFilenameFromPath(filename: string): string {
   return area.length ? `${area.join(CLOUD_AREA_SEPARATOR)}${CLOUD_TITLE_SEPARATOR}${stripAreaPrefix(title, area.join("/"))}` : title;
 }
 
+/** The MCP tool with which an agent asks the workspace owner for an area; its requests live in the proposals of the token (#1297). */
+export const AREA_REQUEST_TOOL = "bloommd_propose_area";
+
 /** The longest title that goes into a file name; longer ones are cut at a word boundary (#1297). */
 export const MAX_TITLE_LENGTH = 80;
 

@@ -1,4 +1,4 @@
-import { accessFor, outlineDiff, type OutlineChange } from "@bloommd/core/agent-ledger";
+import { accessFor, AREA_REQUEST_TOOL, areaKey, normalizeAreaPath, outlineDiff, type AgentAccess, type OutlineChange } from "@bloommd/core/agent-ledger";
 import { approvedProposalMarkdown } from "@bloommd/core/knowledge";
 import { NextResponse } from "next/server";
 import { isAgentTokenIdentity } from "./agent-gate";
@@ -15,6 +15,7 @@ import {
   getWorkspaceForUser,
   normalizeUuid,
   readCloudDocument,
+  setAgentTokenRights,
   type AgentTokenProposalRecord,
   type WorkspaceRecord,
 } from "./db";
@@ -75,20 +76,50 @@ export async function agentOwnerContext(request: Request, workspaceParam: string
   return { identity, userId, workspace, reviewerName: identity.name?.trim() || identity.email || "Owner" };
 }
 
+/** An area request of an agent (`bloommd_propose_area`, #1297) lives in the proposals but changes no map. */
+export function isAreaRequest(proposal: Pick<AgentTokenProposalRecord, "tool">) {
+  return proposal.tool === AREA_REQUEST_TOOL;
+}
+
+const GRANTABLE: readonly AgentAccess[] = ["read", "propose", "write"];
+
 /** What a proposal changes, as a short outline, and whether the map moved on since it was made. */
 export async function describeProposal(context: OwnerContext, proposal: AgentTokenProposalRecord) {
+  if (isAreaRequest(proposal)) {
+    // No map is involved: the owner decides about a right for an area (agent, area, reason and requested right are in the record).
+    const { proposedMarkdown: _empty, ...rest } = proposal;
+    return { ...rest, kind: "area" as const, stale: false, changes: [] as OutlineChange[] };
+  }
   const current = await readCloudDocument(context.userId, proposal.filename, context.workspace.id);
   const stale = proposal.baseVersion === null ? current !== null : current === null || current.version !== proposal.baseVersion;
   const { proposedMarkdown: _markdown, ...rest } = proposal;
-  return { ...rest, stale, changes: outlineDiff(current?.markdown ?? null, proposal.proposedMarkdown).slice(0, 60) as OutlineChange[] };
+  return { ...rest, kind: "map" as const, stale, changes: outlineDiff(current?.markdown ?? null, proposal.proposedMarkdown).slice(0, 60) as OutlineChange[] };
+}
+
+/**
+ * Accepts an area request: the token gets a rule for the area with the requested right or the one the owner chose
+ * (`access`), and the request is closed with the reviewer's name. Other rules of the token stay as they are; an older
+ * rule for the same area is replaced. A request changes nothing before this call.
+ */
+async function approveAreaRequest(context: OwnerContext, proposal: AgentTokenProposalRecord, access: AgentAccess | undefined) {
+  const granted = access ?? proposal.requestedAccess ?? "propose";
+  if (!GRANTABLE.includes(granted)) throw new AgentReviewError(400, "INVALID_ACCESS", "The right must be read, propose or write.");
+  const area = normalizeAreaPath(proposal.area);
+  if (!area) throw new AgentReviewError(409, "AGENT_PROPOSAL_CONFLICT", "The area request has no valid area.");
+  const current = await getAgentTokenRights(proposal.tokenId, context.workspace.id);
+  const kept = Object.fromEntries(Object.entries(current.areas ?? {}).filter(([key]) => areaKey(key) !== areaKey(area)));
+  await setAgentTokenRights({ userId: context.userId, workspaceId: context.workspace.id, tokenId: proposal.tokenId, rights: { access: current.access, areas: { ...kept, [area]: granted } } });
+  const changeId = await finishAgentTokenProposal({ userId: context.userId, workspaceId: context.workspace.id, proposal, action: "approved", reviewerName: context.reviewerName, reason: `Area "${area}" opened for ${proposal.agentName}: ${granted}` });
+  return { applied: proposal.id, changeId, area, access: granted, reviewer: context.reviewerName };
 }
 
 /**
  * Applies a proposal as the signed-in owner. When the map changed since the proposal, the owner
  * has to decide knowingly (`overwrite`): the log keeps what was replaced.
  */
-export async function approveAgentTokenProposal(context: OwnerContext, proposalId: string, options: { overwrite?: boolean } = {}) {
+export async function approveAgentTokenProposal(context: OwnerContext, proposalId: string, options: { overwrite?: boolean; access?: AgentAccess } = {}) {
   const proposal = await getAgentTokenProposal({ userId: context.userId, workspaceId: context.workspace.id, proposalId });
+  if (isAreaRequest(proposal)) return approveAreaRequest(context, proposal, options.access);
   const current = await readCloudDocument(context.userId, proposal.filename, context.workspace.id);
   const changed = proposal.baseVersion === null ? current !== null : current === null || current.version !== proposal.baseVersion;
   if (changed && !options.overwrite) {

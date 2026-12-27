@@ -179,6 +179,8 @@ const appCopy = {
     fileRenameFailed: "Datei konnte nicht umbenannt werden.",
     createFailed: "Die Mindmap konnte nicht angelegt werden. Die geöffnete Mindmap bleibt unverändert.",
     fileRenameConflict: "Eine Mindmap mit diesem Dateinamen existiert bereits.",
+    fileRenameRoomActive: "Umbenennen nicht möglich: Die Mindmap ist auf einem anderen Gerät oder Tab geöffnet. Schließe sie dort und versuche es erneut.",
+    deleteRoomActive: "Löschen nicht möglich: Die Mindmap ist auf einem anderen Gerät oder Tab geöffnet. Schließe sie dort und versuche es erneut.",
     feedbackFailed: "Feedback konnte nicht gesendet werden.",
     feedbackThanks: "Danke, dein Feedback ist im Beta-Board angekommen.",
     fileBrowser: "Datei-Browser öffnen (Cmd+O)",
@@ -254,6 +256,8 @@ const appCopy = {
     fileRenameFailed: "Could not rename the file.",
     createFailed: "Could not create the mind map. The open mind map stays as it is.",
     fileRenameConflict: "A mindmap with this filename already exists.",
+    fileRenameRoomActive: "Cannot rename: the mind map is open on another device or tab. Close it there and try again.",
+    deleteRoomActive: "Cannot delete: the mind map is open on another device or tab. Close it there and try again.",
     feedbackFailed: "Could not send feedback.",
     feedbackThanks: "Thanks, your feedback reached the beta board.",
     fileBrowser: "Open file browser (Cmd+O)",
@@ -1359,9 +1363,16 @@ function HomeContent({
    * or a later call asked for another map.
    */
   const openRequestRef = useRef(0);
+  // Cloud maps whose rename is under way, by old file name; each resolves to the name the map has afterwards.
+  const pendingRenamesRef = useRef(new Map<string, Promise<string>>());
   const openMindmapChecked = useCallback(
-    async (filename: string, origin?: TabOrigin): Promise<boolean> => {
+    async (requested: string, origin?: TabOrigin): Promise<boolean> => {
       const request = ++openRequestRef.current;
+      // A note being renamed is opened once the rename is answered: its sync session would make the
+      // server refuse the rename, with the new title left under the old file name (#1221).
+      const renaming = pendingRenamesRef.current.get(requested);
+      const filename = renaming ? await renaming : requested;
+      if (request !== openRequestRef.current) return false;
       const { document: open, syncProvider, syncStatus } = useMindMapStore.getState();
       // The note on screen is not loaded again while its sync session is up or starting: session and latest
       // input stay as they are. Without a session, or after it failed, the click saves and loads as usual.
@@ -1902,7 +1913,7 @@ function HomeContent({
   );
 
   const stopTitleUndoRef = useRef<() => void>(() => {});
-  const renameFileForTitle = useCallback(
+  const performRename = useCallback(
     // `fromOpenDocument`: the title of the open document changed. The file list only ever names cloud maps.
     async (oldFilename: string, title: string, options: { area?: string; fromOpenDocument?: boolean } = {}): Promise<RenameResult> => {
       const { area, fromOpenDocument = false } = options;
@@ -2152,9 +2163,14 @@ function HomeContent({
           error instanceof Error &&
           (error.name === "DOCUMENT_NAME_CONFLICT" ||
             error.name === "DOCUMENT_FILENAME_CONFLICT");
+        const roomActive =
+          error instanceof Error &&
+          (error.name === "SYNC_ROOM_ACTIVE" || error.name === "SYNC_ROOM_PENDING");
         const message = conflict
           ? copy.fileRenameConflict
-          : copy.fileRenameFailed;
+          : roomActive
+            ? copy.fileRenameRoomActive
+            : copy.fileRenameFailed;
         showNotice(message, activeDocument?.rootId);
         if (leftRoom && activeDocument && isStillOpen(oldFilename, workspaceId)) {
           await rejoinSession(
@@ -2177,6 +2193,7 @@ function HomeContent({
       isStillOpen,
       openDocumentIsLocal,
       copy.fileRenameConflict,
+      copy.fileRenameRoomActive,
       copy.fileRenameFailed,
       persistDocumentBeforeRename,
       inSaveOrder,
@@ -2185,6 +2202,20 @@ function HomeContent({
       showNotice,
       syncUrl,
     ],
+  );
+
+  const renameFileForTitle = useCallback(
+    (oldFilename: string, title: string, options?: { area?: string; fromOpenDocument?: boolean }) => {
+      const result = performRename(oldFilename, title, options);
+      const settled: Promise<string> = result
+        .then((rename) => (rename.success ? rename.filename : oldFilename), () => oldFilename)
+        .finally(() => {
+          if (pendingRenamesRef.current.get(oldFilename) === settled) pendingRenamesRef.current.delete(oldFilename);
+        });
+      pendingRenamesRef.current.set(oldFilename, settled);
+      return result;
+    },
+    [performRename],
   );
 
   const handleRootRename = useCallback(
@@ -2409,7 +2440,7 @@ function HomeContent({
         const errorCode = error instanceof Error ? error.name : "";
         const message =
           errorCode === "SYNC_ROOM_ACTIVE" || errorCode === "SYNC_ROOM_PENDING"
-            ? t.syncRoomActive
+            ? copy.deleteRoomActive
             : errorCode === "VERSION_CONFLICT"
               ? t.documentConflict
               : deleteCompleted
@@ -2424,6 +2455,7 @@ function HomeContent({
       connectDocumentSync,
       rejoinSession,
       copy.readDenied,
+      copy.deleteRoomActive,
       isOpenCloudFile,
       isStillOpen,
       openMindmap,
@@ -2434,7 +2466,6 @@ function HomeContent({
       t.deleteFailed,
       t.documentConflict,
       t.filesLoadFailed,
-      t.syncRoomActive,
     ],
   );
 

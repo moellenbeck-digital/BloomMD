@@ -169,7 +169,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     for (const table of tables) expect(await count("information_schema.tables", "table_schema = 'public' and table_name = $1", table)).toBe(1);
   });
 
-  test("E4 = V2 (#705): without a row the token has no access: no map is found, nothing is created or proposed (403 AGENT_NO_ACCESS)", async () => {
+  test("E4 = V2 (#705): without a row the token has no access: no map is found, nothing is created or proposed (404 AREA_UNKNOWN, #1297)", async () => {
     const file = await createMap(area("dev-team – ohne Recht.md"));
     const bot = await agent(aliceId, "Ohne-Recht");
     expect(await db.getAgentTokenRights(bot.id, teamA)).toEqual({ access: "kein", areas: {} });
@@ -184,10 +184,10 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     const put = await putMap(file, bot.token, "ohne-recht");
     expect(put.status).not.toBe(200);
     expect(put.status).not.toBe(202);
-    // Creating a map, or proposing one, is refused with 403 AGENT_NO_ACCESS.
+    // Creating a map, or proposing one, is refused: the token has no rule for the area, so the area does not exist for it (#1297).
     const create = await call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename: area("dev-team – neu ohne Recht.md"), markdown: edit("neu") }, workspace: teamA });
-    expect(create.status).toBe(403);
-    expect(create.body).toMatchObject({ code: "AGENT_NO_ACCESS" });
+    expect(create.status).toBe(404);
+    expect(create.body).toMatchObject({ code: "AREA_UNKNOWN", allowedAreas: [] });
     expect(await markdownOf(file)).toBe(before);
     expect(await markdownOf(area("dev-team – neu ohne Recht.md"))).toBeNull();
     expect(await pendingProposals()).toBe(proposals);

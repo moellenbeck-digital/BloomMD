@@ -1181,7 +1181,12 @@ function HomeContent({
     }
     if (!discard && !(await settleCurrentDocument())) return;
     const store = useMindMapStore.getState();
-    const inSession = store.syncProvider !== null || store.syncStatus !== "disconnected";
+    const session = store.syncProvider;
+    const inSession = session !== null || store.syncStatus !== "disconnected";
+    const { yDoc } = store;
+    const openFile = currentFileRef.current;
+    // Another note may be opened while this one is loading; then this request has nothing left to do.
+    const isStale = () => useMindMapStore.getState().yDoc !== yDoc || currentFileRef.current !== openFile;
     // Leaving the session first lets the sync server write what it just received.
     if (inSession) await store.disconnectSync();
     const revision = useMindMapStore.getState().editRevision;
@@ -1189,9 +1194,13 @@ function HomeContent({
     try {
       doc = await loadMindmap(filename, cloudWorkspace?.id);
     } catch (loadError) {
-      if (inSession) reconnectRef.current();
+      session?.destroy({ silent: true });
+      if (inSession && !isStale()) reconnectRef.current();
       throw loadError;
     }
+    // Ends the old session for good. Only now: until here it keeps queueing what is typed while loading.
+    session?.destroy({ silent: true });
+    if (isStale()) return;
     // Input made while loading stays on screen; the session takes it over.
     if (!discard && useMindMapStore.getState().editRevision !== revision) {
       if (inSession) reconnectRef.current();
@@ -1645,9 +1654,13 @@ function HomeContent({
     (s) => s.document?.storage?.documentId ?? s.document?.frontmatter.id,
   );
 
+  /** Several triggers can ask for the same session, e.g. a rename and the effect that follows it. */
+  const connectAttemptRef = useRef(0);
   const connectDocumentSync = useCallback(
     async (current: MindMapDocument, isCurrent: () => boolean = () => true) => {
       if (!syncUrl || isWorkspaceMindMap(current)) return;
+      // The latest call wins: an earlier one still waiting for its ticket must not connect as well.
+      const attempt = ++connectAttemptRef.current;
 
       if (current.storage?.mode === "database") {
         const filename = currentFileRef.current || current.filePath;
@@ -1668,7 +1681,7 @@ function HomeContent({
             }>;
           });
         const { websocketUrl, permission, identity } = await requestTicket();
-        if (!isCurrent()) return;
+        if (attempt !== connectAttemptRef.current || !isCurrent()) return;
         useMindMapStore
           .getState()
           .connectSyncUrl(

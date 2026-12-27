@@ -573,7 +573,14 @@ export class SyncProvider {
     });
   }
 
-  destroy(): void {
+  /** `silent`: the caller has moved on to another session, so this one must not report into it. */
+  destroy({ silent = false }: { silent?: boolean } = {}): void {
+    if (silent) {
+      this.silenced = true;
+      this.onStatusChange = null;
+      this.onFailure = null;
+      this.onAwarenessChange = null;
+    }
     this.disconnect();
     if (this.logHandler) this.doc.off("update", this.logHandler);
     this.logHandler = null;
@@ -1088,9 +1095,10 @@ export class SyncProvider {
   }
 
   private lastNotifiedPending: boolean | null = null;
+  private silenced = false;
 
   private notifyQueue(): void {
-    if (this.lastNotifiedPending === this.pending) return;
+    if (this.silenced || this.lastNotifiedPending === this.pending) return;
     this.lastNotifiedPending = this.pending;
     this.offline?.onQueueChange?.(this.pending);
   }

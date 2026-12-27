@@ -11,6 +11,7 @@ import { knowledgeVersion, type KnowledgeNodeInput } from "@bloommd/core/knowled
 import { parseFile, serializeForTransport } from "@bloommd/core/parser";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
 import { CloudAgentApi, cloudRequest, type CloudOptions as CloudConnection } from "./cloud-agent";
+import { downloadHint, ICLOUD_ACCESS, VaultFileNotDownloadedError, withICloudDownload, type ICloudAccess } from "./icloud-files";
 
 export interface KnowledgeMapEntry {
   path: string;
@@ -148,35 +149,61 @@ async function writeAtomically(full: string, text: string): Promise<void> {
 /** Reading a file iCloud is still syncing can block indefinitely; give up after this long. */
 export const VAULT_READ_TIMEOUT_MS = 3_000;
 
+/** How the vault store reaches its files; tests stand in for a file that iCloud has not downloaded. */
+export interface VaultFileAccess extends ICloudAccess {
+  readText(path: string): Promise<string>;
+}
+
+const VAULT_FILE_ACCESS: VaultFileAccess = { ...ICLOUD_ACCESS, readText: (path) => readFile(path, "utf8") };
+
 export class VaultKnowledgeStore implements KnowledgeStore {
   readonly kind = "vault" as const;
   readonly stateDir: string;
-  /** Files whose read timed out in this session; they are reported, not retried. */
+  /** Files whose read timed out in this session; they are reported, not retried, until they are on disk. */
   private readonly blocked = new Set<string>();
   /** Short-lived folder listings for `resolve`, so a search over many maps lists each folder once. */
   private readonly listings = new Map<string, { names: string[] | null; at: number }>();
 
-  constructor(readonly root: string, private readonly readTimeoutMs = VAULT_READ_TIMEOUT_MS) {
+  constructor(readonly root: string, private readonly readTimeoutMs = VAULT_READ_TIMEOUT_MS, private readonly files: VaultFileAccess = VAULT_FILE_ACCESS) {
     this.stateDir = join(root, ".bloommd");
   }
 
-  private readText(path: string, full: string): Promise<string> {
-    if (this.blocked.has(path)) return Promise.reject(new Error(`${path} is not available right now (iCloud is still syncing it).`));
+  private async readText(path: string, full: string): Promise<string> {
+    if (this.blocked.has(path)) {
+      const info = await stat(full).catch(() => null);
+      if (!info?.isFile() || info.blocks === 0) throw new Error(`${path} is not available right now (iCloud is still syncing it). ${downloadHint(full)}`);
+      this.blocked.delete(path);
+    }
+    return withICloudDownload(path, full, () => this.readWithin(path, full), this.files);
+  }
+
+  private readWithin(path: string, full: string): Promise<string> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         this.blocked.add(path);
-        reject(new Error(`${path} did not open within ${this.readTimeoutMs / 1000}s (iCloud is probably syncing it); try again later.`));
+        // Only starts the download; this call still fails, a later one finds the file.
+        void this.files.download(full);
+        reject(new Error(`${path} did not open within ${this.readTimeoutMs / 1000}s (iCloud is probably syncing it); try again later. ${downloadHint(full)}`));
       }, this.readTimeoutMs);
     });
-    return Promise.race([readFile(full, "utf8"), timeout]).finally(() => clearTimeout(timer));
+    return Promise.race([this.files.readText(full), timeout]).finally(() => clearTimeout(timer));
   }
 
   async list(): Promise<KnowledgeMapEntry[]> {
     const entries: KnowledgeMapEntry[] = [];
     const walk = async (dir: string) => {
       if (entries.length >= MAX_FILES) return;
-      for (const entry of await readdir(dir, { withFileTypes: true })) {
+      let children;
+      try {
+        children = await withICloudDownload(relative(this.root, dir) || ".", dir, () => readdir(dir, { withFileTypes: true }), this.files);
+      } catch (error) {
+        // One folder that iCloud does not deliver must not hide all other maps.
+        if (dir === this.root || !(error instanceof VaultFileNotDownloadedError)) throw error;
+        console.warn("[BloomMD]", error.message);
+        return;
+      }
+      for (const entry of children) {
         if (entry.name.startsWith(".") || SKIPPED_DIRS.has(entry.name)) continue;
         const full = join(dir, entry.name);
         if (entry.isDirectory()) await walk(full);
@@ -228,7 +255,11 @@ export class VaultKnowledgeStore implements KnowledgeStore {
   private async names(dir: string): Promise<string[] | null> {
     const cached = this.listings.get(dir);
     if (cached && Date.now() - cached.at < 2_000) return cached.names;
-    const names = await readdir(dir).catch(() => null);
+    const names = await withICloudDownload(relative(this.root, dir) || ".", dir, () => readdir(dir), this.files).catch((error: unknown) => {
+      // "Not there" is fine here; "not downloaded" must not read as an empty folder.
+      if (error instanceof VaultFileNotDownloadedError) throw error;
+      return null;
+    });
     this.listings.set(dir, { names, at: Date.now() });
     return names;
   }
@@ -256,7 +287,8 @@ export class VaultKnowledgeStore implements KnowledgeStore {
         throw new KnowledgeConflictError(safe);
       }
       await mkdir(dirname(full), { recursive: true });
-      await writeAtomically(full, markdown);
+      // Safe to repeat: the target is only replaced by the final rename.
+      await withICloudDownload(safe, full, () => writeAtomically(full, markdown), this.files);
       this.listings.clear();
       const times = await this.fileTimes(safe).catch(() => null);
       return { path: safe, markdown, version: knowledgeVersion(markdown), ...(times ? { fileChangedAt: times.changedAt } : {}) };
@@ -418,21 +450,25 @@ export async function writeAccessConfig(stateDir: string, config: AgentAccessCon
 /** The agent state folder (`.bloommd`) on this machine, for the shared `AgentLedger`. */
 export function nodeStateFiles(stateDir: string): AgentStateFiles {
   const full = (name: string) => join(stateDir, ...name.split("/"));
+  const fetched = <T>(name: string, operation: () => Promise<T>) => withICloudDownload(`.bloommd/${name}`, full(name), operation);
   return {
-    read: (name) => readFile(full(name), "utf8").catch((error: NodeJS.ErrnoException) => {
+    read: (name) => fetched(name, () => readFile(full(name), "utf8")).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") return null;
       throw error;
     }),
     async write(name, text) {
       await mkdir(dirname(full(name)), { recursive: true });
       // Another process may read proposals or history right now.
-      await writeAtomically(full(name), text);
+      await fetched(name, () => writeAtomically(full(name), text));
     },
     async append(name, text) {
       await mkdir(dirname(full(name)), { recursive: true });
-      await appendFile(full(name), text, "utf8");
+      await fetched(name, () => appendFile(full(name), text, "utf8"));
     },
     remove: (name) => rm(full(name), { force: true }),
-    list: (dir) => readdir(full(dir)).catch(() => [] as string[]),
+    list: (dir) => fetched(dir, () => readdir(full(dir))).catch((error: unknown) => {
+      if (error instanceof VaultFileNotDownloadedError) throw error;
+      return [] as string[];
+    }),
   };
 }

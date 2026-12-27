@@ -611,6 +611,16 @@ export class SyncProvider {
     void this.reconnect();
   }
 
+  /** Connects again after `disconnect`, with a fresh URL: the one used before may have expired. */
+  resume(): void {
+    if (this.ws) return;
+    this.clearReconnectTimer();
+    this.reconnectAttempt = 0;
+    this.shouldReconnect = true;
+    this.setStatus("reconnecting");
+    void this.reconnect();
+  }
+
   private cleanup(): void {
     this.stopResyncTimer();
     this.sendWaitingEdits();

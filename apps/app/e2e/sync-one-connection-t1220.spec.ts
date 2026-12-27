@@ -218,3 +218,57 @@ test("@t1220 loading the open note again ends the old session completely", async
     await finish(run, testInfo);
   }
 });
+
+/** A folder with one note in place of the directory picker. */
+const offerFolder = (page: Page, filename: string, markdown: string) => page.evaluate(([name, content]) => {
+  const file = {
+    kind: "file",
+    name,
+    getFile: async () => ({ text: async () => content, lastModified: 1, size: content!.length }),
+    queryPermission: async () => "granted",
+    requestPermission: async () => "granted",
+  };
+  const directory = {
+    kind: "directory",
+    name: "Mock Workspace",
+    queryPermission: async () => "granted",
+    requestPermission: async () => "granted",
+    async *entries() { yield [name, file]; },
+    getFileHandle: async () => file,
+  };
+  Object.defineProperty(window, "showDirectoryPicker", { value: async () => directory, configurable: true });
+}, [filename, markdown]);
+
+test("@t1220 connect only the note the ticket was requested for", async ({ browser }, testInfo) => {
+  test.skip(testInfo.project.name === LOCAL_PROJECT, "only database mode connects by ticket");
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    await synced(a);
+    const filename = `ordner-${run.tag}.md`;
+    const title = `Ordner ${run.tag}`;
+    await offerFolder(a.page, filename, `---\ntitle: ${title}\nid: ordner-${run.tag}\n---\n\n# ${title}\n`);
+
+    // Input while the note loads again: it connects afterwards without loading another document.
+    const load = await hold(a.page, fileRequest(run.alphaFile), "GET");
+    await a.page.getByTestId("toolbar-reload").click();
+    await expect.poll(() => load.count()).toBeGreaterThan(0);
+    await addChild(a.page, run.rootTitle, "Beim-Laden");
+    const tickets = await hold(a.page, /\/api\/sync-ticket$/, "POST");
+    await load.release();
+    await expect.poll(() => tickets.count()).toBeGreaterThan(0);
+
+    await a.page.getByTestId("open-browser-workspace").click();
+    await a.page.getByRole("combobox", { name: "Local workspace file" }).selectOption(filename);
+    await expect(node(a.page, title)).toBeVisible();
+    const before = a.syncConnections();
+    await tickets.release();
+    await a.page.waitForTimeout(2_000);
+    expect(a.syncConnections() - before, "connections after the ticket arrived").toBe(0);
+  } finally {
+    await finish(run, testInfo);
+  }
+});

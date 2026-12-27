@@ -1188,13 +1188,17 @@ function HomeContent({
     const openFile = currentFileRef.current;
     // Another note may be opened while this one is loading; then this request has nothing left to do.
     const isStale = () => useMindMapStore.getState().yDoc !== yDoc || currentFileRef.current !== openFile;
+    // Read before leaving: input made while the session is being left counts as made while loading.
+    const revision = useMindMapStore.getState().editRevision;
     // Leaving the session first lets the sync server write what it just received.
     if (inSession) await store.disconnectSync();
-    const revision = useMindMapStore.getState().editRevision;
     let doc: MindMapDocument;
     try {
       doc = await loadMindmap(filename, cloudWorkspace?.id);
     } catch (loadError) {
+      // The note stays as it is, so its session takes over again, with what it has queued. Without a
+      // network it keeps trying, and a new ticket request would fail here.
+      if (session && !isStale() && useMindMapStore.getState().resumeSync(session)) throw loadError;
       session?.destroy({ silent: true });
       if (inSession && !isStale()) reconnectRef.current();
       throw loadError;
@@ -1662,6 +1666,8 @@ function HomeContent({
       if (!syncUrl || isWorkspaceMindMap(current)) return;
       // The latest call wins: an earlier one still waiting for its ticket must not connect as well.
       const attempt = ++connectAttemptRef.current;
+      // Connect only the note the ticket was requested for.
+      const { yDoc } = useMindMapStore.getState();
 
       if (current.storage?.mode === "database") {
         const filename = currentFileRef.current || current.filePath;
@@ -1682,7 +1688,7 @@ function HomeContent({
             }>;
           });
         const { websocketUrl, permission, identity } = await requestTicket();
-        if (attempt !== connectAttemptRef.current || !isCurrent()) return;
+        if (attempt !== connectAttemptRef.current || useMindMapStore.getState().yDoc !== yDoc || !isCurrent()) return;
         useMindMapStore
           .getState()
           .connectSyncUrl(

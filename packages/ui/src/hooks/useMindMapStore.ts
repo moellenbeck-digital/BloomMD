@@ -145,6 +145,8 @@ interface MindMapState {
   connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write" }) => void;
   retrySync: () => void;
   disconnectSync: () => Promise<void>;
+  /** Takes back a session left with `disconnectSync`. False, without effect, when another one is in place. */
+  resumeSync: (session: SyncProvider) => boolean;
   setSelectedNodeId: (id: string | null) => void;
   revealNode: (id: string) => void;
   setSelectedNodeIds: (ids: string[]) => void;
@@ -803,6 +805,13 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { syncProvider } = get();
     if (syncProvider) await syncProvider.disconnectAndWait();
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });
+  },
+
+  resumeSync: (session) => {
+    if (get().syncProvider) return false;
+    set({ syncProvider: session });
+    session.resume();
+    return true;
   },
 
   setSelectedNodeId: (id) => {

@@ -1,6 +1,6 @@
 import { test, type Page } from "@playwright/test";
 import {
-  addChild, alphaMarkdown, apiUrl, expect, finish, node, openClient, openDocument, readServerDocument, restoreViaDialog, serverTitles, startRun,
+  addChild, alphaMarkdown, apiUrl, expect, expectQueued, finish, node, openClient, openDocument, readServerDocument, restoreViaDialog, serverTitles, startRun,
   waitForEmptyRoom, type Client, type Run,
 } from "./offline-helpers";
 
@@ -76,6 +76,31 @@ test("@t1213 loading the open note again joins the session again", async ({ brow
     await expect(node(a.page, "Von-B")).toBeVisible();
 
     await survivesPageReload(run, a.page, ["Eins", "Zwei", "Von-B"]);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1213 loading the open note again without a network keeps the session", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+
+    await typedInputArrives(run, a, b, "Eins");
+    await a.goOffline();
+    const failed = a.page.waitForEvent("requestfailed", (request) => request.url().includes(run!.alphaFile));
+    await a.page.getByTestId("toolbar-reload").click();
+    await failed;
+    await addChild(a.page, run.rootTitle, "Zwei");
+    await expectQueued(a.page);
+
+    await a.goOnline();
+    await expect.poll(async () => (await serverTitles(run!)).includes("Zwei"), { message: "server has Zwei", timeout: 20_000 }).toBe(true);
+    await expect(node(b.page, "Zwei"), "second device").toBeVisible();
+    await typedInputArrives(run, a, b, "Drei");
+    await survivesPageReload(run, a.page, ["Eins", "Zwei", "Drei"]);
   } finally {
     await finish(run, testInfo);
   }

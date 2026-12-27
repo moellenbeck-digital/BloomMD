@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -17,6 +17,16 @@ const ROOT = path.resolve(import.meta.dir, "../..");
 const SCRIPT = path.join(ROOT, "scripts/qa/e2e-regression-run.sh");
 const FIXTURES = path.join(ROOT, "scripts/qa/fixtures");
 const BASE_URL = "http://app.e2e-target.example.test:3000";
+// The test system also answers /api/version (#1245). Without that the run stops with exit 4 before the suite, so every
+// fake test system below names this checkout's own HEAD as its stand: the suite then runs in place, as before.
+const HEAD_SHA = Bun.spawnSync(["git", "-C", path.resolve(import.meta.dir, "../.."), "rev-parse", "HEAD"]).stdout.toString().trim();
+function testSystem(version: Record<string, unknown> | string | number = { gitSha: HEAD_SHA, gitTag: null }, config = 200) {
+  return (req: Request): Response => {
+    const { pathname } = new URL(req.url);
+    if (pathname === "/api/version") return typeof version === "number" ? new Response("nope", { status: version }) : typeof version === "string" ? new Response(version) : Response.json(version);
+    return new Response("{}", { status: config });
+  };
+}
 // gh without login: the dry run cannot read open issues and assumes none are open.
 const NO_GH = { PATH: process.env.PATH ?? "", HOME: "/nonexistent", GH_TOKEN: "", GH_CONFIG_DIR: "/nonexistent" };
 const HOST_PATTERN = /e2e-target|example\.test|http:\/\/|192\.0\.2\.19|2001:db8:42|\/home\/runner/i;
@@ -279,7 +289,7 @@ function reportWith(stack: string): string {
 describe("review hints #706 (#714)", () => {
   let server: ReturnType<typeof Bun.serve>;
   beforeAll(() => {
-    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("{}", { status: 200 }) });
+    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: testSystem() });
   });
   afterAll(() => {
     server.stop(true);
@@ -392,7 +402,7 @@ describe("review hints #706 (#714)", () => {
 describe("Korrekturrunde 2 (#716)", () => {
   let server: ReturnType<typeof Bun.serve>;
   beforeAll(() => {
-    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("{}", { status: 200 }) });
+    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: testSystem() });
   });
   afterAll(() => {
     server.stop(true);
@@ -436,5 +446,226 @@ describe("Korrekturrunde 2 (#716)", () => {
     expect(r.code).toBe(4);
     expect(r.stdout).toContain("Rote Fälle: 0.");
     expect(r.created).toBe(0);
+  });
+});
+
+// #1245: the nightly run checks the specs of the stand the test system runs, not those of main.
+describe("tested stand (#1245)", () => {
+  const TAG = "dev-v0.8.0-develop.79";
+  let version: Record<string, unknown> | string | number = {};
+  let server: ReturnType<typeof Bun.serve>;
+  beforeAll(() => {
+    server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => testSystem(version)(req) });
+  });
+  afterAll(() => {
+    server.stop(true);
+  });
+
+  const git = (cwd: string, ...args: string[]) => {
+    const p = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.test", "-c", "commit.gpgsign=false", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    if (p.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${p.stderr.toString()}`);
+    return p.stdout.toString().trim();
+  };
+
+  /**
+   * A checkout with the run scripts and two commits: the deployed stand (spec `alt-t9201`) and "main" on top of it
+   * (the new spec `neu-t9202`, in no release yet). HEAD is "main".
+   */
+  function repo() {
+    const dir = tempDir();
+    git(dir, "init", "-q", "-b", "main");
+    mkdirSync(path.join(dir, "scripts/qa"), { recursive: true });
+    for (const f of ["e2e-regression-run.sh", "e2e-regression-issues.ts", "e2e-regression-ips.sh"]) copyFileSync(path.join(ROOT, "scripts/qa", f), path.join(dir, "scripts/qa", f));
+    mkdirSync(path.join(dir, "apps/app/e2e"), { recursive: true });
+    writeFileSync(path.join(dir, "apps/app/e2e/alt-t9201.spec.ts"), "// im ausgerollten Stand\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "ausgerollter Stand");
+    const deployed = git(dir, "rev-parse", "HEAD");
+    writeFileSync(path.join(dir, "apps/app/e2e/neu-t9202.spec.ts"), "// nur auf main\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "neuer Fall auf main");
+    return { dir, script: path.join(dir, "scripts/qa/e2e-regression-run.sh"), deployed, main: git(dir, "rev-parse", "HEAD") };
+  }
+
+  /**
+   * Fake `bun` in front of the real one: `bun install` and the suite call only record their working directory. The fake
+   * suite writes one red case per `e2e/*.spec.ts` it finds there, so the report shows which specs it ran on.
+   */
+  function fakes() {
+    const bin = tempDir();
+    const log = tempDir();
+    writeFileSync(
+      path.join(log, "suite.ts"),
+      [
+        'import { readdirSync, writeFileSync } from "node:fs";',
+        'const files = readdirSync("e2e").filter((f) => f.endsWith(".spec.ts")).sort();',
+        "const suites = files.map((f) => {",
+        "  const nr = /t(\\d+)\\.spec/.exec(f)?.[1];",
+        "  return { title: f, file: f, specs: [{ title: `Fall ${f} @t${nr}`, tags: [`t${nr}`], file: f, line: 1, tests: [{ projectName: 'chromium', status: 'unexpected', results: [{ status: 'failed', duration: 5, errors: [{ message: 'Error: rot' }] }] }] }] };",
+        "});",
+        "writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME as string, JSON.stringify({ stats: { startTime: '2026-12-27T02:00:00.000Z', duration: 1000 }, errors: [], suites }));",
+        "process.exit(1);",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      path.join(bin, "bun"),
+      [
+        "#!/usr/bin/env bash",
+        'if [[ "${1:-}" == "install" ]]; then',
+        `  echo "$PWD" >> "${log}/install-cwd.txt"`,
+        '  [[ -n "${FAKE_INSTALL_FAIL:-}" ]] && exit 1',
+        "  exit 0",
+        "fi",
+        'if [[ "${1:-}" == "run" && "${2:-}" == "test:e2e:testsystem" ]]; then',
+        `  echo "$PWD" > "${log}/suite-cwd.txt"`,
+        `  exec "${process.execPath}" "${log}/suite.ts"`,
+        "fi",
+        `exec "${process.execPath}" "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(path.join(bin, "bun"), 0o755);
+    const read = (name: string) => (existsSync(path.join(log, name)) ? readFileSync(path.join(log, name), "utf8").trim() : null);
+    return { bin, suiteCwd: () => read("suite-cwd.txt"), installCwd: () => read("install-cwd.txt") };
+  }
+
+  const env = (bin: string, tmp: string, extra: Record<string, string> = {}) => ({
+    E2E_REGRESSION_DRY_RUN: "1",
+    PLAYWRIGHT_BASE_URL: `http://127.0.0.1:${server.port}`,
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    TMPDIR: tmp,
+    ...extra,
+  });
+
+  test("a case only on main, not in the deployed stand, is not checked and files no issue", async () => {
+    const { dir, script, deployed } = repo();
+    const f = fakes();
+    const tmp = tempDir();
+    version = { gitSha: deployed, gitTag: TAG };
+    const r = await run([], env(f.bin, tmp), script);
+    expect(r.code).toBe(1);
+    // The suite ran in a worktree of the deployed stand, after `bun install --frozen-lockfile` there.
+    expect(f.suiteCwd()).not.toBeNull();
+    expect(f.suiteCwd()).not.toContain(dir);
+    expect(f.suiteCwd()).toEndWith("/stand/apps/app");
+    expect(f.installCwd()).toBe(f.suiteCwd()?.replace(/\/apps\/app$/, ""));
+    expect(r.stdout).toContain("Rote Fälle: 1.");
+    expect(r.created).toBe(1);
+    expect(r.stdout).toContain("E2E-Regression: Fall alt-t9201.spec.ts @t9201");
+    expect(r.stdout).not.toContain("t9202");
+    expect(readFileSync(path.join(r.out, "report.json"), "utf8")).not.toContain("t9202");
+    // The worktree is gone again, in the checkout and on disk.
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(git(dir, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  test("the same case is checked when the test system runs main", async () => {
+    const { script, main } = repo();
+    const f = fakes();
+    version = { gitSha: main, gitTag: null };
+    const r = await run([], env(f.bin, tempDir()), script);
+    expect(r.code).toBe(1);
+    expect(f.installCwd()).toBeNull();
+    expect(f.suiteCwd()).toEndWith("/apps/app");
+    expect(r.created).toBe(2);
+    expect(r.stdout).toContain("t9201");
+    expect(r.stdout).toContain("t9202");
+  });
+
+  test("log, summary.md, report.redacted.json and every issue name the version: tag, else short SHA", async () => {
+    const { script, deployed } = repo();
+    for (const [info, label] of [
+      [{ gitSha: deployed, gitTag: TAG }, TAG],
+      [{ gitSha: deployed, gitTag: null }, deployed.slice(0, 7)],
+    ] as const) {
+      version = info;
+      const r = await run([], env(fakes().bin, tempDir()), script);
+      expect(r.code).toBe(1);
+      expect(r.stdout).toContain(`e2e-regression: Geprüfte Version: ${label}.`);
+      expect(readFileSync(path.join(r.out, "public/summary.md"), "utf8")).toContain(`| Geprüfte Version | \`${label}\` |`);
+      expect(JSON.parse(readFileSync(path.join(r.out, "public/report.redacted.json"), "utf8")).testedVersion).toBe(label);
+      expect(r.stdout.match(new RegExp(`- \\*\\*Geprüfte Version:\\*\\* \`${label}\``, "g"))).toHaveLength(r.created);
+      expect(r.created).toBeGreaterThan(0);
+    }
+  });
+
+  test("a tag without a SHA in the answer is resolved in the checkout", async () => {
+    const { dir, script, deployed } = repo();
+    git(dir, "tag", TAG, deployed);
+    const f = fakes();
+    version = { gitSha: null, gitTag: TAG };
+    const r = await run([], env(f.bin, tempDir()), script);
+    expect(r.code).toBe(1);
+    expect(f.suiteCwd()).toEndWith("/stand/apps/app");
+    expect(r.stdout).toContain("t9201");
+    expect(r.stdout).not.toContain("t9202");
+  });
+
+  test("version not readable: exit 4, no suite, no worktree, no issues, no public files", async () => {
+    const { dir, script, deployed } = repo();
+    // No 5xx here: curl would retry it twice with a pause of 10 s each.
+    const cases: Array<Record<string, unknown> | string | number> = [404, "kein JSON", "[]", "null", {}, { gitSha: null, gitTag: null, version: "0.8.0" }, { gitSha: "nicht-hex", gitTag: "a b" }, { gitSha: deployed.slice(0, 5) }];
+    for (const answer of cases) {
+      version = answer;
+      const f = fakes();
+      const tmp = tempDir();
+      const r = await run([], env(f.bin, tmp), script);
+      expect([answer, r.code]).toEqual([answer, 4]);
+      expect(r.stderr).toContain("Version des Testsystems nicht lesbar");
+      expect(`${r.stdout}${r.stderr}`).not.toContain("127.0.0.1");
+      expect(f.suiteCwd()).toBeNull();
+      expect(f.installCwd()).toBeNull();
+      expect(existsSync(path.join(r.out, "report.json"))).toBe(false);
+      expect(r.publicFiles).toEqual([]);
+      expect(r.created).toBe(0);
+      expect(readdirSync(tmp)).toEqual([]);
+      expect(git(dir, "worktree", "list").split("\n")).toHaveLength(1);
+    }
+  });
+
+  test("SHA of the stand not found, also not after git fetch: exit 4, no suite, no issues", async () => {
+    const { dir, script } = repo();
+    version = { gitSha: "0123456789abcdef0123456789abcdef01234567", gitTag: TAG };
+    const f = fakes();
+    const tmp = tempDir();
+    const r = await run([], env(f.bin, tmp), script);
+    expect(r.code).toBe(4);
+    expect(r.stderr).toContain(`Der Stand ${TAG} des Testsystems ist im Checkout nicht zu finden`);
+    expect(f.suiteCwd()).toBeNull();
+    expect(r.publicFiles).toEqual([]);
+    expect(r.created).toBe(0);
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(git(dir, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  test("bun install in the worktree fails: exit 4, no suite, the worktree is removed again", async () => {
+    const { dir, script, deployed } = repo();
+    version = { gitSha: deployed, gitTag: TAG };
+    const f = fakes();
+    const tmp = tempDir();
+    const r = await run([], env(f.bin, tmp, { FAKE_INSTALL_FAIL: "1" }), script);
+    expect(r.code).toBe(4);
+    expect(r.stderr).toContain("bun install --frozen-lockfile");
+    expect(f.suiteCwd()).toBeNull();
+    expect(r.created).toBe(0);
+    expect(readdirSync(tmp)).toEqual([]);
+    expect(git(dir, "worktree", "list").split("\n")).toHaveLength(1);
+  });
+
+  test("--from-report: the version comes from E2E_REGRESSION_VERSION, without it \"unbekannt\"; an invalid label is exit 2", async () => {
+    const report = path.join(FIXTURES, "e2e-regression-report.json");
+    const named = await run(["--from-report", report], { ...DRY, E2E_REGRESSION_VERSION: TAG });
+    expect(named.code).toBe(1);
+    expect(named.stdout).toContain(`Geprüfte Version: ${TAG}`);
+    expect(named.stdout.match(new RegExp(`Geprüfte Version:\\*\\* \`${TAG}\``, "g"))).toHaveLength(named.created);
+    expect(readFileSync(path.join(named.out, "public/summary.md"), "utf8")).toContain(`\`${TAG}\``);
+    const unnamed = await run(["--from-report", report], DRY);
+    expect(unnamed.code).toBe(1);
+    expect(unnamed.stdout).toContain("`unbekannt`");
+    const bad = await run(["--from-report", report], { ...DRY, E2E_REGRESSION_VERSION: "http://x/y" });
+    expect(bad.code).toBe(2);
+    expect(bad.stderr).toContain("E2E_REGRESSION_VERSION");
+    expect(bad.created).toBe(0);
   });
 });

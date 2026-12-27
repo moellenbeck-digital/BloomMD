@@ -13,6 +13,7 @@ import {
   signSyncTicket,
   yDocToDocument,
 } from "../../packages/core/src/index";
+import { waitForStoredTitle } from "../../packages/ui/src/utils/wait-for-stored-title";
 import { createMemoryOfflineStorage } from "../../packages/ui/src/sync/offline-queue";
 import { setOfflineStorageForTests, useMindMapStore } from "../../packages/ui/src/hooks/useMindMapStore";
 import { createRoomManager } from "../../packages/sync/src/rooms";
@@ -139,7 +140,9 @@ async function runStore(moment: "connected" | "opened" | "joining", delays: Dela
   for (const name of names) {
     store().renameNode(store().document!.rootId, name);
     // As the apps decide: only a room that answered the handshake holds the title.
-    const roomHasTitle = await store().disconnectSync();
+    const left = await store().disconnectSync();
+    const roomHasTitle = left === "acknowledged"
+      || (left === "sent" && await waitForStoredTitle(async () => server.stored().title, name));
     if (!roomHasTitle) await server.put(store().yDoc!);
     const target = `${name.toLowerCase().replace(/\W+/g, "-")}.md`;
     try {

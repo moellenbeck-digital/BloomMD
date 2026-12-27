@@ -47,6 +47,7 @@ import {
   type DeliverExportDetail,
   type ExportFile,
   createRunInOrder,
+  waitForStoredTitle,
 } from "@bloommd/ui";
 import { collapsedAncestors } from "./external-node";
 import type { MindMapDocument, MindMapListEntry, NoteRevision, SharedDocumentBinding } from "@bloommd/core/browser";
@@ -1175,10 +1176,13 @@ export function App() {
         return { success: true, filename: oldFilename };
       }
 
-      // Only a room that had answered the handshake when it was left holds the new title. An open
-      // socket is not enough: behind a slow server the edit is still held back and the room not
-      // loaded, so the title would never reach the server (#1249). Otherwise it is saved here.
-      const roomHasTitle = reconnectRemote ? await store.disconnectSync() : false;
+      // After leaving the room the title must be stored before the file is moved. A room that had answered
+      // the handshake holds it. Edits sent while the answer was outstanding are saved by the room itself:
+      // wait for that, a second write would collide with the room's save (#1249). Without an open socket
+      // nothing was sent, so the title is saved here.
+      const left = reconnectRemote ? await store.disconnectSync() : "unsent";
+      const roomHasTitle = left === "acknowledged"
+        || (left === "sent" && await waitForStoredTitle(async () => (await openMindmap(oldFilename)).frontmatter.title, title));
       if (!roomHasTitle) await persistRenamedDocument(isActiveFile ? useMindMapStore.getState().document : renamedInactiveDocument);
 
       const result = await renameMindmap(oldFilename, newFilename);

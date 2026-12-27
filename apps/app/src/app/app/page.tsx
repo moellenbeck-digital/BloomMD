@@ -66,6 +66,8 @@ import {
   type WorkspaceMapViewport,
   type LocalViewState,
   createRunInOrder,
+  waitForStoredTitle,
+  type RoomLeave,
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
@@ -1800,6 +1802,22 @@ function HomeContent({
         if (sameSession()) useMindMapStore.getState().markSaved(revisionBeforeSave);
       };
 
+      // After leaving the room the title must be in the database before the file is moved. A room that had
+      // answered the handshake holds it. Edits sent while the answer was outstanding are saved by the room
+      // itself: wait for that, a second write would collide with the room's save (#1249). Without an open
+      // socket nothing was sent, so the title is saved here, as for any other map.
+      const ensureTitleStored = async (left: RoomLeave) => {
+        if (left === "acknowledged") return;
+        if (left === "sent") {
+          const stored = await waitForStoredTitle(
+            async () => (await loadMindmap(oldFilename, workspaceId ?? cloudWorkspace?.id)).frontmatter.title,
+            title,
+          );
+          if (stored) return;
+        }
+        await persistRenamedDocument();
+      };
+
       // The rename is done by then: a session that cannot be joined again does not undo it.
       const rejoinRoom = async (filename: string) => {
         if (!isStillOpen(filename, workspaceId)) return;
@@ -1833,9 +1851,9 @@ function HomeContent({
         if (newFilename === oldFilename) {
           if (!reconnectRemote) await persistRenamedDocument();
           else if (!roomTakesTitle && titleChanged) {
-            const roomHasTitle = await store.disconnectSync();
+            const left = await store.disconnectSync();
             leftRoom = true;
-            if (!roomHasTitle) await persistRenamedDocument();
+            await ensureTitleStored(left);
             await rejoinRoom(oldFilename);
           }
           return { success: true, filename: oldFilename };
@@ -1844,9 +1862,9 @@ function HomeContent({
         if (reconnectRemote) {
           // Closing the room first lets the sync server flush the title change before the filename
           // mutation. Refresh only the storage metadata afterwards; the local Y.Doc remains active.
-          const roomHasTitle = await store.disconnectSync();
+          const left = await store.disconnectSync();
           leftRoom = true;
-          if (!roomHasTitle) await persistRenamedDocument();
+          await ensureTitleStored(left);
           const latest = await loadMindmap(
             oldFilename,
             activeDocument?.storage?.workspaceId ?? cloudWorkspace?.id,

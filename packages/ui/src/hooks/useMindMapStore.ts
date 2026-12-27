@@ -20,7 +20,7 @@ import type { Node, Edge } from "@xyflow/react";
 import { type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
 import { initialWorkspaceCollapse } from "./workspace-view";
 import { computeVisibleLayout } from "./visible-layout";
-import { SyncProvider, type OfflineQueueOptions } from "../sync/SyncProvider";
+import { SyncProvider, type OfflineQueueOptions, type RoomLeave } from "../sync/SyncProvider";
 import {
   createIndexedDbOfflineStorage,
   docFromRecord,
@@ -143,10 +143,12 @@ interface MindMapState {
   connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write" }) => void;
   retrySync: () => void;
   /**
-   * Leaves the room. Resolves with whether the server had answered the handshake at that moment, so
-   * that it holds the edits made so far. An open socket alone does not say that (#1249).
+   * Leaves the room. Resolves with what the server has of the edits made so far (#1249): `acknowledged`
+   * when it had answered the handshake, `sent` when the socket was open but the answer outstanding (the
+   * room saves the edits on its own time), `unsent` without an open socket. An open socket alone does
+   * not mean the server holds the edits.
    */
-  disconnectSync: () => Promise<boolean>;
+  disconnectSync: () => Promise<RoomLeave>;
   /**
    * Call before fetching a sync ticket. The returned check is true once the room was left in the
    * meantime: that ticket must not be used to join it any more.
@@ -813,12 +815,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     connectEpoch += 1;
     const { syncProvider } = get();
     await cancelRoomState()?.closed;
-    const acknowledged = syncProvider ? await syncProvider.disconnectAndWait() : false;
+    const left: RoomLeave = syncProvider ? await syncProvider.disconnectAndWait() : "unsent";
     // Another document may have been opened and joined meanwhile: its session stays.
     const joined = get().syncProvider;
-    if (joined && joined !== syncProvider) return acknowledged;
+    if (joined && joined !== syncProvider) return left;
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });
-    return acknowledged;
+    return left;
   },
 
   setSelectedNodeId: (id) => {

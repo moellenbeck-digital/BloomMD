@@ -102,6 +102,9 @@ const DEFAULT_CAPABILITY_WAIT_MS = 5_000;
 /** Bytes a length or count takes as a varuint (7 bits per byte). */
 const varUintSize = (value: number): number => (value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3 : value < 0x10000000 ? 4 : 5);
 
+/** What the sync server has of a client's edits when the client leaves the room (see `disconnectAndWait`). */
+export type RoomLeave = "acknowledged" | "sent" | "unsent";
+
 export class SyncProvider {
   private ws: WebSocket | null = null;
   private doc: Y.Doc;
@@ -561,15 +564,18 @@ export class SyncProvider {
   /**
    * Explicitly disconnect and wait until the browser has notified the server about the closed
    * socket. Rename/delete mutations use this handoff so the server can flush the old room first.
-   * Resolves with whether the server had answered the handshake when the socket was left (#1249).
+   * Resolves with what the server has of this client's edits at the moment the socket is left (#1249):
+   * `acknowledged` (it answered the handshake: it holds them and takes what follows in order), `sent`
+   * (the socket was open, the answer outstanding: edits held back during the handshake are sent now, the
+   * room saves them on its own time) or `unsent` (no open socket: nothing was handed to the server).
    */
-  async disconnectAndWait(): Promise<boolean> {
-    // Taken in the call that leaves: the server holds this client's edits when it had answered by then.
-    const acknowledged = this.acked;
+  async disconnectAndWait(): Promise<RoomLeave> {
+    // Taken in the call that leaves, before `disconnect` sends the waiting edits and clears the state.
     const ws = this.ws;
+    const left: RoomLeave = this.acked ? "acknowledged" : ws?.readyState === WebSocket.OPEN ? "sent" : "unsent";
     if (!ws || ws.readyState === WebSocket.CLOSED) {
       this.disconnect();
-      return acknowledged;
+      return left;
     }
 
     await new Promise<void>((resolve) => {
@@ -583,7 +589,7 @@ export class SyncProvider {
       setTimeout(finish, 1000);
       this.disconnect();
     });
-    return acknowledged;
+    return left;
   }
 
   destroy(): void {

@@ -71,6 +71,17 @@ describe("lock between processes (#1260)", () => {
     for (const folder of folders) expect((await readdir(join(root, "locks", folder))).length).toBeLessThanOrEqual(2);
   });
 
+  test.skipIf(process.platform === "win32")("a link to a file and the file itself share one lock", async () => {
+    const vault = await mkdtemp(join(root, "vault-"));
+    await mkdir(join(vault, "sub"));
+    const real = join(vault, "sub", "echt.md");
+    await writeFile(real, "# Echt\n");
+    await symlink(real, join(vault, "link.md"));
+    await withFileLock(real, async () => {
+      await expect(withFileLock(join(vault, "link.md"), async () => "in", { waitMs: 300 })).rejects.toBeInstanceOf(FileLockTimeoutError);
+    });
+  });
+
   test("an app save waits for the writer that holds the file, so it cannot land between its check and its write", async () => {
     const vault = await mkdtemp(join(root, "vault-"));
     const file = join(vault, "karte.md");

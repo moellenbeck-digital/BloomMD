@@ -185,9 +185,10 @@ async function claims(folder: string): Promise<Array<{ number: number; free: boo
     .sort((a, b) => a.number - b.number || Number(a.free) - Number(b.free));
 }
 
-/** One name for every spelling of a file: links resolved, case and Unicode form folded. */
+/** One name for every spelling of a file: links to folders and files resolved, case and Unicode form folded. */
 async function lockKey(path: string): Promise<string> {
-  const full = resolve(path);
+  // A link to a file stands for the file; a path that does not exist yet is resolved by its folders.
+  const full = await realpath(path).catch(() => resolve(path));
   const missing: string[] = [];
   let existing = dirname(full);
   let real: string | null = null;

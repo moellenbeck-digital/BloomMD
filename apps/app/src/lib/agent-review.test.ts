@@ -6,7 +6,7 @@ const USER = "11111111-1111-4111-8111-111111111111";
 const WORKSPACE = "22222222-2222-4222-8222-222222222222";
 const TOKEN = "33333333-3333-4333-8333-333333333333";
 
-type Rights = { access: "read" | "propose" | "write"; areas: Record<string, "read" | "propose" | "write"> };
+type Rights = { access: "kein" | "read" | "propose" | "write"; areas: Record<string, "kein" | "read" | "propose" | "write"> };
 let identity: Record<string, unknown> = {};
 let proposal: AgentTokenProposalRecord;
 let current: { id: string; filename: string; markdown: string; version: number } | null = null;

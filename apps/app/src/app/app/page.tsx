@@ -1608,7 +1608,8 @@ function HomeContent({
   );
 
   const connectDocumentSync = useCallback(
-    async (current: MindMapDocument, isCurrent: () => boolean = () => true) => {
+    // `beforeJoin` runs once the ticket is there, right before the room is joined (database notes only).
+    async (current: MindMapDocument, isCurrent: () => boolean = () => true, beforeJoin?: () => Promise<void>) => {
       if (!syncUrl || isWorkspaceMindMap(current)) return;
 
       if (current.storage?.mode === "database") {
@@ -1631,6 +1632,7 @@ function HomeContent({
           });
         const roomWasLeft = useMindMapStore.getState().watchRoomDeparture();
         const { websocketUrl, permission, identity } = await requestTicket();
+        await beforeJoin?.();
         if (roomWasLeft() || !isCurrent()) return;
         useMindMapStore
           .getState()
@@ -1665,6 +1667,42 @@ function HomeContent({
     (filename: string, workspaceId: string | undefined) =>
       isOpenCloudFile(filename) && useMindMapStore.getState().document?.storage?.workspaceId === workspaceId,
     [isOpenCloudFile],
+  );
+
+  // After a rename that succeeded: the dialog does not wait for the ticket. Input made meanwhile is
+  // saved before the join: the server does not take changes from the answer of a joining client, so a
+  // deleted node would come back. A join or save that fails shows in the sync indicator.
+  const unjoinedWarningRef = useRef<((event: BeforeUnloadEvent) => void) | null>(null);
+  const rejoinInBackground = useCallback(
+    function join(current: MindMapDocument, isCurrent: () => boolean) {
+      const roomWasLeft = useMindMapStore.getState().watchRoomDeparture();
+      // Until then that input is only in this page: closing or reloading it asks first.
+      const stopWarning = () => {
+        if (unjoinedWarningRef.current) window.removeEventListener("beforeunload", unjoinedWarningRef.current);
+      };
+      stopWarning();
+      unjoinedWarningRef.current = (event) => {
+        const { editRevision, savedRevision, syncProvider } = useMindMapStore.getState();
+        if (isCurrent() && !syncProvider && editRevision > savedRevision) event.preventDefault();
+      };
+      window.addEventListener("beforeunload", unjoinedWarningRef.current);
+      const saveInput = async () => {
+        // Input made while a save is on its way is saved by the next round.
+        while (isCurrent() && !roomWasLeft()) {
+          const { document: doc, editRevision, savedRevision } = useMindMapStore.getState();
+          if (!doc || editRevision <= savedRevision) return;
+          if ((await persistDocument(doc)) !== "saved") throw new Error("Input made before the join is not saved");
+        }
+      };
+      void connectDocumentSync(current, isCurrent, saveInput).catch((reconnectError: unknown) => {
+        console.warn("[BloomMD] Cloud sync is unavailable:", reconnectError);
+        if (roomWasLeft() || !isCurrent()) return;
+        useMindMapStore.getState().failRoomJoin(() => {
+          if (isCurrent()) join(useMindMapStore.getState().document!, isCurrent);
+        });
+      });
+    },
+    [connectDocumentSync, persistDocument],
   );
 
   const persistDocumentBeforeRename = useCallback(
@@ -1775,8 +1813,12 @@ function HomeContent({
       // The rename is done by then: a session that cannot be joined again does not undo it.
       const rejoinRoom = async (filename: string) => {
         if (!isStillOpen(filename, workspaceId)) return;
-        await connectDocumentSync(useMindMapStore.getState().document!, () => isStillOpen(filename, workspaceId)).catch(
-          (reconnectError: unknown) => console.warn("[BloomMD] Cloud sync is unavailable:", reconnectError),
+        const current = useMindMapStore.getState().document!;
+        const isCurrent = () => isStillOpen(filename, workspaceId);
+        if (roomTakesTitle) return rejoinInBackground(current, isCurrent);
+        // This note was not connected yet: input made before the join would be lost, so the dialog waits.
+        await connectDocumentSync(current, isCurrent).catch((reconnectError: unknown) =>
+          console.warn("[BloomMD] Cloud sync is unavailable:", reconnectError),
         );
       };
 
@@ -1926,7 +1968,7 @@ function HomeContent({
           try {
             await connectDocumentSync(
               activeDocument,
-              () => isOpenCloudFile(oldFilename),
+              () => isStillOpen(oldFilename, workspaceId),
             );
           } catch (reconnectError) {
             console.error(
@@ -1945,6 +1987,7 @@ function HomeContent({
       isOpenCloudFile,
       isStillOpen,
       openDocumentIsLocal,
+      rejoinInBackground,
       copy.fileRenameConflict,
       copy.fileRenameFailed,
       persistDocumentBeforeRename,

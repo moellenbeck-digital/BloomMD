@@ -143,6 +143,8 @@ interface MindMapState {
   connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write" }) => void;
   retrySync: () => void;
   disconnectSync: () => Promise<void>;
+  /** A join failed before it had a connection (no ticket): show it, and let `retrySync` call `retry`. */
+  failRoomJoin: (retry: () => void) => void;
   /**
    * Call before fetching a sync ticket. The returned check is true once the room was left in the
    * meantime: that ticket must not be used to join it any more.
@@ -278,6 +280,7 @@ function buildSyncWebSocketUrl(syncUrl: string, filename: string): string {
 let connectEpoch = 0;
 // Counts the times the room was left: a ticket that arrives afterwards must not join again.
 let leaveCount = 0;
+let roomJoinRetry: (() => void) | null = null;
 let pendingRoomState: RoomStateRequest | null = null;
 
 /** Gives up a running read of the room state; its connection is closed. */
@@ -796,7 +799,24 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   },
 
   retrySync: () => {
-    get().syncProvider?.retry();
+    const { syncProvider } = get();
+    if (syncProvider) {
+      syncProvider.retry();
+      return;
+    }
+    // Once per failure: a second click must not start a second join.
+    const retry = roomJoinRetry;
+    if (!retry) return;
+    roomJoinRetry = null;
+    set({ syncStatus: "connecting", syncFailure: null });
+    retry();
+  },
+
+  failRoomJoin: (retry) => {
+    // Another attempt may have connected meanwhile: its status stays.
+    if (get().syncProvider) return;
+    roomJoinRetry = retry;
+    set({ syncStatus: "failed", syncFailure: { kind: "ticket-refresh-failed" } });
   },
 
   watchRoomDeparture: () => {

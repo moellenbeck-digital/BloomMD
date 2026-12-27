@@ -720,12 +720,12 @@ jobs:
           set -euo pipefail
           psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
           DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
-      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 12 passed and exactly 2 skipped. @t261 has five
-      # cases, @t1220 (sync-one-connection) five and @t1213 (sync-reopen) four; the two @t493 cases of @t261 (restart of the
+      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 13 passed and exactly 2 skipped. @t261 has five
+      # cases, @t1220 (sync-one-connection) six and @t1213 (sync-reopen) four; the two @t493 cases of @t261 (restart of the
       # sync server) skip themselves unless the project is chromium-offline, because they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
       # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
       # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049); look at the retry
-      # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 12.
+      # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 13.
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
       - name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1220, #492)
         working-directory: apps/app
@@ -741,13 +741,13 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 12 2
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 13 2
       # The offline specs in file mode (#862, #1003): @t261 (offline-collaboration), the first sync after offline work
       # (@t529, @t551), crossed moves of two devices (@t860, three cases) and the first edits before the first server
       # answer with the offline merge of node metadata (@t1060, #1060), and the shared history of room and devices
       # (@t861, four cases: input before the first answer, connection lost before the answer, two devices on one note,
       # large note) and opening or loading the open note again (@t1213, four cases) and the
-      # single connection per open note (@t1220; its database-only case is tagged @cloud-only and not listed here). No database: playwright.offline.config.ts
+      # single connection per open note (@t1220; its two database-only cases are tagged @cloud-only and not listed here). No database: playwright.offline.config.ts
       # starts its own sync server and app on ports 3612, 4612 and 4622, apart from the cloud run above (3614, 4614).
       # The suites run one after the other, and the config resets
       # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on

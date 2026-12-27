@@ -65,6 +65,7 @@ import {
   type WorkspaceSourceTarget,
   type WorkspaceMapViewport,
   type LocalViewState,
+  type SyncProvider,
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
@@ -112,6 +113,9 @@ import {
 } from "./document-tabs";
 import { isHistoryAvailable } from "./history-access";
 import { hasUnprotectedInput } from "@/lib/unsaved-input";
+
+/** How long a save waits for the session that loading the note again has left. */
+const REJOIN_TIMEOUT_MS = 5_000;
 
 const ONBOARDING_STORAGE_KEY = "bloommd_onboarding_seen";
 const OPEN_TABS_STORAGE_KEY = "bloommd_open_tabs";
@@ -790,6 +794,34 @@ function HomeContent({
   }, []);
 
   /**
+   * Set while loading the open note again has left its session. The note on screen is then older than
+   * the stored version, so saving it by version would report a conflict with our own input.
+   */
+  const leftSessionRef = useRef<{ yDoc: unknown; session: SyncProvider | null } | null>(null);
+
+  /** Takes the left session back, or waits for the one being joined, before anything is saved. */
+  const rejoinLeftSession = useCallback(async () => {
+    const left = leftSessionRef.current;
+    const store = useMindMapStore.getState();
+    if (!left || left.yDoc !== store.yDoc) return;
+    if (left.session && store.syncProvider === null) store.resumeSync(left.session);
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      };
+      const unsubscribe = useMindMapStore.subscribe((state) => {
+        if (state.syncStatus === "connected" || state.yDoc !== left.yDoc) done();
+      });
+      const timer = setTimeout(done, REJOIN_TIMEOUT_MS);
+      if (useMindMapStore.getState().syncStatus === "connected") done();
+    });
+    // Without a session in time, the save below goes by version, as for any note without one.
+    if (leftSessionRef.current === left) leftSessionRef.current = null;
+  }, []);
+
+  /**
    * Writes the document to wherever it lives. `"saved"` means the content is persisted (or held by
    * a connected sync room); `"blocked"` means it is not — a conflict or sync notice was shown. Failures throw.
    */
@@ -813,6 +845,7 @@ function HomeContent({
         await workspace.write(doc.filePath, serializeToMarkdown(doc));
         return saved();
       }
+      await rejoinLeftSession();
       // Yjs room persistence is authoritative while connected. When disconnected, the API sends a
       // version-checked snapshot to the sync server; it never writes a cloud document directly.
       if (useMindMapStore.getState().syncStatus === "connected") return saved();
@@ -874,7 +907,7 @@ function HomeContent({
         useMindMapStore.getState().setStorageMetadata(result.storage);
       return saved();
     },
-    [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.syncActive, copy.syncFailed, showNotice],
+    [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.syncActive, copy.syncFailed, rejoinLeftSession, showNotice],
   );
 
   /** Toolbar and shortcut save: the outcome is shown by the toolbar and the conflict dialog. */
@@ -1191,23 +1224,33 @@ function HomeContent({
     // Read before leaving: input made while the session is being left counts as made while loading.
     const revision = useMindMapStore.getState().editRevision;
     // Leaving the session first lets the sync server write what it just received.
-    if (inSession) await store.disconnectSync();
+    if (inSession) {
+      await store.disconnectSync();
+      leftSessionRef.current = { yDoc, session };
+    }
+    // A save made meanwhile may have taken the session back.
+    const isRejoined = () => session !== null && useMindMapStore.getState().syncProvider === session;
     let doc: MindMapDocument;
     try {
       doc = await loadMindmap(filename, cloudWorkspace?.id);
     } catch (loadError) {
       // The note stays as it is, so its session takes over again, with what it has queued. Without a
       // network it keeps trying, and a new ticket request would fail here.
-      if (session && !isStale() && useMindMapStore.getState().resumeSync(session)) throw loadError;
+      if (session && !isStale() && (isRejoined() || useMindMapStore.getState().resumeSync(session))) throw loadError;
       session?.destroy({ silent: true });
+      if (leftSessionRef.current?.yDoc === yDoc) leftSessionRef.current.session = null;
       if (inSession && !isStale()) reconnectRef.current();
       throw loadError;
     }
+    const inputWhileLoading = !discard && useMindMapStore.getState().editRevision !== revision;
+    // The session that was taken back already holds that input.
+    if (inputWhileLoading && !isStale() && isRejoined()) return;
     // Ends the old session for good. Only now: until here it keeps queueing what is typed while loading.
     session?.destroy({ silent: true });
+    if (leftSessionRef.current?.yDoc === yDoc) leftSessionRef.current.session = null;
     if (isStale()) return;
     // Input made while loading stays on screen; the session takes it over.
-    if (!discard && useMindMapStore.getState().editRevision !== revision) {
+    if (inputWhileLoading) {
       if (inSession) reconnectRef.current();
       return;
     }

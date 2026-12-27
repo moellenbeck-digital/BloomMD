@@ -281,7 +281,10 @@ async function confirmAndLogin(page: Page, email: string) {
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `confirmation mail to ${email}`, timeout: 15_000 }).not.toBeNull();
   await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
   const origin = new URL(page.url()).origin;
-  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  // Each case logs in once, all from this machine: an own source address per login keeps the suite below the limit per
+  // address (10 in 15 minutes), however its cases fall into those windows. The dev server takes the header as given.
+  const source = `198.51.100.${1 + Math.floor(Math.random() * 254)}`;
+  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin, "x-forwarded-for": source }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(response.status(), "login").toBe(303);
   expect(decodeURIComponent(response.headers().location ?? ""), "login redirect").not.toContain("error");
   await page.goto("/app?lang=en");

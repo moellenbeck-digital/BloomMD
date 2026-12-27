@@ -167,6 +167,35 @@ test("@t1220 input while the open note is loading again is kept", async ({ brows
   }
 });
 
+test("@t1220 a note switch right after typing while the note loads again is not a conflict @cloud-only", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    await synced(a);
+    const other = `Offline Vergleich ${run.tag}`;
+
+    // The input just made is written while the session is being left, so the loaded note moves on.
+    await addChild(a.page, run.rootTitle, "Vorher");
+    const load = await hold(a.page, fileRequest(run.alphaFile), "GET");
+    await a.page.getByTestId("toolbar-reload").click();
+    await expect.poll(() => load.count()).toBeGreaterThan(0);
+    await expect.poll(async () => (await serverTitles(run!)).includes("Vorher"), { timeout: 20_000 }).toBe(true);
+    await addChild(a.page, run.rootTitle, "Beim-Laden");
+    await openFromFileList(a.page, run.compareFile, other);
+    await expect(node(a.page, other), "the switch is not refused").toBeVisible();
+    await load.release();
+
+    await expect(node(a.page, other), "the chosen note stays").toBeVisible();
+    await expect.poll(async () => (await serverTitles(run!)).includes("Beim-Laden"), { timeout: 20_000 }).toBe(true);
+    await expect(a.page.getByText("This file changed while you were working")).toHaveCount(0);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
 /** When each entry of the offline queue was last written. */
 const queueWrites = (page: Page) => page.evaluate(() => new Promise<Record<string, number>>((resolve, reject) => {
   const opening = indexedDB.open("bloommd-offline");

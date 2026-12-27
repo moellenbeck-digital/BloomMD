@@ -71,6 +71,7 @@ import {
   type LocalViewState,
   loadIssueExplanation,
   WorkspaceLoadNotice,
+  fileBaseRevisions, isTypingFocused,
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
@@ -909,7 +910,7 @@ function HomeContent({
    * Writes the document to wherever it lives. `"saved"` means the content is persisted (or held by
    * a connected sync room); `"blocked"` means it is not — a conflict or sync notice was shown. Failures throw.
    */
-  const persistDocument = useCallback(
+  const writeDocument = useCallback(
     async (doc: MindMapDocument): Promise<"saved" | "blocked"> => {
       if (isWorkspaceMindMap(doc)) {
         showNotice(copy.derived, null);
@@ -941,6 +942,7 @@ function HomeContent({
           body: JSON.stringify({
             markdown: serializeForTransport(doc),
             expectedVersion: doc.storage?.version,
+            baseRevisions: fileBaseRevisions(doc),
           }),
         },
       );
@@ -985,12 +987,48 @@ function HomeContent({
       if (!response.ok) throw new Error(await response.text());
       const result = (await response.json()) as {
         storage?: MindMapDocument["storage"];
+        fileRevision?: string;
       };
       if (result.storage)
         useMindMapStore.getState().setStorageMetadata(result.storage);
+      if (result.fileRevision && useMindMapStore.getState().document?.filePath === doc.filePath)
+        useMindMapStore.getState().setFileRevision(doc.filePath, result.fileRevision);
+      // A file note saved past its sync session: the queue still holds what the file now has. Joined
+      // again, the room would take it a second time (double nodes), so the note starts over (#1251).
+      const startsOver = () => {
+        const state = useMindMapStore.getState();
+        return state.syncProvider !== null && state.syncStatus !== "connected" && state.document?.filePath === doc.filePath
+          && !state.document.storage && state.editRevision === savedRevision && !state.autoEditNodeId && !isTypingFocused();
+      };
+      if (result.fileRevision && startsOver()) {
+        const stored = await loadMindmap(filename).catch(() => null);
+        // Only the version just written: a change made since must go through the conflict check.
+        if (stored?.fileRevision === result.fileRevision && startsOver() && (await useMindMapStore.getState().adoptStored(stored))) {
+          await connectDocumentSyncRef.current(stored);
+          return "saved";
+        }
+      }
       return saved();
     },
     [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.syncActive, copy.syncFailed, showNotice],
+  );
+
+  // Saves run one after the other, so that each names the version the one before it wrote (#1251).
+  const saveTailRef = useRef<Promise<unknown>>(Promise.resolve());
+  const inSaveOrder = useCallback(<T,>(write: () => Promise<T>): Promise<T> => {
+    const run = saveTailRef.current.then(write);
+    saveTailRef.current = run.catch(() => undefined);
+    return run;
+  }, []);
+  const persistDocument = useCallback(
+    (doc: MindMapDocument) =>
+      inSaveOrder(() => {
+        // The note may have moved on while waiting: write what it is now.
+        const open = useMindMapStore.getState().document;
+        const same = open?.filePath === doc.filePath && open.storage?.documentId === doc.storage?.documentId;
+        return writeDocument(same ? open : doc);
+      }),
+    [inSaveOrder, writeDocument],
   );
 
   /** Toolbar and shortcut save: the outcome is shown by the toolbar and the conflict dialog. */
@@ -1810,6 +1848,8 @@ function HomeContent({
     },
     [connectDocumentSync],
   );
+  const connectDocumentSyncRef = useRef(connectDocumentSync);
+  connectDocumentSyncRef.current = connectDocumentSync;
 
   // A file name alone does not say which document is open: a folder file and a cloud map can share it.
   const openDocumentIsLocal = useCallback(() => {
@@ -1840,19 +1880,23 @@ function HomeContent({
           body: JSON.stringify({
             markdown: serializeForTransport(doc),
             expectedVersion: doc.storage?.version,
+            baseRevisions: fileBaseRevisions(doc),
           }),
         },
       );
       const payload = (await response.json().catch(() => ({}))) as {
         storage?: MindMapDocument["storage"];
+        fileRevision?: string;
         error?: string;
       };
       if (!response.ok) throw new Error(payload.error || copy.fileRenameFailed);
+      if (payload.fileRevision && useMindMapStore.getState().document?.filePath === doc.filePath)
+        useMindMapStore.getState().setFileRevision(doc.filePath, payload.fileRevision);
       // Renaming an inactive file must not overwrite the storage metadata of the file currently
       // open in the canvas.
       if (payload.storage && isOpenCloudFile(filename))
         useMindMapStore.getState().setStorageMetadata(payload.storage);
-      return payload.storage;
+      return { storage: payload.storage, fileRevision: payload.fileRevision };
     },
     [copy.fileRenameFailed, isOpenCloudFile],
   );
@@ -1920,7 +1964,9 @@ function HomeContent({
       const sameSession = () => useMindMapStore.getState().yDoc === session;
       let heldDocument: MindMapDocument | null = null;
 
-      const persistRenamedDocument = async (rollback = false) => {
+      // In the save order: a save still under way is answered first, and the note and its base are
+      // read when the request goes out. Otherwise it conflicts with that save (#1251).
+      const persistRenamedDocument = (rollback = false) => inSaveOrder(async () => {
         if (!titleChanged) return;
         let documentToPersist = isActiveFile ? heldDocument : renamedInactiveDocument;
         if (!documentToPersist) return;
@@ -1934,16 +1980,21 @@ function HomeContent({
             titlePersistedBeforeRename = true;
             return;
           }
-          if (rollback) documentToPersist = documentWithRootTitle(stored, documentToPersist.frontmatter.title!);
+          // A file may have changed meanwhile: only the title goes onto what it holds now.
+          if (rollback || !stored.storage) documentToPersist = documentWithRootTitle(stored, documentToPersist.frontmatter.title!);
         }
         const revisionBeforeSave = useMindMapStore.getState().editRevision;
-        const storage = await persistDocumentBeforeRename(documentToPersist, oldFilename);
+        const { storage, fileRevision } = await persistDocumentBeforeRename(documentToPersist, oldFilename);
         titlePersistedBeforeRename = true;
-        if (!isActiveFile) return;
-        heldDocument = { ...documentToPersist, storage: storage ?? documentToPersist.storage };
+        if (!isActiveFile) {
+          // A rollback writes over what was just saved.
+          if (renamedInactiveDocument) renamedInactiveDocument = { ...renamedInactiveDocument, fileRevision };
+          return;
+        }
+        heldDocument = { ...documentToPersist, storage: storage ?? documentToPersist.storage, fileRevision };
         // The whole open document was written, so its edits up to here are saved.
         if (sameSession()) useMindMapStore.getState().markSaved(revisionBeforeSave);
-      };
+      });
 
       // The rename is done by then: a session that cannot be joined again does not undo it.
       const rejoinRoom = async (filename: string) => {
@@ -2078,10 +2129,8 @@ function HomeContent({
             if (isActiveFile && activeDocument) {
               await persistRenamedDocument(true);
             } else if (renamedInactiveDocument && previousTitle) {
-              await persistDocumentBeforeRename(
-                documentWithRootTitle(renamedInactiveDocument, previousTitle),
-                oldFilename,
-              );
+              const restored = documentWithRootTitle(renamedInactiveDocument, previousTitle);
+              await inSaveOrder(() => persistDocumentBeforeRename(restored, oldFilename));
             }
           } catch (rollbackError) {
             console.error(
@@ -2130,6 +2179,7 @@ function HomeContent({
       copy.fileRenameConflict,
       copy.fileRenameFailed,
       persistDocumentBeforeRename,
+      inSaveOrder,
       setDocumentFilePath,
       updateTabs,
       showNotice,
@@ -3592,14 +3642,25 @@ function HomeContent({
           onResolve={async (resolution) => {
             const pending = conflict;
             setConflict(null);
+            // A file note: its queued edits and its room still hold "mine", which would return over the
+            // chosen version with the next keystroke (#1251). Drop the session, load, join again.
+            const showStored = async () => {
+              const current = useMindMapStore.getState().document;
+              const rejoinFile = Boolean(syncUrl && current && !current.storage && !isLocalDoc(current, browserWorkspaceFiles));
+              if (!rejoinFile || !current) return reload();
+              // Loaded first: the queued edits are only dropped once the chosen version is here.
+              const stored = await loadMindmap(currentFileRef.current || current.filePath).catch(() => null);
+              if (!stored) return setConflict(pending);
+              if (await useMindMapStore.getState().adoptStored(stored)) await connectDocumentSync(stored);
+            };
             if (resolution === "reload") {
-              await reload();
+              await showStored();
               return;
             }
             if (resolution === "keep-mine") {
               // The user saw the diff and chose: save against the current version instead of the
               // stale one they started from.
-              await fetch(
+              const kept = await fetch(
                 `/api/mindmaps/${encodeURIComponent(pending.filename)}`,
                 {
                   method: "PUT",
@@ -3610,14 +3671,16 @@ function HomeContent({
                   }),
                 },
               );
-              await reload();
+              // Nothing is dropped before "mine" is stored.
+              if (!kept.ok) return setConflict(pending);
+              await showStored();
               return;
             }
             // Save copy: keep both versions instead of making the user pick a loser.
             const copyName =
               pending.filename.replace(/\.md$/i, "") +
               `-kopie-${Date.now()}.md`;
-            await fetch("/api/mindmaps", {
+            const copied = await fetch("/api/mindmaps", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
@@ -3625,7 +3688,8 @@ function HomeContent({
                 markdown: pending.mine,
               }),
             });
-            await reload();
+            if (!copied.ok) return setConflict(pending);
+            await showStored();
           }}
         />
       )}

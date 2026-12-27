@@ -27,6 +27,8 @@ import { hasPendingChanges, type OfflineStorage } from "./offline-queue";
 
 /** Local queue for offline edits (#261). Without it the provider behaves as before. */
 export interface OfflineQueueOptions {
+  /** From the restored record, see `OfflineRecord.savedRevision`. */
+  savedRevision?: string;
   /** Record key of this document in the storage. */
   key: string;
   storage: OfflineStorage;
@@ -158,7 +160,8 @@ export class SyncProvider {
   private readonly reconnectBaseDelayMs: number;
   private readonly maxReconnectAttempts: number;
   private reconcilingColor = false;
-  private readonly offline: OfflineQueueOptions | null;
+  private offline: OfflineQueueOptions | null;
+  private savedRevision: string | undefined;
   private lineageId: string | undefined;
   private readonly capabilityWaitMs: number;
   /**
@@ -255,6 +258,7 @@ export class SyncProvider {
     this.reconnectBaseDelayMs = opts.reconnectBaseDelayMs ?? 1000;
     this.maxReconnectAttempts = opts.maxReconnectAttempts ?? 6;
     this.offline = opts.offline ?? null;
+    this.savedRevision = opts.offline?.savedRevision;
     // Without a stored base the state the provider starts with is the base. An edit made before
     // the first sync is then queued and announced like any offline edit; the server accepts
     // nothing else from a connection that did not announce one (#261). This holds without a local
@@ -626,6 +630,19 @@ export class SyncProvider {
       setTimeout(finish, 1000);
       this.disconnect();
     });
+  }
+
+  /** Destroys the session and drops its queued edits: the user chose another version over them (#1251). */
+  async discardAndDestroy(): Promise<void> {
+    const offline = this.offline;
+    // Cleared first, so that leaving does not queue the discarded state again.
+    this.offline = null;
+    if (this.persistHandler) this.doc.off("update", this.persistHandler);
+    if (this.pageHideHandler && typeof window !== "undefined") window.removeEventListener("pagehide", this.pageHideHandler);
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.persistHandler = this.pageHideHandler = this.saveTimer = null;
+    this.destroy();
+    await offline?.storage.clear(offline.key);
   }
 
   destroy(): void {
@@ -1090,6 +1107,7 @@ export class SyncProvider {
       // A note that is still empty is no base (see `startBase`).
       if (this.doc.getMap("nodes").size === 0) return;
       this.base = Y.encodeStateAsUpdate(this.doc);
+      this.savedRevision = undefined;
       this.resetLog();
       return;
     }
@@ -1098,6 +1116,7 @@ export class SyncProvider {
     this.baseDirty = false;
     // A note that is still empty is no base (see `startBase`).
     if (this.confirmed.getMap("nodes").size === 0) return;
+    this.savedRevision = undefined;
     const base = Y.encodeStateAsUpdate(this.confirmed);
     const log = this.log.slice(this.logCovered);
     const logBytes = log.reduce((sum, entry) => sum + entry.length, 0);
@@ -1135,6 +1154,13 @@ export class SyncProvider {
     return base.length + local + logBytes + 1024 <= RECONCILE_FRAME_BUDGET_BYTES;
   }
 
+  /** The file now holds this revision: a queue restored later is compared with it, not with `base` (#1251). */
+  noteStored(revision: string): void {
+    this.refreshBase();
+    this.savedRevision = revision;
+    this.scheduleSave();
+  }
+
   private scheduleSave(): void {
     if (!this.offline || this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
@@ -1159,6 +1185,7 @@ export class SyncProvider {
         state,
         base,
         savedAt: Date.now(),
+        ...(this.savedRevision ? { savedRevision: this.savedRevision } : {}),
         ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
       });
     } catch (error) {

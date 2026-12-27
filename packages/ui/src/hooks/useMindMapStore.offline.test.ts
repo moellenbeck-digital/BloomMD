@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { documentToYDoc, listConflictCopies, parseFile, planOfflineMerge, yAddNode, yDocToDocument, yDeleteNode, yRenameNode } from "@bloommd/core";
 import { createMemoryOfflineStorage } from "../sync/offline-queue";
 import { offlineKey } from "../sync/offline-queue";
-import { setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
+import { fileBaseRevisions, setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
 
 const MARKDOWN = `---
 title: Offline
@@ -296,5 +296,69 @@ describe("store: input not yet delivered when the room is left (#1248)", () => {
       },
     );
     expectStillQueued(record, ["Alpha SPAETER", "Beta", "Danach", "Gamma", "Wurzel"]);
+  });
+});
+
+describe("store: file saves beside the sync session (#1251)", () => {
+  const note = () => ({ ...parseFile("offline.md", MARKDOWN), fileRevision: "read" });
+  const store = () => useMindMapStore.getState();
+
+  test("a queue restored after a save over the API is compared with what was saved, not with its base", async () => {
+    const storage = createMemoryOfflineStorage();
+    setOfflineStorageForTests(storage);
+    store().setDocument(note());
+    store().connectSync("ws://test/ws/offline.md");
+    await settle();
+    store().renameNode("alpha", "Alpha-A");
+    store().setFileRevision("offline.md", "saved");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(storage.records.get("local:offline-1")?.savedRevision).toBe("saved");
+
+    await store().disconnectSync();
+    store().setDocument(null);
+    store().setDocument(note());
+    store().connectSync("ws://test/ws/offline.md");
+    await settle();
+    expect(titles()).toContain("Alpha-A");
+    expect(fileBaseRevisions(store().document!)).toEqual(["saved"]);
+  });
+
+  test("discarding after the room was left drops what that session still held", async () => {
+    const storage = createMemoryOfflineStorage();
+    setOfflineStorageForTests(storage);
+    store().setDocument(note());
+    store().connectSync("ws://test/ws/offline.md");
+    await settle();
+    store().renameNode("alpha", "Alpha-A");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await store().disconnectSync();
+
+    await store().discardSync();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    expect(storage.records.size).toBe(0);
+  });
+
+  test("adopting the stored note drops the queue and keeps selection and collapsed nodes", async () => {
+    const storage = createMemoryOfflineStorage();
+    setOfflineStorageForTests(storage);
+    store().setDocument(note());
+    store().connectSync("ws://test/ws/offline.md");
+    await settle();
+    store().renameNode("alpha", "Alpha-A");
+    store().setSelectedNodeId("beta");
+    useMindMapStore.setState({ collapsedIds: new Set(["gamma"]) });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(storage.records.size).toBe(1);
+
+    // The file has no node ids: every read invents new ones.
+    const written = parseFile("offline.md", MARKDOWN.replace("## Alpha ", "## Alpha-A ").replace(/ <!-- bloommd:id=\w+ -->/g, ""));
+    expect(await store().adoptStored({ ...written, fileRevision: "saved" })).toBe(true);
+    const id = (title: string) => [...store().document!.nodes.values()].find((node) => node.title === title)!.id;
+    expect(store().syncProvider).toBeNull();
+    expect(storage.records.size).toBe(0);
+    expect(store().selectedNodeId).toBe(id("Beta"));
+    expect([...store().collapsedIds]).toEqual([id("Gamma")]);
+    expect(fileBaseRevisions(store().document!)).toEqual(["saved"]);
   });
 });

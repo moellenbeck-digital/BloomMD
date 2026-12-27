@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { FileStore, type FileReadIssueHandler } from "@bloommd/core/file-store";
+import { FileStore, type FileReadIssueHandler, type FileWriteOptions } from "@bloommd/core/file-store";
 import { parseFile } from "@bloommd/core/parser";
 import { normalizeMarkdownFilename, normalizeMarkdownPath, resolveMarkdownPath } from "@bloommd/core/paths";
 import type { MindMapDocument, MindMapListEntry } from "@bloommd/core/types";
@@ -33,7 +33,8 @@ export interface MindmapStorage {
   /** With `onIssue`, a folder skips and reports unreadable files; without it, one such file fails the whole list. */
   list(onIssue?: FileReadIssueHandler): Promise<MindMapListEntry[]>;
   read(filename: string): Promise<MindMapDocument>;
-  write(doc: MindMapDocument): Promise<MindMapDocument>;
+  /** `options` reaches the file store (folders only). */
+  write(doc: MindMapDocument, options?: FileWriteOptions): Promise<MindMapDocument>;
   /**
    * Folders only: reads, changes and writes under one lock. `change` returns null to leave the file
    * as it is.
@@ -84,12 +85,12 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
     mode: "filesystem",
     list: (onIssue) => store.list(onIssue),
     read: (filename) => store.read(filename),
-    async write(doc) {
+    async write(doc, options) {
       const safeName = normalizeMarkdownPath(doc.filePath || "mindmap.md");
       const scopedPath = resolveMarkdownPath(baseDir, safeName);
       await mkdir(dirname(scopedPath), { recursive: true });
       const scopedDoc = { ...doc, filePath: scopedPath };
-      await store.write(scopedDoc);
+      await store.write(scopedDoc, options);
       return store.read(safeName);
     },
     update: (filename, change) => store.update(filename, change),

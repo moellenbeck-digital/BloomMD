@@ -98,7 +98,7 @@ The server offers 27 tools `bloommd_*`, 19 of them reading and 8 writing. Readin
 |---|---|
 | `bloommd_overview` | areas, rights and maps |
 | `bloommd_search` | search in nodes, tags and frontmatter (filters `status`, `tag`, `scope`) |
-| `bloommd_get_map` | a map as an outline with its `version`; with `nodeId` only that subtree |
+| `bloommd_get_map` | a map as an outline with its `version` |
 | `bloommd_get_node` | **one** node: title, content, metadata, parent, child ids, relations and the map's `version` |
 | `bloommd_backlinks` | **backlinks**: maps and nodes that link to a map or note |
 | `bloommd_workspace_index` | **link health**: broken links, stale anchors and targets, duplicate node ids; with `path` the backlinks per heading of one map |
@@ -385,10 +385,6 @@ PATCH /api/mindmaps/<file>/nodes/<node-id>
 | 400 `INVALID_NODES` | invalid or unknown fields, invalid date, `children` with an `id` |
 
 `POST /api/mindmaps/<file>/nodes` stays for several nodes at once (create and update by id).
-
-The answer of the tools that create or change a map is compact: `status` (`applied` or `proposed`), `changeId` or
-`proposalId`, the new `version` and only the created and changed nodes (`nodes`; `ids` maps your `ref`s).
-`bloommd_get_map` reads the whole map, or one subtree with `nodeId`.
 
 ## Share with colleagues
 

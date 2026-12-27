@@ -1,19 +1,17 @@
-import { test, type Page, type Route } from "@playwright/test";
+import { test, type Page } from "@playwright/test";
 import { expect, finish, openClient, openDocument, readServerDocument, startRun, type Run } from "./offline-helpers";
 
 // @t1249 — renaming the root of a cloud note (database mode): the title of the note follows the root, also when the
-// sync server and the app API answer slowly. Before the fix the title often stayed old (8 of 15 runs): with the socket
-// open but the server's handshake answer still outstanding, the app took the room for responsible and did not save
-// the title itself, so it never reached the database. Cases:
-//  1. The handshake answer of the sync server is held back (WebSocket route, `holdServerFrames`), the root is renamed
-//     meanwhile. Title and root carry the new name, in the stored file, in the tab and after a reload.
-//  2. Every call of the app API and every sync ticket is delayed (random 0.4-1.6 s), five renames in a row.
-//  3. Renamed twice in a row while the first rename still waits for the server: the title is the last name given.
-//
-// Pattern of @t1060: locally with `playwright.offline.config.ts` (`bun run --cwd apps/app test:e2e:offline`), on a test
-// system with `playwright.testsystem.config.ts --grep @t1249`. Each case creates its account and files itself and
-// removes them in `finish`. `routeWebSocket` and `page.route` only delay what the real servers answer; nothing is faked.
-// Needs the cloud stack (database + sync server), not the file mode.
+// sync server answers slowly. Before the fix the title often stayed old (8 of 15 runs): with the socket open but the
+// handshake answer of the sync server still outstanding, the app took the room for responsible and did not save the
+// title itself, so it never reached the database. The case holds the handshake answer back (WebSocket route,
+// `holdServerFrames`, as @t1060), renames the root meanwhile and checks title and root in the stored file, in the tab
+// and after a reload. Only meaningful in database mode: `playwright.offline-cloud.config.ts` (CI, own database) or a test
+// system (`playwright.testsystem.config.ts --grep @t1249`). In file mode the case passes without the fix as well.
+// Renamed twice in a row and the repeated runs with random delays are covered by the integration test
+// `tests/integration/root-rename-title-t1249.integration.test.ts` (store + sync server) and `run-in-order.test.ts`.
+// The account and files are created by the case itself and removed in `finish`. `routeWebSocket` only delays what the
+// real sync server answers; nothing is faked.
 
 const rootNode = (page: Page, title: string) => page.locator(`[data-node-label="${title}"]`).first();
 
@@ -49,16 +47,6 @@ async function expectRenamed(run: Run, page: Page, name: string, label: string) 
   await expect(page.getByTestId("mindmap-tab").filter({ hasText: name }), `${label}: tab title`).toHaveCount(1);
 }
 
-/** Delays the app API and the sync tickets of this page; the delay differs from call to call. */
-async function delayServerAnswers(page: Page) {
-  const slow = async (route: Route) => {
-    await new Promise((done) => setTimeout(done, 400 + Math.floor(Math.random() * 1_200)));
-    await route.continue().catch(() => undefined);
-  };
-  await page.route("**/api/mindmaps**", slow);
-  await page.route("**/api/sync-ticket", slow);
-}
-
 test("@t1249 root renamed while the handshake answer of the sync server is outstanding: the title follows, also after a reload", async ({ browser }, testInfo) => {
   let run: Run | undefined;
   try {
@@ -90,63 +78,6 @@ test("@t1249 root renamed while the handshake answer of the sync server is outst
     await expect(rootNode(device.page, renamed), "root after the reload").toBeVisible();
     await expect(rootNode(device.page, run.rootTitle), "old root after the reload").toHaveCount(0);
     await expectRenamed(run, device.page, renamed, "after the reload");
-  } finally {
-    await finish(run, testInfo);
-  }
-});
-
-test("@t1249 root renamed with slow server answers, repeated: the title is the new name every time", async ({ browser }, testInfo) => {
-  let run: Run | undefined;
-  try {
-    const started = await startRun(browser, testInfo);
-    run = started.run;
-    await started.b.close();
-    const { page } = started.a;
-    await delayServerAnswers(page);
-
-    let current = run.rootTitle;
-    for (let attempt = 1; attempt <= 5; attempt += 1) {
-      const renamed = `Wurzel ${run.tag} ${attempt}`;
-      await renameRoot(page, current, renamed);
-      await expectRenamed(run, page, renamed, `run ${attempt}`);
-      current = renamed;
-    }
-    await page.reload();
-    await expect(page.getByTestId("mindmap-canvas")).toBeVisible({ timeout: 90_000 });
-    await expect(rootNode(page, current), "root after the reload").toBeVisible();
-    await expectRenamed(run, page, current, "after the reload");
-  } finally {
-    await finish(run, testInfo);
-  }
-});
-
-test("@t1249 root renamed twice in a row while the first rename waits for the server: the title is the last name", async ({ browser }, testInfo) => {
-  let run: Run | undefined;
-  try {
-    const started = await startRun(browser, testInfo);
-    run = started.run;
-    await started.b.close();
-    const { page } = started.a;
-
-    // The first rename stays at the server for a while: the second one is made meanwhile.
-    let patches = 0;
-    await page.route("**/api/mindmaps/**", async (route) => {
-      if (route.request().method() === "PATCH" && (patches += 1) === 1) await new Promise((done) => setTimeout(done, 2_500));
-      await route.continue().catch(() => undefined);
-    });
-
-    const first = `Erster Name ${run.tag}`;
-    const second = `Zweiter Name ${run.tag}`;
-    await renameRoot(page, run.rootTitle, first);
-    await expect.poll(() => patches, { message: "the first rename reached the server", timeout: 30_000 }).toBeGreaterThan(0);
-    await renameRoot(page, first, second);
-
-    await expectRenamed(run, page, second, "second name");
-    expect(await storedNote(run, first), "the first name is gone").toBeNull();
-    await page.reload();
-    await expect(page.getByTestId("mindmap-canvas")).toBeVisible({ timeout: 90_000 });
-    await expect(rootNode(page, second), "root after the reload").toBeVisible();
-    await expectRenamed(run, page, second, "after the reload");
   } finally {
     await finish(run, testInfo);
   }

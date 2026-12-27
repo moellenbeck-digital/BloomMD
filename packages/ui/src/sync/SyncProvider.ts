@@ -53,6 +53,11 @@ export interface SyncProviderOptions {
   awarenessIdentity?: AwarenessIdentity;
   refreshUrl?: () => Promise<string>;
   onStatusChange?: (status: SyncStatus) => void;
+  /**
+   * Called when a change too large for one message goes out, and again once the server answered for
+   * it (#1274). While true the change exists on this device only.
+   */
+  onUnsentLargeChange?: (unsent: boolean) => void;
   onFailure?: (failure: SyncFailure) => void;
   /** Called when the server revokes the current workspace/document access. */
   onAccessRevoked?: () => void;
@@ -108,6 +113,14 @@ export class SyncProvider {
   private url: string;
   private refreshUrl: (() => Promise<string>) | null;
   private onStatusChange: ((status: SyncStatus) => void) | null;
+  private onUnsentLargeChange: ((unsent: boolean) => void) | null;
+  /**
+   * A frame over the size budget went out and the server has not answered for it. The server closes
+   * on such a frame (unless its limit is set higher), so `base` must not move over it (#1274).
+   */
+  private unsentLarge = false;
+  /** The SyncStep2 with this number proves it arrived; 0 until a SyncStep1 has gone out behind it. */
+  private unsentStep = 0;
   private onFailure: ((failure: SyncFailure) => void) | null;
   private onAccessRevoked: (() => void) | null;
   private onAwarenessChange: ((states: Map<number, AwarenessUserState>) => void) | null;
@@ -222,6 +235,7 @@ export class SyncProvider {
     this.url = opts.url;
     this.refreshUrl = opts.refreshUrl ?? null;
     this.onStatusChange = opts.onStatusChange ?? null;
+    this.onUnsentLargeChange = opts.onUnsentLargeChange ?? null;
     this.onFailure = opts.onFailure ?? null;
     this.onAccessRevoked = opts.onAccessRevoked ?? null;
     this.onAwarenessChange = opts.onAwarenessChange ?? null;
@@ -367,6 +381,8 @@ export class SyncProvider {
         this.transmit(this.ws, encoding.toUint8Array(enc));
         if (this.acked) this.baseDirty = true;
         this.unprobed = true;
+        // Without a shared history nothing else asks for an answer behind this change.
+        if (this.unsentLarge && !this.unsentStep) this.sendSyncStep1(this.ws);
         this.probeEdits(this.ws);
       };
       this.doc.on("update", this.updateHandler);
@@ -441,6 +457,12 @@ export class SyncProvider {
         // The handshake ends with the probe behind our own SyncStep2.
         if (syncType === syncProtocol.messageYjsSyncStep2) {
           this.step2Seen += 1;
+          if (this.unsentStep && this.step2Seen >= this.unsentStep) {
+            this.setUnsentLarge(false);
+            this.baseDirty = true;
+            this.baseStale = true;
+            this.scheduleSave();
+          }
           if (!this.acked && this.step2Seen >= this.settleAt) {
             this.acked = true;
             this.handshake = null;
@@ -589,6 +611,7 @@ export class SyncProvider {
     this.awareness.destroy();
     this.confirmed.destroy();
     this.onStatusChange = null;
+    this.onUnsentLargeChange = null;
     this.onFailure = null;
     this.onAwarenessChange = null;
   }
@@ -616,6 +639,8 @@ export class SyncProvider {
       if (wasAcked) this.cutAt = this.sharesHistory() ? this.log.length : null;
       this.acked = false;
       this.candidates.clear();
+      // Numbers count per connection; a change still unsent waits for the next one.
+      this.unsentStep = 0;
       if (this.offline) void this.saveNow();
     }
     if (this.updateHandler) {
@@ -720,6 +745,7 @@ export class SyncProvider {
       return;
     }
     const whole = this.reconcileFrame(MSG_RECONCILE, base, state, logFrom);
+    this.noteFrameSize(whole.length);
     if (whole.length <= RECONCILE_FRAME_BUDGET_BYTES) {
       ws.send(whole);
       return;
@@ -852,8 +878,22 @@ export class SyncProvider {
 
   /** Sends a frame, or puts it behind a reconcile that waits for the capability answer. */
   private transmit(ws: WebSocket, frame: Uint8Array<ArrayBuffer>): void {
+    this.noteFrameSize(frame.length);
     if (this.held) this.held.queue.push(frame);
     else ws.send(frame);
+  }
+
+  private noteFrameSize(bytes: number): void {
+    if (bytes <= RECONCILE_FRAME_BUDGET_BYTES) return;
+    this.unsentStep = 0;
+    this.setUnsentLarge(true);
+  }
+
+  private setUnsentLarge(unsent: boolean): void {
+    if (!unsent) this.unsentStep = 0;
+    if (this.unsentLarge === unsent) return;
+    this.unsentLarge = unsent;
+    this.onUnsentLargeChange?.(unsent);
   }
 
   /**
@@ -952,6 +992,7 @@ export class SyncProvider {
     syncProtocol.writeSyncStep1(encoder, this.doc);
     this.transmit(ws, encoding.toUint8Array(encoder));
     this.step1Sent += 1;
+    if (this.unsentLarge && !this.unsentStep) this.unsentStep = this.step1Sent;
     // While an edit still waits for the end of the handshake, the document holds more than was sent.
     if (this.handshake?.edited) return;
     if (!this.sharesHistory()) return;
@@ -1001,6 +1042,8 @@ export class SyncProvider {
    * counts as agreed while connected, as before (#1099).
    */
   private refreshBase(): void {
+    // Moving `base` would count a change as agreed that the server may never have taken (#1274).
+    if (this.unsentLarge) return;
     if (!this.sharesHistory()) {
       if (!this.baseDirty) return;
       this.baseDirty = false;

@@ -88,6 +88,33 @@ describe("lock between processes (#1260)", () => {
     expect(await readFile(file, "utf8")).toContain("Von der App");
   });
 
+  test("a write precondition sees the content under the lock; when it throws, nothing is written", async () => {
+    const vault = await mkdtemp(join(root, "vault-"));
+    const file = join(vault, "karte.md");
+    await writeFile(file, "# Karte\n");
+    const store = new FileStore({ baseDir: vault });
+    const doc = await store.read("karte.md");
+    doc.nodes.get(doc.rootId)!.title = "Von der App";
+    let seen: string | null | undefined;
+    let save: Promise<void> | undefined;
+    await withFileLock(file, async () => {
+      save = store.write(doc, { precondition: (current) => { seen = current; if (current !== "# Karte\n") throw new Error("CHANGED"); } });
+      save.catch(() => undefined);
+      await Bun.sleep(100);
+      // Another writer changes the file while the save is waiting for the lock.
+      await writeFile(file, "# Vom Agenten\n");
+    });
+    await expect(save!).rejects.toThrow("CHANGED");
+    expect(seen).toBe("# Vom Agenten\n");
+    expect(await readFile(file, "utf8")).toBe("# Vom Agenten\n");
+    expect(await store.listBackups("karte.md")).toEqual([]);
+
+    await rm(file);
+    await store.write(doc, { precondition: (current) => { seen = current; } });
+    expect(seen).toBeNull();
+    expect(await readFile(file, "utf8")).toContain("Von der App");
+  });
+
   test("an app save still happens when the lock folder cannot be used", async () => {
     const vault = await mkdtemp(join(root, "vault-"));
     await writeFile(join(vault, "karte.md"), "# Karte\n");

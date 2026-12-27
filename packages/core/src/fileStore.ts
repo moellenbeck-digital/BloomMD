@@ -16,6 +16,16 @@ import type {
 } from "./types";
 import type { WorkspaceFileInput } from "./workspace-graph";
 
+export interface FileWriteOptions {
+  /**
+   * Runs under the file's lock, directly before the write, with the content then on disk (null: no
+   * file). Throw to abort: nothing is written or backed up and `write` rejects with that error. It
+   * must not take the lock of the same file again (no `FileStore` change, no `withFileLock`). If the
+   * lock folder cannot be used, it still runs, but without protection against other processes.
+   */
+  precondition?: (currentMarkdown: string | null) => void | Promise<void>;
+}
+
 /** Called only by explicitly tolerant readers; strict readers still reject failed entries. */
 export type FileReadIssueHandler = (path: string, error: unknown) => void;
 
@@ -191,8 +201,8 @@ export class FileStore {
     return buildWorkspaceMindMap(files, { title, source: this.baseDir, parsedDocuments, cache: this.workspaceCache });
   }
 
-  async write(doc: MindMapDocument): Promise<void> {
-    await this.writeDocument(doc, "w");
+  async write(doc: MindMapDocument, options: FileWriteOptions = {}): Promise<void> {
+    await this.writeDocument(doc, "w", options.precondition);
   }
 
   /**
@@ -209,7 +219,7 @@ export class FileStore {
     }
   }
 
-  private async writeDocument(doc: MindMapDocument, flag: "w" | number): Promise<void> {
+  private async writeDocument(doc: MindMapDocument, flag: "w" | number, precondition?: FileWriteOptions["precondition"]): Promise<void> {
     if (doc.derived?.kind === "workspace") {
       throw new Error("Workspace maps are derived views and cannot be saved as one Markdown file.");
     }
@@ -217,6 +227,12 @@ export class FileStore {
     const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
     // An agent in another process must not write between its version check and this save (#1260).
     await this.locked(filePath, async () => {
+      if (precondition) {
+        await precondition(await readFile(filePath, "utf-8").catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+          throw error;
+        }));
+      }
       await this.backupExistingFile(filePath);
       await writeFile(filePath, markdown, { encoding: "utf-8", flag });
     });

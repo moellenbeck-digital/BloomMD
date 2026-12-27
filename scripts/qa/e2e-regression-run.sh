@@ -191,7 +191,7 @@ else
     try { info = JSON.parse(await Bun.file(process.env.E2E_VERSION_FILE).text()) ?? {}; } catch {}
     const sha = typeof info.gitSha === "string" && /^[0-9a-f]{7,40}$/i.test(info.gitSha.trim()) ? info.gitSha.trim() : "";
     const tag = typeof info.gitTag === "string" && /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/.test(info.gitTag.trim()) ? info.gitTag.trim() : "";
-    console.log(`${sha}|${tag}`);
+    console.log(sha + "|" + tag);
   ' 2>/dev/null)"
   rm -f "$version_file"
   stand_sha="${stand%%|*}"

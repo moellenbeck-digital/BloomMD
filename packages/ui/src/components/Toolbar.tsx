@@ -8,7 +8,7 @@ import { loadIssueExplanation } from "./WorkspaceLoadNotice";
 import { MapExportError } from "../export/capture-map";
 import { buildTextExport, downloadExportFile, EXPORT_FORMATS, type ExportFile, type ExportFormat } from "../export/export-file";
 import { exportMapFile } from "../export/run-map-export";
-import { fileBaseRevisions, useMindMapStore } from "../hooks/useMindMapStore";
+import { useMindMapStore } from "../hooks/useMindMapStore";
 import { useLocale } from "../i18n/LocaleContext";
 import { usePlatform } from "../platform/PlatformContext";
 import { useTheme } from "../hooks/useTheme";
@@ -206,9 +206,8 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
       } else {
         const markdown = serializeToMarkdown(document);
         const filename = document.filePath.split("/").pop() || "mindmap.md";
-        const saved = await platform.files.write(filename, markdown, { storage: document.storage, baseRevisions: fileBaseRevisions(document) });
+        const saved = await platform.files.write(filename, markdown, { storage: document.storage });
         if (saved.storage) setStorageMetadata(saved.storage);
-        if (saved.fileRevision) useMindMapStore.getState().setFileRevision(document.filePath, saved.fileRevision);
       }
       setSaved(true);
       setTimeout(() => setSaved(false), 1500);

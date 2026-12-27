@@ -1,6 +1,6 @@
 "use client";
 
-import { DEFAULT_TEMPLATE_FOLDER, overwritesForeignChange, hasReadableFrontmatter, normalizeFolderPath, normalizeMarkdownPath, parseFrontmatter, pdfPageUrl, selectTemplatePaths, workspaceLoadIssue, type CustomNoteTemplate, type WorkspaceFileInput, type WorkspaceLoadIssue } from "@bloommd/core/browser";
+import { DEFAULT_TEMPLATE_FOLDER, hasReadableFrontmatter, normalizeFolderPath, normalizeMarkdownPath, parseFrontmatter, pdfPageUrl, selectTemplatePaths, workspaceLoadIssue, type CustomNoteTemplate, type WorkspaceFileInput, type WorkspaceLoadIssue } from "@bloommd/core/browser";
 
 interface DirectoryPickerOptions {
   id?: string;
@@ -33,14 +33,6 @@ async function ensurePermission(handle: FileSystemHandle, mode: "read" | "readwr
   if (!permissionHandle.queryPermission || !permissionHandle.requestPermission) return true;
   if (await permissionHandle.queryPermission({ mode }) === "granted") return true;
   return (await permissionHandle.requestPermission({ mode })) === "granted";
-}
-
-/** A save refused because the file moved on; `theirs` is what it holds now. */
-export class FileConflictError extends Error {
-  constructor(readonly theirs: string) {
-    super("VERSION_CONFLICT");
-    this.name = "FileConflictError";
-  }
 }
 
 export class BrowserWorkspace {
@@ -227,17 +219,12 @@ export class BrowserWorkspace {
     return [...found].sort((a, b) => a.localeCompare(b));
   }
 
-  /** With `baseRevisions` the file must still be one of these versions (#1285), else a FileConflictError. */
-  async write(path: string, markdown: string, options: { baseRevisions?: string[] } = {}): Promise<void> {
+  async write(path: string, markdown: string): Promise<void> {
     const handle = this.files.get(path);
     if (!handle) throw new Error(`Markdown file is not part of this workspace: ${path}`);
     if (!(await ensurePermission(handle, "readwrite"))) throw new Error("Write access to this Markdown file was denied.");
-    const stored = await (await handle.getFile()).text();
-    if (!hasReadableFrontmatter(stored)) {
+    if (!hasReadableFrontmatter(await (await handle.getFile()).text())) {
       throw new Error(`Not saved: the YAML header of ${path} is invalid. The file stays unchanged.`);
-    }
-    if (options.baseRevisions && overwritesForeignChange(path, stored, markdown, options.baseRevisions)) {
-      throw new FileConflictError(stored);
     }
     const writable = await handle.createWritable();
     try {

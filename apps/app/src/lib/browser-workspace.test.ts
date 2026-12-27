@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { fileRevisionOf } from "@bloommd/core/browser";
 import { BrowserWorkspace, readFolderNotes } from "./browser-workspace";
 
 /**
@@ -360,24 +359,5 @@ describe("a folder with a note that has invalid YAML (#1261)", () => {
     const { workspace, writes } = await open();
     await expect(workspace.write("broken.md", "# Replacement\n")).rejects.toThrow("YAML");
     expect(writes).toEqual([]);
-  });
-});
-
-// #1285: the folder is a real directory that other programs write to.
-describe("write with base revisions", () => {
-  test("a file changed since it was read is not overwritten", async () => {
-    const theirs = "# Plan\n\nFremde Fassung\n";
-    const file = fileHandle("plan.md", theirs);
-    let writes = 0;
-    const createWritable = file.createWritable;
-    file.createWritable = async () => { writes += 1; return createWritable(); };
-    const workspace = new BrowserWorkspace(directoryHandle("vault", [["plan.md", file]]) as never);
-    await workspace.refresh();
-    const base = fileRevisionOf("plan.md", "# Plan\n\nStand beim Laden\n");
-    const error = await workspace.write("plan.md", "# Plan\n\nMeine Fassung\n", { baseRevisions: [base] }).catch((caught: unknown) => caught);
-    expect(error).toMatchObject({ theirs });
-    expect(writes).toBe(0);
-    await workspace.write("plan.md", "# Plan\n\nMeine Fassung\n", { baseRevisions: [fileRevisionOf("plan.md", theirs)] });
-    expect(writes).toBe(1);
   });
 });

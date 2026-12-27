@@ -40,8 +40,7 @@ import {
   type SharedDocumentBinding,
   type SharedFolderConflictStrategy,
 } from "@bloommd/core";
-import { ApiFileStore, FileConflictError } from "./api-file-store";
-import { readLocalNote, saveLocalNote } from "./local-note";
+import { ApiFileStore } from "./api-file-store";
 import { prepareFolderPublication, publishFolderPlan, scanFolderForPublication, singleFileSharesInsideFolder } from "./folder-publish";
 import {
   findSharedLocalFile as findSharedLocalFileIn,
@@ -343,7 +342,6 @@ function serializeDocument(doc: Awaited<ReturnType<FileStore["read"]>>) {
     references: doc.references,
     derived: doc.derived,
     storage: doc.storage,
-    fileRevision: (doc as { fileRevision?: string }).fileRevision,
   };
 }
 
@@ -1057,7 +1055,8 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           const doc = await remoteStore!.read(filename);
           return serializeDocument(doc);
         }
-        return serializeDocument(await readLocalNote(localStore, filename));
+        const doc = await localStore.read(filename);
+        return serializeDocument(doc);
       },
 
       openWorkspace: async () => {
@@ -1083,17 +1082,16 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         return { ...serializeDocument(doc), unreadablePaths, loadIssues };
       },
 
-      saveMindmap: async ({ filePath, markdown, storage, baseRevisions, overwrite }) => {
+      saveMindmap: async ({ filePath, markdown, storage }) => {
         if (isRemote()) {
           try {
             const filename = filePath.split("/").pop() ?? "";
             const doc = parseFile(filename, markdown);
             doc.storage = storage;
-            const fileRevision = await remoteStore!.write(doc, { baseRevisions, overwrite });
+            await remoteStore!.write(doc);
             console.log("[BloomMD] saveMindmap (remote): saved successfully");
-            return { success: true, storage: doc.storage, fileRevision };
+            return { success: true, storage: doc.storage };
           } catch (err) {
-            if (err instanceof FileConflictError) return { success: false, error: "VERSION_CONFLICT", conflict: { markdown: err.theirs } };
             console.error("[BloomMD] saveMindmap (remote) error:", err);
             const message = err instanceof Error ? err.message : "";
             const error = message === "VERSION_CONFLICT" || message === "SYNC_ROOM_ACTIVE" || message === "SYNC_ROOM_PENDING" || message === "SYNC_ROOM_DEGRADED" || message === "SYNC_ROOM_SAVE_FAILED" || message === "SYNC_MUTATION_UNAVAILABLE" ? message : "SAVE_FAILED";
@@ -1105,9 +1103,10 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         const fullPath = filePath.startsWith("/") ? filePath : join(bloommdDir, filePath);
         console.log("[BloomMD] saveMindmap:", fullPath);
         try {
-          const result = await saveLocalNote(localStore, fullPath, markdown, overwrite ? undefined : baseRevisions);
-          console.log(result.success ? "[BloomMD] saveMindmap: written successfully" : "[BloomMD] saveMindmap: the file changed since it was read");
-          return result;
+          const doc = parseFile(fullPath, markdown);
+          await localStore.write(doc);
+          console.log("[BloomMD] saveMindmap: written successfully");
+          return { success: true };
         } catch (err) {
           console.error("[BloomMD] saveMindmap error:", err);
           return { success: false };
@@ -1426,7 +1425,6 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         if (isRemote()) {
           const doc = await remoteStore!.create(filename, markdown);
           return {
-            fileRevision: (doc as { fileRevision?: string }).fileRevision,
             filePath: doc.filePath,
             frontmatter: doc.frontmatter,
             nodes: serializeNodes(doc.nodes),
@@ -1437,7 +1435,6 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         }
         const doc = await createLocalMindmap(bloommdDir, filename, markdown);
         return {
-          fileRevision: (await readLocalNote(localStore, relative(bloommdDir, resolve(bloommdDir, doc.filePath)))).fileRevision,
           filePath: doc.filePath,
           frontmatter: doc.frontmatter,
           nodes: serializeNodes(doc.nodes),

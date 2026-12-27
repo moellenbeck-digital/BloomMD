@@ -21,14 +21,6 @@ export class RemoteRequestError extends Error {
   }
 }
 
-/** The server refused a save because the note moved on; `theirs` is what it holds now. */
-export class RemoteConflictError extends Error {
-  constructor(readonly theirs: string) {
-    super("Remote document changed. Reload it before saving.");
-    this.name = "RemoteConflictError";
-  }
-}
-
 export class MobileRemoteClient {
   private readonly baseUrl: string;
   private readonly accessToken: string;
@@ -51,7 +43,7 @@ export class MobileRemoteClient {
     return (await response.json() as { files: MindMapListEntry[] }).files;
   }
 
-  async read(filename: string): Promise<MindMapDocument & { fileRevision?: string }> {
+  async read(filename: string): Promise<MindMapDocument> {
     const response = await fetch(`${this.baseUrl}/api/mindmaps/${encodeURIComponent(filename)}`, { headers: this.headers() });
     if (!response.ok) throw new RemoteRequestError(`Remote read failed (${response.status}).`, response.status);
     const data = await response.json() as {
@@ -65,30 +57,15 @@ export class MobileRemoteClient {
     return { ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" } as MindMapDocument;
   }
 
-  async create(filename: string, markdown: string): Promise<void> {
-    const response = await fetch(`${this.baseUrl}/api/mindmaps`, { method: "POST", headers: this.headers(), body: JSON.stringify({ filename, markdown }) });
-    if (!response.ok) throw new RemoteRequestError(`Remote create failed (${response.status}).`, response.status);
-  }
-
-  async write(
-    document: MindMapDocument,
-    options: { baseRevisions?: string[]; overwrite?: boolean } = {},
-  ): Promise<{ storage?: MindMapDocument["storage"]; fileRevision?: string }> {
+  async write(document: MindMapDocument): Promise<MindMapDocument["storage"] | undefined> {
     const filename = document.filePath.split("/").pop() ?? "mindmap.md";
     const response = await fetch(`${this.baseUrl}/api/mindmaps/${encodeURIComponent(filename)}`, {
       method: "PUT",
       headers: this.headers(),
-      body: JSON.stringify(options.overwrite
-        ? { markdown: serializeForTransport(document), overwrite: true }
-        : { markdown: serializeForTransport(document), expectedVersion: document.storage?.version, baseRevisions: options.baseRevisions }),
+      body: JSON.stringify({ markdown: serializeForTransport(document), expectedVersion: document.storage?.version }),
     });
-    if (response.status === 409) {
-      const payload = await response.json().catch(() => ({})) as { conflict?: { markdown: string } };
-      if (payload.conflict) throw new RemoteConflictError(payload.conflict.markdown);
-      throw new Error("Remote document changed. Reload it before saving.");
-    }
-    if (!response.ok) throw new Error(`Remote save failed (${response.status}).`);
-    return await response.json() as { storage?: MindMapDocument["storage"]; fileRevision?: string };
+    if (!response.ok) throw new Error(response.status === 409 ? "Remote document changed. Reload it before saving." : `Remote save failed (${response.status}).`);
+    return (await response.json() as { storage?: MindMapDocument["storage"] }).storage;
   }
 
   async ticket(filename: string): Promise<SyncTicket> {

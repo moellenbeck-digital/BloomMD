@@ -11,8 +11,6 @@ export interface SerializedDocument {
   derived?: MindMapDocument["derived"];
   preamble?: string;
   storage?: MindMapDocument["storage"];
-  /** Version of a note in file mode; a save names it so that a foreign change is not overwritten. */
-  fileRevision?: string;
 }
 
 export type ConnectionModeInfo =
@@ -281,9 +279,8 @@ export type BloomMDRPC = {
         response: SerializedDocument & { unreadablePaths?: string[]; loadIssues?: WorkspaceLoadIssue[] };
       };
       saveMindmap: {
-        /** `baseRevisions`: versions of a plain file this save may replace (#1285); `overwrite`: the user chose "mine". */
-        params: { filePath: string; markdown: string; storage?: MindMapDocument["storage"]; baseRevisions?: string[]; overwrite?: boolean };
-        response: { success: boolean; storage?: MindMapDocument["storage"]; error?: string; fileRevision?: string; conflict?: { markdown: string } };
+        params: { filePath: string; markdown: string; storage?: MindMapDocument["storage"] };
+        response: { success: boolean; storage?: MindMapDocument["storage"]; error?: string };
       };
       deleteMindmap: {
         params: { filename: string };

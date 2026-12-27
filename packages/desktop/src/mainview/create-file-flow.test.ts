@@ -9,7 +9,6 @@ import { Window } from "happy-dom";
 import { FileStore } from "@bloommd/core";
 import { isWorkspaceMindMap, parseFile, serializeToMarkdown, type MindMapDocument } from "@bloommd/core/browser";
 import * as ui from "@bloommd/ui";
-import { readLocalNote, saveLocalNote } from "../bun/local-note";
 
 // Exercise the real App, Toolbar and Yjs store; only canvas rendering and native RPC are replaced.
 mock.module("@bloommd/ui", () => ({
@@ -70,7 +69,7 @@ mock.module("./rpc", () => ({
     }
     return snapshot;
   },
-  openMindmap: async (filename: string) => { openedFiles += 1; return wire(await readLocalNote(disk, filename)); },
+  openMindmap: async (filename: string) => { openedFiles += 1; return wire(await disk.read(filename)); },
   createMindmap: async (filename: string, markdown: string) => {
     const doc = parseFile(join(directory, filename), markdown);
     await disk.write(doc);
@@ -78,17 +77,17 @@ mock.module("./rpc", () => ({
     createdMarkdown = markdown;
     createWritten = true;
     if (delayedCreation) await delayedCreation.promise;
-    return wire(await readLocalNote(disk, filename));
+    return wire(doc);
   },
   serializeMindmap: async (doc: ReturnType<typeof wire>) => ({ markdown: serializeToMarkdown({ ...doc, nodes: new Map(Object.entries(doc.nodes)) }) }),
-  saveMindmap: async (path: string, markdown: string, _storage?: unknown, version?: { baseRevisions?: string[]; overwrite?: boolean }) => {
+  saveMindmap: async (path: string, markdown: string) => {
     saveStarted = true;
     saveDestinations.push(connected);
     if (saveDelay) await saveDelay.promise;
     if (saveFailure) return { success: false, error: "SAVE_FAILED" };
-    const saved = await saveLocalNote(disk, path, markdown, version?.overwrite ? undefined : version?.baseRevisions);
-    if (saved.success) saves += 1;
-    return saved;
+    await disk.write(parseFile(path, markdown));
+    saves += 1;
+    return { success: true };
   },
   renameMindmap: async (oldFilename: string, newFilename: string) => {
     await rename(join(directory, oldFilename), join(directory, newFilename));
@@ -485,7 +484,6 @@ test("autosave does not overwrite a conflicting external edit", async () => {
   click("toolbar-save");
   await waitFor(() => Boolean(byId("autosave-error")));
   expect(saves).toBe(0);
-  expect(container.ownerDocument.querySelector("[data-testid=conflict-dialog]")).not.toBeNull();
   expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Changed externally");
   const current = ui.useMindMapStore.getState().document!;
   expect(current.nodes.get(current.rootId)!.content).toBe("Must survive switching");

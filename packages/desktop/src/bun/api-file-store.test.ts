@@ -373,18 +373,3 @@ describe("ApiFileStore version history (#3)", () => {
     await expect(store.restoreVersion("shared.md", "r1")).rejects.toThrow("VERSION_CONFLICT");
   });
 });
-
-// #1285: a save to the server names the version it started from.
-describe("ApiFileStore file conflicts", () => {
-  test("write sends the base revisions and reports the other version on 409", async () => {
-    let body: Record<string, unknown> = {};
-    globalThis.fetch = (async (_input: URL | RequestInfo, init?: RequestInit) => {
-      body = JSON.parse(String(init?.body));
-      return Response.json({ error: "Document changed on the server.", conflict: { markdown: "# Fremd\n", version: null } }, { status: 409 });
-    }) as typeof fetch;
-    const store = new ApiFileStore({ baseUrl: "https://bloommd.test", accessToken: "t" });
-    const error = await store.write(parseFile("plan.md", "# Plan\n"), { baseRevisions: ["r1"] }).catch((caught: unknown) => caught);
-    expect(body.baseRevisions).toEqual(["r1"]);
-    expect(error).toMatchObject({ message: "VERSION_CONFLICT", theirs: "# Fremd\n" });
-  });
-});

@@ -149,13 +149,3 @@ describe("web platform adapter", () => {
     });
   });
 });
-
-// #1285: hosts that save through the adapter must be able to name the version they started from.
-describe("web platform adapter: file revisions", () => {
-  test("write sends the base revisions and returns the new one", async () => {
-    const { calls, impl } = fakeFetch(() => json({ fileRevision: "r2" }));
-    const written = await createWebPlatformAdapter({ fetch: impl }).files.write("plan.md", "# Plan", { baseRevisions: ["r1"] });
-    expect(calls[0]!.body).toEqual({ markdown: "# Plan", baseRevisions: ["r1"] });
-    expect(written.fileRevision).toBe("r2");
-  });
-});

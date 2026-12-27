@@ -387,13 +387,13 @@ export class GuardedVaultStore implements KnowledgeStore {
     return this.inner.freePath(area, title);
   }
 
-  async remove(path: string): Promise<void> {
+  async remove(path: string, expectedVersion?: string): Promise<void> {
     const { access, area, safe } = await this.accessOf(path);
     if (access !== "write") {
       await this.record(area, "write", "denied");
       throw new Error(`No access to "${area || "(top level)"}".`);
     }
-    await this.inner.remove(safe);
+    await this.inner.remove(safe, expectedVersion);
     await this.record(area, "write", "allowed");
   }
 }

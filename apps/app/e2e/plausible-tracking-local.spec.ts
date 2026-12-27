@@ -120,7 +120,7 @@ async function startApp(port: number, plausibleEnv: Record<string, string | unde
   for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
 
   let output = "";
-  const child = spawn("bunx", ["next", "start", "-p", String(port)], { cwd: process.cwd(), env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn("bunx", ["next", "start", "-p", String(port), "--keepAliveTimeout", "65000"], { cwd: process.cwd(), env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout?.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
   child.stderr?.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
   const log = () => output;

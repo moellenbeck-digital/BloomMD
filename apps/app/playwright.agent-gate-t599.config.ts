@@ -29,6 +29,8 @@ process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
 const mcpRateLimit = "12";
 const mcpMaxResponseBytes = "8000";
 process.env.BLOOMMD_MCP_RATE_LIMIT = mcpRateLimit;
+// More heap than the default 6144 MB: the suite compiles many routes, `/mcp` with the knowledge tools among them (#1301); see `nextDevCommand`.
+process.env.PLAYWRIGHT_NODE_HEAP_MB = process.env.PLAYWRIGHT_NODE_HEAP_MB ?? "9216";
 
 export default defineConfig({
   testDir: "./e2e",

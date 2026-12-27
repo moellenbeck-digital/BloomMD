@@ -186,12 +186,20 @@ function unescapeObsidianSyntax(markdown: string): string {
     .replace(/^(\s*>\s*)\\\[!/gm, "$1[!");
 }
 
+/**
+ * `\|` keeps a pipe from ending a table cell. The Markdown parser drops the backslash and the serializer
+ * never adds it back, so the escape travels through both as a private-use marker (#1265).
+ * A pipe after an escaped backslash (`\\|`) is not masked and stays as it is.
+ */
+const MASKED_PIPE_RE = /(?<!\\)((?:\\\\)*)\\\|/g;
+const MASKED_PIPE_MARKER = "\uE000bloommd-pipe\uE001";
+
 function serializeContent(nodes: Content[]): string {
   if (nodes.length === 0) return "";
 
   const tree: Root = { type: "root", children: nodes };
   const result = unified().use(remarkStringify, STRINGIFY_OPTIONS).stringify(tree);
-  return unescapeObsidianSyntax(result).trim();
+  return unescapeObsidianSyntax(result).replaceAll(MASKED_PIPE_MARKER, "\\|").trim();
 }
 
 export function parseFile(filePath: string, raw: string): MindMapDocument {
@@ -201,7 +209,8 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
   const ast = unified()
     .use(remarkParse)
     .use(remarkFrontmatter)
-    .parse(content) as Root;
+    // Line numbers stay the same, so titles are still read from the untouched source lines.
+    .parse(content.replace(MASKED_PIPE_RE, `$1${MASKED_PIPE_MARKER}`)) as Root;
 
   const sourceLines = content.split(/\r?\n/);
   const nodeMap = new Map<string, MindMapNode>();

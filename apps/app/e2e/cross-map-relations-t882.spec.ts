@@ -178,6 +178,14 @@ async function withMaps(page: Page, request: APIRequestContext, caseId: string, 
 
 const entry = (page: Page) => page.getByTestId("node-cross-map-relation");
 
+/**
+ * Speichern wie im Betrieb (Strg+S). Ohne Sync-Raum (Datei-Speicher, so läuft CI) speichert die Web-App nicht von selbst;
+ * am Testsystem (Cloud) ist der Aufruf zusätzlich zum Sync unschädlich.
+ */
+async function save(page: Page) {
+  await page.keyboard.press("Control+s");
+}
+
 async function storedPlan(request: APIRequestContext, filename: string, title = PLAN) {
   const found = (await nodesOf(request, filename)).filter((node) => node.title === title);
   return found[0] ?? { id: "", title: "(nicht gefunden)" };
@@ -248,6 +256,7 @@ test.describe("Relationen über Map-Grenzen: Anzeige in der App (#882)", () => {
       await input.fill("Plan neu");
       await input.press("Enter");
       await expect(nodeOf(page, "Plan neu")).toBeVisible();
+      await save(page);
       await expect
         .poll(async () => (await storedPlan(request, maps.source, "Plan neu")).title, { timeout: 30_000 })
         .toBe("Plan neu");
@@ -270,6 +279,7 @@ test.describe("Relationen über Map-Grenzen: Anzeige in der App (#882)", () => {
       await input.fill("Ergebnis neu");
       await input.press("Enter");
       await expect(nodeOf(page, "Ergebnis neu")).toBeVisible();
+      await save(page);
       await expect
         .poll(async () => (await nodesOf(request, maps.goal)).some((node) => node.title === "Ergebnis neu"), { timeout: 30_000 })
         .toBe(true);

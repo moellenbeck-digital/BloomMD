@@ -216,7 +216,7 @@ const WIKI_BROWSER_JS = String.raw`
   var INLINE = [
     { type: "code", re: /\x60([^\x60]+)\x60/g },
     { type: "image", re: /!\[([^\]]*)\]\(([^)\s]+)(?:\s+["']([^"']+)["'])?\)/g },
-    { type: "wiki", re: /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g },
+    { type: "wiki", re: /\[\[([^\]|]+?)(?:\\?\|([^\]]+))?\]\]/g },
     { type: "link", re: /\[([^\]]+)\]\(([^)\s]+)(?:\s+["']([^"']+)["'])?\)/g },
     { type: "bold", re: /\*\*([^*]+)\*\*/g },
     { type: "italic", re: /\*([^*\s][^*]*)\*/g }
@@ -287,8 +287,9 @@ const WIKI_BROWSER_JS = String.raw`
   var TABLE_SEP = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
   function splitRow(line) {
-    var cells = line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|");
-    return cells.map(function (cell) { return cell.trim(); });
+    // "\|" is a pipe inside a cell, not a cell border.
+    var cells = line.trim().replace(/^\|/, "").replace(/(^|[^\\])\|$/, "$1").split(/(?<!\\)\|/);
+    return cells.map(function (cell) { return cell.replace(/\\\|/g, "|").trim(); });
   }
 
   function blocks(lines, ctx) {

@@ -154,7 +154,12 @@ async function confirmEmail(token: string) {
   }));
 }
 
+const realNow = Date.now;
+
 beforeEach(() => {
+  // The limiter counts in fixed windows of the clock: stop it, so that no series of calls runs across a boundary.
+  const now = realNow();
+  Date.now = () => now;
   users.clear();
   tokens = [];
   mails.length = 0;
@@ -177,6 +182,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  Date.now = realNow;
   for (const key of envKeys) {
     const value = originalEnv[key];
     if (value == null) delete mutableEnv[key];

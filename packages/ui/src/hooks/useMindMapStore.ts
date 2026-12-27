@@ -279,6 +279,8 @@ let connectEpoch = 0;
 // Counts the times the room was left: a ticket that arrives afterwards must not join again.
 let leaveCount = 0;
 let pendingRoomState: RoomStateRequest | null = null;
+/** The session left by `disconnectSync`; the next one on the same document takes over its unsent edits. */
+let leftSession: { doc: Y.Doc; provider: SyncProvider } | null = null;
 
 /** Gives up a running read of the room state; its connection is closed. */
 function cancelRoomState(): RoomStateRequest | null {
@@ -626,7 +628,13 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { yDoc, syncProvider: existing, document: doc } = get();
     if (!yDoc || !doc) return;
 
-    if (existing) existing.destroy();
+    // Closing the earlier session also queues its latest state, before the queue is read below.
+    const previous = existing ?? (leftSession?.doc === yDoc ? leftSession.provider : null);
+    leftSession = null;
+    previous?.disconnect();
+    // A session of another document is not carried over: `existing` is always the open document's.
+    const unsent = previous?.unsent() ?? null;
+    previous?.destroy();
     cancelRoomState();
     const epoch = ++connectEpoch;
     // A ticket for reading holds for every way into the session. Only the store changes: the right
@@ -634,7 +642,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (roomState?.permission === "read" && doc.storage) {
       set({ document: { ...doc, storage: { ...doc.storage, permission: "read" } }, readOnly: true });
     }
-    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string) => {
+    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string, baseIsGuess?: boolean) => {
     const provider = new SyncProvider({
       url: websocketUrl,
       doc: yDoc,
@@ -643,6 +651,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       offline,
       base,
       lineageId,
+      baseIsGuess,
       onStatusChange: (status) => {
         emitSyncE2EEvent("status", { status });
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
@@ -721,6 +730,17 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     };
 
     const start = async (offline?: OfflineQueueOptions) => {
+      // Edits the earlier session could not deliver: without its base they would count as agreed and
+      // the server would put them back (#1290). The log goes along only where a queue can keep it.
+      if (unsent && get().yDoc === yDoc) {
+        input?.stop();
+        if (offline) {
+          launch(yDoc, { ...offline, base: unsent.base, log: unsent.log, logGone: unsent.logGone }, undefined, unsent.lineageId, unsent.baseIsGuess);
+        } else {
+          launch(yDoc, undefined, unsent.base, undefined, unsent.baseIsGuess);
+        }
+        return;
+      }
       if (!input) {
         launch(yDoc, offline);
         return;
@@ -807,7 +827,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   disconnectSync: async () => {
     leaveCount += 1;
     connectEpoch += 1;
-    const { syncProvider } = get();
+    const { syncProvider, yDoc } = get();
+    if (syncProvider && yDoc) leftSession = { doc: yDoc, provider: syncProvider };
     await cancelRoomState()?.closed;
     if (syncProvider) await syncProvider.disconnectAndWait();
     // Another document may have been opened and joined meanwhile: its session stays.

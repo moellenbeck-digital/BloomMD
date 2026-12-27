@@ -74,6 +74,8 @@ export interface SyncProviderOptions {
    * anything else. Never taken from the server later, so a state of another history is not claimed.
    */
   lineageId?: string;
+  /** Set for a `base` carried over from an earlier session: whether that one was still a guess (#1290). */
+  baseIsGuess?: boolean;
   /**
    * How long a reconcile that is over the size budget waits for the server's capability answer
    * (#1099) before it goes out as before (default 5000). Small reconciles never wait.
@@ -101,6 +103,15 @@ const DEFAULT_CAPABILITY_WAIT_MS = 5_000;
 
 /** Bytes a length or count takes as a varuint (7 bits per byte). */
 const varUintSize = (value: number): number => (value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3 : value < 0x10000000 ? 4 : 5);
+
+/** See `SyncProvider.unsent`. */
+export interface UnsentSession {
+  base: Uint8Array;
+  baseIsGuess: boolean;
+  lineageId?: string;
+  log?: Uint8Array[];
+  logGone?: true;
+}
 
 export class SyncProvider {
   private ws: WebSocket | null = null;
@@ -242,7 +253,7 @@ export class SyncProvider {
     this.base = opts.offline?.base ?? opts.base ?? this.startBase();
     // Without a local queue (no IndexedDB) nothing stored the base, so it is a guess until the
     // first server answer. The fallback in `onclose` relies on that.
-    this.baseIsStartState = !opts.offline && this.base !== null;
+    this.baseIsStartState = opts.baseIsGuess ?? (!opts.offline && this.base !== null);
     if (this.base) Y.applyUpdate(this.confirmed, this.base);
 
     if (this.lineageId) {
@@ -290,6 +301,19 @@ export class SyncProvider {
       selectedNodeId: null,
     };
     this.awareness.setLocalState({ ...this.localAwarenessState });
+  }
+
+  /**
+   * What the next session on the same document needs, so that edits the server never got are not
+   * taken as agreed (#1290). Null when there are none. Call after `disconnect`.
+   */
+  unsent(): UnsentSession | null {
+    if (!this.base || !hasPendingChanges(Y.encodeStateAsUpdate(this.doc), this.base)) return null;
+    return {
+      base: this.base,
+      baseIsGuess: this.baseIsStartState,
+      ...(this.lineageId ? { lineageId: this.lineageId, log: [...this.log], ...(this.logGone ? { logGone: true as const } : {}) } : {}),
+    };
   }
 
   getStatus(): SyncStatus {

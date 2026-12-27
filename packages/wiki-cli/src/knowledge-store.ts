@@ -3,7 +3,7 @@
  * cloud workspace. Both expose the same small interface; access rules, the change log, undo and
  * proposals are handled once in `KnowledgeService`.
  */
-import { appendFile, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { accessFor, AgentLedger, areaSegments, CLOUD_AREA_SEPARATOR, cloudAreaOf, foldName, vaultAreaPath, type AgentAccessConfig, type AgentStateFiles } from "@bloommd/core/agent-ledger";
 import { withFileLock } from "@bloommd/core/file-lock";
@@ -95,6 +95,14 @@ export class KnowledgeMapOpenError extends Error {
   constructor(path: string) {
     super(`Die Map „${path}“ ist gerade in BloomMD geöffnet; schließe sie auf allen Geräten und versuche es dann erneut. / The map "${path}" is open in BloomMD right now; close it on all devices and try again.`);
     this.name = "KnowledgeMapOpenError";
+  }
+}
+
+/** Saving a map replaces its file, which would turn a link into a second file; the link is left alone. */
+export class KnowledgeLinkError extends Error {
+  constructor(path: string) {
+    super(`„${path}“ ist eine Datei-Verknüpfung; bitte unter dem echten Pfad bearbeiten. Nichts wurde geschrieben. / "${path}" is a file link; please edit it under its real path. Nothing was written.`);
+    this.name = "KnowledgeLinkError";
   }
 }
 
@@ -281,6 +289,7 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     // Several agents run as several processes: reading, comparing the version and replacing the
     // file happen under one lock, or the later write drops the earlier one without notice (#1260).
     return withFileLock(full, async () => {
+      if ((await lstat(full).catch(() => null))?.isSymbolicLink()) throw new KnowledgeLinkError(safe);
       const exists = await stat(full).then(() => true, () => false);
       const current = exists ? await this.readText(safe, full) : null;
       if (expectedVersion === null ? current !== null : current === null || knowledgeVersion(current) !== expectedVersion) {

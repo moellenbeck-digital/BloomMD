@@ -1193,9 +1193,12 @@ function HomeContent({
   const openMindmapChecked = useCallback(
     async (filename: string, origin?: TabOrigin): Promise<boolean> => {
       const request = ++openRequestRef.current;
-      const open = useMindMapStore.getState().document;
-      // The note on screen is not loaded again: its session and the latest input stay as they are.
+      const { document: open, syncProvider, syncStatus } = useMindMapStore.getState();
+      // The note on screen is not loaded again while its sync session is up or starting: session and latest
+      // input stay as they are. Without a session, or after it failed, the click saves and loads as usual.
       if (
+        (syncProvider !== null || syncStatus === "connecting") &&
+        syncStatus !== "failed" &&
         open &&
         currentFileRef.current === filename &&
         !isWorkspaceMindMap(open) &&

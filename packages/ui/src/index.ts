@@ -36,6 +36,7 @@ export {
 } from "./utils/theme-custom";
 export { ThemeCustomDialog, type ThemeCustomDialogProps } from "./components/ThemeCustomDialog";
 export { requestNodeFocus } from "./utils/nodeFocus";
+export { createRunInOrder } from "./utils/run-in-order";
 export { OPEN_MAP_LINK_EVENT, mapLinkSelection, type OpenMapLinkRequest } from "./utils/mapLinkNavigation";
 export { workspaceCreationFolder, resolveWorkspaceSourceNode, type WorkspaceSourceTarget } from "./utils/workspaceSource";
 export { useVisualViewport } from "./hooks/useVisualViewport";

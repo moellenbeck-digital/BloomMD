@@ -296,6 +296,15 @@ export class SyncProvider {
     return this.status;
   }
 
+  /**
+   * The server answered the handshake: it holds this client's state and takes what follows in order.
+   * Status "connected" only says the socket is open. Behind a slow server an edit made then is still
+   * held back, and the server may not even have loaded the room (#1249).
+   */
+  isAcknowledged(): boolean {
+    return this.acked;
+  }
+
   getClientID(): number {
     return this.doc.clientID;
   }
@@ -552,12 +561,15 @@ export class SyncProvider {
   /**
    * Explicitly disconnect and wait until the browser has notified the server about the closed
    * socket. Rename/delete mutations use this handoff so the server can flush the old room first.
+   * Resolves with whether the server had answered the handshake when the socket was left (#1249).
    */
-  async disconnectAndWait(): Promise<void> {
+  async disconnectAndWait(): Promise<boolean> {
+    // Taken in the call that leaves: the server holds this client's edits when it had answered by then.
+    const acknowledged = this.acked;
     const ws = this.ws;
     if (!ws || ws.readyState === WebSocket.CLOSED) {
       this.disconnect();
-      return;
+      return acknowledged;
     }
 
     await new Promise<void>((resolve) => {
@@ -571,6 +583,7 @@ export class SyncProvider {
       setTimeout(finish, 1000);
       this.disconnect();
     });
+    return acknowledged;
   }
 
   destroy(): void {

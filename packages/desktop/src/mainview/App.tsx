@@ -46,6 +46,7 @@ import {
   DELIVER_EXPORT_EVENT,
   type DeliverExportDetail,
   type ExportFile,
+  createRunInOrder,
 } from "@bloommd/ui";
 import { collapsedAncestors } from "./external-node";
 import type { MindMapDocument, MindMapListEntry, NoteRevision, SharedDocumentBinding } from "@bloommd/core/browser";
@@ -1104,6 +1105,10 @@ export function App() {
     }, 200);
   }, [assertRemoteWriteAccess, createAndOpenFile, t, connectionMode, syncUrl, refreshFileList, connectRemoteFileSync]);
 
+  // Renames run one after the other: a second rename started while the first still waits for the
+  // server would address the note by its old name and could bring the first title back (#1249).
+  const runRenameInOrder = useMemo(() => createRunInOrder(), []);
+
   const renameFileForTitle = useCallback(async (oldFilename: string, title: string): Promise<RenameResult> => {
     const newFilename = filenameForTitleInPath(oldFilename, title);
     const store = useMindMapStore.getState();
@@ -1170,8 +1175,11 @@ export function App() {
         return { success: true, filename: oldFilename };
       }
 
-      if (reconnectRemote) await store.disconnectSync();
-      else await persistRenamedDocument(isActiveFile ? useMindMapStore.getState().document : renamedInactiveDocument);
+      // Only a room that had answered the handshake when it was left holds the new title. An open
+      // socket is not enough: behind a slow server the edit is still held back and the room not
+      // loaded, so the title would never reach the server (#1249). Otherwise it is saved here.
+      const roomHasTitle = reconnectRemote ? await store.disconnectSync() : false;
+      if (!roomHasTitle) await persistRenamedDocument(isActiveFile ? useMindMapStore.getState().document : renamedInactiveDocument);
 
       const result = await renameMindmap(oldFilename, newFilename);
       if (!result.success) throw new Error(result.error || "RENAME_FAILED");
@@ -1232,8 +1240,14 @@ export function App() {
       if (current) store.renameNode(current.rootId, newTitle);
       return;
     }
-    await saveBeforeTransition(() => renameFileForTitle(filename, newTitle));
-  }, [renameFileForTitle, saveBeforeTransition]);
+    const session = store.yDoc;
+    await runRenameInOrder(async () => {
+      // An earlier rename may have moved the note meanwhile, and the user may have left it.
+      if (useMindMapStore.getState().yDoc !== session) return;
+      const currentName = currentFileRef.current;
+      if (currentName) await saveBeforeTransition(() => renameFileForTitle(currentName, newTitle));
+    });
+  }, [renameFileForTitle, runRenameInOrder, saveBeforeTransition]);
 
   // Explicit saves use the same writer; renaming belongs to the explicit rename action.
   const handleSaveFile = useCallback(async (_doc: MindMapDocument) => {
@@ -1434,7 +1448,7 @@ export function App() {
   const submitRename = useCallback(async (title: string) => {
     if (!renameTarget) return false;
     setRenameError(null);
-    const result = await renameFileForTitle(renameTarget.filename, title);
+    const result = await runRenameInOrder(() => renameFileForTitle(renameTarget.filename, title));
     if (!result.success) {
       setRenameError(result.message);
       return false;
@@ -1442,7 +1456,7 @@ export function App() {
     drawerRevealFilenameRef.current = result.filename;
     setRenameTarget(null);
     return true;
-  }, [renameFileForTitle, renameTarget]);
+  }, [renameFileForTitle, renameTarget, runRenameInOrder]);
 
   const refreshConnectionProfiles = useCallback(async () => {
     const result = await listConnectionProfiles();

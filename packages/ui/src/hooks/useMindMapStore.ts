@@ -142,7 +142,11 @@ interface MindMapState {
    */
   connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write" }) => void;
   retrySync: () => void;
-  disconnectSync: () => Promise<void>;
+  /**
+   * Leaves the room. Resolves with whether the server had answered the handshake at that moment, so
+   * that it holds the edits made so far. An open socket alone does not say that (#1249).
+   */
+  disconnectSync: () => Promise<boolean>;
   /**
    * Call before fetching a sync ticket. The returned check is true once the room was left in the
    * meantime: that ticket must not be used to join it any more.
@@ -809,11 +813,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     connectEpoch += 1;
     const { syncProvider } = get();
     await cancelRoomState()?.closed;
-    if (syncProvider) await syncProvider.disconnectAndWait();
+    const acknowledged = syncProvider ? await syncProvider.disconnectAndWait() : false;
     // Another document may have been opened and joined meanwhile: its session stays.
     const joined = get().syncProvider;
-    if (joined && joined !== syncProvider) return;
+    if (joined && joined !== syncProvider) return acknowledged;
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });
+    return acknowledged;
   },
 
   setSelectedNodeId: (id) => {

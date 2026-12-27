@@ -807,9 +807,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   disconnectSync: async () => {
     leaveCount += 1;
     connectEpoch += 1;
-    await cancelRoomState()?.closed;
     const { syncProvider } = get();
+    await cancelRoomState()?.closed;
     if (syncProvider) await syncProvider.disconnectAndWait();
+    // Another document may have been opened and joined meanwhile: its session stays.
+    const joined = get().syncProvider;
+    if (joined && joined !== syncProvider) return;
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });
   },
 

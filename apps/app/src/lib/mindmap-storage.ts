@@ -33,6 +33,11 @@ export interface MindmapStorage {
   list(): Promise<MindMapListEntry[]>;
   read(filename: string): Promise<MindMapDocument>;
   write(doc: MindMapDocument): Promise<MindMapDocument>;
+  /**
+   * Folders only: reads, changes and writes under one lock. `change` returns null to leave the file
+   * as it is.
+   */
+  update(filename: string, change: (current: MindMapDocument) => MindMapDocument | null): Promise<void>;
   rename(filename: string, newFilename: string): Promise<{ filename: string; version?: number }>;
   delete(filename: string): Promise<void>;
   /** The versions the saves of this note replaced, newest first. */
@@ -86,6 +91,7 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
       await store.write(scopedDoc);
       return store.read(safeName);
     },
+    update: (filename, change) => store.update(filename, change),
     async rename(filename, newFilename) {
       const safeName = normalizeMarkdownPath(filename);
       const safeNewName = normalizeMarkdownPath(newFilename);
@@ -142,6 +148,9 @@ async function createDatabaseStorage(userId: string, workspaceId: string | null 
       };
     },
     async write() {
+      throw new Error("CLOUD_MUTATION_REQUIRES_SYNC_SERVER");
+    },
+    async update() {
       throw new Error("CLOUD_MUTATION_REQUIRES_SYNC_SERVER");
     },
     async rename() {

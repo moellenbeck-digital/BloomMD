@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs/promises";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileLockTimeoutError, withFileLock } from "./file-lock";
@@ -192,4 +192,50 @@ try {
       await keeper.exited;
     }
   }, 30_000);
+});
+
+describe("writing a note (#1288)", () => {
+  let dir: string;
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), "bloommd-replace-"));
+    process.env.BLOOMMD_LOCK_DIR = join(dir, "locks");
+  });
+  afterAll(async () => {
+    if (previousLockDir === undefined) delete process.env.BLOOMMD_LOCK_DIR;
+    else process.env.BLOOMMD_LOCK_DIR = previousLockDir;
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  test("a reader without the lock never sees an empty or half written file", async () => {
+    const file = join(dir, "gross.md");
+    await writeFile(file, `# Karte\n\n${"Zeile\n".repeat(200_000)}Ende\n`);
+    const store = new FileStore({ baseDir: dir, backupsEnabled: false });
+    const doc = await store.read("gross.md");
+    let writing = true;
+    const writes = (async () => {
+      for (let index = 0; index < 10; index += 1) await store.write(doc);
+      writing = false;
+    })();
+    let broken = 0;
+    while (writing) if (!(await readFile(file, "utf8")).trimEnd().endsWith("Ende")) broken += 1;
+    await writes;
+    expect(broken).toBe(0);
+  }, 30_000);
+
+  test("permissions and links survive, a read-only file is refused, no temp file stays", async () => {
+    const vault = await mkdtemp(join(dir, "vault-"));
+    const real = join(vault, "echt.md");
+    await writeFile(real, "# Echt\n");
+    await chmod(real, 0o640);
+    await symlink(real, join(vault, "link.md"));
+    const store = new FileStore({ baseDir: vault, backupsEnabled: false });
+    await store.update("link.md", (doc) => { doc.nodes.get(doc.rootId)!.title = "Neu"; return doc; });
+    expect((await lstat(join(vault, "link.md"))).isSymbolicLink()).toBe(true);
+    expect(await readFile(real, "utf8")).toContain("Neu");
+    expect((await stat(real)).mode & 0o777).toBe(0o640);
+    const doc = await store.read("echt.md");
+    await chmod(real, 0o440);
+    await expect(store.write(doc)).rejects.toThrow("EACCES");
+    expect((await readdir(vault)).filter((name) => name.endsWith(".bloommd-tmp"))).toEqual([]);
+  });
 });

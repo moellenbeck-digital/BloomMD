@@ -1,6 +1,7 @@
 import { reconcileDocumentIds } from "./reconcile-document";
 import { constants } from "node:fs";
-import { access, copyFile, mkdir, readdir, readFile, rename, stat, writeFile, unlink  } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { access, chmod, copyFile, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile, unlink  } from "node:fs/promises";
 import { FileLockUnavailableError, withFileLock } from "./file-lock";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { assertPathInDirectory, normalizeMarkdownFilename, resolveMarkdownPath, normalizeMarkdownPath, normalizeFolderPath, resolveFolderPath } from "./paths";
@@ -38,6 +39,42 @@ function backupTimestampToIso(stamp: string): string | null {
   if (!match) return null;
   const iso = `${match[1]}:${match[2]}:${match[3]}.${match[4]}`;
   return Number.isNaN(Date.parse(iso)) ? null : iso;
+}
+
+/**
+ * Replaces the content through a temp file next to the target: a reader, also one that takes no lock,
+ * sees the old or the new content, never an empty or half written file. A link keeps pointing at its
+ * file, the file keeps its permissions and a read-only file is still refused. `mustExist` never
+ * creates the file (ENOENT instead).
+ */
+async function replaceFile(filePath: string, content: string | Buffer, mustExist = false): Promise<void> {
+  const target = await realpath(filePath).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !mustExist) return filePath;
+    throw error;
+  });
+  const existing = await stat(target).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !mustExist) return null;
+    throw error;
+  });
+  if (existing) await access(target, constants.W_OK);
+  // Hidden and not `.md`, so lists and watchers never take it for a note.
+  const temp = join(dirname(target), `.${randomUUID()}.bloommd-tmp`);
+  try {
+    const handle = await open(temp, "wx");
+    try {
+      await handle.writeFile(content);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    if (existing) await chmod(temp, existing.mode & 0o7777);
+    // Deleted by a program that takes no lock while the temp file was written: do not bring it back.
+    if (mustExist) await stat(target);
+    await rename(temp, target);
+  } finally {
+    // Gone after the rename; left over only when something failed.
+    await rm(temp, { force: true });
+  }
 }
 
 export class FileStore {
@@ -202,16 +239,29 @@ export class FileStore {
   }
 
   async write(doc: MindMapDocument, options: FileWriteOptions = {}): Promise<void> {
-    await this.writeDocument(doc, "w", options.precondition);
+    await this.writeDocument(doc, false, options.precondition);
+  }
+
+  /**
+   * Reads, changes and writes a note under one lock, so no other change can fall in between. `change`
+   * gets the content on disk and returns what to save, or null to leave the file as it is. Like a
+   * precondition it must not take the lock of the same file again.
+   */
+  async update(filename: string, change: (current: MindMapDocument) => MindMapDocument | null): Promise<void> {
+    const filePath = resolveMarkdownPath(this.baseDir, normalizeMarkdownPath(filename));
+    await this.locked(filePath, async () => {
+      const next = change(await this.read(filename));
+      if (next) await this.commitDocument({ ...next, filePath }, filePath, false);
+    });
   }
 
   /**
    * Like `write`, but never creates the file: false when it is not there (deleted or renamed since it
-   * was read). The check is the open itself, so a change in between cannot bring the file back.
+   * was read). Checked under the lock, and again right before the file is replaced.
    */
   async overwrite(doc: MindMapDocument): Promise<boolean> {
     try {
-      await this.writeDocument(doc, constants.O_WRONLY | constants.O_TRUNC);
+      await this.writeDocument(doc, true);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
@@ -219,11 +269,7 @@ export class FileStore {
     }
   }
 
-  private async writeDocument(doc: MindMapDocument, flag: "w" | number, precondition?: FileWriteOptions["precondition"]): Promise<void> {
-    if (doc.derived?.kind === "workspace") {
-      throw new Error("Workspace maps are derived views and cannot be saved as one Markdown file.");
-    }
-    const markdown = serializeToMarkdown(doc);
+  private async writeDocument(doc: MindMapDocument, mustExist: boolean, precondition?: FileWriteOptions["precondition"]): Promise<void> {
     const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
     // An agent in another process must not write between its version check and this save (#1260).
     await this.locked(filePath, async () => {
@@ -233,9 +279,18 @@ export class FileStore {
           throw error;
         }));
       }
-      await this.backupExistingFile(filePath);
-      await writeFile(filePath, markdown, { encoding: "utf-8", flag });
+      await this.commitDocument(doc, filePath, mustExist);
     });
+  }
+
+  /** The write itself; the caller holds the lock of `filePath`. */
+  private async commitDocument(doc: MindMapDocument, filePath: string, mustExist: boolean): Promise<void> {
+    if (doc.derived?.kind === "workspace") {
+      throw new Error("Workspace maps are derived views and cannot be saved as one Markdown file.");
+    }
+    const markdown = serializeToMarkdown(doc);
+    await this.backupExistingFile(filePath);
+    await replaceFile(filePath, markdown, mustExist);
     const filename = relative(resolve(this.baseDir), filePath).split("\\").join("/");
     // This exact write, unlike an external change, proves identity even for identical duplicates.
     const saved = structuredClone(doc);
@@ -322,7 +377,7 @@ export class FileStore {
         throw error;
       });
       const created = await this.backupExistingFile(filePath, true, false);
-      await writeFile(filePath, markdown, "utf-8");
+      await replaceFile(filePath, markdown);
       return { previous, created };
     });
     const document = await this.read(normalized);
@@ -330,7 +385,7 @@ export class FileStore {
       document,
       undo: async () => {
         await this.locked(filePath, async () => {
-          if (previous) await writeFile(filePath, previous);
+          if (previous) await replaceFile(filePath, previous);
           else await unlink(filePath).catch(() => undefined);
         });
         if (created) {

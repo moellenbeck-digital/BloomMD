@@ -46,6 +46,10 @@ mock.module("../../../../../lib/mindmap-storage", () => ({
         : undefined,
     }) as MindMapDocument,
     write: async (document: MindMapDocument) => { written = document; return document; },
+    update: async (_: string, change: (current: MindMapDocument) => MindMapDocument | null) => {
+      const next = change(parseFile(filename, "# Plan <!-- bloommd:id=root01 -->\n\n## Aufgaben <!-- bloommd:id=aufg01 -->\n"));
+      if (next) written = next;
+    },
   }),
 }));
 

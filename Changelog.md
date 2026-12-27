@@ -3,6 +3,7 @@
 ## In Entwicklung
 
 - Behoben: Schreiben mehrere Agenten gleichzeitig dieselbe Vault-Karte, gehen bestätigte Änderungen nicht mehr still verloren; wer zu spät kommt, bekommt einen Konflikt. / Fixed: several agents writing the same vault map at once no longer lose confirmed changes silently; the later writer gets a conflict. (Ticket 1260)
+- Behoben (Datei-Modus): Gleichzeitige Änderungen an den Knoten einer Mindmap über die API gehen nicht mehr verloren, und eine halb geschriebene Datei wird nicht mehr gelesen (Ticket 1288). / Fixed (file mode): simultaneous node changes to one mind map through the API are no longer lost, and a half written file is no longer read (ticket 1288).
 
 ## [Web-App 0.8.0-develop.80, Marketing 0.8.0-develop.80, Sync 0.8.0-develop.80] - 27.12.2026
 - Behoben: In der Web-App bleibt die Synchronisation erhalten, wenn die schon geöffnete Notiz erneut angeklickt oder ausgewählt wird. Vorher gingen danach getippte Änderungen verloren (Ticket 1213). / Fixed: in the web app, sync stays on when the note already open is clicked or picked again. Before, changes typed afterwards were lost (ticket 1213).

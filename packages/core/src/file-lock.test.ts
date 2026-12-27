@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FileLockTimeoutError, withFileLock } from "./file-lock";
+import { accountHome, chooseLockDirectory, FileLockTimeoutError, withFileLock } from "./file-lock";
 import { FileStore } from "./fileStore";
 
 let root: string;
@@ -192,6 +192,84 @@ try {
       await keeper.exited;
     }
   }, 30_000);
+});
+
+describe.skipIf(process.platform === "win32")("fallback folder (#1260)", () => {
+  test("when the usual name is taken, every writer gets the same fallback, also after the name is free again", async () => {
+    const work = await mkdtemp(join(root, "fallback-"));
+    const primary = join(work, "usual");
+    const home = join(work, "home");
+    await mkdir(home);
+    await writeFile(primary, "");
+    const fallback = join(home, ".bloommd", "locks-fallback");
+    expect(await Promise.all([chooseLockDirectory(primary, home), chooseLockDirectory(primary, home)])).toEqual([fallback, fallback]);
+    expect((await stat(fallback)).mode & 0o777).toBe(0o700);
+    await rm(primary);
+    expect(await chooseLockDirectory(primary, home)).toBe(fallback);
+  });
+
+  test("without a home folder the message stays the clear refusal", async () => {
+    const work = await mkdtemp(join(root, "fallback-"));
+    const primary = join(work, "usual");
+    await writeFile(primary, "");
+    await expect(chooseLockDirectory(primary, null)).rejects.toThrow("Not a folder of this user.");
+  });
+
+  // End to end: a copy of the module with the folder and the user database pointed into a test folder.
+  test.each(["bun", "node"])("processes with their own HOME meet in the fallback folder (waiter under %s)", async (second) => {
+    const node = Bun.which("node");
+    if (!node) throw new Error("This test needs node on PATH.");
+    const work = await mkdtemp(join(root, "fallback-run-"));
+    const account = join(work, "account");
+    await mkdir(account);
+    const database = join(work, "user-database");
+    await writeFile(database, `#!/bin/sh\necho 'user:*:1:1::0:0:User:${account}:/bin/sh'\n`, { mode: 0o700 });
+    await writeFile(join(work, `locks-${process.getuid!()}`), "");
+    const source = (await readFile(join(import.meta.dir, "file-lock.ts"), "utf8"))
+      .replaceAll("/tmp/bloommd-locks-", `${work}/locks-`)
+      .replace('"/usr/bin/getent"', JSON.stringify(database))
+      .replace('"/usr/bin/id"', JSON.stringify(database));
+    const module = join(work, "file-lock.mjs");
+    await writeFile(module, new Bun.Transpiler({ loader: "ts", target: "node" }).transformSync(source));
+    const script = join(work, "take.mjs");
+    await writeFile(script, `import { withFileLock } from ${JSON.stringify(module)};
+const [file, mode] = process.argv.slice(2);
+try {
+  await withFileLock(file, async () => {
+    process.stdout.write("held");
+    if (mode === "keep") await new Promise((done) => setTimeout(done, 60_000));
+  }, { waitMs: 1_500 });
+} catch (error) {
+  process.stdout.write(error.constructor.name);
+}
+`);
+    const start = async (runtime: string, name: string, mode: string) => {
+      const home = join(work, name);
+      await mkdir(home);
+      const env: Record<string, string | undefined> = { ...process.env, HOME: home, TMPDIR: home };
+      delete env.BLOOMMD_LOCK_DIR;
+      return Bun.spawn([runtime === "node" ? node : process.execPath, script, join(work, "karte.md"), mode], { stdout: "pipe", stderr: "inherit", env });
+    };
+    const keeper = await start("bun", "a", "keep");
+    try {
+      const reader = keeper.stdout.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("held");
+      reader.releaseLock();
+      const waiter = await start(second, "b", "try");
+      expect(await new Response(waiter.stdout).text()).toBe("FileLockTimeoutError");
+      expect(await readdir(join(account, ".bloommd", "locks-fallback"))).toHaveLength(1);
+    } finally {
+      keeper.kill(9);
+      await keeper.exited;
+    }
+  }, 30_000);
+
+  test("the account's home folder does not follow HOME", async () => {
+    const home = await accountHome();
+    expect(home).toBeTruthy();
+    const child = Bun.spawn([process.execPath, "-e", `import { accountHome } from ${JSON.stringify(join(import.meta.dir, "file-lock.ts"))}; process.stdout.write(String(await accountHome()));`], { stdout: "pipe", env: { ...process.env, HOME: root } });
+    expect(await new Response(child.stdout).text()).toBe(home!);
+  });
 });
 
 describe("writing a note (#1288)", () => {

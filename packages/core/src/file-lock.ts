@@ -2,7 +2,8 @@
  * A lock between processes for "read, check, write" on one file (#1260). Node and Bun, no dependency.
  *
  * The lock files live on this machine, outside the vault (`/tmp/bloommd-locks-<user id>`, on Windows
- * `~/.bloommd/locks`; `BLOOMMD_LOCK_DIR` overrides both): iCloud and Obsidian never see them.
+ * `~/.bloommd/locks`; `BLOOMMD_LOCK_DIR` overrides both): iCloud and Obsidian never see them. If the
+ * folder in `/tmp` cannot be taken, all writers of the account use `.bloommd/locks-fallback` in its home.
  *
  * Not covered:
  * - Processes on other machines that sync the same folder.
@@ -62,16 +63,55 @@ export function fileLockDirectory(): string {
   return uid === undefined ? join(homedir(), ".bloommd", "locks") : `/tmp/bloommd-locks-${uid}`;
 }
 
-/** `/tmp` is writable for everyone: the default folder must be a real folder of this user, closed to others. */
-async function prepareDefaultDirectory(directory: string): Promise<void> {
-  const uid = process.getuid?.();
-  if (process.env.BLOOMMD_LOCK_DIR || uid === undefined) return;
+class ForeignFolderError extends Error {
+  readonly code = "EACCES";
+}
+
+/** `/tmp` is writable for everyone: a default folder must be a real folder of this user, closed to others. */
+async function prepareOwnFolder(directory: string): Promise<void> {
   await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "EEXIST") throw error;
   });
   const info = await lstat(directory);
-  if (!info.isDirectory() || info.uid !== uid) throw Object.assign(new Error("Not a folder of this user."), { code: "EACCES" });
+  if (!info.isDirectory() || info.uid !== process.getuid!()) throw new ForeignFolderError("Not a folder of this user.");
   if (info.mode & 0o077) await chmod(directory, 0o700);
+}
+
+let ownHome: Promise<string | null> | undefined;
+
+/**
+ * The home folder of the account as the user database has it, null when it cannot be asked. Again not
+ * `os.homedir()` or `os.userInfo()`: every writer of one account has to get the same answer.
+ */
+export function accountHome(): Promise<string | null> {
+  return (ownHome ??= new Promise((done) => {
+    const [command, args] = process.platform === "linux" ? ["/usr/bin/getent", ["passwd", String(process.getuid?.())]] : ["/usr/bin/id", ["-P"]];
+    execFile(command as string, args as string[], (error, stdout) => {
+      // Both print a passwd line; the home folder is the second last field.
+      const home = error ? undefined : stdout.trim().split(":").at(-2);
+      done(home?.startsWith("/") ? home : null);
+    });
+  }));
+}
+
+/**
+ * `primary`, unless that name is taken by something that is not a folder of this user: then the
+ * fallback folder in the account's home. Once the fallback exists it stays in use, so writers do not
+ * split up when `primary` becomes free again.
+ */
+export async function chooseLockDirectory(primary: string, home: string | null): Promise<string> {
+  const fallback = home === null ? null : join(home, ".bloommd", "locks-fallback");
+  if (fallback === null || !(await stat(fallback).then((info) => info.isDirectory(), () => false))) {
+    try {
+      await prepareOwnFolder(primary);
+      return primary;
+    } catch (error) {
+      if (fallback === null || !(error instanceof ForeignFolderError)) throw error;
+      await mkdir(dirname(fallback), { recursive: true, mode: 0o700 });
+    }
+  }
+  await prepareOwnFolder(fallback);
+  return fallback;
 }
 
 /** The start time of a running process, "" for a zombie, null when the system cannot tell. */
@@ -160,10 +200,14 @@ async function lockKey(path: string): Promise<string> {
 }
 
 async function acquire(path: string, waitMs: number): Promise<string> {
-  const directory = fileLockDirectory();
-  const folder = join(directory, await lockKey(path));
+  let directory = fileLockDirectory();
+  const key = await lockKey(path);
+  let folder = join(directory, key);
   try {
-    await prepareDefaultDirectory(directory);
+    if (!process.env.BLOOMMD_LOCK_DIR && process.getuid) {
+      directory = await chooseLockDirectory(directory, await accountHome());
+      folder = join(directory, key);
+    }
     await mkdir(folder, { recursive: true, mode: 0o700 });
     const probe = join(folder, `.${randomUUID()}`);
     await writeFile(probe, "", "utf8");

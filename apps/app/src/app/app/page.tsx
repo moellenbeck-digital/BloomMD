@@ -68,6 +68,9 @@ import {
   type WorkspaceSourceTarget,
   type WorkspaceMapViewport,
   type LocalViewState,
+  createRunInOrder,
+  waitForStoredTitle,
+  type RoomLeave,
   loadIssueExplanation,
   WorkspaceLoadNotice,
 } from "@bloommd/ui";
@@ -1775,6 +1778,10 @@ function HomeContent({
     [copy.fileRenameFailed, isOpenCloudFile],
   );
 
+  // Renames of notes run one after the other: a second rename started while the first still waits
+  // for the server would address the note by its old name and could bring the first title back (#1249).
+  const runRenameInOrder = useMemo(() => createRunInOrder(), []);
+
   const stopTitleUndoRef = useRef<() => void>(() => {});
   const renameFileForTitle = useCallback(
     // `fromOpenDocument`: the title of the open document changed. The file list only ever names cloud maps.
@@ -1821,9 +1828,11 @@ function HomeContent({
         (activeDocument?.storage?.mode === "database" || store.syncProvider !== null || store.syncStatus !== "disconnected");
       const reconnectRemote =
         inSyncRoom && activeDocument?.storage?.mode === "database";
-      // Only a connected room holds the new title. Otherwise it is saved like that of any other map,
-      // after the room was left.
-      const roomTakesTitle = store.syncStatus === "connected";
+      // Only a room that answered the handshake holds the new title. An open socket is not enough:
+      // behind a slow server the edit is still held back and the room not loaded, so the title would
+      // never reach the database (#1249). Otherwise it is saved like that of any other map, after
+      // the room was left.
+      const roomTakesTitle = store.syncStatus === "connected" && store.syncProvider?.isAcknowledged() === true;
       let leftRoom = false;
       let targetDocument = activeDocument;
       let renamedInactiveDocument: MindMapDocument | null = null;
@@ -1863,6 +1872,36 @@ function HomeContent({
         if (sameSession()) useMindMapStore.getState().markSaved(revisionBeforeSave);
       };
 
+      // After leaving the room the title must be in the database before the file is moved. A room that had
+      // answered the handshake holds it. Edits sent while the answer was outstanding are saved by the room
+      // itself: wait for that, a second write would collide with the room's save (#1249). Without an open
+      // socket nothing was sent, so the title is saved here, as for any other map.
+      const ensureTitleStored = async (left: RoomLeave) => {
+        if (left === "acknowledged") return;
+        if (left === "sent") {
+          const stored = await waitForStoredTitle(
+            async () => (await loadMindmap(oldFilename, workspaceId ?? cloudWorkspace?.id)).frontmatter.title,
+            title,
+          );
+          if (stored) return;
+          // The room saves on its own time and may write between our read and our write: then the server
+          // answers with a version conflict. Take the version it stored and write once more; if the title is
+          // there by now, nothing is left to do (#1249).
+          try {
+            await persistRenamedDocument();
+          } catch (error) {
+            const latest = await loadMindmap(oldFilename, workspaceId ?? cloudWorkspace?.id).catch(() => null);
+            if (!latest) throw error;
+            if (latest.storage && sameSession() && isStillOpen(oldFilename, workspaceId))
+              useMindMapStore.getState().setStorageMetadata(latest.storage);
+            if (latest.frontmatter.title === title) return;
+            await persistRenamedDocument();
+          }
+          return;
+        }
+        await persistRenamedDocument();
+      };
+
       // The rename is done by then: a session that cannot be joined again does not undo it.
       const rejoinRoom = async (filename: string) => {
         if (!isStillOpen(filename, workspaceId)) return;
@@ -1896,9 +1935,9 @@ function HomeContent({
         if (newFilename === oldFilename) {
           if (!reconnectRemote) await persistRenamedDocument();
           else if (!roomTakesTitle && titleChanged) {
-            await store.disconnectSync();
+            const left = await store.disconnectSync();
             leftRoom = true;
-            await persistRenamedDocument();
+            await ensureTitleStored(left);
             await rejoinRoom(oldFilename);
           }
           return { success: true, filename: oldFilename };
@@ -1907,10 +1946,12 @@ function HomeContent({
         if (reconnectRemote) {
           // Closing the room first lets the sync server flush the title change before the filename
           // mutation. Refresh only the storage metadata afterwards; the local Y.Doc remains active.
-          await store.disconnectSync();
+          const left = await store.disconnectSync();
           leftRoom = true;
-          roomSavesTitle = roomTakesTitle && titleChanged;
-          if (!roomTakesTitle) await persistRenamedDocument();
+          // A room that had the title (acknowledged, or edits sent that it saves itself) stores it, also if the
+          // server then refuses the rename (#838, #1249).
+          roomSavesTitle = titleChanged && left !== "unsent";
+          await ensureTitleStored(left);
           const latest = await loadMindmap(
             oldFilename,
             activeDocument?.storage?.workspaceId ?? cloudWorkspace?.id,
@@ -2067,9 +2108,15 @@ function HomeContent({
         if (current) store.renameNode(current.rootId, newTitle);
         return;
       }
-      await renameFileForTitle(filename, newTitle, { fromOpenDocument: true });
+      const session = store.yDoc;
+      await runRenameInOrder(async () => {
+        // An earlier rename may have moved the note meanwhile, and the user may have left it.
+        if (useMindMapStore.getState().yDoc !== session) return;
+        const currentName = currentFileRef.current;
+        if (currentName) await renameFileForTitle(currentName, newTitle, { fromOpenDocument: true });
+      });
     },
-    [renameFileForTitle],
+    [renameFileForTitle, runRenameInOrder],
   );
 
   // Version history of the open note (local folder or cloud; notes of a browser-local workspace have none)
@@ -2326,7 +2373,7 @@ function HomeContent({
         ? (renameStore.selectedNodeId ?? renameStore.document?.rootId ?? null)
         : null;
       setRenameError(null);
-      const result = await renameFileForTitle(renameTarget.filename, title, { area });
+      const result = await runRenameInOrder(() => renameFileForTitle(renameTarget.filename, title, { area }));
       if (!result.success) {
         setRenameError(result.message);
         return false;
@@ -2338,7 +2385,7 @@ function HomeContent({
       setRenameTarget(null);
       return true;
     },
-    [isOpenCloudFile, renameFileForTitle, renameTarget],
+    [isOpenCloudFile, renameFileForTitle, renameTarget, runRenameInOrder],
   );
 
   useEffect(() => {

@@ -239,7 +239,7 @@ const offerFolder = (page: Page, filename: string, markdown: string) => page.eva
   Object.defineProperty(window, "showDirectoryPicker", { value: async () => directory, configurable: true });
 }, [filename, markdown]);
 
-test("@t1220 connect only the note the ticket was requested for", async ({ browser }, testInfo) => {
+test("@t1220 connect only the note the ticket was requested for @cloud-only", async ({ browser }, testInfo) => {
   test.skip(testInfo.project.name === LOCAL_PROJECT, "only database mode connects by ticket");
   let run: Run | undefined;
   try {

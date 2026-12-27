@@ -4,6 +4,7 @@ import { Menu, Network, ArrowLeft, RefreshCw, FilePlus, FileText, ListTree, File
 import {
   CommandPalette,
   WorkspaceLoadNotice,
+  loadIssueExplanation,
   ConflictCopyBadge,
   ConflictCopyBanner,
   CreateEntryDialog,
@@ -26,7 +27,8 @@ import {
   MapExportError,
   type ExportFormat,
 } from "@bloommd/ui";
-import { type WorkspaceLoadIssue, findConflictCopyOriginal, importOpml, isWorkspaceMindMap, normalizeFolderPath, OpmlError, parseConflictCopy, parseFile, serializeToMarkdown, titleFromPath } from "@bloommd/core/browser";
+import { type WorkspaceLoadIssue, findConflictCopyOriginal, importOpml, isWorkspaceMindMap, normalizeFolderPath, OpmlError, parseConflictCopy, parseFile, serializeToMarkdown, titleFromPath, workspaceLoadIssue } from "@bloommd/core/browser";
+import type { MindMapDocument } from "@bloommd/core/browser";
 import { Directory, Filesystem } from "@capacitor/filesystem";
 import { BloomFolder } from "@bloommd/capacitor-folder";
 import { BloomKeychain } from "@bloommd/capacitor-keychain";
@@ -508,7 +510,8 @@ export function App() {
       throw createFailure(error, textRef.current.errors.createNoteFailed);
     }
     // Names only have to be free in the folder of the new note; the list holds every path.
-    if (files.some((entry) => entry.path.toLowerCase() === target.toLowerCase())) throw new Error(textRef.current.errors.noteExists(target));
+    // A note that could not be loaded still owns its name (#1261).
+    if ([...files, ...loadIssues].some((entry) => entry.path.toLowerCase() === target.toLowerCase())) throw new Error(textRef.current.errors.noteExists(target));
     try {
       await flushSave();
       navigationRevision.current += 1;
@@ -531,7 +534,7 @@ export function App() {
     } catch (error) {
       throw createFailure(error, textRef.current.errors.createNoteFailed);
     }
-  }, [files, createFailure, flushSave, saver, setDocument, refreshFiles]);
+  }, [files, loadIssues, createFailure, flushSave, saver, setDocument, refreshFiles]);
 
   /** A new folder at the path the dialog collected; it is made without any file in it. */
   const createFolderEntry = useCallback(async (path: string) => {
@@ -576,7 +579,15 @@ export function App() {
       }
       const base = file.name.replace(/\.(md|markdown|opml)$/i, "") || "Import";
       const filename = markdownFilename(base, shortId(), files.filter((entry) => entry.folder === shownFolder).map((entry) => entry.path.split("/").pop() ?? entry.path));
-      const doc = parseFile(storeRef.current.pathFor(filename, shownFolder), markdown);
+      let doc: MindMapDocument;
+      try {
+        doc = parseFile(storeRef.current.pathFor(filename, shownFolder), markdown);
+      } catch (parseError) {
+        const issue = workspaceLoadIssue(file.name, parseError);
+        if (issue.kind !== "yaml") throw parseError;
+        setError(`${file.name}: ${loadIssueExplanation(issue, locale)}`);
+        return;
+      }
       saver.open(storeRef.current, await storeRef.current.save({ document: doc, baseline: "" }, doc));
       setDocument(doc);
       await refreshFiles();
@@ -585,7 +596,7 @@ export function App() {
     } catch {
       setError(textRef.current.errors.importFailed);
     }
-  }, [files, shownFolder, flushSave, refreshFiles, saver, setDocument, t.importOpmlFailed]);
+  }, [files, shownFolder, flushSave, refreshFiles, saver, setDocument, locale, t.importOpmlFailed]);
 
   const handleDelete = useCallback(async (path: string) => {
     if (!window.confirm(store.kind === "folder" ? textRef.current.confirmDeleteFromFolder(path, store.name) : textRef.current.confirmDeleteFromDevice(path))) return;

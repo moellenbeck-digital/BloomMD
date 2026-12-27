@@ -108,6 +108,25 @@ describe("command palette: keyword hint @t821", () => {
     expect(container.querySelectorAll("[role='option']").length).toBe(1);
     expect(hint()).toBeNull();
   });
+
+  test("@t838 a viewer is offered no action that creates or saves a map", async () => {
+    const render = async (canWrite: boolean) => {
+      await act(async () => {
+        root!.render(
+          <LocaleProvider initialLocale="de">
+            <CommandPalette open canWrite={canWrite} onClose={() => undefined} onNew={() => undefined} onSave={() => undefined} onImport={() => undefined} onExport={() => undefined} onReload={() => undefined} />
+          </LocaleProvider>,
+        );
+      });
+      return container.textContent ?? "";
+    };
+    const writing = [translations.de.newMindmap, translations.de.importMd, translations.de.researchTemplate];
+    const viewer = await render(false);
+    for (const label of writing) expect(viewer).not.toContain(label);
+    expect(viewer).toContain(translations.de.exportMenu);
+    const editor = await render(true);
+    for (const label of writing) expect(editor).toContain(label);
+  });
 });
 
 afterAll(() => {

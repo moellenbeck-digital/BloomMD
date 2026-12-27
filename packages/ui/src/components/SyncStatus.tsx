@@ -68,6 +68,7 @@ export function SyncStatus() {
   const syncStatus = useMindMapStore((s) => s.syncStatus);
   const syncProvider = useMindMapStore((s) => s.syncProvider);
   const syncFailure = useMindMapStore((s) => s.syncFailure);
+  const unsentLargeChange = useMindMapStore((s) => s.unsentLargeChange);
   const retrySync = useMindMapStore((s) => s.retrySync);
   const remoteUsers = useMindMapStore((s) => s.remoteUsers);
   const { t } = useLocale();
@@ -93,10 +94,12 @@ export function SyncStatus() {
     "ticket-refresh-failed": t.syncFailureTicketRefresh,
     "reconnect-exhausted": t.syncFailureExhausted,
   };
-  const { color } = statusCopy[syncStatus];
+  // An open connection does not mean "synced" while a change is waiting that may not get through.
+  const unsent = unsentLargeChange && syncStatus !== "failed";
+  const color = unsent ? "#F59E0B" : statusCopy[syncStatus].color;
   const label = syncStatus === "failed" && syncFailure
     ? failureCopy[syncFailure.kind]
-    : statusCopy[syncStatus].label;
+    : unsent ? t.syncUnsentLargeChange : statusCopy[syncStatus].label;
   const userCount = remoteUsers.length + 1;
   const showPresence = shouldShowPresence(Boolean(syncProvider), remoteUsers.length);
 

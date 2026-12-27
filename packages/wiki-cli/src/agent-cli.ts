@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 import { isKnowledgeInputError, KNOWLEDGE_TASK_STATUSES } from "@bloommd/core/knowledge";
 import { isTeamName } from "@bloommd/core/knowledge-templates";
 import { areaCovers, isUnfinishedArea, normalizeAreaPath, strictAccessConfig, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { noAccessNote } from "./access-hint";
 import { CloudAgentError, type CloudAgentToken } from "./cloud-agent";
 import { createCloudSemanticBackend } from "./cloud-semantic";
 import { isLearningCommand, LEARNING_USAGE, LearningCliError, runLearningCommand, type LearningDeps } from "./agent-learnings";
@@ -354,7 +355,8 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
         const config = parseAccessConfig(rest, true);
         const token = await agentToken(service, flag(rest, "--agent"));
         await warnUnknownAreas(service, config);
-        console.log(JSON.stringify({ ok: true, agent: token.agentName, tokenId: token.tokenId, rights: await service.cloudAgent().setRights(token.tokenId, config) }, null, 2));
+        const rights = await service.cloudAgent().setRights(token.tokenId, config);
+        console.log(JSON.stringify({ ok: true, agent: token.agentName, tokenId: token.tokenId, rights, ...noAccessNote(rights) }, null, 2));
         return 0;
       }
       const code = await runVaultSetup(rest, service.store.stateDir);
@@ -634,6 +636,7 @@ async function runVaultSetup(rest: string[], stateDir: string): Promise<number> 
         agent: result.record.name,
         angelegt: result.created,
         rights: { access: result.record.access, areas: result.record.areas },
+        ...noAccessNote(result.record),
         ...(result.key
           ? { schluessel: result.key, hinweis: `Der Schlüssel wird nur jetzt angezeigt und nicht gespeichert (nur sein Hash). Der Agent bekommt ihn in ${AGENT_KEY_ENV}; ein alter Schlüssel dieses Agenten ist damit ungültig.` }
           : { hinweis: "Schlüssel unverändert; nur die Rechte dieses Agenten wurden geändert." }),

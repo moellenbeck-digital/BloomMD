@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import { cookies } from "next/headers";
 import { isE2EAuthBypassEnabled, safeNextPath } from "../../lib/auth";
 import { canBetaSignup, isBetaGateEnabled } from "../../lib/betaAccess";
 import { getWorkspaceInvitationPreviewById } from "../../lib/db";
@@ -7,6 +8,7 @@ import { authCopy, formatAuthDate, SIGNUP_CONSENT_FIELD, getAuthLocale, language
 import { appendAuthParams, parseWorkspaceInviteHandoff } from "../../lib/invite-intent";
 import { isDatabaseConfigured } from "../../lib/db";
 import { appStartPath, withAppLocale } from "../../lib/locale";
+import { parseSignupDraft, SIGNUP_DRAFT_COOKIE } from "../../lib/signup-draft";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -45,6 +47,8 @@ export default async function SignupPage({
   const betaEligible = !betaGate || accessGranted || (email ? await canBetaSignup({ email }) : false);
   const showBetaGate = betaGate && !betaEligible;
   const errorMessage = localizeAuthError(decodeMessage(params.error), locale);
+  // Only after a refused submit: a fresh visit starts empty even while the cookie still lives.
+  const draft = parseSignupDraft(params.error ? (await cookies()).get(SIGNUP_DRAFT_COOKIE)?.value : undefined);
   const languageHref = appendAuthParams("/signup", {
     next,
     email: email || null,
@@ -62,7 +66,7 @@ export default async function SignupPage({
       <input type="hidden" name="formStartedAt" value={String(Date.now())} />
       <label className="grid gap-2 text-sm font-medium">
         {copy.name}
-        <input name="name" className="min-h-11 rounded-md border border-[#D4CFC8] bg-white px-3 text-sm outline-none focus:border-[#FF6B35] focus:ring-2 focus:ring-[#FF6B35]/20" placeholder={locale === "de" ? "Max" : "Alex"} />
+        <input name="name" defaultValue={draft.name} autoComplete="name" className="min-h-11 rounded-md border border-[#D4CFC8] bg-white px-3 text-sm outline-none focus:border-[#FF6B35] focus:ring-2 focus:ring-[#FF6B35]/20" placeholder={locale === "de" ? "Max" : "Alex"} />
       </label>
       <label className="grid gap-2 text-sm font-medium">
         {copy.email}
@@ -82,7 +86,7 @@ export default async function SignupPage({
         <span className="text-xs font-normal text-[#666666]">{copy.passwordHint}</span>
       </label>
       <label className="flex items-start gap-3 text-sm leading-6 text-[#5F574F]">
-        <input name={SIGNUP_CONSENT_FIELD} type="checkbox" value="1" required className="mt-1.5 h-4 w-4 shrink-0 accent-[#B64A1F]" data-testid="signup-consent" />
+        <input name={SIGNUP_CONSENT_FIELD} type="checkbox" value="1" required defaultChecked={draft.consent} className="mt-1.5 h-4 w-4 shrink-0 accent-[#B64A1F]" data-testid="signup-consent" />
         <span>
           {copy.consent.before}
           <Link href={withAppLocale("/datenschutz", locale)} target="_blank" rel="noopener" className="font-semibold text-[#8A3518] underline hover:text-[#FF6B35]">{copy.consent.privacy}</Link>

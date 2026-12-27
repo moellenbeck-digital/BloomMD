@@ -7,6 +7,8 @@ import {
   isWorkspaceMindMap,
   documentToYDoc,
   yDocToDocument,
+  contentRevision,
+  serializeToMarkdown,
   yRenameNode,
   yMoveNode,
   yUpdateContentDiff,
@@ -25,11 +27,13 @@ import {
   createIndexedDbOfflineStorage,
   docFromRecord,
   hasQueuedEdits,
+  isContainedIn,
   offlineKey,
   resolveDeviceLabel,
   type OfflineStorage,
 } from "../sync/offline-queue";
 import { isTypingFocused, requestRoomState, watchForInput, type RoomStateRequest } from "../sync/room-state";
+import { mergeUnsentWithQueue } from "../sync/merge-unsent";
 import { SYNC_ORIGIN, type AwarenessIdentity, type SyncFailure, type SyncStatus } from "../sync/types";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
 
@@ -101,6 +105,8 @@ interface MindMapState {
   syncFailure: SyncFailure | null;
   /** Edits made while disconnected that the server has not merged yet (kept locally across reloads). */
   offlinePending: boolean;
+  /** A change too large for one sync message is not confirmed by the server (#1274). */
+  unsentLargeChange: boolean;
   remoteUsers: RemoteUser[];
   edgeMode: EdgeMode;
   canvasMode: CanvasMode;
@@ -134,6 +140,16 @@ interface MindMapState {
   resolveConflict: (copyId: string, resolution: "adopt" | "discard") => void;
   setDocumentFilePath: (filePath: string) => void;
   setStorageMetadata: (storage: MindMapDocument["storage"]) => void;
+  /** File mode (#1251): the content of the file this session may write over. `shared` is what it held when it left the room, which the sync server writes into the file. */
+  fileBase: { path: string; saved: string; shared?: string } | null;
+  setFileRevision: (filePath: string, revision: string) => void;
+  /** Leaves the room and drops the queued edits of this note: the user chose another version. */
+  discardSync: () => Promise<void>;
+  /**
+   * Replaces the open file note by what is stored: drops the session and the queued edits, keeps the
+   * view. False when another document was opened meanwhile.
+   */
+  adoptStored: (stored: MindMapDocument) => Promise<boolean>;
   loadFromSync: (filePath: string, syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   connectSync: (syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   /**
@@ -143,6 +159,11 @@ interface MindMapState {
   connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write" }) => void;
   retrySync: () => void;
   disconnectSync: () => Promise<void>;
+  /**
+   * Call before fetching a sync ticket. The returned check is true once the room was left in the
+   * meantime: that ticket must not be used to join it any more.
+   */
+  watchRoomDeparture: () => () => boolean;
   setSelectedNodeId: (id: string | null) => void;
   revealNode: (id: string) => void;
   setSelectedNodeIds: (ids: string[]) => void;
@@ -271,7 +292,11 @@ function buildSyncWebSocketUrl(syncUrl: string, filename: string): string {
 
 /** Bumped by every connect and disconnect; a connect that waits for the local queue checks it. */
 let connectEpoch = 0;
+// Counts the times the room was left: a ticket that arrives afterwards must not join again.
+let leaveCount = 0;
 let pendingRoomState: RoomStateRequest | null = null;
+/** The session left by `disconnectSync`; the next one on the same document takes over its unsent edits. */
+let leftSession: { doc: Y.Doc; provider: SyncProvider } | null = null;
 
 /** Gives up a running read of the room state; its connection is closed. */
 function cancelRoomState(): RoomStateRequest | null {
@@ -297,6 +322,55 @@ function getOfflineStorage(): OfflineStorage | null {
 /** Test seam: replaces the browser's IndexedDB queue (undefined restores the default lookup). */
 export function setOfflineStorageForTests(storage: OfflineStorage | null | undefined): void {
   offlineStorage = storage;
+}
+
+/**
+ * The cloud note as it was loaded, until a sync session takes it. Edits made while no session could
+ * be set up (no network, no ticket) are compared with this state, so the server merges them like
+ * offline edits instead of taking them as already agreed (#1248).
+ */
+let loadedState: { doc: Y.Doc; state: Uint8Array } | null = null;
+function revisionOfState(state: Uint8Array): string {
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, state);
+    return contentRevision(serializeToMarkdown(yDocToDocument(doc)));
+  } catch {
+    return ""; // Unreadable: the next save asks instead of overwriting.
+  } finally {
+    doc.destroy();
+  }
+}
+
+/** Called before the status leaves "connected": until then the sync server wrote what this session shows. */
+function keepSharedRevision(): void {
+  const { syncStatus, document: doc, fileBase } = useMindMapStore.getState();
+  if (syncStatus !== "connected" || !doc || doc.storage || fileBase?.path !== doc.filePath) return;
+  useMindMapStore.setState({ fileBase: { ...fileBase, shared: contentRevision(serializeToMarkdown(doc)) } });
+}
+
+/** Old node id → new node id, for nodes at the same place with the same title. */
+function matchNodeIds(from: MindMapDocument, to: MindMapDocument): Map<string, string> {
+  const ids = new Map<string, string>();
+  const walk = (a: string, b: string) => {
+    const left = from.nodes.get(a);
+    const right = to.nodes.get(b);
+    if (!left || !right || left.title !== right.title) return;
+    ids.set(a, b);
+    left.children.forEach((child, index) => right.children[index] && walk(child, right.children[index]));
+  };
+  walk(from.rootId, to.rootId);
+  return ids;
+}
+
+/** The versions of a file the client may write over; undefined for cloud notes (they carry a version). */
+export function fileBaseRevisions(doc: MindMapDocument): string[] | undefined {
+  if (doc.storage) return undefined;
+  if (doc.fileRevision) return [doc.fileRevision];
+  const { fileBase: base, syncStatus } = useMindMapStore.getState();
+  // A connected room is authoritative, and it writes the file itself: there is nothing to compare.
+  if (base?.path !== doc.filePath || syncStatus === "connected") return undefined;
+  return base.shared ? [base.saved, base.shared] : [base.saved];
 }
 
 function emitSyncE2EEvent(name: string, detail: Record<string, unknown>) {
@@ -368,6 +442,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   syncProvider: null,
   syncStatus: "disconnected" as SyncStatus,
   offlinePending: false,
+  unsentLargeChange: false,
   syncFailure: null,
   remoteUsers: [],
   edgeMode: "hierarchy",
@@ -384,14 +459,62 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
   setStatusMessage: (statusMessage) => set({ statusMessage }),
   clearStatusMessageIf: (message) => set((state) => (state.statusMessage === message ? { statusMessage: null } : {})),
-  markSaved: (revision) => set((state) => (revision > state.savedRevision ? { savedRevision: Math.min(revision, state.editRevision) } : {})),
+  markSaved: (revision) => {
+    // Saved without a session (Save button): the server holds this state now, later edits compare with it.
+    const { yDoc, editRevision } = get();
+    if (yDoc && loadedState?.doc === yDoc && revision >= editRevision) loadedState = { ...loadedState, state: Y.encodeStateAsUpdate(yDoc) };
+    set((state) => (revision > state.savedRevision ? { savedRevision: Math.min(revision, state.editRevision) } : {}));
+  },
 
   resolveConflict: (copyId, resolution) => {
     const { yDoc } = get();
     if (yDoc) yResolveConflict(yDoc, copyId, resolution);
   },
 
-  setDocument: (doc, yDocOverride) => {
+  fileBase: null,
+
+  setFileRevision: (path, saved) => {
+    set({ fileBase: { path, saved } });
+    const { document: open, syncProvider } = get();
+    if (open?.filePath === path) syncProvider?.noteStored(saved);
+  },
+
+  discardSync: async () => {
+    leaveCount += 1;
+    connectEpoch += 1;
+    const { syncProvider, yDoc } = get();
+    // A session already left still holds its unsent edits for the next one (#1290): they go too.
+    const provider = syncProvider ?? (leftSession && leftSession.doc === yDoc ? leftSession.provider : null);
+    leftSession = null;
+    loadedState = null;
+    set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], offlinePending: false });
+    await provider?.discardAndDestroy();
+  },
+
+  adoptStored: async (stored) => {
+    const { document: current, selectedNodeId, selectedNodeIds, focusNodeId, collapsedIds, mapViewport, restoreViewport, statusMessage } = get();
+    if (!current) return false;
+    await get().discardSync();
+    if (get().document?.filePath !== current.filePath) return false;
+    get().setDocument(stored);
+    const next = get().document!;
+    // The stored note was parsed anew: follow both trees to find the nodes of the view again.
+    const ids = matchNodeIds(current, next);
+    const kept = selectedNodeIds.flatMap((id) => ids.get(id) ?? []);
+    const selected = (selectedNodeId && ids.get(selectedNodeId)) || next.rootId;
+    const focus = (focusNodeId && ids.get(focusNodeId)) || null;
+    const collapsed = new Set([...collapsedIds].flatMap((id) => ids.get(id) ?? []));
+    const { nodes, edges } = computeLayout(next, collapsed, focus, get().edgeMode);
+    set({ collapsedIds: collapsed, focusNodeId: focus, nodes, edges, selectedNodeId: selected, selectedNodeIds: kept.length ? kept : [selected], mapViewport, restoreViewport, statusMessage });
+    return true;
+  },
+
+  setDocument: (loaded, yDocOverride) => {
+    // The revision is kept beside the document: the Y.Doc does not carry it, and every save moves it.
+    const { fileRevision, ...rest } = loaded ?? ({} as Partial<MindMapDocument>);
+    const doc = loaded && (rest as MindMapDocument);
+    if (fileRevision) set({ fileBase: { path: doc!.filePath, saved: fileRevision } });
+    else if (get().fileBase?.path !== doc?.filePath) set({ fileBase: null });
     cancelRoomState();
     cancelPendingNodeFocus();
     requestAutoEditToken += 1;
@@ -409,7 +532,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
     // Handle null/reset case
     if (!doc) {
-      set({ yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: null, readOnly: false, nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
+      set({ yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: null, readOnly: false, nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
       return;
     }
 
@@ -470,7 +593,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const collapsedIds = initialWorkspaceCollapse(doc, get().document, get().collapsedIds);
     const edgeMode = doc.derived?.kind === "workspace" ? "all" : get().edgeMode;
     const { nodes, edges } = computeLayout(doc, collapsedIds, null, edgeMode);
-    set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
+    loadedState = !yDocOverride && doc.storage?.mode === "database" ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) } : null;
+    set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
   },
 
   setStorageMetadata: (storage) => {
@@ -486,7 +610,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { document: doc, yDoc } = get();
     if (!doc) return;
     if (yDoc) yDoc.getMap("meta").set("filePath", filePath);
-    set({ document: { ...doc, filePath } });
+    const base = get().fileBase;
+    set({ document: { ...doc, filePath }, ...(base?.path === doc.filePath ? { fileBase: { ...base, path: filePath } } : {}) });
   },
 
   loadFromSync: (filePath, syncUrl, awarenessIdentity) => {
@@ -552,7 +677,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Set initial empty state
     set({
       yDoc, undoManager,
-      syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [],
+      syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [],
       document: null, readOnly: false, nodes: [], edges: [],
       selectedNodeId: null,
       selectedNodeIds: [],
@@ -570,6 +695,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       url,
       doc: yDoc,
       awarenessIdentity,
+      onUnsentLargeChange: (unsent) => set({ unsentLargeChange: unsent }),
       onStatusChange: (status) => {
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
         // Keep the last known collaborators during an automatic reconnect. Explicit provider
@@ -619,7 +745,15 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { yDoc, syncProvider: existing, document: doc } = get();
     if (!yDoc || !doc) return;
 
-    if (existing) existing.destroy();
+    // Closing the earlier session also queues its latest state, before the queue is read below. Destroying
+    // it here also keeps it from storing later updates: only the new session may.
+    const previous = existing ?? (leftSession?.doc === yDoc ? leftSession.provider : null);
+    leftSession = null;
+    previous?.disconnect();
+    // A session of another document is not carried over: `existing` is always the open document's.
+    const unsent = previous?.unsent() ?? null;
+    previous?.destroy();
+    set({ unsentLargeChange: false });
     cancelRoomState();
     const epoch = ++connectEpoch;
     // A ticket for reading holds for every way into the session. Only the store changes: the right
@@ -627,7 +761,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (roomState?.permission === "read" && doc.storage) {
       set({ document: { ...doc, storage: { ...doc.storage, permission: "read" } }, readOnly: true });
     }
-    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string) => {
+    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string, baseIsGuess?: boolean) => {
+    loadedState = null;
     const provider = new SyncProvider({
       url: websocketUrl,
       doc: yDoc,
@@ -636,8 +771,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       offline,
       base,
       lineageId,
+      baseIsGuess,
+      onUnsentLargeChange: (unsent) => set({ unsentLargeChange: unsent }),
       onStatusChange: (status) => {
         emitSyncE2EEvent("status", { status });
+        if (status !== "connected") keepSharedRevision();
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
         // Keep the last known collaborators during an automatic reconnect. Explicit provider
         // destruction and access revocation clear presence below.
@@ -692,6 +830,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Taken before anything is awaited: an edit made while waiting must not count as agreed.
     const startState = input && yDoc.getMap("nodes").size > 0 ? Y.encodeStateAsUpdate(yDoc) : undefined;
     const isStale = () => epoch !== connectEpoch || get().yDoc !== yDoc;
+    // The state the note was loaded with, if something was typed since: what is compared with that
+    // state has not reached any server. Asked late, as typing goes on while the queue is read.
+    const typedSince = () => (get().editRevision && loadedState?.doc === yDoc ? loadedState.state : undefined);
 
     /** Replaces the freshly loaded document by the state of the room and keeps the view. */
     const adoptRoomState = (roomDoc: Y.Doc): boolean => {
@@ -714,8 +855,19 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     };
 
     const start = async (offline?: OfflineQueueOptions) => {
+      // Edits the earlier session could not deliver: without its base they would count as agreed and
+      // the server would put them back (#1290). The log goes along only where a queue can keep it.
+      if (unsent && get().yDoc === yDoc) {
+        input?.stop();
+        if (offline) {
+          launch(yDoc, { ...offline, base: unsent.base, log: unsent.log, logGone: unsent.logGone }, undefined, unsent.lineageId, unsent.baseIsGuess);
+        } else {
+          launch(yDoc, undefined, unsent.base, undefined, unsent.baseIsGuess);
+        }
+        return;
+      }
       if (!input) {
-        launch(yDoc, offline);
+        launch(yDoc, offline, typedSince());
         return;
       }
       const request = input.touched() ? null : requestRoomState(websocketUrl);
@@ -772,6 +924,31 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         return;
       }
       input?.stop();
+      const loaded = typedSince();
+      if (loaded) {
+        const screen = Y.encodeStateAsUpdate(yDoc);
+        if (isContainedIn(record.state, screen)) {
+          // The room was left and joined again on this page: the screen already holds the queue, and
+          // merging the two would compare the document with itself. The log only fits if it is complete.
+          const log = isContainedIn(screen, record.state) ? { log: record.log, logGone: record.logGone } : {};
+          launch(yDoc, { ...offline, base: record.base, ...log }, undefined, record.lineageId);
+          set({ offlinePending: true });
+          return;
+        }
+        // Both the queue and what was typed here are unsaved: neither may replace the other (#1248).
+        const merged = mergeUnsentWithQueue({ screen, loaded, queue: record, device: offline.device });
+        if (merged && adoptRoomState(merged)) {
+          void storage.save(key, { state: Y.encodeStateAsUpdate(merged), base: loaded, savedAt: Date.now() }).catch(() => undefined);
+          set({ offlinePending: true });
+          launch(merged, { ...offline, base: loaded });
+          return;
+        }
+        // They cannot be brought together: the typed input goes out without the queue, which stays
+        // stored as it is and is delivered when the note is opened the next time.
+        merged?.destroy();
+        launch(yDoc, undefined, loaded);
+        return;
+      }
       const restored = docFromRecord(record);
       const currentStorage = get().document?.storage ?? null;
       const meta = restored.getMap("meta");
@@ -783,8 +960,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       const openFilePath = get().document?.filePath ?? doc.filePath;
       if (meta.get("filePath") !== openFilePath) meta.set("filePath", openFilePath);
       get().setDocument(yDocToDocument(restored), restored);
+      // The queued edits were made on an older state of the file than the one just read (#1251).
+      const fileBase = get().fileBase;
+      if (fileBase) set({ fileBase: { path: fileBase.path, saved: record.savedRevision ?? (record.base ? revisionOfState(record.base) : "") } });
       set({ offlinePending: true });
-      launch(restored, { ...offline, base: record.base, log: record.log, logGone: record.logGone }, undefined, record.lineageId);
+      launch(restored, { ...offline, base: record.base, log: record.log, logGone: record.logGone, savedRevision: record.savedRevision }, undefined, record.lineageId);
     });
   },
 
@@ -792,12 +972,29 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     get().syncProvider?.retry();
   },
 
+  watchRoomDeparture: () => {
+    const seen = leaveCount;
+    return () => seen !== leaveCount;
+  },
+
   disconnectSync: async () => {
+    leaveCount += 1;
     connectEpoch += 1;
+    const { syncProvider, yDoc, document: doc } = get();
+    if (syncProvider && yDoc) leftSession = { doc: yDoc, provider: syncProvider };
+    // What is not delivered now, and what is typed from here on, reaches no server until the next
+    // session. It is compared with the last agreed state; the screen may hold more than that.
+    if (syncProvider && yDoc && doc?.storage?.mode === "database") {
+      const agreed = syncProvider.agreedBase();
+      loadedState = agreed ? { doc: yDoc, state: agreed } : null;
+    }
     await cancelRoomState()?.closed;
-    const { syncProvider } = get();
+    keepSharedRevision();
     if (syncProvider) await syncProvider.disconnectAndWait();
-    set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [] });
+    // Another document may have been opened and joined meanwhile: its session stays.
+    const joined = get().syncProvider;
+    if (joined && joined !== syncProvider) return;
+    set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [] });
   },
 
   setSelectedNodeId: (id) => {

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { FileStore } from "@bloommd/core/file-store";
+import { FileStore, type FileReadIssueHandler, type FileWriteOptions } from "@bloommd/core/file-store";
 import { parseFile } from "@bloommd/core/parser";
 import { normalizeMarkdownFilename, normalizeMarkdownPath, resolveMarkdownPath } from "@bloommd/core/paths";
 import type { MindMapDocument, MindMapListEntry } from "@bloommd/core/types";
@@ -30,9 +30,16 @@ export interface RestoreHandle {
 export interface MindmapStorage {
   mode: "filesystem" | "database";
   workspace?: WorkspaceRecord;
-  list(): Promise<MindMapListEntry[]>;
+  /** With `onIssue`, a folder skips and reports unreadable files; without it, one such file fails the whole list. */
+  list(onIssue?: FileReadIssueHandler): Promise<MindMapListEntry[]>;
   read(filename: string): Promise<MindMapDocument>;
-  write(doc: MindMapDocument): Promise<MindMapDocument>;
+  /** `options` reaches the file store (folders only). */
+  write(doc: MindMapDocument, options?: FileWriteOptions): Promise<MindMapDocument>;
+  /**
+   * Folders only: reads, changes and writes under one lock. `change` returns null to leave the file
+   * as it is.
+   */
+  update(filename: string, change: (current: MindMapDocument) => MindMapDocument | null): Promise<void>;
   rename(filename: string, newFilename: string): Promise<{ filename: string; version?: number }>;
   delete(filename: string): Promise<void>;
   /** The versions the saves of this note replaced, newest first. */
@@ -76,16 +83,17 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
 
   return {
     mode: "filesystem",
-    list: () => store.list(),
+    list: (onIssue) => store.list(onIssue),
     read: (filename) => store.read(filename),
-    async write(doc) {
+    async write(doc, options) {
       const safeName = normalizeMarkdownPath(doc.filePath || "mindmap.md");
       const scopedPath = resolveMarkdownPath(baseDir, safeName);
       await mkdir(dirname(scopedPath), { recursive: true });
       const scopedDoc = { ...doc, filePath: scopedPath };
-      await store.write(scopedDoc);
+      await store.write(scopedDoc, options);
       return store.read(safeName);
     },
+    update: (filename, change) => store.update(filename, change),
     async rename(filename, newFilename) {
       const safeName = normalizeMarkdownPath(filename);
       const safeNewName = normalizeMarkdownPath(newFilename);
@@ -142,6 +150,9 @@ async function createDatabaseStorage(userId: string, workspaceId: string | null 
       };
     },
     async write() {
+      throw new Error("CLOUD_MUTATION_REQUIRES_SYNC_SERVER");
+    },
+    async update() {
       throw new Error("CLOUD_MUTATION_REQUIRES_SYNC_SERVER");
     },
     async rename() {

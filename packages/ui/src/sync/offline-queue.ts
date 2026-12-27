@@ -30,6 +30,8 @@ export interface OfflineRecord {
   log?: Uint8Array[];
   /** The log went over its cap and was dropped; it stays dropped until `base` moves. */
   logGone?: true;
+  /** The file revision of the last save over the API while this queue existed (#1251). Gone once `base` moves. */
+  savedRevision?: string;
 }
 
 export interface OfflineStorage {
@@ -48,6 +50,14 @@ function docFromState(state: Uint8Array): Y.Doc {
 export function hasPendingChanges(state: Uint8Array, base: Uint8Array | null): boolean {
   if (!base) return false;
   return !Y.equalSnapshots(Y.snapshot(docFromState(state)), Y.snapshot(docFromState(base)));
+}
+
+/** True when `state` has nothing, neither text nor deletion, that `other` does not have. */
+export function isContainedIn(state: Uint8Array, other: Uint8Array): boolean {
+  const doc = docFromState(other);
+  const before = Y.snapshot(doc);
+  Y.applyUpdate(doc, state);
+  return Y.equalSnapshots(before, Y.snapshot(doc));
 }
 
 /** A persisted record is worth restoring over a freshly loaded document only when it holds queued edits. */
@@ -117,6 +127,7 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
         savedAt: value.savedAt,
         ...(typeof value.lineageId === "string" ? { lineageId: value.lineageId } : {}),
         ...restoredLog(value),
+        ...(typeof value.savedRevision === "string" ? { savedRevision: value.savedRevision } : {}),
       };
     },
     async save(key, record) {

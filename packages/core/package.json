@@ -96,6 +96,10 @@
       "import": "./src/fileStore.ts",
       "types": "./src/fileStore.ts"
     },
+    "./file-lock": {
+      "import": "./src/file-lock.ts",
+      "types": "./src/file-lock.ts"
+    },
     "./paths": {
       "import": "./src/paths.ts",
       "types": "./src/paths.ts"

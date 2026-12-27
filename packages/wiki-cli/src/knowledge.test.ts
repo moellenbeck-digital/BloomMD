@@ -375,10 +375,10 @@ describe("review hardening", () => {
     const outside = await mkdtemp(join(tmpdir(), "bloommd-outside-"));
     await writeFile(join(outside, "Geheim.md"), "# Geheim\n", "utf8");
     await symlink(outside, join(root, "Link"));
-    await expect(service.getMap("Link/Geheim.md")).rejects.toThrow(/outside the vault/);
-    await expect(service.createMap({ area: "Link", title: "Neu" })).rejects.toThrow(/outside the vault/);
+    await expect(service.getMap("Link/Geheim.md")).rejects.toThrow(/not found/);
+    await expect(service.createMap({ area: "Link", title: "Neu" })).rejects.toThrow(/not found/);
     await symlink(join(outside, "Geheim.md"), join(root, "Schule", "Verlinkt.md"));
-    await expect(service.getMap("Schule/Verlinkt.md")).rejects.toThrow(/outside the vault/);
+    await expect(service.getMap("Schule/Verlinkt.md")).rejects.toThrow(/not found/);
     expect(await readdir(outside)).toEqual(["Geheim.md"]);
   });
 

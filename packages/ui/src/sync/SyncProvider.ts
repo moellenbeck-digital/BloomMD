@@ -27,6 +27,8 @@ import { hasPendingChanges, type OfflineStorage } from "./offline-queue";
 
 /** Local queue for offline edits (#261). Without it the provider behaves as before. */
 export interface OfflineQueueOptions {
+  /** From the restored record, see `OfflineRecord.savedRevision`. */
+  savedRevision?: string;
   /** Record key of this document in the storage. */
   key: string;
   storage: OfflineStorage;
@@ -53,6 +55,11 @@ export interface SyncProviderOptions {
   awarenessIdentity?: AwarenessIdentity;
   refreshUrl?: () => Promise<string>;
   onStatusChange?: (status: SyncStatus) => void;
+  /**
+   * Called when a change too large for one message goes out, and again once the server answered for
+   * it (#1274). While true the change exists on this device only.
+   */
+  onUnsentLargeChange?: (unsent: boolean) => void;
   onFailure?: (failure: SyncFailure) => void;
   /** Called when the server revokes the current workspace/document access. */
   onAccessRevoked?: () => void;
@@ -74,6 +81,8 @@ export interface SyncProviderOptions {
    * anything else. Never taken from the server later, so a state of another history is not claimed.
    */
   lineageId?: string;
+  /** Set for a `base` carried over from an earlier session: whether that one was still a guess (#1290). */
+  baseIsGuess?: boolean;
   /**
    * How long a reconcile that is over the size budget waits for the server's capability answer
    * (#1099) before it goes out as before (default 5000). Small reconciles never wait.
@@ -102,12 +111,29 @@ const DEFAULT_CAPABILITY_WAIT_MS = 5_000;
 /** Bytes a length or count takes as a varuint (7 bits per byte). */
 const varUintSize = (value: number): number => (value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3 : value < 0x10000000 ? 4 : 5);
 
+/** See `SyncProvider.unsent`. */
+export interface UnsentSession {
+  base: Uint8Array;
+  baseIsGuess: boolean;
+  lineageId?: string;
+  log?: Uint8Array[];
+  logGone?: true;
+}
+
 export class SyncProvider {
   private ws: WebSocket | null = null;
   private doc: Y.Doc;
   private url: string;
   private refreshUrl: (() => Promise<string>) | null;
   private onStatusChange: ((status: SyncStatus) => void) | null;
+  private onUnsentLargeChange: ((unsent: boolean) => void) | null;
+  /**
+   * A frame over the size budget went out and the server has not answered for it. The server closes
+   * on such a frame (unless its limit is set higher), so `base` must not move over it (#1274).
+   */
+  private unsentLarge = false;
+  /** The SyncStep2 with this number proves it arrived; 0 until a SyncStep1 has gone out behind it. */
+  private unsentStep = 0;
   private onFailure: ((failure: SyncFailure) => void) | null;
   private onAccessRevoked: (() => void) | null;
   private onAwarenessChange: ((states: Map<number, AwarenessUserState>) => void) | null;
@@ -134,7 +160,8 @@ export class SyncProvider {
   private readonly reconnectBaseDelayMs: number;
   private readonly maxReconnectAttempts: number;
   private reconcilingColor = false;
-  private readonly offline: OfflineQueueOptions | null;
+  private offline: OfflineQueueOptions | null;
+  private savedRevision: string | undefined;
   private lineageId: string | undefined;
   private readonly capabilityWaitMs: number;
   /**
@@ -222,6 +249,7 @@ export class SyncProvider {
     this.url = opts.url;
     this.refreshUrl = opts.refreshUrl ?? null;
     this.onStatusChange = opts.onStatusChange ?? null;
+    this.onUnsentLargeChange = opts.onUnsentLargeChange ?? null;
     this.onFailure = opts.onFailure ?? null;
     this.onAccessRevoked = opts.onAccessRevoked ?? null;
     this.onAwarenessChange = opts.onAwarenessChange ?? null;
@@ -230,6 +258,7 @@ export class SyncProvider {
     this.reconnectBaseDelayMs = opts.reconnectBaseDelayMs ?? 1000;
     this.maxReconnectAttempts = opts.maxReconnectAttempts ?? 6;
     this.offline = opts.offline ?? null;
+    this.savedRevision = opts.offline?.savedRevision;
     // Without a stored base the state the provider starts with is the base. An edit made before
     // the first sync is then queued and announced like any offline edit; the server accepts
     // nothing else from a connection that did not announce one (#261). This holds without a local
@@ -242,7 +271,7 @@ export class SyncProvider {
     this.base = opts.offline?.base ?? opts.base ?? this.startBase();
     // Without a local queue (no IndexedDB) nothing stored the base, so it is a guess until the
     // first server answer. The fallback in `onclose` relies on that.
-    this.baseIsStartState = !opts.offline && this.base !== null;
+    this.baseIsStartState = opts.baseIsGuess ?? (!opts.offline && this.base !== null);
     if (this.base) Y.applyUpdate(this.confirmed, this.base);
 
     if (this.lineageId) {
@@ -290,6 +319,19 @@ export class SyncProvider {
       selectedNodeId: null,
     };
     this.awareness.setLocalState({ ...this.localAwarenessState });
+  }
+
+  /**
+   * What the next session on the same document needs, so that edits the server never got are not
+   * taken as agreed (#1290). Null when there are none. Call after `disconnect`.
+   */
+  unsent(): UnsentSession | null {
+    if (!this.base || !hasPendingChanges(Y.encodeStateAsUpdate(this.doc), this.base)) return null;
+    return {
+      base: this.base,
+      baseIsGuess: this.baseIsStartState,
+      ...(this.lineageId ? { lineageId: this.lineageId, log: [...this.log], ...(this.logGone ? { logGone: true as const } : {}) } : {}),
+    };
   }
 
   getStatus(): SyncStatus {
@@ -367,6 +409,8 @@ export class SyncProvider {
         this.transmit(this.ws, encoding.toUint8Array(enc));
         if (this.acked) this.baseDirty = true;
         this.unprobed = true;
+        // Without a shared history nothing else asks for an answer behind this change.
+        if (this.unsentLarge && !this.unsentStep) this.sendSyncStep1(this.ws);
         this.probeEdits(this.ws);
       };
       this.doc.on("update", this.updateHandler);
@@ -441,6 +485,12 @@ export class SyncProvider {
         // The handshake ends with the probe behind our own SyncStep2.
         if (syncType === syncProtocol.messageYjsSyncStep2) {
           this.step2Seen += 1;
+          if (this.unsentStep && this.step2Seen >= this.unsentStep) {
+            this.setUnsentLarge(false);
+            this.baseDirty = true;
+            this.baseStale = true;
+            this.scheduleSave();
+          }
           if (!this.acked && this.step2Seen >= this.settleAt) {
             this.acked = true;
             this.handshake = null;
@@ -542,6 +592,15 @@ export class SyncProvider {
     };
   }
 
+  /**
+   * The state to compare later edits with, when the room is left: what counts as agreed with the
+   * server. Edits that were not delivered are not part of it (#1248).
+   */
+  agreedBase(): Uint8Array | null {
+    this.refreshBase();
+    return this.base;
+  }
+
   disconnect(): void {
     this.shouldReconnect = false;
     this.clearReconnectTimer();
@@ -573,24 +632,38 @@ export class SyncProvider {
     });
   }
 
+  /** Destroys the session and drops its queued edits: the user chose another version over them (#1251). */
+  async discardAndDestroy(): Promise<void> {
+    const offline = this.offline;
+    // Cleared first, so that leaving does not queue the discarded state again.
+    this.offline = null;
+    this.stopPersisting();
+    this.destroy();
+    await offline?.storage.clear(offline.key);
+  }
+
   destroy(): void {
     this.disconnect();
     if (this.logHandler) this.doc.off("update", this.logHandler);
     this.logHandler = null;
     if (this.offline) {
       void this.saveNow();
-      if (this.persistHandler) this.doc.off("update", this.persistHandler);
-      this.persistHandler = null;
-      if (this.pageHideHandler && typeof window !== "undefined") window.removeEventListener("pagehide", this.pageHideHandler);
-      this.pageHideHandler = null;
-      if (this.saveTimer) clearTimeout(this.saveTimer);
-      this.saveTimer = null;
+      this.stopPersisting();
     }
     this.awareness.destroy();
     this.confirmed.destroy();
     this.onStatusChange = null;
+    this.onUnsentLargeChange = null;
     this.onFailure = null;
     this.onAwarenessChange = null;
+  }
+
+  /** Removes the listeners and the timer that write the local queue. */
+  private stopPersisting(): void {
+    if (this.persistHandler) this.doc.off("update", this.persistHandler);
+    if (this.pageHideHandler && typeof window !== "undefined") window.removeEventListener("pagehide", this.pageHideHandler);
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.persistHandler = this.pageHideHandler = this.saveTimer = null;
   }
 
   /** Explicitly retry a connection that stopped after a terminal or exhausted failure. */
@@ -616,6 +689,8 @@ export class SyncProvider {
       if (wasAcked) this.cutAt = this.sharesHistory() ? this.log.length : null;
       this.acked = false;
       this.candidates.clear();
+      // Numbers count per connection; a change still unsent waits for the next one.
+      this.unsentStep = 0;
       if (this.offline) void this.saveNow();
     }
     if (this.updateHandler) {
@@ -725,11 +800,16 @@ export class SyncProvider {
       return;
     }
     if (this.serverCapabilities === null) {
+      // Nothing is sent yet, so the change is not confirmed. What goes out later may be small.
+      this.noteFrameSize(whole.length);
       this.holdForCapabilities(ws, { base, state, logFrom });
       return;
     }
     const difference = this.serverCapabilities & CAPABILITY_RECONCILE_DIFF ? this.differenceFrame(base, state, logFrom) : null;
-    ws.send(difference ?? whole);
+    const frame = difference ?? whole;
+    // Only what is sent counts: a small difference of a large note reaches the server (#1274).
+    this.noteFrameSize(frame.length);
+    ws.send(frame);
   }
 
   private reconcileFrame(type: number, base: Uint8Array, state: Uint8Array, logFrom: number, vector?: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -820,6 +900,8 @@ export class SyncProvider {
         if (this.base && hasPendingChanges(state, this.base)) this.sendReconcile(ws, this.base, state, 0);
       }
     }
+    // A large frame may have gone out behind the queued probes: ask for an answer behind it.
+    if (this.unsentLarge && !this.unsentStep && ws.readyState === WebSocket.OPEN) this.sendSyncStep1(ws);
   }
 
   /**
@@ -852,8 +934,22 @@ export class SyncProvider {
 
   /** Sends a frame, or puts it behind a reconcile that waits for the capability answer. */
   private transmit(ws: WebSocket, frame: Uint8Array<ArrayBuffer>): void {
+    this.noteFrameSize(frame.length);
     if (this.held) this.held.queue.push(frame);
     else ws.send(frame);
+  }
+
+  private noteFrameSize(bytes: number): void {
+    if (bytes <= RECONCILE_FRAME_BUDGET_BYTES) return;
+    this.unsentStep = 0;
+    this.setUnsentLarge(true);
+  }
+
+  private setUnsentLarge(unsent: boolean): void {
+    if (!unsent) this.unsentStep = 0;
+    if (this.unsentLarge === unsent) return;
+    this.unsentLarge = unsent;
+    this.onUnsentLargeChange?.(unsent);
   }
 
   /**
@@ -952,6 +1048,7 @@ export class SyncProvider {
     syncProtocol.writeSyncStep1(encoder, this.doc);
     this.transmit(ws, encoding.toUint8Array(encoder));
     this.step1Sent += 1;
+    if (this.unsentLarge && !this.unsentStep) this.unsentStep = this.step1Sent;
     // While an edit still waits for the end of the handshake, the document holds more than was sent.
     if (this.handshake?.edited) return;
     if (!this.sharesHistory()) return;
@@ -1001,6 +1098,8 @@ export class SyncProvider {
    * counts as agreed while connected, as before (#1099).
    */
   private refreshBase(): void {
+    // Moving `base` would count a change as agreed that the server may never have taken (#1274).
+    if (this.unsentLarge) return;
     if (!this.sharesHistory()) {
       if (!this.baseDirty) return;
       this.baseDirty = false;
@@ -1008,6 +1107,7 @@ export class SyncProvider {
       // A note that is still empty is no base (see `startBase`).
       if (this.doc.getMap("nodes").size === 0) return;
       this.base = Y.encodeStateAsUpdate(this.doc);
+      this.savedRevision = undefined;
       this.resetLog();
       return;
     }
@@ -1016,6 +1116,7 @@ export class SyncProvider {
     this.baseDirty = false;
     // A note that is still empty is no base (see `startBase`).
     if (this.confirmed.getMap("nodes").size === 0) return;
+    this.savedRevision = undefined;
     const base = Y.encodeStateAsUpdate(this.confirmed);
     const log = this.log.slice(this.logCovered);
     const logBytes = log.reduce((sum, entry) => sum + entry.length, 0);
@@ -1053,6 +1154,13 @@ export class SyncProvider {
     return base.length + local + logBytes + 1024 <= RECONCILE_FRAME_BUDGET_BYTES;
   }
 
+  /** The file now holds this revision: a queue restored later is compared with it, not with `base` (#1251). */
+  noteStored(revision: string): void {
+    this.refreshBase();
+    this.savedRevision = revision;
+    this.scheduleSave();
+  }
+
   private scheduleSave(): void {
     if (!this.offline || this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
@@ -1077,6 +1185,7 @@ export class SyncProvider {
         state,
         base,
         savedAt: Date.now(),
+        ...(this.savedRevision ? { savedRevision: this.savedRevision } : {}),
         ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
       });
     } catch (error) {

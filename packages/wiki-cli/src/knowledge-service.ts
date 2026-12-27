@@ -43,8 +43,7 @@ import {
   type KnowledgeFilter,
   type KnowledgeFrontmatterInput,
   type KnowledgeNodeInput,
-  type KnowledgeNodeView,
-} from "@bloommd/core/knowledge";
+  type KnowledgeNodeView, KnowledgeNodeNotFoundError } from "@bloommd/core/knowledge";
 import type { AgentLoopLook } from "@bloommd/core/agent-loop";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
 import {
@@ -99,17 +98,44 @@ export interface ChangeMeta {
   source?: string;
 }
 
+/**
+ * Answer of a write (#1256): compact on purpose — only the created and changed nodes, never the whole map
+ * (large maps broke the caller's size limit). `getMap` reads the map.
+ */
 export interface CommitResult {
-  path: string;
-  mode: "written" | "proposed";
+  /** `proposed`: nothing is written yet, the owner reviews the change. Same meaning as `mode`, first in the answer. */
+  status: "applied" | "proposed";
   changeId?: string;
   proposalId?: string;
   version?: string;
+  /** The created and changed nodes as `getMap` shows them (for a proposal: as proposed). */
+  nodes: KnowledgeNodeView[];
+  path: string;
+  mode: "written" | "proposed";
   created: string[];
   updated: string[];
   ids: Record<string, string>;
   /** Frontmatter fields this change set (status, stale_after, …). */
   frontmatter?: string[];
+}
+
+/** The answer of a write, `status` first. `markdown` is the map after the change (null: could not be read back). */
+function commitResult(result: Omit<CommitResult, "status" | "nodes">, markdown: string | null): CommitResult {
+  const { path, mode, changeId, proposalId, version, created, updated, ids, frontmatter } = result;
+  const touched = new Set([...created, ...updated]);
+  return {
+    status: mode === "written" ? "applied" : "proposed",
+    ...(changeId ? { changeId } : {}),
+    ...(proposalId ? { proposalId } : {}),
+    ...(version ? { version } : {}),
+    nodes: markdown === null ? [] : outlineMarkdown(markdown).nodes.filter((node) => touched.has(node.id)),
+    path,
+    mode,
+    created,
+    updated,
+    ids,
+    ...(frontmatter ? { frontmatter } : {}),
+  };
 }
 
 export interface SearchOptions extends KnowledgeFilter {
@@ -559,7 +585,7 @@ export class KnowledgeService {
     return {
       read: (path) => store.read(path).catch(() => null),
       write: (path, markdown, expectedVersion) => store.write(path, markdown, expectedVersion),
-      ...(store.remove ? { remove: (path: string) => store.remove!(path) } : {}),
+      ...(store.remove ? { remove: (path: string, expectedVersion?: string) => store.remove!(path, expectedVersion) } : {}),
     };
   }
 
@@ -575,6 +601,8 @@ export class KnowledgeService {
     } catch {
       // An invalid path fails in the store; it still needs some key.
     }
+    // Verknüpfte Dateien: Änderung landet in der verknüpften Datei.
+    if (!key.startsWith("create:")) normalized = (await this.store.canonicalPath?.(normalized).catch(() => null)) ?? normalized;
     const lockKey = foldName(normalized);
     const previous = this.locks.get(lockKey) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(task);
@@ -691,9 +719,18 @@ export class KnowledgeService {
     return (await this.store.list()).filter((map) => map.available !== false && boundary.canRead(map.path)).map((map) => map.path);
   }
 
-  async getMap(path: string) {
+  /** The map as outline; with `nodeId` only that node and everything below it (#1256). */
+  async getMap(path: string, nodeId?: string) {
     const document = await this.store.read(path);
-    return { path: document.path, version: document.version, area: this.areaOf(document.path), ...outlineMarkdown(document.markdown) };
+    const outline = outlineMarkdown(document.markdown);
+    const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...outline };
+    if (nodeId === undefined) return map;
+    // Outline order is depth first: a parent always comes before its children.
+    const subtree = new Set([nodeId]);
+    for (const node of outline.nodes) if (node.parentId && subtree.has(node.parentId)) subtree.add(node.id);
+    const nodes = outline.nodes.filter((node) => subtree.has(node.id));
+    if (nodes.length === 0) throw new KnowledgeNodeNotFoundError(nodeId);
+    return { ...map, nodes };
   }
 
   /**
@@ -1308,15 +1345,18 @@ export class KnowledgeService {
    * takes back a release of the old text. A map that is open on a device cannot be saved as a whole; the effective state
    * (`freigegeben_hash`) holds anyway, so a refused save is no failure of the change itself.
    */
-  private async reconcileRelease(path: string, before: string): Promise<void> {
+  private async reconcileRelease(path: string, before: string): Promise<string | null> {
+    let after: string | null = null;
     try {
       const current = await this.store.read(path);
+      after = current.markdown;
       const next = stampKnowledgeWrite(before, current.markdown, this.agent);
       if (next !== current.markdown) await this.store.write(path, next, current.version);
     } catch (error) {
-      if (error instanceof KnowledgeMapOpenError || error instanceof KnowledgeConflictError) return;
+      if (error instanceof KnowledgeMapOpenError || error instanceof KnowledgeConflictError) return after;
       process.stderr.write(`Freigabe von ${path} konnte nicht nachgezogen werden: ${error instanceof Error ? error.message : String(error)}\n`);
     }
+    return after;
   }
 
   /**
@@ -1494,8 +1534,15 @@ export class KnowledgeService {
     // One lock per area: two maps with the same title must not both get the same free path.
     return this.withLock(`create:${area}`, async () => {
       await guard?.(area);
-      const path = await this.store.freePath(area, input.title);
-      return this.withLock(path, () => this.commit(tool, path, null, null, change.markdown, change, input));
+      for (let attempt = 1; ; attempt += 1) {
+        const path = await this.store.freePath(area, input.title);
+        try {
+          return await this.withLock(path, () => this.commit(tool, path, null, null, change.markdown, change, input));
+        } catch (error) {
+          // Another process took this name in between: nothing was written, take the next free one.
+          if (!(error instanceof KnowledgeConflictError) || attempt >= 10) throw error;
+        }
+      }
     });
   }
 
@@ -1732,13 +1779,14 @@ export class KnowledgeService {
       // decides by the token's rights: it writes, or keeps the change as a proposal.
       const applied = await this.store.applyNodes(document.path, nodes, { tool, reason: input.reason, source: input.source });
       if (this.cloud) {
-        if (applied.proposalId) return { path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: nodeChange.ids, created: nodeChange.created, updated: nodeChange.updated };
-        await this.reconcileRelease(document.path, document.markdown);
-        return { path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated };
+        if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: nodeChange.ids, created: nodeChange.created, updated: nodeChange.updated }, nodeChange.markdown);
+        const after = await this.reconcileRelease(document.path, document.markdown);
+        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
       const changeId = await this.remember({ origin: "agent", tool, path: document.path, before: document.markdown, afterVersion: applied.version, reason: input.reason, source: input.source });
       await this.log({ event: "written", version: applied.version, beforeVersion: document.version, tool, path: document.path, changeId, summary: `${applied.created.length} node(s) created, ${applied.updated.length} updated`, created: applied.created, updated: applied.updated, reason: input.reason, source: input.source });
-      return { path: document.path, mode: "written", changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated };
+      const after = (await this.store.read(document.path)).markdown;
+      return commitResult({ path: document.path, mode: "written", changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
     }
     return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
   }
@@ -1764,9 +1812,9 @@ export class KnowledgeService {
       if (this.cloud && this.store.patchNode) {
         // The server merges the change into the live document and decides by the token's rights.
         const applied = await this.store.patchNode(document.path, input.nodeId, input.patch as Record<string, unknown>, { tool, reason: input.reason, source: input.source });
-        if (applied.proposalId) return { path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: change.ids, created: change.created, updated: change.updated };
-        await this.reconcileRelease(document.path, document.markdown);
-        return { path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated };
+        if (applied.proposalId) return commitResult({ path: document.path, mode: "proposed", proposalId: applied.proposalId, ids: change.ids, created: change.created, updated: change.updated }, change.markdown);
+        const after = await this.reconcileRelease(document.path, document.markdown);
+        return commitResult({ path: document.path, mode: "written", changeId: applied.changeId, version: applied.version, ids: applied.ids, created: applied.created, updated: applied.updated }, after);
       }
       return this.commit(tool, document.path, document.markdown, document.version, change.markdown, change, input);
     });
@@ -1789,8 +1837,8 @@ export class KnowledgeService {
     if (this.cloud) {
       // The server checks the token's right for the area: refused, kept as a proposal, or written and logged.
       const result = await this.cloud.write(path, after, baseVersion, { tool, summary, reason: meta.reason, source: meta.source });
-      if (result.proposalId) return { path, mode: "proposed", proposalId: result.proposalId, ...change };
-      return { path: result.path, mode: "written", changeId: result.changeId, version: result.version, ...change };
+      if (result.proposalId) return commitResult({ path, mode: "proposed", proposalId: result.proposalId, ...change }, after);
+      return commitResult({ path: result.path, mode: "written", changeId: result.changeId, version: result.version, ...change }, after);
     }
     const access = await this.access(area);
     if (access === "kein") {
@@ -1804,13 +1852,13 @@ export class KnowledgeService {
     if (access === "propose") {
       await this.options.audit?.(area, "propose", "allowed");
       const proposalId = await this.propose({ tool, path, area, baseVersion, markdown: after, summary, ...meta });
-      return { path, mode: "proposed", proposalId, ...change };
+      return commitResult({ path, mode: "proposed", proposalId, ...change }, after);
     }
     const beforeChangedAt = before === null ? undefined : (await this.store.fileTimes?.(path))?.changedAt;
     const written = await this.store.write(path, after, baseVersion);
     const changeId = await this.remember({ origin: "agent", tool, path, before, afterVersion: written.version, ...meta });
     await this.log({ event: "written", version: written.version, fileChangedAt: written.fileChangedAt, beforeVersion: baseVersion, beforeChangedAt, tool, path, changeId, summary, created: change.created, updated: change.updated, ...(fields.length > 0 ? { frontmatter: fields } : {}), reason: meta.reason, source: meta.source });
-    return { path, mode: "written", changeId, version: written.version, ...change };
+    return commitResult({ path, mode: "written", changeId, version: written.version, ...change }, after);
   }
 
   private propose(input: Pick<Proposal, "tool" | "path" | "area" | "baseVersion" | "markdown" | "summary"> & ChangeMeta): Promise<string> {

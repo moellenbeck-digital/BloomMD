@@ -24,7 +24,7 @@ export async function POST(request: Request) {
   if ("error" in input) return NextResponse.json({ error: input.error, code: "INVALID_AREA_REQUEST" }, { status: 400 });
   const { tokenId, agentName } = result.agent;
   try {
-    await assertRateLimit(request, { action: "agent-area-request", identifier: tokenId, limit: 20, windowMs: 60 * 60 * 1000 });
+    await assertRateLimit(request, { action: "agent-area-request", identifier: tokenId, limit: 20, sourceLimit: 200, windowMs: 60 * 60 * 1000 });
   } catch (error) {
     if (error instanceof RequestSecurityError) return NextResponse.json({ error: error.message }, { status: error.status });
     throw error;

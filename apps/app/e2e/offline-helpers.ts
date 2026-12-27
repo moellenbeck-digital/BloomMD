@@ -53,8 +53,11 @@ export interface Client {
   /** Number of server frames of the current connection that are held back right now. */
   heldServerFrames(): number;
   goOnline(): Promise<void>;
-  /** Interrupts the established connection once; the provider reconnects by itself. */
-  dropConnection(): Promise<void>;
+  /**
+   * Interrupts the established connection once; the provider reconnects by itself. With a close code the
+   * provider treats as final (e.g. 4004) it gives up instead and shows "Reconnect".
+   */
+  dropConnection(code?: number): Promise<void>;
   /** Goes back online, waits until the provider has reached the sync server, then cuts the connection again (and keeps it cut). */
   reconnectThenCut(): Promise<void>;
   close(): Promise<void>;
@@ -268,9 +271,9 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
       await state.route?.close({ code: 1000, reason: "cut during reconnect" });
       await expect(page.getByTestId("sync-status")).not.toContainText("Synced");
     },
-    async dropConnection() {
+    async dropConnection(code = 1000) {
       if (!state.route) throw new Error("No active sync WebSocket route found.");
-      await state.route.close({ code: 1000, reason: "test interruption" });
+      await state.route.close({ code, reason: "test interruption" });
     },
     close: () => context.close(),
   };

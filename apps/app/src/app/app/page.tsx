@@ -1255,12 +1255,33 @@ function HomeContent({
     if (!notSaving) await reload(true);
   }, [notSaving, reload]);
 
-  /** Resolves to false, without opening anything, when pending edits could not be saved first. */
+  /**
+   * Resolves to false, without opening anything, when pending edits could not be saved first
+   * or a later call asked for another map.
+   */
+  const openRequestRef = useRef(0);
   const openMindmapChecked = useCallback(
     async (filename: string, origin?: TabOrigin): Promise<boolean> => {
+      const request = ++openRequestRef.current;
+      const { document: open, syncProvider, syncStatus } = useMindMapStore.getState();
+      // The note on screen is not loaded again while its sync session is up or starting: session and latest
+      // input stay as they are. Without a session, or after it failed, the click saves and loads as usual.
+      if (
+        (syncProvider !== null || syncStatus === "connecting") &&
+        syncStatus !== "failed" &&
+        open &&
+        currentFileRef.current === filename &&
+        !isWorkspaceMindMap(open) &&
+        !(browserWorkspaceRef.current && isLocalDoc(open, browserWorkspaceFiles))
+      ) {
+        setMapView("document");
+        return true;
+      }
       if (!(await settleCurrentDocument())) return false;
       clearLocalForwardNavigation();
       const doc = await loadMindmap(filename, cloudWorkspace?.id);
+      // A later click wins, also the one that went back to the note still on screen.
+      if (request !== openRequestRef.current) return false;
       currentFileRef.current = filename;
       rememberTabOrigin(
         {
@@ -1273,7 +1294,7 @@ function HomeContent({
       setDocument(doc);
       return true;
     },
-    [clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument],
+    [browserWorkspaceFiles, clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument],
   );
 
   /**

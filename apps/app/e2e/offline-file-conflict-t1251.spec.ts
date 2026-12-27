@@ -1,5 +1,5 @@
 import { test, type Browser, type TestInfo } from "@playwright/test";
-import { expect, expectQueued, finish, node, openDocument, rename, serverTitles, startRun, type Client, type Run } from "./offline-helpers";
+import { addChild, apiUrl, expect, expectQueued, finish, node, openDocument, rename, serverTitles, startRun, type Client, type Run } from "./offline-helpers";
 
 // @t1251 — file mode: a save over a note that someone else changed shows the conflict dialog. A file note has
 // no version counter, so the save used to replace the other change without a word. Device A loses only the
@@ -115,6 +115,101 @@ test("@t1251 file mode: edits queued before a page reload do not replace a chang
     await expect(a.page.getByTestId("conflict-dialog")).toBeVisible();
     expect(await titles(run)).toContain("Beta von B");
     expect(await titles(run)).not.toContain("Alpha von A");
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+const alphaUrl = (run: Run) => (url: URL) => url.pathname === apiUrl(run.alphaFile);
+
+/** How often each of these titles is stored. */
+const stored = async (run: Run, ...wanted: string[]) => {
+  const all = await serverTitles(run);
+  return wanted.map((title) => all.filter((entry) => entry === title).length);
+};
+
+test("@t1251 file mode: own saves without sync cause no conflict after reopening and no double nodes", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    await cutSync(a);
+
+    // Saved while staying in the note: the new node must not arrive a second time later.
+    await addChild(a.page, "Alpha", "Neu ohne Sync");
+    await a.page.getByTestId("toolbar-save").click();
+    await expect.poll(() => stored(run!, "Neu ohne Sync"), { timeout: 20_000 }).toEqual([1]);
+
+    // Saved by leaving, then opened again and saved once more.
+    await rename(a.page, "Beta", "Beta eins");
+    await openCompareNote(a, run);
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+    await openDocument(a.page, run, { requireSync: false });
+    await rename(a.page, "Gamma", "Gamma zwei");
+    await openCompareNote(a, run);
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+    await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
+
+    await openDocument(a.page, run, { requireSync: false });
+    await a.goOnline();
+    await rename(a.page, "Alpha", "Alpha verbunden");
+    await expect.poll(() => titles(run!), { timeout: 20_000 }).toContain("Alpha verbunden");
+    expect(await stored(run, "Neu ohne Sync", "Beta eins", "Gamma zwei")).toEqual([1, 1, 1]);
+    await expect(a.page.locator('[data-node-label="Neu ohne Sync"]')).toHaveCount(1);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1251 file mode: a second save before the first answer does not conflict with itself", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    await cutSync(a);
+    await rename(a.page, "Alpha", "Alpha eins");
+
+    // The first answer arrives late: the server has written, the page does not know yet.
+    let writes = 0;
+    await a.page.route(alphaUrl(run), async (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      writes += 1;
+      const response = await route.fetch();
+      if (writes === 1) await new Promise((resolve) => setTimeout(resolve, 6_000));
+      await route.fulfill({ response });
+    });
+    await a.page.keyboard.press("ControlOrMeta+s");
+    await expect.poll(() => titles(run!), { timeout: 20_000 }).toContain("Alpha eins");
+    await rename(a.page, "Beta", "Beta zwei");
+    await a.page.keyboard.press("ControlOrMeta+s");
+    await expect.poll(() => titles(run!), { timeout: 30_000 }).toContain("Beta zwei");
+    await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1251 file mode: a failed reload of the saved version keeps the queued edits", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startConflict(browser, testInfo);
+    run = started.run;
+    const { a } = started;
+
+    await a.page.route(alphaUrl(run), (route) => (route.request().method() === "GET" ? route.abort() : route.continue()));
+    await a.page.getByTestId("conflict-reload").click();
+    // The choice could not be carried out: it is asked again, and nothing was dropped.
+    await expect(a.page.getByTestId("conflict-dialog")).toBeVisible();
+    await expectQueued(a.page);
+    await a.page.unrouteAll({ behavior: "wait" });
+    await a.page.getByTestId("conflict-reload").click();
+    await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
+    await expect(node(a.page, "Beta von B")).toBeVisible();
+    await expect(node(a.page, "Alpha von A")).toHaveCount(0);
   } finally {
     await finish(run, testInfo);
   }

@@ -79,3 +79,4 @@ export { PlatformProvider, usePlatform } from "./platform/PlatformContext";
 export { createWebPlatformAdapter, type WebPlatformAdapterOptions } from "./platform/web-adapter";
 
 export { WorkspaceLoadNotice, loadIssueExplanation } from "./components/WorkspaceLoadNotice";
+export { isTypingFocused } from "./sync/room-state";

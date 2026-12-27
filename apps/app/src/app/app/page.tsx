@@ -65,7 +65,7 @@ import {
   type WorkspaceSourceTarget,
   type WorkspaceMapViewport,
   type LocalViewState,
-  fileBaseRevisions,
+  fileBaseRevisions, isTypingFocused,
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
@@ -793,7 +793,7 @@ function HomeContent({
    * Writes the document to wherever it lives. `"saved"` means the content is persisted (or held by
    * a connected sync room); `"blocked"` means it is not — a conflict or sync notice was shown. Failures throw.
    */
-  const persistDocument = useCallback(
+  const writeDocument = useCallback(
     async (doc: MindMapDocument): Promise<"saved" | "blocked"> => {
       if (isWorkspaceMindMap(doc)) {
         showNotice(copy.derived, null);
@@ -876,9 +876,40 @@ function HomeContent({
         useMindMapStore.getState().setStorageMetadata(result.storage);
       if (result.fileRevision && useMindMapStore.getState().document?.filePath === doc.filePath)
         useMindMapStore.getState().setFileRevision(doc.filePath, result.fileRevision);
+      // A file note saved past its sync session: the queue still holds what the file now has. Joined
+      // again, the room would take it a second time (double nodes), so the note starts over (#1251).
+      const startsOver = () => {
+        const state = useMindMapStore.getState();
+        return state.syncProvider !== null && state.syncStatus !== "connected" && state.document?.filePath === doc.filePath
+          && !state.document.storage && state.editRevision === savedRevision && !state.autoEditNodeId && !isTypingFocused();
+      };
+      if (result.fileRevision && startsOver()) {
+        const stored = await loadMindmap(filename).catch(() => null);
+        // Only the version just written: a change made since must go through the conflict check.
+        if (stored?.fileRevision === result.fileRevision && startsOver() && (await useMindMapStore.getState().adoptStored(stored))) {
+          await connectDocumentSyncRef.current(stored);
+          return "saved";
+        }
+      }
       return saved();
     },
     [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.syncActive, copy.syncFailed, showNotice],
+  );
+
+  // Saves run one after the other, so that each names the version the one before it wrote (#1251).
+  const saveTailRef = useRef<Promise<unknown>>(Promise.resolve());
+  const persistDocument = useCallback(
+    (doc: MindMapDocument) => {
+      const run = saveTailRef.current.then(() => {
+        // The note may have moved on while waiting: write what it is now.
+        const open = useMindMapStore.getState().document;
+        const same = open?.filePath === doc.filePath && open.storage?.documentId === doc.storage?.documentId;
+        return writeDocument(same ? open : doc);
+      });
+      saveTailRef.current = run.catch(() => undefined);
+      return run;
+    },
+    [writeDocument],
   );
 
   /** Toolbar and shortcut save: the outcome is shown by the toolbar and the conflict dialog. */
@@ -1673,6 +1704,9 @@ function HomeContent({
     },
     [syncUrl],
   );
+
+  const connectDocumentSyncRef = useRef(connectDocumentSync);
+  connectDocumentSyncRef.current = connectDocumentSync;
 
   // A file name alone does not say which document is open: a folder file and a cloud map can share it.
   const openDocumentIsLocal = useCallback(() => {
@@ -3396,10 +3430,11 @@ function HomeContent({
             const showStored = async () => {
               const current = useMindMapStore.getState().document;
               const rejoinFile = Boolean(syncUrl && current && !current.storage && !isLocalDoc(current, browserWorkspaceFiles));
-              if (rejoinFile) await useMindMapStore.getState().discardSync();
-              await reload();
-              const next = useMindMapStore.getState().document;
-              if (rejoinFile && next) await connectDocumentSync(next);
+              if (!rejoinFile || !current) return reload();
+              // Loaded first: the queued edits are only dropped once the chosen version is here.
+              const stored = await loadMindmap(currentFileRef.current || current.filePath).catch(() => null);
+              if (!stored) return setConflict(pending);
+              if (await useMindMapStore.getState().adoptStored(stored)) await connectDocumentSync(stored);
             };
             if (resolution === "reload") {
               await showStored();

@@ -30,6 +30,8 @@ export interface OfflineRecord {
   log?: Uint8Array[];
   /** The log went over its cap and was dropped; it stays dropped until `base` moves. */
   logGone?: true;
+  /** The file revision of the last save over the API while this queue existed (#1251). Gone once `base` moves. */
+  savedRevision?: string;
 }
 
 export interface OfflineStorage {
@@ -117,6 +119,7 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
         savedAt: value.savedAt,
         ...(typeof value.lineageId === "string" ? { lineageId: value.lineageId } : {}),
         ...restoredLog(value),
+        ...(typeof value.savedRevision === "string" ? { savedRevision: value.savedRevision } : {}),
       };
     },
     async save(key, record) {

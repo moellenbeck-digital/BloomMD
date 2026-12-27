@@ -141,6 +141,11 @@ interface MindMapState {
   setFileRevision: (filePath: string, revision: string) => void;
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
   discardSync: () => Promise<void>;
+  /**
+   * Replaces the open file note by what is stored: drops the session and the queued edits, keeps the
+   * view. False when another document was opened meanwhile.
+   */
+  adoptStored: (stored: MindMapDocument) => Promise<boolean>;
   loadFromSync: (filePath: string, syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   connectSync: (syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   /**
@@ -332,6 +337,20 @@ function keepSharedRevision(): void {
   useMindMapStore.setState({ fileBase: { ...fileBase, shared: contentRevision(serializeToMarkdown(doc)) } });
 }
 
+/** Old node id → new node id, for nodes at the same place with the same title. */
+function matchNodeIds(from: MindMapDocument, to: MindMapDocument): Map<string, string> {
+  const ids = new Map<string, string>();
+  const walk = (a: string, b: string) => {
+    const left = from.nodes.get(a);
+    const right = to.nodes.get(b);
+    if (!left || !right || left.title !== right.title) return;
+    ids.set(a, b);
+    left.children.forEach((child, index) => right.children[index] && walk(child, right.children[index]));
+  };
+  walk(from.rootId, to.rootId);
+  return ids;
+}
+
 /** The versions of a file the client may write over; undefined for cloud notes (they carry a version). */
 export function fileBaseRevisions(doc: MindMapDocument): string[] | undefined {
   if (doc.storage) return undefined;
@@ -436,7 +455,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
   fileBase: null,
 
-  setFileRevision: (path, saved) => set({ fileBase: { path, saved } }),
+  setFileRevision: (path, saved) => {
+    set({ fileBase: { path, saved } });
+    const { document: open, syncProvider } = get();
+    if (open?.filePath === path) syncProvider?.noteStored(saved);
+  },
 
   discardSync: async () => {
     leaveCount += 1;
@@ -444,6 +467,24 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { syncProvider } = get();
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], offlinePending: false });
     await syncProvider?.discardAndDestroy();
+  },
+
+  adoptStored: async (stored) => {
+    const { document: current, selectedNodeId, selectedNodeIds, focusNodeId, collapsedIds, mapViewport, restoreViewport, statusMessage } = get();
+    if (!current) return false;
+    await get().discardSync();
+    if (get().document?.filePath !== current.filePath) return false;
+    get().setDocument(stored);
+    const next = get().document!;
+    // The stored note was parsed anew: follow both trees to find the nodes of the view again.
+    const ids = matchNodeIds(current, next);
+    const kept = selectedNodeIds.flatMap((id) => ids.get(id) ?? []);
+    const selected = (selectedNodeId && ids.get(selectedNodeId)) || next.rootId;
+    const focus = (focusNodeId && ids.get(focusNodeId)) || null;
+    const collapsed = new Set([...collapsedIds].flatMap((id) => ids.get(id) ?? []));
+    const { nodes, edges } = computeLayout(next, collapsed, focus, get().edgeMode);
+    set({ collapsedIds: collapsed, focusNodeId: focus, nodes, edges, selectedNodeId: selected, selectedNodeIds: kept.length ? kept : [selected], mapViewport, restoreViewport, statusMessage });
+    return true;
   },
 
   setDocument: (loaded, yDocOverride) => {
@@ -847,9 +888,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       get().setDocument(yDocToDocument(restored), restored);
       // The queued edits were made on an older state of the file than the one just read (#1251).
       const fileBase = get().fileBase;
-      if (fileBase) set({ fileBase: { path: fileBase.path, saved: record.base ? revisionOfState(record.base) : "" } });
+      if (fileBase) set({ fileBase: { path: fileBase.path, saved: record.savedRevision ?? (record.base ? revisionOfState(record.base) : "") } });
       set({ offlinePending: true });
-      launch(restored, { ...offline, base: record.base, log: record.log, logGone: record.logGone }, undefined, record.lineageId);
+      launch(restored, { ...offline, base: record.base, log: record.log, logGone: record.logGone, savedRevision: record.savedRevision }, undefined, record.lineageId);
     });
   },
 

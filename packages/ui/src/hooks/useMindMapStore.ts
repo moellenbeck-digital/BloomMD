@@ -306,6 +306,13 @@ export function setOfflineStorageForTests(storage: OfflineStorage | null | undef
   offlineStorage = storage;
 }
 
+/**
+ * The cloud note as it was loaded, until a sync session takes it. Edits made while no session could
+ * be set up (no network, no ticket) are compared with this state, so the server merges them like
+ * offline edits instead of taking them as already agreed (#1248).
+ */
+let loadedState: { doc: Y.Doc; state: Uint8Array } | null = null;
+
 function emitSyncE2EEvent(name: string, detail: Record<string, unknown>) {
   if (typeof window === "undefined") return;
   try {
@@ -391,7 +398,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
   setStatusMessage: (statusMessage) => set({ statusMessage }),
   clearStatusMessageIf: (message) => set((state) => (state.statusMessage === message ? { statusMessage: null } : {})),
-  markSaved: (revision) => set((state) => (revision > state.savedRevision ? { savedRevision: Math.min(revision, state.editRevision) } : {})),
+  markSaved: (revision) => {
+    // Saved without a session (Save button): the server holds this state now, later edits compare with it.
+    const { yDoc, editRevision } = get();
+    if (yDoc && loadedState?.doc === yDoc && revision >= editRevision) loadedState = { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) };
+    set((state) => (revision > state.savedRevision ? { savedRevision: Math.min(revision, state.editRevision) } : {}));
+  },
 
   resolveConflict: (copyId, resolution) => {
     const { yDoc } = get();
@@ -477,6 +489,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const collapsedIds = initialWorkspaceCollapse(doc, get().document, get().collapsedIds);
     const edgeMode = doc.derived?.kind === "workspace" ? "all" : get().edgeMode;
     const { nodes, edges } = computeLayout(doc, collapsedIds, null, edgeMode);
+    loadedState = !yDocOverride && doc.storage?.mode === "database" ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) } : null;
     set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
   },
 
@@ -635,6 +648,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       set({ document: { ...doc, storage: { ...doc.storage, permission: "read" } }, readOnly: true });
     }
     const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string) => {
+    loadedState = null;
     const provider = new SyncProvider({
       url: websocketUrl,
       doc: yDoc,
@@ -699,6 +713,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Taken before anything is awaited: an edit made while waiting must not count as agreed.
     const startState = input && yDoc.getMap("nodes").size > 0 ? Y.encodeStateAsUpdate(yDoc) : undefined;
     const isStale = () => epoch !== connectEpoch || get().yDoc !== yDoc;
+    const unsent = editRevision && loadedState?.doc === yDoc ? loadedState.state : undefined;
 
     /** Replaces the freshly loaded document by the state of the room and keeps the view. */
     const adoptRoomState = (roomDoc: Y.Doc): boolean => {
@@ -722,7 +737,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
     const start = async (offline?: OfflineQueueOptions) => {
       if (!input) {
-        launch(yDoc, offline);
+        launch(yDoc, offline, unsent);
         return;
       }
       const request = input.touched() ? null : requestRoomState(websocketUrl);

@@ -143,6 +143,8 @@ const appCopy = {
       "Workspace-Ansichten sind abgeleitet. Öffne einen Datei-Node, um die Markdown-Datei zu bearbeiten und zu speichern.",
     syncActive:
       "Dieses Dokument ist gerade in einer Sync-Sitzung aktiv. Änderungen werden über die Verbindung gespeichert.",
+    noSession:
+      "Noch nicht gespeichert: Es besteht keine Sync-Verbindung. Die App versucht es weiter. Bitte die Seite nicht neu laden.",
     syncFailed:
       "Dieses Dokument konnte nicht über die aktive Sync-Sitzung gespeichert werden. Bitte Verbindung prüfen und erneut versuchen.",
     quotaReached:
@@ -210,6 +212,8 @@ const appCopy = {
       "Workspace views are derived. Open a file node to edit and save the Markdown file.",
     syncActive:
       "This document is active in a sync session. Changes are saved through the connection.",
+    noSession:
+      "Your changes are not saved: there is no sync connection. The app keeps trying. Do not reload the page.",
     syncFailed:
       "This document could not be saved through the active sync session. Check the connection and try again.",
     quotaReached:
@@ -595,6 +599,18 @@ function HomeContent({
       useMindMapStore.getState().markSaved(editRevision);
     }
   }, [editRevision, savedRevision, syncStatus]);
+  // A reload would lose an edit of a cloud note that neither the server nor the local queue holds (#1248).
+  const offlinePending = useMindMapStore((s) => s.offlinePending);
+  const unkeptCloudEdit = hasUnsavedChanges && !offlinePending && document?.storage?.mode === "database";
+  useEffect(() => {
+    if (!unkeptCloudEdit) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unkeptCloudEdit]);
 
   const currentWorkspaceId = cloudWorkspace?.id ?? null;
   const tabIdentityOf = (doc: MindMapDocument): TabIdentity =>
@@ -745,6 +761,7 @@ function HomeContent({
     null,
   );
   const [syncUrl, setSyncUrl] = useState("");
+  const [sessionMissing, setSessionMissing] = useState(false);
 
   const showNotice = useCallback((message: string, nodeId?: string | null) => {
     const state = useMindMapStore.getState();
@@ -765,6 +782,8 @@ function HomeContent({
   useEffect(() => {
     if (syncFailureKind === "quota-exceeded") showNotice(copy.quotaReached);
   }, [copy.quotaReached, showNotice, syncFailureKind]);
+
+  const notSaving = sessionMissing && hasUnsavedChanges;
 
   /** A read-only link to the open cloud map, copied for sending to colleagues. */
   const [shareLinksTarget, setShareLinksTarget] = useState<{ filename: string; workspaceId: string | null } | null>(null);
@@ -1185,6 +1204,11 @@ function HomeContent({
     setDocument,
   ]);
 
+  /** Reload by toolbar or shortcut: refused while the edits exist on this screen only (#1248). */
+  const reloadOnRequest = useCallback(async () => {
+    if (!notSaving) await reload();
+  }, [notSaving, reload]);
+
   /** Resolves to false, without opening anything, when pending edits could not be saved first. */
   const openMindmapChecked = useCallback(
     async (filename: string, origin?: TabOrigin): Promise<boolean> => {
@@ -1595,7 +1619,7 @@ function HomeContent({
     onImport: () => toolbarRef.current?.triggerImport(),
     onExport: () => toolbarRef.current?.triggerExport(),
     onSave: () => toolbarRef.current?.triggerSave(),
-    onReload: reload,
+    onReload: reloadOnRequest,
     onToggleFileBrowser: () => setFileBrowserOpen((o) => !o),
     onToggleCommandPalette: () => setCommandPaletteOpen((o) => !o),
     onToggleHelp: () => setHelpOpen((o) => !o),
@@ -2468,13 +2492,39 @@ function HomeContent({
     )
       return;
 
-    void connectDocumentSync(current, () => !cancelled).catch((syncError) => {
-      if (!cancelled)
-        console.warn("[BloomMD] Cloud sync is unavailable:", syncError);
-    });
+    // Without a ticket there is no session and nothing would ever send what the user types (#1248):
+    // ask again until it works, at once when the network comes back.
+    const roomWasLeft = useMindMapStore.getState().watchRoomDeparture();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let delay = 1_000;
+    const join = () => {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      void connectDocumentSync(current, () => !cancelled)
+        .then(() => {
+          if (!cancelled) setSessionMissing(false);
+        })
+        .catch((syncError) => {
+          if (cancelled || roomWasLeft()) return;
+          console.warn("[BloomMD] Cloud sync is unavailable:", syncError);
+          setSessionMissing(true);
+          retryTimer = setTimeout(join, delay);
+          delay = Math.min(delay * 2, 15_000);
+        });
+    };
+    const reconnect = () => {
+      const state = useMindMapStore.getState();
+      if (state.syncProvider) state.retrySync();
+      else if (retryTimer && !roomWasLeft()) join();
+    };
+    window.addEventListener("online", reconnect);
+    join();
 
     return () => {
       cancelled = true;
+      clearTimeout(retryTimer);
+      window.removeEventListener("online", reconnect);
+      setSessionMissing(false);
       syncDisconnectTimerRef.current = setTimeout(() => {
         syncDisconnectTimerRef.current = null;
         useMindMapStore.getState().disconnectSync();
@@ -2991,7 +3041,7 @@ function HomeContent({
           <div className="hidden items-center sm:flex">
             <Toolbar
               ref={toolbarRef}
-              onReload={reload}
+              onReload={reloadOnRequest}
               onSaveFile={saveDocument}
               onNewFile={createMindmap}
               derivedViewActive={mapView === "workspace"}
@@ -3136,7 +3186,7 @@ function HomeContent({
         onSave={() => void toolbarRef.current?.triggerSave()}
         onImport={() => toolbarRef.current?.triggerImport()}
         onExport={() => toolbarRef.current?.triggerExport()}
-        onReload={() => void reload()}
+        onReload={() => void reloadOnRequest()}
         onOpenHistory={historyAvailable ? () => void openHistory() : undefined}
         onOpenMindmap={openMindmap}
         searchContents
@@ -3603,6 +3653,16 @@ function HomeContent({
         />
       )}
 
+      {/* Stays while the edits exist on this screen only; it must not cover the toolbar or take clicks. */}
+      {notSaving && (
+        <div
+          role="alert"
+          data-testid="unsaved-no-session"
+          className="pointer-events-none fixed inset-x-4 bottom-20 z-50 mx-auto max-w-lg rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-center text-sm text-amber-900 shadow-lg"
+        >
+          {copy.noSession}
+        </div>
+      )}
       {notice && (
         <div
           role="status"

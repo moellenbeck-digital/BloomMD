@@ -17,6 +17,12 @@ function compact(source: string): string {
 }
 
 describe("desktop mainview contract", () => {
+  test("the empty workspace shows why its import was refused; it has no map with a status line (#1261)", async () => {
+    const app = compact(await readFile(APP_SOURCE, "utf8"));
+    const empty = app.slice(app.indexOf('data-testid="empty-workspace"'), app.indexOf("<ResizableEditor"));
+    expect(empty).toContain('{statusMessage && <p role="status"');
+  });
+
   test("an import refused for its YAML is shown with file and reason, not as an OPML failure (#1261)", async () => {
     const bun = compact(await readFile(BUN_SOURCE, "utf8"));
     expect(bun).toContain("const source = await readImportSource(srcPath); if (\"filePath\" in source) return source;");

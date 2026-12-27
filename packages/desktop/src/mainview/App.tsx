@@ -207,6 +207,7 @@ export function App() {
   const yDoc = useMindMapStore((s) => s.yDoc);
   const syncStatus = useMindMapStore((s) => s.syncStatus);
   const readOnly = useMindMapStore((s) => s.readOnly);
+  const statusMessage = useMindMapStore((s) => s.statusMessage);
   const [files, setFiles] = useState<MindMapListEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [workspaceNavigationPending, setWorkspaceNavigationPending] = useState(false);
@@ -2440,6 +2441,7 @@ export function App() {
                 <p className="mt-2 text-sm leading-6 text-[var(--color-ink-muted)]">
                   {t.emptyWorkspace}
                 </p>
+                {statusMessage && <p role="status" className="mt-3 break-words text-sm leading-6 text-[var(--color-ink)]">{statusMessage}</p>}
                 <div className="mt-5 flex flex-wrap justify-center gap-2">
                   <button
                     type="button"

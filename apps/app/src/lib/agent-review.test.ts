@@ -17,6 +17,7 @@ let syncCalls: Array<{ kind: string; documentId?: string; input: Record<string, 
 let finished: Array<Record<string, unknown>> = [];
 let undone: Array<Record<string, unknown>> = [];
 let proposed: Array<Record<string, unknown>> = [];
+let rightsSet: Array<Record<string, unknown>> = [];
 
 mock.module("./auth", () => ({ getApiRequestIdentity: async () => identity }));
 mock.module("./db", () => ({
@@ -29,6 +30,7 @@ mock.module("./db", () => ({
   finishAgentTokenProposal: async (input: Record<string, unknown>) => { finished.push(input); return "c-approved"; },
   getAgentTokenChangeForUndo: async () => change,
   getAgentTokenRights: async () => rights,
+  setAgentTokenRights: async (input: { rights: Rights }) => { rightsSet.push(input as unknown as Record<string, unknown>); rights = input.rights; return rights; },
   createAgentTokenProposal: async (input: Record<string, unknown>) => { proposed.push(input); return "p-undo"; },
   completeAgentTokenUndo: async (input: Record<string, unknown>) => { undone.push(input); return true; },
 }));
@@ -64,6 +66,7 @@ beforeEach(() => {
   finished = [];
   undone = [];
   proposed = [];
+  rightsSet = [];
 });
 
 describe("who may manage agent rights", () => {
@@ -186,6 +189,56 @@ describe("approving and rejecting proposals", () => {
     expect(described).not.toHaveProperty("proposedMarkdown");
     current = { ...current!, version: 6 };
     expect((await review.describeProposal(await context(), proposal)).stale).toBe(true);
+  });
+});
+
+describe("area requests (#1297)", () => {
+  const request = (extra: Partial<AgentTokenProposalRecord> = {}) =>
+    makeProposal({ tool: "bloommd_propose_area", filename: "", area: "Recherche/Quellen", baseVersion: null, proposedMarkdown: "", summary: 'Area request: "Recherche/Quellen" (propose)', reason: "Quellen sammeln", requestedAccess: "propose", ...extra });
+
+  test("the owner sees agent, area, reason and the right asked for; no map is read", async () => {
+    proposal = request();
+    current = null;
+    const described = await review.describeProposal(await context(), proposal);
+    expect(described).toMatchObject({ kind: "area", agentName: "OpenClaw", area: "Recherche/Quellen", reason: "Quellen sammeln", requestedAccess: "propose", stale: false, changes: [] });
+    expect(described).not.toHaveProperty("proposedMarkdown");
+    expect(rightsSet).toEqual([]);
+  });
+
+  test("accepting gives the token a rule for the area with the requested right; its other rules and default stay", async () => {
+    rights = { access: "kein", areas: { Arbeit: "write" } };
+    proposal = request({ requestedAccess: "write" });
+    const result = await review.approveAgentTokenProposal(await context(), "p-1");
+    expect(result).toEqual({ applied: "p-1", changeId: "c-approved", area: "Recherche/Quellen", access: "write", reviewer: "Olivia Owner" });
+    expect(rightsSet).toMatchObject([{ userId: USER, workspaceId: WORKSPACE, tokenId: TOKEN, rights: { access: "kein", areas: { Arbeit: "write", "Recherche/Quellen": "write" } } }]);
+    expect(finished).toMatchObject([{ action: "approved", reviewerName: "Olivia Owner" }]);
+    expect(finished[0]).not.toHaveProperty("applied");
+    expect(syncCalls).toHaveLength(0);
+  });
+
+  test("the owner may change the right while accepting; an older rule for the same area is replaced", async () => {
+    rights = { access: "read", areas: { "recherche/quellen": "kein", Arbeit: "propose" } };
+    proposal = request({ requestedAccess: "write" });
+    const result = await review.approveAgentTokenProposal(await context(), "p-1", { access: "read" });
+    expect(result).toMatchObject({ access: "read" });
+    expect(rightsSet).toMatchObject([{ rights: { access: "read", areas: { Arbeit: "propose", "Recherche/Quellen": "read" } } }]);
+  });
+
+  test("a right outside read, propose and write is refused and nothing changes", async () => {
+    proposal = request();
+    await expect(review.approveAgentTokenProposal(await context(), "p-1", { access: "kein" as never })).rejects.toMatchObject({ status: 400, code: "INVALID_ACCESS" });
+    expect(rightsSet).toEqual([]);
+    expect(finished).toEqual([]);
+  });
+
+  test("rejecting closes the request and leaves the rights as they are", async () => {
+    rights = { access: "kein", areas: {} };
+    proposal = request();
+    const result = await review.rejectAgentTokenProposal(await context(), "p-1", "Nicht nötig");
+    expect(result).toEqual({ rejected: "p-1", reviewer: "Olivia Owner", reason: "Nicht nötig" });
+    expect(finished).toMatchObject([{ action: "rejected" }]);
+    expect(rightsSet).toEqual([]);
+    expect(rights).toEqual({ access: "kein", areas: {} });
   });
 });
 

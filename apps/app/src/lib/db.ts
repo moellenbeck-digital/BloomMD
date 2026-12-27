@@ -5808,7 +5808,7 @@ export interface AgentTokenProposalRecord {
   source: string | null;
   status: "pending" | "approved" | "rejected" | "stale";
   /** The right an agent asked for with an area request (`tool` = bloommd_propose_area); null for proposals of maps. */
-  requestedAccess: "read" | "propose" | "write" | null;
+  requestedAccess?: "read" | "propose" | "write" | null;
   reviewerName: string | null;
   reviewReason: string | null;
   reviewedAt: string | null;

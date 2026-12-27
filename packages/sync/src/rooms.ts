@@ -365,10 +365,26 @@ export function createRoomManager(
     }
   }
 
+  /** No device is in the room and storage has everything it holds. */
+  function isIdle(room: SyncRoom): boolean {
+    return room.clients.size === 0 && !room.isPersisting && !historyWrites.has(room)
+      && !room.lastPersistError && room.persistedRevision === room.revision;
+  }
+
   async function getOrCreateRoomUnsafe(input: string | RoomDescriptor): Promise<SyncRoom> {
     const descriptor: RoomDescriptor = typeof input === "string"
       ? { key: input, filename: input }
       : input;
+    // A room nobody is in must not outlive its file (#1214): it would save its old state over it.
+    const idle = rooms.get(descriptor.key);
+    if (idle && isIdle(idle)) {
+      // The destroy timer must not take the room away while the file is read.
+      if (idle.destroyTimer) {
+        clock.clearTimeout(idle.destroyTimer);
+        idle.destroyTimer = null;
+      }
+      if (await persistence.changedOutside?.(idle) && isIdle(idle)) destroyRoom(idle.key);
+    }
     const existing = rooms.get(descriptor.key);
     if (existing) {
       // Cancel pending destruction — a new client is joining
@@ -635,7 +651,7 @@ export function createRoomManager(
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
-        const room = rooms.get(descriptor.key) ?? await getOrCreateRoomUnsafe(descriptor);
+        const room = await getOrCreateRoomUnsafe(descriptor);
         room.correlationId = correlationId;
         if (room.destroyTimer) {
           clock.clearTimeout(room.destroyTimer);
@@ -670,7 +686,7 @@ export function createRoomManager(
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
-        const room = rooms.get(descriptor.key) ?? await getOrCreateRoomUnsafe(descriptor);
+        const room = await getOrCreateRoomUnsafe(descriptor);
         room.correlationId = correlationId;
         if (room.destroyTimer) {
           clock.clearTimeout(room.destroyTimer);

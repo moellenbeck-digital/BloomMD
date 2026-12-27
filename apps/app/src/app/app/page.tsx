@@ -65,6 +65,8 @@ import {
   type WorkspaceSourceTarget,
   type WorkspaceMapViewport,
   type LocalViewState,
+  loadIssueExplanation,
+  WorkspaceLoadNotice,
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
@@ -80,12 +82,15 @@ import {
   type MindMapNode,
   type NoteRevision,
   type WorkspaceFileInput,
+  workspaceLoadIssue,
+  type WorkspaceLoadIssue,
 } from "@bloommd/core/browser";
 import {
   openBrowserWorkspace,
   supportsBrowserWorkspaces,
   type BrowserWorkspace,
   type BrowserWorkspaceEntry,
+  readFolderNotes,
 } from "@/lib/browser-workspace";
 import { getBuildInfo, type BloomMDBuildInfo } from "@/lib/build-info";
 import { createStarterMarkdown } from "@/lib/starter-markdown";
@@ -294,6 +299,7 @@ interface ApiListResponse {
   }>;
   storageMode?: "filesystem" | "database";
   workspace?: WorkspaceInfo | null;
+  loadIssues?: WorkspaceLoadIssue[];
 }
 
 interface WorkspaceInfo {
@@ -378,6 +384,7 @@ async function loadInitialMindmap(
   document: MindMapDocument;
   filename: string;
   workspace: WorkspaceInfo | null;
+  loadIssues: WorkspaceLoadIssue[];
 }> {
   const res = await fetch(`/api/mindmaps${workspaceQuery(workspaceId)}`);
   if (!res.ok) throw new Error(await res.text());
@@ -393,10 +400,14 @@ async function loadInitialMindmap(
       }),
     });
     if (!created.ok) throw new Error(await created.text());
+    // The server picks another name when an unreadable welcome.md is already there.
+    const { filePath } = (await created.json()) as { filePath: string };
+    const welcome = filePath.split(/[\\/]/).pop() ?? "welcome.md";
     return {
-      document: await loadMindmap("welcome.md", workspaceId),
-      filename: "welcome.md",
+      document: await loadMindmap(welcome, workspaceId),
+      filename: welcome,
       workspace: data.workspace ?? null,
+      loadIssues: data.loadIssues ?? [],
     };
   }
   const preferred = data.files.find(
@@ -412,6 +423,7 @@ async function loadInitialMindmap(
     document: await loadMindmap(filename, workspaceId),
     filename,
     workspace: data.workspace ?? null,
+    loadIssues: data.loadIssues ?? [],
   };
 }
 
@@ -470,6 +482,9 @@ function HomeContent({
    */
   const [notice, setNotice] = useState<AppNotice | null>(null);
   const [fileBrowserOpen, setFileBrowserOpen] = useState(false);
+  // Files that could not be loaded, from the server list and from a folder opened in the browser (#1261).
+  const [serverLoadIssues, setServerLoadIssues] = useState<WorkspaceLoadIssue[]>([]);
+  const [folderLoadIssues, setFolderLoadIssues] = useState<WorkspaceLoadIssue[]>([]);
   useVisualViewport();
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -935,14 +950,23 @@ function HomeContent({
       if (!workspace) return false;
       if (!(await settleCurrentDocument())) return false;
       if (!preserveForwardNavigation) clearLocalForwardNavigation();
-      const doc = parseFile(path, await workspace.read(path));
+      const markdown = await workspace.read(path);
+      let doc: MindMapDocument;
+      try {
+        doc = parseFile(path, markdown);
+      } catch (parseError) {
+        const issue = workspaceLoadIssue(path, parseError);
+        setFolderLoadIssues((issues) => [...issues.filter((entry) => entry.path !== path), issue]);
+        showNotice(`${path}: ${loadIssueExplanation(issue, locale)}`, null);
+        return false;
+      }
       currentFileRef.current = path;
       rememberTabOrigin({ source: "local", workspaceId: null, filename: path }, origin);
       setDocument(doc);
       setMapView("document");
       return true;
     },
-    [clearLocalForwardNavigation, rememberTabOrigin, setDocument, settleCurrentDocument],
+    [clearLocalForwardNavigation, locale, rememberTabOrigin, setDocument, settleCurrentDocument, showNotice],
   );
 
   /** Opens the real file behind an overview node; for a heading it selects exactly that section (fails closed if it changed). */
@@ -991,17 +1015,8 @@ function HomeContent({
           : null,
       );
 
-      const loaded: WorkspaceFileInput[] = [];
-      for (const entry of entries) {
-        try {
-          loaded.push({
-            path: entry.path,
-            markdown: await workspace.read(entry.path),
-          });
-        } catch {
-          loaded.push({ path: entry.path, markdown: "" });
-        }
-      }
+      const { files: loaded, issues } = await readFolderNotes(workspace, entries);
+      setFolderLoadIssues(issues);
       setWorkspaceGraphFiles(loaded);
       currentFileRef.current = source;
       setDocument(
@@ -1026,6 +1041,7 @@ function HomeContent({
       updateTabs((tabs) => (tabs.some((tab) => tab.source === "local") ? tabs.filter((tab) => tab.source !== "local") : tabs));
       setBrowserWorkspaceName(workspace.name);
       setBrowserWorkspaceFiles(files);
+      setFolderLoadIssues([]);
       setWorkspaceRenameOpen(false);
       setWorkspacePermission(await workspace.permissionState());
       if (files[0]) await loadBrowserWorkspaceDocument(workspace, files);
@@ -1133,18 +1149,8 @@ function HomeContent({
         : null,
     );
 
-    const loaded: WorkspaceFileInput[] = [];
-    for (const entry of entries) {
-      try {
-        loaded.push({
-          path: entry.path,
-          markdown: await workspace.read(entry.path),
-        });
-      } catch {
-        // A single unreadable file must not cost the whole map; it simply has no links to offer.
-        loaded.push({ path: entry.path, markdown: "" });
-      }
-    }
+    const { files: loaded, issues } = await readFolderNotes(workspace, entries);
+    setFolderLoadIssues(issues);
     setWorkspaceGraphFiles(loaded);
   }, [browserWorkspaceFiles, locale]);
 
@@ -2312,8 +2318,9 @@ function HomeContent({
     loadWorkspace()
       .then((result) => {
         if (!result) return;
-        const { document: doc, filename, workspace } = result;
+        const { document: doc, filename, workspace, loadIssues } = result;
         currentFileRef.current = filename;
+        setServerLoadIssues(loadIssues);
         setCloudWorkspace(workspace);
         if (workspace) {
           window.localStorage.setItem(
@@ -2596,6 +2603,31 @@ function HomeContent({
 
   return (
     <div className={`${VIEWPORT_ROOT_CLASS} flex flex-col bg-[var(--color-surface)]`} data-testid="app-root">
+      <WorkspaceLoadNotice
+        issues={browserWorkspaceName ? folderLoadIssues : serverLoadIssues}
+        failed={false}
+        locale={locale}
+        onRetry={async () => {
+          if (browserWorkspaceName) {
+            const workspace = browserWorkspaceRef.current;
+            if (!workspace) return;
+            const files = await workspace.refresh();
+            setBrowserWorkspaceFiles(files);
+            const current = useMindMapStore.getState().document;
+            if (current && isWorkspaceMindMap(current)) {
+              await loadBrowserWorkspaceDocument(workspace, files, "reload-browser-workspace");
+              return;
+            }
+            const read = await readFolderNotes(workspace, files.slice(0, 500));
+            setFolderLoadIssues(read.issues);
+            setWorkspaceGraphFiles(read.files);
+            return;
+          }
+          const response = await fetch(`/api/mindmaps${workspaceQuery(cloudWorkspace?.id)}`);
+          if (!response.ok) throw new Error(`Listing failed: ${response.status}`);
+          setServerLoadIssues(((await response.json()) as ApiListResponse).loadIssues ?? []);
+        }}
+      />
       {/* Header */}
       {/*
         From `sm` the header wraps instead of overflowing (#1209): a full row keeps its single 52 px height, a crowded one

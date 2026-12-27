@@ -6,6 +6,7 @@ import { FileLockUnavailableError, withFileLock } from "./file-lock";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { assertPathInDirectory, normalizeMarkdownFilename, resolveMarkdownPath, normalizeMarkdownPath, normalizeFolderPath, resolveFolderPath } from "./paths";
 import { parseFile, serializeToMarkdown } from "./parser";
+import { hasReadableFrontmatter } from "./frontmatter";
 import { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteRevision } from "./note-history";
 import { moveSyncLineageFile, removeSyncLineageFile, syncLineageDirectory } from "./sync-lineage-file";
 import { DEFAULT_TEMPLATE_FOLDER, selectTemplatePaths, type CustomNoteTemplate } from "./note-templates";
@@ -290,6 +291,14 @@ export class FileStore {
       throw new Error("Workspace maps are derived views and cannot be saved as one Markdown file.");
     }
     const markdown = serializeToMarkdown(doc);
+    // A broken header means the editor never loaded this file, so saving would replace unseen content (#1261).
+    const existing = await readFile(filePath, "utf-8").catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw error;
+    });
+    if (existing !== null && !hasReadableFrontmatter(existing)) {
+      throw new Error("Not saved: the YAML header of this note is invalid. The file stays unchanged.");
+    }
     await this.backupExistingFile(filePath);
     await replaceFile(filePath, markdown, mustExist);
     const filename = relative(resolve(this.baseDir), filePath).split("\\").join("/");

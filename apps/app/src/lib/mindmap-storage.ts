@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { FileStore } from "@bloommd/core/file-store";
+import { FileStore, type FileReadIssueHandler } from "@bloommd/core/file-store";
 import { parseFile } from "@bloommd/core/parser";
 import { normalizeMarkdownFilename, normalizeMarkdownPath, resolveMarkdownPath } from "@bloommd/core/paths";
 import type { MindMapDocument, MindMapListEntry } from "@bloommd/core/types";
@@ -30,7 +30,8 @@ export interface RestoreHandle {
 export interface MindmapStorage {
   mode: "filesystem" | "database";
   workspace?: WorkspaceRecord;
-  list(): Promise<MindMapListEntry[]>;
+  /** With `onIssue`, a folder skips and reports unreadable files; without it, one such file fails the whole list. */
+  list(onIssue?: FileReadIssueHandler): Promise<MindMapListEntry[]>;
   read(filename: string): Promise<MindMapDocument>;
   write(doc: MindMapDocument): Promise<MindMapDocument>;
   /**
@@ -81,7 +82,7 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
 
   return {
     mode: "filesystem",
-    list: () => store.list(),
+    list: (onIssue) => store.list(onIssue),
     read: (filename) => store.read(filename),
     async write(doc) {
       const safeName = normalizeMarkdownPath(doc.filePath || "mindmap.md");

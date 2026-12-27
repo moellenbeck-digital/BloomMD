@@ -1772,6 +1772,8 @@ function HomeContent({
       let previousTitle: string | undefined;
       let titleChanged = false;
       let titlePersistedBeforeRename = false;
+      // The connected room holds the new title and the server stores it, also if it then refuses the rename.
+      let roomSavesTitle = false;
       // Held before the first await: only this note is written, whatever is open later.
       const session = isActiveFile ? store.yDoc : null;
       const workspaceId = activeDocument?.storage?.workspaceId;
@@ -1849,6 +1851,7 @@ function HomeContent({
           // mutation. Refresh only the storage metadata afterwards; the local Y.Doc remains active.
           await store.disconnectSync();
           leftRoom = true;
+          roomSavesTitle = roomTakesTitle && titleChanged;
           if (!roomTakesTitle) await persistRenamedDocument();
           const latest = await loadMindmap(
             oldFilename,
@@ -1943,6 +1946,15 @@ function HomeContent({
               "[BloomMD] Failed to roll back persisted file title:",
               rollbackError,
             );
+          }
+        } else if (roomSavesTitle && previousTitle) {
+          // Undoing it on the canvas only reaches the server if the room is joined again in time.
+          try {
+            const stored = await loadMindmap(oldFilename, workspaceId ?? cloudWorkspace?.id);
+            if (stored.frontmatter.title === title)
+              await persistDocumentBeforeRename(documentWithRootTitle(stored, previousTitle), oldFilename);
+          } catch (rollbackError) {
+            console.error("[BloomMD] Failed to roll back the title stored by the room:", rollbackError);
           }
         }
         const conflict =

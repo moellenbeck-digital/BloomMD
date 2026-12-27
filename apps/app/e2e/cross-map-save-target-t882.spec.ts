@@ -327,6 +327,34 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     expect(await cloudTitles(request, source)).toEqual(sourceBefore);
   });
 
+  test("@t838 abgelehntes Umbenennen: der alte Titel bleibt auch ohne erneute Sync-Verbindung", async ({ page }) => {
+    test.skip(!process.env.PLAYWRIGHT_MAIL_OUTBOX, "Sync-Raum gibt es nur mit Cloud-Workspace (Datenbank-Lauf)");
+    const request = page.request;
+    const source = `Team – e2e-t882s-rf-${runId}.md`;
+    await prepare(page, "refused", {});
+    await createCloudMap(request, source, goalMarkdown("CLOUD"));
+    await createCloudMap(request, `Team – e2e-t882s-taken-${runId}.md`, goalMarkdown("BELEGT"));
+    await page.reload();
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).press("Enter");
+    await expect(node(page, "CLOUD Ziel")).toBeVisible();
+    // Nur ein verbundener Raum speichert den neuen Titel selbst; vorher schriebe ihn die App.
+    await expect(page.getByTestId("sync-status")).toContainText(/Synced|Synchronisiert/);
+    // Wie ein Neuladen direkt nach der Ablehnung: das Zurücknehmen auf der Zeichenfläche erreicht den Server nicht.
+    await page.route("**/api/sync-ticket**", (route) => route.abort());
+
+    await page.getByTitle(/Open file browser|Datei-Browser/).click();
+    await page.locator(`[data-testid="file-drawer-item"][data-filename="${source}"]`).click({ button: "right", position: { x: 24, y: 18 } });
+    await page.getByTestId("file-context-rename").click();
+    await page.getByTestId("rename-mindmap-input").fill(`e2e-t882s-taken-${runId}`);
+    const refused = page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes("/api/mindmaps/"));
+    await page.getByTestId("rename-mindmap-submit").click();
+    expect((await refused).ok()).toBe(false);
+
+    await expect.poll(() => cloudTitles(request, source)).toContain("CLOUD Ziel");
+    await expect(node(page, "CLOUD Ziel")).toBeVisible();
+  });
+
   test("@t882 Cloud-Map auf einen Namen aus dem Ordner umbenannt: gespeichert wird weiter in die Cloud-Map", async ({ page }) => {
     const request = page.request;
     const goal = `e2e-t882s-nz-${runId}.md`;

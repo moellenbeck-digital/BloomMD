@@ -1,8 +1,8 @@
 import { reconcileDocumentIds } from "./reconcile-document";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { access, chmod, copyFile, mkdir, open, readdir, readFile, realpath, rename, rm, stat, writeFile, unlink  } from "node:fs/promises";
-import { FileLockUnavailableError, withFileLock } from "./file-lock";
+import { access, chmod, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile, unlink  } from "node:fs/promises";
+import { FileLockUnavailableError, realPathOf, withFileLock } from "./file-lock";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { assertPathInDirectory, normalizeMarkdownFilename, resolveMarkdownPath, normalizeMarkdownPath, normalizeFolderPath, resolveFolderPath } from "./paths";
 import { parseFile, serializeToMarkdown } from "./parser";
@@ -49,10 +49,12 @@ function backupTimestampToIso(stamp: string): string | null {
  * creates the file (ENOENT instead).
  */
 async function replaceFile(filePath: string, content: string | Buffer, mustExist = false): Promise<void> {
-  const target = await realpath(filePath).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !mustExist) return filePath;
+  const resolved = await realPathOf(filePath).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT" && !mustExist) return null;
     throw error;
   });
+  if (resolved === null && mustExist) throw Object.assign(new Error(`ENOENT: no such file or directory, '${filePath}'`), { code: "ENOENT" });
+  const target = resolved ?? filePath;
   const existing = await stat(target).catch((error: unknown) => {
     if ((error as NodeJS.ErrnoException).code === "ENOENT" && !mustExist) return null;
     throw error;

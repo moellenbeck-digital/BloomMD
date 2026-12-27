@@ -1,10 +1,12 @@
 /** Linked files: a change goes into the linked file. */
 import { addNode, FileStore } from "@bloommd/core";
+import { withFileLock } from "@bloommd/core/file-lock";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KnowledgeConflictError, VaultKnowledgeStore } from "./knowledge-store";
+import { ICLOUD_ACCESS } from "./icloud-files";
 import { KnowledgeService } from "./knowledge-service";
 
 let root: string;
@@ -40,6 +42,19 @@ async function agentWriter(vault: string, paths: string[], writer: string, count
   const output = await new Response(child.stdout).text();
   expect(await child.exited).toBe(0);
   return (JSON.parse(output) as { confirmed: string[] }).confirmed;
+}
+
+/** Another process that keeps saving `file` by renaming a new one over it, until the returned function is called. */
+async function keepReplacing(file: string) {
+  const script = `import { readFileSync, renameSync, writeFileSync } from "node:fs";
+    const file = ${JSON.stringify(file)}, text = readFileSync(file, "utf8");
+    for (let index = 0; ; index += 1) { writeFileSync(file + ".next", text); renameSync(file + ".next", file); if (index === 0) process.stdout.write("on"); }`;
+  const child = Bun.spawn([process.execPath, "-e", script], { stdout: "pipe", stderr: "inherit" });
+  await child.stdout.getReader().read();
+  return async () => {
+    child.kill();
+    await child.exited;
+  };
 }
 
 describe.skipIf(process.platform === "win32")("linked files", () => {
@@ -117,5 +132,73 @@ describe.skipIf(process.platform === "win32")("linked files", () => {
       await service.updateMap({ path: name, nodes: [{ title: `Modus ${mode}` }] });
       expect((await stat(join(vault, path))).mode & 0o777).toBe(mode);
     }
+  });
+
+  test("a file that is being replaced is found, under its own name and a linked one", async () => {
+    const { vault, path, link } = await linkedMap("replaced");
+    const store = new VaultKnowledgeStore(vault);
+    const stop = await keepReplacing(join(vault, path));
+    try {
+      for (let index = 0; index < 3000; index += 1) expect((await store.resolve(index % 2 ? link : path)).safe).toBe(path);
+    } finally {
+      await stop();
+    }
+  }, 120_000);
+
+  test("app saves through a linked name while the file is being replaced: the link stays", async () => {
+    const { vault, path, link } = await linkedMap("replaced-app");
+    const app = new FileStore({ baseDir: vault, backupsEnabled: false });
+    const stop = await keepReplacing(join(vault, path));
+    try {
+      for (let index = 0; index < 100; index += 1) {
+        await app.update(link, (document) => {
+          addNode(document, document.rootId, `App ${index}`);
+          return document;
+        });
+        expect((await lstat(join(vault, link))).isSymbolicLink()).toBe(true);
+      }
+    } finally {
+      await stop();
+    }
+  }, 120_000);
+
+  test("a name that is briefly not found is asked for again, a limited number of times", async () => {
+    const { vault, path, link } = await linkedMap("again");
+    let failures = 0;
+    const store = new VaultKnowledgeStore(vault, undefined, {
+      ...ICLOUD_ACCESS,
+      readText: (file) => readFile(file, "utf8"),
+      realPath: async (file) => {
+        if (failures > 0 && file.endsWith(".md")) {
+          failures -= 1;
+          throw Object.assign(new Error("not found"), { code: "ENOENT" });
+        }
+        return realpath(file);
+      },
+    });
+    for (const name of [path, link]) {
+      failures = 3;
+      expect((await store.resolve(name)).safe).toBe(path);
+      expect(failures).toBe(0);
+    }
+    failures = Number.MAX_SAFE_INTEGER;
+    await expect(store.resolve(path)).rejects.toThrow(`Map "${path}" not found.`);
+  });
+
+  test("a link that changes while a write waits: a conflict, both files stay as they are", async () => {
+    const { vault, path, link } = await linkedMap("retarget");
+    const store = new VaultKnowledgeStore(vault);
+    const before = await store.read(link);
+    const other = join(vault, "Arbeit", "Andere.md");
+    await writeFile(other, before.markdown);
+    let waiting: Promise<unknown> | undefined;
+    await withFileLock(join(vault, path), async () => {
+      waiting = store.write(link, "# Neu\n", before.version).catch((error: unknown) => error);
+      await Bun.sleep(100);
+      await rm(join(vault, link));
+      await symlink("Andere.md", join(vault, link));
+    });
+    expect(await waiting).toBeInstanceOf(KnowledgeConflictError);
+    for (const file of [join(vault, path), other]) expect(await readFile(file, "utf8")).toBe(before.markdown);
   });
 });

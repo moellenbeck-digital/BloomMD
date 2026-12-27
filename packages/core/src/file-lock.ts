@@ -185,10 +185,30 @@ async function claims(folder: string): Promise<Array<{ number: number; free: boo
     .sort((a, b) => a.number - b.number || Number(a.free) - Number(b.free));
 }
 
+/** How often a name that is there is asked for again before the answer counts. */
+const RESOLVE_ATTEMPTS = 20;
+
+/**
+ * `realpath`; null when nothing has that name. A save replaces a file by renaming over it, and Bun on
+ * Linux can then report "not found" for a name that exists throughout: as long as something is there,
+ * it is asked again, a limited number of times. A link without a target keeps failing and throws.
+ */
+export async function realPathOf(path: string, ask: (path: string) => Promise<string> = (name) => realpath(name)): Promise<string | null> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await ask(path);
+    } catch (error) {
+      if (!(await lstat(path).then(() => true, () => false))) return null;
+      if (attempt >= RESOLVE_ATTEMPTS) throw error;
+      await new Promise((done) => setTimeout(done, attempt < 5 ? 0 : 2));
+    }
+  }
+}
+
 /** One name for every spelling of a file: links to folders and files resolved, case and Unicode form folded. */
 async function lockKey(path: string): Promise<string> {
   // A link to a file stands for the file; a path that does not exist yet is resolved by its folders.
-  const full = await realpath(path).catch(() => resolve(path));
+  const full = (await realPathOf(path).catch(() => null)) ?? resolve(path);
   const missing: string[] = [];
   let existing = dirname(full);
   let real: string | null = null;

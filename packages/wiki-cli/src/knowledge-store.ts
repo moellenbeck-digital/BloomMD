@@ -3,10 +3,10 @@
  * cloud workspace. Both expose the same small interface; access rules, the change log, undo and
  * proposals are handled once in `KnowledgeService`.
  */
-import { appendFile, chmod, lstat, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
+import { appendFile, chmod, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { accessFor, AgentLedger, areaSegments, CLOUD_AREA_SEPARATOR, cloudAreaOf, foldName, vaultAreaPath, type AgentAccessConfig, type AgentStateFiles } from "@bloommd/core/agent-ledger";
-import { withFileLock } from "@bloommd/core/file-lock";
+import { realPathOf, withFileLock } from "@bloommd/core/file-lock";
 import { knowledgeVersion, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { parseFile, serializeForTransport } from "@bloommd/core/parser";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
@@ -160,6 +160,8 @@ export const VAULT_READ_TIMEOUT_MS = 3_000;
 /** How the vault store reaches its files; tests stand in for a file that iCloud has not downloaded. */
 export interface VaultFileAccess extends ICloudAccess {
   readText(path: string): Promise<string>;
+  /** `realpath`; tests stand in for one that fails while the file is being replaced. */
+  realPath?(path: string): Promise<string>;
 }
 
 const VAULT_FILE_ACCESS: VaultFileAccess = { ...ICLOUD_ACCESS, readText: (path) => readFile(path, "utf8") };
@@ -245,9 +247,9 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     // Asked of the file system itself, not of the folder listings: those may be a moment old.
     let count = asked.length;
     let real: string | null = null;
-    while ((real = await realpath(join(this.root, ...asked.slice(0, count))).catch(() => null)) === null) {
-      // Something is there but leads nowhere.
-      if (count === 0 || (await lstat(join(this.root, ...asked.slice(0, count))).then(() => true, () => false))) throw notFound();
+    // Throws when something is there but leads nowhere; null when nothing is there.
+    while ((real = await realPathOf(join(this.root, ...asked.slice(0, count)), this.files.realPath).catch(() => { throw notFound(); })) === null) {
+      if (count === 0) throw notFound();
       count -= 1;
     }
     if (!isInside(realRoot, real)) throw notFound();
@@ -310,6 +312,8 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     // Several agents run as several processes: reading, comparing the version and replacing the
     // file happen under one lock, or the later write drops the earlier one without notice (#1260).
     return withFileLock(full, async () => {
+      // Asked again under the lock: while waiting, the name may have come to mean another file.
+      if ((await this.resolve(path)).full !== full) throw new KnowledgeConflictError(safe);
       const exists = await stat(full).then(() => true, () => false);
       const current = exists ? await this.readText(safe, full) : null;
       if (expectedVersion === null ? current !== null : current === null || knowledgeVersion(current) !== expectedVersion) {

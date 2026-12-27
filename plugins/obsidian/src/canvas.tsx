@@ -469,7 +469,7 @@ export function wikiLinks(markdown: string): WikiLink[] {
   const links: WikiLink[] = [];
   const seen = new Set<string>();
   // `![[…]]` embeds (images, drawings) are content, not links. No lookbehind: older iOS WebKit lacks it.
-  for (const match of markdown.matchAll(/(!?)\[\[([^\]|]+)(?:\|([^\]]+))?]]/g)) {
+  for (const match of markdown.matchAll(/(!?)\[\[([^\]|]+?)(?:\\?\|([^\]]+))?]]/g)) {
     if (match[1]) continue;
     const target = (match[2] ?? "").trim();
     const label = (match[3] ?? target).trim();

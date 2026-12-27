@@ -334,6 +334,12 @@ describe("backlinkEdges", () => {
   });
 });
 
+describe("wikiLinkTargets in table cells", () => {
+  test("drops the escaped pipe and the alias from the target", () => {
+    expect(wikiLinkTargets("| [[Ziel\\|Alias]] |")).toEqual(["Ziel"]);
+  });
+});
+
 describe("wikiLinkTargets", () => {
   test("keeps the fragment, drops the alias and the embeds", () => {
     expect(wikiLinkTargets("[[A]] [[B#H|label]] ![[C.png]] [[A]] [[ #X ]]")).toEqual(["A", "B#H", "#X"]);

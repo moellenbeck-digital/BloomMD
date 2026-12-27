@@ -77,6 +77,17 @@ async function withDatabase<T>(work: (sql: ReturnType<typeof createSqlClient>) =
 const resetMailBudget = () => withDatabase(async (sql) => { await sql`delete from bloom_mail_budget`; });
 test.beforeAll(resetMailBudget);
 
+// Signup limits and the mail budget count in full clock hours (fixed windows). A test that runs across the
+// full hour starts a fresh count and never reaches its limit, so these tests wait out the boundary first.
+// Runner and server share the machine clock.
+const HOUR_MS = 60 * 60 * 1000;
+const MIN_WINDOW_LEFT_MS = 120_000;
+
+async function waitForRoomInHourWindow() {
+  const left = HOUR_MS - (Date.now() % HOUR_MS);
+  if (left < MIN_WINDOW_LEFT_MS) await new Promise((resolve) => setTimeout(resolve, left + 1_000));
+}
+
 const location = (response: APIResponse) => decodeURIComponent(response.headers().location ?? "");
 
 test.describe("open self-registration, access gate off", () => {
@@ -196,6 +207,8 @@ test.describe("open self-registration, access gate off", () => {
 
 test.describe("signup rate limits against mass registration", () => {
   test("stops repeated signups for one address, even from different sources", async ({ request }) => {
+    test.setTimeout(60_000 + MIN_WINDOW_LEFT_MS);
+    await waitForRoomInHourWindow();
     const email = uniqueEmail("repeat");
 
     for (let attempt = 0; attempt < SIGNUP_LIMIT_PER_ACCOUNT; attempt += 1) {
@@ -211,6 +224,8 @@ test.describe("signup rate limits against mass registration", () => {
   });
 
   test("stops many different addresses from one source and leaves other sources alone", async ({ request }) => {
+    test.setTimeout(60_000 + MIN_WINDOW_LEFT_MS);
+    await waitForRoomInHourWindow();
     const address = uniqueAddress();
 
     for (let attempt = 0; attempt < SIGNUP_LIMIT_PER_SOURCE; attempt += 1) {
@@ -280,7 +295,10 @@ test.describe("global cap for account mails (#169)", () => {
   test.afterAll(resetMailBudget);
 
   test("refuses the registration at the hourly cap, sends no mail and counts in the database", async ({ request }) => {
-    test.setTimeout(240_000);
+    test.setTimeout(240_000 + MIN_WINDOW_LEFT_MS);
+    await waitForRoomInHourWindow();
+    // After a new full hour the day count still holds the mails of the earlier tests: both windows start at zero.
+    await resetMailBudget();
     let accepted = 0;
     let refused: { email: string; response: APIResponse } | null = null;
 

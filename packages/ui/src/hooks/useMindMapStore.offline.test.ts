@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as Y from "yjs";
-import { documentToYDoc, listConflictCopies, parseFile, planOfflineMerge, yAddNode, yDocToDocument, yRenameNode } from "@bloommd/core";
+import { documentToYDoc, listConflictCopies, parseFile, planOfflineMerge, yAddNode, yDocToDocument, yDeleteNode, yRenameNode } from "@bloommd/core";
 import { createMemoryOfflineStorage } from "../sync/offline-queue";
-import { setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
+import { offlineKey } from "../sync/offline-queue";
+import { fileBaseRevisions, setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
 
 const MARKDOWN = `---
 title: Offline
@@ -147,5 +148,217 @@ describe("store: offline queue restore", () => {
     const document = useMindMapStore.getState().document!;
     expect(document.nodes.get("alpha")!.title).toBe("Alpha-A");
     expect(listConflictCopies(document)).toEqual([]);
+  });
+});
+
+describe("store: offline queue and input typed before the session (#1248)", () => {
+  const cloud = () => ({ ...parseFile("offline.md", MARKDOWN), storage: { mode: "database" as const, documentId: "offline-1", workspaceId: "w1", version: 1 } });
+  const shownTexts = () => titles().map((title) => title.replace(/ \([^()]*, \d{4}-\d{2}-\d{2} \d{2}:\d{2}\)$/, ""));
+
+  async function open(type: () => void) {
+    const { base, local } = serverAndQueue();
+    const storage = createMemoryOfflineStorage();
+    const key = offlineKey({ workspaceId: "w1", documentId: "offline-1", filename: "offline.md" });
+    await storage.save(key, { state: Y.encodeStateAsUpdate(local), base, savedAt: Date.now() });
+    setOfflineStorageForTests(storage);
+    useMindMapStore.getState().setDocument(cloud());
+    type();
+    useMindMapStore.getState().connectSyncUrl("ws://test/ws/offline.md", undefined, undefined, { permission: "write" });
+    await settle();
+    return { storage, key };
+  }
+
+  test("keeps the queued edits and the typed ones, and stores both against the loaded state", async () => {
+    const { storage, key } = await open(() => {
+      useMindMapStore.getState().renameNode("beta", "Beta NEU");
+      yAddNode(useMindMapStore.getState().yDoc!, "gamma", "Kind NEU");
+    });
+
+    expect(shownTexts()).toEqual(expect.arrayContaining(["Alpha-A", "Delta", "Beta NEU", "Kind NEU", "Gamma"]));
+    expect(shownTexts().some((title) => title.startsWith("Konflikt"))).toBe(false);
+    expect(useMindMapStore.getState().offlinePending).toBe(true);
+    const record = (await storage.load(key))!;
+    const stored = new Y.Doc();
+    Y.applyUpdate(stored, record.state);
+    expect([...yDocToDocument(stored).nodes.values()].map((node) => node.title)).toEqual(expect.arrayContaining(["Alpha-A", "Delta", "Beta NEU", "Kind NEU"]));
+    const agreed = new Y.Doc();
+    Y.applyUpdate(agreed, record.base!);
+    expect([...yDocToDocument(agreed).nodes.values()].map((node) => node.title).sort()).toEqual(["Alpha", "Beta", "Gamma", "Wurzel"]);
+  });
+
+  test("the same node in both: the typed text stays, the queued one becomes a conflict copy", async () => {
+    await open(() => useMindMapStore.getState().renameNode("alpha", "Alpha getippt"));
+
+    expect(useMindMapStore.getState().document?.nodes.get("alpha")?.title).toBe("Alpha getippt");
+    expect(listConflictCopies(useMindMapStore.getState().document!).map((copy) => copy.title)).toEqual(["Alpha-A"]);
+    expect(titles()).toContain("Delta");
+  });
+
+  test("input below a node the queue deleted keeps the node and the input", async () => {
+    const { base, local } = serverAndQueue();
+    yDeleteNode(local, "gamma");
+    const storage = createMemoryOfflineStorage();
+    const key = offlineKey({ workspaceId: "w1", documentId: "offline-1", filename: "offline.md" });
+    await storage.save(key, { state: Y.encodeStateAsUpdate(local), base, savedAt: 1 });
+    setOfflineStorageForTests(storage);
+    useMindMapStore.getState().setDocument(cloud());
+    yAddNode(useMindMapStore.getState().yDoc!, "gamma", "Kind NEU");
+    useMindMapStore.getState().connectSyncUrl("ws://test/ws/offline.md", undefined, undefined, { permission: "write" });
+    await settle();
+
+    expect(titles()).toEqual(expect.arrayContaining(["Kind NEU", "Gamma", "Alpha-A"]));
+    const stored = new Y.Doc();
+    Y.applyUpdate(stored, (await storage.load(key))!.state);
+    expect(yDocToDocument(stored).nodes.get("gamma")?.children).toHaveLength(1);
+  });
+
+  test("a queue that cannot be merged stays stored, and the input stays on screen", async () => {
+    const { base, local } = serverAndQueue();
+    const storage = createMemoryOfflineStorage();
+    const key = offlineKey({ workspaceId: "w1", documentId: "offline-1", filename: "offline.md" });
+    const record = { state: Y.encodeStateAsUpdate(local), base, savedAt: 1 };
+    await storage.save(key, record);
+    setOfflineStorageForTests(storage);
+    // Another note under the same id: no node of the queue's base can be found in it.
+    useMindMapStore.getState().setDocument({ ...parseFile("offline.md", "# Anders\n\n## Eins\n\n## Zwei\n"), storage: cloud().storage });
+    const eins = [...useMindMapStore.getState().document!.nodes.values()].find((node) => node.title === "Eins")!;
+    useMindMapStore.getState().renameNode(eins.id, "Eins NEU");
+    useMindMapStore.getState().connectSyncUrl("ws://test/ws/offline.md", undefined, undefined, { permission: "write" });
+    await settle();
+
+    expect(titles()).toEqual(["Anders", "Eins NEU", "Zwei"]);
+    expect(await storage.load(key)).toEqual(record);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+  });
+});
+
+describe("store: input not yet delivered when the room is left (#1248)", () => {
+  const cloud = () => ({ ...parseFile("offline.md", MARKDOWN), storage: { mode: "database" as const, documentId: "offline-1", workspaceId: "w1", version: 1 } });
+  const key = offlineKey({ workspaceId: "w1", documentId: "offline-1", filename: "offline.md" });
+  const join = () => useMindMapStore.getState().connectSyncUrl("ws://test/ws/offline.md", undefined, undefined, { permission: "write" });
+  const store = () => useMindMapStore.getState();
+  const titlesOf = (state: Uint8Array) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, state);
+    return [...yDocToDocument(doc).nodes.values()].map((node) => node.title).sort();
+  };
+  const loaded = ["Alpha", "Beta", "Gamma", "Wurzel"];
+
+  // The socket never opens: the sync server is not reachable, so nothing typed here gets delivered.
+  async function leaveAndJoinAgain(before: () => void, between: () => void = () => undefined) {
+    const storage = createMemoryOfflineStorage();
+    setOfflineStorageForTests(storage);
+    store().setDocument(cloud());
+    join();
+    await settle();
+    before();
+    await settle();
+    await store().disconnectSync();
+    between();
+    await settle();
+    join();
+    await settle();
+    await settle();
+    return (await storage.load(key))!;
+  }
+
+  function expectStillQueued(record: { state: Uint8Array; base: Uint8Array | null }, expected: string[]) {
+    expect(titlesOf(record.base!)).toEqual(loaded);
+    expect(titlesOf(record.state)).toEqual(expected);
+    expect(titles().sort()).toEqual(expected);
+    expect(store().offlinePending).toBe(true);
+    // What the server makes of it: everything typed arrives, nothing twice, no conflict copy.
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    planOfflineMerge(server, { base: record.base!, local: record.state, device: "x", at: Date.now() }).commit();
+    expect([...yDocToDocument(server).nodes.values()].map((node) => node.title).sort()).toEqual(expected);
+  }
+
+  test("a changed title stays queued", async () => {
+    const record = await leaveAndJoinAgain(() => store().renameNode("alpha", "Alpha OFFLINE"));
+    expectStillQueued(record, ["Alpha OFFLINE", "Beta", "Gamma", "Wurzel"]);
+  });
+
+  test("an added, a deleted and a moved node stay queued", async () => {
+    const record = await leaveAndJoinAgain(() => {
+      store().addChildNode("alpha", "Neu");
+      store().deleteNodeAction("beta");
+      store().moveNode("gamma", "alpha");
+    });
+    expectStillQueued(record, ["Alpha", "Gamma", "Neu", "Wurzel"]);
+  });
+
+  test("input between leaving and joining again is queued too", async () => {
+    const record = await leaveAndJoinAgain(
+      () => store().renameNode("alpha", "Alpha OFFLINE"),
+      () => {
+        store().renameNode("alpha", "Alpha SPAETER");
+        store().addChildNode("gamma", "Danach");
+      },
+    );
+    expectStillQueued(record, ["Alpha SPAETER", "Beta", "Danach", "Gamma", "Wurzel"]);
+  });
+});
+
+describe("store: file saves beside the sync session (#1251)", () => {
+  const note = () => ({ ...parseFile("offline.md", MARKDOWN), fileRevision: "read" });
+  const store = () => useMindMapStore.getState();
+
+  test("a queue restored after a save over the API is compared with what was saved, not with its base", async () => {
+    const storage = createMemoryOfflineStorage();
+    setOfflineStorageForTests(storage);
+    store().setDocument(note());
+    store().connectSync("ws://test/ws/offline.md");
+    await settle();
+    store().renameNode("alpha", "Alpha-A");
+    store().setFileRevision("offline.md", "saved");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(storage.records.get("local:offline-1")?.savedRevision).toBe("saved");
+
+    await store().disconnectSync();
+    store().setDocument(null);
+    store().setDocument(note());
+    store().connectSync("ws://test/ws/offline.md");
+    await settle();
+    expect(titles()).toContain("Alpha-A");
+    expect(fileBaseRevisions(store().document!)).toEqual(["saved"]);
+  });
+
+  test("discarding after the room was left drops what that session still held", async () => {
+    const storage = createMemoryOfflineStorage();
+    setOfflineStorageForTests(storage);
+    store().setDocument(note());
+    store().connectSync("ws://test/ws/offline.md");
+    await settle();
+    store().renameNode("alpha", "Alpha-A");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    await store().disconnectSync();
+
+    await store().discardSync();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    expect(storage.records.size).toBe(0);
+  });
+
+  test("adopting the stored note drops the queue and keeps selection and collapsed nodes", async () => {
+    const storage = createMemoryOfflineStorage();
+    setOfflineStorageForTests(storage);
+    store().setDocument(note());
+    store().connectSync("ws://test/ws/offline.md");
+    await settle();
+    store().renameNode("alpha", "Alpha-A");
+    store().setSelectedNodeId("beta");
+    useMindMapStore.setState({ collapsedIds: new Set(["gamma"]) });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(storage.records.size).toBe(1);
+
+    // The file has no node ids: every read invents new ones.
+    const written = parseFile("offline.md", MARKDOWN.replace("## Alpha ", "## Alpha-A ").replace(/ <!-- bloommd:id=\w+ -->/g, ""));
+    expect(await store().adoptStored({ ...written, fileRevision: "saved" })).toBe(true);
+    const id = (title: string) => [...store().document!.nodes.values()].find((node) => node.title === title)!.id;
+    expect(store().syncProvider).toBeNull();
+    expect(storage.records.size).toBe(0);
+    expect(store().selectedNodeId).toBe(id("Beta"));
+    expect([...store().collapsedIds]).toEqual([id("Gamma")]);
+    expect(fileBaseRevisions(store().document!)).toEqual(["saved"]);
   });
 });

@@ -1,3 +1,4 @@
+import { contentRevision } from "@bloommd/core";
 import { parseFile, serializeForTransport, serializeToMarkdown } from "@bloommd/core/parser";
 import { cloudFilenameFromPath } from "@bloommd/core/agent-ledger";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
@@ -77,6 +78,7 @@ export async function GET(request: Request, { params }: RouteParams) {
       rootId: doc.rootId,
       preamble: doc.preamble ?? "",
       storage: doc.storage,
+      ...(doc.storage ? {} : { fileRevision: contentRevision(serializeToMarkdown(doc)) }),
     });
   } catch (err) {
     console.error("[BloomMD] Mindmap read failed:", err instanceof Error ? err.name : "unknown");
@@ -101,7 +103,7 @@ export async function PUT(request: Request, { params }: RouteParams) {
       console.error("[BloomMD] Mindmap workspace resolution failed:", err instanceof Error ? err.name : "unknown");
       return workspaceErrorResponse(err, "Mindmap not found.");
     }
-    const { markdown, expectedVersion, overwrite, agentMeta } = await readJsonBody<{ markdown?: string; expectedVersion?: number; overwrite?: boolean; agentMeta?: unknown }>(request, 11 * 1024 * 1024);
+    const { markdown, expectedVersion, baseRevisions, overwrite, agentMeta } = await readJsonBody<{ markdown?: string; expectedVersion?: number; baseRevisions?: unknown; overwrite?: boolean; agentMeta?: unknown }>(request, 11 * 1024 * 1024);
     if (!markdown) return NextResponse.json({ error: "markdown field is required" }, { status: 400 });
     let current: Awaited<ReturnType<typeof store.read>>;
     try {
@@ -176,12 +178,26 @@ export async function PUT(request: Request, { params }: RouteParams) {
     if (doc.storage && expectedVersion != null && !overwrite) {
       doc.storage = { ...doc.storage, version: expectedVersion };
     }
-    const saved = await store.write(doc);
+    // A file has no version counter: the client names the content it may write over (#1251). A
+    // client that names none (mobile, desktop) writes as before. Checked under the file's lock, so
+    // nothing can change the file between the check and the write.
+    // Parsed like a read, so the revision is the one GET hands out for this content.
+    const revisionOf = (text: string) => contentRevision(serializeToMarkdown(parseFile(current.filePath, text)));
+    const written = doc.storage ? undefined : revisionOf(serializeToMarkdown(doc));
+    const precondition = !doc.storage && !overwrite && Array.isArray(baseRevisions)
+      ? (onDisk: string | null) => {
+          const stored = onDisk === null ? null : revisionOf(onDisk);
+          if (stored === null || (!baseRevisions.includes(stored) && stored !== written)) throw new Error("VERSION_CONFLICT");
+        }
+      : undefined;
+    const saved = await store.write(doc, { precondition });
 
     return NextResponse.json({
       filePath: saved.filePath,
       frontmatter: saved.frontmatter,
       storage: saved.storage,
+      // The revision of what this request wrote: the file may already hold a later change.
+      ...(saved.storage ? {} : { fileRevision: written }),
     });
   } catch (err) {
     if (err instanceof RequestSecurityError) return NextResponse.json({ error: err.message }, { status: err.status });

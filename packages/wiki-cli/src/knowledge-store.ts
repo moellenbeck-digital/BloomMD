@@ -9,7 +9,7 @@ import { accessFor, AgentLedger, areaSegments, CLOUD_AREA_SEPARATOR, cloudAreaOf
 import { knowledgeVersion, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { parseFile, serializeForTransport } from "@bloommd/core/parser";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
-import { CloudAgentApi, cloudRequest, type CloudOptions as CloudConnection } from "./cloud-agent";
+import { CloudAgentApi, CloudAgentError, cloudRequest, TOKEN_REFUSED_MESSAGE, type CloudOptions as CloudConnection } from "./cloud-agent";
 
 export interface KnowledgeMapEntry {
   path: string;
@@ -279,8 +279,10 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     this.agent = new CloudAgentApi(options);
   }
 
-  private request(path: string, init: RequestInit = {}): Promise<Response> {
-    return cloudRequest(this.options, path, init);
+  private async request(path: string, init: RequestInit = {}): Promise<Response> {
+    const response = await cloudRequest(this.options, path, init);
+    if (response.status === 401) throw new CloudAgentError(TOKEN_REFUSED_MESSAGE, 401);
+    return response;
   }
 
   async list(): Promise<KnowledgeMapEntry[]> {

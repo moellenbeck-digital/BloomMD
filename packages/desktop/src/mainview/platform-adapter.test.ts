@@ -58,8 +58,8 @@ describe("desktop platform adapter", () => {
       calls.push(["save", ...args]);
       return { success: true, storage: { ...storage, version: 4 } };
     }) as DesktopFileRpc["saveMindmap"] });
-    const result = await createDesktopPlatformAdapter(rpc).files.write("plan.md", "# Plan", { storage, baseRevisions: ["a"] });
-    expect(calls[0]).toEqual(["save", "plan.md", "# Plan", storage, { baseRevisions: ["a"] }]);
+    const result = await createDesktopPlatformAdapter(rpc).files.write("plan.md", "# Plan", { storage });
+    expect(calls[0]).toEqual(["save", "plan.md", "# Plan", storage]);
     expect(result.storage?.version).toBe(4);
   });
 

@@ -585,7 +585,7 @@ export class KnowledgeService {
     return {
       read: (path) => store.read(path).catch(() => null),
       write: (path, markdown, expectedVersion) => store.write(path, markdown, expectedVersion),
-      ...(store.remove ? { remove: (path: string) => store.remove!(path) } : {}),
+      ...(store.remove ? { remove: (path: string, expectedVersion?: string) => store.remove!(path, expectedVersion) } : {}),
     };
   }
 
@@ -601,6 +601,8 @@ export class KnowledgeService {
     } catch {
       // An invalid path fails in the store; it still needs some key.
     }
+    // Verknüpfte Dateien: Änderung landet in der verknüpften Datei.
+    if (!key.startsWith("create:")) normalized = (await this.store.canonicalPath?.(normalized).catch(() => null)) ?? normalized;
     const lockKey = foldName(normalized);
     const previous = this.locks.get(lockKey) ?? Promise.resolve();
     const run = previous.catch(() => undefined).then(task);
@@ -1532,8 +1534,15 @@ export class KnowledgeService {
     // One lock per area: two maps with the same title must not both get the same free path.
     return this.withLock(`create:${area}`, async () => {
       await guard?.(area);
-      const path = await this.store.freePath(area, input.title);
-      return this.withLock(path, () => this.commit(tool, path, null, null, change.markdown, change, input));
+      for (let attempt = 1; ; attempt += 1) {
+        const path = await this.store.freePath(area, input.title);
+        try {
+          return await this.withLock(path, () => this.commit(tool, path, null, null, change.markdown, change, input));
+        } catch (error) {
+          // Another process took this name in between: nothing was written, take the next free one.
+          if (!(error instanceof KnowledgeConflictError) || attempt >= 10) throw error;
+        }
+      }
     });
   }
 

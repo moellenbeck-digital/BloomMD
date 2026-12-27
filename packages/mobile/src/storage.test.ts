@@ -65,6 +65,7 @@ mock.module("@capacitor/filesystem", () => ({
 }));
 
 const { createAppStore, SkippedFolderError } = await import("./stores");
+const { writeMindmap } = await import("./storage");
 
 const note = (title: string) => `---\ntitle: ${JSON.stringify(title)}\nid: ${title.toLowerCase().replace(/\W/g, "")}\n---\n\n# ${title}\n`;
 
@@ -239,5 +240,16 @@ describe("app store: notes in folders", () => {
     expect(files.has("bloommd/B/Physik (iPad-Konflikt).md")).toBe(true);
     // The copy is a note of its own: its own id.
     expect(parseFile(copyInB, files.get("bloommd/B/Physik (iPad-Konflikt).md")!).frontmatter.id).not.toBe("physik");
+  });
+});
+
+describe("a note with invalid YAML (#1261)", () => {
+  test("is never written over, and nothing is left next to it", async () => {
+    const broken = "---\ntitle: Synthetic: broken\n---\n# Broken\n";
+    dirs.add("bloommd");
+    files.set("bloommd/broken.md", broken);
+    await expect(writeMindmap(parseFile("broken.md", "# Replacement\n"))).rejects.toThrow("YAML");
+    expect(files.get("bloommd/broken.md")).toBe(broken);
+    expect([...files.keys()].filter((path) => path.startsWith("bloommd/broken"))).toEqual(["bloommd/broken.md"]);
   });
 });

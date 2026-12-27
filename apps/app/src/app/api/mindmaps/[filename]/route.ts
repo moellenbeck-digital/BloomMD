@@ -2,6 +2,7 @@ import { parseFile, serializeForTransport, serializeToMarkdown } from "@bloommd/
 import { cloudFilenameFromPath } from "@bloommd/core/agent-ledger";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
 import type { MindMapNode } from "@bloommd/core/types";
+import { workspaceLoadIssue } from "@bloommd/core/browser";
 import { NextResponse } from "next/server";
 import { getApiRequestIdentity } from "../../../../lib/auth";
 import { auditAgentWrite } from "../../../../lib/agent-audit";
@@ -38,6 +39,15 @@ function readOnlyResponse() {
   return NextResponse.json({ error: "This map is read-only for your access.", code: "READ_ONLY" }, { status: 403 });
 }
 
+/** Names the file and the reason, without parser snippets or absolute paths (#1261). */
+function invalidYamlResponse(filename: string, error: unknown) {
+  if (!(error instanceof Error) || error.name !== "YAMLException") return null;
+  return NextResponse.json(
+    { error: `${filename}: the YAML header is invalid. The file stays unchanged.`, code: "INVALID_YAML", loadIssue: workspaceLoadIssue(filename, error) },
+    { status: 422 },
+  );
+}
+
 interface RouteParams {
   params: Promise<{ filename: string }>;
 }
@@ -70,7 +80,7 @@ export async function GET(request: Request, { params }: RouteParams) {
     });
   } catch (err) {
     console.error("[BloomMD] Mindmap read failed:", err instanceof Error ? err.name : "unknown");
-    return NextResponse.json({ error: "Mindmap not found." }, { status: 404 });
+    return invalidYamlResponse(filename, err) ?? NextResponse.json({ error: "Mindmap not found." }, { status: 404 });
   }
 }
 
@@ -93,7 +103,14 @@ export async function PUT(request: Request, { params }: RouteParams) {
     }
     const { markdown, expectedVersion, overwrite, agentMeta } = await readJsonBody<{ markdown?: string; expectedVersion?: number; overwrite?: boolean; agentMeta?: unknown }>(request, 11 * 1024 * 1024);
     if (!markdown) return NextResponse.json({ error: "markdown field is required" }, { status: 400 });
-    const current = await store.read(filename);
+    let current: Awaited<ReturnType<typeof store.read>>;
+    try {
+      current = await store.read(filename);
+    } catch (err) {
+      const invalid = invalidYamlResponse(filename, err);
+      if (invalid) return invalid;
+      throw err;
+    }
     if (current.storage?.mode === "database") {
       if (!identity.userId) {
         return NextResponse.json({ error: "Cloud document sync requires an authenticated user.", code: "SYNC_MUTATION_UNAVAILABLE" }, { status: 503 });

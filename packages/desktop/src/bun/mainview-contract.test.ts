@@ -17,6 +17,19 @@ function compact(source: string): string {
 }
 
 describe("desktop mainview contract", () => {
+  test("the empty workspace shows why its import was refused; it has no map with a status line (#1261)", async () => {
+    const app = compact(await readFile(APP_SOURCE, "utf8"));
+    const empty = app.slice(app.indexOf('data-testid="empty-workspace"'), app.indexOf("<ResizableEditor"));
+    expect(empty).toContain('{statusMessage && <p role="status"');
+  });
+
+  test("an import refused for its YAML is shown with file and reason, not as an OPML failure (#1261)", async () => {
+    const bun = compact(await readFile(BUN_SOURCE, "utf8"));
+    expect(bun).toContain("const source = await readImportSource(srcPath); if (\"filePath\" in source) return source;");
+    const app = compact(await readFile(APP_SOURCE, "utf8"));
+    expect(app).toContain("setStatusMessage(`${result.loadIssue.path}: ${loadIssueExplanation(result.loadIssue, locale)}`)");
+  });
+
   test("exposes stable shell, header, loading and empty-state selectors", async () => {
     const source = await readFile(APP_SOURCE, "utf8");
 
@@ -172,8 +185,9 @@ describe("desktop mainview contract", () => {
     expect(renderer).toContain("await loadFile(filename);");
     expect(renderer).toContain("else if (currentFileRef.current === null && connectionMode === \"local\") { await loadWorkspace(\"fileChanged\"); }");
 
-    expect(main).toContain("let content = await readFile(srcPath, \"utf-8\");");
-    expect(main).toContain("content = importOpml(content).markdown;");
+    const importSource = compact(await readFile(join(ROOT, "bun", "import-source.ts"), "utf8"));
+    expect(importSource).toContain("let content = await readFile(srcPath, \"utf-8\");");
+    expect(importSource).toContain("content = importOpml(content).markdown;");
     expect(main).toContain("const filename = sanitizeMarkdownFilename(sourceName);");
     expect(main).toContain("await saveExportFile(Utils.paths.downloads, filename, dataBase64)");
     expect(main).toContain("const destPath = resolveMarkdownPath(bloommdDir, filename); const doc = parseFile(destPath, content); await localStore.write(doc);");

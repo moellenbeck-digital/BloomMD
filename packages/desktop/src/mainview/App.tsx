@@ -42,6 +42,7 @@ import {
   type CreateEntryKind,
   fileEntryIsActive,
   requestNodeFocus,
+  loadIssueExplanation,
   bytesToBase64,
   DELIVER_EXPORT_EVENT,
   type DeliverExportDetail,
@@ -208,6 +209,7 @@ export function App() {
   const yDoc = useMindMapStore((s) => s.yDoc);
   const syncStatus = useMindMapStore((s) => s.syncStatus);
   const readOnly = useMindMapStore((s) => s.readOnly);
+  const statusMessage = useMindMapStore((s) => s.statusMessage);
   const [files, setFiles] = useState<MindMapListEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [workspaceNavigationPending, setWorkspaceNavigationPending] = useState(false);
@@ -1288,6 +1290,7 @@ export function App() {
     const result = await importFile();
     if (!("frontmatter" in result)) {
       if (result.error) useMindMapStore.getState().setStatusMessage(`${t.importOpmlFailed} ${result.error}`);
+      if (result.loadIssue) useMindMapStore.getState().setStatusMessage(`${result.loadIssue.path}: ${loadIssueExplanation(result.loadIssue, locale)}`);
       return;
     }
     const doc: MindMapDocument = {
@@ -1306,7 +1309,7 @@ export function App() {
       await connectRemoteFileSync(importedFilename);
     }
     await refreshFileList();
-  }, [assertRemoteWriteAccess, clearForwardNavigation, connectionMode, syncUrl, setDocument, refreshFileList, connectRemoteFileSync, t]);
+  }, [locale, assertRemoteWriteAccess, clearForwardNavigation, connectionMode, syncUrl, setDocument, refreshFileList, connectRemoteFileSync, t]);
 
   // Export: the toolbar builds the file; the webview cannot reliably download blobs, so the bun
   // process saves it into the Downloads folder and shows it there.
@@ -2456,6 +2459,7 @@ export function App() {
                 <p className="mt-2 text-sm leading-6 text-[var(--color-ink-muted)]">
                   {t.emptyWorkspace}
                 </p>
+                {statusMessage && <p role="status" className="mt-3 break-words text-sm leading-6 text-[var(--color-ink)]">{statusMessage}</p>}
                 <div className="mt-5 flex flex-wrap justify-center gap-2">
                   <button
                     type="button"

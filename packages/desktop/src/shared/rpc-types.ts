@@ -246,7 +246,7 @@ export interface NativeDialogResults {
   chooseResourceFile: { path: string | null; error?: string };
   /** Picks the folder to publish as a shared workspace; unlike `chooseDirectory` it switches nothing. */
   choosePublicationFolder: { path: string | null; error?: string };
-  importFile: SerializedDocument | { filePath: null; error?: string };
+  importFile: SerializedDocument | { filePath: null; error?: string; loadIssue?: WorkspaceLoadIssue };
 }
 
 export type NativeDialogMethod = keyof NativeDialogResults;

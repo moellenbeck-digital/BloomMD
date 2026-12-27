@@ -637,10 +637,7 @@ export class SyncProvider {
     const offline = this.offline;
     // Cleared first, so that leaving does not queue the discarded state again.
     this.offline = null;
-    if (this.persistHandler) this.doc.off("update", this.persistHandler);
-    if (this.pageHideHandler && typeof window !== "undefined") window.removeEventListener("pagehide", this.pageHideHandler);
-    if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.persistHandler = this.pageHideHandler = this.saveTimer = null;
+    this.stopPersisting();
     this.destroy();
     await offline?.storage.clear(offline.key);
   }
@@ -651,12 +648,7 @@ export class SyncProvider {
     this.logHandler = null;
     if (this.offline) {
       void this.saveNow();
-      if (this.persistHandler) this.doc.off("update", this.persistHandler);
-      this.persistHandler = null;
-      if (this.pageHideHandler && typeof window !== "undefined") window.removeEventListener("pagehide", this.pageHideHandler);
-      this.pageHideHandler = null;
-      if (this.saveTimer) clearTimeout(this.saveTimer);
-      this.saveTimer = null;
+      this.stopPersisting();
     }
     this.awareness.destroy();
     this.confirmed.destroy();
@@ -664,6 +656,14 @@ export class SyncProvider {
     this.onUnsentLargeChange = null;
     this.onFailure = null;
     this.onAwarenessChange = null;
+  }
+
+  /** Removes the listeners and the timer that write the local queue. */
+  private stopPersisting(): void {
+    if (this.persistHandler) this.doc.off("update", this.persistHandler);
+    if (this.pageHideHandler && typeof window !== "undefined") window.removeEventListener("pagehide", this.pageHideHandler);
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.persistHandler = this.pageHideHandler = this.saveTimer = null;
   }
 
   /** Explicitly retry a connection that stopped after a terminal or exhausted failure. */

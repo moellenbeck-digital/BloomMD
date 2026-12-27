@@ -252,6 +252,14 @@ describe("input into a node of a late seed (#1199, real SyncProvider over WebSoc
   }
 });
 
+/** What the offline queue of a device still holds. */
+async function queued(storage: ReturnType<typeof createMemoryOfflineStorage>): Promise<string[]> {
+  const record = await storage.load("k");
+  const doc = new (documentToYDoc(parseFile("spaeter-seed.md", ROOM_MARKDOWN)).constructor as new () => Doc)();
+  applyUpdate(doc, record!.state);
+  return shown(doc);
+}
+
 /** Cases that still lose input. They pin today's behaviour; see #1211 for the decision. */
 describe("late seed: known limits (#1211)", () => {
   const typeInto = (title: string) => (doc: Doc) => {
@@ -265,9 +273,11 @@ describe("late seed: known limits (#1211)", () => {
     const first = await run("room-state-arrived", "seed", true, { server, edit: typeInto("Alpha"), expected: ["Alpha: Alpha getippt", "Beta: B", "Wurzel: "] });
     expect(first.result.failures).toEqual([]);
     // The second device opened the note before the first one typed.
-    const second = await run("before-connect", "seed", true, { server, edit: typeInto("Beta") });
+    const storage = createMemoryOfflineStorage();
+    const second = await run("before-connect", "seed", true, { server, storage, edit: typeInto("Beta") });
     expect(second.result.failures).toEqual(["document-conflict"]);
     expect(second.result.room).toEqual(["Alpha: Alpha getippt", "Beta: B", "Wurzel: "]);
+    expect(await queued(storage)).toContain("Beta: Beta getippt");
   }, 20_000);
 
   test("socket closes right after the input, with offline queue: reported, the input stays in the queue", async () => {
@@ -275,13 +285,10 @@ describe("late seed: known limits (#1211)", () => {
     const outcome = await run("room-state-arrived", "seed", true, { storage, thenClose: true });
     expect(outcome.result.failures).toEqual(["document-conflict"]);
     expect(outcome.result.room).toEqual(UNTOUCHED);
-    const record = await storage.load("k");
-    const queued = new (documentToYDoc(parseFile("spaeter-seed.md", ROOM_MARKDOWN)).constructor as new () => Doc)();
-    applyUpdate(queued, record!.state);
-    expect(shown(queued)).toContain("Alpha getippt: Text getippt");
+    expect(await queued(storage)).toContain("Alpha getippt: Text getippt");
   }, 20_000);
 
-  // The web, desktop and mobile apps always have a queue (IndexedDB).
+  // The web, desktop and mobile apps have a queue wherever IndexedDB is available.
   test("socket closes right after the input, without offline queue: gone without a report", async () => {
     const outcome = await run("room-state-arrived", "seed", false, { thenClose: true });
     expect(outcome.result).toEqual({ failures: [], room: UNTOUCHED, device: UNTOUCHED });

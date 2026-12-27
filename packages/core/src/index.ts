@@ -25,7 +25,7 @@ export {
 export { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteHistorySource, type NoteRevision } from "./note-history";
 export { collapseUnchanged, diffLines, diffStats, type DiffKind, type DiffLine, type DiffStats } from "./diff";
 export { addNode, deleteNode, moveNode, renameNode } from "./operations";
-export { FileStore } from "./fileStore";
+export { FileStore, type FileWriteOptions } from "./fileStore";
 export { filenameForTitle, filenameForTitleInPath, normalizeMarkdownFilename, normalizeMarkdownPath, normalizeFolderPath, sanitizeMarkdownFilename, resolveMarkdownPath, resolveFolderPath } from "./paths";
 export { contentRevision } from "./file-revision";
 export { documentToYDoc, yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";

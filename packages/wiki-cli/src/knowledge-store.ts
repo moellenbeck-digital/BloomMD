@@ -3,9 +3,10 @@
  * cloud workspace. Both expose the same small interface; access rules, the change log, undo and
  * proposals are handled once in `KnowledgeService`.
  */
-import { appendFile, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { accessFor, AgentLedger, areaSegments, CLOUD_AREA_SEPARATOR, cloudAreaOf, foldName, vaultAreaPath, type AgentAccessConfig, type AgentStateFiles } from "@bloommd/core/agent-ledger";
+import { withFileLock } from "@bloommd/core/file-lock";
 import { knowledgeVersion, type KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { parseFile, serializeForTransport } from "@bloommd/core/parser";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
@@ -64,8 +65,8 @@ export interface KnowledgeStore {
   freePath(area: string, title: string): Promise<string>;
   /** When a map last changed, without opening it (vault only); null for a missing map. */
   fileTimes?(path: string): Promise<KnowledgeFileTimes | null>;
-  /** Deletes a map (vault only); without it, undoing a created map is refused. */
-  remove?(path: string): Promise<void>;
+  /** Deletes a map (vault only), only while it still has `expectedVersion`; without it, undoing a created map is refused. */
+  remove?(path: string, expectedVersion?: string): Promise<void>;
   /** Where requests (and, for a vault, config, log, history and proposals) live on this machine. */
   readonly stateDir: string;
   /**
@@ -121,6 +122,27 @@ export function safeVaultPath(input: string): string {
 /** A title as a file or folder name (the name a vault map gets for it). */
 export function safeSegment(value: string): string {
   return sanitizeMarkdownFilename(`${value}.md`).replace(/\.md$/i, "").replace(/[\\/]/g, "-").replace(/[.\s]+$/, "").trim();
+}
+
+/**
+ * Writes next to the target and renames: Obsidian, iCloud and other processes never see a half-written
+ * file, and the content is on disk before the new name points to it.
+ */
+async function writeAtomically(full: string, text: string): Promise<void> {
+  const temp = join(dirname(full), `.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.bloommd-tmp`);
+  try {
+    const handle = await open(temp, "wx");
+    try {
+      await handle.writeFile(text, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await rename(temp, full);
+  } finally {
+    // Gone after the rename; left over only when something failed.
+    await rm(temp, { force: true });
+  }
 }
 
 /** Reading a file iCloud is still syncing can block indefinitely; give up after this long. */
@@ -225,19 +247,20 @@ export class VaultKnowledgeStore implements KnowledgeStore {
 
   async write(path: string, markdown: string, expectedVersion: string | null): Promise<KnowledgeWriteResult> {
     const { safe, full } = await this.resolve(path);
-    const exists = await stat(full).then(() => true, () => false);
-    const current = exists ? await this.readText(safe, full) : null;
-    if (expectedVersion === null ? current !== null : current === null || knowledgeVersion(current) !== expectedVersion) {
-      throw new KnowledgeConflictError(safe);
-    }
-    await mkdir(dirname(full), { recursive: true });
-    // Write next to the target and rename: Obsidian and iCloud never see a half-written note.
-    const temp = join(dirname(full), `.${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}.bloommd-tmp`);
-    await writeFile(temp, markdown, "utf8");
-    await rename(temp, full);
-    this.listings.clear();
-    const times = await this.fileTimes(safe).catch(() => null);
-    return { path: safe, markdown, version: knowledgeVersion(markdown), ...(times ? { fileChangedAt: times.changedAt } : {}) };
+    // Several agents run as several processes: reading, comparing the version and replacing the
+    // file happen under one lock, or the later write drops the earlier one without notice (#1260).
+    return withFileLock(full, async () => {
+      const exists = await stat(full).then(() => true, () => false);
+      const current = exists ? await this.readText(safe, full) : null;
+      if (expectedVersion === null ? current !== null : current === null || knowledgeVersion(current) !== expectedVersion) {
+        throw new KnowledgeConflictError(safe);
+      }
+      await mkdir(dirname(full), { recursive: true });
+      await writeAtomically(full, markdown);
+      this.listings.clear();
+      const times = await this.fileTimes(safe).catch(() => null);
+      return { path: safe, markdown, version: knowledgeVersion(markdown), ...(times ? { fileChangedAt: times.changedAt } : {}) };
+    });
   }
 
   async freePath(area: string, title: string): Promise<string> {
@@ -251,9 +274,13 @@ export class VaultKnowledgeStore implements KnowledgeStore {
     throw new Error(`No free file name for "${title}".`);
   }
 
-  async remove(path: string): Promise<void> {
-    await rm((await this.resolve(path)).full, { force: true });
-    this.listings.clear();
+  async remove(path: string, expectedVersion?: string): Promise<void> {
+    const { safe, full } = await this.resolve(path);
+    await withFileLock(full, async () => {
+      if (expectedVersion !== undefined && knowledgeVersion(await this.readText(safe, full)) !== expectedVersion) throw new KnowledgeConflictError(safe);
+      await rm(full, { force: true });
+      this.listings.clear();
+    });
   }
 }
 
@@ -398,7 +425,8 @@ export function nodeStateFiles(stateDir: string): AgentStateFiles {
     }),
     async write(name, text) {
       await mkdir(dirname(full(name)), { recursive: true });
-      await writeFile(full(name), text, "utf8");
+      // Another process may read proposals or history right now.
+      await writeAtomically(full(name), text);
     },
     async append(name, text) {
       await mkdir(dirname(full(name)), { recursive: true });

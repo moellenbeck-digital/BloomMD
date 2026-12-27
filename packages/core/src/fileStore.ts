@@ -1,6 +1,7 @@
 import { reconcileDocumentIds } from "./reconcile-document";
 import { constants } from "node:fs";
 import { access, copyFile, mkdir, readdir, readFile, rename, stat, writeFile, unlink  } from "node:fs/promises";
+import { FileLockUnavailableError, withFileLock } from "./file-lock";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { assertPathInDirectory, normalizeMarkdownFilename, resolveMarkdownPath, normalizeMarkdownPath, normalizeFolderPath, resolveFolderPath } from "./paths";
 import { parseFile, serializeToMarkdown } from "./parser";
@@ -14,6 +15,16 @@ import type {
   MindMapListEntry,
 } from "./types";
 import type { WorkspaceFileInput } from "./workspace-graph";
+
+export interface FileWriteOptions {
+  /**
+   * Runs under the file's lock, directly before the write, with the content then on disk (null: no
+   * file). Throw to abort: nothing is written or backed up and `write` rejects with that error. It
+   * must not take the lock of the same file again (no `FileStore` change, no `withFileLock`). If the
+   * lock folder cannot be used, it still runs, but without protection against other processes.
+   */
+  precondition?: (currentMarkdown: string | null) => void | Promise<void>;
+}
 
 /** Called only by explicitly tolerant readers; strict readers still reject failed entries. */
 export type FileReadIssueHandler = (path: string, error: unknown) => void;
@@ -190,8 +201,8 @@ export class FileStore {
     return buildWorkspaceMindMap(files, { title, source: this.baseDir, parsedDocuments, cache: this.workspaceCache });
   }
 
-  async write(doc: MindMapDocument): Promise<void> {
-    await this.writeDocument(doc, "w");
+  async write(doc: MindMapDocument, options: FileWriteOptions = {}): Promise<void> {
+    await this.writeDocument(doc, "w", options.precondition);
   }
 
   /**
@@ -208,14 +219,23 @@ export class FileStore {
     }
   }
 
-  private async writeDocument(doc: MindMapDocument, flag: "w" | number): Promise<void> {
+  private async writeDocument(doc: MindMapDocument, flag: "w" | number, precondition?: FileWriteOptions["precondition"]): Promise<void> {
     if (doc.derived?.kind === "workspace") {
       throw new Error("Workspace maps are derived views and cannot be saved as one Markdown file.");
     }
     const markdown = serializeToMarkdown(doc);
     const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
-    await this.backupExistingFile(filePath);
-    await writeFile(filePath, markdown, { encoding: "utf-8", flag });
+    // An agent in another process must not write between its version check and this save (#1260).
+    await this.locked(filePath, async () => {
+      if (precondition) {
+        await precondition(await readFile(filePath, "utf-8").catch((error: unknown) => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+          throw error;
+        }));
+      }
+      await this.backupExistingFile(filePath);
+      await writeFile(filePath, markdown, { encoding: "utf-8", flag });
+    });
     const filename = relative(resolve(this.baseDir), filePath).split("\\").join("/");
     // This exact write, unlike an external change, proves identity even for identical duplicates.
     const saved = structuredClone(doc);
@@ -226,13 +246,18 @@ export class FileStore {
 
   async delete(filename: string): Promise<void> {
     const filePath = resolveMarkdownPath(this.baseDir, filename);
-    await unlink(filePath);
+    await this.locked(filePath, () => unlink(filePath));
     await this.followSyncHistory(normalizeMarkdownPath(filename), null);
   }
 
   /** Renames or moves a note. The caller has checked that nothing is at the target. */
   async rename(filename: string, newFilename: string): Promise<void> {
-    await rename(resolveMarkdownPath(this.baseDir, filename), resolveMarkdownPath(this.baseDir, newFilename));
+    const from = resolveMarkdownPath(this.baseDir, filename);
+    const to = resolveMarkdownPath(this.baseDir, newFilename);
+    // Both names share one lock when only case or Unicode form changes. Sorted, so two renames cannot wait for each other.
+    const [first, second] = [from, to].sort();
+    const move = () => rename(from, to);
+    await this.locked(first!, from.normalize("NFC").toLowerCase() === to.normalize("NFC").toLowerCase() ? move : () => this.locked(second!, move));
     await this.followSyncHistory(normalizeMarkdownPath(filename), normalizeMarkdownPath(newFilename));
   }
 
@@ -291,18 +316,23 @@ export class FileStore {
     if (markdown === null) throw new Error("BACKUP_NOT_FOUND");
     // A backup that no longer parses must not replace a note that does.
     parseFile(filePath, markdown);
-    const previous = await readFile(filePath).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
+    const { previous, created } = await this.locked(filePath, async () => {
+      const previous = await readFile(filePath).catch((error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw error;
+      });
+      const created = await this.backupExistingFile(filePath, true, false);
+      await writeFile(filePath, markdown, "utf-8");
+      return { previous, created };
     });
-    const created = await this.backupExistingFile(filePath, true, false);
-    await writeFile(filePath, markdown, "utf-8");
     const document = await this.read(normalized);
     return {
       document,
       undo: async () => {
-        if (previous) await writeFile(filePath, previous);
-        else await unlink(filePath).catch(() => undefined);
+        await this.locked(filePath, async () => {
+          if (previous) await writeFile(filePath, previous);
+          else await unlink(filePath).catch(() => undefined);
+        });
         if (created) {
           await unlink(join(this.backupDirFor(filePath), created)).catch((error: unknown) => {
             if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -311,6 +341,20 @@ export class FileStore {
       },
       commit: () => this.pruneBackups(filePath),
     };
+  }
+
+  /**
+   * The lock the agents use, around one change of `filePath`. Without a usable lock folder (e.g. a
+   * container without a home folder) the change still happens: a user's save must not be lost.
+   */
+  private async locked<T>(filePath: string, task: () => Promise<T>): Promise<T> {
+    try {
+      return await withFileLock(filePath, task);
+    } catch (error) {
+      if (!(error instanceof FileLockUnavailableError)) throw error;
+      console.warn("[BloomMD] Saving without the cross-process lock:", error.message);
+      return task();
+    }
   }
 
   /**

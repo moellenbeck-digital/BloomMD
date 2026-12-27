@@ -316,3 +316,26 @@ test("#882 a host that creates new maps gets the draft; the open document is lef
   expect(drafts).toHaveLength(1);
   expect(useMindMapStore.getState().document?.filePath).toBe("alpha.md");
 });
+
+test("importing a note with invalid YAML names the file and the reason (#1261)", async () => {
+  const win = new Window({ url: "https://bloommd.test/app" });
+  globalThis.window = win as unknown as Window & typeof globalThis.window;
+  globalThis.document = win.document as unknown as Document;
+  globalThis.localStorage = win.localStorage;
+  globalThis.FileReader = win.FileReader as unknown as typeof FileReader;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  let created = 0;
+  root = createRoot(container);
+  flushSync(() => root!.render(<Toolbar onNewFile={() => { created += 1; return true; }} />));
+
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const file = new win.File(["---\ntitle: Synthetic: broken\n---\n# Broken\n"], "broken.md", { type: "text/markdown" });
+  Object.defineProperty(input, "files", { configurable: true, value: [file] });
+  flushSync(() => { input.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event); });
+  for (let i = 0; i < 50 && !useMindMapStore.getState().statusMessage; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+
+  expect(useMindMapStore.getState().statusMessage).toStartWith("broken.md: ");
+  expect(useMindMapStore.getState().statusMessage).toContain("YAML");
+  expect(created).toBe(0);
+});

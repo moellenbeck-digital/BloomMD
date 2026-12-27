@@ -42,6 +42,7 @@ import {
   type CreateEntryKind,
   fileEntryIsActive,
   requestNodeFocus,
+  loadIssueExplanation,
   bytesToBase64,
   DELIVER_EXPORT_EVENT,
   type DeliverExportDetail,
@@ -1270,6 +1271,7 @@ export function App() {
     const result = await importFile();
     if (!("frontmatter" in result)) {
       if (result.error) useMindMapStore.getState().setStatusMessage(`${t.importOpmlFailed} ${result.error}`);
+      if (result.loadIssue) useMindMapStore.getState().setStatusMessage(`${result.loadIssue.path}: ${loadIssueExplanation(result.loadIssue, locale)}`);
       return;
     }
     const doc: MindMapDocument = {
@@ -1288,7 +1290,7 @@ export function App() {
       await connectRemoteFileSync(importedFilename);
     }
     await refreshFileList();
-  }, [assertRemoteWriteAccess, clearForwardNavigation, connectionMode, syncUrl, setDocument, refreshFileList, connectRemoteFileSync, t]);
+  }, [locale, assertRemoteWriteAccess, clearForwardNavigation, connectionMode, syncUrl, setDocument, refreshFileList, connectRemoteFileSync, t]);
 
   // Export: the toolbar builds the file; the webview cannot reliably download blobs, so the bun
   // process saves it into the Downloads folder and shows it there.

@@ -2,9 +2,7 @@ import { workspaceLoadIssue, type WorkspaceLoadIssue } from "../shared/workspace
 import Electrobun, { BrowserWindow, BrowserView, Updater, Utils } from "electrobun/bun";
 import {
   FileStore,
-  OpmlError,
   buildWorkspaceMindMap,
-  importOpml,
   normalizeMarkdownFilename,
   normalizeMarkdownPath,
   parseFile,
@@ -16,6 +14,7 @@ import { watchWorkspace } from "./workspace-watcher";
 import { createLocalMindmap } from "./create-local-mindmap";
 import { openFolderDialog } from "./folder-dialog";
 import { saveExportFile } from "./save-export";
+import { readImportSource } from "./import-source";
 import { copyFile, mkdir, readFile, access, stat } from "node:fs/promises";
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
@@ -996,19 +995,9 @@ async function runImportFile() {
       return { filePath: null };
     }
 
-    let content = await readFile(srcPath, "utf-8");
-    let sourceName = srcPath.split("/").pop() || "imported.md";
-    if (/\.opml$/i.test(sourceName)) {
-      // OPML becomes a new Markdown map; the title follows the file name, as for .md files.
-      try {
-        content = importOpml(content).markdown;
-      } catch (err) {
-        if (!(err instanceof OpmlError)) throw err;
-        console.error("[BloomMD] OPML import failed:", err);
-        return { filePath: null, error: err.message };
-      }
-      sourceName = sourceName.replace(/\.opml$/i, ".md");
-    }
+    const source = await readImportSource(srcPath);
+    if ("filePath" in source) return source;
+    const { sourceName, content } = source;
     const filename = sanitizeMarkdownFilename(sourceName);
 
     if (isRemote()) {

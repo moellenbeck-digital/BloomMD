@@ -1,9 +1,20 @@
 /**
  * A lock between processes for "read, check, write" on one file (#1260). Node and Bun, no dependency.
  *
- * The lock files live on this machine, outside the vault (`~/.bloommd/locks`, or `BLOOMMD_LOCK_DIR`):
- * iCloud and Obsidian never see them. Processes on other machines that sync the same folder are not
- * covered.
+ * The lock files live on this machine, outside the vault (`/tmp/bloommd-locks-<user id>`, on Windows
+ * `~/.bloommd/locks`; `BLOOMMD_LOCK_DIR` overrides both): iCloud and Obsidian never see them.
+ *
+ * Not covered:
+ * - Processes on other machines that sync the same folder.
+ * - Processes that do not see the same lock folder: another user account on a shared vault, another
+ *   value of `BLOOMMD_LOCK_DIR`, a container or sandbox with its own `/tmp`. Two accounts that point
+ *   `BLOOMMD_LOCK_DIR` at one folder do not share it either: it is created for its owner only, so the
+ *   second one cannot use it.
+ * - A live holder is judged dead by a process that cannot see it: containers or Linux sandboxes with
+ *   their own process ids, the same host name and a shared lock folder. On Linux a jump of the system
+ *   clock can also change the reported start time.
+ * - A holder judged by its heartbeat (another host name, e.g. the machine was renamed) and silent for
+ *   60 s is taken over; if it was only stalled, it still writes afterwards.
  *
  * Per locked file there is one folder with numbered claims. The highest number is the holder; a claim
  * renamed to `<n>.free` was released. A claim is created exclusively, so of several waiters exactly one
@@ -12,8 +23,8 @@
  */
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { homedir, hostname, userInfo } from "node:os";
+import { chmod, link, lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { homedir, hostname } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
 /** How long to wait for a holder that is alive before giving up. */
@@ -22,7 +33,7 @@ const WAIT_MS = 30_000;
 const HEARTBEAT_MS = 5_000;
 const HEARTBEAT_STALE_MS = 60_000;
 
-/** The lock folder cannot be used (e.g. no writable home folder). */
+/** The lock folder cannot be used (not writable, or not a folder of this user). */
 export class FileLockUnavailableError extends Error {}
 
 /** Another live process kept the lock too long. */
@@ -40,19 +51,27 @@ interface Holder {
 }
 
 /**
- * The home of the user account rather than `HOME`: agents started with their own `HOME` must still
- * meet in the same folder.
+ * Built from the user id alone: agents are started with their own `HOME` (and `TMPDIR`) and must
+ * still meet in the same folder. Neither `os.homedir()` nor, under Bun, `os.userInfo().homedir`
+ * would do: both follow `HOME`.
  */
 export function fileLockDirectory(): string {
   if (process.env.BLOOMMD_LOCK_DIR) return process.env.BLOOMMD_LOCK_DIR;
-  let home: string;
-  try {
-    home = userInfo().homedir;
-  } catch {
-    // A user id without an account entry (some containers).
-    home = homedir();
-  }
-  return join(home, ".bloommd", "locks");
+  // Windows has no user id; its home folder does not come from `HOME`.
+  const uid = process.getuid?.();
+  return uid === undefined ? join(homedir(), ".bloommd", "locks") : `/tmp/bloommd-locks-${uid}`;
+}
+
+/** `/tmp` is writable for everyone: the default folder must be a real folder of this user, closed to others. */
+async function prepareDefaultDirectory(directory: string): Promise<void> {
+  const uid = process.getuid?.();
+  if (process.env.BLOOMMD_LOCK_DIR || uid === undefined) return;
+  await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") throw error;
+  });
+  const info = await lstat(directory);
+  if (!info.isDirectory() || info.uid !== uid) throw Object.assign(new Error("Not a folder of this user."), { code: "EACCES" });
+  if (info.mode & 0o077) await chmod(directory, 0o700);
 }
 
 /** The start time of a running process, "" for a zombie, null when the system cannot tell. */
@@ -141,8 +160,10 @@ async function lockKey(path: string): Promise<string> {
 }
 
 async function acquire(path: string, waitMs: number): Promise<string> {
-  const folder = join(fileLockDirectory(), await lockKey(path));
+  const directory = fileLockDirectory();
+  const folder = join(directory, await lockKey(path));
   try {
+    await prepareDefaultDirectory(directory);
     await mkdir(folder, { recursive: true, mode: 0o700 });
     const probe = join(folder, `.${randomUUID()}`);
     await writeFile(probe, "", "utf8");
@@ -183,6 +204,23 @@ async function acquire(path: string, waitMs: number): Promise<string> {
   }
 }
 
+/**
+ * Marks the claim as released. When it cannot be renamed, a marker next to it says the same, so a
+ * long running process does not keep the file locked; removing the claim is the last resort.
+ */
+async function release(claim: string): Promise<void> {
+  try {
+    await rename(claim, `${claim}.free`);
+  } catch {
+    try {
+      await writeFile(`${claim}.free`, "", { flag: "wx" }).catch(() => rm(claim));
+    } catch (error) {
+      // The claim is passed over once this process ends; the write itself is done.
+      console.warn("[BloomMD] Lock could not be released:", claim, (error as NodeJS.ErrnoException).code ?? "unknown error");
+    }
+  }
+}
+
 /** Runs `task` while no other process (or call in this one) holds the lock of `path`. Do not nest it for one file. */
 export async function withFileLock<T>(path: string, task: () => Promise<T>, options: FileLockOptions = {}): Promise<T> {
   const claim = await acquire(path, options.waitMs ?? WAIT_MS);
@@ -195,7 +233,6 @@ export async function withFileLock<T>(path: string, task: () => Promise<T>, opti
     return await task();
   } finally {
     clearInterval(heartbeat);
-    // A claim that stays behind is passed over once this process ends; the write itself is done.
-    await rename(claim, `${claim}.free`).catch((error: unknown) => console.warn("[BloomMD] Lock could not be released:", claim, (error as NodeJS.ErrnoException).code ?? "unknown error"));
+    await release(claim);
   }
 }

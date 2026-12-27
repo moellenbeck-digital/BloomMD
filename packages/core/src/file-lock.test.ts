@@ -1,5 +1,6 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FileLockTimeoutError, withFileLock } from "./file-lock";
@@ -104,4 +105,64 @@ describe("lock between processes (#1260)", () => {
       process.env.BLOOMMD_LOCK_DIR = lockDir;
     }
   });
+
+  test("a claim that cannot be renamed is still released", async () => {
+    const file = join(root, "release.md");
+    const rename = spyOn(fs, "rename").mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "EPERM" }));
+    try {
+      await withFileLock(file, async () => undefined);
+      expect(rename).toHaveBeenCalled();
+      // This process is alive, so only the release lets the next caller in.
+      expect(await withFileLock(file, async () => "done", { waitMs: 1_500 })).toBe("done");
+    } finally {
+      rename.mockRestore();
+    }
+  });
+});
+
+// Without BLOOMMD_LOCK_DIR, as agents usually run: the folder must not follow HOME or TMPDIR.
+describe.skipIf(process.platform === "win32")("default lock folder, processes with their own HOME (#1260)", () => {
+  const node = Bun.which("node");
+
+  test.each([
+    ["bun", "bun"],
+    ["bun", "node"],
+    ["node", "bun"],
+  ])("a holder under %s keeps out a waiter under %s", async (first, second) => {
+    if (!node) throw new Error("This test needs node on PATH.");
+    const work = await mkdtemp(join(root, "homes-"));
+    // Node gets the module transpiled, so the test does not depend on its TypeScript support.
+    const module = join(work, "file-lock.mjs");
+    await writeFile(module, new Bun.Transpiler({ loader: "ts", target: "node" }).transformSync(await readFile(join(import.meta.dir, "file-lock.ts"), "utf8")));
+    const script = join(work, "take.mjs");
+    await writeFile(script, `import { withFileLock } from ${JSON.stringify(module)};
+const [file, mode] = process.argv.slice(2);
+try {
+  await withFileLock(file, async () => {
+    process.stdout.write("held");
+    if (mode === "keep") await new Promise((done) => setTimeout(done, 60_000));
+  }, { waitMs: 1_500 });
+} catch (error) {
+  process.stdout.write(error.constructor.name);
+}
+`);
+    const start = async (runtime: string, name: string, mode: string) => {
+      const home = join(work, name);
+      await mkdir(home);
+      const env: Record<string, string | undefined> = { ...process.env, HOME: home, TMPDIR: home };
+      delete env.BLOOMMD_LOCK_DIR;
+      return Bun.spawn([runtime === "node" ? node : process.execPath, script, join(work, "karte.md"), mode], { stdout: "pipe", stderr: "inherit", env });
+    };
+    const keeper = await start(first, "a", "keep");
+    try {
+      const reader = keeper.stdout.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("held");
+      reader.releaseLock();
+      const waiter = await start(second, "b", "try");
+      expect(await new Response(waiter.stdout).text()).toBe("FileLockTimeoutError");
+    } finally {
+      keeper.kill(9);
+      await keeper.exited;
+    }
+  }, 30_000);
 });

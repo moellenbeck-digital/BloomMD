@@ -394,3 +394,46 @@ describe("readTemplates", () => {
     await expect(new FileStore({ baseDir: tempDir }).readTemplates("../outside")).rejects.toThrow();
   });
 });
+
+describe("a note with invalid YAML (#1261)", () => {
+  const broken = "---\ntitle: Synthetic: broken\n---\n# Broken\n";
+
+  test("stays byte-identical while writers run in parallel, and their good notes lose nothing", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "bloommd-yaml-"));
+    try {
+      const brokenPath = join(directory, "broken.md");
+      const goodPath = join(directory, "good.md");
+      await writeFile(brokenPath, broken, "utf-8");
+      await writeFile(goodPath, "# Good\n", "utf-8");
+      const writers = Array.from({ length: 8 }, () => new FileStore({ baseDir: directory }));
+      const replacement = parser.parseFile(brokenPath, "# Replacement\n");
+      const results = await Promise.allSettled(writers.flatMap((store, index) => [
+        store.write(replacement),
+        store.update("good.md", (current) => parser.parseFile(goodPath, `${current.rawMarkdown}\n## Writer ${index}\n`)),
+      ]));
+      expect(results.filter((_, i) => i % 2 === 0).every((result) => result.status === "rejected")).toBe(true);
+      expect(results.filter((_, i) => i % 2 === 1).every((result) => result.status === "fulfilled")).toBe(true);
+      expect((await readFile(brokenPath)).equals(Buffer.from(broken))).toBe(true);
+      const good = await readFile(goodPath, "utf-8");
+      for (let index = 0; index < writers.length; index++) expect(good).toContain(`## Writer ${index}`);
+      expect((await readdir(directory)).filter((name) => name.endsWith(".bloommd-tmp"))).toEqual([]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  test("is never saved over", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "bloommd-yaml-"));
+    try {
+      const path = join(directory, "broken.md");
+      await writeFile(path, broken, "utf-8");
+      const store = new FileStore({ baseDir: directory });
+      const replacement = parser.parseFile(path, "# Replacement\n");
+      await expect(store.write(replacement)).rejects.toThrow("YAML");
+      await expect(store.overwrite(replacement)).rejects.toThrow("YAML");
+      expect(await readFile(path, "utf-8")).toBe(broken);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+});

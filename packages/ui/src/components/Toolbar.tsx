@@ -3,7 +3,8 @@
 import { shortId } from "@bloommd/core/ids";
 import { useCallback, useEffect, useRef, useImperativeHandle, forwardRef, useState, type MouseEvent, type ReactNode } from "react";
 import { AlertTriangle, FilePlus, History, FilePlus2, FolderPlus, Upload, Download, FileText, ListTree, FileDown, ImageDown, Shapes, Link2, Save, Check, RefreshCw, CircleHelp, Info, Sun, Moon, Palette, RotateCcw, Search, Languages, BookOpen, MessageSquare, UserCircle, Rocket, type LucideIcon } from "lucide-react";
-import { importOpml, isWorkspaceMindMap, OpmlError, parseFile, serializeToMarkdown } from "@bloommd/core/browser";
+import { importOpml, isWorkspaceMindMap, OpmlError, parseFile, serializeToMarkdown, workspaceLoadIssue } from "@bloommd/core/browser";
+import { loadIssueExplanation } from "./WorkspaceLoadNotice";
 import { MapExportError } from "../export/capture-map";
 import { buildTextExport, downloadExportFile, EXPORT_FORMATS, type ExportFile, type ExportFormat } from "../export/export-file";
 import { exportMapFile } from "../export/run-map-export";
@@ -325,7 +326,15 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
           }
           name = name.replace(/\.opml$/i, ".md");
         }
-        const doc = parseFile(name, raw);
+        let doc: ReturnType<typeof parseFile>;
+        try {
+          doc = parseFile(name, raw);
+        } catch (error) {
+          const issue = workspaceLoadIssue(name, error);
+          if (issue.kind !== "yaml") throw error;
+          setStatusMessage(`${name}: ${loadIssueExplanation(issue, locale)}`);
+          return;
+        }
         if (onNewFile) {
           Promise.resolve(onNewFile(doc)).catch((err: unknown) => console.error("Import save failed:", err));
           return;
@@ -340,7 +349,7 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
       reader.readAsText(file);
       e.target.value = "";
     },
-    [setDocument, onNewFile, platform, setStatusMessage, t.importOpmlFailed],
+    [setDocument, onNewFile, platform, setStatusMessage, locale, t.importOpmlFailed],
   );
 
   return (

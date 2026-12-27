@@ -1,6 +1,6 @@
 import { shortId } from "@bloommd/core/ids";
 import { useDesktopAutosave } from "./use-desktop-autosave";
-import { publishSharedFile, sharedMirrorFile } from "./shared-mirror-file";
+import { publishFileOverRoom, publishSharedFile, sharedMirrorFile } from "./shared-mirror-file";
 import { autosaveStatusText } from "./autosave-status-text";
 import { autosaveErrorText } from "./autosave-error-text";
 import { CloseFailureDialog } from "./CloseFailureDialog";
@@ -927,7 +927,15 @@ export function App() {
     const pending = fileConflict;
     if (!pending) return;
     setFileConflict(null);
+    const shared = sharedMirrorRef.current?.localFilename === pending.filename ? sharedMirrorRef.current.mirror : null;
     try {
+      // Reloading a shared note needs its room, see publishFileOverRoom.
+      if (shared && resolution !== "keep-mine" && useMindMapStore.getState().syncStatus !== "connected") {
+        useMindMapStore.getState().setStatusMessage(locale === "de"
+          ? "Neu laden geht erst, wenn die geteilte Notiz wieder verbunden ist."
+          : "Reloading works once the shared note is connected again.");
+        return setFileConflict(pending);
+      }
       if (resolution === "keep-mine") {
         const saved = await saveMindmap(pending.filePath, pending.mine, pending.storage, { overwrite: true });
         if (!saved.success) return setFileConflict(pending);
@@ -936,13 +944,17 @@ export function App() {
         await createMindmap(pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, pending.mine);
         await refreshFileList();
       }
+      // "Keep mine" wrote the file already, so a room that cannot take it now does not stop the load.
+      if (shared && !(await publishFileOverRoom(sharedFileAccess(pending.filename), shared)) && resolution !== "keep-mine") {
+        return setFileConflict(pending);
+      }
       // Loaded without saving first: "mine" is stored, copied or dropped by now.
       await loadFile(pending.filename, connectionMode === "remote", true);
     } catch (error) {
       console.error("[BloomMD] Resolving the file conflict failed:", error);
       setFileConflict(pending);
     }
-  }, [connectionMode, fileConflict, loadFile, refreshFileList]);
+  }, [connectionMode, fileConflict, loadFile, locale, refreshFileList, sharedFileAccess]);
 
   const refreshRemoteWorkspaces = useCallback(async () => {
     const context = await listRemoteWorkspaces();

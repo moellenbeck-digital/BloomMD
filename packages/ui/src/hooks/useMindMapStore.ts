@@ -309,8 +309,16 @@ function cancelRoomState(): RoomStateRequest | null {
   return pending;
 }
 
-/** The right comes from the ticket or the loaded note, never from the metadata of the Y.Doc. */
-function keepPermission(next: MindMapDocument, current: MindMapDocument | null): MindMapDocument {
+/**
+ * The right comes from the ticket or the loaded note, never from the metadata of the Y.Doc. A note the
+ * client writes into a local file itself also keeps its path and storage: the room's metadata would
+ * name another file and switch off the check for foreign changes (#1285).
+ */
+function keepPermission(next: MindMapDocument, current: MindMapDocument | null, localFile: boolean): MindMapDocument {
+  if (localFile && current) {
+    const { storage: _fromYDoc, ...rest } = next;
+    return { ...rest, filePath: current.filePath, ...(current.storage ? { storage: current.storage } : {}) };
+  }
   const permission = current?.storage?.permission;
   if (!next.storage || next.storage.permission === permission) return next;
   const { permission: _fromYDoc, ...storage } = next.storage;
@@ -553,7 +561,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const yNodes = yDoc.getMap("nodes");
     let observedDocument: MindMapDocument | null = doc;
     yNodes.observeDeep((_events, transaction) => {
-      const currentDoc = keepPermission(yDocToDocument(yDoc), get().document);
+      const currentDoc = keepPermission(yDocToDocument(yDoc), get().document, get().clientWritesFile);
       const { collapsedIds, focusNodeId, edgeMode } = get();
       const { nodes, edges } = computeLayout(currentDoc, collapsedIds, focusNodeId, edgeMode);
 

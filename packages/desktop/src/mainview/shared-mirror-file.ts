@@ -1,4 +1,4 @@
-import { serializeForTransport, type SharedDocumentMirrorFileAdapter, type SharedDocumentMirrorResult } from "@bloommd/core/browser";
+import { serializeForTransport, type SharedDocumentMirror, type SharedDocumentMirrorFileAdapter, type SharedDocumentMirrorResult } from "@bloommd/core/browser";
 import type { openMindmap, saveMindmap } from "./rpc";
 
 interface MirrorFileAccess {
@@ -35,4 +35,19 @@ export async function publishSharedFile(
   // Only a version the room has (or had) may be written over; a refused one stays foreign.
   if (result.kind === "published" || result.kind === "echo") access.adopt(file.fileRevision);
   return result;
+}
+
+/**
+ * "Reload" and "Save copy" of the conflict dialog: the room of a shared note still holds "mine", so
+ * the file's version has to go there first, or reloading shows "mine" again and the next input writes
+ * it over the file (#1285). False: the room does not have it, nothing may be reloaded.
+ */
+export async function publishFileOverRoom(
+  access: Pick<MirrorFileAccess, "open" | "adopt">,
+  mirror: Pick<SharedDocumentMirror, "getBinding" | "handleLocalMarkdown" | "resolveConflictUsingLocalMarkdown">,
+): Promise<boolean> {
+  const result = await publishSharedFile(access, (markdown) => mirror.getBinding().connectionState === "conflict"
+    ? mirror.resolveConflictUsingLocalMarkdown(markdown)
+    : mirror.handleLocalMarkdown(markdown));
+  return result.kind === "published";
 }

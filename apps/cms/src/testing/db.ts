@@ -44,3 +44,32 @@ export async function createTestDatabase(adminUrl: string): Promise<TestDatabase
     },
   };
 }
+
+/** The part of a `pg` pool that closing needs; `_clients` holds every connection, checked out or idle. */
+export interface ClosablePool {
+  on(event: "error", listener: (error: Error) => void): unknown;
+  end(): Promise<void>;
+  _clients?: { on(event: "error", listener: (error: Error) => void): unknown; end(): Promise<void> }[];
+}
+
+/** What a connection reports when the server ends it, as `drop database ... with (force)` does (#1277). */
+function isTermination(error: Error & { code?: string }): boolean {
+  return error.code === "57P01" || error.message === "Connection terminated unexpectedly";
+}
+
+/**
+ * Closes every connection of a pool, to be called before its database is dropped (#1277). `pool.end()` alone
+ * leaves checked out connections open (Payload keeps one for good) and then never resolves, so each
+ * connection is ended on its own. A termination that still arrives meanwhile is expected; other errors throw.
+ */
+export async function closePool(pool: ClosablePool): Promise<void> {
+  const onError = (error: Error) => {
+    if (!isTermination(error)) throw error;
+  };
+  const connections = [...(pool._clients ?? [])];
+  pool.on("error", onError);
+  for (const connection of connections) connection.on("error", onError);
+  // Not awaited: it only resolves once every checked out connection has been released.
+  void pool.end().catch(() => {});
+  await Promise.all(connections.map((connection) => connection.end()));
+}

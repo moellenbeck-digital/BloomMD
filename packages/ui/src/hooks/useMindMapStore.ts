@@ -143,6 +143,8 @@ interface MindMapState {
   /** File mode (#1251): the content of the file this session may write over. `shared` is what it held when it left the room, which the sync server writes into the file. */
   fileBase: { path: string; saved: string; shared?: string } | null;
   setFileRevision: (filePath: string, revision: string) => void;
+  /** The client writes the joined note's file itself (desktop shared note): the room does not. */
+  clientWritesFile: boolean;
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
   discardSync: () => Promise<void>;
   /**
@@ -154,9 +156,10 @@ interface MindMapState {
   connectSync: (syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   /**
    * `roomState` is for cloud notes only: the document is then built from the state of the room, if
-   * that is possible before any input. `permission` is the right named by the ticket.
+   * that is possible before any input. `permission` is the right named by the ticket. `localFile`
+   * marks a note whose file this client writes itself, so saves stay checked while connected.
    */
-  connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write" }) => void;
+  connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write"; localFile?: boolean }) => void;
   retrySync: () => void;
   disconnectSync: () => Promise<void>;
   /**
@@ -367,9 +370,9 @@ function matchNodeIds(from: MindMapDocument, to: MindMapDocument): Map<string, s
 export function fileBaseRevisions(doc: MindMapDocument): string[] | undefined {
   if (doc.storage) return undefined;
   if (doc.fileRevision) return [doc.fileRevision];
-  const { fileBase: base, syncStatus } = useMindMapStore.getState();
-  // A connected room is authoritative, and it writes the file itself: there is nothing to compare.
-  if (base?.path !== doc.filePath || syncStatus === "connected") return undefined;
+  const { fileBase: base, syncStatus, clientWritesFile } = useMindMapStore.getState();
+  // A connected room is authoritative and writes the file itself: there is nothing to compare.
+  if (base?.path !== doc.filePath || (syncStatus === "connected" && !clientWritesFile)) return undefined;
   return base.shared ? [base.saved, base.shared] : [base.saved];
 }
 
@@ -472,6 +475,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   },
 
   fileBase: null,
+  clientWritesFile: false,
 
   setFileRevision: (path, saved) => {
     set({ fileBase: { path, saved } });
@@ -753,7 +757,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // A session of another document is not carried over: `existing` is always the open document's.
     const unsent = previous?.unsent() ?? null;
     previous?.destroy();
-    set({ unsentLargeChange: false });
+    set({ unsentLargeChange: false, clientWritesFile: roomState?.localFile === true });
     cancelRoomState();
     const epoch = ++connectEpoch;
     // A ticket for reading holds for every way into the session. Only the store changes: the right

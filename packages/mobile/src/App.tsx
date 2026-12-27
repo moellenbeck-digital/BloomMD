@@ -38,6 +38,7 @@ import { BloomKeychain } from "@bloommd/capacitor-keychain";
 import { App as CapacitorApp } from "@capacitor/app";
 import { Browser } from "@capacitor/browser";
 import { markdownFilename, newNoteMarkdown } from "./mobile-files";
+import { resolveConflict } from "./resolve-conflict";
 import { shareExportFile, type ExportShareDeps } from "./export-share";
 import { createMobilePlatformAdapter, mobileFileSource } from "./platform-adapter";
 import { MobileRemoteClient, RemoteConflictError, RemoteRequestError } from "./remote-client";
@@ -400,17 +401,14 @@ export function App() {
     const pending = remoteConflict;
     if (!pending || !remoteClient) return;
     setRemoteConflict(null);
-    const filename = pending.document.filePath.split("/").pop() ?? "mindmap.md";
     try {
-      if (resolution === "keep-mine") await remoteClient.write(pending.document, { overwrite: true });
-      if (resolution === "save-copy") await remoteClient.create(filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, pending.mine);
-      setDocument(await remoteClient.read(filename));
+      await resolveConflict(remoteClient, pending, resolution);
       await refreshFiles();
     } catch (error) {
       console.error("[BloomMD] Resolving the conflict failed:", error);
       setRemoteConflict(pending);
     }
-  }, [refreshFiles, remoteClient, remoteConflict, setDocument]);
+  }, [refreshFiles, remoteClient, remoteConflict]);
 
   /** Opens the cloud mind maps of the signed-in account. */
   const connectRemote = useCallback(async (session: MobileSession) => {

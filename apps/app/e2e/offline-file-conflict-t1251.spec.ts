@@ -193,6 +193,43 @@ test("@t1251 file mode: a second save before the first answer does not conflict 
   }
 });
 
+test("@t1251 file mode: renaming the title while a save is under way renames the file", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    await cutSync(a);
+    await addChild(a.page, "Alpha", "Kind vor Umbenennen");
+
+    let writes = 0;
+    await a.page.route(alphaUrl(run), async (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      writes += 1;
+      const response = await route.fetch();
+      if (writes === 1) await new Promise((resolve) => setTimeout(resolve, 8_000));
+      await route.fulfill({ response });
+    });
+    await a.page.keyboard.press("ControlOrMeta+s");
+    await expect.poll(() => titles(run!), { timeout: 20_000 }).toContain("Kind vor Umbenennen");
+
+    const renamed = a.page.waitForResponse((response) => response.request().method() === "PATCH", { timeout: 30_000 });
+    // As the other cases do: a click would open the note's menu instead of selecting the root.
+    const root = node(a.page, run.rootTitle);
+    await root.dispatchEvent("click");
+    await root.press("r");
+    const input = a.page.getByTestId("node-rename-input");
+    await input.fill(`Umbenannt ${run.tag}`);
+    await input.press("Enter");
+    expect((await renamed).status()).toBe(200);
+    await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
+    await a.page.unrouteAll({ behavior: "wait" });
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
 test("@t1251 file mode: a failed reload of the saved version keeps the queued edits", async ({ browser }, testInfo) => {
   let run: Run | undefined;
   try {

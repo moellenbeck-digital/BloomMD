@@ -898,18 +898,20 @@ function HomeContent({
 
   // Saves run one after the other, so that each names the version the one before it wrote (#1251).
   const saveTailRef = useRef<Promise<unknown>>(Promise.resolve());
+  const inSaveOrder = useCallback(<T,>(write: () => Promise<T>): Promise<T> => {
+    const run = saveTailRef.current.then(write);
+    saveTailRef.current = run.catch(() => undefined);
+    return run;
+  }, []);
   const persistDocument = useCallback(
-    (doc: MindMapDocument) => {
-      const run = saveTailRef.current.then(() => {
+    (doc: MindMapDocument) =>
+      inSaveOrder(() => {
         // The note may have moved on while waiting: write what it is now.
         const open = useMindMapStore.getState().document;
         const same = open?.filePath === doc.filePath && open.storage?.documentId === doc.storage?.documentId;
         return writeDocument(same ? open : doc);
-      });
-      saveTailRef.current = run.catch(() => undefined);
-      return run;
-    },
-    [writeDocument],
+      }),
+    [inSaveOrder, writeDocument],
   );
 
   /** Toolbar and shortcut save: the outcome is shown by the toolbar and the conflict dialog. */
@@ -1811,7 +1813,9 @@ function HomeContent({
       const sameSession = () => useMindMapStore.getState().yDoc === session;
       let heldDocument: MindMapDocument | null = null;
 
-      const persistRenamedDocument = async (rollback = false) => {
+      // In the save order: a save still under way is answered first, and the note and its base are
+      // read when the request goes out. Otherwise it conflicts with that save (#1251).
+      const persistRenamedDocument = (rollback = false) => inSaveOrder(async () => {
         if (!titleChanged) return;
         let documentToPersist = isActiveFile ? heldDocument : renamedInactiveDocument;
         if (!documentToPersist) return;
@@ -1839,7 +1843,7 @@ function HomeContent({
         heldDocument = { ...documentToPersist, storage: storage ?? documentToPersist.storage, fileRevision };
         // The whole open document was written, so its edits up to here are saved.
         if (sameSession()) useMindMapStore.getState().markSaved(revisionBeforeSave);
-      };
+      });
 
       // The rename is done by then: a session that cannot be joined again does not undo it.
       const rejoinRoom = async (filename: string) => {
@@ -1971,10 +1975,8 @@ function HomeContent({
             if (isActiveFile && activeDocument) {
               await persistRenamedDocument(true);
             } else if (renamedInactiveDocument && previousTitle) {
-              await persistDocumentBeforeRename(
-                documentWithRootTitle(renamedInactiveDocument, previousTitle),
-                oldFilename,
-              );
+              const restored = documentWithRootTitle(renamedInactiveDocument, previousTitle);
+              await inSaveOrder(() => persistDocumentBeforeRename(restored, oldFilename));
             }
           } catch (rollbackError) {
             console.error(
@@ -2017,6 +2019,7 @@ function HomeContent({
       copy.fileRenameConflict,
       copy.fileRenameFailed,
       persistDocumentBeforeRename,
+      inSaveOrder,
       setDocumentFilePath,
       updateTabs,
       showNotice,

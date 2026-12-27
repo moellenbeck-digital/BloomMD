@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 
 let exchanged: unknown[] = [];
@@ -30,8 +30,17 @@ const post = (body: unknown, ip = "203.0.113.7") => route.POST(new Request("http
   body: JSON.stringify(body),
 }));
 
+const realNow = Date.now;
+
 describe("POST /api/mobile/token", () => {
+  afterEach(() => {
+    Date.now = realNow;
+  });
+
   beforeEach(() => {
+    // The limiter counts in fixed windows of the clock: stop it, so that no series of calls runs across a boundary.
+    const now = realNow();
+    Date.now = () => now;
     exchanged = [];
     result = null;
     resetMemoryRateLimitsForTests();

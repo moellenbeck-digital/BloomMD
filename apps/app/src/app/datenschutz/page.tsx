@@ -73,6 +73,7 @@ export default async function DatenschutzPage({ searchParams }: { searchParams: 
 
       <LegalSection title={en ? "Cookies and sessions" : "Cookies und Sessions"}>
         <p>{en ? "BloomMD uses technically necessary session cookies to recognise signed-in users and provide protected areas." : "BloomMD setzt technisch notwendige Session-Cookies ein, damit angemeldete Nutzer erkannt werden und geschützte Bereiche genutzt werden können."}</p>
+        <p>{en ? "If a signup cannot be completed, BloomMD stores the name you entered and the state of the consent checkbox for at most 5 minutes in a technically necessary cookie, so that you do not have to enter them again. The password is not stored in it." : "Wenn eine Registrierung nicht abgeschlossen werden kann, speichert BloomMD den eingegebenen Namen und den Stand des Zustimmungs-Häkchens für höchstens 5 Minuten in einem technisch notwendigen Cookie, damit du sie nicht erneut eingeben musst. Das Passwort wird darin nicht gespeichert."}</p>
         <p>{en ? <>Optional analytics consent is stored in the browser under `bloommd:analytics-consent:v1`.</> : <>Die optionale Analyse-Einwilligung wird im Browser unter `bloommd:analytics-consent:v1` gespeichert.</>}</p>
       </LegalSection>
 

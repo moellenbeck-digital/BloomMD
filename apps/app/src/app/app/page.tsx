@@ -28,6 +28,8 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
+import { cloudAreaOf } from "@bloommd/core/agent-ledger";
+import { areasOfFiles, filenameInArea, renamedCloudFilename } from "./map-area";
 import {
   MindMapCanvas,
   ResizableEditor,
@@ -59,6 +61,7 @@ import {
   type AboutBuildInfo,
   ConflictDialog,
   PlatformProvider,
+  usePlatform,
   createWebPlatformAdapter,
   resolveWorkspaceSourceNode,
   workspaceCreationFolder,
@@ -356,6 +359,34 @@ function loadMindmap(
     }));
 }
 
+/**
+ * A refused rename can still sit in a shared room: another client kept it open, and a rename that was
+ * not confirmed yet can come back on rejoining without the undo made while away (#838). Once the room shows the refused title again, it is
+ * undone there like any edit. Only exactly that title is replaced, once; returns how to stop watching.
+ */
+function undoRefusedTitle(refused: string, previous: string, stillOpen: () => boolean): () => void {
+  let unsubscribe = () => {};
+  let done = false;
+  const stop = () => {
+    done = true;
+    clearTimeout(timer);
+    unsubscribe();
+  };
+  // The state of the room arrives right after joining; later the title is left to the people in it.
+  const timer = setTimeout(stop, 10_000);
+  const check = () => {
+    const { document, syncStatus, renameNode } = useMindMapStore.getState();
+    if (done || syncStatus !== "connected" || !document || !stillOpen()) return;
+    if (document.nodes.get(document.rootId)?.title !== refused && document.frontmatter.title !== refused) return;
+    stop();
+    renameNode(document.rootId, previous);
+  };
+  // Not inside the store update that reports the merge.
+  unsubscribe = useMindMapStore.subscribe(() => queueMicrotask(check));
+  check();
+  return stop;
+}
+
 function documentWithRootTitle(
   doc: MindMapDocument,
   title: string,
@@ -449,6 +480,7 @@ function HomeContent({
   onWorkspaceHost: (host: WebWorkspaceHost | undefined) => void;
 }) {
   const { t, locale } = useLocale();
+  const platformAdapter = usePlatform();
   const copy = appCopy[locale];
   const localizedDocsUrl = `${docsUrl}${locale === "en" ? "?lang=en" : "?lang=de"}`;
   const { theme } = useTheme();
@@ -582,6 +614,8 @@ function HomeContent({
   const savedRevision = useMindMapStore((s) => s.savedRevision);
   const syncStatus = useMindMapStore((s) => s.syncStatus);
   const documentReadOnly = useMindMapStore((s) => s.readOnly);
+  // A viewer of a cloud workspace creates and saves nothing there; a local folder is the person's own (#838).
+  const canWrite = localWorkspaceActive || cloudWorkspace?.role !== "viewer";
   // A connected sync room already holds every edit, so only unsynced or offline edits are "unsaved".
   const hasUnsavedChanges = Boolean(
     document &&
@@ -597,6 +631,26 @@ function HomeContent({
   }, [editRevision, savedRevision, syncStatus]);
 
   const currentWorkspaceId = cloudWorkspace?.id ?? null;
+  // Areas of the cloud maps, for "new map in area" and the area field of the rename dialog (#838).
+  const [cloudAreas, setCloudAreas] = useState<string[]>([]);
+  useEffect(() => {
+    setCloudAreas([]);
+    if (!currentWorkspaceId) return;
+    let cancelled = false;
+    platformAdapter.files
+      .list()
+      .then((files) => {
+        if (!cancelled) setCloudAreas(areasOfFiles(files.map((file) => file.filename)));
+      })
+      .catch((error: unknown) => console.error("[BloomMD] Areas could not be loaded:", error instanceof Error ? error.name : "unknown"));
+    return () => {
+      cancelled = true;
+    };
+  }, [currentWorkspaceId, document?.filePath, platformAdapter]);
+  const newMapAreas = useMemo(
+    () => cloudAreas.map((area) => ({ label: area, filenameFor: (filename: string) => filenameInArea(area, filename) })),
+    [cloudAreas],
+  );
   const tabIdentityOf = (doc: MindMapDocument): TabIdentity =>
     browserWorkspaceRef.current &&
     isLocalDoc(doc, browserWorkspaceFiles)
@@ -1715,10 +1769,18 @@ function HomeContent({
     [copy.fileRenameFailed, isOpenCloudFile],
   );
 
+  const stopTitleUndoRef = useRef<() => void>(() => {});
   const renameFileForTitle = useCallback(
     // `fromOpenDocument`: the title of the open document changed. The file list only ever names cloud maps.
-    async (oldFilename: string, title: string, fromOpenDocument = false): Promise<RenameResult> => {
-      const newFilename = filenameForTitleInPath(oldFilename, title);
+    async (oldFilename: string, title: string, options: { area?: string; fromOpenDocument?: boolean } = {}): Promise<RenameResult> => {
+      const { area, fromOpenDocument = false } = options;
+      // In a cloud workspace the area is the front of the file name; a rename must not drop it (#838).
+      const newFilename =
+        cloudWorkspace && !(fromOpenDocument && openDocumentIsLocal())
+          ? renamedCloudFilename(oldFilename, title, area)
+          : filenameForTitleInPath(oldFilename, title);
+      // A new rename decides the title again.
+      stopTitleUndoRef.current();
       const store = useMindMapStore.getState();
       const isActiveFile = isOpenCloudFile(oldFilename);
       // A file of the local folder exists only in that folder: the server API knows neither file nor
@@ -1762,6 +1824,8 @@ function HomeContent({
       let previousTitle: string | undefined;
       let titleChanged = false;
       let titlePersistedBeforeRename = false;
+      // The connected room holds the new title and the server stores it, also if it then refuses the rename.
+      let roomSavesTitle = false;
       // Held before the first await: only this note is written, whatever is open later.
       const session = isActiveFile ? store.yDoc : null;
       const workspaceId = activeDocument?.storage?.workspaceId;
@@ -1839,6 +1903,7 @@ function HomeContent({
           // mutation. Refresh only the storage metadata afterwards; the local Y.Doc remains active.
           await store.disconnectSync();
           leftRoom = true;
+          roomSavesTitle = roomTakesTitle && titleChanged;
           if (!roomTakesTitle) await persistRenamedDocument();
           const latest = await loadMindmap(
             oldFilename,
@@ -1934,6 +1999,15 @@ function HomeContent({
               rollbackError,
             );
           }
+        } else if (roomSavesTitle && previousTitle) {
+          // Undoing it on the canvas only reaches the server if the room is joined again in time.
+          try {
+            const stored = await loadMindmap(oldFilename, workspaceId ?? cloudWorkspace?.id);
+            if (stored.frontmatter.title === title)
+              await persistDocumentBeforeRename(documentWithRootTitle(stored, previousTitle), oldFilename);
+          } catch (rollbackError) {
+            console.error("[BloomMD] Failed to roll back the title stored by the room:", rollbackError);
+          }
         }
         const conflict =
           error instanceof Error &&
@@ -1949,6 +2023,8 @@ function HomeContent({
               activeDocument,
               () => isOpenCloudFile(oldFilename),
             );
+            if (titleChanged && previousTitle && previousTitle !== title)
+              stopTitleUndoRef.current = undoRefusedTitle(title, previousTitle, () => isStillOpen(oldFilename, workspaceId));
           } catch (reconnectError) {
             console.error(
               "[BloomMD] Failed to reconnect after rename error:",
@@ -1961,7 +2037,7 @@ function HomeContent({
     },
     [
       browserWorkspaceFiles,
-      cloudWorkspace?.id,
+      cloudWorkspace,
       connectDocumentSync,
       isOpenCloudFile,
       isStillOpen,
@@ -1985,7 +2061,7 @@ function HomeContent({
         if (current) store.renameNode(current.rootId, newTitle);
         return;
       }
-      await renameFileForTitle(filename, newTitle, true);
+      await renameFileForTitle(filename, newTitle, { fromOpenDocument: true });
     },
     [renameFileForTitle],
   );
@@ -2236,7 +2312,7 @@ function HomeContent({
 
   const renameFocusNodeIdRef = useRef<string | null>(null);
   const submitRename = useCallback(
-    async (title: string) => {
+    async (title: string, area?: string) => {
       if (!renameTarget) return false;
       const renameStore = useMindMapStore.getState();
       const wasActiveFile = isOpenCloudFile(renameTarget.filename);
@@ -2244,7 +2320,7 @@ function HomeContent({
         ? (renameStore.selectedNodeId ?? renameStore.document?.rootId ?? null)
         : null;
       setRenameError(null);
-      const result = await renameFileForTitle(renameTarget.filename, title);
+      const result = await renameFileForTitle(renameTarget.filename, title, { area });
       if (!result.success) {
         setRenameError(result.message);
         return false;
@@ -3003,7 +3079,8 @@ function HomeContent({
           <button
             type="button"
             onClick={() => void toolbarRef.current?.triggerSave()}
-            className="flex h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] sm:hidden"
+            disabled={!canWrite || documentReadOnly}
+            className="disabled:opacity-30 flex h-9 w-9 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded-md text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] sm:hidden"
             title={copy.save}
             aria-label={copy.save}
           >
@@ -3016,6 +3093,8 @@ function HomeContent({
               onSaveFile={saveDocument}
               onNewFile={createMindmap}
               derivedViewActive={mapView === "workspace"}
+              canWrite={canWrite}
+              newMapAreas={newMapAreas}
               onToggleHelp={() => setHelpOpen((o) => !o)}
               onOpenAbout={() => setAboutOpen(true)}
               onToggleCommandPalette={() => setCommandPaletteOpen(true)}
@@ -3142,6 +3221,15 @@ function HomeContent({
           filename={renameTarget.filename}
           title={renameTarget.title}
           error={renameError}
+          area={
+            cloudWorkspace
+              ? {
+                  initial: cloudAreaOf(renameTarget.filename),
+                  suggestions: cloudAreas,
+                  filenameFor: (title, area) => renamedCloudFilename(renameTarget.filename, title, area),
+                }
+              : undefined
+          }
           onSubmit={submitRename}
           onClose={() => {
             setRenameTarget(null);
@@ -3156,6 +3244,7 @@ function HomeContent({
         onNewFile={createMindmap}
         onSave={() => void toolbarRef.current?.triggerSave()}
         onImport={() => toolbarRef.current?.triggerImport()}
+        canWrite={canWrite}
         onExport={() => toolbarRef.current?.triggerExport()}
         onReload={() => void reload()}
         onOpenHistory={historyAvailable ? () => void openHistory() : undefined}

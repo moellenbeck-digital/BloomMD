@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { Pencil, X } from "lucide-react";
 import { filenameForTitleInPath } from "@bloommd/core/browser";
 import { useLocale } from "../i18n/LocaleContext";
@@ -10,7 +10,9 @@ export interface RenameMindmapDialogProps {
   filename: string;
   title: string;
   error?: string | null;
-  onSubmit: (title: string) => Promise<boolean>;
+  /** Cloud maps only: the area is part of the file name, so it can be chosen here (#838). */
+  area?: { initial: string; suggestions: readonly string[]; filenameFor: (title: string, area: string) => string };
+  onSubmit: (title: string, area?: string) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -18,20 +20,22 @@ export interface RenameMindmapDialogProps {
  * Renames the document identity explicitly. The node editor remains responsible for node titles;
  * this dialog makes the separate file operation visible and predictable.
  */
-export function RenameMindmapDialog({ open, filename, title, error, onSubmit, onClose }: RenameMindmapDialogProps) {
+export function RenameMindmapDialog({ open, filename, title, error, area, onSubmit, onClose }: RenameMindmapDialogProps) {
   const { t } = useLocale();
   const [draft, setDraft] = useState(title);
+  const [areaDraft, setAreaDraft] = useState(area?.initial ?? "");
   const [busy, setBusy] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setDraft(title);
+    setAreaDraft(area?.initial ?? "");
     setBusy(false);
     setSubmitError(null);
-  }, [filename, open, title]);
+  }, [area?.initial, filename, open, title]);
 
-  const nextFilename = useMemo(() => filenameForTitleInPath(filename, draft), [draft, filename]);
+  const nextFilename = area ? area.filenameFor(draft, areaDraft) : filenameForTitleInPath(filename, draft);
   const canSubmit = draft.trim().length > 0 && !busy;
 
   if (!open) return null;
@@ -42,7 +46,7 @@ export function RenameMindmapDialog({ open, filename, title, error, onSubmit, on
     setBusy(true);
     setSubmitError(null);
     try {
-      const success = await onSubmit(draft.trim());
+      const success = await (area ? onSubmit(draft.trim(), areaDraft.trim()) : onSubmit(draft.trim()));
       if (!success) setBusy(false);
     } catch (submitError: unknown) {
       console.error("[BloomMD] Rename dialog submission failed:", submitError);
@@ -92,6 +96,27 @@ export function RenameMindmapDialog({ open, filename, title, error, onSubmit, on
                 className="mt-1 h-11 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-ink)] outline-none focus:border-[#FF6B35] focus:ring-2 focus:ring-[#FF6B35]/20"
               />
             </label>
+
+            {area && (
+              <div>
+                <label className="block">
+                  <span className="text-xs font-medium text-[var(--color-ink-muted)]">{t.mindmapAreaLabel}</span>
+                  <input
+                    value={areaDraft}
+                    onChange={(event) => setAreaDraft(event.target.value)}
+                    onKeyDown={(event) => { if (event.key === "Escape" && !busy) onClose(); }}
+                    list="rename-mindmap-areas"
+                    aria-describedby="rename-mindmap-area-hint"
+                    data-testid="rename-mindmap-area"
+                    className="mt-1 h-11 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm text-[var(--color-ink)] outline-none focus:border-[#FF6B35] focus:ring-2 focus:ring-[#FF6B35]/20"
+                  />
+                </label>
+                <datalist id="rename-mindmap-areas">
+                  {area.suggestions.map((suggestion) => <option key={suggestion} value={suggestion} />)}
+                </datalist>
+                <p id="rename-mindmap-area-hint" className="mt-1 text-xs leading-5 text-[var(--color-ink-faint)]">{t.mindmapAreaHint}</p>
+              </div>
+            )}
 
             <div className="rounded-lg border border-[#FF6B35]/35 bg-[#FF6B35]/[0.07] px-3 py-2.5">
               <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#FF6B35]">{t.renameMindmapNewFile}</div>

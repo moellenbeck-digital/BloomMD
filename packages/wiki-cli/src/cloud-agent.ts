@@ -35,9 +35,15 @@ export async function cloudRequest(options: CloudOptions, path: string, init: Re
   });
 }
 
+export const TOKEN_REFUSED_MESSAGE =
+  "BloomMD hat das Zugriffstoken abgelehnt (401): Es ist widerrufen, abgelaufen oder falsch. Neues Token im Konto unter „Desktop- und Agenten-Zugriff“ erstellen und in BLOOMMD_TOKEN setzen. · " +
+  "BloomMD refused the access token (401): it is revoked, expired or wrong. Create a new one under “Desktop and agent access” in your account and set it in BLOOMMD_TOKEN.";
+
 /** The JSON body of a response; a refusal becomes a `CloudAgentError` with the server's message. */
 export async function cloudJson<T>(response: Response, fallback: string): Promise<T> {
   const body = (await response.json().catch(() => ({}))) as T & { error?: string; code?: string };
+  // A bare "Unauthorized" does not say what to do (#838).
+  if (response.status === 401) throw new CloudAgentError(TOKEN_REFUSED_MESSAGE, 401);
   if (!response.ok) {
     const { error, code, ...details } = body as { error?: string; code?: string } & Record<string, unknown>;
     throw new CloudAgentError(error ?? `${fallback} (${response.status}).`, response.status, code, details);

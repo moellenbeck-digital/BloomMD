@@ -182,7 +182,7 @@ test.describe("open self-registration, access gate off", () => {
     expect(signup.status()).toBe(303);
     expect(location(signup)).toContain("/login");
     expect(location(signup)).toContain("verification=sent");
-    expect(signup.headers()["set-cookie"]).toBeUndefined();
+    expect(signup.headers()["set-cookie"] ?? "").not.toContain("bloommd_session");
 
     const login = await loginRequest(request, { email, password: PASSWORD, address });
     expect(login.status()).toBe(303);
@@ -302,7 +302,9 @@ test.describe("global cap for account mails (#169)", () => {
     expect(location(response)).toContain("/signup");
     expect(location(response)).toContain("Die Registrierung ist vorübergehend nicht verfügbar.");
     expect(Number(response.headers()["retry-after"])).toBeGreaterThan(0);
-    expect(response.headers()["set-cookie"]).toBeUndefined();
+    // The refusal keeps name and consent in a short-lived cookie (#838): never a session, never the password.
+    expect(response.headers()["set-cookie"] ?? "").not.toContain("bloommd_session");
+    expect(response.headers()["set-cookie"] ?? "").not.toContain(PASSWORD);
 
     // No mail and no account for the refused address: the outbox is empty and it cannot sign in.
     expect(await readMails(email)).toHaveLength(0);

@@ -592,6 +592,9 @@ export interface Translations {
   renameMindmapCurrentFile: string;
   renameMindmapTitleLabel: string;
   renameMindmapNewFile: string;
+  mindmapAreaLabel: string;
+  mindmapAreaHint: string;
+  newMindmapInArea: string;
   renameMindmapBusy: string;
   deleteMindmap: string;
   confirmDelete: string;
@@ -1209,6 +1212,9 @@ export const translations: Record<Locale, Translations> = {
     renameMindmapCurrentFile: "Aktuelle Datei",
     renameMindmapTitleLabel: "Mindmap-Titel",
     renameMindmapNewFile: "Datei wird",
+    mindmapAreaLabel: "Bereich (optional)",
+    mindmapAreaHint: "Vorhandenen Bereich wählen oder neuen eingeben, Unterbereich mit „/“. Leer heißt: kein Bereich.",
+    newMindmapInArea: "Neue Mindmap in Bereich",
     renameMindmapBusy: "Benenne um…",
     deleteMindmap: "Löschen",
     confirmDelete: "Mindmap löschen?",
@@ -1822,6 +1828,9 @@ export const translations: Record<Locale, Translations> = {
     renameMindmapCurrentFile: "Current file",
     renameMindmapTitleLabel: "Mindmap title",
     renameMindmapNewFile: "Resulting file",
+    mindmapAreaLabel: "Area (optional)",
+    mindmapAreaHint: "Pick an existing area or type a new one, sub-area with “/”. Empty means no area.",
+    newMindmapInArea: "New mind map in area",
     renameMindmapBusy: "Renaming…",
     deleteMindmap: "Delete",
     confirmDelete: "Delete mindmap?",

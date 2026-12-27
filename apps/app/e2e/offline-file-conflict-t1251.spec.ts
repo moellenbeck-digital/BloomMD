@@ -109,6 +109,8 @@ test("@t1251 file mode: edits queued before a page reload do not replace a chang
     await a.page.reload();
     await openDocument(a.page, run, { requireSync: false });
     await expect(node(a.page, "Alpha von A")).toBeVisible();
+    // Restored edits alone are not saved on leaving; the next input is, together with the old state under it.
+    await rename(a.page, "Gamma", "Gamma von A");
     await openCompareNote(a, run);
     await expect(a.page.getByTestId("conflict-dialog")).toBeVisible();
     expect(await titles(run)).toContain("Beta von B");

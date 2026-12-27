@@ -60,7 +60,8 @@ async function replaceFile(filePath: string, content: string | Buffer, mustExist
   // Hidden and not `.md`, so lists and watchers never take it for a note.
   const temp = join(dirname(target), `.${randomUUID()}.bloommd-tmp`);
   try {
-    const handle = await open(temp, "wx");
+    // The target's permissions from the start; `chmod` below restores what the umask took away.
+    const handle = await open(temp, "wx", existing ? existing.mode & 0o777 : 0o666);
     try {
       await handle.writeFile(content);
       await handle.sync();

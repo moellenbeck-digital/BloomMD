@@ -239,4 +239,29 @@ describe("writing a note (#1288)", () => {
     await expect(store.write(doc)).rejects.toThrow("EACCES");
     expect((await readdir(vault)).filter((name) => name.endsWith(".bloommd-tmp"))).toEqual([]);
   });
+
+  test.skipIf(process.platform === "win32")("the new content has the permissions of the target file from the start", async () => {
+    const vault = await mkdtemp(join(dir, "vault-"));
+    const file = join(vault, "karte.md");
+    await writeFile(file, "# Karte\n");
+    await chmod(file, 0o600);
+    const store = new FileStore({ baseDir: vault, backupsEnabled: false });
+    const doc = await store.read("karte.md");
+    const real = fs.chmod;
+    let before: number | undefined;
+    const spy = spyOn(fs, "chmod").mockImplementation(async (path, mode) => {
+      before = (await stat(path)).mode & 0o777;
+      return real(path, mode);
+    });
+    // The usual umask, whatever the test runner has: without it the check would prove nothing.
+    const umask = process.umask(0o022);
+    try {
+      await store.write(doc);
+    } finally {
+      process.umask(umask);
+      spy.mockRestore();
+    }
+    expect(before).toBe(0o600);
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+  });
 });

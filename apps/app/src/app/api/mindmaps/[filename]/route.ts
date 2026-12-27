@@ -162,18 +162,25 @@ export async function PUT(request: Request, { params }: RouteParams) {
       doc.storage = { ...doc.storage, version: expectedVersion };
     }
     // A file has no version counter: the client names the content it may write over (#1251). A
-    // client that names none (mobile, desktop) writes as before.
-    if (!doc.storage && !overwrite && Array.isArray(baseRevisions)) {
-      const stored = contentRevision(serializeToMarkdown(current));
-      if (!baseRevisions.includes(stored) && stored !== contentRevision(serializeToMarkdown(doc))) throw new Error("VERSION_CONFLICT");
-    }
-    const saved = await store.write(doc);
+    // client that names none (mobile, desktop) writes as before. Checked under the file's lock, so
+    // nothing can change the file between the check and the write.
+    // Parsed like a read, so the revision is the one GET hands out for this content.
+    const revisionOf = (text: string) => contentRevision(serializeToMarkdown(parseFile(current.filePath, text)));
+    const written = doc.storage ? undefined : revisionOf(serializeToMarkdown(doc));
+    const precondition = !doc.storage && !overwrite && Array.isArray(baseRevisions)
+      ? (onDisk: string | null) => {
+          const stored = onDisk === null ? null : revisionOf(onDisk);
+          if (stored === null || (!baseRevisions.includes(stored) && stored !== written)) throw new Error("VERSION_CONFLICT");
+        }
+      : undefined;
+    const saved = await store.write(doc, { precondition });
 
     return NextResponse.json({
       filePath: saved.filePath,
       frontmatter: saved.frontmatter,
       storage: saved.storage,
-      ...(saved.storage ? {} : { fileRevision: contentRevision(serializeToMarkdown(saved)) }),
+      // The revision of what this request wrote: the file may already hold a later change.
+      ...(saved.storage ? {} : { fileRevision: written }),
     });
   } catch (err) {
     if (err instanceof RequestSecurityError) return NextResponse.json({ error: err.message }, { status: err.status });

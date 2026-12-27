@@ -72,7 +72,8 @@ mock.module("../../../../lib/mindmap-storage", () => ({
         },
       } satisfies MindMapDocument;
     },
-    write: async (document: MindMapDocument) => {
+    write: async (document: MindMapDocument, options?: { precondition?: (current: string | null) => void }) => {
+      options?.precondition?.(folderFile);
       storeWriteCalls += 1;
       if (folderFile !== null) folderFile = serializeToMarkdown(document);
       return document;

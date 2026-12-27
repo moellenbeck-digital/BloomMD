@@ -745,17 +745,21 @@ export class SyncProvider {
       return;
     }
     const whole = this.reconcileFrame(MSG_RECONCILE, base, state, logFrom);
-    this.noteFrameSize(whole.length);
     if (whole.length <= RECONCILE_FRAME_BUDGET_BYTES) {
       ws.send(whole);
       return;
     }
     if (this.serverCapabilities === null) {
+      // Nothing is sent yet, so the change is not confirmed. What goes out later may be small.
+      this.noteFrameSize(whole.length);
       this.holdForCapabilities(ws, { base, state, logFrom });
       return;
     }
     const difference = this.serverCapabilities & CAPABILITY_RECONCILE_DIFF ? this.differenceFrame(base, state, logFrom) : null;
-    ws.send(difference ?? whole);
+    const frame = difference ?? whole;
+    // Only what is sent counts: a small difference of a large note reaches the server (#1274).
+    this.noteFrameSize(frame.length);
+    ws.send(frame);
   }
 
   private reconcileFrame(type: number, base: Uint8Array, state: Uint8Array, logFrom: number, vector?: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -846,6 +850,8 @@ export class SyncProvider {
         if (this.base && hasPendingChanges(state, this.base)) this.sendReconcile(ws, this.base, state, 0);
       }
     }
+    // A large frame may have gone out behind the queued probes: ask for an answer behind it.
+    if (this.unsentLarge && !this.unsentStep && ws.readyState === WebSocket.OPEN) this.sendSyncStep1(ws);
   }
 
   /**

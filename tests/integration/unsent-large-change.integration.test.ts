@@ -141,6 +141,30 @@ describe("a change too large for one message (#1274)", () => {
     });
   }
 
+  // A large note with an offline change: the whole reconcile exceeds the budget, what is sent may not.
+  for (const [name, size, limit] of [
+    ["a small difference of a large note", 5, 1024 * 1024],
+    ["a large difference a server with a higher limit takes", 1_200_000, 8 * 1024 * 1024],
+  ] as const) {
+    test(`is cleared by the server answer, not by the next resync: ${name}`, async () => {
+      const server = startServer({ maxMessageBytes: limit });
+      const { doc, storage } = await loaded(server.url);
+      const client = open(server.url, doc, storage);
+      await waitFor(() => client.provider.getStatus() === "connected", "the connection");
+      await Bun.sleep(100);
+      write(doc, "y".repeat(600_000));
+      await waitFor(() => server.content().length === 600_000, "the large note");
+      await Bun.sleep(100);
+
+      client.provider.disconnect();
+      write(doc, "z".repeat(size));
+      client.provider.connect();
+      await waitFor(() => server.content().startsWith("z".repeat(5)), "the offline change");
+      // The resync timer runs every 20 s; the default wait of 5 s ends well before it.
+      await waitFor(() => !client.seen.unsent, "the answer for the change");
+    }, 15_000);
+  }
+
   test("is no longer reported once a server with a higher limit has taken it", async () => {
     const server = startServer({ maxMessageBytes: 8 * 1024 * 1024 });
     const { doc, storage } = await loaded(server.url);

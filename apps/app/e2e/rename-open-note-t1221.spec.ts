@@ -210,3 +210,80 @@ test("@t1221 a rename that fails after switching notes takes the title back", as
     await finish(run, testInfo);
   }
 });
+
+/** Holds the rename, goes to the other note and clicks the renamed one again, so that its opening waits. */
+async function openWhileRenameIsHeld(a: { page: Page }, run: Run, answer?: { status: number; json: object }) {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let held = false;
+  await a.page.route(`**/api/mindmaps/${run.alphaFile}*`, async (route) => {
+    if (route.request().method() !== "PATCH") return route.fallback();
+    held = true;
+    await gate;
+    if (answer) await route.fulfill(answer);
+    else await route.fallback();
+  });
+  const answered = a.page.waitForResponse((response) => response.request().method() === "PATCH" && response.url().includes(run.alphaFile));
+  await renameAtRoot(a.page, run.rootTitle, `Neu ${run.tag}`);
+  await expect.poll(() => held, { message: "the rename is under way" }).toBe(true);
+  await openDocument(a.page, { ...run, alphaFile: run.compareFile, rootTitle: `Offline Vergleich ${run.tag}` }, { requireSync: true, titles: ["Alpha", "Beta"] });
+  await a.page.getByTitle(/Open file browser|Datei-Browser/).click();
+  await a.page.locator(`[data-testid="file-drawer-open-file"][data-filename="${run.alphaFile}"]`).press("Enter");
+  return { release: () => release(), answered };
+}
+
+test("@t1221 a later choice wins over the note that waits for its rename", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    const { release, answered } = await openWhileRenameIsHeld(a, run);
+    // The note still on screen, chosen again at its tab.
+    const tab = a.page.locator(`[data-testid="mindmap-tab"][data-filename="${run.compareFile}"]`);
+    await tab.click();
+    release();
+    expect((await answered).status()).toBe(200);
+    await a.page.waitForTimeout(3_000);
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1221 switching back to a note whose rename fails opens it under the old name", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    const { release } = await openWhileRenameIsHeld(a, run, { status: 500, json: { error: "test: rename failed" } });
+    release();
+    await expect(node(a.page, run.rootTitle), "the note opens with its old title").toBeVisible({ timeout: 30_000 });
+    await expect(a.page.locator(`[data-testid="mindmap-tab"][data-filename="${run.alphaFile}"]`)).toHaveAttribute("aria-selected", "true");
+    expect(await cloudFiles(run)).toContain(run.alphaFile);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1221 a rename refused while the note is still being saved says so", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    await a.page.route(`**/api/mindmaps/${run.alphaFile}*`, async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      await route.fulfill({ status: 409, json: { code: "SYNC_ROOM_PENDING" } });
+    });
+    await startRename(a.page, run.alphaFile, `Neu ${run.tag}`);
+    await expect(a.page.getByTestId("rename-mindmap-dialog")).toContainText(/still being saved|noch gespeichert/);
+  } finally {
+    await finish(run, testInfo);
+  }
+});

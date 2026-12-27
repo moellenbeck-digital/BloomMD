@@ -959,8 +959,11 @@ export function App() {
         if (!saved.success) return setFileConflict(pending);
       }
       if (resolution === "save-copy") {
-        await createMindmap(pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, pending.mine);
+        const copy = pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
+        await createMindmap(copy, pending.mine);
         await refreshFileList();
+        // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
+        if (pending.theirs === "") return await loadFile(copy, false, true);
       }
       // Loaded without saving first: "mine" is stored, copied or dropped by now.
       await loadFile(pending.filename, false, true);

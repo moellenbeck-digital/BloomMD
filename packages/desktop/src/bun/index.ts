@@ -49,6 +49,8 @@ import {
   sharedDocumentInfo as sharedDocumentInfoIn,
   sharedLocalFileInfo as sharedLocalFileInfoIn,
   type SharedLocalFileMatch,
+  isSharedLocalNote,
+  remoteNotesAreShared,
 } from "./shared-local-file";
 import { applyFolderDecision, auditFolderUnbinding, createFolderFileHasher, classifyAccessFailure, computeFolderActivity, markFolderRevoked, type FolderShareCloud } from "./folder-share";
 import { installApplicationMenu, setApplicationMenuLocale } from "./menu";
@@ -347,11 +349,6 @@ function serializeDocument(doc: Awaited<ReturnType<FileStore["read"]>>) {
   };
 }
 
-/** With a sync server, server notes live in a room that others can join: they are saved as before (#1285). */
-function remoteNotesAreShared(): boolean {
-  return mode.type === "remote" && Boolean(mode.syncUrl);
-}
-
 function desktopFeedbackEndpoint() {
   const fromEnv = process.env.BLOOMMD_FEEDBACK_URL || process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLIC_SITE_URL;
   const baseUrl = mode.type === "remote" ? mode.url : fromEnv || "https://bloommd.app";
@@ -578,12 +575,6 @@ function sharedDocumentBindingForFilename(localFilename: string): DesktopSharedD
 
 function sharedDocumentInfo(entry: DesktopSharedDocumentBinding): import("../shared/rpc-types").DesktopSharedDocumentInfo {
   return sharedDocumentInfoIn(desktopSettings, entry);
-}
-
-/** Any share binding, also a revoked one: such a note is saved exactly as before (#1285). */
-function isSharedLocalNote(path: string): boolean {
-  const filename = relative(resolve(bloommdDir), resolve(bloommdDir, path)).split(sep).join("/");
-  return findSharedLocalFile(filename) !== undefined;
 }
 
 function findSharedLocalFile(localFilename: string): SharedLocalFileMatch | undefined {
@@ -1066,9 +1057,9 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
       openMindmap: async ({ filename }) => {
         if (isRemote()) {
           const doc = await remoteStore!.read(filename);
-          return serializeDocument(remoteNotesAreShared() ? { ...doc, fileRevision: undefined } : doc);
+          return serializeDocument(remoteNotesAreShared(mode) ? { ...doc, fileRevision: undefined } : doc);
         }
-        return serializeDocument(await readLocalNote(localStore, filename, isSharedLocalNote(filename)));
+        return serializeDocument(await readLocalNote(localStore, filename, isSharedLocalNote(desktopSettings, bloommdDir, filename)));
       },
 
       openWorkspace: async () => {
@@ -1100,9 +1091,9 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
             const filename = filePath.split("/").pop() ?? "";
             const doc = parseFile(filename, markdown);
             doc.storage = storage;
-            const fileRevision = await remoteStore!.write(doc, remoteNotesAreShared() ? {} : { baseRevisions, overwrite });
+            const fileRevision = await remoteStore!.write(doc, remoteNotesAreShared(mode) ? {} : { baseRevisions, overwrite });
             console.log("[BloomMD] saveMindmap (remote): saved successfully");
-            return { success: true, storage: doc.storage, fileRevision: remoteNotesAreShared() ? undefined : fileRevision };
+            return { success: true, storage: doc.storage, fileRevision: remoteNotesAreShared(mode) ? undefined : fileRevision };
           } catch (err) {
             if (err instanceof FileConflictError) return { success: false, error: "VERSION_CONFLICT", conflict: { markdown: err.theirs } };
             console.error("[BloomMD] saveMindmap (remote) error:", err);
@@ -1118,7 +1109,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         try {
           const result = await saveLocalNote(localStore, fullPath, markdown, {
             baseRevisions: overwrite ? undefined : baseRevisions,
-            shared: isSharedLocalNote(fullPath),
+            shared: isSharedLocalNote(desktopSettings, bloommdDir, fullPath),
           });
           if (result.success) console.log("[BloomMD] saveMindmap: written successfully");
           return result;
@@ -1440,7 +1431,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         if (isRemote()) {
           const doc = await remoteStore!.create(filename, markdown);
           return {
-            fileRevision: remoteNotesAreShared() ? undefined : doc.fileRevision,
+            fileRevision: remoteNotesAreShared(mode) ? undefined : doc.fileRevision,
             filePath: doc.filePath,
             frontmatter: doc.frontmatter,
             nodes: serializeNodes(doc.nodes),
@@ -1452,7 +1443,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         const doc = await createLocalMindmap(bloommdDir, filename, markdown);
         const created = relative(resolve(bloommdDir), resolve(bloommdDir, doc.filePath)).split(sep).join("/");
         return {
-          fileRevision: (await readLocalNote(localStore, created, isSharedLocalNote(created))).fileRevision,
+          fileRevision: (await readLocalNote(localStore, created, isSharedLocalNote(desktopSettings, bloommdDir, created))).fileRevision,
           filePath: doc.filePath,
           frontmatter: doc.frontmatter,
           nodes: serializeNodes(doc.nodes),

@@ -66,6 +66,7 @@ mock.module("@capacitor/filesystem", () => ({
 
 const { createAppStore, SkippedFolderError } = await import("./stores");
 const { writeMindmap } = await import("./storage");
+const { CONFLICT_COPY_LABEL, NoteSaver } = await import("./note-saver");
 
 const note = (title: string) => `---\ntitle: ${JSON.stringify(title)}\nid: ${title.toLowerCase().replace(/\W/g, "")}\n---\n\n# ${title}\n`;
 
@@ -281,5 +282,25 @@ describe("app store: foreign changes", () => {
     nodes.set(first!.document.rootId, { ...nodes.get(first!.document.rootId)!, content: "Noch eine Fassung" });
     await store.save(first!, { ...first!.document, nodes });
     expect(files.get("bloommd/Physik.md")).toContain("Noch eine Fassung");
+  });
+});
+
+describe("app store: note saver", () => {
+  test("a note changed elsewhere stays, and this device's edit goes to a conflict copy", async () => {
+    put("bloommd/Uni/Physik.md", note("Physik"));
+    const store = createAppStore();
+    const conflicts: Array<{ path: string; copy: string | null; current: boolean }> = [];
+    const saver = new NoteSaver({ onConflict: (conflict) => conflicts.push(conflict) }, 60_000);
+    const loaded = await store.read("Uni/Physik.md");
+    saver.open(store, loaded);
+    put("bloommd/Uni/Physik.md", note("Fremd"));
+    const nodes = new Map(loaded.document.nodes);
+    nodes.set(loaded.document.rootId, { ...nodes.get(loaded.document.rootId)!, content: "Meine Eingabe" });
+    await saver.flush({ ...loaded.document, nodes });
+
+    const copy = `Uni/Physik (${CONFLICT_COPY_LABEL}).md`;
+    expect(conflicts).toEqual([{ path: "Uni/Physik.md", copy, current: true }]);
+    expect(files.get("bloommd/Uni/Physik.md")).toBe(note("Fremd"));
+    expect(files.get(`bloommd/${copy}`)).toContain("Meine Eingabe");
   });
 });

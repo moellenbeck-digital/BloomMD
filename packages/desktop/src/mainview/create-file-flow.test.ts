@@ -527,6 +527,56 @@ test("conflict dialog: reload takes the file and leaves it as it is", async () =
   expect(byId("conflict-dialog")).toBeNull();
 });
 
+const copyNames = async () => (await disk.list()).map((entry) => entry.filename).filter((name) => name.includes("-kopie-"));
+
+test("conflict dialog: save copy keeps both versions and reopens the stored one", async () => {
+  await conflictingSave();
+  const original = createdFilename;
+  const theirs = await readFile(join(directory, original), "utf8");
+  click("conflict-save-copy");
+  await waitFor(() => !byId("conflict-dialog") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+  const copies = await copyNames();
+  expect(copies).toHaveLength(1);
+  expect(await readFile(join(directory, copies[0]!), "utf8")).toContain("Must survive switching");
+  expect(await readFile(join(directory, original), "utf8")).toBe(theirs);
+});
+
+test("conflict dialog: save copy after the file was deleted continues in the copy", async () => {
+  await editNewFile();
+  const original = createdFilename;
+  await rm(join(directory, original));
+  click("toolbar-save");
+  await waitFor(() => Boolean(byId("conflict-dialog")));
+  click("conflict-save-copy");
+  await waitFor(() => !byId("conflict-dialog") && Boolean(ui.useMindMapStore.getState().document?.filePath.includes("-kopie-")));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(byId("conflict-dialog")).toBeNull();
+  expect(await copyNames()).toHaveLength(1);
+  await expect(readFile(join(directory, original), "utf8")).rejects.toThrow();
+});
+
+test("renaming over a foreign change shows the conflict and keeps the file and its name", async () => {
+  await editNewFile();
+  await waitFor(() => saves > 0);
+  const original = createdFilename;
+  await disk.write(parseFile(join(directory, original), "# Changed externally\n"));
+  const theirs = await readFile(join(directory, original), "utf8");
+  click("file-browser-toggle");
+  const item = () => [...container.querySelectorAll('[data-testid="file-drawer-item"]')].find((element) => element.textContent?.includes(original));
+  await waitFor(() => Boolean(item()));
+  flushSync(() => item()!.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true }) as unknown as Event));
+  click("file-context-rename");
+  await waitFor(() => Boolean(byId("rename-mindmap-input")));
+  const input = byId("rename-mindmap-input") as HTMLInputElement;
+  // happy-dom does not deliver typed input to React, so the handler is called directly.
+  const props = Object.entries(input).find(([key]) => key.startsWith("__reactProps"))![1] as { onChange: (event: unknown) => void };
+  flushSync(() => props.onChange({ target: { value: "Another title" } }));
+  click("rename-mindmap-submit");
+  await waitFor(() => Boolean(byId("conflict-dialog")));
+  expect(createdFilename).toBe(original);
+  expect(await readFile(join(directory, original), "utf8")).toBe(theirs);
+});
+
 test("a shared note is saved without a base, and a conflict behaves as before", async () => {
   sharedNote = true;
   await editNewFile();

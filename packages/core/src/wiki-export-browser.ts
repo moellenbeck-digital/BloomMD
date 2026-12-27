@@ -288,7 +288,13 @@ const WIKI_BROWSER_JS = String.raw`
 
   function splitRow(line) {
     // "\|" is a pipe inside a cell, not a cell border.
-    var cells = line.trim().replace(/^\|/, "").replace(/(^|[^\\])\|$/, "$1").split(/(?<!\\)\|/);
+    // No lookbehind: Safari before 16.4 rejects the whole script for it.
+    var parts = line.trim().replace(/^\|/, "").replace(/(^|[^\\])\|$/, "$1").split("|");
+    var cells = [parts[0]];
+    for (var i = 1; i < parts.length; i++) {
+      if (cells[cells.length - 1].slice(-1) === "\\") cells[cells.length - 1] += "|" + parts[i];
+      else cells.push(parts[i]);
+    }
     return cells.map(function (cell) { return cell.replace(/\\\|/g, "|").trim(); });
   }
 

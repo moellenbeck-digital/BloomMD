@@ -10,6 +10,7 @@ import { lintWorkspace } from "@bloommd/core";
 import { outlineMarkdown } from "@bloommd/core/knowledge";
 import { AGENT_USAGE, learningDeps, runAgentCli } from "./agent-cli";
 import { EXIT, runLearningCommand, type LearningDeps } from "./agent-learnings";
+import { hubEntryNodes } from "./ingest-hub";
 import { knowledgeServerOptions, KNOWLEDGE_TOOLS } from "./knowledge-mcp";
 import { INGEST_MAX_DEPTH, INGEST_MAX_NODES, KnowledgeService } from "./knowledge-service";
 import { VaultKnowledgeStore, writeAccessConfig } from "./knowledge-store";
@@ -544,5 +545,12 @@ describe("incremental: a second meeting of the same project", () => {
     expect(backlinks.map((entry) => entry.path)).toContain("Arbeit/Statusbesprechung Kundenportal.md");
     const files = await Promise.all((await markdownFiles(root)).map(async (path) => ({ path, markdown: await read(root, path) })));
     expect(lintWorkspace(files).findings).toEqual([]);
+  });
+});
+
+describe("hub links in tables", () => {
+  test("a map linked as [[Name\\|alias]] in a table cell is not added again (#1265)", () => {
+    const hub = "# Arbeit\n\n## Maps\n\n### Übersicht\n\n| Map |\n| - |\n| [[Besprechung\\|Termin]] |\n";
+    expect(hubEntryNodes(hub, { title: "Anderer Titel", link: "Besprechung" })).toEqual([]);
   });
 });

@@ -220,6 +220,11 @@ describe("page view", () => {
     expect(cells).toEqual(["die Beta", "x | y"]);
   });
 
+  test("ships no lookbehind, which older Safari cannot parse (#1265)", async () => {
+    const html = await readFile(join(out, "index.html"), "utf8");
+    expect(/<script>([\s\S]*?)<\/script>/.exec(html)![1]).not.toMatch(/\(\?<[=!]/);
+  });
+
   test("navigates between pages through the hash", async () => {
     const { window, document } = await openBrowser();
     window.location.hash = "#/page/" + encodeURIComponent("concepts/beta.md");

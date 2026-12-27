@@ -616,7 +616,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const filename = doc.filePath.split("/").pop() ?? "";
     if (!filename) return;
     const websocketUrl = buildSyncWebSocketUrl(syncUrl, filename);
-    emitSyncE2EEvent("connect", {});
+    emitSyncE2EEvent("connect", { filePath: doc.filePath });
     get().connectSyncUrl(websocketUrl, undefined, awarenessIdentity);
   },
 

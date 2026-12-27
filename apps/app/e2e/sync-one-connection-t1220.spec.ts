@@ -1,11 +1,21 @@
 import { test, type Page, type Route } from "@playwright/test";
 import {
-  addChild, expect, finish, node, serverTitles, startRun, type Client, type Run,
+  addChild, expect, finish, LOCAL_PROJECT, node, serverTitles, startRun, type Client, type Run,
 } from "./offline-helpers";
 
 // @t1220 — a change of the open document ends in exactly one sync session, and loading the open note
 // again (#1213) neither overrides a later note switch nor leaves the old session behind.
 // Runs in file mode (`playwright.offline.config.ts`) and database mode (`playwright.offline-cloud.config.ts`).
+
+/** Collects the directory of the open document's path at every attempt to connect by file name. */
+const recordConnectDirs = (page: Page) => page.evaluate(() => {
+  const dirs: string[] = [];
+  (window as unknown as { connectDirs: string[] }).connectDirs = dirs;
+  window.addEventListener("bloommd:sync:connect", (event) => {
+    dirs.push((event as CustomEvent<{ filePath: string }>).detail.filePath.replace(/[^/\\]*$/, ""));
+  });
+});
+const connectDirs = (page: Page) => page.evaluate(() => (window as unknown as { connectDirs: string[] }).connectDirs);
 
 /** Holds the requests that match, so a test decides when the answer arrives. */
 async function hold(page: Page, url: RegExp, method: string) {
@@ -58,6 +68,21 @@ test("@t1220 renaming the open note ends in exactly one session", async ({ brows
     const { a, b } = started;
     await b.close();
     await synced(a);
+    // `run.local` is true for both local stacks; only the project tells folder from database.
+    const fileMode = testInfo.project.name === LOCAL_PROJECT;
+
+    // File mode: the path keeps its notation through the rename (#1205). Loading the note again shows
+    // the notation the server sent. Database mode connects by ticket and records nothing here.
+    await recordConnectDirs(a.page);
+    let loadedDirs: string[] = [];
+    if (fileMode) {
+      await a.page.getByTestId("toolbar-reload").click();
+      await expect.poll(async () => (await connectDirs(a.page)).length).toBeGreaterThan(0);
+      await synced(a);
+      await a.page.waitForTimeout(1_000);
+      loadedDirs = await connectDirs(a.page);
+      await recordConnectDirs(a.page);
+    }
 
     // Database mode asks for a ticket per connection. Holding the tickets makes every attempt to
     // connect overlap, so two attempts cannot hide behind a lucky timing.
@@ -66,7 +91,7 @@ test("@t1220 renaming the open note ends in exactly one session", async ({ brows
     const title = `Umbenannt ${run.tag}`;
     await renameFromFileList(run, a.page, title);
     await expect(node(a.page, title)).toBeVisible();
-    if (!run.local) {
+    if (!fileMode) {
       await expect.poll(() => tickets.count()).toBeGreaterThan(0);
       await a.page.waitForTimeout(1_000);
     }
@@ -76,6 +101,11 @@ test("@t1220 renaming the open note ends in exactly one session", async ({ brows
     // A second connection would have been opened by now.
     await a.page.waitForTimeout(2_000);
     expect(a.syncConnections() - before, "connections after the rename").toBe(1);
+    if (fileMode) {
+      const renamedDirs = await connectDirs(a.page);
+      expect(renamedDirs.length, "the rename connected").toBeGreaterThan(0);
+      expect(new Set(renamedDirs), "path notation after the rename").toEqual(new Set(loadedDirs.slice(-1)));
+    }
   } finally {
     await finish(run, testInfo);
   }

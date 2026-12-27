@@ -79,7 +79,7 @@ import {
   findConflictCopyOriginal,
   isWorkspaceMindMap,
   parseConflictCopy,
-  parseFile,
+  parseFile, fileRevisionOf,
   serializeToMarkdown,
   serializeForTransport,
   type MindMapDocument,
@@ -92,6 +92,7 @@ import {
 } from "@bloommd/core/browser";
 import {
   openBrowserWorkspace,
+  FileConflictError,
   supportsBrowserWorkspaces,
   type BrowserWorkspace,
   type BrowserWorkspaceEntry,
@@ -562,6 +563,8 @@ function HomeContent({
     mine: string;
     theirs: string;
     theirVersion: number | null;
+    /** A note of the local folder: resolved in the folder, not through the server. */
+    local?: boolean;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{
     filename: string;
@@ -906,6 +909,20 @@ function HomeContent({
     setForwardLocalFileAvailable(false);
   }, []);
 
+  /** Writes a note of the local folder unless the file changed since it was read; then the conflict dialog opens (#1285). */
+  const writeLocalNote = useCallback(async (workspace: BrowserWorkspace, doc: MindMapDocument, markdown: string): Promise<boolean> => {
+    try {
+      await workspace.write(doc.filePath, markdown, { baseRevisions: fileBaseRevisions(doc) });
+    } catch (error) {
+      if (!(error instanceof FileConflictError)) throw error;
+      setConflict({ filename: doc.filePath, mine: markdown, theirs: error.theirs, theirVersion: null, local: true });
+      return false;
+    }
+    if (useMindMapStore.getState().document?.filePath === doc.filePath)
+      useMindMapStore.getState().setFileRevision(doc.filePath, fileRevisionOf(doc.filePath, markdown));
+    return true;
+  }, []);
+
   /**
    * Writes the document to wherever it lives. `"saved"` means the content is persisted (or held by
    * a connected sync room); `"blocked"` means it is not — a conflict or sync notice was shown. Failures throw.
@@ -927,8 +944,8 @@ function HomeContent({
         workspace &&
         isLocalDoc(doc, browserWorkspaceFiles)
       ) {
-        await workspace.write(doc.filePath, serializeToMarkdown(doc));
-        return saved();
+        const markdown = serializeToMarkdown(doc);
+        return (await writeLocalNote(workspace, doc, markdown)) ? saved() : "blocked";
       }
       // Yjs room persistence is authoritative while connected. When disconnected, the API sends a
       // version-checked snapshot to the sync server; it never writes a cloud document directly.
@@ -1010,7 +1027,7 @@ function HomeContent({
       }
       return saved();
     },
-    [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.syncActive, copy.syncFailed, showNotice],
+    [browserWorkspaceFiles, copy.derived, copy.quotaReached, copy.syncActive, copy.syncFailed, showNotice, writeLocalNote],
   );
 
   // Saves run one after the other, so that each names the version the one before it wrote (#1251).
@@ -1095,7 +1112,7 @@ function HomeContent({
       const markdown = await workspace.read(path);
       let doc: MindMapDocument;
       try {
-        doc = parseFile(path, markdown);
+        doc = { ...parseFile(path, markdown), fileRevision: fileRevisionOf(path, markdown) };
       } catch (parseError) {
         const issue = workspaceLoadIssue(path, parseError);
         setFolderLoadIssues((issues) => [...issues.filter((entry) => entry.path !== path), issue]);
@@ -1930,7 +1947,8 @@ function HomeContent({
           store.renameNode(store.document.rootId, title);
           const after = useMindMapStore.getState();
           const revision = after.editRevision;
-          if (after.document) await localWorkspace.write(oldFilename, serializeToMarkdown(after.document));
+          if (after.document && !(await writeLocalNote(localWorkspace, after.document, serializeToMarkdown(after.document))))
+            return { success: false, message: copy.fileRenameFailed };
           useMindMapStore.getState().markSaved(revision);
           return { success: true, filename: oldFilename };
         } catch (error) {
@@ -3653,6 +3671,24 @@ function HomeContent({
               if (!stored) return setConflict(pending);
               if (await useMindMapStore.getState().adoptStored(stored)) await connectDocumentSync(stored);
             };
+            if (pending.local) {
+              const workspace = browserWorkspaceRef.current;
+              if (!workspace) return;
+              try {
+                if (resolution === "keep-mine") await workspace.write(pending.filename, pending.mine);
+                if (resolution === "save-copy") {
+                  await workspace.createFile(pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, pending.mine);
+                  setBrowserWorkspaceFiles(await workspace.refresh());
+                }
+                // Read directly: opening the file the usual way would save the edits first.
+                const markdown = await workspace.read(pending.filename);
+                setDocument({ ...parseFile(pending.filename, markdown), fileRevision: fileRevisionOf(pending.filename, markdown) });
+              } catch (error) {
+                console.error("[BloomMD] Resolving the file conflict failed:", error instanceof Error ? error.name : "unknown");
+                setConflict(pending);
+              }
+              return;
+            }
             if (resolution === "reload") {
               await showStored();
               return;

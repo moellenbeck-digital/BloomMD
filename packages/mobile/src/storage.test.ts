@@ -253,3 +253,33 @@ describe("a note with invalid YAML (#1261)", () => {
     expect([...files.keys()].filter((path) => path.startsWith("bloommd/broken"))).toEqual(["bloommd/broken.md"]);
   });
 });
+
+// #1285: the note in the app folder may change while it is open (Files app, iCloud).
+describe("app store: foreign changes", () => {
+  const edited = <T extends { rootId: string; nodes: Map<string, { content: string }> }>(document: T): T => {
+    const nodes = new Map(document.nodes);
+    nodes.set(document.rootId, { ...nodes.get(document.rootId)!, content: "Meine Fassung" });
+    return { ...document, nodes };
+  };
+
+  test("a save over a note changed after opening is refused and leaves it as it is", async () => {
+    put("bloommd/Physik.md", note("Physik"));
+    const store = createAppStore();
+    const loaded = await store.read("Physik.md");
+    const theirs = `${note("Physik")}\nFremde Fassung\n`;
+    put("bloommd/Physik.md", theirs);
+    await expect(store.save(loaded, edited(loaded.document))).rejects.toThrow("Physik.md");
+    expect(files.get("bloommd/Physik.md")).toBe(theirs);
+  });
+
+  test("an unchanged note saves again and again", async () => {
+    put("bloommd/Physik.md", note("Physik"));
+    const store = createAppStore();
+    const loaded = await store.read("Physik.md");
+    const first = await store.save(loaded, edited(loaded.document));
+    const nodes = new Map(first!.document.nodes);
+    nodes.set(first!.document.rootId, { ...nodes.get(first!.document.rootId)!, content: "Noch eine Fassung" });
+    await store.save(first!, { ...first!.document, nodes });
+    expect(files.get("bloommd/Physik.md")).toContain("Noch eine Fassung");
+  });
+});

@@ -18,3 +18,18 @@ export function contentRevision(markdown: string): string {
   };
   return hash(0x811c9dc5) + hash(0x01234567);
 }
+
+/** Revision of the note at `path` with this content; the path gives the parser its title fallback. */
+export function fileRevisionOf(path: string, markdown: string): string {
+  return contentRevision(serializeToMarkdown(parseFile(path, markdown)));
+}
+
+/**
+ * True when writing `written` would lose a change this client never saw (#1285): the stored content
+ * (null: the file is gone) is neither one of the versions the client started from nor what it writes.
+ */
+export function overwritesForeignChange(path: string, stored: string | null, written: string, baseRevisions: string[]): boolean {
+  if (stored === null) return true;
+  const revision = fileRevisionOf(path, stored);
+  return !baseRevisions.includes(revision) && revision !== fileRevisionOf(path, written);
+}

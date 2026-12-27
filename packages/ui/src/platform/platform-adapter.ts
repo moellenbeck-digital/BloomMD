@@ -49,6 +49,8 @@ export interface SerializedMindMapDocument {
   rootId: string;
   preamble?: string;
   storage?: MindMapDocument["storage"];
+  /** Version of a note in file mode; a save names it so that a foreign change is not overwritten. */
+  fileRevision?: string;
 }
 
 export function hydrateDocument(data: SerializedMindMapDocument): MindMapDocument {
@@ -68,6 +70,8 @@ export interface LinkPreview {
 export interface PlatformWriteResult {
   /** Version metadata of a cloud-backed document after the write; absent for plain files. */
   storage?: MindMapDocument["storage"];
+  /** Version of a plain file after the write. */
+  fileRevision?: string;
 }
 
 export interface PlatformFiles {
@@ -75,8 +79,8 @@ export interface PlatformFiles {
   read(filename: string): Promise<MindMapDocument>;
   /** Creates a new file. */
   create(filename: string, markdown: string): Promise<void>;
-  /** Overwrites an existing file. `storage` carries the version the document was read with. */
-  write(filename: string, markdown: string, options?: { storage?: MindMapDocument["storage"] }): Promise<PlatformWriteResult>;
+  /** Overwrites an existing file. `storage` or `baseRevisions` carry the version the document was read with. */
+  write(filename: string, markdown: string, options?: { storage?: MindMapDocument["storage"]; baseRevisions?: string[] }): Promise<PlatformWriteResult>;
   remove(filename: string): Promise<void>;
   rename(filename: string, newFilename: string): Promise<{ filename: string; version?: number }>;
 }

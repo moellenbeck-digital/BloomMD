@@ -9,7 +9,7 @@ export interface DesktopFileRpc {
   listMindmaps(): Answer<"listMindmaps">;
   openMindmap(filename: string): Answer<"openMindmap">;
   createMindmap(filename: string, markdown: string): Answer<"createMindmap">;
-  saveMindmap(filePath: string, markdown: string, storage?: BunRequests["saveMindmap"]["params"]["storage"]): Answer<"saveMindmap">;
+  saveMindmap(filePath: string, markdown: string, storage?: BunRequests["saveMindmap"]["params"]["storage"], version?: { baseRevisions?: string[] }): Answer<"saveMindmap">;
   deleteMindmap(filename: string): Answer<"deleteMindmap">;
   renameMindmap(oldFilename: string, newFilename: string): Answer<"renameMindmap">;
   fetchLinkPreview(url: string): Answer<"fetchLinkPreview">;
@@ -51,9 +51,12 @@ export function createDesktopPlatformAdapter(rpc: DesktopFileRpc): PlatformAdapt
         await call(() => rpc.createMindmap(filename, markdown), "Map could not be created.");
       },
       async write(filename, markdown, options) {
-        const saved = await call(() => rpc.saveMindmap(filename, markdown, options?.storage), "Save failed.");
+        const saved = await call(() => rpc.saveMindmap(filename, markdown, options?.storage, { baseRevisions: options?.baseRevisions }), "Save failed.");
         if (!saved.success) throw failed(saved.error, "Save failed.");
-        return saved.storage ? { storage: saved.storage } : {};
+        return {
+          ...(saved.storage ? { storage: saved.storage } : {}),
+          ...(saved.fileRevision ? { fileRevision: saved.fileRevision } : {}),
+        };
       },
       async remove(filename) {
         const result = await call(() => rpc.deleteMindmap(filename), "Map could not be deleted.");

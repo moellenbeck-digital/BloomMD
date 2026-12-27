@@ -79,11 +79,14 @@ export function createWebPlatformAdapter(options: WebPlatformAdapterOptions = {}
         const response = await send(item(filename), {
           method: "PUT",
           headers: jsonHeaders,
-          body: json({ markdown, expectedVersion: writeOptions?.storage?.version }),
+          body: json({ markdown, expectedVersion: writeOptions?.storage?.version, baseRevisions: writeOptions?.baseRevisions }),
         });
         if (!response.ok) throw await failure(response, "Save failed");
-        const saved = (await response.json()) as { storage?: SerializedMindMapDocument["storage"] };
-        return saved.storage ? { storage: saved.storage } : {};
+        const saved = (await response.json()) as { storage?: SerializedMindMapDocument["storage"]; fileRevision?: string };
+        return {
+          ...(saved.storage ? { storage: saved.storage } : {}),
+          ...(saved.fileRevision ? { fileRevision: saved.fileRevision } : {}),
+        };
       },
       async remove(filename) {
         const response = await send(item(filename), { method: "DELETE" });

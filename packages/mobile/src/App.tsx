@@ -17,6 +17,9 @@ import {
   resolveWorkspaceSourceNode,
   type WorkspaceSourceTarget,
   useVisualViewport,
+  ConflictDialog,
+  type ConflictResolution,
+  fileBaseRevisions,
   VIEWPORT_ROOT_FILL_CLASS,
   useMindMapStore,
   useLocale,
@@ -37,7 +40,7 @@ import { Browser } from "@capacitor/browser";
 import { markdownFilename, newNoteMarkdown } from "./mobile-files";
 import { shareExportFile, type ExportShareDeps } from "./export-share";
 import { createMobilePlatformAdapter, mobileFileSource } from "./platform-adapter";
-import { MobileRemoteClient, RemoteRequestError } from "./remote-client";
+import { MobileRemoteClient, RemoteConflictError, RemoteRequestError } from "./remote-client";
 import { DEFAULT_SERVER_URL, describeDevice, MobileAuth, MobileAuthError, normalizeServerUrl, type MobileSession } from "./mobile-auth";
 import { parseAppLink } from "./app-links";
 import { createAppStore, createFolderStore, SkippedFolderError, UnsafePathError, type MobileStore, type StoreEntry } from "./stores";
@@ -188,6 +191,8 @@ export function App() {
   const remoteClientRef = useRef(remoteClient);
   remoteClientRef.current = remoteClient;
   const [remoteConnecting, setRemoteConnecting] = useState(false);
+  /** A save the server refused because the note moved on (#1285). */
+  const [remoteConflict, setRemoteConflict] = useState<{ document: MindMapDocument; mine: string; theirs: string } | null>(null);
   const [auth] = useState(() => new MobileAuth({
     keychain: BloomKeychain,
     fetch: (input, init) => fetch(input, init),
@@ -374,20 +379,38 @@ export function App() {
     try {
       if (remoteClient && syncStatus === "connected") return;
       if (remoteClient) {
-        const storage = await remoteClient.write(document);
-        if (storage) useMindMapStore.getState().setStorageMetadata(storage);
+        const written = await remoteClient.write(document, { baseRevisions: fileBaseRevisions(document) });
+        if (written.storage) useMindMapStore.getState().setStorageMetadata(written.storage);
+        if (written.fileRevision) useMindMapStore.getState().setFileRevision(document.filePath, written.fileRevision);
         setSaved(true);
         window.setTimeout(() => setSaved(false), 1500);
       } else {
         await saver.flush(document);
       }
-    } catch {
-      setError(textRef.current.errors.saveFailed);
+    } catch (error) {
+      if (error instanceof RemoteConflictError) setRemoteConflict({ document, mine: serializeToMarkdown(document), theirs: error.theirs });
+      else setError(textRef.current.errors.saveFailed);
       throw new Error("Mobile save failed");
     } finally {
       setSaving(false);
     }
   }, [document, remoteClient, saver, syncStatus]);
+
+  const resolveRemoteConflict = useCallback(async (resolution: ConflictResolution) => {
+    const pending = remoteConflict;
+    if (!pending || !remoteClient) return;
+    setRemoteConflict(null);
+    const filename = pending.document.filePath.split("/").pop() ?? "mindmap.md";
+    try {
+      if (resolution === "keep-mine") await remoteClient.write(pending.document, { overwrite: true });
+      if (resolution === "save-copy") await remoteClient.create(filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, pending.mine);
+      setDocument(await remoteClient.read(filename));
+      await refreshFiles();
+    } catch (error) {
+      console.error("[BloomMD] Resolving the conflict failed:", error);
+      setRemoteConflict(pending);
+    }
+  }, [refreshFiles, remoteClient, remoteConflict, setDocument]);
 
   /** Opens the cloud mind maps of the signed-in account. */
   const connectRemote = useCallback(async (session: MobileSession) => {
@@ -1067,6 +1090,7 @@ export function App() {
       )}
 
       <CommandPalette open={nodeSearchOpen} nodesOnly initialScope="nodes" onClose={() => setNodeSearchOpen(false)} onNew={() => handleNew("file")} onSave={() => void flushSave()} onImport={() => fileInputRef.current?.click()} onExport={() => setExportOpen(true)} onReload={() => void refreshFiles()} />
+      {remoteConflict && <ConflictDialog filename={remoteConflict.document.filePath} mine={remoteConflict.mine} theirs={remoteConflict.theirs} onDismiss={() => setRemoteConflict(null)} onResolve={(resolution) => void resolveRemoteConflict(resolution)} />}
       {!remoteClient && <WorkspaceLoadNotice issues={loadIssues} failed={false} locale={locale} onRetry={async () => { if (isOverview) await openOverview(); else await refreshFiles(); }} />}
       {/* Help */}
       <HelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />

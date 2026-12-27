@@ -1,0 +1,131 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import * as Y from "yjs";
+import * as decoding from "lib0/decoding";
+import * as encoding from "lib0/encoding";
+import * as syncProtocol from "y-protocols/sync";
+import { documentToYDoc, parseFile, yDocToDocument, yRenameNode } from "@bloommd/core";
+import { createMemoryOfflineStorage } from "../sync/offline-queue";
+import { MSG_RECONCILE, MSG_SYNC } from "../sync/types";
+import { setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
+
+const MARKDOWN = `---
+title: Rejoin
+id: rejoin-1
+created: 2026-11-20
+updated: 2026-11-20
+---
+
+# Wurzel <!-- bloommd:id=root -->
+
+## Alpha <!-- bloommd:id=alpha -->
+`;
+
+/** Answers the sync handshake from its own document while `server` is set, like a reachable server. */
+class FakeWebSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSED = 3;
+  static instances: FakeWebSocket[] = [];
+  readyState = FakeWebSocket.CONNECTING;
+  binaryType = "";
+  sent: Uint8Array[] = [];
+  server: Y.Doc | null = null;
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: Uint8Array }) => void) | null = null;
+  onclose: ((event: { code: number; reason?: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  constructor(public url: string) {
+    FakeWebSocket.instances.push(this);
+  }
+  send(data: Uint8Array) {
+    this.sent.push(data);
+    const decoder = decoding.createDecoder(data);
+    if (!this.server || decoding.readVarUint(decoder) !== MSG_SYNC) return;
+    const answer = encoding.createEncoder();
+    encoding.writeVarUint(answer, MSG_SYNC);
+    syncProtocol.readSyncMessage(decoder, answer, this.server, this);
+    if (encoding.length(answer) > 1) queueMicrotask(() => this.onmessage?.({ data: encoding.toUint8Array(answer) }));
+  }
+  open(server: Y.Doc) {
+    this.server = server;
+    this.readyState = FakeWebSocket.OPEN;
+    this.onopen?.();
+  }
+  drop() {
+    this.readyState = FakeWebSocket.CLOSED;
+    this.onclose?.({ code: 1006 });
+  }
+  close() {
+    this.readyState = FakeWebSocket.CLOSED;
+  }
+  addEventListener(_type: string, listener: () => void) {
+    listener();
+  }
+}
+
+const globals = globalThis as unknown as { WebSocket: unknown };
+let originalWebSocket: unknown;
+beforeEach(() => {
+  originalWebSocket = globals.WebSocket;
+  globals.WebSocket = FakeWebSocket;
+  FakeWebSocket.instances = [];
+});
+afterEach(async () => {
+  await useMindMapStore.getState().disconnectSync();
+  useMindMapStore.getState().setDocument(null);
+  setOfflineStorageForTests(undefined);
+  globals.WebSocket = originalWebSocket;
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+const alpha = (state: Uint8Array) => {
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, state);
+  return yDocToDocument(doc).nodes.get("alpha")?.title;
+};
+
+/** The title of Alpha in the base and the state of the reconcile a socket sent, if it sent one. */
+function reconciled(socket: FakeWebSocket) {
+  for (const frame of socket.sent) {
+    const decoder = decoding.createDecoder(frame);
+    if (decoding.readVarUint(decoder) !== MSG_RECONCILE) continue;
+    decoding.readVarString(decoder); // device label
+    return { base: alpha(decoding.readVarUint8Array(decoder)), state: alpha(decoding.readVarUint8Array(decoder)) };
+  }
+  return null;
+}
+
+/** Connected, then the server is gone, one edit, the room is left and joined again at once. */
+async function editLeaveRejoin(rejoins: number) {
+  const store = useMindMapStore.getState;
+  const server = documentToYDoc(parseFile("rejoin.md", MARKDOWN));
+  store().setDocument(parseFile("rejoin.md", MARKDOWN));
+  store().connectSyncUrl("ws://test/ws/rejoin.md");
+  await settle();
+  FakeWebSocket.instances.at(-1)!.open(server);
+  await settle();
+  FakeWebSocket.instances.at(-1)!.drop();
+  yRenameNode(store().yDoc!, "alpha", "Alpha-neu");
+  for (let round = 0; round < rejoins; round += 1) {
+    await store().disconnectSync();
+    store().connectSyncUrl("ws://test/ws/rejoin.md");
+    await settle();
+  }
+  const socket = FakeWebSocket.instances.at(-1)!;
+  socket.open(server);
+  await settle();
+  return socket;
+}
+
+describe("store: leaving and joining the room again keeps unsent input (#1290)", () => {
+  for (const [name, storage] of [["without a local queue", () => null], ["with a local queue", createMemoryOfflineStorage]] as const) {
+    for (const rejoins of [1, 2]) {
+      test(`${name}, ${rejoins}x: the new session reconciles the edit`, async () => {
+        setOfflineStorageForTests(storage());
+        const socket = await editLeaveRejoin(rejoins);
+        expect(reconciled(socket)).toEqual({ base: "Alpha", state: "Alpha-neu" });
+        expect(useMindMapStore.getState().document?.nodes.get("alpha")?.title).toBe("Alpha-neu");
+      });
+    }
+  }
+});

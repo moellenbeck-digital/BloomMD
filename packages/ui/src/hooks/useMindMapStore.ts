@@ -281,6 +281,8 @@ let connectEpoch = 0;
 // Counts the times the room was left: a ticket that arrives afterwards must not join again.
 let leaveCount = 0;
 let pendingRoomState: RoomStateRequest | null = null;
+/** The session left by `disconnectSync`; the next one on the same document takes over its unsent edits. */
+let leftSession: { doc: Y.Doc; provider: SyncProvider } | null = null;
 
 /** Gives up a running read of the room state; its connection is closed. */
 function cancelRoomState(): RoomStateRequest | null {
@@ -313,7 +315,7 @@ export function setOfflineStorageForTests(storage: OfflineStorage | null | undef
  * be set up (no network, no ticket) are compared with this state, so the server merges them like
  * offline edits instead of taking them as already agreed (#1248).
  */
-let loadedState: { doc: Y.Doc; state: Uint8Array; left?: SyncProvider } | null = null;
+let loadedState: { doc: Y.Doc; state: Uint8Array } | null = null;
 
 function emitSyncE2EEvent(name: string, detail: Record<string, unknown>) {
   if (typeof window === "undefined") return;
@@ -641,7 +643,14 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { yDoc, syncProvider: existing, document: doc } = get();
     if (!yDoc || !doc) return;
 
-    if (existing) existing.destroy();
+    // Closing the earlier session also queues its latest state, before the queue is read below. Destroying
+    // it here also keeps it from storing later updates: only the new session may.
+    const previous = existing ?? (leftSession?.doc === yDoc ? leftSession.provider : null);
+    leftSession = null;
+    previous?.disconnect();
+    // A session of another document is not carried over: `existing` is always the open document's.
+    const unsent = previous?.unsent() ?? null;
+    previous?.destroy();
     cancelRoomState();
     const epoch = ++connectEpoch;
     // A ticket for reading holds for every way into the session. Only the store changes: the right
@@ -649,9 +658,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (roomState?.permission === "read" && doc.storage) {
       set({ document: { ...doc, storage: { ...doc.storage, permission: "read" } }, readOnly: true });
     }
-    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string) => {
-    // The session that left this document still stores its updates: only the new one may.
-    if (loadedState?.doc === yDoc) loadedState.left?.destroy();
+    const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string, baseIsGuess?: boolean) => {
     loadedState = null;
     const provider = new SyncProvider({
       url: websocketUrl,
@@ -661,6 +668,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       offline,
       base,
       lineageId,
+      baseIsGuess,
       onStatusChange: (status) => {
         emitSyncE2EEvent("status", { status });
         set({ syncStatus: status, ...(status !== "failed" ? { syncFailure: null } : {}) });
@@ -742,6 +750,17 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     };
 
     const start = async (offline?: OfflineQueueOptions) => {
+      // Edits the earlier session could not deliver: without its base they would count as agreed and
+      // the server would put them back (#1290). The log goes along only where a queue can keep it.
+      if (unsent && get().yDoc === yDoc) {
+        input?.stop();
+        if (offline) {
+          launch(yDoc, { ...offline, base: unsent.base, log: unsent.log, logGone: unsent.logGone }, undefined, unsent.lineageId, unsent.baseIsGuess);
+        } else {
+          launch(yDoc, undefined, unsent.base, undefined, unsent.baseIsGuess);
+        }
+        return;
+      }
       if (!input) {
         launch(yDoc, offline, typedSince());
         return;
@@ -854,11 +873,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     leaveCount += 1;
     connectEpoch += 1;
     const { syncProvider, yDoc, document: doc } = get();
+    if (syncProvider && yDoc) leftSession = { doc: yDoc, provider: syncProvider };
     // What is not delivered now, and what is typed from here on, reaches no server until the next
     // session. It is compared with the last agreed state; the screen may hold more than that.
     if (syncProvider && yDoc && doc?.storage?.mode === "database") {
       const agreed = syncProvider.agreedBase();
-      loadedState = agreed ? { doc: yDoc, state: agreed, left: syncProvider } : null;
+      loadedState = agreed ? { doc: yDoc, state: agreed } : null;
     }
     await cancelRoomState()?.closed;
     if (syncProvider) await syncProvider.disconnectAndWait();

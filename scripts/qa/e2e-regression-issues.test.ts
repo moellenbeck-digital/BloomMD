@@ -47,6 +47,7 @@ import {
   stripCheckoutPaths,
   summaryMarkdown,
   truncate,
+  VERSION_LABEL,
 } from "./e2e-regression-issues";
 
 // Real Playwright 1.62 JSON report, reduced to the fields the script reads (paths replaced), plus one hand-made
@@ -1030,5 +1031,74 @@ describe("embedding service URL (@t692)", () => {
     expect(leaks(cleaned, env)).toEqual([]);
     expect(leaks(raw, env)).toContain("PLAYWRIGHT_EMBEDDING_URL");
     expect(() => assertNoLeak("e2e-t692", "Titel", raw, env)).toThrow(/PLAYWRIGHT_EMBEDDING_URL/);
+  });
+});
+
+describe("checked version (#1245)", () => {
+  // A dev release tag and short SHAs, among them one made only of digits and one with an `e` between digits: the redaction
+  // (IP addresses, paths, hosts, secrets) must leave all of them alone.
+  const LABELS = ["dev-v0.8.0-develop.79", "d5b0a3f", "1234567", "2026e12", "0.8.0-develop.79"];
+  const red = () => redCases(parseReport(report))[0] as CaseResult;
+  const withEnv = secretsFromEnv({ PLAYWRIGHT_BASE_URL: BASE_URL, E2E_TEST_SYSTEM_IPS: "192.0.2.19 2001:db8:42::7" });
+
+  test("the label is a plain token: tags and short SHAs pass, anything else does not", () => {
+    for (const label of LABELS) expect(VERSION_LABEL.test(label)).toBe(true);
+    for (const bad of ["", " ", "a b", "-x", "a/b", "a:b", "http://x", "a\nb", "a".repeat(65), "<ip>"]) expect(VERSION_LABEL.test(bad)).toBe(false);
+  });
+
+  test("single issue, comment and collective issue name the version", () => {
+    const body = issueBody(red(), { ...ctx, version: "dev-v0.8.0-develop.79" });
+    expect(body).toContain("- **Geprüfte Version:** `dev-v0.8.0-develop.79`");
+    expect(commentBody(red(), { ...ctx, version: "dev-v0.8.0-develop.79" })).toContain("- **Geprüfte Version:** `dev-v0.8.0-develop.79`");
+    const parsed = parseReport(massReport);
+    const plan = planRun(parsed, [], 20);
+    const singles: SingleOutcome[] = plan.planned.map(({ c }) => ({ c, action: "create", ok: true }));
+    expect(collectiveBody(parsed, plan, singles, { ...ctx, version: "d5b0a3f" }, "create")).toContain("- **Geprüfte Version:** `d5b0a3f`");
+  });
+
+  test("without a version the texts stay as before", () => {
+    expect(issueBody(red(), ctx)).not.toContain("Geprüfte Version");
+    expect(summaryMarkdown(parseReport(report), secrets)).not.toContain("Geprüfte Version");
+  });
+
+  test("summary.md and report.redacted.json carry the version; the leak guard lets them through", () => {
+    for (const label of LABELS) {
+      const files = publicFiles(parseReport(report), withEnv, undefined, undefined, label);
+      expect(files["summary.md"]).toContain(`| Geprüfte Version | \`${label}\` |`);
+      expect(JSON.parse(files["report.redacted.json"] as string).testedVersion).toBe(label);
+      expect(leaks(files["summary.md"] as string, withEnv)).toEqual([]);
+    }
+    expect(publicFiles(null, withEnv, undefined, undefined, "d5b0a3f")["summary.md"]).toContain("Geprüfte Version: `d5b0a3f`");
+  });
+
+  test("the redaction leaves the label unchanged, in every text it can be in", () => {
+    for (const label of LABELS) {
+      expect(redact(label, withEnv)).toBe(label);
+      expect(redactIps(label)).toBe(label);
+      const body = issueBody(red(), { ...ctx, secrets: withEnv, version: label });
+      expect(body).toContain(`\`${label}\``);
+      expect(() => assertNoLeak("e2e-x", "Titel", body, withEnv)).not.toThrow();
+    }
+  });
+
+  test("parseArgs reads --version and rejects a label that is no token", () => {
+    expect(parseArgs(["issues", "--report", "r", "--version", "dev-v0.8.0-develop.79"]).version).toBe("dev-v0.8.0-develop.79");
+    expect(parseArgs(["issues", "--report", "r"]).version).toBeUndefined();
+    expect(() => parseArgs(["issues", "--report", "r", "--version", "http://x"])).toThrow(/--version/);
+    expect(() => parseArgs(["issues", "--report", "r", "--version", ""])).toThrow(/--version/);
+    expect(() => parseArgs(["issues", "--report", "r", "--version"])).toThrow(/--version/);
+  });
+
+  test("CLI dry-run: every issue text names the version", () => {
+    const proc = Bun.spawnSync(["bun", SCRIPT, "issues", "--report", MASS_FIXTURE, "--run-url", ctx.runUrl, "--version", "dev-v0.8.0-develop.79", "--dry-run"], {
+      env: { ...NO_GH, PLAYWRIGHT_BASE_URL: BASE_URL },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = proc.stdout.toString();
+    expect(proc.exitCode).toBe(0);
+    const created = out.match(/^\[dry-run\] Neues Issue \(Label bug\): E2E-Regression: /gm) ?? [];
+    expect(created.length).toBeGreaterThan(0);
+    expect(out.match(/- \*\*Geprüfte Version:\*\* `dev-v0.8.0-develop.79`/g)).toHaveLength(created.length);
   });
 });

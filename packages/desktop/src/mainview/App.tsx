@@ -30,6 +30,9 @@ import {
   CommandPalette,
   ConflictCopyBadge,
   ConflictCopyBanner,
+  ConflictDialog,
+  type ConflictResolution,
+  fileBaseRevisions,
   NoteHistoryDialog,
   SyncStatus,
   useMindMapStore,
@@ -440,6 +443,16 @@ export function App() {
     };
   }, [feedbackDraft]);
 
+  // A save the file on disk (or the server) refused because it moved on (#1285). Never set for shared notes.
+  const [fileConflict, setFileConflict] = useState<{ filename: string; filePath: string; mine: string; theirs: string; storage?: MindMapDocument["storage"] } | null>(null);
+  const showFileConflict = useCallback((filePath: string, mine: string, conflict: { markdown: string } | undefined) => {
+    if (!conflict || useMindMapStore.getState().document?.filePath !== filePath) return;
+    setFileConflict({ filename: currentFileRef.current ?? filePath, filePath, mine, theirs: conflict.markdown, storage: useMindMapStore.getState().document?.storage });
+  }, []);
+  /** The version of the open note that the next save is checked against. */
+  const adoptFileRevision = useCallback((filePath: string, revision: string | undefined) => {
+    if (revision && useMindMapStore.getState().document?.filePath === filePath) useMindMapStore.getState().setFileRevision(filePath, revision);
+  }, []);
   const persistDocument = useCallback(async (doc: MindMapDocument) => {
     if (doc.storage?.permission === "read") throw new Error(t.workspaceReadOnly);
     if (connectionMode === "remote" && (!activeRemoteWorkspace || activeRemoteWorkspace.role === "viewer")) {
@@ -468,7 +481,13 @@ export function App() {
           : "Saving on the server is not confirmed yet. Check the connection and try again.");
       }
     } else {
-      if (connectionMode === "local" && persistedFileRef.current?.filePath === doc.filePath) {
+      let baseRevisions = fileBaseRevisions(doc);
+      // A note can become shared while it is open. It is then saved as before, without a base (#1285).
+      if (baseRevisions && connectionMode === "local" && (await getSharedDocument(currentFileRef.current ?? doc.filePath)).sharedDocument) {
+        useMindMapStore.setState({ fileBase: null });
+        baseRevisions = undefined;
+      }
+      if (!baseRevisions && connectionMode === "local" && persistedFileRef.current?.filePath === doc.filePath) {
         // Autosave must not silently overwrite an external edit discovered since the last read.
         const data = await openMindmap(currentFileRef.current ?? doc.filePath);
         const onDisk = documentContentKey({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" });
@@ -477,8 +496,12 @@ export function App() {
         }
       }
       const { markdown } = await serializeMindmap({ ...doc, nodes: Object.fromEntries(doc.nodes) });
-      const saved = await saveMindmap(doc.filePath, markdown, doc.storage);
-      if (!saved.success) throw new Error(saved.error === "VERSION_CONFLICT" ? t.documentConflict : t.fileSaveFailed);
+      const saved = await saveMindmap(doc.filePath, markdown, doc.storage, { baseRevisions });
+      if (!saved.success) {
+        showFileConflict(doc.filePath, markdown, saved.conflict);
+        throw new Error(saved.error === "VERSION_CONFLICT" ? t.documentConflict : t.fileSaveFailed);
+      }
+      adoptFileRevision(doc.filePath, saved.fileRevision);
       if (useMindMapStore.getState().yDoc === identity && saved.storage) {
         useMindMapStore.getState().setStorageMetadata(saved.storage);
       }
@@ -542,11 +565,15 @@ export function App() {
         if (current?.filePath === doc.filePath) {
           const currentContent = documentContentKey(current);
           if (currentContent === incomingContent) {
+            adoptFileRevision(doc.filePath, data.fileRevision);
             persistedFileRef.current = { filePath: doc.filePath, content: incomingContent };
             return;
           }
           // The watcher also reports our own create/save writes. Keep subsequent edits and undo.
-          if (persisted?.filePath === doc.filePath && persisted.content === incomingContent) return;
+          if (persisted?.filePath === doc.filePath && persisted.content === incomingContent) {
+            adoptFileRevision(doc.filePath, data.fileRevision);
+            return;
+          }
           if (persisted?.filePath !== doc.filePath || currentContent !== persisted.content) {
             useMindMapStore.getState().setStatusMessage(t.documentConflict);
             return;
@@ -554,6 +581,8 @@ export function App() {
         }
       }
       persistedFileRef.current = { filePath: doc.filePath, content: incomingContent };
+      // No revision (shared note): forget a base from before it was shared.
+      if (!data.fileRevision) useMindMapStore.setState({ fileBase: null });
       setDocument(doc);
       useMindMapStore.getState().setEditorVisible(false);
       let localSharedDocument: DesktopSharedDocumentInfo | null = null;
@@ -920,6 +949,30 @@ export function App() {
     return result.files;
   }, []);
 
+  const resolveFileConflict = useCallback(async (resolution: ConflictResolution) => {
+    const pending = fileConflict;
+    if (!pending) return;
+    setFileConflict(null);
+    try {
+      if (resolution === "keep-mine") {
+        const saved = await saveMindmap(pending.filePath, pending.mine, pending.storage, { overwrite: true });
+        if (!saved.success) return setFileConflict(pending);
+      }
+      if (resolution === "save-copy") {
+        const copy = pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
+        await createMindmap(copy, pending.mine);
+        await refreshFileList();
+        // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
+        if (pending.theirs === "") return await loadFile(copy, false, true);
+      }
+      // Loaded without saving first: "mine" is stored, copied or dropped by now.
+      await loadFile(pending.filename, false, true);
+    } catch (error) {
+      console.error("[BloomMD] Resolving the file conflict failed:", error);
+      setFileConflict(pending);
+    }
+  }, [fileConflict, loadFile, refreshFileList]);
+
   const refreshRemoteWorkspaces = useCallback(async () => {
     const context = await listRemoteWorkspaces();
     applyRemoteWorkspaceContext(context);
@@ -1132,8 +1185,14 @@ export function App() {
       };
       const { markdown } = await serializeMindmap(serializedDoc);
       const persistedContent = documentContentKey(documentToPersist);
-      const saved = await saveMindmap(documentToPersist.filePath, markdown, documentToPersist.storage);
-      if (!saved.success) throw new Error(saved.error || "SAVE_FAILED");
+      const saved = await saveMindmap(documentToPersist.filePath, markdown, documentToPersist.storage, { baseRevisions: fileBaseRevisions(documentToPersist) });
+      if (!saved.success) {
+        showFileConflict(documentToPersist.filePath, markdown, saved.conflict);
+        throw new Error(saved.error || "SAVE_FAILED");
+      }
+      adoptFileRevision(documentToPersist.filePath, saved.fileRevision);
+      // A note that is not open keeps its own base, so a rollback is not taken for a foreign change.
+      if (renamedInactiveDocument && saved.fileRevision) renamedInactiveDocument.fileRevision = saved.fileRevision;
       if (isActiveFile) persistedFileRef.current = { filePath: documentToPersist.filePath, content: persistedContent };
       if (saved.storage && isActiveFile) useMindMapStore.getState().setStorageMetadata(saved.storage);
       titlePersistedBeforeRename = true;
@@ -1945,6 +2004,7 @@ export function App() {
   return (
     <PlatformProvider adapter={platform}>
     {autosave.transitioning && <div role="status" className="fixed inset-0 z-[100] flex items-center justify-center bg-black/30 text-[var(--color-ink)]"><span className="rounded-xl bg-[var(--color-surface)] px-5 py-3">{locale === "de" ? "Änderungen sichern und wechseln …" : "Saving changes and switching …"}</span></div>}
+    {fileConflict && <ConflictDialog filename={fileConflict.filename} mine={fileConflict.mine} theirs={fileConflict.theirs} onDismiss={() => setFileConflict(null)} onResolve={(resolution) => void resolveFileConflict(resolution)} />}
     {closeFailure && <CloseFailureDialog locale={locale === "de" ? "de" : "en"} intent={closeFailure.intent} message={autosaveErrorText(closeFailure.message, locale === "de" ? "de" : "en")} onCancel={() => answerCloseFailure(false)} onDiscard={() => answerCloseFailure(true)} />}
     <div inert={autosave.transitioning || closeFailure !== null} className="h-screen flex flex-col bg-[var(--color-surface)]" data-testid="app-shell">
       {autosave.error && <div role="alert" data-testid="autosave-error" className="flex items-center gap-3 border-b border-amber-500/40 bg-[var(--color-surface-raised)] px-4 py-2 text-sm text-[var(--color-ink)]"><span className="flex-1">{locale === "de" ? "Nicht gespeichert. Deine Änderungen bleiben geöffnet. " : "Not saved. Your changes remain open. "}{autosaveErrorText(autosave.error, locale === "de" ? "de" : "en")}</span><button type="button" onClick={() => void flushAutosave().catch((error: unknown) => console.error("[BloomMD] Save retry failed:", error))} className="underline">{locale === "de" ? "Erneut speichern" : "Retry save"}</button></div>}

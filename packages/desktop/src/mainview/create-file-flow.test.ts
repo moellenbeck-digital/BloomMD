@@ -9,6 +9,7 @@ import { Window } from "happy-dom";
 import { FileStore } from "@bloommd/core";
 import { isWorkspaceMindMap, parseFile, serializeToMarkdown, type MindMapDocument } from "@bloommd/core/browser";
 import * as ui from "@bloommd/ui";
+import { readLocalNote, saveLocalNote } from "../bun/local-note";
 
 // Exercise the real App, Toolbar and Yjs store; only canvas rendering and native RPC are replaced.
 mock.module("@bloommd/ui", () => ({
@@ -34,6 +35,8 @@ let workspaceReads = 0;
 let createdFilename = "";
 let createdMarkdown = "";
 let saves = 0;
+let sharedNote = false;
+let sentBaseRevisions: (string[] | undefined)[] = [];
 let saveFailure = false;
 let saveDelay: ReturnType<typeof deferred<void>> | null = null;
 let saveStarted = false;
@@ -69,7 +72,7 @@ mock.module("./rpc", () => ({
     }
     return snapshot;
   },
-  openMindmap: async (filename: string) => { openedFiles += 1; return wire(await disk.read(filename)); },
+  openMindmap: async (filename: string) => { openedFiles += 1; return wire(await readLocalNote(disk, filename, sharedNote)); },
   createMindmap: async (filename: string, markdown: string) => {
     const doc = parseFile(join(directory, filename), markdown);
     await disk.write(doc);
@@ -77,17 +80,18 @@ mock.module("./rpc", () => ({
     createdMarkdown = markdown;
     createWritten = true;
     if (delayedCreation) await delayedCreation.promise;
-    return wire(doc);
+    return wire(await readLocalNote(disk, filename, sharedNote));
   },
   serializeMindmap: async (doc: ReturnType<typeof wire>) => ({ markdown: serializeToMarkdown({ ...doc, nodes: new Map(Object.entries(doc.nodes)) }) }),
-  saveMindmap: async (path: string, markdown: string) => {
+  saveMindmap: async (path: string, markdown: string, _storage?: unknown, version?: { baseRevisions?: string[]; overwrite?: boolean }) => {
     saveStarted = true;
     saveDestinations.push(connected);
     if (saveDelay) await saveDelay.promise;
     if (saveFailure) return { success: false, error: "SAVE_FAILED" };
-    await disk.write(parseFile(path, markdown));
-    saves += 1;
-    return { success: true };
+    sentBaseRevisions.push(version?.baseRevisions);
+    const saved = await saveLocalNote(disk, path, markdown, { baseRevisions: version?.overwrite ? undefined : version?.baseRevisions, shared: sharedNote });
+    if (saved.success) saves += 1;
+    return saved;
   },
   renameMindmap: async (oldFilename: string, newFilename: string) => {
     await rename(join(directory, oldFilename), join(directory, newFilename));
@@ -101,7 +105,9 @@ mock.module("./rpc", () => ({
   listConnectionProfiles: async () => ({ profiles: [profile], active: connected ? { type: "remote", profileId: "server", url: profile.url } : { type: "local" } }),
   listFolders: async () => ({ folders: [] }),
   listTemplates: async () => ({ templates: await disk.readTemplates() }),
-  getSharedDocument: async () => ({ sharedDocument: null }),
+  getSharedDocument: async () => ({
+    sharedDocument: sharedNote ? { localFilename: createdFilename, profileId: "p", profileName: "Test", workspaceId: "w", documentId: "d", cloudFilename: createdFilename, lastAcknowledgedMarkdownHash: "", lastKnownCloudVersion: 1, connectionState: "revoked" } : null,
+  }),
   getBuildInfo: async () => null,
   getUpdateState: async () => ({ local: { channel: "dev" }, update: {} }),
   setApplicationLocale: async () => {},
@@ -148,6 +154,8 @@ beforeEach(async () => {
   createdFilename = "";
   createdMarkdown = "";
   saves = 0;
+  sharedNote = false;
+  sentBaseRevisions = [];
   saveFailure = false;
   saveDelay = null;
   saveStarted = false;
@@ -484,9 +492,115 @@ test("autosave does not overwrite a conflicting external edit", async () => {
   click("toolbar-save");
   await waitFor(() => Boolean(byId("autosave-error")));
   expect(saves).toBe(0);
+  expect(container.ownerDocument.querySelector("[data-testid=conflict-dialog]")).not.toBeNull();
   expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Changed externally");
   const current = ui.useMindMapStore.getState().document!;
   expect(current.nodes.get(current.rootId)!.content).toBe("Must survive switching");
+});
+
+async function conflictingSave() {
+  await editNewFile();
+  await disk.write(parseFile(join(directory, createdFilename), "# Changed externally\n"));
+  click("toolbar-save");
+  await waitFor(() => Boolean(byId("conflict-dialog")));
+}
+
+test("conflict dialog: keep mine replaces the file and the next save passes", async () => {
+  await conflictingSave();
+  click("conflict-keep-mine");
+  await waitFor(() => !byId("conflict-dialog") && !byId("autosave-error"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "After the conflict"));
+  const before = saves;
+  click("toolbar-save");
+  await waitFor(() => saves > before);
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("After the conflict");
+  expect(byId("conflict-dialog")).toBeNull();
+});
+
+test("conflict dialog: reload takes the file and leaves it as it is", async () => {
+  await conflictingSave();
+  const theirs = await readFile(join(directory, createdFilename), "utf8");
+  click("conflict-reload");
+  await waitFor(() => ui.useMindMapStore.getState().document!.nodes.size > 0 && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toBe(theirs);
+  expect(byId("conflict-dialog")).toBeNull();
+});
+
+const copyNames = async () => (await disk.list()).map((entry) => entry.filename).filter((name) => name.includes("-kopie-"));
+
+test("conflict dialog: save copy keeps both versions and reopens the stored one", async () => {
+  await conflictingSave();
+  const original = createdFilename;
+  const theirs = await readFile(join(directory, original), "utf8");
+  click("conflict-save-copy");
+  await waitFor(() => !byId("conflict-dialog") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
+  const copies = await copyNames();
+  expect(copies).toHaveLength(1);
+  expect(await readFile(join(directory, copies[0]!), "utf8")).toContain("Must survive switching");
+  expect(await readFile(join(directory, original), "utf8")).toBe(theirs);
+});
+
+test("conflict dialog: save copy after the file was deleted continues in the copy", async () => {
+  await editNewFile();
+  const original = createdFilename;
+  await rm(join(directory, original));
+  click("toolbar-save");
+  await waitFor(() => Boolean(byId("conflict-dialog")));
+  click("conflict-save-copy");
+  await waitFor(() => !byId("conflict-dialog") && Boolean(ui.useMindMapStore.getState().document?.filePath.includes("-kopie-")));
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(byId("conflict-dialog")).toBeNull();
+  expect(await copyNames()).toHaveLength(1);
+  await expect(readFile(join(directory, original), "utf8")).rejects.toThrow();
+});
+
+test("renaming over a foreign change shows the conflict and keeps the file and its name", async () => {
+  await editNewFile();
+  await waitFor(() => saves > 0);
+  const original = createdFilename;
+  await disk.write(parseFile(join(directory, original), "# Changed externally\n"));
+  const theirs = await readFile(join(directory, original), "utf8");
+  click("file-browser-toggle");
+  const item = () => [...container.querySelectorAll('[data-testid="file-drawer-item"]')].find((element) => element.textContent?.includes(original));
+  await waitFor(() => Boolean(item()));
+  flushSync(() => item()!.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true }) as unknown as Event));
+  click("file-context-rename");
+  await waitFor(() => Boolean(byId("rename-mindmap-input")));
+  const input = byId("rename-mindmap-input") as HTMLInputElement;
+  // happy-dom does not deliver typed input to React, so the handler is called directly.
+  const props = Object.entries(input).find(([key]) => key.startsWith("__reactProps"))![1] as { onChange: (event: unknown) => void };
+  flushSync(() => props.onChange({ target: { value: "Another title" } }));
+  click("rename-mindmap-submit");
+  await waitFor(() => Boolean(byId("conflict-dialog")));
+  expect(createdFilename).toBe(original);
+  expect(await readFile(join(directory, original), "utf8")).toBe(theirs);
+});
+
+test("a shared note is saved without a base, and a conflict behaves as before", async () => {
+  sharedNote = true;
+  await editNewFile();
+  await waitFor(() => saves > 0);
+  await disk.write(parseFile(join(directory, createdFilename), "# Changed externally\n"));
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Edited again"));
+  click("toolbar-save");
+  await waitFor(() => Boolean(byId("autosave-error")));
+  expect(sentBaseRevisions.every((revisions) => revisions === undefined)).toBe(true);
+  expect(byId("conflict-dialog")).toBeNull();
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Changed externally");
+});
+
+test("a note shared while it is open is saved without a base from then on", async () => {
+  await editNewFile();
+  await waitFor(() => saves > 0);
+  expect(sentBaseRevisions.at(-1)).toBeDefined();
+  sharedNote = true;
+  const before = saves;
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Now shared"));
+  click("toolbar-save");
+  await waitFor(() => saves > before);
+  expect(sentBaseRevisions.at(-1)).toBeUndefined();
+  expect(ui.useMindMapStore.getState().fileBase).toBeNull();
 });
 
 function toggleAutosave() {

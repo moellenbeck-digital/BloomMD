@@ -669,9 +669,9 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     expect((await files(ownerToken)).map((file) => file.filename)).not.toContain(name);
     expect((await read(ownerToken)).status).toBe(404);
     expect((await call(routes.ownProposals.GET, "GET", "/api/mindmaps/agent-access/proposals", ownerToken, { workspace: teamA })).body).toMatchObject({ proposals: [] });
-    // The list of the owner stays the owner's: an agent token is refused.
-    expect((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals`, proposing.token, { params: { workspaceId: teamA } })).status).toBe(403);
-    expect((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?count=1`, proposing.token, { params: { workspaceId: teamA } })).status).toBe(403);
+    // The list of the owner stays the owner's: an agent token is refused as for every owner route (401, see "owner tools").
+    expect((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals`, proposing.token, { params: { workspaceId: teamA } })).status).toBe(401);
+    expect((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?count=1`, proposing.token, { params: { workspaceId: teamA } })).status).toBe(401);
 
     // The badge number is the number of open proposals.
     const counted = await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?count=1`, ownerToken, { params: { workspaceId: teamA } });

@@ -7,8 +7,8 @@
  * then Z2 (`knowledgeStaleMark`, the same function the keyword search asks). One SQL statement then restricts the chunks to
  * that set BEFORE it sorts by distance (`document_id = any(...)`, a join on `bloom_documents` with `deleted_at is null`,
  * the workspace, membership and, for an agent, a token that is not revoked, not expired and bound to the workspace). The
- * search is exact (no approximate index), keeps the best chunk per node and cuts at `SEMANTIC_SEARCH_LIMIT`; nothing is
- * filtered afterwards. This file is the only place that reads `bloom_embedding_chunks` (a source test checks it).
+ * search is exact (no approximate index), keeps the best chunk per node (or, with `perCard`, per card) and cuts at
+ * `SEMANTIC_SEARCH_LIMIT`; nothing is filtered afterwards. This file is the only place that reads `bloom_embedding_chunks` (a source test checks it).
  *
  * Nothing is cached: rights, token and the cards are read from the database on every call (F6). What leaves is a
  * document id, its path, the node id, the number and the hash of the best chunk (the citation path checks them against the
@@ -65,6 +65,12 @@ export interface SemanticSearchInput {
   minSimilarity?: number | null;
   /** Keep expired and `veraltet`/`ersetzt`/`verworfen` cards, marked (Z2). */
   includeStale?: boolean;
+  /**
+   * One hit per card instead of one per node (#1312): the best chunk of each card (`document_id`) is chosen in the statement,
+   * BEFORE the sort and the cut at `SEMANTIC_SEARCH_LIMIT`, so the limit counts cards and further cards move up. Default
+   * (not set): one hit per node, as the hybrid search (RRF over nodes, docs/SEMANTISCHE-SUCHE.md 3.1) needs it.
+   */
+  perCard?: boolean;
 }
 
 export interface SemanticHit {
@@ -118,6 +124,8 @@ interface Prepared {
   /** The largest cosine distance still allowed: `1 - tau`. */
   maxDistance: number;
   documentIds: string[];
+  /** One best chunk per card (`document_id`) instead of per node. */
+  perCard: boolean;
   paths: Map<string, { path: string; stale?: KnowledgeStaleMark }>;
 }
 
@@ -167,7 +175,7 @@ async function prepare(input: SemanticSearchInput, deps: SemanticSearchDeps): Pr
     paths.set(row.id, { path: row.filename, ...(stale ? { stale } : {}) });
   }
   if (documentIds.length === 0) return null;
-  return { sql, workspaceId, userId, tokenId, modelId, vector, maxDistance, documentIds, paths };
+  return { sql, workspaceId, userId, tokenId, modelId, vector, maxDistance, documentIds, perCard: input.perCard === true, paths };
 }
 
 /**
@@ -175,7 +183,8 @@ async function prepare(input: SemanticSearchInput, deps: SemanticSearchDeps): Pr
  * membership, token) sits below the sort by distance; the outer query only sorts, cuts and renames. The distance exists
  * inside this statement and is not selected out of it (F9). The minimum similarity (`(c.embedding <=> q) <= 1 - tau`) is a
  * condition of the same statement, so a chunk below it never becomes a node of the answer, and the best chunk of a node is
- * chosen among the chunks that pass it.
+ * chosen among the chunks that pass it. With `perCard` the best chunk is chosen per card (`document_id`) instead of per node,
+ * among the same chunks that pass, and again before the sort and the cut (#1312).
  */
 function statement(p: Prepared) {
   const { sql } = p;
@@ -184,10 +193,13 @@ function statement(p: Prepared) {
           and (t.expires_at is null or t.expires_at > now())
           and (t.workspace_ids is null or cardinality(t.workspace_ids) = 0 or d.workspace_id = any(t.workspace_ids))`
     : sql``;
+  // The unit of "best chunk": a node (default) or a whole card. Both the `distinct on` keys and the sort under it follow it.
+  const distinctOn = p.perCard ? sql`c.document_id` : sql`c.document_id, c.node_id`;
+  const bestOrder = p.perCard ? sql`c.document_id, distance, c.node_id, c.chunk_no` : sql`c.document_id, c.node_id, distance, c.chunk_no`;
   return sql`
     select best.document_id, best.node_id, best.chunk_no, best.content_hash
     from (
-      select distinct on (c.document_id, c.node_id)
+      select distinct on (${distinctOn})
         c.document_id, d.filename, c.node_id, c.chunk_no, c.content_hash, c.embedding <=> ${p.vector}::vector as distance
       from bloom_embedding_chunks c
       join bloom_documents d on d.id = c.document_id and d.workspace_id = c.workspace_id
@@ -200,7 +212,7 @@ function statement(p: Prepared) {
         and d.deleted_at is null
         and w.semantic_search_enabled
         and (c.embedding <=> ${p.vector}::vector) <= ${p.maxDistance}::float8
-      order by c.document_id, c.node_id, distance, c.chunk_no
+      order by ${bestOrder}
     ) best
     order by best.distance, best.filename, best.node_id
     limit ${SEMANTIC_SEARCH_LIMIT}
@@ -217,7 +229,7 @@ function logFailure(error: unknown) {
 
 /**
  * The nodes nearest to the question vector among the cards the actor may read now: at most `SEMANTIC_SEARCH_LIMIT`, one per
- * node, best first. Blocked, empty, switched off and failed all answer `{ hits: [] }`.
+ * node (with `perCard`: one per card, its best node), best first. Blocked, empty, switched off and failed all answer `{ hits: [] }`.
  */
 export async function semanticSearch(input: SemanticSearchInput, deps: SemanticSearchDeps = {}): Promise<SemanticSearchAnswer> {
   try {

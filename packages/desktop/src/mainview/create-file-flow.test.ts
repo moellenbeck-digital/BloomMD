@@ -587,9 +587,13 @@ test("renaming over a foreign change shows the conflict and keeps the file and i
   click("file-context-rename");
   await waitFor(() => Boolean(byId("rename-mindmap-input")));
   const input = byId("rename-mindmap-input") as HTMLInputElement;
+  // The dialog is lazy: it is in the DOM before React has run its mount effect, which sets the draft to
+  // the current title and would undo a change made before. React queued it with setImmediate, so it runs first.
+  await new Promise((resolve) => setImmediate(resolve));
   // happy-dom does not deliver typed input to React, so the handler is called directly.
   const props = Object.entries(input).find(([key]) => key.startsWith("__reactProps"))![1] as { onChange: (event: unknown) => void };
   flushSync(() => props.onChange({ target: { value: "Another title" } }));
+  expect(input.value).toBe("Another title");
   click("rename-mindmap-submit");
   await waitFor(() => Boolean(byId("conflict-dialog")));
   expect(createdFilename).toBe(original);

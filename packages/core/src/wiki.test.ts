@@ -844,3 +844,9 @@ describe("Source rule for proposals (#533)", () => {
     expect(await readFile(join(root, "epsilon.md"), "utf8")).toBe(learning);
   });
 });
+
+describe("extractWikiResources reads a masked pipe (#1265)", () => {
+  test("ends the target before the backslash", () => {
+    expect(extractWikiResources("| [[Ziel\\|Alias]] |")).toEqual([expect.objectContaining({ kind: "wiki", target: "Ziel", label: "Alias" })]);
+  });
+});

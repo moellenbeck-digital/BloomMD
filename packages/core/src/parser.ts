@@ -186,8 +186,23 @@ function unescapeObsidianSyntax(markdown: string): string {
     .replace(/^(\s*>\s*)\\\[!/gm, "$1[!");
 }
 
-function serializeContent(nodes: Content[]): string {
+/**
+ * The source text from the line of the first block to the end of the last one. The blocks of a node are
+ * neighbours in the file, so this is the node content exactly as written.
+ */
+function sourceSlice(nodes: Content[], source: string): string {
+  const from = nodes[0]!.position!.start.offset!;
+  const lineStart = Math.max(source.lastIndexOf("\n", from - 1), source.lastIndexOf("\r", from - 1)) + 1;
+  return source.slice(lineStart, nodes[nodes.length - 1]!.position!.end.offset!).trimEnd();
+}
+
+function serializeContent(nodes: Content[], source: string): string {
   if (nodes.length === 0) return "";
+
+  // `\|` keeps a pipe from ending a table cell. The parser drops the backslash and the serializer never
+  // adds it back, so content that has one is taken from the file instead of being written anew (#1265).
+  const written = sourceSlice(nodes, source);
+  if (written.includes("\\|")) return written;
 
   const tree: Root = { type: "root", children: nodes };
   const result = unified().use(remarkStringify, STRINGIFY_OPTIONS).stringify(tree);
@@ -202,6 +217,8 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
     .use(remarkParse)
     .use(remarkFrontmatter)
     .parse(content) as Root;
+  // The parser's offsets do not count a byte order mark.
+  const source = content.replace(/^\uFEFF/, "");
 
   const sourceLines = content.split(/\r?\n/);
   const nodeMap = new Map<string, MindMapNode>();
@@ -215,7 +232,7 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
 
   function flushContent() {
     if (currentNode) {
-      currentNode.content = serializeContent(currentContent);
+      currentNode.content = serializeContent(currentContent, source);
     }
     currentContent = [];
   }
@@ -225,7 +242,7 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
       if (currentNode) {
         flushContent();
       } else {
-        preamble = serializeContent(currentContent);
+        preamble = serializeContent(currentContent, source);
         currentContent = [];
       }
 
@@ -291,7 +308,8 @@ export function parseFile(filePath: string, raw: string): MindMapDocument {
       level: 1,
       title: frontmatter.title || "Untitled",
       content: serializeContent(
-        ast.children.filter((c): c is Exclude<Content, { type: "yaml" }> => c.type !== "yaml")
+        ast.children.filter((c): c is Exclude<Content, { type: "yaml" }> => c.type !== "yaml"),
+        source,
       ),
       children: [],
     };

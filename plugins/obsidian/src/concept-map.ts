@@ -123,7 +123,7 @@ export function wikiLinkTargets(markdown: string): string[] {
   const targets: string[] = [];
   const seen = new Set<string>();
   // No lookbehind: older iOS WebKit lacks it.
-  for (const match of markdown.replace(/```[\s\S]*?```/g, " ").matchAll(/(!?)\[\[([^\]|]+)(?:\|[^\]]+)?]]/g)) {
+  for (const match of markdown.replace(/```[\s\S]*?```/g, " ").matchAll(/(!?)\[\[([^\]|]+?)(?:\\?\|[^\]]+)?]]/g)) {
     const target = (match[2] ?? "").trim();
     if (match[1] || !target || seen.has(target)) continue;
     seen.add(target);

@@ -12,7 +12,8 @@ import { agentVaultService, runAgentCli } from "./agent-cli";
 import { CONTEXT_MAX_CHARS_DEFAULT, cardSize, fitCards, judgeContextCard, linkCandidatePaths, maskHiddenLinks, parseContextInput, type ContextCard } from "./agent-context";
 import { knowledgeServerOptions } from "./knowledge-mcp";
 import { KnowledgeService } from "./knowledge-service";
-import { VaultKnowledgeStore, writeAccessConfig } from "./knowledge-store";
+import { CloudKnowledgeStore, VaultKnowledgeStore, writeAccessConfig } from "./knowledge-store";
+import { parseFile } from "@bloommd/core/parser";
 import { AGENT_KEY_ENV, setAgentRights } from "./vault-agents";
 
 setDefaultTimeout(30_000);
@@ -370,5 +371,35 @@ describe("agent context: CLI and MCP give the same cards @t1300", () => {
     expect(missing.json).toMatchObject({ ok: false, code: "startseite_fehlt" });
     const noArea = await viaCli(root, undefined, []);
     expect(noArea.json).toMatchObject({ ok: false, code: "bereich_fehlt" });
+  });
+});
+
+describe("agent context: cloud, the name the server knows @t1300", () => {
+  async function cloudService(label: string): Promise<KnowledgeService> {
+    const maps: Record<string, string> = {
+      "Team › ops – Übersicht.md": START(["[[Team › ops – Eigen]]", "[[Team › ops – Fremd]]"]),
+      "Team › ops – Eigen.md": card("Eigen", { type: "skill", verifiedBy: "ServerName" }),
+      "Team › ops – Fremd.md": card("Fremd", { type: "skill", verifiedBy: "Max" }),
+    };
+    const fetcher = (async (input: URL | string) => {
+      const path = decodeURIComponent(new URL(String(input)).pathname);
+      if (path === "/api/mindmaps/agent-access/rights") return Response.json({ agent: "ServerName", unrestricted: false, rights: { access: "read", areas: {} } });
+      if (path === "/api/mindmaps") return Response.json({ files: Object.keys(maps).map((filename) => ({ filename })) });
+      const name = path.replace("/api/mindmaps/", "");
+      if (!maps[name]) return new Response("missing", { status: 404 });
+      const doc = parseFile(name, maps[name]!);
+      return Response.json({ filePath: doc.filePath, frontmatter: doc.frontmatter, nodes: Object.fromEntries(doc.nodes), rootId: doc.rootId, preamble: "", storage: { version: 3 } });
+    }) as typeof fetch;
+    const stateDir = await mkdtemp(join(tmpdir(), "bloommd-context-cloud-"));
+    roots.push(stateDir);
+    return new KnowledgeService(new CloudKnowledgeStore({ url: "https://app.example", token: "bloom_pat_x", workspaceId: "ws1", stateDir, fetch: fetcher }), label);
+  }
+
+  test("a verified set under the server's name of the token does not count, although the label of the call is another", async () => {
+    const result = await (await cloudService("Label")).agentContext({ bereich: "Team/ops" });
+    if (!result.ok) throw new Error(`expected ok: ${JSON.stringify(result)}`);
+    expect(result.hinweise).toEqual([{ pfad: "Team › ops – Eigen.md", grund: "selbst_verifiziert" }]);
+    expect(result.karten.map((entry) => entry.pfad)).toEqual(["Team › ops – Übersicht.md", "Team › ops – Fremd.md"]);
+    expect(result.karten[1]).toMatchObject({ typ: "skill", version: "3" });
   });
 });

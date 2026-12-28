@@ -144,7 +144,7 @@ test.describe("Eigene offene Vorschläge sichtbar, Badge, Sammelfreigabe (Cloud)
       expect((await own(tokenA)).every((entry) => entry.proposed === true)).toBe(true);
       const ownerList = await owner.get(`/api/workspaces/${workspaceId}/agent-token-proposals?status=pending`, { headers: ownerHeaders });
       expect(ownerList.status(), "Liste des Owners bleibt").toBe(200);
-      expect((await agentApi.get(`/api/workspaces/${workspaceId}/agent-token-proposals?status=pending`, { headers: headers(tokenA) })).status(), "Owner-Liste ist für Agenten gesperrt").toBe(403);
+      expect((await agentApi.get(`/api/workspaces/${workspaceId}/agent-token-proposals?status=pending`, { headers: headers(tokenA) })).status(), "Owner-Liste ist für Agenten gesperrt (wie jede Owner-Route: 401)").toBe(401);
 
       // K5: B (anderes Token, gleicher Bereich) sieht nichts von A.
       expect((await list(tokenB)).map((file) => file.filename), "K5: Liste von B").toEqual([expect.stringContaining("Alt")]);

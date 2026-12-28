@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import React from "react";
@@ -58,6 +58,11 @@ let folderSwitches = 0;
 let saveDestinations: boolean[] = [];
 let closeHandler: ((intent: "close" | "quit") => void) | null = null;
 let closeAnswers: string[] = [];
+// The desktop side of opening a file from outside (#1376).
+let holdHandler: (() => Promise<{ saved: boolean }>) | null = null;
+let abortHandler: (() => void) | null = null;
+let externalHandler: ((open: { kind: "file" | "folder"; filename: string | null }) => void) | null = null;
+let coldStartFile: string | null = null;
 const profile = { id: "server", name: "Testserver", url: "https://bloommd.test", tokenRef: "test", createdAt: "", updatedAt: "" };
 let openedFiles = 0;
 const realConnectSyncUrl = ui.useMindMapStore.getState().connectSyncUrl;
@@ -116,7 +121,7 @@ mock.module("./rpc", () => ({
   },
   onFileChanged: (callback: typeof fileChanged) => { fileChanged = callback; },
   chooseDirectory: async () => { folderSwitches += 1; return { path: directory }; },
-  consumeExternalFile: async () => ({ kind: "folder", filename: null }),
+  consumeExternalFile: async () => coldStartFile ? { kind: "file", filename: coldStartFile } : { kind: "folder", filename: null },
   getConnectionMode: async () => ({ type: "local" }),
   listConnectionProfiles: async () => ({ profiles: [profile], active: connected ? { type: "remote", profileId: "server", url: profile.url } : { type: "local" } }),
   listFolders: async () => ({ folders: [] }),
@@ -128,7 +133,7 @@ mock.module("./rpc", () => ({
   getUpdateState: async () => ({ local: { channel: "dev" }, update: {} }),
   setApplicationLocale: async () => {},
   recordE2EState: async () => {},
-  onConnectionModeChanged: () => {}, onExternalFileOpened: () => {}, onAboutRequested: () => {}, onCloseRequested: (callback: typeof closeHandler) => { closeHandler = callback; }, answerClose: async (intent: string, proceed: boolean) => { closeAnswers.push(`${intent}:${proceed}`); return { success: true }; }, onUpdateStatus: () => {},
+  onConnectionModeChanged: () => {}, onExternalFileOpened: (callback: typeof externalHandler) => { externalHandler = callback; }, onHoldForExternalOpen: (callback: typeof holdHandler) => { holdHandler = callback; }, onExternalOpenAborted: (callback: typeof abortHandler) => { abortHandler = callback; }, onAboutRequested: () => {}, onCloseRequested: (callback: typeof closeHandler) => { closeHandler = callback; }, answerClose: async (intent: string, proceed: boolean) => { closeAnswers.push(`${intent}:${proceed}`); return { success: true }; }, onUpdateStatus: () => {},
   chooseResourceFile: () => {}, importFile: () => {}, choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
   listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: () => {}, restoreNoteVersion: () => {},
   saveConnectionProfile: () => {},
@@ -148,6 +153,7 @@ mock.module("./rpc", () => ({
   submitFeedback: () => {}, checkForUpdate: () => {}, downloadUpdate: () => {}, applyUpdate: () => {},
 }));
 const { App } = await import("./App");
+const { createExternalOpenGate } = await import("../bun/external-open");
 
 async function waitFor(condition: () => boolean) {
   const deadline = Date.now() + 2000;
@@ -192,6 +198,10 @@ beforeEach(async () => {
   saveDestinations = [];
   closeHandler = null;
   closeAnswers = [];
+  holdHandler = null;
+  abortHandler = null;
+  externalHandler = null;
+  coldStartFile = null;
   openedFiles = 0;
   win = new Window({ url: "https://bloommd.test/desktop" });
   globalThis.window = win as unknown as typeof window;
@@ -747,6 +757,124 @@ test("@t556 Autosave off does not switch off cloud saving: no switch and no auto
   expect(statusText()).not.toContain("Autosave");
   await waitFor(() => saves === 1);
   expect(saveDestinations).toEqual([true]);
+});
+
+// --- Ticket #1376: a file opened from the Finder or a link ---
+describe("opening a file from outside (#1376)", () => {
+  const folders: string[] = [];
+  let holds = 0;
+  let blocked = 0;
+  let gate: ReturnType<typeof createExternalOpenGate>;
+  beforeEach(() => {
+    holds = 0;
+    blocked = 0;
+    gate = createExternalOpenGate({
+      viewReady: () => true,
+      holdView: async () => { holds += 1; return holdHandler!(); },
+      releaseView: () => abortHandler!(),
+      onBlocked: () => { blocked += 1; },
+    });
+  });
+  afterEach(async () => { await Promise.all(folders.splice(0).map((folder) => rm(folder, { recursive: true, force: true }))); });
+  async function outside(name: string) {
+    const folder = await mkdtemp(join(tmpdir(), "bloommd-outside-"));
+    folders.push(folder);
+    const store = new FileStore({ baseDir: folder, backupsEnabled: false });
+    await store.write(parseFile(join(folder, name), `# ${name}\n`));
+    return { folder, name, open: () => gate(async () => { directory = folder; disk = store; externalHandler!({ kind: "file", filename: name }); }) };
+  }
+  const shown = () => ui.useMindMapStore.getState().document?.filePath;
+  async function typedNote() {
+    const home = directory;
+    folders.push(home);
+    await editNewFile();
+    return join(home, createdFilename);
+  }
+
+  test("input typed right before is saved into the old folder first", async () => {
+    const old = await typedNote();
+    const target = await outside("other.md");
+    await target.open();
+    await waitFor(() => shown() === join(target.folder, target.name));
+    expect(await readFile(old, "utf8")).toContain("Must survive switching");
+    expect(await readFile(join(target.folder, target.name), "utf8")).not.toContain("Must survive switching");
+    expect((await readdir(target.folder)).filter((file) => file.endsWith(".md"))).toEqual(["other.md"]);
+    expect(saves).toBe(1);
+    await waitFor(() => !container.querySelector("[inert]"));
+  });
+
+  test("nothing changed: nothing is written", async () => {
+    const target = await outside("other.md");
+    await target.open();
+    await waitFor(() => shown() === join(target.folder, target.name));
+    expect(holds).toBe(1);
+    expect(saveStarted).toBe(false);
+  });
+
+  for (const failure of ["write", "conflict"] as const) {
+    test(`a ${failure} failure keeps the note open, switches nothing and shows why`, async () => {
+      const old = await typedNote();
+      const home = directory;
+      const identity = ui.useMindMapStore.getState().yDoc;
+      if (failure === "write") saveFailure = true;
+      else await writeFile(old, "# Foreign version\n");
+      const target = await outside("other.md");
+      expect(await target.open()).toBe(false);
+      expect(blocked).toBe(1);
+      expect(directory).toBe(home);
+      expect(ui.useMindMapStore.getState().yDoc).toBe(identity);
+      await waitFor(() => Boolean(byId("autosave-error")) && !container.querySelector('[data-testid="app-shell"][inert]'));
+      if (failure === "conflict") expect(await readFile(old, "utf8")).toBe("# Foreign version\n");
+    });
+  }
+
+  test("input is blocked between saving and the switch", async () => {
+    await typedNote();
+    await holdHandler!();
+    await waitFor(() => Boolean(container.querySelector('[data-testid="app-shell"][inert]')));
+    abortHandler!();
+    await waitFor(() => !container.querySelector('[data-testid="app-shell"][inert]'));
+  });
+
+  test("a save already running is waited for", async () => {
+    const old = await typedNote();
+    saveDelay = deferred();
+    click("toolbar-save");
+    await waitFor(() => saveStarted);
+    flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Newer edit"));
+    const target = await outside("other.md");
+    const opened = target.open();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(directory).not.toBe(target.folder);
+    saveDelay.resolve();
+    expect(await opened).toBe(true);
+    expect(await readFile(old, "utf8")).toContain("Newer edit");
+  });
+
+  test("several quick opens end on the last file and lose nothing", async () => {
+    const old = await typedNote();
+    const first = await outside("first.md");
+    const second = await outside("second.md");
+    const third = await outside("third.md");
+    await Promise.all([first.open(), second.open(), third.open()]);
+    await waitFor(() => shown() === join(third.folder, third.name));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(shown()).toBe(join(third.folder, third.name));
+    expect(await readFile(old, "utf8")).toContain("Must survive switching");
+    for (const target of [first, second, third]) expect(await readFile(join(target.folder, target.name), "utf8")).not.toContain("Must survive switching");
+    expect(saves).toBe(1);
+  });
+
+  test("cold start with a file opens it without writing", async () => {
+    flushSync(() => root!.unmount());
+    ui.useMindMapStore.getState().setDocument(null);
+    coldStartFile = "existing.md";
+    root = createRoot(container);
+    flushSync(() => root!.render(React.createElement(App)));
+    await waitFor(() => shown() === join(directory, "existing.md"));
+    expect(holds).toBe(0);
+    expect(saveStarted).toBe(false);
+  });
 });
 
 // --- Ticket #552: ungesicherte Änderungen beim Schließen/Beenden sichern (Cmd+W, Cmd+Q, Menüs „Fenster schließen“/„Beenden“) ---

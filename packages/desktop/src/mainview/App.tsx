@@ -64,7 +64,7 @@ import {
   listConnectionProfiles, saveConnectionProfile, connectProfile, useLocalConnection, deleteConnectionProfile, setConnectionProfileWorkspace,
   listRemoteWorkspaces, selectRemoteWorkspace,
   getConnectionMode, onConnectionModeChanged, getBuildInfo, onAboutRequested, onCloseRequested, answerClose,
-  consumeExternalFile, onExternalFileOpened,
+  consumeExternalFile, onExternalFileOpened, onHoldForExternalOpen, onExternalOpenAborted,
   getSyncTicket, getSharedDocument, getSharedSyncTicket, listProfileWorkspaces, choosePublicationFolder, selectOpenFolderForPublication, previewFolderPublication, publishFolderAsWorkspace, listFolderShares, getFolderActivity, resolveFolderActivity, disconnectFolderShare, shareLocalMindmap, unshareLocalMindmap, updateSharedDocumentBinding, readResource, openExternalUrl, recordE2EState,
   submitFeedback, getUpdateState, checkForUpdate, downloadUpdate, applyUpdate, onUpdateStatus, setApplicationLocale,
 } from "./rpc";
@@ -541,7 +541,25 @@ export function App() {
     }
   }, [activeRemoteWorkspace, connectionMode, locale, syncUrl, t.documentConflict, t.fileSaveFailed, t.workspaceReadOnly]);
   const autosave = useDesktopAutosave(persistDocument, { switchable: connectionMode === "local" });
-  const { flush: flushAutosave, saveBeforeClose, transition: saveBeforeTransition } = autosave;
+  const { flush: flushAutosave, saveBeforeClose, hold: saveAndHold, transition: saveBeforeTransition } = autosave;
+
+  // A file opened from outside (#1376): the desktop process switches folders only after this save.
+  const releaseExternalOpen = useRef<(() => void) | null>(null);
+  const externalOpens = useRef(0);
+  useEffect(() => {
+    onExternalOpenAborted(() => releaseExternalOpen.current?.());
+    onHoldForExternalOpen(async () => {
+      const released = new Promise<void>((resolve) => { releaseExternalOpen.current = resolve; });
+      try {
+        await saveAndHold(released);
+        return { saved: true };
+      } catch (error) {
+        console.error("[BloomMD] Save before opening a file failed:", error);
+        useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : String(error));
+        return { saved: false };
+      }
+    });
+  }, [saveAndHold]);
 
   // Cmd+W / Cmd+Q (#552): the desktop process waits for this save before it closes or quits.
   const [closeFailure, setCloseFailure] = useState<{ intent: CloseIntent; message: string } | null>(null);
@@ -2049,6 +2067,8 @@ export function App() {
     });
 
     onExternalFileOpened((external) => {
+      const open = ++externalOpens.current;
+      releaseExternalOpen.current?.();
       documentRequests.current.invalidate();
       listRequests.current.invalidate();
       fileChanges.current?.clear();
@@ -2061,6 +2081,8 @@ export function App() {
       setReconnectFailedProfileId(null);
       // A folder open has no file to show: reload the list and render the workspace map.
       void refreshFileList().then((files) => {
+        // A later open replaced this one; its filename belongs to another folder.
+        if (open !== externalOpens.current) return;
         if (external.kind === "file" && external.filename) {
           void loadFile(external.filename).then(() => reportExternalNode(external.nodeId));
         } else if (external.kind === "folder" && files.length > 0) {

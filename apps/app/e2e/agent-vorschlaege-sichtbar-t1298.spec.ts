@@ -41,6 +41,13 @@ async function selectTeam(page: Page, teamName: string) {
   await expect(page.getByTestId("open-workspace-agent")).toBeVisible();
 }
 
+/** Schließt das Agenten-Panel (nicht den Tab einer Karte: dessen Knopf heißt „Tab schließen“). */
+async function closePanel(page: Page) {
+  const dialog = page.getByRole("dialog", { name: "Agenten verwalten" });
+  await dialog.getByRole("button", { name: "Schließen", exact: true }).click();
+  await expect(dialog).toBeHidden();
+}
+
 /** Ein Werkzeug des MCP-Servers gegen die Cloud, mit dem Token des Agenten. */
 function mcp(token: string, workspaceId: string, name: string, args: Record<string, unknown> = {}): { isError: boolean; text: string } {
   const lines = [
@@ -170,7 +177,7 @@ test.describe("Eigene offene Vorschläge sichtbar, Badge, Sammelfreigabe (Cloud)
       await expect(access.getByTestId("agent-token-proposal")).toHaveCount(5);
       await proposalRow(first.filename).getByTestId("agent-proposal-approve").click();
       await expect(access.getByTestId("agent-token-proposal")).toHaveCount(4);
-      await page.getByRole("button", { name: "Schließen" }).first().click();
+      await closePanel(page);
       await expect(badge).toHaveText("4");
 
       // K7: mehrere auswählen → Vorschau mit Outline → gesammelt freigeben. Danach normal sichtbar, ohne Marke.
@@ -213,7 +220,7 @@ test.describe("Eigene offene Vorschläge sichtbar, Badge, Sammelfreigabe (Cloud)
       const names = (await list(tokenA)).map((file) => file.filename);
       expect(names).not.toContain(extra[2]!.filename);
       expect((await agentApi.get(`/api/mindmaps/${encodeURIComponent(extra[2]!.filename)}`, { headers: headers(tokenA) })).status(), "K8: abgelehnte Karte nicht lesbar").toBe(404);
-      await page.getByRole("button", { name: "Schließen" }).first().click();
+      await closePanel(page);
       await expect(badge).toHaveCount(0);
 
       // Aufräumen als Teil der Prüfung.

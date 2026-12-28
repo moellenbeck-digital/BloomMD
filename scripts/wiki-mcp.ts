@@ -1,4 +1,5 @@
 import { WIKI_AGENT_TOOLS, callWikiAgentTool } from "../packages/core/src/wiki-agent";
+import { assertForAgentSupported } from "../packages/wiki-cli/src/mcp";
 
 type JsonRpcRequest = { jsonrpc: "2.0"; id?: number | string; method: string; params?: Record<string, unknown> };
 
@@ -27,6 +28,7 @@ async function handle(message: JsonRpcRequest): Promise<void> {
     const params = message.params ?? {};
     const name = typeof params.name === "string" ? params.name : "";
     try {
+      assertForAgentSupported(WIKI_AGENT_TOOLS, name, (params.arguments ?? {}) as Record<string, unknown>);
       const result = await callWikiAgentTool(rootDir!, name, (params.arguments ?? {}) as Record<string, unknown>);
       send({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text: JSON.stringify(result.value, null, 2) }], ...(result.isError ? { isError: true } : {}) } });
     } catch (error) {

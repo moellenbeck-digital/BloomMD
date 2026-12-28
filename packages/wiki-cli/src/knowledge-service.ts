@@ -535,6 +535,9 @@ export function assertReviewByEvidence(markdown: string, frontmatter: KnowledgeF
   }
 }
 
+/** A map named by `similar`: where to look, never an echo of the query. */
+export type SimilarSuggestion = Pick<SimilarMap, "path" | "title">;
+
 /** What a vault with one key per agent hands the service (ticket #597); without it the single `agent.json` decides, as before. */
 export interface KnowledgeServiceOptions {
   /** Who is calling and what that caller may do. Called on every operation, so a change by the owner takes effect at once. */
@@ -922,10 +925,10 @@ export class KnowledgeService {
    * one `map` hit per matching map). Expired maps and maps marked veraltet/ersetzt are left out
    * unless `includeStale` is set or a `status` filter is given.
    */
-  async search(query: string, options: SearchOptions = {}): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarMap[]; mode?: SearchMode; hint?: string }> {
+  async search(query: string, options: SearchOptions = {}): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[]; mode?: SearchMode; hint?: string }> {
     const mode = parseSearchMode(options.mode);
     // `keyword` is the search as it was: the same code, the same answer, no new key.
-    const answer: { query: string; hits: SearchHit[]; similar?: SimilarMap[]; mode?: SearchMode; hint?: string } = mode === "keyword" ? await this.keywordSearch(query, options) : await this.rankedSearch(query, options, mode);
+    const answer: { query: string; hits: SearchHit[]; similar?: SimilarSuggestion[]; mode?: SearchMode; hint?: string } = mode === "keyword" ? await this.keywordSearch(query, options) : await this.rankedSearch(query, options, mode);
     // #821 (E11, lexical pilot): 0 hits for an input written as a question get the keyword hint. In `semantic` and `hybrid` a question is the
     // intended input, so the hint comes only where the semantic side is missing (there it is added to `semantisch nicht verfügbar`).
     const hint = mode === "keyword" || answer.hint !== undefined ? keywordSearchHint(query, answer.hits.length, answer.hint) : undefined;
@@ -933,7 +936,7 @@ export class KnowledgeService {
   }
 
   /** `similar` only where nothing was found: maps that cover most of the query in other word forms. Never mixed into `hits`. */
-  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarMap[] }> {
+  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[] }> {
     const limit = options.limit ?? 40;
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
     const moreTags = options.tags ?? [];
@@ -983,7 +986,8 @@ export class KnowledgeService {
       }
     }
     hits.push(...pickHits(query, candidates.filter((candidate) => candidate.hits.length > 0), limit).map((hit) => hit()));
-    const similar = hits.length === 0 ? similarMaps(query, candidates) : [];
+    // Only path and title leave: `matched` would repeat words of the query, which the actor typed but a measurement of leaks cannot tell from a forbidden text.
+    const similar: SimilarSuggestion[] = hits.length === 0 ? similarMaps(query, candidates).map(({ path, title }) => ({ path, title })) : [];
     return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}) };
   }
 
@@ -1002,7 +1006,7 @@ export class KnowledgeService {
    * - Without a semantic side `hybrid` answers with the keyword hits and a hint; `semantic` with no hit and the hint.
    * - No value of the ranking leaves, only `rank` and `foundBy`.
    */
-  private async rankedSearch(query: string, options: SearchOptions, mode: Exclude<SearchMode, "keyword">): Promise<{ query: string; hits: SearchHit[]; mode: SearchMode; similar?: SimilarMap[]; hint?: string }> {
+  private async rankedSearch(query: string, options: SearchOptions, mode: Exclude<SearchMode, "keyword">): Promise<{ query: string; hits: SearchHit[]; mode: SearchMode; similar?: SimilarSuggestion[]; hint?: string }> {
     if (!query.trim()) throw new KnowledgeInputError(`query must not be empty for mode ${mode}.`);
     const includeStale = options.includeStale === true;
     const answer = await this.semanticAnswer(query, includeStale);

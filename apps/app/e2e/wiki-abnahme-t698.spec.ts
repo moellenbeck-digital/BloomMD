@@ -163,7 +163,7 @@ test.describe("@t698 Server-Zeilen der Wiki-Abnahme", () => {
       return id;
     };
     const freigeben = (id: string) => request.post(`/api/wiki/proposals/${id}/approve`, { headers: { origin } });
-    const eintraegeLog = () => (lese("log.md").match(/^(?:## |- )/gm) ?? []).length;
+    const eintraegeLog = () => (lese("log.md").match(/^- /gm) ?? []).length;
     /** `index.md` ohne generierten Block; `updated:` zählt nur dann nicht, wenn der Block sich ändert (Entscheid #751). */
     const indexAussen = (inhalt: string, blockGeaendert: boolean) => {
       const ohne = inhalt.replace(/<!-- bloommd:index:start -->[\s\S]*?<!-- bloommd:index:end -->/, "BLOCK");

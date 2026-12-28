@@ -65,7 +65,7 @@ export function removeT698(): void {
 }
 
 /**
- * Generator des Lastbestands: `seiten` Seiten in 10 Ordnern (`ordner-0` … `ordner-9`), je Seite 5 Abschnitte und eine von 100
+ * Generator des Lastbestands: `seiten` Seiten in 10 Ordnern (`konzepte/ordner-0` … `konzepte/ordner-9`), je Seite 5 Abschnitte und eine von 100
  * Quellen, deren Hash stimmt. Die Quellen liegen als `last-q-<n>.md` neben denen des Referenzbestands. Gleicher Aufbau wie das
  * Lastbundle des Messlaufs (K10 von `wiki:abnahme`), nur ohne Bun.
  */
@@ -80,7 +80,8 @@ export function schreibeLastbestand(bundle: string, quellen: string, seiten: num
   }
   const links: string[] = [];
   for (let s = 0; s < seiten; s += 1) {
-    const ordner = `ordner-${s % 10}`;
+    // Unter dem freigegebenen Bereich: /api/wiki zeigt nur dessen Seiten, sonst wäre die Antwort leer.
+    const ordner = `${FREIGEGEBENER_BEREICH}/ordner-${s % 10}`;
     const name = `seite-${s}.md`;
     const quelle = `last-q-${s % 100}.md`;
     const titel = `Lastseite ${s}`;

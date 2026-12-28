@@ -59,6 +59,8 @@ export default defineConfig({
     env: {
       NEXT_PUBLIC_SITE_URL: baseURL,
       NEXT_PUBLIC_APP_URL: baseURL,
+      // Ein Produktions-Build verlangt ein Geheimnis für das Sitzungs-Cookie (nur für diesen Lauf, kein echtes).
+      BLOOMMD_AUTH_SECRET: "ci-only-auth-secret-that-is-long-and-random",
       BLOOMMD_REQUIRE_AUTH: "1",
       BLOOMMD_E2E_AUTH_BYPASS: "1",
       BLOOMMD_E2E_TEST_MODE: "1",

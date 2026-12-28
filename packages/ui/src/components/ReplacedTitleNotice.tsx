@@ -19,12 +19,12 @@ export function ReplacedTitleNotice() {
 
   // The message with the quotes pulled next to the title, so that a long title can take its own two lines.
   const [before = "", after = ""] = t.replacedTitleNotice.split("%title%");
-  // The clamp puts the title on its own lines: from 25 characters on phones, from 41 on wider screens.
-  const length = replaced.title.length;
-  const clamp = length > 40 ? "line-clamp-2" : length > 24 ? "max-sm:line-clamp-2" : undefined;
+  // From 25 characters the title takes its own two lines; a shorter one stays inside the sentence.
+  const clamp = replaced.title.length > 24 ? "line-clamp-2" : undefined;
 
+  // On touch phones it sits above the zoom buttons. In pixels, because they do not grow with the font size.
   return (
-    <div className="pointer-events-none absolute inset-x-3 bottom-44 z-20 flex justify-center pointer-coarse:max-xl:bottom-52 xl:bottom-16">
+    <div className="pointer-events-none absolute inset-x-3 bottom-44 z-20 flex justify-center pointer-coarse:max-sm:bottom-[208px] xl:bottom-16">
       <div role="status" data-testid="replaced-title-notice" className="pointer-events-auto flex min-w-0 max-w-md flex-wrap items-center justify-end gap-2 rounded-md border border-[#FF6B35] bg-[var(--color-surface-raised)] py-1.5 pl-3 pr-1.5 text-xs text-[var(--color-ink)] shadow-md">
         <span className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
           {before.slice(0, -1)}

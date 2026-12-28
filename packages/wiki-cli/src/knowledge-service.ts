@@ -934,13 +934,6 @@ export class KnowledgeService {
     return hint === undefined ? answer : { ...answer, hint };
   }
 
-  /** The maps of a `list()` with their text, in the same order, a few read at once; `document` is null for a map that cannot be read. */
-  private async *readMaps(maps: KnowledgeMapEntry[]): AsyncGenerator<{ map: KnowledgeMapEntry; document: KnowledgeDocument | null }> {
-    for (let start = 0; start < maps.length; start += READ_AT_ONCE) {
-      yield* await Promise.all(maps.slice(start, start + READ_AT_ONCE).map(async (map) => ({ map, document: await this.store.read(map.path).catch(() => null) })));
-    }
-  }
-
   private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[] }> {
     const limit = options.limit ?? 40;
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
@@ -1237,6 +1230,13 @@ export class KnowledgeService {
     // Array.prototype.sort is stable, so equal due and path keep document order.
     const tasks = listed.sort((a, b) => compareTaskDue(a, b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
     return { tasks, ...(options.dueBefore && !options.includeUndated ? { undatedHidden } : {}) };
+  }
+
+  /** The maps of a `list()` with their text, in the same order, a few read at once; `document` is null for a map that cannot be read. */
+  private async *readMaps(maps: KnowledgeMapEntry[]): AsyncGenerator<{ map: KnowledgeMapEntry; document: KnowledgeDocument | null }> {
+    for (let start = 0; start < maps.length; start += READ_AT_ONCE) {
+      yield* await Promise.all(maps.slice(start, start + READ_AT_ONCE).map(async (map) => ({ map, document: await this.store.read(map.path).catch(() => null) })));
+    }
   }
 
   /** Decisions across maps; `state` keeps only those (a decision without a stored state is `proposed`). */

@@ -23,7 +23,7 @@ export interface InkAttachments {
 
 export const InkAttachmentsContext = createContext<InkAttachments | null>(null);
 
-const EMBED_RE = /!\[\[([^\]|#]+\.svg)(?:[|#][^\]]*)?\]\]/gi;
+const EMBED_RE = /!\[\[([^\]|#]+\.svg)(?:\\?[|#][^\]]*)?\]\]/gi;
 
 /** Names of the SVG drawings embedded in node content, in order, without duplicates. */
 export function inkEmbedNames(content: string): string[] {

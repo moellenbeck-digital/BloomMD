@@ -9,7 +9,14 @@ import { appendComment, commentDraftToSend, formatCommentTime, NODE_COMMENT_MAX_
  * write, viewers included. A reply is shown indented under its comment, one level only. The node is addressed by its
  * `bloommd:id`; the Markdown is never touched.
  */
-export function NodeComments({ workspaceId, filename, nodeId, locale }: { workspaceId: string; filename: string; nodeId: string; locale: AppLocale }) {
+export function NodeComments(props: NodeCommentsProps) {
+  // One instance per node: a response still on its way for the node left behind cannot reach the list of the next one.
+  return <CommentsOfNode key={JSON.stringify([props.workspaceId, props.filename, props.nodeId])} {...props} />;
+}
+
+type NodeCommentsProps = { workspaceId: string; filename: string; nodeId: string; locale: AppLocale };
+
+function CommentsOfNode({ workspaceId, filename, nodeId, locale }: NodeCommentsProps) {
   const text = nodeCommentCopy[locale];
   const [comments, setComments] = useState<NodeComment[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -21,12 +28,7 @@ export function NodeComments({ workspaceId, filename, nodeId, locale }: { worksp
 
   useEffect(() => {
     let current = true;
-    setComments([]);
-    setLoaded(false);
     setError(null);
-    setDraft("");
-    setReplyTo(null);
-    setReplyDraft("");
     fetch(nodeCommentsUrl(workspaceId, { filename, nodeId }))
       .then(async (response) => {
         if (!response.ok) throw new Error(`Loading comments failed with status ${response.status}.`);
@@ -34,7 +36,8 @@ export function NodeComments({ workspaceId, filename, nodeId, locale }: { worksp
       })
       .then((data) => {
         if (!current) return;
-        setComments(data.comments);
+        // A comment sent while this request was on its way may be missing from the answer (#1303).
+        setComments((sent) => sent.reduce(appendComment, data.comments));
         setLoaded(true);
       })
       .catch((loadError: unknown) => {

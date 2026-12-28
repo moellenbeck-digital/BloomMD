@@ -14,7 +14,7 @@ interface Metafile {
 }
 
 /** Runs the exact `build` script into a temporary directory, with a metafile for the breakdown. */
-async function buildRelease(): Promise<{ mainBytes: number; inputs: Record<string, number> }> {
+async function buildRelease(): Promise<{ mainBytes: number; inputs: Record<string, number>; paths: string[] }> {
   const packageJson = JSON.parse(await readFile(join(pluginRoot, "package.json"), "utf8")) as { scripts: { build: string } };
   const outdir = await mkdtemp(join(tmpdir(), "bloommd-bundle-size-"));
   try {
@@ -39,7 +39,7 @@ async function buildRelease(): Promise<{ mainBytes: number; inputs: Record<strin
       const key = path.includes("node_modules/") ? inPackage.split("/").slice(0, inPackage.startsWith("@") ? 2 : 1).join("/") : path;
       inputs[key] = (inputs[key] ?? 0) + input.bytesInOutput;
     }
-    return { mainBytes: (await stat(join(outdir, "main.js"))).size, inputs };
+    return { mainBytes: (await stat(join(outdir, "main.js"))).size, inputs, paths: Object.keys(main.inputs) };
   } finally {
     await rm(outdir, { recursive: true, force: true });
   }
@@ -47,7 +47,7 @@ async function buildRelease(): Promise<{ mainBytes: number; inputs: Record<strin
 
 describe("release bundle size", () => {
   test("main.js stays within the release budget and ships preact/compat instead of React", async () => {
-    const { mainBytes, inputs } = await buildRelease();
+    const { mainBytes, inputs, paths } = await buildRelease();
     const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
     const largest = Object.entries(inputs).sort((left, right) => right[1] - left[1]).slice(0, 8);
     // Printed on every run so growth is visible in test logs before it hits the budget.
@@ -59,5 +59,10 @@ describe("release bundle size", () => {
     // The React -> preact/compat alias saves ~180 KB; losing it would silently eat the headroom.
     expect(Object.keys(inputs)).not.toContain("react-dom");
     expect(Object.keys(inputs)).toContain("preact");
+    // The workspace installs two versions of each with the same code; the self-alias in `build` ships one (~14 KB).
+    for (const name of ["d3-selection", "d3-dispatch"]) {
+      const copies = new Set(paths.filter((path) => path.includes(`node_modules/${name}/`)).map((path) => path.split(`node_modules/${name}/`)[0]));
+      expect(copies.size).toBe(1);
+    }
   }, 30_000);
 });

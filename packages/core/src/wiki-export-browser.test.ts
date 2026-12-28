@@ -212,6 +212,19 @@ describe("page view", () => {
     expect(md.querySelector("img")?.getAttribute("src")).toBe("concepts/assets/diagram.png");
   });
 
+  test("renders a link with a masked pipe in a table cell as one link (#1265)", async () => {
+    await writeFile(join(sandbox, "bundle/concepts/gamma.md"), "---\ntype: concept\ntitle: Gamma\n---\n# Gamma\n\n| Link | b |\n| - | - |\n| [[Beta\\|die Beta]] | x \\| y |\n");
+    await exportWikiBundle(join(sandbox, "bundle"), out, { now: NOW, sourceHashes: { "src-1": "sha256:bbb" }, overwrite: true });
+    const { document } = await openBrowser({ url: "https://wiki.test/share/index.html?lang=en#/page/concepts%2Fgamma.md" });
+    const cells = [...document.querySelectorAll(".md td")].map((cell) => cell.textContent);
+    expect(cells).toEqual(["die Beta", "x | y"]);
+  });
+
+  test("ships no lookbehind, which older Safari cannot parse (#1265)", async () => {
+    const html = await readFile(join(out, "index.html"), "utf8");
+    expect(/<script>([\s\S]*?)<\/script>/.exec(html)![1]).not.toMatch(/\(\?<[=!]/);
+  });
+
   test("navigates between pages through the hash", async () => {
     const { window, document } = await openBrowser();
     window.location.hash = "#/page/" + encodeURIComponent("concepts/beta.md");

@@ -20,4 +20,10 @@ describe("restoreWikiLinks", () => {
     expect(restoreWikiLinks("[[Arbeit]] und ![[a.svg]]")).toBe("[[Arbeit]] und ![[a.svg]]");
     expect(restoreWikiLinks("Liste \\[x] und \\[Text]")).toBe("Liste \\[x] und \\[Text]");
   });
+
+  test("keeps the masked pipe in table rows, where it separates no cell (#1265)", () => {
+    expect(restoreWikiLinks("| Link | b |\n| - | - |\n| \\[\\[Ziel\\|Alias]] | !\\[\\[b.png\\|200]] |")).toBe("| Link | b |\n| - | - |\n| [[Ziel\\|Alias]] | ![[b.png\\|200]] |");
+    expect(restoreWikiLinks("> | \\[\\[T\\_kalt\\|A]] |")).toBe("> | [[T_kalt\\|A]] |");
+    expect(restoreWikiLinks("- | x | \\[\\[Ziel\\|Alias]] |")).toBe("- | x | [[Ziel\\|Alias]] |");
+  });
 });

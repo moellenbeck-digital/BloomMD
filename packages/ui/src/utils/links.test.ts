@@ -59,6 +59,11 @@ describe("map link resolution", () => {
     expect(links.map((link) => link.raw)).toEqual(["Kapitel 1", "Andere Notiz"]);
   });
 
+  test("reads the escaped pipe of a table cell as the alias separator", () => {
+    const links = extractMapLinksFromMarkdown("| [[Ziel.md\\|Alias]] | ![[bild.png\\|200]] |\n| --- | --- |");
+    expect(links).toEqual([{ raw: "Ziel.md", targetFile: "Ziel.md", targetNodeId: null, label: "Alias" }]);
+  });
+
   test("resolves explicit node id links before title matching", () => {
     const [link] = extractMapLinksFromMarkdown("[[#graph-theory]]");
 

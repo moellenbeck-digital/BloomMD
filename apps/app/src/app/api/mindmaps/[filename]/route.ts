@@ -1,5 +1,5 @@
 import { contentRevision } from "@bloommd/core";
-import { parseFile, serializeForTransport, serializeToMarkdown } from "@bloommd/core/parser";
+import { parseFile, serializeForTransport, serializeToMarkdown, transportNodeIds } from "@bloommd/core/parser";
 import { cloudFilenameFromPath } from "@bloommd/core/agent-ledger";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
 import type { MindMapNode } from "@bloommd/core/types";
@@ -190,7 +190,8 @@ export async function PUT(request: Request, { params }: RouteParams) {
           if (stored === null || (!baseRevisions.includes(stored) && stored !== written)) throw new Error("VERSION_CONFLICT");
         }
       : undefined;
-    const saved = await store.write(doc, { precondition });
+    // A file holds no node ids. Those the client sent stay beside it for the sync server (#1286).
+    const saved = await store.write(doc, { precondition, ...(doc.storage ? {} : { nodeIds: transportNodeIds(markdown) }) });
 
     return NextResponse.json({
       filePath: saved.filePath,

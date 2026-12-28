@@ -194,6 +194,20 @@ function serializeContent(nodes: Content[]): string {
   return unescapeObsidianSyntax(result).trim();
 }
 
+/**
+ * The node ids the headings of a transport snapshot name (`serializeForTransport`, #1286). `parseFile`
+ * gives every other heading an id derived from its text, which names no particular device's node.
+ */
+export function transportNodeIds(markdown: string): Set<string> {
+  const ast = unified().use(remarkParse).use(remarkFrontmatter).parse(parseFrontmatter(markdown).content) as Root;
+  const ids = new Set<string>();
+  for (const child of ast.children) {
+    const id = child.type === "heading" ? extractPersistedNodeId(child) : null;
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
 export function parseFile(filePath: string, raw: string): MindMapDocument {
   const { data, content } = parseFrontmatter(raw);
   const frontmatter = normalizeFrontmatter(data, filePath);

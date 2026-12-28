@@ -954,3 +954,48 @@ describe("planOfflineMerge: own edits the device's Y.Doc lost to a received valu
     expect(Y.encodeStateAsUpdate(server)).toEqual(after);
   });
 });
+
+describe("a node built twice under the same id (#1286)", () => {
+  /** The device adds a node; the room gets the same id by another way, with `theirs` as text. */
+  function twice(mine: string, theirs: string) {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(server);
+    const device = replica(server);
+    const added = `${MARKDOWN}\n## Neu <!-- bloommd:id=neu -->\n`;
+    const room = documentToYDoc(parseFile("offline.md", theirs ? `${added}\n${theirs}\n` : added));
+    const other = documentToYDoc(parseFile("offline.md", mine ? `${added}\n${mine}\n` : added));
+    // Entries built on their own: neither doc ever saw the other's.
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(room, Y.encodeStateVector(server)));
+    const merge = (target: Y.Doc) => planOfflineMerge(target, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A });
+    Y.applyUpdate(device, Y.encodeStateAsUpdate(other, Y.encodeStateVector(device)));
+    return { server, merge };
+  }
+  const texts = (doc: Y.Doc) => [...yDocToDocument(doc).nodes.values()].filter((node) => node.title.includes("Neu")).map((node) => node.content.trim()).sort();
+
+  test("the text the device wrote on is taken without a copy", () => {
+    const { server, merge } = twice("Frau X. Wegen Rechnung.", "Frau X.");
+    merge(server).commit();
+    expect(texts(server)).toEqual(["Frau X. Wegen Rechnung."]);
+  });
+
+  test("another text stays as a copy, and a repeated delivery adds none", () => {
+    const { server, merge } = twice("Text von A.", "Text von B.");
+    merge(server).commit();
+    expect(texts(server)).toEqual(["Text von A.", "Text von B."]);
+    merge(server).commit();
+    expect(texts(server).filter((text) => text === "Text von A.")).toHaveLength(1);
+  });
+
+  test("an entry both docs share is left to the CRDT", () => {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(server);
+    const device = replica(server);
+    const id = yAddNode(device, "root", "Neu");
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(device));
+    yRenameNode(server, id, "Neu von B");
+    const plan = planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A });
+    expect(plan.conflicts).toEqual([]);
+    plan.commit();
+    expect(yDocToDocument(server).nodes.get(id)!.title).toBe("Neu von B");
+  });
+});

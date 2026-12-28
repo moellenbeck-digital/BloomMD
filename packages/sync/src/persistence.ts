@@ -110,6 +110,11 @@ export interface DocumentPersistence {
   assertCanWrite?(descriptor: RoomDescriptor): Promise<void>;
   load(descriptor: RoomDescriptor): Promise<MindMapDocument>;
   /**
+   * The loaded note with the node ids a device saved it with (#1286). Folder storage only, and only
+   * for a room that is built from the note: one that continues its history keeps the history's ids.
+   */
+  withSavedNodeIds?(descriptor: RoomDescriptor, document: MindMapDocument): Promise<MindMapDocument>;
+  /**
    * Whether the stored note differs from what was last loaded or saved here (#1214). Folder storage
    * only: there the app writes the file beside the room. The database checks the version on every save.
    */
@@ -174,6 +179,7 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
       unwritten.delete(descriptor.filename);
       return document;
     },
+    withSavedNodeIds: (descriptor, document) => store.withSavedNodeIds(descriptor.filename, document),
     async save(descriptor, document) {
       // Where to write follows from the room, like where to read. The document's `filePath` is no
       // reliable source: the browser sets it to the bare filename after a rename (#798).

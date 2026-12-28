@@ -540,6 +540,35 @@ function rebaseOnRoom(server: Y.Doc, room: MindMapDocument, base: MindMapDocumen
 }
 
 /**
+ * Whether both docs built the node on their own under the same id (#1286): the device added it, and
+ * the room got it another way (a save over the API, a room built again from the file). The CRDT then
+ * keeps one entry as a whole and drops the other one without a trace.
+ */
+function builtTwice(left: Y.Doc, right: Y.Doc, nodeId: string): boolean {
+  const differs = (name: string) => {
+    const a = left.getMap(name)._map.get(nodeId);
+    const b = right.getMap(name)._map.get(nodeId);
+    return !!a && !!b && !Y.compareIDs(a.id, b.id);
+  };
+  return differs("nodes") || differs("nodeContents");
+}
+
+/** Metadata of both entries of a node built twice: the device's value wins, list entries of both stay. */
+function joinMetadata(
+  room: MindMapNodeMetadata | undefined,
+  local: MindMapNodeMetadata | undefined,
+): MindMapNodeMetadata | undefined {
+  if (!room || !local) return local ?? room;
+  const joined: Record<string, unknown> = { ...room, ...local };
+  for (const [key, value] of Object.entries(room)) {
+    const own = joined[key];
+    if (!Array.isArray(value) || !Array.isArray(own)) continue;
+    joined[key] = [...own, ...value.filter((entry) => !own.some((other) => deepEqual(entry, other)))];
+  }
+  return joined as unknown as MindMapNodeMetadata;
+}
+
+/**
  * Compares base, client and server per node and decides, without touching the server doc, whether
  * and what the client brings. Call `commit` to merge; take the snapshot in between.
  */
@@ -619,8 +648,24 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
     }
   }
+  /** Nodes built twice with the metadata the room has to show (#1286). */
+  const joined = new Map<string, MindMapNodeMetadata | undefined>();
   if (baseDocument) {
-    for (const id of localDocument.nodes.keys()) if (!baseDocument.nodes.has(id)) localChanged.add(id);
+    for (const [id, local] of localDocument.nodes) {
+      if (baseDocument.nodes.has(id)) continue;
+      localChanged.add(id);
+      const current = serverDocument.nodes.get(id);
+      if (!current || !builtTwice(server, localY, id)) continue;
+      const metadata = joinMetadata(current.metadata, local.metadata);
+      if (!deepEqual(metadata, local.metadata) || !deepEqual(metadata, current.metadata)) joined.set(id, metadata);
+      if (current.title === local.title && current.content === local.content) continue;
+      // The device wrote on: its text holds the room's text, so nothing is lost by taking it.
+      if (current.title === local.title && local.content.startsWith(current.content.trimEnd())) {
+        localEdits.set(id, nodeText(local));
+      } else {
+        conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
+      }
+    }
     for (const [id, base] of baseDocument.nodes) {
       const local = localDocument.nodes.get(id);
       if (!local) continue;
@@ -785,6 +830,9 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           // #551: the same for the metadata, with the `updatedAt` of the room.
           reconcileMetadata(id, current, previous, previous.metadata?.updatedAt);
         }, origin);
+      }
+      for (const [id, metadata] of joined) {
+        if (server.getMap("nodes").has(id)) server.transact(() => yWriteMetadata(server, id, metadata), origin);
       }
       for (const id of localChanged) input.authors?.set(id, { device: input.device, at: input.at });
       return { conflictCopyIds };

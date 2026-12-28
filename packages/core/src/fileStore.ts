@@ -1,4 +1,5 @@
 import { reconcileDocumentIds } from "./reconcile-document";
+import { applySavedNodeIds, moveSavedNodeIds, removeSavedNodeIds, writeSavedNodeIds } from "./saved-node-ids";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { access, chmod, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile, unlink  } from "node:fs/promises";
@@ -26,6 +27,11 @@ export interface FileWriteOptions {
    * lock folder cannot be used, it still runs, but without protection against other processes.
    */
   precondition?: (currentMarkdown: string | null) => void | Promise<void>;
+  /**
+   * The ids of `doc` that a device gave these nodes itself (#1286). They are kept beside the note for
+   * the sync server, see `withSavedNodeIds`. A write without them drops what was kept before.
+   */
+  nodeIds?: ReadonlySet<string>;
 }
 
 /** Called only by explicitly tolerant readers; strict readers still reject failed entries. */
@@ -243,7 +249,7 @@ export class FileStore {
   }
 
   async write(doc: MindMapDocument, options: FileWriteOptions = {}): Promise<void> {
-    await this.writeDocument(doc, false, options.precondition);
+    await this.writeDocument(doc, false, options);
   }
 
   /**
@@ -273,7 +279,7 @@ export class FileStore {
     }
   }
 
-  private async writeDocument(doc: MindMapDocument, mustExist: boolean, precondition?: FileWriteOptions["precondition"]): Promise<void> {
+  private async writeDocument(doc: MindMapDocument, mustExist: boolean, { precondition, nodeIds }: FileWriteOptions = {}): Promise<void> {
     const filePath = assertPathInDirectory(this.baseDir, doc.filePath);
     // An agent in another process must not write between its version check and this save (#1260).
     await this.locked(filePath, async () => {
@@ -283,12 +289,12 @@ export class FileStore {
           throw error;
         }));
       }
-      await this.commitDocument(doc, filePath, mustExist);
+      await this.commitDocument(doc, filePath, mustExist, nodeIds);
     });
   }
 
   /** The write itself; the caller holds the lock of `filePath`. */
-  private async commitDocument(doc: MindMapDocument, filePath: string, mustExist: boolean): Promise<void> {
+  private async commitDocument(doc: MindMapDocument, filePath: string, mustExist: boolean, nodeIds?: ReadonlySet<string>): Promise<void> {
     if (doc.derived?.kind === "workspace") {
       throw new Error("Workspace maps are derived views and cannot be saved as one Markdown file.");
     }
@@ -302,18 +308,25 @@ export class FileStore {
       throw new Error("Not saved: the YAML header of this note is invalid. The file stays unchanged.");
     }
     await this.backupExistingFile(filePath);
+    const filename = this.noteName(filePath);
+    // Dropped first: a write that stops halfway leaves no ids rather than those of another content.
+    await this.followSavedNodeIds(() => removeSavedNodeIds(this.baseDir, filename));
     await replaceFile(filePath, markdown, mustExist);
-    const filename = relative(resolve(this.baseDir), filePath).split("\\").join("/");
     // This exact write, unlike an external change, proves identity even for identical duplicates.
     const saved = structuredClone(doc);
     saved.rawMarkdown = markdown;
-    saved.frontmatter.updated = parseFile(filePath, markdown).frontmatter.updated;
+    const written = parseFile(filePath, markdown);
+    saved.frontmatter.updated = written.frontmatter.updated;
+    if (nodeIds?.size) await this.followSavedNodeIds(() => writeSavedNodeIds(this.baseDir, filename, doc, written, nodeIds));
     this.parsedFiles.set(filename, { raw: markdown, result: { document: saved } });
   }
 
   async delete(filename: string): Promise<void> {
     const filePath = resolveMarkdownPath(this.baseDir, filename);
-    await this.locked(filePath, () => unlink(filePath));
+    await this.locked(filePath, async () => {
+      await unlink(filePath);
+      await this.followSavedNodeIds(() => removeSavedNodeIds(this.baseDir, this.noteName(filePath)));
+    });
     await this.followSyncHistory(normalizeMarkdownPath(filename), null);
   }
 
@@ -323,9 +336,34 @@ export class FileStore {
     const to = resolveMarkdownPath(this.baseDir, newFilename);
     // Both names share one lock when only case or Unicode form changes. Sorted, so two renames cannot wait for each other.
     const [first, second] = [from, to].sort();
-    const move = () => rename(from, to);
+    const move = async () => {
+      await rename(from, to);
+      await this.followSavedNodeIds(() => moveSavedNodeIds(this.baseDir, this.noteName(from), this.noteName(to)));
+    };
     await this.locked(first!, from.normalize("NFC").toLowerCase() === to.normalize("NFC").toLowerCase() ? move : () => this.locked(second!, move));
     await this.followSyncHistory(normalizeMarkdownPath(filename), normalizeMarkdownPath(newFilename));
+  }
+
+  /** A note's path below the workspace, as the sync server names its room. */
+  private noteName(filePath: string): string {
+    return relative(resolve(this.baseDir), filePath).split("\\").join("/");
+  }
+
+  /** The saved ids are a hint only: the note is what counts, so a failure here is logged and nothing else. */
+  private async followSavedNodeIds(task: () => Promise<void>): Promise<void> {
+    try {
+      await task();
+    } catch (error) {
+      console.warn("[BloomMD] Saved node ids could not be updated:", (error as NodeJS.ErrnoException).code ?? (error as Error).name);
+    }
+  }
+
+  /**
+   * `document`, freshly read, with the node ids the device saved it with (#1286). Unchanged when there
+   * are none, they cannot be read or they belong to other content.
+   */
+  async withSavedNodeIds(filename: string, document: MindMapDocument): Promise<MindMapDocument> {
+    return applySavedNodeIds(this.baseDir, this.noteName(resolveMarkdownPath(this.baseDir, normalizeMarkdownPath(filename))), document);
   }
 
   /**
@@ -389,6 +427,7 @@ export class FileStore {
         throw error;
       });
       const created = await this.backupExistingFile(filePath, true, false);
+      await this.followSavedNodeIds(() => removeSavedNodeIds(this.baseDir, this.noteName(filePath)));
       await replaceFile(filePath, markdown);
       return { previous, created };
     });

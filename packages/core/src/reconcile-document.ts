@@ -3,7 +3,11 @@ import type { MindMapDocument, MindMapNode } from "./types";
 
 /** Retain session identity only where the new text gives a unique match. Never match by position. */
 export function reconcileDocumentIds(next: MindMapDocument, previous: MindMapDocument): MindMapDocument {
-  const ids = completeNodeIdMapping([...next.nodes.values()], matchTextNodes([...previous.nodes.values()], [...next.nodes.values()]));
+  return remapDocumentIds(next, completeNodeIdMapping([...next.nodes.values()], matchTextNodes([...previous.nodes.values()], [...next.nodes.values()])));
+}
+
+/** Renames node ids everywhere the document refers to them. `ids` must not name an id twice. */
+export function remapDocumentIds(next: MindMapDocument, ids: ReadonlyMap<string, string>): MindMapDocument {
   const mapped = (id: string) => ids.get(id) ?? id;
   const nodes = new Map<string, MindMapNode>();
   for (const node of next.nodes.values()) {

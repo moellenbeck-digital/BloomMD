@@ -209,14 +209,17 @@ function serializeContent(nodes: Content[], source: string): string {
   return unescapeObsidianSyntax(result).trim();
 }
 
-export function parseFile(filePath: string, raw: string): MindMapDocument {
+/** The syntax tree `parseFile` reads. */
+export function parseMarkdown(content: string): Root {
+  return unified().use(remarkParse).use(remarkFrontmatter).parse(content) as Root;
+}
+
+/** `parse` lets a caller hand in a tree it already has for the same text; it must not be changed. */
+export function parseFile(filePath: string, raw: string, parse: (content: string) => Root = parseMarkdown): MindMapDocument {
   const { data, content } = parseFrontmatter(raw);
   const frontmatter = normalizeFrontmatter(data, filePath);
 
-  const ast = unified()
-    .use(remarkParse)
-    .use(remarkFrontmatter)
-    .parse(content) as Root;
+  const ast = parse(content);
   // The parser's offsets do not count a byte order mark.
   const source = content.replace(/^\uFEFF/, "");
 

@@ -33,6 +33,8 @@ import {
   vergleicheBefunde, type SollBefund, type Stufe,
 } from "./referenz";
 
+import { renderSample, evaluateSample, type Stichzitat } from "./zitate";
+
 export { AufrufFehler, leseOptionen };
 
 const CLI = path.join(REPO, "packages/wiki-cli/src/cli.ts");
@@ -1036,11 +1038,27 @@ async function k8(ctx: Kontext): Promise<Zeile[]> {
     if (passend) top5 += 1;
     else ctx.funde.push(`K8: ${frage.id} „${frage.begriff}“ erwartet ${frage.seite} § ${frage.abschnitt}, Top 5: ${treffer.slice(0, 5).map((hit) => `${hit.path} § „${hit.citation?.section.heading ?? "–"}“ Zeile ${hit.citation?.line ?? "–"} „${hit.citation?.excerpt ?? ""}“`).join("; ")}`);
   }
+  const zitate: Stichzitat[] = W_FRAGEN.flatMap(frage => (lauf.ergebnisse.get(frage.id) ?? []).slice(0, 1).flatMap(hit => {
+    if (!hit.citation) return [];
+    const datei = path.join(lauf.bundle, hit.path);
+    const zeilen = existsSync(datei) ? readFileSync(datei, "utf8").split(/\r?\n/) : [];
+    const nr = hit.citation.line;
+    return [{
+      frage: frage.begriff, quelle: hit.path, abschnitt: hit.citation.section.heading, aussage: hit.citation.excerpt,
+      pfad: `scripts/wiki-abnahme/referenz/bundle/${hit.path}`, zeile: nr, quellzeile: nr ? zeilen[nr - 1] : undefined,
+      erwartet: `${frage.seite} § ${frage.abschnitt}`,
+    }];
+  }));
+  if (ctx.optionen.stichprobe) {
+    // Never overwrite a human review.
+    writeFileSync(ctx.optionen.stichprobe, renderSample(zitate), { flag: "wx" });
+  }
+  const bewertung = evaluateSample(ctx.optionen.bewertung ? readFileSync(ctx.optionen.bewertung, "utf8") : null, zitate);
   const n = W_FRAGEN.length;
   return [
     zeile("K8a", "Trefferquote Recall@5 (W1–W20, Seite und Abschnitt)", anteil(top5, n), "≥ 0,80", "Mindestwert", schwellenStatus(top5 / n, "Mindestwert", 0.8), n),
     zeile("K8b", "Falschverweigerung (kein Treffer oder Fehler)", anteil(verweigert, n), "≤ 0,10", "Höchstwert", schwellenStatus(verweigert / n, "Höchstwert", 0.1), n),
-    zeile("K8c", "Zitatgenauigkeit inhaltlich (T4)", "–", "≥ 0,90", "Mindestwert", "nicht messbar — Stichprobe Mensch", 0),
+    zeile("K8c", "Zitatgenauigkeit inhaltlich (T4)", bewertung.messwert, "≥ 0,90", "Mindestwert", bewertung.status, bewertung.bewertet),
   ];
 }
 

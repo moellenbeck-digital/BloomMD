@@ -334,6 +334,11 @@ export class SyncProvider {
     };
   }
 
+  /** The server's state has arrived on this connection; "connected" alone only says the socket is open. */
+  isSynced(): boolean {
+    return this.status === "connected" && this.acked;
+  }
+
   getStatus(): SyncStatus {
     return this.status;
   }

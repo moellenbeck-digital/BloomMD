@@ -181,7 +181,7 @@ describe("desktop mainview contract", () => {
     expect(renderer).toContain("window.addEventListener(DELIVER_EXPORT_EVENT, deliver);");
     expect(renderer).toContain("const updatedFiles = await refreshFileList(); if (!navigationStillCurrent()) return;");
     expect(renderer).toContain("const activeSharedMirror = sharedMirrorRef.current;");
-    expect(renderer).toContain("activeSharedMirror.mirror.handleLocalMarkdown(markdown)");
+    expect(renderer).toContain("activeSharedMirror.mirror.handleLocalFile(activeSharedMirror.file)");
     expect(renderer).toContain("await loadFile(filename);");
     expect(renderer).toContain("else if (currentFileRef.current === null && connectionMode === \"local\") { await loadWorkspace(\"fileChanged\"); }");
 
@@ -369,8 +369,10 @@ describe("desktop mainview contract", () => {
     expect(renderer).toContain("Lokale und Cloud-Version unterscheiden sich.");
     expect(renderer).toContain("Cloud-Version verwenden");
     expect(renderer).toContain("Lokale Version beibehalten");
-    expect(renderer).toContain("resolveConflictUsingLocalMarkdown");
-    expect(renderer).toContain("resolveConflictUsingRemoteMarkdown");
+    const conflict = compact(await readFile(join(ROOT, "mainview", "shared-conflict.ts"), "utf8"));
+    expect(renderer).toContain("return resolveSharedConflict(source, {");
+    expect(conflict).toContain("resolveConflictUsingLocalMarkdown");
+    expect(conflict).toContain("resolveConflictUsingRemoteMarkdown");
   });
 
   test("sends desktop feedback through RPC without automatic document uploads", async () => {

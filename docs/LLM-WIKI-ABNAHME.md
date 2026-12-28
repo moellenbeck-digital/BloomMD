@@ -203,3 +203,24 @@ Am Testsystem ist „gesperrt und vorhanden“ nur über die Markierungsseite be
 Der Lauf löscht nur den eigenen Unterordner `bloommd-e2e-t698` von `BLOOMMD_T698_DIR` (Standard: Temp-Verzeichnis), nie `BLOOMMD_T698_DIR` selbst. Er erwartet **39 bestanden, 0 übersprungen** (34 Fälle der sechs Specs + 5 Fälle @t698); `ci.yml` prüft die Zahl streng.
 
 Kein Deploy und keine Änderung am Testsystem gehören zu diesem Ticket: die Tabelle sagt, was es braucht, nicht, dass es das hat.
+
+## 7. K8c: zehn Zitate durch einen Menschen prüfen
+
+Stichprobe erzeugen (feste Auswahl mit Saat 698, nie vorausgefüllt):
+```sh
+bun run wiki:abnahme --nur K8 --stichprobe /tmp/wiki-k8c-stichprobe.md
+```
+Die Zieldatei darf noch nicht existieren. Pro Eintrag stehen Frage, zu prüfende
+Aussage, wörtlicher Ausschnitt, Quelle und Abschnitt. Pflicht: den eigenen Namen
+hinter `Geprüft von:` eintragen (ohne Namen ist K8c „nicht messbar“). Danach nur hinter
+`Bewertung:` `Ja` oder `Nein` eintragen. Prüfen, ob das Zitat die Frage inhaltlich beantwortet
+und die Quelle die Aussage trägt. Nicht nur das Suchwort prüfen.
+
+Ausgefüllte Datei auswerten:
+```sh
+bun run wiki:abnahme --nur K8 --bewertung /tmp/wiki-k8c-stichprobe.md
+```
+Mindestens 9 von 10 Ja bestehen K8c. Leere oder ungültige Felder sind
+„nicht messbar“; das ist kein Bestehen. Geänderte Aussagen oder ein anderer
+Suchstand machen die alte Datei ebenfalls nicht messbar. Für den vollständigen
+Messlauf `--nur K8` weglassen.

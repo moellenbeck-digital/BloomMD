@@ -998,6 +998,19 @@ jobs:
       - *e2e-packagekit
       - *e2e-system-deps
       - *e2e-browser
+      # Production build, not `next dev` (#1341): the dev server restarts itself once its heap passes 80 % of the
+      # limit, which resets the requests of the running test. NEXT_PUBLIC_* is baked in and must match
+      # playwright.agent-gate-t599.config.ts (app port 3599, sync port 4599).
+      - name: Build app production server for agent-gate end-to-end tests
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3599
+          NEXT_PUBLIC_APP_URL: http://localhost:3599
+          NEXT_PUBLIC_MARKETING_URL: http://127.0.0.1:3212
+          NEXT_PUBLIC_SYNC_URL: ws://localhost:4599
+        run: bun run build
       # Cloud mode of `agent gate start` / `agent gate finish` (#599 K6, #600 K8): real auth, a real agent token,
       # the migrated database above (migrations 019 and 020) and the sync server of that database. The Playwright
       # config (playwright.agent-gate-t599.config.ts) starts the app itself and refuses an already running one.
@@ -1027,6 +1040,7 @@ jobs:
         env:
           PLAYWRIGHT_AGENT_GATE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
           PLAYWRIGHT_AGENT_GATE_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
+          PLAYWRIGHT_SERVER_MODE: production
         # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
         run: |
           bun run test:e2e:agent-gate || {

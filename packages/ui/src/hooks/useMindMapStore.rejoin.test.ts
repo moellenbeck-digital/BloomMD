@@ -202,6 +202,31 @@ describe("store: input typed while a file note is joined again (#1304)", () => {
     expect(store().editRevision).toBeGreaterThan(store().savedRevision);
   });
 
+  test("shared local file: the queued edit and what is typed while joining are both kept (#1285, #1304)", async () => {
+    setOfflineStorageForTests(createMemoryOfflineStorage());
+    const server = await joined();
+    socket().drop();
+    store().renameNode("beta", "Beta-offline");
+    // The queue is written shortly after an edit.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await store().disconnectSync();
+    store().setDocument(null);
+    await settle();
+    store().setDocument(parseFile("rejoin.md", BETA));
+    store().connectSyncUrl("ws://test/ws/rejoin.md", undefined, undefined, { localFile: true });
+    store().renameNode("alpha", "Alpha-neu");
+    await settle();
+    socket().open(server);
+    await settle();
+    expect(titleOf("alpha")).toBe("Alpha-neu");
+    expect(titleOf("beta")).toBe("Beta-offline");
+    expect(store().document!.filePath).toBe("rejoin.md");
+    expect(store().document!.storage).toBeUndefined();
+    // Not yet saved to the file, and this client is the one to write it.
+    expect(store().editRevision).toBeGreaterThan(store().savedRevision);
+    expect(store().clientWritesFile).toBe(true);
+  });
+
   /** A new page whose local queue holds `queued`, while `typed` is entered before the queue is read. */
   async function bothChanged(queued: () => void, typed: () => void) {
     setOfflineStorageForTests(createMemoryOfflineStorage());

@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,9 +8,12 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { Window } from "happy-dom";
 import { FileStore } from "@bloommd/core";
-import { isWorkspaceMindMap, parseFile, serializeToMarkdown, type MindMapDocument } from "@bloommd/core/browser";
+import { documentToYDoc, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseFile, serializeForTransport, serializeToMarkdown, yDocToDocument, type MindMapDocument } from "@bloommd/core/browser";
 import * as ui from "@bloommd/ui";
 import { readLocalNote, saveLocalNote } from "../bun/local-note";
+import { sharedBindingsAfterRename } from "../bun/shared-local-file";
+import { resolveSharedConflict } from "./shared-conflict";
+import { DesktopSharedMirror } from "./shared-mirror-file";
 
 // Exercise the real App, Toolbar and Yjs store; only canvas rendering and native RPC are replaced.
 mock.module("@bloommd/ui", () => ({
@@ -36,6 +40,11 @@ let createdFilename = "";
 let createdMarkdown = "";
 let saves = 0;
 let sharedNote = false;
+// A connected share of one file against a real sync server in this process (#1285 step B).
+let share: any = null;
+let shareUrl = "";
+/** Set: what app connections opened after the first one send does not reach the server until released. */
+let hold: { after: number; queued: (() => void)[] } | null = null;
 let sentBaseRevisions: (string[] | undefined)[] = [];
 let saveFailure = false;
 let saveDelay: ReturnType<typeof deferred<void>> | null = null;
@@ -72,7 +81,7 @@ mock.module("./rpc", () => ({
     }
     return snapshot;
   },
-  openMindmap: async (filename: string) => { openedFiles += 1; return wire(await readLocalNote(disk, filename, sharedNote)); },
+  openMindmap: async (filename: string) => { openedFiles += 1; return wire(await readLocalNote(disk, filename)); },
   createMindmap: async (filename: string, markdown: string) => {
     const doc = parseFile(join(directory, filename), markdown);
     await disk.write(doc);
@@ -80,7 +89,7 @@ mock.module("./rpc", () => ({
     createdMarkdown = markdown;
     createWritten = true;
     if (delayedCreation) await delayedCreation.promise;
-    return wire(await readLocalNote(disk, filename, sharedNote));
+    return wire(await readLocalNote(disk, filename));
   },
   serializeMindmap: async (doc: ReturnType<typeof wire>) => ({ markdown: serializeToMarkdown({ ...doc, nodes: new Map(Object.entries(doc.nodes)) }) }),
   saveMindmap: async (path: string, markdown: string, _storage?: unknown, version?: { baseRevisions?: string[]; overwrite?: boolean }) => {
@@ -89,13 +98,18 @@ mock.module("./rpc", () => ({
     if (saveDelay) await saveDelay.promise;
     if (saveFailure) return { success: false, error: "SAVE_FAILED" };
     sentBaseRevisions.push(version?.baseRevisions);
-    const saved = await saveLocalNote(disk, path, markdown, { baseRevisions: version?.overwrite ? undefined : version?.baseRevisions, shared: sharedNote });
+    // The handler resolves a filename of the open folder.
+    const saved = await saveLocalNote(disk, path.startsWith("/") ? path : join(directory, path), markdown, { baseRevisions: version?.overwrite ? undefined : version?.baseRevisions });
     if (saved.success) saves += 1;
     return saved;
   },
   renameMindmap: async (oldFilename: string, newFilename: string) => {
     await rename(join(directory, oldFilename), join(directory, newFilename));
     createdFilename = newFilename;
+    if (share) {
+      const moved = sharedBindingsAfterRename({ sharedDocumentBindings: [{ localFilename: share.localFilename, profileId: "p", binding: share }] }, directory, oldFilename, newFilename);
+      if (moved) share = { ...share, localFilename: moved.sharedDocumentBindings![0]!.localFilename };
+    }
     return { success: true, newFilename, newFilePath: join(directory, newFilename) };
   },
   onFileChanged: (callback: typeof fileChanged) => { fileChanged = callback; },
@@ -105,8 +119,8 @@ mock.module("./rpc", () => ({
   listConnectionProfiles: async () => ({ profiles: [profile], active: connected ? { type: "remote", profileId: "server", url: profile.url } : { type: "local" } }),
   listFolders: async () => ({ folders: [] }),
   listTemplates: async () => ({ templates: await disk.readTemplates() }),
-  getSharedDocument: async () => ({
-    sharedDocument: sharedNote ? { localFilename: createdFilename, profileId: "p", profileName: "Test", workspaceId: "w", documentId: "d", cloudFilename: createdFilename, lastAcknowledgedMarkdownHash: "", lastKnownCloudVersion: 1, connectionState: "revoked" } : null,
+  getSharedDocument: async (filename: string) => ({
+    sharedDocument: share ? (share.localFilename === filename ? { ...share } : null) : sharedNote ? { localFilename: createdFilename, profileId: "p", profileName: "Test", workspaceId: "w", documentId: "d", cloudFilename: createdFilename, lastAcknowledgedMarkdownHash: "", lastKnownCloudVersion: 1, connectionState: "revoked" } : null,
   }),
   getBuildInfo: async () => null,
   getUpdateState: async () => ({ local: { channel: "dev" }, update: {} }),
@@ -122,8 +136,13 @@ mock.module("./rpc", () => ({
     return { success: true, profile, syncUrl: syncEnabled ? "ws://test.invalid" : "", workspace: { id: "remote", role: "owner" }, workspaces: [], files: await disk.list() };
   },
   useLocalConnection: async () => { localSwitches += 1; connected = false; return { success: true }; }, deleteConnectionProfile: () => {}, setConnectionProfileWorkspace: () => {},
-  listRemoteWorkspaces: () => {}, selectRemoteWorkspace: () => {}, getSyncTicket: async () => ({ websocketUrl: "ws://test.invalid" }), getSharedSyncTicket: () => {}, listProfileWorkspaces: () => {},
-  shareLocalMindmap: () => {}, unshareLocalMindmap: () => {}, updateSharedDocumentBinding: () => {}, readResource: () => {}, fetchLinkPreview: () => {}, openExternalUrl: () => {},
+  listRemoteWorkspaces: () => {}, selectRemoteWorkspace: () => {}, getSyncTicket: async () => ({ websocketUrl: "ws://test.invalid" }), // As in the app, the room is the cloud file of the binding, whatever the local file is called.
+  getSharedSyncTicket: async () => ({ websocketUrl: shareUrl + share.cloudFilename }), listProfileWorkspaces: () => {},
+  shareLocalMindmap: () => {}, unshareLocalMindmap: () => {}, updateSharedDocumentBinding: async (filename: string, binding: object) => {
+    if (share?.localFilename !== filename) return { success: false };
+    share = { ...share, ...binding };
+    return { success: true, sharedDocument: { ...share } };
+  }, readResource: () => {}, fetchLinkPreview: () => {}, openExternalUrl: () => {},
   submitFeedback: () => {}, checkForUpdate: () => {}, downloadUpdate: () => {}, applyUpdate: () => {},
 }));
 const { App } = await import("./App");
@@ -135,6 +154,8 @@ async function waitFor(condition: () => boolean) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
+// The save button stays disabled while a save runs.
+const saveIdle = () => !container.querySelector<HTMLButtonElement>('[data-testid="toolbar-save"]')!.disabled;
 function click(id: string) {
   const button = container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
   expect(button).not.toBeNull();
@@ -155,6 +176,7 @@ beforeEach(async () => {
   createdMarkdown = "";
   saves = 0;
   sharedNote = false;
+  share = null;
   sentBaseRevisions = [];
   saveFailure = false;
   saveDelay = null;
@@ -274,7 +296,8 @@ test("choose an empty folder → create file → add nodes → save writes every
   await rm(join(directory, "existing.md"));
   click("file-browser-toggle");
   click("change-folder");
-  await waitFor(() => Boolean(container.querySelector('[data-testid="empty-workspace"]')));
+  // The empty view shows before the folder switch ends. Until then the shell is inert and "new" does nothing.
+  await waitFor(() => Boolean(container.querySelector('[data-testid="empty-workspace"]')) && !container.querySelector('[data-testid="app-shell"][inert]'));
   await createFile();
   await waitFor(() => Boolean(createdFilename) && Boolean(ui.useMindMapStore.getState().document));
   const store = ui.useMindMapStore.getState();
@@ -513,7 +536,7 @@ test("conflict dialog: keep mine replaces the file and the next save passes", as
   flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "After the conflict"));
   const before = saves;
   click("toolbar-save");
-  await waitFor(() => saves > before);
+  await waitFor(() => saves > before && saveIdle());
   expect(await readFile(join(directory, createdFilename), "utf8")).toContain("After the conflict");
   expect(byId("conflict-dialog")).toBeNull();
 });
@@ -570,6 +593,9 @@ test("renaming over a foreign change shows the conflict and keeps the file and i
   // The dialog resets its draft in a mount effect. Typing before that effect ran is overwritten.
   await new Promise((resolve) => setTimeout(resolve, 30));
   const input = byId("rename-mindmap-input") as HTMLInputElement;
+  // The dialog is lazy: it is in the DOM before React has run its mount effect, which sets the draft to
+  // the current title and would undo a change made before. React queued it with setImmediate, so it runs first.
+  await new Promise((resolve) => setImmediate(resolve));
   // happy-dom does not deliver typed input to React, so the handler is called directly.
   const props = Object.entries(input).find(([key]) => key.startsWith("__reactProps"))![1] as { onChange: (event: unknown) => void };
   flushSync(() => props.onChange({ target: { value: "Another title" } }));
@@ -580,30 +606,16 @@ test("renaming over a foreign change shows the conflict and keeps the file and i
   expect(await readFile(join(directory, original), "utf8")).toBe(theirs);
 });
 
-test("a shared note is saved without a base, and a conflict behaves as before", async () => {
+test("a note whose share was revoked keeps the check against foreign changes", async () => {
   sharedNote = true;
   await editNewFile();
   await waitFor(() => saves > 0);
   await disk.write(parseFile(join(directory, createdFilename), "# Changed externally\n"));
   flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Edited again"));
   click("toolbar-save");
-  await waitFor(() => Boolean(byId("autosave-error")));
-  expect(sentBaseRevisions.every((revisions) => revisions === undefined)).toBe(true);
-  expect(byId("conflict-dialog")).toBeNull();
-  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Changed externally");
-});
-
-test("a note shared while it is open is saved without a base from then on", async () => {
-  await editNewFile();
-  await waitFor(() => saves > 0);
+  await waitFor(() => Boolean(byId("conflict-dialog")));
   expect(sentBaseRevisions.at(-1)).toBeDefined();
-  sharedNote = true;
-  const before = saves;
-  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Now shared"));
-  click("toolbar-save");
-  await waitFor(() => saves > before);
-  expect(sentBaseRevisions.at(-1)).toBeUndefined();
-  expect(ui.useMindMapStore.getState().fileBase).toBeNull();
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Changed externally");
 });
 
 function toggleAutosave() {
@@ -796,4 +808,413 @@ test("@t552 the pointer leaving the window saves the pending edit at once (early
   document.documentElement.dispatchEvent(new win.MouseEvent("mouseleave") as unknown as Event);
   await waitFor(() => saves === 1);
   expect(Date.now() - started).toBeLessThan(ONE_SECOND_AUTOSAVE_MS);
+});
+
+// Acceptance T1 to T7 of the shared note: the real App, a real sync server, a second participant.
+describe("shared note against a sync server (#1285)", () => {
+  // Loaded by a computed path: the server is no dependency of the desktop package.
+  const syncSource = (name: string): Promise<any> => import(join(import.meta.dir, "../../../sync/src", name));
+  let serverDir = "";
+  let server: ReturnType<typeof Bun.serve> | null = null;
+  let peers: { destroy: () => void }[] = [];
+  let opened = 0;
+  const yjs = () => import(Bun.resolveSync("yjs", join(import.meta.dir, "../../../ui")));
+  const store = () => ui.useMindMapStore.getState();
+  const note = (text: string) => `---\ntitle: Plan\nid: plan-1\n---\n\n# Plan <!-- bloommd:id=root -->\n\n${text}\n`;
+  const pause = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+  const file = (name: string) => readFile(join(directory, name), "utf8");
+  const content = (doc: MindMapDocument) => doc.nodes.get(doc.rootId)!.content;
+  const type = (text: string) => flushSync(() => store().updateNodeContent(store().document!.rootId, text));
+
+  beforeEach(async () => {
+    serverDir = await mkdtemp(join(tmpdir(), "bloommd-shared-server-"));
+    const { createRoomManager } = await syncSource("rooms.ts");
+    const { createSyncServer } = await syncSource("server.ts");
+    const config = { baseDir: serverDir, port: 0, persistDebounceMs: 20, destroyDelayMs: 5_000 };
+    const { app, websocket } = createSyncServer(createRoomManager(config), config);
+    const order = new WeakMap<object, number>();
+    opened = 0;
+    hold = null;
+    server = Bun.serve({
+      port: 0,
+      fetch: app.fetch,
+      websocket: {
+        ...websocket,
+        open: (ws: any) => { order.set(ws, ++opened); return (websocket as any).open?.(ws); },
+        message: (ws: any, message: any) => {
+          const deliver = () => (websocket as any).message(ws, message);
+          if (hold && order.get(ws)! > hold.after) hold.queued.push(deliver);
+          else return deliver();
+        },
+      },
+    });
+    shareUrl = `ws://127.0.0.1:${server.port}/ws/`;
+    ui.useMindMapStore.setState({ connectSyncUrl: realConnectSyncUrl });
+  });
+  afterEach(async () => {
+    for (const peer of peers.splice(0)) peer.destroy();
+    await store().disconnectSync();
+    // Stop first: the server persists with a delay and would write into the removed folder.
+    await pause(60);
+    server?.stop(true);
+    await rm(serverDir, { recursive: true, force: true });
+  });
+
+  /** A share whose room holds what the cloud holds: the metadata name the cloud file, not a path of the server. */
+  const publish = async (name: string, text: string) => {
+    await writeFile(join(serverDir, name), note(text));
+    await writeFile(join(directory, name), note(text));
+    share = {
+      localFilename: name, profileId: "p", profileName: "Test", workspaceId: "w1", documentId: "plan-1", cloudFilename: name,
+      lastAcknowledgedMarkdownHash: hashSharedDocumentMarkdown(serializeForTransport(await readLocalNote(disk, name))),
+      lastKnownCloudVersion: 1, connectionState: "connected",
+    };
+    const owner = await join2(name);
+    owner.meta("filePath", name);
+    owner.meta("storage", { mode: "database", workspaceId: "w1", documentId: "plan-1" });
+    await pause(60);
+  };
+  const openInApp = (name: string) => window.dispatchEvent(new win.CustomEvent("bloommd:open-resource", { detail: { kind: "file", file: name } }) as unknown as Event);
+  /** A shared note, open in the app and joined to its room. */
+  const open = async (name: string, text = `Stand ${name}`) => {
+    await publish(name, text);
+    openInApp(name);
+    await waitFor(() => store().document?.filePath.endsWith(name) === true && store().syncStatus === "connected" && store().syncProvider?.isSynced() === true);
+    await pause();
+  };
+  const join2 = async (name: string) => {
+    const { Doc } = await yjs();
+    const doc = new Doc();
+    const provider = new ui.SyncProvider({ url: shareUrl + name, doc });
+    peers.push(provider);
+    provider.connect();
+    await waitFor(() => provider.isSynced() && yDocToDocument(doc).nodes.size > 0);
+    return {
+      text: () => content(yDocToDocument(doc)),
+      meta: (key: string, value: unknown) => { doc.getMap("meta").set(key, value); },
+      type: async (text: string) => {
+        const next = yDocToDocument(doc);
+        next.nodes.set(next.rootId, { ...next.nodes.get(next.rootId)!, content: text });
+        documentToYDoc(next, doc);
+        await pause();
+      },
+    };
+  };
+  const external = (name: string, text: string) => writeFile(join(directory, name), note(text));
+  // The button stays disabled while the save runs. A fixed pause alone let a slow save be asserted too early.
+  const save = async () => {
+    click("toolbar-save");
+    await waitFor(saveIdle);
+    await pause();
+  };
+  const openShareDialog = async () => {
+    click("desktop-share-local-document");
+    await waitFor(() => Boolean(shareButton("local")));
+  };
+  const shareButton = (source: "local" | "cloud") => [...container.querySelectorAll("button")]
+    .find((button) => (source === "local" ? /Lokale Version|Keep local/ : /Cloud-Version verwenden|Use cloud/).test(button.textContent ?? ""));
+  const choose = async (source: "local" | "cloud") => { flushSync(() => shareButton(source)!.click()); await pause(300); };
+  const goOffline = async () => {
+    store().syncProvider!.disconnect();
+    await waitFor(() => store().syncStatus !== "connected");
+  };
+  const reconnect = async () => {
+    store().syncProvider!.connect();
+    await waitFor(() => store().syncProvider?.isSynced() === true);
+    await pause(300);
+  };
+  const copies = async () => Promise.all((await disk.list()).filter((entry) => entry.filename.includes("-kopie-")).map((entry) => file(entry.filename)));
+
+  test("T1: a foreign change followed by typing overwrites none of ten notes", async () => {
+    const overwritten: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const name = `plan-${i}.md`;
+      await open(name);
+      await external(name, "Fremde Fassung");
+      type("Meine Fassung");
+      await save();
+      if (!(await file(name)).includes("Fremde Fassung") || share.connectionState !== "conflict") overwritten.push(name);
+    }
+    expect(overwritten).toEqual([]);
+  }, 40_000);
+
+  test("T2: the watcher after the input ends in the conflict, file and room unchanged", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await external("plan.md", "Fremde Fassung");
+    type("Meine Fassung");
+    await pause();
+    fileChanged("plan.md");
+    await pause(300);
+    await save();
+    expect(share.connectionState).toBe("conflict");
+    expect(await file("plan.md")).toContain("Fremde Fassung");
+    expect(other.text()).toBe("Meine Fassung");
+    expect(content(store().document!)).toBe("Meine Fassung");
+    expect(byId("conflict-dialog")).toBeNull();
+    expect(byId("autosave-status")!.textContent).toContain("Konflikt, Datei nicht gespeichert");
+  });
+
+  test("T2: the watcher before the input takes the change into the unchanged room (variant A)", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await external("plan.md", "Fremde Fassung");
+    fileChanged("plan.md");
+    await waitFor(() => other.text() === "Fremde Fassung" && content(store().document!) === "Fremde Fassung");
+    type("Fremde Fassung und meine");
+    await save();
+    expect(store().document!.filePath).toBe(join(directory, "plan.md"));
+    expect(share.connectionState).toBe("connected");
+    expect(await file("plan.md")).toContain("Fremde Fassung und meine");
+  });
+
+  test("T3: a room and a file that both changed while disconnected end in the choice, the room is kept", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await goOffline();
+    await other.type("Eingabe von zwei");
+    await external("plan.md", "Fremde Fassung");
+    await reconnect();
+    expect(share.connectionState).toBe("conflict");
+    expect(other.text()).toBe("Eingabe von zwei");
+    expect(await file("plan.md")).toContain("Fremde Fassung");
+    await openShareDialog();
+  });
+
+  test("T4: typing during the conflict makes Local ask again, and the room version is kept as a copy", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await external("plan.md", "Fremde Fassung");
+    type("Meine Fassung");
+    await pause();
+    await openShareDialog();
+    await other.type("Eingabe von zwei");
+    await choose("local");
+    expect(other.text()).toBe("Eingabe von zwei");
+    expect(share.connectionState).toBe("conflict");
+    expect(await file("plan.md")).toContain("Fremde Fassung");
+    expect(container.textContent).toMatch(/inzwischen geändert|has changed in the meantime/);
+    await choose("local");
+    await waitFor(() => other.text() === "Fremde Fassung" && share.connectionState === "connected");
+    expect((await copies()).filter((copy) => copy.includes("Eingabe von zwei"))).toHaveLength(1);
+  });
+
+  test("T5: after the watcher and a save there is one choice, it ends the conflict with one copy", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await external("plan.md", "Fremde Fassung");
+    await other.type("Eingabe von zwei");
+    fileChanged("plan.md");
+    await pause();
+    type("Meine Fassung");
+    await save();
+    expect(byId("conflict-dialog")).toBeNull();
+    await openShareDialog();
+    await choose("cloud");
+    await waitFor(() => share.connectionState === "connected");
+    await save();
+    expect(share.connectionState).toBe("connected");
+    expect(byId("conflict-dialog")).toBeNull();
+    expect(await file("plan.md")).toContain("Meine Fassung");
+    const kept = await copies();
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toContain("Fremde Fassung");
+  });
+
+  test("T13: input of another participant alone does not write over a file changed from outside", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    // No watcher event and no input in this app: only the room moves.
+    await external("plan.md", "Fremde Fassung");
+    await other.type("Eingabe von zwei");
+    await waitFor(() => share.connectionState === "conflict");
+    await save();
+    expect(await file("plan.md")).toContain("Fremde Fassung");
+    expect(other.text()).toBe("Eingabe von zwei");
+    expect(share.connectionState).toBe("conflict");
+  });
+
+  test("T6: both participants typing without a foreign change is no conflict", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    for (const round of [1, 2, 3]) {
+      type(`App ${round}`);
+      await save();
+      await other.type(`Zwei ${round}`);
+      fileChanged("plan.md");
+      // The room reaches the file asynchronously: wait for the mirror write, then let the rest settle.
+      await waitFor(() => readFileSync(join(directory, "plan.md"), "utf8").includes(`Zwei ${round}`));
+      await pause();
+      expect(share.connectionState).toBe("connected");
+      expect(content(store().document!)).toBe(`Zwei ${round}`);
+      expect(await file("plan.md")).toContain(`Zwei ${round}`);
+    }
+    expect(store().document!.filePath).toBe(join(directory, "plan.md"));
+    expect(byId("conflict-dialog")).toBeNull();
+  });
+
+  test("T8: saving offline is no conflict, neither for later input nor after reconnecting", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await goOffline();
+    type("Offline eins");
+    await save();
+    expect(await file("plan.md")).toContain("Offline eins");
+    fileChanged("plan.md");
+    await pause(300);
+    expect(share.connectionState).toBe("connected");
+    type("Offline zwei");
+    await save();
+    expect(await file("plan.md")).toContain("Offline zwei");
+    expect(byId("autosave-error")).toBeNull();
+    type("Offline drei, noch nicht gespeichert");
+    await reconnect();
+    await save();
+    expect(share.connectionState).toBe("connected");
+    expect(await file("plan.md")).toContain("Offline drei");
+    expect(other.text()).toBe("Offline drei, noch nicht gespeichert");
+  });
+
+  test("T11: a room that moved while the app saved offline is not written over that file unasked", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await goOffline();
+    type("Offline eins");
+    await save();
+    const saved = await file("plan.md");
+    expect(saved).toContain("Offline eins");
+    // Text above the first heading: the app's own offline edit does not touch it, so both merge.
+    other.meta("preamble", "Von zwei");
+    await pause();
+    await reconnect();
+    expect(share.connectionState).toBe("conflict");
+    expect(await file("plan.md")).toBe(saved);
+    // The room holds both changes; only the file still waits for the person's choice.
+    expect(store().yDoc!.getMap("meta").get("preamble")).toBe("Von zwei");
+    expect(store().document!.preamble).toBe("Von zwei");
+    expect(content(store().document!)).toBe("Offline eins");
+    expect(other.text()).toBe("Offline eins");
+  });
+
+  test("T12: a preamble of another participant survives typing and saving without a connection", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    other.meta("preamble", "Von zwei");
+    await pause(300);
+    expect(await file("plan.md")).toContain("Von zwei");
+    await goOffline();
+    type("Offline eins");
+    await save();
+    expect(await file("plan.md")).toContain("Offline eins");
+    expect(await file("plan.md")).toContain("Von zwei");
+    await reconnect();
+    await save();
+    expect(await file("plan.md")).toContain("Von zwei");
+    expect(store().yDoc!.getMap("meta").get("preamble")).toBe("Von zwei");
+  });
+
+  test("T9: typing before the session is synced does not overwrite a file changed while the app was closed", async () => {
+    await publish("plan.md", "Stand");
+    await writeFile(join(serverDir, "plan.md"), note("Stand"));
+    const other = await join2("plan.md");
+    await other.type("Stand im Raum");
+    await external("plan.md", "Fremde Fassung");
+    // The first connection fetches the room state for the screen; the session after it gets no answer.
+    hold = { after: opened + 1, queued: [] };
+    openInApp("plan.md");
+    await waitFor(() => store().document?.filePath.endsWith("plan.md") === true && content(store().document!) === "Stand im Raum" && Boolean(byId("desktop-share-local-document")));
+    await pause();
+    expect(store().syncProvider?.isSynced()).not.toBe(true);
+    type("Meine Eingabe");
+    await save();
+    expect(await file("plan.md")).toContain("Fremde Fassung");
+    expect(byId("autosave-error")).not.toBeNull();
+    const queued = hold.queued;
+    hold = null;
+    for (const deliver of queued) deliver();
+    await waitFor(() => share.connectionState === "conflict");
+    await pause(300);
+    expect(await file("plan.md")).toContain("Fremde Fassung");
+    expect(other.text()).toBe("Meine Eingabe");
+  }, 15_000);
+
+  test("T10: Cloud overwrites only the file version that was kept as a copy", async () => {
+    let onDisk = note("Fremde Fassung");
+    const mirror = new DesktopSharedMirror({
+      binding: { workspaceId: "w1", documentId: "plan-1", cloudFilename: "plan.md", localFilename: "plan.md", lastAcknowledgedMarkdownHash: "old", lastKnownCloudVersion: 1, connectionState: "conflict" } as never,
+      file: {
+        readMarkdown: async () => onDisk,
+        writeMarkdown: async (markdown) => { onDisk = markdown; },
+      },
+      readRoomMarkdown: async () => note("Raum"),
+      publishLocalMarkdown: async () => ({ kind: "acknowledged", cloudVersion: 1 }),
+    });
+    await expect(resolveSharedConflict("cloud", {
+      mirror,
+      seenRoom: null,
+      readFile: async () => onDisk,
+      readRoom: async () => note("Raum"),
+      // Another program writes while the copy is being made.
+      saveCopy: async () => { onDisk = note("Noch neuer"); },
+    })).rejects.toThrow("SHARED_DOCUMENT_CONFLICT_CONFLICT");
+    expect(onDisk).toContain("Noch neuer");
+  });
+
+  /** Renames the open plan.md in the file list, as a person does. */
+  const renamePlan = async (title: string) => {
+    // The file list learns about the note the same way it does in the app.
+    fileChanged("plan.md");
+    await pause();
+    click("file-browser-toggle");
+    const item = () => [...container.querySelectorAll('[data-testid="file-drawer-item"]')].find((element) => element.textContent?.includes("plan.md"));
+    await waitFor(() => Boolean(item()));
+    flushSync(() => item()!.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true }) as unknown as Event));
+    click("file-context-rename");
+    await waitFor(() => Boolean(byId("rename-mindmap-input")));
+    // The dialog sets the old name after it appears: typing before that would be overwritten.
+    await pause();
+    const input = byId("rename-mindmap-input") as HTMLInputElement;
+    const props = Object.entries(input).find(([key]) => key.startsWith("__reactProps"))![1] as { onChange: (event: unknown) => void };
+    flushSync(() => props.onChange({ target: { value: title } }));
+    click("rename-mindmap-submit");
+  };
+  test("T7: a renamed shared file keeps its share, the old file stays away", async () => {
+    await open("plan.md");
+    await renamePlan("Neuer Titel");
+    await waitFor(() => share.localFilename !== "plan.md" && store().document?.filePath.endsWith(share.localFilename) === true && store().syncProvider?.isSynced() === true);
+    await pause(300);
+    type("Nach dem Umbenennen");
+    await save();
+    expect(await file(share.localFilename)).toContain("Nach dem Umbenennen");
+    expect(share.connectionState).toBe("connected");
+    await expect(file("plan.md")).rejects.toThrow();
+  });
+
+  // Without a stored offline queue the room of the old name is gone after the rename: only the file has the input.
+  test("T14: a rename without a connection does not let the old room state replace the offline input", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await goOffline();
+    type("Offline eins");
+    await renamePlan("Neuer Titel");
+    await waitFor(() => share.localFilename !== "plan.md" && store().syncProvider?.isSynced() === true);
+    await pause(300);
+    expect(await file(share.localFilename)).toContain("Offline eins");
+    // Joining merges by chance what the new room may carry (its title): then it asks, and keeps both.
+    expect([["Offline eins", "connected"], ["Stand plan.md", "conflict"]]).toContainEqual([other.text(), share.connectionState]);
+  });
+
+  test("T15: a rename without a connection while another participant typed ends in the choice", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await goOffline();
+    type("Offline eins");
+    await other.type("Eingabe von zwei");
+    await renamePlan("Neuer Titel");
+    await waitFor(() => share.localFilename !== "plan.md" && store().syncProvider?.isSynced() === true);
+    await pause(300);
+    expect(await file(share.localFilename)).toContain("Offline eins");
+    expect(other.text()).toBe("Eingabe von zwei");
+    expect(share.connectionState).toBe("conflict");
+  });
 });

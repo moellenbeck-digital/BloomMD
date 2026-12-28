@@ -33,8 +33,25 @@ async function signIn(page: Page, email: string) {
 }
 
 async function search(page: Page, query: string) {
+  // If the palette stays closed, the job log must say why: no key, key not handled, or closed again.
+  // The listener runs in the bubble phase, so the app's capture listener has already run.
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    Object.assign(window, { t835Seen: seen });
+    window.addEventListener("keydown", (event) => {
+      if (event.key.toLowerCase() === "k") seen.push(`key handled=${event.defaultPrevented} target=${(event.target as HTMLElement).tagName}`);
+    });
+    new MutationObserver(() => {
+      if (document.querySelector("[data-testid='command-palette']") && !seen.includes("opened")) seen.push("opened");
+    }).observe(document.body, { childList: true, subtree: true });
+  });
   await page.keyboard.press("Control+K");
-  await expect(page.getByTestId("command-palette")).toBeVisible();
+  try {
+    await expect(page.getByTestId("command-palette")).toBeVisible();
+  } catch (error) {
+    console.log("t835 palette:", await page.evaluate(() => JSON.stringify((window as unknown as { t835Seen?: string[] }).t835Seen ?? "page replaced")));
+    throw error;
+  }
   await page.getByTestId("command-palette-input").fill(query);
 }
 

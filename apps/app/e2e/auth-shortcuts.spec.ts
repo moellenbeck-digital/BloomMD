@@ -428,8 +428,15 @@ test.describe("discoverable workflows", () => {
     await expect(page.locator('[data-node-label="Anruf Herr Meier"]')).toBeVisible();
     await expect(page.locator('[data-node-label="Anruf Herr Meier"]')).toBeFocused();
 
+    // A German keyboard sends a key event for "ü". keyboard.type() would only insert the text,
+    // which has no target while the name field is not open yet. The session is opened before
+    // Enter, so that it adds no pause in which the field could open.
+    const cdp = await page.context().newCDPSession(page);
     await page.keyboard.press("Enter");
-    await page.keyboard.type("Rückruf");
+    await page.keyboard.type("R");
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ü", text: "ü" });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ü" });
+    await page.keyboard.type("ckruf");
     await expect(page.getByTestId("node-rename-input")).toHaveValue("Rückruf");
     await page.keyboard.press("Enter");
     await expect(page.locator('[data-node-label="Rückruf"]')).toBeVisible();

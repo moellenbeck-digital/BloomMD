@@ -15,6 +15,10 @@ const HEADERS = { Origin: API_ORIGIN };
 const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const UNSAVED = "Offene Aenderung in A";
 const LATER = "Spaeter in der neuen Map";
+/** Its own text per case: the server data folder is shared by all cases of a run. */
+const laterText = () => `${LATER} ${Math.random().toString(36).slice(2, 6)}`;
+/** Longer than the sync server's persist debounce, so that a late write would have landed. */
+const SYNC_SETTLE_MS = 6_000;
 const FAILED = /konnte nicht angelegt werden|Could not create the mind map/;
 
 function markdown(title: string) {
@@ -46,7 +50,8 @@ async function serverFiles(request: APIRequestContext, marker: string): Promise<
   for (const { filename } of files) {
     if (!filename.includes(marker)) continue;
     const response = await request.get(`/api/mindmaps/${filename.split("/").map(encodeURIComponent).join("/")}?format=markdown`, { headers: HEADERS });
-    if (response.ok()) found.set(filename, await response.text());
+    expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
+    found.set(filename, await response.text());
   }
   return found;
 }
@@ -173,6 +178,8 @@ async function save(page: Page) {
   await page.getByTestId("toolbar-save").click();
   await expect.poll(async () => written || (await synced.count()) > 0).toBe(true);
   page.off("response", onResponse);
+  // Without a PUT nothing tells when the sync server has written: give it time before files are compared.
+  if (!written) await page.waitForTimeout(SYNC_SETTLE_MS);
 }
 
 /** What was typed is stored on the server and shown again after a reload. */
@@ -194,6 +201,7 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
       await prepare(page, request, `${action.id}-a`);
       await openA(page, request, a);
       const before = await fileNamed(request, a);
+      expect(before).toContain("Inhalt von A");
 
       await action.run(page, `t882n-${action.id}-frisch-${runId}`);
       await expectLeftA(page);
@@ -217,11 +225,12 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
       const settled = await fileNamed(request, a);
       expect(settled).toContain("Inhalt von A");
 
-      await addChild(page, '[data-testid="mindmap-node"]', LATER);
+      const later = laterText();
+      await addChild(page, '[data-testid="mindmap-node"]', later);
       await save(page);
 
       // A new file (with a suffix where the name was taken) holds what was typed afterwards; A stays as it was.
-      await expectStoredAfterReload(page, request, LATER);
+      await expectStoredAfterReload(page, request, later);
       expect(comparable(await fileNamed(request, a))).toBe(comparable(settled));
     });
 
@@ -230,6 +239,7 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
       await prepare(page, request, `${action.id}-f`);
       await openA(page, request, a);
       const before = await fileNamed(request, a);
+      expect(before).toContain("Inhalt von A");
       await page.route(/\/api\/mindmaps(\?.*)?$/, (route) =>
         route.request().method() === "POST" ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.fallback());
 
@@ -275,11 +285,11 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
 
     await importFile(".md", markdown("Import"))(page, stem);
     await expect(node(page, "Alpha")).toHaveCount(0);
-    await addChild(page, '[data-testid="mindmap-node"]', LATER);
+    const later = laterText();
+    await addChild(page, '[data-testid="mindmap-node"]', later);
     await save(page);
 
-    await expect.poll(() => fileNamed(request, a)).not.toBe("");
     expect(await page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder)).toEqual(folder);
-    await expectStoredAfterReload(page, request, LATER);
+    await expectStoredAfterReload(page, request, later, a);
   });
 });

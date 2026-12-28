@@ -846,7 +846,8 @@ test("@t552 the pointer leaving the window saves the pending edit at once (early
 });
 
 // Acceptance T1 to T7 of the shared note: the real App, a real sync server, a second participant.
-describe("shared note against a sync server (#1285)", () => {
+// The app keeps an offline queue (IndexedDB); happy-dom has none. Both ways are run (#1372).
+for (const queued of [false, true]) describe(`shared note against a sync server (#1285), ${queued ? "with" : "without"} an offline queue`, () => {
   // Loaded by a computed path: the server is no dependency of the desktop package.
   const syncSource = (name: string): Promise<any> => import(join(import.meta.dir, "../../../sync/src", name));
   let serverDir = "";
@@ -862,6 +863,7 @@ describe("shared note against a sync server (#1285)", () => {
   const type = (text: string) => flushSync(() => store().updateNodeContent(store().document!.rootId, text));
 
   beforeEach(async () => {
+    ui.setOfflineStorageForTests(queued ? ui.createMemoryOfflineStorage() : null);
     serverDir = await mkdtemp(join(tmpdir(), "bloommd-shared-server-"));
     const { createRoomManager } = await syncSource("rooms.ts");
     const { createSyncServer } = await syncSource("server.ts");
@@ -892,6 +894,7 @@ describe("shared note against a sync server (#1285)", () => {
     // Stop first: the server persists with a delay and would write into the removed folder.
     await pause(60);
     server?.stop(true);
+    ui.setOfflineStorageForTests(undefined);
     await rm(serverDir, { recursive: true, force: true });
   });
 
@@ -1235,8 +1238,10 @@ describe("shared note against a sync server (#1285)", () => {
     await waitFor(() => share.localFilename !== "plan.md" && store().syncProvider?.isSynced() === true);
     await pause(300);
     expect(await file(share.localFilename)).toContain("Offline eins");
+    // With a queue the input reaches the room too; the choice that still follows keeps every text.
+    if (queued) expect([other.text(), share.connectionState]).toEqual(["Offline eins", "conflict"]);
     // Joining merges by chance what the new room may carry (its title): then it asks, and keeps both.
-    expect([["Offline eins", "connected"], ["Stand plan.md", "conflict"]]).toContainEqual([other.text(), share.connectionState]);
+    else expect([["Offline eins", "connected"], ["Stand plan.md", "conflict"]]).toContainEqual([other.text(), share.connectionState]);
   });
 
   test("T15: a rename without a connection while another participant typed ends in the choice", async () => {
@@ -1249,7 +1254,33 @@ describe("shared note against a sync server (#1285)", () => {
     await waitFor(() => share.localFilename !== "plan.md" && store().syncProvider?.isSynced() === true);
     await pause(300);
     expect(await file(share.localFilename)).toContain("Offline eins");
-    expect(other.text()).toBe("Eingabe von zwei");
+    if (queued) {
+      // The queued input is merged into the room: what was typed here stands, the other text is kept as a conflict copy.
+      expect(other.text()).toBe("Offline eins");
+      expect([...store().document!.nodes.values()].map((node) => node.content).sort()).toEqual(["Eingabe von zwei", "Offline eins"]);
+    } else expect(other.text()).toBe("Eingabe von zwei");
     expect(share.connectionState).toBe("conflict");
+  });
+
+  /** Opens a second, unshared note and comes back to the shared one. */
+  const leaveAndReturn = async () => {
+    await writeFile(join(directory, "andere.md"), "# Andere\n");
+    openInApp("andere.md");
+    await pause(300);
+    openInApp("plan.md");
+    await pause(600);
+  };
+
+  test("T16: input that could not be saved while disconnected is not lost by opening another note", async () => {
+    await open("plan.md");
+    await goOffline();
+    await external("plan.md", "Fremde Fassung");
+    type("Meine Eingabe");
+    await save();
+    expect(byId("autosave-error")).not.toBeNull();
+    await leaveAndReturn();
+    const kept = [await file("plan.md"), ...await copies(), ...[...store().document!.nodes.values()].map((node) => node.content)];
+    expect(kept.some((text) => text.includes("Meine Eingabe"))).toBe(true);
+    expect(await file("plan.md")).toContain("Fremde Fassung");
   });
 });

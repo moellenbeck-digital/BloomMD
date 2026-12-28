@@ -900,10 +900,16 @@ export function App() {
       }>).detail;
       if (!detail.file) return;
       if ((detail.kind === "portal" || detail.kind === "file") && isMarkdownResource(detail.file)) {
-        void loadFile(detail.file).then(() => {
+        const target = detail.file;
+        // Like the file list: what cannot be saved keeps the note open instead of being dropped (#1372).
+        void saveBeforeTransition(async () => {
+          await loadFile(target);
           if (detail.targetNodeId && useMindMapStore.getState().document?.nodes.has(detail.targetNodeId)) {
             useMindMapStore.getState().setSelectedNodeId(detail.targetNodeId);
           }
+        }).catch((error) => {
+          console.error("[BloomMD] File navigation failed:", error);
+          useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : t.filesLoadFailed);
         });
         return;
       }
@@ -930,7 +936,7 @@ export function App() {
       window.removeEventListener("bloommd:choose-resource", chooseResource);
       window.removeEventListener("bloommd:open-resource", openResource);
     };
-  }, [loadFile, locale]);
+  }, [loadFile, saveBeforeTransition, locale]);
 
   useEffect(() => {
     const previewResource = (event: Event) => {

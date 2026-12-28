@@ -831,6 +831,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Closing the earlier session also queues its latest state, before the queue is read below. Destroying
     // it here also keeps it from storing later updates: only the new session may.
     const previous = existing ?? (leftSession?.doc === yDoc ? leftSession.provider : null);
+    // A session left for another copy of the note may still have an edit to queue: before the read below.
+    leftSession?.provider.flushQueue();
     leftSession = null;
     previous?.disconnect();
     // A session of another document is not carried over: `existing` is always the open document's.

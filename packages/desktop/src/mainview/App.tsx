@@ -1243,7 +1243,8 @@ export function App() {
         ownWrite = allowed === "known";
       } else if (shared && isActiveFile && room) {
         const result = await shared.applyRemoteMarkdown(serializeForTransport(yDocToDocument(room)), shared.getBinding().lastKnownCloudVersion);
-        if (result.kind === "conflict") throw new Error("SAVE_FAILED");
+        // "offline": the room could not be read, so the file does not hold the new title.
+        if (result.kind === "conflict" || result.kind === "offline") throw new Error("SAVE_FAILED");
         if (result.kind !== "revoked") {
           titlePersistedBeforeRename = true;
           return;

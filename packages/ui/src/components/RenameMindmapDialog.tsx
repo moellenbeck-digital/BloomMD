@@ -63,6 +63,7 @@ export function RenameMindmapDialog({ open, filename, title, error, area, onSubm
         aria-labelledby="rename-mindmap-title"
         aria-describedby="rename-mindmap-description"
         data-testid="rename-mindmap-dialog"
+        data-no-note-text=""
         className="w-full max-w-md overflow-hidden rounded-xl border border-[var(--color-border)] bg-[var(--color-surface-raised)] text-[var(--color-ink)] shadow-2xl"
         onClick={(event) => event.stopPropagation()}
       >

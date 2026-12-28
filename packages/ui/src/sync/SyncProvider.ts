@@ -599,6 +599,11 @@ export class SyncProvider {
     };
   }
 
+  /** Writes now what still waits for the timer, so that a load right after this reads it (#1363). */
+  flushQueue(): void {
+    if (this.saveTimer) void this.saveNow();
+  }
+
   /**
    * The state to compare later edits with, when the room is left: what counts as agreed with the
    * server. Edits that were not delivered are not part of it (#1248).

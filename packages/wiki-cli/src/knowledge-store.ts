@@ -428,6 +428,13 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     const response = expectedVersion === null
       ? await this.request("/api/mindmaps", { method: "POST", body: JSON.stringify({ filename: path, markdown, ...agentMeta }) })
       : await this.request(`/api/mindmaps/${encodeURIComponent(path)}`, { method: "PUT", body: JSON.stringify({ markdown, expectedVersion: Number(expectedVersion), ...agentMeta }) });
+    // A new map whose name is taken (#1310): not a version conflict, so no retry with the same name; the agent extends the existing map.
+    if (response.status === 409 && expectedVersion === null) {
+      const taken = (await response.clone().json().catch(() => ({}))) as { error?: string; code?: string; filePath?: string };
+      if (taken.code === "MAP_EXISTS") {
+        throw new CloudAgentError(`${taken.error ?? `A map named ${path} exists already.`}${taken.filePath ? ` Existing map: ${taken.filePath}` : ""}`, 409, "MAP_EXISTS", taken.filePath ? { filePath: taken.filePath } : {});
+      }
+    }
     if (response.status === 409) throw new KnowledgeConflictError(path);
     const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string; allowedAreas?: unknown; mode?: string; proposalId?: string; changeId?: string; filePath?: string };
     if (!response.ok) {

@@ -141,6 +141,22 @@ export function agentNoAccessResponse(gate: AgentGate) {
   return NextResponse.json({ error: `The agent "${gate.agentName}" has no access to this area.`, code: "AGENT_NO_ACCESS", allowedAreas }, { status: 403 });
 }
 
+/**
+ * A new map of an agent token whose name is taken in the area (#1310): instead of a silent copy with a suffix, the agent
+ * gets a conflict and extends the existing map (append / PUT). `filePath` is left out when the existing map is hidden from the token.
+ */
+export function agentMapExistsResponse(filePath?: string) {
+  return NextResponse.json(
+    {
+      error: "A map with this name exists already. Extend the existing map instead (agent append / PUT) / Vorhandene Karte ergänzen (agent append / PUT).",
+      code: "MAP_EXISTS",
+      ...(filePath ? { filePath } : {}),
+      hint: "vorhandene Karte ergänzen (agent append / PUT)",
+    },
+    { status: 409 },
+  );
+}
+
 /** Actions that cannot be proposed (rename, delete, share links) need the write right. */
 export function agentWriteRequiredResponse(gate: AgentGate, action: string) {
   return denied(gate, `The agent "${gate.agentName}" may ${gate.access === "read" ? "only read" : "only propose changes"} in "${areaLabel(gate.area)}"; ${action} needs the right to write there. Ask the workspace owner.`, "AGENT_WRITE_REQUIRED");

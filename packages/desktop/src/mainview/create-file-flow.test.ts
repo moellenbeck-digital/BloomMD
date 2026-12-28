@@ -1045,6 +1045,26 @@ describe("shared note against a sync server (#1285)", () => {
     expect(other.text()).toBe("Offline drei, noch nicht gespeichert");
   });
 
+  test("T11: a room that moved while the app saved offline is not written over that file unasked", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await goOffline();
+    type("Offline eins");
+    await save();
+    const saved = await file("plan.md");
+    expect(saved).toContain("Offline eins");
+    // Text above the first heading: the app's own offline edit does not touch it, so both merge.
+    other.meta("preamble", "Von zwei");
+    await pause();
+    await reconnect();
+    expect(share.connectionState).toBe("conflict");
+    expect(await file("plan.md")).toBe(saved);
+    // The room holds both changes; only the file still waits for the person's choice.
+    expect(store().yDoc!.getMap("meta").get("preamble")).toBe("Von zwei");
+    expect(content(store().document!)).toBe("Offline eins");
+    expect(other.text()).toBe("Offline eins");
+  });
+
   test("T9: typing before the session is synced does not overwrite a file changed while the app was closed", async () => {
     await publish("plan.md", "Stand");
     await writeFile(join(serverDir, "plan.md"), note("Stand"));

@@ -190,7 +190,10 @@ test.describe("Eigene offene Vorschläge sichtbar, Badge, Sammelfreigabe (Cloud)
       const preview = access.getByTestId("agent-batch-preview");
       await expect(preview).toBeVisible();
       await expect(preview.getByTestId("agent-batch-preview-item")).toHaveCount(2);
-      await expect(preview.getByTestId("agent-batch-preview-outline").first()).toContainText("Eins");
+      // Die Vorschau zeigt je Vorschlag die Outline aus der Liste des Owners (die Reihenfolge ist die der Liste).
+      await expect(preview.getByTestId("agent-batch-preview-outline")).toHaveCount(2);
+      await expect(preview).toContainText("Eins");
+      await expect(preview).toContainText("Zwei");
       // Vor der Bestätigung ist nichts passiert: beide sind weiter offen und für A markiert.
       expect((await own(tokenA)).length).toBe(4);
       await preview.getByTestId("agent-batch-confirm").click();

@@ -23,6 +23,23 @@ export interface McpServerOptions {
   call(name: string, args: Record<string, unknown>): Promise<unknown>;
 }
 
+/**
+ * `forAgent` narrows what a read hands out to what that agent may read too. It must never be ignored (that would
+ * answer unfiltered): a tool that does not declare it refuses it, and so does every tool for an undeclared name that
+ * reads like a slip for it. Other unknown parameters are left to the tool.
+ */
+export function assertForAgentSupported(tools: McpTool[], name: string, args: Record<string, unknown>): void {
+  const properties = (tools.find((tool) => tool.name === name)?.inputSchema.properties ?? {}) as Record<string, unknown>;
+  const refused = Object.keys(args).find((key) => !Object.hasOwn(properties, key) && meansForAgent(key));
+  if (refused !== undefined) throw new Error(`${name} does not support "${refused}". Nothing was read or changed.`);
+}
+
+/** `for_agent`, `forAgents`, `onBehalfOf`, `for`, or a name with letters from another alphabet. */
+function meansForAgent(key: string): boolean {
+  const letters = key.toLowerCase().replace(/[^a-z]/g, "");
+  return letters === "for" || letters.includes("agent") || letters.includes("behalf") || /[^\x20-\x7e]/.test(key);
+}
+
 /** A tool result whose text for the model differs from its structured value (e.g. `NO_REPLY` for an empty list). */
 export class McpTextResult {
   constructor(readonly text: string, readonly value: unknown) {}
@@ -75,6 +92,7 @@ export async function handleMcpMessage(options: McpServerOptions, message: JsonR
       if (!options.tools.some((tool) => tool.name === name)) throw new Error(`Unknown tool: ${name}`);
       const args = params.arguments ?? {};
       if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("Tool arguments must be an object.");
+      assertForAgentSupported(options.tools, name, args as Record<string, unknown>);
       const value = await options.call(name, args as Record<string, unknown>);
       const text = mcpResultText(value);
       reply({ jsonrpc: "2.0", id: message.id, result: { content: [{ type: "text", text }], structuredContent: value instanceof McpTextResult ? value.value : value } });

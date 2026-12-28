@@ -3080,6 +3080,7 @@ function HomeContent({
                 onWorkspaceChange={switchCloudWorkspace}
                 onRename={startWorkspaceRename}
                 onManageAgents={() => setWorkspaceAgentOpen(true)}
+                openProposals={openProposals}
               />
             )}
             <button

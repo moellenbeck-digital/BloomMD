@@ -34,7 +34,7 @@ process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|agent-karte-doppelt-409-t1310|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882)\.spec\.ts/,
+  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|agent-vorschlaege-sichtbar-t1298|agent-karte-doppelt-409-t1310|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882)\.spec\.ts/,
   // Generous waits: they were set for `next dev`, which compiles a route on its first request (CI run of #662).
   timeout: 300_000,
   expect: { timeout: 60_000 },

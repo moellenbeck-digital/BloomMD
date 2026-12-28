@@ -1,5 +1,6 @@
 /** @t1298 An agent token sees its OWN open proposals in list and read, marked as not released; nobody else does. */
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import type { MindMapDocument, MindMapListEntry } from "@bloommd/core/types";
 import type { ApiRequestIdentity } from "./auth";
 
 const WORKSPACE = "22222222-2222-4222-8222-222222222222";
@@ -32,10 +33,10 @@ const proposal = (over: Partial<Row>): Row => ({ id: "p1", tokenId: TOKEN_A, fil
 function released(names: string[]) {
   return {
     mode: "database" as const,
-    async list() { return names.map((filename) => ({ filename, frontmatter: {} as never })); },
-    async read(filename: string): Promise<never> {
+    async list(): Promise<MindMapListEntry[]> { return names.map((filename) => ({ filename, frontmatter: {} as MindMapListEntry["frontmatter"] })); },
+    async read(filename: string): Promise<MindMapDocument> {
       if (!names.includes(filename)) throw new Error("Document not found.");
-      return { filePath: filename, frontmatter: {}, nodes: new Map(), rootId: "r", rawMarkdown: "", storage: { mode: "database", documentId: "d", workspaceId: WORKSPACE, version: 3 } } as never;
+      return { filePath: filename, frontmatter: {}, nodes: new Map(), rootId: "r", rawMarkdown: "", storage: { mode: "database", documentId: "d", workspaceId: WORKSPACE, version: 3 } } as unknown as MindMapDocument;
     },
   };
 }

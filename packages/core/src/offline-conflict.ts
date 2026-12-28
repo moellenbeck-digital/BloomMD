@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { shortId } from "./ids";
 import { yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
-import { yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
+import { yDeleteNode, yMoveNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { yUpdateContentDiff } from "./yjs-content-sync";
 import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMapNodeMetadata } from "./types";
 
@@ -60,7 +60,7 @@ export interface NodeConflict {
   /** The state the client brought (it arrived last and stays in the node). */
   local: NodeText;
   /** The state the server had before the merge (becomes the copy). */
-  server: NodeText;
+  server: NodeText & { metadata?: MindMapNodeMetadata };
 }
 
 function nodeText({ title, content, metadata }: MindMapNode): NodeText {
@@ -119,6 +119,17 @@ function mergeMetadata(
 function yWriteMetadata(yDoc: Y.Doc, nodeId: string, metadata: MindMapNodeMetadata | undefined): void {
   const bare = !metadata || (metadata.kind === "topic" && Object.keys(metadata).length === 1);
   yUpdateNodeMetadata(yDoc, nodeId, bare ? undefined : metadata);
+}
+
+/** Moves a node where the tree allows it; else it stays where it is. */
+function yTryMove(yDoc: Y.Doc, nodeId: string, parentId: string | null): void {
+  if (!parentId || !yDoc.getMap("nodes").has(parentId)) return;
+  if (yDoc.getMap<Y.Map<unknown>>("nodes").get(nodeId)?.get("parentId") === parentId) return;
+  try {
+    yMoveNode(yDoc, nodeId, parentId);
+  } catch {
+    // A circle or a seventh heading level: the text of both versions is kept either way.
+  }
 }
 
 export interface ConflictCopyInfo {
@@ -226,6 +237,7 @@ export function yCreateConflictCopy(
     const after = slot.after ?? (parent ? conflict.nodeId : undefined);
     // A sibling takes the level of the node before it, so the file reads it as a sibling too.
     const level = Math.min(after ? levelOf(after) : levelOf(slot.host) + 1, MAX_HEADING_LEVEL);
+    const { kind = "topic", relations = [], updatedAt: _stamp, ...values } = conflict.server.metadata ?? ({} as Partial<MindMapNodeMetadata>);
     yReplaceNodeEntry(yDoc, copyId, {
       id: copyId,
       parentId: slot.host,
@@ -233,7 +245,8 @@ export function yCreateConflictCopy(
       title: conflictCopyTitle(conflict.server.title, author.device, formatConflictTime(author.at)),
       content: conflict.server.content,
       children: [],
-      metadata: { kind: "topic", relations: [{ target: conflict.nodeId, label: CONFLICT_RELATION_LABEL }], ...(conflict.server.updatedAt ? { updatedAt: conflict.server.updatedAt } : {}) },
+      // The link to the original comes first: `listConflictCopies` takes the first one with this label.
+      metadata: { ...values, kind, relations: [{ target: conflict.nodeId, label: CONFLICT_RELATION_LABEL }, ...relations], ...(conflict.server.updatedAt ? { updatedAt: conflict.server.updatedAt } : {}) },
     });
     const children = yNodes.get(slot.host)!.get("children") as Y.Array<string>;
     const index = after ? children.toArray().indexOf(after) : -1;
@@ -553,21 +566,6 @@ function builtTwice(left: Y.Doc, right: Y.Doc, nodeId: string): boolean {
   return differs("nodes") || differs("nodeContents");
 }
 
-/** Metadata of both entries of a node built twice: the device's value wins, list entries of both stay. */
-function joinMetadata(
-  room: MindMapNodeMetadata | undefined,
-  local: MindMapNodeMetadata | undefined,
-): MindMapNodeMetadata | undefined {
-  if (!room || !local) return local ?? room;
-  const joined: Record<string, unknown> = { ...room, ...local };
-  for (const [key, value] of Object.entries(room)) {
-    const own = joined[key];
-    if (!Array.isArray(value) || !Array.isArray(own)) continue;
-    joined[key] = [...own, ...value.filter((entry) => !own.some((other) => deepEqual(entry, other)))];
-  }
-  return joined as unknown as MindMapNodeMetadata;
-}
-
 /**
  * Compares base, client and server per node and decides, without touching the server doc, whether
  * and what the client brings. Call `commit` to merge; take the snapshot in between.
@@ -648,23 +646,20 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
     }
   }
-  /** Nodes built twice with the metadata the room has to show (#1286). */
-  const joined = new Map<string, MindMapNodeMetadata | undefined>();
+  /** Nodes built twice whose two entries differ (#1286): the node shows the device's, the copy the room's. */
+  const twice = new Map<string, { local: MindMapNode; room: MindMapNode }>();
   if (baseDocument) {
     for (const [id, local] of localDocument.nodes) {
       if (baseDocument.nodes.has(id)) continue;
       localChanged.add(id);
       const current = serverDocument.nodes.get(id);
       if (!current || !builtTwice(server, localY, id)) continue;
-      const metadata = joinMetadata(current.metadata, local.metadata);
-      if (!deepEqual(metadata, local.metadata) || !deepEqual(metadata, current.metadata)) joined.set(id, metadata);
-      if (current.title === local.title && current.content === local.content) continue;
-      // The device wrote on: its text holds the room's text, so nothing is lost by taking it.
-      if (current.title === local.title && local.content.startsWith(current.content.trimEnd())) {
-        localEdits.set(id, nodeText(local));
-      } else {
-        conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
-      }
+      // There is no state both entries started from, so nothing says which difference is the newer one.
+      // Only equal entries are one; any difference keeps both versions.
+      if (current.title === local.title && current.content === local.content
+        && current.parentId === local.parentId && sameMetadata(current.metadata, local.metadata)) continue;
+      twice.set(id, { local, room: current });
+      conflicts.push({ nodeId: id, local: nodeText(local), server: { ...nodeText(current), metadata: current.metadata } });
     }
     for (const [id, base] of baseDocument.nodes) {
       const local = localDocument.nodes.get(id);
@@ -786,9 +781,16 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           const previous = serverDocument.nodes.get(conflict.nodeId);
           const merged = previous && yDocToDocument(server).nodes.get(conflict.nodeId);
           if (previous && merged) reconcileMetadata(conflict.nodeId, merged, previous, conflict.local.updatedAt);
+          const both = twice.get(conflict.nodeId);
+          if (both) yWriteMetadata(server, conflict.nodeId, both.local.metadata);
+          // Both places of a node built twice stay too: the copy is made at the room's, then the node
+          // goes to the device's.
+          const moved = both && both.local.parentId !== both.room.parentId ? both : undefined;
+          if (moved) yTryMove(server, conflict.nodeId, moved.room.parentId);
           conflictCopyIds.push(
             yCreateConflictCopy(server, conflict, previousAuthors.get(conflict.nodeId)!),
           );
+          if (moved) yTryMove(server, conflict.nodeId, moved.local.parentId);
         }, origin);
       }
       // The CRDT merge alone can leave an edit hidden when the room and the client built the node
@@ -830,9 +832,6 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           // #551: the same for the metadata, with the `updatedAt` of the room.
           reconcileMetadata(id, current, previous, previous.metadata?.updatedAt);
         }, origin);
-      }
-      for (const [id, metadata] of joined) {
-        if (server.getMap("nodes").has(id)) server.transact(() => yWriteMetadata(server, id, metadata), origin);
       }
       for (const id of localChanged) input.authors?.set(id, { device: input.device, at: input.at });
       return { conflictCopyIds };

@@ -400,12 +400,8 @@ export function createRoomManager(
 
     // Load .md from disk → MindMapDocument → Y.Doc
     const doc = await persistence.load(descriptor);
-    // Built from the note: a device that saved it keeps its ids, so its nodes are not added twice (#1286).
-    // Read beside the history, so that opening a room does not wait for one file after the other.
-    const withIds = persistence.withSavedNodeIds?.(descriptor, doc).catch(() => doc);
     const restored = await restoreLineage(descriptor.key, doc);
-    const seed = restored ? doc : await withIds ?? doc;
-    const yDoc = restored?.yDoc ?? documentToYDoc(seed);
+    const yDoc = restored?.yDoc ?? documentToYDoc(doc);
     // The server mirrors presence but never participates, so it holds no local state of its own.
     const awareness = new Awareness(yDoc);
     awareness.setLocalState(null);
@@ -481,7 +477,7 @@ export function createRoomManager(
     const rootOf = () => yDoc.getMap("meta").get("rootId") as string | undefined;
     // A restored history can hold two roots, and its root entry may name the wrong one. The root of
     // the loaded file is the anchor if the Y.Doc has it; else the entry decides.
-    let treeRootId = yDoc.getMap("nodes").has(seed.rootId) ? seed.rootId : rootOf();
+    let treeRootId = yDoc.getMap("nodes").has(doc.rootId) ? doc.rootId : rootOf();
     yDoc.on("afterTransaction", (transaction: Y.Transaction) => {
       if (transaction.origin === TREE_REPAIR_ORIGIN || transaction.origin === PERSISTENCE_ORIGIN) return;
       if (!touchesTree(yDoc, transaction)) return;

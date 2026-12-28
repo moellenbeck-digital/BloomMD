@@ -5,7 +5,6 @@ import { ACCOUNT_QUOTA_BYTES, decideQuotaWrite, isAccountQuotaEnforced, quotaByt
 const originalWarn = console.warn;
 
 let storeWriteCalls = 0;
-let storeWriteOptions: { nodeIds?: ReadonlySet<string> } | undefined;
 let storeRenameCalls = 0;
 let storeDeleteCalls = 0;
 let syncMutationFailure: Error | null = null;
@@ -73,8 +72,7 @@ mock.module("../../../../lib/mindmap-storage", () => ({
         },
       } satisfies MindMapDocument;
     },
-    write: async (document: MindMapDocument, options?: { precondition?: (current: string | null) => void; nodeIds?: ReadonlySet<string> }) => {
-      storeWriteOptions = options;
+    write: async (document: MindMapDocument, options?: { precondition?: (current: string | null) => void }) => {
       options?.precondition?.(folderFile);
       storeWriteCalls += 1;
       if (folderFile !== null) folderFile = serializeToMarkdown(document);
@@ -493,13 +491,6 @@ describe("PUT /api/mindmaps/:filename in file mode", () => {
     expect(result.body.conflict?.version).toBeNull();
     expect(storeWriteCalls).toBe(0);
     expect(folderFile).toBe(theirs);
-  });
-
-  test("only the ids the client sent go to the store (#1286)", async () => {
-    await save({ markdown: "# Wurzel <!-- bloommd:id=root -->\n\n## Neu\n" });
-    expect([...(storeWriteOptions?.nodeIds ?? [])]).toEqual(["root"]);
-    await save({ markdown: mine });
-    expect([...(storeWriteOptions?.nodeIds ?? [])]).toEqual([]);
   });
 
   test("consecutive saves pass with the returned revision", async () => {

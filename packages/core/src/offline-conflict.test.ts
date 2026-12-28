@@ -972,10 +972,23 @@ describe("a node built twice under the same id (#1286)", () => {
   }
   const texts = (doc: Y.Doc) => [...yDocToDocument(doc).nodes.values()].filter((node) => node.title.includes("Neu")).map((node) => node.content.trim()).sort();
 
-  test("the text the device wrote on is taken without a copy", () => {
-    const { server, merge } = twice("Frau X. Wegen Rechnung.", "Frau X.");
-    merge(server).commit();
-    expect(texts(server)).toEqual(["Frau X. Wegen Rechnung."]);
+  for (const [label, mine, theirs] of [
+    ["the device wrote on", "Frau X. Wegen Rechnung.", "Frau X."],
+    ["the room cut", "Frau X. Bitte bis Freitag.", "Frau X."],
+  ] as const) {
+    test(`${label}: both versions stay`, () => {
+      const { server, merge } = twice(mine, theirs);
+      merge(server).commit();
+      expect(texts(server)).toEqual([theirs, mine].sort());
+    });
+  }
+
+  test("equal entries are one node", () => {
+    const { server, merge } = twice("Frau X.", "Frau X.");
+    const plan = merge(server);
+    expect(plan.conflicts).toEqual([]);
+    plan.commit();
+    expect(texts(server)).toEqual(["Frau X."]);
   });
 
   test("another text stays as a copy, and a repeated delivery adds none", () => {

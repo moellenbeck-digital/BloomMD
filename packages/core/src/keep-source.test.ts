@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { keepSource } from "./keep-source";
+import * as parser from "./parser";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { deleteNode, renameNode } from "./operations";
 import type { MindMapDocument } from "./types";
@@ -152,6 +153,43 @@ describe("keepSource (#1263)", () => {
     const tight = "---\nid: map-1\n---\n# R\n## X\nfoo\n## Y\n\nbar\n\nS\n-\nbaz\n";
     const { written, model } = save(tight, (doc) => { const root = node(doc, "R"); root.children = [root.children[0]!, root.children[2]!, root.children[1]!]; });
     expect(written).toBe(model);
+  });
+
+  /** The texts keepSource parses for one save. */
+  function parsed(previous: string, edit: (doc: MindMapDocument) => MindMapDocument | void): { texts: string[]; written: string; model: string } {
+    const doc = parseFile("map.md", previous);
+    const model = serializeToMarkdown(edit(doc) ?? doc);
+    const spy = spyOn(parser, "parseMarkdown");
+    try {
+      const written = keepSource("map.md", previous, model);
+      return { texts: spy.mock.calls.map(([text]) => text), written, model };
+    } finally {
+      spy.mockRestore();
+    }
+  }
+
+  test("every text is parsed once", () => {
+    const { texts, written } = parsed(FIXTURE, (doc) => renameNode(doc, node(doc, "Alpha").id, "Alpha neu"));
+    // The file, its normal form, the new map and the text to write; the check of the last two adds none.
+    expect(texts).toHaveLength(4);
+    expect(new Set(texts).size).toBe(4);
+    expect(written).toContain("## Alpha neu\n* star a_b");
+  });
+
+  test("a file in the serializer's own form is checked without reading the result again", () => {
+    const own = serializeToMarkdown(parseFile("map.md", "---\ntitle: Map\nid: map-1\n---\n# R\n\n## A\n\n- one\n\n## B\n\ntwo\n"));
+    const { texts, written, model } = parsed(own, (doc) => renameNode(doc, node(doc, "A").id, "A2"));
+    expect(texts).toHaveLength(2);
+    expect(withoutUpdated(written)).toBe(withoutUpdated(model));
+    expect(withoutUpdated(written)).toBe(withoutUpdated(own.replace("## A", "## A2")));
+  });
+
+  // Same Markdown below the header is not enough: here the header differs (no `title` line), so both are read.
+  test("a different header is still compared by reading both", () => {
+    const own = "---\nid: map-1\ncreated: 2026-01-01T00:00:00.000Z\n---\n# R\n\nfoo\n";
+    const { texts, written } = parsed(own, (doc) => { node(doc, "R").content = "bar"; });
+    expect(texts).toEqual(["# R\n\nfoo\n", "# R\n\nbar\n"]);
+    expect(written).toBe(own.replace("foo", "bar"));
   });
 
   test("an unreadable previous file gives the plain save", () => {

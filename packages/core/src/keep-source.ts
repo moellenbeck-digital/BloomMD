@@ -6,11 +6,8 @@
  * same way for the previous file as for the new one is taken from the previous file. Blocks are matched by that normal
  * form and by order, never by node ids.
  */
-import { unified } from "unified";
-import remarkParse from "remark-parse";
-import remarkFrontmatter from "remark-frontmatter";
 import type { Root } from "mdast";
-import { parseFile, serializeToMarkdown } from "./parser";
+import { parseFile, parseMarkdown, serializeToMarkdown } from "./parser";
 import { normalizeFrontmatter, parseFrontmatter, patchFrontmatterBlock, replaceFrontmatterEntry } from "./frontmatter";
 import { stableJson } from "./yjs-tree-repair";
 
@@ -26,9 +23,21 @@ interface Block {
 
 const lf = (text: string) => text.replace(/\r\n/g, "\n");
 
+type Parse = (content: string) => Root;
+
+/** Parsing is the slow part of a save (#1263): within one save every distinct text is parsed once. */
+function parseOnce(): Parse {
+  const trees = new Map<string, Root>();
+  return (content) => {
+    let tree = trees.get(content);
+    if (!tree) trees.set(content, (tree = parseMarkdown(content)));
+    return tree;
+  };
+}
+
 /** `source` is the Markdown without YAML header and byte order mark. The first block is the preamble. */
-function split(source: string): Block[] {
-  const ast = unified().use(remarkParse).use(remarkFrontmatter).parse(source) as Root;
+function split(source: string, parse: Parse): Block[] {
+  const ast = parse(source);
   const headings = ast.children.flatMap((child) => {
     if (child.type !== "heading") return [];
     const { start, end } = child.position!;
@@ -50,17 +59,22 @@ function split(source: string): Block[] {
 
 /** For every new key the index of the previous block with the same key, in order; moved blocks are found afterwards. */
 function matchInOrder(previous: string[], next: string[]): Array<number | undefined> {
-  const width = next.length + 1;
-  const length = new Uint32Array((previous.length + 1) * width);
-  for (let i = previous.length - 1; i >= 0; i -= 1) {
-    for (let j = next.length - 1; j >= 0; j -= 1) {
-      length[i * width + j] = previous[i] === next[j] ? length[(i + 1) * width + j + 1]! + 1 : Math.max(length[(i + 1) * width + j]!, length[i * width + j + 1]!);
+  // Equal keys at the start are matched one to one by the walk below anyway, so the matrix starts behind them.
+  let start = 0;
+  while (start < previous.length && start < next.length && previous[start] === next[start]) start += 1;
+  const width = next.length - start + 1;
+  const length = new Uint32Array((previous.length - start + 1) * width);
+  const at = (i: number, j: number) => (i - start) * width + j - start;
+  for (let i = previous.length - 1; i >= start; i -= 1) {
+    for (let j = next.length - 1; j >= start; j -= 1) {
+      length[at(i, j)] = previous[i] === next[j] ? length[at(i + 1, j + 1)]! + 1 : Math.max(length[at(i + 1, j)]!, length[at(i, j + 1)]!);
     }
   }
   const match = new Array<number | undefined>(next.length).fill(undefined);
-  for (let i = 0, j = 0; i < previous.length && j < next.length;) {
+  for (let i = 0; i < start; i += 1) match[i] = i;
+  for (let i = start, j = start; i < previous.length && j < next.length;) {
     if (previous[i] === next[j]) match[j++] = i++;
-    else if (length[(i + 1) * width + j]! >= length[i * width + j + 1]!) i += 1;
+    else if (length[at(i + 1, j)]! >= length[at(i, j + 1)]!) i += 1;
     else j += 1;
   }
   const used = new Set(match);
@@ -143,10 +157,23 @@ function mergeHeader(header: string, normal: string, next: string, filePath: str
 }
 
 /** What the map says, without `updated`: the check that the kept bytes mean the same as the plain save. */
-function meaning(filePath: string, markdown: string): string {
-  const { updated: _updated, ...frontmatter } = parseFile(filePath, markdown).frontmatter;
-  const body = parseFrontmatter(serializeToMarkdown(parseFile(filePath, markdown))).content;
+function meaning(filePath: string, markdown: string, parse: Parse): string {
+  const document = parseFile(filePath, markdown, parse);
+  const { updated: _updated, ...frontmatter } = document.frontmatter;
+  const body = parseFrontmatter(serializeToMarkdown(document)).content;
   return stableJson([frontmatter, lf(body)]);
+}
+
+/**
+ * Whether both texts read back as the same map. The same Markdown under a header with the same fields
+ * (`updated` aside) does so without parsing: nothing else goes into the map.
+ */
+function sameMap(filePath: string, result: string, next: string, parse: Parse): boolean {
+  const kept = parseFrontmatter(result);
+  const plain = parseFrontmatter(next);
+  const fields = ({ updated: _updated, ...data }: Record<string, unknown>) => stableJson(data);
+  if (kept.content === plain.content && fields(kept.data) === fields(plain.data)) return true;
+  return meaning(filePath, result, parse) === meaning(filePath, next, parse);
 }
 
 /**
@@ -157,16 +184,17 @@ export function keepSource(filePath: string, previous: string, next: string): st
   try {
     const bom = previous.startsWith("\uFEFF") ? "\uFEFF" : "";
     const eol = previous.includes("\r\n") ? "\r\n" : "\n";
+    const parse = parseOnce();
     const old = parseFrontmatter(previous);
-    const normal = serializeToMarkdown(parseFile(filePath, previous));
+    const normal = serializeToMarkdown(parseFile(filePath, previous, parse));
     const oldBody = old.content.replace(/^\uFEFF/, "");
-    const oldBlocks = split(oldBody);
-    const normalBlocks = split(parseFrontmatter(normal).content);
+    const oldBlocks = split(oldBody, parse);
+    const normalBlocks = split(parseFrontmatter(normal).content, parse);
     const nextBody = parseFrontmatter(next).content;
 
     let body: string;
     if (oldBlocks.length === normalBlocks.length) {
-      body = mergeBody(oldBlocks, normalBlocks, split(nextBody), eol);
+      body = mergeBody(oldBlocks, normalBlocks, split(nextBody, parse), eol);
     } else if (lf(parseFrontmatter(normal).content) === lf(nextBody)) {
       // A file without heading: the serializer adds one, the file keeps its text.
       body = oldBody;
@@ -176,7 +204,7 @@ export function keepSource(filePath: string, previous: string, next: string): st
 
     const header = previous.slice(bom.length, previous.length - oldBody.length);
     const result = `${bom}${mergeHeader(header, normal, next, filePath, eol)}${body}`;
-    return meaning(filePath, result) === meaning(filePath, next) ? result : next;
+    return sameMap(filePath, result, next, parse) ? result : next;
   } catch {
     return next;
   }

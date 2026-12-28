@@ -5,7 +5,7 @@
 import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
 import { SEARCH_MODES } from "@bloommd/core/hybrid-ranking";
 import { AgentLoopGuard, AGENT_LOOP_DEFAULT_MAX_STEPS, AGENT_LOOP_MESSAGES, AgentLoopRefusedError, parseAgentLoopId } from "@bloommd/core/agent-loop";
-import { McpTextResult, mcpResultText, type McpServerOptions, type McpTool } from "./mcp";
+import { assertForAgentSupported, McpTextResult, mcpResultText, type McpServerOptions, type McpTool } from "./mcp";
 import { accessScope } from "./vault-agents";
 import { INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, parseIngestNodes, type KnowledgeService } from "./knowledge-service";
 
@@ -24,6 +24,13 @@ const loopProperty = {
     type: "string",
     pattern: "^[A-Za-z0-9._:-]{1,128}$",
     description: `Optional loop id (1 to 128 characters: letters, digits, ".", "_", ":", "-"). Calls with the same id are the steps of ONE agent loop: the server keeps who started it, what was readable at the start and the number of steps (at most ${AGENT_LOOP_DEFAULT_MAX_STEPS} per loop). A step is refused, with nothing from the vault or workspace in the answer, when the rights were revoked or the key replaced or expired (\"${AGENT_LOOP_MESSAGES.revoked}\"), when the identity changed (\"${AGENT_LOOP_MESSAGES.identity}\") or when the maximum is reached (\"${AGENT_LOOP_MESSAGES.limit}\"). A refused loop stays refused, even when the rights come back; start a new loop id then. Without loop the call behaves as before, one request at a time.`,
+  },
+};
+
+const forAgentProperty = {
+  forAgent: {
+    type: "string",
+    description: "Set it when you read to answer another agent: that agent's name. The answer then holds only what BOTH of you may read (it can only narrow your own rights). A name the vault does not know gives nothing. Vault only; tools without this parameter refuse it.",
   },
 };
 
@@ -102,7 +109,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     title: "Übersicht",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "Areas (top-level folders such as Schule, Arbeit, Projekte, Gespräche), the maps in them and what the agent may do per area. Call first.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { ...loopProperty, ...targetProperty } },
+    inputSchema: { type: "object", additionalProperties: false, properties: { ...forAgentProperty, ...loopProperty, ...targetProperty } },
   },
   {
     name: "bloommd_search",
@@ -120,7 +127,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         tag: { type: "string", description: "Only maps with this tag (exact, case-insensitive), e.g. a role like coder." },
         scope: { type: "string", description: "Only maps whose scope contains this text (case-insensitive), e.g. a component." },
         includeStale: { type: "boolean", description: "Also return expired maps and maps with status veraltet, ersetzt or verworfen." },
-        ...loopProperty, ...targetProperty,
+        ...forAgentProperty, ...loopProperty, ...targetProperty,
       },
     },
   },
@@ -218,21 +225,21 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     title: "Map lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "A map as outline: every node with id, parent, title, content and metadata, plus the version for safe updates. updatedAt (YYYY-MM-DD) is the day an agent write last changed the node, present only when known; people's edits do not set it, so the node may be newer, and a missing value means unknown. For a large map pass nodeId: only that node and everything below it (title, rootId and version stay those of the map); an unknown nodeId is refused.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Only this node and everything below it (id from bloommd_search or bloommd_get_map)." }, ...loopProperty, ...targetProperty }, required: ["path"] },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Only this node and everything below it (id from bloommd_search or bloommd_get_map)." }, ...forAgentProperty, ...loopProperty, ...targetProperty }, required: ["path"] },
   },
   {
     name: "bloommd_get_node",
     title: "Knoten lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "ONE node of a map: title, content, metadata, parent, child ids and relations, plus the map's version for safe updates (bloommd_update_node), and updatedAt when known (day of the last agent change; the node may be newer). An unknown nodeId is refused. A relation into another map (\"<map path>#<nodeId>\") comes back with resolved: state ok (path, nodeId and title of the target), missing (the map or node does not exist any more) or unavailable (the map is not readable for you; no title, no status). Use bloommd_get_map for the whole outline.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Node id from bloommd_get_map or bloommd_search." }, ...loopProperty, ...targetProperty }, required: ["path", "nodeId"] },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Node id from bloommd_get_map or bloommd_search." }, ...forAgentProperty, ...loopProperty, ...targetProperty }, required: ["path", "nodeId"] },
   },
   {
     name: "bloommd_backlinks",
     title: "Rückverweise",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "Which maps and nodes link to a map or note ([[Note]] or Markdown link): per hit path, area, title, nodeId and nodeTitle (empty above the first heading), line and the link as written. Only maps the agent can read are searched.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "The map or note that is linked to." }, ...loopProperty, ...targetProperty }, required: ["path"] },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "The map or note that is linked to." }, ...forAgentProperty, ...loopProperty, ...targetProperty }, required: ["path"] },
   },
   {
     name: "bloommd_workspace_index",
@@ -374,7 +381,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         assignee: { type: "string", description: "Same as owner." },
         dueBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD; due on or before this day." },
         includeUndated: { type: "boolean", description: "With dueBefore: also open tasks without a due date, listed last. No effect without dueBefore." },
-        ...loopProperty, ...targetProperty,
+        ...forAgentProperty, ...loopProperty, ...targetProperty,
       },
     },
   },
@@ -389,7 +396,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
       properties: {
         area: { type: "string" },
         decision: { type: "string", enum: ["proposed", "accepted", "rejected"], description: "Only decisions in this state." },
-        ...loopProperty, ...targetProperty,
+        ...forAgentProperty, ...loopProperty, ...targetProperty,
       },
     },
   },
@@ -491,6 +498,21 @@ function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeIn
 /** Query tools that refuse what their inputSchema does not allow: an ignored filter makes the result look filtered. */
 const STRICT_TOOLS = new Set(["bloommd_changed_maps", "bloommd_tasks", "bloommd_decisions", "bloommd_stale", "bloommd_gate_start", "bloommd_gate_finish", "bloommd_agent_context"]);
 
+/** A name no reading tool declares that callers may still send; it is left unread. */
+const TOLERATED_UNDECLARED = new Set(["limit"]);
+
+/**
+ * A misspelt `forAgent` must never be ignored (the read would answer unfiltered), and no list of misspellings is
+ * complete: a reading tool refuses every name it does not declare.
+ */
+function refuseUndeclaredOnRead(name: string, args: Record<string, unknown>): void {
+  const tool = KNOWLEDGE_TOOLS.find((candidate) => candidate.name === name);
+  if (!tool?.annotations?.readOnlyHint) return;
+  const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+  const refused = Object.keys(args).find((key) => !Object.hasOwn(properties, key) && !TOLERATED_UNDECLARED.has(key));
+  if (refused !== undefined) throw new Error(`${name} does not support "${refused}". Nothing was read or changed.`);
+}
+
 /**
  * Checks names, types (string, boolean, integer, array of enum values), enums and integer minimums of
  * the arguments against the tool's inputSchema.
@@ -568,9 +590,14 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
     return guard.step(loop, run);
   };
   const dispatch = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+      assertForAgentSupported(KNOWLEDGE_TOOLS, name, args);
       if (STRICT_TOOLS.has(name)) checkArguments(name, args);
+      else refuseUndeclaredOnRead(name, args);
       const service = pick(args);
-      return loopStep(name, args, service, () => execute(name, args, service));
+      // Only a missing key means "not for another agent": null, a number or "" is refused, never ignored.
+      const reader = Object.hasOwn(args, "forAgent") ? service.forAgent(string(args, "forAgent", true)!) : service;
+      // The loop guard stays with the caller's own service; only what the step reads is narrowed.
+      return loopStep(name, args, service, () => execute(name, args, reader));
   };
   const execute = async (name: string, args: Record<string, unknown>, service: KnowledgeService): Promise<unknown> => {
       const meta = { reason: string(args, "reason"), source: string(args, "source") };

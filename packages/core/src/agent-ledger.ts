@@ -326,7 +326,8 @@ export function parseAccessConfig(json: string | null): AgentAccessConfig {
 
 const STRICTNESS: Record<string, number> = { kein: -1, read: 0, propose: 1, write: 2 };
 
-function stricter<A extends string>(a: A, b: A): A {
+/** The narrower of two rights: what both allow. */
+export function stricter<A extends string>(a: A, b: A): A {
   return STRICTNESS[b]! < STRICTNESS[a]! ? b : a;
 }
 

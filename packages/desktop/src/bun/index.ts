@@ -49,7 +49,8 @@ import {
   sharedDocumentInfo as sharedDocumentInfoIn,
   sharedLocalFileInfo as sharedLocalFileInfoIn,
   type SharedLocalFileMatch,
-  isSharedLocalNote,
+  sharedBindingsAfterDelete,
+  sharedBindingsAfterRename,
   remoteNotesAreShared,
 } from "./shared-local-file";
 import { applyFolderDecision, auditFolderUnbinding, createFolderFileHasher, classifyAccessFailure, computeFolderActivity, markFolderRevoked, type FolderShareCloud } from "./folder-share";
@@ -1059,7 +1060,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           const doc = await remoteStore!.read(filename);
           return serializeDocument(remoteNotesAreShared(mode) ? { ...doc, fileRevision: undefined } : doc);
         }
-        return serializeDocument(await readLocalNote(localStore, filename, isSharedLocalNote(desktopSettings, bloommdDir, filename)));
+        return serializeDocument(await readLocalNote(localStore, filename));
       },
 
       openWorkspace: async () => {
@@ -1107,10 +1108,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         const fullPath = filePath.startsWith("/") ? filePath : join(bloommdDir, filePath);
         console.log("[BloomMD] saveMindmap:", fullPath);
         try {
-          const result = await saveLocalNote(localStore, fullPath, markdown, {
-            baseRevisions: overwrite ? undefined : baseRevisions,
-            shared: isSharedLocalNote(desktopSettings, bloommdDir, fullPath),
-          });
+          const result = await saveLocalNote(localStore, fullPath, markdown, { baseRevisions: overwrite ? undefined : baseRevisions });
           if (result.success) console.log("[BloomMD] saveMindmap: written successfully");
           return result;
         } catch (err) {
@@ -1124,6 +1122,8 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           await remoteStore!.delete(filename);
         } else {
           await localStore.delete(filename);
+          const bindings = sharedBindingsAfterDelete(desktopSettings, bloommdDir, normalizeMarkdownPath(filename));
+          if (bindings) await persistDesktopSettings(bindings);
         }
         return { success: true };
       },
@@ -1443,7 +1443,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         const doc = await createLocalMindmap(bloommdDir, filename, markdown);
         const created = relative(resolve(bloommdDir), resolve(bloommdDir, doc.filePath)).split(sep).join("/");
         return {
-          fileRevision: (await readLocalNote(localStore, created, isSharedLocalNote(desktopSettings, bloommdDir, created))).fileRevision,
+          fileRevision: (await readLocalNote(localStore, created)).fileRevision,
           filePath: doc.filePath,
           frontmatter: doc.frontmatter,
           nodes: serializeNodes(doc.nodes),
@@ -1502,6 +1502,8 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           }
 
           await localStore.rename(safeOldFilename, safeNewFilename);
+          const bindings = sharedBindingsAfterRename(desktopSettings, bloommdDir, safeOldFilename, safeNewFilename);
+          if (bindings) await persistDesktopSettings(bindings);
           console.log(`[BloomMD] renameMindmap: ${safeOldFilename} → ${safeNewFilename}`);
           return { success: true, newFilePath: newPath, newFilename: safeNewFilename };
         } catch (err) {

@@ -83,7 +83,7 @@ async function installWorkspaceMock(page: Page, seed: Record<string, string>) {
         constructor(readonly name: string, private readonly path: string) {}
         async getFile() {
           const path = this.path;
-          return { text: async () => files[path] ?? "" };
+          return { arrayBuffer: async () => new TextEncoder().encode(files[path] ?? "").buffer, text: async () => files[path] ?? "" };
         }
         async createWritable() {
           const path = this.path;

@@ -114,6 +114,8 @@ export function markiereUngueltig(zeilen: readonly Zeile[], gruende: readonly st
 
 /** Aufruf des Messlaufs. */
 export interface Optionen {
+  stichprobe?: string;
+  bewertung?: string;
   /** Nur diese Kriterien messen (`--nur K1,K5`); ohne Angabe alle. */
   nur: Set<Kriterium>;
   /**
@@ -144,7 +146,7 @@ export const LECK_KRITERIEN: readonly Kriterium[] = ["K1", "K2", "K4", "K5", "K6
 
 export class AufrufFehler extends Error {}
 
-const NUTZUNG = "Aufruf: bun run wiki:abnahme [--nur K1,K2,…] [--leck K1|K2|K4|K5|K6|K7|K9|K9=<Akteur>[:mcp|:core]] [--wiederholungen n] [--seiten n] [--release-cli <pfad>]";
+const NUTZUNG = "Aufruf: bun run wiki:abnahme [--nur K1,K2,…] [--leck K1|K2|K4|K5|K6|K7|K9|K9=<Akteur>[:mcp|:core]] [--wiederholungen n] [--seiten n] [--release-cli <pfad>] [--stichprobe <pfad>] [--bewertung <pfad>]";
 
 function kriterium(text: string): Kriterium {
   const k = text.trim().toUpperCase();
@@ -185,6 +187,8 @@ export function leseOptionen(argv: readonly string[]): Optionen {
       }
     } else if (arg === "--wiederholungen") optionen.wiederholungen = ganzzahl(wert(), arg, 1);
     else if (arg === "--seiten") optionen.seiten = ganzzahl(wert(), arg, 1);
+    else if (arg === "--stichprobe") optionen.stichprobe = path.resolve(wert());
+    else if (arg === "--bewertung") optionen.bewertung = path.resolve(wert());
     else if (arg === "--release-cli") {
       const pfad = path.resolve(wert());
       if (!existsSync(pfad) || !statSync(pfad).isFile()) throw new AufrufFehler(`--release-cli: keine Datei unter „${pfad}“. ${NUTZUNG}`);
@@ -192,6 +196,7 @@ export function leseOptionen(argv: readonly string[]): Optionen {
     }
     else throw new AufrufFehler(`unbekanntes Argument „${arg}“. ${NUTZUNG}`);
   }
+  if (optionen.stichprobe || optionen.bewertung) optionen.nur.add("K8");
   if (optionen.nur.size === 0) throw new AufrufFehler(`--nur braucht mindestens ein Kriterium. ${NUTZUNG}`);
   if (optionen.leck && !optionen.nur.has(optionen.leck)) optionen.nur.add(optionen.leck);
   return optionen;

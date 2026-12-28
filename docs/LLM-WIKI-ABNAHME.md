@@ -131,3 +131,23 @@ is one area without leaks through MCP, CLI and core (K9a), and an actor sees onl
 pages (K10). The run works in a temp directory and exits 0 passed, 1 hard limit violated, 2 measurement invalid, 3 minimum or
 maximum missed (64 wrong arguments; 130/143 aborted, temp directory removed). Server and browser checks (E2E, `/api/wiki`, proposals through the app), a shortened K10 run, crashed
 CLI calls and the human sample (T4) are reported as “nicht messbar”; the closing line counts them.
+
+### K8c: zehn Zitate durch einen Menschen prüfen
+
+Stichprobe erzeugen (feste Auswahl mit Saat 698, nie vorausgefüllt):
+```sh
+bun run wiki:abnahme --nur K8 --stichprobe /tmp/wiki-k8c-stichprobe.md
+```
+Die Zieldatei darf noch nicht existieren. Pro Eintrag stehen Frage, zu prüfende
+Aussage, wörtlicher Ausschnitt, Quelle und Abschnitt. Nur hinter `Bewertung:`
+`Ja` oder `Nein` eintragen. Prüfen, ob das Zitat die Frage inhaltlich beantwortet
+und die Quelle die Aussage trägt. Nicht nur das Suchwort prüfen.
+
+Ausgefüllte Datei auswerten:
+```sh
+bun run wiki:abnahme --nur K8 --bewertung /tmp/wiki-k8c-stichprobe.md
+```
+Mindestens 9 von 10 Ja bestehen K8c. Leere oder ungültige Felder sind
+„nicht messbar“; das ist kein Bestehen. Geänderte Aussagen oder ein anderer
+Suchstand machen die alte Datei ebenfalls nicht messbar. Für den vollständigen
+Messlauf `--nur K8` weglassen.

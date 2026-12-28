@@ -447,6 +447,16 @@ function localEditUpdate(revision: number, origin: unknown): { editRevision: num
 let requestAutoEditToken = 0;
 let titleWatch: ReturnType<typeof watchReplacedTitles> | null = null;
 
+/** Raises the replaced-title notice for this document and drops it once that title changes again. */
+function watchTitleNotice(yDoc: Y.Doc): void {
+  titleWatch = watchReplacedTitles(yDoc, (replacedTitle) => useMindMapStore.setState({ replacedTitle }));
+  yDoc.on("afterTransaction", () => {
+    const { replacedTitle: replaced, yDoc: current } = useMindMapStore.getState();
+    const title = replaced && yDoc.getMap<Y.Map<unknown>>("nodes").get(replaced.nodeId)?.get("title");
+    if (replaced && current === yDoc && title !== replaced.newTitle) useMindMapStore.setState({ replacedTitle: null });
+  });
+}
+
 function scheduleAfterRender(callback: () => void): void {
   if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
     window.requestAnimationFrame(() => window.requestAnimationFrame(callback));
@@ -594,12 +604,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       [yDoc.getMap("nodes"), yDoc.getMap("nodeContents")],
       { captureTimeout: 500 },
     );
-    titleWatch = watchReplacedTitles(yDoc, (replacedTitle) => set({ replacedTitle }));
-    yDoc.on("afterTransaction", () => {
-      const replaced = get().replacedTitle;
-      const title = replaced && yDoc.getMap<Y.Map<unknown>>("nodes").get(replaced.nodeId)?.get("title");
-      if (replaced && get().yDoc === yDoc && title !== replaced.newTitle) set({ replacedTitle: null });
-    });
+    watchTitleNotice(yDoc);
 
     // Observe structural changes → recompute layout + fix stale selection
     const yNodes = yDoc.getMap("nodes");
@@ -699,17 +704,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       { captureTimeout: 500 },
     );
 
-    titleWatch = watchReplacedTitles(yDoc, (replacedTitle) => set({ replacedTitle }));
-
-    yDoc.on("afterTransaction", () => {
-
-      const replaced = get().replacedTitle;
-
-      const title = replaced && yDoc.getMap<Y.Map<unknown>>("nodes").get(replaced.nodeId)?.get("title");
-
-      if (replaced && get().yDoc === yDoc && title !== replaced.newTitle) set({ replacedTitle: null });
-
-    });
+    watchTitleNotice(yDoc);
 
     // Observe structural changes → recompute layout when sync data arrives
     const yNodes = yDoc.getMap("nodes");

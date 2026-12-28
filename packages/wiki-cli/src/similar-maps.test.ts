@@ -35,3 +35,15 @@ describe("search without a hit", () => {
     expect("similar" in (await search.search("xyzqwv"))).toBe(false);
   });
 });
+
+describe("search with more hits than fit", () => {
+  test("the best fitting map comes first instead of the first files", async () => {
+    const root = await mkdtemp(join(tmpdir(), "bloommd-viele-"));
+    for (let i = 0; i < 40; i++) await writeFile(join(root, `Bericht ${String(i).padStart(2, "0")}.md`), `# Bericht ${i}\n\n## A\n\nPasswort\n\n## B\n\nPasswort\n`, "utf8");
+    await writeFile(join(root, "Passwort vergessen.md"), "# Passwort vergessen\n\nLink anfordern.\n", "utf8");
+    const { hits } = await new KnowledgeService(new VaultKnowledgeStore(root), "owner").search("Passwort", { limit: 10 });
+    expect(hits).toHaveLength(10);
+    expect(hits[0]!.path).toBe("Passwort vergessen.md");
+    expect(new Set(hits.map((hit) => hit.path)).size).toBe(10);
+  });
+});

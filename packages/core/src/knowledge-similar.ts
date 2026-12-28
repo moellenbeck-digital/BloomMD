@@ -68,6 +68,14 @@ function overlap(a: string, b: string): number {
 
 /** The maps that cover the query best, best first; empty when none covers enough of it. */
 export function similarMaps(query: string, maps: SimilarMapInput[], limit: number = SIMILAR_MAPS_LIMIT): SimilarMap[] {
+  return rankMaps(query, maps)
+    .filter(({ score }) => score >= MIN_SCORE)
+    .slice(0, limit)
+    .map(({ map, matched }) => ({ path: map.path, title: map.title, matched }));
+}
+
+/** All maps by how well they fit the query, best first; empty when the query has filler words only. */
+export function rankMaps<T extends SimilarMapInput>(query: string, maps: T[]): Array<{ map: T; matched: string[]; score: number }> {
   const terms = [...new Set((query.toLowerCase().match(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu) ?? []))]
     .map((typed) => ({ typed, word: fold(typed).replace(/-/g, "") }))
     .filter(({ word }) => word.length >= 3 && !FILLER.has(word));
@@ -96,8 +104,5 @@ export function similarMaps(query: string, maps: SimilarMapInput[], limit: numbe
       matched: terms.filter((_, index) => strength[index]! > 0).map(({ typed }) => typed),
       score: strength.reduce((sum, value, index) => sum + value * weight[index]!, 0) / total,
     }))
-    .filter(({ score }) => score >= MIN_SCORE)
-    .sort((a, b) => b.score - a.score || a.map.path.localeCompare(b.map.path))
-    .slice(0, limit)
-    .map(({ map, matched }) => ({ path: map.path, title: map.title, matched }));
+    .sort((a, b) => b.score - a.score || a.map.path.localeCompare(b.map.path));
 }

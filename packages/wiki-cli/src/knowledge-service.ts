@@ -83,7 +83,7 @@ import { buildWorkspaceGraph, extractLinks, fileNodeId } from "@bloommd/core";
 import { collectChangedMaps } from "./changed-maps";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
-import { similarMaps, type SimilarMap, type SimilarMapInput } from "@bloommd/core/knowledge-similar";
+import { rankMaps, similarMaps, type SimilarMap, type SimilarMapInput } from "@bloommd/core/knowledge-similar";
 import { keywordSearchHint } from "@bloommd/core/search-hint";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
@@ -947,9 +947,9 @@ export class KnowledgeService {
     const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
     const hits: SearchHit[] = [];
     // What the search looked at: readable, valid and within the filters, so a suggestion cannot name anything else.
-    const candidates: SimilarMapInput[] = [];
+    const candidates: Array<SimilarMapInput & { hits: Array<() => SearchHit> }> = [];
     for (const map of maps) {
-      if (hits.length >= limit) break;
+      if (!query.trim() && hits.length >= limit) break;
       const document = await this.store.read(map.path).catch(() => null);
       if (!document) continue;
       const frontmatter = readKnowledgeFrontmatter(document.markdown);
@@ -962,21 +962,27 @@ export class KnowledgeService {
         hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust });
         continue;
       }
-      candidates.push({ path: map.path, title: frontmatter.title ?? map.title, markdown: document.markdown });
+      const found: Array<() => SearchHit> = [];
+      candidates.push({ path: map.path, title: frontmatter.title ?? map.title, markdown: document.markdown, hits: found });
       const terms = knowledgeSearchTerms(query);
       // The citation comes from the document that was just read — its version is the one of `getMap`, no second read.
       const inFrontmatter = searchKnowledgeFrontmatter(frontmatter, query, document.markdown);
       if (inFrontmatter) {
         // #770: the frontmatter hit is quoted like the others (same build, same boundary): empty section, the matched line as excerpt.
-        const citation = frontmatterCitation(boundary, document, terms, inFrontmatter.field);
-        hits.push({ path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...(citation ? { citation } : {}) });
+        found.push(() => {
+          const citation = frontmatterCitation(boundary, document, terms, inFrontmatter.field);
+          return { path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...(citation ? { citation } : {}) };
+        });
       }
-      const cite = nodeCitations(boundary, document);
-      for (const hit of searchKnowledge(document.markdown, query, Math.max(0, limit - hits.length))) {
-        const citation = cite(hit.nodeId, terms);
-        hits.push({ path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) });
+      let cite: ReturnType<typeof nodeCitations> | undefined;
+      for (const hit of searchKnowledge(document.markdown, query, limit)) {
+        found.push(() => {
+          const citation = (cite ??= nodeCitations(boundary, document))(hit.nodeId, terms);
+          return { path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) };
+        });
       }
     }
+    hits.push(...pickHits(query, candidates.filter((candidate) => candidate.hits.length > 0), limit).map((hit) => hit()));
     const similar = hits.length === 0 ? similarMaps(query, candidates) : [];
     return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}) };
   }
@@ -2188,4 +2194,21 @@ export class KnowledgeService {
   static version(markdown: string): string {
     return knowledgeVersion(markdown);
   }
+}
+
+/**
+ * The hits to return. All of them in file order while they fit. When they do not, file order would hide the best map
+ * behind others that only mention the word: the best fitting maps come first, and every map gets one hit before any gets a second.
+ */
+function pickHits<H>(query: string, maps: Array<SimilarMapInput & { hits: H[] }>, limit: number): H[] {
+  if (maps.reduce((sum, map) => sum + map.hits.length, 0) <= limit) return maps.flatMap((map) => map.hits);
+  const ranked = rankMaps(query, maps);
+  const order = ranked.length > 0 ? ranked.map(({ map }) => map) : maps;
+  const taken = order.map(() => 0);
+  for (let left = limit, round = 0; left > 0; round++) {
+    for (let index = 0; index < order.length && left > 0; index++) {
+      if (order[index]!.hits.length > round) { taken[index]!++; left--; }
+    }
+  }
+  return order.flatMap((map, index) => map.hits.slice(0, taken[index]));
 }

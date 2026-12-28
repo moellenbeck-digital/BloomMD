@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben: Kann eine Datei-Notiz getippte Eingaben nicht mit noch nicht übertragenen Änderungen zusammenführen, bleibt die Eingabe auch nach erneutem Beitritt zum Raum stehen; der gespeicherte Eintrag bleibt erhalten (Ticket 1343). / Fixed: if a file note cannot merge typed input with changes not yet delivered, the input now stays after joining the room again; the stored entry is kept (ticket 1343).
 - Behoben (Desktop): Wird eine Datei von außen geöffnet (Finder oder Link), speichert die App vorher die offene Notiz in ihrem Ordner. Lässt sie sich nicht speichern, bleibt sie offen und zeigt den Grund; der Ordner wird nicht gewechselt (Ticket 1376). / Fixed (desktop): opening a file from outside (Finder or link) now saves the open note into its own folder first. If it cannot be saved, it stays open and shows why, and the folder is not switched (ticket 1376).
 - Schneller (Wiki): `/api/wiki` liest jede Seite je Anfrage einmal statt dreimal (Ticket 1374). / Faster (Wiki): `/api/wiki` reads each page once per request instead of three times (ticket 1374).
 - Behoben (Desktop): Ein Klick auf einen Notiz-Link oder ein Portal speichert die offene Notiz, bevor die andere geöffnet wird. Lässt sie sich nicht speichern, bleibt sie offen und zeigt den Grund; die Eingabe geht nicht verloren (Ticket 1372). / Fixed (desktop): clicking a note link or portal now saves the open note before opening the other one. If it cannot be saved, it stays open and shows why, so the input is not lost (ticket 1372).

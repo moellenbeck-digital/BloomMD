@@ -370,6 +370,12 @@ let loadedState: { doc: Y.Doc; state: Uint8Array } | null = null;
  * (#1370). Saving the file does not move it: the server has not seen that yet.
  */
 let fileNoteState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
+/**
+ * A file note whose typed input could not be merged with the queue: its session keeps no local queue,
+ * so only this remembers that the input has reached no server yet, with the state the server last
+ * agreed to (#1343).
+ */
+let heldApart: { doc: Y.Doc; base: Uint8Array } | null = null;
 /** The open cloud note as it was before its first unsaved edit without a connection (#1373). */
 let cleanState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
 let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array } | null = null;
@@ -838,6 +844,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // A session of another document is not carried over: `existing` is always the open document's.
     const unsent = previous?.unsent() ?? null;
     previous?.destroy();
+    // Delivered meanwhile: the note is no longer apart from its queue. Without an earlier session (left
+    // again before the queue was read) nothing changes.
+    if (previous && heldApart?.doc === yDoc) heldApart = unsent ? { doc: yDoc, base: unsent.base } : null;
     const localFile = roomState?.localFile === true;
     set({ unsentLargeChange: false, clientWritesFile: localFile });
     cancelRoomState();
@@ -931,6 +940,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // The state the note was loaded with, if something was typed since: what is compared with that
     // state has not reached any server. Asked late, as typing goes on while the queue is read.
     const typedSince = () => {
+      // Input the session held apart could not deliver is older than this join, and still typed (#1343).
+      if (heldApart?.doc === yDoc) return heldApart.base;
       if (joinedAs) return get().editRevision > joinedAs.revision ? joinedAs.state : undefined;
       return get().editRevision && loadedState?.doc === yDoc ? loadedState.state : undefined;
     };
@@ -1061,6 +1072,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         // They cannot be brought together: the typed input goes out without the queue, which stays
         // stored as it is and is delivered when the note is opened the next time.
         merged?.destroy();
+        if (joinedAs) heldApart = { doc: yDoc, base: loaded };
         launch(yDoc, undefined, loaded);
         return;
       }

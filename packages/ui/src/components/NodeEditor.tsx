@@ -53,7 +53,7 @@ import {
 import "@mdxeditor/editor/style.css";
 import "./NodeEditor.css";
 import { useMindMapStore } from "../hooks/useMindMapStore";
-import { COMMIT_ON_LEAVE } from "../hooks/useKeepOpenFieldOnUnload";
+import { COMMIT_METADATA_ON_LEAVE } from "../hooks/useKeepOpenFieldOnUnload";
 import { useLocale } from "../i18n/LocaleContext";
 import { usePlatform } from "../platform/PlatformContext";
 import { RemotePreviewImage, remoteHost } from "./RemotePreviewImage";
@@ -771,7 +771,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
             <div className="grid gap-2" data-testid="node-url-panel">
               <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
                 URL
-                <input type="url" value={metadataDraft.url} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, url: event.target.value }))} onBlur={() => commitMetadataField("url")} {...COMMIT_ON_LEAVE} placeholder="https://example.com" className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-url-input" />
+                <input type="url" value={metadataDraft.url} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, url: event.target.value }))} onBlur={() => commitMetadataField("url")} {...COMMIT_METADATA_ON_LEAVE} placeholder="https://example.com" className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-url-input" />
               </label>
               {metadataDraft.url.trim() && (
                 <p className="text-xs leading-5 text-[var(--color-ink-muted)]" data-testid="node-preview-disclosure">
@@ -812,13 +812,13 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         {kind === "portal" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.targetNode}
-            <input value={metadataDraft.targetNodeId} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, targetNodeId: event.target.value }))} onBlur={() => commitMetadataField("targetNodeId")} {...COMMIT_ON_LEAVE} placeholder={t.optional} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" />
+            <input value={metadataDraft.targetNodeId} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, targetNodeId: event.target.value }))} onBlur={() => commitMetadataField("targetNodeId")} {...COMMIT_METADATA_ON_LEAVE} placeholder={t.optional} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" />
           </label>
         )}
         {kind === "source" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.citation}
-            <input value={metadataDraft.citation} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, citation: event.target.value }))} onBlur={() => commitMetadataField("citation")} {...COMMIT_ON_LEAVE} placeholder={t.citationPlaceholder} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" />
+            <input value={metadataDraft.citation} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, citation: event.target.value }))} onBlur={() => commitMetadataField("citation")} {...COMMIT_METADATA_ON_LEAVE} placeholder={t.citationPlaceholder} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" />
           </label>
         )}
         {kind === "task" && (
@@ -830,20 +830,20 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         {kind === "task" && metadata?.status === "blocked" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.blockedBy}
-            <input value={metadataDraft.blockedBy} maxLength={120} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, blockedBy: event.target.value }))} onBlur={() => commitMetadataField("blockedBy")} {...COMMIT_ON_LEAVE} placeholder={t.blockedByPlaceholder} autoComplete="off" className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-blocked-by" />
+            <input value={metadataDraft.blockedBy} maxLength={120} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, blockedBy: event.target.value }))} onBlur={() => commitMetadataField("blockedBy")} {...COMMIT_METADATA_ON_LEAVE} placeholder={t.blockedByPlaceholder} autoComplete="off" className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-blocked-by" />
             {blockedByTitle && <span className="break-words font-normal" data-testid="node-task-blocked-by-title">→ {blockedByTitle}</span>}
           </label>
         )}
         {kind === "task" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.dueDate}
-            <input type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onBlur={() => commitMetadataField("due")} {...COMMIT_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
+            <input type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onBlur={() => commitMetadataField("due")} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
           </label>
         )}
         {(kind === "task" || kind === "decision") && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {kind === "task" ? t.responsible : t.decidedBy}
-            <input value={metadataDraft.assignee} maxLength={120} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, assignee: event.target.value }))} onBlur={() => commitMetadataField("assignee")} {...COMMIT_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-assignee" />
+            <input value={metadataDraft.assignee} maxLength={120} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, assignee: event.target.value }))} onBlur={() => commitMetadataField("assignee")} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-assignee" />
           </label>
         )}
         {kind === "decision" && (

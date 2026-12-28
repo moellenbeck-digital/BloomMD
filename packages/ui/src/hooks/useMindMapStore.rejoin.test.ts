@@ -201,4 +201,39 @@ describe("store: input typed while a file note is joined again (#1304)", () => {
     // Not yet saved to the file.
     expect(store().editRevision).toBeGreaterThan(store().savedRevision);
   });
+
+  /** A new page whose local queue holds `queued`, while `typed` is entered before the queue is read. */
+  async function bothChanged(queued: () => void, typed: () => void) {
+    setOfflineStorageForTests(createMemoryOfflineStorage());
+    const server = await joined();
+    socket().drop();
+    queued();
+    // The queue is written shortly after an edit.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await store().disconnectSync();
+    store().setDocument(null);
+    await settle();
+    store().setDocument(parseFile("rejoin.md", BETA));
+    join();
+    typed();
+    await settle();
+    socket().open(server);
+    await settle();
+    return [...store().document!.nodes.values()];
+  }
+
+  test("the same title changed on both sides: one keeps the node, the other a conflict copy", async () => {
+    const nodes = await bothChanged(() => store().renameNode("alpha", "Alpha-offline"), () => store().renameNode("alpha", "Alpha-neu"));
+    const titles = nodes.map((node) => node.title);
+    const copy = titles.find((title) => title.startsWith("Konflikt: "));
+    expect(copy).toBeDefined();
+    expect([titleOf("alpha"), copy!].join(" | ")).toContain("Alpha-neu");
+    expect([titleOf("alpha"), copy!].join(" | ")).toContain("Alpha-offline");
+  });
+
+  test("the same text changed on both sides: both texts are kept", async () => {
+    const nodes = await bothChanged(() => store().updateNodeContent("alpha", "Text offline"), () => store().updateNodeContent("alpha", "Text neu"));
+    expect(nodes.some((node) => node.title.startsWith("Konflikt: "))).toBe(true);
+    expect(nodes.map((node) => node.content.trim()).sort()).toEqual(expect.arrayContaining(["Text neu", "Text offline"]));
+  });
 });

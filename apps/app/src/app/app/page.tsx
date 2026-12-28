@@ -1870,6 +1870,8 @@ function HomeContent({
     onToggleHelp: () => setHelpOpen((o) => !o),
     onBackToWorkspace: handleBackToWorkspace,
     onForwardToFile: handleForwardToFile,
+    // Declared further down; only ever called from an event.
+    onRootRename: (event) => handleRootRename(event),
   });
 
   const documentId = useMindMapStore(

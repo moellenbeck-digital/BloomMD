@@ -170,7 +170,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
 
   useEffect(() => {
     if (!editing) return;
-    if (selectedNodeId !== id) { setEditing(false); return; }
+    // Text typed for this field belongs to this one opening only: every way out forgets it.
+    if (selectedNodeId !== id) { pendingInputRef.current = null; setEditing(false); return; }
     const { yDoc: owner, editorVisible: editorWasVisible } = useMindMapStore.getState();
     let frame = 0;
     let attempts = 0;
@@ -180,7 +181,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       const input = inputRef.current;
       if (!input) return;
       const typed = pendingInputRef.current;
-      if (typed?.finished) { setEditing(false); return; }
+      if (typed?.finished) { pendingInputRef.current = null; setEditing(false); return; }
       // React Flow hides newly measured nodes briefly. A focus on a hidden input is ignored.
       input.focus({ preventScroll: true });
       if (window.document.activeElement === input) {
@@ -229,6 +230,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       if (readOnly || (e.target as HTMLElement).closest("button, input")) return;
       cancelPendingNodeFocus();
       skipBlurCommitRef.current = false;
+      // A double click starts over: nothing left from an earlier wait may fill the field.
+      pendingInputRef.current = null;
       setEditValue(nodeData.label);
       editStartValueRef.current = nodeData.label;
       setEditing(true);

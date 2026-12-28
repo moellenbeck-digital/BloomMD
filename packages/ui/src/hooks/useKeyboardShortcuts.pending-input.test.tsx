@@ -23,6 +23,7 @@ const actions = {
   onToggleFileBrowser: () => undefined,
   onToggleCommandPalette: () => undefined,
   onToggleHelp: mock(() => undefined),
+  onRootRename: mock((_event: { nodeId: string; previousTitle: string; newTitle: string }) => undefined),
 };
 
 /** Frames are held back: this is the slow machine on which the name field opens late. */
@@ -112,6 +113,26 @@ async function openField() {
     await wait();
   }
 }
+
+/** A node React Flow still keeps hidden: the name field is mounted but ignores focus(). */
+function blockFieldFocus() {
+  const proto = window.HTMLInputElement.prototype;
+  const focus = proto.focus;
+  proto.focus = function (this: InstanceType<typeof window.HTMLInputElement>, ...args) {
+    if (this.getAttribute("data-testid") !== "node-rename-input") focus.apply(this, args);
+  };
+  return () => { proto.focus = focus; };
+}
+
+async function doubleClick(id: string) {
+  const node = document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!;
+  flushSync(() => { node.dispatchEvent(new window.MouseEvent("dblclick", { bubbles: true }) as unknown as Event); });
+  await openField();
+}
+
+const pointerDown = (target: Element) => {
+  flushSync(() => { target.dispatchEvent(new window.Event("pointerdown", { bubbles: true }) as unknown as Event); });
+};
 
 describe("typing between Tab/Enter and the open name field (#1262)", () => {
   beforeEach(() => {
@@ -276,15 +297,100 @@ describe("typing between Tab/Enter and the open name field (#1262)", () => {
     expect(renameInput()?.value).toBe("Üöäß@@e");
   });
 
-  test("a click ends the takeover: later keys are not collected", async () => {
+  for (const key of ["Enter", "Escape"]) {
+    test(`${key} while the mounted field cannot take the focus: double click still opens it`, async () => {
+      render();
+      press("Tab");
+      const id = store().selectedNodeId!;
+      const unblock = blockFieldFocus();
+      await openField();
+      expect(renameInput()).not.toBeNull();
+      type("abc");
+      press(key);
+      await openField();
+      unblock();
+      expect(renameInput()).toBeNull();
+      const title = selectedTitle();
+      await doubleClick(id);
+      expect(renameInput()?.value).toBe(title);
+      expect(document.activeElement).toBe(renameInput()!);
+    });
+  }
+
+  test("text discarded by another selection never comes back on a later double click", async () => {
     render();
     press("Tab");
+    const id = store().selectedNodeId!;
+    const title = selectedTitle();
+    const unblock = blockFieldFocus();
+    await openField();
     type("abc");
-    document.body.dispatchEvent(new window.Event("pointerdown", { bubbles: true }) as unknown as Event);
+    flushSync(() => store().setSelectedNodeId(store().document!.rootId));
+    await openField();
+    unblock();
+    flushSync(() => store().setSelectedNodeId(id));
+    await doubleClick(id);
+    expect(renameInput()?.value).toBe(title);
+    press("Enter");
+    expect(selectedTitle()).toBe(title);
+  });
+
+  for (const key of ["Enter", "Tab"]) {
+    test(`${key} on the waiting root of a new file renames through the host, not only the title`, () => {
+      render();
+      const rootId = store().document!.rootId;
+      flushSync(() => store().setSelectedNodeId(rootId));
+      actions.onRootRename.mockClear();
+      flushSync(() => store().requestAutoEditNode(rootId));
+      type("Projekt");
+      press(key);
+      expect(actions.onRootRename.mock.calls).toEqual([[{ nodeId: rootId, previousTitle: "Root", newTitle: "Projekt" }]]);
+      expect(selectedTitle()).toBe("Root");
+    });
+  }
+
+  for (const target of ["elsewhere", "the new node itself"]) {
+    test(`a click ${target} stores the typed name like leaving the open field`, async () => {
+      render();
+      press("Tab");
+      const id = store().selectedNodeId!;
+      type("abc");
+      pointerDown(target === "elsewhere" ? document.body : document.querySelector(`[data-node-id="${id}"]`)!);
+      expect(selectedTitle()).toBe("abc");
+      expect(press("x").defaultPrevented).toBe(false);
+      await openField();
+      expect(renameInput()).toBeNull();
+      expect(titles()).toEqual(["Root", "Existing", "abc"]);
+    });
+  }
+
+  test("a click stores the name even after the time limit, as long as the field never had the focus", () => {
+    render();
+    setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    press("Tab");
+    type("abc");
+    setSystemTime(new Date("2026-01-01T00:00:05Z"));
+    pointerDown(document.body);
+    expect(selectedTitle()).toBe("abc");
+  });
+
+  test("a click without typed text still lets the field open", async () => {
+    render();
+    press("Tab");
+    pointerDown(document.body);
     expect(press("x").defaultPrevented).toBe(false);
     const title = selectedTitle();
     await openField();
     expect(renameInput()?.value).toBe(title);
+  });
+
+  test("a click after a map switch writes nothing", () => {
+    render();
+    press("Tab");
+    type("abc");
+    store().setDocument(parseFile("other.md", "# Other\n\n## Child\n"));
+    pointerDown(document.body);
+    expect(titles()).toEqual(["Other", "Child"]);
   });
 
   test("typing into another field is left alone", () => {

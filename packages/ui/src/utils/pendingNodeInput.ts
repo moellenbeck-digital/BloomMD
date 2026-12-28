@@ -10,7 +10,7 @@ export interface PendingNodeInput {
   readonly deadline: number;
   /** `null` = nothing typed yet: the field opens with the default title selected. */
   text: string | null;
-  /** Ended by Enter, Tab or Escape before the field had the focus: it must not stay open. */
+  /** Ended by Enter, Tab, Escape or a click before the field had the focus: it must not stay open. */
   finished: boolean;
 }
 

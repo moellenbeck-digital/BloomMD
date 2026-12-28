@@ -55,7 +55,7 @@ async function prepare(page: Page, caseId: string, folder: Record<string, string
       constructor(public name: string) {}
       async getFile() {
         const content = files[this.name] ?? "";
-        return { text: async () => content, lastModified: 1, size: content.length };
+        return { arrayBuffer: async () => new TextEncoder().encode(content).buffer, text: async () => content, lastModified: 1, size: content.length };
       }
       async queryPermission() { return "granted"; }
       async requestPermission() { return "granted"; }

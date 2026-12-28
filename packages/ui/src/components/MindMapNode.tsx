@@ -34,6 +34,7 @@ import type { LucideIcon } from "lucide-react";
 import { withTaskStatus } from "@bloommd/core/browser";
 import type { MindMapNodeData } from "../hooks/useMindMapLayout";
 import { useMindMapStore } from "../hooks/useMindMapStore";
+import { COMMIT_ON_LEAVE } from "../hooks/useKeepOpenFieldOnUnload";
 import { nodeResourceIssue } from "./node-panel-model";
 import { crossMapRelationCount } from "./cross-map-relations";
 import { getPresenceInitials, getPresenceLabel } from "../sync/presence";
@@ -412,6 +413,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
         <input
           ref={inputRef}
           data-testid="node-rename-input"
+          {...COMMIT_ON_LEAVE}
           value={editValue}
           onInput={(e) => setEditValue(e.currentTarget.value)}
           onBlur={() => {

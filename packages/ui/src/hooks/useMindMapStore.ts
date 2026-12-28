@@ -143,6 +143,8 @@ interface MindMapState {
   /** File mode (#1251): the content of the file this session may write over. `shared` is what it held when it left the room, which the sync server writes into the file. */
   fileBase: { path: string; saved: string; shared?: string } | null;
   setFileRevision: (filePath: string, revision: string) => void;
+  /** The client writes the joined note's file itself (desktop shared note): the room does not. */
+  clientWritesFile: boolean;
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
   discardSync: () => Promise<void>;
   /**
@@ -154,9 +156,11 @@ interface MindMapState {
   connectSync: (syncUrl: string, awarenessIdentity?: AwarenessIdentity) => void;
   /**
    * `roomState` is for cloud notes only: the document is then built from the state of the room, if
-   * that is possible before any input. `permission` is the right named by the ticket.
+   * that is possible before any input. `permission` is the right named by the ticket. `localFile`
+   * marks a shared note whose file this client writes itself (#1285): it too starts from the room,
+   * keeps its own path, and its saves stay checked while connected.
    */
-  connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write" }) => void;
+  connectSyncUrl: (websocketUrl: string, refreshUrl?: () => Promise<string>, awarenessIdentity?: AwarenessIdentity, roomState?: { permission?: "read" | "write"; localFile?: boolean }) => void;
   retrySync: () => void;
   disconnectSync: () => Promise<void>;
   /**
@@ -306,8 +310,15 @@ function cancelRoomState(): RoomStateRequest | null {
   return pending;
 }
 
+/** The room's content under the path of the local file: its metadata would name another file and end the check for foreign changes (#1285). */
+function asLocalFile(room: MindMapDocument, current: MindMapDocument): MindMapDocument {
+  const { storage: _fromYDoc, ...rest } = room;
+  return { ...rest, filePath: current.filePath };
+}
+
 /** The right comes from the ticket or the loaded note, never from the metadata of the Y.Doc. */
-function keepPermission(next: MindMapDocument, current: MindMapDocument | null): MindMapDocument {
+function keepPermission(next: MindMapDocument, current: MindMapDocument | null, localFile: boolean): MindMapDocument {
+  if (localFile && current) return asLocalFile(next, current);
   const permission = current?.storage?.permission;
   if (!next.storage || next.storage.permission === permission) return next;
   const { permission: _fromYDoc, ...storage } = next.storage;
@@ -367,9 +378,9 @@ function matchNodeIds(from: MindMapDocument, to: MindMapDocument): Map<string, s
 export function fileBaseRevisions(doc: MindMapDocument): string[] | undefined {
   if (doc.storage) return undefined;
   if (doc.fileRevision) return [doc.fileRevision];
-  const { fileBase: base, syncStatus } = useMindMapStore.getState();
-  // A connected room is authoritative, and it writes the file itself: there is nothing to compare.
-  if (base?.path !== doc.filePath || syncStatus === "connected") return undefined;
+  const { fileBase: base, syncStatus, clientWritesFile } = useMindMapStore.getState();
+  // A connected room is authoritative and writes the file itself: there is nothing to compare.
+  if (base?.path !== doc.filePath || (syncStatus === "connected" && !clientWritesFile)) return undefined;
   return base.shared ? [base.saved, base.shared] : [base.saved];
 }
 
@@ -472,6 +483,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   },
 
   fileBase: null,
+  clientWritesFile: false,
 
   setFileRevision: (path, saved) => {
     set({ fileBase: { path, saved } });
@@ -549,7 +561,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const yNodes = yDoc.getMap("nodes");
     let observedDocument: MindMapDocument | null = doc;
     yNodes.observeDeep((_events, transaction) => {
-      const currentDoc = keepPermission(yDocToDocument(yDoc), get().document);
+      const currentDoc = keepPermission(yDocToDocument(yDoc), get().document, get().clientWritesFile);
       const { collapsedIds, focusNodeId, edgeMode } = get();
       const { nodes, edges } = computeLayout(currentDoc, collapsedIds, focusNodeId, edgeMode);
 
@@ -753,7 +765,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // A session of another document is not carried over: `existing` is always the open document's.
     const unsent = previous?.unsent() ?? null;
     previous?.destroy();
-    set({ unsentLargeChange: false });
+    const localFile = roomState?.localFile === true;
+    set({ unsentLargeChange: false, clientWritesFile: localFile });
     cancelRoomState();
     const epoch = ++connectEpoch;
     // A ticket for reading holds for every way into the session. Only the store changes: the right
@@ -820,10 +833,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     }
     };
 
-    // Only for a cloud note without any input so far: a local file must never be replaced by the
-    // state of a room, and neither must a document that holds edits or an open editor.
+    // Only for a note without any input so far: neither a document that holds edits nor an open
+    // editor may be replaced. A shared local note starts from the room as well (#1285): merging a
+    // document seeded from the file could replace the room's values. The file itself is not touched.
     const { editRevision, autoEditNodeId, undoManager } = get();
-    const input = roomState && doc.storage?.mode === "database" && !editRevision && !autoEditNodeId
+    const input = roomState && (localFile || doc.storage?.mode === "database") && !editRevision && !autoEditNodeId
       && !undoManager?.undoStack.length && !isTypingFocused()
       ? watchForInput(yDoc)
       : null;
@@ -837,13 +851,13 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     /** Replaces the freshly loaded document by the state of the room and keeps the view. */
     const adoptRoomState = (roomDoc: Y.Doc): boolean => {
       const current = get().document;
-      if (!current?.storage) return false;
+      if (!current || (!localFile && !current.storage)) return false;
       const room = yDocToDocument(roomDoc);
-      if (room.filePath !== current.filePath || !room.nodes.has(room.rootId)) return false;
+      if ((!localFile && room.filePath !== current.filePath) || !room.nodes.has(room.rootId)) return false;
       const { selectedNodeId, selectedNodeIds, focusNodeId, collapsedIds, mapViewport, restoreViewport, statusMessage } = get();
-      const readOnly = roomState?.permission === "read" || current.storage.permission === "read";
+      const readOnly = roomState?.permission === "read" || current.storage?.permission === "read";
       set({ syncProvider: null });
-      get().setDocument({ ...room, storage: { ...current.storage, ...(readOnly ? { permission: "read" as const } : {}) } }, roomDoc);
+      get().setDocument(current.storage ? { ...room, storage: { ...current.storage, ...(readOnly ? { permission: "read" as const } : {}) } } : asLocalFile(room, current), roomDoc);
       const next = get().document!;
       const kept = selectedNodeIds.filter((id) => next.nodes.has(id));
       const selected = selectedNodeId && next.nodes.has(selectedNodeId) ? selectedNodeId : next.rootId;

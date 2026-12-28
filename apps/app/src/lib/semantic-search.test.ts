@@ -30,7 +30,7 @@ describe("semanticSearch (#694, F2 source check)", () => {
     const statement = source.slice(source.indexOf("function statement("), source.indexOf("/** A failure is logged"));
     const restriction = statement.indexOf("c.document_id = any(");
     const liveCard = statement.indexOf("d.deleted_at is null");
-    const sortByDistance = statement.indexOf("order by c.document_id, distance");
+    const sortByDistance = statement.indexOf("order by c.document_id, c.node_id, distance");
     expect(restriction).toBeGreaterThan(0);
     expect(liveCard).toBeGreaterThan(restriction);
     expect(sortByDistance).toBeGreaterThan(liveCard);
@@ -107,7 +107,7 @@ describe("semanticSearch: minimum similarity tau (#695, @t695)", () => {
     expect(text).toContain("(c.embedding <=> ?::vector) <= ?::float8");
     expect(values).toContain(0.25);
     // The condition is part of the inner statement: before its sort, not on the answer.
-    expect(text.indexOf("<= ?::float8")).toBeLessThan(text.indexOf("order by c.document_id, distance"));
+    expect(text.indexOf("<= ?::float8")).toBeLessThan(text.indexOf("order by c.document_id, c.node_id, distance"));
     expect(JSON.stringify(answer)).not.toMatch(/distance|similarity|score/i);
   });
 });

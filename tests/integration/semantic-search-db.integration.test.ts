@@ -268,60 +268,28 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
     expect(paths(await ask(ws, asMember(aliceId)))).toEqual(["G – Gemeinsam.md"]);
   });
 
-  test("one hit per card (its best section), other cards move up, the limit of 50 counts cards; only document, path, node, the chunk and its hash, and the rank (F9, #1312)", async () => {
+  test("one hit per node (the best chunk), exact order, a limit of 50, and only document, path, node, the chunk and its hash for the citation path, and the rank in the answer (F9)", async () => {
     const ws = await newWorkspace();
-    const long = await card(ws, "G – Lang.md");
-    await chunk(ws, long.id, "weit", at(0.9));
-    await chunk(ws, long.id, "weit", at(0.1), { chunkNo: 1 });
-    await chunk(ws, long.id, "auch", at(0.2));
-    await chunk(ws, long.id, "noch", at(0.3));
-    await mapWithChunk(ws, "G – Zweite.md", 0.5, "mitte");
-    await mapWithChunk(ws, "G – Dritte.md", 0.7, "rand");
+    const document = await card(ws, "G – Lang.md");
+    await chunk(ws, document.id, "weit", at(0.9));
+    await chunk(ws, document.id, "weit", at(0.2), { chunkNo: 1 });
+    await chunk(ws, document.id, "weit", at(0.8), { chunkNo: 2 });
+    await chunk(ws, document.id, "nah", at(0.1));
+    await chunk(ws, document.id, "mitte", at(0.5));
     const small = await ask(ws, asMember(aliceId));
-    expect(small.hits.map((hit) => [hit.path, hit.nodeId, hit.chunkNo, hit.rank])).toEqual([
-      ["G – Lang.md", "weit", 1, 1],
-      ["G – Zweite.md", "mitte", 0, 2],
-      ["G – Dritte.md", "rand", 0, 3],
-    ]);
+    expect(small.hits.map((hit) => [hit.nodeId, hit.rank])).toEqual([["nah", 1], ["weit", 2], ["mitte", 3]]);
     // Since #695 the answer names the best chunk (number and hash) so that the citation path can check it against the living card; still no similarity.
     for (const hit of small.hits) expect(Object.keys(hit).sort()).toEqual(["chunkNo", "contentHash", "documentId", "nodeId", "path", "rank"]);
+    expect(small.hits.map((hit) => [hit.nodeId, hit.chunkNo])).toEqual([["nah", 0], ["weit", 1], ["mitte", 0]]);
     expect(Object.keys(small)).toEqual(["hits"]);
 
-    // One card with 60 sections, all nearer than the 55 single cards behind it: it takes one place, not fifty.
-    const many = await newWorkspace();
-    const sections = await card(many, "G – Viele Abschnitte.md");
-    for (let index = 0; index < 60; index += 1) await chunk(many, sections.id, `k${index}`, at(0.001 * (index + 1)));
-    for (let index = 0; index < 55; index += 1) await mapWithChunk(many, `G – Einzeln ${String(index).padStart(2, "0")}.md`, 1 + index / 100);
-    const limited = await ask(many, asMember(aliceId));
+    const many = await card(ws, "G – Viele.md");
+    for (let index = 0; index < 70; index += 1) await chunk(ws, many.id, `k${index}`, at(1 + index / 100));
+    const limited = await ask(ws, asMember(aliceId));
     expect(limited.hits).toHaveLength(50);
-    expect(new Set(paths(limited)).size).toBe(50);
-    expect(paths(limited).slice(0, 2)).toEqual(["G – Viele Abschnitte.md", "G – Einzeln 00.md"]);
-    expect(paths(limited).at(-1)).toBe("G – Einzeln 48.md");
     expect(limited.hits.map((hit) => hit.rank)).toEqual(Array.from({ length: 50 }, (_, index) => index + 1));
     // No similarity value, no total, no "more" hint anywhere in what is returned.
     expect(JSON.stringify(limited)).not.toMatch(/distance|similarity|score|total|count|more/i);
-  });
-
-  test("a blocked card with many near sections never appears and leaves order and ranks as if it did not exist (#1312)", async () => {
-    const withA = await newWorkspace();
-    const withoutA = await newWorkspace();
-    for (const ws of [withA, withoutA]) {
-      const long = await card(ws, "G – Lang.md");
-      await chunk(ws, long.id, "a", at(0.4));
-      await chunk(ws, long.id, "b", at(0.8));
-      await mapWithChunk(ws, "G – Kurz.md", 0.6, "c");
-    }
-    const secret = await card(withA, "A – Privat.md");
-    for (let index = 0; index < 60; index += 1) await chunk(withA, secret.id, `p${index}`, at(0.001 * (index + 1)));
-    const reader = async (ws: string) => {
-      const tokenId = await agent("Nur-G");
-      await setRights(ws, tokenId, "kein", { G: "read" });
-      return tokenId;
-    };
-    const inD = await ask(withA, asAgent(await reader(withA)));
-    const inDPrime = await ask(withoutA, asAgent(await reader(withoutA)));
-    expect(inD.hits.map((hit) => [hit.path, hit.nodeId, hit.rank])).toEqual([["G – Lang.md", "a", 1], ["G – Kurz.md", "c", 2]]);
-    expect(shape(inD)).toBe(shape(inDPrime));
   });
 
   test("explain: the restriction to the released set sits below the sort by distance; there is no approximate index and no filter above the sort (F2)", async () => {

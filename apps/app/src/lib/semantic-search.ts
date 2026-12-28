@@ -7,8 +7,8 @@
  * then Z2 (`knowledgeStaleMark`, the same function the keyword search asks). One SQL statement then restricts the chunks to
  * that set BEFORE it sorts by distance (`document_id = any(...)`, a join on `bloom_documents` with `deleted_at is null`,
  * the workspace, membership and, for an agent, a token that is not revoked, not expired and bound to the workspace). The
- * search is exact (no approximate index), keeps the best chunk per card (#1312) and cuts at `SEMANTIC_SEARCH_LIMIT`, which
- * therefore counts cards; nothing is filtered afterwards. This file is the only place that reads `bloom_embedding_chunks` (a source test checks it).
+ * search is exact (no approximate index), keeps the best chunk per node and cuts at `SEMANTIC_SEARCH_LIMIT`; nothing is
+ * filtered afterwards. This file is the only place that reads `bloom_embedding_chunks` (a source test checks it).
  *
  * Nothing is cached: rights, token and the cards are read from the database on every call (F6). What leaves is a
  * document id, its path, the node id, the number and the hash of the best chunk (the citation path checks them against the
@@ -28,7 +28,7 @@ import type { SqlClient } from "./sql-client";
 
 /** Dimension of `bloom_embedding_chunks.embedding` (migration 021). */
 export const EMBEDDING_DIMENSIONS = 1024;
-/** Cards in the answer (the list S of docs/SEMANTISCHE-SUCHE.md 3.1, step 4). */
+/** Nodes in the answer (the list S of docs/SEMANTISCHE-SUCHE.md 3.1, step 4). */
 export const SEMANTIC_SEARCH_LIMIT = 50;
 /** The environment variable that holds the minimum similarity tau (cosine similarity, -1 to 1). Unset: no semantic hits. */
 export const SEMANTIC_MIN_SIMILARITY_ENV = "BLOOMMD_SEMANTIC_MIN_SIMILARITY";
@@ -174,7 +174,7 @@ async function prepare(input: SemanticSearchInput, deps: SemanticSearchDeps): Pr
  * THE vector statement (F2). The restriction to the released set (`c.document_id = any(...)`, live card, workspace,
  * membership, token) sits below the sort by distance; the outer query only sorts, cuts and renames. The distance exists
  * inside this statement and is not selected out of it (F9). The minimum similarity (`(c.embedding <=> q) <= 1 - tau`) is a
- * condition of the same statement, so a chunk below it never becomes a hit of the answer, and the best chunk of a card is
+ * condition of the same statement, so a chunk below it never becomes a node of the answer, and the best chunk of a node is
  * chosen among the chunks that pass it.
  */
 function statement(p: Prepared) {
@@ -187,7 +187,7 @@ function statement(p: Prepared) {
   return sql`
     select best.document_id, best.node_id, best.chunk_no, best.content_hash
     from (
-      select distinct on (c.document_id)
+      select distinct on (c.document_id, c.node_id)
         c.document_id, d.filename, c.node_id, c.chunk_no, c.content_hash, c.embedding <=> ${p.vector}::vector as distance
       from bloom_embedding_chunks c
       join bloom_documents d on d.id = c.document_id and d.workspace_id = c.workspace_id
@@ -200,7 +200,7 @@ function statement(p: Prepared) {
         and d.deleted_at is null
         and w.semantic_search_enabled
         and (c.embedding <=> ${p.vector}::vector) <= ${p.maxDistance}::float8
-      order by c.document_id, distance, c.node_id, c.chunk_no
+      order by c.document_id, c.node_id, distance, c.chunk_no
     ) best
     order by best.distance, best.filename, best.node_id
     limit ${SEMANTIC_SEARCH_LIMIT}
@@ -216,8 +216,8 @@ function logFailure(error: unknown) {
 }
 
 /**
- * The cards nearest to the question vector among those the actor may read now: at most `SEMANTIC_SEARCH_LIMIT`, one per
- * card (its best section, named by `nodeId` and `chunkNo`), best first. Blocked, empty, switched off and failed all answer `{ hits: [] }`.
+ * The nodes nearest to the question vector among the cards the actor may read now: at most `SEMANTIC_SEARCH_LIMIT`, one per
+ * node, best first. Blocked, empty, switched off and failed all answer `{ hits: [] }`.
  */
 export async function semanticSearch(input: SemanticSearchInput, deps: SemanticSearchDeps = {}): Promise<SemanticSearchAnswer> {
   try {

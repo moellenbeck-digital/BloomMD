@@ -135,9 +135,10 @@ export function FileBrowser({ open, onClose, onRename, onDelete, onOpen, revealF
 
   // Focus the list container when drawer opens so keyboard events work
   useEffect(() => {
-    if (open && !loading && files.length > 0) {
-      listRef.current?.focus();
-    }
+    if (!open || loading || files.length === 0) return;
+    // A list that arrives late must not pull the focus off the entry the user is already on (#1323).
+    if (document.activeElement?.closest('[data-testid="file-drawer"], [data-testid="file-context-menu"]')) return;
+    listRef.current?.focus();
   }, [open, loading, files.length]);
 
   // Scroll focused item into view

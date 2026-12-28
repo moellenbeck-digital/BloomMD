@@ -51,6 +51,10 @@ describe("#1306 the replaced-title notice", () => {
     render("de");
     expect(name().className).toBe("line-clamp-2");
     expect(notice()!.textContent).toContain(`Dein Titel „${long}“ wurde ersetzt.`);
+    // 40 wide characters already need three lines on a phone; on a wide screen the sentence stays in one piece.
+    useMindMapStore.setState({ replacedTitle: { nodeId: child, title: `A${"W".repeat(39)}`, newTitle: "Theirs" } });
+    render("de");
+    expect(name().className).toBe("max-sm:line-clamp-2");
   });
 
   test("restore renames the node and closes the notice", () => {

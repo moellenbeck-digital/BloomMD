@@ -12,6 +12,7 @@
  *  K5 Ein Agent legt per MCP eine Karte an und setzt `verified` selbst: sie steht nicht in seinem Kontext, auch nicht nach dem Aktualisieren.
  *  K6 Über dem Limit stehen die übrigen Karten vollständig unter `abgeschnitten`; keine Karte erscheint halb.
  *  K7 CLI und MCP liefern für denselben Stand dieselben Karten; `agent context --stand` verhält sich wie bisher.
+ *  K8 Nicht freigegebene Startseite: `startseite_nicht_freigegeben`; Startseite über dem Limit: `limit_zu_klein`; jeweils Exit 1, keine Karten.
  */
 import { expect, test } from "@playwright/test";
 import { spawnSync } from "node:child_process";
@@ -283,6 +284,29 @@ test.describe("Agent-Kontext: Startseite und freigegebene Karten (#1300)", () =>
       expect(stand.stdout).toContain("Regel von Eins");
       expect(stand.stdout).not.toContain("Neu");
       expect(cli(["agent", "context", "--stand", "gibtsnicht", "--vault", v], key).json.code).toBe("stand_unbekannt");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("K8: nicht freigegebene Startseite und zu kleines Limit sind Fehler mit Code und Exit 1, es wird nichts geladen @t1300", () => {
+    const { dir, v } = vault({
+      "Team/ops/Übersicht.md": card("Übersicht", { type: "team-bereich", links: ["[[Team/ops/Frei]]"], text: "Startseite ".repeat(100) }),
+      "Team/ops/Frei.md": card("Frei"),
+      "Team/entwurf/Übersicht.md": card("Übersicht", { type: "team-bereich", verifiedBy: null, text: `${GEHEIM}-s` }),
+    });
+    try {
+      const key = agent(v, "coder", "read");
+      const unfree = cli(["agent", "context", "--bereich", "Team/entwurf", "--vault", v], key);
+      expect(unfree.code).toBe(1);
+      expect(unfree.json).toMatchObject({ ok: false, code: "startseite_nicht_freigegeben" });
+      expect(unfree.json.karten).toBeUndefined();
+      expect(unfree.stdout).not.toContain(GEHEIM);
+      // Passt schon die Startseite nicht ins Limit: limit_zu_klein, keine halbe Seite.
+      const tight = cli(["agent", "context", "--bereich", "Team/ops", "--max-zeichen", "500", "--vault", v], key);
+      expect(tight.code).toBe(1);
+      expect(tight.json).toMatchObject({ ok: false, code: "limit_zu_klein", pfad: "Team/ops/Übersicht.md" });
+      expect(tight.json.karten).toBeUndefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

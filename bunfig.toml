@@ -1,0 +1,3 @@
+[test]
+# Removes the temp folders a test run creates (#1302).
+preload = ["./scripts/test-temp-dir.ts"]

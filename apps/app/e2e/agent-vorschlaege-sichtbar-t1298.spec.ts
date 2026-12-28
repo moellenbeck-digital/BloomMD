@@ -234,7 +234,8 @@ test.describe("Eigene offene Vorschläge sichtbar, Badge, Sammelfreigabe (Cloud)
     } finally {
       await agentApi.dispose().catch(() => undefined);
       for (const tokenId of tokenIds) await owner.delete("/api/account/access-tokens", { ...json, data: { tokenId }, timeout: 20_000 }).catch(() => undefined);
-      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
+      // Mit der eigenen Client-Adresse des Kontos: Die Löschung ist je Stunde und Adresse begrenzt (5), und die Spec-Gruppe löscht schon viele Konten von localhost aus.
+      const removed = await owner.post("/api/account/delete", { headers: { Origin: API_ORIGIN, ...from }, form: { confirmation: email, password: PASSWORD }, maxRedirects: 0, timeout: 20_000 }).catch(() => undefined);
       expect.soft(decodeURIComponent(removed?.headers().location ?? ""), `Aufräumen: Konto gelöscht (Status ${removed?.status() ?? "keine Antwort"}; Limit: 5 Löschungen je Stunde und IP)`).toContain("account=deleted");
     }
   });

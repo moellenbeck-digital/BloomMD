@@ -643,7 +643,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     const proposing = await proposer(aliceId, "Eigen-A");
     const other = await agent(aliceId, "Fremd-B");
     expect((await setRights(ownerToken, other.id, "read")).status).toBe(200);
-    const filename = area("dev-team – eigener Vorschlag.md");
+    const filename = area("dev-team – T1298 offener Vorschlag.md");
     const proposed = await call(routes.mindmaps.POST, "POST", "/api/mindmaps", proposing.token, { body: { filename, markdown: edit("Eigenwort") }, workspace: teamA });
     expect(proposed.status).toBe(202);
     const name = (proposed.body as unknown as { filename: string; proposalId: string }).filename;

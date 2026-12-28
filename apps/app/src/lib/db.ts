@@ -5928,7 +5928,7 @@ export async function listOwnPendingAgentProposals(input: { tokenId: string; wor
   return (rows as unknown as AgentTokenProposalRow[]).map(agentTokenProposalFromRow);
 }
 
-/** The number of open proposals of a workspace (without area requests: they are no map), for the badge of the owner (#1298). */
+/** The number of open proposals of a workspace, area requests included: the same entries as the owner's list "Offene Vorschläge", for the badge (#1298). */
 export async function countPendingAgentProposals(input: { userId: string; workspaceId: string }): Promise<number> {
   const workspace = await requireWorkspaceOwner(input.userId, input.workspaceId);
   const rows = await getSql()`

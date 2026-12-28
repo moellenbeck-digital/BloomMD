@@ -138,7 +138,7 @@ function mergeHeader(header: string, normal: string, next: string, filePath: str
   const read: Record<string, unknown> = { ...normalizeFrontmatter(own, filePath) };
   let block = header;
   for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
-    const present = Object.hasOwn(own, key);
+    const present = Object.prototype.hasOwnProperty.call(own, key);
     const value = after[key];
     if (key === "updated") {
       if (present && typeof value === "string") block = patchFrontmatterBlock(block, [[key, value]], eol);

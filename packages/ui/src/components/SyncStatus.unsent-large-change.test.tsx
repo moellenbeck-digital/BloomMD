@@ -59,6 +59,7 @@ describe("sync status with an unsent large change (#1274)", () => {
     render();
     expect(status()).toContain("Notiz zu groß für den Abgleich");
     expect(banner()?.querySelector("[data-testid='unsent-change-download']")?.textContent).toBe("Notiz herunterladen");
+    expect(banner()!.className).toContain("text-[var(--color-warning)]");
   });
 
   test("without such a change nothing is added", async () => {

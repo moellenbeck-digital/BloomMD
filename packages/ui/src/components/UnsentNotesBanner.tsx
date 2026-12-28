@@ -12,7 +12,7 @@ interface UnsentNotesBannerProps {
   onOpen: (filename: string) => void;
 }
 
-/** Changes of other notes that have not reached the server (#1307): named here, without opening those notes. */
+/** Changes of other cloud notes that have not reached the server (#1307): named here, without opening those notes. */
 export function UnsentNotesBanner({ workspaceId, onOpen }: UnsentNotesBannerProps) {
   const openKey = useMindMapStore((s) => {
     const doc = s.document;
@@ -26,16 +26,18 @@ export function UnsentNotesBanner({ workspaceId, onOpen }: UnsentNotesBannerProp
   const offlinePending = useMindMapStore((s) => s.offlinePending);
   const platform = usePlatform();
   const { t } = useLocale();
-  const [notes, setNotes] = useState<QueuedNote[]>([]);
+  const [result, setResult] = useState<{ workspaceId: string | null; notes: QueuedNote[] }>({ workspaceId: null, notes: [] });
+  // A result can be older than what is on screen, and stays when the list cannot be read.
+  const notes = result.workspaceId === workspaceId ? result.notes.filter((note) => note.key !== openKey) : [];
 
   useEffect(() => {
     const storage = getOfflineStorage();
-    if (!storage) return;
+    if (!storage || !workspaceId) return;
     let stale = false;
     const scan = () => {
       findQueuedNotes({ storage, workspaceId, openKey, list: () => platform.files.list() })
         .then((found) => {
-          if (!stale) setNotes(found);
+          if (!stale) setResult({ workspaceId, notes: found });
         })
         // Offline the list cannot be read: what is shown stays.
         .catch((error: unknown) => console.warn("[BloomMD] Unsent changes of other notes could not be read:", { error: error instanceof Error ? error.name : "unknown" }));
@@ -55,7 +57,7 @@ export function UnsentNotesBanner({ workspaceId, onOpen }: UnsentNotesBannerProp
   return (
     <div role="status" className="shrink-0">
       {notes.length > 0 && (
-        <div data-testid="unsent-notes-banner" className="flex max-h-28 flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto border-b border-[#B45309] px-4 py-1.5 text-xs text-[#B45309]">
+        <div data-testid="unsent-notes-banner" className="flex max-h-28 flex-wrap items-center gap-x-3 gap-y-1 overflow-y-auto border-b border-[var(--color-warning)] px-4 py-1.5 text-xs text-[var(--color-warning)]">
           <span>{t.syncUnsentOtherNotes}</span>
           {notes.map((note) => (
             <button key={note.filename} type="button" title={note.filename} data-filename={note.filename} className="min-h-6 max-w-64 truncate font-semibold underline underline-offset-2 pointer-coarse:min-h-11" onClick={() => onOpen(note.filename)}>

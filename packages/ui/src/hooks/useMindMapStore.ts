@@ -611,6 +611,14 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       }
     });
 
+    // What sits outside the nodes must follow the room too: a later save writes this document (#1285).
+    yDoc.getMap("meta").observe((event, transaction) => {
+      const currentDoc = get().document;
+      if (!currentDoc || !["preamble", "frontmatter", "references"].some((key) => event.keysChanged.has(key))) return;
+      const { preamble, frontmatter, references } = yDocToDocument(yDoc);
+      set({ document: { ...currentDoc, preamble, frontmatter, references }, ...localEditUpdate(get().editRevision, transaction.origin) });
+    });
+
     // Initial layout + select root node. Workspace documents should show cross-links immediately.
     const collapsedIds = initialWorkspaceCollapse(doc, get().document, get().collapsedIds);
     const edgeMode = doc.derived?.kind === "workspace" ? "all" : get().edgeMode;

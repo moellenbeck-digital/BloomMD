@@ -1065,6 +1065,23 @@ describe("shared note against a sync server (#1285)", () => {
     expect(other.text()).toBe("Offline eins");
   });
 
+  test("T12: a preamble of another participant survives typing and saving without a connection", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    other.meta("preamble", "Von zwei");
+    await pause(300);
+    expect(await file("plan.md")).toContain("Von zwei");
+    await goOffline();
+    type("Offline eins");
+    await save();
+    expect(await file("plan.md")).toContain("Offline eins");
+    expect(await file("plan.md")).toContain("Von zwei");
+    await reconnect();
+    await save();
+    expect(await file("plan.md")).toContain("Von zwei");
+    expect(store().yDoc!.getMap("meta").get("preamble")).toBe("Von zwei");
+  });
+
   test("T9: typing before the session is synced does not overwrite a file changed while the app was closed", async () => {
     await publish("plan.md", "Stand");
     await writeFile(join(serverDir, "plan.md"), note("Stand"));

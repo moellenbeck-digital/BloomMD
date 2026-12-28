@@ -550,6 +550,41 @@ test("conflict dialog: reload takes the file and leaves it as it is", async () =
   expect(byId("conflict-dialog")).toBeNull();
 });
 
+test("conflict dialog: keep mine asks again when the file changed while the dialog was open", async () => {
+  await conflictingSave();
+  await disk.write(parseFile(join(directory, createdFilename), "# Changed a second time\n"));
+  const second = await readFile(join(directory, createdFilename), "utf8");
+  click("conflict-keep-mine");
+  await waitFor(() => Boolean(byId("conflict-diff")?.textContent?.includes("Changed a second time")));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toBe(second);
+  click("conflict-keep-mine");
+  await waitFor(() => !byId("conflict-dialog") && !byId("autosave-error"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+});
+
+async function savingDeletedFile() {
+  await editNewFile();
+  await rm(join(directory, createdFilename));
+  click("toolbar-save");
+  await waitFor(() => Boolean(byId("conflict-dialog")));
+}
+
+test("conflict dialog: keep mine brings back a file deleted elsewhere", async () => {
+  await savingDeletedFile();
+  click("conflict-keep-mine");
+  await waitFor(() => !byId("conflict-dialog") && !byId("autosave-error"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+});
+
+test("conflict dialog: keep mine asks again when the deleted file came back", async () => {
+  await savingDeletedFile();
+  await disk.write(parseFile(join(directory, createdFilename), "# Came back\n"));
+  const back = await readFile(join(directory, createdFilename), "utf8");
+  click("conflict-keep-mine");
+  await waitFor(() => Boolean(byId("conflict-diff")?.textContent?.includes("Came back")));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toBe(back);
+});
+
 const copyNames = async () => (await disk.list()).map((entry) => entry.filename).filter((name) => name.includes("-kopie-"));
 
 test("conflict dialog: save copy keeps both versions and reopens the stored one", async () => {

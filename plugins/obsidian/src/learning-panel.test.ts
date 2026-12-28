@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { act, createElement } from "react";
+import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { LearningEntry } from "./learning";
 import { LearningStatus, RatingButtons, branchProgress } from "./learning-panel";
@@ -83,5 +83,98 @@ describe("study bar progress", () => {
     expect(element.textContent).not.toContain("due");
     const options = [...element.querySelectorAll("option")].map((option) => option.value);
     expect(options).toEqual(["map", "onlyUnsure"]);
+  });
+});
+
+// A date field with an emptied segment reports "" and validity.badInput (#1407); only a fully emptied one is "no date".
+// What Chromium reports for which key is checked by hand, this drives the same values through the panel.
+describe("exam date field (#1407)", () => {
+  function open(examDate: string | null) {
+    const calls: Array<string | null> = [];
+    function Panel() {
+      const [date, setDate] = useState(examDate);
+      return createElement(LearningStatus, {
+        summary: { total: 3, rated: 1, mastered: 1, due: 1, unsure: 0 },
+        spaced: true,
+        order: "due" as const,
+        onOrder: () => undefined,
+        onNext: null,
+        examDate: date,
+        today: "2026-10-10",
+        onExamDate: (next: string | null) => { calls.push(next); setDate(next); },
+      });
+    }
+    const element = mount(createElement(Panel));
+    if (!examDate) act(() => element.querySelector<HTMLButtonElement>('[aria-label="Set exam date"]')!.click());
+    const field = () => element.querySelector<HTMLInputElement>('[aria-label="Exam date"]');
+    act(() => field()!.focus());
+    let badInput = false;
+    Object.defineProperty(field()!, "validity", { configurable: true, get: () => ({ valid: !badInput, badInput }) });
+    return {
+      calls,
+      field,
+      /** The browser reports a new value: an input event. */
+      edit(value: string, bad = false) {
+        badInput = bad;
+        const input = field()!;
+        act(() => {
+          input.value = value;
+          input.dispatchEvent(new window.Event("input", { bubbles: true }));
+        });
+      },
+      /** The last segment is emptied: the value was "" already, so no event, only badInput ends. */
+      emptyRest() { badInput = false; },
+      leave() { act(() => field()?.blur()); },
+    };
+  }
+
+  test("a partly deleted date is neither stored nor closed, and stays as typed", () => {
+    const panel = open("2026-10-15");
+    panel.edit("", true);
+    expect(panel.calls).toEqual([]);
+    expect(panel.field()!.value).toBe("");
+    panel.leave();
+    expect(panel.calls).toEqual([]);
+    expect(panel.field()).not.toBeNull();
+  });
+
+  test("retyping the deleted part stores the new date", () => {
+    const panel = open("2026-10-15");
+    panel.edit("", true);
+    panel.edit("2026-11-15");
+    panel.leave();
+    expect(panel.calls).toEqual(["2026-11-15"]);
+  });
+
+  test("a half typed new date stays open when the field is left", () => {
+    const panel = open(null);
+    panel.edit("", true);
+    panel.leave();
+    expect(panel.calls).toEqual([]);
+    expect(panel.field()).not.toBeNull();
+  });
+
+  test("clearing in one step removes the date and closes the field", () => {
+    const panel = open("2026-10-15");
+    panel.edit("");
+    panel.leave();
+    expect(panel.calls).toEqual([null]);
+    expect(panel.field()).toBeNull();
+  });
+
+  test("clearing segment by segment removes the date when the field is left", () => {
+    const panel = open("2026-10-15");
+    panel.edit("", true);
+    panel.emptyRest();
+    panel.leave();
+    expect(panel.calls).toEqual([null]);
+    expect(panel.field()).toBeNull();
+  });
+
+  test("looking at an empty field and leaving it stores nothing", () => {
+    const panel = open(null);
+    panel.leave();
+    expect(panel.calls).toEqual([]);
+    expect(panel.field()).toBeNull();
   });
 });

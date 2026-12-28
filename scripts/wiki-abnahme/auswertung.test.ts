@@ -95,3 +95,14 @@ describe("wiki:abnahme Auswertung (#698)", () => {
     }
   });
 });
+
+describe("--e2e-bericht (#698)", () => {
+  test("ohne Angabe leer, mit nicht vorhandener Datei Aufrufsfehler", () => {
+    expect(leseOptionen([]).e2eBerichte).toEqual([]);
+    expect(() => leseOptionen(["--e2e-bericht", "/gibt/es/nicht.json"])).toThrow(AufrufFehler);
+    expect(() => leseOptionen(["--e2e-bericht"])).toThrow(AufrufFehler);
+  });
+  test("mehrfach, Datei muss existieren", () => {
+    expect(leseOptionen(["--e2e-bericht", import.meta.path, "--e2e-bericht", import.meta.path]).e2eBerichte).toHaveLength(2);
+  });
+});

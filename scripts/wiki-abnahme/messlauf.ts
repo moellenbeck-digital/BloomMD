@@ -27,6 +27,7 @@ import {
   type Kriterium, type Optionen, type Status, type Zeile,
 } from "./auswertung";
 import { leseHilfe, pruefeDoku } from "./doku-befehle";
+import { e2eZeilen, type PwBericht } from "./e2e-bericht";
 import {
   PRUEFER, REFERENZ_BUNDLE, REFERENZ_QUELLEN, REPO, SOLL_SEITEN, STUFEN_NAME, UEBERHOLT_SEITE, W_FRAGEN, leseBefundArten, schreibeFehlerbundle,
   vergleicheBefunde, type SollBefund, type Stufe,
@@ -1467,6 +1468,23 @@ export async function messlauf(optionen: Optionen): Promise<Messergebnis> {
   // Der Abbruch-Handler beendet den Prozess; bis dahin gibt der Lauf kein Ergebnis aus.
   if (abgebrochen) await new Promise<never>(() => setInterval(() => undefined, 1000));
   if (existsSync(tmp)) ctx.ungueltig.push(`Temp-Verzeichnis nicht aufgeräumt: ${tmp}`);
+  // #698: Die Server-Zeilen K3b, K4f, K6b, K9b, K10d kommen aus den Playwright-Berichten (`--e2e-bericht`). Ohne Bericht bleiben sie „nicht messbar“.
+  if (optionen.e2eBerichte.length > 0) {
+    const berichte: PwBericht[] = [];
+    for (const datei of optionen.e2eBerichte) {
+      try {
+        berichte.push(JSON.parse(readFileSync(datei, "utf8")) as PwBericht);
+      } catch (fehler) {
+        ctx.ungueltig.push(`--e2e-bericht ${datei}: kein lesbarer Playwright-JSON-Bericht (${(fehler as Error).message})`);
+      }
+    }
+    for (const e2e of e2eZeilen(berichte)) {
+      const index = zeilen.findIndex((eintrag) => eintrag.nr === e2e.nr);
+      if (index < 0) continue; // Kriterium wurde mit --nur nicht gemessen
+      const alt = zeilen[index]!;
+      zeilen[index] = { ...alt, messwert: e2e.messwert, status: e2e.status, laeufe: e2e.laeufe };
+    }
+  }
   const auswertung = werteAus(zeilen, ctx.ungueltig, istVerkuerzt(optionen));
   const datum = new Date().toISOString().slice(0, 10);
   const bericht = [

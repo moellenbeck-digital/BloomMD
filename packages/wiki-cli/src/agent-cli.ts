@@ -74,7 +74,7 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
   agent stand liste | zeigen <name> [--inhalt] | vergleich <a> <b> | export <name> <ordner>   (lesend, gleiche Ziel-Schalter)
         Ein Agent sieht nur Karten, die seine Leserechte erlauben (Pfad wie beim Festschreiben); wie viele
         ausgeblendet sind, steht in "ausgeblendet", nie ihr Pfad. vergleich: je Karte neu, entfernt, geaendert (alt, neu) oder gleich.
-        export schreibt einen OKF-v0.2-Ordner (index.md mit Manifest, karten/) in einen leeren oder neuen Ordner.
+        export schreibt ein OKF-v0.2-Bundle (index.md, log.md, stand.json als Manifest, karten/; bloommd-wiki lint findet nichts) in einen leeren oder neuen Ordner.
   agent stand zuruecksetzen <name> | import <ordner>   (nur Owner, wie anlegen)
         zuruecksetzen schreibt die Karten des Stands als aktuellen Inhalt zurück (Historie: agent undo <changeId>);
         fehlende Karten werden wieder angelegt, gleiche bleiben unberührt. import liest einen exportierten Ordner als Stand ein

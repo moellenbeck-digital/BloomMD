@@ -3,7 +3,9 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { contentRevision } from "@bloommd/core";
+import { lintWikiBundle } from "@bloommd/core/wiki";
 import { AGENT_USAGE, runAgentCli } from "./agent-cli";
+import { asOkfPage, restoreCard } from "./agent-stand";
 import { writeAccessConfig } from "./knowledge-store";
 import { AGENT_KEY_ENV, setAgentRights } from "./vault-agents";
 
@@ -205,8 +207,10 @@ describe("agent stand export und import", () => {
     const bundle = join(parent, "out");
     const exported = await cli(["stand", "export", "skills-v3", bundle, "--vault", source]);
     expect(exported.json).toMatchObject({ ok: true, name: "skills-v3", karten: 2 });
-    expect(await files(bundle)).toEqual(["index.md", "karten", "karten/001-Release.md", "karten/002-Plan.md"]);
+    expect(await files(bundle)).toEqual(["index.md", "karten", "karten/001-Release.md", "karten/002-Plan.md", "log.md", "stand.json"]);
     expect(await readFile(join(bundle, "index.md"), "utf8")).toMatch(/okf_version: ["']0\.2["']/);
+    // a conformant OKF bundle: the repo's own lint finds nothing
+    expect(await lintWikiBundle(bundle, {}, {})).toEqual([]);
 
     const target = await vault();
     await rm(join(target, "Arbeit"), { recursive: true });
@@ -251,7 +255,45 @@ describe("agent stand export und import", () => {
     const folder = join(parent, "out");
     const exported = await cli(["stand", "export", "alles", folder, "--vault", root], key);
     expect(exported.json).toMatchObject({ ok: true, karten: 1, ausgeblendet: 1 });
-    expect(await readFile(join(folder, "index.md"), "utf8")).not.toContain("Physik");
+    for (const file of ["index.md", "stand.json", "log.md"]) expect(await readFile(join(folder, file), "utf8")).not.toContain("Physik");
+    expect((await files(folder)).join()).not.toContain("Physik");
+  });
+});
+
+describe("OKF pages of an export", () => {
+  test("a card without type gets one for the bundle and the import takes it out again, byte for byte", () => {
+    const plain = "# Release\n\n## Plan\n\nText\n";
+    const withHead = "---\ntitle: Release\nstatus: stable\n---\n# Release\n\nText\n";
+    const crlf = "---\r\ntitle: Release\r\n---\r\n# Release\r\n\r\nText\r\n";
+    const typed = "---\ntype: konzept\n---\n# Release\n";
+    for (const original of [plain, withHead, crlf]) {
+      const page = asOkfPage(original);
+      expect(page.text).toContain("type: karte");
+      expect(restoreCard(page.text, page.ergaenzt!)).toBe(original);
+      expect(page.ursprung).toBeUndefined();
+    }
+    expect(asOkfPage(typed)).toEqual({ text: typed });
+  });
+
+  test("lint finds nothing for cards with and without type; the round trip keeps every hash", async () => {
+    const source = await vault();
+    const typed = "---\ntype: konzept\ntitle: Konzept\n---\n# Konzept <!-- bloommd:id=k1 -->\n\nText\n";
+    const headed = "---\ntitle: Kopf\nstatus: stable\n---\n# Kopf <!-- bloommd:id=h1 -->\n\nText\n";
+    await writeFile(join(source, "Arbeit", "Konzept.md"), typed, "utf8");
+    await writeFile(join(source, "Arbeit", "Kopf.md"), headed, "utf8");
+    const names = ["Arbeit/Release.md", "Arbeit/Konzept.md", "Arbeit/Kopf.md"];
+    await cli(["stand", "anlegen", "gemischt", ...names, "--vault", source]);
+    const parent = await mkdtemp(join(tmpdir(), "bloommd-stand-bundle-"));
+    roots.push(parent);
+    const bundle = join(parent, "out");
+    await cli(["stand", "export", "gemischt", bundle, "--vault", source]);
+    expect(await lintWikiBundle(bundle, {}, {})).toEqual([]);
+    expect(await readFile(join(bundle, "karten", "002-Konzept.md"), "utf8")).toBe(typed);
+    const target = await vault();
+    await cli(["stand", "import", bundle, "--vault", target]);
+    const before = (await cli(["stand", "zeigen", "gemischt", "--inhalt", "--vault", source])).json.karten;
+    const after = (await cli(["stand", "zeigen", "gemischt", "--inhalt", "--vault", target])).json.karten;
+    expect(after).toEqual(before);
   });
 });
 

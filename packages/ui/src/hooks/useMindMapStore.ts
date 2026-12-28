@@ -21,10 +21,10 @@ import {
   serializeForTransport,
 } from "@bloommd/core/browser";
 import type { Node, Edge } from "@xyflow/react";
-import { type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
+import { forgetLayout, type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
 import { initialWorkspaceCollapse } from "./workspace-view";
 import { watchReplacedTitles, type ReplacedTitle } from "./title-replacement";
-import { computeVisibleLayout } from "./visible-layout";
+import { canReuseVisibleLayout, computeVisibleLayout, rememberVisibleLayout } from "./visible-layout";
 import { SyncProvider, type OfflineQueueOptions } from "../sync/SyncProvider";
 import {
   createIndexedDbOfflineStorage,
@@ -234,6 +234,11 @@ function computeLayout(
 ): ReturnType<typeof computeVisibleLayout> {
   cancelLayout();
   if (!layoutWorkerFactory) return computeVisibleLayout(doc, collapsedIds, focusNodeId, edgeMode);
+  if (canReuseVisibleLayout(doc, collapsedIds, focusNodeId)) {
+    // Cheap without dagre: no worker, and the change shows at once instead of after the old geometry.
+    if (useMindMapStore.getState().layoutPending || useMindMapStore.getState().layoutFailed) useMindMapStore.setState({ layoutPending: false, layoutFailed: false });
+    return computeVisibleLayout(doc, collapsedIds, focusNodeId, edgeMode);
+  }
   const generation = layoutGeneration;
   const previous = useMindMapStore.getState();
   // Do not carry another document's geometry into a new workspace.
@@ -254,6 +259,7 @@ function computeLayout(
       if (generation !== layoutGeneration) return;
       worker.terminate();
       activeLayoutWorker = null;
+      rememberVisibleLayout(doc, collapsedIds, focusNodeId, event.data.nodes);
       useMindMapStore.setState({ ...event.data, layoutPending: false, layoutFailed: false });
       if (typeof window !== "undefined") window.dispatchEvent(new window.CustomEvent("bloommd:layout-ready", { detail: { nodeCount: event.data.nodes.length } }));
     };
@@ -1390,6 +1396,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   relayout: () => {
     const { document: doc, collapsedIds, focusNodeId, edgeMode } = get();
     if (!doc) return;
+    // Asked for by name: compute again, do not answer from the kept positions.
+    forgetLayout();
     const { nodes, edges } = computeLayout(doc, collapsedIds, focusNodeId, edgeMode);
     set({ nodes, edges });
   },

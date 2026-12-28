@@ -28,7 +28,7 @@ export function UnsentChangeBanner() {
   if (!unsent || !failed || !document) return null;
 
   return (
-    <div role="alert" data-testid="unsent-change-banner" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[#B45309] px-4 py-1.5 text-xs text-[#B45309]">
+    <div role="alert" data-testid="unsent-change-banner" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--color-warning)] px-4 py-1.5 text-xs text-[var(--color-warning)]">
       <span>{t.syncUnsentLargeChangeWarning}</span>
       <button type="button" data-testid="unsent-change-download" className="font-semibold underline underline-offset-2" onClick={() => downloadExportFile(buildTextExport("markdown", document))}>
         {t.syncUnsentLargeChangeDownload}

@@ -38,6 +38,8 @@ export interface OfflineStorage {
   load(key: string): Promise<OfflineRecord | null>;
   save(key: string, record: OfflineRecord): Promise<void>;
   clear(key: string): Promise<void>;
+  /** The keys of all stored records; absent where a storage cannot list them. */
+  keys?(): Promise<string[]>;
 }
 
 function docFromState(state: Uint8Array): Y.Doc {
@@ -49,7 +51,12 @@ function docFromState(state: Uint8Array): Y.Doc {
 /** True when the local state contains edits the base does not — i.e. there is something to deliver. */
 export function hasPendingChanges(state: Uint8Array, base: Uint8Array | null): boolean {
   if (!base) return false;
-  return !Y.equalSnapshots(Y.snapshot(docFromState(state)), Y.snapshot(docFromState(base)));
+  const current = docFromState(state);
+  const agreed = docFromState(base);
+  const differs = !Y.equalSnapshots(Y.snapshot(current), Y.snapshot(agreed));
+  current.destroy();
+  agreed.destroy();
+  return differs;
 }
 
 /** True when `state` has nothing, neither text nor deletion, that `other` does not have. */
@@ -82,6 +89,9 @@ export function createMemoryOfflineStorage(): OfflineStorage & { records: Map<st
     },
     async clear(key) {
       records.delete(key);
+    },
+    async keys() {
+      return [...records.keys()];
     },
   };
 }
@@ -135,6 +145,9 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
     },
     async clear(key) {
       await request((await store("readwrite")).delete(key));
+    },
+    async keys() {
+      return (await request((await store("readonly")).getAllKeys())) as string[];
     },
   };
 }

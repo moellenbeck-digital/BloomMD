@@ -50,10 +50,3 @@ test("consecutive saves pass, and saving without a base overwrites", async () =>
   expect((await saveLocalNote(store, path, mine)).success).toBe(true);
   expect(await readFile(path, "utf-8")).toContain("mine");
 });
-
-test("a shared note has no revision and is written as before, even with a stale base", async () => {
-  expect((await readLocalNote(store, "note.md", true)).fileRevision).toBeUndefined();
-  await writeFile(path, theirs);
-  expect(await saveLocalNote(store, path, mine, { baseRevisions: ["stale"], shared: true })).toEqual({ success: true });
-  expect(serializeToMarkdown(await store.read("note.md"))).toContain("mine");
-});

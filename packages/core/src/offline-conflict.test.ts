@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { deleteHeadingBranch, flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
-import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
+import { documentToYDoc, yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
+import type { MindMapNodeMetadata } from "./types";
 import { yAddNode, yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { yUpdateContentDiff } from "./yjs-content-sync";
@@ -966,4 +967,129 @@ describe("planOfflineMerge: own edits the device's Y.Doc lost to a received valu
     expect(again.changed).toBe(false);
     expect(Y.encodeStateAsUpdate(server)).toEqual(after);
   });
+});
+
+describe("a node built twice under the same id (#1286)", () => {
+  /** The device adds a node; the room gets the same id by another way, with `theirs` as text. */
+  function twice(mine: string, theirs: string) {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(server);
+    const device = replica(server);
+    const added = `${MARKDOWN}\n## Neu <!-- bloommd:id=neu -->\n`;
+    const room = documentToYDoc(parseFile("offline.md", theirs ? `${added}\n${theirs}\n` : added));
+    const other = documentToYDoc(parseFile("offline.md", mine ? `${added}\n${mine}\n` : added));
+    // Entries built on their own: neither doc ever saw the other's.
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(room, Y.encodeStateVector(server)));
+    const merge = (target: Y.Doc) => planOfflineMerge(target, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A });
+    Y.applyUpdate(device, Y.encodeStateAsUpdate(other, Y.encodeStateVector(device)));
+    return { server, merge };
+  }
+  const texts = (doc: Y.Doc) => [...yDocToDocument(doc).nodes.values()].filter((node) => node.title.includes("Neu")).map((node) => node.content.trim()).sort();
+
+  for (const [label, mine, theirs] of [
+    ["the device wrote on", "Frau X. Wegen Rechnung.", "Frau X."],
+    ["the room cut", "Frau X. Bitte bis Freitag.", "Frau X."],
+  ] as const) {
+    test(`${label}: both versions stay`, () => {
+      const { server, merge } = twice(mine, theirs);
+      merge(server).commit();
+      expect(texts(server)).toEqual([theirs, mine].sort());
+    });
+  }
+
+  test("equal entries are one node", () => {
+    const { server, merge } = twice("Frau X.", "Frau X.");
+    const plan = merge(server);
+    expect(plan.conflicts).toEqual([]);
+    plan.commit();
+    expect(texts(server)).toEqual(["Frau X."]);
+  });
+
+  test("another text stays as a copy, and a repeated delivery adds none", () => {
+    const { server, merge } = twice("Text von A.", "Text von B.");
+    merge(server).commit();
+    expect(texts(server)).toEqual(["Text von A.", "Text von B."]);
+    merge(server).commit();
+    expect(texts(server).filter((text) => text === "Text von A.")).toHaveLength(1);
+  });
+
+  test("an entry both docs share is left to the CRDT", () => {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(server);
+    const device = replica(server);
+    const id = yAddNode(device, "root", "Neu");
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(device));
+    yRenameNode(server, id, "Neu von B");
+    const plan = planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A });
+    expect(plan.conflicts).toEqual([]);
+    plan.commit();
+    expect(yDocToDocument(server).nodes.get(id)!.title).toBe("Neu von B");
+  });
+});
+
+describe("a node built twice that only differs in what saving drops (#1286)", () => {
+  const task = { kind: "task", status: "open", due: "2026-12-31", assignee: "X" } as const;
+  type Side = { title?: string; content?: string; metadata?: MindMapNodeMetadata };
+  /** The device and the room add a node under the same id, each on its own. */
+  function twice(mine: Side, theirs: Side) {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(server);
+    const build = ({ title = "Neu", content = "", metadata }: Side) => {
+      const doc = replica(server);
+      const parent = yDocToDocument(doc).rootId;
+      const node = { id: "neu", parentId: parent, level: 2, title, content, children: [], ...(metadata ? { metadata } : {}) };
+      yReplaceNodeEntry(doc, "neu", node);
+      const root = doc.getMap<Y.Map<unknown>>("nodes").get(parent)!.get("children") as Y.Array<string>;
+      root.push(["neu"]);
+      return doc;
+    };
+    const device = build(mine);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(build(theirs), Y.encodeStateVector(server)));
+    return planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A });
+  }
+
+  for (const [label, mine, theirs] of [
+    ["a line break at the end of the text", { content: "a\n" }, { content: "a" }],
+    ["a space at the end of the text", { content: "a " }, { content: "a" }],
+    ["a blank line before the text", { content: "\na" }, { content: "a" }],
+    ["several blank lines", { content: "a\n\n\n\nb" }, { content: "a\n\nb" }],
+    ["a space at the end of the title", { title: "Neu " }, {}],
+    ["an empty relation list", { metadata: { ...task, relations: [] } }, { metadata: task }],
+  ] as [string, Side, Side][]) {
+    test(`${label}: no copy`, () => {
+      expect(twice(mine, theirs).conflicts).toEqual([]);
+      expect(twice(theirs, mine).conflicts).toEqual([]);
+    });
+  }
+
+  for (const [label, mine, theirs] of [
+    ["blank lines inside a code block", { content: "```\na\n\n\nb\n```" }, { content: "```\na\n\nb\n```" }],
+    ["a space at the end of a code line", { content: "```\na \nb\n```" }, { content: "```\na\nb\n```" }],
+    ["a hard line break", { content: "a  \nb" }, { content: "a\nb" }],
+    ["a new paragraph", { content: "a\n\nb" }, { content: "a\nb" }],
+    ["a space inside the title", { title: "Neu  x" }, { title: "Neu x" }],
+    ["a heading inside the text", { content: "a\n\n## b" }, { content: "a\n\n## c" }],
+    ["a heading against none", { content: "a\n\n## b" }, { content: "a" }],
+    ["an underlined heading", { content: "a\n\nb\n---" }, { content: "a" }],
+    ["a line break inside the title", { title: "Neu\nb" }, { content: "b" }],
+    ["another reference target", { content: "[x]\n\n[x]: https://a.example" }, { content: "[x]\n\n[x]: https://b.example" }],
+    ["a metadata comment inside the title", { title: 'Neu <!-- bloommd:meta={"kind":"task"} -->', metadata: task }, { metadata: { kind: "task" } }],
+    ["a relation", { metadata: { ...task, relations: [{ target: "root" }] } }, { metadata: { ...task, relations: [] } }],
+    // Code is taken literally, but reading a note removes these backslashes: compared as written.
+    ["an escaped wiki link in a code block", { content: "```\n\\[\\[a]]\n```" }, { content: "```\n[[a]]\n```" }],
+    ["an escaped task box in a code block", { content: "```\n- \\[x] a\n```" }, { content: "```\n- [x] a\n```" }],
+    ["an escaped callout in a code block", { content: "```\n> \\[!NOTE]\n```" }, { content: "```\n> [!NOTE]\n```" }],
+    // Reading a note drops or cuts these values, so metadata is compared as it is stored.
+    ["a long assignee", { metadata: { ...task, assignee: `${"a".repeat(130)}1` } }, { metadata: { ...task, assignee: `${"a".repeat(130)}2` } }],
+    ["an invalid due date", { metadata: { ...task, due: "soon" } }, { metadata: { ...task, due: "later" } }],
+    ["an invalid status", { metadata: { ...task, status: "a" as "open" } }, { metadata: { ...task, status: "b" as "open" } }],
+    ["a blocker on a task that is not blocked", { metadata: { ...task, blockedBy: "a" } }, { metadata: task }],
+    ["an unknown field", { metadata: { ...task, extra: "a" } as MindMapNodeMetadata }, { metadata: task }],
+    ["an unknown kind", { metadata: { ...task, kind: "new" as "task" } }, { metadata: { ...task, kind: "new" as "task", assignee: "Y" } }],
+  ] as [string, Side, Side][]) {
+    test(`${label}: a copy`, () => {
+      expect(twice(mine, theirs).conflicts).toHaveLength(1);
+      expect(twice(theirs, mine).conflicts).toHaveLength(1);
+    });
+  }
 });

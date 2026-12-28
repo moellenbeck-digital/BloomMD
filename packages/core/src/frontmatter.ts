@@ -114,6 +114,28 @@ export function patchFrontmatterBlock(raw: string, fields: ReadonlyArray<readonl
   return `${opening}${[...lines, ...added].join("\n")}${tail}`;
 }
 
+/**
+ * Replaces the whole entry of one top-level key, or removes it when `value` is undefined; a missing key is appended.
+ * `block` is a frontmatter block as `patchFrontmatterBlock` returns it. All other lines stay byte-for-byte.
+ */
+export function replaceFrontmatterEntry(block: string, key: string, value: unknown, eol: string): string {
+  const entry = value === undefined ? [] : dump({ [key]: value }, { schema: JSON_SCHEMA, noRefs: true, lineWidth: -1 }).trimEnd().split("\n");
+  const parts = FRONTMATTER_PARTS_RE.exec(block);
+  // No block yet: a new one with this entry.
+  if (!parts) return block || entry.length === 0 ? block : ["---", ...entry, "---", ""].join(eol);
+  const lines = parts[2]!.split("\n").map((line) => line.replace(/\r$/, ""));
+  const start = lines.findIndex((line) => TOP_LEVEL_KEY_RE.exec(line)?.[1] === key);
+  if (start < 0) {
+    lines.push(...entry);
+  } else {
+    let end = start + 1;
+    while (end < lines.length && (/^[ \t]+\S/.test(lines[end]!) || /^-(?:[ \t]|$)/.test(lines[end]!))) end += 1;
+    lines.splice(start, end - start, ...entry);
+  }
+  const closing = parts[3]!;
+  return `${parts[1]!}${lines.join(eol)}${/\n$/.test(closing) ? closing : `${closing}${eol}`}`;
+}
+
 export function normalizeFrontmatter(data: Record<string, unknown>, filePath: string): MindMapFrontmatter {
   const { title, id, created, updated, tags, layout, ...custom } = data;
   const now = new Date().toISOString();

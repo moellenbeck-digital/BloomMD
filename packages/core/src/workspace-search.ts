@@ -79,7 +79,11 @@ function titleLine(markdown: string): number | null {
 /** The first body line containing the needle, with a trimmed excerpt around it. */
 function bodyMatch(markdown: string, needle: string): { line: number; excerpt: string } | null {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
+  // Prefer body evidence; metadata remains a fallback when no body line matches.
+  const end = lines[0]?.trim() === "---" ? lines.findIndex((line, i) => i > 0 && /^(---|\.\.\.)$/.test(line.trim())) : -1;
+  const order = lines.map((_, i) => i);
+  if (end > 0) order.push(...order.splice(0, end + 1));
+  for (const index of order) {
     const line = lines[index]!;
     const position = line.toLowerCase().indexOf(needle);
     if (position === -1) continue;

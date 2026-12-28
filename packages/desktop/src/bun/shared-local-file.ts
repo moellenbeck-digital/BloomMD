@@ -48,12 +48,39 @@ export function findSharedLocalFile(settings: BindingSettings, workspaceDir: str
 }
 
 /**
- * The switch of #1285: a shared note is saved exactly as before, without a revision. Any share binding
- * counts, also a revoked one. `path` is a filename of the open folder or an absolute path.
+ * A renamed file keeps its share (#1285): the binding follows the new name, the cloud name stays.
+ * Undefined: nothing to change. A move out of the published folder is left to the folder share.
  */
-export function isSharedLocalNote(settings: BindingSettings, workspaceDir: string, path: string): boolean {
-  const filename = relative(resolve(workspaceDir), resolve(workspaceDir, path)).split(sep).join("/");
-  return findSharedLocalFile(settings, workspaceDir, filename) !== undefined;
+export function sharedBindingsAfterRename(settings: BindingSettings, workspaceDir: string, oldFilename: string, newFilename: string): BindingSettings | undefined {
+  const match = findSharedLocalFile(settings, workspaceDir, oldFilename);
+  if (!match) return undefined;
+  if (match.kind === "file") {
+    return { sharedDocumentBindings: settings.sharedDocumentBindings!.map((entry) => entry.localFilename === oldFilename ? { ...entry, localFilename: newFilename } : entry) };
+  }
+  const { folder, file } = match;
+  const moved = relative(folder.folderPath, resolve(workspaceDir, newFilename)).split(sep).join("/");
+  if (!moved || moved.startsWith("..") || isAbsolute(moved)) return undefined;
+  return { sharedFolderBindings: settings.sharedFolderBindings!.map((candidate) => candidate.id !== folder.id ? candidate : {
+    ...candidate,
+    files: candidate.files.map((entry) => entry.relativePath === file.relativePath ? { ...entry, relativePath: moved } : entry),
+    knownPaths: [...candidate.knownPaths.filter((path) => path !== file.relativePath), moved],
+  }) };
+}
+
+/**
+ * A new file under the name of a deleted shared one must not go into its room unasked (#1285): the
+ * share of a single file ends; a folder keeps its entry for its own question, marked as a conflict.
+ */
+export function sharedBindingsAfterDelete(settings: BindingSettings, workspaceDir: string, filename: string): BindingSettings | undefined {
+  const match = findSharedLocalFile(settings, workspaceDir, filename);
+  if (!match) return undefined;
+  if (match.kind === "file") {
+    return { sharedDocumentBindings: settings.sharedDocumentBindings!.filter((entry) => entry.localFilename !== filename) };
+  }
+  return { sharedFolderBindings: settings.sharedFolderBindings!.map((candidate) => candidate.id !== match.folder.id ? candidate : {
+    ...candidate,
+    files: candidate.files.map((entry) => entry.relativePath === match.file.relativePath ? { ...entry, binding: { ...entry.binding, connectionState: "conflict" as const } } : entry),
+  }) };
 }
 
 /** With a sync server, server notes live in a room that others can join: they are saved as before (#1285). */

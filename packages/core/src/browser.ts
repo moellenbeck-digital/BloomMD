@@ -253,3 +253,4 @@ export { matchTextNodes, derivedNodeIds, encodeTextAnchor, decodeTextAnchor, res
 export { reconcileDocumentIds } from "./reconcile-document";
 export { isQuestionLike, KEYWORD_SEARCH_HINTS, type KeywordSearchHintLocale } from "./search-hint";
 export { hasReadableFrontmatter, parseFrontmatter } from "./frontmatter";
+export { keepSource } from "./keep-source";

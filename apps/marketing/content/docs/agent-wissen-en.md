@@ -92,7 +92,7 @@ Teams can put the same entry into the project's `.mcp.json` with `--scope projec
 
 ## Tools
 
-The server offers 28 tools `bloommd_*`, 19 of them reading and 9 writing. Reading (no changes):
+The server offers 29 tools `bloommd_*`, 20 of them reading and 9 writing. Reading (no changes):
 
 | Tool | Purpose |
 |---|---|
@@ -103,6 +103,7 @@ The server offers 28 tools `bloommd_*`, 19 of them reading and 9 writing. Readin
 | `bloommd_backlinks` | **backlinks**: maps and nodes that link to a map or note |
 | `bloommd_workspace_index` | **link health**: broken links, stale anchors and targets, duplicate node ids; with `path` the backlinks per heading of one map |
 | `bloommd_gate_start` | **preflight before work**: `task`, `area`, `limit?`; checks your right in the area, returns the released, not yet expired knowledge (path, title, version, `review_by`) and writes the start note to the log; with `kein` (no access): "kein Zugriff" |
+| `bloommd_agent_context` | **start knowledge in one call**: `bereich?` (default: your team area), `maxZeichen?` (default 20000); returns the start page `<bereich>/Übersicht` and the released cards it links to directly (path, title, `typ`, version, hash, outline), cards that are not released only as `hinweise` without content, what does not fit as `abgeschnitten`, links into areas you may not read only as the number `ausgeblendet` |
 | `bloommd_gate_finish` | **gate after work**: `task`, `nothingNew?`; finds your start note for the task and checks the maps you wrote or proposed since: at least one knowledge map or a reason in `nothingNew`, `owner`, `review_by` and `source` on every changed knowledge map, your right in the area at least `propose`; answers `ok`, the checked `maps`, `zur_freigabe` and `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); puts your knowledge maps on `zur-freigabe`; writes the finish note to the log |
 | `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **release**: list of maps waiting for release per area, request release, release, reject (only reviewers on the `reviewers` list, never the author; see "Release") |
 | `bloommd_changes` | the agent's change log, with `since` from a point in time |

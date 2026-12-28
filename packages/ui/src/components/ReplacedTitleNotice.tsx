@@ -17,10 +17,18 @@ export function ReplacedTitleNotice() {
   // Gone with its node, and once the title is back.
   if (!replaced || current === undefined || current === replaced.title || readOnly) return null;
 
+  // The message with the quotes pulled next to the title, so that a long title can take its own two lines.
+  const [before = "", after = ""] = t.replacedTitleNotice.split("%title%");
+  const long = replaced.title.length > 40;
+
   return (
     <div className="pointer-events-none absolute inset-x-3 bottom-44 z-20 flex justify-center xl:bottom-16">
-      <div role="status" data-testid="replaced-title-notice" className="pointer-events-auto flex min-w-0 max-w-md items-center gap-2 rounded-md border border-[#FF6B35] bg-[var(--color-surface-raised)] py-1.5 pl-3 pr-1.5 text-xs text-[var(--color-ink)] shadow-md">
-        <span className="min-w-0 [overflow-wrap:anywhere]">{t.replacedTitleNotice.replace("%title%", () => replaced.title)}</span>
+      <div role="status" data-testid="replaced-title-notice" className="pointer-events-auto flex min-w-0 max-w-md flex-wrap items-center justify-end gap-2 rounded-md border border-[#FF6B35] bg-[var(--color-surface-raised)] py-1.5 pl-3 pr-1.5 text-xs text-[var(--color-ink)] shadow-md">
+        <span className="min-w-0 flex-[1_1_12rem] [overflow-wrap:anywhere]">
+          {before.slice(0, -1)}
+          <span data-testid="replaced-title-name" title={replaced.title} className={long ? "line-clamp-2" : undefined}>{before.slice(-1)}{replaced.title}{after.slice(0, 1)}</span>
+          {after.slice(1)}
+        </span>
         <button type="button" data-testid="replaced-title-restore" onClick={restore} className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 font-semibold hover:bg-[var(--color-surface)] pointer-coarse:min-h-11">
           <RotateCcw size={14} aria-hidden="true" />
           {t.replacedTitleRestore}

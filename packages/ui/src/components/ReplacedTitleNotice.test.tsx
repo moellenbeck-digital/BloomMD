@@ -42,6 +42,17 @@ describe("#1306 the replaced-title notice", () => {
     expect(notice()!.textContent).toContain("Restore");
   });
 
+  test("cuts only a long title to two lines and keeps the sentence", () => {
+    const name = () => container.querySelector("[data-testid='replaced-title-name']")!;
+    render("de");
+    expect(name().className).toBe("");
+    const long = "Donaudampfschifffahrtsgesellschaftskapitaensmuetze";
+    useMindMapStore.setState({ replacedTitle: { nodeId: child, title: long, newTitle: "Theirs" } });
+    render("de");
+    expect(name().className).toBe("line-clamp-2");
+    expect(notice()!.textContent).toContain(`Dein Titel „${long}“ wurde ersetzt.`);
+  });
+
   test("restore renames the node and closes the notice", () => {
     render("de");
     flushSync(() => container.querySelector<HTMLButtonElement>("[data-testid='replaced-title-restore']")!.click());

@@ -91,8 +91,13 @@ describe("study bar progress", () => {
 describe("exam date field (#1407)", () => {
   function open(examDate: string | null) {
     const calls: Array<string | null> = [];
+    let redraw: () => void = () => undefined;
+    let change: (next: string | null) => void = () => undefined;
     function Panel() {
       const [date, setDate] = useState(examDate);
+      const [, setDraws] = useState(0);
+      redraw = () => setDraws((draws) => draws + 1);
+      change = setDate;
       return createElement(LearningStatus, {
         summary: { total: 3, rated: 1, mastered: 1, due: 1, unsure: 0 },
         spaced: true,
@@ -113,6 +118,10 @@ describe("exam date field (#1407)", () => {
     return {
       calls,
       field,
+      /** The map draws again, as it does for many reasons while the field is in use. */
+      redraw() { act(() => redraw()); },
+      /** The stored date changes from outside, e.g. from another device. */
+      arrive(next: string) { act(() => change(next)); },
       /** The browser reports a new value: an input event. */
       edit(value: string, bad = false) {
         badInput = bad;
@@ -136,6 +145,26 @@ describe("exam date field (#1407)", () => {
     panel.leave();
     expect(panel.calls).toEqual([]);
     expect(panel.field()).not.toBeNull();
+  });
+
+  test("a deleted part stays deleted when the map draws again", () => {
+    const panel = open("2026-10-15");
+    panel.edit("", true);
+    panel.redraw();
+    expect(panel.field()!.value).toBe("");
+    expect(panel.calls).toEqual([]);
+  });
+
+  test("a date from outside waits while the field has focus", () => {
+    const panel = open("2026-10-15");
+    expect(panel.field()!.value).toBe("2026-10-15");
+    panel.arrive("2027-01-02");
+    expect(panel.field()!.value).toBe("2026-10-15");
+    panel.leave();
+    expect(panel.field()!.value).toBe("2027-01-02");
+    panel.arrive("2027-03-04");
+    expect(panel.field()!.value).toBe("2027-03-04");
+    expect(panel.calls).toEqual([]);
   });
 
   test("retyping the deleted part stores the new date", () => {

@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben (Web-App): Speichern und Laden bleiben bei der Notiz, für die sie gestartet wurden. / Fixed (web app): saving and loading stay with the note they were started for.
 
 ## [Web-App 0.8.0-develop.81, Marketing 0.8.0-develop.81, Sync 0.8.0-develop.81] - 28.12.2026
 - Neu (Agent-Werkzeuge): Freigegebene Stände (Ticket 1299): Der Owner schreibt mit `agent stand anlegen <name> <karte…>` eine Auswahl von Karten unter einem Namen fest (je Karte Pfad, Hash und Inhalt, ersetzt Lock-Dateien in Git). `agent context --stand <name>` liefert genau diesen Stand, auch wenn die Karten seither geändert wurden. Stände lassen sich mit `agent stand vergleich` vergleichen, mit `zuruecksetzen` zurückschreiben (mit Verlauf, rückgängig machbar) und mit `export`/`import` als OKF-v0.2-Ordner sichern und wieder einlesen. Anlegen, Zurücksetzen und Import darf nur der Owner (Agentenschlüssel: `nur_owner`); Agenten sehen aus einem Stand nur Karten, die ihre Leserechte erlauben. / New (agent tools): frozen states: the owner pins a set of maps under a name; `agent context --stand` delivers exactly that text; compare, reset (with history) and OKF v0.2 export/import; only the owner may create, reset or import.

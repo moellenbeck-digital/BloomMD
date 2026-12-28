@@ -514,6 +514,14 @@ export default function Home() {
 
 type WebWorkspaceHost = NonNullable<ReturnType<typeof createWebPlatformAdapter>["workspace"]>;
 
+/** The open document if it is still the note of `doc`: same room, or same file and id (a room can be joined again). */
+function openNote(doc: MindMapDocument, room: unknown): MindMapDocument | null {
+  const { document: open, yDoc } = useMindMapStore.getState();
+  const same = open && (yDoc === room
+    || (open.filePath === doc.filePath && open.storage?.documentId === doc.storage?.documentId));
+  return same ? open : null;
+}
+
 function HomeContent({
   workspaceIdRef,
   onWorkspaceHost,
@@ -927,8 +935,11 @@ function HomeContent({
       }
       // Edits made while the request is in flight stay unsaved: only this revision is marked.
       const savedRevision = useMindMapStore.getState().editRevision;
+      // The answer applies to the note it was written for.
+      const written = useMindMapStore.getState().yDoc;
+      const onScreen = () => useMindMapStore.getState().yDoc === written;
       const saved = (): "saved" => {
-        useMindMapStore.getState().markSaved(savedRevision);
+        if (onScreen()) useMindMapStore.getState().markSaved(savedRevision);
         return "saved";
       };
       const workspace = browserWorkspaceRef.current;
@@ -998,7 +1009,7 @@ function HomeContent({
         storage?: MindMapDocument["storage"];
         fileRevision?: string;
       };
-      if (result.storage)
+      if (result.storage && onScreen())
         useMindMapStore.getState().setStorageMetadata(result.storage);
       if (result.fileRevision && useMindMapStore.getState().document?.filePath === doc.filePath)
         useMindMapStore.getState().setFileRevision(doc.filePath, result.fileRevision);
@@ -1030,20 +1041,22 @@ function HomeContent({
     return run;
   }, []);
   const persistDocument = useCallback(
-    (doc: MindMapDocument) =>
-      inSaveOrder(() => {
-        // The note may have moved on while waiting: write what it is now.
-        const open = useMindMapStore.getState().document;
-        const same = open?.filePath === doc.filePath && open.storage?.documentId === doc.storage?.documentId;
-        return writeDocument(same ? open : doc);
-      }),
+    (doc: MindMapDocument) => {
+      const asked = useMindMapStore.getState().yDoc;
+      return inSaveOrder(async () => {
+        // Write the note as it is now, and only while it is the open one.
+        const open = openNote(doc, asked);
+        return open ? writeDocument(open) : "superseded";
+      });
+    },
     [inSaveOrder, writeDocument],
   );
 
-  /** Toolbar and shortcut save: the outcome is shown by the toolbar and the conflict dialog. */
+  /** Toolbar and shortcut save. True if the note was saved and is still the open one. */
   const saveDocument = useCallback(
     async (doc: MindMapDocument) => {
-      await persistDocument(doc);
+      const asked = useMindMapStore.getState().yDoc;
+      return (await persistDocument(doc)) === "saved" && openNote(doc, asked) !== null;
     },
     [persistDocument],
   );
@@ -1059,7 +1072,9 @@ function HomeContent({
     if (!current || isWorkspaceMindMap(current) || state.readOnly) return true;
     if (state.editRevision <= state.savedRevision) return true;
     try {
-      if ((await persistDocument(current)) === "saved") return true;
+      const outcome = await persistDocument(current);
+      if (outcome === "saved") return true;
+      if (outcome === "superseded") return false;
     } catch (saveError) {
       console.error("[BloomMD] Saving before leaving the document failed:", saveError);
     }
@@ -1352,6 +1367,9 @@ function HomeContent({
       return;
     }
     const doc = await loadMindmap(filename, cloudWorkspace?.id);
+    // Load into the requested note only.
+    const open = useMindMapStore.getState().document;
+    if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) return;
     if (!keepScreen()) setDocument(doc);
   }, [
     browserWorkspaceFiles,
@@ -1842,7 +1860,7 @@ function HomeContent({
           });
         const roomWasLeft = useMindMapStore.getState().watchRoomDeparture();
         const { websocketUrl, permission, identity } = await requestTicket();
-        if (roomWasLeft() || !isCurrent()) return;
+        if (roomWasLeft() || !isCurrent() || useMindMapStore.getState().document?.storage?.documentId !== current.storage.documentId) return;
         useMindMapStore
           .getState()
           .connectSyncUrl(
@@ -3684,13 +3702,17 @@ function HomeContent({
             setConflict(null);
             // A file note: its queued edits and its room still hold "mine", which would return over the
             // chosen version with the next keystroke (#1251). Drop the session, load, join again.
+            // The choice applies to this note only.
+            const stillChosen = () => (currentFileRef.current || useMindMapStore.getState().document?.filePath) === pending.filename;
             const showStored = async () => {
+              if (!stillChosen()) return;
               const current = useMindMapStore.getState().document;
               const rejoinFile = Boolean(syncUrl && current && !current.storage && !isLocalDoc(current, browserWorkspaceFiles));
               if (!rejoinFile || !current) return reload();
               // Loaded first: the queued edits are only dropped once the chosen version is here.
               const stored = await loadMindmap(currentFileRef.current || current.filePath).catch(() => null);
               if (!stored) return setConflict(pending);
+              if (!stillChosen()) return;
               if (await useMindMapStore.getState().adoptStored(stored)) await connectDocumentSync(stored);
             };
             if (resolution === "reload") {

@@ -379,3 +379,20 @@ test("importing a note with invalid YAML names the file and the reason (#1261)",
   expect(useMindMapStore.getState().statusMessage).toContain("YAML");
   expect(created).toBe(0);
 });
+
+test("a save reported as not done shows no success check", async () => {
+  const win = new Window({ url: "https://bloommd.test/desktop" });
+  globalThis.window = win as unknown as Window & typeof globalThis.window;
+  globalThis.document = win.document as unknown as Document;
+  globalThis.localStorage = win.localStorage;
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const ref = createRef<ToolbarHandle>();
+  useMindMapStore.getState().setDocument(parseFile("digitaler-avatar.md", "# Digitaler Avatar\n"));
+  root = createRoot(container);
+  flushSync(() => root!.render(<Toolbar ref={ref} onSaveFile={async () => false} />));
+  await ref.current!.triggerSave();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  flushSync(() => {});
+  expect(container.querySelector(".lucide-check")).toBeNull();
+});

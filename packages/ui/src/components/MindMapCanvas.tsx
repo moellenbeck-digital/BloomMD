@@ -1,6 +1,5 @@
 "use client";
 
-import { ReplacedTitleNotice } from "./ReplacedTitleNotice";
 import { randomUuid } from "@bloommd/core/ids";
 import {
   ReactFlow,
@@ -544,7 +543,6 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
             )}
         </ReactFlow>
       )}
-      <ReplacedTitleNotice />
       </div>
     </div>
   );

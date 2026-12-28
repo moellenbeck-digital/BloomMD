@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Neu (Web-App und Desktop, gemeinsame Karten): Benennt jemand gleichzeitig denselben Knoten um und dein Titel geht dabei verloren, erscheint „Dein Titel „…“ wurde ersetzt.“ mit „Wiederherstellen“. Nicht beim Titel der Wurzel und nicht im Obsidian-Plugin (Ticket 1306). / New (web app and desktop, shared maps): if someone renames the same node at the same time and your title is lost, “Your title “…” was replaced.” appears with “Restore”. Not for the root title and not in the Obsidian plugin (ticket 1306).
 - Intern: Testläufe entfernen ihre Temp-Ordner (Ticket 1302). / Internal: test runs remove their temp folders (ticket 1302).
 - Behoben (CLI): Eine unbekannte Karte meldet im Vault- und im Cloud-Modus dasselbe („Map … not found.“, gleicher Exit-Code); der Vault-Modus nennt dabei keinen Dateipfad des Rechners mehr (Ticket 1313). / Fixed (CLI): an unknown map is now reported the same way in vault and cloud mode ("Map … not found.", same exit code); vault mode no longer shows a file path of the machine (ticket 1313).
 - Behoben (semantische Suche): Jede Karte erscheint höchstens einmal, mit ihrem besten Abschnitt; weitere Karten rücken nach, das Limit zählt Karten (Ticket 1312). / Fixed (semantic search): each map appears at most once, with its best section; further maps move up and the limit counts maps (ticket 1312).

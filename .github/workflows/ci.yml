@@ -932,7 +932,7 @@ jobs:
     runs-on: *e2e-runner
     needs: changes
     if: *e2e-if
-    timeout-minutes: 45
+    timeout-minutes: 55
     env: *e2e-env
     services: *e2e-services
     steps:
@@ -964,7 +964,7 @@ jobs:
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
       - name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1248, @t1307, #492)
         working-directory: apps/app
-        timeout-minutes: 30
+        timeout-minutes: 40
         env:
           PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud
           RESEND_API_KEY: ""

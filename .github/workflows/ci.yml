@@ -279,35 +279,29 @@ jobs:
           docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E '^bloommd-' | sort
           echo "::notice title=bun --version in images::plugin-build=$(docker run --rm --entrypoint bun bloommd-openclaw-plugin-build:ci --version) app-deps=$(docker run --rm --entrypoint bun bloommd-app-deps:ci --version) runner=$(bun --version)"
 
-  full-e2e:
+  # Full E2E runs in parallel parts (e2e-*) with the same setup; the job `full-e2e` below is the single gate over them. The
+  # merge rule and the autopilot depend on that name. A new part belongs into the `needs` and the result list of the gate
+  # (scripts/qa/ci-full-e2e-gate.test.ts checks this). The parts run beside `verify`, so main's wall time is bounded by the
+  # slowest job. Each part builds its own runner state: a step must not rely on files, servers or databases of another part.
+  # Measured in the single job before the split (successful runs, 67–83 min in total): offline cloud 13–16 min (22 in a
+  # run cut off at 85), offline file mode 16–19, agent gate cloud 7.5–11, @t346 3.5–5, multi-device 2–2.5.
+  e2e-core:
     # Pinned: playwright install-deps asks for fonts-freefont-ttf, which has no candidate on ubuntu-26.04 (the
     # current ubuntu-latest). Move to ubuntu-latest again once the Playwright version in bun.lock supports it.
-    runs-on: ubuntu-24.04
-    # Full E2E is an independent final gate. Running it beside verify keeps main's wall time
-    # bounded by the slower gate.
+    runs-on: &e2e-runner ubuntu-24.04
     needs: changes
-    if: >-
-      (
-        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-        (github.event_name == 'pull_request' && needs.changes.outputs.critical == 'true') ||
-        (github.event_name == 'workflow_dispatch' && inputs.run_full_e2e == true)
-      )
-    # 30 -> 40: the agent-gate cloud run (#600) adds a dev-server start and a migrated database.
-    # 40 -> 55: the trial suites (#274, #378) add two more dev-server starts, each with its own migrated database.
-    # 55 -> 65: the abuse-protection suite (#277) adds an app build, an app and a marketing server start and a migrated database.
-    # 65 -> 75: the offline suites in file mode (#862, #1003) add one sync server and one dev server, and run about 5–6.5 minutes
-    # locally (CI: about 9.8 minutes measured).
-    # 75 stays (#862): the t346 acceptance step adds about 3.7 minutes in CI; the whole job took about 39 minutes measured.
-    # 75 -> 85: recent runs took 47-64 minutes; the specs for #5, #53, #882, #556 and #894 add test time plus one more app
-    # build (http on an IP), so the margin would have been too small.
-    timeout-minutes: 85
-    env:
+    if: &e2e-if >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.critical == 'true') ||
+      (github.event_name == 'workflow_dispatch' && inputs.run_full_e2e == true)
+    timeout-minutes: 55
+    env: &e2e-env
       BLOOMMD_AUTH_SECRET: ci-only-auth-secret-that-is-long-and-random
       BLOOMMD_REQUIRE_AUTH: "1"
       NEXT_PUBLIC_SITE_URL: http://localhost:3211
       # CI sends no Plausible server signal; the plausible spec toggles this itself.
       BLOOMMD_PLAUSIBLE_DISABLED: "true"
-    services:
+    services: &e2e-services
       # Throwaway database for the agent-gate cloud E2E (#599 K6, #600 K8); same image as the verify job. The
       # credentials exist only for the lifetime of this job and are not secrets.
       postgres:
@@ -324,24 +318,31 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/docker-hub-mirror
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - &e2e-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &e2e-docker-mirror
+        uses: ./.github/actions/docker-hub-mirror
+      - &e2e-setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - &e2e-setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.4
-      - name: Cache Bun dependencies
+      - &e2e-bun-cache
+        name: Cache Bun dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'plugins/obsidian/bun.lock') }}
           restore-keys: |
             bun-${{ runner.os }}-
-      - name: Install workspace dependencies
+      - &e2e-install
+        name: Install workspace dependencies
         run: bun install --frozen-lockfile
-      - name: Cache Playwright browsers
+      - &e2e-browser-cache
+        name: Cache Playwright browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
@@ -354,7 +355,8 @@ jobs:
       # seconds before ran next to the stuck apt-get. Jobs without it installed in 10 to 21 s (#307).
       # The cause inside apt is not proven: if a hang still happens, the annotation names wchan,
       # children and lock owners.
-      - name: Stop PackageKit before apt runs
+      - &e2e-packagekit
+        name: Stop PackageKit before apt runs
         timeout-minutes: 2
         run: sudo systemctl mask --now packagekit.service || echo "::warning title=PackageKit::could not mask packagekit.service"
       # Two steps instead of `playwright install --with-deps`: the browser cache above only covers
@@ -371,14 +373,16 @@ jobs:
       # 3 x (120 s wait + 120 s attempt + 5 s ending) + 2 x 15 s pause = 765 s, hence the 15-minute
       # step limit. The cache key is the same as in mobile.yml (one Playwright version, set by
       # bun.lock), so a run on main fills the cache for both workflows.
-      - name: Install Playwright system dependencies
+      - &e2e-system-deps
+        name: Install Playwright system dependencies
         working-directory: apps/app
         timeout-minutes: 15
         run: >-
           "$GITHUB_WORKSPACE/scripts/ci-retry-network.sh"
           --label "Playwright system dependencies" --attempts 3 --timeout 120 --pause 15 --lock-wait 120
           -- ./node_modules/.bin/playwright install-deps chromium
-      - name: Install Playwright browser
+      - &e2e-browser
+        name: Install Playwright browser
         working-directory: apps/app
         timeout-minutes: 10
         run: >-
@@ -389,7 +393,6 @@ jobs:
       # A broken link in our docs should fail our pipeline, not just other people's.
       - name: Lint repository Markdown
         run: bun run packages/wiki-cli/src/index.ts workspace lint docs --format github
-
       - name: Build app production server for end-to-end tests
         working-directory: apps/app
         env:
@@ -614,42 +617,6 @@ jobs:
         env:
           PLAYWRIGHT_SERVER_MODE: production
         run: bun run test:e2e:wiki
-      # Cloud mode of `agent gate start` / `agent gate finish` (#599 K6, #600 K8): real auth, a real agent token,
-      # the migrated database above (migrations 019 and 020) and the sync server of that database. The Playwright
-      # config (playwright.agent-gate-t599.config.ts) starts the app itself and refuses an already running one.
-      - name: Migrate agent-gate database
-        env:
-          DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
-        run: bun run --cwd apps/app db:migrate
-      - name: Start sync server for agent-gate end-to-end tests
-        env:
-          DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
-          SYNC_PORT: "4599"
-          SYNC_ALLOWED_ORIGINS: http://localhost:3599
-          BLOOMMD_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
-          BLOOMMD_DIR: ${{ runner.temp }}/agent-gate-sync
-        run: |
-          set -euo pipefail
-          mkdir -p "$BLOOMMD_DIR"
-          nohup bun run --cwd packages/sync start > "$RUNNER_TEMP/agent-gate-sync.log" 2>&1 &
-          for _ in $(seq 1 60); do
-            if curl -fsS http://localhost:4599/health > /dev/null; then echo "sync server is up"; exit 0; fi
-            sleep 1
-          done
-          echo "::error title=agent-gate sync server::did not become healthy"; cat "$RUNNER_TEMP/agent-gate-sync.log"
-          exit 1
-      - name: Run agent gate cloud end-to-end tests
-        working-directory: apps/app
-        env:
-          PLAYWRIGHT_AGENT_GATE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
-          PLAYWRIGHT_AGENT_GATE_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
-        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
-        run: |
-          bun run test:e2e:agent-gate || {
-            code=$?
-            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
-            exit "$code"
-          }
       # Proof of the free trial account (#274) and its read-only mode (#378): the specs @t274 (K1-K10) and @t378 need real
       # auth and a real database, so they run here and not against the test system (its auth bypass makes a registration
       # impossible). Each suite gets its own throwaway database in the Postgres service above (the global mail budget lives
@@ -751,43 +718,102 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "open signup" 7 0
-      # @t261 in cloud mode (#492): the offline conflict spec against its own throwaway database. The Playwright config
-      # (playwright.offline-cloud.config.ts) starts its own sync server and app on that database, with real auth.
-      - name: Create and migrate offline cloud database
-        env:
-          PGPASSWORD: bloommd-ci-only
-        run: |
-          set -euo pipefail
-          psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
-          DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
-      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 16 passed and exactly 2 skipped. offline-collaboration has five
-      # cases, sync-unsaved-t1248 ten and @t1213 (sync-reopen) three; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
-      # they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
-      # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
-      # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049); look at the retry
-      # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 16.
-      # If a skip is removed or added on purpose, change the two numbers and this comment together.
-      - name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1248, #492)
+      # Area rights of the wiki bundle (#992, Refs #950): wiki-bereichsrechte-t950.spec.ts, the cases K1–K5 (without, alpha,
+      # all, spelling variants of BLOOMMD_WIKI_PUBLIC_AREAS). The variable is read once when the server starts, so the spec
+      # needs four runs, one per PLAYWRIGHT_T950_MODE (the same loop as the package script test:e2e:wiki-bereichsrechte-t950,
+      # but each run writes its own log, because ci-playwright-summary.sh reads only the first summary line of a log).
+      # playwright.wiki-bereichsrechte-t950.config.ts starts its own app on port 3314, so the runs go one after the other
+      # and after the steps above, never beside them (two `next dev` in the same project refuse to start). Strict like the
+      # steps above: exactly 2 (ohne) + 4 (alpha) + 2 (alles) + 2 (varianten) = 10 passed; nothing skipped or flaky (the spec
+      # registers only the cases of the current mode, so there is no intended skip). Typically the step takes about 1 to
+      # 1.5 minutes; the worst case is 4 x 180 s server start timeout = 12 minutes, hence the limit of 15 minutes. If a
+      # case is added or removed on purpose, change the numbers here and this comment together. The mode list in the loop
+      # below must stay in sync with T950_MODES (apps/app/e2e/wiki-bereichsrechte-t950-paths.ts) and with the package
+      # script test:e2e:wiki-bereichsrechte-t950.
+      - name: Run wiki bundle area rights end-to-end tests (@t950, #992)
         working-directory: apps/app
-        env:
-          PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud
-          RESEND_API_KEY: ""
-          RESEND_FROM_EMAIL: ""
+        timeout-minutes: 15
         run: |
           set -o pipefail
-          log="$RUNNER_TEMP/offline-cloud.log"
-          bun run test:e2e:offline-cloud 2>&1 | tee "$log" || {
+          fail=0
+          for entry in ohne:2 alpha:4 alles:2 varianten:2; do
+            mode="${entry%%:*}"; expected="${entry##*:}"
+            log="$RUNNER_TEMP/wiki-bereichsrechte-t950-$mode.log"
+            if ! PLAYWRIGHT_T950_MODE="$mode" bunx playwright test --config playwright.wiki-bereichsrechte-t950.config.ts 2>&1 | tee "$log"; then
+              for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+              fail=1
+            fi
+            "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki area rights t950 ($mode)" "$expected" 0 || fail=1
+          done
+          exit "$fail"
+      # Source requirement in the review view (#533, Refs #698): the two UI cases K1+K2 and K3 of wiki-proposals-t533.spec.ts.
+      # The default run ignores the spec, because the view only exists with BLOOMMD_WIKI_PROPOSALS_DIR and BLOOMMD_WIKI_DIR
+      # set; playwright.wiki-proposals-t533.config.ts sets both to temp folders and starts its own app on port 3313. So it
+      # runs after the steps above, never beside them (two `next dev` in the same project refuse to start). Strict like the
+      # steps above: exactly 2 passed; nothing skipped or flaky. If a case is added or removed on purpose, change the number
+      # here and this comment together. The worst case is 120 s server start timeout plus 2 x 90 s test timeout, hence the
+      # limit of 10 minutes.
+      - name: Run wiki proposal source requirement end-to-end tests (@t533)
+        working-directory: apps/app
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/wiki-proposals-t533.log"
+          bun run test:e2e:wiki-proposals-t533 2>&1 | tee "$log" || {
             code=$?
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 16 2
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki proposals t533" 2 0
+      # Same #894 check for the app. It stays last: it needs its own build, because NEXT_PUBLIC_* is baked in and both the
+      # origin check of the forms and the login redirect use it; the build overwrites .next. Strict: 3 cases, none skipped.
+      - name: Run app http-on-IP header end-to-end tests (#894)
+        working-directory: apps/app
+        timeout-minutes: 15
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_AUTH_BYPASS: "1"
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          NEXT_PUBLIC_MARKETING_URL: https://bloommd.io
+        run: |
+          set -o pipefail
+          ip="$(hostname -I | awk '{print $1}')"
+          [ -n "$ip" ] || { echo "::error title=http header app::no runner IP address"; exit 1; }
+          export PLAYWRIGHT_BASE_URL="http://$ip:3211" NEXT_PUBLIC_SITE_URL="http://$ip:3211" NEXT_PUBLIC_APP_URL="http://$ip:3211"
+          bun run build
+          log="$RUNNER_TEMP/http-ip-header-app.log"
+          bun run test:e2e -- --project=chromium e2e/http-ip-header-t894.spec.ts 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "http header app" 3 0
+
+  # Offline and sync suites without a database, one after the other (two `next dev` in the same project refuse to start).
+  e2e-offline-file:
+    runs-on: *e2e-runner
+    needs: changes
+    if: *e2e-if
+    timeout-minutes: 50
+    env: *e2e-env
+    steps:
+      - *e2e-checkout
+      - *e2e-docker-mirror
+      - *e2e-setup-node
+      - *e2e-setup-bun
+      - *e2e-bun-cache
+      - *e2e-install
+      - *e2e-browser-cache
+      - *e2e-packagekit
+      - *e2e-system-deps
+      - *e2e-browser
       # The offline specs in file mode (#862, #1003): @t261 (offline-collaboration), the first sync after offline work
       # (@t529, @t551), crossed moves of two devices (@t860, three cases) and the first edits before the first server
       # answer with the offline merge of node metadata (@t1060, #1060), and the shared history of room and devices
       # (@t861, four cases: input before the first answer, connection lost before the answer, two devices on one note,
       # large note) and clicking the open note again (@t1213). No database: playwright.offline.config.ts
-      # starts its own sync server and app on ports 3612, 4612 and 4622, apart from the cloud run above (3614, 4614).
+      # starts its own sync server and app on ports 3612, 4612 and 4622, apart from the cloud run in e2e-offline-cloud (3614, 4614).
       # The suites run one after the other, and the config resets
       # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on
       # ports 3613, 4613, 300 s per test instead of 180 s; the run with video is test:e2e:offline-t346:video). It has its
@@ -796,10 +822,10 @@ jobs:
       # case. A skipped case proves nothing (@t493 skips itself unless the project is chromium-offline). Playwright counts a
       # case that passed on a retry (CI: 2 retries) as flaky, not as passed, so a flaky case fails the step. The known
       # flakes are fixed: #1010 (cold start of the dev server, first @t261 case) in PR #1017 and #1015 (@t551) in PR #1016.
-      # The run takes about 5–6.5 minutes locally (CI: about 9.8 minutes measured) with one sync server and one dev server.
+      # The run takes about 5–6.5 minutes locally (CI: 16–19 minutes measured) with one sync server and one dev server.
       - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, @t861, @t1060, @t1213, @t1251, #862)
         working-directory: apps/app
-        timeout-minutes: 20
+        timeout-minutes: 28
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/offline.log"
@@ -858,78 +884,145 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "collaboration t46" 6 0
-      # Area rights of the wiki bundle (#992, Refs #950): wiki-bereichsrechte-t950.spec.ts, the cases K1–K5 (without, alpha,
-      # all, spelling variants of BLOOMMD_WIKI_PUBLIC_AREAS). The variable is read once when the server starts, so the spec
-      # needs four runs, one per PLAYWRIGHT_T950_MODE (the same loop as the package script test:e2e:wiki-bereichsrechte-t950,
-      # but each run writes its own log, because ci-playwright-summary.sh reads only the first summary line of a log).
-      # playwright.wiki-bereichsrechte-t950.config.ts starts its own app on port 3314, so the runs go one after the other
-      # and after the steps above, never beside them (two `next dev` in the same project refuse to start). Strict like the
-      # steps above: exactly 2 (ohne) + 4 (alpha) + 2 (alles) + 2 (varianten) = 10 passed; nothing skipped or flaky (the spec
-      # registers only the cases of the current mode, so there is no intended skip). Typically the step takes about 1 to
-      # 1.5 minutes; the worst case is 4 x 180 s server start timeout = 12 minutes, hence the limit of 15 minutes. If a
-      # case is added or removed on purpose, change the numbers here and this comment together. The mode list in the loop
-      # below must stay in sync with T950_MODES (apps/app/e2e/wiki-bereichsrechte-t950-paths.ts) and with the package
-      # script test:e2e:wiki-bereichsrechte-t950.
-      - name: Run wiki bundle area rights end-to-end tests (@t950, #992)
-        working-directory: apps/app
-        timeout-minutes: 15
-        run: |
-          set -o pipefail
-          fail=0
-          for entry in ohne:2 alpha:4 alles:2 varianten:2; do
-            mode="${entry%%:*}"; expected="${entry##*:}"
-            log="$RUNNER_TEMP/wiki-bereichsrechte-t950-$mode.log"
-            if ! PLAYWRIGHT_T950_MODE="$mode" bunx playwright test --config playwright.wiki-bereichsrechte-t950.config.ts 2>&1 | tee "$log"; then
-              for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
-              fail=1
-            fi
-            "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki area rights t950 ($mode)" "$expected" 0 || fail=1
-          done
-          exit "$fail"
 
-      # Source requirement in the review view (#533, Refs #698): the two UI cases K1+K2 and K3 of wiki-proposals-t533.spec.ts.
-      # The default run ignores the spec, because the view only exists with BLOOMMD_WIKI_PROPOSALS_DIR and BLOOMMD_WIKI_DIR
-      # set; playwright.wiki-proposals-t533.config.ts sets both to temp folders and starts its own app on port 3313. So it
-      # runs after the steps above, never beside them (two `next dev` in the same project refuse to start). Strict like the
-      # steps above: exactly 2 passed; nothing skipped or flaky. If a case is added or removed on purpose, change the number
-      # here and this comment together. The worst case is 120 s server start timeout plus 2 x 90 s test timeout, hence the
-      # limit of 10 minutes.
-      - name: Run wiki proposal source requirement end-to-end tests (@t533)
-        working-directory: apps/app
-        timeout-minutes: 10
-        run: |
-          set -o pipefail
-          log="$RUNNER_TEMP/wiki-proposals-t533.log"
-          bun run test:e2e:wiki-proposals-t533 2>&1 | tee "$log" || {
-            code=$?
-            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
-            exit "$code"
-          }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki proposals t533" 2 0
-      # Same #894 check for the app. It stays last: it needs its own build, because NEXT_PUBLIC_* is baked in and both the
-      # origin check of the forms and the login redirect use it; the build overwrites .next. Strict: 3 cases, none skipped.
-      - name: Run app http-on-IP header end-to-end tests (#894)
-        working-directory: apps/app
-        timeout-minutes: 15
+  # The offline conflict suite in cloud mode. The Postgres service gives the admin database that creates its own one.
+  e2e-offline-cloud:
+    runs-on: *e2e-runner
+    needs: changes
+    if: *e2e-if
+    timeout-minutes: 45
+    env: *e2e-env
+    services: *e2e-services
+    steps:
+      - *e2e-checkout
+      - *e2e-docker-mirror
+      - *e2e-setup-node
+      - *e2e-setup-bun
+      - *e2e-bun-cache
+      - *e2e-install
+      - *e2e-browser-cache
+      - *e2e-packagekit
+      - *e2e-system-deps
+      - *e2e-browser
+      # @t261 in cloud mode (#492): the offline conflict spec against its own throwaway database. The Playwright config
+      # (playwright.offline-cloud.config.ts) starts its own sync server and app on that database, with real auth.
+      - name: Create and migrate offline cloud database
         env:
-          PLAYWRIGHT_SERVER_MODE: production
-          BLOOMMD_E2E_AUTH_BYPASS: "1"
-          BLOOMMD_E2E_TEST_MODE: "1"
-          BLOOMMD_LOCAL_DEPLOYMENT: "1"
-          NEXT_PUBLIC_MARKETING_URL: https://bloommd.io
+          PGPASSWORD: bloommd-ci-only
+        run: |
+          set -euo pipefail
+          psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
+          DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
+      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 16 passed and exactly 2 skipped. offline-collaboration has five
+      # cases, sync-unsaved-t1248 ten and @t1213 (sync-reopen) three; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
+      # they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
+      # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
+      # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049); look at the retry
+      # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 16.
+      # If a skip is removed or added on purpose, change the two numbers and this comment together.
+      - name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1248, #492)
+        working-directory: apps/app
+        timeout-minutes: 30
+        env:
+          PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud
+          RESEND_API_KEY: ""
+          RESEND_FROM_EMAIL: ""
         run: |
           set -o pipefail
-          ip="$(hostname -I | awk '{print $1}')"
-          [ -n "$ip" ] || { echo "::error title=http header app::no runner IP address"; exit 1; }
-          export PLAYWRIGHT_BASE_URL="http://$ip:3211" NEXT_PUBLIC_SITE_URL="http://$ip:3211" NEXT_PUBLIC_APP_URL="http://$ip:3211"
-          bun run build
-          log="$RUNNER_TEMP/http-ip-header-app.log"
-          bun run test:e2e -- --project=chromium e2e/http-ip-header-t894.spec.ts 2>&1 | tee "$log" || {
+          log="$RUNNER_TEMP/offline-cloud.log"
+          bun run test:e2e:offline-cloud 2>&1 | tee "$log" || {
             code=$?
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "http header app" 3 0
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 16 2
+
+  # `agent gate` in the cloud: migrated database and its sync server.
+  e2e-agent-gate:
+    runs-on: *e2e-runner
+    needs: changes
+    if: *e2e-if
+    timeout-minutes: 30
+    env: *e2e-env
+    services: *e2e-services
+    steps:
+      - *e2e-checkout
+      - *e2e-docker-mirror
+      - *e2e-setup-node
+      - *e2e-setup-bun
+      - *e2e-bun-cache
+      - *e2e-install
+      - *e2e-browser-cache
+      - *e2e-packagekit
+      - *e2e-system-deps
+      - *e2e-browser
+      # Cloud mode of `agent gate start` / `agent gate finish` (#599 K6, #600 K8): real auth, a real agent token,
+      # the migrated database above (migrations 019 and 020) and the sync server of that database. The Playwright
+      # config (playwright.agent-gate-t599.config.ts) starts the app itself and refuses an already running one.
+      - name: Migrate agent-gate database
+        env:
+          DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
+        run: bun run --cwd apps/app db:migrate
+      - name: Start sync server for agent-gate end-to-end tests
+        env:
+          DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
+          SYNC_PORT: "4599"
+          SYNC_ALLOWED_ORIGINS: http://localhost:3599
+          BLOOMMD_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
+          BLOOMMD_DIR: ${{ runner.temp }}/agent-gate-sync
+        run: |
+          set -euo pipefail
+          mkdir -p "$BLOOMMD_DIR"
+          nohup bun run --cwd packages/sync start > "$RUNNER_TEMP/agent-gate-sync.log" 2>&1 &
+          for _ in $(seq 1 60); do
+            if curl -fsS http://localhost:4599/health > /dev/null; then echo "sync server is up"; exit 0; fi
+            sleep 1
+          done
+          echo "::error title=agent-gate sync server::did not become healthy"; cat "$RUNNER_TEMP/agent-gate-sync.log"
+          exit 1
+      - name: Run agent gate cloud end-to-end tests
+        working-directory: apps/app
+        env:
+          PLAYWRIGHT_AGENT_GATE_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_agent_gate
+          PLAYWRIGHT_AGENT_GATE_SYNC_SECRET: ci-only-sync-secret-that-is-long-and-random-32
+        # The job log is the only place the page state of a failed case shows up: print Playwright's page snapshots.
+        run: |
+          bun run test:e2e:agent-gate || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+
+  # The gate. Green only if `changes` and every part report success; failure, cancelled and skipped are red
+  # (scripts/ci-require-success.sh). It is skipped only where the parts are skipped on purpose (the condition above, for
+  # example a pull request without critical paths). A failed or cancelled `changes` job makes it red, not skipped.
+  full-e2e:
+    runs-on: ubuntu-24.04
+    needs:
+      - changes
+      - e2e-core
+      - e2e-offline-file
+      - e2e-offline-cloud
+      - e2e-agent-gate
+    if: >-
+      always() &&
+      (
+        needs.changes.result != 'success' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+        (github.event_name == 'pull_request' && needs.changes.outputs.critical == 'true') ||
+        (github.event_name == 'workflow_dispatch' && inputs.run_full_e2e == true)
+      )
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Require success of every part
+        run: >-
+          scripts/ci-require-success.sh
+          "changes=${{ needs.changes.result }}"
+          "e2e-core=${{ needs.e2e-core.result }}"
+          "e2e-offline-file=${{ needs.e2e-offline-file.result }}"
+          "e2e-offline-cloud=${{ needs.e2e-offline-cloud.result }}"
+          "e2e-agent-gate=${{ needs.e2e-agent-gate.result }}"
 
   embedding-probe:
     # HTTP behaviour of the embedding service (#692, #743): the real image with the real model, started with the limits of

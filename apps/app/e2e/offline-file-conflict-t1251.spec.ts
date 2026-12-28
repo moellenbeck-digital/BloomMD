@@ -1,4 +1,4 @@
-import { test, type Browser, type TestInfo } from "@playwright/test";
+import { test, type Browser, type Page, type TestInfo } from "@playwright/test";
 import { addChild, apiUrl, expect, expectQueued, finish, node, openDocument, rename, serverTitles, startRun, type Client, type Run } from "./offline-helpers";
 
 // @t1251 — file mode: a save over a note that someone else changed shows the conflict dialog. A file note has
@@ -120,6 +120,21 @@ test("@t1251 file mode: edits queued before a page reload do not replace a chang
   }
 });
 
+const checkmark = (page: Page) => page.getByTestId("toolbar-save").locator("svg.lucide-check");
+
+/** Remembers whether the save button showed its checkmark at any time from now on. */
+async function watchCheckmark(page: Page) {
+  await page.evaluate(() => {
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[data-testid="toolbar-save"] svg.lucide-check')) return;
+      observer.disconnect();
+      document.body.dataset.checkmark = "seen";
+    });
+    observer.observe(document.body, { subtree: true, childList: true, attributes: true });
+  });
+  return () => page.evaluate(() => document.body.dataset.checkmark === "seen");
+}
+
 const alphaUrl = (run: Run) => (url: URL) => url.pathname === apiUrl(run.alphaFile);
 
 /** How often each of these titles is stored. */
@@ -140,6 +155,7 @@ test("@t1251 file mode: own saves without sync cause no conflict after reopening
     // Saved while staying in the note: the new node must not arrive a second time later.
     await addChild(a.page, "Alpha", "Neu ohne Sync");
     await a.page.getByTestId("toolbar-save").click();
+    await expect(checkmark(a.page)).toBeVisible();
     await expect.poll(() => stored(run!, "Neu ohne Sync"), { timeout: 20_000 }).toEqual([1]);
 
     // Saved by leaving, then opened again and saved once more.
@@ -247,6 +263,116 @@ test("@t1251 file mode: a failed reload of the saved version keeps the queued ed
     await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
     await expect(node(a.page, "Beta von B")).toBeVisible();
     await expect(node(a.page, "Alpha von A")).toHaveCount(0);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+/** A holds a save of the edited note and moves on to the comparison note. */
+async function switchWhileSaving(browser: Browser, testInfo: TestInfo, saves: 1 | 2) {
+  const { run, a, b } = await startRun(browser, testInfo);
+  await b.close();
+  await openCompareNote(a, run);
+  await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+  await openDocument(a.page, run);
+  await cutSync(a);
+  await rename(a.page, "Alpha", "Alpha von A");
+
+  const written: string[] = [];
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await a.page.route("**/api/mindmaps/**", async (route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    written.push(decodeURIComponent(new URL(route.request().url()).pathname.split("/").pop() ?? ""));
+    if (written.length > 1) return route.continue();
+    const response = await route.fetch();
+    await held;
+    await route.fulfill({ response });
+  });
+  for (let save = 0; save < saves; save += 1) await a.page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(() => written.length).toBe(1);
+  await a.page.locator(`[data-testid="mindmap-tab-close"][data-filename="${run.alphaFile}"]`).click();
+  await a.page.getByTestId("mindmap-tab-close-discard").click();
+  await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+  return { run, a, written, release: () => release() };
+}
+
+test("@t1251 file mode: a waiting save stays with its note", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await switchWhileSaving(browser, testInfo, 2);
+    run = started.run;
+    const { a, written, release } = started;
+    const before = await serverTitles(run, run.compareFile);
+    const checked = await watchCheckmark(a.page);
+    release();
+    await a.page.waitForTimeout(3_000);
+    expect(await serverTitles(run, run.compareFile), "the other note is unchanged").toEqual(before);
+    expect(written, "no write to the other note").toEqual([run.alphaFile]);
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+    await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
+    expect(await checked(), "no checkmark on the other note").toBe(false);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1251 file mode: a save answer applies to its note only", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await switchWhileSaving(browser, testInfo, 1);
+    run = started.run;
+    const { a, release } = started;
+    await rename(a.page, "Beta", "Beta neu");
+    await expect(a.page.getByTestId("mindmap-tab-unsaved")).toBeVisible();
+    const answered = a.page.waitForResponse((response) => response.request().method() === "PUT");
+    const checked = await watchCheckmark(a.page);
+    release();
+    await (await answered).finished();
+    await a.page.waitForTimeout(1_000);
+    await expect(a.page.getByTestId("mindmap-tab-unsaved"), "the edit is still unsaved").toBeVisible();
+    expect(await checked(), "no checkmark on the other note").toBe(false);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1251 file mode: loading the saved version applies to its note only", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await openCompareNote(a, run);
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+    await openDocument(a.page, run);
+    await cutSync(a);
+    await rename(b.page, "Beta", "Beta von B");
+    await expect.poll(() => titles(run!), { timeout: 20_000 }).toContain("Beta von B");
+    await b.close();
+    await rename(a.page, "Alpha", "Alpha von A");
+    await a.page.keyboard.press("ControlOrMeta+s");
+    await expect(a.page.getByTestId("conflict-dialog")).toBeVisible();
+
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let asked = 0;
+    await a.page.route(alphaUrl(run), async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      asked += 1;
+      await held;
+      await route.fallback();
+    });
+    await a.page.getByTestId("conflict-reload").click();
+    await expect.poll(() => asked).toBeGreaterThan(0);
+    await a.page.locator(`[data-testid="mindmap-tab-close"][data-filename="${run.alphaFile}"]`).click();
+    const discard = a.page.getByTestId("mindmap-tab-close-discard");
+    if (await discard.isVisible().catch(() => false)) await discard.click();
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+    release();
+    await a.page.waitForTimeout(2_000);
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`), "the other note stays").toBeVisible();
+    await expect(node(a.page, "Beta von B")).toHaveCount(0);
   } finally {
     await finish(run, testInfo);
   }

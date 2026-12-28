@@ -586,6 +586,8 @@ test("renaming over a foreign change shows the conflict and keeps the file and i
   flushSync(() => item()!.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true }) as unknown as Event));
   click("file-context-rename");
   await waitFor(() => Boolean(byId("rename-mindmap-input")));
+  // The dialog resets its draft in a mount effect. Typing before that effect ran is overwritten.
+  await new Promise((resolve) => setTimeout(resolve, 30));
   const input = byId("rename-mindmap-input") as HTMLInputElement;
   // The dialog is lazy: it is in the DOM before React has run its mount effect, which sets the draft to
   // the current title and would undo a change made before. React queued it with setImmediate, so it runs first.

@@ -373,6 +373,45 @@ Das Ausliefern des Ordners (Webserver, Ingress) gehört nicht zu diesem Muster; 
 Dateien in `/data/learnings-export`. Der Export enthält Learnings als Klartext, also vor dem Veröffentlichen die
 Zugriffsfrage klären.
 
+## Freigegebene Stände (Ticket #1299)
+
+Ein **Stand** schreibt eine Auswahl von Karten unter einem Namen fest (z. B. `skills-agent-x-v3`), statt dass Agenten den
+jeweils neuesten Text lesen. Er ersetzt Lock-Dateien in Git. Je Karte gehören Pfad, Hash (`contentRevision`, wie bei
+Dateiversionen) und der Inhalt dazu. Ziel ist wie bei den Einzelbefehlen `--vault <ordner>` oder `--cloud <url> [--workspace <id>]`;
+die Ausgabe ist JSON, ein Fehler hat `ok: false`, einen `code` und Exitcode 1.
+
+```bash
+bloommd-wiki agent stand anlegen skills-agent-x-v3 Arbeit/Release.md Arbeit/Plan.md --vault /data/learnings   # nur Owner
+bloommd-wiki agent stand liste --vault /data/learnings
+bloommd-wiki agent stand zeigen skills-agent-x-v3 [--inhalt] --vault /data/learnings
+bloommd-wiki agent stand vergleich skills-agent-x-v2 skills-agent-x-v3 --vault /data/learnings   # neu, entfernt, geaendert (alt, neu), gleich
+bloommd-wiki agent stand zuruecksetzen skills-agent-x-v2 --vault /data/learnings                 # nur Owner
+bloommd-wiki agent stand export skills-agent-x-v3 ./bundle --vault /data/learnings
+bloommd-wiki agent stand import ./bundle --vault /data/learnings                                 # nur Owner
+BLOOMMD_AGENT_KEY=… bloommd-wiki agent context --stand skills-agent-x-v3 --vault /data/learnings  # genau diese Texte
+```
+
+- **Owner-Regel.** `anlegen`, `zuruecksetzen` und `import` darf nur der Owner: im Vault, wer **ohne** `BLOOMMD_AGENT_KEY`
+  aufruft (jeder gesetzte Schlüssel, auch ein falscher oder leerer, ist ein Agent); in der Cloud ein Token ohne Beschränkung. Ein Agent bekommt
+  `nur_owner`, und es wird nichts geschrieben.
+- **Lesen** (`liste`, `zeigen`, `vergleich`, `export`, `context`) folgt den Leserechten des Agenten: Karten in einem Bereich mit `kein`
+  fehlen auch im Stand, geliefert wird nur die Zahl `ausgeblendet`, nie Pfad oder Inhalt. `agent context` liefert nur mit `--stand`
+  etwas, ohne kommt `stand_fehlt`.
+- **Ablageformat.** Ein Stand liegt über `KnowledgeStore` im Bereich `Staende/<name>/`: `Stand-Manifest.md` (Name, angelegt am/von, je Karte
+  Pfad, Hash und Kopie, im OKF-v0.2-Kopf) und je Karte eine Markdown-Kopie, Zeichen für Zeichen wie die Karte beim Festschreiben.
+  Ein Stand wird nie überschrieben (`stand_existiert`). Passt eine Kopie nicht mehr zu ihrem Hash, liefert `context` einen Fehler
+  (`stand_beschaedigt`) statt Text. Die Kopien erscheinen in der Suche des Owners wie normale Karten. In der Cloud braucht der Agent-Token
+  zusätzlich ein Leserecht auf den Bereich `Staende`; im Vault nicht.
+- **Zurücksetzen** schreibt die Karten des Stands als aktuellen Inhalt zurück (fehlende werden neu angelegt, gleiche bleiben unberührt)
+  und ist eine normale Änderung: sie steht im `agent log` (Werkzeug `bloommd_stand_reset`) und lässt sich mit `agent undo <change-id>` zurücknehmen.
+- **Export und Import.** `export` schreibt ein OKF-v0.2-Bundle in einen leeren oder neuen Ordner: `index.md` (Seitenliste), `log.md`,
+  `stand.json` (Manifest) und `karten/`. `bloommd-wiki lint <ordner>` findet nichts. Eine Karte ohne `type` bekommt dafür `type: karte` im Kopf; `import`
+  nimmt es wieder heraus, prüft jede Kopie gegen ihren Hash (`hash_stimmt_nicht`) und legt denselben Stand mit denselben Hashes an.
+
+**REST.** Eine einzelne Karte lässt sich als rohes Markdown lesen: `GET /api/mindmaps/<datei>?format=markdown` liefert `text/markdown`
+mit Frontmatter und Überschriften (ohne Knoten-IDs). Rechte, 401 und 404 sind wie beim JSON-Lesen. Ohne Parameter (oder mit `format=json`) liefert
+der Aufruf wie bisher Knoten und Frontmatter; ein unbekanntes Format gibt 400 `UNKNOWN_FORMAT`.
+
 ## Wochenroutine: Review für den Chief of Staff
 
 Montags 07:00 UTC liefert [`scripts/learnings-review.sh`](../scripts/learnings-review.sh) die Meldung von

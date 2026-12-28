@@ -13,7 +13,7 @@
  */
 import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { areaCovers, cloudAreaOf, vaultAreaPath } from "@bloommd/core/agent-ledger";
+import { areaCovers, cloudAreaOf, cloudFilenameFromPath, vaultAreaPath } from "@bloommd/core/agent-ledger";
 import { parseFrontmatter } from "@bloommd/core/frontmatter";
 import {
   isKnowledgeInputError,
@@ -376,7 +376,7 @@ function areaOf(service: KnowledgeService, path: string): string {
   return service.store.kind === "cloud" ? cloudAreaOf(path) : vaultAreaPath(path);
 }
 
-/** A learning path from the command line: inside the vault and inside the Learnings area. */
+/** A learning path from the command line: inside the vault and inside the Learnings area. The cloud name ("Learnings › x – Titel.md") is made from `Learnings/x/Titel.md` before the area is checked (#1313). */
 function learningPath(service: KnowledgeService, path: string): string {
   if (service.store.kind === "vault") {
     try {
@@ -384,6 +384,9 @@ function learningPath(service: KnowledgeService, path: string): string {
     } catch (error) {
       throw usageError(error instanceof Error ? error.message : String(error));
     }
+  } else {
+    if (path.split("/").some((part) => part.trim() === "." || part.trim() === "..")) throw usageError(`"${path}" ist kein Pfad im Bereich ${LEARNINGS_AREA}.`);
+    path = cloudFilenameFromPath(path);
   }
   if (!areaCovers(LEARNINGS_AREA, areaOf(service, path))) throw usageError(`"${path}" liegt nicht im Bereich ${LEARNINGS_AREA}.`);
   return path;

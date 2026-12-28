@@ -409,6 +409,39 @@ test.describe("discoverable workflows", () => {
     await expect(page.locator(NEW_NODE_SELECTOR).first()).toBeVisible();
   });
 
+  test("keeps every letter typed right after Tab and Enter @t1262", async ({ page, request }) => {
+    const email = uniqueEmail("type-after-create");
+    await createAccount(request, email);
+    await suppressOnboarding(page);
+    await login(page, email);
+
+    const rootNode = page.locator('[data-node-label="TypeScript"]').first();
+    await expect(rootNode).toBeVisible();
+    await rootNode.click();
+    await expect(rootNode).toBeFocused();
+
+    // No pause between the keys: the name field is not open yet when the letters arrive.
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("Anruf Herr Meier");
+    await expect(page.getByTestId("node-rename-input")).toHaveValue("Anruf Herr Meier");
+    await page.keyboard.press("Enter");
+    await expect(page.locator('[data-node-label="Anruf Herr Meier"]')).toBeVisible();
+    await expect(page.locator('[data-node-label="Anruf Herr Meier"]')).toBeFocused();
+
+    // A German keyboard sends a key event for "ü". keyboard.type() would only insert the text,
+    // which has no target while the name field is not open yet. The session is opened before
+    // Enter, so that it adds no pause in which the field could open.
+    const cdp = await page.context().newCDPSession(page);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("R");
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ü", text: "ü" });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ü" });
+    await page.keyboard.type("ckruf");
+    await expect(page.getByTestId("node-rename-input")).toHaveValue("Rückruf");
+    await page.keyboard.press("Enter");
+    await expect(page.locator('[data-node-label="Rückruf"]')).toBeVisible();
+  });
+
   test("opens command palette and switches to a searched mindmap", async ({ page, request }) => {
     const email = uniqueEmail("command-palette");
     await createAccount(request, email);

@@ -529,6 +529,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const commitMetadataField = (field: keyof MetadataDraft) => {
     const value = metadataDraft[field].trim();
     // Empty optional facts are removed instead of being stored as "".
+    // A partly emptied date also reads "", so the due field does not commit while the browser reports badInput (#1349).
     if (field === "blockedBy" && metadata?.status !== "blocked") return;
     if ((field === "due" || field === "assignee" || field === "blockedBy") && !value) {
       const next = { kind, ...metadata };
@@ -837,7 +838,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         {kind === "task" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.dueDate}
-            <input type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onBlur={() => commitMetadataField("due")} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
+            <input type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onBlur={(event) => { if (!event.target.validity?.badInput) commitMetadataField("due"); }} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
           </label>
         )}
         {(kind === "task" || kind === "decision") && (

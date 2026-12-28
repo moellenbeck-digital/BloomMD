@@ -92,6 +92,14 @@ export class KnowledgeConflictError extends Error {
   }
 }
 
+/** A map that does not exist, in the vault and in the cloud alike: one message form (`Map "<path>" not found.`), so the CLI answers the same in both modes (#1313). */
+export class KnowledgeMapNotFoundError extends Error {
+  constructor(path: string) {
+    super(`Map "${path}" not found.`);
+    this.name = "KnowledgeMapNotFoundError";
+  }
+}
+
 /** A whole-document cloud save (undo, approved proposal) while someone has the map open. */
 export class KnowledgeMapOpenError extends Error {
   constructor(path: string) {
@@ -241,7 +249,7 @@ export class VaultKnowledgeStore implements KnowledgeStore {
    * Verknüpfte Dateien: Änderung landet in der verknüpften Datei.
    */
   async resolve(path: string): Promise<{ safe: string; full: string }> {
-    const notFound = () => new Error(`Map "${path}" not found.`);
+    const notFound = () => new KnowledgeMapNotFoundError(path);
     const asked = await this.onDisk(safeVaultPath(path).split("/"));
     const realRoot = await realpath(this.root);
     // Asked of the file system itself, not of the folder listings: those may be a moment old.
@@ -399,6 +407,8 @@ export class CloudKnowledgeStore implements KnowledgeStore {
 
   async read(path: string): Promise<KnowledgeDocument> {
     const response = await this.request(`/api/mindmaps/${encodeURIComponent(path)}`);
+    // Only 404 means "no such map" (production 0.8.0-develop.71 and main both answer an unknown map so); any other status stays a failure.
+    if (response.status === 404) throw new KnowledgeMapNotFoundError(path);
     if (!response.ok) throw new Error(`BloomMD cloud could not read ${path} (${response.status}).`);
     const body = (await response.json()) as {
       filePath: string;

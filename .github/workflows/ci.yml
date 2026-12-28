@@ -759,12 +759,54 @@ jobs:
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/wiki-proposals-t533.log"
-          bun run test:e2e:wiki-proposals-t533 2>&1 | tee "$log" || {
+          PLAYWRIGHT_JSON_OUTPUT_NAME="$RUNNER_TEMP/wiki-proposals-t533.json" bun run test:e2e:wiki-proposals-t533 --reporter=list,json 2>&1 | tee "$log" || {
             code=$?
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki proposals t533" 2 0
+      # Server rows of the wiki acceptance (#698): K3b, K4f, K6b, K9b, K10d. wiki-abnahme-t698.spec.ts (5 cases) and the six
+      # specs @t531–@t537 without own server (4+7+3+8+7+5 = 34 cases) run in playwright.wiki-abnahme-t698.config.ts against its
+      # own production server on port 3315 with ONE bundle (reference bundle + marker page with links + load pages: 1000 pages in the released
+      # area, 7 pages in blocked areas) and one env configuration, the same one the test system needs (docs/LLM-WIKI-ABNAHME.md §6).
+      # NEXT_PUBLIC_* must match that config; the build overwrites .next, so it has its own. Strict: exactly 34 + 5 = 39 passed,
+      # nothing skipped or flaky (a skipped @t698 case means "nicht messbar", which is allowed only on the test system, never
+      # here). Then `wiki:abnahme --e2e-bericht --e2e-streng` turns the JSON reports (this run and the @t533 review view above) into the
+      # rows and turns the step red unless ALL FIVE rows are "bestanden" (nicht messbar is an error here); the reports must carry
+      # this commit, one place and a recent time in config.metadata, and no errors[]. If a case is added or removed on purpose, change the number here and this comment together.
+      - name: Build app production server for wiki acceptance end-to-end tests (@t698)
+        working-directory: apps/app
+        env:
+          BLOOMMD_E2E_AUTH_BYPASS: "1"
+          BLOOMMD_E2E_TEST_MODE: "1"
+          BLOOMMD_LOCAL_DEPLOYMENT: "1"
+          BLOOMMD_REQUIRE_AUTH: "1"
+          NEXT_PUBLIC_SITE_URL: http://localhost:3315
+          NEXT_PUBLIC_APP_URL: http://localhost:3315
+          NEXT_PUBLIC_MARKETING_URL: http://localhost:3215
+        run: bun run build
+      - name: Run wiki acceptance server rows end-to-end tests (@t698)
+        working-directory: apps/app
+        timeout-minutes: 20
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ runner.temp }}/wiki-abnahme-t698.json
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/wiki-abnahme-t698.log"
+          bun run test:e2e:wiki-abnahme-t698 --reporter=list,json 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki abnahme t698" 39 0
+      - name: Wiki acceptance server rows from the reports (@t698)
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          bun run wiki:abnahme --nur K3,K4,K6,K9,K10 --e2e-streng \
+            --e2e-bericht "$RUNNER_TEMP/wiki-abnahme-t698.json" \
+            --e2e-bericht "$RUNNER_TEMP/wiki-proposals-t533.json" 2>&1 | tee "$RUNNER_TEMP/wiki-abnahme-zeilen.log"
       # Same #894 check for the app. It stays last: it needs its own build, because NEXT_PUBLIC_* is baked in and both the
       # origin check of the forms and the login redirect use it; the build overwrites .next. Strict: 3 cases, none skipped.
       - name: Run app http-on-IP header end-to-end tests (#894)
@@ -890,7 +932,7 @@ jobs:
     runs-on: *e2e-runner
     needs: changes
     if: *e2e-if
-    timeout-minutes: 45
+    timeout-minutes: 55
     env: *e2e-env
     services: *e2e-services
     steps:
@@ -922,7 +964,7 @@ jobs:
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
       - name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1248, @t1307, #492)
         working-directory: apps/app
-        timeout-minutes: 30
+        timeout-minutes: 40
         env:
           PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud
           RESEND_API_KEY: ""

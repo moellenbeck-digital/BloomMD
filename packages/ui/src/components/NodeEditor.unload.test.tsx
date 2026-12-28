@@ -151,4 +151,21 @@ describe("reload while a metadata field is open (#1305)", () => {
     expect(await reload()).toBe(true);
     expect(stored(field)).toBe(field.stored);
   });
+
+  // A date field with an emptied segment reports "" and validity.badInput (#1349); only a fully emptied one is "no date".
+  async function leave(badInput: boolean) {
+    const input = await open(FIELDS[0]);
+    await type(input, "");
+    Object.defineProperty(input, "validity", { configurable: true, value: { valid: !badInput, badInput } });
+    await act(async () => { input.blur(); });
+    return stored(FIELDS[0]);
+  }
+
+  test("date: leaving a half edited field keeps the stored date (#1349)", async () => {
+    expect(await leave(true)).toBe(FIELDS[0].stored);
+  });
+
+  test("date: leaving a fully emptied field removes the date", async () => {
+    expect(await leave(false)).toBeUndefined();
+  });
 });

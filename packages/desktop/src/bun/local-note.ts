@@ -35,6 +35,8 @@ export async function saveLocalNote(
   try {
     await store.write(doc, baseRevisions && {
       precondition: (stored) => {
+        // No base at all: the editor saw no file, so only a missing or empty one may be written.
+        if (baseRevisions.length === 0 && !stored) return;
         if (overwritesForeignChange(fullPath, stored, written, baseRevisions)) throw new ForeignChange(stored ?? "");
       },
     });

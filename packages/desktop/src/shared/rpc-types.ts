@@ -522,7 +522,13 @@ export type BloomMDRPC = {
     messages: {};
   }>;
   webview: RPCSchema<{
-    requests: {};
+    requests: {
+      /**
+       * A file is about to be opened from outside (#1376): save now, then take no input until
+       * `externalFileOpened` or `externalOpenAborted`. `saved: false` keeps the current workspace.
+       */
+      holdForExternalOpen: { params: Record<string, never>; response: { saved: boolean } };
+    };
     messages: {
       fileChanged: { filename: string };
       filesChanged: { filenames: string[] };
@@ -536,6 +542,7 @@ export type BloomMDRPC = {
        */
       externalFileOpened: { kind: "file" | "folder"; filename: string | null; nodeId?: string | null };
       aboutRequested: Record<string, never>;
+      externalOpenAborted: Record<string, never>;
       /** Close window (Cmd+W / menu) or quit (Cmd+Q / menu): save first, then answer with `answerClose`. */
       closeRequested: { intent: "close" | "quit" };
       /** Outcome of a `chooseDirectory`, `chooseResourceFile` or `importFile` request started earlier. */

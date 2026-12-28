@@ -102,8 +102,13 @@ export async function openWorkspace() {
   return electrobun.rpc!.request.openWorkspace({});
 }
 
-export async function saveMindmap(filePath: string, markdown: string, storage?: import("@bloommd/core/browser").MindMapDocument["storage"]) {
-  return electrobun.rpc!.request.saveMindmap({ filePath, markdown, storage });
+export async function saveMindmap(
+  filePath: string,
+  markdown: string,
+  storage?: import("@bloommd/core/browser").MindMapDocument["storage"],
+  version?: { baseRevisions?: string[]; overwrite?: boolean },
+) {
+  return electrobun.rpc!.request.saveMindmap({ filePath, markdown, storage, ...version });
 }
 
 export async function listNoteHistory(filePath: string) {

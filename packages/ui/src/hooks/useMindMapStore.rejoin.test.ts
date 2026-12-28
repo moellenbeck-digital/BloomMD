@@ -129,3 +129,17 @@ describe("store: leaving and joining the room again keeps unsent input (#1290)",
     }
   }
 });
+
+test("a room that still carries the old file name does not rename the open note (#1211)", () => {
+  const store = useMindMapStore.getState;
+  store().setDocument(parseFile("ganz-neu.md", MARKDOWN));
+  const yDoc = store().yDoc!;
+  // What the room sends after a rename: its meta still has the old name, together with a node change.
+  yDoc.transact(() => {
+    yDoc.getMap("meta").set("filePath", "start.md");
+    yRenameNode(yDoc, "alpha", "Alpha-neu");
+  }, "remote");
+
+  expect(store().document!.nodes.get("alpha")!.title).toBe("Alpha-neu");
+  expect(store().document!.filePath).toBe("ganz-neu.md");
+});

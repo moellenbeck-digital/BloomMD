@@ -66,6 +66,7 @@ mock.module("@capacitor/filesystem", () => ({
 
 const { createAppStore, SkippedFolderError } = await import("./stores");
 const { writeMindmap } = await import("./storage");
+const { CONFLICT_COPY_LABEL, NoteSaver } = await import("./note-saver");
 
 const note = (title: string) => `---\ntitle: ${JSON.stringify(title)}\nid: ${title.toLowerCase().replace(/\W/g, "")}\n---\n\n# ${title}\n`;
 
@@ -251,5 +252,55 @@ describe("a note with invalid YAML (#1261)", () => {
     await expect(writeMindmap(parseFile("broken.md", "# Replacement\n"))).rejects.toThrow("YAML");
     expect(files.get("bloommd/broken.md")).toBe(broken);
     expect([...files.keys()].filter((path) => path.startsWith("bloommd/broken"))).toEqual(["bloommd/broken.md"]);
+  });
+});
+
+// #1285: the note in the app folder may change while it is open (Files app, iCloud).
+describe("app store: foreign changes", () => {
+  const edited = <T extends { rootId: string; nodes: Map<string, { content: string }> }>(document: T): T => {
+    const nodes = new Map(document.nodes);
+    nodes.set(document.rootId, { ...nodes.get(document.rootId)!, content: "Meine Fassung" });
+    return { ...document, nodes };
+  };
+
+  test("a save over a note changed after opening is refused and leaves it as it is", async () => {
+    put("bloommd/Physik.md", note("Physik"));
+    const store = createAppStore();
+    const loaded = await store.read("Physik.md");
+    const theirs = `${note("Physik")}\nFremde Fassung\n`;
+    put("bloommd/Physik.md", theirs);
+    await expect(store.save(loaded, edited(loaded.document))).rejects.toThrow("Physik.md");
+    expect(files.get("bloommd/Physik.md")).toBe(theirs);
+  });
+
+  test("an unchanged note saves again and again", async () => {
+    put("bloommd/Physik.md", note("Physik"));
+    const store = createAppStore();
+    const loaded = await store.read("Physik.md");
+    const first = await store.save(loaded, edited(loaded.document));
+    const nodes = new Map(first!.document.nodes);
+    nodes.set(first!.document.rootId, { ...nodes.get(first!.document.rootId)!, content: "Noch eine Fassung" });
+    await store.save(first!, { ...first!.document, nodes });
+    expect(files.get("bloommd/Physik.md")).toContain("Noch eine Fassung");
+  });
+});
+
+describe("app store: note saver", () => {
+  test("a note changed elsewhere stays, and this device's edit goes to a conflict copy", async () => {
+    put("bloommd/Uni/Physik.md", note("Physik"));
+    const store = createAppStore();
+    const conflicts: Array<{ path: string; copy: string | null; current: boolean }> = [];
+    const saver = new NoteSaver({ onConflict: (conflict) => conflicts.push(conflict) }, 60_000);
+    const loaded = await store.read("Uni/Physik.md");
+    saver.open(store, loaded);
+    put("bloommd/Uni/Physik.md", note("Fremd"));
+    const nodes = new Map(loaded.document.nodes);
+    nodes.set(loaded.document.rootId, { ...nodes.get(loaded.document.rootId)!, content: "Meine Eingabe" });
+    await saver.flush({ ...loaded.document, nodes });
+
+    const copy = `Uni/Physik (${CONFLICT_COPY_LABEL}).md`;
+    expect(conflicts).toEqual([{ path: "Uni/Physik.md", copy, current: true }]);
+    expect(files.get("bloommd/Uni/Physik.md")).toBe(note("Fremd"));
+    expect(files.get(`bloommd/${copy}`)).toContain("Meine Eingabe");
   });
 });

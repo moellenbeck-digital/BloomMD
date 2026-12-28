@@ -516,11 +516,17 @@ function matchNodeIds(doc: MindMapDocument, room: MindMapDocument): Map<string, 
 function rebaseOnRoom(server: Y.Doc, room: MindMapDocument, base: MindMapDocument, local: MindMapDocument): Uint8Array | null {
   if (matchNodeIds(local, room)) return Y.encodeStateAsUpdate(server);
   const ids = matchNodeIds(base, room);
-  // Only node changes are carried over, and a node the client added must not fall onto one of the room.
-  if (!ids || !sameNoteMeta(base, local) || [...local.nodes.keys()].some((id) => !base.nodes.has(id) && room.nodes.has(id))) return null;
+  // Only node changes are carried over. Renaming the root also retitles the note, so that title goes
+  // along (#1211); `matchNodeIds` above already says that the room still has the title of `base`.
+  const { title } = local.frontmatter;
+  const rootRenamed = local.nodes.get(local.rootId)?.title === title && base.nodes.get(base.rootId)?.title !== title;
+  const retitled: MindMapDocument = rootRenamed ? { ...base, frontmatter: { ...base.frontmatter, title } } : base;
+  // A node the client added must not fall onto one of the room.
+  if (!ids || !sameNoteMeta(retitled, local) || [...local.nodes.keys()].some((id) => !base.nodes.has(id) && room.nodes.has(id))) return null;
   const rename = (id: string) => ids.get(id) ?? id;
   const renameParent = (id: string | null) => (id === null ? null : rename(id));
   const copy = docFromUpdate(Y.encodeStateAsUpdate(server));
+  if (retitled !== base && title !== base.frontmatter.title) copy.getMap("meta").set("frontmatter", { ...room.frontmatter, title });
   for (const id of base.nodes.keys()) if (!local.nodes.has(id)) yReplaceNodeEntry(copy, rename(id), null);
   for (const [id, node] of local.nodes) {
     const before = base.nodes.get(id);

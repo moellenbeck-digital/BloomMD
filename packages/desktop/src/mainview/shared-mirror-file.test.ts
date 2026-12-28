@@ -9,7 +9,7 @@ describe("DesktopSharedMirror (#1285)", () => {
     let room = before;
     const mirror = new DesktopSharedMirror({
       binding: {
-        schemaVersion: 1, workspaceId: "w1", documentId: "plan-1", cloudFilename: "plan.md", localFilename: "plan.md",
+        schemaVersion: 1, workspaceId: "w1", documentId: "plan-1", cloudFilename: "plan.md",
         lastAcknowledgedMarkdownHash: hashSharedDocumentMarkdown(before), lastKnownCloudVersion: 1, connectionState: "connected",
       },
       file: { readMarkdown: async () => file, writeMarkdown: async (markdown) => { file = markdown; } },

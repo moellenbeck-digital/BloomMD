@@ -155,7 +155,9 @@ export class DesktopSharedMirror extends SharedDocumentMirror {
     if (this.stopped) return { kind: "offline" };
     try {
       if (this.ownWrite !== undefined) this.settleOwnWrite(hashSharedDocumentMarkdown(await this.sharedFile.readMarkdown()));
-      return await super.applyRemoteMarkdownNow(markdown, cloudVersion);
+      // A queued state may be older than what was published meanwhile: the room as it is now counts.
+      const current = await this.readRoomMarkdown().catch(() => null);
+      return await super.applyRemoteMarkdownNow(current ?? markdown, cloudVersion);
     } catch (error) {
       if (!(error instanceof FileChanged)) throw error;
       this.transition({ type: "conflict_detected" });

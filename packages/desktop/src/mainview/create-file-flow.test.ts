@@ -1149,8 +1149,8 @@ describe("shared note against a sync server (#1285)", () => {
     expect(onDisk).toContain("Noch neuer");
   });
 
-  test("T7: a renamed shared file keeps its share, the old file stays away", async () => {
-    await open("plan.md");
+  /** Renames the open plan.md in the file list, as a person does. */
+  const renamePlan = async (title: string) => {
     // The file list learns about the note the same way it does in the app.
     fileChanged("plan.md");
     await pause();
@@ -1160,10 +1160,16 @@ describe("shared note against a sync server (#1285)", () => {
     flushSync(() => item()!.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true }) as unknown as Event));
     click("file-context-rename");
     await waitFor(() => Boolean(byId("rename-mindmap-input")));
+    // The dialog sets the old name after it appears: typing before that would be overwritten.
+    await pause();
     const input = byId("rename-mindmap-input") as HTMLInputElement;
     const props = Object.entries(input).find(([key]) => key.startsWith("__reactProps"))![1] as { onChange: (event: unknown) => void };
-    flushSync(() => props.onChange({ target: { value: "Neuer Titel" } }));
+    flushSync(() => props.onChange({ target: { value: title } }));
     click("rename-mindmap-submit");
+  };
+  test("T7: a renamed shared file keeps its share, the old file stays away", async () => {
+    await open("plan.md");
+    await renamePlan("Neuer Titel");
     await waitFor(() => share.localFilename !== "plan.md" && store().document?.filePath.endsWith(share.localFilename) === true && store().syncProvider?.isSynced() === true);
     await pause(300);
     type("Nach dem Umbenennen");
@@ -1171,5 +1177,33 @@ describe("shared note against a sync server (#1285)", () => {
     expect(await file(share.localFilename)).toContain("Nach dem Umbenennen");
     expect(share.connectionState).toBe("connected");
     await expect(file("plan.md")).rejects.toThrow();
+  });
+
+  // Without a stored offline queue the room of the old name is gone after the rename: only the file has the input.
+  test("T14: a rename without a connection does not let the old room state replace the offline input", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await goOffline();
+    type("Offline eins");
+    await renamePlan("Neuer Titel");
+    await waitFor(() => share.localFilename !== "plan.md" && store().syncProvider?.isSynced() === true);
+    await pause(300);
+    expect(await file(share.localFilename)).toContain("Offline eins");
+    // Joining merges by chance what the new room may carry (its title): then it asks, and keeps both.
+    expect([["Offline eins", "connected"], ["Stand plan.md", "conflict"]]).toContainEqual([other.text(), share.connectionState]);
+  });
+
+  test("T15: a rename without a connection while another participant typed ends in the choice", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    await goOffline();
+    type("Offline eins");
+    await other.type("Eingabe von zwei");
+    await renamePlan("Neuer Titel");
+    await waitFor(() => share.localFilename !== "plan.md" && store().syncProvider?.isSynced() === true);
+    await pause(300);
+    expect(await file(share.localFilename)).toContain("Offline eins");
+    expect(other.text()).toBe("Eingabe von zwei");
+    expect(share.connectionState).toBe("conflict");
   });
 });

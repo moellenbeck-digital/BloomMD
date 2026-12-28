@@ -1221,7 +1221,18 @@ export function App() {
       if (!documentToPersist || !titleChanged) return;
       // The open shared note has one writer, its mirror (#1285).
       const room = useMindMapStore.getState().yDoc;
-      if (shared && isActiveFile && room) {
+      let ownWrite = false;
+      const state = shared?.getBinding().connectionState;
+      const unsynced = shared && isActiveFile && room && state !== "revoked" && state !== "conflict"
+        && useMindMapStore.getState().syncProvider?.isSynced() !== true ? shared : null;
+      if (unsynced) {
+        // Without a synced room only the file is written, as by the autosave, and nothing counts as agreed.
+        const data = await openMindmap(oldFilename);
+        const onDisk = serializeForTransport({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" });
+        const allowed = unsynced.mayWriteUnsynced(onDisk, useMindMapStore.getState().screenFromRoom);
+        if (!allowed) throw new Error("SAVE_FAILED");
+        ownWrite = allowed === "known";
+      } else if (shared && isActiveFile && room) {
         const result = await shared.applyRemoteMarkdown(serializeForTransport(yDocToDocument(room)), shared.getBinding().lastKnownCloudVersion);
         if (result.kind === "conflict") throw new Error("SAVE_FAILED");
         if (result.kind !== "revoked") {
@@ -1240,9 +1251,11 @@ export function App() {
       const persistedContent = documentContentKey(documentToPersist);
       const saved = await saveMindmap(documentToPersist.filePath, markdown, documentToPersist.storage, { baseRevisions: fileBaseRevisions(documentToPersist) });
       if (!saved.success) {
-        showFileConflict(documentToPersist.filePath, markdown, saved.conflict);
+        // A shared note asks only in its share dialog.
+        if (!unsynced) showFileConflict(documentToPersist.filePath, markdown, saved.conflict);
         throw new Error(saved.error || "SAVE_FAILED");
       }
+      if (ownWrite) unsynced?.noteOwnWrite(serializeForTransport(parseFile(oldFilename, markdown)));
       adoptFileRevision(documentToPersist.filePath, saved.fileRevision);
       // A note that is not open keeps its own base, so a rollback is not taken for a foreign change.
       if (renamedInactiveDocument && saved.fileRevision) renamedInactiveDocument.fileRevision = saved.fileRevision;

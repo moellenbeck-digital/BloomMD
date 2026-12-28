@@ -1,6 +1,6 @@
 import type { MindMapDocument, MindMapNode } from "@bloommd/core/browser";
 import type { Node, Edge } from "@xyflow/react";
-import { layoutMindMap, type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
+import { canReuseLayout, layoutMindMap, rememberLayout, type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
 import { visibleWorkspaceReferences } from "./workspace-view";
 
 function getVisibleNodes(
@@ -36,19 +36,29 @@ function getVisibleNodes(
   return visible;
 }
 
+/** The part of the document the layout is computed for. */
+function visibleDocument(doc: MindMapDocument, collapsedIds: Set<string>, focusNodeId: string | null): MindMapDocument {
+  const nodes = getVisibleNodes(doc, collapsedIds, focusNodeId);
+  return { ...doc, nodes, references: visibleWorkspaceReferences(doc, new Set(nodes.keys())) };
+}
+
+export function canReuseVisibleLayout(doc: MindMapDocument, collapsedIds: Set<string>, focusNodeId: string | null): boolean {
+  return canReuseLayout(visibleDocument(doc, collapsedIds, focusNodeId));
+}
+
+export function rememberVisibleLayout(
+  doc: MindMapDocument, collapsedIds: Set<string>, focusNodeId: string | null, nodes: Node<MindMapNodeData>[],
+): void {
+  rememberLayout(visibleDocument(doc, collapsedIds, focusNodeId), nodes);
+}
+
 export function computeVisibleLayout(
   doc: MindMapDocument,
   collapsedIds: Set<string>,
   focusNodeId: string | null,
   edgeMode: EdgeMode,
 ): { nodes: Node<MindMapNodeData>[]; edges: Edge[] } {
-  const visibleNodes = getVisibleNodes(doc, collapsedIds, focusNodeId);
-  const filteredDoc: MindMapDocument = {
-    ...doc,
-    nodes: visibleNodes,
-    references: visibleWorkspaceReferences(doc, new Set(visibleNodes.keys())),
-  };
-  const result = layoutMindMap(filteredDoc, edgeMode);
+  const result = layoutMindMap(visibleDocument(doc, collapsedIds, focusNodeId), edgeMode);
 
   // Mark collapsed nodes with their hidden child count
   return {

@@ -90,7 +90,8 @@ function skeletonTitles(ref: string): Set<string> {
 function wikilinks(content: string): string[] {
   const names: string[] = [];
   for (const match of content.replace(FENCE_RE, "").matchAll(WIKILINK_RE)) {
-    const name = match[1]!.split(/[|#]/)[0]!.trim();
+    // In a table cell the alias pipe is written "\|"; the backslash is not part of the name.
+    const name = match[1]!.split(/\\?\||#/)[0]!.trim();
     if (name) names.push(name);
   }
   return [...new Set(names)];

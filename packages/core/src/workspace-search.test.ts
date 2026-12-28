@@ -184,3 +184,10 @@ describe("Z2: validity of a card (#666)", () => {
     expect(searchWorkspace(folderFiles, { readBoundary: boundary(), folder: "F" }).map((hit) => hit.path)).toEqual(["F/b.md"]);
   });
 });
+
+test("body citation prefers Labor over a matching frontmatter source ID (W18)", () => {
+ const markdown = "---\nsources:\n  - id: q-bodenlabor-web\n---\n# Bodenproben\n## Labor\nDie Proben gehen an ein Bodenlabor.";
+ const hit = searchWorkspace([{path: "boden.md", markdown}], {readBoundary: human, text: "Bodenlabor"})[0]!;
+ expect(hit.citation?.section.heading).toBe("Labor");
+ expect(hit.line).toBe(7);
+});

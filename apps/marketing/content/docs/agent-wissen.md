@@ -92,7 +92,7 @@ nur `${BLOOMMD_TOKEN}`, nie der Wert.
 
 ## Werkzeuge
 
-Der Server bietet 29 Werkzeuge `bloommd_*`, davon 20 lesend und 9 schreibend. Lesend (ohne Änderung):
+Der Server bietet 30 Werkzeuge `bloommd_*`, davon 21 lesend und 9 schreibend. Lesend (ohne Änderung):
 
 | Werkzeug | Zweck |
 |---|---|

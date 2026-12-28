@@ -92,7 +92,7 @@ Teams can put the same entry into the project's `.mcp.json` with `--scope projec
 
 ## Tools
 
-The server offers 29 tools `bloommd_*`, 20 of them reading and 9 writing. Reading (no changes):
+The server offers 30 tools `bloommd_*`, 21 of them reading and 9 writing. Reading (no changes):
 
 | Tool | Purpose |
 |---|---|

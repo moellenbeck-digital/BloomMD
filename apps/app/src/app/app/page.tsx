@@ -1133,7 +1133,10 @@ function HomeContent({
     try {
       return await opening;
     } finally {
-      if (request === openRequestRef.current) discardedRef.current = null;
+      if (request === openRequestRef.current) {
+        discardedRef.current = null;
+        useMindMapStore.getState().keepUnsaved();
+      }
     }
   }, []);
 
@@ -1548,6 +1551,7 @@ function HomeContent({
       if (tab.key === activeTabKey) {
         openRequestRef.current += 1;
         discardedRef.current = null;
+        useMindMapStore.getState().keepUnsaved();
         setMapView("document");
         return;
       }
@@ -3462,6 +3466,7 @@ function HomeContent({
                   setCloseRequestKey(null);
                   // Discarding is the explicit choice: the edits no longer block leaving the document.
                   const state = useMindMapStore.getState();
+                  state.discardUnsaved();
                   state.markSaved(state.editRevision);
                   discardedRef.current = state.yDoc;
                   void performTabClose(key).catch((closeError: unknown) => {
@@ -3482,6 +3487,7 @@ function HomeContent({
                   setCloseRequestKey(null);
                   // A later choice to save overrides a discard that is still on its way.
                   discardedRef.current = null;
+                  useMindMapStore.getState().keepUnsaved();
                   void performTabClose(key).catch((closeError: unknown) => {
                     console.error("[BloomMD] Closing a tab failed:", closeError);
                     showNotice(String(closeError), null);

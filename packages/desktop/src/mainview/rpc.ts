@@ -9,6 +9,7 @@ type ExternalOpen = { kind: "file" | "folder" | null; filename: string | null; n
 type ExternalOpenCallback = (open: ExternalOpen) => void;
 type ConnectionModeChangedCallback = (data: { type: "local" | "remote"; profileId?: string; syncUrl?: string }) => void;
 type AboutRequestedCallback = () => void;
+type HoldForExternalOpenCallback = () => Promise<{ saved: boolean }>;
 type UpdateStatusCallback = (status: DesktopUpdateStatus) => void;
 type CloseRequestedCallback = (intent: "close" | "quit") => void;
 let onFileChangedCallback: FileChangedCallback | null = null;
@@ -17,13 +18,21 @@ let onExternalFileOpenedCallback: ExternalOpenCallback | null = null;
 let onAboutRequestedCallback: AboutRequestedCallback | null = null;
 let onUpdateStatusCallback: UpdateStatusCallback | null = null;
 let onCloseRequestedCallback: CloseRequestedCallback | null = null;
+let onHoldForExternalOpenCallback: HoldForExternalOpenCallback | null = null;
+let onExternalOpenAbortedCallback: (() => void) | null = null;
 
 // Native dialogs wait for a person and must not run into this timeout: see `nativeDialogs` below.
 const rpc = Electroview.defineRPC<BloomMDRPC>({
   maxRequestTime: RPC_MAX_REQUEST_TIME_MS,
   handlers: {
-    requests: {},
+    requests: {
+      // Without a handler nothing is known about unsaved input, so the workspace stays.
+      holdForExternalOpen: async () => (await onHoldForExternalOpenCallback?.()) ?? { saved: false },
+    },
     messages: {
+      externalOpenAborted: () => {
+        onExternalOpenAbortedCallback?.();
+      },
       filesChanged: ({ filenames }) => {
         for (const filename of filenames) onFileChangedCallback?.(filename);
       },
@@ -72,6 +81,14 @@ export function onConnectionModeChanged(callback: ConnectionModeChangedCallback)
 
 export function onExternalFileOpened(callback: ExternalOpenCallback) {
   onExternalFileOpenedCallback = callback;
+}
+
+export function onHoldForExternalOpen(callback: HoldForExternalOpenCallback) {
+  onHoldForExternalOpenCallback = callback;
+}
+
+export function onExternalOpenAborted(callback: () => void) {
+  onExternalOpenAbortedCallback = callback;
 }
 
 export function onAboutRequested(callback: AboutRequestedCallback | null) {

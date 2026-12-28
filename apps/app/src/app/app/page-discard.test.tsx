@@ -247,6 +247,22 @@ describe("discarding the edits of a tab (#1358)", () => {
     expect(written.length).toBe(1);
   });
 
+  test("the store is told to drop the queued edits, and to keep them when the choice is taken back (#1373)", async () => {
+    const { discardUnsaved, keepUnsaved } = useMindMapStore.getState();
+    const calls: string[] = [];
+    useMindMapStore.setState({ discardUnsaved: () => void calls.push("discard"), keepUnsaved: () => void calls.push("keep") });
+    try {
+      await discardA();
+      // Earlier openings end with "keep" as well; what counts is that nothing takes the discard back yet.
+      expect(calls.at(-1)).toBe("discard");
+      await click("mindmap-tab", 0);
+      expect(calls.at(-1)).toBe("keep");
+      await answerB();
+    } finally {
+      useMindMapStore.setState({ discardUnsaved, keepUnsaved });
+    }
+  });
+
   test("an edit of another tab is still saved on leaving it", async () => {
     await discardA();
     await answerB();

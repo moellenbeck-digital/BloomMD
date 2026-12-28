@@ -309,7 +309,7 @@ dasselbe Ergebnisformat liefern.
 3. **Lexikalisch:** bestehende Suche (`searchWorkspace`/`KnowledgeService.search`) über die Karten der Menge; Liste **L**
    der besten 50 Knoten.
 4. **Semantisch:** Frage einbetten (gleiches Modell, gleicher Dienst); exakte Suche der Chunks der Menge mit
-   Kosinus-Abstand; je Knoten der beste Chunk; nur Treffer mit Ähnlichkeit ≥ τ; Liste **S** der besten 50 Knoten.
+   Kosinus-Abstand; je Karte der beste Chunk (#1312); nur Treffer mit Ähnlichkeit ≥ τ; Liste **S** mit höchstens 50 Karten, je Karte ein Knoten.
 5. **Zusammenführen:** Reciprocal Rank Fusion (3.3) → Rangliste der Knoten.
 6. **Zitate und Kontext:** die besten 5 (Vorschlag, wie Recall@5 in #260) durchlaufen den Zitatpfad (3.4);
    **nur diese** gehen an Mensch oder Modell.
@@ -448,11 +448,11 @@ beim Stand W12-7 gab es noch keinen Embedding-Dienst (W12-4/#692) und keinen Ind
   Treffer hat `foundBy` (`lexikalisch`, `semantisch`, `beides`); der Wert `score` bleibt in der Funktion und geht nicht an die Ausgabe.
 - **Schwelle τ.** `BLOOMMD_SEMANTIC_MIN_SIMILARITY` (Kosinus-Ähnlichkeit von −1 bis 1; `semanticMinSimilarity()` in
   `apps/app/src/lib/semantic-search.ts`). `semanticSearch` bekommt `minSimilarity` und prüft sie **in der SQL-Anweisung**
-  (`(c.embedding <=> q) <= 1 − τ`, unter derselben Sortierung wie die Rechtefilter, kein Nachfilter); der beste Chunk je Knoten
+  (`(c.embedding <=> q) <= 1 − τ`, unter derselben Sortierung wie die Rechtefilter, kein Nachfilter); der beste Chunk je Karte
   wird unter den Chunks gewählt, die die Schwelle bestehen. Ist τ nicht gesetzt oder ungültig, ist die Antwort leer und die
   Datenbank wird nicht gefragt (Fehler schließen). Kalibriert wird τ erst in W12-9; bis dahin ist die semantische Seite im
   Betrieb aus. Die Rohwerte der Ähnlichkeit erscheinen in keiner Ausgabe.
-- **Was `semanticSearch` zusätzlich liefert.** `chunkNo` und `contentHash` des besten Chunks je Knoten (Zeilen von
+- **Was `semanticSearch` zusätzlich liefert.** `chunkNo` und `contentHash` des besten Chunks je Karte (Zeilen von
   `bloom_embedding_chunks`, keine Ähnlichkeit), damit der Zitatpfad den Chunk gegen den lebenden Text prüfen kann.
 - **Semantische Seite für den Dienst.** `createSemanticBackend` (`apps/app/src/lib/semantic-backend.ts`) verbindet Einbettung,
   τ und `semanticSearch` für **einen** Akteur und Workspace. Der Akteur wird **nur** aus der Identität der Anfrage abgeleitet

@@ -340,7 +340,7 @@ function keepOpenFile(next: MindMapDocument, current: MindMapDocument | null): M
   return current && next.filePath !== current.filePath ? { ...next, filePath: current.filePath } : next;
 }
 let offlineStorage: OfflineStorage | null | undefined;
-function getOfflineStorage(): OfflineStorage | null {
+export function getOfflineStorage(): OfflineStorage | null {
   if (offlineStorage === undefined) offlineStorage = createIndexedDbOfflineStorage();
   return offlineStorage;
 }
@@ -870,14 +870,20 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Taken before anything is awaited: an edit made while waiting must not count as agreed.
     const startState = input && yDoc.getMap("nodes").size > 0 ? Y.encodeStateAsUpdate(yDoc) : undefined;
     const isStale = () => epoch !== connectEpoch || get().yDoc !== yDoc;
+    // A file note keeps no loaded state of its own: what is typed while it is joined is compared with
+    // the note as it was when joining (#1304).
+    const joinedAs = doc.storage?.mode === "database" ? null : { state: Y.encodeStateAsUpdate(yDoc), revision: editRevision };
     // The state the note was loaded with, if something was typed since: what is compared with that
     // state has not reached any server. Asked late, as typing goes on while the queue is read.
-    const typedSince = () => (get().editRevision && loadedState?.doc === yDoc ? loadedState.state : undefined);
+    const typedSince = () => {
+      if (joinedAs) return get().editRevision > joinedAs.revision ? joinedAs.state : undefined;
+      return get().editRevision && loadedState?.doc === yDoc ? loadedState.state : undefined;
+    };
 
     /** Replaces the freshly loaded document by the state of the room and keeps the view. */
     const adoptRoomState = (roomDoc: Y.Doc): boolean => {
       const current = get().document;
-      if (!current || (!localFile && !current.storage)) return false;
+      if (!current) return false;
       const room = yDocToDocument(roomDoc);
       if ((!localFile && room.filePath !== current.filePath) || !room.nodes.has(room.rootId)) return false;
       const { selectedNodeId, selectedNodeIds, focusNodeId, collapsedIds, mapViewport, restoreViewport, statusMessage } = get();
@@ -981,7 +987,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         const merged = mergeUnsentWithQueue({ screen, loaded, queue: record, device: offline.device });
         if (merged && adoptRoomState(merged)) {
           void storage.save(key, { state: Y.encodeStateAsUpdate(merged), base: loaded, savedAt: Date.now() }).catch(() => undefined);
-          set({ offlinePending: true });
+          // What was typed into a file note is still to be saved to its file.
+          set({ offlinePending: true, ...(joinedAs ? { editRevision: 1 } : {}) });
           launch(merged, { ...offline, base: loaded });
           return;
         }

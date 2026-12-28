@@ -11,6 +11,7 @@ import { agentProposalResponse, logAgentChange } from "../../../lib/agent-access
 import { agentGate, agentMapExistsResponse, agentNoAccessResponse, agentReadOnlyResponse, readAgentMeta } from "../../../lib/agent-gate";
 import { listCloudDocuments } from "../../../lib/db";
 import { getMindmapStorage } from "../../../lib/mindmap-storage";
+import { PROPOSED_NOTICE, withOwnProposals } from "../../../lib/agent-own-proposals";
 import { assertSameOriginForIdentity, readJsonBody, RequestSecurityError } from "../../../lib/request-security";
 import { isQuotaMutationError, quotaExceededResponse } from "../../../lib/account-quota";
 import { createThroughSyncServer, SyncMutationError, type SyncRoomSaveResult } from "../../../lib/sync-room-status";
@@ -37,6 +38,8 @@ export async function GET(request: Request) {
     // the API boundary so the browser receives a recoverable JSON response
     // instead of a framework-level 500 page.
     store = await getMindmapStorage(request, identity);
+    // An agent token also sees its own open proposals, marked as not released (#1298). Only these two reads; writes use the plain storage.
+    if (store.mode === "database") store = await withOwnProposals(store, identity, store.workspace?.id);
   } catch (err) {
     console.error("[BloomMD] Mindmap workspace resolution failed:", err instanceof Error ? err.name : "unknown");
     return workspaceErrorResponse(err, "Mindmaps could not be loaded.");
@@ -52,6 +55,7 @@ export async function GET(request: Request) {
         rootId: doc.rootId,
         preamble: doc.preamble ?? "",
         storage: doc.storage,
+        ...(doc.storage?.proposed ? { proposed: true, proposalId: doc.storage.proposalId, notice: PROPOSED_NOTICE } : {}),
       });
     }
 

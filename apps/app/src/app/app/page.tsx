@@ -107,6 +107,8 @@ import { withAppLocale } from "@/lib/locale";
 import { keepJoining, SyncTicketError, type SessionProblem } from "@/lib/sync-join";
 import { WorkspaceManager } from "./WorkspaceManager";
 import { WorkspaceAgentPanel } from "./WorkspaceAgentPanel";
+import { badgeCount } from "./agent-proposal-batch";
+import { useOpenProposalCount } from "./useOpenProposalCount";
 import { ShareLinksDialog } from "./ShareLinksDialog";
 import { NodeComments } from "./NodeComments";
 import {
@@ -666,6 +668,10 @@ function HomeContent({
     document &&
     (isWorkspaceMindMap(document) ||
       isLocalDoc(document, browserWorkspaceFiles)),
+  );
+  // Open proposals of agent tokens: the badge at the button to the agent panel, only for the workspace owner (#1298).
+  const openProposals = badgeCount(
+    useOpenProposalCount(cloudWorkspace?.id, Boolean(cloudWorkspace && cloudWorkspace.role === "owner" && !localWorkspaceActive), workspaceAgentOpen || nodeAgentOpen),
   );
 
   const editRevision = useMindMapStore((s) => s.editRevision);
@@ -3079,16 +3085,32 @@ function HomeContent({
             <button
               type="button"
               onClick={() => setWorkspaceAgentOpen(true)}
-              className="flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[#FF6B35]"
+              className="relative flex h-8 w-8 pointer-coarse:h-11 pointer-coarse:w-11 shrink-0 items-center justify-center rounded text-[var(--color-ink-faint)] hover:bg-[var(--color-surface-sunken)] hover:text-[#FF6B35]"
               title={
-                locale === "en" ? "Assign OpenClaw" : "OpenClaw beauftragen"
+                openProposals
+                  ? locale === "en"
+                    ? `Assign OpenClaw · ${openProposals} open proposals`
+                    : `OpenClaw beauftragen · ${openProposals} offene Vorschläge`
+                  : locale === "en" ? "Assign OpenClaw" : "OpenClaw beauftragen"
               }
               aria-label={
-                locale === "en" ? "Assign OpenClaw" : "OpenClaw beauftragen"
+                openProposals
+                  ? locale === "en"
+                    ? `Assign OpenClaw, ${openProposals} open proposals`
+                    : `OpenClaw beauftragen, ${openProposals} offene Vorschläge`
+                  : locale === "en" ? "Assign OpenClaw" : "OpenClaw beauftragen"
               }
               data-testid="open-workspace-agent"
             >
               <Bot size={16} />
+              {openProposals !== null && (
+                <span
+                  className="absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded-full bg-[#FF6B35] px-1 text-[10px] font-semibold leading-none text-white"
+                  data-testid="open-proposals-badge"
+                >
+                  {openProposals > 99 ? "99+" : openProposals}
+                </span>
+              )}
             </button>
           </div>
         )}

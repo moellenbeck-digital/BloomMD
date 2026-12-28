@@ -28,7 +28,8 @@ export type MapLinkResolution =
 
 const MARKDOWN_LINK_RE = /(?<!!)\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g;
 const PLAIN_URL_RE = /(^|[\s(])(https?:\/\/[^\s<>)\]]+)/g;
-const MAP_LINK_RE = /\\?\[\\?\[([^\]|]+)(?:\|([^\]]+))?\\?\]\\?\]/g;
+// In a table cell the pipe is written `\|`; the lazy target leaves that backslash to the separator.
+const MAP_LINK_RE = /\\?\[\\?\[([^\]|]+?)(?:\\?\|([^\]]+))?\\?\]\\?\]/g;
 const MAP_FILE_NAME_RE = /\.(?:md|markdown)$/i;
 const RESOURCE_LINK_RE = /(!?)\[([^\]]*)\]\(([^)\s]+)(?:\s+["']([^"']+)["'])?\)/g;
 

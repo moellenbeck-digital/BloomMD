@@ -61,6 +61,12 @@ describe("externalResourceKind", () => {
   });
 });
 
+describe("wikiLinks in table cells", () => {
+  test("reads the escaped pipe as the alias separator", () => {
+    expect(wikiLinks("| [[Ziel\\|Alias]] |")).toEqual([{ target: "Ziel", label: "Alias" }]);
+  });
+});
+
 describe("wikiLinks", () => {
   test("reads a plain wiki link", () => {
     expect(wikiLinks("See [[Architecture]].")).toEqual([{ target: "Architecture", label: "Architecture" }]);

@@ -132,7 +132,7 @@ export function extractLinks(markdown: string): RawLink[] {
     let match: RegExpExecArray | null;
     while ((match = WIKILINK_RE.exec(line)) !== null) {
       const inner = match[1]!;
-      const withoutAlias = inner.split("|")[0]!.trim();
+      const withoutAlias = inner.split(/\\?\|/)[0]!.trim();
       if (!withoutAlias) continue;
       const { path, anchor } = splitAnchor(withoutAlias);
       if (!path) continue;

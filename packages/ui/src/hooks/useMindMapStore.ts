@@ -357,6 +357,12 @@ export function setOfflineStorageForTests(storage: OfflineStorage | null | undef
  * offline edits instead of taking them as already agreed (#1248).
  */
 let loadedState: { doc: Y.Doc; state: Uint8Array } | null = null;
+/**
+ * The same for a file note: its state when it was loaded or its room was left, with the revision of
+ * that moment. Taken before any session, so input typed while one is prepared counts as typed
+ * (#1370). Saving the file does not move it: the server has not seen that yet.
+ */
+let fileNoteState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
 function revisionOfState(state: Uint8Array): string {
   const doc = new Y.Doc();
   try {
@@ -634,6 +640,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const edgeMode = doc.derived?.kind === "workspace" ? "all" : get().edgeMode;
     const { nodes, edges } = computeLayout(doc, collapsedIds, null, edgeMode);
     loadedState = !yDocOverride && doc.storage?.mode === "database" ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) } : null;
+    fileNoteState = !yDocOverride && doc.storage?.mode !== "database" ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc), revision: get().editRevision } : null;
     set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
   },
 
@@ -804,6 +811,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     }
     const launch = (yDoc: Y.Doc, offline?: OfflineQueueOptions, base?: Uint8Array, lineageId?: string, baseIsGuess?: boolean) => {
     loadedState = null;
+    fileNoteState = null;
     const provider = new SyncProvider({
       url: websocketUrl,
       doc: yDoc,
@@ -874,7 +882,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const isStale = () => epoch !== connectEpoch || get().yDoc !== yDoc;
     // A file note keeps no loaded state of its own: what is typed while it is joined is compared with
     // the note as it was when joining (#1304).
-    const joinedAs = doc.storage?.mode === "database" ? null : { state: Y.encodeStateAsUpdate(yDoc), revision: editRevision };
+    const joinedAs = doc.storage?.mode === "database" ? null
+      : fileNoteState?.doc === yDoc ? fileNoteState
+      : { state: Y.encodeStateAsUpdate(yDoc), revision: editRevision };
     // The state the note was loaded with, if something was typed since: what is compared with that
     // state has not reached any server. Asked late, as typing goes on while the queue is read.
     const typedSince = () => {
@@ -986,12 +996,23 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
           return;
         }
         // Both the queue and what was typed here are unsaved: neither may replace the other (#1248).
-        const merged = mergeUnsentWithQueue({ screen, loaded, queue: record, device: offline.device });
+        const merged = mergeUnsentWithQueue({ screen, loaded, queue: record, device: offline.device, fromFile: Boolean(joinedAs) });
+        // The queue may still carry the name the file had before it was renamed outside.
+        const openPath = get().document?.filePath ?? doc.filePath;
+        if (merged && joinedAs && merged.getMap("meta").get("filePath") !== openPath) merged.getMap("meta").set("filePath", openPath);
         if (merged && adoptRoomState(merged)) {
-          void storage.save(key, { state: Y.encodeStateAsUpdate(merged), base: loaded, savedAt: Date.now() }).catch(() => undefined);
+          // What the server last agreed to: for a file note the base of the queue, never the file.
+          const base = joinedAs ? record.base : loaded;
+          const lineageId = joinedAs ? record.lineageId : undefined;
+          void storage.save(key, { state: Y.encodeStateAsUpdate(merged), base, savedAt: Date.now(), ...(lineageId ? { lineageId } : {}), ...(record.savedRevision && joinedAs ? { savedRevision: record.savedRevision } : {}) }).catch(() => undefined);
           // What was typed into a file note is still to be saved to its file.
           set({ offlinePending: true, ...(joinedAs ? { editRevision: 1 } : {}) });
-          launch(merged, { ...offline, base: loaded });
+          if (joinedAs) {
+            // As without input: the queued edits were made on an older state of the file (#1251).
+            const fileBase = get().fileBase;
+            if (fileBase) set({ fileBase: { path: fileBase.path, saved: record.savedRevision ?? (record.base ? revisionOfState(record.base) : "") } });
+          }
+          launch(merged, { ...offline, base, ...(joinedAs ? { savedRevision: record.savedRevision } : {}) }, undefined, lineageId);
           return;
         }
         // They cannot be brought together: the typed input goes out without the queue, which stays
@@ -1039,9 +1060,17 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       const agreed = syncProvider.agreedBase();
       loadedState = agreed ? { doc: yDoc, state: agreed } : null;
     }
+    const left = syncProvider && yDoc && doc?.storage?.mode !== "database"
+      ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc), revision: get().editRevision }
+      : null;
+    if (left) fileNoteState = left;
     await cancelRoomState()?.closed;
     keepSharedRevision();
     if (syncProvider) await syncProvider.disconnectAndWait();
+    // Without input meanwhile, what arrived from the room while leaving belongs to the state left.
+    if (left && fileNoteState === left && get().yDoc === left.doc && get().editRevision === left.revision) {
+      fileNoteState = { ...left, state: Y.encodeStateAsUpdate(left.doc) };
+    }
     // Another document may have been opened and joined meanwhile: its session stays.
     const joined = get().syncProvider;
     if (joined && joined !== syncProvider) return;

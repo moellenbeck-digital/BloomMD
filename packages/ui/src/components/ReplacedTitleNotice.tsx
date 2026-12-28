@@ -18,9 +18,9 @@ export function ReplacedTitleNotice() {
   if (!replaced || current === undefined || current === replaced.title || readOnly) return null;
 
   return (
-    <div className="pointer-events-none absolute inset-x-3 bottom-16 z-20 flex justify-center">
-      <div role="status" data-testid="replaced-title-notice" className="pointer-events-auto flex max-w-md items-center gap-2 rounded-md border border-[#FF6B35] bg-[var(--color-surface-raised)] py-1.5 pl-3 pr-1.5 text-xs text-[var(--color-ink)] shadow-md">
-        <span className="min-w-0 break-words">{t.replacedTitleNotice.replace("%title%", () => replaced.title)}</span>
+    <div className="pointer-events-none absolute inset-x-3 bottom-44 z-20 flex justify-center xl:bottom-16">
+      <div role="status" data-testid="replaced-title-notice" className="pointer-events-auto flex min-w-0 max-w-md items-center gap-2 rounded-md border border-[#FF6B35] bg-[var(--color-surface-raised)] py-1.5 pl-3 pr-1.5 text-xs text-[var(--color-ink)] shadow-md">
+        <span className="min-w-0 [overflow-wrap:anywhere]">{t.replacedTitleNotice.replace("%title%", () => replaced.title)}</span>
         <button type="button" data-testid="replaced-title-restore" onClick={restore} className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 font-semibold hover:bg-[var(--color-surface)] pointer-coarse:min-h-11">
           <RotateCcw size={14} aria-hidden="true" />
           {t.replacedTitleRestore}

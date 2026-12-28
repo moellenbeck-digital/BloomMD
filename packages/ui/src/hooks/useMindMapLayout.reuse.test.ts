@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { parseFile, type MindMapDocument } from "@bloommd/core/browser";
 import dagre from "dagre";
 import { forgetLayout, layoutMindMap } from "./useMindMapLayout";
@@ -11,6 +11,7 @@ let runs = 0;
 const original = dagre.layout;
 const spy = spyOn(dagre, "layout");
 spy.mockImplementation(((graph: dagre.graphlib.Graph) => { runs += 1; original(graph); }) as typeof dagre.layout);
+afterAll(() => spy.mockRestore());
 
 afterEach(() => {
   useMindMapStore.getState().setDocument(null);

@@ -4,6 +4,7 @@ import { useEffect, useCallback } from "react";
 import { useMindMapStore } from "./useMindMapStore";
 import { useLocale } from "../i18n/LocaleContext";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
+import { dropPendingNodeInput, getPendingNodeInput } from "../utils/pendingNodeInput";
 
 interface ShortcutActions {
   onNew: () => void;
@@ -59,6 +60,67 @@ function isInteractiveControl(target: HTMLElement): boolean {
   return Boolean(target.closest("button, a, input, textarea, select, [role='button'], [role='menuitem']"));
 }
 
+/** Ends the wait for the name field, keeping (Enter, Tab) or discarding (Escape) the typed text. */
+function finishPendingNodeInput(keep: boolean) {
+  const pending = getPendingNodeInput();
+  if (!pending) return;
+  pending.finished = true;
+  dropPendingNodeInput();
+  const store = useMindMapStore.getState();
+  // Also cancels the delayed request to open the field.
+  store.setAutoEditNodeId(null);
+  const title = pending.text?.trim();
+  if (keep && title && title !== store.document?.nodes.get(pending.nodeId)?.title) store.renameNode(pending.nodeId, title);
+  requestNodeFocus(pending.nodeId);
+}
+
+/**
+ * While a new node waits for its name field, keys belong to that field and must not run commands (#1262).
+ * Returns true if the key was taken over.
+ */
+function takeOverPendingNodeInput(e: KeyboardEvent, target: HTMLElement): boolean {
+  const pending = getPendingNodeInput();
+  if (!pending) return false;
+  const state = useMindMapStore.getState();
+  if (
+    Date.now() >= pending.deadline || state.readOnly || state.yDoc !== pending.owner ||
+    state.selectedNodeId !== pending.nodeId || !state.document?.nodes.has(pending.nodeId)
+  ) return false;
+  // The user is already typing somewhere else: nothing belongs to the new node any more.
+  if (target.isContentEditable || target.closest("input, textarea, select, [contenteditable], .mdxeditor")) {
+    dropPendingNodeInput();
+    return false;
+  }
+
+  const isCharacter = Array.from(e.key).length === 1;
+  // Windows reports AltGr as Ctrl+Alt; it types characters such as @ or €.
+  const altGraph = isCharacter && !e.metaKey &&
+    (e.getModifierState?.("AltGraph") || (e.ctrlKey && e.altKey && !/[a-z0-9]/i.test(e.key)));
+  if ((e.metaKey || e.ctrlKey) && !altGraph) {
+    // Shortcuts stay shortcuts. Cmd/Ctrl+Enter leaves for the editor, so the text is stored first.
+    if (e.key === "Enter") finishPendingNodeInput(true);
+    return false;
+  }
+  if (e.altKey && e.key === "Enter") {
+    finishPendingNodeInput(true);
+    return false;
+  }
+
+  if (e.key === "Enter" || e.key === "Tab" || e.key === "Escape") {
+    if (!e.repeat) finishPendingNodeInput(e.key !== "Escape");
+  } else if (e.key === "Backspace") {
+    // With nothing typed it removes the selected default title, as in the open field.
+    pending.text = Array.from(pending.text ?? "").slice(0, -1).join("");
+  } else if (isCharacter) {
+    pending.text = (pending.text ?? "") + e.key;
+  } else if (!/^(Dead|Delete|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right))$/.test(e.key)) {
+    return false;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  return true;
+}
+
 export function useKeyboardShortcuts(actions: ShortcutActions) {
   const { t } = useLocale();
   const document = useMindMapStore((s) => s.document);
@@ -81,6 +143,7 @@ export function useKeyboardShortcuts(actions: ShortcutActions) {
       if (e.isComposing || e.defaultPrevented) return;
       // Modal surfaces own their keyboard interaction, including Escape.
       if (target.closest("[role=dialog], [role=alertdialog], dialog, [role=menu], [role=listbox]")) return;
+      if (takeOverPendingNodeInput(e, target)) return;
       const key = e.key.toLowerCase();
       // isEditing: any text input (inline rename, MDXEditor, etc.)
       const isEditing =
@@ -408,6 +471,11 @@ export function useKeyboardShortcuts(actions: ShortcutActions) {
   useEffect(() => {
     // Use capture phase so we fire BEFORE CodeMirror/MDXEditor can stopPropagation
     window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
+    // A click says the user has moved on: keys are commands again.
+    window.addEventListener("pointerdown", dropPendingNodeInput, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("pointerdown", dropPendingNodeInput, true);
+    };
   }, [handleKeyDown]);
 }

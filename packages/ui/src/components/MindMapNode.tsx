@@ -40,6 +40,7 @@ import { crossMapRelationCount } from "./cross-map-relations";
 import { getPresenceInitials, getPresenceLabel } from "../sync/presence";
 import { useLocale } from "../i18n/LocaleContext";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
+import { dropPendingNodeInput, getPendingNodeInput, type PendingNodeInput } from "../utils/pendingNodeInput";
 import { COUNTER_ZOOM_CLASS } from "../utils/canvas-zoom";
 
 interface LevelStyle {
@@ -165,6 +166,7 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const editStartValueRef = useRef(nodeData.label);
   const skipBlurCommitRef = useRef(false);
+  const pendingInputRef = useRef<PendingNodeInput | null>(null);
 
   useEffect(() => {
     if (!editing) return;
@@ -177,9 +179,21 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       if (state.yDoc !== owner || state.selectedNodeId !== id || (!editorWasVisible && state.editorVisible)) return;
       const input = inputRef.current;
       if (!input) return;
+      const typed = pendingInputRef.current;
+      if (typed?.finished) { setEditing(false); return; }
       // React Flow hides newly measured nodes briefly. A focus on a hidden input is ignored.
       input.focus({ preventScroll: true });
-      if (window.document.activeElement === input) { input.select(); return; }
+      if (window.document.activeElement === input) {
+        pendingInputRef.current = null;
+        if (typed && typed === getPendingNodeInput()) dropPendingNodeInput();
+        if (typed && typed.text !== null) {
+          // Written to the DOM at once: the next key must already land behind the taken-over text.
+          input.value = typed.text;
+          input.setSelectionRange(typed.text.length, typed.text.length);
+          setEditValue(typed.text);
+        } else input.select();
+        return;
+      }
       if (++attempts < 60) frame = requestAnimationFrame(focusInput);
     };
     focusInput();
@@ -194,6 +208,8 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
       skipBlurCommitRef.current = false;
       setEditValue(nodeData.label);
       editStartValueRef.current = nodeData.label;
+      const typed = getPendingNodeInput();
+      pendingInputRef.current = typed?.nodeId === id ? typed : null;
       setEditing(true);
       setAutoEditNodeId(null);
     }

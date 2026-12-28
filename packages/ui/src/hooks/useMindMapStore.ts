@@ -38,6 +38,7 @@ import { isTypingFocused, requestRoomState, watchForInput, type RoomStateRequest
 import { mergeUnsentWithQueue } from "../sync/merge-unsent";
 import { SYNC_ORIGIN, type AwarenessIdentity, type SyncFailure, type SyncStatus } from "../sync/types";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
+import { beginPendingNodeInput, dropPendingNodeInput } from "../utils/pendingNodeInput";
 
 export interface RemoteUser {
   clientID: number;
@@ -547,6 +548,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     cancelRoomState();
     cancelPendingNodeFocus();
     requestAutoEditToken += 1;
+    dropPendingNodeInput();
     set({ autoEditNodeId: null });
     cancelLayout();
     // A status message belongs to the document it was raised for; never carry it across navigation.
@@ -1054,6 +1056,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // A delayed creation/reveal must not override a more recent pointer or keyboard selection.
     cancelPendingNodeFocus();
     requestAutoEditToken += 1;
+    dropPendingNodeInput();
     // When deselecting, also close the editor
     const creationUpdate = current.lastCreatedNodeId && current.lastCreatedNodeId !== id
       ? { lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null }
@@ -1076,6 +1079,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (get().selectedNodeId !== (unique.at(-1) ?? null)) {
       cancelPendingNodeFocus();
       requestAutoEditToken += 1;
+      dropPendingNodeInput();
       set({ autoEditNodeId: null });
     }
     set({ selectedNodeIds: unique, selectedNodeId: unique.at(-1) ?? null });
@@ -1093,6 +1097,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Clear a previous one-shot request first. Otherwise a stale request can be consumed by
     // an older node while React Flow is reconciling a delete/create sequence.
     set({ autoEditNodeId: null });
+    if (get().readOnly) dropPendingNodeInput();
+    else beginPendingNodeInput(id, owner);
     scheduleAfterRender(() => {
       if (!isCurrent()) return;
       requestNodeFocus(id);

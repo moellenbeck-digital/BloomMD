@@ -38,6 +38,7 @@ import {
   NoteHistoryDialog,
   SyncStatus,
   useMindMapStore,
+  SYNC_ORIGIN,
   useKeyboardShortcuts,
   focusRichEditorWhenReady,
   useLocale,
@@ -489,6 +490,7 @@ export function App() {
       const shared = sharedMirrorRef.current;
       // Without a synced room the save below writes, checked against the file's revision, and
       // nothing counts as agreed with the cloud.
+      let ownWrite = false;
       const { yDoc: room, syncProvider } = useMindMapStore.getState();
       const mirrored = connectionMode === "local" && room && shared?.localFilename === currentFileRef.current
         && shared.mirror.getBinding().connectionState !== "revoked" ? shared : null;
@@ -498,10 +500,18 @@ export function App() {
           const result = synced
             ? await mirrored.mirror.applyRemoteMarkdown(serializeForTransport(yDocToDocument(room)), mirrored.mirror.getBinding().lastKnownCloudVersion)
             : { kind: "conflict" as const };
-          if (result.kind === "conflict" && !synced) throw new Error(t.documentConflict);
+          // A stopped mirror wrote nothing. A conflict in a synced room keeps the input there and does not
+          // block leaving the note; the status line says that the file does not hold it.
+          if (result.kind === "offline" || (result.kind === "conflict" && !synced)) throw new Error(t.documentConflict);
           if (useMindMapStore.getState().yDoc === identity) persistedFileRef.current = { filePath: doc.filePath, content: persistedContent };
           return;
         }
+        // The screen may show the room while the file holds a change nobody has seen: then not over it.
+        const data = await openMindmap(shared!.localFilename);
+        const onDisk = serializeForTransport({ ...data, nodes: new Map(Object.entries(data.nodes)), rawMarkdown: "" });
+        const allowed = mirrored.mirror.mayWriteUnsynced(onDisk, useMindMapStore.getState().screenFromRoom);
+        if (!allowed) throw new Error(t.documentConflict);
+        ownWrite = allowed === "known";
       }
       const baseRevisions = fileBaseRevisions(doc);
       if (!baseRevisions && connectionMode === "local" && persistedFileRef.current?.filePath === doc.filePath) {
@@ -520,6 +530,7 @@ export function App() {
         showFileConflict(doc.filePath, markdown, saved.conflict);
         throw new Error(saved.error === "VERSION_CONFLICT" ? t.documentConflict : t.fileSaveFailed);
       }
+      if (ownWrite) mirrored?.mirror.noteOwnWrite(serializeForTransport(parseFile(shared!.localFilename, markdown)));
       adoptFileRevision(doc.filePath, saved.fileRevision);
       if (useMindMapStore.getState().yDoc === identity && saved.storage) {
         useMindMapStore.getState().setStorageMetadata(saved.storage);
@@ -671,8 +682,7 @@ export function App() {
     const deadline = Date.now() + 5000;
     for (;;) {
       const state = useMindMapStore.getState();
-      if (state.syncStatus !== "connected") throw new Error("SYNC_OFFLINE");
-      if (state.yDoc !== yDoc || Date.now() > deadline) return null;
+      if (state.syncStatus !== "connected" || state.yDoc !== yDoc || Date.now() > deadline) throw new Error("SYNC_OFFLINE");
       if (state.syncProvider?.isSynced()) return roomMarkdown();
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
@@ -718,13 +728,17 @@ export function App() {
     });
     sharedMirrorRef.current = { localFilename, mirror, file };
 
+    let roomContent = readSharedRoomFingerprint();
     const onYDocUpdate = (_update: Uint8Array, origin: unknown) => {
+      const before = roomContent;
+      roomContent = readSharedRoomFingerprint();
       if (origin === DESKTOP_LOCAL_FILE_MIRROR_ORIGIN) return;
-      // Offline the autosave writes the file: only what the cloud has seen may count as agreed (#1285).
-      if (useMindMapStore.getState().syncStatus !== "connected") return;
-      const updatedDocument = yDocToDocument(yDoc);
-      if (updatedDocument.nodes.size === 0) return;
-      const markdown = serializeForTransport(updatedDocument);
+      // The server also sends updates that leave the note as it was; only a changed note counts.
+      if (origin === SYNC_ORIGIN && roomContent !== before) mirror.noteRoomUpdate();
+      // Until synced the autosave writes the file: only what the cloud has seen may count as agreed (#1285).
+      if (!useMindMapStore.getState().syncProvider?.isSynced()) return;
+      const markdown = roomMarkdown();
+      if (markdown === null) return;
       void mirror.applyRemoteMarkdown(markdown, mirror.getBinding().lastKnownCloudVersion)
         .catch((error) => console.error("[BloomMD] Shared document mirror write failed:", error));
     };
@@ -2136,7 +2150,7 @@ export function App() {
             </div>
             {!isWorkspaceMindMap(document) && (
               <span role="status" data-testid="autosave-status" className="truncate text-xs text-[var(--color-ink-muted)]">
-                {autosaveStatusText({ error: Boolean(autosave.error), saving: autosave.saving, dirty: autosave.dirty, enabled: autosave.enabled, switchable: autosave.switchable, locale, labels: t })}
+                {autosaveStatusText({ conflict: connectionMode === "local" && sharedDocument?.connectionState === "conflict" && sharedDocument.localFilename === activeDocumentFilename, error: Boolean(autosave.error), saving: autosave.saving, dirty: autosave.dirty, enabled: autosave.enabled, switchable: autosave.switchable, locale, labels: t })}
               </span>
             )}
             {connectionMode === "remote" && <SyncStatus />}

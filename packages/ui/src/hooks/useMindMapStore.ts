@@ -17,6 +17,8 @@ import {
   yUpdateFrontmatter,
   yUpdateNodeMetadata,
   yResolveConflict,
+  hashSharedDocumentMarkdown,
+  serializeForTransport,
 } from "@bloommd/core/browser";
 import type { Node, Edge } from "@xyflow/react";
 import { type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
@@ -145,6 +147,8 @@ interface MindMapState {
   setFileRevision: (filePath: string, revision: string) => void;
   /** The client writes the joined note's file itself (desktop shared note): the room does not. */
   clientWritesFile: boolean;
+  /** Such a note shows the state of the room, which is not what its file held when it was loaded. */
+  screenFromRoom: boolean;
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
   discardSync: () => Promise<void>;
   /**
@@ -308,6 +312,10 @@ function cancelRoomState(): RoomStateRequest | null {
   pendingRoomState = null;
   pending?.cancel();
   return pending;
+}
+
+function contentHash(doc: MindMapDocument): string {
+  return hashSharedDocumentMarkdown(serializeForTransport(doc));
 }
 
 /** The room's content under the path of the local file: its metadata would name another file and end the check for foreign changes (#1285). */
@@ -484,6 +492,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
   fileBase: null,
   clientWritesFile: false,
+  screenFromRoom: false,
 
   setFileRevision: (path, saved) => {
     set({ fileBase: { path, saved } });
@@ -525,6 +534,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // The revision is kept beside the document: the Y.Doc does not carry it, and every save moves it.
     const { fileRevision, ...rest } = loaded ?? ({} as Partial<MindMapDocument>);
     const doc = loaded && (rest as MindMapDocument);
+    set({ screenFromRoom: false });
     if (fileRevision) set({ fileBase: { path: doc!.filePath, saved: fileRevision } });
     else if (get().fileBase?.path !== doc?.filePath) set({ fileBase: null });
     cancelRoomState();
@@ -895,7 +905,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         roomDoc?.destroy();
         return;
       }
+      const fromFile = localFile ? contentHash(get().document!) : "";
       if (roomDoc && !input.touched() && adoptRoomState(roomDoc)) {
+        if (localFile) set({ screenFromRoom: contentHash(get().document!) !== fromFile });
         // The document is the room's own history now: name it, so the server need not guess.
         launch(roomDoc, offline, undefined, request?.lineageId() ?? undefined);
         return;

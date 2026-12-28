@@ -1,7 +1,10 @@
 import { hashSharedDocumentMarkdown, type SharedDocumentMirror } from "@bloommd/core/browser";
+import type { DesktopSharedMirror } from "./shared-mirror-file";
 
 interface SharedConflict {
-  mirror: Pick<SharedDocumentMirror, "resolveConflictUsingLocalMarkdown" | "resolveConflictUsingRemoteMarkdown" | "getBinding">;
+  mirror: Pick<SharedDocumentMirror, "resolveConflictUsingLocalMarkdown" | "getBinding"> & {
+    resolveConflictUsingRemoteMarkdown: DesktopSharedMirror["resolveConflictUsingRemoteMarkdown"];
+  };
   readFile: () => Promise<string>;
   /** The room as it is now; `null` if it cannot be told. */
   readRoom: () => Promise<string | null>;
@@ -31,7 +34,7 @@ export async function resolveSharedConflict(source: "local" | "cloud", conflict:
   }
   const result = source === "local"
     ? await mirror.resolveConflictUsingLocalMarkdown(file)
-    : await mirror.resolveConflictUsingRemoteMarkdown(room, mirror.getBinding().lastKnownCloudVersion);
+    : await mirror.resolveConflictUsingRemoteMarkdown(room, mirror.getBinding().lastKnownCloudVersion, hashSharedDocumentMarkdown(file));
   if (result.kind !== (source === "local" ? "published" : "mirrored")) throw new Error(`SHARED_DOCUMENT_CONFLICT_${result.kind.toUpperCase()}`);
   return { kind: "resolved" };
 }

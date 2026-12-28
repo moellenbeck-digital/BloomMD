@@ -46,14 +46,55 @@ export function sharedMirrorFile({ open, save, adopt }: MirrorFileAccess): Share
  */
 export class DesktopSharedMirror extends SharedDocumentMirror {
   private stopped = false;
+  /** Fingerprint of what the autosave wrote over an agreed file while the room could not be compared. */
+  private ownWrite: string | undefined;
+  /** Something came from the server since the last agreement. */
+  private roomMoved = false;
+  private readonly sharedFile: SharedDocumentMirrorFileAdapter;
   private readonly readRoomMarkdown: () => Promise<string | null>;
 
   constructor({ readRoomMarkdown, ...options }: Omit<SharedDocumentMirrorOptions, "hashMarkdown"> & {
-    /** The room's current content, `null` if it cannot be told. */
+    /** The room's content once the server's state has arrived, `null` if it is empty; rejects while it cannot be told. */
     readRoomMarkdown: () => Promise<string | null>;
   }) {
     super({ ...options, hashMarkdown: hashSharedDocumentMarkdown });
     this.readRoomMarkdown = readRoomMarkdown;
+    this.sharedFile = options.file;
+  }
+
+  noteRoomUpdate(): void {
+    this.roomMoved = true;
+  }
+
+  /**
+   * May the autosave write the file while the room cannot be compared? "known": the file holds
+   * nothing but what was agreed or written by this client. "screen": the screen was built from this
+   * file, not from the room, so writing it keeps what the file holds.
+   */
+  mayWriteUnsynced(fileMarkdown: string, screenFromRoom: boolean): "known" | "screen" | false {
+    const hash = hashSharedDocumentMarkdown(fileMarkdown);
+    if (hash === this.binding.lastAcknowledgedMarkdownHash || hash === this.ownWrite) return "known";
+    return !screenFromRoom && !this.roomMoved ? "screen" : false;
+  }
+
+  /** The autosave wrote this over a "known" file: finding it there again is no foreign change. */
+  noteOwnWrite(markdown: string): void {
+    this.ownWrite = hashSharedDocumentMarkdown(markdown);
+  }
+
+  /** The file is this client's own write and the server brought nothing since: the room holds it. */
+  private settleOwnWrite(fileHash: string): void {
+    const { connectionState, lastKnownCloudVersion } = this.binding;
+    if (connectionState !== "connected" || fileHash !== this.ownWrite || this.roomMoved) return;
+    this.transition({ type: "mirror_acknowledged", cloudVersion: lastKnownCloudVersion, markdownHash: fileHash });
+  }
+
+  protected override transition(event: Parameters<SharedDocumentMirror["transition"]>[0]): void {
+    if (event.type === "mirror_acknowledged" || event.type === "conflict_resolved") {
+      this.ownWrite = undefined;
+      this.roomMoved = false;
+    }
+    super.transition(event);
   }
 
   /** Like `handleLocalMarkdown`, but reads the file in turn, so no queued write makes the content stale. */
@@ -67,9 +108,18 @@ export class DesktopSharedMirror extends SharedDocumentMirror {
     await this.enqueue(async () => {});
   }
 
-  override async resolveConflictUsingRemoteMarkdown(markdown: string, cloudVersion: number): Promise<SharedDocumentMirrorResult> {
+  /** `replaces`: fingerprint of the file version that was kept as a copy; nothing else is overwritten. */
+  override async resolveConflictUsingRemoteMarkdown(markdown: string, cloudVersion: number, replaces?: string): Promise<SharedDocumentMirrorResult> {
     try {
-      return await super.resolveConflictUsingRemoteMarkdown(markdown, cloudVersion);
+      if (replaces === undefined) return await super.resolveConflictUsingRemoteMarkdown(markdown, cloudVersion);
+      // Read and write in one turn, so no other read can move the revision the write is checked against.
+      return await this.enqueue(async (): Promise<SharedDocumentMirrorResult> => {
+        if (this.binding.connectionState !== "conflict") return { kind: "conflict" };
+        if (hashSharedDocumentMarkdown(await this.sharedFile.readMarkdown()) !== replaces) return { kind: "conflict" };
+        await this.sharedFile.writeMarkdown(markdown);
+        this.transition({ type: "conflict_resolved", cloudVersion, markdownHash: hashSharedDocumentMarkdown(markdown) });
+        return { kind: "mirrored", cloudVersion };
+      });
     } catch (error) {
       if (error instanceof FileChanged) return { kind: "conflict" };
       throw error;
@@ -79,9 +129,12 @@ export class DesktopSharedMirror extends SharedDocumentMirror {
   protected override async handleLocalMarkdownNow(markdown: string): Promise<SharedDocumentMirrorResult> {
     if (this.stopped) return { kind: "offline" };
     const markdownHash = hashSharedDocumentMarkdown(markdown);
-    const { connectionState, lastAcknowledgedMarkdownHash, lastKnownCloudVersion } = this.binding;
-    if (connectionState !== "connected") return super.handleLocalMarkdownNow(markdown);
-    const room = await this.readRoomMarkdown().catch(() => null);
+    if (this.binding.connectionState !== "connected") return super.handleLocalMarkdownNow(markdown);
+    const room = await this.readRoomMarkdown().catch(() => undefined);
+    // Offline or not synced: nothing can be compared, so it is decided once the room is there.
+    if (room === undefined) return markdownHash === this.binding.lastAcknowledgedMarkdownHash ? { kind: "echo" } : { kind: "offline" };
+    this.settleOwnWrite(markdownHash);
+    const { lastAcknowledgedMarkdownHash, lastKnownCloudVersion } = this.binding;
     const roomHash = room === null ? null : hashSharedDocumentMarkdown(room);
     if (markdownHash === lastAcknowledgedMarkdownHash) {
       // The file holds nothing new; what the room gained meanwhile goes into it.
@@ -101,6 +154,7 @@ export class DesktopSharedMirror extends SharedDocumentMirror {
   protected override async applyRemoteMarkdownNow(markdown: string, cloudVersion: number): Promise<SharedDocumentMirrorResult> {
     if (this.stopped) return { kind: "offline" };
     try {
+      if (this.ownWrite !== undefined) this.settleOwnWrite(hashSharedDocumentMarkdown(await this.sharedFile.readMarkdown()));
       return await super.applyRemoteMarkdownNow(markdown, cloudVersion);
     } catch (error) {
       if (!(error instanceof FileChanged)) throw error;

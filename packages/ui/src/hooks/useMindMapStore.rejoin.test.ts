@@ -84,6 +84,20 @@ const alpha = (state: Uint8Array) => {
   return yDocToDocument(doc).nodes.get("alpha")?.title;
 };
 
+/** Title and text of Beta in the base of the reconcile: what the server is told it had already agreed to. */
+function reconciledBeta(socket: FakeWebSocket) {
+  for (const frame of socket.sent) {
+    const decoder = decoding.createDecoder(frame);
+    if (decoding.readVarUint(decoder) !== MSG_RECONCILE) continue;
+    decoding.readVarString(decoder); // device label
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, decoding.readVarUint8Array(decoder));
+    const beta = yDocToDocument(doc).nodes.get("beta");
+    return `${beta?.title}|${beta?.content.trim()}`;
+  }
+  return null;
+}
+
 /** The title of Alpha in the base and the state of the reconcile a socket sent, if it sent one. */
 function reconciled(socket: FakeWebSocket) {
   for (const frame of socket.sent) {
@@ -230,18 +244,18 @@ describe("store: input typed while a file note is joined again (#1304)", () => {
   describe("input typed before the session is set up, e.g. while the ticket is fetched (#1370)", () => {
     const shared = () => store().connectSyncUrl("ws://test/ws/rejoin.md", undefined, undefined, { localFile: true });
 
-    /** A new page: the file is read again, only the local queue knows the rename of Beta. */
-    async function reopened(file = "rejoin.md") {
+    /** A new page: the file is read again. `queued` was typed offline; `markdown` is what the file holds by now. */
+    async function reopened(file = "rejoin.md", markdown = BETA, queued = () => store().renameNode("beta", "Beta-offline")) {
       setOfflineStorageForTests(createMemoryOfflineStorage());
       const server = await joined();
       socket().drop();
-      store().renameNode("beta", "Beta-offline");
+      queued();
       // The queue is written shortly after an edit.
       await new Promise((resolve) => setTimeout(resolve, 60));
       await store().disconnectSync();
       store().setDocument(null);
       await settle();
-      store().setDocument(parseFile(file, BETA));
+      store().setDocument(parseFile(file, markdown));
       return server;
     }
 
@@ -272,6 +286,34 @@ describe("store: input typed while a file note is joined again (#1304)", () => {
         expect(store().document!.nodes.get("root")!.content.trim()).toBe("danach");
         expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
       });
+    }
+
+    // The file was saved before the page was closed, so it already holds what the server has not seen.
+    const SAVED = [
+      ["title", BETA.replace("## Beta", "## Beta-offline"), () => store().renameNode("beta", "Beta-offline"), () => expect(titleOf("beta")).toBe("Beta-offline")],
+      ["text", BETA.replace("id=beta -->\n", "id=beta -->\n\noffline-text\n"), () => store().updateNodeContent("beta", "offline-text"), () => expect(store().document!.nodes.get("beta")!.content.trim()).toBe("offline-text")],
+      ["deletion", MARKDOWN, () => store().deleteNodeAction("beta"), () => expect(titleOf("beta")).toBeUndefined()],
+    ] as const;
+    for (const [name, connect] of [["file note", join], ["shared local file", shared]] as const) {
+      for (const [what, markdown, queued, check] of SAVED) {
+        for (const when of ["before", "after"] as const) {
+          test(`${name}: a saved ${what} survives input typed ${when} connecting`, async () => {
+            const server = await reopened("rejoin.md", markdown, queued);
+            if (when === "before") store().renameNode("alpha", "Alpha-neu");
+            connect();
+            if (when === "after") store().renameNode("alpha", "Alpha-neu");
+            await settle();
+            socket().open(server);
+            await settle();
+            expect(titleOf("alpha")).toBe("Alpha-neu");
+            check();
+            // Compared with what the server last agreed to, not with the file.
+            const sent = reconciled(socket());
+            expect(sent).toEqual({ base: "Alpha", state: "Alpha-neu" });
+            expect(reconciledBeta(socket())).toBe("Beta|");
+          });
+        }
+      }
     }
 
     test("without a queue the input is sent as an edit too", async () => {

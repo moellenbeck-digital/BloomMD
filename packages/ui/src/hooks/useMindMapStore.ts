@@ -994,15 +994,23 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
           return;
         }
         // Both the queue and what was typed here are unsaved: neither may replace the other (#1248).
-        const merged = mergeUnsentWithQueue({ screen, loaded, queue: record, device: offline.device });
+        const merged = mergeUnsentWithQueue({ screen, loaded, queue: record, device: offline.device, fromFile: Boolean(joinedAs) });
         // The queue may still carry the name the file had before it was renamed outside.
         const openPath = get().document?.filePath ?? doc.filePath;
         if (merged && joinedAs && merged.getMap("meta").get("filePath") !== openPath) merged.getMap("meta").set("filePath", openPath);
         if (merged && adoptRoomState(merged)) {
-          void storage.save(key, { state: Y.encodeStateAsUpdate(merged), base: loaded, savedAt: Date.now() }).catch(() => undefined);
+          // What the server last agreed to: for a file note the base of the queue, never the file.
+          const base = joinedAs ? record.base : loaded;
+          const lineageId = joinedAs ? record.lineageId : undefined;
+          void storage.save(key, { state: Y.encodeStateAsUpdate(merged), base, savedAt: Date.now(), ...(lineageId ? { lineageId } : {}), ...(record.savedRevision && joinedAs ? { savedRevision: record.savedRevision } : {}) }).catch(() => undefined);
           // What was typed into a file note is still to be saved to its file.
-          set({ offlinePending: true, ...(joinedAs ? { editRevision: get().savedRevision + 1 } : {}) });
-          launch(merged, { ...offline, base: loaded });
+          set({ offlinePending: true, ...(joinedAs ? { editRevision: 1 } : {}) });
+          if (joinedAs) {
+            // As without input: the queued edits were made on an older state of the file (#1251).
+            const fileBase = get().fileBase;
+            if (fileBase) set({ fileBase: { path: fileBase.path, saved: record.savedRevision ?? (record.base ? revisionOfState(record.base) : "") } });
+          }
+          launch(merged, { ...offline, base, ...(joinedAs ? { savedRevision: record.savedRevision } : {}) }, undefined, lineageId);
           return;
         }
         // They cannot be brought together: the typed input goes out without the queue, which stays

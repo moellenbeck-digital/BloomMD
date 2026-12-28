@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as Y from "yjs";
 import { parseFile, serializeToMarkdown } from "./parser";
 import { deleteHeadingBranch, flattenHeadings, parseHeadingTree } from "./obsidian-markdown";
-import { documentToYDoc, yDocToDocument } from "./yjs-bridge";
+import { documentToYDoc, yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
+import type { MindMapNodeMetadata } from "./types";
 import { yAddNode, yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { applyKnowledgeNodesToYDoc } from "./knowledge-yjs";
 import { yUpdateContentDiff } from "./yjs-content-sync";
@@ -1011,4 +1012,60 @@ describe("a node built twice under the same id (#1286)", () => {
     plan.commit();
     expect(yDocToDocument(server).nodes.get(id)!.title).toBe("Neu von B");
   });
+});
+
+describe("a node built twice that only differs in what saving drops (#1286)", () => {
+  const task = { kind: "task", status: "open", due: "2026-12-31", assignee: "X" } as const;
+  type Side = { title?: string; content?: string; metadata?: MindMapNodeMetadata };
+  /** The device and the room add a node under the same id, each on its own. */
+  function twice(mine: Side, theirs: Side) {
+    const server = documentToYDoc(parseFile("offline.md", MARKDOWN));
+    const base = Y.encodeStateAsUpdate(server);
+    const build = ({ title = "Neu", content = "", metadata }: Side) => {
+      const doc = replica(server);
+      const parent = yDocToDocument(doc).rootId;
+      const node = { id: "neu", parentId: parent, level: 2, title, content, children: [], ...(metadata ? { metadata } : {}) };
+      yReplaceNodeEntry(doc, "neu", node);
+      const root = doc.getMap<Y.Map<unknown>>("nodes").get(parent)!.get("children") as Y.Array<string>;
+      root.push(["neu"]);
+      return doc;
+    };
+    const device = build(mine);
+    Y.applyUpdate(server, Y.encodeStateAsUpdate(build(theirs), Y.encodeStateVector(server)));
+    return planOfflineMerge(server, { base, local: Y.encodeStateAsUpdate(device), device: "Gerät A", at: AT_A });
+  }
+
+  for (const [label, mine, theirs] of [
+    ["a line break at the end of the text", { content: "a\n" }, { content: "a" }],
+    ["a space at the end of the text", { content: "a " }, { content: "a" }],
+    ["a blank line before the text", { content: "\na" }, { content: "a" }],
+    ["several blank lines", { content: "a\n\n\n\nb" }, { content: "a\n\nb" }],
+    ["a space at the end of the title", { title: "Neu " }, {}],
+    ["an empty relation list", { metadata: { ...task, relations: [] } }, { metadata: task }],
+  ] as [string, Side, Side][]) {
+    test(`${label}: no copy`, () => {
+      expect(twice(mine, theirs).conflicts).toEqual([]);
+      expect(twice(theirs, mine).conflicts).toEqual([]);
+    });
+  }
+
+  for (const [label, mine, theirs] of [
+    ["blank lines inside a code block", { content: "```\na\n\n\nb\n```" }, { content: "```\na\n\nb\n```" }],
+    ["a space at the end of a code line", { content: "```\na \nb\n```" }, { content: "```\na\nb\n```" }],
+    ["a hard line break", { content: "a  \nb" }, { content: "a\nb" }],
+    ["a new paragraph", { content: "a\n\nb" }, { content: "a\nb" }],
+    ["a space inside the title", { title: "Neu  x" }, { title: "Neu x" }],
+    ["a heading inside the text", { content: "a\n\n## b" }, { content: "a\n\n## c" }],
+    ["a heading against none", { content: "a\n\n## b" }, { content: "a" }],
+    ["an underlined heading", { content: "a\n\nb\n---" }, { content: "a" }],
+    ["a line break inside the title", { title: "Neu\nb" }, { content: "b" }],
+    ["another reference target", { content: "[x]\n\n[x]: https://a.example" }, { content: "[x]\n\n[x]: https://b.example" }],
+    ["a metadata comment inside the title", { title: 'Neu <!-- bloommd:meta={"kind":"task"} -->', metadata: task }, { metadata: { kind: "task" } }],
+    ["a relation", { metadata: { ...task, relations: [{ target: "root" }] } }, { metadata: { ...task, relations: [] } }],
+  ] as [string, Side, Side][]) {
+    test(`${label}: a copy`, () => {
+      expect(twice(mine, theirs).conflicts).toHaveLength(1);
+      expect(twice(theirs, mine).conflicts).toHaveLength(1);
+    });
+  }
 });

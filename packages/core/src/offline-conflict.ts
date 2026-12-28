@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { shortId } from "./ids";
+import { parseFile, serializeForTransport } from "./parser";
 import { yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
 import { yDeleteNode, yMoveNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { yUpdateContentDiff } from "./yjs-content-sync";
@@ -567,6 +568,17 @@ function builtTwice(left: Y.Doc, right: Y.Doc, nodeId: string): boolean {
 }
 
 /**
+ * The nodes of a doc as saving and reading the note again leaves them (white space, an empty relation
+ * list …). Where a save would not give back the same nodes (a heading inside a text, a line break or a
+ * BloomMD comment inside a title), every node stays as it is: then only identical entries count as equal.
+ */
+function savedNodes(doc: MindMapDocument): MindMapDocument["nodes"] {
+  if ([...doc.nodes.values()].some((node) => /[\r\n]|bloommd:/i.test(node.title))) return doc.nodes;
+  const { nodes } = parseFile(doc.filePath, serializeForTransport(doc));
+  return nodes.size === doc.nodes.size && [...doc.nodes.keys()].every((id) => nodes.has(id)) ? nodes : doc.nodes;
+}
+
+/**
  * Compares base, client and server per node and decides, without touching the server doc, whether
  * and what the client brings. Call `commit` to merge; take the snapshot in between.
  */
@@ -648,6 +660,7 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
   }
   /** Nodes built twice whose two entries differ (#1286): the node shows the device's, the copy the room's. */
   const twice = new Map<string, { local: MindMapNode; room: MindMapNode }>();
+  let saved: { local: MindMapDocument["nodes"]; room: MindMapDocument["nodes"] } | undefined;
   if (baseDocument) {
     for (const [id, local] of localDocument.nodes) {
       if (baseDocument.nodes.has(id)) continue;
@@ -655,9 +668,12 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       const current = serverDocument.nodes.get(id);
       if (!current || !builtTwice(server, localY, id)) continue;
       // There is no state both entries started from, so nothing says which difference is the newer one.
-      // Only equal entries are one; any difference keeps both versions.
-      if (current.title === local.title && current.content === local.content
-        && current.parentId === local.parentId && sameMetadata(current.metadata, local.metadata)) continue;
+      // Only entries that a save writes the same way are one; any other difference keeps both versions.
+      saved ??= { local: savedNodes(localDocument), room: savedNodes(serverDocument) };
+      const mine = saved.local.get(id)!;
+      const theirs = saved.room.get(id)!;
+      if (theirs.title === mine.title && theirs.content === mine.content
+        && current.parentId === local.parentId && sameMetadata(theirs.metadata, mine.metadata)) continue;
       twice.set(id, { local, room: current });
       conflicts.push({ nodeId: id, local: nodeText(local), server: { ...nodeText(current), metadata: current.metadata } });
     }

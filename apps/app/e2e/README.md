@@ -45,6 +45,10 @@ nicht stillschweigend grün. Hinter einem Proxy, der die CSP umschreibt (Testsys
 `PLAYWRIGHT_CSP_REWRITTEN_BY_PROXY=<Grund>` nur diese eine Prüfung aus; HSTS und alle übrigen Header werden weiter geprüft.
 Belegt ist die Direktive dort durch die Unit-Tests `src/proxy.test.ts` (App, Marketing).
 
+In CI läuft Full E2E in parallelen Teil-Jobs (`e2e-core`, `e2e-offline-file`, `e2e-offline-cloud`, `e2e-agent-gate` in
+`.github/workflows/ci.yml`); der Job `full-e2e` ist nur grün, wenn alle Teile grün sind. Wo unten „Job `full-e2e`“ steht,
+ist einer dieser Teile gemeint.
+
 Ausgeschlossen sind (Projekt `chromium`):
 
 | Spec | Grund |
@@ -68,7 +72,7 @@ Ausgeschlossen sind (Projekt `chromium`):
 | `agent-bereich-unbekannt-t1297.spec.ts` (#1297, `@t1297`) | braucht eigene App, migrierte Postgres-Datenbank (Migration 027) und Mail-Outbox-Datei (echtes Konto, echter Workspace, echtes Agent-Token; `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig, läuft in der CI im Job `full-e2e`. Prüft: Bereich ohne Regel → 404 `AREA_UNKNOWN` mit `allowedAreas`, ausdrückliches `kein` → 403, Anfrage (`area-request`) in „Agenten verwalten“ sichtbar ohne Rechteänderung, Annehmen (anderes Recht) öffnet den Bereich, Ablehnen nicht, kein doppeltes Bereichspräfix im Dateinamen |
 | `palette-inhaltssuche-cloud-t835.spec.ts` (#835 K2, `@t835`) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (echte Konten für die Rechtegrenze der Befehlspalette; `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); läuft in der CI im Job `full-e2e` |
 | `account-abuse-protection.spec.ts` (#277) | läuft gegen ein System per `PLAYWRIGHT_BASE_URL` (Testsystem-Config, `--grep @t277`; `PLAYWRIGHT_MAIL_OUTBOX` für K1–K5) oder lokal mit eigenem Server und Postgres: `bun run test:e2e:account-abuse` (`playwright.account-abuse.config.ts`, Mail-Outbox als Datei); ohne `PLAYWRIGHT_BASE_URL` bricht er ab, in der Standard-Config also nicht mitlaufen lassen; mit Auth-Instanz und HTTP-Outbox: `bun run test:e2e:testsystem-auth` (Abschnitt „Cloud-Fälle gegen die Auth-Instanz“) |
-| `collaboration.spec.ts` | braucht eigene Server-Umgebung (`playwright.collaboration.config.ts`); läuft in CI im Job `full-e2e` (6 Fälle, streng, #993) |
+| `collaboration.spec.ts` | braucht eigene Server-Umgebung (`playwright.collaboration.config.ts`); läuft in CI im Teil-Job `e2e-offline-file` von `full-e2e` (6 Fälle, streng, #993) |
 | `visual-regression.spec.ts` | eigene Config und Snapshots (`playwright.visual.config.ts`) |
 | `plausible-tracking-local.spec.ts` | startet Gegenstelle und App selbst, braucht den Produktions-Build (`playwright.plausible.config.ts`, `bun run test:e2e:plausible`, CI-Schritt „Run Plausible tracking end-to-end tests“) |
 | `mobile-smoke.spec.ts`, `mobile-matrix.spec.ts` | Mobile-Projekt (`chromium-mobile`, Pixel 5); die Testsystem-Config hat nur Desktop Chrome. Die Matrix und ihre manuelle Liste: `docs/MOBILE-MATRIX.md` |

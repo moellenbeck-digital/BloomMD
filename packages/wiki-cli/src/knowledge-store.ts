@@ -166,6 +166,9 @@ export interface VaultFileAccess extends ICloudAccess {
 
 const VAULT_FILE_ACCESS: VaultFileAccess = { ...ICLOUD_ACCESS, readText: (path) => readFile(path, "utf8") };
 
+/** One wording for an unknown map in vault and cloud mode. */
+const mapNotFound = (path: string): Error => new Error(`Map "${path}" not found.`);
+
 export class VaultKnowledgeStore implements KnowledgeStore {
   readonly kind = "vault" as const;
   readonly stateDir: string;
@@ -241,7 +244,7 @@ export class VaultKnowledgeStore implements KnowledgeStore {
    * Verknüpfte Dateien: Änderung landet in der verknüpften Datei.
    */
   async resolve(path: string): Promise<{ safe: string; full: string }> {
-    const notFound = () => new Error(`Map "${path}" not found.`);
+    const notFound = () => mapNotFound(path);
     const asked = await this.onDisk(safeVaultPath(path).split("/"));
     const realRoot = await realpath(this.root);
     // Asked of the file system itself, not of the folder listings: those may be a moment old.
@@ -297,7 +300,10 @@ export class VaultKnowledgeStore implements KnowledgeStore {
 
   async read(path: string): Promise<KnowledgeDocument> {
     const { safe, full } = await this.resolve(path);
-    const markdown = await this.readText(safe, full);
+    // A missing map is named like in cloud mode, not as a file system error with an absolute path.
+    const markdown = await this.readText(safe, full).catch((error: unknown) => {
+      throw (error as NodeJS.ErrnoException).code === "ENOENT" ? mapNotFound(path) : error;
+    });
     return { path: safe, markdown, version: knowledgeVersion(markdown) };
   }
 
@@ -399,6 +405,8 @@ export class CloudKnowledgeStore implements KnowledgeStore {
 
   async read(path: string): Promise<KnowledgeDocument> {
     const response = await this.request(`/api/mindmaps/${encodeURIComponent(path)}`);
+    // 404 is "no such map" on every server version; the caller sees it like in vault mode (#1313).
+    if (response.status === 404) throw mapNotFound(path);
     if (!response.ok) throw new Error(`BloomMD cloud could not read ${path} (${response.status}).`);
     const body = (await response.json()) as {
       filePath: string;

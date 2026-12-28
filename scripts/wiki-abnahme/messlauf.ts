@@ -32,7 +32,7 @@ import {
   vergleicheBefunde, type SollBefund, type Stufe,
 } from "./referenz";
 
-import { renderSample, evaluateSample } from "./zitate";
+import { renderSample, evaluateSample, type Stichzitat } from "./zitate";
 
 export { AufrufFehler, leseOptionen };
 
@@ -1037,9 +1037,17 @@ async function k8(ctx: Kontext): Promise<Zeile[]> {
     if (passend) top5 += 1;
     else ctx.funde.push(`K8: ${frage.id} „${frage.begriff}“ erwartet ${frage.seite} § ${frage.abschnitt}, Top 5: ${treffer.slice(0, 5).map((hit) => `${hit.path} § „${hit.citation?.section.heading ?? "–"}“ Zeile ${hit.citation?.line ?? "–"} „${hit.citation?.excerpt ?? ""}“`).join("; ")}`);
   }
-  const zitate = W_FRAGEN.flatMap(frage => (lauf.ergebnisse.get(frage.id) ?? []).slice(0, 1).flatMap(hit => hit.citation ? [{
-    frage: frage.begriff, quelle: hit.path, abschnitt: hit.citation.section.heading, aussage: hit.citation.excerpt,
-  }] : []));
+  const zitate: Stichzitat[] = W_FRAGEN.flatMap(frage => (lauf.ergebnisse.get(frage.id) ?? []).slice(0, 1).flatMap(hit => {
+    if (!hit.citation) return [];
+    const datei = path.join(lauf.bundle, hit.path);
+    const zeilen = existsSync(datei) ? readFileSync(datei, "utf8").split(/\r?\n/) : [];
+    const nr = hit.citation.line;
+    return [{
+      frage: frage.begriff, quelle: hit.path, abschnitt: hit.citation.section.heading, aussage: hit.citation.excerpt,
+      pfad: `scripts/wiki-abnahme/referenz/bundle/${hit.path}`, zeile: nr, quellzeile: nr ? zeilen[nr - 1] : undefined,
+      erwartet: `${frage.seite} § ${frage.abschnitt}`,
+    }];
+  }));
   if (ctx.optionen.stichprobe) {
     // Never overwrite a human review.
     writeFileSync(ctx.optionen.stichprobe, renderSample(zitate), { flag: "wx" });

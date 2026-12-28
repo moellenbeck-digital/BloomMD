@@ -153,6 +153,13 @@ interface MindMapState {
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
   discardSync: () => Promise<void>;
   /**
+   * The user discards the unsaved edits of this cloud note (#1373). Takes effect when the note is left:
+   * its offline queue then holds what it held before those edits.
+   */
+  discardUnsaved: () => void;
+  /** The discard did not happen: the note stayed, or the user chose to save it. */
+  keepUnsaved: () => void;
+  /**
    * Replaces the open file note by what is stored: drops the session and the queued edits, keeps the
    * view. False when another document was opened meanwhile.
    */
@@ -363,6 +370,9 @@ let loadedState: { doc: Y.Doc; state: Uint8Array } | null = null;
  * (#1370). Saving the file does not move it: the server has not seen that yet.
  */
 let fileNoteState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
+/** The open cloud note as it was before its first unsaved edit without a connection (#1373). */
+let cleanState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
+let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array } | null = null;
 function revisionOfState(state: Uint8Array): string {
   const doc = new Y.Doc();
   try {
@@ -514,6 +524,20 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (open?.filePath === path) syncProvider?.noteStored(saved);
   },
 
+  discardUnsaved: () => {
+    const { yDoc, syncProvider, savedRevision } = get();
+    const provider = syncProvider ?? (leftSession && leftSession.doc === yDoc ? leftSession.provider : null);
+    // Without the state of the last save the queue stays as it is: rather too much than too little.
+    if (!yDoc || !provider || cleanState?.doc !== yDoc || cleanState.revision !== savedRevision) return;
+    provider.holdQueue();
+    pendingDiscard = { doc: yDoc, provider, kept: cleanState.state };
+  },
+
+  keepUnsaved: () => {
+    pendingDiscard?.provider.releaseQueue();
+    pendingDiscard = null;
+  },
+
   discardSync: async () => {
     leaveCount += 1;
     connectEpoch += 1;
@@ -559,6 +583,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     cancelLayout();
     // A status message belongs to the document it was raised for; never carry it across navigation.
     set({ layoutPending: false, layoutFailed: false, statusMessage: null, editRevision: 0, savedRevision: 0, offlinePending: false, mapViewport: null, restoreViewport: null });
+    if (pendingDiscard && pendingDiscard.doc === get().yDoc && doc?.filePath !== get().document?.filePath) {
+      void pendingDiscard.provider.discardQueuedAfter(pendingDiscard.kept).catch((error: unknown) => {
+        console.warn("[BloomMD] Discarded edits could not be removed from the offline queue:", { error: error instanceof Error ? error.name : "unknown" });
+      });
+      pendingDiscard = null;
+    }
     // Cleanup previous sync provider FIRST (before destroying Y.Doc)
     const prevProvider = get().syncProvider;
     if (prevProvider) prevProvider.destroy();
@@ -625,6 +655,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         const { nodes, edges } = computeLayout(updatedDoc, collapsedIds, focusNodeId, edgeMode);
         set({ document: updatedDoc, nodes, edges, ...localEditUpdate(get().editRevision, transaction.origin) });
       }
+    });
+
+    yDoc.on("beforeTransaction", () => {
+      const state = get();
+      if (state.yDoc !== yDoc || state.syncStatus === "connected" || state.editRevision > state.savedRevision || state.document?.storage?.mode !== "database") return;
+      cleanState = { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc), revision: state.editRevision };
     });
 
     // What sits outside the nodes must follow the room too: a later save writes this document (#1285).
@@ -859,6 +895,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       },
     });
 
+    // A session set up while a discard is under way writes nothing either.
+    if (pendingDiscard?.doc === yDoc) {
+      provider.holdQueue();
+      pendingDiscard = { ...pendingDiscard, provider };
+    }
     set({ syncProvider: provider, syncStatus: "connecting" });
     provider.connect();
 

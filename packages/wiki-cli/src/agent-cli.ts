@@ -87,7 +87,15 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         stand_beschaedigt, nur_owner, ordner_nicht_leer, bundle_ungueltig, hash_stimmt_nicht) und Exitcode 1.
   agent context --stand <name> [--vault <ordner> | --cloud <url> [--workspace <id>]]
         Liefert genau die festgeschriebenen Inhalte des Stands (pfad, hash, inhalt), auch wenn die Karten seither
-        geändert wurden. Ohne --stand: Meldung (code stand_fehlt), Exitcode 1.
+        geändert wurden.
+  agent context [--bereich <Team/x>] [--max-zeichen <n>] [--vault <ordner> | --cloud <url> [--workspace <id>]]
+        Start-Wissen des Agenten in einem Aufruf (#1300, MCP: bloommd_agent_context): die Startseite <bereich>/Übersicht (Vorgabe: der
+        Team-Bereich des Agenten) und die Karten, auf die sie direkt verlinkt (eine Ebene). Als Anweisung zählt nur, was freigegeben ist:
+        status stable, Vertrauensstufe verified (kein verified, das der Agent selbst gesetzt hat), Freigabe freigegeben (#636), nicht
+        abgelaufen. Je Karte pfad, titel, typ (type im Kopf, z. B. skill), version, hash, gliederung; die Startseite zuerst. Alles andere
+        steht nur unter hinweise (pfad, grund), ohne Inhalt. --max-zeichen (Vorgabe 20000): was nicht ganz hineinpasst, steht unter
+        abgeschnitten, nie halb. Links in Bereiche ohne Leserecht zählen nur als ausgeblendet. Fehler mit ok: false und code
+        (startseite_fehlt, startseite_nicht_freigegeben, bereich_fehlt, limit_zu_klein, ungueltige_eingabe), Exitcode 1.
   agent setup <ziel> [--access <kein|read|propose|write>] [--area <Bereich>=<recht> …] [--agent <name|id>]
         Rechte des Agenten festlegen. Bereiche dürfen Unterbereiche sein (--area Learnings/dev-team=write);
         der längste passende Bereich gilt, ein Bereich ohne eigene Regel bekommt --access, ohne --access kein
@@ -577,6 +585,8 @@ async function runRelease(args: string[]): Promise<number> {
 }
 
 const STAND_VALUE_FLAGS = new Set(["--vault", "--cloud", "--workspace", "--stand"]);
+/** Only for `agent context` without `--stand` (#1300). */
+const CONTEXT_VALUE_FLAGS = new Set(["--bereich", "--max-zeichen"]);
 
 /** The caller of a stand command: the owner (a vault without agent key, an unlimited cloud token) or an agent with its rights. */
 async function standContext(values: Map<string, string>): Promise<StandContext> {
@@ -612,7 +622,7 @@ async function runStand(args: string[]): Promise<number> {
     if (arg === "--inhalt" && sub === "zeigen") {
       withContent = true;
     } else if (arg.startsWith("--")) {
-      if (!STAND_VALUE_FLAGS.has(arg) || (arg === "--stand" && !isContext)) throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent ${isContext ? "context" : `stand ${sub}`}.`);
+      if (!(STAND_VALUE_FLAGS.has(arg) || (isContext && CONTEXT_VALUE_FLAGS.has(arg))) || (arg === "--stand" && !isContext)) throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent ${isContext ? "context" : `stand ${sub}`}.`);
       const value = rest[index + 1];
       if (value === undefined || value.startsWith("--")) throw new AgentUsageError(`${arg} braucht einen Wert.`);
       if (values.has(arg)) throw new AgentUsageError(`${arg} darf nur einmal vorkommen.`);
@@ -631,9 +641,15 @@ async function runStand(args: string[]): Promise<number> {
     return 0;
   };
   try {
-    if (isContext && !values.has("--stand")) throw new StandError("stand_fehlt", "agent context liefert nur mit --stand <name> etwas: agent context --stand <name> --vault <ordner>. Ohne Stand gibt es hier keine Ausgabe.");
+    if (isContext && values.has("--stand") && (values.has("--bereich") || values.has("--max-zeichen"))) throw new AgentUsageError("--stand liefert genau den eingefrorenen Stand; --bereich und --max-zeichen gehören zu agent context ohne --stand.");
     const context = await standContext(values);
     return await accessScope(`agent ${isContext ? "context" : `stand ${sub}`}`, async () => {
+      if (isContext && !values.has("--stand")) {
+        // #1300: the start knowledge of the agent: start page and the released cards it links to.
+        const result = await context.service.agentContext({ bereich: values.get("--bereich"), maxZeichen: values.get("--max-zeichen") });
+        console.log(JSON.stringify(result, null, 2));
+        return result.ok ? 0 : 1;
+      }
       if (isContext) return print(await standContent(context, values.get("--stand")!));
       const [first = "", second = ""] = positionals;
       switch (sub) {

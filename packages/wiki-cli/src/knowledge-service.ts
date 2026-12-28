@@ -3,7 +3,7 @@
  * undo, and proposals that only a person can apply (never the agent itself).
  */
 import { resolveCrossMapNode } from "@bloommd/core/obsidian-markdown";
-import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinishedArea, MAX_TITLE_LENGTH, newAgentId, normalizeAreaPath, shortenTitle, stripAreaPrefix, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinishedArea, MAX_TITLE_LENGTH, newAgentId, normalizeAreaPath, shortenTitle, stricter, stripAreaPrefix, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
@@ -79,19 +79,45 @@ import {
 } from "@bloommd/core/knowledge-release";
 import { isKnowledgeIndexPath, KnowledgeReviewersError, resolveKnowledgeReviewers } from "@bloommd/core/knowledge-reviewers";
 import { backlinksFor } from "@bloommd/core/workspace-search";
+import { buildWorkspaceGraph, extractLinks, fileNodeId } from "@bloommd/core";
 import { collectChangedMaps } from "./changed-maps";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
 import { keywordSearchHint } from "@bloommd/core/search-hint";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
-import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
+import { agentRightsByName, NarrowedVaultStore, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
 import { CloudAgentError, type CloudAreaRequest, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
+import { AgentContextError, contextCard, CONTEXT_START_TITLE, fitCards, judgeContextCard, linkCandidatePaths, maskHiddenLinks, parseContextInput, type ContextCard, type ContextReason } from "./agent-context";
 import { agentKey, findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateFinishInput, parseGateStartInput, type GateFinishResult, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
 import { evaluateGateFinish, GATE_FINISH_EVENT, gateFinishSummary, type GateFinishChange } from "@bloommd/core/agent-gate-finish";
 import { indexNodes, normalizeTeamReviewers, overviewNodes, TEAM_INDEX_TITLE, TEAM_OVERVIEW_DAYS, TEAM_TEMPLATE_NAMES, vorlageNodes } from "./team-bereich";
 import { assertIngestDepth, INGEST_MAX_DEPTH, INGEST_SOURCE_REF, IngestSourceDuplicateError, normalizeKnowledgeTitle, planIngestInMap } from "./ingest-in-map";
+
+/** The answer of `agentContext` (#1300). */
+export interface AgentContextResult {
+  ok: true;
+  bereich: string;
+  startseite: string;
+  /** The released cards, the start page first. */
+  karten: ContextCard[];
+  /** Released cards that did not fit `max_zeichen`; never shown in part. */
+  abgeschnitten: Array<{ pfad: string; zeichen: number }>;
+  /** Linked cards that are not released: path and reason, no content. */
+  hinweise: Array<{ pfad: string; grund: ContextReason }>;
+  /** Links into areas the caller may not read: only the number. */
+  ausgeblendet?: number;
+  zeichen: number;
+  max_zeichen: number;
+}
+
+export interface AgentContextRefusal {
+  ok: false;
+  code: string;
+  fehler: string;
+  [extra: string]: unknown;
+}
 
 export interface ChangeMeta {
   reason?: string;
@@ -512,6 +538,8 @@ export function assertReviewByEvidence(markdown: string, frontmatter: KnowledgeF
 export interface KnowledgeServiceOptions {
   /** Who is calling and what that caller may do. Called on every operation, so a change by the owner takes effect at once. */
   identity?: () => Promise<{ agent: string; rights: VaultAccessConfig; kind?: VaultIdentityKind }>;
+  /** Set by `forAgent`: reads are additionally limited to these rights. */
+  readLimit?: () => Promise<VaultAccessConfig>;
   /** Logs a decision the store cannot see itself: a proposal, a write refused by the right, or a gate start refused for an area. */
   audit?: (area: string, action: Extract<AccessAction, "read" | "write" | "propose">, decision: AccessDecision) => Promise<void>;
   /**
@@ -579,6 +607,16 @@ export class KnowledgeService {
   constructor(readonly store: KnowledgeStore, readonly agent: string, private readonly options: KnowledgeServiceOptions = {}) {
     const { identity } = options;
     this.ledger = new AgentLedger(nodeStateFiles(store.stateDir), agent, store.kind, undefined, identity ? async () => (await identity()).rights : undefined);
+  }
+
+  /**
+   * This service for one read on behalf of `name`: own rights ∩ that agent's rights, looked up again on every call.
+   * Only a vault knows other agents by name; a cloud workspace refuses instead of answering unfiltered.
+   */
+  forAgent(name: string): KnowledgeService {
+    if (this.store.kind !== "vault") throw new KnowledgeInputError('"forAgent" works only with target vault. Nothing was read.');
+    const readLimit = () => agentRightsByName(this.store.stateDir, name);
+    return new KnowledgeService(new NarrowedVaultStore(this.store, readLimit, this.options.audit), this.agent, { ...this.options, readLimit });
   }
 
   /** The store as the ledger sees it: missing documents are null, vault maps can be removed. */
@@ -649,15 +687,16 @@ export class KnowledgeService {
   async overview() {
     const maps = await this.store.list();
     const config = await this.rights();
+    const limit = await this.options.readLimit?.();
     const areas = [...new Set(maps.map((map) => map.area))].sort().map((area) => ({
       area: area || "(top level)",
       maps: maps.filter((map) => map.area === area).length,
-      access: accessFor(config, area),
+      access: limit ? stricter(accessFor(config, area), accessFor(limit, area)) : accessFor(config, area),
     }));
     const unavailable = maps.filter((map) => map.available === false).length;
     return {
       target: this.store.kind,
-      defaultAccess: config.access,
+      defaultAccess: limit ? stricter(config.access, limit.access) : config.access,
       areas,
       maps: maps.slice(0, 300),
       truncated: maps.length > 300,
@@ -685,6 +724,13 @@ export class KnowledgeService {
    * of the store's own boundary (`kein` = hidden); this method only asks them.
    */
   async readBoundary(now: Date = new Date()): Promise<ReadBoundary> {
+    const own = await this.ownReadBoundary(now);
+    if (!this.options.readLimit) return own;
+    const other = readBoundaryFromRights(own.actor, await this.options.readLimit(), (path) => this.areaOf(path), now);
+    return { actor: own.actor, now, canRead: (path) => own.canRead(path) && other.canRead(path) };
+  }
+
+  private async ownReadBoundary(now: Date): Promise<ReadBoundary> {
     const identity = this.options.identity ? await this.options.identity() : null;
     const actor = identity?.agent ?? this.agent;
     if (!identity && !this.cloud) return unrestrictedReadBoundary(actor, now);
@@ -1263,6 +1309,96 @@ export class KnowledgeService {
       found.push({ path: document.path, title: frontmatter.title ?? entry.title, version: document.version, review_by: lifecycle.review_by ?? null, verified_at: verifiedAt ?? releasedAt ?? null, freigabe: "freigegeben" });
     }
     return found.sort((a, b) => (b.verified_at ?? "").localeCompare(a.verified_at ?? "") || a.path.localeCompare(b.path));
+  }
+
+  /**
+   * `agent context`, MCP `bloommd_agent_context` (#1300): the start knowledge of an agent in one call. The start page
+   * (`<bereich>/Übersicht`, default: the team area of the agent) and the cards it links to directly (one level, in the
+   * order of the links). Only released cards are instructions (`judgeContextCard`: status stable, trust tier verified and
+   * not set by the asking agent itself, `effectiveKnowledgeRelease` freigegeben, not expired); each comes with path,
+   * title, `typ`, version, hash and its outline. Every other linked card is only a hint with path and reason, never with
+   * content. What does not fit `maxZeichen` completely is listed as `abgeschnitten`, never shown in part. A link into an area
+   * the caller may not read is not followed and only counted (`ausgeblendet`). A missing (or unreadable) start page is
+   * `startseite_fehlt`, an unreleased one `startseite_nicht_freigegeben`; both come as `{ ok: false, code, fehler }`.
+   */
+  async agentContext(input: { bereich?: unknown; maxZeichen?: unknown }, options: { now?: Date } = {}): Promise<AgentContextResult | AgentContextRefusal> {
+    try {
+      return await this.buildAgentContext(input, options);
+    } catch (error) {
+      if (!(error instanceof AgentContextError)) throw error;
+      return { ok: false, code: error.code, fehler: error.message, ...error.extra };
+    }
+  }
+
+  private async buildAgentContext(input: { bereich?: unknown; maxZeichen?: unknown }, options: { now?: Date }): Promise<AgentContextResult> {
+    const { bereich, maxZeichen } = parseContextInput(input);
+    const boundary = await this.readBoundary(options.now);
+    const day = knowledgeValidityDay(boundary.now);
+    const entries = (await this.store.list()).filter((entry) => entry.available !== false);
+    const area = bereich ? normalizeAreaPath(bereich) : await this.defaultContextArea(entries);
+    const startEntry = entries.find((entry) => areaKey(entry.area) === areaKey(area) && entryHasTitle(entry, CONTEXT_START_TITLE));
+    // The same answer for an area that does not exist and one the caller may not read.
+    const start = startEntry && boundary.canRead(startEntry.path) ? await this.store.read(startEntry.path).catch(() => null) : null;
+    if (!startEntry || !start) throw new AgentContextError("startseite_fehlt", `Im Bereich „${area}“ gibt es keine lesbare Startseite („${CONTEXT_START_TITLE}“).`, { bereich: area });
+    const visible = new Set(entries.map((entry) => entry.path));
+    const actorNames = [...new Set([this.agent, boundary.actor, ...(await this.cloudAgentName())])];
+    const judge = (path: string, markdown: string) => judgeContextCard(markdown, { actorNames, day, path });
+    const card = (document: { path: string; markdown: string; version: string }, entryTitle: string, typ: string): ContextCard =>
+      contextCard({ path: document.path, titel: readKnowledgeFrontmatter(document.markdown).title ?? (outlineMarkdown(document.markdown).title || entryTitle), typ, version: document.version, markdown: document.markdown, shown: maskHiddenLinks(document.markdown, document.path, { canRead: (path) => boundary.canRead(path), visible }) });
+    const startVerdict = judge(start.path, start.markdown);
+    // An unreleased start page is no instruction, and the links of such a page are not followed.
+    if (!startVerdict.frei) throw new AgentContextError("startseite_nicht_freigegeben", `Die Startseite ${start.path} ist nicht freigegeben (${startVerdict.grund}); es wird nichts geladen.`, { pfad: start.path, grund: startVerdict.grund });
+    const cards: ContextCard[] = [card(start, startEntry.title, startVerdict.typ)];
+    const hinweise: Array<{ pfad: string; grund: ContextReason }> = [];
+
+    // Links resolve among the maps the caller can see (names only: the graph needs paths, not texts).
+    const graph = buildWorkspaceGraph([{ path: startEntry.path, markdown: start.markdown }, ...entries.filter((entry) => entry.path !== startEntry.path).map((entry) => ({ path: entry.path, markdown: "" }))], undefined, { cloudTitles: this.store.kind === "cloud" });
+    const pathById = new Map(graph.nodes.map((node) => [node.id, node.path]));
+    const rawLinks = extractLinks(start.markdown);
+    const hidden = new Set<string>();
+    const followed = new Set<string>([startEntry.path]);
+    const edges = graph.edges.flatMap((edge) => (edge.kind === "reference" && edge.source === fileNodeId(startEntry.path) ? [edge] : [])).sort((a, b) => a.line - b.line);
+    for (const edge of edges) {
+      const target = edge.target ? pathById.get(edge.target) : undefined;
+      if (!target) {
+        // Unresolved among the visible maps: a link into an area without the right to read is only counted.
+        const written = rawLinks.find((link) => link.line === edge.line && link.raw === edge.raw)?.target;
+        if (written && linkCandidatePaths(written, startEntry.path).some((candidate) => !boundary.canRead(candidate))) hidden.add(written);
+        continue;
+      }
+      if (followed.has(target)) continue;
+      followed.add(target);
+      if (!boundary.canRead(target)) {
+        hidden.add(target);
+        continue;
+      }
+      const document = await this.store.read(target).catch(() => null);
+      if (!document) continue;
+      const verdict = judge(document.path, document.markdown);
+      if (verdict.frei) cards.push(card(document, entries.find((entry) => entry.path === target)?.title ?? target, verdict.typ));
+      else hinweise.push({ pfad: document.path, grund: verdict.grund });
+    }
+    const fitted = fitCards(cards, maxZeichen);
+    if (fitted.karten.length === 0) throw new AgentContextError("limit_zu_klein", `Die Startseite allein braucht ${fitted.abgeschnitten[0]?.zeichen ?? 0} Zeichen, mehr als --max-zeichen ${maxZeichen}. Es wird nichts halb ausgegeben.`, { pfad: start.path, zeichen: fitted.abgeschnitten[0]?.zeichen ?? 0, max_zeichen: maxZeichen });
+    return { ok: true, bereich: area, startseite: start.path, karten: fitted.karten, abgeschnitten: fitted.abgeschnitten, hinweise, ...(hidden.size > 0 ? { ausgeblendet: hidden.size } : {}), zeichen: fitted.zeichen, max_zeichen: maxZeichen };
+  }
+
+  /** The team area of this agent: `Team/<name>` when its start page exists, else the one `Team/<x>` area its rights name; otherwise `bereich_fehlt`. */
+  private async defaultContextArea(entries: ReadonlyArray<{ area: string; path: string; title: string }>): Promise<string> {
+    const own = `${TEAM_AREA_ROOT}/${agentKey(this.agent)}`;
+    if (isTeamName(agentKey(this.agent)) && entries.some((entry) => areaKey(entry.area) === areaKey(own) && entryHasTitle(entry, CONTEXT_START_TITLE))) return own;
+    const teams = new Set<string>();
+    for (const [area, access] of Object.entries((await this.rights()).areas ?? {})) {
+      if (access !== "kein" && isTeamAreaPath(area)) teams.add(areaSegments(area).slice(0, 2).join("/"));
+    }
+    if (teams.size === 1) return [...teams][0]!;
+    throw new AgentContextError("bereich_fehlt", "Kein Team-Bereich des Agenten gefunden: agent context --bereich Team/<bereich> angeben.");
+  }
+
+  /** The name the server knows this token by (a cloud agent may be called otherwise than the label of the call). */
+  private async cloudAgentName(): Promise<string[]> {
+    const self = this.cloud ? await this.cloud.agent.selfRights().catch(() => null) : null;
+    return self?.agent ? [self.agent] : [];
   }
 
   /**

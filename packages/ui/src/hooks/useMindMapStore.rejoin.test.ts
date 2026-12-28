@@ -227,6 +227,93 @@ describe("store: input typed while a file note is joined again (#1304)", () => {
     expect(store().clientWritesFile).toBe(true);
   });
 
+  describe("input typed before the session is set up, e.g. while the ticket is fetched (#1370)", () => {
+    const shared = () => store().connectSyncUrl("ws://test/ws/rejoin.md", undefined, undefined, { localFile: true });
+
+    /** A new page: the file is read again, only the local queue knows the rename of Beta. */
+    async function reopened(file = "rejoin.md") {
+      setOfflineStorageForTests(createMemoryOfflineStorage());
+      const server = await joined();
+      socket().drop();
+      store().renameNode("beta", "Beta-offline");
+      // The queue is written shortly after an edit.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await store().disconnectSync();
+      store().setDocument(null);
+      await settle();
+      store().setDocument(parseFile(file, BETA));
+      return server;
+    }
+
+    for (const [name, connect] of [["file note", join], ["shared local file", shared]] as const) {
+      test(`${name}: the input stays and goes to the room as an edit`, async () => {
+        const server = await reopened();
+        store().renameNode("alpha", "Alpha-neu");
+        connect();
+        await settle();
+        socket().open(server);
+        await settle();
+        expect(titleOf("alpha")).toBe("Alpha-neu");
+        expect(titleOf("beta")).toBe("Beta-offline");
+        expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+        expect(store().editRevision).toBeGreaterThan(store().savedRevision);
+      });
+
+      test(`${name}: typing on after connecting does not turn the early input into agreed state`, async () => {
+        const server = await reopened();
+        store().renameNode("alpha", "Alpha-neu");
+        connect();
+        store().updateNodeContent("root", "danach");
+        await settle();
+        socket().open(server);
+        await settle();
+        expect(titleOf("alpha")).toBe("Alpha-neu");
+        expect(titleOf("beta")).toBe("Beta-offline");
+        expect(store().document!.nodes.get("root")!.content.trim()).toBe("danach");
+        expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+      });
+    }
+
+    test("without a queue the input is sent as an edit too", async () => {
+      setOfflineStorageForTests(createMemoryOfflineStorage());
+      const server = documentToYDoc(parseFile("rejoin.md", BETA));
+      store().setDocument(parseFile("rejoin.md", BETA));
+      store().renameNode("alpha", "Alpha-neu");
+      join();
+      await settle();
+      socket().open(server);
+      await settle();
+      expect(titleOf("alpha")).toBe("Alpha-neu");
+      expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+    });
+
+    test("typed between leaving the room and joining it again", async () => {
+      setOfflineStorageForTests(createMemoryOfflineStorage());
+      const server = await joined();
+      await store().disconnectSync();
+      store().renameNode("alpha", "Alpha-neu");
+      join();
+      await settle();
+      socket().open(server);
+      await settle();
+      expect(titleOf("alpha")).toBe("Alpha-neu");
+      expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+    });
+
+    test("a file renamed outside keeps its new path in the shared document", async () => {
+      const server = await reopened("umbenannt.md");
+      // The queue belongs to the document id, not to the file name.
+      join();
+      store().renameNode("alpha", "Alpha-neu");
+      await settle();
+      socket().open(server);
+      await settle();
+      expect(titleOf("beta")).toBe("Beta-offline");
+      expect(store().document!.filePath).toBe("umbenannt.md");
+      expect(store().yDoc!.getMap("meta").get("filePath")).toBe("umbenannt.md");
+    });
+  });
+
   /** A new page whose local queue holds `queued`, while `typed` is entered before the queue is read. */
   async function bothChanged(queued: () => void, typed: () => void) {
     setOfflineStorageForTests(createMemoryOfflineStorage());

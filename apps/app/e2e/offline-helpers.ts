@@ -200,6 +200,10 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
   }, `Gerät ${label}`);
 
   if (signup) {
+    // Sign-up and mail confirmation are rate limited per client address too (20 per hour). Each new account counts
+    // for its own address, so that a suite with more than 20 cases is not refused (honoured outside production).
+    const address = clientAddress();
+    await page.route(/\/api\/auth\/(signup|verify-email)/, (route) => route.continue({ headers: { ...route.request().headers(), "x-forwarded-for": address } }));
     await page.goto(`/signup?next=%2Fapp%3Flang%3Den&lang=en`);
     await page.getByLabel("Name").fill("Offline Test");
     await page.getByLabel("Email").fill(run.email);
@@ -279,6 +283,10 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
   };
 }
 
+function clientAddress() {
+  return `10.48.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
+}
+
 /** Opens the confirmation link of the signup mail (outbox file of the E2E test mode) and logs the account in. */
 async function confirmAndLogin(page: Page, email: string) {
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `confirmation mail to ${email}`, timeout: 15_000 }).not.toBeNull();
@@ -286,7 +294,7 @@ async function confirmAndLogin(page: Page, email: string) {
   const origin = new URL(page.url()).origin;
   // Sign-in is rate limited per client address (10 per 15 minutes) and every case signs in from localhost, so a
   // suite with more cases would be refused. Each sign-in counts for its own address (honoured outside production).
-  const client = `10.48.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
+  const client = clientAddress();
   const response = await page.request.post("/api/auth/login", { headers: { Origin: origin, "x-forwarded-for": client }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(response.status(), "login").toBe(303);
   expect(decodeURIComponent(response.headers().location ?? ""), "login redirect").not.toContain("error");

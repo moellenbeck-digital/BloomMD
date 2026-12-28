@@ -45,6 +45,7 @@ export { SyncProvider } from "./sync/SyncProvider";
 export { SyncStatus } from "./components/SyncStatus";
 export { UnsentChangeBanner } from "./components/UnsentChangeBanner";
 export { useKeepOpenFieldOnUnload } from "./hooks/useKeepOpenFieldOnUnload";
+export { UnsentNotesBanner } from "./components/UnsentNotesBanner";
 export {
   SYNC_ORIGIN,
   type SyncStatus as SyncStatusType,

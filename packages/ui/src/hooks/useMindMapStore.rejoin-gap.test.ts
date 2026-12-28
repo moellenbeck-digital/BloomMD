@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { parseFile } from "@bloommd/core";
-import { createMemoryOfflineStorage } from "../sync/offline-queue";
+import { createMemoryOfflineStorage, offlineKey } from "../sync/offline-queue";
 import { setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
 
 const MD =
@@ -45,3 +45,29 @@ for (const delay of [0, 30]) {
     expect(titles()).toContain("B-during");
   });
 }
+
+// The local queue belongs to one workspace: the same document id elsewhere starts empty.
+test("a second workspace gets nothing from the first one's local queue", async () => {
+  const memory = createMemoryOfflineStorage();
+  setOfflineStorageForTests(memory);
+  // Text of the stored Yjs updates: strings are kept there as plain UTF-8.
+  const stored = async (workspaceId: string) => {
+    const record = await memory.load(offlineKey({ workspaceId, documentId: "o-1", filename: "o.md" }));
+    return record ? Buffer.from(record.state).toString("utf8") : "";
+  };
+  store().setDocument(doc("w1"));
+  join();
+  await sleep(200);
+  store().renameNode("alpha", "Only-in-w1");
+  await sleep(100);
+  await store().disconnectSync();
+  // Control: the input really is in the local queue of the first workspace.
+  expect(await stored("w1")).toContain("Only-in-w1");
+
+  store().setDocument(doc("w2"));
+  join();
+  await sleep(300);
+  expect(titles()).toContain("Alpha");
+  expect(titles()).not.toContain("Only-in-w1");
+  expect(await stored("w2")).not.toContain("Only-in-w1");
+});

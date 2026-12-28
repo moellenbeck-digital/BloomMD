@@ -680,7 +680,7 @@ export function extractWikiResources(markdown: string): WikiResourceReference[] 
     const target = match[2] ?? "";
     add({ kind: resourceKind(target), target, label: match[1]?.trim() || target, ...(match[3] ? { title: match[3] } : {}), safe: isSafeWikiResourceTarget(target) });
   }
-  const wikiRe = /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g;
+  const wikiRe = /\[\[([^\]|\n]+?)(?:\\?\|([^\]\n]+))?\]\]/g;
   for (const match of matches(wikiRe)) {
     const target = (match[1] ?? "").trim();
     add({ kind: "wiki", target, label: (match[2] ?? target).trim(), safe: isSafeWikiResourceTarget(target) });

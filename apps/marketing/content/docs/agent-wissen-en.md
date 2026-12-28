@@ -92,7 +92,7 @@ Teams can put the same entry into the project's `.mcp.json` with `--scope projec
 
 ## Tools
 
-The server offers 27 tools `bloommd_*`, 19 of them reading and 8 writing. Reading (no changes):
+The server offers 28 tools `bloommd_*`, 19 of them reading and 9 writing. Reading (no changes):
 
 | Tool | Purpose |
 |---|---|
@@ -110,7 +110,15 @@ The server offers 27 tools `bloommd_*`, 19 of them reading and 8 writing. Readin
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | tasks, decisions, expiring maps, templates, requests |
 
 Writing, according to the agent's rights: `bloommd_create_map`, `bloommd_ingest`, `bloommd_team_init` (create a team area), `bloommd_update_map`,
-`bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo` and `bloommd_share_link`.
+`bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo`, `bloommd_share_link` and `bloommd_propose_area` (ask the owner for an area, cloud only).
+
+### Unknown area and asking for an area
+
+If an agent has no rule of its own for an area, `bloommd_create_map` answers 404 `AREA_UNKNOWN`: "The area 'X' does not exist for you", together with `allowedAreas` (its own areas with their right, without "no access"). If the area is explicitly set to "no access" for the agent, the answer stays 403 `AGENT_NO_ACCESS` (also with `allowedAreas`). Both depend only on the rights of the token, never on whether maps exist there.
+
+With `bloommd_propose_area {area, reason, access?}` (`access`: `read`, `propose` or `write`, default `propose`) the agent asks the workspace owner for the area. The owner sees the request under "Manage agents" among the open proposals and can accept it (also with a different right) or decline it. Only "Accept" gives the token a rule for the area; until then the request changes nothing.
+
+If the title of a new map already starts with its area ("Arbeit › Notizen – Plan" in the area "Arbeit/Notizen"), the prefix is not doubled in the file name. Titles over 80 characters are cut at a word boundary; the result then carries the note "Titel auf 80 Zeichen gekürzt" in `warnings`.
 
 ### Changed maps since
 

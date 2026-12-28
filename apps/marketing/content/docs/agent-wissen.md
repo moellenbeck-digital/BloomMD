@@ -107,6 +107,7 @@ Der Server bietet 29 Werkzeuge `bloommd_*`, davon 20 lesend und 9 schreibend. Le
 | `bloommd_gate_finish` | **Gate nach der Arbeit**: `task`, `nothingNew?`; findet deinen Startvermerk zur Aufgabe und prüft die Maps, die du seitdem geschrieben oder vorgeschlagen hast: mindestens eine Wissens-Map oder ein Grund in `nothingNew`, je geänderter Wissens-Map `owner`, `review_by` und `source`, dein Recht im Bereich mindestens `propose`; Antwort `ok`, geprüfte `maps`, `zur_freigabe` und `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); stellt deine Wissens-Maps auf `zur-freigabe`; schreibt den Abschlussvermerk ins Protokoll |
 | `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **Freigabe**: Liste „wartet auf Freigabe“ je Bereich, Freigabe beantragen, freigeben, ablehnen (nur Prüfer der `reviewers`-Liste, nie der Autor; siehe „Freigabe“) |
 | `bloommd_changes` | Änderungsprotokoll des Agenten, mit `since` ab einem Zeitpunkt |
+| `bloommd_my_proposals` | die eigenen offenen Vorschläge (noch nicht freigegeben); neue Karten daraus sind in Suche, Übersicht und beim Lesen einer Map mit `proposed: true` („nicht freigegeben“) zu finden, Verweise darauf sind erlaubt; nur Cloud |
 | `bloommd_changed_maps` | **Geänderte Maps** seit einem Zeitpunkt, auch von Menschen geänderte (nur Vault, siehe unten) |
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | Aufgaben, Entscheidungen, ablaufende Maps, Vorlagen, Anfragen |
 

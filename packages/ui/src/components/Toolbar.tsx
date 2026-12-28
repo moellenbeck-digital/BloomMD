@@ -31,7 +31,7 @@ interface ToolbarProps {
   onCreateFromTemplate?: () => void;
   /** Given, the host creates the new or imported map and switches to it; `false` means it did not switch. */
   onNewFile?: (doc: ReturnType<typeof parseFile>) => boolean | Promise<boolean>;
-  onSaveFile?: (doc: ReturnType<typeof parseFile>) => void | Promise<void>;
+  onSaveFile?: (doc: ReturnType<typeof parseFile>) => void | boolean | Promise<void | boolean>;
   onImportFile?: () => Promise<void>;
   onCreateNew?: () => Promise<void>;
   /** Hands an exported file to the platform (desktop saves natively); the web app downloads it by default. */
@@ -202,7 +202,8 @@ export const Toolbar = forwardRef<ToolbarHandle, ToolbarProps>(function Toolbar(
 
     try {
       if (onSaveFile) {
-        await onSaveFile(document);
+        // `false`: no checkmark.
+        if ((await onSaveFile(document)) === false) return;
       } else {
         const markdown = serializeToMarkdown(document);
         const filename = document.filePath.split("/").pop() || "mindmap.md";

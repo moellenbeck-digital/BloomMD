@@ -846,6 +846,19 @@ describe("same note under other node ids (#861)", () => {
       });
     }
   }
+
+  test("the device renamed the root, which retitles the note: both are carried over (#1211)", () => {
+    const { server, client, base } = open();
+    const { frontmatter } = yDocToDocument(client);
+    yRenameNode(client, "fremd-root", "Neuer Titel");
+    client.getMap("meta").set("frontmatter", { ...frontmatter, title: "Neuer Titel" });
+
+    merge(server, base, client).commit();
+
+    const doc = yDocToDocument(server);
+    expect(doc.nodes.get("root")!.title).toBe("Neuer Titel");
+    expect(doc.frontmatter.title).toBe("Neuer Titel");
+  });
 });
 
 describe("planOfflineMerge: own edits the device's Y.Doc lost to a received value (#1099)", () => {

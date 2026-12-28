@@ -18,3 +18,15 @@ export function contentRevision(markdown: string): string {
   };
   return hash(0x811c9dc5) + hash(0x01234567);
 }
+
+/** `contentRevision` of the note as the app parses it at `path`. */
+export function fileRevisionOf(path: string, markdown: string): string {
+  return contentRevision(serializeToMarkdown(parseFile(path, markdown)));
+}
+
+/** True when writing `written` would drop a change that is not in any of the versions the editor saw. */
+export function overwritesForeignChange(path: string, stored: string | null, written: string, baseRevisions: string[]): boolean {
+  if (stored === null) return true;
+  const revision = fileRevisionOf(path, stored);
+  return !baseRevisions.includes(revision) && revision !== fileRevisionOf(path, written);
+}

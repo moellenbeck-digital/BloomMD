@@ -47,6 +47,20 @@ export function findSharedLocalFile(settings: BindingSettings, workspaceDir: str
   return undefined;
 }
 
+/**
+ * The switch of #1285: a shared note is saved exactly as before, without a revision. Any share binding
+ * counts, also a revoked one. `path` is a filename of the open folder or an absolute path.
+ */
+export function isSharedLocalNote(settings: BindingSettings, workspaceDir: string, path: string): boolean {
+  const filename = relative(resolve(workspaceDir), resolve(workspaceDir, path)).split(sep).join("/");
+  return findSharedLocalFile(settings, workspaceDir, filename) !== undefined;
+}
+
+/** With a sync server, server notes live in a room that others can join: they are saved as before (#1285). */
+export function remoteNotesAreShared(connection: { type: string; syncUrl?: string }): boolean {
+  return connection.type === "remote" && Boolean(connection.syncUrl);
+}
+
 export function sharedLocalFileInfo(settings: ProfileSettings, match: SharedLocalFileMatch, localFilename: string): DesktopSharedDocumentInfo {
   if (match.kind === "file") return sharedDocumentInfo(settings, match.entry);
   const profile = settings.profiles?.find((candidate) => candidate.id === match.folder.profileId);

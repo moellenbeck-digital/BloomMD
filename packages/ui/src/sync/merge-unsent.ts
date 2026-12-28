@@ -37,7 +37,8 @@ export function mergeUnsentWithQueue(input: {
     return null;
   }
   const result = read(merged);
-  if (keepsTexts(result, queue.base, queue.state) && keepsTexts(result, loaded, screen)) return merged;
+  // A file note starts from the queued state, so only the user's own typing can replace a queued text.
+  if ((fromFile || keepsTexts(result, queue.base, queue.state)) && keepsTexts(result, loaded, screen)) return merged;
   merged.destroy();
   return null;
 }

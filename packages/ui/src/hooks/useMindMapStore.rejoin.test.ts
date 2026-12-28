@@ -316,6 +316,29 @@ describe("store: input typed while a file note is joined again (#1304)", () => {
       }
     }
 
+    // Typing over the queued text itself must not undo the other queued edits.
+    for (const [name, connect] of [["file note", join], ["shared local file", shared]] as const) {
+      for (const when of ["before", "after"] as const) {
+        test(`${name}: typing on a node changed offline, ${when} connecting, keeps the other offline edits`, async () => {
+          const markdown = BETA.replace("## Alpha", "## Alpha-offline").replace("## Beta", "## Beta-offline");
+          const server = await reopened("rejoin.md", markdown, () => {
+            store().renameNode("alpha", "Alpha-offline");
+            store().renameNode("beta", "Beta-offline");
+          });
+          if (when === "before") store().renameNode("beta", "Beta-neu");
+          connect();
+          if (when === "after") store().renameNode("beta", "Beta-neu");
+          await settle();
+          socket().open(server);
+          await settle();
+          expect(titleOf("alpha")).toBe("Alpha-offline");
+          expect(titleOf("beta")).toBe("Beta-neu");
+          expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-offline" });
+          expect(reconciledBeta(socket())).toBe("Beta|");
+        });
+      }
+    }
+
     test("without a queue the input is sent as an edit too", async () => {
       setOfflineStorageForTests(createMemoryOfflineStorage());
       const server = documentToYDoc(parseFile("rejoin.md", BETA));

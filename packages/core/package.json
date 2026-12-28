@@ -184,6 +184,10 @@
       "import": "./src/hybrid-ranking.ts",
       "types": "./src/hybrid-ranking.ts"
     },
+    "./knowledge-similar": {
+      "import": "./src/knowledge-similar.ts",
+      "types": "./src/knowledge-similar.ts"
+    },
     "./search-hint": {
       "import": "./src/search-hint.ts",
       "types": "./src/search-hint.ts"

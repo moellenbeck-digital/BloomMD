@@ -83,6 +83,7 @@ import { buildWorkspaceGraph, extractLinks, fileNodeId } from "@bloommd/core";
 import { collectChangedMaps } from "./changed-maps";
 import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core/citation";
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
+import { rankMaps, similarMaps, type SimilarMap, type SimilarMapInput } from "@bloommd/core/knowledge-similar";
 import { keywordSearchHint } from "@bloommd/core/search-hint";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
@@ -534,6 +535,9 @@ export function assertReviewByEvidence(markdown: string, frontmatter: KnowledgeF
   }
 }
 
+/** A map named by `similar`: where to look, never an echo of the query. */
+export type SimilarSuggestion = Pick<SimilarMap, "path" | "title">;
+
 /** What a vault with one key per agent hands the service (ticket #597); without it the single `agent.json` decides, as before. */
 export interface KnowledgeServiceOptions {
   /** Who is calling and what that caller may do. Called on every operation, so a change by the owner takes effect at once. */
@@ -921,17 +925,18 @@ export class KnowledgeService {
    * one `map` hit per matching map). Expired maps and maps marked veraltet/ersetzt are left out
    * unless `includeStale` is set or a `status` filter is given.
    */
-  async search(query: string, options: SearchOptions = {}): Promise<{ query: string; hits: SearchHit[]; mode?: SearchMode; hint?: string }> {
+  async search(query: string, options: SearchOptions = {}): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[]; mode?: SearchMode; hint?: string }> {
     const mode = parseSearchMode(options.mode);
     // `keyword` is the search as it was: the same code, the same answer, no new key.
-    const answer: { query: string; hits: SearchHit[]; mode?: SearchMode; hint?: string } = mode === "keyword" ? await this.keywordSearch(query, options) : await this.rankedSearch(query, options, mode);
+    const answer: { query: string; hits: SearchHit[]; similar?: SimilarSuggestion[]; mode?: SearchMode; hint?: string } = mode === "keyword" ? await this.keywordSearch(query, options) : await this.rankedSearch(query, options, mode);
     // #821 (E11, lexical pilot): 0 hits for an input written as a question get the keyword hint. In `semantic` and `hybrid` a question is the
     // intended input, so the hint comes only where the semantic side is missing (there it is added to `semantisch nicht verfügbar`).
     const hint = mode === "keyword" || answer.hint !== undefined ? keywordSearchHint(query, answer.hits.length, answer.hint) : undefined;
     return hint === undefined ? answer : { ...answer, hint };
   }
 
-  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[] }> {
+  /** `similar` only where nothing was found: maps that cover most of the query in other word forms. Never mixed into `hits`. */
+  private async keywordSearch(query: string, options: SearchOptions): Promise<{ query: string; hits: SearchHit[]; similar?: SimilarSuggestion[] }> {
     const limit = options.limit ?? 40;
     const filter: KnowledgeFilter = { status: options.status, tag: options.tag, scope: options.scope };
     const moreTags = options.tags ?? [];
@@ -944,8 +949,10 @@ export class KnowledgeService {
     const day = knowledgeValidityDay(boundary.now);
     const maps = (await this.store.list()).filter((map) => boundary.canRead(map.path) && map.available !== false && (options.area === undefined || inArea(map.area, options.area)));
     const hits: SearchHit[] = [];
+    // What the search looked at: readable, valid and within the filters, so a suggestion cannot name anything else.
+    const candidates: Array<SimilarMapInput & { hits: Array<() => SearchHit> }> = [];
     for (const map of maps) {
-      if (hits.length >= limit) break;
+      if (!query.trim() && hits.length >= limit) break;
       const document = await this.store.read(map.path).catch(() => null);
       if (!document) continue;
       const frontmatter = readKnowledgeFrontmatter(document.markdown);
@@ -958,21 +965,30 @@ export class KnowledgeService {
         hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust });
         continue;
       }
+      const found: Array<() => SearchHit> = [];
+      candidates.push({ path: map.path, title: frontmatter.title ?? map.title, markdown: document.markdown, hits: found });
       const terms = knowledgeSearchTerms(query);
       // The citation comes from the document that was just read — its version is the one of `getMap`, no second read.
       const inFrontmatter = searchKnowledgeFrontmatter(frontmatter, query, document.markdown);
       if (inFrontmatter) {
         // #770: the frontmatter hit is quoted like the others (same build, same boundary): empty section, the matched line as excerpt.
-        const citation = frontmatterCitation(boundary, document, terms, inFrontmatter.field);
-        hits.push({ path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...(citation ? { citation } : {}) });
+        found.push(() => {
+          const citation = frontmatterCitation(boundary, document, terms, inFrontmatter.field);
+          return { path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...(citation ? { citation } : {}) };
+        });
       }
-      const cite = nodeCitations(boundary, document);
-      for (const hit of searchKnowledge(document.markdown, query, Math.max(0, limit - hits.length))) {
-        const citation = cite(hit.nodeId, terms);
-        hits.push({ path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) });
+      let cite: ReturnType<typeof nodeCitations> | undefined;
+      for (const hit of searchKnowledge(document.markdown, query, limit)) {
+        found.push(() => {
+          const citation = (cite ??= nodeCitations(boundary, document))(hit.nodeId, terms);
+          return { path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) };
+        });
       }
     }
-    return { query, hits: hits.slice(0, limit) };
+    hits.push(...pickHits(query, candidates.filter((candidate) => candidate.hits.length > 0), limit).map((hit) => hit()));
+    // Only path and title leave: `matched` would repeat words of the query, which the actor typed but a measurement of leaks cannot tell from a forbidden text.
+    const similar: SimilarSuggestion[] = hits.length === 0 ? similarMaps(query, candidates).map(({ path, title }) => ({ path, title })) : [];
+    return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}) };
   }
 
   /**
@@ -990,7 +1006,7 @@ export class KnowledgeService {
    * - Without a semantic side `hybrid` answers with the keyword hits and a hint; `semantic` with no hit and the hint.
    * - No value of the ranking leaves, only `rank` and `foundBy`.
    */
-  private async rankedSearch(query: string, options: SearchOptions, mode: Exclude<SearchMode, "keyword">): Promise<{ query: string; hits: SearchHit[]; mode: SearchMode; hint?: string }> {
+  private async rankedSearch(query: string, options: SearchOptions, mode: Exclude<SearchMode, "keyword">): Promise<{ query: string; hits: SearchHit[]; mode: SearchMode; similar?: SimilarSuggestion[]; hint?: string }> {
     if (!query.trim()) throw new KnowledgeInputError(`query must not be empty for mode ${mode}.`);
     const includeStale = options.includeStale === true;
     const answer = await this.semanticAnswer(query, includeStale);
@@ -999,7 +1015,7 @@ export class KnowledgeService {
     if (unavailable) {
       // Keyword hits only, as the keyword search gives them, and the hint that the other half is missing.
       const keyword = await this.keywordSearch(query, { ...options, limit: options.fallbackLimit ?? options.limit });
-      return { query, mode, hits: await this.stillReadable(keyword.hits), hint: SEMANTIC_NOT_AVAILABLE_HINT };
+      return { query, mode, hits: await this.stillReadable(keyword.hits), ...(keyword.similar ? { similar: keyword.similar } : {}), hint: SEMANTIC_NOT_AVAILABLE_HINT };
     }
 
     const limit = Math.min(Math.max(1, Math.trunc(options.limit ?? HYBRID_DEFAULT_LIMIT)), HYBRID_LIST_LIMIT);
@@ -2182,4 +2198,21 @@ export class KnowledgeService {
   static version(markdown: string): string {
     return knowledgeVersion(markdown);
   }
+}
+
+/**
+ * The hits to return. All of them in file order while they fit. When they do not, file order would hide the best map
+ * behind others that only mention the word: the best fitting maps come first, and every map gets one hit before any gets a second.
+ */
+function pickHits<H>(query: string, maps: Array<SimilarMapInput & { hits: H[] }>, limit: number): H[] {
+  if (maps.reduce((sum, map) => sum + map.hits.length, 0) <= limit) return maps.flatMap((map) => map.hits);
+  const ranked = rankMaps(query, maps);
+  const order = ranked.length > 0 ? ranked.map(({ map }) => map) : maps;
+  const taken = order.map(() => 0);
+  for (let left = limit, round = 0; left > 0; round++) {
+    for (let index = 0; index < order.length && left > 0; index++) {
+      if (order[index]!.hits.length > round) { taken[index]!++; left--; }
+    }
+  }
+  return order.flatMap((map, index) => map.hits.slice(0, taken[index]));
 }

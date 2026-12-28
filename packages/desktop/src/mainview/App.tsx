@@ -2080,19 +2080,29 @@ export function App() {
       setReconnectFailedUrl(null);
       setReconnectFailedProfileId(null);
       // A folder open has no file to show: reload the list and render the workspace map.
-      void refreshFileList().then((files) => {
+      void refreshFileList().then(async (files) => {
         // A later open replaced this one; its filename belongs to another folder.
         if (open !== externalOpens.current) return;
         if (external.kind === "file" && external.filename) {
-          void loadFile(external.filename).then(() => reportExternalNode(external.nodeId));
+          await loadFile(external.filename).then(() => reportExternalNode(external.nodeId));
         } else if (external.kind === "folder" && files.length > 0) {
-          loadWorkspace("externalFileOpened");
+          await loadWorkspace("externalFileOpened");
         } else {
           useMindMapStore.getState().setDocument(null);
           currentFileRef.current = null;
           setActiveLocalFilename(null);
           reportE2EState({ source: "externalFileOpened", activeFile: null, emptyWorkspace: true, workspaceMode: true });
         }
+      }).catch((error: unknown) => {
+        if (open !== externalOpens.current) return;
+        console.error("[BloomMD] The file opened from outside could not be read:", error);
+        // Gone or unreadable meanwhile: nothing of the previous folder stays selected.
+        if (!useMindMapStore.getState().document) {
+          setFiles([]);
+          currentFileRef.current = null;
+          setActiveLocalFilename(null);
+        }
+        useMindMapStore.getState().setStatusMessage(t.filesLoadFailed);
       });
     });
   }, [locale, refreshConnectionProfiles]);

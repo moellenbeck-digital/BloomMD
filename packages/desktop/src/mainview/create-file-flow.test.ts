@@ -844,10 +844,12 @@ describe("opening a file from outside (#1376)", () => {
     flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "Newer edit"));
     const target = await outside("other.md");
     const opened = target.open();
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitFor(() => holds === 1);
     expect(directory).not.toBe(target.folder);
     saveDelay.resolve();
     expect(await opened).toBe(true);
+    // The gate is done once the view is told; the view still reads the file, which the cleanup removes.
+    await waitFor(() => shown() === join(target.folder, target.name));
     expect(await readFile(old, "utf8")).toContain("Newer edit");
   });
 
@@ -858,12 +860,38 @@ describe("opening a file from outside (#1376)", () => {
     const third = await outside("third.md");
     await Promise.all([first.open(), second.open(), third.open()]);
     await waitFor(() => shown() === join(third.folder, third.name));
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    // The replaced opens end with their list request; none of them may show its file afterwards.
+    await waitFor(() => pendingLists.size === 0);
     expect(shown()).toBe(join(third.folder, third.name));
     expect(await readFile(old, "utf8")).toContain("Must survive switching");
     for (const target of [first, second, third]) expect(await readFile(join(target.folder, target.name), "utf8")).not.toContain("Must survive switching");
     expect(saves).toBe(1);
   });
+
+  for (const gone of ["file", "folder"] as const) {
+    test(`the ${gone} is gone before it is read: shown, nothing stays blocked or lost`, async () => {
+      const old = await typedNote();
+      const target = await outside("other.md");
+      const rejected: unknown[] = [];
+      const onRejected = (reason: unknown) => { rejected.push(reason); };
+      process.on("unhandledRejection", onRejected);
+      try {
+        await rm(gone === "file" ? join(target.folder, target.name) : target.folder, { recursive: true });
+        expect(await target.open()).toBe(true);
+        await waitFor(() => rejected.length > 0 || ui.useMindMapStore.getState().statusMessage !== null);
+        expect(rejected).toEqual([]);
+        await waitFor(() => !container.querySelector("[inert]"));
+        // The note of the old folder is saved and no longer shown: nothing can be typed into it and lost.
+        expect(ui.useMindMapStore.getState().document).toBeNull();
+        expect(await readFile(old, "utf8")).toContain("Must survive switching");
+        const next = await outside("next.md");
+        await next.open();
+        await waitFor(() => shown() === join(next.folder, next.name));
+      } finally {
+        process.off("unhandledRejection", onRejected);
+      }
+    });
+  }
 
   test("cold start with a file opens it without writing", async () => {
     flushSync(() => root!.unmount());

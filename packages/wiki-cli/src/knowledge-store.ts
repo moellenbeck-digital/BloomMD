@@ -92,6 +92,14 @@ export class KnowledgeConflictError extends Error {
   }
 }
 
+/** A map that does not exist, in the vault and in the cloud alike: one message form (`Map "<path>" not found.`), so the CLI answers the same in both modes (#1313). */
+export class KnowledgeMapNotFoundError extends Error {
+  constructor(path: string) {
+    super(`Map "${path}" not found.`);
+    this.name = "KnowledgeMapNotFoundError";
+  }
+}
+
 /** A whole-document cloud save (undo, approved proposal) while someone has the map open. */
 export class KnowledgeMapOpenError extends Error {
   constructor(path: string) {
@@ -165,9 +173,6 @@ export interface VaultFileAccess extends ICloudAccess {
 }
 
 const VAULT_FILE_ACCESS: VaultFileAccess = { ...ICLOUD_ACCESS, readText: (path) => readFile(path, "utf8") };
-
-/** One wording for an unknown map in vault and cloud mode. */
-const mapNotFound = (path: string): Error => new Error(`Map "${path}" not found.`);
 
 export class VaultKnowledgeStore implements KnowledgeStore {
   readonly kind = "vault" as const;
@@ -244,7 +249,7 @@ export class VaultKnowledgeStore implements KnowledgeStore {
    * Verknüpfte Dateien: Änderung landet in der verknüpften Datei.
    */
   async resolve(path: string): Promise<{ safe: string; full: string }> {
-    const notFound = () => mapNotFound(path);
+    const notFound = () => new KnowledgeMapNotFoundError(path);
     const asked = await this.onDisk(safeVaultPath(path).split("/"));
     const realRoot = await realpath(this.root);
     // Asked of the file system itself, not of the folder listings: those may be a moment old.
@@ -300,10 +305,7 @@ export class VaultKnowledgeStore implements KnowledgeStore {
 
   async read(path: string): Promise<KnowledgeDocument> {
     const { safe, full } = await this.resolve(path);
-    // A missing map is named like in cloud mode, not as a file system error with an absolute path.
-    const markdown = await this.readText(safe, full).catch((error: unknown) => {
-      throw (error as NodeJS.ErrnoException).code === "ENOENT" ? mapNotFound(path) : error;
-    });
+    const markdown = await this.readText(safe, full);
     return { path: safe, markdown, version: knowledgeVersion(markdown) };
   }
 
@@ -405,8 +407,8 @@ export class CloudKnowledgeStore implements KnowledgeStore {
 
   async read(path: string): Promise<KnowledgeDocument> {
     const response = await this.request(`/api/mindmaps/${encodeURIComponent(path)}`);
-    // 404 is "no such map" on every server version; the caller sees it like in vault mode (#1313).
-    if (response.status === 404) throw mapNotFound(path);
+    // Only 404 means "no such map" (production 0.8.0-develop.71 and main both answer an unknown map so); any other status stays a failure.
+    if (response.status === 404) throw new KnowledgeMapNotFoundError(path);
     if (!response.ok) throw new Error(`BloomMD cloud could not read ${path} (${response.status}).`);
     const body = (await response.json()) as {
       filePath: string;

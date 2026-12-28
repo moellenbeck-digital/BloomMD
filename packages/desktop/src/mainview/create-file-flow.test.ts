@@ -1061,6 +1061,7 @@ describe("shared note against a sync server (#1285)", () => {
     expect(await file("plan.md")).toBe(saved);
     // The room holds both changes; only the file still waits for the person's choice.
     expect(store().yDoc!.getMap("meta").get("preamble")).toBe("Von zwei");
+    expect(store().document!.preamble).toBe("Von zwei");
     expect(content(store().document!)).toBe("Offline eins");
     expect(other.text()).toBe("Offline eins");
   });

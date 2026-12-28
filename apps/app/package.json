@@ -45,6 +45,7 @@
     "test:e2e:visual": "playwright test --config playwright.visual.config.ts",
     "typecheck": "tsc --noEmit",
     "test:e2e:wiki": "playwright test --config playwright.wiki.config.ts",
+    "test:e2e:wiki-abnahme-t698": "playwright test --config playwright.wiki-abnahme-t698.config.ts",
     "test:e2e:wiki-proposals-t533": "playwright test --config playwright.wiki-proposals-t533.config.ts",
     "test:e2e:wiki-bereichsrechte-t950": "for m in ohne alpha alles varianten; do PLAYWRIGHT_T950_MODE=$m playwright test --config playwright.wiki-bereichsrechte-t950.config.ts || exit 1; done",
     "test:e2e:learnings-w0": "playwright test --config playwright.learnings-w0.config.ts",

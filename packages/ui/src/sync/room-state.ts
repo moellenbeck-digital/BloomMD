@@ -132,5 +132,7 @@ export function watchForInput(doc: Y.Doc) {
 export function isTypingFocused(): boolean {
   if (typeof document === "undefined") return false;
   const active = document.activeElement as (HTMLElement & { isContentEditable?: boolean }) | null;
+  // A field of a dialog that names a file holds no note text (#1363).
+  if (active?.closest?.("[data-no-note-text]")) return false;
   return Boolean(active && (active.isContentEditable || active.tagName === "INPUT" || active.tagName === "TEXTAREA"));
 }

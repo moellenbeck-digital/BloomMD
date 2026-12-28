@@ -567,10 +567,13 @@ test("renaming over a foreign change shows the conflict and keeps the file and i
   flushSync(() => item()!.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true }) as unknown as Event));
   click("file-context-rename");
   await waitFor(() => Boolean(byId("rename-mindmap-input")));
+  // The dialog resets its draft in a mount effect. Typing before that effect ran is overwritten.
+  await new Promise((resolve) => setTimeout(resolve, 30));
   const input = byId("rename-mindmap-input") as HTMLInputElement;
   // happy-dom does not deliver typed input to React, so the handler is called directly.
   const props = Object.entries(input).find(([key]) => key.startsWith("__reactProps"))![1] as { onChange: (event: unknown) => void };
   flushSync(() => props.onChange({ target: { value: "Another title" } }));
+  expect(input.value).toBe("Another title");
   click("rename-mindmap-submit");
   await waitFor(() => Boolean(byId("conflict-dialog")));
   expect(createdFilename).toBe(original);

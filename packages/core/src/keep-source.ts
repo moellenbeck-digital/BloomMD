@@ -8,7 +8,7 @@
  */
 import type { Root } from "mdast";
 import { parseFile, parseMarkdown, serializeToMarkdown } from "./parser";
-import { normalizeFrontmatter, parseFrontmatter, patchFrontmatterBlock, replaceFrontmatterEntry } from "./frontmatter";
+import { normalizeFrontmatter, normalizeLoneCr, parseFrontmatter, patchFrontmatterBlock, replaceFrontmatterEntry } from "./frontmatter";
 import { stableJson } from "./yjs-tree-repair";
 
 /** The text before the first heading (`head` is empty), or one heading with its content. */
@@ -180,8 +180,10 @@ function sameMap(filePath: string, result: string, next: string, parse: Parse): 
  * The text to save: `next` (the serialized map) with every unchanged place taken from `previous` (the file on disk).
  * Whenever that text would not read back as the same map, `next` is returned: a large diff is better than lost data.
  */
-export function keepSource(filePath: string, previous: string, next: string): string {
+export function keepSource(filePath: string, onDisk: string, next: string): string {
   try {
+    // Lone CR line endings are written back as LF (#1369).
+    const previous = normalizeLoneCr(onDisk);
     const bom = previous.startsWith("\uFEFF") ? "\uFEFF" : "";
     const eol = previous.includes("\r\n") ? "\r\n" : "\n";
     const parse = parseOnce();

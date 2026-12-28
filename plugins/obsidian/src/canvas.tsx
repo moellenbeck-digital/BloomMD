@@ -1449,7 +1449,7 @@ function Inspector({
             </>
           )}
           <label className="bloommd-editor-label" htmlFor="bloommd-task-due">Due</label>
-          <input id="bloommd-task-due" type="date" key={`due-${metadataDraft.due ?? ""}`} defaultValue={metadataDraft.due ?? ""} onBlur={(event) => commitTaskFact("due", event.target.value)} onChange={(event) => { if (!event.target.value || /^\d{4}-\d{2}-\d{2}$/.test(event.target.value)) commitTaskFact("due", event.target.value); }} />
+          <input id="bloommd-task-due" type="date" key={`due-${metadataDraft.due ?? ""}`} defaultValue={metadataDraft.due ?? ""} onBlur={(event) => { if (!event.target.validity?.badInput) commitTaskFact("due", event.target.value); }} onChange={(event) => { if (!event.target.validity?.badInput && (!event.target.value || /^\d{4}-\d{2}-\d{2}$/.test(event.target.value))) commitTaskFact("due", event.target.value); }} />
           <label className="bloommd-editor-label" htmlFor="bloommd-task-assignee">Responsible</label>
           <input id="bloommd-task-assignee" key={`assignee-${metadataDraft.assignee ?? ""}`} defaultValue={metadataDraft.assignee ?? ""} placeholder="Name" maxLength={120} onBlur={(event) => commitTaskFact("assignee", event.target.value)} />
         </section>

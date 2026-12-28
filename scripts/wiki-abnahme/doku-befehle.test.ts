@@ -1,3 +1,4 @@
+import { AGENT_USAGE } from "../../packages/wiki-cli/src/agent-cli";
 /** Tests der Doku-Regel K3 (#698): Befehle und Schalter aus der Doku gegen `bloommd-wiki --help`. */
 import { describe, expect, test } from "bun:test";
 import path from "node:path";
@@ -76,4 +77,12 @@ describe("wiki:abnahme Doku-Regel K3 (#698)", () => {
     expect(pruefe("bloommd-wiki status ./wiki --write")).toHaveLength(1);
     expect(pruefe("bloommd-wiki status|publish ./wiki")).toHaveLength(1);
   });
+});
+
+test("K3c: echte Stand-Hilfe enthält jeden dokumentierten Unterbefehl", () => {
+  const hilfe = leseHilfe(AGENT_USAGE);
+  for (const command of ["liste", "zeigen demo --inhalt", "vergleich a b", "export demo ./ziel", "import ./quelle", "zuruecksetzen demo", "anlegen demo karte.md"]) {
+    expect(pruefeAufruf(aufruf(`bloommd-wiki agent stand ${command}`), hilfe)).toEqual([]);
+  }
+  expect(pruefeAufruf(aufruf("bloommd-wiki agent stand unbekannt"), hilfe)).toHaveLength(1);
 });

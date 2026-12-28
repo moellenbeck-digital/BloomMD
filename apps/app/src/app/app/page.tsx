@@ -1049,13 +1049,15 @@ function HomeContent({
     saveTailRef.current = run.catch(() => undefined);
     return run;
   }, []);
+  /** The note whose edits were discarded on closing its tab: nothing of it is written while it is leaving (#1358). */
+  const discardedRef = useRef<unknown>(null);
   const persistDocument = useCallback(
     (doc: MindMapDocument) => {
       const asked = useMindMapStore.getState().yDoc;
       return inSaveOrder(async () => {
         // Write the note as it is now, and only while it is the open one.
         const open = openNote(doc, asked);
-        return open ? writeDocument(open) : "superseded";
+        return open && useMindMapStore.getState().yDoc !== discardedRef.current ? writeDocument(open) : "superseded";
       });
     },
     [inSaveOrder, writeDocument],
@@ -1079,6 +1081,7 @@ function HomeContent({
     const state = useMindMapStore.getState();
     const current = state.document;
     if (!current || isWorkspaceMindMap(current) || state.readOnly) return true;
+    if (state.yDoc === discardedRef.current) return true;
     if (state.editRevision <= state.savedRevision) return true;
     try {
       // Input made while a save is under way is saved too. Someone who keeps typing stays in the note.
@@ -1120,8 +1123,22 @@ function HomeContent({
   // Counts what the user chose to see: a cloud map still waiting to open gives way to any later choice.
   const openRequestRef = useRef(0);
 
+  /**
+   * A discard lasts until the latest opening has ended: a note still on screen then (failed read,
+   * back to its tab) is saved like any other again, so later input is not lost.
+   */
+  const endingDiscard = useCallback(async (opening: Promise<boolean>): Promise<boolean> => {
+    // Read before the first await: the number of the opening just started.
+    const request = openRequestRef.current;
+    try {
+      return await opening;
+    } finally {
+      if (request === openRequestRef.current) discardedRef.current = null;
+    }
+  }, []);
+
   /** Resolves to false, without opening anything, when pending edits could not be saved first. */
-  const openLocalFile = useCallback(
+  const readLocalFile = useCallback(
     async (
       path: string,
       preserveForwardNavigation = false,
@@ -1159,6 +1176,11 @@ function HomeContent({
       return true;
     },
     [clearLocalForwardNavigation, locale, rememberTabOrigin, setDocument, settleCurrentDocument, showNotice],
+  );
+
+  const openLocalFile = useCallback(
+    (...args: Parameters<typeof readLocalFile>) => endingDiscard(readLocalFile(...args)),
+    [endingDiscard, readLocalFile],
   );
 
   /** Opens the real file behind an overview node; for a heading it selects exactly that section (fails closed if it changed). */
@@ -1424,7 +1446,7 @@ function HomeContent({
    * or a later call asked for another map.
    */
   const pendingRenamesRef = useRef<PendingRenames>(new Map());
-  const openMindmapChecked = useCallback(
+  const loadAndOpenMindmap = useCallback(
     async (requested: string, origin?: TabOrigin): Promise<boolean> => {
       const request = ++openRequestRef.current;
       // A note being renamed is opened once the rename is answered: its sync session would make the
@@ -1474,6 +1496,11 @@ function HomeContent({
     [browserWorkspaceFiles, clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument],
   );
 
+  const openMindmapChecked = useCallback(
+    (...args: Parameters<typeof loadAndOpenMindmap>) => endingDiscard(loadAndOpenMindmap(...args)),
+    [endingDiscard, loadAndOpenMindmap],
+  );
+
   /**
    * New map, import and template: saves the open document, creates the file and then opens it under
    * the name the server gave it, so document and save target change together. When creating fails,
@@ -1520,6 +1547,7 @@ function HomeContent({
     async (tab: OpenTab) => {
       if (tab.key === activeTabKey) {
         openRequestRef.current += 1;
+        discardedRef.current = null;
         setMapView("document");
         return;
       }
@@ -1870,6 +1898,8 @@ function HomeContent({
     onToggleHelp: () => setHelpOpen((o) => !o),
     onBackToWorkspace: handleBackToWorkspace,
     onForwardToFile: handleForwardToFile,
+    // Declared further down; only ever called from an event.
+    onRootRename: (event) => handleRootRename(event),
   });
 
   const documentId = useMindMapStore(
@@ -2287,7 +2317,8 @@ function HomeContent({
       const store = useMindMapStore.getState();
       const current = store.document;
       const filename = currentFileRef.current;
-      if (!current || !filename || isWorkspaceMindMap(current)) {
+      // A discarded note keeps the new title on screen only: a rename would write the whole note.
+      if (!current || !filename || isWorkspaceMindMap(current) || store.yDoc === discardedRef.current) {
         if (current) store.renameNode(current.rootId, newTitle);
         return;
       }
@@ -3432,6 +3463,7 @@ function HomeContent({
                   // Discarding is the explicit choice: the edits no longer block leaving the document.
                   const state = useMindMapStore.getState();
                   state.markSaved(state.editRevision);
+                  discardedRef.current = state.yDoc;
                   void performTabClose(key).catch((closeError: unknown) => {
                     console.error("[BloomMD] Closing a tab failed:", closeError);
                     showNotice(String(closeError), null);
@@ -3448,6 +3480,8 @@ function HomeContent({
                 onClick={() => {
                   const key = closeRequestTab.key;
                   setCloseRequestKey(null);
+                  // A later choice to save overrides a discard that is still on its way.
+                  discardedRef.current = null;
                   void performTabClose(key).catch((closeError: unknown) => {
                     console.error("[BloomMD] Closing a tab failed:", closeError);
                     showNotice(String(closeError), null);

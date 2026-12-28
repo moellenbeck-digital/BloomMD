@@ -84,6 +84,20 @@ const alpha = (state: Uint8Array) => {
   return yDocToDocument(doc).nodes.get("alpha")?.title;
 };
 
+/** Title and text of Beta in the base of the reconcile: what the server is told it had already agreed to. */
+function reconciledBeta(socket: FakeWebSocket) {
+  for (const frame of socket.sent) {
+    const decoder = decoding.createDecoder(frame);
+    if (decoding.readVarUint(decoder) !== MSG_RECONCILE) continue;
+    decoding.readVarString(decoder); // device label
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, decoding.readVarUint8Array(decoder));
+    const beta = yDocToDocument(doc).nodes.get("beta");
+    return `${beta?.title}|${beta?.content.trim()}`;
+  }
+  return null;
+}
+
 /** The title of Alpha in the base and the state of the reconcile a socket sent, if it sent one. */
 function reconciled(socket: FakeWebSocket) {
   for (const frame of socket.sent) {
@@ -225,6 +239,144 @@ describe("store: input typed while a file note is joined again (#1304)", () => {
     // Not yet saved to the file, and this client is the one to write it.
     expect(store().editRevision).toBeGreaterThan(store().savedRevision);
     expect(store().clientWritesFile).toBe(true);
+  });
+
+  describe("input typed before the session is set up, e.g. while the ticket is fetched (#1370)", () => {
+    const shared = () => store().connectSyncUrl("ws://test/ws/rejoin.md", undefined, undefined, { localFile: true });
+
+    /** A new page: the file is read again. `queued` was typed offline; `markdown` is what the file holds by now. */
+    async function reopened(file = "rejoin.md", markdown = BETA, queued = () => store().renameNode("beta", "Beta-offline")) {
+      setOfflineStorageForTests(createMemoryOfflineStorage());
+      const server = await joined();
+      socket().drop();
+      queued();
+      // The queue is written shortly after an edit.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await store().disconnectSync();
+      store().setDocument(null);
+      await settle();
+      store().setDocument(parseFile(file, markdown));
+      return server;
+    }
+
+    for (const [name, connect] of [["file note", join], ["shared local file", shared]] as const) {
+      test(`${name}: the input stays and goes to the room as an edit`, async () => {
+        const server = await reopened();
+        store().renameNode("alpha", "Alpha-neu");
+        connect();
+        await settle();
+        socket().open(server);
+        await settle();
+        expect(titleOf("alpha")).toBe("Alpha-neu");
+        expect(titleOf("beta")).toBe("Beta-offline");
+        expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+        expect(store().editRevision).toBeGreaterThan(store().savedRevision);
+      });
+
+      test(`${name}: typing on after connecting does not turn the early input into agreed state`, async () => {
+        const server = await reopened();
+        store().renameNode("alpha", "Alpha-neu");
+        connect();
+        store().updateNodeContent("root", "danach");
+        await settle();
+        socket().open(server);
+        await settle();
+        expect(titleOf("alpha")).toBe("Alpha-neu");
+        expect(titleOf("beta")).toBe("Beta-offline");
+        expect(store().document!.nodes.get("root")!.content.trim()).toBe("danach");
+        expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+      });
+    }
+
+    // The file was saved before the page was closed, so it already holds what the server has not seen.
+    const SAVED = [
+      ["title", BETA.replace("## Beta", "## Beta-offline"), () => store().renameNode("beta", "Beta-offline"), () => expect(titleOf("beta")).toBe("Beta-offline")],
+      ["text", BETA.replace("id=beta -->\n", "id=beta -->\n\noffline-text\n"), () => store().updateNodeContent("beta", "offline-text"), () => expect(store().document!.nodes.get("beta")!.content.trim()).toBe("offline-text")],
+      ["deletion", MARKDOWN, () => store().deleteNodeAction("beta"), () => expect(titleOf("beta")).toBeUndefined()],
+    ] as const;
+    for (const [name, connect] of [["file note", join], ["shared local file", shared]] as const) {
+      for (const [what, markdown, queued, check] of SAVED) {
+        for (const when of ["before", "after"] as const) {
+          test(`${name}: a saved ${what} survives input typed ${when} connecting`, async () => {
+            const server = await reopened("rejoin.md", markdown, queued);
+            if (when === "before") store().renameNode("alpha", "Alpha-neu");
+            connect();
+            if (when === "after") store().renameNode("alpha", "Alpha-neu");
+            await settle();
+            socket().open(server);
+            await settle();
+            expect(titleOf("alpha")).toBe("Alpha-neu");
+            check();
+            // Compared with what the server last agreed to, not with the file.
+            const sent = reconciled(socket());
+            expect(sent).toEqual({ base: "Alpha", state: "Alpha-neu" });
+            expect(reconciledBeta(socket())).toBe("Beta|");
+          });
+        }
+      }
+    }
+
+    // Typing over the queued text itself must not undo the other queued edits.
+    for (const [name, connect] of [["file note", join], ["shared local file", shared]] as const) {
+      for (const when of ["before", "after"] as const) {
+        test(`${name}: typing on a node changed offline, ${when} connecting, keeps the other offline edits`, async () => {
+          const markdown = BETA.replace("## Alpha", "## Alpha-offline").replace("## Beta", "## Beta-offline");
+          const server = await reopened("rejoin.md", markdown, () => {
+            store().renameNode("alpha", "Alpha-offline");
+            store().renameNode("beta", "Beta-offline");
+          });
+          if (when === "before") store().renameNode("beta", "Beta-neu");
+          connect();
+          if (when === "after") store().renameNode("beta", "Beta-neu");
+          await settle();
+          socket().open(server);
+          await settle();
+          expect(titleOf("alpha")).toBe("Alpha-offline");
+          expect(titleOf("beta")).toBe("Beta-neu");
+          expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-offline" });
+          expect(reconciledBeta(socket())).toBe("Beta|");
+        });
+      }
+    }
+
+    test("without a queue the input is sent as an edit too", async () => {
+      setOfflineStorageForTests(createMemoryOfflineStorage());
+      const server = documentToYDoc(parseFile("rejoin.md", BETA));
+      store().setDocument(parseFile("rejoin.md", BETA));
+      store().renameNode("alpha", "Alpha-neu");
+      join();
+      await settle();
+      socket().open(server);
+      await settle();
+      expect(titleOf("alpha")).toBe("Alpha-neu");
+      expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+    });
+
+    test("typed between leaving the room and joining it again", async () => {
+      setOfflineStorageForTests(createMemoryOfflineStorage());
+      const server = await joined();
+      await store().disconnectSync();
+      store().renameNode("alpha", "Alpha-neu");
+      join();
+      await settle();
+      socket().open(server);
+      await settle();
+      expect(titleOf("alpha")).toBe("Alpha-neu");
+      expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+    });
+
+    test("a file renamed outside keeps its new path in the shared document", async () => {
+      const server = await reopened("umbenannt.md");
+      // The queue belongs to the document id, not to the file name.
+      join();
+      store().renameNode("alpha", "Alpha-neu");
+      await settle();
+      socket().open(server);
+      await settle();
+      expect(titleOf("beta")).toBe("Beta-offline");
+      expect(store().document!.filePath).toBe("umbenannt.md");
+      expect(store().yDoc!.getMap("meta").get("filePath")).toBe("umbenannt.md");
+    });
   });
 
   /** A new page whose local queue holds `queued`, while `typed` is entered before the queue is read. */

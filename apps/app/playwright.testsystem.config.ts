@@ -1,5 +1,6 @@
 import path from "node:path";
 import { defineConfig, devices } from "@playwright/test";
+import { t698Metadata } from "./e2e/wiki-abnahme-t698-metadata";
 
 /**
  * UI tests against an already running test system (e.g. `http://<testsystem-host>:3000`). Unlike `playwright.config.ts`
@@ -44,6 +45,8 @@ export default defineConfig({
   testDir: "./e2e",
   // A project-level testIgnore replaces the top-level one, so the exclusions live in the project below.
   // offline-t346.spec.ts stays ignored (own servers and ports); its former case @t505 (restore via the history dialog, tab open) lives in history-restore-t505.spec.ts and runs against a running system.
+  // Angaben für `wiki:abnahme --e2e-bericht` (Commit, Ziel, Zeitpunkt, Ort); das Ziel steht nur im Bericht.
+  metadata: t698Metadata("testsystem", baseOrigin),
   timeout: 30_000,
   expect: {
     timeout: 10_000,

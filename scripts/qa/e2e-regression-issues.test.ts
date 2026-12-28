@@ -590,6 +590,25 @@ describe("summary", () => {
     expect(md).toContain("`Raum wird abgebaut @t9006` — `apps/app/e2e/sync-beispiel.spec.ts:7` (interrupted)");
   });
 
+  test("@t698: übersprungene Zeilen stehen als „nicht messbar“ mit Grund, nicht als grün", () => {
+    const skipped = (title: string, annotations: Array<{ type: string; description?: string }>) => ({
+      title,
+      specs: [{ title, file: "wiki-abnahme-t698.spec.ts", tests: [{ projectName: "p", expectedStatus: "skipped", status: "skipped", annotations, results: [{ status: "skipped" }] }] }],
+    });
+    const parsed = parseReport({
+      suites: [
+        { title: "wiki-abnahme-t698.spec.ts", suites: [skipped("@t698 K10d p95", [{ type: "nicht-messbar", description: "Testsystem ohne Lastbestand" }]), skipped("@t698 K4f ohne Grund", [])] },
+        { title: "x.spec.ts", suites: [skipped("anderer Fall", [{ type: "nicht-messbar", description: "egal" }])] },
+      ],
+    });
+    const md = summaryMarkdown(parsed, secrets);
+    expect(md).toContain("### Nicht messbar (@t698): 2 Zeilen der Wiki-Abnahme");
+    expect(md).toContain("Testsystem ohne Lastbestand");
+    expect(md).toContain("übersprungen ohne Grund");
+    expect(md).not.toContain("egal");
+    expect(summaryMarkdown(parseReport(report), secrets)).not.toContain("Nicht messbar");
+  });
+
   test("errors outside of tests are redacted", () => {
     const md = summaryMarkdown(parseReport({ suites: [], errors: [{ message: `\u001b[31mError: cannot reach ${BASE_URL}\u001b[39m\nstack` }] }), secrets);
     expect(md).toContain("- Error: cannot reach <PLAYWRIGHT_BASE_URL>");

@@ -137,6 +137,16 @@ export interface Optionen {
    * lädt nichts aus dem Netz.
    */
   releaseCli: string | null;
+  /**
+   * `--e2e-bericht <json>` (mehrfach möglich): Playwright-JSON-Berichte des E2E-Laufs (#698). Aus ihnen kommen die Server-Zeilen
+   * K3b, K4f, K6b, K9b, K10d. Ohne Angabe bleiben diese Zeilen „nicht messbar“.
+   */
+  e2eBerichte: string[];
+  /**
+   * `--e2e-streng`: Die fünf Server-Zeilen müssen alle „bestanden“ sein. Jede andere Zeile (nicht messbar) macht den Lauf ungültig (Exit 2),
+   * jede nicht bestandene Zeile bleibt Exit 1. Für CI, wo „nicht messbar“ ein Fehler ist; am Testsystem bleibt es erlaubt.
+   */
+  e2eStreng: boolean;
 }
 
 /** Akteure der Leckmatrix K9c (gleiche Namen wie in `messlauf.ts`, ein Test gleicht ab). */
@@ -146,7 +156,7 @@ export const LECK_KRITERIEN: readonly Kriterium[] = ["K1", "K2", "K4", "K5", "K6
 
 export class AufrufFehler extends Error {}
 
-const NUTZUNG = "Aufruf: bun run wiki:abnahme [--nur K1,K2,…] [--leck K1|K2|K4|K5|K6|K7|K9|K9=<Akteur>[:mcp|:core]] [--wiederholungen n] [--seiten n] [--release-cli <pfad>] [--stichprobe <pfad>] [--bewertung <pfad>]";
+const NUTZUNG = "Aufruf: bun run wiki:abnahme [--nur K1,K2,…] [--leck K1|K2|K4|K5|K6|K7|K9|K9=<Akteur>[:mcp|:core]] [--wiederholungen n] [--seiten n] [--release-cli <pfad>] [--e2e-bericht <playwright-json>]… [--e2e-streng] [--stichprobe <pfad>] [--bewertung <pfad>]";
 
 function kriterium(text: string): Kriterium {
   const k = text.trim().toUpperCase();
@@ -162,7 +172,7 @@ function ganzzahl(text: string | undefined, name: string, min: number): number {
 
 /** Liest die Argumente. Falsche Argumente sind ein `AufrufFehler` (Exit 64, kein Temp-Verzeichnis), wie im Pilot. */
 export function leseOptionen(argv: readonly string[]): Optionen {
-  const optionen: Optionen = { nur: new Set(KRITERIEN), leck: null, leckZiel: null, wiederholungen: 20, seiten: 1000, releaseCli: null };
+  const optionen: Optionen = { nur: new Set(KRITERIEN), leck: null, leckZiel: null, wiederholungen: 20, seiten: 1000, releaseCli: null, e2eBerichte: [], e2eStreng: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     const wert = () => {
@@ -193,7 +203,11 @@ export function leseOptionen(argv: readonly string[]): Optionen {
       const pfad = path.resolve(wert());
       if (!existsSync(pfad) || !statSync(pfad).isFile()) throw new AufrufFehler(`--release-cli: keine Datei unter „${pfad}“. ${NUTZUNG}`);
       optionen.releaseCli = pfad;
-    }
+    } else if (arg === "--e2e-bericht") {
+      const pfad = path.resolve(wert());
+      if (!existsSync(pfad) || !statSync(pfad).isFile()) throw new AufrufFehler(`--e2e-bericht: keine Datei unter „${pfad}“. ${NUTZUNG}`);
+      optionen.e2eBerichte.push(pfad);
+    } else if (arg === "--e2e-streng") optionen.e2eStreng = true;
     else throw new AufrufFehler(`unbekanntes Argument „${arg}“. ${NUTZUNG}`);
   }
   if (optionen.stichprobe || optionen.bewertung) optionen.nur.add("K8");

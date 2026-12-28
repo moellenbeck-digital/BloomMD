@@ -56,7 +56,7 @@ import {
 } from "@bloommd/ui";
 import { collapsedAncestors } from "./external-node";
 import type { MindMapDocument, MindMapListEntry, NoteRevision, SharedDocumentBinding } from "@bloommd/core/browser";
-import { documentToYDoc, filenameForTitleInPath, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, type SharedDocumentMirrorFileAdapter, yDocToDocument } from "@bloommd/core/browser";
+import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, type SharedDocumentMirrorFileAdapter, yDocToDocument } from "@bloommd/core/browser";
 import {
   listMindmaps, openMindmap, openWorkspace, saveMindmap, onFileChanged,
   chooseDirectory, chooseResourceFile, importFile, saveExport, createMindmap, createFolder, listFolders, listTemplates, serializeMindmap,
@@ -996,8 +996,11 @@ export function App() {
     setFileConflict(null);
     try {
       if (resolution === "keep-mine") {
-        const saved = await saveMindmap(pending.filePath, pending.mine, pending.storage, { overwrite: true });
-        if (!saved.success) return setFileConflict(pending);
+        // Replaces only the version the dialog showed, a later change is asked about again (#1344).
+        // Nothing shown means the file was gone: then nothing may have taken its place.
+        const baseRevisions = pending.theirs === "" ? [] : [fileRevisionOf(pending.filePath, pending.theirs)];
+        const saved = await saveMindmap(pending.filePath, pending.mine, pending.storage, { baseRevisions });
+        if (!saved.success) return setFileConflict(saved.conflict ? { ...pending, theirs: saved.conflict.markdown } : pending);
       }
       if (resolution === "save-copy") {
         const copy = pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
@@ -1920,6 +1923,7 @@ export function App() {
 
   useKeyboardShortcuts({
     onNew: () => toolbarRef.current?.triggerNew(),
+    onRootRename: handleRootRename,
     onImport: () => toolbarRef.current?.triggerImport(),
     onExport: () => toolbarRef.current?.triggerExport(),
     onSave: () => toolbarRef.current?.triggerSave(),

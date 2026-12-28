@@ -254,6 +254,23 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     },
   },
   {
+    name: "bloommd_propose_area",
+    title: "Bereich vorschlagen",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: "Ask the workspace owner for an area you have no right in. Use it when bloommd_create_map answers 404 AREA_UNKNOWN (the area does not exist for you) or 403 AGENT_NO_ACCESS, and none of allowedAreas fits. It stores a request that the owner sees with your agent name, the area, your reason and the right you ask for; it changes no right and creates no map. The owner accepts (possibly with another right) or declines; after that bloommd_create_map works in the area, otherwise it still answers 404. Asking twice for the same area returns the waiting request. BloomMD cloud only. Never approve the request yourself.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        area: { type: "string", description: "The area you need, e.g. 'Arbeit/Notizen'." },
+        reason: { type: "string", maxLength: 500, description: "One sentence: why you need this area." },
+        access: { type: "string", enum: ["read", "propose", "write"], description: "The right you ask for; default propose (your changes wait for the owner's review)." },
+        ...targetProperty,
+      },
+      required: ["area", "reason"],
+    },
+  },
+  {
     name: "bloommd_team_init",
     title: "Team-Bereich anlegen",
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -588,6 +605,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           frontmatter: parseKnowledgeFrontmatterInput(args),
           ...meta,
         });
+        case "bloommd_propose_area": return service.proposeArea({ area: string(args, "area", true), reason: string(args, "reason", true), access: string(args, "access") });
         case "bloommd_team_init": return service.teamInit({ team: string(args, "team", true)!, owner: string(args, "owner"), ...meta });
         case "bloommd_ingest": {
           // template and title are checked at run time: a new map needs them, inMap must not get them.

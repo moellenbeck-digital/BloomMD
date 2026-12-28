@@ -108,10 +108,10 @@ async function cloudTitles(request: APIRequestContext, filename: string): Promis
 const folderFiles = (page: Page) => page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder);
 const node = (page: Page, title: string) => page.locator(`[data-testid="mindmap-node"][data-node-label="${title}"]`).first();
 
-// Einträge der Dateiliste werden angeklickt: trifft die neu geladene Liste ein, holt sie den Fokus, und Enter ginge verloren.
+// Öffnen per Tastatur: die neu geladene Liste darf den Fokus nicht vom Eintrag wegholen (#1323).
 async function openCloudMap(page: Page, filename: string) {
   await page.getByTitle(/Open file browser|Datei-Browser/).click();
-  await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).click();
+  await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).press("Enter");
   await expect(node(page, "CLOUD Quelle")).toBeVisible();
 }
 

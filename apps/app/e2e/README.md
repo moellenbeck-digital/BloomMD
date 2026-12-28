@@ -69,7 +69,7 @@ Ausgeschlossen sind (Projekt `chromium`):
 | `agent-gate-start-cloud-t599.spec.ts` (#599 K6) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (Konto per Bestätigungsmail, `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig. K1–K5 und K7 (Agenten-CLI/MCP gegen Temp-Vault) laufen dort mit `--grep @t599`; gegen eine Instanz mit echter Anmeldung: `playwright.testsystem-auth.config.ts` (`bun run test:e2e:testsystem-auth`, Abschnitt „Cloud-Fälle gegen die Auth-Instanz“) |
 | `agent-gate-finish-cloud-t600.spec.ts` (#600 K8) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (Konto per Bestätigungsmail, `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig, läuft in der CI im Job `full-e2e`. K1–K7, K9, Z1 und Z2 (Agenten-CLI/MCP gegen Temp-Vault) laufen dort mit `--grep @t600`; gegen eine Instanz mit echter Anmeldung: `playwright.testsystem-auth.config.ts` (`bun run test:e2e:testsystem-auth`, Abschnitt „Cloud-Fälle gegen die Auth-Instanz“) |
 | `team-init-cloud-t743.spec.ts` (#743) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (`playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig, läuft in der CI im Job `full-e2e`. Am Testsystem gibt es damit keinen `@t743`-Fall mehr (`--grep @t743` findet nichts) |
-| `agent-bereich-unbekannt-t1297.spec.ts` (#1297, `@t1297`) | braucht eigene App, migrierte Postgres-Datenbank (Migration 027) und Mail-Outbox-Datei (echtes Konto, echter Workspace, echtes Agent-Token; `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); am Testsystem ohne Outbox nicht lauffähig, läuft in der CI im Job `full-e2e`. Prüft: Bereich ohne Regel → 404 `AREA_UNKNOWN` mit `allowedAreas`, ausdrückliches `kein` → 403, Anfrage (`area-request`) in „Agenten verwalten“ sichtbar ohne Rechteänderung, Annehmen (anderes Recht) öffnet den Bereich, Ablehnen nicht, kein doppeltes Bereichspräfix im Dateinamen |
+| `agent-bereich-unbekannt-t1297.spec.ts` (#1297 K1–K5, `@t1297`) | braucht ein echtes Konto (Bestätigungsmail über die Mail-Outbox), echten Workspace und echtes Agent-Token; legt alles über die API an und räumt es weg (Token widerrufen, Konto samt Workspace und Karten gelöscht). Lokal und in der CI mit eigener App und Postgres: `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate` (CI-Job `full-e2e`). Am Testsystem mit Auth-Bypass nicht lauffähig (die Sitzungs-ID ist dort die E-Mail-Adresse, keine UUID: kein Workspace, kein Token); gegen die Auth-Instanz: `PLAYWRIGHT_BASE_URL=… PLAYWRIGHT_MAIL_OUTBOX=… bun run test:e2e:testsystem-auth --grep @t1297`. Prüft: K1 Unterbereich „Recherche/Quellen“ ohne Regel → 404 `AREA_UNKNOWN` mit `allowedAreas`; K2 ausdrückliches `kein` → 403, gleich mit und ohne Owner-Karten; K3 Bereich ohne Regel → dieselbe 404 mit und ohne Owner-Karten, ohne Hinweis auf sie; K4 Eintrag `agent-area-request` (Agent, Bereich, Begründung, Recht), Rechte unverändert; K5 Annehmen → 201, Ablehnen → 404 |
 | `palette-inhaltssuche-cloud-t835.spec.ts` (#835 K2, `@t835`) | braucht eigene App, migrierte Postgres-Datenbank und Mail-Outbox-Datei (echte Konten für die Rechtegrenze der Befehlspalette; `playwright.agent-gate-t599.config.ts`, `bun run test:e2e:agent-gate`); läuft in der CI im Job `full-e2e` |
 | `account-abuse-protection.spec.ts` (#277) | läuft gegen ein System per `PLAYWRIGHT_BASE_URL` (Testsystem-Config, `--grep @t277`; `PLAYWRIGHT_MAIL_OUTBOX` für K1–K5) oder lokal mit eigenem Server und Postgres: `bun run test:e2e:account-abuse` (`playwright.account-abuse.config.ts`, Mail-Outbox als Datei); ohne `PLAYWRIGHT_BASE_URL` bricht er ab, in der Standard-Config also nicht mitlaufen lassen; mit Auth-Instanz und HTTP-Outbox: `bun run test:e2e:testsystem-auth` (Abschnitt „Cloud-Fälle gegen die Auth-Instanz“) |
 | `collaboration.spec.ts` | braucht eigene Server-Umgebung (`playwright.collaboration.config.ts`); läuft in CI im Teil-Job `e2e-offline-file` von `full-e2e` (6 Fälle, streng, #993) |
@@ -95,10 +95,10 @@ Die CI führt davon bisher nur `mobile-smoke.spec.ts` aus (`.github/workflows/ci
 ## Cloud-Fälle gegen die Auth-Instanz (#776)
 
 Die Fälle, die echte Konten anlegen und die Bestätigungsmail brauchen (`agent-gate-start-cloud-t599.spec.ts` @t599 K6 (die Cloud-Spec enthält nur K6),
-`agent-gate-finish-cloud-t600.spec.ts` @t600 K8, `account-abuse-protection.spec.ts` @t277 K1–K5), laufen nicht gegen das
+`agent-gate-finish-cloud-t600.spec.ts` @t600 K8, `agent-bereich-unbekannt-t1297.spec.ts` @t1297 K1–K5, `account-abuse-protection.spec.ts` @t277 K1–K5), laufen nicht gegen das
 normale Testsystem: Dort ist der Auth-Bypass aktiv, die Testsystem-Config schließt sie aus (Nachtlauf unverändert). Der Betrieb stellt dafür
 eine zweite Instanz mit echter Anmeldung bereit (App, Sync, Mail-Outbox nur per HTTP, nicht als Datei erreichbar).
-`playwright.testsystem-auth.config.ts` startet nichts, nimmt nur diese drei Specs (`team-init-cloud-t743.spec.ts` nicht) und verlangt beide Variablen;
+`playwright.testsystem-auth.config.ts` startet nichts, nimmt nur diese vier Specs (`team-init-cloud-t743.spec.ts` nicht) und verlangt beide Variablen;
 fehlt eine, bricht das Laden der Config mit einer Meldung ab.
 
 ```bash
@@ -109,6 +109,7 @@ PLAYWRIGHT_MAIL_OUTBOX=http://<auth-instanz-host>:3000/_outbox/mail-outbox.jsonl
 # je Ticket einzeln (kein Sammellauf):
 #   … bun run test:e2e:testsystem-auth --grep @t599
 #   … bun run test:e2e:testsystem-auth --grep @t600
+#   … bun run test:e2e:testsystem-auth --grep @t1297
 #   … bun run test:e2e:testsystem-auth --grep @t277
 ```
 

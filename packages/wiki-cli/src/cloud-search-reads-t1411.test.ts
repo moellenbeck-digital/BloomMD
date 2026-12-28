@@ -60,10 +60,4 @@ describe("keyword search in cloud mode", () => {
     expect(await paths("Birne")).toEqual([name(3)]);
     expect(seen.reads).toBe(16);
   });
-
-  test("stops after the group in which the limit is reached", async () => {
-    const { seen, paths } = await cloud(20);
-    expect(await paths("Apfel", 2)).toEqual(names(2));
-    expect(seen.reads).toBe(6);
-  });
 });

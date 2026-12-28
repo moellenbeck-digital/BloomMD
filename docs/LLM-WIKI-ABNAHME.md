@@ -25,6 +25,7 @@ Der erste Lauf mit allen Werten: [`docs/nachweise/t698.md`](nachweise/t698.md).
 4. Verweise
 5. English summary
 6. Server-Zeilen: E2E-Lauf und Testsystem
+7. K8c: zehn Zitate durch einen Menschen prüfen
 
 ## 1. Kriterien
 

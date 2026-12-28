@@ -28,7 +28,7 @@ process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882)\.spec\.ts/,
+  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|agent-karte-doppelt-409-t1310|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882)\.spec\.ts/,
   // The first request of a route compiles it under `next dev --webpack` (CI): on a cold runner `/app` and the token log
   // need well over 15 s (CI run of #662: both cases timed out on first visibility), so the waits are generous.
   timeout: 300_000,

@@ -5,10 +5,13 @@ let storageError: Error | null = null;
 let syncCreateError: Error | null = null;
 let syncCreateCalls = 0;
 let agent = false;
-let rights: { access: "read" | "propose" | "write"; areas: Record<string, "read" | "propose" | "write"> } = { access: "write", areas: {} };
+let rights: { access: "kein" | "read" | "propose" | "write"; areas: Record<string, "kein" | "read" | "propose" | "write"> } = { access: "write", areas: {} };
 let proposals: Array<Record<string, unknown>> = [];
 let changes: Array<Record<string, unknown>> = [];
 let createdNames: string[] = [];
+// Maps the token may see, and maps of the workspace it may not (#1310).
+let visibleMaps: string[] = [];
+let hiddenMaps: string[] = [];
 
 mock.module("../../../lib/auth", () => ({
   getApiRequestIdentity: async () => agent
@@ -17,7 +20,7 @@ mock.module("../../../lib/auth", () => ({
 }));
 
 mock.module("../../../lib/db", () => ({
-  listCloudDocuments: async () => ({ documents: [] }),
+  listCloudDocuments: async () => ({ documents: [...visibleMaps, ...hiddenMaps].map((filename) => ({ filename })) }),
   readCloudDocument: async () => null,
   // Bun shares module mocks across test files; keep what request-security and the rights check need from lib/db.
   consumeRateLimit: async () => null,
@@ -40,7 +43,7 @@ mock.module("../../../lib/mindmap-storage", () => ({
         kind: "personal",
         role: "owner",
       },
-      list: async () => [],
+      list: async () => visibleMaps.map((filename) => ({ filename })),
       read: async () => { throw new Error("Document not found."); },
       write: async (document: never) => document,
       rename: async () => "mindmap.md",
@@ -87,6 +90,8 @@ describe("mindmap listing route", () => {
     proposals = [];
     changes = [];
     createdNames = [];
+    visibleMaps = [];
+    hiddenMaps = [];
     console.error = () => undefined;
   });
 
@@ -198,6 +203,91 @@ describe("mindmap listing route", () => {
     agent = false;
     expect((await create("Learnings – Idee.md")).status).toBe(201);
     expect(proposals).toHaveLength(0);
+    expect(changes).toHaveLength(0);
+  });
+
+  test("an agent that may write gets 409 MAP_EXISTS with the existing map instead of a copy; a different spelling is the same name (#1310)", async () => {
+    agent = true;
+    rights = { access: "propose", areas: { A: "write" } };
+    const first = await create("A – Titel.md");
+    expect(first.status).toBe(201);
+    visibleMaps = ["A – Titel.md"];
+    for (const name of ["A – Titel.md", "a – titel.md"]) {
+      const again = await create(name);
+      expect(again.status).toBe(409);
+      expect(await again.json()).toMatchObject({ code: "MAP_EXISTS", filePath: "A – Titel.md", hint: expect.stringContaining("agent append / PUT") });
+    }
+    expect(createdNames).toEqual(["A – Titel.md"]);
+    expect(syncCreateCalls).toBe(1);
+    expect(changes).toHaveLength(1);
+  });
+
+  test("an agent that may only propose gets 409 and no new proposal (#1310)", async () => {
+    agent = true;
+    rights = { access: "write", areas: { Arbeit: "propose" } };
+    visibleMaps = ["Arbeit – Plan.md"];
+    const response = await create("Arbeit – Plan.md");
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "MAP_EXISTS", filePath: "Arbeit – Plan.md" });
+    expect(proposals).toHaveLength(0);
+    expect(syncCreateCalls).toBe(0);
+  });
+
+  test("the conflict comes before the content guard: a map that would be refused still answers 409 (#1310)", async () => {
+    agent = true;
+    rights = { access: "write", areas: {} };
+    visibleMaps = ["Titel.md"];
+    const response = await POST(new Request("https://bloommd.app/api/mindmaps", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: "https://bloommd.app" },
+      body: JSON.stringify({ filename: "Titel.md", markdown: "---\nstatus: freigegeben\n---\n# New" }),
+    }));
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { code: string }).code).toBe("MAP_EXISTS");
+  });
+
+  test("a same-named map the token cannot read is a 409 without filePath (#1310)", async () => {
+    agent = true;
+    rights = { access: "write", areas: {} };
+    hiddenMaps = ["Geheim – Titel.md"];
+    const response = await create("Geheim – titel.md");
+    expect(response.status).toBe(409);
+    const body = (await response.json()) as { code: string; filePath?: string };
+    expect(body.code).toBe("MAP_EXISTS");
+    expect(body).not.toHaveProperty("filePath");
+    expect(syncCreateCalls).toBe(0);
+  });
+
+  test("a name taken in the meantime (sync server conflict) is MAP_EXISTS for an agent (#1310)", async () => {
+    agent = true;
+    rights = { access: "write", areas: {} };
+    const { SyncMutationError } = await import("../../../lib/sync-room-status");
+    syncCreateError = new SyncMutationError("DOCUMENT_FILENAME_CONFLICT", 409, "exists");
+    const response = await create("Neu.md");
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { code: string }).code).toBe("MAP_EXISTS");
+  });
+
+  test("none and read keep their answers before the name is compared; a read-only agent never learns a name (#598, #1310)", async () => {
+    agent = true;
+    visibleMaps = ["Learnings – Idee.md"];
+    rights = { access: "write", areas: { Learnings: "read" } };
+    const readOnly = await create("Learnings – Idee.md");
+    expect(readOnly.status).toBe(403);
+    expect(((await readOnly.json()) as { code: string }).code).toBe("AGENT_READ_ONLY");
+    rights = { access: "kein", areas: {} };
+    const none = await create("Learnings – Idee.md");
+    expect([403, 404]).toContain(none.status);
+    expect(((await none.json()) as { code: string }).code).not.toBe("MAP_EXISTS");
+  });
+
+  test("a person gets the copy with a suffix as before, no conflict (#1310)", async () => {
+    agent = false;
+    visibleMaps = ["Titel.md"];
+    const response = await create("titel.md");
+    expect(response.status).toBe(201);
+    expect(createdNames).toHaveLength(1);
+    expect(createdNames[0]).toMatch(/^titel-[0-9a-f]{8}\.md$/);
     expect(changes).toHaveLength(0);
   });
 });

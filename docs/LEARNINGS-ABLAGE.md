@@ -395,8 +395,8 @@ BLOOMMD_AGENT_KEY=… bloommd-wiki agent context --stand skills-agent-x-v3 --vau
   aufruft (jeder gesetzte Schlüssel, auch ein falscher oder leerer, ist ein Agent); in der Cloud ein Token ohne Beschränkung. Ein Agent bekommt
   `nur_owner`, und es wird nichts geschrieben.
 - **Lesen** (`liste`, `zeigen`, `vergleich`, `export`, `context`) folgt den Leserechten des Agenten: Karten in einem Bereich mit `kein`
-  fehlen auch im Stand, geliefert wird nur die Zahl `ausgeblendet`, nie Pfad oder Inhalt. `agent context` liefert nur mit `--stand`
-  etwas, ohne kommt `stand_fehlt`.
+  fehlen auch im Stand, geliefert wird nur die Zahl `ausgeblendet`, nie Pfad oder Inhalt. `agent context --stand` liefert genau den
+  Stand; ohne `--stand` ist `agent context` seit #1300 der Start-Kontext des Agenten (nächster Abschnitt).
 - **Ablageformat.** Ein Stand liegt über `KnowledgeStore` im Bereich `Staende/<name>/`: `Stand-Manifest.md` (Name, angelegt am/von, je Karte
   Pfad, Hash und Kopie, im OKF-v0.2-Kopf) und je Karte eine Markdown-Kopie, Zeichen für Zeichen wie die Karte beim Festschreiben.
   Ein Stand wird nie überschrieben (`stand_existiert`). Passt eine Kopie nicht mehr zu ihrem Hash, liefert `context` einen Fehler
@@ -411,6 +411,42 @@ BLOOMMD_AGENT_KEY=… bloommd-wiki agent context --stand skills-agent-x-v3 --vau
 **REST.** Eine einzelne Karte lässt sich als rohes Markdown lesen: `GET /api/mindmaps/<datei>?format=markdown` liefert `text/markdown`
 mit Frontmatter und Überschriften (ohne Knoten-IDs). Rechte, 401 und 404 sind wie beim JSON-Lesen. Ohne Parameter (oder mit `format=json`) liefert
 der Aufruf wie bisher Knoten und Frontmatter; ein unbekanntes Format gibt 400 `UNKNOWN_FORMAT`.
+
+## Start-Wissen laden: `agent context` (Ticket #1300)
+
+Ein Agent lädt beim Start sein Wissen mit **einem** Aufruf und immer gleich, ohne Suche: seine Startseite
+(`Team/<bereich>/Übersicht.md`, in der Cloud `Team › <bereich> – Übersicht.md`) und die Karten, auf die sie **direkt** verlinkt
+(eine Ebene, in der Reihenfolge der Links; nicht rekursiv). Als Anweisung zählt nur, was freigegeben ist, alles andere erscheint nur als Hinweis.
+
+```bash
+BLOOMMD_AGENT_KEY=… bloommd-wiki agent context --vault /data/learnings                          # Team-Bereich des Agenten
+BLOOMMD_AGENT_KEY=… bloommd-wiki agent context --bereich Team/ops --max-zeichen 8000 --vault /data/learnings
+```
+
+MCP: `bloommd_agent_context` (`bereich`, `maxZeichen`); CLI und MCP rufen dieselbe Funktion `KnowledgeService.agentContext` und liefern
+für denselben Stand dieselben Karten. `--stand <name>` bleibt wie im Abschnitt davor; mit `--stand` sind `--bereich` und `--max-zeichen` nicht erlaubt.
+
+- **Bereich.** Vorgabe ist `Team/<name des Agenten>`, wenn dort eine Übersicht liegt, sonst der eine `Team/<x>`-Bereich, den die Rechte des Agenten
+  nennen; sonst Fehler `bereich_fehlt`.
+- **Freigegeben** heißt alles zugleich: `status: stable`; Vertrauensstufe `verified` (der neueste `verified`-Eintrag passt zum heutigen Text, sonst `outdated`);
+  das `verified` hat nicht der anfragende Agent selbst gesetzt; Freigabestatus `freigegeben` nach #636 (`effectiveKnowledgeRelease`, ein
+  `freigegeben`, dessen Text sich geändert hat, zählt als `zur-freigabe`); nicht vom Autor selbst freigegeben (`selbstfreigabe`) und keine
+  Karte, die der Agent selbst ohne Freigabe geschrieben hat; nicht abgelaufen. Es ist die vorhandene Logik (`parseWikiPage`, `effectiveKnowledgeRelease`,
+  `knowledgeLifecycle`), nicht neu geschrieben.
+- **Ausgabe** (JSON): `karten` (die Startseite immer zuerst; je Karte `pfad`, `titel`, `typ` — `type` aus dem Kopf, bei `type: skill` also `skill`,
+  ohne `type` `karte` —, `version`, `hash` (`contentRevision`, wie bei Ständen) und `gliederung`, der Inhalt als Gliederung), `hinweise`
+  (nicht freigegebene Karten: nur `pfad` und `grund`, nie Inhalt), `abgeschnitten`, `ausgeblendet` (nur wenn größer als 0), `zeichen` und `max_zeichen`.
+  Gründe: `entwurf`, `veraltet`, `abgelaufen`, `generated`, `outdated`, `nicht_verifiziert`, `selbst_verifiziert`, `vorgeschlagen`, `abgelehnt`,
+  `nicht_freigegeben`, `selbstfreigabe`, `unlesbar`.
+- **Größe.** `--max-zeichen` (Vorgabe 20000, 500 bis 200000) begrenzt die Summe der Karten (Länge ihres JSON-Eintrags). Passt eine Karte nicht mehr ganz hinein,
+  stehen sie und alle folgenden unter `abgeschnitten` (`pfad`, `zeichen`); keine Karte erscheint je halb. Passt schon die Startseite nicht, kommt `limit_zu_klein`.
+- **Rechte.** Links in Bereiche, die der Agent nicht lesen darf, werden nicht verfolgt; es steht nur die Zahl `ausgeblendet` in der Ausgabe, nie Pfad
+  oder Inhalt. Auch der Linktext in der Gliederung ist dann durch `[ausgeblendet]` ersetzt.
+- **Fehler** mit `ok: false`, `code` und Exitcode 1 (MCP: dieselbe Antwort): `startseite_fehlt` (auch für einen Bereich ohne Leserecht, dieselbe Antwort wie bei einem
+  Bereich, den es nicht gibt), `startseite_nicht_freigegeben` (eine nicht freigegebene Startseite ist keine Anweisung, ihre Links werden nicht verfolgt),
+  `bereich_fehlt`, `limit_zu_klein`, `ungueltige_eingabe`.
+- **Selbstbedienung geht nicht.** Legt ein Agent eine Skill-Karte per Schreiben oder Vorschlag an und setzt `verified` selbst, steht sie nicht in seinem
+  Kontext: sie hat weder die Freigabe eines Prüfers noch ein fremdes `verified`, und das auch nicht nach dem Aktualisieren.
 
 ## Wochenroutine: Review für den Chief of Staff
 

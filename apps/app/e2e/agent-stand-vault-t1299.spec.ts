@@ -5,7 +5,7 @@
  *
  *  K1 Der Owner schreibt Karten unter einem Namen fest: je Karte Pfad, Hash und Inhalt als Kopie unter `Staende/<name>/`.
  *  K2 `agent context --stand` liefert nach einer Änderung der Karte noch den festgeschriebenen Text, auch für einen Agenten;
- *     ohne `--stand` kommt die klare Meldung `stand_fehlt`.
+ *     ohne `--stand` ist es seit #1300 der Start-Kontext (hier ohne Team-Bereich: `bereich_fehlt`, kein Inhalt).
  *  K3 Gegenprobe: Mit Agentenschlüssel sind anlegen, zuruecksetzen und import `nur_owner` (Exitcode 1), und es wird nichts geschrieben.
  *  K4 `vergleich` nennt je Karte neu, entfernt, geaendert (alter und neuer Hash) oder gleich.
  *  K5 `zuruecksetzen` schreibt die Karten zurück (fehlende wieder angelegt), mit Eintrag im Änderungslog; `undo` nimmt es zurück.
@@ -126,8 +126,7 @@ test.describe("Freigegebene Stände im Vault (#1299)", () => {
 
       const without = cli(["agent", "context", "--vault", v], key);
       expect(without.code).toBe(1);
-      expect(without.json).toMatchObject({ ok: false, code: "stand_fehlt" });
-      expect(without.json.fehler).toContain("--stand");
+      expect(without.json).toMatchObject({ ok: false, code: "bereich_fehlt" });
       expect(without.stdout).not.toContain("Version");
       expect(cli(["agent", "context", "--stand", "gibtsnicht", "--vault", v], key).json.code).toBe("stand_unbekannt");
     } finally {

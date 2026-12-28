@@ -176,4 +176,35 @@ describe("discarding the unsaved edits of a cloud note (#1373)", () => {
     await open("other");
     expect(queued("a")).toEqual(["bleibt", "danach"]);
   });
+
+  /** The neighbour carries the same file path: another cloud note, or the same id in another workspace. */
+  for (const [name, neighbour] of [
+    ["another document id", { workspaceId: "ws", documentId: "b" }],
+    ["another workspace", { workspaceId: "ws2", documentId: "a" }],
+  ] as const) {
+    test(`a neighbour with the same file path (${name}): only the discarded note loses its edit (#1373)`, async () => {
+      const other = () => ({ ...note("a"), storage: { mode: "database" as const, ...neighbour, version: 1 } });
+      const key = `${neighbour.workspaceId}:${neighbour.documentId}`;
+      // The neighbour was closed with its own offline edit in the queue.
+      const mine = documentToYDoc(other());
+      const base = Y.encodeStateAsUpdate(mine);
+      yRenameNode(mine, "alpha", "Nachbar-offline");
+      seed("a");
+      const seeded = storage.records.get("ws:a")!;
+      storage.records.set(key, { state: Y.encodeStateAsUpdate(mine), base, savedAt: 1 });
+      storage.records.set("ws:a", seeded);
+      await open("a");
+      await rename("beta", "verworfen");
+      discard();
+      store().setDocument(other());
+      store().connectSyncUrl("ws://test/ws/neighbour.md");
+      await settle();
+      expect(queued("a")).toEqual(["Alpha", "Beta"]);
+      expect(store().offlinePending).toBe(true);
+      await open("other");
+      const kept = new Y.Doc();
+      Y.applyUpdate(kept, storage.records.get(key)!.state);
+      expect([...yDocToDocument(kept).nodes.values()].map((node) => node.title)).toContain("Nachbar-offline");
+    });
+  }
 });

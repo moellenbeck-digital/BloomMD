@@ -391,6 +391,11 @@ function revisionOfState(state: Uint8Array): string {
   }
 }
 
+/** Two notes can carry the same file path (another cloud document or workspace, a local file): only all three name one. */
+function isSameNote(a: MindMapDocument | null, b: MindMapDocument | null): boolean {
+  return a?.filePath === b?.filePath && a?.storage?.workspaceId === b?.storage?.workspaceId && a?.storage?.documentId === b?.storage?.documentId;
+}
+
 /** Called before the status leaves "connected": until then the sync server wrote what this session shows. */
 function keepSharedRevision(): void {
   const { syncStatus, document: doc, fileBase } = useMindMapStore.getState();
@@ -589,7 +594,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     cancelLayout();
     // A status message belongs to the document it was raised for; never carry it across navigation.
     set({ layoutPending: false, layoutFailed: false, statusMessage: null, editRevision: 0, savedRevision: 0, offlinePending: false, mapViewport: null, restoreViewport: null });
-    if (pendingDiscard && pendingDiscard.doc === get().yDoc && doc?.filePath !== get().document?.filePath) {
+    if (pendingDiscard && pendingDiscard.doc === get().yDoc && !isSameNote(doc, get().document)) {
       void pendingDiscard.provider.discardQueuedAfter(pendingDiscard.kept).catch((error: unknown) => {
         console.warn("[BloomMD] Discarded edits could not be removed from the offline queue:", { error: error instanceof Error ? error.name : "unknown" });
       });

@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben: Verwirfst du die Änderungen einer Cloud-Notiz und wechselst zu einer Notiz mit gleichem Dateipfad, werden sie jetzt auch dann aus der Warteschlange entfernt; die andere Notiz bleibt unverändert (Refs 1373). / Fixed: discarding a cloud note's changes now also works when the next note has the same file path; the other note stays unchanged (refs 1373).
 - Behoben: Kann eine Datei-Notiz getippte Eingaben nicht mit noch nicht übertragenen Änderungen zusammenführen, bleibt die Eingabe auch nach erneutem Beitritt zum Raum stehen; der gespeicherte Eintrag bleibt erhalten (Ticket 1343). / Fixed: if a file note cannot merge typed input with changes not yet delivered, the input now stays after joining the room again; the stored entry is kept (ticket 1343).
 - Behoben (Desktop): Wird eine Datei von außen geöffnet (Finder oder Link), speichert die App vorher die offene Notiz in ihrem Ordner. Lässt sie sich nicht speichern, bleibt sie offen und zeigt den Grund; der Ordner wird nicht gewechselt (Ticket 1376). / Fixed (desktop): opening a file from outside (Finder or link) now saves the open note into its own folder first. If it cannot be saved, it stays open and shows why, and the folder is not switched (ticket 1376).
 - Schneller (Wiki): `/api/wiki` liest jede Seite je Anfrage einmal statt dreimal (Ticket 1374). / Faster (Wiki): `/api/wiki` reads each page once per request instead of three times (ticket 1374).

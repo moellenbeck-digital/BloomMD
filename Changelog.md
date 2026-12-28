@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben (Web-App): Speichern und Laden bleiben bei der Notiz, für die sie gestartet wurden. / Fixed (web app): saving and loading stay with the note they were started for.
 
 ## [Web-App 0.8.0-develop.82, Marketing 0.8.0-develop.82, Sync 0.8.0-develop.82, Wiki-CLI 0.8.0-develop.82] - 28.12.2026
 - Geändert (Agent-Werkzeuge, OKF-Export): `agent stand export` schreibt ein vollständiges OKF-v0.2-Bundle mit `index.md` (Seitenliste), `log.md`, `stand.json` (Manifest) und `karten/`; `bloommd-wiki lint` findet darin nichts. Karten ohne `type` bekommen im Export `type: karte` im Kopf und verlieren es beim Import wieder. / Changed (agent tools, OKF export): `agent stand export` now writes a complete OKF v0.2 bundle with `index.md` (page list), `log.md`, `stand.json` (manifest) and `karten/`; `bloommd-wiki lint` finds nothing in it. Cards without a `type` get `type: karte` in their front matter in the export and lose it again on import.

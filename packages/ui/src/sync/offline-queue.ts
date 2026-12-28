@@ -38,6 +38,8 @@ export interface OfflineStorage {
   load(key: string): Promise<OfflineRecord | null>;
   save(key: string, record: OfflineRecord): Promise<void>;
   clear(key: string): Promise<void>;
+  /** The keys of all stored records; absent where a storage cannot list them. */
+  keys?(): Promise<string[]>;
 }
 
 function docFromState(state: Uint8Array): Y.Doc {
@@ -82,6 +84,9 @@ export function createMemoryOfflineStorage(): OfflineStorage & { records: Map<st
     },
     async clear(key) {
       records.delete(key);
+    },
+    async keys() {
+      return [...records.keys()];
     },
   };
 }
@@ -135,6 +140,9 @@ export function createIndexedDbOfflineStorage(factory: IDBFactory | undefined = 
     },
     async clear(key) {
       await request((await store("readwrite")).delete(key));
+    },
+    async keys() {
+      return (await request((await store("readonly")).getAllKeys())) as string[];
     },
   };
 }

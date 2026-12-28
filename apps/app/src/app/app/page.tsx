@@ -47,6 +47,7 @@ import {
   RenameMindmapDialog,
   SyncStatus,
   UnsentChangeBanner,
+  UnsentNotesBanner,
   useMindMapStore,
   useKeyboardShortcuts,
   useLocale,
@@ -3284,6 +3285,15 @@ function HomeContent({
         </div>
       </header>
       <UnsentChangeBanner />
+      <UnsentNotesBanner
+        workspaceId={cloudWorkspace?.id ?? null}
+        onOpen={(filename) => {
+          openMindmap(filename).catch((openError: unknown) => {
+            console.error("[BloomMD] Opening a note with unsent changes failed:", openError);
+            showNotice(String(openError), null);
+          });
+        }}
+      />
 
       {/* Modals */}
       {closeRequestTab && (

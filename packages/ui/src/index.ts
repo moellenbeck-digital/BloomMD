@@ -44,6 +44,7 @@ export { type Locale, type Translations } from "./i18n/translations";
 export { SyncProvider } from "./sync/SyncProvider";
 export { SyncStatus } from "./components/SyncStatus";
 export { UnsentChangeBanner } from "./components/UnsentChangeBanner";
+export { UnsentNotesBanner } from "./components/UnsentNotesBanner";
 export {
   SYNC_ORIGIN,
   type SyncStatus as SyncStatusType,

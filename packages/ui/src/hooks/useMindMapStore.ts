@@ -314,7 +314,7 @@ function keepPermission(next: MindMapDocument, current: MindMapDocument | null):
   return { ...next, storage: { ...storage, ...(permission ? { permission } : {}) } };
 }
 let offlineStorage: OfflineStorage | null | undefined;
-function getOfflineStorage(): OfflineStorage | null {
+export function getOfflineStorage(): OfflineStorage | null {
   if (offlineStorage === undefined) offlineStorage = createIndexedDbOfflineStorage();
   return offlineStorage;
 }

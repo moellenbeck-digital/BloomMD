@@ -15,9 +15,10 @@
  * their path.
  */
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { contentRevision } from "@bloommd/core";
-import { parseFrontmatter, stringifyFrontmatter } from "@bloommd/core/frontmatter";
+import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "@bloommd/core/frontmatter";
+import { mergeWikiIndex, WIKI_BUNDLE_VERSION } from "@bloommd/core/wiki";
 import type { KnowledgeService } from "./knowledge-service";
 import { safeSegment, safeVaultPath, type KnowledgeStore } from "./knowledge-store";
 
@@ -26,7 +27,7 @@ export const STAND_FORMAT = "bloommd-stand";
 export const STAND_OKF_VERSION = "0.2";
 const MANIFEST_TITLE = "Stand-Manifest";
 const NAME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
-const EXPORT_MANIFEST = "index.md";
+const EXPORT_MANIFEST = "stand.json";
 const EXPORT_CARDS = "karten";
 
 export const STAND_COMMANDS = ["anlegen", "liste", "zeigen", "vergleich", "zuruecksetzen", "export", "import"] as const;
@@ -45,6 +46,10 @@ export interface StandCard {
   hash: string;
   /** Where the copy lives in the store (vault) or in the bundle folder (export). */
   kopie: string;
+  /** Export only: the OKF page needs a `type`; the export added `type: karte` to the copy (`neuerKopf`: there was no front matter at all). `import` takes it out again. */
+  ergaenzt?: { type: string; neuerKopf: boolean };
+  /** Export only: the original text, when adding the type could not be undone line by line. */
+  ursprung?: string;
 }
 
 export interface StandManifest {
@@ -89,9 +94,14 @@ export function manifestMarkdown(manifest: StandManifest): string {
 export function parseManifest(markdown: string): StandManifest {
   const { content } = parseFrontmatter(markdown);
   const block = /```json\n([\s\S]*?)\n```/.exec(content)?.[1];
+  return parseManifestJson(block);
+}
+
+/** The manifest from its JSON text (the block of a stored manifest, or `stand.json` of a bundle). */
+export function parseManifestJson(json: string | undefined): StandManifest {
   let manifest: Partial<StandManifest> | undefined;
   try {
-    manifest = block ? (JSON.parse(block) as Partial<StandManifest>) : undefined;
+    manifest = json ? (JSON.parse(json) as Partial<StandManifest>) : undefined;
   } catch {
     manifest = undefined;
   }
@@ -273,23 +283,60 @@ export async function resetToStand(context: StandContext, name: string) {
   return { ok: true as const, name: manifest.name, geschrieben: changes, unveraendert: unchanged };
 }
 
-const exportFile = (index: number, card: StandCard) => `${EXPORT_CARDS}/${String(index + 1).padStart(3, "0")}-${safeSegment(card.pfad.replace(/^.*[\\/]/, "").replace(/\.md$/i, "")) || "Karte"}.md`;
+const pageTitle = (pfad: string) => safeSegment(pfad.replace(/^.*[\\/]/, "").replace(/\.md$/i, "")) || "Karte";
+const exportFile = (index: number, card: StandCard) => `${EXPORT_CARDS}/${String(index + 1).padStart(3, "0")}-${pageTitle(card.pfad)}.md`;
 
-/** `export <name> <ordner>`: an OKF v0.2 folder: `index.md` (manifest) and `karten/` with the copies. An existing folder must be empty. */
+const OKF_CARD_TYPE = "karte";
+
+/** The text of a card as an OKF page: every page needs a non-empty `type`. A card without one gets `type: karte` appended to its front matter, nothing else changes. */
+export function asOkfPage(markdown: string): { text: string; ergaenzt?: StandCard["ergaenzt"]; ursprung?: string } {
+  const parsed = parseFrontmatter(markdown);
+  if (typeof parsed.data.type === "string" && parsed.data.type.trim()) return { text: markdown };
+  const eol = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const neuerKopf = !/^---\r?\n/.test(markdown);
+  let text = markdown;
+  try {
+    text = `${patchFrontmatterBlock(markdown, [["type", OKF_CARD_TYPE]], eol)}${parsed.content}`;
+  } catch {
+    return { text: markdown, ursprung: markdown };
+  }
+  const ergaenzt = { type: OKF_CARD_TYPE, neuerKopf };
+  const type = parseFrontmatter(text).data.type;
+  // Only an exactly reversible change is written as it is; anything else keeps the original next to it.
+  if (type !== OKF_CARD_TYPE) return { text: markdown, ursprung: markdown };
+  return restoreCard(text, ergaenzt) === markdown ? { text, ergaenzt } : { text, ergaenzt, ursprung: markdown };
+}
+
+/** Takes the `type` line the export added out of a page again; the result is the card as it was in the stand. */
+export function restoreCard(text: string, ergaenzt: NonNullable<StandCard["ergaenzt"]>): string {
+  const line = `type: ${ergaenzt.type}`;
+  if (ergaenzt.neuerKopf) {
+    const match = /^---(\r?\n)type: [^\r\n]*\r?\n---\r?\n/.exec(text);
+    return match ? text.slice(match[0].length) : text;
+  }
+  const lines = text.split("\n");
+  if (!/^---\r?$/.test(lines[0] ?? "")) return text;
+  const close = lines.findIndex((entry, index) => index > 0 && /^---\r?$/.test(entry));
+  if (close < 2 || lines[close - 1]!.replace(/\r$/, "") !== line) return text;
+  lines.splice(close - 1, 1);
+  return lines.join("\n");
+}
+
+/** `export <name> <ordner>`: an OKF v0.2 bundle: `index.md` (page list), `log.md`, `stand.json` (the manifest) and `karten/` with the pages. An existing folder must be empty. */
 export async function exportStand(context: StandContext, name: string, folder: string) {
   const { manifest, cards, ausgeblendet } = await loadStand(context, name);
   const root = resolve(folder);
   const existing = await readdir(root).catch(() => null);
   if (existing && existing.length > 0) throw new StandError("ordner_nicht_leer", `Der Ordner ${folder} ist nicht leer; nichts wurde exportiert.`);
-  const karten = cards.map((card, index) => ({ pfad: card.pfad, hash: card.hash, kopie: exportFile(index, card) }));
+  const pages = cards.map((card) => ({ card, page: asOkfPage(card.inhalt) }));
+  const karten: StandCard[] = pages.map(({ card, page }, index) => ({ pfad: card.pfad, hash: card.hash, kopie: exportFile(index, card), ...(page.ergaenzt ? { ergaenzt: page.ergaenzt } : {}), ...(page.ursprung ? { ursprung: page.ursprung } : {}) }));
   const bundle: StandManifest = { ...manifest, karten };
-  for (const [index, card] of cards.entries()) {
-    const target = join(root, karten[index]!.kopie);
-    await mkdir(dirname(target), { recursive: true });
-    await writeFile(target, card.inhalt, "utf8");
-  }
-  await mkdir(root, { recursive: true });
-  await writeFile(join(root, EXPORT_MANIFEST), manifestMarkdown(bundle), "utf8");
+  await mkdir(join(root, EXPORT_CARDS), { recursive: true });
+  for (const [index, { page }] of pages.entries()) await writeFile(join(root, karten[index]!.kopie), page.text, "utf8");
+  const links = karten.map((card) => `- [${pageTitle(card.pfad)}](./${card.kopie})`);
+  await writeFile(join(root, "index.md"), mergeWikiIndex(null, links, { title: `Stand ${manifest.name}` }), "utf8");
+  await writeFile(join(root, "log.md"), stringifyFrontmatter(`# Wiki log\n\n- ${manifest.angelegt_am}: Stand ${manifest.name} festgeschrieben (${manifest.angelegt_von}).\n`, { type: "log", okf_version: WIKI_BUNDLE_VERSION }), "utf8");
+  await writeFile(join(root, EXPORT_MANIFEST), `${JSON.stringify(bundle, null, 2)}\n`, "utf8");
   return { ok: true as const, name: manifest.name, ordner: root, karten: karten.length, ...(ausgeblendet > 0 ? { ausgeblendet } : {}) };
 }
 
@@ -299,7 +346,7 @@ export async function importStand(context: StandContext, folder: string) {
   const root = resolve(folder);
   const manifestText = await readFile(join(root, EXPORT_MANIFEST), "utf8").catch(() => null);
   if (manifestText === null) throw new StandError("bundle_ungueltig", `${folder} enthält kein ${EXPORT_MANIFEST}: kein Stand-Bundle.`);
-  const manifest = parseManifest(manifestText);
+  const manifest = parseManifestJson(manifestText);
   assertName(manifest.name);
   const cards: Array<{ pfad: string; markdown: string; hash: string }> = [];
   for (const card of manifest.karten) {
@@ -313,8 +360,10 @@ export async function importStand(context: StandContext, folder: string) {
     }
     const markdown = await readFile(join(root, relative), "utf8").catch(() => null);
     if (markdown === null || !(await stat(join(root, relative)).then((info) => info.isFile(), () => false))) throw new StandError("bundle_ungueltig", `Die Kopie ${card.kopie} fehlt im Bundle. Nichts wurde importiert.`);
-    if (contentRevision(markdown) !== card.hash) throw new StandError("hash_stimmt_nicht", `Die Kopie von ${card.pfad} passt nicht zum Hash im Manifest. Nichts wurde importiert.`, { pfad: card.pfad });
-    cards.push({ pfad: card.pfad, markdown, hash: card.hash });
+    // The export added `type: karte` to cards without a type (OKF needs one); the stand keeps the card as it was.
+    const original = card.ursprung ?? (card.ergaenzt ? restoreCard(markdown, card.ergaenzt) : markdown);
+    if (contentRevision(original) !== card.hash) throw new StandError("hash_stimmt_nicht", `Die Kopie von ${card.pfad} passt nicht zum Hash im Manifest. Nichts wurde importiert.`, { pfad: card.pfad });
+    cards.push({ pfad: card.pfad, markdown: original, hash: card.hash });
   }
   const stored = await storeStand(context, manifest.name, cards, { angelegt_am: manifest.angelegt_am, angelegt_von: manifest.angelegt_von });
   await context.service.ledger.log({ event: "stand-importiert", tool: "bloommd_stand", name: stored.name, karten: stored.karten.length });

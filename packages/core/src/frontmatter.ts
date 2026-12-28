@@ -9,7 +9,17 @@ export interface ParsedFrontmatter {
   content: string;
 }
 
-export function parseFrontmatter(raw: string): ParsedFrontmatter {
+/**
+ * Turns a CR without LF into LF (#1369). Markdown ends a line there, the line-based code here does not. LF and CRLF stay.
+ * The length stays too, so offsets into the text still fit.
+ */
+export function normalizeLoneCr(text: string): string {
+  return text.replace(/\r(?!\n)/g, "\n");
+}
+
+/** `content` comes back with lone CR line endings turned into LF. */
+export function parseFrontmatter(input: string): ParsedFrontmatter {
+  const raw = normalizeLoneCr(input);
   const match = raw.match(FRONTMATTER_RE);
   if (!match) return { data: {}, content: raw.replace(/^\uFEFF/, "") };
 
@@ -81,7 +91,8 @@ function patchKeyLine(line: string, value: string): string | null {
  * is created. The caller must check the result (`parseFrontmatter`), because exotic YAML (flow mappings, quoted keys) is
  * not patchable line by line.
  */
-export function patchFrontmatterBlock(raw: string, fields: ReadonlyArray<readonly [string, string]>, eol: string): string {
+export function patchFrontmatterBlock(input: string, fields: ReadonlyArray<readonly [string, string]>, eol: string): string {
+  const raw = normalizeLoneCr(input);
   const parts = FRONTMATTER_PARTS_RE.exec(raw);
   if (!parts) {
     return `---${eol}${fields.map(([key, value]) => `${key}: ${formatScalar(value)}${eol}`).join("")}---${eol}`;

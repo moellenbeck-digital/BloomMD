@@ -129,3 +129,76 @@ describe("store: leaving and joining the room again keeps unsent input (#1290)",
     }
   }
 });
+
+/** File mode: typed after joining again, while the local queue is still being read (#1304). */
+describe("store: input typed while a file note is joined again (#1304)", () => {
+  const BETA = `${MARKDOWN}\n## Beta <!-- bloommd:id=beta -->\n`;
+  const store = useMindMapStore.getState;
+  const socket = () => FakeWebSocket.instances.at(-1)!;
+  const titleOf = (id: string) => store().document?.nodes.get(id)?.title;
+  const join = () => store().connectSyncUrl("ws://test/ws/rejoin.md");
+
+  /** Opens the file note and joins its room once. */
+  async function joined() {
+    const server = documentToYDoc(parseFile("rejoin.md", BETA));
+    store().setDocument(parseFile("rejoin.md", BETA));
+    join();
+    await settle();
+    socket().open(server);
+    await settle();
+    return server;
+  }
+
+  test("everything delivered before: the rename is sent as an edit", async () => {
+    setOfflineStorageForTests(createMemoryOfflineStorage());
+    const server = await joined();
+    await store().disconnectSync();
+    join();
+    store().renameNode("alpha", "Alpha-neu");
+    await settle();
+    socket().open(server);
+    await settle();
+    expect(titleOf("alpha")).toBe("Alpha-neu");
+    expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+  });
+
+  test("with queued edits: both renames are kept and sent", async () => {
+    setOfflineStorageForTests(createMemoryOfflineStorage());
+    const server = await joined();
+    socket().drop();
+    store().renameNode("beta", "Beta-offline");
+    await store().disconnectSync();
+    join();
+    store().renameNode("alpha", "Alpha-neu");
+    await settle();
+    socket().open(server);
+    await settle();
+    expect(titleOf("alpha")).toBe("Alpha-neu");
+    expect(titleOf("beta")).toBe("Beta-offline");
+    expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+  });
+
+  test("queue of an earlier page session: neither side replaces the other", async () => {
+    setOfflineStorageForTests(createMemoryOfflineStorage());
+    const server = await joined();
+    socket().drop();
+    store().renameNode("beta", "Beta-offline");
+    // The queue is written shortly after an edit.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    await store().disconnectSync();
+    // A new page: the file is read again, only the local queue knows the edit.
+    store().setDocument(null);
+    await settle();
+    store().setDocument(parseFile("rejoin.md", BETA));
+    join();
+    store().renameNode("alpha", "Alpha-neu");
+    await settle();
+    socket().open(server);
+    await settle();
+    expect(titleOf("alpha")).toBe("Alpha-neu");
+    expect(titleOf("beta")).toBe("Beta-offline");
+    expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+    // Not yet saved to the file.
+    expect(store().editRevision).toBeGreaterThan(store().savedRevision);
+  });
+});

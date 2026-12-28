@@ -13,6 +13,7 @@ import { isE2EAuthBypassEnabled } from "./e2e-mode";
 import { RequestSecurityError } from "./request-security";
 import { workspaceForIdentity } from "./token-workspace";
 import {
+  getWorkspaceForUser,
   isDatabaseConfigured,
   listCloudDocuments,
   listCloudRevisions,
@@ -121,8 +122,7 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
 }
 
 async function createDatabaseStorage(userId: string, workspaceId: string | null | undefined, identity: ApiRequestIdentity): Promise<MindmapStorage> {
-  const initial = await listCloudDocuments(userId, workspaceId);
-  const workspace = initial.workspace;
+  const workspace = await getWorkspaceForUser(userId, workspaceId);
 
   const storage: MindmapStorage = {
     mode: "database",

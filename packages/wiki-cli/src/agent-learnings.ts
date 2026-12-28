@@ -571,7 +571,7 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
     const view = frontmatterView(path, frontmatter, day);
     treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}), ...(citation ? { citation } : {}), ...(mode !== "keyword" && best.rank !== undefined ? { rang: best.rank, gefunden_durch: best.foundBy } : {}) });
   }
-  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode } : {}), ...(answer.hint ? { hinweis: answer.hint } : {}) };
+  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode } : {}), ...(answer.similar ? { aehnlich: answer.similar } : {}), ...(answer.hint ? { hinweis: answer.hint } : {}) };
 }
 
 async function read(service: KnowledgeService, parsed: Parsed, deps: LearningDeps) {

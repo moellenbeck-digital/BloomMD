@@ -252,7 +252,10 @@ describe.skipIf(!url)("search read boundary @t668 (Postgres, real sync server)",
     expect(after.version).not.toBe(before.version);
     expect(after.version).toBe((await service.getMap(filename)).version);
     expect((await setRights(bot.id, "read", { "Wechsel T667": "kein" })).status).toBe(200);
-    expect(await service.search(word)).toEqual({ query: word, hits: [] });
+    const gone = await service.search(word);
+    expect(gone.hits).toEqual([]);
+    // `similar` may suggest other maps the agent can read, never the one it lost.
+    expect(JSON.stringify(gone.similar ?? [])).not.toContain("Wechsel T667");
   });
 
   test("the boundary of the service names actor and moment, hides the kein area and leaves a person unrestricted", async () => {

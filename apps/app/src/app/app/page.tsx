@@ -579,6 +579,9 @@ function HomeContent({
     mine: string;
     theirs: string;
     theirVersion: number | null;
+    /** The note the dialog was opened for, and its workspace. */
+    workspaceId: string | null;
+    documentId: string | undefined;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{
     filename: string;
@@ -1000,6 +1003,8 @@ function HomeContent({
             mine: serializeToMarkdown(doc),
             theirs: payload.conflict.markdown,
             theirVersion: payload.conflict.version,
+            workspaceId: doc.storage?.mode === "database" ? doc.storage.workspaceId : null,
+            documentId: doc.storage?.documentId,
           });
           return "blocked";
         }
@@ -1017,8 +1022,8 @@ function HomeContent({
       // again, the room would take it a second time (double nodes), so the note starts over (#1251).
       const startsOver = () => {
         const state = useMindMapStore.getState();
-        return state.syncProvider !== null && state.syncStatus !== "connected" && state.document?.filePath === doc.filePath
-          && !state.document.storage && state.editRevision === savedRevision && !state.autoEditNodeId && !isTypingFocused();
+        return state.syncProvider !== null && state.syncStatus !== "connected" && openNote(doc, written) !== null
+          && !state.document?.storage && state.editRevision === savedRevision && !state.autoEditNodeId && !isTypingFocused();
       };
       if (result.fileRevision && startsOver()) {
         const stored = await loadMindmap(filename).catch(() => null);
@@ -1072,9 +1077,14 @@ function HomeContent({
     if (!current || isWorkspaceMindMap(current) || state.readOnly) return true;
     if (state.editRevision <= state.savedRevision) return true;
     try {
-      const outcome = await persistDocument(current);
-      if (outcome === "saved") return true;
-      if (outcome === "superseded") return false;
+      // Input made while a save is under way is saved too. Someone who keeps typing stays in the note.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const outcome = await persistDocument(current);
+        if (outcome === "superseded") return false;
+        if (outcome === "blocked") break;
+        const now = useMindMapStore.getState();
+        if (!openNote(current, state.yDoc) || now.editRevision <= now.savedRevision) return true;
+      }
     } catch (saveError) {
       console.error("[BloomMD] Saving before leaving the document failed:", saveError);
     }
@@ -1117,20 +1127,27 @@ function HomeContent({
     ): Promise<boolean> => {
       const workspace = browserWorkspaceRef.current;
       if (!workspace) return false;
-      openRequestRef.current += 1;
+      const request = ++openRequestRef.current;
       if (!(await settleCurrentDocument())) return false;
       if (!preserveForwardNavigation) clearLocalForwardNavigation();
-      const markdown = await workspace.read(path);
       let doc: MindMapDocument;
-      try {
-        doc = parseFile(path, markdown);
-      } catch (parseError) {
-        const issue = workspaceLoadIssue(path, parseError);
-        setFolderLoadIssues((issues) => [...issues.filter((entry) => entry.path !== path), issue]);
-        showNotice(`${path}: ${loadIssueExplanation(issue, locale)}`, null);
-        return false;
+      for (;;) {
+        const revision = useMindMapStore.getState().editRevision;
+        const markdown = await workspace.read(path);
+        try {
+          doc = parseFile(path, markdown);
+        } catch (parseError) {
+          const issue = workspaceLoadIssue(path, parseError);
+          setFolderLoadIssues((issues) => [...issues.filter((entry) => entry.path !== path), issue]);
+          showNotice(`${path}: ${loadIssueExplanation(issue, locale)}`, null);
+          return false;
+        }
+        // A later click wins.
+        if (keepScreen?.() || request !== openRequestRef.current) return false;
+        // Input made during the read is saved first; then the file is read again.
+        if (useMindMapStore.getState().editRevision === revision) break;
+        if (!(await settleCurrentDocument())) return false;
       }
-      if (keepScreen?.()) return false;
       currentFileRef.current = path;
       rememberTabOrigin({ source: "local", workspaceId: null, filename: path }, origin);
       setDocument(doc);
@@ -1174,11 +1191,15 @@ function HomeContent({
       workspace: BrowserWorkspace,
       files: BrowserWorkspaceEntry[],
       source = "browser-workspace",
+      /** Asked once the folder is read; false keeps what is on screen. */
+      takeOver?: () => Promise<boolean>,
     ) => {
       openRequestRef.current += 1;
-      clearLocalForwardNavigation();
       const MAX_FILES = 500;
       const entries = files.slice(0, MAX_FILES);
+      const { files: loaded, issues } = await readFolderNotes(workspace, entries);
+      if (takeOver && !(await takeOver())) return;
+      clearLocalForwardNavigation();
       setWorkspaceMapError(
         files.length > MAX_FILES
           ? locale === "en"
@@ -1187,7 +1208,6 @@ function HomeContent({
           : null,
       );
 
-      const { files: loaded, issues } = await readFolderNotes(workspace, entries);
       setFolderLoadIssues(issues);
       setWorkspaceGraphFiles(loaded);
       currentFileRef.current = source;
@@ -1206,22 +1226,31 @@ function HomeContent({
     try {
       const workspace = await openBrowserWorkspace();
       const files = await workspace.refresh();
-      browserWorkspaceRef.current = workspace;
-      workspaceMapViewportRef.current = null;
-      leftFileStateRef.current = null;
-      clearLocalForwardNavigation();
-      updateTabs((tabs) => (tabs.some((tab) => tab.source === "local") ? tabs.filter((tab) => tab.source !== "local") : tabs));
-      setBrowserWorkspaceName(workspace.name);
-      setBrowserWorkspaceFiles(files);
-      setFolderLoadIssues([]);
-      setWorkspaceRenameOpen(false);
-      setWorkspacePermission(await workspace.permissionState());
-      if (files[0]) await loadBrowserWorkspaceDocument(workspace, files);
+      const permission = await workspace.permissionState();
+      // The open note is saved first, while its own folder is still the current one.
+      const takeOver = async () => {
+        if (!(await settleCurrentDocument())) return false;
+        // A note of the previous folder that is still being read no longer applies.
+        openRequestRef.current += 1;
+        browserWorkspaceRef.current = workspace;
+        workspaceMapViewportRef.current = null;
+        leftFileStateRef.current = null;
+        clearLocalForwardNavigation();
+        updateTabs((tabs) => (tabs.some((tab) => tab.source === "local") ? tabs.filter((tab) => tab.source !== "local") : tabs));
+        setBrowserWorkspaceName(workspace.name);
+        setBrowserWorkspaceFiles(files);
+        setFolderLoadIssues([]);
+        setWorkspaceRenameOpen(false);
+        setWorkspacePermission(permission);
+        return true;
+      };
+      if (files[0]) await loadBrowserWorkspaceDocument(workspace, files, "browser-workspace", takeOver);
+      else await takeOver();
     } catch (workspaceError) {
       if ((workspaceError as DOMException).name !== "AbortError")
         setError(String(workspaceError));
     }
-  }, [clearLocalForwardNavigation, loadBrowserWorkspaceDocument, updateTabs]);
+  }, [clearLocalForwardNavigation, loadBrowserWorkspaceDocument, settleCurrentDocument, updateTabs]);
 
   /**
    * Asks for write access to a folder that was opened read-only.
@@ -1416,9 +1445,16 @@ function HomeContent({
       }
       if (!(await settleCurrentDocument())) return false;
       clearLocalForwardNavigation();
-      const doc = await loadMindmap(filename, cloudWorkspace?.id);
-      // A later click wins, also the one that went back to the note still on screen.
-      if (request !== openRequestRef.current) return false;
+      let doc: MindMapDocument;
+      for (;;) {
+        const revision = useMindMapStore.getState().editRevision;
+        doc = await loadMindmap(filename, cloudWorkspace?.id);
+        // A later click wins, also the one that went back to the note still on screen.
+        if (request !== openRequestRef.current) return false;
+        // Input made while the answer was on its way is saved first; then the note is read again.
+        if (useMindMapStore.getState().editRevision === revision) break;
+        if (!(await settleCurrentDocument())) return false;
+      }
       currentFileRef.current = filename;
       rememberTabOrigin(
         {
@@ -3703,7 +3739,10 @@ function HomeContent({
             // A file note: its queued edits and its room still hold "mine", which would return over the
             // chosen version with the next keystroke (#1251). Drop the session, load, join again.
             // The choice applies to this note only.
-            const stillChosen = () => (currentFileRef.current || useMindMapStore.getState().document?.filePath) === pending.filename;
+            const stillChosen = () => {
+              const open = useMindMapStore.getState().document;
+              return (currentFileRef.current || open?.filePath) === pending.filename && open?.storage?.documentId === pending.documentId;
+            };
             const showStored = async () => {
               if (!stillChosen()) return;
               const current = useMindMapStore.getState().document;
@@ -3723,7 +3762,7 @@ function HomeContent({
               // The user saw the diff and chose: save against the current version instead of the
               // stale one they started from.
               const kept = await fetch(
-                `/api/mindmaps/${encodeURIComponent(pending.filename)}`,
+                `/api/mindmaps/${encodeURIComponent(pending.filename)}${workspaceQuery(pending.workspaceId)}`,
                 {
                   method: "PUT",
                   headers: { "Content-Type": "application/json" },
@@ -3742,7 +3781,7 @@ function HomeContent({
             const copyName =
               pending.filename.replace(/\.md$/i, "") +
               `-kopie-${Date.now()}.md`;
-            const copied = await fetch("/api/mindmaps", {
+            const copied = await fetch(`/api/mindmaps${workspaceQuery(pending.workspaceId)}`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({

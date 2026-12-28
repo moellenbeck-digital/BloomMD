@@ -15,6 +15,7 @@
 import { expect, test, type APIRequestContext } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import { latestLink } from "./fixtures/mail-outbox";
+import { clientAddressHeaders } from "./fixtures/client-address";
 import { WIKI_CLI } from "./learnings-w0-paths";
 
 const PASSWORD = "Testpass12345";
@@ -63,14 +64,16 @@ test.describe("team init (Cloud)", () => {
     const team = `ops-${run}`;
     const proposedTeam = `agent-${run}`;
 
-    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN }, form: { name: "T743 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
+    const from = clientAddressHeaders();
+    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...from }, form: { name: "T743 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
     expect(signup.status()).toBe(303);
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
     await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.route("**/api/auth/verify-email*", (route) => route.continue({ headers: { ...route.request().headers(), ...from } }));
     await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
 
     await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));
-    const loggedIn = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+    const loggedIn = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...from }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
     expect(loggedIn.status(), "Login-Antwort").toBe(303);
     expect(decodeURIComponent(loggedIn.headers().location ?? ""), "Login-Weiterleitung").not.toContain("error");
     // Ab hier ruft der Besitzer die API mit der Sitzung des Browsers auf.

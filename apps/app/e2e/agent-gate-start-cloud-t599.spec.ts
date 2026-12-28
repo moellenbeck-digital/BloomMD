@@ -13,6 +13,7 @@
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import { latestLink } from "./fixtures/mail-outbox";
+import { clientAddressHeaders } from "./fixtures/client-address";
 import { WIKI_CLI } from "./learnings-w0-paths";
 
 const PASSWORD = "Testpass12345";
@@ -34,7 +35,7 @@ function gateStart(token: string, workspaceId: string, task: string, area: strin
 
 async function login(page: Page, email: string) {
   // Login über den Formular-Endpunkt mit der Sitzung des Browsers (Cookies landen im Kontext der Seite).
-  const response = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  const response = await page.request.post("/api/auth/login", { headers: { Origin: API_ORIGIN, ...clientAddressHeaders() }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(response.status(), "Login-Antwort").toBe(303);
   expect(decodeURIComponent(response.headers().location ?? ""), "Login-Weiterleitung").not.toContain("error");
   await page.goto("/app");
@@ -52,11 +53,13 @@ test.describe("agent gate start (Cloud)", () => {
     const task = `T6-${run}`;
     const teamName = `Team T599 ${run}`;
 
-    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN }, form: { name: "T599 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
+    const from = clientAddressHeaders();
+    const signup = await request.post("/api/auth/signup", { headers: { Origin: API_ORIGIN, ...from }, form: { name: "T599 Owner", email, password: PASSWORD, acceptTerms: "1", next: "/app", website: "", formStartedAt: String(Date.now() - 2_000) }, maxRedirects: 0 });
     expect(signup.status()).toBe(303);
     expect(signup.headers().location ?? "", "Signup-Weiterleitung").not.toContain("error");
     // Das Konto wird über den Link der Bestätigungsmail (Outbox-Datei) freigeschaltet.
     await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `Bestätigungsmail an ${email}`, timeout: 15_000 }).not.toBeNull();
+    await page.route("**/api/auth/verify-email*", (route) => route.continue({ headers: { ...route.request().headers(), ...from } }));
     await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
 
     await page.addInitScript(() => window.localStorage.setItem("bloommd_onboarding_seen", "1"));

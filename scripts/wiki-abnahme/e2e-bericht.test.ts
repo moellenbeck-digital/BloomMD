@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { K3B_SOLL, e2eZeilen, type PwBericht } from "./e2e-bericht";
+import { K3B_SOLL, e2eZeilen, pruefeBerichte, type PwBericht } from "./e2e-bericht";
 
 type Fall = { titel: string; status?: string; annotations?: { type: string; description?: string }[]; letzter?: string };
 const bericht = (faelle: Fall[]): PwBericht => ({
@@ -68,4 +68,31 @@ describe("K3B_SOLL gegen die Spec-Dateien", () => {
     };
     expect(ist).toEqual({ ...K3B_SOLL });
   });
+});
+
+describe("pruefeBerichte (Commit, Ziel, Zeitpunkt, Ort, errors[])", () => {
+  const jetzt = Date.parse("2026-12-28T12:00:00Z");
+  const COMMIT = "a".repeat(40);
+  const gut = (ueber: Record<string, unknown> = {}, errors: unknown[] = []): PwBericht => ({
+    config: { metadata: { t698: { commit: COMMIT, ziel: "http://localhost:3315", zeitpunkt: "2026-12-28T11:00:00Z", ort: "lokal", ...ueber } } },
+    errors,
+  });
+  const pruefe = (berichte: PwBericht[]) => pruefeBerichte(berichte, { commit: COMMIT, jetzt });
+  test("vollständige Angaben ergeben keine Probleme", () => expect(pruefe([gut(), gut({ ziel: "http://localhost:3313" })])).toEqual([]));
+  test("fehlende Metadaten, fehlende Einzelangabe", () => {
+    expect(pruefe([{}])[0]).toContain("config.metadata.t698 fehlt");
+    expect(pruefe([gut({ ziel: "" })])[0]).toContain("„ziel“ fehlt");
+    expect(pruefe([gut({ zeitpunkt: undefined })])[0]).toContain("„zeitpunkt“ fehlt");
+  });
+  test("anderer Commit ist ungültig", () => expect(pruefe([gut({ commit: "b".repeat(40) })])[0]).toContain("weicht vom Commit des Messlaufs"));
+  test("Mischung lokal/Testsystem ist ungültig", () => expect(pruefe([gut(), gut({ ort: "testsystem" })]).join()).toContain("Mischung aus lokal und testsystem"));
+  test("zwei Testsysteme mit verschiedenem Ziel sind ungültig", () => {
+    expect(pruefe([gut({ ort: "testsystem", ziel: "http://a" }), gut({ ort: "testsystem", ziel: "http://b" })]).join()).toContain("verschiedene Ziele");
+  });
+  test("alter oder künftiger Zeitpunkt, kein Datum", () => {
+    expect(pruefe([gut({ zeitpunkt: "2026-12-26T12:00:00Z" })])[0]).toContain("älter als 24 Stunden");
+    expect(pruefe([gut({ zeitpunkt: "2026-12-29T12:00:00Z" })])[0]).toContain("Zukunft");
+    expect(pruefe([gut({ zeitpunkt: "gestern" })])[0]).toContain("kein Datum");
+  });
+  test("errors[] macht die Messung ungültig", () => expect(pruefe([gut({}, [{ message: "Server startet nicht" }])])[0]).toContain("errors[]"));
 });

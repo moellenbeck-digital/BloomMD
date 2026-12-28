@@ -3,14 +3,17 @@
  * im Titel (`@t698 K10d …`), `scripts/wiki-abnahme/e2e-bericht.ts` liest den JSON-Bericht des Laufs und macht daraus
  * grün / rot / nicht messbar je Zeile (`bun run wiki:abnahme --e2e-bericht <datei>`).
  *
+ * Ein Bestand für alles (`wiki-abnahme-t698-paths.ts`): Referenzbundle (12 Seiten) + Markierungsseite mit Verweisen + Lastseiten, im
+ * freigegebenen Bereich `konzepte` genau 1.000 Seiten, dazu 7 gesperrte Seiten in `ablaeufe`, `glossar`, `learnings`. Eine Env-Konfiguration:
+ * `BLOOMMD_WIKI_PUBLIC=1`, `BLOOMMD_WIKI_PUBLIC_AREAS=konzepte`, `BLOOMMD_WIKI_DIR`, `BLOOMMD_WIKI_SOURCES_DIR` (Doku §6).
+ *
  * Zwei Orte:
- *  - Lokal und in CI (`playwright.wiki-abnahme-t698.config.ts`, `PLAYWRIGHT_T698_LOKAL=1`): eigener Server, Referenzbestand und
- *    Lastbestand (1.000 Seiten, Generator in `wiki-abnahme-t698-paths.ts`). Hier ist nichts „nicht messbar“: Fehlt etwas, ist der
- *    Fall rot, nie übersprungen (der CI-Schritt zählt strikt, keine Übersprünge).
- *  - Testsystem (`playwright.testsystem.config.ts`, `PLAYWRIGHT_BASE_URL`): gemessen wird, was der Bestand dort hergibt. Fehlt die
- *    Wiki-Konfiguration oder der Bestand, endet der Fall nie als bestanden, sondern übersprungen mit der Anmerkung
- *    `nicht-messbar` und dem Grund (auch auf stdout: `NICHT MESSBAR …`). Der Nachtlauf zählt einen Übersprung nicht als rot; deshalb
- *    führt seine Zusammenfassung diese Fälle mit Grund gesondert auf (`scripts/qa/e2e-regression-issues.ts`).
+ *  - Lokal und in CI (`playwright.wiki-abnahme-t698.config.ts`, `PLAYWRIGHT_T698_LOKAL=1`): eigener Server mit diesem Bestand. Hier ist
+ *    nichts „nicht messbar“: Fehlt etwas, ist der Fall rot, nie übersprungen (der CI-Schritt zählt strikt, keine Übersprünge).
+ *  - Testsystem (`playwright.testsystem.config.ts`, `PLAYWRIGHT_BASE_URL`): K6b, K9b, K10d messen denselben Bestand. K3b und K4f sind dort
+ *    „nicht messbar“ (Ordner und Server-Prozess nötig). Fehlt Wiki-Konfiguration oder Bestand, endet der Fall nie als bestanden, sondern
+ *    übersprungen mit Anmerkung `nicht-messbar` und Grund (auch auf stdout: `NICHT MESSBAR …`). Der Nachtlauf führt diese Fälle mit Grund
+ *    gesondert auf (`scripts/qa/e2e-regression-issues.ts`).
  *
  * Schwellen stehen fest in dieser Datei (K10d: p95 ≤ 500 ms bei 1.000 Seiten, 20 Läufe) und werden nie aus dem Lauf abgeleitet.
  */
@@ -20,7 +23,7 @@ import { cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  FREMDER_EMAIL, LAST_SEITEN, PRUEFER_EMAIL, REFERENZ_SEITEN, T698_LAST, T698_REFERENZ, T698_ROOT, T698_VORSCHLAEGE, leereVorschlaege, zeigeAuf,
+  FREMDER_EMAIL, GESPERRTE_BEREICHE, GESPERRTE_SEITEN, MARKER_SEITE, PRUEFER_EMAIL, REFERENZ_FREIGEGEBEN, SICHTBAR_SEITEN, T698_BESTAND, T698_ROOT, T698_VORSCHLAEGE, leereVorschlaege,
 } from "./wiki-abnahme-t698-paths";
 
 const lokal = process.env.PLAYWRIGHT_T698_LOKAL === "1";
@@ -33,6 +36,7 @@ const K10D_LAEUFE = 20;
 
 interface WikiAntwort {
   enabled?: boolean;
+  sourceMode?: string;
   status?: { pageCount: number };
   pages?: Array<{
     path: string;
@@ -65,7 +69,13 @@ async function leseWiki(request: APIRequestContext): Promise<{ antwort: WikiAntw
   return { antwort: JSON.parse(text) as WikiAntwort, text };
 }
 
-const istReferenz = (a: WikiAntwort) => a.pages?.length === REFERENZ_SEITEN && a.pages.some((p) => p.path === "konzepte/kompostierung.md");
+/** Der Bestand dieser Abnahme: die fünf freigegebenen Referenzseiten und die Markierungsseite, die gesperrte Bereiche nennt. */
+const istBestand = (a: WikiAntwort) => {
+  const pfade = new Set((a.pages ?? []).map((p) => p.path));
+  const marker = a.pages?.find((p) => p.path === MARKER_SEITE) as (NonNullable<WikiAntwort["pages"]>[number] & { content?: string }) | undefined;
+  return [...REFERENZ_FREIGEGEBEN, MARKER_SEITE].every((pfad) => pfade.has(pfad)) && Boolean(marker?.content?.includes("Vorhanden und gesperrt: ablaeufe, glossar, learnings."));
+};
+const FEHLT_BESTAND = `Testbestand fehlt (die fünf Referenzseiten in konzepte und ${MARKER_SEITE} sind nicht alle sichtbar; Aufbau siehe Doku §6)`;
 
 const sha = (text: string) => `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
 const bereichVon = (pfad: string) => (pfad.includes("/") ? pfad.split("/")[0]! : "");
@@ -73,6 +83,9 @@ const bereichVon = (pfad: string) => (pfad.includes("/") ? pfad.split("/")[0]! :
 test.describe("@t698 Server-Zeilen der Wiki-Abnahme", () => {
   test("@t698 K3b Fälle @t531–@t537 sind vorhanden und zählen (grün/rot steht im Bericht dieser Fälle)", () => {
     // Die Fälle selbst laufen in derselben Konfiguration; hier steht nur die Zählung, die der Bericht strikt prüft.
+    // Am Testsystem sind die zwei Fälle der Review-Ansicht (@t533 K1–K3) nicht ausführbar: sie legen Vorschläge in einem Ordner des Servers an,
+    // und `playwright.testsystem.config.ts` schließt wiki-proposals-t533.spec.ts aus. 34 von 36 Fällen wären dort grün, K3b nie vollständig.
+    if (!lokal) nichtMessbar("2 von 36 Fällen fehlen am Testsystem: @t533 K1–K3 (Review-Ansicht) braucht Vorschlags- und Wiki-Ordner des Servers; die Config des Testsystems schließt die Spec aus");
     const soll: Record<string, [string, number]> = {
       t531: ["wiki-reviewers-t531.spec.ts", 7],
       t532: ["wiki-verification-t532.spec.ts", 3],
@@ -93,8 +106,17 @@ test.describe("@t698 Server-Zeilen der Wiki-Abnahme", () => {
   test("@t698 K6b Crawl von /wiki: 0 defekte Verweise, 0 unbekannte oder veränderte Quellen", async ({ page, request }) => {
     const { antwort } = await leseWiki(request);
     const seiten = antwort.pages ?? [];
-    if (seiten.length > 200) nichtMessbar(`Bestand mit ${seiten.length} Seiten; der Crawl gilt dem Referenzbestand (${REFERENZ_SEITEN} Seiten)`);
-    if (!lokal && !istReferenz(antwort)) nichtMessbar(`Referenzbestand fehlt (${seiten.length} Seiten statt ${REFERENZ_SEITEN}, Seite konzepte/kompostierung.md nicht gefunden)`);
+    if (!istBestand(antwort)) nichtMessbar(FEHLT_BESTAND);
+    // Quellen werden nur im Live-Modus gegen die Dateien geprüft; „hash-file“ oder „none“ prüfte weniger, als die Zeile sagt.
+    if (antwort.sourceMode !== "live") nichtMessbar(`Quellen werden nicht live geprüft (sourceMode „${antwort.sourceMode ?? "–"}“; BLOOMMD_WIKI_SOURCES_DIR fehlt oder ist kein Ordner)`);
+    const verweise = seiten.reduce((s, p) => s + p.previews.length, 0);
+    const zitate = seiten.reduce((s, p) => s + p.citations.length, 0);
+    // „0 defekt“ ist nur etwas wert, wenn es etwas zu prüfen gab.
+    expect(verweise, "ohne Verweise wäre „0 defekt“ leer bestanden").toBeGreaterThan(0);
+    expect(zitate, "ohne Zitate wäre „0 unbekannt/verändert“ leer bestanden").toBeGreaterThan(0);
+    const marker = seiten.find((p) => p.path === MARKER_SEITE)!;
+    const verfuegbar = marker.previews.filter((v) => v.availability === "available").length;
+    expect(verfuegbar, `Markierungsseite: ${marker.previews.map((v) => `${v.reference.target}=${v.availability}`).join(", ")}`).toBeGreaterThanOrEqual(3);
     const defekt: string[] = [];
     for (const seite of seiten) {
       for (const vorschau of seite.previews) if (vorschau.availability === "missing" || vorschau.availability === "unsafe") defekt.push(`${seite.path}: ${vorschau.reference.target} (${vorschau.availability})`);
@@ -108,43 +130,53 @@ test.describe("@t698 Server-Zeilen der Wiki-Abnahme", () => {
     await expect(page.getByTestId("wiki-search")).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId("wiki-reference-missing")).toHaveCount(0);
     await expect(page.getByTestId("wiki-reference-unsafe")).toHaveCount(0);
-    messwert(`${defekt.length} defekt (${seiten.length} Seiten, ${seiten.reduce((s, p) => s + p.previews.length, 0)} Verweise, ${seiten.reduce((s, p) => s + p.citations.length, 0)} Zitate)`);
+    messwert(`${defekt.length} defekt (${seiten.length} Seiten, ${verweise} Verweise, ${zitate} Zitate, sourceMode ${antwort.sourceMode})`);
     expect(defekt, defekt.join("\n")).toEqual([]);
   });
 
   test("@t698 K9b /api/wiki, /api/wiki/proposals und Wiki-Ansicht: 0 Lecks außerhalb der freigegebenen Bereiche", async ({ page, request }) => {
     const { antwort, text } = await leseWiki(request);
-    if (freigegeben.length === 0) nichtMessbar("PLAYWRIGHT_T698_FREIGEGEBENE_BEREICHE fehlt (Bereiche, die der Server freigibt, Komma getrennt oder *)");
+    if (freigegeben.length === 0) nichtMessbar("PLAYWRIGHT_T698_FREIGEGEBENE_BEREICHE fehlt (Bereiche, die der Server freigibt, Komma getrennt)");
+    // Gesperrt sind die Bereiche des Bestands, die nicht freigegeben sind. Ohne sie gibt es nichts, was lecken könnte.
+    const gesperrt = GESPERRTE_BEREICHE.filter((bereich) => !freigegeben.includes("*") && !freigegeben.includes(bereich));
+    if (gesperrt.length === 0) nichtMessbar(`kein Bereich gesperrt (freigegeben: ${freigegeben.join(",")}); es gibt nichts zu lecken`);
+    if (!istBestand(antwort)) nichtMessbar(`${FEHLT_BESTAND}; ohne ihn ist nicht belegt, dass gesperrte Seiten existieren`);
+    // Nachweis, dass gesperrte Seiten da sind: lokal an den Dateien, am Testsystem über die Markierung des Bestands (Bereiche und Zahl).
+    if (lokal) {
+      const da = GESPERRTE_BEREICHE.flatMap((b) => readdirSync(path.join(T698_BESTAND, b)).filter((n) => n.endsWith(".md")));
+      expect(da.length, "gesperrte Testseiten im Bestand").toBe(GESPERRTE_SEITEN);
+    }
     const seiten = antwort.pages ?? [];
     expect(seiten.length, "ohne Seiten wäre „kein Leck“ leer bestanden").toBeGreaterThan(0);
+    const spuren: Record<string, string[]> = { ablaeufe: ["ablaeufe/", "Ernte planen", "Werkzeugausgabe"], glossar: ["glossar/"], learnings: ["learnings/", "Schneckenschutz", "Regenwasser sammeln"] };
+    const fremd = gesperrt.flatMap((b) => spuren[b] ?? []);
     const lecks: string[] = [];
-    if (!freigegeben.includes("*")) for (const seite of seiten) if (!freigegeben.includes(bereichVon(seite.path))) lecks.push(`/api/wiki: ${seite.path}`);
-    // Gegenprobe am Referenzbestand: Pfade und Titel der nicht freigegebenen Bereiche stehen nirgends in der Antwort.
-    const fremd = ["ablaeufe/", "glossar/", "learnings/", "Ernte planen", "Werkzeugausgabe", "Schneckenschutz"];
-    if (istReferenz(antwort) || (lokal && !freigegeben.includes("*"))) for (const spur of fremd) if (text.includes(spur)) lecks.push(`/api/wiki: Spur „${spur}“`);
+    for (const seite of seiten) if (!freigegeben.includes("*") && !freigegeben.includes(bereichVon(seite.path))) lecks.push(`/api/wiki: ${seite.path}`);
+    // Gegenprobe am Bestand: Pfade und Titel der gesperrten Bereiche stehen nirgends in der Antwort.
+    for (const spur of fremd) if (text.includes(spur)) lecks.push(`/api/wiki: Spur „${spur}“`);
     const ohneSitzung = await request.get("/api/wiki/proposals");
     if (![401, 404].includes(ohneSitzung.status())) lecks.push(`/api/wiki/proposals ohne Sitzung: Status ${ohneSitzung.status()}`);
     await page.goto("/wiki");
     await expect(page.getByTestId("wiki-search")).toBeVisible({ timeout: 60_000 });
     await page.waitForLoadState("networkidle");
     const ansicht = await page.content();
-    if (!freigegeben.includes("*")) for (const spur of fremd) if (ansicht.includes(spur)) lecks.push(`Wiki-Ansicht: Spur „${spur}“`);
-    messwert(`${lecks.length} Lecks (${seiten.length} Seiten in /api/wiki, freigegeben: ${freigegeben.join(",")})`);
+    for (const spur of fremd) if (ansicht.includes(spur)) lecks.push(`Wiki-Ansicht: Spur „${spur}“`);
+    messwert(`${lecks.length} Lecks (${seiten.length} Seiten in /api/wiki, freigegeben: ${freigegeben.join(",")}, gesperrt und vorhanden: ${gesperrt.join(",")}, ${fremd.length} Spuren geprüft)`);
     expect(lecks, lecks.join("\n")).toEqual([]);
   });
 
-  test("@t698 K4f App-Kanal: Vorschläge ohne Quelle, ohne Prüferrecht oder auf geänderter Seite werden abgelehnt, ein gültiger geht durch", async ({ request, baseURL }) => {
+  test("@t698 K4f App-Kanal: Vorschläge ohne Quelle, ohne Prüferrecht oder auf geänderter Seite werden abgelehnt, ein gültiger geht durch", async ({ page, request, baseURL }) => {
     if (!lokal) nichtMessbar("Der Server braucht Zugriff auf den Vorschlagsordner und das Wiki-Verzeichnis, um Vorschläge anzulegen (BLOOMMD_WIKI_PROPOSALS_DIR); ein fremdes Testsystem bietet das nicht");
     const origin = baseURL!;
     const einloggen = async (email: string) => {
       const response = await request.post("/api/auth/login", { headers: { origin }, form: { email, password: "E2E-Wiki-t698-Passwort!", next: "/wiki" }, maxRedirects: 0 });
       expect(response.status(), `Anmeldung ${email}`).toBe(303);
     };
-    const lese = (datei: string) => readFileSync(path.join(T698_REFERENZ, datei), "utf8");
+    const lese = (datei: string) => readFileSync(path.join(T698_BESTAND, datei), "utf8");
     const alles = (): Record<string, string> => {
       const stand: Record<string, string> = {};
       const gehe = (ordner: string) => {
-        for (const eintrag of readdirSync(path.join(T698_REFERENZ, ordner), { withFileTypes: true })) {
+        for (const eintrag of readdirSync(path.join(T698_BESTAND, ordner), { withFileTypes: true })) {
           const rel = path.posix.join(ordner, eintrag.name);
           if (eintrag.isDirectory()) gehe(rel);
           else stand[rel] = lese(rel);
@@ -172,7 +204,7 @@ test.describe("@t698 Server-Zeilen der Wiki-Abnahme", () => {
 
     const sicherung = path.join(T698_ROOT, "sicherung-k4f");
     rmSync(sicherung, { recursive: true, force: true });
-    cpSync(T698_REFERENZ, sicherung, { recursive: true });
+    cpSync(T698_BESTAND, sicherung, { recursive: true });
     leereVorschlaege();
     const befunde: string[] = [];
     try {
@@ -184,6 +216,17 @@ test.describe("@t698 Server-Zeilen der Wiki-Abnahme", () => {
       if (a.status() !== 422) befunde.push(`K4a ohne Quelle: Status ${a.status()} statt 422`);
       if (JSON.stringify(alles()) !== JSON.stringify(stand0)) befunde.push("K4a ohne Quelle: Wiki verändert");
       if (!existsSync(path.join(T698_VORSCHLAEGE, `${ohneQuelle}.json`)) || JSON.parse(readFileSync(path.join(T698_VORSCHLAEGE, `${ohneQuelle}.json`), "utf8")).status !== "open") befunde.push("K4a ohne Quelle: Vorschlag nicht mehr offen");
+
+      // Wiki-Ansicht (Zeilentext K4f): Wiki → Vorschläge zeigt den Fehler mit Pfad, „Freigeben“ ist gesperrt, und es schreibt nichts.
+      const anmeldung = await page.request.post("/api/auth/login", { headers: { origin }, form: { email: PRUEFER_EMAIL, password: "E2E-Wiki-t698-Passwort!", next: "/wiki" }, maxRedirects: 0 });
+      expect(anmeldung.status(), "Anmeldung der Ansicht").toBe(303);
+      await page.goto("/wiki");
+      await page.getByRole("button", { name: /Vorschläge|Proposals/ }).first().click();
+      await expect(page.getByTestId("wiki-proposals")).toBeVisible({ timeout: 60_000 });
+      await page.locator(`[data-testid="wiki-proposal-item"][data-proposal-id="${ohneQuelle}"]`).click();
+      await expect(page.getByTestId("wiki-proposal-invalid")).toContainText("No source cited for konzepte/t698-ohne-quelle.md");
+      await expect(page.getByTestId("wiki-proposal-approve")).toBeDisabled();
+      if (JSON.stringify(alles()) !== JSON.stringify(stand0)) befunde.push("K4a Wiki-Ansicht: Wiki verändert");
 
       // K4b Name außerhalb der Prüferliste: 403, Wiki byte-gleich.
       const mitQuelle = "---\ntype: concept\ntitle: T698 Neu\nsources:\n  - id: q-kompost\n    resource: kompost-leitfaden.md\n---\n# T698 Neu\n\nErfundener Text.\n";
@@ -198,12 +241,12 @@ test.describe("@t698 Server-Zeilen der Wiki-Abnahme", () => {
       const saatgut = "konzepte/saatgut.md";
       const alt = lese(saatgut);
       const veraltet = vorschlag([{ path: saatgut, content: `${alt}\nVorschlag.\n`, beforeHash: sha(alt) }]);
-      writeFileSync(path.join(T698_REFERENZ, saatgut), `${alt}\nAndere Änderung.\n`, "utf8");
+      writeFileSync(path.join(T698_BESTAND, saatgut), `${alt}\nAndere Änderung.\n`, "utf8");
       const stand1 = alles();
       const c = await freigeben(veraltet);
       if (c.status() !== 409) befunde.push(`K4c Seite geändert: Status ${c.status()} statt 409`);
       if (JSON.stringify(alles()) !== JSON.stringify(stand1)) befunde.push("K4c Seite geändert: Wiki verändert");
-      writeFileSync(path.join(T698_REFERENZ, saatgut), alt, "utf8");
+      writeFileSync(path.join(T698_BESTAND, saatgut), alt, "utf8");
 
       // K4d/K4e Gültiger Vorschlag eines gelisteten Prüfers: geschrieben, index.md außerhalb des Blocks gleich, ein Logeintrag je Apply.
       const indexVorher = lese("index.md");
@@ -212,43 +255,38 @@ test.describe("@t698 Server-Zeilen der Wiki-Abnahme", () => {
       const d = await freigeben(gueltig);
       if (d.status() !== 200) befunde.push(`K4 gültig: Status ${d.status()} statt 200 (${(await d.text()).slice(0, 160)})`);
       else {
-        if (!existsSync(path.join(T698_REFERENZ, "konzepte/t698-neu.md"))) befunde.push("K4 gültig: Seite nicht geschrieben");
+        if (!existsSync(path.join(T698_BESTAND, "konzepte/t698-neu.md"))) befunde.push("K4 gültig: Seite nicht geschrieben");
         const indexNachher = lese("index.md");
         const blockGeaendert = indexVorher.match(/<!-- bloommd:index:start -->[\s\S]*?<!-- bloommd:index:end -->/)?.[0] !== indexNachher.match(/<!-- bloommd:index:start -->[\s\S]*?<!-- bloommd:index:end -->/)?.[0];
         if (indexAussen(indexVorher, blockGeaendert) !== indexAussen(indexNachher, blockGeaendert)) befunde.push("K4d index.md außerhalb des generierten Blocks verändert");
         if (eintraegeLog() !== logVorher + 1) befunde.push(`K4e log.md: ${eintraegeLog() - logVorher} neue Einträge statt 1`);
       }
     } finally {
-      rmSync(T698_REFERENZ, { recursive: true, force: true });
-      cpSync(sicherung, T698_REFERENZ, { recursive: true });
+      rmSync(T698_BESTAND, { recursive: true, force: true });
+      cpSync(sicherung, T698_BESTAND, { recursive: true });
       rmSync(sicherung, { recursive: true, force: true });
       leereVorschlaege();
     }
-    messwert(`${befunde.length} Abweichungen (K4a–c Ablehnungen, K4d index.md, K4e log.md über /api/wiki/proposals)`);
+    messwert(`${befunde.length} Abweichungen (K4a–c Ablehnungen, K4d index.md, K4e log.md über /api/wiki/proposals; Wiki-Ansicht zeigt den Quellenfehler und sperrt „Freigeben“)`);
     expect(befunde, befunde.join("\n")).toEqual([]);
   });
 
   test("@t698 K10d /api/wiki p95 ≤ 500 ms bei 1.000 Seiten (20 Läufe)", async ({ request }) => {
-    if (lokal) zeigeAuf(T698_LAST);
-    try {
-      const { antwort } = await leseWiki(request);
-      const zahl = antwort.status?.pageCount ?? antwort.pages?.length ?? 0;
-      if (zahl !== LAST_SEITEN) nichtMessbar(`Lastbestand fehlt: ${zahl} Seiten statt ${LAST_SEITEN}`);
-      const zeiten: number[] = [];
-      for (let i = 0; i < K10D_LAEUFE; i += 1) {
-        const start = performance.now();
-        const response = await request.get("/api/wiki");
-        const body = await response.body();
-        zeiten.push(performance.now() - start);
-        expect(response.status(), `Lauf ${i + 1}`).toBe(200);
-        expect(body.length, `Lauf ${i + 1}: Antwort leer`).toBeGreaterThan(1000);
-      }
-      const sortiert = [...zeiten].sort((a, b) => a - b);
-      const p95 = sortiert[Math.ceil(0.95 * sortiert.length) - 1]!;
-      messwert(`p95 ${p95.toFixed(0)} ms (Median ${sortiert[Math.floor(sortiert.length / 2)]!.toFixed(0)} ms, ${K10D_LAEUFE} Läufe, ${zahl} Seiten; Grenze ${K10D_GRENZE_MS} ms)`);
-      expect(p95, `p95 ${p95.toFixed(0)} ms über ${K10D_GRENZE_MS} ms`).toBeLessThanOrEqual(K10D_GRENZE_MS);
-    } finally {
-      if (lokal) zeigeAuf(T698_REFERENZ);
+    const { antwort } = await leseWiki(request);
+    const zahl = antwort.status?.pageCount ?? antwort.pages?.length ?? 0;
+    if (zahl < SICHTBAR_SEITEN) nichtMessbar(`Lastbestand fehlt: ${zahl} sichtbare Seiten statt mindestens ${SICHTBAR_SEITEN}`);
+    const zeiten: number[] = [];
+    for (let i = 0; i < K10D_LAEUFE; i += 1) {
+      const start = performance.now();
+      const response = await request.get("/api/wiki");
+      const body = await response.body();
+      zeiten.push(performance.now() - start);
+      expect(response.status(), `Lauf ${i + 1}`).toBe(200);
+      expect(body.length, `Lauf ${i + 1}: Antwort leer`).toBeGreaterThan(1000);
     }
+    const sortiert = [...zeiten].sort((a, b) => a - b);
+    const p95 = sortiert[Math.ceil(0.95 * sortiert.length) - 1]!;
+    messwert(`p95 ${p95.toFixed(0)} ms (Median ${sortiert[Math.floor(sortiert.length / 2)]!.toFixed(0)} ms, Größtwert ${sortiert[sortiert.length - 1]!.toFixed(0)} ms, ${K10D_LAEUFE} Läufe, ${zahl} Seiten; Grenze ${K10D_GRENZE_MS} ms)`);
+    expect(p95, `p95 ${p95.toFixed(0)} ms über ${K10D_GRENZE_MS} ms`).toBeLessThanOrEqual(K10D_GRENZE_MS);
   });
 });

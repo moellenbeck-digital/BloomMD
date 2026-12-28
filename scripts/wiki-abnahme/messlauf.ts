@@ -27,7 +27,7 @@ import {
   type Kriterium, type Optionen, type Status, type Zeile,
 } from "./auswertung";
 import { leseHilfe, pruefeDoku } from "./doku-befehle";
-import { e2eZeilen, type PwBericht } from "./e2e-bericht";
+import { e2eZeilen, pruefeBerichte, type PwBericht } from "./e2e-bericht";
 import {
   PRUEFER, REFERENZ_BUNDLE, REFERENZ_QUELLEN, REPO, SOLL_SEITEN, STUFEN_NAME, UEBERHOLT_SEITE, W_FRAGEN, leseBefundArten, schreibeFehlerbundle,
   vergleicheBefunde, type SollBefund, type Stufe,
@@ -1406,8 +1406,8 @@ export interface Messergebnis {
   bericht: string;
 }
 
-async function gitSha(): Promise<string> {
-  const aufruf = await cli(["rev-parse", "--short", "HEAD"], ["git"]).catch(() => null);
+async function gitSha(voll = false): Promise<string> {
+  const aufruf = await cli(["rev-parse", ...(voll ? [] : ["--short"]), "HEAD"], ["git"]).catch(() => null);
   return aufruf?.exit === 0 ? aufruf.stdout.trim() : "unbekannt";
 }
 
@@ -1478,11 +1478,23 @@ export async function messlauf(optionen: Optionen): Promise<Messergebnis> {
         ctx.ungueltig.push(`--e2e-bericht ${datei}: kein lesbarer Playwright-JSON-Bericht (${(fehler as Error).message})`);
       }
     }
+    // Berichte ohne passende Angaben (Commit, Ziel, Zeitpunkt, Ort) oder mit Fehlern gelten nicht: alle fünf Zeilen werden „Messung ungültig“.
+    const commit = await gitSha(true);
+    const probleme = pruefeBerichte(berichte, { commit, jetzt: Date.now() });
+    if (commit === "unbekannt") probleme.push("Commit des Messlaufs unbekannt (git rev-parse HEAD schlug fehl)");
+    const ungueltigeBerichte = probleme.length > 0 || berichte.length < optionen.e2eBerichte.length;
+    if (probleme.length > 0) ctx.ungueltig.push(...probleme.map((p) => `E2E-Bericht: ${p}`));
     for (const e2e of e2eZeilen(berichte)) {
       const index = zeilen.findIndex((eintrag) => eintrag.nr === e2e.nr);
       if (index < 0) continue; // Kriterium wurde mit --nur nicht gemessen
       const alt = zeilen[index]!;
-      zeilen[index] = { ...alt, messwert: e2e.messwert, status: e2e.status, laeufe: e2e.laeufe };
+      zeilen[index] = ungueltigeBerichte ? { ...alt, messwert: e2e.messwert, status: UNGUELTIG, laeufe: 0 } : { ...alt, messwert: e2e.messwert, status: e2e.status, laeufe: e2e.laeufe };
+    }
+    if (optionen.e2eStreng) {
+      for (const nr of ["K3b", "K4f", "K6b", "K9b", "K10d"]) {
+        const z = zeilen.find((eintrag) => eintrag.nr === nr);
+        if (z && z.status.startsWith("nicht messbar")) ctx.ungueltig.push(`E2E streng: ${nr} ist ${z.status}, verlangt ist bestanden`);
+      }
     }
   }
   const auswertung = werteAus(zeilen, ctx.ungueltig, istVerkuerzt(optionen));

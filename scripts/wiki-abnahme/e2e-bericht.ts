@@ -43,7 +43,43 @@ interface PwSuite {
   suites?: PwSuite[];
 }
 export interface PwBericht {
+  config?: { metadata?: { t698?: Partial<Record<"commit" | "ziel" | "zeitpunkt" | "ort", unknown>> } };
   suites?: PwSuite[];
+  /** Fehler außerhalb einzelner Fälle (Server startet nicht, Config bricht ab). Nicht leer = der Lauf gilt nicht. */
+  errors?: unknown[];
+}
+
+/** Höchstalter eines Berichts: ein alter Bericht sagt nichts über den Stand, der jetzt gemessen wird. */
+export const BERICHT_MAX_ALTER_MS = 24 * 3600 * 1000;
+
+/**
+ * Prüft, ob die Berichte zusammen eine Messung ergeben (#698): jeder Bericht trägt in `config.metadata.t698` Commit, Ziel, Zeitpunkt und
+ * Ort (`lokal` oder `testsystem`); der Commit ist der des Messlaufs; alle Berichte haben denselben Commit und denselben Ort (keine
+ * Mischung aus lokalem Lauf und Testsystem), am Testsystem dasselbe Ziel; der Zeitpunkt ist gültig, nicht in der Zukunft und nicht älter
+ * als 24 Stunden; `errors[]` ist leer. Jeder Verstoß ist ein Grund für „Messung ungültig“.
+ */
+export function pruefeBerichte(berichte: readonly PwBericht[], erwartet: { commit: string; jetzt: number }): string[] {
+  const probleme: string[] = [];
+  berichte.forEach((bericht, i) => {
+    const name = `Bericht ${i + 1}`;
+    const meta = bericht.config?.metadata?.t698;
+    if (!meta) return void probleme.push(`${name}: config.metadata.t698 fehlt (Commit, Ziel, Zeitpunkt, Ort)`);
+    for (const feld of ["commit", "ziel", "zeitpunkt", "ort"] as const) if (typeof meta[feld] !== "string" || !(meta[feld] as string).trim()) probleme.push(`${name}: Angabe „${feld}“ fehlt`);
+    if (typeof meta.commit === "string" && meta.commit && meta.commit !== erwartet.commit) probleme.push(`${name}: Commit ${meta.commit.slice(0, 8)} weicht vom Commit des Messlaufs ${erwartet.commit.slice(0, 8)} ab`);
+    if (typeof meta.ort === "string" && meta.ort && meta.ort !== "lokal" && meta.ort !== "testsystem") probleme.push(`${name}: Ort „${meta.ort}“ ist weder lokal noch testsystem`);
+    if (typeof meta.zeitpunkt === "string" && meta.zeitpunkt) {
+      const zeit = Date.parse(meta.zeitpunkt);
+      if (Number.isNaN(zeit)) probleme.push(`${name}: Zeitpunkt „${meta.zeitpunkt}“ ist kein Datum`);
+      else if (zeit > erwartet.jetzt + 5 * 60_000) probleme.push(`${name}: Zeitpunkt liegt in der Zukunft`);
+      else if (erwartet.jetzt - zeit > BERICHT_MAX_ALTER_MS) probleme.push(`${name}: Zeitpunkt ${meta.zeitpunkt} ist älter als 24 Stunden`);
+    }
+    if ((bericht.errors?.length ?? 0) > 0) probleme.push(`${name}: ${bericht.errors!.length} Fehler außerhalb der Fälle (errors[])`);
+  });
+  const orte = new Set(berichte.map((b) => b.config?.metadata?.t698?.ort).filter((o): o is string => typeof o === "string"));
+  if (orte.size > 1) probleme.push(`Mischung aus ${[...orte].join(" und ")}: ein Lauf misst nur an einem Ort`);
+  const testsysteme = new Set(berichte.filter((b) => b.config?.metadata?.t698?.ort === "testsystem").map((b) => b.config?.metadata?.t698?.ziel));
+  if (testsysteme.size > 1) probleme.push("Berichte des Testsystems nennen verschiedene Ziele");
+  return probleme;
 }
 
 export type Ausgang = "gruen" | "rot" | "uebersprungen";

@@ -767,11 +767,13 @@ jobs:
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "wiki proposals t533" 2 0
       # Server rows of the wiki acceptance (#698): K3b, K4f, K6b, K9b, K10d. wiki-abnahme-t698.spec.ts (5 cases) and the six
       # specs @t531–@t537 without own server (4+7+3+8+7+5 = 34 cases) run in playwright.wiki-abnahme-t698.config.ts against its
-      # own production server on port 3315 with a reference bundle (12 pages) and a load bundle (1000 pages, 100 sources).
+      # own production server on port 3315 with ONE bundle (reference bundle + marker page with links + load pages: 1000 pages in the released
+      # area, 7 pages in blocked areas) and one env configuration, the same one the test system needs (docs/LLM-WIKI-ABNAHME.md §6).
       # NEXT_PUBLIC_* must match that config; the build overwrites .next, so it has its own. Strict: exactly 34 + 5 = 39 passed,
       # nothing skipped or flaky (a skipped @t698 case means "nicht messbar", which is allowed only on the test system, never
-      # here). Then `wiki:abnahme --e2e-bericht` turns the JSON reports (this run and the @t533 review view above) into the
-      # rows green/red/nicht messbar. If a case is added or removed on purpose, change the number here and this comment together.
+      # here). Then `wiki:abnahme --e2e-bericht --e2e-streng` turns the JSON reports (this run and the @t533 review view above) into the
+      # rows and turns the step red unless ALL FIVE rows are "bestanden" (nicht messbar is an error here); the reports must carry
+      # this commit, one place and a recent time in config.metadata, and no errors[]. If a case is added or removed on purpose, change the number here and this comment together.
       - name: Build app production server for wiki acceptance end-to-end tests (@t698)
         working-directory: apps/app
         env:
@@ -802,7 +804,7 @@ jobs:
         timeout-minutes: 15
         run: |
           set -o pipefail
-          bun run wiki:abnahme --nur K3,K4,K6,K9,K10 \
+          bun run wiki:abnahme --nur K3,K4,K6,K9,K10 --e2e-streng \
             --e2e-bericht "$RUNNER_TEMP/wiki-abnahme-t698.json" \
             --e2e-bericht "$RUNNER_TEMP/wiki-proposals-t533.json" 2>&1 | tee "$RUNNER_TEMP/wiki-abnahme-zeilen.log"
       # Same #894 check for the app. It stays last: it needs its own build, because NEXT_PUBLIC_* is baked in and both the

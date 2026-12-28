@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
-import { FREIGEGEBENER_BEREICH, prepareT698, T698_AKTUELL, T698_QUELLEN, T698_VORSCHLAEGE } from "./e2e/wiki-abnahme-t698-paths";
+import { t698Metadata } from "./e2e/wiki-abnahme-t698-metadata";
+import { FREIGEGEBENER_BEREICH, prepareT698, T698_BESTAND, T698_QUELLEN, T698_VORSCHLAEGE } from "./e2e/wiki-abnahme-t698-paths";
 import { nextServerCommand } from "./playwright-server";
 
 /**
@@ -8,9 +9,10 @@ import { nextServerCommand } from "./playwright-server";
  * Eigener Server, weil der Hauptlauf `BLOOMMD_WIKI_PUBLIC` aus lassen muss (siehe `playwright.wiki.config.ts`). Eigener Port
  * 3315; zwei `next dev` im selben Projekt verweigert Next.js, der Lauf geht also nach den anderen Wiki-Läufen.
  *
- * `prepareT698()` baut beim Laden der Config (vor dem Server) den Referenzbestand, den Lastbestand mit 1.000 Seiten, die
- * Quellen und den Vorschlagsordner in einem Temp-Ordner. Der Server liest `aktuell`, einen Symlink; die Spec stellt ihn für
- * K10d kurz auf den Lastbestand und danach zurück. Nur der Bereich `konzepte` ist freigegeben (K9b).
+ * `prepareT698()` baut beim Laden der Config (vor dem Server) den einen Bestand (Referenzbundle, Markierungsseite mit Verweisen,
+ * Lastseiten: im freigegebenen Bereich genau 1.000 Seiten, dazu 7 gesperrte), die Quellen und den Vorschlagsordner in einem eigenen
+ * Unterordner von `BLOOMMD_T698_DIR` bzw. des Temp-Ordners. Nur der Bereich `konzepte` ist freigegeben (K9b). Dieselbe Env-Konfiguration
+ * braucht das Testsystem (Doku §6).
  *
  * Die Spec läuft auch gegen ein Testsystem (`playwright.testsystem.config.ts`, `PLAYWRIGHT_BASE_URL`); dort misst sie, was der
  * Bestand dort hergibt, und sagt für den Rest „nicht messbar“ mit Grund (nie „bestanden“). Siehe `docs/LLM-WIKI-ABNAHME.md` §6.
@@ -39,6 +41,7 @@ export default defineConfig({
     /wiki-ohne-quelle-t535\.spec\.ts/,
     /wiki-lint-code-t537\.spec\.ts/,
   ],
+  metadata: t698Metadata("lokal", baseURL),
   timeout: 90_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,
@@ -67,7 +70,7 @@ export default defineConfig({
       BLOOMMD_LOCAL_DEPLOYMENT: "1",
       BLOOMMD_WIKI_PUBLIC: "1",
       BLOOMMD_WIKI_PUBLIC_AREAS: FREIGEGEBENER_BEREICH,
-      BLOOMMD_WIKI_DIR: T698_AKTUELL,
+      BLOOMMD_WIKI_DIR: T698_BESTAND,
       BLOOMMD_WIKI_SOURCES_DIR: T698_QUELLEN,
       BLOOMMD_WIKI_PROPOSALS_DIR: T698_VORSCHLAEGE,
     },

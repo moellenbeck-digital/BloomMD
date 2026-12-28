@@ -595,6 +595,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       { captureTimeout: 500 },
     );
     titleWatch = watchReplacedTitles(yDoc, (replacedTitle) => set({ replacedTitle }));
+    yDoc.on("afterTransaction", () => {
+      const replaced = get().replacedTitle;
+      const title = replaced && yDoc.getMap<Y.Map<unknown>>("nodes").get(replaced.nodeId)?.get("title");
+      if (replaced && get().yDoc === yDoc && title !== replaced.newTitle) set({ replacedTitle: null });
+    });
 
     // Observe structural changes → recompute layout + fix stale selection
     const yNodes = yDoc.getMap("nodes");
@@ -695,6 +700,16 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     );
 
     titleWatch = watchReplacedTitles(yDoc, (replacedTitle) => set({ replacedTitle }));
+
+    yDoc.on("afterTransaction", () => {
+
+      const replaced = get().replacedTitle;
+
+      const title = replaced && yDoc.getMap<Y.Map<unknown>>("nodes").get(replaced.nodeId)?.get("title");
+
+      if (replaced && get().yDoc === yDoc && title !== replaced.newTitle) set({ replacedTitle: null });
+
+    });
 
     // Observe structural changes → recompute layout when sync data arrives
     const yNodes = yDoc.getMap("nodes");
@@ -1251,6 +1266,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     });
     // The root title also names the document and its file; restoring it is not a plain rename.
     if (nodeId !== doc.rootId) titleWatch?.remember(nodeId);
+    if (get().replacedTitle?.nodeId === nodeId) set({ replacedTitle: null });
     if (get().lastCreatedNodeId !== nodeId) {
       set({ lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
     }

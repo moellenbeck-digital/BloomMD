@@ -84,6 +84,42 @@ describe("#1306 a concurrent rename replaces my title", () => {
   });
 });
 
+describe("#1306 the notice is outdated", () => {
+  test("once I rename that node again", () => {
+    const p = pair();
+    store().renameNode(p.child, "Mine");
+    p.rename(p.child, "Theirs");
+    p.receive();
+    store().renameNode(p.child, "Newer");
+    expect(store().replacedTitle).toBeNull();
+    store().restoreReplacedTitle();
+    expect(p.title(p.child)).toBe("Newer");
+  });
+
+  test("once they rename that node again, so restore cannot overwrite it", () => {
+    const p = pair();
+    store().renameNode(p.child, "Mine");
+    p.rename(p.child, "Theirs");
+    p.receive();
+    p.rename(p.child, "Theirs, newer");
+    p.receive();
+    expect(store().replacedTitle).toBeNull();
+    store().restoreReplacedTitle();
+    expect(p.title(p.child)).toBe("Theirs, newer");
+  });
+
+  test("but stays when something else changes", () => {
+    const p = pair();
+    store().renameNode(p.child, "Mine");
+    p.rename(p.child, "Theirs");
+    p.receive();
+    store().renameNode(p.other, "Elsewhere");
+    p.rename(p.rootId, "Their root");
+    p.receive();
+    expect(store().replacedTitle?.nodeId).toBe(p.child);
+  });
+});
+
 describe("#1306 no notice", () => {
   test("when the other person changed the title after receiving mine", () => {
     const p = pair();

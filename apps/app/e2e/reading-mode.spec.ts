@@ -248,7 +248,7 @@ async function installBrowserWorkspaceMock(page: Page) {
     class MockFileHandle {
       readonly kind = "file";
       constructor(readonly name: string, private readonly path: string) {}
-      async getFile() { const path = this.path; return { text: async () => files[path] ?? "" }; }
+      async getFile() { const path = this.path; return { arrayBuffer: async () => new TextEncoder().encode(files[path] ?? "").buffer, text: async () => files[path] ?? "" }; }
       async queryPermission(options?: { mode?: string }) { return options?.mode === "readwrite" ? state.readwrite : state.read; }
       async requestPermission(options?: { mode?: string }) {
         if (options?.mode === "readwrite") state.readwrite = "granted";

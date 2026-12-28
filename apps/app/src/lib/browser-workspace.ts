@@ -223,8 +223,9 @@ export class BrowserWorkspace {
     const handle = this.files.get(path);
     if (!handle) throw new Error(`Markdown file is not part of this workspace: ${path}`);
     if (!(await ensurePermission(handle, "readwrite"))) throw new Error("Write access to this Markdown file was denied.");
-    const previous = await (await handle.getFile()).text();
-    if (!hasReadableFrontmatter(previous)) {
+    // `File.text()` drops a byte order mark; decoding the bytes keeps it, so it is written back.
+    const previous = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await (await handle.getFile()).arrayBuffer());
+    if (!hasReadableFrontmatter(previous.replace(/^\uFEFF/, ""))) {
       throw new Error(`Not saved: the YAML header of ${path} is invalid. The file stays unchanged.`);
     }
     const writable = await handle.createWritable();

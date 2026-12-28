@@ -47,6 +47,7 @@ import {
   RenameMindmapDialog,
   SyncStatus,
   UnsentChangeBanner,
+  useKeepOpenFieldOnUnload,
   useMindMapStore,
   useKeyboardShortcuts,
   useLocale,
@@ -665,6 +666,8 @@ function HomeContent({
       useMindMapStore.getState().markSaved(editRevision);
     }
   }, [editRevision, savedRevision, syncStatus]);
+  useKeepOpenFieldOnUnload();
+
   // A reload would lose an edit of a cloud note that neither the server nor the local queue holds (#1248).
   const offlinePending = useMindMapStore((s) => s.offlinePending);
   const unkeptCloudEdit = hasUnsavedChanges && !offlinePending && document?.storage?.mode === "database";

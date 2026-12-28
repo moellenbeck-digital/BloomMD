@@ -44,6 +44,7 @@ export { type Locale, type Translations } from "./i18n/translations";
 export { SyncProvider } from "./sync/SyncProvider";
 export { SyncStatus } from "./components/SyncStatus";
 export { UnsentChangeBanner } from "./components/UnsentChangeBanner";
+export { useKeepOpenFieldOnUnload } from "./hooks/useKeepOpenFieldOnUnload";
 export {
   SYNC_ORIGIN,
   type SyncStatus as SyncStatusType,

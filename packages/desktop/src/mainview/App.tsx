@@ -1920,6 +1920,7 @@ export function App() {
 
   useKeyboardShortcuts({
     onNew: () => toolbarRef.current?.triggerNew(),
+    onRootRename: handleRootRename,
     onImport: () => toolbarRef.current?.triggerImport(),
     onExport: () => toolbarRef.current?.triggerExport(),
     onSave: () => toolbarRef.current?.triggerSave(),

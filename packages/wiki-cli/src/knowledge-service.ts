@@ -3,7 +3,7 @@
  * undo, and proposals that only a person can apply (never the agent itself).
  */
 import { resolveCrossMapNode } from "@bloommd/core/obsidian-markdown";
-import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinishedArea, MAX_TITLE_LENGTH, newAgentId, normalizeAreaPath, shortenTitle, stripAreaPrefix, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinishedArea, MAX_TITLE_LENGTH, newAgentId, normalizeAreaPath, shortenTitle, stricter, stripAreaPrefix, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
@@ -86,7 +86,7 @@ import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
 import { keywordSearchHint } from "@bloommd/core/search-hint";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
-import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
+import { agentRightsByName, NarrowedVaultStore, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
 import { CloudAgentError, type CloudAreaRequest, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
 import { AgentContextError, contextCard, CONTEXT_START_TITLE, fitCards, judgeContextCard, linkCandidatePaths, maskHiddenLinks, parseContextInput, type ContextCard, type ContextReason } from "./agent-context";
@@ -538,6 +538,8 @@ export function assertReviewByEvidence(markdown: string, frontmatter: KnowledgeF
 export interface KnowledgeServiceOptions {
   /** Who is calling and what that caller may do. Called on every operation, so a change by the owner takes effect at once. */
   identity?: () => Promise<{ agent: string; rights: VaultAccessConfig; kind?: VaultIdentityKind }>;
+  /** Set by `forAgent`: reads are additionally limited to these rights. */
+  readLimit?: () => Promise<VaultAccessConfig>;
   /** Logs a decision the store cannot see itself: a proposal, a write refused by the right, or a gate start refused for an area. */
   audit?: (area: string, action: Extract<AccessAction, "read" | "write" | "propose">, decision: AccessDecision) => Promise<void>;
   /**
@@ -605,6 +607,16 @@ export class KnowledgeService {
   constructor(readonly store: KnowledgeStore, readonly agent: string, private readonly options: KnowledgeServiceOptions = {}) {
     const { identity } = options;
     this.ledger = new AgentLedger(nodeStateFiles(store.stateDir), agent, store.kind, undefined, identity ? async () => (await identity()).rights : undefined);
+  }
+
+  /**
+   * This service for one read on behalf of `name`: own rights ∩ that agent's rights, looked up again on every call.
+   * Only a vault knows other agents by name; a cloud workspace refuses instead of answering unfiltered.
+   */
+  forAgent(name: string): KnowledgeService {
+    if (this.store.kind !== "vault") throw new KnowledgeInputError('"forAgent" works only with target vault. Nothing was read.');
+    const readLimit = () => agentRightsByName(this.store.stateDir, name);
+    return new KnowledgeService(new NarrowedVaultStore(this.store, readLimit, this.options.audit), this.agent, { ...this.options, readLimit });
   }
 
   /** The store as the ledger sees it: missing documents are null, vault maps can be removed. */
@@ -675,15 +687,16 @@ export class KnowledgeService {
   async overview() {
     const maps = await this.store.list();
     const config = await this.rights();
+    const limit = await this.options.readLimit?.();
     const areas = [...new Set(maps.map((map) => map.area))].sort().map((area) => ({
       area: area || "(top level)",
       maps: maps.filter((map) => map.area === area).length,
-      access: accessFor(config, area),
+      access: limit ? stricter(accessFor(config, area), accessFor(limit, area)) : accessFor(config, area),
     }));
     const unavailable = maps.filter((map) => map.available === false).length;
     return {
       target: this.store.kind,
-      defaultAccess: config.access,
+      defaultAccess: limit ? stricter(config.access, limit.access) : config.access,
       areas,
       maps: maps.slice(0, 300),
       truncated: maps.length > 300,
@@ -711,6 +724,13 @@ export class KnowledgeService {
    * of the store's own boundary (`kein` = hidden); this method only asks them.
    */
   async readBoundary(now: Date = new Date()): Promise<ReadBoundary> {
+    const own = await this.ownReadBoundary(now);
+    if (!this.options.readLimit) return own;
+    const other = readBoundaryFromRights(own.actor, await this.options.readLimit(), (path) => this.areaOf(path), now);
+    return { actor: own.actor, now, canRead: (path) => own.canRead(path) && other.canRead(path) };
+  }
+
+  private async ownReadBoundary(now: Date): Promise<ReadBoundary> {
     const identity = this.options.identity ? await this.options.identity() : null;
     const actor = identity?.agent ?? this.agent;
     if (!identity && !this.cloud) return unrestrictedReadBoundary(actor, now);

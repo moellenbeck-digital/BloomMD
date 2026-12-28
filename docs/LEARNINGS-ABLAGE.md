@@ -531,3 +531,15 @@ Ein Beispiel für eine zweite Brand ist content-world; die Checkliste gilt unabh
 
 Zugangsdaten gibt es in diesem Muster nicht; legt niemand welche an, gehören sie auch nicht in die Learnings
 (siehe „Verbote“ in [LEARNINGS.md](LEARNINGS.md)).
+
+## Für einen anderen Agenten lesen (`forAgent`)
+
+Fragt Agent B den Agenten A, liest A mit `forAgent: "B"`: Die Lesewerkzeuge `bloommd_overview`, `bloommd_search`,
+`bloommd_get_map`, `bloommd_get_node`, `bloommd_backlinks`, `bloommd_tasks` und `bloommd_decisions` geben dann nur
+aus, was A **und** B lesen dürfen (Rechte aus `agents.json`, bei jedem Aufruf neu). Ein gesperrter Pfad sieht aus wie
+ein fehlender, ein unbekannter Name oder eine unlesbare `agents.json` ergibt nichts. Alle anderen Werkzeuge lehnen den
+Aufruf mit `forAgent` ab, ebenso das Ziel `cloud`.
+
+Grenzen: `forAgent` kann Rechte nur verengen, A setzt den Wert selbst. Ohne ihn gelten A’s eigene Rechte; er ist
+deshalb keine Zugriffssperre. Was A schon gelesen hat und Dateizugriffe neben BloomMD erfasst er nicht.
+

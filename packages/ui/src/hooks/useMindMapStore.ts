@@ -313,6 +313,13 @@ function keepPermission(next: MindMapDocument, current: MindMapDocument | null):
   const { permission: _fromYDoc, ...storage } = next.storage;
   return { ...next, storage: { ...storage, ...(permission ? { permission } : {}) } };
 }
+/**
+ * Which file is open is decided on this screen. A room can still carry the name the note had before a
+ * rename; taking it over would connect the old name again ("Workspace file not found", #1211).
+ */
+function keepOpenFile(next: MindMapDocument, current: MindMapDocument | null): MindMapDocument {
+  return current && next.filePath !== current.filePath ? { ...next, filePath: current.filePath } : next;
+}
 let offlineStorage: OfflineStorage | null | undefined;
 function getOfflineStorage(): OfflineStorage | null {
   if (offlineStorage === undefined) offlineStorage = createIndexedDbOfflineStorage();
@@ -549,7 +556,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const yNodes = yDoc.getMap("nodes");
     let observedDocument: MindMapDocument | null = doc;
     yNodes.observeDeep((_events, transaction) => {
-      const currentDoc = keepPermission(yDocToDocument(yDoc), get().document);
+      const open = get().document;
+      const currentDoc = keepOpenFile(keepPermission(yDocToDocument(yDoc), open), open);
       const { collapsedIds, focusNodeId, edgeMode } = get();
       const { nodes, edges } = computeLayout(currentDoc, collapsedIds, focusNodeId, edgeMode);
 

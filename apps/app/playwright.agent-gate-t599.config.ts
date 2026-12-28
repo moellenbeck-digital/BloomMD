@@ -11,7 +11,13 @@ import { nextServerCommand } from "./playwright-server";
  * (migrations `019_agent_gate_start.sql` and `020_agent_gate_finish.sql` included), e.g. the local stack from `deploy/local/docker-compose.yml`. The app also
  * needs the sync server of the same database (`bun run --cwd packages/sync start`, allowed origin = this app): its port is
  * `PLAYWRIGHT_AGENT_GATE_SYNC_PORT` (default 4599), its secret `PLAYWRIGHT_AGENT_GATE_SYNC_SECRET`.
+ *
+ * CI runs it against the production build (`PLAYWRIGHT_SERVER_MODE=production`, #1341); locally `next dev` is allowed.
  */
+
+if (process.env.CI && process.env.PLAYWRIGHT_SERVER_MODE !== "production") {
+  throw new Error("The agent-gate E2E suite needs the production build in CI: run `bun run build`, then set PLAYWRIGHT_SERVER_MODE=production.");
+}
 
 const PORT = Number(process.env.PLAYWRIGHT_AGENT_GATE_PORT ?? 3599);
 const baseURL = process.env.PLAYWRIGHT_AGENT_GATE_BASE_URL ?? `http://localhost:${PORT}`;
@@ -29,8 +35,7 @@ process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
 export default defineConfig({
   testDir: "./e2e",
   testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882)\.spec\.ts/,
-  // The first request of a route compiles it under `next dev --webpack` (CI): on a cold runner `/app` and the token log
-  // need well over 15 s (CI run of #662: both cases timed out on first visibility), so the waits are generous.
+  // Generous waits: they were set for `next dev`, which compiles a route on its first request (CI run of #662).
   timeout: 300_000,
   expect: { timeout: 60_000 },
   fullyParallel: false,

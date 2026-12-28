@@ -73,6 +73,7 @@ export interface PwTest {
   expectedStatus?: string;
   status?: string;
   results?: PwResult[];
+  annotations?: Array<{ type: string; description?: string }>;
 }
 
 export interface PwSpec {
@@ -118,6 +119,8 @@ export interface CaseResult {
   durationMs: number;
   /** Raw error text of the deciding attempt (`decisiveResult`: message and stack), not yet cleaned. */
   error: string;
+  /** #698: Grund der Anmerkung `nicht-messbar`, wenn ein @t698-Fall übersprungen wurde (die Zeile ist dann „nicht messbar“, nicht grün). */
+  notMeasurable?: string;
 }
 
 export interface ParsedReport {
@@ -184,6 +187,13 @@ function errorText(result: PwResult | undefined): string {
     .join("\n\n");
 }
 
+/** @t698-Fälle, die der Lauf übersprang, tragen den Grund der Anmerkung `nicht-messbar` (ohne Anmerkung: „ohne Grund“). */
+function notMeasurableOf(spec: PwSpec, test: PwTest): { notMeasurable?: string } {
+  if (classify(test) !== "skipped" || !(spec.title.includes("@t698") || (spec.tags ?? []).includes("@t698"))) return {};
+  const reason = test.annotations?.find((a) => a.type === "nicht-messbar")?.description?.trim();
+  return { notMeasurable: reason || "übersprungen ohne Grund" };
+}
+
 export function parseReport(report: PwReport): ParsedReport {
   const cases: CaseResult[] = [];
   const walk = (suite: PwSuite, describes: string[], depth: number) => {
@@ -205,6 +215,7 @@ export function parseReport(report: PwReport): ParsedReport {
           outcome: classify(test),
           durationMs: (test.results ?? []).reduce((sum, r) => sum + (r.duration ?? 0), 0),
           error: errorText(last),
+          ...notMeasurableOf(spec, test),
         });
       }
     }
@@ -874,6 +885,17 @@ export function summaryMarkdown(
     }
     lines.push("", "### Rote Fälle", "");
     for (const c of reds) lines.push(`- \`${redact(c.title, secrets).replace(/`/g, "'")}\` — \`${redact(location(c, filePrefix), secrets)}\` (${c.outcome})`);
+  }
+  const unmeasurable = parsed.cases.filter((c) => c.notMeasurable !== undefined);
+  if (unmeasurable.length > 0) {
+    lines.push(
+      "",
+      `### Nicht messbar (@t698): ${unmeasurable.length} Zeilen der Wiki-Abnahme`,
+      "",
+      "Diese Fälle wurden übersprungen. Sie sind **nicht bestanden und nicht grün**: die Zeile ist nicht gemessen.",
+      "",
+    );
+    for (const c of unmeasurable) lines.push(`- \`${redact(c.title, secrets).replace(/`/g, "'")}\` — ${redact(c.notMeasurable ?? "", secrets).replace(/\n/g, " ").slice(0, 300)}`);
   }
   if (parsed.topErrors.length > 0) {
     lines.push("", `### Fehler außerhalb der Tests (${parsed.topErrors.length})`, "");

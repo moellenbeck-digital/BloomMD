@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Intern: Testläufe entfernen ihre Temp-Ordner (Ticket 1302). / Internal: test runs remove their temp folders (ticket 1302).
 - Behoben (CLI): Eine unbekannte Karte meldet im Vault- und im Cloud-Modus dasselbe („Map … not found.“, gleicher Exit-Code); der Vault-Modus nennt dabei keinen Dateipfad des Rechners mehr (Ticket 1313). / Fixed (CLI): an unknown map is now reported the same way in vault and cloud mode ("Map … not found.", same exit code); vault mode no longer shows a file path of the machine (ticket 1313).
 - Behoben (semantische Suche): Jede Karte erscheint höchstens einmal, mit ihrem besten Abschnitt; weitere Karten rücken nach, das Limit zählt Karten (Ticket 1312). / Fixed (semantic search): each map appears at most once, with its best section; further maps move up and the limit counts maps (ticket 1312).
 - Behoben (Desktop): Ändert sich die Datei erneut, während der Konfliktdialog offen ist, ersetzt „Meine Fassung behalten“ diese neuere Fassung nicht mehr ungefragt. Der Dialog zeigt sie und fragt noch einmal (Ticket 1344). / Fixed (desktop): if the file changes again while the conflict dialog is open, “Keep my version” no longer replaces that newer version without asking. The dialog shows it and asks again (ticket 1344).

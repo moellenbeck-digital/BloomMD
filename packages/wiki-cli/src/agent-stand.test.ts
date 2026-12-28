@@ -129,12 +129,14 @@ describe("agent context --stand", () => {
     expect(context.text).not.toContain("Version 2");
   });
 
-  test("without --stand there is a clear message and no content", async () => {
+  test("without --stand it is the start knowledge (#1300), not a stand: no start page gives a clear message and no content", async () => {
     const root = await vault();
     const none = await cli(["context", "--vault", root]);
     expect(none.code).toBe(1);
-    expect(none.json).toMatchObject({ ok: false, code: "stand_fehlt" });
-    expect(none.json.fehler).toContain("--stand");
+    expect(none.json).toMatchObject({ ok: false, code: "bereich_fehlt" });
+    expect(none.text).not.toContain("Version");
+    // With --stand nothing changed: --bereich and --max-zeichen do not belong to it.
+    await expect(cli(["context", "--stand", "v1", "--bereich", "Team/x", "--vault", root])).rejects.toThrow("--stand");
   });
 
   test("a copy that no longer matches its hash is an error, not content", async () => {

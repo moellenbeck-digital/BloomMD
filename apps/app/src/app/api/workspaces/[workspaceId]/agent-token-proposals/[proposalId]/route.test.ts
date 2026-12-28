@@ -19,6 +19,7 @@ mock.module("../../../../../../lib/db", () => ({
   createAgentTokenProposal: async () => "p-x",
   getAgentTokenChangeForUndo: async () => null,
   getAgentTokenRights: async () => ({ access: "propose", areas: {} }),
+  setAgentTokenRights: async (input: { rights: unknown }) => input.rights,
   readCloudDocument: async () => ({ id: "doc-1", filename: "Arbeit – Plan.md", markdown: "# Plan <!-- bloommd:id=root01 -->\n", version: currentVersion }),
   getAgentTokenProposal: async () => ({ id: "p-1", tokenId: TOKEN, workspaceId: WORKSPACE, agentName: "OpenClaw", tool: "bloommd_update_map", filename: "Arbeit – Plan.md", area: "Arbeit", baseVersion: 4, proposedMarkdown: "# Plan <!-- bloommd:id=root01 -->\n\n## Neu <!-- bloommd:id=neu001 -->\n", summary: "x", reason: null, source: null, status: "pending" }),
   finishAgentTokenProposal: async (input: Record<string, unknown>) => { finished.push(input); return "c-1"; },
@@ -66,6 +67,16 @@ describe("review of an agent token proposal", () => {
     expect(writes).toBe(0);
     expect((await call({ action: "approve", overwrite: true })).status).toBe(200);
     expect(writes).toBe(1);
+  });
+
+  test("the right an owner grants for an area request must be read, propose or write (#1297)", async () => {
+    for (const access of ["kein", "admin", 3]) {
+      const refused = await call({ action: "approve", access });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ code: "INVALID_ACCESS" });
+    }
+    expect(writes).toBe(0);
+    expect(finished).toHaveLength(0);
   });
 
   test("agent tokens cannot approve their own proposals; unknown actions are refused", async () => {

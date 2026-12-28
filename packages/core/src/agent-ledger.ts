@@ -178,7 +178,60 @@ export function cloudFilenameFromPath(filename: string): string {
   const title = parts.pop() ?? "";
   if (!title) return filename;
   const area = parts.filter(Boolean);
-  return area.length ? `${area.join(CLOUD_AREA_SEPARATOR)}${CLOUD_TITLE_SEPARATOR}${title}` : title;
+  // A title that already starts with its area ("Arbeit › Notizen – Plan.md" in "Arbeit/Notizen") gets no second prefix (#1297).
+  return area.length ? `${area.join(CLOUD_AREA_SEPARATOR)}${CLOUD_TITLE_SEPARATOR}${stripAreaPrefix(title, area.join("/"))}` : title;
+}
+
+/** The MCP tool with which an agent asks the workspace owner for an area; its requests live in the proposals of the token (#1297). */
+export const AREA_REQUEST_TOOL = "bloommd_propose_area";
+
+/** The longest title that goes into a file name; longer ones are cut at a word boundary (#1297). */
+export const MAX_TITLE_LENGTH = 80;
+
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * A title without a prefix that repeats its area: "Arbeit › Notizen – Plan" and "Arbeit/Notizen/Plan" become "Plan" in the area
+ * "Arbeit/Notizen" (names compared like `foldName`). Only the whole area counts, and a title that would be empty stays as it is.
+ */
+export function stripAreaPrefix(title: string, area: string): string {
+  const segments = areaSegments(area);
+  if (segments.length === 0) return title;
+  const names = segments.map((segment) => escapeRegExp(segment.normalize("NFC")));
+  const prefix = new RegExp(`^\\s*${names.join("\\s*[›/]\\s*")}\\s*(?:–\\s+|/\\s*)`, "iu");
+  const normalized = title.normalize("NFC");
+  const rest = normalized.replace(prefix, "");
+  return rest !== normalized && rest.trim() ? rest.trim() : title;
+}
+
+/**
+ * A title of at most `max` characters, cut at the last word boundary (a hard cut only for a title without any);
+ * `shortened` tells the caller to warn. Dangling separators at the cut are dropped.
+ */
+export function shortenTitle(title: string, max = MAX_TITLE_LENGTH): { title: string; shortened: boolean } {
+  const chars = Array.from(title.trim());
+  if (chars.length <= max) return { title: title.trim(), shortened: false };
+  const head = chars.slice(0, max).join("");
+  const atBoundary = /\s/u.test(chars[max]!);
+  const cut = atBoundary ? head : head.replace(/\s+\S*$/u, "");
+  const result = (cut.trim() ? cut : head).replace(/[\s\-–,;:]+$/u, "");
+  return { title: result, shortened: true };
+}
+
+/** The own rule of an area, if any: true when a rule of the token covers `area`, false when the default applies (#1297). */
+export function hasAreaRule<A extends string>(config: { access: A; areas?: Record<string, A> }, area: string): boolean {
+  return Object.entries(config.areas ?? {}).some(([key, value]) => {
+    const one = { [key]: value } as Record<string, A>;
+    return ruleFor(one, area, ruleSegments) !== null || (area.includes("›") && ruleFor(one, area, areaSegments) !== null);
+  });
+}
+
+/** The areas with an own rule other than `kein`, with their right, sorted by name: what an agent may be told about itself. */
+export function allowedAreasOf<A extends string>(config: { access: A; areas?: Record<string, A> }): Array<{ area: string; access: A }> {
+  return Object.entries(config.areas ?? {})
+    .filter(([key, access]) => access !== ("kein" as string) && !isUnfinishedArea(key))
+    .map(([area, access]) => ({ area, access }))
+    .sort((a, b) => a.area.localeCompare(b.area));
 }
 
 /** The parts of an area path ("Learnings/dev-team"), without empty parts. */

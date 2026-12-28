@@ -34,6 +34,9 @@ interface OutlineChange {
 
 interface TokenProposal {
   id: string;
+  /** `area`: an agent asks for an area (#1297); no map changes. */
+  kind?: "map" | "area";
+  requestedAccess?: AgentAccessLevel | null;
   agentName: string;
   tool: string;
   filename: string;
@@ -68,6 +71,11 @@ const copy = {
     proposals: "Offene Vorschläge",
     noProposals: "Keine offenen Vorschläge.",
     approve: "Freigeben",
+    areaRequest: "Bereichsanfrage",
+    areaRequestSummary: "möchte den Bereich nutzen",
+    requestedRight: "Gewünschtes Recht",
+    grantRight: "Recht vergeben",
+    accept: "Annehmen",
     approveAnyway: "Trotzdem übernehmen",
     reject: "Ablehnen",
     rejectReason: "Grund (optional)",
@@ -110,6 +118,11 @@ const copy = {
     proposals: "Open proposals",
     noProposals: "No open proposals.",
     approve: "Approve",
+    areaRequest: "Area request",
+    areaRequestSummary: "asks to use the area",
+    requestedRight: "Requested right",
+    grantRight: "Grant right",
+    accept: "Accept",
     approveAnyway: "Apply anyway",
     reject: "Reject",
     rejectReason: "Reason (optional)",
@@ -185,6 +198,8 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
   const [rejecting, setRejecting] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [conflict, setConflict] = useState<Record<string, string>>({});
+  /** The right the owner grants for an area request; without a choice the one the agent asked for. */
+  const [granted, setGranted] = useState<Record<string, AgentAccessLevel>>({});
 
   const load = useCallback(async () => {
     try {
@@ -227,7 +242,7 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
   const review = (proposal: TokenProposal, action: "approve" | "reject", overwrite = false) =>
     run(proposal.id, async () => {
       try {
-        await api(`${base}/agent-token-proposals/${encodeURIComponent(proposal.id)}`, { method: "POST", body: JSON.stringify({ action, ...(action === "reject" && reason.trim() ? { reason: reason.trim() } : {}), ...(overwrite ? { overwrite: true } : {}) }) });
+        await api(`${base}/agent-token-proposals/${encodeURIComponent(proposal.id)}`, { method: "POST", body: JSON.stringify({ action, ...(action === "reject" && reason.trim() ? { reason: reason.trim() } : {}), ...(overwrite ? { overwrite: true } : {}), ...(action === "approve" && proposal.kind === "area" ? { access: granted[proposal.id] ?? proposal.requestedAccess ?? "propose" } : {}) }) });
       } catch (reviewError) {
         // The map changed since: the owner has seen the outline and may apply it anyway.
         if ((reviewError as { code?: string }).code === "AGENT_PROPOSAL_CONFLICT") {
@@ -296,14 +311,18 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
           ) : (
             <ul className="mt-2 grid gap-2" data-testid="agent-token-proposals">
               {proposals.map((proposal) => (
-                <li key={proposal.id} className="rounded border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-3 text-xs">
+                <li key={proposal.id} className="rounded border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-3 text-xs" data-testid={proposal.kind === "area" ? "agent-area-request" : "agent-token-proposal"}>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <span className="font-semibold">{proposal.agentName}</span> · {proposal.filename}
-                      <div className="mt-0.5 text-[var(--color-ink-faint)]">{text.area}: {area(proposal.area)} · {when(proposal.createdAt)}</div>
+                      <span className="font-semibold" data-testid="agent-proposal-agent">{proposal.agentName}</span> · {proposal.kind === "area" ? text.areaRequest : proposal.filename}
+                      <div className="mt-0.5 text-[var(--color-ink-faint)]">{text.area}: <span data-testid="agent-proposal-area">{area(proposal.area)}</span> · {when(proposal.createdAt)}</div>
                     </div>
                   </div>
-                  <p className="mt-2">{proposal.summary}</p>
+                  {proposal.kind === "area" ? (
+                    <p className="mt-2">{proposal.agentName} {text.areaRequestSummary} „{area(proposal.area)}“. {text.requestedRight}: <span data-testid="agent-proposal-requested">{accessLabel(proposal.requestedAccess ?? "propose", locale)}</span></p>
+                  ) : (
+                    <p className="mt-2">{proposal.summary}</p>
+                  )}
                   {proposal.reason && <p className="mt-1 text-[var(--color-ink-muted)]">„{proposal.reason}“</p>}
                   {(proposal.source || proposal.tool) && <p className="mt-1 text-[var(--color-ink-faint)]">{provenanceParts({ source: proposal.source, tool: proposal.tool }, text).join(" · ")}</p>}
                   {proposal.changes.length > 0 && (
@@ -323,9 +342,17 @@ export function AgentTokenAccess({ workspaceId, locale, refreshTick, onApplied }
                       <button type="button" onClick={() => { setRejecting(null); setReason(""); }} className="rounded border border-[var(--color-border)] px-2 py-1">{text.cancel}</button>
                     </div>
                   ) : (
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button type="button" disabled={busy !== null} onClick={() => void review(proposal, "approve", Boolean(conflict[proposal.id]))} className="rounded bg-[#FF6B35] px-2 py-1 font-semibold text-white disabled:opacity-50"><Check size={12} className="mr-1 inline" />{conflict[proposal.id] ? text.approveAnyway : text.approve}</button>
-                      <button type="button" disabled={busy !== null} onClick={() => { setRejecting(proposal.id); setReason(""); }} className="rounded border border-red-500/30 px-2 py-1 text-red-700 disabled:opacity-50 dark:text-red-300"><X size={12} className="mr-1 inline" />{text.reject}</button>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      {proposal.kind === "area" && (
+                        <label className="flex items-center gap-1">
+                          {text.grantRight}
+                          <select value={granted[proposal.id] ?? proposal.requestedAccess ?? "propose"} onChange={(event) => setGranted((current) => ({ ...current, [proposal.id]: event.target.value as AgentAccessLevel }))} className={selectClass} data-testid="agent-area-request-access">
+                            {AGENT_ACCESS_LEVELS.filter((level) => level !== "kein").map((level) => <option key={level} value={level}>{accessLabel(level, locale)}</option>)}
+                          </select>
+                        </label>
+                      )}
+                      <button type="button" disabled={busy !== null} onClick={() => void review(proposal, "approve", Boolean(conflict[proposal.id]))} className="rounded bg-[#FF6B35] px-2 py-1 font-semibold text-white disabled:opacity-50" data-testid="agent-proposal-approve"><Check size={12} className="mr-1 inline" />{proposal.kind === "area" ? text.accept : conflict[proposal.id] ? text.approveAnyway : text.approve}</button>
+                      <button type="button" disabled={busy !== null} onClick={() => { setRejecting(proposal.id); setReason(""); }} className="rounded border border-red-500/30 px-2 py-1 text-red-700 disabled:opacity-50 dark:text-red-300" data-testid="agent-proposal-reject"><X size={12} className="mr-1 inline" />{text.reject}</button>
                     </div>
                   )}
                 </li>

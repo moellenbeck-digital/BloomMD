@@ -359,6 +359,16 @@ interface CloudOptions extends CloudConnection {
  * part of the file name ("Arbeit – Teammeeting.md", "Learnings › dev-team – Idee.md") and is kept
  * in the frontmatter. Rights are enforced by the server, per agent token.
  */
+/**
+ * The refusal of the cloud as the agent gets it, unchanged: the server's text, and with it the areas the token may use
+ * (`allowedAreas`, answers AREA_UNKNOWN and AGENT_NO_ACCESS, #1297), so the agent can pick another area or ask for this one.
+ */
+export function cloudRefusal(body: { error?: string; code?: string; allowedAreas?: unknown }, fallback: string, status: number): CloudAgentError {
+  const allowed = Array.isArray(body.allowedAreas) ? body.allowedAreas : null;
+  const message = `${body.error ?? fallback}${allowed ? ` allowedAreas: ${JSON.stringify(allowed)}` : ""}`;
+  return new CloudAgentError(message, status, body.code, allowed ? { allowedAreas: allowed } : {});
+}
+
 export class CloudKnowledgeStore implements KnowledgeStore {
   readonly kind = "cloud" as const;
   readonly stateDir: string;
@@ -419,13 +429,13 @@ export class CloudKnowledgeStore implements KnowledgeStore {
       ? await this.request("/api/mindmaps", { method: "POST", body: JSON.stringify({ filename: path, markdown, ...agentMeta }) })
       : await this.request(`/api/mindmaps/${encodeURIComponent(path)}`, { method: "PUT", body: JSON.stringify({ markdown, expectedVersion: Number(expectedVersion), ...agentMeta }) });
     if (response.status === 409) throw new KnowledgeConflictError(path);
-    const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string; mode?: string; proposalId?: string; changeId?: string; filePath?: string };
+    const body = (await response.json().catch(() => ({}))) as { error?: string; code?: string; allowedAreas?: unknown; mode?: string; proposalId?: string; changeId?: string; filePath?: string };
     if (!response.ok) {
       // Whole-document saves are refused while the map is open somewhere (they would overwrite
       // live edits); node operations do not have this limit.
       if (body.code === "SYNC_ROOM_ACTIVE" || body.code === "SYNC_ROOM_PENDING") throw new KnowledgeMapOpenError(path);
       // The server names the agent's right and the area ("may only read in ...").
-      throw new Error(body.error ?? `BloomMD cloud could not save ${path} (${response.status}).`);
+      throw cloudRefusal(body, `BloomMD cloud could not save ${path} (${response.status}).`, response.status);
     }
     // The server turned the change into a proposal: nothing was written.
     if (body.mode === "proposed" && body.proposalId) return { path, markdown, version: expectedVersion ?? "", proposalId: body.proposalId };

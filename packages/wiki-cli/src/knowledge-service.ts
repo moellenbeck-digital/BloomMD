@@ -3,7 +3,7 @@
  * undo, and proposals that only a person can apply (never the agent itself).
  */
 import { resolveCrossMapNode } from "@bloommd/core/obsidian-markdown";
-import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, newAgentId, normalizeAreaPath, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
+import { AgentLedger, areaCovers, areaKey, areaSegments, cloudAreaOf, isUnfinishedArea, MAX_TITLE_LENGTH, newAgentId, normalizeAreaPath, shortenTitle, stripAreaPrefix, vaultAreaPath, type AgentDocuments, type AgentProposal, type AgentRequest, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
 import {
   applyKnowledgeFrontmatter,
   applyKnowledgeNodes,
@@ -86,7 +86,7 @@ import { keywordSearchHint } from "@bloommd/core/search-hint";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
 import { readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
-import { CloudAgentError, type CloudChange } from "./cloud-agent";
+import { CloudAgentError, type CloudAreaRequest, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
 import { agentKey, findGateStart, GATE_START_EVENT, GateAccessDeniedError, parseGateFinishInput, parseGateStartInput, type GateFinishResult, type GateMap, type GateStartNote, type GateStartResult } from "./agent-gate";
 import { evaluateGateFinish, GATE_FINISH_EVENT, gateFinishSummary, type GateFinishChange } from "@bloommd/core/agent-gate-finish";
@@ -117,6 +117,8 @@ export interface CommitResult {
   ids: Record<string, string>;
   /** Frontmatter fields this change set (status, stale_after, …). */
   frontmatter?: string[];
+  /** What was changed on the way, e.g. a title cut to 80 characters (#1297). */
+  warnings?: string[];
 }
 
 /** The answer of a write, `status` first. `markdown` is the map after the change (null: could not be read back). */
@@ -1515,6 +1517,10 @@ export class KnowledgeService {
     const template = input.template ? knowledgeTemplate(input.template) : null;
     if (input.template && !template) throw new Error(`Unknown template "${input.template}".`);
     const area = input.area.trim() || template?.area || "";
+    // The name of the map: no second prefix when the title starts with its area ("Arbeit › Notizen – Plan"), at most 80 characters (#1297).
+    const named = shortenTitle(stripAreaPrefix(input.title, area));
+    const title = named.title || input.title;
+    const warnings = named.shortened ? [`Titel auf ${MAX_TITLE_LENGTH} Zeichen gekürzt`] : [];
     const date = today();
     let templateFields = templateFrontmatter(template, { date });
     // A map from an area template in `Team/<team>` takes owner and review period from the area's Übersicht.
@@ -1525,7 +1531,7 @@ export class KnowledgeService {
       const callerStaleAfter = input.frontmatter?.stale_after !== undefined && input.frontmatter.review_by === undefined;
       templateFields = { ...rest, template: template.id, owner: team.owner, ...(callerStaleAfter ? {} : { review_by: addDays(date, team.days[template.id] ?? teamTemplateDays(template.id)) }) };
     }
-    const base = newKnowledgeMap({ title: input.title, area, tags: input.tags, source: input.source, date, frontmatter: { ...templateFields, ...input.fixedFrontmatter } });
+    const base = newKnowledgeMap({ title, area, tags: input.tags, source: input.source, date, frontmatter: { ...templateFields, ...input.fixedFrontmatter } });
     await this.assertRelationTargets(input.nodes);
     // Nodes first, then the trust fields: a `verified` entry is bound to the text it ends up with.
     const withNodes = applyKnowledgeNodes(base, [...(template?.skeleton ?? []), ...(input.nodes ?? [])]);
@@ -1535,15 +1541,34 @@ export class KnowledgeService {
     return this.withLock(`create:${area}`, async () => {
       await guard?.(area);
       for (let attempt = 1; ; attempt += 1) {
-        const path = await this.store.freePath(area, input.title);
+        const path = await this.store.freePath(area, title);
         try {
-          return await this.withLock(path, () => this.commit(tool, path, null, null, change.markdown, change, input));
+          const committed = await this.withLock(path, () => this.commit(tool, path, null, null, change.markdown, change, input));
+          return warnings.length > 0 ? { ...committed, warnings } : committed;
         } catch (error) {
           // Another process took this name in between: nothing was written, take the next free one.
           if (!(error instanceof KnowledgeConflictError) || attempt >= 10) throw error;
         }
       }
     });
+  }
+
+  /**
+   * `bloommd_propose_area` (#1297): asks the workspace owner for an area the agent has no right in. The request is stored
+   * with the proposals of the token; it changes no right. Only for a BloomMD cloud workspace: a vault has no owner
+   * to ask (its rights are in `agent.json`).
+   */
+  async proposeArea(input: { area?: unknown; reason?: unknown; access?: unknown }): Promise<CloudAreaRequest> {
+    const cloud = this.cloud;
+    if (!cloud) throw new KnowledgeInputError("bloommd_propose_area works with a BloomMD cloud workspace only: in a vault the rights are in agent.json, ask the person who set it up.");
+    const area = typeof input.area === "string" ? input.area.trim() : "";
+    if (!area || /[\r\n]/.test(area)) throw new KnowledgeInputError("area is required: one non-empty line, e.g. 'Arbeit/Notizen'.");
+    if (isUnfinishedArea(area)) throw new KnowledgeInputError(`The area "${area}" is unfinished: a part is missing next to "›". Write the full name.`);
+    const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+    if (!reason || /[\r\n]/.test(reason)) throw new KnowledgeInputError("reason is required: one sentence why you need this area.");
+    const access = input.access ?? "propose";
+    if (access !== "read" && access !== "propose" && access !== "write") throw new KnowledgeInputError("access must be read, propose or write (default propose).");
+    return cloud.agent.requestArea({ area: normalizeAreaPath(area), reason, access });
   }
 
   /** Owner and review periods of the team area `area` (`Team/<team>[/…]`) from its Übersicht; null when there is none. */

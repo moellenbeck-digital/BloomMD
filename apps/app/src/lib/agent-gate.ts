@@ -1,4 +1,4 @@
-import { accessFor, cloudAreaOf, type CloudAccess } from "@bloommd/core/agent-ledger";
+import { accessFor, allowedAreasOf, AREA_REQUEST_TOOL, cloudAreaOf, hasAreaRule, type CloudAccess, type CloudAccessConfig } from "@bloommd/core/agent-ledger";
 import { normalizeMarkdownFilename } from "@bloommd/core/paths";
 import { NextResponse } from "next/server";
 import type { ApiRequestIdentity } from "./auth";
@@ -20,6 +20,8 @@ export interface AgentGate {
   /** The area of the map, derived from its file name ("Learnings/dev-team"). */
   area: string;
   access: CloudAccess;
+  /** The rights the access was read from; tells an own rule `kein` from the default `kein` (#1297). */
+  rights?: CloudAccessConfig;
 }
 
 /** What the agent says about a change; only informational, it never decides about rights. */
@@ -43,7 +45,7 @@ export async function agentGate(identity: ApiRequestIdentity, workspaceId: strin
   const area = cloudAreaOf(filename);
   if (!workspaceId) return { tokenId: identity.tokenId, userId: identity.userId, agentName: identity.agentName, workspaceId: "", filename, area, access: "kein" };
   const rights = await getAgentTokenRights(identity.tokenId, workspaceId);
-  return { tokenId: identity.tokenId, userId: identity.userId, agentName: identity.agentName, workspaceId, filename, area, access: accessFor(rights, area) };
+  return { tokenId: identity.tokenId, userId: identity.userId, agentName: identity.agentName, workspaceId, filename, area, access: accessFor(rights, area), rights };
 }
 
 /**
@@ -122,11 +124,21 @@ export function agentReadOnlyResponse(gate: AgentGate) {
 }
 
 /**
- * An agent with `kein` for the area of a new or renamed map: refused without naming the area, the
- * access or any map, so the answer is the same for an area with maps and one without.
+ * An agent with `kein` for the area of a new or renamed map. The answer depends on the rights of the token only, never on
+ * maps that exist (#598, #705): without an own rule for the area (the default `kein` applies) the area does not exist for
+ * the agent (404 AREA_UNKNOWN, with a hint to ask for it); with an explicit `kein` it is refused (403 AGENT_NO_ACCESS).
+ * Neither names an existing map or a hidden area; `allowedAreas` lists the own rules other than `kein`.
  */
 export function agentNoAccessResponse(gate: AgentGate) {
-  return NextResponse.json({ error: `The agent "${gate.agentName}" has no access to this area.`, code: "AGENT_NO_ACCESS" }, { status: 403 });
+  const allowedAreas = gate.rights ? allowedAreasOf(gate.rights) : [];
+  if (gate.rights && !hasAreaRule(gate.rights, gate.area)) {
+    const label = areaLabel(gate.area);
+    return NextResponse.json(
+      { error: `Bereich „${label}“ existiert für dich nicht / The area "${label}" does not exist for you. Use one of allowedAreas, or ask the workspace owner for this area with ${AREA_REQUEST_TOOL}.`, code: "AREA_UNKNOWN", allowedAreas },
+      { status: 404 },
+    );
+  }
+  return NextResponse.json({ error: `The agent "${gate.agentName}" has no access to this area.`, code: "AGENT_NO_ACCESS", allowedAreas }, { status: 403 });
 }
 
 /** Actions that cannot be proposed (rename, delete, share links) need the write right. */

@@ -9,6 +9,10 @@ import {
   areaKey,
   cloudAreaOf,
   cloudFilenameFromPath,
+  allowedAreasOf,
+  hasAreaRule,
+  shortenTitle,
+  stripAreaPrefix,
   normalizeAreaPath,
   vaultAreaPath,
   isVaultNotePath,
@@ -320,5 +324,56 @@ describe("kein in a vault (#597)", () => {
     expect(await own.access("Geheim")).toBe("kein");
     expect(await own.access("Arbeit")).toBe("read");
     expect(await new AgentLedger(files, "x", "vault").access("Geheim")).toBe("write");
+  });
+});
+
+describe("Bereich ohne Regel und Namensbildung (#1297)", () => {
+  type Right = "kein" | "read" | "propose" | "write";
+  const config = { access: "kein" as Right, areas: { Arbeit: "write" as Right, "Arbeit/Notizen": "propose" as Right, Privat: "kein" as Right, "Finanzen ›": "kein" as Right } };
+
+  test("hasAreaRule tells an own rule (also `kein`, also of a parent area) from the default", () => {
+    expect(hasAreaRule(config, "Arbeit")).toBe(true);
+    expect(hasAreaRule(config, "Arbeit/Notizen/2026")).toBe(true);
+    expect(hasAreaRule(config, "arbeit")).toBe(true);
+    expect(hasAreaRule(config, "Privat")).toBe(true);
+    expect(hasAreaRule(config, "Privat/Konten")).toBe(true);
+    expect(hasAreaRule(config, "Recherche")).toBe(false);
+    expect(hasAreaRule(config, "")).toBe(false);
+    expect(hasAreaRule({ access: "propose" as Right }, "Recherche")).toBe(false);
+  });
+
+  test("allowedAreasOf lists only the own rules other than kein, sorted, never the default or hidden areas", () => {
+    expect(allowedAreasOf(config)).toEqual([{ area: "Arbeit", access: "write" }, { area: "Arbeit/Notizen", access: "propose" }]);
+    expect(allowedAreasOf({ access: "write" as Right, areas: { Geheim: "kein" as Right } })).toEqual([]);
+  });
+
+  test("stripAreaPrefix removes both spellings of the area, whole area only", () => {
+    expect(stripAreaPrefix("Arbeit › Notizen – Plan", "Arbeit/Notizen")).toBe("Plan");
+    expect(stripAreaPrefix("Arbeit/Notizen/Plan", "Arbeit/Notizen")).toBe("Plan");
+    expect(stripAreaPrefix("arbeit › notizen – Plan", "Arbeit/Notizen")).toBe("Plan");
+    expect(stripAreaPrefix("Arbeit – Plan", "Arbeit")).toBe("Plan");
+    expect(stripAreaPrefix("Arbeit › Plan", "Arbeit/Notizen")).toBe("Arbeit › Plan");
+    expect(stripAreaPrefix("Arbeitsplan", "Arbeit")).toBe("Arbeitsplan");
+    expect(stripAreaPrefix("Arbeit – ", "Arbeit")).toBe("Arbeit – ");
+    expect(stripAreaPrefix("Plan", "")).toBe("Plan");
+  });
+
+  test("cloudFilenameFromPath does not double the area prefix", () => {
+    expect(cloudFilenameFromPath("Arbeit/Notizen/Arbeit › Notizen – Plan.md")).toBe("Arbeit › Notizen – Plan.md");
+    expect(cloudFilenameFromPath("Arbeit/Notizen/Plan.md")).toBe("Arbeit › Notizen – Plan.md");
+  });
+
+  test("shortenTitle cuts at a word boundary and says so", () => {
+    expect(shortenTitle("Kurz")).toEqual({ title: "Kurz", shortened: false });
+    const long = Array.from({ length: 20 }, (_, i) => `Wort${i}`).join(" ");
+    expect(long.length).toBeGreaterThan(80);
+    const cut = shortenTitle(long);
+    expect(cut.shortened).toBe(true);
+    expect(cut.title.length).toBeLessThanOrEqual(80);
+    expect(long.startsWith(cut.title)).toBe(true);
+    expect(long[cut.title.length]).toBe(" ");
+    const eighty = "a".repeat(80);
+    expect(shortenTitle(eighty)).toEqual({ title: eighty, shortened: false });
+    expect(shortenTitle("x".repeat(120))).toEqual({ title: "x".repeat(80), shortened: true });
   });
 });

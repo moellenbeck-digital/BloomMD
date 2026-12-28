@@ -24,7 +24,9 @@ interface Body {
   proposalId?: string;
   changeId?: string;
   changes?: Array<{ id: string; agentName: string; event: string; reviewerName: string | null }>;
-  proposals?: Array<{ id: string }>;
+  proposals?: Array<{ id: string; kind?: string; agentName?: string; area?: string; reason?: string | null; requestedAccess?: string | null }>;
+  allowedAreas?: Array<{ area: string; access: string }>;
+  error?: string;
   tokens?: Array<{ tokenId: string }>;
 }
 
@@ -53,6 +55,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     selfChanges: RouteModule;
     selfUndo: RouteModule;
     selfRights: RouteModule;
+    areaRequest: RouteModule;
     legacyProposal: RouteModule;
   };
 
@@ -111,7 +114,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     sql = postgres(url!, { max: 2 });
     await db.migrateMarketSchema();
     // The owner routes allow 120 changes per hour and source address; earlier runs on this database must not count.
-    await sql`delete from bloom_rate_limits where action = 'agent-rights-manage'`;
+    await sql`delete from bloom_rate_limits where action in ('agent-rights-manage', 'agent-area-request')`;
 
     // A real sync server on the same database: the map writes of the routes go through it.
     const { createRoomManager } = await import("../../packages/sync/src/rooms");
@@ -143,6 +146,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
       selfChanges: (await import(`${apiRoot}/mindmaps/agent-access/changes/route`)) as unknown as RouteModule,
       selfUndo: (await import(`${apiRoot}/mindmaps/agent-access/undo/route`)) as unknown as RouteModule,
       selfRights: (await import(`${apiRoot}/mindmaps/agent-access/rights/route`)) as unknown as RouteModule,
+      areaRequest: (await import(`${apiRoot}/mindmaps/agent-access/area-request/route`)) as unknown as RouteModule,
       legacyProposal: (await import(`${apiRoot}/workspaces/[workspaceId]/agent-proposals/[proposalId]/route`)) as unknown as RouteModule,
     };
 
@@ -169,7 +173,7 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     for (const table of tables) expect(await count("information_schema.tables", "table_schema = 'public' and table_name = $1", table)).toBe(1);
   });
 
-  test("E4 = V2 (#705): without a row the token has no access: no map is found, nothing is created or proposed (403 AGENT_NO_ACCESS)", async () => {
+  test("E4 = V2 (#705): without a row the token has no access: no map is found, nothing is created or proposed (404 AREA_UNKNOWN, #1297)", async () => {
     const file = await createMap(area("dev-team – ohne Recht.md"));
     const bot = await agent(aliceId, "Ohne-Recht");
     expect(await db.getAgentTokenRights(bot.id, teamA)).toEqual({ access: "kein", areas: {} });
@@ -184,10 +188,10 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     const put = await putMap(file, bot.token, "ohne-recht");
     expect(put.status).not.toBe(200);
     expect(put.status).not.toBe(202);
-    // Creating a map, or proposing one, is refused with 403 AGENT_NO_ACCESS.
+    // Creating a map, or proposing one, is refused: the token has no rule for the area, so the area does not exist for it (#1297).
     const create = await call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename: area("dev-team – neu ohne Recht.md"), markdown: edit("neu") }, workspace: teamA });
-    expect(create.status).toBe(403);
-    expect(create.body).toMatchObject({ code: "AGENT_NO_ACCESS" });
+    expect(create.status).toBe(404);
+    expect(create.body).toMatchObject({ code: "AREA_UNKNOWN", allowedAreas: [] });
     expect(await markdownOf(file)).toBe(before);
     expect(await markdownOf(area("dev-team – neu ohne Recht.md"))).toBeNull();
     expect(await pendingProposals()).toBe(proposals);
@@ -518,6 +522,93 @@ describe.skipIf(!url)("agent token rights (Postgres, real sync server)", () => {
     expect(await count("bloom_agent_token_rights", "access_token_id = $1", bot.id)).toBe(rightsRows);
     expect(await pendingProposals()).toBeGreaterThan(0);
     expect((await sql`select status from bloom_agent_token_proposals where id = ${proposalId}`)[0]).toMatchObject({ status: "pending" });
+  });
+
+  test("#1297: an area without an own rule is 404 AREA_UNKNOWN with the own areas; an explicit kein is 403; maps in the area change nothing", async () => {
+    const bot = await agent(aliceId, "Bereichs-Test");
+    expect((await setRights(ownerToken, bot.id, "kein", { Arbeit: "write", "Arbeit/Notizen": "propose", Privat: "kein" })).status).toBe(200);
+    await createMap("Fremd – Karte Vorhanden.md");
+    await createMap("Privat – Karte Vorhanden.md");
+    const create = (filename: string) => call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename, markdown: edit("neu") }, workspace: teamA });
+
+    // No rule: the same 404 for an area that has maps of others and one that has none; only the name of the area differs.
+    const withMaps = await create("Fremd – Neu A.md");
+    const empty = await create("Leer – Neu A.md");
+    expect(withMaps.status).toBe(404);
+    expect(withMaps.body).toMatchObject({ code: "AREA_UNKNOWN", allowedAreas: [{ area: "Arbeit", access: "write" }, { area: "Arbeit/Notizen", access: "propose" }] });
+    expect(withMaps.body!.error).toContain("Fremd");
+    expect(withMaps.body!.error).toContain("bloommd_propose_area");
+    expect(JSON.stringify(withMaps.body).replaceAll("Fremd", "X")).toBe(JSON.stringify(empty.body).replaceAll("Leer", "X"));
+    // Also for a name that is taken: the answer does not tell.
+    expect(JSON.stringify((await create("Fremd – Karte Vorhanden.md")).body)).toBe(JSON.stringify(withMaps.body));
+
+    // An explicit kein: 403, the same with and without maps, and no area, hidden or not, named.
+    const hiddenWithMaps = await create("Privat – Karte Vorhanden.md");
+    const hiddenEmpty = await create("Privat – Karte Frei.md");
+    expect(hiddenWithMaps.status).toBe(403);
+    expect(hiddenWithMaps.body).toMatchObject({ code: "AGENT_NO_ACCESS", allowedAreas: [{ area: "Arbeit", access: "write" }, { area: "Arbeit/Notizen", access: "propose" }] });
+    expect(hiddenWithMaps).toEqual(hiddenEmpty);
+    expect(JSON.stringify(hiddenWithMaps.body)).not.toContain("Privat");
+    expect(await markdownOf("Fremd – Neu A.md")).toBeNull();
+  });
+
+  test("#1297: bloommd_propose_area stores a request for the owner and changes no right; accepting opens the area, rejecting keeps the 404", async () => {
+    const bot = await agent(aliceId, "Anfrage-Bot");
+    expect((await setRights(ownerToken, bot.id, "kein", { Arbeit: "propose" })).status).toBe(200);
+    const create = (filename: string) => call(routes.mindmaps.POST, "POST", "/api/mindmaps", bot.token, { body: { filename, markdown: edit("neu") }, workspace: teamA });
+    const ask = (area: string, access?: string) => call(routes.areaRequest.POST, "POST", "/api/mindmaps/agent-access/area-request", bot.token, { body: { area, reason: `Ich brauche ${area}`, ...(access ? { access } : {}) }, workspace: teamA });
+    const rights = () => db.getAgentTokenRights(bot.id, teamA);
+    const pending = async () => ((await call(routes.proposals.GET, "GET", `/api/workspaces/${teamA}/agent-token-proposals?status=pending`, ownerToken, { params: { workspaceId: teamA } })).body!.proposals ?? []).filter((entry) => entry.kind === "area");
+    const before = await rights();
+    const proposals = await pendingProposals();
+
+    const accepted = await ask("Projekt-X/Notizen");
+    expect(accepted.status).toBe(201);
+    const rejected = await ask("Archiv", "write");
+    expect(rejected.status).toBe(201);
+    // Asking again for the same area (other spelling) returns the waiting request instead of a second one.
+    expect(await ask("Projekt-X › Notizen")).toMatchObject({ status: 200, body: { status: "already_requested", proposalId: accepted.body!.proposalId } });
+    expect(await rights()).toEqual(before);
+    expect(await pendingProposals()).toBe(proposals + 2);
+    expect((await create("Projekt-X › Notizen – Idee.md")).status).toBe(404);
+
+    // The owner sees agent, area, reason and the right asked for.
+    const listed = await pending();
+    expect(listed).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: accepted.body!.proposalId, agentName: "Anfrage-Bot", area: "Projekt-X/Notizen", reason: "Ich brauche Projekt-X/Notizen", requestedAccess: "propose" }),
+      expect.objectContaining({ id: rejected.body!.proposalId, area: "Archiv", requestedAccess: "write" }),
+    ]));
+    expect(await markdownOf("Projekt-X › Notizen – Idee.md")).toBeNull();
+
+    // Accepting with another right: the token gets a rule for exactly this area, the rest stays.
+    const approve = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${accepted.body!.proposalId}`, ownerToken, { body: { action: "approve", access: "write" }, params: { workspaceId: teamA, proposalId: accepted.body!.proposalId! } });
+    expect(approve.status).toBe(200);
+    expect(await rights()).toEqual({ access: "kein", areas: { Arbeit: "propose", "Projekt-X/Notizen": "write" } });
+    const created = await create("Projekt-X › Notizen – Idee.md");
+    expect(created.status).toBe(201);
+    expect(await markdownOf("Projekt-X › Notizen – Idee.md")).not.toBeNull();
+    // A sub-area of the opened area works as well; an area next to it stays unknown.
+    expect((await create("Projekt-X › Notizen › 2027 – Plan.md")).status).toBe(201);
+    expect((await create("Projekt-X › Anderes – Idee.md")).status).toBe(404);
+
+    // Rejecting: nothing changes, the area stays unknown.
+    const reject = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${rejected.body!.proposalId}`, ownerToken, { body: { action: "reject", reason: "nicht nötig" }, params: { workspaceId: teamA, proposalId: rejected.body!.proposalId! } });
+    expect(reject.status).toBe(200);
+    expect((await rights()).areas).not.toHaveProperty("Archiv");
+    expect((await create("Archiv – Idee.md")).status).toBe(404);
+    expect(await pending()).toEqual([]);
+  });
+
+  test("#1297: an area request needs an agent token; an agent token cannot accept its own request", async () => {
+    const bot = await agent(aliceId, "Selbst-Bot");
+    const ask = await call(routes.areaRequest.POST, "POST", "/api/mindmaps/agent-access/area-request", bot.token, { body: { area: "Selbst", reason: "r", access: "write" }, workspace: teamA });
+    expect(ask.status).toBe(201);
+    const own = await call(routes.proposal.POST, "POST", `/api/workspaces/${teamA}/agent-token-proposals/${ask.body!.proposalId}`, bot.token, { body: { action: "approve" }, params: { workspaceId: teamA, proposalId: ask.body!.proposalId! } });
+    expect(own.status).toBe(401);
+    expect(await db.getAgentTokenRights(bot.id, teamA)).toEqual({ access: "kein", areas: {} });
+    const person = await call(routes.areaRequest.POST, "POST", "/api/mindmaps/agent-access/area-request", ownerToken, { body: { area: "Selbst", reason: "r" }, workspace: teamA });
+    expect(person.status).toBe(400);
+    expect(person.body).toMatchObject({ code: "AGENT_TOKEN_REQUIRED" });
   });
 
   test("deleting a token or a workspace removes its rights, proposals and log (on delete cascade)", async () => {

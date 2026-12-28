@@ -64,6 +64,10 @@ export interface CloudAgentToken {
 
 export interface CloudProposal {
   id: string;
+  /** `area` for a request of an agent for an area (#1297), else `map`. */
+  kind?: "map" | "area";
+  /** The right an agent asked for in an area request. */
+  requestedAccess?: "read" | "propose" | "write" | null;
   tokenId: string;
   agentName: string;
   tool: string;
@@ -108,6 +112,15 @@ export interface CloudGateStart {
   agent: string;
   access: "read" | "propose" | "write";
   at: string;
+}
+
+/** What the server answers for an area request (`bloommd_propose_area`, #1297); no right has changed. */
+export interface CloudAreaRequest {
+  status: "requested" | "already_requested" | "already_allowed";
+  area: string;
+  proposalId?: string;
+  access?: "read" | "propose" | "write";
+  message: string;
 }
 
 /** What the server answers for a gate finish: the judgement (always 200, `ok` says green or red) and the finish note id. */
@@ -166,6 +179,11 @@ export class CloudAgentApi {
     return this.call("/api/mindmaps/agent-access/gate-finish", "BloomMD cloud could not record the gate finish", { method: "POST", body: JSON.stringify(input) });
   }
 
+  /** `bloommd_propose_area`: asks the workspace owner for an area; the request waits with the proposals, the rights stay as they are. */
+  requestArea(input: { area: string; reason: string; access?: "read" | "propose" | "write" }): Promise<CloudAreaRequest> {
+    return this.call("/api/mindmaps/agent-access/area-request", "BloomMD cloud could not store the area request", { method: "POST", body: JSON.stringify(input) });
+  }
+
   selfUndo(changeId: string): Promise<CloudUndone> {
     return this.call("/api/mindmaps/agent-access/undo", "BloomMD cloud could not undo the change", { method: "POST", body: JSON.stringify({ changeId }) });
   }
@@ -184,8 +202,8 @@ export class CloudAgentApi {
     return (await this.call<{ proposals: CloudProposal[] }>(`/api/workspaces/${this.workspace}/agent-token-proposals?status=${status}`, "BloomMD cloud could not list the proposals")).proposals;
   }
 
-  approve(id: string, options: { overwrite?: boolean } = {}): Promise<CloudApproved> {
-    return this.call(`/api/workspaces/${this.workspace}/agent-token-proposals/${encodeURIComponent(id)}`, "BloomMD cloud could not apply the proposal", { method: "POST", body: JSON.stringify({ action: "approve", overwrite: options.overwrite === true }) });
+  approve(id: string, options: { overwrite?: boolean; access?: "read" | "propose" | "write" } = {}): Promise<CloudApproved> {
+    return this.call(`/api/workspaces/${this.workspace}/agent-token-proposals/${encodeURIComponent(id)}`, "BloomMD cloud could not apply the proposal", { method: "POST", body: JSON.stringify({ action: "approve", overwrite: options.overwrite === true, ...(options.access ? { access: options.access } : {}) }) });
   }
 
   reject(id: string, reason?: string): Promise<{ rejected: string; reviewer: string; reason?: string }> {

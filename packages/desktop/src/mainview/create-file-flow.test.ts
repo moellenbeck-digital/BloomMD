@@ -1010,6 +1010,19 @@ describe("shared note against a sync server (#1285)", () => {
     expect(kept[0]).toContain("Fremde Fassung");
   });
 
+  test("T13: input of another participant alone does not write over a file changed from outside", async () => {
+    await open("plan.md");
+    const other = await join2("plan.md");
+    // No watcher event and no input in this app: only the room moves.
+    await external("plan.md", "Fremde Fassung");
+    await other.type("Eingabe von zwei");
+    await waitFor(() => share.connectionState === "conflict");
+    await save();
+    expect(await file("plan.md")).toContain("Fremde Fassung");
+    expect(other.text()).toBe("Eingabe von zwei");
+    expect(share.connectionState).toBe("conflict");
+  });
+
   test("T6: both participants typing without a foreign change is no conflict", async () => {
     await open("plan.md");
     const other = await join2("plan.md");

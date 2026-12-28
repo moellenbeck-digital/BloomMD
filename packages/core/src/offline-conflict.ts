@@ -99,6 +99,13 @@ function sameMetadata(left: MindMapNodeMetadata | undefined, right: MindMapNodeM
   return deepEqual(metadataWithoutStamp(left), metadataWithoutStamp(right));
 }
 
+/** An empty relation list says the same as none; saving a note leaves it out. */
+function withoutEmptyRelations(metadata: MindMapNodeMetadata | undefined): MindMapNodeMetadata | undefined {
+  if (!metadata?.relations || metadata.relations.length) return metadata;
+  const { relations: _empty, ...rest } = metadata;
+  return rest;
+}
+
 /** The room's metadata with every field the client changed against the base; without `updatedAt`. */
 function mergeMetadata(
   base: MindMapNodeMetadata | undefined,
@@ -574,14 +581,17 @@ function builtTwice(left: Y.Doc, right: Y.Doc, nodeId: string): boolean {
 }
 
 /**
- * The nodes of a doc as saving and reading the note again leaves them (white space, an empty relation
- * list …). Where a save would not give back the same nodes (a heading inside a text, a line break or a
- * BloomMD comment inside a title), every node stays as it is: then only identical entries count as equal.
+ * The nodes of a doc as saving and reading the note again leaves them (white space, the way Markdown is
+ * written …). A text with `\\[` stays as it is: reading removes that backslash in code too. Where a save
+ * would not give back the same nodes (a heading inside a text, a line break or a BloomMD comment inside
+ * a title), every node stays as it is: then only identical entries count as equal.
  */
 function savedNodes(doc: MindMapDocument): MindMapDocument["nodes"] {
   if ([...doc.nodes.values()].some((node) => /[\r\n]|bloommd:/i.test(node.title))) return doc.nodes;
   const { nodes } = parseFile(doc.filePath, serializeForTransport(doc));
-  return nodes.size === doc.nodes.size && [...doc.nodes.keys()].every((id) => nodes.has(id)) ? nodes : doc.nodes;
+  if (nodes.size !== doc.nodes.size || ![...doc.nodes.keys()].every((id) => nodes.has(id))) return doc.nodes;
+  for (const [id, node] of doc.nodes) if (node.content.includes("\\[")) nodes.set(id, node);
+  return nodes;
 }
 
 /**
@@ -674,12 +684,14 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       const current = serverDocument.nodes.get(id);
       if (!current || !builtTwice(server, localY, id)) continue;
       // There is no state both entries started from, so nothing says which difference is the newer one.
-      // Only entries that a save writes the same way are one; any other difference keeps both versions.
+      // Only texts that a save writes the same way are one; any other difference keeps both versions.
+      // Metadata is compared as stored: reading a note drops or cuts values it does not know.
       saved ??= { local: savedNodes(localDocument), room: savedNodes(serverDocument) };
       const mine = saved.local.get(id)!;
       const theirs = saved.room.get(id)!;
       if (theirs.title === mine.title && theirs.content === mine.content
-        && current.parentId === local.parentId && sameMetadata(theirs.metadata, mine.metadata)) continue;
+        && current.parentId === local.parentId
+        && sameMetadata(withoutEmptyRelations(current.metadata), withoutEmptyRelations(local.metadata))) continue;
       twice.set(id, { local, room: current });
       conflicts.push({ nodeId: id, local: nodeText(local), server: { ...nodeText(current), metadata: current.metadata } });
     }

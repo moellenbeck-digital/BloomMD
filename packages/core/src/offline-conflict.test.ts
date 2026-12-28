@@ -1075,6 +1075,17 @@ describe("a node built twice that only differs in what saving drops (#1286)", ()
     ["another reference target", { content: "[x]\n\n[x]: https://a.example" }, { content: "[x]\n\n[x]: https://b.example" }],
     ["a metadata comment inside the title", { title: 'Neu <!-- bloommd:meta={"kind":"task"} -->', metadata: task }, { metadata: { kind: "task" } }],
     ["a relation", { metadata: { ...task, relations: [{ target: "root" }] } }, { metadata: { ...task, relations: [] } }],
+    // Code is taken literally, but reading a note removes these backslashes: compared as written.
+    ["an escaped wiki link in a code block", { content: "```\n\\[\\[a]]\n```" }, { content: "```\n[[a]]\n```" }],
+    ["an escaped task box in a code block", { content: "```\n- \\[x] a\n```" }, { content: "```\n- [x] a\n```" }],
+    ["an escaped callout in a code block", { content: "```\n> \\[!NOTE]\n```" }, { content: "```\n> [!NOTE]\n```" }],
+    // Reading a note drops or cuts these values, so metadata is compared as it is stored.
+    ["a long assignee", { metadata: { ...task, assignee: `${"a".repeat(130)}1` } }, { metadata: { ...task, assignee: `${"a".repeat(130)}2` } }],
+    ["an invalid due date", { metadata: { ...task, due: "soon" } }, { metadata: { ...task, due: "later" } }],
+    ["an invalid status", { metadata: { ...task, status: "a" as "open" } }, { metadata: { ...task, status: "b" as "open" } }],
+    ["a blocker on a task that is not blocked", { metadata: { ...task, blockedBy: "a" } }, { metadata: task }],
+    ["an unknown field", { metadata: { ...task, extra: "a" } as MindMapNodeMetadata }, { metadata: task }],
+    ["an unknown kind", { metadata: { ...task, kind: "new" as "task" } }, { metadata: { ...task, kind: "new" as "task", assignee: "Y" } }],
   ] as [string, Side, Side][]) {
     test(`${label}: a copy`, () => {
       expect(twice(mine, theirs).conflicts).toHaveLength(1);

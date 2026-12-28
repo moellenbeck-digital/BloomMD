@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -153,6 +154,8 @@ async function waitFor(condition: () => boolean) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
+// The save button stays disabled while a save runs.
+const saveIdle = () => !container.querySelector<HTMLButtonElement>('[data-testid="toolbar-save"]')!.disabled;
 function click(id: string) {
   const button = container.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
   expect(button).not.toBeNull();
@@ -293,7 +296,8 @@ test("choose an empty folder → create file → add nodes → save writes every
   await rm(join(directory, "existing.md"));
   click("file-browser-toggle");
   click("change-folder");
-  await waitFor(() => Boolean(container.querySelector('[data-testid="empty-workspace"]')));
+  // The empty view shows before the folder switch ends. Until then the shell is inert and "new" does nothing.
+  await waitFor(() => Boolean(container.querySelector('[data-testid="empty-workspace"]')) && !container.querySelector('[data-testid="app-shell"][inert]'));
   await createFile();
   await waitFor(() => Boolean(createdFilename) && Boolean(ui.useMindMapStore.getState().document));
   const store = ui.useMindMapStore.getState();
@@ -532,7 +536,7 @@ test("conflict dialog: keep mine replaces the file and the next save passes", as
   flushSync(() => ui.useMindMapStore.getState().updateNodeContent(ui.useMindMapStore.getState().document!.rootId, "After the conflict"));
   const before = saves;
   click("toolbar-save");
-  await waitFor(() => saves > before);
+  await waitFor(() => saves > before && saveIdle());
   expect(await readFile(join(directory, createdFilename), "utf8")).toContain("After the conflict");
   expect(byId("conflict-dialog")).toBeNull();
 });
@@ -897,7 +901,12 @@ describe("shared note against a sync server (#1285)", () => {
     };
   };
   const external = (name: string, text: string) => writeFile(join(directory, name), note(text));
-  const save = async () => { click("toolbar-save"); await pause(); };
+  // The button stays disabled while the save runs. A fixed pause alone let a slow save be asserted too early.
+  const save = async () => {
+    click("toolbar-save");
+    await waitFor(saveIdle);
+    await pause();
+  };
   const openShareDialog = async () => {
     click("desktop-share-local-document");
     await waitFor(() => Boolean(shareButton("local")));
@@ -1033,6 +1042,8 @@ describe("shared note against a sync server (#1285)", () => {
       await save();
       await other.type(`Zwei ${round}`);
       fileChanged("plan.md");
+      // The room reaches the file asynchronously: wait for the mirror write, then let the rest settle.
+      await waitFor(() => readFileSync(join(directory, "plan.md"), "utf8").includes(`Zwei ${round}`));
       await pause();
       expect(share.connectionState).toBe("connected");
       expect(content(store().document!)).toBe(`Zwei ${round}`);

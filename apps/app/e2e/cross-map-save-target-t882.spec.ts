@@ -147,7 +147,7 @@ async function startSampling(page: Page) {
 async function samplesText(page: Page) {
   const all = await page.evaluate(() => (window as unknown as { __t1461samples?: string[] }).__t1461samples ?? []).catch(() => [] as string[]);
   // Nur Änderungen des Zustands, ohne die Zeitangabe verglichen.
-  return all.filter((line, index) => index === 0 || line.slice(11) !== all[index - 1]!.slice(11)).join("\n");
+  return all.filter((line, index) => index === 0 || line.slice(11) !== all[index - 1]!.slice(11)).slice(-80).join("\n");
 }
 
 /** Wartet auf das Eingabefeld des neuen Knotens; bleibt es aus, steht die Messung in der Fehlermeldung. */
@@ -483,6 +483,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
     await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
     await expect(node(page, "CLOUD Ziel")).toBeVisible();
+    await startSampling(page);
 
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
     await page.locator(`[data-testid="file-drawer-item"][data-filename="${goal}"]`).click({ button: "right", position: { x: 24, y: 18 } });
@@ -496,7 +497,6 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
 
     timeline.mark("Klick auf Ergebnis");
     await node(page, "Ergebnis").click();
-    await startSampling(page);
     timeline.mark("Klick auf Kind anlegen");
     await page.getByTestId("node-action-add-child").click();
     const input = await inputOfNewNode(page, timeline);
@@ -525,6 +525,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
     await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
     await expect(node(page, "CLOUD Ziel")).toBeVisible();
+    await startSampling(page);
 
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
     await page.locator(`[data-testid="file-drawer-item"][data-filename="${goal}"]`).click({ button: "right", position: { x: 24, y: 18 } });
@@ -538,7 +539,6 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
 
     timeline.mark("Klick auf Ergebnis");
     await node(page, "Ergebnis").click();
-    await startSampling(page);
     timeline.mark("Klick auf Kind anlegen");
     await page.getByTestId("node-action-add-child").click();
     const input = await inputOfNewNode(page, timeline);

@@ -1214,16 +1214,13 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     set({ autoEditNodeId: null });
     if (get().readOnly) dropPendingNodeInput();
     else beginPendingNodeInput(id, owner);
-    const t1461 = (what: string) => (window as unknown as { __t1461trace?: Array<[number, string]> }).__t1461trace?.push([Date.now(), what]);
-    t1461(`requestAutoEditNode ${id}`);
     scheduleAfterRender(() => {
-      t1461(`autoEdit nach dem Rendern: aktuell=${isCurrent()} Token=${token === requestAutoEditToken} yDoc=${get().yDoc === owner} ausgewählt=${get().selectedNodeId === id} Knoten=${Boolean(get().document?.nodes.has(id))}`);
       if (!isCurrent()) return;
       requestNodeFocus(id);
       const startedAt = Date.now();
       let retriedReveal = false;
       const editWhenVisible = () => {
-        if (!isCurrent()) { t1461(`autoEdit verworfen nach ${Date.now() - startedAt} ms: Token=${token === requestAutoEditToken} yDoc=${get().yDoc === owner} ausgewählt=${get().selectedNodeId === id} (jetzt ${get().selectedNodeId}) Knoten=${Boolean(get().document?.nodes.has(id))}`); return; }
+        if (!isCurrent()) return;
         const elapsed = Date.now() - startedAt;
         if (isAutoEditTargetVisible(id) || elapsed >= 1500) {
           set({ autoEditNodeId: id });
@@ -1624,24 +1621,3 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     set({ collapsedIds, focusNodeId, edgeMode: view.edgeMode, nodes, edges });
   },
 }));
-
-// MESSUNG #1461 (nur zur Messung, wird vor dem Merge entfernt): Zustandswechsel des Stores in einer Spur, die nur der Test anlegt.
-if (typeof window !== "undefined") {
-  const traceWindow = window as unknown as { __t1461trace?: Array<[number, string]> };
-  useMindMapStore.subscribe((state, previous) => {
-    const trace = traceWindow.__t1461trace;
-    if (!trace) return;
-    const note = (what: string) => trace.push([Date.now(), what]);
-    if (state.selectedNodeId !== previous.selectedNodeId) note(`Auswahl ${previous.selectedNodeId} -> ${state.selectedNodeId}`);
-    if (state.yDoc !== previous.yDoc) note(`yDoc ersetzt (${previous.yDoc?.clientID} -> ${state.yDoc?.clientID})`);
-    if (state.autoEditNodeId !== previous.autoEditNodeId) note(`autoEditNodeId ${previous.autoEditNodeId} -> ${state.autoEditNodeId}`);
-    if (state.readOnly !== previous.readOnly) note(`readOnly ${state.readOnly}`);
-    if (state.syncStatus !== previous.syncStatus) note(`syncStatus ${previous.syncStatus} -> ${state.syncStatus}`);
-    if (state.document?.nodes.size !== previous.document?.nodes.size) note(`Knoten ${previous.document?.nodes.size} -> ${state.document?.nodes.size}`);
-    if (state.document !== previous.document && state.document?.filePath !== previous.document?.filePath) note(`filePath ${previous.document?.filePath} -> ${state.document?.filePath}`);
-    if (state.editRevision !== previous.editRevision) note(`editRevision ${previous.editRevision} -> ${state.editRevision}`);
-    if (state.editorVisible !== previous.editorVisible) note(`editorVisible ${state.editorVisible}`);
-    if (state.statusMessage !== previous.statusMessage) note(`statusMessage ${String(state.statusMessage).slice(0, 80)}`);
-    if (state.lastCreatedNodeId !== previous.lastCreatedNodeId) note(`lastCreatedNodeId ${state.lastCreatedNodeId}`);
-  });
-}

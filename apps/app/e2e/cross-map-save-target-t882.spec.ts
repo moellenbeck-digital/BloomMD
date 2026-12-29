@@ -150,7 +150,7 @@ async function samplesText(page: Page) {
   return all.filter((line, index) => index === 0 || line.slice(11) !== all[index - 1]!.slice(11)).slice(-80).join("\n");
 }
 
-/** Spur des Browsers: Fokuswechsel (Test) und Zustandswechsel des Stores (Produkt, nur zur Messung). */
+/** Spur des Browsers: jeder Fokuswechsel mit Element und Knoten. Steht nur in der Fehlermeldung, wenn das Eingabefeld ausbleibt. */
 async function installTrace(page: Page) {
   await page.addInitScript(() => {
     const w = window as unknown as { __t1461trace: Array<[number, string]> };

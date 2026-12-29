@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben (Desktop): Wer über die Befehlspalette eine andere Notiz öffnet oder eine Vorlage anlegt, verliert keine Eingaben mehr. Die offene Notiz wird vorher gespeichert; lässt sie sich nicht speichern, bleibt sie offen und zeigt den Grund. Das gilt auch für „Teilen“ bei einer anderen Notiz in der Dateiliste (Ticket 1218). / Fixed (desktop): opening another note or creating a template from the command palette no longer loses input. The open note is saved first; if that fails, it stays open and shows why. The same applies to "Share" on another note in the file list (ticket 1218).
 
 ## [Web-App 0.8.0-develop.86, Marketing 0.8.0-develop.86, Sync 0.8.0-develop.86, Wiki-CLI 0.8.0-develop.86] - 29.12.2026
 - Neu (Wiki): Bündel im Open Knowledge Format v0.3 werden gelesen, `superseded_by` nennt Agenten die Nachfolgeseite. Ein unbekannter `status` zählt als Entwurf statt als stabil, und eine Prüfung gilt nicht mehr, wenn die Seite danach neu erzeugt wurde (`generated.at`). Geschrieben wird weiter v0.2. / New (wiki): bundles in the Open Knowledge Format v0.3 are read, and `superseded_by` tells agents the replacement page. An unknown `status` counts as draft instead of stable, and a sign-off no longer holds once the page was generated again (`generated.at`). BloomMD still writes v0.2.

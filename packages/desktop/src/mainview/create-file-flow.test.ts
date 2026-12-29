@@ -153,6 +153,8 @@ mock.module("./rpc", () => ({
   submitFeedback: () => {}, checkForUpdate: () => {}, downloadUpdate: () => {}, applyUpdate: () => {},
 }));
 const { App } = await import("./App");
+const { createDesktopPlatformAdapter } = await import("./platform-adapter");
+const desktopRpc = await import("./rpc");
 const { createExternalOpenGate } = await import("../bun/external-open");
 
 async function waitFor(condition: () => boolean) {
@@ -214,7 +216,9 @@ beforeEach(async () => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  flushSync(() => root!.render(React.createElement(App)));
+  // As in main.tsx: without the desktop adapter the command palette would ask a web server.
+  const adapter = createDesktopPlatformAdapter(desktopRpc as unknown as Parameters<typeof createDesktopPlatformAdapter>[0]);
+  flushSync(() => root!.render(React.createElement(ui.PlatformProvider, { adapter, children: React.createElement(App) })));
   await waitFor(() => isWorkspaceMindMap(ui.useMindMapStore.getState().document) && Boolean(container.querySelector('[data-testid="toolbar-new"]')));
 });
 afterEach(async () => {
@@ -710,7 +714,9 @@ test("@t556 Autosave preference survives an App remount; turning it on saves pen
   flushSync(() => root!.unmount());
   ui.useMindMapStore.getState().setDocument(null);
   root = createRoot(container);
-  flushSync(() => root!.render(React.createElement(App)));
+  // As in main.tsx: without the desktop adapter the command palette would ask a web server.
+  const adapter = createDesktopPlatformAdapter(desktopRpc as unknown as Parameters<typeof createDesktopPlatformAdapter>[0]);
+  flushSync(() => root!.render(React.createElement(ui.PlatformProvider, { adapter, children: React.createElement(App) })));
   await waitFor(() => isWorkspaceMindMap(ui.useMindMapStore.getState().document) && Boolean(byId("toolbar-new")));
   click("toolbar-help-menu");
   expect(byId("toolbar-autosave")!.getAttribute("aria-checked")).toBe("false");
@@ -767,6 +773,43 @@ test("@t556 Autosave off does not switch off cloud saving: no switch and no auto
 });
 
 // --- Ticket #1376: a file opened from the Finder or a link ---
+// The palette is the third way to leave a note; it has to save like the file list does (#1218).
+async function choosePaletteItem(text: string) {
+  click("toolbar-search");
+  const item = () => [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((element) => element.textContent?.includes(text));
+  await waitFor(() => Boolean(item()));
+  flushSync(() => item()!.click());
+}
+
+test("@t1218 switching notes through the command palette saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  await choosePaletteItem("existing.md");
+  await waitFor(() => ui.useMindMapStore.getState().document?.filePath === join(directory, "existing.md"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+});
+
+test("@t1218 a failed save keeps the note open when the palette asks for another one", async () => {
+  await editNewFile();
+  toggleAutosave();
+  saveFailure = true;
+  const before = ui.useMindMapStore.getState().document!.filePath;
+  await choosePaletteItem("existing.md");
+  await waitFor(() => Boolean(byId("autosave-error")));
+  expect(ui.useMindMapStore.getState().document!.filePath).toBe(before);
+  expect(ui.useMindMapStore.getState().document!.nodes.get(ui.useMindMapStore.getState().document!.rootId)!.content).toBe("Must survive switching");
+});
+
+test("@t1218 a map created from a palette template saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  const previous = createdFilename;
+  await choosePaletteItem("Neue Projektvorlage");
+  await waitFor(() => createdFilename.startsWith("project-"));
+  await waitFor(() => Boolean(ui.useMindMapStore.getState().document?.filePath.endsWith(createdFilename)));
+  expect(await readFile(join(directory, previous), "utf8")).toContain("Must survive switching");
+});
+
 describe("opening a file from outside (#1376)", () => {
   const folders: string[] = [];
   let holds = 0;
@@ -905,7 +948,9 @@ describe("opening a file from outside (#1376)", () => {
     ui.useMindMapStore.getState().setDocument(null);
     coldStartFile = "existing.md";
     root = createRoot(container);
-    flushSync(() => root!.render(React.createElement(App)));
+    // As in main.tsx: without the desktop adapter the command palette would ask a web server.
+  const adapter = createDesktopPlatformAdapter(desktopRpc as unknown as Parameters<typeof createDesktopPlatformAdapter>[0]);
+  flushSync(() => root!.render(React.createElement(ui.PlatformProvider, { adapter, children: React.createElement(App) })));
     await waitFor(() => shown() === join(directory, "existing.md"));
     expect(holds).toBe(0);
     expect(saveStarted).toBe(false);

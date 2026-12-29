@@ -239,7 +239,7 @@ Messlauf `--nur K8` weglassen.
 4. „Nicht messbar“ zählt nie als bestanden. Eine Ausnahme braucht eine Freigabe des Eigentümers.
 5. Keine Schwelle wird gelockert, um zu bestehen.
 
-Bedingung 2 weicht von der Entscheidung vom 12.12. ab (Messung im Testsystem). Grund: K3b und K4f sind am Testsystem nicht
+Bedingung 2 hat der Eigentümer am 29.12.2026 entschieden. Sie ersetzt den Beschluss vom 12.12. (Messung im Testsystem). Grund: K3b und K4f sind am Testsystem nicht
 messbar (§6), die Regel wäre dort nie erfüllbar. Die CI misst dagegen alle fünf Zeilen.
 Die semantische Stufe und der Pilot haben eigene Abnahmen (#688, #689, #945) und gehören nicht zu dieser Regel.
 
@@ -265,4 +265,4 @@ Die semantische Stufe und der Pilot haben eigene Abnahmen (#688, #689, #945) und
 | Lokale Zeilen und Server-Zeilen am selben Commit | bisher zwei Commits (`cc1ac54`, `7a8005f`) | nächster Messlauf |
 | K3d: zuletzt ausgegebene CLI | am 16.12. mit `cli-v0.4.6` bestanden, seitdem nicht gemessen; kein fester Schritt im Release | Dev-Team |
 | K8c: zehn Zitate | Stichprobe lässt sich erzeugen (§7), Bewertung fehlt | zweite Person |
-| Freigabe dieser Regel, mit Bedingung 2 | offen | Eigentümer |
+| Freigabe der ganzen Regel | offen; entschieden ist bisher Bedingung 2 | Eigentümer |

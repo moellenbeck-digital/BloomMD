@@ -777,11 +777,20 @@ export class KnowledgeService {
     return (await this.store.list()).filter((map) => map.available !== false && boundary.canRead(map.path)).map((map) => map.path);
   }
 
-  /** The map as outline; with `nodeId` only that node and everything below it (#1256). */
-  async getMap(path: string, nodeId?: string) {
+  /**
+   * The map as outline; with `nodeId` only that node and everything below it (#1256). On top level the map's own trust fields
+   * as a search hit shows them (`trustFields`: status, review_by, stale_after, owner, expired, replaced_by, ageDays — only
+   * those the map has) and, for a knowledge map, `freigabe` as the gate sees it (`effectiveKnowledgeRelease`) (#1366).
+   */
+  async getMap(path: string, nodeId?: string, now: Date = new Date()) {
     const document = await this.store.read(path);
     const outline = outlineMarkdown(document.markdown);
-    const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...outline };
+    const frontmatter = readKnowledgeFrontmatter(document.markdown);
+    const trust = {
+      ...trustFields(knowledgeLifecycle(frontmatter, knowledgeValidityDay(now)), frontmatter),
+      ...(isKnowledgeMap(document.markdown) ? { freigabe: effectiveKnowledgeRelease(document.markdown) } : {}),
+    };
+    const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...trust, ...outline };
     if (nodeId === undefined) return map;
     // Outline order is depth first: a parent always comes before its children.
     const subtree = new Set([nodeId]);

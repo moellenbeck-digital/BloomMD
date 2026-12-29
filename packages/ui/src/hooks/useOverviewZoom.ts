@@ -27,6 +27,7 @@ export function useOverviewZoom(nodes: Node[], documentKey: string | null) {
   const { getViewport, setCenter, screenToFlowPosition } = useReactFlow();
   const store = useStoreApi();
   const timer = useRef<number | null>(null);
+  const labelClick = useRef<{ id: string; at: number } | null>(null);
 
   const cancel = useCallback(() => {
     if (timer.current !== null) window.clearTimeout(timer.current);
@@ -75,15 +76,17 @@ export function useOverviewZoom(nodes: Node[], documentKey: string | null) {
     const node = nodes.find((entry) => entry.id === id);
     if (!node) return null;
     const under = target.closest(".react-flow__node");
-    // React Flow raises a selected node above the labels: what the user sees there is the node.
-    if (under?.classList.contains("selected")) return null;
+    // React Flow raises a selected node above the labels: what the user sees there is the node. Not for the second
+    // click or tap of a double click: the first one has just selected the node, the user still aims at the label.
+    const again = labelClick.current?.id === node.id && event.timeStamp - labelClick.current.at <= DOUBLE_CLICK_MS;
+    if (!again && under?.classList.contains("selected")) return null;
     // A node button (expand, collapse) has a touch area much larger than the node at this zoom and would take the tap
     // on a label, although the label is drawn above it.
     if (!target.closest("button") && under?.getAttribute("data-id") === node.id) return null;
     event.stopPropagation();
-    // The second click of a double click: the jump of the first one is pending, the node below stays untouched.
-    if (event.detail > 1) return node.id;
-    // React Flow's own selection follows, as after a click on the node.
+    labelClick.current = { id: node.id, at: event.timeStamp };
+    // React Flow's own selection follows, as after a click on the node. The second click of a double click comes here
+    // too: its pointerdown has dropped the jump of the first click, so it asks again (#1268).
     store.getState().addSelectedNodes([node.id]);
     zoomLater(node);
     return node.id;

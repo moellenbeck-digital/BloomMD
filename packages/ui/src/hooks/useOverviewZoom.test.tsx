@@ -43,8 +43,8 @@ function target({ nodeClass, button }: { nodeClass?: string; button?: boolean } 
   return element;
 }
 
-const click = (element: HTMLElement, detail = 1) =>
-  ({ target: element, detail, stopPropagation: () => {}, ...ON_LABEL }) as unknown as ReactMouseEvent;
+const click = (element: HTMLElement, detail = 1, later = 0) =>
+  ({ target: element, detail, timeStamp: performance.now() + later, stopPropagation: () => {}, ...ON_LABEL }) as unknown as ReactMouseEvent;
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 beforeEach(() => {
@@ -77,4 +77,29 @@ test("the jump waits for the second click of a slow double click (#1268)", async
   expect(jumps, "nothing has moved 420 ms after the first click").toBe(0);
   await wait(200);
   expect(jumps).toBe(1);
+});
+
+// A mouse counts the second click as `detail` 2; a double tap may report 1 or 2.
+for (const detail of [2, 1]) {
+  test(`a double click on a label zooms, the second click with detail ${detail} (#1268)`, async () => {
+    api.onLabelClick(click(target()));
+    api.cancel(); // the second pointerdown
+    expect(api.onLabelClick(click(target(), detail))).toBe("root");
+    await wait(600);
+    expect(jumps).toBe(1);
+  });
+}
+
+// The first tap selects the labelled node, and the touch area of its expand button reaches under the label.
+test("the second tap of a double tap stays on the label although its node is selected now (#1268)", async () => {
+  api.onLabelClick(click(target()));
+  api.cancel();
+  expect(api.onLabelClick(click(target({ nodeClass: "selected", button: true }), 1))).toBe("root");
+  await wait(600);
+  expect(jumps).toBe(1);
+});
+
+test("after the double click time a selected node keeps its click again (#1268)", () => {
+  api.onLabelClick(click(target()));
+  expect(api.onLabelClick(click(target({ nodeClass: "selected", button: true }), 1, 600))).toBeNull();
 });

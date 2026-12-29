@@ -9,6 +9,8 @@
  * - K5: the same on a phone (390 px, touch).
  * - K6: a drag or a zoom button right after a click drops the pending jump; the dragged node keeps its parent.
  * - K7: a slow double click (400 ms between the clicks) still renames, without jumping.
+ * - K8: a double click on a label zooms to its node, without renaming.
+ * - K9: the same for a double tap on a phone.
  *
  * The test map `e2e-t1268-*` is deleted at the end.
  */
@@ -175,6 +177,15 @@ test.describe("overview of a large map (#1268)", () => {
     await page.waitForTimeout(800);
     expect(await readTransform(page)).toBe(before);
   });
+
+  test("@t1268 K8: a double click on a label zooms to its node", async ({ page }) => {
+    await openFittedMap(page, fixture);
+    const branch = await visibleBranch(page);
+    const point = await labelCenter(page, branch);
+    await page.mouse.dblclick(point.x, point.y);
+    await expectAtNode(page, branch);
+    await expect(page.getByTestId("node-rename-input")).toHaveCount(0);
+  });
 });
 
 test.describe("the pending jump of a click (#1268)", () => {
@@ -247,5 +258,21 @@ test.describe("overview on a phone (#1268)", () => {
     const point = await labelCenter(page, branch);
     await page.touchscreen.tap(point.x, point.y);
     await expectAtNode(page, branch);
+  });
+
+  test("@t1268 K9: a double tap on a label zooms to its node", async ({ page }) => {
+    // The page clock stands still between the taps, as in K7: the jump of the first tap cannot run before the second.
+    await page.clock.install();
+    await openFittedMap(page, fixture);
+    const branch = await visibleBranch(page);
+    const point = await labelCenter(page, branch);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
+    await page.touchscreen.tap(point.x, point.y);
+    await page.clock.runFor(200);
+    await page.touchscreen.tap(point.x, point.y);
+    await page.clock.runFor(700);
+    await page.clock.resume();
+    await expectAtNode(page, branch);
+    await expect(page.getByTestId("node-rename-input")).toHaveCount(0);
   });
 });

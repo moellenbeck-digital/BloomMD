@@ -383,6 +383,8 @@ for (const choice of ["conflict-keep-mine", "conflict-reload", "conflict-save-co
       const titles = await serverTitles(run);
       expect(titles, "no node twice").toEqual(unique(titles));
       if (choice === "conflict-keep-mine") expect(titles).toEqual(expect.arrayContaining(["Alpha von A", "Kind von A"]));
+      // "Load stored" and "save copy" leave the own edits out of the note.
+      else expect(titles.filter((title) => title.startsWith("Alpha von A") || title.startsWith("Kind von A"))).toEqual([]);
       console.log(`@t1419 ${choice}:`, titles.join(" | ").replaceAll(run.tag, ""));
       await a.page.reload();
       await openDocument(a.page, run, { requireSync: false });

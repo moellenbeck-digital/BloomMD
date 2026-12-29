@@ -645,13 +645,20 @@ export class SyncProvider {
   }
 
   /** Destroys the session and drops its queued edits: the user chose another version over them (#1251). */
-  async discardAndDestroy(): Promise<void> {
+  async discardAndDestroy(onlyOwn = false): Promise<void> {
     const offline = this.offline;
+    // A record that holds anything this session does not know (a second tab wrote it) is left alone.
+    const own = onlyOwn ? Y.encodeStateAsUpdate(this.doc) : null;
     // Cleared first, so that leaving does not queue the discarded state again.
     this.offline = null;
     this.stopPersisting();
     this.destroy();
-    await offline?.storage.clear(offline.key);
+    if (!offline) return;
+    if (own) {
+      const record = await offline.storage.load(offline.key);
+      if (record && !isContainedIn(record.state, own)) return;
+    }
+    await offline.storage.clear(offline.key);
   }
 
   holdQueue(): void {

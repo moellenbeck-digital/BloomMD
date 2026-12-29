@@ -151,7 +151,8 @@ interface MindMapState {
   /** Such a note shows the state of the room, which is not what its file held when it was loaded. */
   screenFromRoom: boolean;
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
-  discardSync: () => Promise<void>;
+  /** `onlyOwn` keeps a queue that holds edits this session does not know (#1419). */
+  discardSync: (onlyOwn?: boolean) => Promise<void>;
   /**
    * The user discards the unsaved edits of this cloud note (#1373). Takes effect when the note is left:
    * its offline queue then holds what it held before those edits.
@@ -555,7 +556,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     pendingDiscard = null;
   },
 
-  discardSync: async () => {
+  discardSync: async (onlyOwn) => {
     leaveCount += 1;
     connectEpoch += 1;
     const { syncProvider, yDoc } = get();
@@ -564,7 +565,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     leftSession = null;
     loadedState = null;
     set({ syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], offlinePending: false });
-    await provider?.discardAndDestroy();
+    await provider?.discardAndDestroy(onlyOwn);
   },
 
   adoptStored: async (stored) => {

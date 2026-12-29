@@ -109,6 +109,14 @@ async function cloudTitles(request: APIRequestContext, filename: string): Promis
 const folderFiles = (page: Page) => page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder);
 const node = (page: Page, title: string) => page.locator(`[data-testid="mindmap-node"][data-node-label="${title}"]`).first();
 
+/** Messung #1461: bremst den Browser (T1461_CPU=6 heißt sechsmal langsamer), um das Zeitfenster zwischen Umbenennen und Klick zu weiten. */
+async function throttleCpu(page: Page) {
+  const rate = Number(process.env.T1461_CPU ?? 1);
+  if (!(rate > 1)) return;
+  const session = await page.context().newCDPSession(page);
+  await session.send("Emulation.setCPUThrottlingRate", { rate });
+}
+
 /**
  * Messung #1461: Zeitleiste der Anfragen, Navigationen und Sockets sowie die Knoten im 250-ms-Raster nach „Kind anlegen“.
  * Sie steht nur in der Fehlermeldung, wenn das Eingabefeld ausbleibt.
@@ -477,6 +485,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     // Der Name, den die Cloud-Map beim Umbenennen bekommt, liegt schon im Ordner.
     const folder = { [`zweitname-${runId}.md`]: goalMarkdown("LOKAL") };
     await prepare(page, `renamed-${testInfo.repeatEachIndex}`, folder);
+    await throttleCpu(page);
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await page.reload();
     await openFolder(page);
@@ -520,6 +529,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     const timeline = recordTimeline(page);
     const goal = `e2e-t1461-${runId}.md`;
     await prepare(page, `t1461-${testInfo.repeatEachIndex}`, {});
+    await throttleCpu(page);
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await page.reload();
     await page.getByTitle(/Open file browser|Datei-Browser/).click();

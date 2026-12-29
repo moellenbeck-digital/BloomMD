@@ -90,6 +90,15 @@ function fakeApp(setup: Setup = {}) {
       if (fault.throws) throw new Error(SERVER_ERROR);
       return Response.json({ error: SERVER_ERROR }, { status: fault.status ?? 500 });
     }
+    // The bundled read (#1364): the server answers each path as the single read would — through the same (watched) `fetch`, so a
+    // failing or disturbed read is still seen as one — and hands out `null` for a path that did not give a map.
+    if (method === "POST" && path === "/api/mindmaps/agent-access/read-many") {
+      const documents = await Promise.all(((body?.paths as string[] | undefined) ?? []).map(async (name) => {
+        const single = await globalThis.fetch(new URL(`/api/mindmaps/${encodeURIComponent(name)}`, input), { method: "GET", headers: headers as never });
+        return single.ok ? await single.json() : null;
+      }));
+      return Response.json({ documents });
+    }
     const response = handle(method, path, who, body, input.searchParams.get("file"), twin);
     if (fault?.throws) throw new Error(SERVER_ERROR);
     return response;

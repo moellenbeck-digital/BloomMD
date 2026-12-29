@@ -1452,32 +1452,47 @@ export function App() {
     }
   }, [saveBeforeTransition, focusCanvasAfterNavigation, loadWorkspace, t.filesLoadFailed, workspaceNavigationPending]);
 
-  // Import
+  // Import switches notes, and the host writes the file before it answers: save before asking (#1218).
   const handleImportFile = useCallback(async () => {
     if (!assertRemoteWriteAccess()) return;
-    const result = await importFile();
-    if (!("frontmatter" in result)) {
-      if (result.error) useMindMapStore.getState().setStatusMessage(`${t.importOpmlFailed} ${result.error}`);
-      if (result.loadIssue) useMindMapStore.getState().setStatusMessage(`${result.loadIssue.path}: ${loadIssueExplanation(result.loadIssue, locale)}`);
-      return;
+    try {
+      const importedFilename = await saveBeforeTransition(async () => {
+        const result = await importFile();
+        if (!("frontmatter" in result)) {
+          if (result.error) useMindMapStore.getState().setStatusMessage(`${t.importOpmlFailed} ${result.error}`);
+          if (result.loadIssue) useMindMapStore.getState().setStatusMessage(`${result.loadIssue.path}: ${loadIssueExplanation(result.loadIssue, locale)}`);
+          return null;
+        }
+        const doc: MindMapDocument = {
+          ...result,
+          nodes: new Map(Object.entries(result.nodes)),
+          references: result.references,
+          derived: result.derived,
+          rawMarkdown: "",
+        };
+        // Drops a reload of the previous note that is still under way.
+        documentRequests.current.begin();
+        rememberOverview();
+        await useMindMapStore.getState().disconnectSync();
+        const filename = result.filePath.split("/").pop() || "";
+        currentFileRef.current = filename;
+        setActiveLocalFilename(filename);
+        setSharedDocument(null);
+        clearForwardNavigation();
+        persistedFileRef.current = { filePath: doc.filePath, content: documentContentKey(doc) };
+        setDocument(doc);
+        return filename;
+      });
+      if (importedFilename === undefined || importedFilename === null) return;
+      if (connectionMode === "remote" && syncUrl && importedFilename) {
+        await connectRemoteFileSync(importedFilename);
+      }
+      await refreshFileList();
+    } catch (error) {
+      console.error("[BloomMD] Import failed:", error);
+      useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : t.filesLoadFailed);
     }
-    const doc: MindMapDocument = {
-      ...result,
-      nodes: new Map(Object.entries(result.nodes)),
-      references: result.references,
-      derived: result.derived,
-      rawMarkdown: "",
-    };
-    clearForwardNavigation();
-    persistedFileRef.current = { filePath: doc.filePath, content: documentContentKey(doc) };
-    setDocument(doc);
-    const importedFilename = result.filePath.split("/").pop() || "";
-    currentFileRef.current = importedFilename;
-    if (connectionMode === "remote" && syncUrl && importedFilename) {
-      await connectRemoteFileSync(importedFilename);
-    }
-    await refreshFileList();
-  }, [locale, assertRemoteWriteAccess, clearForwardNavigation, connectionMode, syncUrl, setDocument, refreshFileList, connectRemoteFileSync, t]);
+  }, [locale, assertRemoteWriteAccess, saveBeforeTransition, clearForwardNavigation, rememberOverview, connectionMode, syncUrl, setDocument, refreshFileList, connectRemoteFileSync, t]);
 
   // Export: the toolbar builds the file; the webview cannot reliably download blobs, so the bun
   // process saves it into the Downloads folder and shows it there.

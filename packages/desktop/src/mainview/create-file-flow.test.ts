@@ -47,6 +47,7 @@ let shareUrl = "";
 let hold: { after: number; queued: (() => void)[] } | null = null;
 let sentBaseRevisions: (string[] | undefined)[] = [];
 let saveFailure = false;
+let importResult: () => Promise<any> = async () => ({ filePath: null });
 let renameFailure = false;
 let saveDelay: ReturnType<typeof deferred<void>> | null = null;
 let saveStarted = false;
@@ -134,7 +135,8 @@ mock.module("./rpc", () => ({
   setApplicationLocale: async () => {},
   recordE2EState: async () => {},
   onConnectionModeChanged: () => {}, onExternalFileOpened: (callback: typeof externalHandler) => { externalHandler = callback; }, onHoldForExternalOpen: (callback: typeof holdHandler) => { holdHandler = callback; }, onExternalOpenAborted: (callback: typeof abortHandler) => { abortHandler = callback; }, onAboutRequested: () => {}, onCloseRequested: (callback: typeof closeHandler) => { closeHandler = callback; }, answerClose: async (intent: string, proceed: boolean) => { closeAnswers.push(`${intent}:${proceed}`); return { success: true }; }, onUpdateStatus: () => {},
-  chooseResourceFile: () => {}, importFile: () => {}, choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
+  chooseResourceFile: () => {}, importFile: async () => importResult(),
+  choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
   listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: () => {}, restoreNoteVersion: () => {},
   saveConnectionProfile: () => {},
   connectProfile: async () => {
@@ -189,6 +191,7 @@ beforeEach(async () => {
   share = null;
   sentBaseRevisions = [];
   saveFailure = false;
+  importResult = async () => ({ filePath: null });
   renameFailure = false;
   saveDelay = null;
   saveStarted = false;
@@ -772,6 +775,33 @@ test("@t556 Autosave off does not switch off cloud saving: no switch and no auto
   expect(saveDestinations).toEqual([true]);
 });
 
+test("@t1218 importing a file saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  const previous = createdFilename;
+  let onDiskWhenAsked = "";
+  importResult = async () => {
+    onDiskWhenAsked = await readFile(join(directory, previous), "utf8");
+    return { ...await desktopRpc.openMindmap("existing.md"), filePath: join(directory, "existing.md") };
+  };
+  await choosePaletteItem("Markdown oder OPML importieren");
+  await waitFor(() => ui.useMindMapStore.getState().document?.filePath === join(directory, "existing.md"));
+  expect(onDiskWhenAsked).toContain("Must survive switching");
+});
+
+test("@t1218 a failed save keeps the import dialog closed and the note open", async () => {
+  await editNewFile();
+  toggleAutosave();
+  saveFailure = true;
+  let asked = 0;
+  importResult = async () => { asked += 1; return { filePath: null }; };
+  const before = ui.useMindMapStore.getState().document!.filePath;
+  await choosePaletteItem("Markdown oder OPML importieren");
+  await waitFor(() => Boolean(byId("autosave-error")));
+  expect(asked).toBe(0);
+  expect(ui.useMindMapStore.getState().document!.filePath).toBe(before);
+});
+
 // --- Ticket #1376: a file opened from the Finder or a link ---
 // The palette is the third way to leave a note; it has to save like the file list does (#1218).
 async function choosePaletteItem(text: string) {
@@ -808,6 +838,18 @@ test("@t1218 a map created from a palette template saves the open note first", a
   await waitFor(() => createdFilename.startsWith("project-"));
   await waitFor(() => Boolean(ui.useMindMapStore.getState().document?.filePath.endsWith(createdFilename)));
   expect(await readFile(join(directory, previous), "utf8")).toContain("Must survive switching");
+});
+
+test("@t1218 sharing another note from the file list saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  click("file-browser-toggle");
+  const item = () => [...container.querySelectorAll('[data-testid="file-drawer-item"]')].find((element) => element.textContent?.toLowerCase().includes("existing"));
+  await waitFor(() => Boolean(item()));
+  flushSync(() => item()!.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true }) as unknown as Event));
+  click("file-context-share");
+  await waitFor(() => ui.useMindMapStore.getState().document?.filePath === join(directory, "existing.md"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
 });
 
 describe("opening a file from outside (#1376)", () => {

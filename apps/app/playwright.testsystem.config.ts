@@ -41,6 +41,10 @@ const insecureOriginArgs = baseURL.toLowerCase().startsWith("http:") ? [`--unsaf
 
 const artifactsDir = path.resolve(process.env.PLAYWRIGHT_ARTIFACTS_DIR?.trim() || "./test-results-testsystem");
 
+// Need real sign-in and cloud storage, which the auth bypass of the test system does not provide. PR CI runs them in
+// `e2e-offline-cloud` (playwright.offline-cloud.config.ts).
+const cloudSpecs = [/sync-unsaved-t1248\.spec\.ts/, /sync-reopen-t1213\.spec\.ts/, /rename-open-note-t1221\.spec\.ts/, /unsent-notes-t1307\.spec\.ts/];
+
 export default defineConfig({
   testDir: "./e2e",
   // A project-level testIgnore replaces the top-level one, so the exclusions live in the project below.
@@ -68,7 +72,7 @@ export default defineConfig({
       name: "chromium",
       use: { ...devices["Desktop Chrome"] },
       // Suites that need their own server env/ports (see their own configs), plus the mobile smoke suite.
-      testIgnore: [/mobile-(smoke|matrix)\.spec\.ts/, /wiki(?:-timelapse-demo)?\.spec\.ts/, /wiki-proposals-t533\.spec\.ts/, /wiki-bereichsrechte-t950\.spec\.ts/, /learnings-w0-t(?:345|432|433|435)\.spec\.ts/, /offline-t346\.spec\.ts/, /beta-gate\.spec\.ts/, /open-signup\.spec\.ts/, /trial-readonly-t378\.spec\.ts/, /agent-gate-start-cloud-t599\.spec\.ts/, /agent-gate-finish-cloud-t600\.spec\.ts/, /agent-bereich-unbekannt-t1297\.spec\.ts/, /agent-karte-doppelt-409-t1310\.spec\.ts/, /team-init-cloud-t743\.spec\.ts/, /palette-inhaltssuche-cloud-t835\.spec\.ts/, /knoten-kommentare-t469\.spec\.ts/, /link-preview-rate-limit-t208\.spec\.ts/, /(^|\/)collaboration\.spec\.ts$/, /visual-regression\.spec\.ts/, /plausible-tracking-local\.spec\.ts/, /offline-file-conflict-t1251\.spec\.ts/],
+      testIgnore: [/mobile-(smoke|matrix)\.spec\.ts/, /wiki(?:-timelapse-demo)?\.spec\.ts/, /wiki-proposals-t533\.spec\.ts/, /wiki-bereichsrechte-t950\.spec\.ts/, /learnings-w0-t(?:345|432|433|435)\.spec\.ts/, /offline-t346\.spec\.ts/, /beta-gate\.spec\.ts/, /open-signup\.spec\.ts/, /trial-readonly-t378\.spec\.ts/, /agent-gate-start-cloud-t599\.spec\.ts/, /agent-gate-finish-cloud-t600\.spec\.ts/, /agent-bereich-unbekannt-t1297\.spec\.ts/, /agent-karte-doppelt-409-t1310\.spec\.ts/, /team-init-cloud-t743\.spec\.ts/, /palette-inhaltssuche-cloud-t835\.spec\.ts/, /knoten-kommentare-t469\.spec\.ts/, /link-preview-rate-limit-t208\.spec\.ts/, /(^|\/)collaboration\.spec\.ts$/, /visual-regression\.spec\.ts/, /plausible-tracking-local\.spec\.ts/, /offline-file-conflict-t1251\.spec\.ts/, ...cloudSpecs],
     },
   ],
 });

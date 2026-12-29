@@ -173,6 +173,7 @@ test.describe("Aufgaben und Reihenfolge per Tastatur und Palette (#1267)", () =>
           field.dataset.hadFocus = String(document.activeElement === field);
         }, 80), { once: true, capture: true });
       });
+      await expect(node(page, "T1267 Beta")).not.toBeInViewport();
       await page.keyboard.press("ArrowDown");
       await expect(node(page, "T1267 Beta")).toBeInViewport();
       await expect(page.locator("#t1267-field")).toHaveAttribute("data-had-focus", "true");

@@ -75,9 +75,10 @@ export function requestNodeFocus(nodeId: string, reveal = true, center = false):
   const tryFocus = () => {
     pendingTimer = null;
     if (!isCurrentNodeFocusRequest(requestId)) return;
-    if (focusNodeElement(nodeId) || attempts >= FOCUS_RETRY_ATTEMPTS) return;
     // Someone moved into another field (search box, dialog input) while we waited: leave it there.
+    // Checked before the retry focuses, because the node may have become focusable since then.
     if (attempts > 0 && hasMovedToField(activeAtRequest)) return;
+    if (focusNodeElement(nodeId) || attempts >= FOCUS_RETRY_ATTEMPTS) return;
     attempts += 1;
     pendingTimer = window.setTimeout(tryFocus, FOCUS_RETRY_INTERVAL_MS);
   };

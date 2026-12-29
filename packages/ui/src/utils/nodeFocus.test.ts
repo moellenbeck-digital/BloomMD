@@ -146,6 +146,18 @@ describe("focus after a node becomes focusable late (#1187)", () => {
     expect(document.activeElement).toBe(input);
   });
 
+  test("a retry does not take focus from a field entered just before the node became focusable", async () => {
+    const node = addNode("root", -1);
+    requestNodeFocus("root");
+    const input = document.createElement("input");
+    document.body.appendChild(input);
+    // Both happen between two retries: the next one already finds a focusable node.
+    input.focus();
+    node.tabIndex = 0;
+    await sleep(120);
+    expect(document.activeElement).toBe(input);
+  });
+
   test("a newer request ends the retries of the older one", async () => {
     const first = addNode("first", -1);
     addNode("second", 0);

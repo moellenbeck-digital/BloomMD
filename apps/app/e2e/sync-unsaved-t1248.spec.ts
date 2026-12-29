@@ -13,6 +13,7 @@ import {
   rename,
   restoreViaDialog,
   serverTitles,
+  unique,
   startRun,
   waitForEmptyRoom,
   type Run,
@@ -342,6 +343,50 @@ for (const [choice, method] of [["conflict-keep-mine", "PUT"], ["conflict-save-c
       await a.page.getByTestId(choice).click();
       expect(new URL((await sent).url()).searchParams.get("workspace")).toBe(storage.workspaceId);
       await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
+    } finally {
+      await finish(run, testInfo);
+    }
+  });
+}
+
+// @t1419 — the answer to the conflict dialog leaves the note; the sync session has to come back.
+for (const choice of ["conflict-keep-mine", "conflict-reload", "conflict-save-copy"] as const) {
+  test(`@t1419 after ${choice} the note syncs again`, async ({ browser }, testInfo) => {
+    let run: Run | undefined;
+    try {
+      const started = await startRun(browser, testInfo);
+      run = started.run;
+      const { a, b } = started;
+      await a.blockSyncOnly();
+      await a.dropConnection();
+      await expect(a.page.getByTestId("sync-status")).not.toContainText("Synced");
+      await rename(b.page, "Beta", "Beta von B");
+      await expectStoredTitles(run, ["Beta von B"]);
+      await b.close();
+      await rename(a.page, "Alpha", "Alpha von A");
+      await addChild(a.page, "Alpha von A", "Kind von A");
+      await a.page.keyboard.press("ControlOrMeta+s");
+      await expect(a.page.getByTestId("conflict-dialog")).toBeVisible();
+      // Every answer of the dialog ends with the note being loaded again.
+      const reloaded = a.page.waitForResponse((response) => response.request().method() === "GET" && new URL(response.url()).pathname === apiUrl(run!.alphaFile));
+      await a.page.getByTestId(choice).click();
+      await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
+      await (await reloaded).finished();
+      await a.page.waitForTimeout(1_000);
+      // The sync server is still away: the app has to say so.
+      await expect(a.page.getByTestId("sync-status")).toBeVisible();
+      await expect(a.page.getByTestId("sync-status")).not.toContainText("Synced");
+
+      await a.goOnline();
+      await rename(a.page, "Gamma", "Gamma danach");
+      await expectStoredTitles(run, ["Gamma danach"]);
+      const titles = await serverTitles(run);
+      expect(titles, "no node twice").toEqual(unique(titles));
+      if (choice === "conflict-keep-mine") expect(titles).toEqual(expect.arrayContaining(["Alpha von A", "Kind von A"]));
+      console.log(`@t1419 ${choice}:`, titles.join(" | ").replaceAll(run.tag, ""));
+      await a.page.reload();
+      await openDocument(a.page, run, { requireSync: false });
+      await expect(node(a.page, "Gamma danach")).toBeVisible();
     } finally {
       await finish(run, testInfo);
     }

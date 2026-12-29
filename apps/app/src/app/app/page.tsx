@@ -1429,7 +1429,10 @@ function HomeContent({
     // Load into the requested note only.
     const open = useMindMapStore.getState().document;
     if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) return;
-    if (!keepScreen()) setDocument(doc);
+    if (keepScreen()) return;
+    setDocument(doc);
+    // `setDocument` ends the sync session and the note stays the same, so join again (#1419).
+    if (doc.storage?.mode === "database") setSessionAttempt((attempt) => attempt + 1);
   }, [
     browserWorkspaceFiles,
     cloudWorkspace?.id,

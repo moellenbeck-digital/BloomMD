@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Neu (Agent-Werkzeuge): `bloommd-wiki agent freigabe freigeben|ablehnen <vault> <pfad> --als <kennung> --anzeige <name> --version <v>` lässt ein Programm, das den Vault einbettet, für eine Person freigeben oder ablehnen. Nur der Owner, nur mit Prüferliste und nur für die gesehene Version; Selbstfreigaben werden gekennzeichnet, jede Entscheidung steht im Protokoll (Ticket 1475). / New (agent tools): `agent freigabe … --als` lets a program that embeds the vault release or reject a map for a person. Owner only, reviewer list required, bound to the version seen; self-release is marked and every decision is logged (ticket 1475).
 - Neu (Agent-Werkzeuge): `bloommd-wiki agent lesestand <vault> <ordner> [--fuer <agent>]` schreibt alle für eine Identität lesbaren, freigegebenen und gültigen Karten mit der Liste `lesestand.json` in einen leeren Ordner; ausgelassene Karten erscheinen nur als Anzahl je Grund. Verweise in nicht lesbare Bereiche werden in den üblichen Schreibweisen ersetzt; ein bloßer Name im Fließtext und ungewöhnliche Kodierungen bleiben stehen (Ticket 1474). / New (agent tools): `agent lesestand` writes every released, valid card one identity may read, plus a list, into an empty folder (ticket 1474).
 
 ## [Web-App 0.8.0-develop.86, Marketing 0.8.0-develop.86, Sync 0.8.0-develop.86, Wiki-CLI 0.8.0-develop.86] - 29.12.2026

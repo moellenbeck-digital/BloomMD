@@ -258,6 +258,30 @@ bloommd-wiki agent freigabe ablehnen $V "Learnings/dev-team/Idee.md"
 # Eine Textänderung (Hash wie #532) setzt freigegeben auf zur-freigabe zurück und entfernt freigegeben_von/-am; eine Änderung nur im Frontmatter nicht.
 # App: /freigabe (Konto, „Wissen freigeben“), API GET/POST /api/knowledge-release; Regeln: packages/core/src/knowledge-release.ts.
 
+# Freigeben oder ablehnen für eine Person (#1475), für ein Programm, das den Vault einbettet. Nur Owner, nur Vault, kein
+# MCP-Werkzeug. --als, --anzeige und --version nur zusammen; --version ist die Version, die die Person gesehen hat.
+bloommd-wiki agent freigabe freigeben $V "Learnings/dev-team/Idee.md" --als p-17 --anzeige "Erika Muster" --version d7e468b17e7313d7
+# {"ok":true,"path":"…","freigabe":"freigegeben","kennung":"p-17","anzeige":"Erika Muster","selbstfreigabe":false,"version":"…","changeId":"c…","freigegeben_von":"Erika Muster","freigegeben_am":"2026-12-29"}
+# Abgelehnt (Exitcode 1, Map unverändert): {"ok":false,"code":"…","message":"…"}
+#   nur_owner            BLOOMMD_AGENT_KEY ist gesetzt (auch leer oder falsch); wird zuerst geprüft, nichts wird geschrieben
+#   pruefliste_fehlt     keine `reviewers` im index.md des Bereichs oder darüber
+#   pruefliste_ungueltig die Liste oder ein index.md auf dem Weg ist nicht sicher lesbar
+#   kein_pruefer         <kennung> steht nicht in der Liste (der Anzeigename zählt nie)
+#   kennung_ungueltig, anzeige_ungueltig   leer, Rand-Leerzeichen, mehrzeilig, Steuer- oder Richtungszeichen, über 120 Zeichen
+#   agentenname          Kennung oder Anzeigename heißt wie ein Agent des Vaults (Groß/Klein und Unicode-Form egal)
+#   agenten_unlesbar     .bloommd/agents.json ist nicht lesbar
+#   version_veraltet     die Map wurde seit <v> geändert
+#   keine_wissens_map, karte_nicht_gefunden, karte_nicht_beschreibbar
+# selbstfreigabe: true, wenn die Kennung oder der Anzeigename der `autor` ist (für eine Person auf der Liste erlaubt);
+# "unbekannt" ohne `autor` oder wenn er nur den Owner nennt. Für Agenten bleibt Selbstfreigabe verboten.
+# Protokoll (agent log): event release_person bzw. release_person_refused mit Kennung, Anzeigename, Aktion, Version vorher
+# und nachher, selbstfreigabe, weg "durch einbettendes Programm". Ein Agent kann die Entscheidung nicht mit undo
+# zurücknehmen, der Owner schon (agent undo <ziel> <changeId>).
+#
+# Wer die Person ist, glaubt BloomMD dem Aufrufer. Das einbettende Programm meldet sie selbst an und trägt sie bei Karten,
+# die sie selbst schreibt, als `autor` ein. Wie bei den Schlüsseln (siehe „Rechte“) schützt das nicht vor Agenten mit Zugriff
+# auf den Vault-Ordner: den müssen Betriebssystem- oder Container-Rechte verwehren.
+
 # Nur Bestätigtes suchen (freie Suche): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
 # Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem; der Suchtext darf dann fehlen.
 bloommd-wiki agent search "lockfile" --status bestätigt --vault $V --name coder

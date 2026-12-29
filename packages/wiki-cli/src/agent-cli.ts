@@ -2,6 +2,7 @@
  * `bloommd-wiki agent …`: run the knowledge MCP server for an agent and let the owner set its
  * rights, review proposals, read the change log and undo changes.
  */
+import { stat } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -21,6 +22,7 @@ import { GateAccessDeniedError, GATE_LIMIT_DEFAULT, GATE_LIMIT_MAX, GATE_TEXT_MA
 import { KnowledgeService } from "./knowledge-service";
 import { CloudKnowledgeStore, nodeStateFiles, VaultKnowledgeStore, writeAccessConfig, type AgentAccessConfig } from "./knowledge-store";
 import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsFile, readLegacyRights, resolveVaultIdentity, setAgentRights, setWithoutKey, VaultAgentsError } from "./vault-agents";
+import { releaseAsPerson } from "./release-as-person";
 import { runMcpServer } from "./mcp";
 import { compareStands, createStand, exportStand, importStand, listStands, resetToStand, showStand, STAND_COMMANDS, StandError, standContent, type StandContext } from "./agent-stand";
 import { exportLesestand, LesestandError } from "./agent-lesestand";
@@ -67,6 +69,14 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         Ausgabe: JSON. Eine Ablehnung des Befehls hat ok: false und einen maschinenlesbaren code (selbstfreigabe, kein_pruefer,
         nur_menschen, kein_recht, keine_wissens_map), Exitcode 1; die Map bleibt unverändert. Ändert sich der Text einer freigegebenen
         Map, steht sie wieder auf zur-freigabe (eine Änderung nur im Frontmatter ändert nichts). gate start liefert nur freigegebene Maps.
+  agent freigabe freigeben|ablehnen <vault> <pfad> --als <kennung> --anzeige <name> --version <v>
+        Für ein Programm, das den Vault einbettet: es entscheidet für eine Person, die es selbst angemeldet hat (BloomMD glaubt
+        ihm das). Nur der Owner (mit BLOOMMD_AGENT_KEY: code nur_owner, nichts geschrieben), nur Vault, kein MCP-Werkzeug.
+        <kennung> muss unter reviewers stehen; ohne Liste wird abgelehnt. Kennung und Name dürfen kein Agentenname sein.
+        freigegeben_von wird <name>. <v> ist die Version, die die Person gesehen hat. Wer selbst Geschriebenes (autor) freigibt,
+        erhält selbstfreigabe: true, ohne erkennbare Person als autor "unbekannt". Weitere code: kennung_ungueltig,
+        anzeige_ungueltig, agentenname, agenten_unlesbar, pruefliste_fehlt, pruefliste_ungueltig, kein_pruefer,
+        version_veraltet, keine_wissens_map, karte_nicht_gefunden, karte_nicht_beschreibbar. Optional --grund.
   agent stand anlegen <name> <karte…> [--vault <ordner> | --cloud <url> [--workspace <id>]]
         Freigegebener Stand (Ersatz für Lock-Dateien): schreibt die Karten unter dem Namen fest, je Karte Pfad, Hash
         (contentRevision) und der Inhalt als Kopie (Manifest plus Markdown im Bereich Staende/<name>/, OKF v0.2).
@@ -553,6 +563,7 @@ const RELEASE_FLAGS = new Set(["--cloud", "--workspace", "--area", "--grund", "-
 /** `agent freigabe liste|beantragen|freigeben|ablehnen <ziel> [<pfad>]` (#636): the release of knowledge maps, see `KnowledgeService.decideRelease`. */
 async function runRelease(args: string[]): Promise<number> {
   const [sub, ...rest] = args;
+  if (rest.includes("--als") || rest.includes("--anzeige")) return runReleaseAsPerson(sub, rest);
   if (!sub || !(RELEASE_ACTIONS as readonly string[]).includes(sub)) throw new AgentUsageError(`Unbekannter Befehl: agent freigabe ${sub ?? "(keiner)"}. Möglich: ${RELEASE_ACTIONS.join(", ")}.`);
   const values = new Map<string, string>();
   const positional: string[] = [];
@@ -595,6 +606,40 @@ async function runRelease(args: string[]): Promise<number> {
   });
   console.log(JSON.stringify(result, null, 2));
   return "ok" in result && result.ok === false ? 1 : 0;
+}
+
+const PERSON_FLAGS = ["--als", "--anzeige", "--version"] as const;
+
+/** `agent freigabe freigeben|ablehnen <vault> <pfad> --als … --anzeige … --version …` (#1475), see `release-as-person.ts`. */
+async function runReleaseAsPerson(sub: string | undefined, args: string[]): Promise<number> {
+  // First of all: any set key, also an empty or wrong one, means an agent.
+  if (process.env[AGENT_KEY_ENV] !== undefined) {
+    console.log(JSON.stringify({ ok: false, code: "nur_owner", message: `Für eine Person entscheidet nur der Owner: ${AGENT_KEY_ENV} darf nicht gesetzt sein.` }, null, 2));
+    return 1;
+  }
+  if (sub !== "freigeben" && sub !== "ablehnen") throw new AgentUsageError("--als und --anzeige gehören nur zu agent freigabe freigeben und ablehnen.");
+  const values = new Map<string, string>();
+  const positional: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (!arg.startsWith("--")) {
+      positional.push(arg);
+      continue;
+    }
+    if (arg !== "--grund" && !(PERSON_FLAGS as readonly string[]).includes(arg)) throw new AgentUsageError(`Schalter "${arg}" passt nicht zu --als. Möglich: ${PERSON_FLAGS.join(", ")}, --grund (nur Vault, kein --cloud).`);
+    const value = args[index + 1];
+    if (value === undefined || value.startsWith("--")) throw new AgentUsageError(`${arg} braucht einen Wert.`);
+    if (values.has(arg)) throw new AgentUsageError(`${arg} darf nur einmal vorkommen.`);
+    values.set(arg, value);
+    index += 1;
+  }
+  if (PERSON_FLAGS.some((name) => !values.has(name))) throw new AgentUsageError(`${PERSON_FLAGS.join(", ")} gehören zusammen.`);
+  const [vault, path, ...more] = positional;
+  if (!vault || !path || more.length > 0) throw new AgentUsageError(`agent freigabe ${sub} --als braucht den Vault-Ordner und den Pfad der Map.`);
+  if (!(await stat(vault).then((info) => info.isDirectory(), () => false))) throw new AgentUsageError(`Vault-Ordner nicht gefunden: ${vault}`);
+  const result = await releaseAsPerson({ vault: resolve(vault), path, action: sub, kennung: values.get("--als")!, anzeige: values.get("--anzeige")!, version: values.get("--version")!, reason: values.get("--grund") });
+  console.log(JSON.stringify(result, null, 2));
+  return result.ok ? 0 : 1;
 }
 
 const STAND_VALUE_FLAGS = new Set(["--vault", "--cloud", "--workspace", "--stand"]);

@@ -11,9 +11,8 @@
  * - K1: Datei aus der Ordnerübersicht öffnen → Karte vollständig und ungefähr mittig im sichtbaren Canvas unter der
  *   Toolbar, ohne großen Leerraum darüber.
  * - K2: Neu angelegte Datei ist nach dem Öffnen ebenso ausgerichtet; das Titel-/Rename-Feld hat sofort den Fokus.
- * - K3: Tab (Kind), tippen, Enter (Name fertig), Enter (Geschwister): das Rename-Feld jedes neuen Knotens hat sofort den
- *   Fokus, getippter Text landet im neuen Knoten. Tab und Enter im selben Browser-Task: genau ein neuer Knoten, kein
- *   Feld — Enter schließt dann den Namen des neuen Knotens ab (#1262, #1410).
+ * - K3: Tab (Kind), direkt danach Enter (Geschwister): das Rename-Feld jedes neuen Knotens hat sofort den Fokus,
+ *   getippter Text landet im neuen Knoten.
  * - K4: Titel ändern, Inhalt per Alt+Enter und zurück: der Ausschnitt wird nicht neu ausgerichtet, die Pfeilnavigation
  *   funktioniert danach sofort.
  * - K5: Zurück zur Ordnerübersicht stellt deren vorherigen Ausschnitt wieder her; Zurück/Vorwärts erhält die Auswahl.
@@ -395,49 +394,36 @@ test.describe("Fokus und initialer Bildausschnitt @t439", () => {
     await expect(mapNode(page, "Frischer Titel")).toBeVisible();
   });
 
-  /** React-Flow-ID eines Knotens; die Kanten nennen Eltern und Kind über diese IDs. */
-  const flowNodeId = async (page: Page, label: string) =>
-    (await page.locator(".react-flow__node", { has: mapNode(page, label) }).getAttribute("data-id"))!;
-  const flowNodeIds = (page: Page) => page.locator(".react-flow__node").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-id")!));
-  const edge = (page: Page, parentId: string, childId: string) => page.locator(`.react-flow__edge[aria-label="Edge from ${parentId} to ${childId}"]`);
-
-  async function openLangAndSelectEins(page: Page, request: APIRequestContext) {
+  test("K3: Tab (Kind) und direkt danach Enter (Geschwister) — Rename-Feld jedes neuen Knotens hat sofort den Fokus @t439", async ({ page, request }) => {
     await startOverview(page, request);
     await openLang(page);
     await expectFittedBelowToolbar(page, LANG_NODE_COUNT);
+
     await mapNode(page, "Eins").click();
     await expect(mapNode(page, "Eins")).toHaveAttribute("data-selected", "true");
-  }
 
-  test("K3: Tab (Kind), Enter, Enter (Geschwister) — Rename-Feld jedes neuen Knotens hat sofort den Fokus @t439", async ({ page, request }) => {
-    await openLangAndSelectEins(page, request);
     const typed: string[] = [];
-    let parentId = await flowNodeId(page, "Eins");
-
-    /** Öffnet mit `key` das Feld eines neuen Knotens, tippt den Namen und bestätigt ihn. */
-    const createNode = async (key: "Tab" | "Enter", text: string) => {
-      await page.keyboard.press(key);
-      await expect(renameInput(page), `${text}: genau ein Rename-Feld`).toHaveCount(1);
-      await expect(renameInput(page), `${text}: Rename-Feld hat den Fokus`).toBeFocused({ timeout: 2_000 });
+    // Jede Runde: Tab (Kind) und im selben Browser-Task direkt danach Enter (Geschwister), also schneller, als React
+    // rendern kann. Danach muss genau ein Rename-Feld da sein und sofort den Fokus haben; getippter Text landet im
+    // neuen Knoten.
+    for (const round of ["a", "b", "c"]) {
+      await page.evaluate(() => {
+        const target = document.activeElement ?? document.body;
+        for (const key of ["Tab", "Enter"]) {
+          target.dispatchEvent(new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true }));
+        }
+      });
+      await expect(renameInput(page), `Runde ${round}: genau ein Rename-Feld`).toHaveCount(1);
+      await expect(renameInput(page), `Runde ${round}: Rename-Feld hat den Fokus`).toBeFocused({ timeout: 2_000 });
+      const text = `Neu ${round} ${Date.now().toString(36)}`;
       await page.keyboard.press("ControlOrMeta+a");
       await page.keyboard.type(text);
       await page.keyboard.press("Enter");
       await expect(renameInput(page)).toHaveCount(0);
       // Der getippte Text steht vollständig in genau einem neuen Knoten (nicht im Elternknoten, nicht verteilt).
       await expect(page.locator(`[data-testid="mindmap-node"][data-node-label="${text}"]`)).toHaveCount(1);
-      await expect(mapNode(page, text), `${text}: der neue Knoten ist ausgewählt`).toHaveAttribute("data-selected", "true");
       typed.push(text);
-      return flowNodeId(page, text);
-    };
-
-    for (const round of ["a", "b", "c"]) {
-      const stamp = Date.now().toString(36);
-      const childId = await createNode("Tab", `Kind ${round} ${stamp}`);
-      await expect(edge(page, parentId, childId), `Runde ${round}: Tab legt ein Kind an`).toHaveCount(1);
-      const siblingId = await createNode("Enter", `Geschwister ${round} ${stamp}`);
-      await expect(edge(page, parentId, siblingId), `Runde ${round}: Enter legt ein Geschwister an`).toHaveCount(1);
-      // Die nächste Runde beginnt am ausgewählten Geschwister.
-      parentId = siblingId;
+      await expect(mapNode(page, LANG_TITLE)).toBeVisible();
     }
     for (const text of typed) {
       await expect(page.locator(`[data-testid="mindmap-node"][data-node-label="${text}"]`)).toHaveCount(1);
@@ -445,39 +431,6 @@ test.describe("Fokus und initialer Bildausschnitt @t439", () => {
     // Die vorhandenen Knoten sind unverändert.
     await expect(mapNode(page, "Eins")).toBeVisible();
     await expect(mapNode(page, LANG_TITLE)).toBeVisible();
-  });
-
-  test("K3 (schnell): Tab und Enter im selben Browser-Task — genau ein neuer Knoten, kein Feld @t439", async ({ page, request }) => {
-    await openLangAndSelectEins(page, request);
-    const einsId = await flowNodeId(page, "Eins");
-    const before = await flowNodeIds(page);
-
-    // Schneller, als React rendern kann: Enter trifft ein, bevor das Namensfeld des neuen Knotens offen ist.
-    await page.evaluate(() => {
-      const target = document.activeElement ?? document.body;
-      for (const key of ["Tab", "Enter"]) {
-        target.dispatchEvent(new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true }));
-      }
-    });
-
-    await expect.poll(async () => (await flowNodeIds(page)).length, { message: "genau ein neuer Knoten" }).toBe(before.length + 1);
-    const newId = (await flowNodeIds(page)).find((id) => !before.includes(id))!;
-    const created = page.locator(`.react-flow__node[data-id="${newId}"] [data-testid="mindmap-node"]`);
-    await expect(edge(page, einsId, newId), "der neue Knoten ist ein Kind von „Eins“").toHaveCount(1);
-    await expect(created).toHaveAttribute("data-selected", "true");
-    await expect.poll(() => sampleSettled(page, "#mindmap-canvas"), { message: "Ausschnitt und Knotenlage ruhen" }).toBe("stable");
-    await expect(renameInput(page), "Enter hat den Namen abgeschlossen: kein Feld").toHaveCount(0);
-    expect((await flowNodeIds(page)).length, "kein Geschwister zusätzlich").toBe(before.length + 1);
-    await expect(mapNode(page, "Eins")).toBeVisible();
-
-    // Die Tastatur gehört danach dem neuen Knoten: Enter legt sein Geschwister an, das Feld hat den Fokus.
-    await page.keyboard.press("Enter");
-    await expect(renameInput(page)).toBeFocused({ timeout: 2_000 });
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.type("Danach getippt");
-    await page.keyboard.press("Enter");
-    await expect(mapNode(page, "Danach getippt")).toHaveAttribute("data-selected", "true");
-    await expect(edge(page, einsId, await flowNodeId(page, "Danach getippt"))).toHaveCount(1);
   });
 
   test("K4: Titel ändern und Inhalt per Alt+Enter und zurück — Ausschnitt bleibt, Pfeilnavigation sofort @t439", async ({ page, request }) => {

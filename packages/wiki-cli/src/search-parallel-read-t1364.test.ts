@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { KnowledgeService } from "./knowledge-service";
 import { VaultKnowledgeStore, type KnowledgeStore } from "./knowledge-store";
-import { readAhead, SEARCH_READ_CONCURRENCY } from "./read-ahead";
+import { limiter, readAhead, readInBatches, SEARCH_READ_CONCURRENCY } from "./read-ahead";
 import { AGENT_KEY_ENV, resolveVaultIdentity, setAgentRights } from "./vault-agents";
 
 const SECRET = "Quarkstrudel";
@@ -147,6 +147,44 @@ describe("readAhead (#1364)", () => {
 
   test("the default concurrency is 16", () => {
     expect(SEARCH_READ_CONCURRENCY).toBe(16);
+  });
+});
+
+describe("readInBatches and limiter (#1364)", () => {
+  test("loads the package of the index on first use and nothing beyond what is asked", async () => {
+    const calls: number[][] = [];
+    const reads = readInBatches([0, 1, 2, 3, 4, 5, 6], async (items) => (calls.push(items), items.map((item) => (item === 4 ? null : item * 10))), { batch: 3 });
+    expect([await reads.get(0), await reads.get(2)]).toEqual([0, 20]);
+    expect(calls).toEqual([[0, 1, 2]]);
+    expect([await reads.get(3), await reads.get(4), await reads.get(5)]).toEqual([30, null, 50]);
+    reads.stop();
+    expect(calls).toEqual([[0, 1, 2], [3, 4, 5]]);
+  });
+
+  test("without `batch` all items go in one call; a call that fails is null for its items, not a rejection", async () => {
+    const calls: number[][] = [];
+    const all = readInBatches([1, 2, 3], async (items) => (calls.push(items), items));
+    expect([await all.get(0), await all.get(2)]).toEqual([1, 3]);
+    expect(calls).toEqual([[1, 2, 3]]);
+    const failing = readInBatches([1, 2, 3, 4], async (items): Promise<number[]> => { if (items[0] === 3) throw new Error("boom"); return items; }, { batch: 2 });
+    expect([await failing.get(0), await failing.get(1), await failing.get(2), await failing.get(3)]).toEqual([1, 2, null, null]);
+  });
+
+  test("limiter: never more than `max` tasks at the same time, all of them run, errors pass through", async () => {
+    const limit = limiter(3);
+    let active = 0;
+    let max = 0;
+    const results = await Promise.all(Array.from({ length: 20 }, (_, index) => limit(async () => {
+      active++;
+      max = Math.max(max, active);
+      await new Promise((resolve) => setTimeout(resolve, 2));
+      active--;
+      return index;
+    })));
+    expect(results).toEqual(Array.from({ length: 20 }, (_, index) => index));
+    expect(max).toBe(3);
+    await expect(limit(async () => { throw new Error("x"); })).rejects.toThrow("x");
+    expect(await limit(async () => "danach")).toBe("danach");
   });
 });
 

@@ -62,3 +62,50 @@ export function readAhead<K, T>(items: readonly K[], read: (item: K) => Promise<
     },
   };
 }
+
+/**
+ * The bundled variant (#1364): `readMany` answers a whole package of items in one call. `get(index)` loads the package that
+ * holds `index` on first use, so a consumer that stops early asks for no package it does not reach. `batch` = the package size
+ * (default: all items in one call — the store splits that into the packages the server takes). A call that fails is `null` for
+ * every item of its package; a store never rejects for one item, so nothing else is lost.
+ */
+export function readInBatches<K, T>(items: readonly K[], readMany: (items: K[]) => Promise<Array<T | null>>, options: { batch?: number } = {}): ReadAhead<T> {
+  const size = Math.max(1, Math.floor(options.batch ?? items.length));
+  const batches = new Map<number, Promise<Array<T | null>>>();
+  let stopped = false;
+  return {
+    get(index) {
+      const number = Math.floor(index / size);
+      let batch = batches.get(number);
+      if (!batch) {
+        if (stopped) throw new Error(`readInBatches: item ${index} was not started (stopped).`);
+        batch = (async () => readMany(items.slice(number * size, (number + 1) * size)))().catch((): Array<T | null> => []);
+        batches.set(number, batch);
+      }
+      return batch.then((documents) => documents[index - number * size] ?? null);
+    },
+    stop() {
+      stopped = true;
+    },
+  };
+}
+
+/** At most `max` calls of the returned function run at the same time; the others wait their turn (#1364). */
+export function limiter(max: number): <T>(task: () => Promise<T>) => Promise<T> {
+  const limit = Math.max(1, Math.floor(max));
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  const release = () => {
+    active--;
+    waiting.shift()?.();
+  };
+  return async <T>(task: () => Promise<T>): Promise<T> => {
+    if (active >= limit) await new Promise<void>((resolve) => waiting.push(resolve));
+    active++;
+    try {
+      return await task();
+    } finally {
+      release();
+    }
+  };
+}

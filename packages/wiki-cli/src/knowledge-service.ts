@@ -85,9 +85,9 @@ import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
 import { rankMaps, similarMaps, type SimilarMap, type SimilarMapInput } from "@bloommd/core/knowledge-similar";
 import { keywordSearchHint } from "@bloommd/core/search-hint";
-import { readAhead, SEARCH_READ_CONCURRENCY } from "./read-ahead";
+import { readAhead, readInBatches, SEARCH_READ_CONCURRENCY } from "./read-ahead";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
-import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
+import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
 import { agentRightsByName, NarrowedVaultStore, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
 import { CloudAgentError, type CloudAreaRequest, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
@@ -952,10 +952,15 @@ export class KnowledgeService {
     const hits: SearchHit[] = [];
     // What the search looked at: readable, valid and within the filters, so a suggestion cannot name anything else.
     const candidates: Array<SimilarMapInput & { hits: Array<() => SearchHit> }> = [];
-    // #1364: the readable maps are read up to SEARCH_READ_CONCURRENCY at a time (a cloud map is one round trip) but evaluated
-    // below one after the other in the order of the list: hits, `similar` and their order are those of reading one by one. A map that
-    // cannot be read is skipped as before. A filter-only search that stops at `limit` reads ahead by no more than that many maps.
-    const reads = readAhead(maps, (map) => this.store.read(map.path), { concurrency: SEARCH_READ_CONCURRENCY, ...(query.trim() ? {} : { ahead: SEARCH_READ_CONCURRENCY }) });
+    // #1364: the readable maps are read in bulk when the store can (`readMany`: a cloud store asks the server for packages of maps), else
+    // up to SEARCH_READ_CONCURRENCY at a time. Either way they are evaluated below one after the other in the order of the list: hits,
+    // `similar` and their order are those of reading one by one. A map that cannot be read is skipped as before. A search with a word
+    // needs every map; a filter-only search that stops at `limit` asks for one package at a time (about `limit` maps) and reads ahead
+    // by no more than that package, or by SEARCH_READ_CONCURRENCY maps when the store reads map by map.
+    const wordSearch = query.trim() !== "";
+    const reads = this.store.readMany
+      ? readInBatches(maps.map((map) => map.path), (paths) => this.store.readMany!(paths), { batch: wordSearch ? maps.length : Math.min(READ_MANY_BATCH, Math.max(10, limit)) })
+      : readAhead(maps, (map) => this.store.read(map.path), { concurrency: SEARCH_READ_CONCURRENCY, ...(wordSearch ? {} : { ahead: SEARCH_READ_CONCURRENCY }) });
     try {
       for (let index = 0; index < maps.length; index++) {
         const map = maps[index]!;

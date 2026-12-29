@@ -155,6 +155,32 @@ test.describe("Aufgaben und Reihenfolge per Tastatur und Palette (#1267)", () =>
     });
   });
 
+  test("@t1267 Ein Feld behält den Fokus, wenn die Karte noch nachschwenkt", async ({ page, request }) => {
+    await withMap(page, request, "focus", async () => {
+      await select(page, "T1267 Alpha");
+      // Push the next node out of view, so that the arrow key has to pan the map.
+      await page.locator("#mindmap-canvas .react-flow__pane").hover({ position: { x: 20, y: 20 } });
+      await page.mouse.wheel(0, 2_500);
+      await expect(node(page, "T1267 Alpha")).not.toBeInViewport();
+      // The field takes the focus while the pan (250 ms) runs; done in the page to hit that window on any machine.
+      await node(page, "T1267 Alpha").evaluate((element) => {
+        const field = document.body.appendChild(document.createElement("input"));
+        field.id = "t1267-field";
+        element.focus();
+        // Capture phase: the app stops the arrow key before it bubbles up to the window.
+        window.addEventListener("keydown", () => window.setTimeout(() => {
+          field.focus();
+          field.dataset.hadFocus = String(document.activeElement === field);
+        }, 80), { once: true, capture: true });
+      });
+      await page.keyboard.press("ArrowDown");
+      await expect(node(page, "T1267 Beta")).toBeInViewport();
+      await expect(page.locator("#t1267-field")).toHaveAttribute("data-had-focus", "true");
+      await page.waitForTimeout(500);
+      await expect(page.locator("#t1267-field")).toBeFocused({ timeout: 1_000 });
+    });
+  });
+
   test.describe("Touch, Tablet", () => {
     test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true });
 

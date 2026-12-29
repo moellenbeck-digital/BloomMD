@@ -177,6 +177,11 @@ export interface SearchOptions extends KnowledgeFilter {
   limit?: number;
   /** The `limit` of the keyword hits `hybrid` answers with when there is no semantic side; without it `limit` counts. */
   fallbackLimit?: number;
+  /**
+   * Internal (#1365), set by `hybrid` for its keyword list L only: order the maps by fit even when all hits fit into `limit`,
+   * so the rank in the fusion is the fit and not the file order. Without it (mode `keyword`) file order holds while everything fits.
+   */
+  rankByFit?: boolean;
   now?: Date;
   /**
    * `keyword` (default, the search as it always was), `semantic` or `hybrid` (#695). Anything else is refused. Without a
@@ -1000,7 +1005,7 @@ export class KnowledgeService {
     } finally {
       reads.stop();
     }
-    hits.push(...pickHits(query, candidates.filter((candidate) => candidate.hits.length > 0), limit).map((hit) => hit()));
+    hits.push(...pickHits(query, candidates.filter((candidate) => candidate.hits.length > 0), limit, options.rankByFit === true).map((hit) => hit()));
     // Only path and title leave: `matched` would repeat words of the query, which the actor typed but a measurement of leaks cannot tell from a forbidden text.
     const similar: SimilarSuggestion[] = hits.length === 0 ? similarMaps(query, candidates).map(({ path, title }) => ({ path, title })) : [];
     return { query, hits: hits.slice(0, limit), ...(similar.length > 0 ? { similar } : {}) };
@@ -1034,7 +1039,7 @@ export class KnowledgeService {
     }
 
     const limit = Math.min(Math.max(1, Math.trunc(options.limit ?? HYBRID_DEFAULT_LIMIT)), HYBRID_LIST_LIMIT);
-    const lexical = mode === "hybrid" ? (await this.keywordSearch(query, { ...options, limit: HYBRID_LIST_LIMIT })).hits : [];
+    const lexical = mode === "hybrid" ? (await this.keywordSearch(query, { ...options, limit: HYBRID_LIST_LIMIT, rankByFit: true })).hits : [];
     const semantic = answer.hits.filter((hit) => options.area === undefined || inArea(this.areaOf(hit.path), options.area)).slice(0, HYBRID_LIST_LIMIT);
 
     const key = (node: RankedNode) => `${node.path}\u0000${node.nodeId}`;
@@ -2218,13 +2223,17 @@ export class KnowledgeService {
 /**
  * The hits to return. All of them in file order while they fit. When they do not, file order would hide the best map
  * behind others that only mention the word: the best fitting maps come first, and every map gets one hit before any gets a second.
+ * `always` (#1365, the keyword list of `hybrid`): the fit order holds also when everything fits, as the order is a rank there.
+ * When `rankMaps` gives nothing, the file order stays.
  */
-function pickHits<H>(query: string, maps: Array<SimilarMapInput & { hits: H[] }>, limit: number): H[] {
-  if (maps.reduce((sum, map) => sum + map.hits.length, 0) <= limit) return maps.flatMap((map) => map.hits);
+function pickHits<H>(query: string, maps: Array<SimilarMapInput & { hits: H[] }>, limit: number, always = false): H[] {
+  if (!always && maps.reduce((sum, map) => sum + map.hits.length, 0) <= limit) return maps.flatMap((map) => map.hits);
   const ranked = rankMaps(query, maps);
   const order = ranked.length > 0 ? ranked.map(({ map }) => map) : maps;
   const taken = order.map(() => 0);
-  for (let left = limit, round = 0; left > 0; round++) {
+  // Fewer hits than `limit` (possible with `always`): stop after the longest list, or the loop would never end.
+  const rounds = Math.max(0, ...order.map((map) => map.hits.length));
+  for (let left = limit, round = 0; left > 0 && round < rounds; round++) {
     for (let index = 0; index < order.length && left > 0; index++) {
       if (order[index]!.hits.length > round) { taken[index]!++; left--; }
     }

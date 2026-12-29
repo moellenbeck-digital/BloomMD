@@ -4,7 +4,7 @@
 # frische Datenbank, einen frischen Sync-Server und einen frischen App-Server wie ein neuer CI-Job. Ungerade Runden
 # ohne, gerade Runden mit voller CPU-Last.
 export T1461_MAIL_LIMIT=1000
-BUDGET="${T1461_BUDGET:-780}"
+BUDGET="${T1461_BUDGET:-900}"
 SKIP="Experiment|t469|t835|t743|Sync-Ticket noch unterwegs|Notiz gewechselt|Wiederherstellen, w|Wiederhergestellt, aber|gleicher Name und Titel im Ordner"
 ROOT="$(cd ../.. && pwd)"
 BASE_URL="${PLAYWRIGHT_AGENT_GATE_DATABASE_URL}"
@@ -40,7 +40,7 @@ while [ $(( $(date +%s) - start )) -lt "$BUDGET" ]; do
   fresh="alt"
   if [ "$CAN_RESET" = 1 ] && fresh_stack "$round"; then fresh="frisch"; else echo "=== t1461 Runde $round: kein frischer Stack ==="; export PLAYWRIGHT_AGENT_GATE_DATABASE_URL="$BASE_URL"; fi
   hogs=(); load="ohne Last"
-  if [ $((round % 2)) = 0 ]; then
+  if true; then
     load="mit Last"
     for _ in $(seq 1 "$(nproc)"); do ( while :; do :; done ) & hogs+=($!); done
   fi

@@ -490,6 +490,23 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t439 K3" 2 0
+      # Missing note behind a tab (@t1222): only these cases of document-tabs.spec.ts. Strict: exactly 4 cases, none skipped.
+      # It reuses the production build above.
+      - name: Run missing note tab end-to-end tests (@t1222)
+        working-directory: apps/app
+        timeout-minutes: 10
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_TEST_MODE: "1"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/t1222.log"
+          bun run test:e2e -- --project=chromium e2e/document-tabs.spec.ts -g @t1222 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t1222 missing note tab" 4 0
       # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
       # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
       # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
@@ -974,14 +991,14 @@ jobs:
           set -euo pipefail
           psql -h localhost -U bloommd -d bloommd_agent_gate -v ON_ERROR_STOP=1 -c "create database bloommd_offline_cloud"
           DATABASE_URL="postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud" bun run --cwd apps/app db:migrate
-      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 32 passed and exactly 2 skipped. offline-collaboration has five
-      # cases, sync-unsaved-t1248 sixteen, @t1213 (sync-reopen) three, rename-open-note-t1221 nine and @t1307 (unsent notes) one; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
+      # The step is strict (#1014, scripts/ci-playwright-summary.sh): exactly 34 passed and exactly 2 skipped. offline-collaboration has five
+      # cases, sync-unsaved-t1248 sixteen, @t1213 (sync-reopen) three, rename-open-note-t1221 eleven (two of them @t1223) and @t1307 (unsent notes) one; the two @t493 cases (restart of the sync server) skip themselves unless the project is chromium-offline, because
       # they need a local sync server to restart. They stay skipped in cloud mode, so the expectation is 2 skipped, not 0; a
       # third skip, a missing case or a failed one turns the step red. Playwright exits 0 for skipped cases, so the exit code
       # alone proves nothing. A flaky case (passed only on a retry; CI: 2 retries) turns the step red (#1049); look at the retry
-      # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 32.
+      # traces. Playwright counts it as flaky, not as passed, so passed + flaky must be 34.
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
-      - name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1248, @t1307, #492)
+      - name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1223, @t1248, @t1307, #492)
         working-directory: apps/app
         timeout-minutes: 40
         env:
@@ -996,7 +1013,7 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 32 2
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline cloud mode" 34 2
 
   # `agent gate` in the cloud: migrated database and its sync server.
   e2e-agent-gate:

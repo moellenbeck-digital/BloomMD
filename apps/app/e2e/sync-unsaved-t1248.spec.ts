@@ -369,6 +369,10 @@ for (const choice of ["conflict-keep-mine", "conflict-reload", "conflict-save-co
       await expect(a.page.getByTestId("conflict-dialog")).toBeVisible();
       // Every answer of the dialog ends with the note being loaded again.
       const reloaded = a.page.waitForResponse((response) => response.request().method() === "GET" && new URL(response.url()).pathname === apiUrl(run!.alphaFile));
+      let copy = "";
+      a.page.on("request", (request) => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/mindmaps") copy = request.postDataJSON().filename;
+      });
       await a.page.getByTestId(choice).click();
       await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
       await (await reloaded).finished();
@@ -385,6 +389,11 @@ for (const choice of ["conflict-keep-mine", "conflict-reload", "conflict-save-co
       if (choice === "conflict-keep-mine") expect(titles).toEqual(expect.arrayContaining(["Alpha von A", "Kind von A"]));
       // "Load stored" and "save copy" leave the own edits out of the note.
       else expect(titles.filter((title) => title.startsWith("Alpha von A") || title.startsWith("Kind von A"))).toEqual([]);
+      if (choice === "conflict-save-copy") {
+        const copied = (await serverTitles(run, copy)).join(" | ");
+        expect(copied, "the copy holds the own edits").toContain("Alpha von A");
+        expect(copied).toContain("Kind von A");
+      }
       console.log(`@t1419 ${choice}:`, titles.join(" | ").replaceAll(run.tag, ""));
       await a.page.reload();
       await openDocument(a.page, run, { requireSync: false });

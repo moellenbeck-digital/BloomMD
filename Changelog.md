@@ -1,6 +1,8 @@
 # Changelog
 
 ## In Entwicklung
+
+## [Web-App 0.8.0-develop.86, Marketing 0.8.0-develop.86, Sync 0.8.0-develop.86, Wiki-CLI 0.8.0-develop.86] - 29.12.2026
 - Neu (Wiki): Bündel im Open Knowledge Format v0.3 werden gelesen, `superseded_by` nennt Agenten die Nachfolgeseite. Ein unbekannter `status` zählt als Entwurf statt als stabil, und eine Prüfung gilt nicht mehr, wenn die Seite danach neu erzeugt wurde (`generated.at`). Geschrieben wird weiter v0.2. / New (wiki): bundles in the Open Knowledge Format v0.3 are read, and `superseded_by` tells agents the replacement page. An unknown `status` counts as draft instead of stable, and a sign-off no longer holds once the page was generated again (`generated.at`). BloomMD still writes v0.2.
 - Behoben (Wiki): Seiten, deren `stale_after` eine Uhrzeit enthält, laufen jetzt ab, auch in der exportierten Wiki-Seite. Ein nicht lesbares Datum gilt als abgelaufen und wird im Lint genannt. / Fixed (wiki): pages whose `stale_after` includes a time now expire, also in the exported wiki page. An unreadable date counts as expired and is named by lint.
 - Behoben (Knoten-Editor): Ändert jemand anderes Fälligkeit, Verantwortliche, Quelle, URL oder Ziel eines offenen Knotens, zeigt das Feld den neuen Wert. Vorher blieb der alte stehen, und beim Verlassen des Felds ersetzte er die Änderung ohne Meldung. Was du gerade tippst, bleibt stehen (Ticket 1422). / Fixed (node editor): if someone else changes the due date, assignee, citation, URL or target of an open node, the field shows the new value. Before, it kept the old one, and leaving the field replaced the change without a message. What you are typing stays (ticket 1422).

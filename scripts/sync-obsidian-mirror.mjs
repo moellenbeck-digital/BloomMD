@@ -57,6 +57,7 @@ const excludedCanonicalPaths = new Set([
   "shared-runtime.js",
   "styles.css",
   "bun.lock",
+  "bunfig.toml",
   "MIRROR.json",
   "package.json",
   generatedParserPath,

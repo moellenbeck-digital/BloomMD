@@ -25,6 +25,7 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
   persistRef.current = persist;
   const pending = useRef<Promise<void> | null>(null);
   const moving = useRef(false);
+  const idle = useRef<Promise<void>>(Promise.resolve());
   const [transitioning, setTransitioning] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -69,6 +70,8 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
     // An inline root rename may itself start a guarded transition during blur.
     if (moving.current) return;
     moving.current = true;
+    let done!: () => void;
+    idle.current = new Promise<void>((resolve) => { done = resolve; });
     setTransitioning(true);
     try {
       await flush();
@@ -76,8 +79,23 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
     } finally {
       moving.current = false;
       setTransitioning(false);
+      done();
     }
   }, [flush]);
+
+  /**
+   * Saves, then takes no input until `released` settles (#1376). Resolves once saved; rejects when
+   * the save fails. A switch already under way is waited for instead of being skipped.
+   */
+  const hold = useCallback((released: Promise<void>) => new Promise<void>((saved, failed) => {
+    void (async () => {
+      let held = false;
+      while (!held) {
+        while (moving.current) await idle.current;
+        await transition(async () => { held = true; saved(); await released; });
+      }
+    })().catch(failed);
+  }), [transition]);
 
   // Save now, not after the 1 s debounce, when the window is about to close or quit (#552).
   const saveBeforeClose = useCallback(async () => {
@@ -120,5 +138,5 @@ export function useDesktopAutosave(persist: (doc: MindMapDocument) => Promise<vo
     setError(null);
   }, [yDoc]);
 
-  return { enabled, switchable, setEnabled, flush, saveBeforeClose, transition, transitioning, saving, error, dirty: revision > savedRevision };
+  return { enabled, switchable, setEnabled, flush, saveBeforeClose, hold, transition, transitioning, saving, error, dirty: revision > savedRevision };
 }

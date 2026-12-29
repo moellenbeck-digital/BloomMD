@@ -56,7 +56,7 @@ import {
 } from "@bloommd/ui";
 import { collapsedAncestors } from "./external-node";
 import type { MindMapDocument, MindMapListEntry, NoteRevision, SharedDocumentBinding } from "@bloommd/core/browser";
-import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, type SharedDocumentMirrorFileAdapter, yDocToDocument } from "@bloommd/core/browser";
+import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, type SharedDocumentMirrorFileAdapter, withNewDocumentId, yDocToDocument } from "@bloommd/core/browser";
 import {
   listMindmaps, openMindmap, openWorkspace, saveMindmap, onFileChanged,
   chooseDirectory, chooseResourceFile, importFile, saveExport, createMindmap, createFolder, listFolders, listTemplates, serializeMindmap,
@@ -64,7 +64,7 @@ import {
   listConnectionProfiles, saveConnectionProfile, connectProfile, useLocalConnection, deleteConnectionProfile, setConnectionProfileWorkspace,
   listRemoteWorkspaces, selectRemoteWorkspace,
   getConnectionMode, onConnectionModeChanged, getBuildInfo, onAboutRequested, onCloseRequested, answerClose,
-  consumeExternalFile, onExternalFileOpened,
+  consumeExternalFile, onExternalFileOpened, onHoldForExternalOpen, onExternalOpenAborted,
   getSyncTicket, getSharedDocument, getSharedSyncTicket, listProfileWorkspaces, choosePublicationFolder, selectOpenFolderForPublication, previewFolderPublication, publishFolderAsWorkspace, listFolderShares, getFolderActivity, resolveFolderActivity, disconnectFolderShare, shareLocalMindmap, unshareLocalMindmap, updateSharedDocumentBinding, readResource, openExternalUrl, recordE2EState,
   submitFeedback, getUpdateState, checkForUpdate, downloadUpdate, applyUpdate, onUpdateStatus, setApplicationLocale,
 } from "./rpc";
@@ -541,7 +541,25 @@ export function App() {
     }
   }, [activeRemoteWorkspace, connectionMode, locale, syncUrl, t.documentConflict, t.fileSaveFailed, t.workspaceReadOnly]);
   const autosave = useDesktopAutosave(persistDocument, { switchable: connectionMode === "local" });
-  const { flush: flushAutosave, saveBeforeClose, transition: saveBeforeTransition } = autosave;
+  const { flush: flushAutosave, saveBeforeClose, hold: saveAndHold, transition: saveBeforeTransition } = autosave;
+
+  // A file opened from outside (#1376): the desktop process switches folders only after this save.
+  const releaseExternalOpen = useRef<(() => void) | null>(null);
+  const externalOpens = useRef(0);
+  useEffect(() => {
+    onExternalOpenAborted(() => releaseExternalOpen.current?.());
+    onHoldForExternalOpen(async () => {
+      const released = new Promise<void>((resolve) => { releaseExternalOpen.current = resolve; });
+      try {
+        await saveAndHold(released);
+        return { saved: true };
+      } catch (error) {
+        console.error("[BloomMD] Save before opening a file failed:", error);
+        useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : String(error));
+        return { saved: false };
+      }
+    });
+  }, [saveAndHold]);
 
   // Cmd+W / Cmd+Q (#552): the desktop process waits for this save before it closes or quits.
   const [closeFailure, setCloseFailure] = useState<{ intent: CloseIntent; message: string } | null>(null);
@@ -900,10 +918,16 @@ export function App() {
       }>).detail;
       if (!detail.file) return;
       if ((detail.kind === "portal" || detail.kind === "file") && isMarkdownResource(detail.file)) {
-        void loadFile(detail.file).then(() => {
+        const target = detail.file;
+        // Like the file list: what cannot be saved keeps the note open instead of being dropped (#1372).
+        void saveBeforeTransition(async () => {
+          await loadFile(target);
           if (detail.targetNodeId && useMindMapStore.getState().document?.nodes.has(detail.targetNodeId)) {
             useMindMapStore.getState().setSelectedNodeId(detail.targetNodeId);
           }
+        }).catch((error) => {
+          console.error("[BloomMD] File navigation failed:", error);
+          useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : t.filesLoadFailed);
         });
         return;
       }
@@ -930,7 +954,7 @@ export function App() {
       window.removeEventListener("bloommd:choose-resource", chooseResource);
       window.removeEventListener("bloommd:open-resource", openResource);
     };
-  }, [loadFile, locale]);
+  }, [loadFile, saveBeforeTransition, locale]);
 
   useEffect(() => {
     const previewResource = (event: Event) => {
@@ -984,7 +1008,7 @@ export function App() {
       // "Cloud" also works offline, with what the screen holds.
       readRoom: async () => source === "local" ? syncedRoomMarkdown() : roomMarkdown(),
       saveCopy: async (markdown) => {
-        await createMindmap(localFilename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, markdown);
+        await createMindmap(localFilename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, withNewDocumentId(markdown));
         await refreshFileList();
       },
     });
@@ -1004,7 +1028,7 @@ export function App() {
       }
       if (resolution === "save-copy") {
         const copy = pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
-        await createMindmap(copy, pending.mine);
+        await createMindmap(copy, withNewDocumentId(pending.mine));
         await refreshFileList();
         // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
         if (pending.theirs === "") return await loadFile(copy, false, true);
@@ -1237,7 +1261,8 @@ export function App() {
         ownWrite = allowed === "known";
       } else if (shared && isActiveFile && room) {
         const result = await shared.applyRemoteMarkdown(serializeForTransport(yDocToDocument(room)), shared.getBinding().lastKnownCloudVersion);
-        if (result.kind === "conflict") throw new Error("SAVE_FAILED");
+        // "offline": the room could not be read, so the file does not hold the new title.
+        if (result.kind === "conflict" || result.kind === "offline") throw new Error("SAVE_FAILED");
         if (result.kind !== "revoked") {
           titlePersistedBeforeRename = true;
           return;
@@ -2042,6 +2067,8 @@ export function App() {
     });
 
     onExternalFileOpened((external) => {
+      const open = ++externalOpens.current;
+      releaseExternalOpen.current?.();
       documentRequests.current.invalidate();
       listRequests.current.invalidate();
       fileChanges.current?.clear();
@@ -2053,17 +2080,29 @@ export function App() {
       setReconnectFailedUrl(null);
       setReconnectFailedProfileId(null);
       // A folder open has no file to show: reload the list and render the workspace map.
-      void refreshFileList().then((files) => {
+      void refreshFileList().then(async (files) => {
+        // A later open replaced this one; its filename belongs to another folder.
+        if (open !== externalOpens.current) return;
         if (external.kind === "file" && external.filename) {
-          void loadFile(external.filename).then(() => reportExternalNode(external.nodeId));
+          await loadFile(external.filename).then(() => reportExternalNode(external.nodeId));
         } else if (external.kind === "folder" && files.length > 0) {
-          loadWorkspace("externalFileOpened");
+          await loadWorkspace("externalFileOpened");
         } else {
           useMindMapStore.getState().setDocument(null);
           currentFileRef.current = null;
           setActiveLocalFilename(null);
           reportE2EState({ source: "externalFileOpened", activeFile: null, emptyWorkspace: true, workspaceMode: true });
         }
+      }).catch((error: unknown) => {
+        if (open !== externalOpens.current) return;
+        console.error("[BloomMD] The file opened from outside could not be read:", error);
+        // Gone or unreadable meanwhile: nothing of the previous folder stays selected.
+        if (!useMindMapStore.getState().document) {
+          setFiles([]);
+          currentFileRef.current = null;
+          setActiveLocalFilename(null);
+        }
+        useMindMapStore.getState().setStatusMessage(t.filesLoadFailed);
       });
     });
   }, [locale, refreshConnectionProfiles]);

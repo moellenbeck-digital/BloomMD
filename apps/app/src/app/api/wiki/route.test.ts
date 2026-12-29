@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fsPromises from "node:fs/promises";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -225,6 +226,20 @@ describe("public Wiki: broken pages and path spellings (#950)", () => {
     expect(byTarget.get("offen/bild.png")?.availability).toBe("available");
     for (const target of ["intern/bild.png", "./intern/bild.png", "intern/./bild.png", "intern//bild.png"]) {
       expect(byTarget.get(target)).toMatchObject({ availability: "missing", byteSize: null });
+    }
+  });
+});
+
+// #1374: with 1,000 pages the disk reads are most of the answer time, so a request reads each page once.
+describe("GET /api/wiki reads", () => {
+  test("reads every page file once per request", async () => {
+    const reads = spyOn(fsPromises, "readFile");
+    try {
+      expect((await GET()).status).toBe(200);
+      const count = (name: string) => reads.mock.calls.filter(([path]) => String(path).endsWith(join("concepts", name))).length;
+      expect({ p: count("p.md"), q: count("q.md") }).toEqual({ p: 1, q: 1 });
+    } finally {
+      reads.mockRestore();
     }
   });
 });

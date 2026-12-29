@@ -65,7 +65,7 @@ describe("desktop mainview contract", () => {
     expect(source).toContain("external.kind === \"file\" && external.filename && fileList.some((file) => file.filename === external.filename) ? external.filename : null");
     expect(source).toContain("if (initial) await loadFile(initial).then(() => reportExternalNode(external.nodeId)); else if (external.kind === \"folder\" && fileList.length > 0) await loadWorkspace(\"initialExternalFolder\"); else if (fileList.length > 0) await loadWorkspace(\"initialLoad\"); else reportE2EState({ source: \"initialLoad\", activeFile: null, emptyWorkspace: true, workspaceMode: true });");
     expect(source).toContain(".finally(() => setLoading(false))");
-    expect(source).toContain("if (external.kind === \"file\" && external.filename) { void loadFile(external.filename).then(() => reportExternalNode(external.nodeId)); } else if (external.kind === \"folder\" && files.length > 0) { loadWorkspace(\"externalFileOpened\"); }");
+    expect(source).toContain("if (external.kind === \"file\" && external.filename) { await loadFile(external.filename).then(() => reportExternalNode(external.nodeId)); } else if (external.kind === \"folder\" && files.length > 0) { await loadWorkspace(\"externalFileOpened\"); }");
     expect(source).toContain("source: \"loadFile\", activeFile: filename, emptyWorkspace: false, documentTitle: doc.frontmatter.title, nodeCount: doc.nodes.size");
     expect(source).toContain("source, activeFile: null, emptyWorkspace: doc.nodes.size <= 1, documentTitle: doc.frontmatter.title, nodeCount: doc.nodes.size, referenceEdgeCount: doc.references?.length ?? 0, workspaceMode: true");
   });

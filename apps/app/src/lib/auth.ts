@@ -54,6 +54,8 @@ const AGENT_OWNER_PATH = /^\/api\/workspaces\/[^/]+\/(agent-rights|agent-token-p
  * that logs keep). Limited tokens, also read-only ones, may use it; what they find is decided by the rights of the token, as everywhere.
  */
 const SEMANTIC_SEARCH_PATH = /^\/api\/workspaces\/[^/]+\/semantic-search\/?$/;
+/** #1364: the bundled read is a read that travels as POST (a list of paths in the body); a read-only token may use it. */
+const READ_MANY_PATH = /^\/api\/mindmaps\/agent-access\/read-many\/?$/;
 
 /**
  * Whether a token's limits allow this request. Limited tokens (read-only, bound to workspaces or
@@ -64,7 +66,8 @@ const SEMANTIC_SEARCH_PATH = /^\/api\/workspaces\/[^/]+\/semantic-search\/?$/;
 export function accessTokenAllows(request: Request, token: { scope: "read" | "write"; workspaceIds: string[] | null; agentName?: string | null }): boolean {
   const requestPath = pathOf(request);
   const isSemanticSearch = request.method.toUpperCase() === "POST" && requestPath !== null && SEMANTIC_SEARCH_PATH.test(requestPath);
-  if (token.scope === "read" && !READ_METHODS.has(request.method.toUpperCase()) && !isSemanticSearch) return false;
+  const isBundledRead = request.method.toUpperCase() === "POST" && requestPath !== null && READ_MANY_PATH.test(requestPath);
+  if (token.scope === "read" && !READ_METHODS.has(request.method.toUpperCase()) && !isSemanticSearch && !isBundledRead) return false;
   const limited = token.scope === "read" || Boolean(token.workspaceIds?.length) || Boolean(token.agentName);
   if (!limited) return true;
   try {

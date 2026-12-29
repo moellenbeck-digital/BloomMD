@@ -11,6 +11,7 @@ import { knowledgeVersion, type KnowledgeNodeInput } from "@bloommd/core/knowled
 import { parseFile, serializeForTransport } from "@bloommd/core/parser";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
 import { CloudAgentApi, CloudAgentError, cloudRequest, TOKEN_REFUSED_MESSAGE, type CloudOptions as CloudConnection } from "./cloud-agent";
+import { limiter, readAhead, SEARCH_READ_CONCURRENCY } from "./read-ahead";
 import { downloadHint, ICLOUD_ACCESS, VaultFileNotDownloadedError, withICloudDownload, type ICloudAccess } from "./icloud-files";
 
 export interface KnowledgeMapEntry {
@@ -60,6 +61,11 @@ export interface KnowledgeStore {
   readonly kind: "vault" | "cloud";
   list(): Promise<KnowledgeMapEntry[]>;
   read(path: string): Promise<KnowledgeDocument>;
+  /**
+   * Many maps at once (cloud only, #1364): one entry per path in the order asked, `null` for a map that cannot be read
+   * (not there, not allowed, broken) — never a rejection for a single map. Same rights as `read`.
+   */
+  readMany?(paths: readonly string[]): Promise<Array<KnowledgeDocument | null>>;
   /** Writes when `expectedVersion` still matches (null = must not exist yet). */
   write(path: string, markdown: string, expectedVersion: string | null, meta?: KnowledgeWriteMeta): Promise<KnowledgeWriteResult>;
   /** The one path a vault map is known by, however it was asked for (vault only). */
@@ -377,6 +383,22 @@ export function cloudRefusal(body: { error?: string; code?: string; allowedAreas
   return new CloudAgentError(message, status, body.code, allowed ? { allowedAreas: allowed } : {});
 }
 
+/** The body of a map as `GET /api/mindmaps/:filename` and `POST …/read-many` return it. */
+interface CloudMapBody {
+  filePath: string;
+  frontmatter: Record<string, unknown>;
+  nodes: Record<string, unknown>;
+  rootId: string;
+  preamble?: string;
+  storage?: { version?: number };
+}
+
+const READ_MANY_PATH = "/api/mindmaps/agent-access/read-many";
+/** The server takes at most 100 paths per call (#1364). */
+export const READ_MANY_BATCH = 100;
+/** Packages in flight at the same time. */
+export const READ_MANY_CONCURRENCY = 4;
+
 export class CloudKnowledgeStore implements KnowledgeStore {
   readonly kind = "cloud" as const;
   readonly stateDir: string;
@@ -410,14 +432,10 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     // Only 404 means "no such map" (production 0.8.0-develop.71 and main both answer an unknown map so); any other status stays a failure.
     if (response.status === 404) throw new KnowledgeMapNotFoundError(path);
     if (!response.ok) throw new Error(`BloomMD cloud could not read ${path} (${response.status}).`);
-    const body = (await response.json()) as {
-      filePath: string;
-      frontmatter: Record<string, unknown>;
-      nodes: Record<string, unknown>;
-      rootId: string;
-      preamble?: string;
-      storage?: { version?: number };
-    };
+    return this.toDocument(path, (await response.json()) as CloudMapBody);
+  }
+
+  private toDocument(path: string, body: CloudMapBody): KnowledgeDocument {
     const markdown = serializeForTransport({
       filePath: body.filePath,
       frontmatter: body.frontmatter as never,
@@ -429,6 +447,64 @@ export class CloudKnowledgeStore implements KnowledgeStore {
     const version = body.storage?.version ?? 0;
     this.versions.set(path, version);
     return { path, markdown, version: String(version), storedPath: body.filePath };
+  }
+
+  /** `undefined` until the server has answered once; `false` when it does not know the bundled read (older server). */
+  private readManySupported: boolean | undefined;
+
+  /**
+   * #1364: the maps in packages of at most READ_MANY_BATCH paths, at most READ_MANY_CONCURRENCY packages at the same time —
+   * one round trip per package instead of one per map. A server that does not know the endpoint (404/405), or a package that
+   * fails, is read map by map, SEARCH_READ_CONCURRENCY at a time for the whole store: same result, only slower. A map the server answers with
+   * `null` (locked or missing, the server does not say which) stays `null` and is not asked for again.
+   */
+  async readMany(paths: readonly string[]): Promise<Array<KnowledgeDocument | null>> {
+    const chunks: string[][] = [];
+    for (let start = 0; start < paths.length; start += READ_MANY_BATCH) chunks.push(paths.slice(start, start + READ_MANY_BATCH));
+    const reads = readAhead(chunks, (chunk) => this.readChunk(chunk), { concurrency: READ_MANY_CONCURRENCY });
+    const documents: Array<KnowledgeDocument | null> = [];
+    try {
+      for (let index = 0; index < chunks.length; index++) {
+        const chunk = await reads.get(index);
+        documents.push(...(chunk ?? chunks[index]!.map(() => null)));
+      }
+    } finally {
+      reads.stop();
+    }
+    return documents;
+  }
+
+  private async readChunk(paths: string[]): Promise<Array<KnowledgeDocument | null>> {
+    if (this.readManySupported === false) return this.readEach(paths);
+    let response: Response;
+    try {
+      response = await this.request(READ_MANY_PATH, { method: "POST", body: JSON.stringify({ paths }) });
+    } catch {
+      return this.readEach(paths);
+    }
+    if (response.status === 404 || response.status === 405) {
+      this.readManySupported = false;
+      return this.readEach(paths);
+    }
+    if (!response.ok) return this.readEach(paths);
+    const body = (await response.json().catch(() => null)) as { documents?: unknown } | null;
+    if (!body || !Array.isArray(body.documents) || body.documents.length !== paths.length) return this.readEach(paths);
+    this.readManySupported = true;
+    return body.documents.map((entry, index) => {
+      if (!entry || typeof entry !== "object") return null;
+      try {
+        return this.toDocument(paths[index]!, entry as CloudMapBody);
+      } catch {
+        return null;
+      }
+    });
+  }
+
+  /** Map by map, but all packages of this store together stay within SEARCH_READ_CONCURRENCY reads. */
+  private readonly single = limiter(SEARCH_READ_CONCURRENCY);
+
+  private async readEach(paths: string[]): Promise<Array<KnowledgeDocument | null>> {
+    return Promise.all(paths.map((path) => this.single(() => this.read(path)).catch((): null => null)));
   }
 
   async write(path: string, markdown: string, expectedVersion: string | null, meta: KnowledgeWriteMeta = {}): Promise<KnowledgeWriteResult> {

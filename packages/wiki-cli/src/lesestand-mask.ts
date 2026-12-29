@@ -2,6 +2,7 @@
  * Removes what a card of a Lesestand (#1474) says about maps its identity may not read, in every spelling. Only the
  * Lesestand uses it: it knows the unfiltered list of the vault, so it can search for the real paths instead of link forms.
  */
+import { relative } from "node:path/posix";
 import { parseFrontmatter, stringifyFrontmatter } from "@bloommd/core/frontmatter";
 import { extractLinks } from "@bloommd/core";
 import { HIDDEN_LINK_TEXT, linkCandidatePaths, maskHiddenLinks } from "./agent-context";
@@ -84,14 +85,22 @@ interface Pattern {
 
 const pattern = (path: string, spelled: string): Pattern => ({ text: view(stem(spelled), false).text, needsMd: !path.includes("/") });
 
-/** How a text can name these maps: the path, and the path as written from the folder of the card. Full paths are folded once. */
+/** How a text can name these maps: the path, and as written from the folder of the card (also with `../`). Full paths are folded once. */
 function patterns(paths: readonly string[]): (fromPath: string) => Pattern[] {
   const full = paths.map((path) => pattern(path, path));
+  const folders = new Map<string, Pattern[]>();
   return (fromPath) => {
     const folder = fromPath.slice(0, fromPath.lastIndexOf("/") + 1);
     if (!folder) return full;
-    const near = paths.filter((path) => path.startsWith(folder)).map((path) => path.slice(folder.length));
-    return full.concat(near.map((path) => pattern(path, path)));
+    let found = folders.get(folder);
+    if (!found) {
+      found = full.concat(paths.map((path) => {
+        const near = relative(folder, path);
+        return pattern(near, near);
+      }));
+      folders.set(folder, found);
+    }
+    return found;
   };
 }
 
@@ -130,8 +139,13 @@ export function hiddenMasker({ canRead, all }: HiddenAccess): (markdown: string,
   const readName = (target: string) => view(stem(target.trim()), true).text;
   const isHiddenName = (target: string) => !/[\/\\]/.test(target) && hiddenNames.has(readName(target));
 
-  /** Is this value of a reference field one that must not be shown? `named` = a bare word can name a map. */
-  const hiddenValue = (value: string, fromPath: string, named: boolean): boolean => {
+  const hiddenKnown = new Set(hidden.map((path) => fold(path)));
+
+  /**
+   * Is this value of a reference field one that must not be shown? `named` = a bare word can name a map.
+   * `freeText` = the field also takes prose: only a wiki link, `.md` or the path of an existing hidden map is a reference.
+   */
+  const hiddenValue = (value: string, fromPath: string, named: boolean, freeText = false): boolean => {
     let text = value.trim();
     const wiki = /^!?\[\[([^\]]*)\]\]$/.exec(text);
     if (wiki) text = wiki[1]!.split(/\\?\|/)[0]!.trim();
@@ -145,6 +159,7 @@ export function hiddenMasker({ canRead, all }: HiddenAccess): (markdown: string,
     }
     if (!pathLike) return false;
     const candidates = linkCandidatePaths(path.replace(/\\/g, "/"), fromPath);
+    if (freeText && !wiki && !/\.md$/i.test(path)) return /[\/\\]/.test(path) && candidates.some((candidate) => hiddenKnown.has(fold(candidate)));
     return candidates.some((candidate) => !canRead(candidate)) && !candidates.some((candidate) => known.has(fold(candidate)));
   };
 
@@ -157,13 +172,13 @@ export function hiddenMasker({ canRead, all }: HiddenAccess): (markdown: string,
       return comment;
     }
     let changed = false;
-    const check = (value: unknown, named: boolean) => {
-      if (typeof value !== "string" || !hiddenValue(value, fromPath, named)) return value;
+    const check = (value: unknown, named: boolean, freeText = false) => {
+      if (typeof value !== "string" || !hiddenValue(value, fromPath, named, freeText)) return value;
       changed = true;
       return HIDDEN_VALUE;
     };
     if (Array.isArray(meta.relations)) meta.relations = meta.relations.map((entry: unknown) => (entry && typeof entry === "object" ? { ...entry, target: check((entry as Record<string, unknown>).target, false) } : check(entry, false)));
-    for (const field of ["note", "blockedBy", "targetNodeId"]) if (field in meta) meta[field] = check(meta[field], field === "note");
+    for (const field of ["note", "blockedBy", "targetNodeId"]) if (field in meta) meta[field] = check(meta[field], field === "note", field !== "note");
     return changed ? `${open}${JSON.stringify(meta).replace(/-->/g, "--\\u003e")}${close}` : comment;
   });
 
@@ -171,14 +186,14 @@ export function hiddenMasker({ canRead, all }: HiddenAccess): (markdown: string,
   const maskFields = (header: string, fromPath: string): string => {
     const { data } = parseFrontmatter(header);
     let changed = false;
-    const check = (value: unknown, named: boolean): unknown => {
-      if (Array.isArray(value)) return value.map((entry) => check(entry, named));
-      if (value && typeof value === "object") return { ...value, ...("target" in value ? { target: check((value as Record<string, unknown>).target, named) } : {}) };
-      if (typeof value !== "string" || !hiddenValue(value, fromPath, named)) return value;
+    const check = (value: unknown, named: boolean, freeText: boolean): unknown => {
+      if (Array.isArray(value)) return value.map((entry) => check(entry, named, freeText));
+      if (value && typeof value === "object") return { ...value, ...("target" in value ? { target: check((value as Record<string, unknown>).target, named, freeText) } : {}) };
+      if (typeof value !== "string" || !hiddenValue(value, fromPath, named, freeText)) return value;
       changed = true;
       return HIDDEN_VALUE;
     };
-    for (const [field, named] of [["relations", false], ["replaced_by", true], ["source", false]] as const) if (field in data) data[field] = check(data[field], named);
+    for (const [field, named] of [["relations", false], ["replaced_by", true], ["source", false]] as const) if (field in data) data[field] = check(data[field], named, field === "source");
     return changed ? stringifyFrontmatter("", data) : header;
   };
 

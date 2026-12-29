@@ -93,21 +93,23 @@ async function realTarget(path: string): Promise<string> {
   return join(await realTarget(dirname(path)), relative(dirname(path), path));
 }
 
-/** A new or empty folder outside the vault. Returns the absolute path and whether it exists. */
-async function checkTarget(ordner: string, vault: string): Promise<{ target: string; exists: boolean }> {
+/** A new or empty folder outside the vault. Returns the absolute path and, if it exists, its mode. */
+async function checkTarget(ordner: string, vault: string): Promise<{ target: string; mode?: number }> {
   const invalid = (why: string) => new LesestandError("ordner_ungueltig", `Zielordner ${ordner}: ${why} Nichts wurde geschrieben.`);
   if (ordner.split(/[\\/]/).includes("..")) throw invalid("„..“ ist nicht erlaubt.");
   const target = resolve(ordner);
   const info = await lstat(target).catch(() => null);
   if (info?.isSymbolicLink()) throw invalid("Er ist eine Verknüpfung.");
   if (info && !info.isDirectory()) throw invalid("Er ist kein Ordner.");
+  // The new folder takes over this mode, so the owner must be able to fill it. Windows has no such bits.
+  if (info && process.platform !== "win32" && (info.mode & 0o700) !== 0o700) throw invalid("Dem Besitzer fehlt Lesen, Schreiben oder Betreten.");
   const real = await realTarget(target).catch(() => {
     throw invalid("Der Pfad führt ins Leere.");
   });
   const realVault = await realpath(vault);
   if (within(realVault, real) || within(real, realVault) || within(vault, target) || within(target, vault)) throw invalid("Er darf nicht im Vault liegen und den Vault nicht enthalten.");
   if (info && (await readdir(target)).length > 0) throw new LesestandError("ordner_nicht_leer", `Der Ordner ${ordner} ist nicht leer; nichts wurde geschrieben.`);
-  return { target, exists: info !== null };
+  return { target, mode: info ? info.mode & 0o7777 : undefined };
 }
 
 const collision = (path: string) => new LesestandError("pfad_kollision", `Zwei Karten unterscheiden sich nur in Groß/Klein oder Unicode-Form (${path}). Nichts wurde geschrieben.`);
@@ -140,7 +142,7 @@ interface Staging {
 /** Writes everything into `staging` and returns what the run needs to finish. */
 async function prepare(input: LesestandInput, options: LesestandOptions, vault: string, staging: Staging) {
   const caller = await openCaller({ ...input, vault });
-  const { target, exists } = await checkTarget(input.ordner, vault);
+  const { target, mode } = await checkTarget(input.ordner, vault);
   const { service } = caller;
 
   // Rights and clock are taken once; every path they opened is asked again before the folder gets its name.
@@ -220,7 +222,24 @@ async function prepare(input: LesestandInput, options: LesestandOptions, vault: 
   }
   // The list comes last.
   await write(join(folder, LESESTAND_LIST), `${JSON.stringify({ erzeugt_am: boundary.now.toISOString(), identitaet: caller.identity, karten: cards.map((card) => card.entry), ausgelassen }, null, 2)}\n`);
-  return { caller, opened, target, exists, ergebnis: { identitaet: caller.identity, karten: cards.length, ausgelassen } };
+  return { caller, opened, target, mode, ergebnis: { identitaet: caller.identity, karten: cards.length, ausgelassen } };
+}
+
+/** Every failure reaches the caller with a code. `atLog`: all was prepared, so what failed at the end of the scope is the log. */
+function asFailure(error: unknown, ordner: string, atLog: boolean): LesestandError {
+  if (error instanceof LesestandError) return error;
+  const detail = error instanceof Error ? error.message : String(error);
+  if (atLog) return new LesestandError("protokoll_fehlgeschlagen", `Das Zugriffsprotokoll ließ sich nicht schreiben (${detail}). Nichts wurde geschrieben.`);
+  return new LesestandError("schreiben_fehlgeschlagen", `Der Ordner ${ordner} wurde nicht geschrieben (${detail}).`);
+}
+
+/** Removes the neighbour folder, also with a narrow mode. If that fails, the failure says so and stays what it was. */
+async function discard(folder: string, failure: LesestandError): Promise<void> {
+  await chmod(folder, 0o700)
+    .then(() => rm(folder, { recursive: true, force: true }))
+    .catch((error: NodeJS.ErrnoException) => {
+      failure.message += ` Der Ordner ${folder} ließ sich nicht entfernen (${error.code ?? error.message}); er darf gelöscht werden.`;
+    });
 }
 
 export async function exportLesestand(input: LesestandInput, options: LesestandOptions = {}) {
@@ -231,7 +250,7 @@ export async function exportLesestand(input: LesestandInput, options: LesestandO
   let logged = false;
   try {
     // The access log is written when this scope ends, before the folder gets its name.
-    const { caller, opened, target, exists, ergebnis } = await accessScope(input.key === undefined ? "agent lesestand --fuer (Owner)" : "agent lesestand", async () => {
+    const { caller, opened, target, mode, ergebnis } = await accessScope(input.key === undefined ? "agent lesestand --fuer (Owner)" : "agent lesestand", async () => {
       const result = await prepare(input, options, vault, staging);
       prepared = true;
       return result;
@@ -241,17 +260,14 @@ export async function exportLesestand(input: LesestandInput, options: LesestandO
     const after = await caller.service.readBoundary();
     if (!(await caller.stillKnown()) || ![...opened].every((path) => after.canRead(path))) throw changed();
     // An existing folder keeps its mode; a new one stays private.
-    if (exists) await chmod(staging.path!, (await stat(target)).mode & 0o7777);
+    if (mode !== undefined) await chmod(staging.path!, mode);
     // Windows cannot rename onto a folder; elsewhere the rename replaces the empty folder in one step.
-    if (exists && process.platform === "win32") await rmdir(target);
+    if (mode !== undefined && process.platform === "win32") await rmdir(target);
     await rename(staging.path!, target);
     return { ok: true as const, ordner: target, ...ergebnis };
   } catch (error) {
-    if (staging.path) await rm(staging.path, { recursive: true, force: true });
-    if (error instanceof LesestandError) throw error;
-    const detail = error instanceof Error ? error.message : String(error);
-    // Everything was prepared, so what failed at the end of the scope is the log.
-    if (prepared && !logged) throw new LesestandError("protokoll_fehlgeschlagen", `Das Zugriffsprotokoll ließ sich nicht schreiben (${detail}). Nichts wurde geschrieben.`);
-    throw new LesestandError("schreiben_fehlgeschlagen", `Der Ordner ${input.ordner} wurde nicht geschrieben (${detail}).`);
+    const failure = asFailure(error, input.ordner, prepared && !logged);
+    if (staging.path) await discard(staging.path, failure);
+    throw failure;
   }
 }

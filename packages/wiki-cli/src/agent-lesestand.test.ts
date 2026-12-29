@@ -536,3 +536,97 @@ describe("log, modes and errors", () => {
     expect(await leftovers(base)).toEqual([]);
   });
 });
+
+describe("narrow target folders", () => {
+  const skip = process.platform === "win32" || process.getuid?.() === 0;
+  const mode = async (path: string) => (await stat(path)).mode & 0o777;
+
+  test.skipIf(skip)("an empty target its owner cannot fill is refused before anything is written", async () => {
+    const { base, root } = await vault();
+    await identities(root);
+    const seen: unknown[] = [];
+    for (const narrow of [0o500, 0o555, 0o400]) {
+      const target = join(base, `eng${narrow.toString(8)}`);
+      await mkdir(target);
+      await chmod(target, narrow);
+      const result = await lesestand(root, target, ["--fuer", "Alpha"]).catch((thrown) => ({ code: -1, json: { code: String(thrown).slice(0, 40) } }));
+      seen.push([result.code, result.json.code, await mode(target) === narrow]);
+      await chmod(target, 0o700);
+      seen.push(await files(target));
+    }
+    const left = await leftovers(base);
+    for (const name of left) await chmod(join(base, name), 0o700);
+    expect(seen).toEqual([1, 2, 3].flatMap(() => [[1, "ordner_ungueltig", true], []]));
+    expect(left).toEqual([]);
+  });
+
+  test.skipIf(skip)("a failure after writing keeps mode and error, also when the neighbour folder turned narrow", async () => {
+    const { base, root, out } = await vault();
+    await identities(root);
+    await mkdir(out);
+    await chmod(out, 0o710);
+    const error = await direct(root, out, "Alpha", undefined, {
+      beforeCommit: async () => {
+        for (const name of await leftovers(base)) await chmod(join(base, name), 0o500);
+        throw new Error("Abbruch im Test");
+      },
+    }).catch((thrown) => thrown);
+    const left = await leftovers(base);
+    for (const name of left) await chmod(join(base, name), 0o700);
+    expect(error).toMatchObject({ code: "schreiben_fehlgeschlagen" });
+    expect(error.message).toContain("Abbruch im Test");
+    expect([await mode(out), await files(out), left]).toEqual([0o710, [], []]);
+  });
+
+  test.skipIf(skip)("a neighbour folder that cannot be removed does not hide the error", async () => {
+    const { base, root, out } = await vault();
+    await identities(root);
+    const error = await direct(root, out, "Alpha", undefined, {
+      beforeCommit: async () => {
+        await chmod(base, 0o500);
+        throw new Error("Abbruch im Test");
+      },
+    }).catch((thrown) => thrown);
+    await chmod(base, 0o700);
+    expect(error).toMatchObject({ code: "schreiben_fehlgeschlagen" });
+    expect(error.message).toContain("Abbruch im Test");
+    expect(error.message).toContain(".lesestand-");
+  });
+});
+
+describe("free text and relative paths", () => {
+  test("free text in source and blockedBy stays, also with base right kein; real references go", async () => {
+    const { root, out } = await vault();
+    await identities(root);
+    await put(root, "Geheim/kwfrei.md", released("ZIELA"));
+    const texts = ["Ticket #1474", "Meeting 12/2026", "PR #12", "Freigabe Max/Tom"];
+    const card = (word: string, value: string) => released(word, [`source: ${JSON.stringify(value)}`], meta({ blockedBy: value }).body);
+    for (const [index, value] of texts.entries()) await put(root, `Arbeit/Frei${index}.md`, card("AGUT", value));
+    const references = ["[[Geheim/kwfehlt1]]", "Geheim/kwfehlt2.md", "Geheim/kwfehlt3.md#n", "Geheim/kwfrei", "Geheim/kwfrei#n"];
+    for (const [index, value] of references.entries()) await put(root, `Arbeit/Ref${index}.md`, card("ANEU", value));
+    await put(root, "Arbeit/Streng.md", released("ASELBST", ["replaced_by: Geheim/kwfehlt4", "relations:", "  - Geheim/kwfehlt5"]));
+    expect((await lesestand(root, out, ["--fuer", "Alpha"])).code).toBe(0);
+    const changedTexts: string[] = [];
+    for (const [index, value] of texts.entries()) if ((await readFile(join(out, `Arbeit/Frei${index}.md`), "utf8")) !== card("AGUT", value)) changedTexts.push(value);
+    expect(changedTexts).toEqual([]);
+    for (const index of references.keys()) expect(await readFile(join(out, `Arbeit/Ref${index}.md`), "utf8")).not.toMatch(/kwf/);
+    expect(await readFile(join(out, "Arbeit/Streng.md"), "utf8")).not.toContain("kwfehlt");
+  });
+
+  test("a hidden map written relative to a nested folder is replaced; a readable one stays", async () => {
+    const { root, out } = await vault();
+    await agentKey(root, "Delta", rights("Team/Arbeit"));
+    await put(root, "Team/Geheim/kwrel.md", released("ZIELA"));
+    await put(root, "Team/Geheim/kwrel plan.md", released("ZIELB"));
+    await put(root, "Team/Arbeit/Neben.md", released("ANEU"));
+    const forms = ["[t][r]\n\n[r]: ../Geheim/kwrel.md", '<a href="../Geheim/kwrel.md">t</a>', "[t](<../Geheim/kwrel plan.md>)"];
+    for (const [index, form] of forms.entries()) await put(root, `Team/Arbeit/Rel${index}.md`, released("AGUT", [], `\n${form}\n`));
+    const readable = released("ASELBST", [], '\n<a href="../Arbeit/Neben.md">t</a>\n');
+    await put(root, "Team/Arbeit/Sicht.md", readable);
+    expect((await lesestand(root, out, ["--fuer", "Delta"])).code).toBe(0);
+    const leaked: number[] = [];
+    for (const index of forms.keys()) if ((await readFile(join(out, `Team/Arbeit/Rel${index}.md`), "utf8")).includes("kwrel")) leaked.push(index);
+    expect(leaked).toEqual([]);
+    expect(await readFile(join(out, "Team/Arbeit/Sicht.md"), "utf8")).toBe(readable);
+  });
+});

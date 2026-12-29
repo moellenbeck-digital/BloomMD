@@ -469,18 +469,19 @@ bloommd-wiki agent lesestand /data/learnings /data/lesestand --fuer agent-x     
 - **Fristen.** `review_by` gilt vor `stale_after`. Ein Datum gilt bis zum Ende des Tages (UTC), ein Zeitpunkt läuft genau dann ab (ohne
   Zeitzone: UTC).
 - **Nie dabei:** der Bereich `Staende/`, versteckte Ordner wie `.bloommd/` und Verknüpfungen.
-- **Ablage.** Jede Karte unter ihrem Pfad. Verweise in Bereiche, die die Identität nicht lesen darf, werden in allen Schreibweisen
+- **Ablage.** Jede Karte unter ihrem Pfad. Verweise in Bereiche, die die Identität nicht lesen darf, werden in den üblichen Schreibweisen
   ersetzt: im Text durch `[ausgeblendet]`, im Kopf und in `bloommd:meta` durch `ausgeblendet`. Gesucht wird nach den Pfaden aller Karten
-  des Vaults; die Verweisfelder (`relations`, `note`, `replaced_by`, `source`) gelten auch, wenn das Ziel nicht existiert. Ein Wiki-Link
+  des Vaults; `relations`, `note` und `replaced_by` gelten auch, wenn das Ziel nicht existiert. In `source` und `blockedBy` zählen nur ein
+  Wiki-Link, eine Endung `.md` und der Pfad einer vorhandenen Karte als Verweis; anderer Text bleibt. Ein Wiki-Link
   nur mit Namen wird ersetzt, wenn der Name allein zu einer nicht lesbaren Karte gehört. Ein bloßer Name im Satz, ohne Pfad und ohne
-  `.md`, ist freier Text und bleibt stehen. Zuletzt entsteht `lesestand.json`: `erzeugt_am`, `identitaet`, `karten` (je Karte `pfad`, `titel`, `version`,
+  `.md`, ist freier Text und bleibt stehen, ebenso ungewöhnliche Kodierungen (etwa doppelt %-kodiert). Zuletzt entsteht `lesestand.json`: `erzeugt_am`, `identitaet`, `karten` (je Karte `pfad`, `titel`, `version`,
   `hash` = `contentRevision` des Originals, `dateiHash` der geschriebenen Datei, `freigegeben_von`, `freigegeben_am`, `review_by`,
   `verified`; nach Pfad sortiert) und `ausgelassen`.
 - **Ausgelassene Karten** erscheinen nur als Anzahl je Grund, nie mit Pfad: `nicht_freigegeben`, `freigabe_ohne_hash`, `text_geaendert`,
   `abgeloest`, `status_ausgeschlossen`, `status_unbekannt`, `datum_unlesbar`, `abgelaufen`, `nicht_verfuegbar` (Datei liegt nur in der Cloud
   eines Sync-Dienstes). Nicht lesbare Karten werden nicht mitgezählt.
 - **Ziel** ist ein neuer oder leerer Ordner außerhalb des Vaults (kein `..`, keine Verknüpfung). Er entsteht ganz oder gar nicht. Ein neuer
-  Ordner gehört nur dem Benutzer (0700); ein vorhandener leerer behält seine Rechte. Nach einem harten Abbruch des Prozesses kann neben dem
+  Ordner gehört nur dem Benutzer (0700); ein vorhandener leerer behält seine Rechte und wird abgelehnt (`ordner_ungueltig`), wenn dem Besitzer Lesen, Schreiben oder Betreten fehlt. Nach einem harten Abbruch des Prozesses kann neben dem
   Ziel ein Ordner `.lesestand-…` bleiben; er darf gelöscht werden.
 - **Momentaufnahme.** Der Lesestand zeigt den Vault zur Zeit des Laufs. Spätere Änderungen an Karten, Freigaben oder Rechten erreichen ihn
   nicht; dafür den Befehl neu ausführen.

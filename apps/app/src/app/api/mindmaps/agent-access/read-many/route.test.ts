@@ -14,8 +14,11 @@ let rights: { access: string; areas: Record<string, string> } = { access: "read"
 let failWorkspace = false;
 let dbReads: string[] = [];
 let failing = new Set<string>();
+let bundledCalls = 0;
+let databaseDown = false;
 
 const map = (title: string, word: string) => `# ${title}\n\n## ${word}\n\nText ${word}\n`;
+const BROKEN = "Offen – Kaputt.md";
 const stored: Record<string, string> = {
   "Offen – Eins.md": map("Eins", "Gemeinwort eins"),
   "Offen – Zwei.md": map("Zwei", "Gemeinwort zwei"),
@@ -30,11 +33,25 @@ mock.module("../../../../../lib/db", () => ({
     if (failWorkspace) throw new Error("Workspace not found or access denied.");
     return { workspace: { id: WS, role: "owner" }, documents: [] };
   },
+  getWorkspaceForUser: async () => {
+    if (failWorkspace) throw new Error("Workspace not found or access denied.");
+    return { id: WS, role: "owner" };
+  },
   readCloudDocument: async (_user: string, filename: string) => {
     dbReads.push(filename);
     if (failing.has(filename)) throw new Error("database exploded");
     const markdown = stored[filename];
     return markdown ? { id: `doc-${filename}`, filename, markdown, version: 4, workspaceId: WS } : null;
+  },
+  // The bundled read: one call for all names, one entry per name (`null` where there is no map).
+  readCloudDocuments: async (_user: string, filenames: string[]) => {
+    bundledCalls++;
+    dbReads.push(...filenames);
+    if (databaseDown) throw new Error("database exploded");
+    return filenames.map((filename) => {
+      const markdown = stored[filename];
+      return markdown ? { id: `doc-${filename}`, filename, markdown, version: 4, workspaceId: WS } : null;
+    });
   },
   listCloudRevisions: async () => [],
   readCloudRevisionMarkdown: async () => null,
@@ -61,6 +78,9 @@ beforeEach(() => {
   failWorkspace = false;
   dbReads = [];
   failing = new Set();
+  bundledCalls = 0;
+  databaseDown = false;
+  stored[BROKEN] = "---\ntitle: [unclosed\n---\n# Kaputt\n";
 });
 
 describe("POST /api/mindmaps/agent-access/read-many (#1364)", () => {
@@ -106,11 +126,29 @@ describe("POST /api/mindmaps/agent-access/read-many (#1364)", () => {
     expect(((await (await call({ paths: ["Privat – Geheim.md"] })).json()) as { documents: unknown[] }).documents).toEqual([null]);
   });
 
-  test("a map that fails to read is null; the others of the call are delivered", async () => {
-    failing.add("Offen – Eins.md");
-    const { documents } = (await (await call({ paths: ["Offen – Eins.md", "Offen – Zwei.md"] })).json()) as { documents: Array<{ filePath: string } | null> };
+  test("a map that cannot be parsed is null; the others of the call are delivered", async () => {
+    const { documents } = (await (await call({ paths: [BROKEN, "Offen – Zwei.md"] })).json()) as { documents: Array<{ filePath: string } | null> };
     expect(documents[0]).toBeNull();
     expect(documents[1]?.filePath).toBe("Offen – Zwei.md");
+  });
+
+  test("all names go to the database in one call (not one query per map)", async () => {
+    await call({ paths: ["Offen – Eins.md", "Offen – Zwei.md", "Privat – Geheim.md", "Offen – Gibt es nicht.md"] });
+    expect(bundledCalls).toBe(1);
+  });
+
+  test("a name that cannot be a map name is null and does not stop the others", async () => {
+    const { documents } = (await (await call({ paths: ["../etc/passwd", "a/b.md", "Offen – Eins.md"] })).json()) as { documents: Array<{ filePath: string } | null> };
+    expect(documents[0]).toBeNull();
+    expect(documents[1]).toBeNull();
+    expect(documents[2]?.filePath).toBe("Offen – Eins.md");
+  });
+
+  test("a database error is a 500 without content, never a partial answer", async () => {
+    databaseDown = true;
+    const response = await call({ paths: ["Offen – Eins.md"] });
+    expect(response.status).toBe(500);
+    expect(await response.text()).not.toContain("Gemeinwort");
   });
 
   test("at most 100 paths: 100 are read, 101 are refused before anything is read", async () => {

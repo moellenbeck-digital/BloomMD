@@ -117,6 +117,39 @@ describe.skipIf(!url)("read-many @t1364 (Postgres)", () => {
     expect(((await readMany(bot.token, [hidden])).body as { documents: unknown[] }).documents).toEqual([null]);
   });
 
+  test("readCloudDocuments answers every name like readCloudDocument: case, duplicates, deleted and unknown names, order", async () => {
+    const names = [await createMap("Offen › Team A – Bündel Eins.md", "eins"), await createMap("Offen › Team A – Bündel Zwei.md", "zwei"), await createMap("Offen › Team A – Bündel Weg.md", "weg")];
+    await sql`update bloom_documents set deleted_at = now() where workspace_id = ${teamA} and filename = ${names[2]}`;
+    const asked = [names[1]!, names[0]!.toUpperCase().replace(".MD", ".md"), "offen › team a – bündel zwei.md", names[2]!, "Offen › Team A – Gibt es nicht.md", names[0]!, names[0]!];
+    const bundled = await db.readCloudDocuments(aliceId, asked, teamA);
+    expect(bundled).toHaveLength(asked.length);
+    for (const [index, name] of asked.entries()) {
+      const one = await db.readCloudDocument(aliceId, name, teamA);
+      expect({ index, record: bundled[index] }).toEqual({ index, record: one });
+    }
+    expect(bundled[3]).toBeNull();
+    expect(bundled[4]).toBeNull();
+    expect(await db.readCloudDocuments(aliceId, [], teamA)).toEqual([]);
+  });
+
+  test("a bundle of 100 names: the readable ones come in the order asked, the locked and invented ones are null in their place", async () => {
+    const readable: string[] = [];
+    for (let index = 0; index < 12; index++) readable.push(await createMap(`Offen › Team A – Reihe ${String(index).padStart(2, "0")}.md`, `reihe ${index}`));
+    const hidden = await createMap("Privat › Team A – Reihe Geheim.md", "Quarkstrudel");
+    const bot = await agent("Reihen-Leser");
+    await setRights(bot.id, "read", { Privat: "kein" });
+    const asked: string[] = [];
+    for (let index = 0; index < 100; index++) asked.push(index % 10 === 3 ? hidden : index % 10 === 7 ? `Offen › Team A – Gibt es nicht ${index}.md` : readable[index % readable.length]!);
+    const { body } = await readMany(bot.token, asked);
+    const documents = (body as { documents: Array<{ filePath: string } | null> }).documents;
+    expect(documents).toHaveLength(100);
+    for (const [index, name] of asked.entries()) {
+      const expected = name === hidden || name.includes("Gibt es nicht") ? null : name;
+      expect({ index, path: documents[index]?.filePath ?? null }).toEqual({ index, path: expected });
+    }
+    expect(JSON.stringify(documents)).not.toContain("Quarkstrudel");
+  });
+
   test("a person's own token reads everything; more than 100 paths are refused", async () => {
     const hidden = await createMap("Privat › Team A – Eigen.md", "Eigenwort");
     const own = await readMany(ownerToken, [hidden]);

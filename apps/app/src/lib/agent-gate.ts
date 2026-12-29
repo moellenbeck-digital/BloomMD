@@ -71,6 +71,7 @@ export async function agentAreaReadScope(tokenId: string, workspaceId: string): 
 export interface ReadLimitedStorage {
   list(): Promise<Array<{ filename: string }>>;
   read(filename: string): Promise<{ filePath: string }>;
+  readMany?(filenames: readonly string[]): Promise<Array<{ filePath: string } | null>>;
   history(filename: string): Promise<unknown[]>;
   readRevision(filename: string, revisionId: string): Promise<string | null>;
 }
@@ -94,6 +95,10 @@ export async function withAgentReadLimit<T extends ReadLimitedStorage>(store: T,
       if (!mayRead(doc.filePath)) throw new Error("Document not found.");
       return doc;
     },
+    // The same rule per map as `read`: judged by the stored file name after it was read; a hidden map is `null`, like a missing one.
+    ...(store.readMany ? { async readMany(filenames: readonly string[]) {
+      return (await store.readMany!(filenames)).map((doc) => (doc && mayRead(doc.filePath) ? doc : null));
+    } } : {}),
     async history(filename: string) {
       return mayRead(normalizeMarkdownFilename(filename)) ? store.history(filename) : [];
     },

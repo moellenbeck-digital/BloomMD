@@ -4,8 +4,11 @@ import { OVERVIEW_ZOOM, overviewLabelAt, overviewLabels, type OverviewNode } fro
 
 /** Titles in their natural size (14 px). */
 const READABLE_ZOOM = 1;
-/** A double click (rename, open a file) must find the node where the first click found it. */
-export const DOUBLE_CLICK_MS = 300;
+/**
+ * A double click (rename, open a file) must find the node where the first click found it, so the jump waits as long as
+ * the usual system limit for the second click.
+ */
+export const DOUBLE_CLICK_MS = 500;
 
 export function overviewNodes(nodes: Node[]): OverviewNode[] {
   return nodes.map((node) => ({
@@ -64,20 +67,19 @@ export function useOverviewZoom(nodes: Node[], documentKey: string | null) {
     const { zoom } = getViewport();
     const target = event.target as HTMLElement;
     if (zoom >= OVERVIEW_ZOOM || event.shiftKey || event.metaKey || event.ctrlKey) return null;
+    // A button pressed with the keyboard clicks without a position (`detail` 0).
     // Controls and mini map lie outside the pane and keep their click, like a rename field.
-    if (!target.closest(".react-flow__pane") || target.closest("input")) return null;
+    if (event.detail === 0 || !target.closest(".react-flow__pane") || target.closest("input")) return null;
     const point = screenToFlowPosition({ x: event.clientX, y: event.clientY }, { snapToGrid: false });
     const id = overviewLabelAt(overviewLabels(overviewNodes(nodes), zoom), point, zoom);
     const node = nodes.find((entry) => entry.id === id);
     if (!node) return null;
     const under = target.closest(".react-flow__node");
+    // React Flow raises a selected node above the labels: what the user sees there is the node.
+    if (under?.classList.contains("selected")) return null;
     // A node button (expand, collapse) has a touch area much larger than the node at this zoom and would take the tap
-    // on a label. The label is drawn above it, except on the selected node, which React Flow raises above the labels.
-    if (target.closest("button")) {
-      if (under?.classList.contains("selected")) return null;
-    } else if (under?.getAttribute("data-id") === node.id) {
-      return null;
-    }
+    // on a label, although the label is drawn above it.
+    if (!target.closest("button") && under?.getAttribute("data-id") === node.id) return null;
     event.stopPropagation();
     // The second click of a double click: the jump of the first one is pending, the node below stays untouched.
     if (event.detail > 1) return node.id;

@@ -432,6 +432,10 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
       data-testid="mindmap-canvas"
       // "true" once the initial view of this document is applied (fit or restored); lets E2E wait for it instead of guessing.
       data-viewport-fitted={initialViewportReady ? "true" : "false"}
+      // Whatever the user does next (drag, zoom, fit, expand, a key) drops a jump from the overview that still waits.
+      // A click that asks for a jump again comes after its pointerdown.
+      onPointerDownCapture={overviewZoom.cancel}
+      onKeyDownCapture={overviewZoom.cancel}
       onKeyDown={(event) => {
         if (isOverview && event.key === "Enter" && event.target === event.currentTarget && selectedNodeId && !event.repeat && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
           event.preventDefault();

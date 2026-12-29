@@ -544,8 +544,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
             )}
         </ReactFlow>
       )}
-      <ReplacedTitleNotice />
       </div>
+      <ReplacedTitleNotice />
     </div>
   );
 }

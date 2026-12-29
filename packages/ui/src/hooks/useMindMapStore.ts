@@ -39,7 +39,7 @@ import { isTypingFocused, requestRoomState, watchForInput, type RoomStateRequest
 import { mergeUnsentWithQueue } from "../sync/merge-unsent";
 import { SYNC_ORIGIN, type AwarenessIdentity, type SyncFailure, type SyncStatus } from "../sync/types";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
-import { beginPendingNodeInput, dropPendingNodeInput } from "../utils/pendingNodeInput";
+import { beginPendingNodeInput, dropPendingNodeInput, getPendingNodeInput } from "../utils/pendingNodeInput";
 
 export interface RemoteUser {
   clientID: number;
@@ -977,23 +977,38 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       return get().editRevision && loadedState?.doc === yDoc ? loadedState.state : undefined;
     };
 
+    /** Shows another state of the open note and keeps the view: selection, folding, and a name field that is about to open. */
+    const replaceDocument = (state: MindMapDocument, stateDoc: Y.Doc) => {
+      const { yDoc: shown, selectedNodeId, selectedNodeIds, focusNodeId, collapsedIds, mapViewport, restoreViewport, statusMessage } = get();
+      const waiting = getPendingNodeInput();
+      const viewIsOpen = get().document !== null;
+      get().setDocument(state, stateDoc);
+      const next = get().document!;
+      if (!viewIsOpen) return next.rootId;
+      const kept = selectedNodeIds.filter((id) => next.nodes.has(id));
+      const selected = selectedNodeId && next.nodes.has(selectedNodeId) ? selectedNodeId : next.rootId;
+      const focus = focusNodeId && next.nodes.has(focusNodeId) ? focusNodeId : null;
+      const { nodes, edges } = computeLayout(next, collapsedIds, focus, get().edgeMode);
+      set({ collapsedIds, focusNodeId: focus, nodes, edges, selectedNodeId: selected, selectedNodeIds: kept.length ? kept : [selected], mapViewport, restoreViewport, statusMessage });
+      // `setDocument` ends the wait for the name field of a new node; here it is still the same note (#1461).
+      if (waiting && !waiting.finished && waiting.owner === shown && waiting.nodeId === selected && Date.now() < waiting.deadline) {
+        get().requestAutoEditNode(selected);
+        const again = getPendingNodeInput();
+        if (again) again.text = waiting.text;
+      }
+      return selected;
+    };
+
     /** Replaces the freshly loaded document by the state of the room and keeps the view. */
     const adoptRoomState = (roomDoc: Y.Doc): boolean => {
       const current = get().document;
       if (!current) return false;
       const room = yDocToDocument(roomDoc);
       if ((!localFile && room.filePath !== current.filePath) || !room.nodes.has(room.rootId)) return false;
-      const { selectedNodeId, selectedNodeIds, focusNodeId, collapsedIds, mapViewport, restoreViewport, statusMessage } = get();
       const readOnly = roomState?.permission === "read" || current.storage?.permission === "read";
       set({ syncProvider: null });
-      get().setDocument(current.storage ? { ...room, storage: { ...current.storage, ...(readOnly ? { permission: "read" as const } : {}) } } : asLocalFile(room, current), roomDoc);
-      const next = get().document!;
-      const kept = selectedNodeIds.filter((id) => next.nodes.has(id));
-      const selected = selectedNodeId && next.nodes.has(selectedNodeId) ? selectedNodeId : next.rootId;
-      const focus = focusNodeId && next.nodes.has(focusNodeId) ? focusNodeId : null;
-      const { nodes, edges } = computeLayout(next, collapsedIds, focus, get().edgeMode);
-      set({ collapsedIds, focusNodeId: focus, nodes, edges, selectedNodeId: selected, selectedNodeIds: kept.length ? kept : [selected], mapViewport, restoreViewport, statusMessage });
-      if (selected !== next.rootId) requestNodeFocus(selected);
+      const selected = replaceDocument(current.storage ? { ...room, storage: { ...current.storage, ...(readOnly ? { permission: "read" as const } : {}) } } : asLocalFile(room, current), roomDoc);
+      if (selected !== get().document!.rootId && !get().autoEditNodeId && !getPendingNodeInput()) requestNodeFocus(selected);
       return true;
     };
 
@@ -1117,7 +1132,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       // file is open stays as it is, or the old name would be connected and written again (#798).
       const openFilePath = get().document?.filePath ?? doc.filePath;
       if (meta.get("filePath") !== openFilePath) meta.set("filePath", openFilePath);
-      get().setDocument(yDocToDocument(restored), restored);
+      replaceDocument(yDocToDocument(restored), restored);
       // The queued edits were made on an older state of the file than the one just read (#1251).
       const fileBase = get().fileBase;
       if (fileBase) set({ fileBase: { path: fileBase.path, saved: record.savedRevision ?? (record.base ? revisionOfState(record.base) : "") } });

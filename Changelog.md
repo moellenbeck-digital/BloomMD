@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Neu (Agent-Werkzeuge): `bloommd-wiki agent lesestand <vault> <ordner> [--fuer <agent>]` schreibt alle für eine Identität lesbaren, freigegebenen und gültigen Karten mit der Liste `lesestand.json` in einen leeren Ordner; ausgelassene Karten erscheinen nur als Anzahl je Grund (Ticket 1474). / New (agent tools): `agent lesestand` writes every released, valid card one identity may read, plus a list, into an empty folder (ticket 1474).
 - Behoben (Knoten-Editor): Ändert jemand anderes Fälligkeit, Verantwortliche, Quelle, URL oder Ziel eines offenen Knotens, zeigt das Feld den neuen Wert. Vorher blieb der alte stehen, und beim Verlassen des Felds ersetzte er die Änderung ohne Meldung. Was du gerade tippst, bleibt stehen (Ticket 1422). / Fixed (node editor): if someone else changes the due date, assignee, citation, URL or target of an open node, the field shows the new value. Before, it kept the old one, and leaving the field replaced the change without a message. What you are typing stays (ticket 1422).
 
 ## [Web-App 0.8.0-develop.85, Marketing 0.8.0-develop.85, Sync 0.8.0-develop.85] - 29.12.2026

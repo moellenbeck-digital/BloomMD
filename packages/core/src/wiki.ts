@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
 import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
 import type { ReadBoundary } from "./read-boundary";
-import { normalizeWikiPath, restrictWikiBundle, type WikiBoundaryOptions } from "./wiki-boundary";
+import { isInternalWikiPath, normalizeWikiPath, restrictWikiBundle, type WikiBoundaryOptions } from "./wiki-boundary";
 import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
 
 export { hashWikiBody };
@@ -458,11 +458,17 @@ export async function readWikiBundle(rootDir: string): Promise<WikiBundle> {
   return readBundle(rootDir);
 }
 
+/** A lenient read of the whole bundle, unfiltered. */
+export type WikiBundleRead = WikiBundle & { unreadable: WikiUnreadablePage[] };
+
+/** `read` lets a caller that already read the bundle pass it on, so the pages are not read again (#1374). */
+type WikiStatusOptions = WikiBoundaryOptions & { read?: WikiBundleRead };
+
 /**
  * Like `readWikiBundle`, but a page with unparsable YAML frontmatter does not abort the read: it is
  * left out of `pages` and listed in `unreadable`. For callers that report instead of fail (lint).
  */
-export async function readWikiBundleLenient(rootDir: string): Promise<WikiBundle & { unreadable: WikiUnreadablePage[] }> {
+export async function readWikiBundleLenient(rootDir: string): Promise<WikiBundleRead> {
   const unreadable: WikiUnreadablePage[] = [];
   const bundle = await readBundle(rootDir, unreadable);
   return { ...bundle, unreadable };
@@ -475,7 +481,12 @@ export async function readWikiBundleLenient(rootDir: string): Promise<WikiBundle
  */
 export async function readWikiBundleFor(rootDir: string, boundary?: ReadBoundary): Promise<WikiBundle> {
   if (!boundary) return readWikiBundle(rootDir);
-  const { bundle } = restrictWikiBundle(await readWikiBundleLenient(rootDir), boundary);
+  return visibleWikiBundle(await readWikiBundleLenient(rootDir), boundary);
+}
+
+/** The part of a lenient read one actor may see; same rule as `readWikiBundleFor`, without reading again. */
+export function visibleWikiBundle(read: WikiBundleRead, boundary: ReadBoundary): WikiBundle {
+  const { bundle } = restrictWikiBundle(read, boundary);
   const broken = bundle.unreadable[0];
   if (broken) throw new Error(`Wiki page not readable: ${broken.path}. ${broken.message}`);
   const { unreadable: _unreadable, ...plain } = bundle;
@@ -680,7 +691,7 @@ export function extractWikiResources(markdown: string): WikiResourceReference[] 
     const target = match[2] ?? "";
     add({ kind: resourceKind(target), target, label: match[1]?.trim() || target, ...(match[3] ? { title: match[3] } : {}), safe: isSafeWikiResourceTarget(target) });
   }
-  const wikiRe = /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g;
+  const wikiRe = /\[\[([^\]|\n]+?)(?:\\?\|([^\]\n]+))?\]\]/g;
   for (const match of matches(wikiRe)) {
     const target = (match[1] ?? "").trim();
     add({ kind: "wiki", target, label: (match[2] ?? target).trim(), safe: isSafeWikiResourceTarget(target) });
@@ -706,11 +717,11 @@ export interface WikiSourceCheck {
  * no issue for a hidden page, no index issue once the index is withheld, and a hidden file does not count as an
  * existing link target.
  */
-export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}, options: WikiBoundaryOptions = {}): Promise<WikiLintIssue[]> {
+export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}, options: WikiStatusOptions = {}): Promise<WikiLintIssue[]> {
   const missingSources = new Set(sourceCheck.missingSources ?? []);
   const unmonitoredSources = new Set(sourceCheck.unmonitoredSources ?? []);
   const boundary = options.readBoundary;
-  const full = await readWikiBundleLenient(rootDir);
+  const full = options.read ?? await readWikiBundleLenient(rootDir);
   const { bundle, hidden } = boundary ? restrictWikiBundle(full, boundary) : { bundle: full, hidden: false };
   const issues: WikiLintIssue[] = [];
   for (const page of bundle.unreadable) issues.push({ code: "invalid-frontmatter", path: page.path, message: page.message });
@@ -768,12 +779,12 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
         const target = resource.target.split("#", 1)[0] ?? resource.target;
         const pageRelativeTarget = normalizedPath(join(dirname(page.path), target));
         const existsInBundle = bundle.pages.some((candidate) => candidate.path === pageRelativeTarget || candidate.path === target);
-        const existsOnDisk = isSafeWikiResourceTarget(target) && !/^[a-z][a-z\d+.-]*:/i.test(target) && (!boundary || boundary.canRead(pageRelativeTarget))
+        const existsOnDisk = isSafeWikiResourceTarget(target) && !/^[a-z][a-z\d+.-]*:/i.test(target) && !isInternalWikiPath(pageRelativeTarget) && (!boundary || boundary.canRead(pageRelativeTarget))
           ? await fileExists(resolve(rootDir, dirname(page.path), target))
           : false;
         const isExternalTarget = /^[a-z][a-z\d+.-]*:/i.test(target);
-        if (isSafeWikiResourceTarget(target) && !isExternalTarget && !sourceHashes[target] && !existsInBundle && !existsOnDisk) {
-          issues.push({ code: "broken-link", path: page.path, relatedPath: target, message: `Referenced local resource does not exist: ${target}` });
+        if (isSafeWikiResourceTarget(target) && !isExternalTarget && (!sourceHashes[target] || isInternalWikiPath(pageRelativeTarget)) && !existsInBundle && !existsOnDisk) {
+          issues.push({ code: "broken-link", path: page.path, relatedPath: target, message: `Referenced local resource does not exist or is internal: ${target}` });
         }
       }
     }
@@ -799,8 +810,10 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
   return issues;
 }
 
-export async function getWikiStatus(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}, options: WikiBoundaryOptions = {}): Promise<WikiStatus> {
-  const bundle = await readWikiBundleFor(rootDir, options.readBoundary);
+export async function getWikiStatus(rootDir: string, sourceHashes: WikiSourceHashes = {}, sourceCheck: WikiSourceCheck = {}, options: WikiStatusOptions = {}): Promise<WikiStatus> {
+  const bundle = options.read && options.readBoundary
+    ? visibleWikiBundle(options.read, options.readBoundary)
+    : await readWikiBundleFor(rootDir, options.readBoundary);
   const issues = await lintWikiBundle(rootDir, sourceHashes, sourceCheck, options);
   const unmonitored = new Set(sourceCheck.unmonitoredSources ?? []);
   const sources = bundle.pages.flatMap((page) => page.sources);

@@ -77,14 +77,22 @@ const NACHBAR = [
   "",
 ].join("\n");
 
+// Cloud maps (#560): the API stores no `bloommd:id` comments, so node IDs are derived and only a heading anchor can name the target.
+const CLOUD_SOURCE = SOURCE.replace(/ <!-- bloommd:id=[^>]*-->/g, "").replace("#n-ziel|Ziel", "#Ziel|Ziel").replace("[[#q-andere|Innerhalb]]", "[[#Andere|Innerhalb]]");
+const CLOUD_NACHBAR = NACHBAR.replace(/ <!-- bloommd:id=[^>]*-->/g, "");
+
 describe("node panel: map-link card to another map (#5)", () => {
   let root: Root | null = null;
   let container: HTMLDivElement;
   let reads: string[];
+  let sourceMd = SOURCE;
+  let nachbarMd = NACHBAR;
 
   beforeEach(() => {
     actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
     reads = [];
+    sourceMd = SOURCE;
+    nachbarMd = NACHBAR;
     useMindMapStore.getState().setDocument(parseFile("quelle.md", SOURCE));
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -104,7 +112,7 @@ describe("node panel: map-link card to another map (#5)", () => {
       list: async () => ["quelle.md", "nachbar.md"].map((filename) => ({ filename, frontmatter: parseFile(filename, "# x\n").frontmatter })),
       read: async (filename: string) => {
         reads.push(filename);
-        return parseFile(filename, filename === "nachbar.md" ? NACHBAR : SOURCE);
+        return parseFile(filename, filename === "nachbar.md" ? nachbarMd : sourceMd);
       },
       create: async () => {},
       write: async () => ({}),
@@ -140,6 +148,33 @@ describe("node panel: map-link card to another map (#5)", () => {
     expect(state.document?.filePath).toBe("nachbar.md");
     expect(state.selectedNodeId).toBe("n-ziel");
     expect(state.selectedNodeIds).toEqual(["n-ziel"]);
+  });
+
+  test("a cloud map without stored IDs: a heading anchor selects the target node", async () => {
+    sourceMd = CLOUD_SOURCE;
+    nachbarMd = CLOUD_NACHBAR;
+    useMindMapStore.getState().setDocument(parseFile("quelle.md", CLOUD_SOURCE));
+    const karte = [...useMindMapStore.getState().document!.nodes.values()].find((node) => node.title === "Karte")!;
+    useMindMapStore.getState().setSelectedNodeId(karte.id);
+    await act(async () => {
+      root!.render(
+        <LocaleProvider initialLocale="de">
+          <PlatformProvider adapter={adapter()}>
+            <NodeEditor />
+          </PlatformProvider>
+        </LocaleProvider>,
+      );
+    });
+    await settle();
+    expect(container.querySelector("[data-testid='broken-map-link']")).toBeNull();
+    expect(cards()).toHaveLength(3);
+    await act(async () => { cards()[1]!.click(); });
+    await settle();
+    const state = useMindMapStore.getState();
+    expect(state.document?.filePath).toBe("nachbar.md");
+    const ziel = [...state.document!.nodes.values()].find((node) => node.title === "Ziel")!;
+    expect(ziel.id).not.toBe("n-ziel");
+    expect(state.selectedNodeId).toBe(ziel.id);
   });
 
   test("the target is selected as soon as the new document is active, not after a timer", async () => {

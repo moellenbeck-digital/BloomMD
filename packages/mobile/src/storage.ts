@@ -1,6 +1,6 @@
 import { workspaceLoadIssue, type WorkspaceLoadIssue } from "@bloommd/core/browser";
 import { Filesystem, Encoding } from "@capacitor/filesystem";
-import { normalizeFolderPath, parseFile, serializeToMarkdown } from "@bloommd/core/browser";
+import { hasReadableFrontmatter, normalizeFolderPath, parseFile, serializeToMarkdown } from "@bloommd/core/browser";
 import type { MindMapDocument, MindMapFrontmatter } from "@bloommd/core/browser";
 import { isSkippedFolder, normalizeMobileMarkdownPath } from "./mobile-files";
 import { APP_DIRECTORY } from "./platform";
@@ -135,19 +135,27 @@ export async function writeMindmap(doc: MindMapDocument): Promise<void> {
   const backup = `${target}.bak`;
   let targetExisted = false;
 
-  await Filesystem.writeFile({
-    path: temporary,
-    directory: APP_DIRECTORY,
-    data: markdown,
-    encoding: Encoding.UTF8,
-  });
-
   try {
     await Filesystem.stat({ path: target, directory: APP_DIRECTORY });
     targetExisted = true;
   } catch {
     targetExisted = false;
   }
+
+  // A broken header means the note never loaded, so saving would replace unseen content (#1261).
+  if (targetExisted) {
+    const { data } = await Filesystem.readFile({ path: target, directory: APP_DIRECTORY, encoding: Encoding.UTF8 });
+    if (!hasReadableFrontmatter(data as string)) {
+      throw new Error("Not saved: the YAML header of this note is invalid. The file stays unchanged.");
+    }
+  }
+
+  await Filesystem.writeFile({
+    path: temporary,
+    directory: APP_DIRECTORY,
+    data: markdown,
+    encoding: Encoding.UTF8,
+  });
 
   try {
     if (targetExisted) {

@@ -22,7 +22,8 @@ import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { readBoundaryFromRights, unrestrictedReadBoundary, type ReadBoundary } from "@bloommd/core/read-boundary";
 import { accessFor, checkAccessConfig, foldName, strictVaultAccessConfig, vaultAreaPath, type AgentStateFiles, type VaultAccess, type VaultAccessConfig } from "@bloommd/core/agent-ledger";
-import { nodeStateFiles, type KnowledgeDocument, type KnowledgeFileTimes, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
+import { VaultFileNotDownloadedError } from "./icloud-files";
+import { nodeStateFiles, safeVaultPath, type KnowledgeDocument, type KnowledgeFileTimes, type KnowledgeMapEntry, type KnowledgeStore, type KnowledgeWriteResult, type VaultKnowledgeStore } from "./knowledge-store";
 
 export const AGENTS_FILE = "agents.json";
 export const ACCESS_LOG_FILE = "access-log.jsonl";
@@ -176,17 +177,29 @@ export async function resolveVaultIdentity(stateDir: string, key: string | undef
 }
 
 /**
+ * The rights of the agent a read is made for (`forAgent`), found by name. A name is enough here because these rights
+ * can only narrow the caller's own. A name that is not in `agents.json`, or an unreadable file, gives `kein`.
+ */
+export async function agentRightsByName(stateDir: string, name: string): Promise<VaultAccessConfig> {
+  const file = await readAgentsFile(nodeStateFiles(stateDir)).catch(() => null);
+  const record = file?.agents.find((agent) => foldName(agent.name) === foldName(name.normalize("NFC").trim()));
+  return record ? { access: record.access, areas: record.areas } : { access: "kein", areas: {} };
+}
+
+/**
  * The read boundary of a file search in a vault (#668), the same one `agent mcp --vault` applies.
  *
  * With a key (`BLOOMMD_AGENT_KEY`) the rights of that agent are read from `agents.json` now, on every
- * call; an unknown key or an unreadable registry gets `kein` (fail closed). Without a key the caller is the person and
- * nothing changes: the search is unrestricted. One list decision per area of `paths` goes to the access log (area, agent,
+ * call; an unknown key or an unreadable registry gets `kein` (fail closed). A key that is set but empty gets `kein` too,
+ * as in the Wiki (#963). Only without the variable is the caller the person: the search is unrestricted. One list decision per area of `paths` goes to the access log (area, agent,
  * decision; never a title, file name or content), like the listing of `GuardedVaultStore`.
  */
 export async function vaultReadBoundary(root: string, key: string | undefined, paths: string[], label = "Suche", now: Date = new Date()): Promise<ReadBoundary> {
-  if (!key?.trim()) return unrestrictedReadBoundary(label, now);
+  if (key === undefined) return unrestrictedReadBoundary(label, now);
   const stateDir = join(root, ".bloommd");
-  const identity = await resolveVaultIdentity(stateDir, key, label);
+  const identity: Pick<VaultIdentity, "agent" | "rights"> = key.trim()
+    ? await resolveVaultIdentity(stateDir, key, label)
+    : { agent: "(leerer Schlüssel)", rights: { access: "kein", areas: {} } };
   const boundary = readBoundaryFromRights(identity.agent, identity.rights, vaultAreaPath, now);
   const audit = new AccessAudit(nodeStateFiles(stateDir));
   for (const area of new Set(paths.map(vaultAreaPath))) await audit.record(identity.agent, area, "list", boundary.canRead(`${area}/x`) ? "allowed" : "denied");
@@ -311,6 +324,58 @@ function notFound(path: string): Error {
 }
 
 /**
+ * A vault store seen for another agent: what `limit` hides looks missing, everything else is left to `inner` and its
+ * own rights, so the result is the intersection of both. Read only.
+ */
+export class NarrowedVaultStore implements KnowledgeStore {
+  readonly kind = "vault" as const;
+  readonly stateDir: string;
+
+  constructor(
+    private readonly inner: KnowledgeStore,
+    private readonly limit: () => Promise<VaultAccessConfig>,
+    private readonly audit?: (area: string, action: "read", decision: AccessDecision) => Promise<void>,
+  ) {
+    this.stateDir = inner.stateDir;
+  }
+
+  private async hidden(path: string): Promise<boolean> {
+    return accessFor(await this.limit(), vaultAreaPath(path)) === "kein";
+  }
+
+  async list(): Promise<KnowledgeMapEntry[]> {
+    const rights = await this.limit();
+    return (await this.inner.list()).filter((entry) => accessFor(rights, entry.area) !== "kein");
+  }
+
+  async read(path: string): Promise<KnowledgeDocument> {
+    // Judged by the folder the file really lies in (case, links), before anything is opened.
+    const safe = await this.canonicalPath(path).catch(async (error: unknown) => {
+      if (error instanceof VaultFileNotDownloadedError && (await this.hidden(safeVaultPath(path)))) throw notFound(path);
+      throw error;
+    });
+    if (await this.hidden(safe)) {
+      await this.audit?.(vaultAreaPath(safe), "read", "denied");
+      throw notFound(path);
+    }
+    // The path as asked: the inner store words its refusal with it.
+    return this.inner.read(path);
+  }
+
+  async canonicalPath(path: string): Promise<string> {
+    return (await this.inner.canonicalPath?.(path)) ?? safeVaultPath(path);
+  }
+
+  async write(): Promise<never> {
+    throw new Error("A read for another agent writes nothing.");
+  }
+
+  async freePath(): Promise<never> {
+    throw new Error("A read for another agent writes nothing.");
+  }
+}
+
+/**
  * The vault store of an agent with rights per area. `kein` removes an area completely: its maps are
  * not listed, cannot be read (same answer as for a missing map) and cannot be written. Writing also
  * needs `write`; proposals never reach the store (the service keeps them), approvals and undo by the
@@ -331,7 +396,11 @@ export class GuardedVaultStore implements KnowledgeStore {
 
   private async accessOf(path: string): Promise<{ access: VaultAccess; area: string; safe: string }> {
     const { rights } = await this.identity();
-    const { safe } = await this.inner.resolve(path);
+    const { safe } = await this.inner.resolve(path).catch((error: unknown) => {
+      // A folder that could not be loaded: for an area without access the answer stays the uniform one.
+      if (error instanceof VaultFileNotDownloadedError && accessFor(rights, vaultAreaPath(safeVaultPath(path))) === "kein") return { safe: safeVaultPath(path) };
+      throw error;
+    });
     const area = vaultAreaPath(safe);
     return { access: accessFor(rights, area), area, safe };
   }
@@ -376,22 +445,29 @@ export class GuardedVaultStore implements KnowledgeStore {
     return written;
   }
 
-  async freePath(area: string, title: string): Promise<string> {
-    const { rights } = await this.identity();
-    if (accessFor(rights, area) === "kein") {
-      await this.record(area, "write", "denied");
-      throw new Error(`No access to "${area || "(top level)"}".`);
-    }
-    return this.inner.freePath(area, title);
+  async canonicalPath(path: string): Promise<string> {
+    return (await this.accessOf(path)).safe;
   }
 
-  async remove(path: string): Promise<void> {
+  async freePath(area: string, title: string): Promise<string> {
+    const { rights } = await this.identity();
+    const refuse = async () => {
+      await this.record(area, "write", "denied");
+      return new Error(`No access to "${area || "(top level)"}".`);
+    };
+    if (accessFor(rights, area) === "kein") throw await refuse();
+    const path = await this.inner.freePath(area, title);
+    if (accessFor(rights, vaultAreaPath(path)) === "kein") throw await refuse();
+    return path;
+  }
+
+  async remove(path: string, expectedVersion?: string): Promise<void> {
     const { access, area, safe } = await this.accessOf(path);
     if (access !== "write") {
       await this.record(area, "write", "denied");
       throw new Error(`No access to "${area || "(top level)"}".`);
     }
-    await this.inner.remove(safe);
+    await this.inner.remove(safe, expectedVersion);
     await this.record(area, "write", "allowed");
   }
 }

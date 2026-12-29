@@ -432,3 +432,100 @@ describe("rights while the room loads", () => {
     expect(server.saved).toEqual([]);
   });
 });
+
+/**
+ * #1107 (@t46): every case of the end-to-end run renames the same node of a shared workspace and renames it back.
+ * Each rename has to survive the room being released and loaded again, over and over, or the next case
+ * (and every later run) starts with the wrong title.
+ */
+/** The shared workspace note has no `bloommd:id` comments: every load of the file gives the nodes new ids. */
+const NOTE_WITHOUT_IDS = `---
+title: Laden
+id: laden-1
+created: 2026-12-01
+updated: 2026-12-01
+---
+
+# Wurzel
+
+## Alpha
+
+## Beta
+`;
+
+describe("rename of a shared node survives the room being released and loaded again (file mode)", () => {
+  const titlesOf = (doc: Y.Doc) => [...yDocToDocument(doc).nodes.values()].map((node) => node.title).sort();
+
+  /** A client that opens the room with an empty document, as a browser does that joins a running room. */
+  async function openAndRename(server: ReturnType<typeof startServer>, expectedBefore: string, to: string): Promise<void> {
+    server.finishLoading();
+    const doc = new Y.Doc();
+    const client = await connectClient(server.url, doc);
+    client.sendStep1();
+    await waitFor(() => client.state.synced, "the sync");
+    await arrive();
+    expect(titlesOf(doc)).toContain(expectedBefore);
+    const target = [...yDocToDocument(doc).nodes.values()].find((node) => node.title === expectedBefore)!;
+    client.edit(() => yRenameNode(doc, target.id, to));
+    await waitFor(() => readFileSync(server.filePath, "utf8").includes(to), `the save of "${to}"`);
+    client.ws.close();
+    await waitFor(() => server.room() === undefined, "the room to be released");
+  }
+
+  test("keeps the title through repeated rename, release and reload, also after a rename back", async () => {
+    const server = startServer("file");
+    writeFileSync(server.filePath, NOTE_WITHOUT_IDS);
+    for (let round = 1; round <= 3; round++) {
+      const label = `T46 Runde ${round}`;
+      await openAndRename(server, "Beta", label);
+      expect(readFileSync(server.filePath, "utf8")).toContain(label);
+      await openAndRename(server, label, "Beta");
+      expect(readFileSync(server.filePath, "utf8")).toContain("## Beta");
+    }
+  });
+
+  test("a rename made right before the tab closes, inside the persist debounce window, is saved and found again", async () => {
+    const server = startServer("file", { persistDebounceMs: 5_000 });
+    writeFileSync(server.filePath, NOTE_WITHOUT_IDS);
+    server.finishLoading();
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    const clientA = await connectClient(server.url, docA);
+    const clientB = await connectClient(server.url, docB);
+    clientA.sendStep1();
+    clientB.sendStep1();
+    await waitFor(() => clientA.state.synced && clientB.state.synced, "both syncs");
+    await arrive();
+    const beta = [...yDocToDocument(docA).nodes.values()].find((node) => node.title === "Beta")!;
+    clientA.edit(() => yRenameNode(docA, beta.id, "T46 Tab zu"));
+    await waitFor(() => titlesOf(docB).includes("T46 Tab zu"), "the rename at client B");
+    // No wait for the debounce (5 s): both tabs close.
+    clientA.ws.close();
+    clientB.ws.close();
+    await waitFor(() => server.room() === undefined, "the room to be released");
+    expect(readFileSync(server.filePath, "utf8")).toContain("T46 Tab zu");
+
+    server.finishLoading();
+    const docC = new Y.Doc();
+    const clientC = await connectClient(server.url, docC);
+    clientC.sendStep1();
+    await waitFor(() => clientC.state.synced, "the sync of client C");
+    await arrive();
+    expect(titlesOf(docC)).toEqual(["Alpha", "T46 Tab zu", "Wurzel"]);
+    clientC.ws.close();
+  });
+
+  test("a leftover title stays visible to the next client and can be renamed back by it", async () => {
+    const server = startServer("file");
+    writeFileSync(server.filePath, NOTE_WITHOUT_IDS);
+    await openAndRename(server, "Beta", "T46 Rest");
+    server.finishLoading();
+    const doc = new Y.Doc();
+    const client = await connectClient(server.url, doc);
+    client.sendStep1();
+    await waitFor(() => client.state.synced, "the sync");
+    await arrive();
+    expect(titlesOf(doc)).toEqual(["Alpha", "T46 Rest", "Wurzel"]);
+    client.ws.close();
+  });
+});

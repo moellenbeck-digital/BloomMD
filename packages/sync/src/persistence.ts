@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { createSqlClient, type SqlClient } from "./sql-client";
 import {
   FileStore,
@@ -108,6 +109,11 @@ export interface DocumentPersistence {
    */
   assertCanWrite?(descriptor: RoomDescriptor): Promise<void>;
   load(descriptor: RoomDescriptor): Promise<MindMapDocument>;
+  /**
+   * Whether the stored note differs from what was last loaded or saved here (#1214). Folder storage
+   * only: there the app writes the file beside the room. The database checks the version on every save.
+   */
+  changedOutside?(descriptor: RoomDescriptor): Promise<boolean>;
   save(descriptor: RoomDescriptor, document: MindMapDocument, operation?: PersistenceOperation): Promise<MindMapDocument>;
   /**
    * Confirms whether a named operation reached durable storage after an interrupted response.
@@ -141,15 +147,55 @@ export interface DocumentPersistence {
 
 export function createFilePersistence(config: SyncServerConfig): DocumentPersistence {
   const store = new FileStore({ baseDir: config.baseDir, backupsEnabled: false });
+  /** History entry that holds the unsaved state of a note whose file is gone, by file name. */
+  const unwritten = new Map<string, number>();
+  /** The file text of a note as last loaded or saved, by file name. */
+  const seen = new Map<string, string>();
+  const fileText = async (filename: string): Promise<string | null> => {
+    try {
+      return await readFile(resolveMarkdownPath(config.baseDir, filename), "utf-8");
+    } catch {
+      return null;
+    }
+  };
+  const remember = async (filename: string) => {
+    const text = await fileText(filename);
+    if (text === null) seen.delete(filename);
+    else seen.set(filename, text);
+  };
   return {
     snapshots: false,
     authorize: async (descriptor) => descriptor.permission ?? "write",
-    load: (descriptor) => store.read(descriptor.filename),
+    async load(descriptor) {
+      // Read first: a change in between then counts as one the room has not seen.
+      await remember(descriptor.filename);
+      const document = await store.read(descriptor.filename);
+      // A newly loaded note gets an entry of its own: what was kept for an earlier note of this name stays.
+      unwritten.delete(descriptor.filename);
+      return document;
+    },
     async save(descriptor, document) {
       // Where to write follows from the room, like where to read. The document's `filePath` is no
       // reliable source: the browser sets it to the bare filename after a rename (#798).
-      await store.write({ ...document, filePath: resolveMarkdownPath(config.baseDir, descriptor.filename) });
+      const target = { ...document, filePath: resolveMarkdownPath(config.baseDir, descriptor.filename) };
+      // A room saves only a file it has loaded. If that file is gone, the note was deleted or renamed:
+      // writing would bring it back. The input goes into the version history instead.
+      if (await store.overwrite(target)) {
+        await remember(descriptor.filename);
+        unwritten.delete(descriptor.filename);
+      } else {
+        const previous = unwritten.get(descriptor.filename);
+        const entry = await store.keepUnwritten(descriptor.filename, serializeToMarkdown(target), previous);
+        // Once per entry, and without name or content.
+        if (previous === undefined) config.telemetry?.event({ operation: "document.unwritten", outcome: "dropped" });
+        unwritten.set(descriptor.filename, entry);
+      }
       return document;
+    },
+    // A missing file is not a change: the room keeps its input for the history (see `save`).
+    async changedOutside(descriptor) {
+      const text = await fileText(descriptor.filename);
+      return text !== null && text !== seen.get(descriptor.filename);
     },
     async addHistory(descriptor, versions, at) {
       await store.addBackups(descriptor.filename, versions.map(serializeToMarkdown), at);

@@ -1,5 +1,7 @@
 export interface AutosaveStatusInput {
   error: boolean;
+  /** A shared note in conflict: its file is not written until a version is chosen. */
+  conflict?: boolean;
   saving: boolean;
   dirty: boolean;
   /** Preference of the autosave switch. */
@@ -12,10 +14,12 @@ export interface AutosaveStatusInput {
 
 /** Status line next to the title: the save state plus, for local files, whether autosave is on. */
 export function autosaveStatusText(input: AutosaveStatusInput): string {
-  const { error, saving, dirty, enabled, switchable, locale, labels } = input;
+  const { conflict, error, saving, dirty, enabled, switchable, locale, labels } = input;
   const de = locale === "de";
   const off = switchable && !enabled;
-  const state = error
+  const state = conflict
+    ? (de ? "Konflikt, Datei nicht gespeichert" : "Conflict, file not saved")
+    : error
     ? (de ? "Nicht gespeichert" : "Not saved")
     : saving
       ? (de ? "Speichert …" : "Saving …")

@@ -1,6 +1,5 @@
 import type { ServerWebSocket } from "bun";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { TREE_REPAIR_ORIGIN, documentToYDoc, touchesTree, yAddNode, yDocToDocument, yEnsureTree, yUpdateContentDiff, type MindMapDocument, type MindMapNodeMetadata } from "@bloommd/core";
@@ -9,6 +8,7 @@ import type { KnowledgeNodeInput } from "@bloommd/core/knowledge";
 import { broadcastUpdate } from "./sync-handler";
 import { trackNodeAuthors } from "./offline-merge";
 import { createFileSnapshotStore } from "./snapshots";
+import { syncLineageDirectory } from "@bloommd/core/sync-lineage-file";
 import { createFileLineageStore, lineageFingerprint, type RoomLineage } from "./lineage";
 import { systemClock, type SyncClock } from "./clock";
 import { createSyncTelemetry, type SyncTelemetry } from "./observability";
@@ -181,9 +181,12 @@ export function createRoomManager(
   // simply keeps no history file instead of failing when the manager is created.
   const lineageStore = persistence.lineage ?? (config.databaseUrl
     ? null
-    : (config.lineageStore ?? (config.baseDir ? createFileLineageStore(join(config.baseDir, ".bloommd", "sync-lineage")) : null)));
+    : (config.lineageStore ?? (config.baseDir ? createFileLineageStore(syncLineageDirectory(config.baseDir), config.baseDir) : null)));
   const mutatingKeys = new Set<string>();
   let draining = false;
+  /** Resolves when a shutdown stops waiting for hanging history writes (#1008). */
+  let endHistoryWait!: () => void;
+  const historyWaitOver = new Promise<void>((resolve) => { endHistoryWait = resolve; });
 
   function refreshGauges(): void {
     let clients = 0;
@@ -305,12 +308,12 @@ export function createRoomManager(
   /**
    * Waits for a running history write of a room, then removes or moves its file (folder mode).
    * Only takes effect when a delete or rename runs through the sync server. In folder mode the app
-   * deletes and renames files directly, so the history file stays behind there (follow-up).
+   * deletes and renames files directly; there `FileStore` takes the history along (#986).
    */
   async function settleLineageFile(key: string, newKey: string | null): Promise<void> {
     lineages.delete(key);
     if (!lineageStore) return;
-    // After a hung write the file is left as it is (follow-up #986): the rename or delete goes on.
+    // After a hung write the file is left as it is: the rename or delete goes on.
     if (!(await settleLineageWrite(key))) return;
     try {
       if (newKey === null) await lineageStore.remove(key);
@@ -362,10 +365,26 @@ export function createRoomManager(
     }
   }
 
+  /** No device is in the room and storage has everything it holds. */
+  function isIdle(room: SyncRoom): boolean {
+    return room.clients.size === 0 && !room.isPersisting && !historyWrites.has(room)
+      && !room.lastPersistError && room.persistedRevision === room.revision;
+  }
+
   async function getOrCreateRoomUnsafe(input: string | RoomDescriptor): Promise<SyncRoom> {
     const descriptor: RoomDescriptor = typeof input === "string"
       ? { key: input, filename: input }
       : input;
+    // A room nobody is in must not outlive its file (#1214): it would save its old state over it.
+    const idle = rooms.get(descriptor.key);
+    if (idle && isIdle(idle)) {
+      // The destroy timer must not take the room away while the file is read.
+      if (idle.destroyTimer) {
+        clock.clearTimeout(idle.destroyTimer);
+        idle.destroyTimer = null;
+      }
+      if (await persistence.changedOutside?.(idle) && isIdle(idle)) destroyRoom(idle.key);
+    }
     const existing = rooms.get(descriptor.key);
     if (existing) {
       // Cancel pending destruction — a new client is joining
@@ -632,7 +651,7 @@ export function createRoomManager(
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
-        const room = rooms.get(descriptor.key) ?? await getOrCreateRoomUnsafe(descriptor);
+        const room = await getOrCreateRoomUnsafe(descriptor);
         room.correlationId = correlationId;
         if (room.destroyTimer) {
           clock.clearTimeout(room.destroyTimer);
@@ -667,7 +686,7 @@ export function createRoomManager(
     return withKeyLock(descriptor.key, async () => {
       mutatingKeys.add(descriptor.key);
       try {
-        const room = rooms.get(descriptor.key) ?? await getOrCreateRoomUnsafe(descriptor);
+        const room = await getOrCreateRoomUnsafe(descriptor);
         room.correlationId = correlationId;
         if (room.destroyTimer) {
           clock.clearTimeout(room.destroyTimer);
@@ -814,7 +833,7 @@ export function createRoomManager(
       // A history write moves the version on; the save must start from the version it left. Only
       // then is there a wait, so a save otherwise takes the room's state at once, as before.
       const pendingHistory = historyWrites.get(room);
-      if (pendingHistory) await pendingHistory;
+      if (pendingHistory) await Promise.race([pendingHistory, historyWaitOver]);
       const startedAt = clock.now();
       const wasDegraded = room.lastPersistError !== null;
       const revision = room.revision;
@@ -1074,7 +1093,17 @@ export function createRoomManager(
    */
   async function flushRoom(room: SyncRoom) {
     while (room.persistedRevision !== room.revision || room.lastPersistError !== null) {
-      await persistRoom(room);
+      const version = room.version;
+      try {
+        await persistRoom(room);
+      } catch (error) {
+        // A shutdown saves beside a slow history write (#1008). If that write has moved the version
+        // on meanwhile, the save is repeated from the new version.
+        if (!draining || !(error instanceof SyncDocumentVersionConflictError)) throw error;
+        await historyWrites.get(room);
+        if (room.version === version) throw error;
+        room.persistenceOperation = null;
+      }
     }
   }
 
@@ -1135,6 +1164,9 @@ export function createRoomManager(
       refreshGauges();
 
       const timeoutMs = options.timeoutMs ?? config.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
+      // A hanging history write and its confirmation may outlast the shutdown (2 x 15 s against 20 s).
+      // Half of the time is left for the save, so the merged state reaches storage (#1008).
+      const historyTimer = clock.setTimeout(endHistoryWait, timeoutMs / 2);
       const results = await Promise.all(activeRooms.map(async (room) => {
         const startedAt = clock.now();
         try {
@@ -1150,6 +1182,7 @@ export function createRoomManager(
           return { key: room.key, status: timedOut ? "timed-out" as const : "failed" as const };
         }
       }));
+      clock.clearTimeout(historyTimer);
       for (const room of activeRooms) destroyRoom(room.key);
       // The history of the last saves is what lets offline clients merge after the restart. A hung
       // disk must not outlast the shutdown time: the process then exits without the newest history.

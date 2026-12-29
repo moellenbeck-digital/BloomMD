@@ -728,6 +728,23 @@ async function createMarketSchema() {
   await sql`alter table bloom_documents add column if not exists sync_persistence_operation_id uuid`;
   await sql`alter table bloom_documents add column if not exists sync_persistence_base_version bigint`;
 
+  // Comments of workspace members on one node of a cloud map (#469); see db/025_node_comments.sql, which explains the table.
+  await sql`
+    create table if not exists bloom_node_comments (
+      id uuid primary key default gen_random_uuid(),
+      workspace_id uuid not null references bloom_workspaces(id) on delete cascade,
+      document_path text not null,
+      node_id text not null,
+      body text not null,
+      author_id uuid references bloom_users(id) on delete set null,
+      created_at timestamptz not null default now()
+    )
+  `;
+  await sql`create index if not exists bloom_node_comments_node_idx on bloom_node_comments(workspace_id, lower(document_path), node_id, created_at)`;
+  // Replies (#469, PR 2); see db/026_node_comment_replies.sql. An optional column, existing rows stay top-level comments.
+  await sql`alter table bloom_node_comments add column if not exists parent_id uuid references bloom_node_comments(id) on delete cascade`;
+  await sql`create index if not exists bloom_node_comments_parent_idx on bloom_node_comments(parent_id) where parent_id is not null`;
+
   // A task retains the human request and bounded document context. The agent never receives a
   // mutation credential; a reviewer later applies a proposal through the sync server.
   await sql`
@@ -863,6 +880,8 @@ async function createMarketSchema() {
     )
   `;
   await sql`create index if not exists bloom_agent_token_proposals_workspace_idx on bloom_agent_token_proposals(workspace_id, status, created_at desc)`;
+  // Area requests of agents (#1297); see db/027_agent_area_requests.sql. An optional column, proposals of maps keep null.
+  await sql`alter table bloom_agent_token_proposals add column if not exists requested_access text check (requested_access is null or requested_access in ('read', 'propose', 'write'))`;
   await sql`
     create table if not exists bloom_agent_token_changes (
       id uuid primary key default gen_random_uuid(),
@@ -2603,6 +2622,149 @@ export async function readCloudDocument(
     version: Number(row.version),
     updatedAt: row.updated_at,
   };
+}
+
+/**
+ * Many maps of one workspace in one round trip (#1364): the same rule as `readCloudDocument` for each name
+ * (`lower(filename)` match, not deleted), one workspace lookup and one query for all of them. One entry per name,
+ * in the order given, `null` where no map matches. The names are matched by Postgres itself (`unnest … with ordinality`),
+ * so a name means here exactly what it means for the single read.
+ */
+export async function readCloudDocuments(
+  userId: string,
+  filenames: readonly string[],
+  workspaceId?: string | null,
+): Promise<Array<CloudDocumentRecord | null>> {
+  const workspace = await getWorkspaceForUser(userId, workspaceId);
+  const result: Array<CloudDocumentRecord | null> = filenames.map(() => null);
+  if (filenames.length === 0) return result;
+  const rows = await getSql()`
+    select q.ord, d.id, d.workspace_id, d.filename, d.markdown, d.frontmatter, d.version, d.updated_at
+    from unnest(${filenames as string[]}::text[]) with ordinality as q(name, ord)
+    join bloom_documents d
+      on d.workspace_id = ${workspace.id}
+     and lower(d.filename) = lower(q.name)
+     and d.deleted_at is null
+  `;
+  for (const row of rows) {
+    const item = row as unknown as {
+      ord: string | number;
+      id: string;
+      workspace_id: string;
+      filename: string;
+      markdown: string;
+      frontmatter: Record<string, unknown>;
+      version: string | number;
+      updated_at: string;
+    };
+    result[Number(item.ord) - 1] = {
+      id: item.id,
+      workspaceId: item.workspace_id,
+      filename: item.filename,
+      markdown: item.markdown,
+      frontmatter: readJsonbObject(item.frontmatter),
+      version: Number(item.version),
+      updatedAt: item.updated_at,
+    };
+  }
+  return result;
+}
+
+export const NODE_COMMENT_MAX_LENGTH = 4000;
+
+export interface NodeCommentRecord {
+  id: string;
+  nodeId: string;
+  /** The comment this one replies to; null for a comment on the top level. Replies have one level only. */
+  parentId: string | null;
+  body: string;
+  /** Display name of the author: name, else the part of the address before the `@`; null once the account is gone. */
+  authorName: string | null;
+  createdAt: string;
+}
+
+function nodeCommentTarget(filename: string, nodeId: string) {
+  const path = typeof filename === "string" ? filename.trim() : "";
+  const node = typeof nodeId === "string" ? nodeId.trim() : "";
+  if (!path || path.length > 512 || !/^[A-Za-z0-9_-]{1,128}$/.test(node)) throw new Error("Invalid comment target.");
+  return { path, node };
+}
+
+function nodeCommentFromRow(row: { id: string; node_id: string; parent_id: string | null; body: string; author_name: string | null; author_email: string | null; created_at: Date | string }): NodeCommentRecord {
+  const email = row.author_email?.trim();
+  return {
+    id: row.id,
+    nodeId: row.node_id,
+    parentId: row.parent_id ?? null,
+    body: row.body,
+    authorName: row.author_name?.trim() || (email ? email.split("@")[0]! : null),
+    createdAt: toIsoStringOrNull(row.created_at)!,
+  };
+}
+
+/**
+ * Comments on one node of a cloud map, oldest first (#469). The node is addressed by its stable `bloommd:id`, not by its
+ * heading; the Markdown never holds a comment. Every workspace member (owner, editor, viewer) may read; the workspace is
+ * resolved from the caller's membership, so a non-member gets "Workspace not found or access denied." and no row.
+ */
+export async function listNodeComments(input: { userId: string; workspaceId: string; filename: string; nodeId: string }): Promise<NodeCommentRecord[]> {
+  const workspace = await getWorkspaceForUser(input.userId, input.workspaceId);
+  const { path, node } = nodeCommentTarget(input.filename, input.nodeId);
+  const rows = await getSql()`
+    select c.id, c.node_id, c.parent_id, c.body, c.created_at, u.name as author_name, u.email as author_email
+    from bloom_node_comments c
+    left join bloom_users u on u.id = c.author_id
+    where c.workspace_id = ${workspace.id} and lower(c.document_path) = lower(${path}) and c.node_id = ${node}
+    order by c.created_at asc, c.id asc
+  `;
+  return (rows as unknown as Array<Parameters<typeof nodeCommentFromRow>[0]>).map(nodeCommentFromRow);
+}
+
+/**
+ * Adds a comment to a node of an existing cloud map (#469). Every member may comment, viewers included: a comment changes
+ * neither the map nor its version. Empty text (after trimming) and text over `NODE_COMMENT_MAX_LENGTH` characters are refused.
+ * With `parentId` the new comment is a reply: the parent must be a top-level comment of the same workspace, map and node
+ * (replies have one level; a reply to a reply, a foreign or an unknown parent is "Comment parent not found.").
+ */
+export async function createNodeComment(input: { userId: string; workspaceId: string; filename: string; nodeId: string; body: string; parentId?: string | null }): Promise<NodeCommentRecord> {
+  const workspace = await getWorkspaceForUser(input.userId, input.workspaceId);
+  const { path, node } = nodeCommentTarget(input.filename, input.nodeId);
+  const body = typeof input.body === "string" ? input.body.trim() : "";
+  if (body.length < 1 || body.length > NODE_COMMENT_MAX_LENGTH) throw new Error("Comment must contain between 1 and 4000 characters.");
+  const authorId = normalizeUuid(input.userId);
+  const sql = getSql();
+  const documents = await sql`
+    select filename from bloom_documents
+    where workspace_id = ${workspace.id} and lower(filename) = lower(${path}) and deleted_at is null
+    limit 1
+  `;
+  const document = documents[0] as { filename: string } | undefined;
+  if (!document) throw new Error("Comment document not found.");
+  let parentId: string | null = null;
+  if (input.parentId !== undefined && input.parentId !== null) {
+    parentId = normalizeUuid(input.parentId);
+    if (!parentId) throw new Error("Comment parent not found.");
+    const parents = await sql`
+      select id from bloom_node_comments
+      where id = ${parentId} and workspace_id = ${workspace.id} and lower(document_path) = lower(${document.filename})
+        and node_id = ${node} and parent_id is null
+      limit 1
+    `;
+    if (!parents[0]) throw new Error("Comment parent not found.");
+  }
+  const rows = await sql`
+    with inserted as (
+      insert into bloom_node_comments (workspace_id, document_path, node_id, body, author_id, parent_id)
+      values (${workspace.id}, ${document.filename}, ${node}, ${body}, ${authorId}, ${parentId})
+      returning id, node_id, parent_id, body, author_id, created_at
+    )
+    select i.id, i.node_id, i.parent_id, i.body, i.created_at, u.name as author_name, u.email as author_email
+    from inserted i
+    left join bloom_users u on u.id = i.author_id
+  `;
+  const row = rows[0] as Parameters<typeof nodeCommentFromRow>[0] | undefined;
+  if (!row) throw new Error("Comment could not be stored.");
+  return nodeCommentFromRow(row);
 }
 
 export interface CloudRevisionSummary {
@@ -5691,6 +5853,8 @@ export interface AgentTokenProposalRecord {
   reason: string | null;
   source: string | null;
   status: "pending" | "approved" | "rejected" | "stale";
+  /** The right an agent asked for with an area request (`tool` = bloommd_propose_area); null for proposals of maps. */
+  requestedAccess?: "read" | "propose" | "write" | null;
   reviewerName: string | null;
   reviewReason: string | null;
   reviewedAt: string | null;
@@ -5711,6 +5875,7 @@ interface AgentTokenProposalRow {
   reason: string | null;
   source: string | null;
   status: AgentTokenProposalRecord["status"];
+  requested_access: AgentTokenProposalRecord["requestedAccess"];
   reviewer_name: string | null;
   review_reason: string | null;
   reviewed_at: string | null;
@@ -5732,6 +5897,7 @@ function agentTokenProposalFromRow(row: AgentTokenProposalRow): AgentTokenPropos
     reason: row.reason,
     source: row.source,
     status: row.status,
+    requestedAccess: row.requested_access ?? null,
     reviewerName: row.reviewer_name,
     reviewReason: row.review_reason,
     reviewedAt: row.reviewed_at,
@@ -5752,12 +5918,14 @@ export async function createAgentTokenProposal(input: {
   summary: string;
   reason?: string | null;
   source?: string | null;
+  /** Only for an area request: the right the agent asks for. */
+  requestedAccess?: AgentTokenProposalRecord["requestedAccess"];
 }): Promise<string> {
   await ensureMarketSchema();
   const id = await getSql().begin(async (transaction) => {
     const rows = await transaction`
-      insert into bloom_agent_token_proposals (access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source)
-      values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.tool}, ${input.filename}, ${input.area}, ${input.baseVersion}, ${input.markdown}, ${input.summary}, ${input.reason ?? null}, ${input.source ?? null})
+      insert into bloom_agent_token_proposals (access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, requested_access)
+      values (${input.tokenId}, ${input.workspaceId}, ${input.agentName}, ${input.tool}, ${input.filename}, ${input.area}, ${input.baseVersion}, ${input.markdown}, ${input.summary}, ${input.reason ?? null}, ${input.source ?? null}, ${input.requestedAccess ?? null})
       returning id
     `;
     const proposalId = (rows[0] as { id?: string } | undefined)?.id;
@@ -5775,7 +5943,7 @@ export async function listAgentTokenProposals(input: { userId: string; workspace
   const status = input.status ?? "pending";
   const limit = Math.max(1, Math.min(100, Math.floor(input.limit ?? 50)));
   const rows = await getSql()`
-    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, reviewer_name, review_reason, reviewed_at, created_at
+    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, requested_access, reviewer_name, review_reason, reviewed_at, created_at
     from bloom_agent_token_proposals
     where workspace_id = ${workspace.id} and (${status} = 'all' or status = ${status})
     order by created_at desc
@@ -5784,12 +5952,29 @@ export async function listAgentTokenProposals(input: { userId: string; workspace
   return (rows as unknown as AgentTokenProposalRow[]).map(agentTokenProposalFromRow);
 }
 
+/**
+ * The pending area request of a token for an area, if any (the same spelling counts): a second ask is not stored again.
+ * Called with the rights of the token itself, so it needs no owner.
+ */
+export async function findPendingAgentAreaRequest(input: { tokenId: string; workspaceId: string; areaKey: string; tool: string }): Promise<string | null> {
+  const token = normalizeUuid(input.tokenId);
+  const workspace = normalizeUuid(input.workspaceId);
+  if (!token || !workspace) return null;
+  await ensureMarketSchema();
+  const rows = await getSql()`
+    select id, area from bloom_agent_token_proposals
+    where access_token_id = ${token} and workspace_id = ${workspace} and tool = ${input.tool} and status = 'pending'
+  `;
+  const match = (rows as unknown as Array<{ id: string; area: string }>).find((row) => areaKey(row.area) === input.areaKey);
+  return match?.id ?? null;
+}
+
 export async function getAgentTokenProposal(input: { userId: string; workspaceId: string; proposalId: string }): Promise<AgentTokenProposalRecord> {
   const workspace = await requireWorkspaceOwner(input.userId, input.workspaceId);
   const id = normalizeUuid(input.proposalId);
   if (!id) throw new Error("Invalid agent proposal.");
   const rows = await getSql()`
-    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, reviewer_name, review_reason, reviewed_at, created_at
+    select id, access_token_id, workspace_id, agent_name, tool, filename, area, base_version, proposed_markdown, summary, reason, source, status, requested_access, reviewer_name, review_reason, reviewed_at, created_at
     from bloom_agent_token_proposals
     where id = ${id} and workspace_id = ${workspace.id} and status = 'pending'
     limit 1

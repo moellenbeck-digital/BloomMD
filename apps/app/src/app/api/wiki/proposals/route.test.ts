@@ -16,7 +16,7 @@ const discard = await import("./[id]/discard/route");
 const publicWiki = await import("../route");
 
 const ORIGIN = "https://app.bloommd.test";
-const ENV_KEYS = ["BLOOMMD_WIKI_PROPOSALS_DIR", "BLOOMMD_WIKI_DIR", "BLOOMMD_WIKI_SOURCE_HASHES", "BLOOMMD_WIKI_PUBLIC"] as const;
+const ENV_KEYS = ["BLOOMMD_WIKI_PROPOSALS_DIR", "BLOOMMD_WIKI_DIR", "BLOOMMD_WIKI_SOURCE_HASHES", "BLOOMMD_WIKI_PUBLIC", "BLOOMMD_WIKI_PUBLIC_AREAS"] as const;
 const savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 
 const PAGE = "---\ntype: concept\ntitle: Launch\n---\n# Launch\n\nInitial.\n";
@@ -61,6 +61,7 @@ beforeEach(async () => {
   process.env.BLOOMMD_WIKI_DIR = wikiDir;
   delete process.env.BLOOMMD_WIKI_SOURCE_HASHES;
   delete process.env.BLOOMMD_WIKI_PUBLIC;
+  delete process.env.BLOOMMD_WIKI_PUBLIC_AREAS;
   session = { provider: "local", email: "ada@bloommd.test", name: "Ada Lovelace", createdAt: Date.now() };
 });
 
@@ -204,6 +205,47 @@ describe("GET /api/wiki/proposals", () => {
     const body = await (await list.GET()).json() as Record<string, any>;
     expect(body.proposals[0].canApprove).toBe(false);
     expect(body.proposals[0].validationErrors.join(" ")).toContain("Unsafe wiki path");
+  });
+});
+
+describe("area boundary of the list (#958)", () => {
+  const TEAM = "team/plan.md";
+
+  async function seedAreas(reviewers: string | null) {
+    if (reviewers) {
+      const index = await readFile(join(wikiDir, "index.md"), "utf8");
+      await writeFile(join(wikiDir, "index.md"), index.replace(/^---\n/, `---\nreviewers: ${reviewers}\n`), "utf8");
+    }
+    await seed(proposedPage("Konzept."));
+    await mkdir(join(wikiDir, "team"), { recursive: true });
+    await seed(proposedPage("Teamplan."), TEAM);
+  }
+  const listed = async () => ((await (await list.GET()).json()) as { proposals: Array<{ changes: Array<{ path: string }> }> }).proposals.map((proposal) => proposal.changes.map((change) => change.path).join()).sort();
+
+  const cases: Array<[string, string | null, string | undefined, string[]]> = [
+    ["reviewer on the list", "[Ada Lovelace]", undefined, ["concepts/launch.md", TEAM]],
+    ["any signed-in user without a list", null, undefined, ["concepts/launch.md", TEAM]],
+    ["not on the list, nothing released", "[Grace Hopper]", undefined, []],
+    ["not on the list, one area released", "[Grace Hopper]", "concepts", ["concepts/launch.md"]],
+    ["not on the list, other area released", "[Grace Hopper]", "team", [TEAM]],
+    ["not on the list, whole bundle released", "[Grace Hopper]", "*", ["concepts/launch.md", TEAM]],
+  ];
+  for (const [actor, reviewers, areas, expected] of cases) {
+    test(actor, async () => {
+      if (areas !== undefined) process.env.BLOOMMD_WIKI_PUBLIC_AREAS = areas;
+      await seedAreas(reviewers);
+      expect(await listed()).toEqual(expected);
+    });
+  }
+
+  test("one page outside the boundary hides the whole proposal", async () => {
+    process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "concepts";
+    const index = await readFile(join(wikiDir, "index.md"), "utf8");
+    await writeFile(join(wikiDir, "index.md"), index.replace(/^---\n/, "---\nreviewers: [Grace Hopper]\n"), "utf8");
+    await mkdir(join(wikiDir, "team"), { recursive: true });
+    const proposal = await createWikiProposal(wikiDir, ["concepts/launch.md", TEAM].map((path) => ({ path, content: proposedPage("Beides."), reason: "r", sourceIds: ["docs:launch"] })));
+    await writeFile(join(proposalsDir, `${proposal.id}.json`), JSON.stringify(proposal), "utf8");
+    expect(await listed()).toEqual([]);
   });
 });
 

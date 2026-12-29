@@ -9,7 +9,17 @@ export interface ParsedFrontmatter {
   content: string;
 }
 
-export function parseFrontmatter(raw: string): ParsedFrontmatter {
+/**
+ * Turns a CR without LF into LF (#1369). Markdown ends a line there, the line-based code here does not. LF and CRLF stay.
+ * The length stays too, so offsets into the text still fit.
+ */
+export function normalizeLoneCr(text: string): string {
+  return text.replace(/\r(?!\n)/g, "\n");
+}
+
+/** `content` comes back with lone CR line endings turned into LF. */
+export function parseFrontmatter(input: string): ParsedFrontmatter {
+  const raw = normalizeLoneCr(input);
   const match = raw.match(FRONTMATTER_RE);
   if (!match) return { data: {}, content: raw.replace(/^\uFEFF/, "") };
 
@@ -19,6 +29,17 @@ export function parseFrontmatter(raw: string): ParsedFrontmatter {
     : {};
 
   return { data, content: raw.slice(match[0].length) };
+}
+
+/** False when the YAML header cannot be parsed: such a note is reported to the user and never saved over (#1261). */
+export function hasReadableFrontmatter(raw: string): boolean {
+  try {
+    parseFrontmatter(raw);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.name === "YAMLException") return false;
+    throw error;
+  }
 }
 
 export function stringifyFrontmatter(content: string, data: Record<string, unknown>): string {
@@ -70,7 +91,8 @@ function patchKeyLine(line: string, value: string): string | null {
  * is created. The caller must check the result (`parseFrontmatter`), because exotic YAML (flow mappings, quoted keys) is
  * not patchable line by line.
  */
-export function patchFrontmatterBlock(raw: string, fields: ReadonlyArray<readonly [string, string]>, eol: string): string {
+export function patchFrontmatterBlock(input: string, fields: ReadonlyArray<readonly [string, string]>, eol: string): string {
+  const raw = normalizeLoneCr(input);
   const parts = FRONTMATTER_PARTS_RE.exec(raw);
   if (!parts) {
     return `---${eol}${fields.map(([key, value]) => `${key}: ${formatScalar(value)}${eol}`).join("")}---${eol}`;
@@ -103,6 +125,28 @@ export function patchFrontmatterBlock(raw: string, fields: ReadonlyArray<readonl
   return `${opening}${[...lines, ...added].join("\n")}${tail}`;
 }
 
+/**
+ * Replaces the whole entry of one top-level key, or removes it when `value` is undefined; a missing key is appended.
+ * `block` is a frontmatter block as `patchFrontmatterBlock` returns it. All other lines stay byte-for-byte.
+ */
+export function replaceFrontmatterEntry(block: string, key: string, value: unknown, eol: string): string {
+  const entry = value === undefined ? [] : dump({ [key]: value }, { schema: JSON_SCHEMA, noRefs: true, lineWidth: -1 }).trimEnd().split("\n");
+  const parts = FRONTMATTER_PARTS_RE.exec(block);
+  // No block yet: a new one with this entry.
+  if (!parts) return block || entry.length === 0 ? block : ["---", ...entry, "---", ""].join(eol);
+  const lines = parts[2]!.split("\n").map((line) => line.replace(/\r$/, ""));
+  const start = lines.findIndex((line) => TOP_LEVEL_KEY_RE.exec(line)?.[1] === key);
+  if (start < 0) {
+    lines.push(...entry);
+  } else {
+    let end = start + 1;
+    while (end < lines.length && (/^[ \t]+\S/.test(lines[end]!) || /^-(?:[ \t]|$)/.test(lines[end]!))) end += 1;
+    lines.splice(start, end - start, ...entry);
+  }
+  const closing = parts[3]!;
+  return `${parts[1]!}${lines.join(eol)}${/\n$/.test(closing) ? closing : `${closing}${eol}`}`;
+}
+
 export function normalizeFrontmatter(data: Record<string, unknown>, filePath: string): MindMapFrontmatter {
   const { title, id, created, updated, tags, layout, ...custom } = data;
   const now = new Date().toISOString();
@@ -129,4 +173,23 @@ export function normalizeFrontmatter(data: Record<string, unknown>, filePath: st
       },
     } : {}),
   };
+}
+
+/**
+ * The markdown for a copy of a note: a note of its own, so it gets its own document id. A file note's offline queue is
+ * kept under that id, shared with the original the copy would get the original's unsent changes and the other way round.
+ * Only the `id` line changes. A note without a readable id is returned as it is.
+ */
+export function withNewDocumentId(markdown: string): string {
+  try {
+    const before = parseFrontmatter(markdown).data.id;
+    const block = FRONTMATTER_RE.exec(normalizeLoneCr(markdown))?.[0];
+    if (typeof before !== "string" || !block) return markdown;
+    const id = shortId();
+    const eol = block.includes("\r\n") ? "\r\n" : "\n";
+    const copy = patchFrontmatterBlock(block, [["id", id]], eol) + markdown.slice(block.length);
+    return parseFrontmatter(copy).data.id === id ? copy : markdown;
+  } catch {
+    return markdown;
+  }
 }

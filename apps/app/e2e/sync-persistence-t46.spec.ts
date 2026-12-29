@@ -8,6 +8,9 @@ import { expect, test, type Browser, type BrowserContext, type Page, type TestIn
  * Only the UI and the sync server's /health are used. Test data: one throwaway account per client
  * (`e2e-t46-…@bloommd.local`; the test system answers POST /api/account/delete with 401, so they stay, deletion is
  * attempted anyway) and one node that is renamed to a unique `T46 …` label and renamed back afterwards (reset).
+ * Before every case, leftover `T46 …` nodes of a former run are renamed back to "Overloads" (#1107).
+ * Do not start this spec while a second @t46 run uses the same test system: both runs rename nodes in the one shared
+ * workspace, and the reset before each case would rename the other run's `T46 …` node back (Refs #1107, #1150).
  * Not checkable here: the persisted file/database content itself and the error path of a failing save (unit-tested in
  * packages/sync).
  */
@@ -151,6 +154,67 @@ async function resetNode(browser: Browser, leftover: string[]) {
   }
 }
 
+/** Labels of all `T46 …` nodes in the workspace the client has open (prefix search, #1107). */
+async function leftoverLabels(page: Page): Promise<string[]> {
+  return page.locator('[data-node-label^="T46 "]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-node-label") ?? ""));
+}
+
+/**
+ * What the client sees when "Overloads" is missing after the rename back and the reload (#798): all `T46 …` nodes of its
+ * workspace (a `T46 …` label that is not ours points to a second @t46 run on the same test system), whether "Overloads"
+ * is there, the sync status and /health. Every part is collected on its own, so one failing lookup hides none of the others.
+ */
+async function describeClientView(browser: Browser, page: Page, expected: string) {
+  const attempt = async <T>(read: () => Promise<T>) => read().catch((failure: unknown) => ({ fehler: String(failure) }));
+  return {
+    zeit: new Date().toLocaleString("de-DE", { timeZone: "Europe/Berlin" }),
+    erwartet: expected,
+    url: await attempt(async () => page.url()),
+    syncStatus: await attempt(() => page.getByTestId("sync-status").innerText({ timeout: 2000 })),
+    overloadsVorhanden: await attempt(async () => (await nodeByLabel(page, ORIGINAL_LABEL).count()) > 0),
+    knotentitelT46: await attempt(() => leftoverLabels(page)),
+    knotentitel: await attempt(() => page.locator("[data-node-label]").evaluateAll((nodes) => nodes.slice(0, 60).map((node) => node.getAttribute("data-node-label") ?? ""))),
+    health: await attempt(() => syncHealth(browser)),
+  };
+}
+
+/**
+ * Last step of the teardown cases: "Overloads" is visible after the reload (expectation and timeout unchanged). If it is
+ * not, the message of the failed expectation stays first, followed by what the client sees, and the same report is attached
+ * as `overloads-fehlt-nach-neuladen.json` (#798).
+ */
+async function expectOriginalVisibleAfterReload(browser: Browser, testInfo: TestInfo, page: Page) {
+  try {
+    await expect(nodeByLabel(page, ORIGINAL_LABEL)).toBeVisible();
+  } catch (error) {
+    const report = JSON.stringify(await describeClientView(browser, page, ORIGINAL_LABEL), null, 2);
+    await testInfo.attach("overloads-fehlt-nach-neuladen.json", { body: report, contentType: "application/json" }).catch(() => undefined);
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`${message}\n\nSicht des Clients nach Zurückbenennen und Neuladen:\n${report}`, { cause: error });
+  }
+}
+
+/**
+ * Before every case (#1107): all `T46 …` nodes a former run left in the shared workspace go back to "Overloads". Without
+ * this, one failed reset (a run aborted by timeout, a lost connection) makes every following run fail at its precondition
+ * ("Overloads" missing) and the failure keeps itself alive. The flow of the cases itself is unchanged.
+ */
+async function resetLeftovers(browser: Browser) {
+  const client = await signUpAndOpenApp(browser, "reset-pre");
+  try {
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const [label] = await leftoverLabels(client.page);
+      if (!label) break;
+      await renameNode(client.page, label, ORIGINAL_LABEL);
+    }
+    await reloadSynced(client.page);
+    expect(await leftoverLabels(client.page)).toEqual([]);
+    await expect(nodeByLabel(client.page, ORIGINAL_LABEL)).toBeVisible();
+  } finally {
+    await dispose(browser, client);
+  }
+}
+
 /**
  * After a failed test only: rename the leftover back. A failing reset is recorded and must not replace the error of the
  * test itself — in the finally block it would hide which step failed (#798).
@@ -167,6 +231,10 @@ test.setTimeout(150_000);
 // Playwright has no action limit by default: a click that never succeeds then only ends with the 150 s test timeout,
 // which does not name the step (#798). The test timeout stays unchanged.
 test.use({ actionTimeout: 30_000, navigationTimeout: 45_000 });
+
+test.beforeEach(async ({ browser }) => {
+  await resetLeftovers(browser);
+});
 
 test("@t46 rename at client A is persisted: reload at A and B shows it, editing continues afterwards", async ({ browser }, testInfo) => {
   const clientA = await signUpAndOpenApp(browser, "reload-a");
@@ -256,7 +324,7 @@ test("@t46 @t760 state survives room teardown after all clients left", async ({ 
     await renameNode(clientC.page, label, ORIGINAL_LABEL);
     current = ORIGINAL_LABEL;
     await reloadSynced(clientC.page);
-    await expect(nodeByLabel(clientC.page, ORIGINAL_LABEL)).toBeVisible();
+    await expectOriginalVisibleAfterReload(browser, testInfo, clientC.page);
   } finally {
     await dispose(browser, clientC);
     if (current !== ORIGINAL_LABEL) await restoreAfterFailure(browser, testInfo, current);
@@ -285,7 +353,7 @@ test("@t46 @t760 change right before closing the tab is persisted", async ({ bro
     await renameNode(clientD.page, label, ORIGINAL_LABEL);
     current = ORIGINAL_LABEL;
     await reloadSynced(clientD.page);
-    await expect(nodeByLabel(clientD.page, ORIGINAL_LABEL)).toBeVisible();
+    await expectOriginalVisibleAfterReload(browser, testInfo, clientD.page);
   } finally {
     await dispose(browser, clientD);
     if (current !== ORIGINAL_LABEL) await restoreAfterFailure(browser, testInfo, current);

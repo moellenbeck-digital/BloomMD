@@ -75,6 +75,8 @@ jobs:
           sha256sum artifacts/bloommd-agent-* artifacts/bloommd-wiki-* > artifacts/SHA256SUMS.txt
           cp LICENSE artifacts/LICENSE
           cp LICENSE-MIT-legacy artifacts/LICENSE-MIT-legacy
+      - name: Measure built Wiki binary before publishing (K3)
+        run: bun run wiki:abnahme --nur K3 --release-cli "./artifacts/bloommd-wiki-${{ steps.version.outputs.version }}-linux-x64"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}

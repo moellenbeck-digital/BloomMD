@@ -53,8 +53,11 @@ export interface Client {
   /** Number of server frames of the current connection that are held back right now. */
   heldServerFrames(): number;
   goOnline(): Promise<void>;
-  /** Interrupts the established connection once; the provider reconnects by itself. */
-  dropConnection(): Promise<void>;
+  /**
+   * Interrupts the established connection once; the provider reconnects by itself. With a close code the
+   * provider treats as final (e.g. 4004) it gives up instead and shows "Reconnect".
+   */
+  dropConnection(code?: number): Promise<void>;
   /** Goes back online, waits until the provider has reached the sync server, then cuts the connection again (and keeps it cut). */
   reconnectThenCut(): Promise<void>;
   close(): Promise<void>;
@@ -182,8 +185,12 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
         else route.send(message);
       });
     }
-    route.onClose(() => {
+    // With an `onClose` handler Playwright no longer forwards the closing, so it is passed on to the server here
+    // (#492); else the sync server would keep the client. A WebSocket only accepts 1000 or 3000-4999 as own code.
+    route.onClose((code, reason) => {
       if (state.route === route) state.route = null;
+      const allowed = code === 1000 || (code !== undefined && code >= 3000 && code <= 4999);
+      void server.close({ code: allowed ? code : 1000, reason });
     });
   });
   await page.addInitScript((deviceLabel) => {
@@ -193,6 +200,10 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
   }, `Gerät ${label}`);
 
   if (signup) {
+    // Sign-up and mail confirmation are rate limited per client address too (20 per hour). Each new account counts
+    // for its own address, so that a suite with more than 20 cases is not refused (honoured outside production).
+    const address = clientAddress();
+    await page.route(/\/api\/auth\/(signup|verify-email)/, (route) => route.continue({ headers: { ...route.request().headers(), "x-forwarded-for": address } }));
     await page.goto(`/signup?next=%2Fapp%3Flang%3Den&lang=en`);
     await page.getByLabel("Name").fill("Offline Test");
     await page.getByLabel("Email").fill(run.email);
@@ -264,12 +275,16 @@ export async function openClient(browser: Browser, run: Run, label: "A" | "B", v
       await state.route?.close({ code: 1000, reason: "cut during reconnect" });
       await expect(page.getByTestId("sync-status")).not.toContainText("Synced");
     },
-    async dropConnection() {
+    async dropConnection(code = 1000) {
       if (!state.route) throw new Error("No active sync WebSocket route found.");
-      await state.route.close({ code: 1000, reason: "test interruption" });
+      await state.route.close({ code, reason: "test interruption" });
     },
     close: () => context.close(),
   };
+}
+
+function clientAddress() {
+  return `10.48.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
 }
 
 /** Opens the confirmation link of the signup mail (outbox file of the E2E test mode) and logs the account in. */
@@ -277,7 +292,10 @@ async function confirmAndLogin(page: Page, email: string) {
   await expect.poll(() => latestLink(email, "/api/auth/verify-email"), { message: `confirmation mail to ${email}`, timeout: 15_000 }).not.toBeNull();
   await page.goto((await latestLink(email, "/api/auth/verify-email"))!);
   const origin = new URL(page.url()).origin;
-  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
+  // Sign-in is rate limited per client address (10 per 15 minutes) and every case signs in from localhost, so a
+  // suite with more cases would be refused. Each sign-in counts for its own address (honoured outside production).
+  const client = clientAddress();
+  const response = await page.request.post("/api/auth/login", { headers: { Origin: origin, "x-forwarded-for": client }, form: { email, password: PASSWORD, next: "/app" }, maxRedirects: 0 });
   expect(response.status(), "login").toBe(303);
   expect(decodeURIComponent(response.headers().location ?? ""), "login redirect").not.toContain("error");
   await page.goto("/app?lang=en");
@@ -346,7 +364,7 @@ export async function labels(page: Page): Promise<string[]> {
 
 export interface ServerDocument {
   frontmatter: unknown;
-  nodes: Record<string, { title: string; content?: string }>;
+  nodes: Record<string, { title: string; level: number; children: string[]; content?: string }>;
   rootId: string;
   storage?: { version?: number };
 }
@@ -356,6 +374,36 @@ export async function readServerDocument(run: Run, filename: string): Promise<Se
   const response = await run.api.request.get(apiUrl(filename), { headers: { Origin: run.origin } });
   expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
   return (await response.json()) as ServerDocument;
+}
+
+/** Heading lines without id comments: level and order of the headings are the tree. */
+export const markdownOutline = (markdown: string) => markdown.split("\n").filter((line) => /^#{1,6} /.test(line)).map((line) => line.replace(/\s*<!--.*$/, "").trimEnd());
+
+/**
+ * The outline (`markdownOutline`) of what the app stores for the file: depth-first from the root, one heading per
+ * node reached through the child lists, level and order as stored. A node that no list from the root reaches is
+ * missing from it, as it would be missing from the saved file. A circle in the child lists is an error.
+ */
+export function documentOutline(doc: Pick<ServerDocument, "nodes" | "rootId">): string[] {
+  const lines: string[] = [];
+  const visit = (id: string, path: string[]) => {
+    const entry = doc.nodes[id];
+    if (!entry) throw new Error(`node ${id} is listed as a child but missing (${path.join(" > ")})`);
+    if (path.includes(id)) throw new Error(`circle in the stored file: ${[...path, id].join(" > ")}`);
+    lines.push(`${"#".repeat(entry.level)} ${entry.title}`.trimEnd());
+    for (const child of entry.children) visit(child, [...path, id]);
+  };
+  visit(doc.rootId, []);
+  return lines;
+}
+
+/**
+ * The saved file as an outline (level and order of the headings). Locally (`run.local`) the file is read from the
+ * workspace on disk; against a running system it lies on the server, so it is read through the app API (#1081).
+ */
+export async function savedOutline(run: Run, filename = run.alphaFile): Promise<string[]> {
+  if (run.local) return markdownOutline(await readFile(resolve(localWorkspace, filename), "utf8"));
+  return documentOutline(await readServerDocument(run, filename));
 }
 
 /** All node titles of the stored file (with duplicates), sorted. */
@@ -498,6 +546,25 @@ export async function restoreAllVersions(run: Run, filename: string): Promise<st
   const results: string[][] = [];
   for (const revision of source === "cloud" ? [...revisions].reverse() : revisions) results.push(await restoreVersion(run, filename, revision.id));
   return results;
+}
+
+// --- restore through the version history dialog -----------------------------------------------------
+
+/** Restores the n-th entry of the open version-history dialog (newest first); retries while the sync room is still occupied. */
+export async function restoreViaDialog(page: Page, index: number): Promise<void> {
+  const success = page.getByTestId("note-history-success");
+  const failure = page.getByTestId("note-history-error");
+  await expect
+    .poll(
+      async () => {
+        await page.getByTestId("note-history-restore").nth(index).click();
+        await page.getByTestId("note-history-confirm-restore").click();
+        await expect(success.or(failure)).toBeVisible();
+        return success.isVisible();
+      },
+      { timeout: 60_000, intervals: [1_500, 2_500, 3_500] },
+    )
+    .toBe(true);
 }
 
 // --- cleanup --------------------------------------------------------------------------------------

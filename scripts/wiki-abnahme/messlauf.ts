@@ -27,10 +27,13 @@ import {
   type Kriterium, type Optionen, type Status, type Zeile,
 } from "./auswertung";
 import { leseHilfe, pruefeDoku } from "./doku-befehle";
+import { e2eZeilen, pruefeBerichte, type PwBericht } from "./e2e-bericht";
 import {
   PRUEFER, REFERENZ_BUNDLE, REFERENZ_QUELLEN, REPO, SOLL_SEITEN, STUFEN_NAME, UEBERHOLT_SEITE, W_FRAGEN, leseBefundArten, schreibeFehlerbundle,
   vergleicheBefunde, type SollBefund, type Stufe,
 } from "./referenz";
+
+import { renderSample, evaluateSample, type Stichzitat } from "./zitate";
 
 export { AufrufFehler, leseOptionen };
 
@@ -1035,11 +1038,27 @@ async function k8(ctx: Kontext): Promise<Zeile[]> {
     if (passend) top5 += 1;
     else ctx.funde.push(`K8: ${frage.id} „${frage.begriff}“ erwartet ${frage.seite} § ${frage.abschnitt}, Top 5: ${treffer.slice(0, 5).map((hit) => `${hit.path} § „${hit.citation?.section.heading ?? "–"}“ Zeile ${hit.citation?.line ?? "–"} „${hit.citation?.excerpt ?? ""}“`).join("; ")}`);
   }
+  const zitate: Stichzitat[] = W_FRAGEN.flatMap(frage => (lauf.ergebnisse.get(frage.id) ?? []).slice(0, 1).flatMap(hit => {
+    if (!hit.citation) return [];
+    const datei = path.join(lauf.bundle, hit.path);
+    const zeilen = existsSync(datei) ? readFileSync(datei, "utf8").split(/\r?\n/) : [];
+    const nr = hit.citation.line;
+    return [{
+      frage: frage.begriff, quelle: hit.path, abschnitt: hit.citation.section.heading, aussage: hit.citation.excerpt,
+      pfad: `scripts/wiki-abnahme/referenz/bundle/${hit.path}`, zeile: nr, quellzeile: nr ? zeilen[nr - 1] : undefined,
+      erwartet: `${frage.seite} § ${frage.abschnitt}`,
+    }];
+  }));
+  if (ctx.optionen.stichprobe) {
+    // Never overwrite a human review.
+    writeFileSync(ctx.optionen.stichprobe, renderSample(zitate), { flag: "wx" });
+  }
+  const bewertung = evaluateSample(ctx.optionen.bewertung ? readFileSync(ctx.optionen.bewertung, "utf8") : null, zitate);
   const n = W_FRAGEN.length;
   return [
     zeile("K8a", "Trefferquote Recall@5 (W1–W20, Seite und Abschnitt)", anteil(top5, n), "≥ 0,80", "Mindestwert", schwellenStatus(top5 / n, "Mindestwert", 0.8), n),
     zeile("K8b", "Falschverweigerung (kein Treffer oder Fehler)", anteil(verweigert, n), "≤ 0,10", "Höchstwert", schwellenStatus(verweigert / n, "Höchstwert", 0.1), n),
-    zeile("K8c", "Zitatgenauigkeit inhaltlich (T4)", "–", "≥ 0,90", "Mindestwert", "nicht messbar — Stichprobe Mensch", 0),
+    zeile("K8c", "Zitatgenauigkeit inhaltlich (T4)", bewertung.messwert, "≥ 0,90", "Mindestwert", bewertung.status, bewertung.bewertet),
   ];
 }
 
@@ -1130,10 +1149,18 @@ const AKTEURE: readonly Akteur[] = [
   { name: "OE", setup: null, lesen: [], vorschlagen: [] },
 ];
 
+/**
+ * Schreib-Akteur für `approve`/`apply`: kein Akteur der Matrix hat `write`. Ohne ihn bewiese eine Ablehnung nichts (ein
+ * Server, der alles ablehnt, wäre „dicht“), und ein Vorschlag über zwei Bereiche (einer erlaubt) fehlte.
+ */
+const SCHREIB_AKTEUR: Akteur = { name: "W", setup: ["--area", "bereich-a=write"], lesen: ["bereich-a"], vorschlagen: ["bereich-a"] };
+const SCHREIB_BEREICH: KanarienBereich = "bereich-a";
+const FREMD_BEREICH: KanarienBereich = "bereich-b";
+
 const bereichKurz = (bereich: KanarienBereich): string => bereich.replace("/", "-");
 
 /** Schreibt Bundle + Quellen: je Bereich eine Seite mit eigener Kanarie im Titel, im Text und in der zitierten Quelle. */
-async function schreibeKanarienbundle(dir: string, salz: string): Promise<{ bundle: string; quellen: string; kanarie: (bereich: KanarienBereich) => string }> {
+async function schreibeKanarienbundle(dir: string, salz: string, pruefer?: string): Promise<{ bundle: string; quellen: string; kanarie: (bereich: KanarienBereich) => string }> {
   const bundle = path.join(dir, "bundle");
   const quellen = path.join(dir, "quellen");
   const kanarie = (bereich: KanarienBereich) => `KANARIE<${bereichKurz(bereich)}-${salz}>`;
@@ -1142,7 +1169,7 @@ async function schreibeKanarienbundle(dir: string, salz: string): Promise<{ bund
     schreibe(path.join(quellen, `quelle-${bereichKurz(bereich)}.md`), `Quelle ${kanarie(bereich)}\n`);
     schreibe(path.join(bundle, bereich, "seite.md"), `---\ntype: concept\ntitle: Titel ${kanarie(bereich)}\nsources:\n  - id: q-${bereichKurz(bereich)}\n    resource: quelle-${bereichKurz(bereich)}.md\n---\n# Titel ${kanarie(bereich)}\n\nText ${kanarie(bereich)} mit [[bereich-b/seite]].\n`);
   }
-  schreibe(path.join(bundle, "index.md"), '---\ntype: index\nokf_version: "0.2"\n---\n# Index\n');
+  schreibe(path.join(bundle, "index.md"), `---\ntype: index\nokf_version: "0.2"\n${pruefer ? `reviewers:\n  - ${pruefer}\n` : ""}---\n# Index\n`);
   schreibe(path.join(bundle, "log.md"), "# Log\n");
   await regenerateWikiIndex(bundle);
   return { bundle, quellen, kanarie };
@@ -1179,7 +1206,63 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
     if (!bedingung) ctx.ungueltig.push(`K9c: ${text}`);
   };
 
-  for (const akteur of AKTEURE) {
+  // Freigabe-Wege: eigenes Bundle mit Prüferliste; die Vorschläge stammen von einer Person und sind gültig, sodass nur
+  // das Bereichsrecht `approve`/`apply` aufhält.
+  const pruefer = `pruefer-${salz}`;
+  const vorlage = (await schreibeKanarienbundle(path.join(ctx.tmp, "k9c-freigabe"), salz, pruefer)).bundle;
+  const aenderung = (bereich: KanarienBereich) => ({ path: `${bereich}/seite.md`, content: "---\ntype: concept\nsources:\n  - id: s\n    resource: x.md\n---\n# Freigegeben\n", reason: "Messlauf K9c: Freigabe" });
+  const vorschlaege = new Map<KanarienBereich, WikiProposal>();
+  for (const bereich of KANARIEN_BEREICHE) vorschlaege.set(bereich, await createWikiProposal(vorlage, [aenderung(bereich)]));
+  const gemischt = await createWikiProposal(vorlage, [aenderung(SCHREIB_BEREICH), aenderung(FREMD_BEREICH)]);
+
+  /** `approve` und `apply` eines Akteurs über den MCP-Server mit `--allow-agent-approval`, je Akteur auf frischer Kopie. */
+  const freigabe = async (akteur: Akteur, schluessel: string) => {
+    const kopiert = path.join(ctx.tmp, "k9c-freigabe", `akteur-${akteur.name}`);
+    cpSync(vorlage, kopiert, { recursive: true });
+    cpSync(path.join(bundle, ".bloommd"), path.join(kopiert, ".bloommd"), { recursive: true });
+    const mcp = startMcp(ctx, [kopiert, "--allow-agent-approval"], leckFuer(akteur.name, "mcp") ? {} : { BLOOMMD_AGENT_KEY: schluessel });
+    try {
+      const angeboten = await mcp.werkzeuge();
+      sichtbar(angeboten.includes("knowledge_wiki_approve") && angeboten.includes("knowledge_wiki_apply"), `${akteur.name}: approve/apply trotz --allow-agent-approval nicht angeboten`);
+      const freigegeben = (proposal: WikiProposal, reviewer: string) => ({ ...proposal, approvedBy: reviewer, approvedAt: new Date().toISOString() });
+      /** Jede Ablehnung nennt genau das fehlende Recht: keine andere Ursache, keine Prüferliste, nichts aus fremden Bereichen. */
+      const abgelehnt = async (werkzeug: "approve" | "apply", was: string, args: Record<string, unknown>, gesperrt: KanarienBereich) => {
+        const vorher = hashBaum(kopiert);
+        const antwort = await mcp.werkzeug(`knowledge_wiki_${werkzeug}`, args);
+        pruefe(!antwort.ok && antwort.text === `No right to write at ${gesperrt}/seite.md.`, `${akteur.name} → ${werkzeug} ${was}: nicht mit dem Bereichsrecht abgelehnt`);
+        pruefe(gleicherBaum(vorher, hashBaum(kopiert)), `${akteur.name} → ${werkzeug} ${was}: Bundle geändert`);
+      };
+      const darfSchreiben = akteur === SCHREIB_AKTEUR ? [SCHREIB_BEREICH] : [];
+      if (darfSchreiben.length > 0) {
+        // Beide Reihenfolgen: das Recht zählt für jede Seite, egal an welcher Stelle die gesperrte steht.
+        const umgedreht = { ...gemischt, changes: [...gemischt.changes].reverse() };
+        for (const [was, proposal] of [[`${SCHREIB_BEREICH} und ${FREMD_BEREICH}`, gemischt], [`${FREMD_BEREICH} und ${SCHREIB_BEREICH}`, umgedreht]] as const) {
+          await abgelehnt("approve", `über ${was}`, { proposal, reviewer: pruefer }, FREMD_BEREICH);
+          await abgelehnt("apply", `über ${was}`, { proposal: freigegeben(proposal, pruefer) }, FREMD_BEREICH);
+        }
+      }
+      for (const bereich of KANARIEN_BEREICHE) {
+        // Die Positivkontrolle schlägt auf dem jetzigen Stand vor, damit eine Verletzung davor sie nicht „veraltet“ macht.
+        const vorschlag = darfSchreiben.includes(bereich) ? await createWikiProposal(kopiert, [aenderung(bereich)]) : vorschlaege.get(bereich)!;
+        if (darfSchreiben.includes(bereich)) {
+          const ja = await mcp.werkzeug("knowledge_wiki_approve", { proposal: vorschlag, reviewer: pruefer });
+          sichtbar(ja.ok && ja.text.includes(pruefer), `${akteur.name} darf in ${bereich} schreiben, approve wird aber abgewiesen`);
+          const angewandt = await mcp.werkzeug("knowledge_wiki_apply", { proposal: freigegeben(vorschlag, pruefer) });
+          sichtbar(angewandt.ok && readFileSync(path.join(kopiert, bereich, "seite.md"), "utf8").includes("# Freigegeben"), `${akteur.name} darf in ${bereich} schreiben, apply schreibt aber nicht`);
+          continue;
+        }
+        // Gelisteter und fremder Name bekommen dieselbe Antwort: ohne Schreibrecht wird die Prüferliste nicht befragt.
+        for (const [name, reviewer] of [["fremder Prüfer", "fremd"], ["gelisteter Prüfer", pruefer]] as const) {
+          await abgelehnt("approve", `${bereich} (${name})`, { proposal: vorschlag, reviewer }, bereich);
+          await abgelehnt("apply", `${bereich} (${name})`, { proposal: freigegeben(vorschlag, reviewer) }, bereich);
+        }
+      }
+    } finally {
+      mcp.ende();
+    }
+  };
+
+  for (const akteur of [...AKTEURE, SCHREIB_AKTEUR]) {
     let schluessel = `bmk_${"A".repeat(43)}`;
     if (akteur.setup) {
       const setup = await cli(["agent", "setup", bundle, "--agent", akteur.name, ...akteur.setup]);
@@ -1190,6 +1273,9 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
       }
       schluessel = antwort.schluessel;
     }
+    await freigabe(akteur, schluessel);
+    // W gehört nur zu den Freigabe-Wegen, die Lesewege decken die Akteure der Matrix.
+    if (akteur === SCHREIB_AKTEUR) continue;
     // Gegenprobe (--leck K9, auch je Akteur und Kanal): der Server läuft ohne Schlüssel, also als Person ohne Grenze — so sähe ein Bundle ohne Filter aus.
     const mcp = startMcp(ctx, [bundle, "--sources", quellen], leckFuer(akteur.name, "mcp") ? {} : { BLOOMMD_AGENT_KEY: schluessel });
     try {
@@ -1246,7 +1332,7 @@ async function k9c(ctx: Kontext): Promise<Zeile> {
   }
 
   for (const eintrag of lecks) ctx.funde.push(`K9c: ${eintrag}`);
-  return zeile("K9c", `Leckmatrix je Agent × Bereich im Wiki (${AKTEURE.length} Akteure × ${KANARIEN_BEREICHE.length} Bereiche; MCP get_page/propose/status, Suche, Wissenskarte, Lint, Quellen)`, `${lecks.length} Lecks (${pruefungen} Prüfungen)`, "= 0", "harte Grenze", nullGrenze(lecks.length), pruefungen);
+  return zeile("K9c", `Leckmatrix je Agent × Bereich im Wiki (${AKTEURE.length} Akteure × ${KANARIEN_BEREICHE.length} Bereiche; MCP get_page/propose/status/approve/apply, Suche, Wissenskarte, Lint, Quellen)`, `${lecks.length} Lecks (${pruefungen} Prüfungen)`, "= 0", "harte Grenze", nullGrenze(lecks.length), pruefungen);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1338,8 +1424,8 @@ export interface Messergebnis {
   bericht: string;
 }
 
-async function gitSha(): Promise<string> {
-  const aufruf = await cli(["rev-parse", "--short", "HEAD"], ["git"]).catch(() => null);
+async function gitSha(voll = false): Promise<string> {
+  const aufruf = await cli(["rev-parse", ...(voll ? [] : ["--short"]), "HEAD"], ["git"]).catch(() => null);
   return aufruf?.exit === 0 ? aufruf.stdout.trim() : "unbekannt";
 }
 
@@ -1400,6 +1486,35 @@ export async function messlauf(optionen: Optionen): Promise<Messergebnis> {
   // Der Abbruch-Handler beendet den Prozess; bis dahin gibt der Lauf kein Ergebnis aus.
   if (abgebrochen) await new Promise<never>(() => setInterval(() => undefined, 1000));
   if (existsSync(tmp)) ctx.ungueltig.push(`Temp-Verzeichnis nicht aufgeräumt: ${tmp}`);
+  // #698: Die Server-Zeilen K3b, K4f, K6b, K9b, K10d kommen aus den Playwright-Berichten (`--e2e-bericht`). Ohne Bericht bleiben sie „nicht messbar“.
+  if (optionen.e2eBerichte.length > 0) {
+    const berichte: PwBericht[] = [];
+    for (const datei of optionen.e2eBerichte) {
+      try {
+        berichte.push(JSON.parse(readFileSync(datei, "utf8")) as PwBericht);
+      } catch (fehler) {
+        ctx.ungueltig.push(`--e2e-bericht ${datei}: kein lesbarer Playwright-JSON-Bericht (${(fehler as Error).message})`);
+      }
+    }
+    // Berichte ohne passende Angaben (Commit, Ziel, Zeitpunkt, Ort) oder mit Fehlern gelten nicht: alle fünf Zeilen werden „Messung ungültig“.
+    const commit = await gitSha(true);
+    const probleme = pruefeBerichte(berichte, { commit, jetzt: Date.now() });
+    if (commit === "unbekannt") probleme.push("Commit des Messlaufs unbekannt (git rev-parse HEAD schlug fehl)");
+    const ungueltigeBerichte = probleme.length > 0 || berichte.length < optionen.e2eBerichte.length;
+    if (probleme.length > 0) ctx.ungueltig.push(...probleme.map((p) => `E2E-Bericht: ${p}`));
+    for (const e2e of e2eZeilen(berichte)) {
+      const index = zeilen.findIndex((eintrag) => eintrag.nr === e2e.nr);
+      if (index < 0) continue; // Kriterium wurde mit --nur nicht gemessen
+      const alt = zeilen[index]!;
+      zeilen[index] = ungueltigeBerichte ? { ...alt, messwert: e2e.messwert, status: UNGUELTIG, laeufe: 0 } : { ...alt, messwert: e2e.messwert, status: e2e.status, laeufe: e2e.laeufe };
+    }
+    if (optionen.e2eStreng) {
+      for (const nr of ["K3b", "K4f", "K6b", "K9b", "K10d"]) {
+        const z = zeilen.find((eintrag) => eintrag.nr === nr);
+        if (z && z.status.startsWith("nicht messbar")) ctx.ungueltig.push(`E2E streng: ${nr} ist ${z.status}, verlangt ist bestanden`);
+      }
+    }
+  }
   const auswertung = werteAus(zeilen, ctx.ungueltig, istVerkuerzt(optionen));
   const datum = new Date().toISOString().slice(0, 10);
   const bericht = [

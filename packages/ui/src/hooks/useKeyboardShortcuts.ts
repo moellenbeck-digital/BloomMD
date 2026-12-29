@@ -2,8 +2,10 @@
 
 import { useEffect, useCallback } from "react";
 import { useMindMapStore } from "./useMindMapStore";
+import type { RootRenameEvent } from "./useMindMapLayout";
 import { useLocale } from "../i18n/LocaleContext";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
+import { dropPendingNodeInput, getPendingNodeInput } from "../utils/pendingNodeInput";
 
 interface ShortcutActions {
   onNew: () => void;
@@ -16,6 +18,8 @@ interface ShortcutActions {
   onToggleHelp: () => void;
   onBackToWorkspace?: () => boolean | void;
   onForwardToFile?: () => boolean | void;
+  /** Same handler the canvas uses for the root's name field: the host renames the file as well. */
+  onRootRename?: (event: RootRenameEvent) => void | Promise<void>;
 }
 
 /** Move focus back to the React Flow canvas so subsequent keyboard shortcuts work. */
@@ -59,6 +63,90 @@ function isInteractiveControl(target: HTMLElement): boolean {
   return Boolean(target.closest("button, a, input, textarea, select, [role='button'], [role='menuitem']"));
 }
 
+/** Ends the wait for the name field, keeping (Enter, Tab, click) or discarding (Escape) the typed text. */
+function finishPendingNodeInput(keep: boolean, onRootRename: ShortcutActions["onRootRename"], restoreFocus = true) {
+  const pending = getPendingNodeInput();
+  if (!pending) return;
+  pending.finished = true;
+  dropPendingNodeInput();
+  const store = useMindMapStore.getState();
+  // Also cancels the delayed request to open the field.
+  store.setAutoEditNodeId(null);
+  const { nodeId } = pending;
+  const newTitle = pending.text?.trim();
+  const previousTitle = store.document?.nodes.get(nodeId)?.title;
+  if (keep && newTitle && previousTitle !== undefined && newTitle !== previousTitle) {
+    if (nodeId === store.document?.rootId && onRootRename) {
+      // As in the open field: the host saves the title and moves the file in one step.
+      void Promise.resolve(onRootRename({ nodeId, previousTitle, newTitle }))
+        .catch((error: unknown) => {
+          console.error("[BloomMD] Root rename failed:", error);
+        })
+        .finally(() => {
+          const current = useMindMapStore.getState();
+          if (restoreFocus && current.selectedNodeId === nodeId && !current.editorVisible && !current.autoEditNodeId) requestNodeFocus(nodeId);
+        });
+      return;
+    }
+    store.renameNode(nodeId, newTitle);
+  }
+  if (restoreFocus) requestNodeFocus(nodeId);
+}
+
+/** The pending request, as long as it still belongs to the open map and the selected new node. */
+function currentPendingNodeInput() {
+  const pending = getPendingNodeInput();
+  if (!pending) return null;
+  const state = useMindMapStore.getState();
+  if (
+    state.readOnly || state.yDoc !== pending.owner ||
+    state.selectedNodeId !== pending.nodeId || !state.document?.nodes.has(pending.nodeId)
+  ) return null;
+  return pending;
+}
+
+/**
+ * While a new node waits for its name field, keys belong to that field and must not run commands (#1262).
+ * Returns true if the key was taken over.
+ */
+function takeOverPendingNodeInput(e: KeyboardEvent, target: HTMLElement, onRootRename: ShortcutActions["onRootRename"]): boolean {
+  const pending = currentPendingNodeInput();
+  if (!pending || Date.now() >= pending.deadline) return false;
+  // The user is already typing somewhere else: nothing belongs to the new node any more.
+  if (target.isContentEditable || target.closest("input, textarea, select, [contenteditable], .mdxeditor")) {
+    dropPendingNodeInput();
+    return false;
+  }
+
+  const isCharacter = Array.from(e.key).length === 1;
+  // Windows reports AltGr as Ctrl+Alt; it types characters such as @ or €.
+  const altGraph = isCharacter && !e.metaKey &&
+    (e.getModifierState?.("AltGraph") || (e.ctrlKey && e.altKey && !/[a-z0-9]/i.test(e.key)));
+  if ((e.metaKey || e.ctrlKey) && !altGraph) {
+    // Shortcuts stay shortcuts. Cmd/Ctrl+Enter leaves for the editor, so the text is stored first.
+    if (e.key === "Enter") finishPendingNodeInput(true, onRootRename);
+    return false;
+  }
+  if (e.altKey && e.key === "Enter") {
+    finishPendingNodeInput(true, onRootRename);
+    return false;
+  }
+
+  if (e.key === "Enter" || e.key === "Tab" || e.key === "Escape") {
+    if (!e.repeat) finishPendingNodeInput(e.key !== "Escape", onRootRename);
+  } else if (e.key === "Backspace") {
+    // With nothing typed it removes the selected default title, as in the open field.
+    pending.text = Array.from(pending.text ?? "").slice(0, -1).join("");
+  } else if (isCharacter) {
+    pending.text = (pending.text ?? "") + e.key;
+  } else if (!/^(Dead|Delete|Home|End|PageUp|PageDown|Arrow(Up|Down|Left|Right))$/.test(e.key)) {
+    return false;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  return true;
+}
+
 export function useKeyboardShortcuts(actions: ShortcutActions) {
   const { t } = useLocale();
   const document = useMindMapStore((s) => s.document);
@@ -81,6 +169,7 @@ export function useKeyboardShortcuts(actions: ShortcutActions) {
       if (e.isComposing || e.defaultPrevented) return;
       // Modal surfaces own their keyboard interaction, including Escape.
       if (target.closest("[role=dialog], [role=alertdialog], dialog, [role=menu], [role=listbox]")) return;
+      if (takeOverPendingNodeInput(e, target, actions.onRootRename)) return;
       const key = e.key.toLowerCase();
       // isEditing: any text input (inline rename, MDXEditor, etc.)
       const isEditing =
@@ -408,6 +497,17 @@ export function useKeyboardShortcuts(actions: ShortcutActions) {
   useEffect(() => {
     // Use capture phase so we fire BEFORE CodeMirror/MDXEditor can stopPropagation
     window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
-  }, [handleKeyDown]);
+    // A click says the user has moved on: keys are commands again. Typed text is stored, as when
+    // the open field loses the focus; with nothing typed the field may still open.
+    const onPointerDown = () => {
+      const pending = currentPendingNodeInput();
+      if (pending && pending.text !== null) finishPendingNodeInput(true, actions.onRootRename, false);
+      else dropPendingNodeInput();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+    };
+  }, [handleKeyDown, actions.onRootRename]);
 }

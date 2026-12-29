@@ -88,9 +88,17 @@
       "import": "./src/parser.ts",
       "types": "./src/parser.ts"
     },
+    "./sync-lineage-file": {
+      "import": "./src/sync-lineage-file.ts",
+      "types": "./src/sync-lineage-file.ts"
+    },
     "./file-store": {
       "import": "./src/fileStore.ts",
       "types": "./src/fileStore.ts"
+    },
+    "./file-lock": {
+      "import": "./src/file-lock.ts",
+      "types": "./src/file-lock.ts"
     },
     "./paths": {
       "import": "./src/paths.ts",
@@ -175,6 +183,10 @@
     "./hybrid-ranking": {
       "import": "./src/hybrid-ranking.ts",
       "types": "./src/hybrid-ranking.ts"
+    },
+    "./knowledge-similar": {
+      "import": "./src/knowledge-similar.ts",
+      "types": "./src/knowledge-similar.ts"
     },
     "./search-hint": {
       "import": "./src/search-hint.ts",

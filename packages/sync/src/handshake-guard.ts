@@ -1,5 +1,5 @@
 import type * as Y from "yjs";
-import { yDocToDocument, yReplaceNodeEntry, type MindMapNode } from "@bloommd/core";
+import { stableJson, yDocToDocument, yReplaceNodeEntry, type MindMapNode } from "@bloommd/core";
 
 export const HANDSHAKE_GUARD_ORIGIN = "bloommd:handshake-guard";
 
@@ -10,7 +10,7 @@ function sameNode(left: MindMapNode, right: MindMapNode): boolean {
     left.parentId === right.parentId &&
     left.level === right.level &&
     JSON.stringify(left.children) === JSON.stringify(right.children) &&
-    JSON.stringify(left.metadata ?? null) === JSON.stringify(right.metadata ?? null)
+    stableJson(left.metadata ?? null) === stableJson(right.metadata ?? null)
   );
 }
 

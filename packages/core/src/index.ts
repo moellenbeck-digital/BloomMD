@@ -25,8 +25,9 @@ export {
 export { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteHistorySource, type NoteRevision } from "./note-history";
 export { collapseUnchanged, diffLines, diffStats, type DiffKind, type DiffLine, type DiffStats } from "./diff";
 export { addNode, deleteNode, moveNode, renameNode } from "./operations";
-export { FileStore } from "./fileStore";
+export { FileStore, type FileWriteOptions } from "./fileStore";
 export { filenameForTitle, filenameForTitleInPath, normalizeMarkdownFilename, normalizeMarkdownPath, normalizeFolderPath, sanitizeMarkdownFilename, resolveMarkdownPath, resolveFolderPath } from "./paths";
+export { contentRevision, fileRevisionOf, overwritesForeignChange } from "./file-revision";
 export { documentToYDoc, yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
 export {
   yAddNode,
@@ -37,7 +38,7 @@ export {
   yUpdateContent,
   yUpdateFrontmatter,
 } from "./yjs-operations";
-export { TREE_REPAIR_ORIGIN, touchesTree, yEnsureTree } from "./yjs-tree-repair";
+export { TREE_REPAIR_ORIGIN, stableJson, touchesTree, yEnsureTree } from "./yjs-tree-repair";
 export { yUpdateContentDiff } from "./yjs-content-sync";
 export { signSyncTicket, verifySyncTicket } from "./sync-ticket";
 export type { SyncTicketClaims } from "./sync-ticket";

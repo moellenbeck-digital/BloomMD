@@ -17,6 +17,10 @@ import { nextDevCommand } from "./playwright-server";
  *
  * Optional: `PLAYWRIGHT_OFFLINE_CLOUD_SYNC_SECRET` (shared by app and sync server; else random per run).
  *
+ * `sync-unsaved-t1248.spec.ts` (#1248) runs here too: input while no sync session can be set up.
+ * `rename-open-note-t1221.spec.ts` (#1221) runs only here: rename and delete of an open cloud map.
+ * `unsent-notes-t1307.spec.ts` (#1307): the notice about unsent changes of other notes.
+ *
  * Run: `bun run --cwd apps/app test:e2e:offline-cloud`
  */
 const WEB_PORT = Number(process.env.PLAYWRIGHT_OFFLINE_CLOUD_PORT ?? 3614);
@@ -37,7 +41,7 @@ if (!databaseUrl) {
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /offline-collaboration\.spec\.ts/,
+  testMatch: /(offline-collaboration|sync-unsaved-t1248|sync-reopen-t1213|rename-open-note-t1221|unsent-notes-t1307)\.spec\.ts/,
   // Reset (see docs/offline-konflikt.md): deletes the test workspace with its snapshots; the spec creates its documents itself.
   // Then it warms the routes of the cloud run: a cold `next dev` would compile them during the first test.
   globalSetup: "./playwright-offline-cloud-setup.ts",

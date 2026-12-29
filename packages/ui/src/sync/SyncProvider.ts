@@ -21,12 +21,14 @@ import {
   type AwarenessIdentity,
   type AwarenessUserState,
 } from "./types";
-import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE } from "@bloommd/core/browser";
+import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE, yDocToDocument } from "@bloommd/core/browser";
 import { getAwarenessColor } from "./presence";
-import { hasPendingChanges, type OfflineStorage } from "./offline-queue";
+import { hasPendingChanges, isContainedIn, type OfflineStorage } from "./offline-queue";
 
 /** Local queue for offline edits (#261). Without it the provider behaves as before. */
 export interface OfflineQueueOptions {
+  /** From the restored record, see `OfflineRecord.savedRevision`. */
+  savedRevision?: string;
   /** Record key of this document in the storage. */
   key: string;
   storage: OfflineStorage;
@@ -53,6 +55,11 @@ export interface SyncProviderOptions {
   awarenessIdentity?: AwarenessIdentity;
   refreshUrl?: () => Promise<string>;
   onStatusChange?: (status: SyncStatus) => void;
+  /**
+   * Called when a change too large for one message goes out, and again once the server answered for
+   * it (#1274). While true the change exists on this device only.
+   */
+  onUnsentLargeChange?: (unsent: boolean) => void;
   onFailure?: (failure: SyncFailure) => void;
   /** Called when the server revokes the current workspace/document access. */
   onAccessRevoked?: () => void;
@@ -74,6 +81,8 @@ export interface SyncProviderOptions {
    * anything else. Never taken from the server later, so a state of another history is not claimed.
    */
   lineageId?: string;
+  /** Set for a `base` carried over from an earlier session: whether that one was still a guess (#1290). */
+  baseIsGuess?: boolean;
   /**
    * How long a reconcile that is over the size budget waits for the server's capability answer
    * (#1099) before it goes out as before (default 5000). Small reconciles never wait.
@@ -88,6 +97,11 @@ interface PendingReconcile {
   logFrom: number;
 }
 
+/** Everything about the nodes except what is typed into them. */
+function treeShape(doc: Y.Doc): string {
+  return JSON.stringify([...yDocToDocument(doc).nodes.values()].map(({ title: _title, content: _content, ...shape }) => shape));
+}
+
 /** Standard WebSocket close code "message too big"; the sync server sends it above SYNC_MAX_MESSAGE_BYTES. */
 const MESSAGE_TOO_LARGE_CLOSE_CODE = 1009;
 const DEFAULT_RESYNC_INTERVAL_MS = 20_000;
@@ -97,12 +111,29 @@ const DEFAULT_CAPABILITY_WAIT_MS = 5_000;
 /** Bytes a length or count takes as a varuint (7 bits per byte). */
 const varUintSize = (value: number): number => (value < 0x80 ? 1 : value < 0x4000 ? 2 : value < 0x200000 ? 3 : value < 0x10000000 ? 4 : 5);
 
+/** See `SyncProvider.unsent`. */
+export interface UnsentSession {
+  base: Uint8Array;
+  baseIsGuess: boolean;
+  lineageId?: string;
+  log?: Uint8Array[];
+  logGone?: true;
+}
+
 export class SyncProvider {
   private ws: WebSocket | null = null;
   private doc: Y.Doc;
   private url: string;
   private refreshUrl: (() => Promise<string>) | null;
   private onStatusChange: ((status: SyncStatus) => void) | null;
+  private onUnsentLargeChange: ((unsent: boolean) => void) | null;
+  /**
+   * A frame over the size budget went out and the server has not answered for it. The server closes
+   * on such a frame (unless its limit is set higher), so `base` must not move over it (#1274).
+   */
+  private unsentLarge = false;
+  /** The SyncStep2 with this number proves it arrived; 0 until a SyncStep1 has gone out behind it. */
+  private unsentStep = 0;
   private onFailure: ((failure: SyncFailure) => void) | null;
   private onAccessRevoked: (() => void) | null;
   private onAwarenessChange: ((states: Map<number, AwarenessUserState>) => void) | null;
@@ -129,7 +160,8 @@ export class SyncProvider {
   private readonly reconnectBaseDelayMs: number;
   private readonly maxReconnectAttempts: number;
   private reconcilingColor = false;
-  private readonly offline: OfflineQueueOptions | null;
+  private offline: OfflineQueueOptions | null;
+  private savedRevision: string | undefined;
   private lineageId: string | undefined;
   private readonly capabilityWaitMs: number;
   /**
@@ -144,7 +176,19 @@ export class SyncProvider {
    * connection sends meanwhile waits behind it, in order: the server must see the reconcile before
    * the handshake answer, which would otherwise merge the offline edits unseen (#861).
    */
-  private held: { queue: Array<Uint8Array<ArrayBuffer> | PendingReconcile>; timer: ReturnType<typeof setTimeout> } | null = null;
+  private held: {
+    queue: Array<Uint8Array<ArrayBuffer> | PendingReconcile>;
+    timer: ReturnType<typeof setTimeout>;
+    /** The reconcile waits for the room's history id: it goes only if that is the id the device names. */
+    verifiesLineage?: true;
+  } | null = null;
+  /**
+   * Where `base` would have moved to when the connection ended, as a position in `log` (`base` plus
+   * `log[0, cutAt)` is the state of that moment). Not kept in the offline queue (the format does
+   * not change): after a restart it is unknown. Used only when the room turns out to have another
+   * history than the device names (see `releaseHold`).
+   */
+  private cutAt: number | null = null;
   /**
    * Change log (#1099): every update of the document since `base`, own and received, in order. Kept
    * only with a `lineageId`: the server compares a log with the room's history only then. It goes
@@ -157,8 +201,22 @@ export class SyncProvider {
   private logHandler: ((update: Uint8Array) => void) | null = null;
   /** State both sides last agreed on; stays put while offline. */
   private base: Uint8Array | null;
-  /** True while connected and something was exchanged since `base` was taken. */
+  /** True while connected and something was exchanged since `base` was taken (no shared history, see `refreshBase`). */
   private baseDirty = false;
+  /**
+   * What the room is known to hold: `base`, everything the server sent, and the local states the
+   * server answered for. Sending an edit does not make it part of this (#861). Only used with a
+   * shared history (see `refreshBase`).
+   */
+  private readonly confirmed = new Y.Doc();
+  /** `confirmed` has moved since `base` was taken from it. */
+  private baseStale = false;
+  /** Local state and log length at the time of each unanswered SyncStep1, by its number. */
+  private readonly candidates = new Map<number, { state: Uint8Array; logLength: number }>();
+  /** The first `logCovered` log entries are in `confirmed`; they leave the log when `base` moves. */
+  private logCovered = 0;
+  /** A local edit went out after the last SyncStep1 that covered the document. */
+  private unprobed = false;
   /**
    * The provider took `base` from its own start state (no queue, so no stored base) and the server
    * has not answered once. Such a base is a guess about the room, not a state both sides agreed on.
@@ -172,14 +230,18 @@ export class SyncProvider {
    * server then puts it back (#861). Local edits wait here and go out as offline state instead.
    * `base` is the state the edits are compared with, `edited` says that one still waits.
    * `logFrom` is the length of the log when `base` was taken: the log of such a reconcile starts there.
+   * `own` is the device's note without anything from the server: the state at open or at the last
+   * reconcile, plus the edits made since (#1199, see `ownTreeEdits`).
    */
-  private handshake: { base: Uint8Array; edited: boolean; logFrom: number } | null = null;
+  private handshake: { base: Uint8Array; edited: boolean; logFrom: number; own: { state: Uint8Array; updates: Uint8Array[] } | null } | null = null;
   /** SyncStep1 sent and SyncStep2 received on the current connection; answers come in order. */
   private step1Sent = 0;
   private step2Seen = 0;
   /** The SyncStep2 with this number ends the handshake. */
   private settleAt = 1;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set while a discard is under way: nothing is written to the queue (#1373). */
+  private queueHeld = false;
   private pending = false;
   private persistHandler: (() => void) | null = null;
   private pageHideHandler: (() => void) | null = null;
@@ -189,6 +251,7 @@ export class SyncProvider {
     this.url = opts.url;
     this.refreshUrl = opts.refreshUrl ?? null;
     this.onStatusChange = opts.onStatusChange ?? null;
+    this.onUnsentLargeChange = opts.onUnsentLargeChange ?? null;
     this.onFailure = opts.onFailure ?? null;
     this.onAccessRevoked = opts.onAccessRevoked ?? null;
     this.onAwarenessChange = opts.onAwarenessChange ?? null;
@@ -197,6 +260,7 @@ export class SyncProvider {
     this.reconnectBaseDelayMs = opts.reconnectBaseDelayMs ?? 1000;
     this.maxReconnectAttempts = opts.maxReconnectAttempts ?? 6;
     this.offline = opts.offline ?? null;
+    this.savedRevision = opts.offline?.savedRevision;
     // Without a stored base the state the provider starts with is the base. An edit made before
     // the first sync is then queued and announced like any offline edit; the server accepts
     // nothing else from a connection that did not announce one (#261). This holds without a local
@@ -209,7 +273,8 @@ export class SyncProvider {
     this.base = opts.offline?.base ?? opts.base ?? this.startBase();
     // Without a local queue (no IndexedDB) nothing stored the base, so it is a guess until the
     // first server answer. The fallback in `onclose` relies on that.
-    this.baseIsStartState = !opts.offline && this.base !== null;
+    this.baseIsStartState = opts.baseIsGuess ?? (!opts.offline && this.base !== null);
+    if (this.base) Y.applyUpdate(this.confirmed, this.base);
 
     if (this.lineageId) {
       const restored = opts.offline?.base ? opts.offline : null;
@@ -256,6 +321,24 @@ export class SyncProvider {
       selectedNodeId: null,
     };
     this.awareness.setLocalState({ ...this.localAwarenessState });
+  }
+
+  /**
+   * What the next session on the same document needs, so that edits the server never got are not
+   * taken as agreed (#1290). Null when there are none. Call after `disconnect`.
+   */
+  unsent(): UnsentSession | null {
+    if (!this.base || !hasPendingChanges(Y.encodeStateAsUpdate(this.doc), this.base)) return null;
+    return {
+      base: this.base,
+      baseIsGuess: this.baseIsStartState,
+      ...(this.lineageId ? { lineageId: this.lineageId, log: [...this.log], ...(this.logGone ? { logGone: true as const } : {}) } : {}),
+    };
+  }
+
+  /** The server's state has arrived on this connection; "connected" alone only says the socket is open. */
+  isSynced(): boolean {
+    return this.status === "connected" && this.acked;
   }
 
   getStatus(): SyncStatus {
@@ -307,10 +390,13 @@ export class SyncProvider {
       // server has compared them with the base (conflict rule A).
       this.announceOfflineState(ws);
       // Without a base (the note is still empty) there is nothing to compare an edit with.
-      this.handshake = this.base ? { base: Y.encodeStateAsUpdate(this.doc), edited: false, logFrom: this.log.length } : null;
+      const opened = this.base ? Y.encodeStateAsUpdate(this.doc) : null;
+      this.handshake = opened ? { base: opened, edited: false, logFrom: this.log.length, own: { state: opened, updates: [] } } : null;
       this.step1Sent = 0;
       this.step2Seen = 0;
       this.settleAt = 1;
+      this.candidates.clear();
+      this.unprobed = false;
 
       // Send SyncStep1 for Y.Doc sync
       this.sendSyncStep1(ws);
@@ -321,6 +407,7 @@ export class SyncProvider {
         if (this.ws?.readyState !== WebSocket.OPEN) return;
         if (this.handshake) {
           this.handshake.edited = true;
+          this.handshake.own?.updates.push(update);
           return;
         }
         const enc = encoding.createEncoder();
@@ -328,6 +415,10 @@ export class SyncProvider {
         syncProtocol.writeUpdate(enc, update);
         this.transmit(this.ws, encoding.toUint8Array(enc));
         if (this.acked) this.baseDirty = true;
+        this.unprobed = true;
+        // Without a shared history nothing else asks for an answer behind this change.
+        if (this.unsentLarge && !this.unsentStep) this.sendSyncStep1(this.ws);
+        this.probeEdits(this.ws);
       };
       this.doc.on("update", this.updateHandler);
 
@@ -394,17 +485,28 @@ export class SyncProvider {
         // Before this message changes the document or is answered: it may put a waiting edit back.
         this.sendWaitingEdits();
         const syncType = decoding.peekVarUint(decoder);
-        // The server handles one connection's messages in order. The SyncStep2 for the probe below
-        // therefore says that it handled our offline state and our own SyncStep2. From then on the
-        // local state counts as agreed; before that a dropped connection must not make the queued
-        // edits look delivered.
-        if (syncType === syncProtocol.messageYjsSyncStep2 && ++this.step2Seen >= this.settleAt && !this.acked) {
-          this.acked = true;
-          this.handshake = null;
-          this.baseIsStartState = false;
-          // Even a handshake that changes nothing establishes the base, which a reload may need.
-          this.baseDirty = true;
-          this.scheduleSave();
+        if (syncType !== syncProtocol.messageYjsSyncStep1) this.applyServerData(message);
+        // The server handles one connection's messages in order. The SyncStep2 for a probe
+        // therefore says that it handled everything this connection sent before that probe: the
+        // state taken then counts as agreed. Anything later stays queued until its own answer.
+        // The handshake ends with the probe behind our own SyncStep2.
+        if (syncType === syncProtocol.messageYjsSyncStep2) {
+          this.step2Seen += 1;
+          if (this.unsentStep && this.step2Seen >= this.unsentStep) {
+            this.setUnsentLarge(false);
+            this.baseDirty = true;
+            this.baseStale = true;
+            this.scheduleSave();
+          }
+          if (!this.acked && this.step2Seen >= this.settleAt) {
+            this.acked = true;
+            this.handshake = null;
+            this.baseIsStartState = false;
+            // Even a handshake that changes nothing establishes the base, which a reload may need.
+            this.baseDirty = true;
+            this.scheduleSave();
+          }
+          if (this.acked) this.confirm(this.step2Seen);
         }
         if (this.acked) this.baseDirty = true;
         const enc = encoding.createEncoder();
@@ -413,6 +515,7 @@ export class SyncProvider {
         if (encoding.length(enc) > 1) {
           this.transmit(ws, encoding.toUint8Array(enc));
         }
+        this.probeEdits(ws);
         if (this.handshake) {
           // A probe behind our answer to the server's SyncStep1.
           if (syncType === syncProtocol.messageYjsSyncStep1) {
@@ -471,6 +574,7 @@ export class SyncProvider {
         this.resetLog();
         this.baseIsStartState = false;
         this.baseDirty = false;
+        this.baseStale = false;
       }
       this.setStatus("disconnected");
       if (accessRevoked) {
@@ -493,6 +597,20 @@ export class SyncProvider {
     ws.onerror = () => {
       // onclose fires after onerror
     };
+  }
+
+  /** Writes now what still waits for the timer, so that a load right after this reads it (#1363). */
+  flushQueue(): void {
+    if (this.saveTimer) void this.saveNow();
+  }
+
+  /**
+   * The state to compare later edits with, when the room is left: what counts as agreed with the
+   * server. Edits that were not delivered are not part of it (#1248).
+   */
+  agreedBase(): Uint8Array | null {
+    this.refreshBase();
+    return this.base;
   }
 
   disconnect(): void {
@@ -526,23 +644,71 @@ export class SyncProvider {
     });
   }
 
+  /** Destroys the session and drops its queued edits: the user chose another version over them (#1251). */
+  async discardAndDestroy(): Promise<void> {
+    const offline = this.offline;
+    // Cleared first, so that leaving does not queue the discarded state again.
+    this.offline = null;
+    this.stopPersisting();
+    this.destroy();
+    await offline?.storage.clear(offline.key);
+  }
+
+  holdQueue(): void {
+    this.queueHeld = true;
+  }
+
+  /** The discard did not happen: what is on screen is queued again. */
+  releaseQueue(): void {
+    this.queueHeld = false;
+    void this.saveNow();
+  }
+
+  /**
+   * Leaves the queue as the note was at `kept`: the user discarded what came after (#1373). Older
+   * queued edits stay. A record that holds anything this session does not know (a second tab wrote
+   * it) is left alone.
+   */
+  async discardQueuedAfter(kept: Uint8Array): Promise<void> {
+    const offline = this.offline;
+    if (!offline) return;
+    const own = Y.encodeStateAsUpdate(this.doc);
+    this.offline = null;
+    this.stopPersisting();
+    const record = await offline.storage.load(offline.key);
+    if (!record?.base || !isContainedIn(record.state, own)) return;
+    // What the server agreed to stays in: a state without it would read as a deletion.
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, record.base);
+    Y.applyUpdate(doc, kept);
+    // The change log names the discarded edits; without one the provider marks it as unknown.
+    const { log: _log, logGone: _logGone, ...rest } = record;
+    await offline.storage.save(offline.key, { ...rest, state: Y.encodeStateAsUpdate(doc), savedAt: Date.now() });
+    doc.destroy();
+  }
+
   destroy(): void {
     this.disconnect();
     if (this.logHandler) this.doc.off("update", this.logHandler);
     this.logHandler = null;
     if (this.offline) {
       void this.saveNow();
-      if (this.persistHandler) this.doc.off("update", this.persistHandler);
-      this.persistHandler = null;
-      if (this.pageHideHandler && typeof window !== "undefined") window.removeEventListener("pagehide", this.pageHideHandler);
-      this.pageHideHandler = null;
-      if (this.saveTimer) clearTimeout(this.saveTimer);
-      this.saveTimer = null;
+      this.stopPersisting();
     }
     this.awareness.destroy();
+    this.confirmed.destroy();
     this.onStatusChange = null;
+    this.onUnsentLargeChange = null;
     this.onFailure = null;
     this.onAwarenessChange = null;
+  }
+
+  /** Removes the listeners and the timer that write the local queue. */
+  private stopPersisting(): void {
+    if (this.persistHandler) this.doc.off("update", this.persistHandler);
+    if (this.pageHideHandler && typeof window !== "undefined") window.removeEventListener("pagehide", this.pageHideHandler);
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.persistHandler = this.pageHideHandler = this.saveTimer = null;
   }
 
   /** Explicitly retry a connection that stopped after a terminal or exhausted failure. */
@@ -561,11 +727,15 @@ export class SyncProvider {
     this.sendWaitingEdits();
     this.dropHold();
     this.handshake = null;
-    // The state at the moment the connection ends is what both sides agreed on; everything after
-    // it is queued. Taken before the handlers are removed.
+    // `base` does not move here: what was sent but not answered for may never have arrived (#861).
     if (this.ws) {
+      const wasAcked = this.acked;
       this.refreshBase();
+      if (wasAcked) this.cutAt = this.sharesHistory() ? this.log.length : null;
       this.acked = false;
+      this.candidates.clear();
+      // Numbers count per connection; a change still unsent waits for the next one.
+      this.unsentStep = 0;
       if (this.offline) void this.saveNow();
     }
     if (this.updateHandler) {
@@ -627,6 +797,7 @@ export class SyncProvider {
   }
 
   private announceOfflineState(ws: WebSocket): void {
+    this.refreshBase();
     if (this.lineageId) {
       const claim = encoding.createEncoder();
       encoding.writeVarUint(claim, MSG_LINEAGE);
@@ -643,6 +814,16 @@ export class SyncProvider {
 
     const state = Y.encodeStateAsUpdate(this.doc);
     if (!this.base || !hasPendingChanges(state, this.base)) return;
+    if (this.sharesHistory() && this.cutAt !== null && !this.held) {
+      // `base` lags behind the end of the last connection: an edit may be unanswered. That is only
+      // worth a reconcile in the history the device names; in another one `main` would have moved
+      // `base` and sent no reconcile for it (#861). So the reconcile waits for the room's history id.
+      const timer = setTimeout(() => {
+        if (this.ws === ws) this.releaseHold(ws, 0);
+      }, this.capabilityWaitMs);
+      this.held = { queue: [{ base: this.base, state, logFrom: 0 }], timer, verifiesLineage: true };
+      return;
+    }
     this.sendReconcile(ws, this.base, state, 0);
   }
 
@@ -664,11 +845,16 @@ export class SyncProvider {
       return;
     }
     if (this.serverCapabilities === null) {
+      // Nothing is sent yet, so the change is not confirmed. What goes out later may be small.
+      this.noteFrameSize(whole.length);
       this.holdForCapabilities(ws, { base, state, logFrom });
       return;
     }
     const difference = this.serverCapabilities & CAPABILITY_RECONCILE_DIFF ? this.differenceFrame(base, state, logFrom) : null;
-    ws.send(difference ?? whole);
+    const frame = difference ?? whole;
+    // Only what is sent counts: a small difference of a large note reaches the server (#1274).
+    this.noteFrameSize(frame.length);
+    ws.send(frame);
   }
 
   private reconcileFrame(type: number, base: Uint8Array, state: Uint8Array, logFrom: number, vector?: Uint8Array): Uint8Array<ArrayBuffer> {
@@ -728,27 +914,62 @@ export class SyncProvider {
   /** The server's MSG_LINEAGE answer: the history id (not used here) and, after it, the capabilities. */
   private readLineageAnswer(ws: WebSocket, decoder: decoding.Decoder): void {
     let capabilities = 0;
+    let lineage: string | undefined;
     try {
-      decoding.readVarString(decoder);
+      lineage = decoding.readVarString(decoder);
       if (decoding.hasContent(decoder)) capabilities = decoding.readVarUint(decoder);
     } catch {
       // An unreadable answer names no capability.
     }
-    this.releaseHold(ws, capabilities);
+    this.releaseHold(ws, capabilities, lineage);
   }
 
   /** Records the capabilities and sends what waited, in the order it was produced. */
-  private releaseHold(ws: WebSocket, capabilities: number): void {
+  private releaseHold(ws: WebSocket, capabilities: number, lineage?: string): void {
     this.serverCapabilities = capabilities;
     const held = this.held;
     if (!held) return;
     clearTimeout(held.timer);
     this.held = null;
+    // Another history (or no answer): the unanswered edits are not resent, the way `main` works.
+    const sameHistory = !held.verifiesLineage || (lineage !== undefined && lineage === this.lineageId);
+    if (!sameHistory) this.moveBaseToConnectionEnd();
     for (const item of held.queue) {
       if (ws.readyState !== WebSocket.OPEN) return;
-      if (item instanceof Uint8Array) ws.send(item);
-      else this.sendReconcile(ws, item.base, item.state, item.logFrom);
+      if (item instanceof Uint8Array) {
+        ws.send(item);
+      } else if (sameHistory) {
+        this.sendReconcile(ws, item.base, item.state, item.logFrom);
+      } else {
+        const state = Y.encodeStateAsUpdate(this.doc);
+        if (this.base && hasPendingChanges(state, this.base)) this.sendReconcile(ws, this.base, state, 0);
+      }
     }
+    // A large frame may have gone out behind the queued probes: ask for an answer behind it.
+    if (this.unsentLarge && !this.unsentStep && ws.readyState === WebSocket.OPEN) this.sendSyncStep1(ws);
+  }
+
+  /**
+   * The room has another history than the device names: from here the device works as without a
+   * history id, like `main`. `base` goes to where the last connection ended, edits made since stay
+   * the device's own changes.
+   */
+  private moveBaseToConnectionEnd(): void {
+    const cut = this.cutAt;
+    if (cut !== null && this.base) {
+      const doc = new Y.Doc();
+      try {
+        Y.applyUpdate(doc, this.base);
+        for (const entry of this.log.slice(0, cut)) Y.applyUpdate(doc, entry);
+        this.base = Y.encodeStateAsUpdate(doc);
+      } finally {
+        doc.destroy();
+      }
+    }
+    this.lineageId = undefined;
+    this.resetLog();
+    this.baseDirty = false;
+    this.baseStale = false;
   }
 
   private dropHold(): void {
@@ -758,8 +979,22 @@ export class SyncProvider {
 
   /** Sends a frame, or puts it behind a reconcile that waits for the capability answer. */
   private transmit(ws: WebSocket, frame: Uint8Array<ArrayBuffer>): void {
+    this.noteFrameSize(frame.length);
     if (this.held) this.held.queue.push(frame);
     else ws.send(frame);
+  }
+
+  private noteFrameSize(bytes: number): void {
+    if (bytes <= RECONCILE_FRAME_BUDGET_BYTES) return;
+    this.unsentStep = 0;
+    this.setUnsentLarge(true);
+  }
+
+  private setUnsentLarge(unsent: boolean): void {
+    if (!unsent) this.unsentStep = 0;
+    if (this.unsentLarge === unsent) return;
+    this.unsentLarge = unsent;
+    this.onUnsentLargeChange?.(unsent);
   }
 
   /**
@@ -795,9 +1030,13 @@ export class SyncProvider {
 
   /** `base` moved: what happened since it is nothing yet. */
   private resetLog(): void {
+    this.cutAt = null;
     this.log = [];
     this.logBytes = 0;
     this.logGone = false;
+    // Positions of the old log mean nothing in the new one.
+    this.logCovered = 0;
+    this.candidates.clear();
   }
 
   /** Sends edits made during the handshake as offline state, so that the server merges them. */
@@ -806,11 +1045,46 @@ export class SyncProvider {
     if (!handshake?.edited || ws?.readyState !== WebSocket.OPEN) return;
     handshake.edited = false;
     const state = Y.encodeStateAsUpdate(this.doc);
-    this.sendReconcile(ws, handshake.base, state, handshake.logFrom);
+    const own = this.ownTreeEdits(handshake.own);
+    // The log holds what came from the server since `base`; it does not belong to the own tree.
+    if (own && this.hasSecondTree()) this.sendReconcile(ws, own.base, own.state, this.log.length);
+    else this.sendReconcile(ws, handshake.base, state, handshake.logFrom);
+    handshake.own = own && { state: own.state, updates: [] };
     handshake.base = state;
     handshake.logFrom = this.log.length;
     // The server does not send this connection what it wrote while merging.
     this.sendSyncStep1(ws);
+  }
+
+  /**
+   * The edits of `own` applied to the device's own note: what it was before and after them. Null
+   * once an edit builds on something the server sent, which the own note does not hold, or changes
+   * more than titles and contents: a node added here would collide with the copy the server writes
+   * under the room's ids.
+   */
+  private ownTreeEdits(own: { state: Uint8Array; updates: Uint8Array[] } | null): { base: Uint8Array; state: Uint8Array } | null {
+    if (!own) return null;
+    const doc = new Y.Doc();
+    try {
+      Y.applyUpdate(doc, own.state);
+      const before = treeShape(doc);
+      for (const update of own.updates) Y.applyUpdate(doc, update);
+      if (doc.store.pendingStructs || doc.store.pendingDs || treeShape(doc) !== before) return null;
+      return { base: own.state, state: Y.encodeStateAsUpdate(doc) };
+    } finally {
+      doc.destroy();
+    }
+  }
+
+  /**
+   * Two root entries: room and device built the note with other node ids (a late seed, #996). The
+   * server drops the device's tree, and an edit inside it with it (#1199). A reconcile from the own
+   * note alone lets the server carry the edit over to the room's ids.
+   */
+  private hasSecondTree(): boolean {
+    let roots = 0;
+    for (const node of this.doc.getMap<Y.Map<unknown>>("nodes").values()) if (node.get("parentId") === null) roots += 1;
+    return roots > 1;
   }
 
   private sendSyncStep1(ws: WebSocket): void {
@@ -819,6 +1093,39 @@ export class SyncProvider {
     syncProtocol.writeSyncStep1(encoder, this.doc);
     this.transmit(ws, encoding.toUint8Array(encoder));
     this.step1Sent += 1;
+    if (this.unsentLarge && !this.unsentStep) this.unsentStep = this.step1Sent;
+    // While an edit still waits for the end of the handshake, the document holds more than was sent.
+    if (this.handshake?.edited) return;
+    if (!this.sharesHistory()) return;
+    this.candidates.set(this.step1Sent, { state: Y.encodeStateAsUpdate(this.doc), logLength: this.log.length });
+    this.unprobed = false;
+  }
+
+  /** Asks for an answer behind the latest edit. One probe at a time: the answer starts the next. */
+  private probeEdits(ws: WebSocket): void {
+    if (this.acked && this.unprobed && this.sharesHistory() && this.step2Seen >= this.step1Sent && ws.readyState === WebSocket.OPEN) {
+      this.sendSyncStep1(ws);
+    }
+  }
+
+  private applyServerData(message: Uint8Array): void {
+    const decoder = decoding.createDecoder(message);
+    decoding.readVarUint(decoder);
+    syncProtocol.readSyncMessage(decoder, encoding.createEncoder(), this.confirmed, SYNC_ORIGIN);
+    if (this.acked) this.baseStale = true;
+  }
+
+  /** The server answered probe number `answered`. */
+  private confirm(answered: number): void {
+    const candidate = this.candidates.get(answered);
+    for (const number of this.candidates.keys()) if (number <= answered) this.candidates.delete(number);
+    if (candidate) {
+      Y.applyUpdate(this.confirmed, candidate.state);
+      this.logCovered = Math.max(this.logCovered, candidate.logLength);
+    }
+    this.baseStale = true;
+    // Also without an edit: a reload may need the base of a handshake that changed nothing.
+    this.scheduleSave();
   }
 
   /** The state the provider starts with is the base, unless the note has no nodes yet. */
@@ -826,14 +1133,77 @@ export class SyncProvider {
     return this.doc.getMap("nodes").size > 0 ? Y.encodeStateAsUpdate(this.doc) : null;
   }
 
-  /** While connected the whole local state counts as agreed; once offline it is frozen. */
+  /**
+   * Moves `base` before the connection ends, before a new one starts and before a save.
+   *
+   * With the room's history id and a whole log, `base` is what the room is known to hold (`confirmed`):
+   * an edit that went out but was never answered for stays after `base` and in the log, so the server
+   * can tell whether it arrived (#861). Without them the server cannot tell, and an edit that stayed
+   * behind `base` could bring back a value that was taken back offline. There the whole local state
+   * counts as agreed while connected, as before (#1099).
+   */
   private refreshBase(): void {
-    if (!this.baseDirty) return;
+    // Moving `base` would count a change as agreed that the server may never have taken (#1274).
+    if (this.unsentLarge) return;
+    if (!this.sharesHistory()) {
+      if (!this.baseDirty) return;
+      this.baseDirty = false;
+      this.baseStale = false;
+      // A note that is still empty is no base (see `startBase`).
+      if (this.doc.getMap("nodes").size === 0) return;
+      this.base = Y.encodeStateAsUpdate(this.doc);
+      this.savedRevision = undefined;
+      this.resetLog();
+      return;
+    }
+    if (!this.baseStale) return;
+    this.baseStale = false;
     this.baseDirty = false;
     // A note that is still empty is no base (see `startBase`).
-    if (this.doc.getMap("nodes").size === 0) return;
-    this.base = Y.encodeStateAsUpdate(this.doc);
-    this.resetLog();
+    if (this.confirmed.getMap("nodes").size === 0) return;
+    this.savedRevision = undefined;
+    const base = Y.encodeStateAsUpdate(this.confirmed);
+    const log = this.log.slice(this.logCovered);
+    const logBytes = log.reduce((sum, entry) => sum + entry.length, 0);
+    const state = Y.encodeStateAsUpdate(this.doc);
+    if (!this.fitsOneFrame(base, state, logBytes)) {
+      // A reconcile that cannot be sent would end in a message the server refuses on every connect.
+      this.base = state;
+      this.resetLog();
+      return;
+    }
+    this.base = base;
+    this.log = log;
+    this.logBytes = logBytes;
+    if (this.cutAt !== null) this.cutAt = Math.max(0, this.cutAt - this.logCovered);
+    // A probe still waiting for its answer counts log entries from the old start: count them from the new one.
+    for (const candidate of this.candidates.values()) candidate.logLength = Math.max(0, candidate.logLength - this.logCovered);
+    this.logCovered = 0;
+  }
+
+  /** The device names the room's history and keeps a whole log: the server can read what arrived. */
+  private sharesHistory(): boolean {
+    return Boolean(this.lineageId) && !this.logGone && this.base !== null;
+  }
+
+  /** Would a reconcile of `base` and `state` (and the log) stay within the frame budget the server accepts? */
+  private fitsOneFrame(base: Uint8Array, state: Uint8Array, logBytes: number): boolean {
+    let local = state.length;
+    if (this.serverCapabilities !== null && this.serverCapabilities & CAPABILITY_RECONCILE_DIFF) {
+      try {
+        local = Y.diffUpdate(state, Y.encodeStateVectorFromUpdate(base)).length;
+      } catch {
+        local = state.length;
+      }
+    }
+    return base.length + local + logBytes + 1024 <= RECONCILE_FRAME_BUDGET_BYTES;
+  }
+
+  /** The file now holds this revision: a queue restored later is compared with it, not with `base` (#1251). */
+  noteStored(revision: string): void {
+    this.refreshBase();
+    this.savedRevision = revision;
+    this.scheduleSave();
   }
 
   private scheduleSave(): void {
@@ -847,12 +1217,12 @@ export class SyncProvider {
   /** Writes the local state and the base. Failures are logged, never thrown: sync keeps working. */
   private async saveNow(): Promise<void> {
     const offline = this.offline;
-    if (!offline) return;
+    if (!offline || this.queueHeld) return;
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    if (this.status === "connected") this.refreshBase();
+    this.refreshBase();
     const state = Y.encodeStateAsUpdate(this.doc);
     const base = this.base;
     try {
@@ -860,6 +1230,7 @@ export class SyncProvider {
         state,
         base,
         savedAt: Date.now(),
+        ...(this.savedRevision ? { savedRevision: this.savedRevision } : {}),
         ...(this.lineageId ? { lineageId: this.lineageId, ...(this.logGone ? { logGone: true as const } : { log: [...this.log] }) } : {}),
       });
     } catch (error) {

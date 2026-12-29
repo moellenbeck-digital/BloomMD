@@ -17,6 +17,19 @@ function compact(source: string): string {
 }
 
 describe("desktop mainview contract", () => {
+  test("the empty workspace shows why its import was refused; it has no map with a status line (#1261)", async () => {
+    const app = compact(await readFile(APP_SOURCE, "utf8"));
+    const empty = app.slice(app.indexOf('data-testid="empty-workspace"'), app.indexOf("<ResizableEditor"));
+    expect(empty).toContain('{statusMessage && <p role="status"');
+  });
+
+  test("an import refused for its YAML is shown with file and reason, not as an OPML failure (#1261)", async () => {
+    const bun = compact(await readFile(BUN_SOURCE, "utf8"));
+    expect(bun).toContain("const source = await readImportSource(srcPath); if (\"filePath\" in source) return source;");
+    const app = compact(await readFile(APP_SOURCE, "utf8"));
+    expect(app).toContain("setStatusMessage(`${result.loadIssue.path}: ${loadIssueExplanation(result.loadIssue, locale)}`)");
+  });
+
   test("exposes stable shell, header, loading and empty-state selectors", async () => {
     const source = await readFile(APP_SOURCE, "utf8");
 
@@ -52,7 +65,7 @@ describe("desktop mainview contract", () => {
     expect(source).toContain("external.kind === \"file\" && external.filename && fileList.some((file) => file.filename === external.filename) ? external.filename : null");
     expect(source).toContain("if (initial) await loadFile(initial).then(() => reportExternalNode(external.nodeId)); else if (external.kind === \"folder\" && fileList.length > 0) await loadWorkspace(\"initialExternalFolder\"); else if (fileList.length > 0) await loadWorkspace(\"initialLoad\"); else reportE2EState({ source: \"initialLoad\", activeFile: null, emptyWorkspace: true, workspaceMode: true });");
     expect(source).toContain(".finally(() => setLoading(false))");
-    expect(source).toContain("if (external.kind === \"file\" && external.filename) { void loadFile(external.filename).then(() => reportExternalNode(external.nodeId)); } else if (external.kind === \"folder\" && files.length > 0) { loadWorkspace(\"externalFileOpened\"); }");
+    expect(source).toContain("if (external.kind === \"file\" && external.filename) { await loadFile(external.filename).then(() => reportExternalNode(external.nodeId)); } else if (external.kind === \"folder\" && files.length > 0) { await loadWorkspace(\"externalFileOpened\"); }");
     expect(source).toContain("source: \"loadFile\", activeFile: filename, emptyWorkspace: false, documentTitle: doc.frontmatter.title, nodeCount: doc.nodes.size");
     expect(source).toContain("source, activeFile: null, emptyWorkspace: doc.nodes.size <= 1, documentTitle: doc.frontmatter.title, nodeCount: doc.nodes.size, referenceEdgeCount: doc.references?.length ?? 0, workspaceMode: true");
   });
@@ -168,12 +181,13 @@ describe("desktop mainview contract", () => {
     expect(renderer).toContain("window.addEventListener(DELIVER_EXPORT_EVENT, deliver);");
     expect(renderer).toContain("const updatedFiles = await refreshFileList(); if (!navigationStillCurrent()) return;");
     expect(renderer).toContain("const activeSharedMirror = sharedMirrorRef.current;");
-    expect(renderer).toContain("activeSharedMirror.mirror.handleLocalMarkdown(markdown)");
+    expect(renderer).toContain("activeSharedMirror.mirror.handleLocalFile(activeSharedMirror.file)");
     expect(renderer).toContain("await loadFile(filename);");
     expect(renderer).toContain("else if (currentFileRef.current === null && connectionMode === \"local\") { await loadWorkspace(\"fileChanged\"); }");
 
-    expect(main).toContain("let content = await readFile(srcPath, \"utf-8\");");
-    expect(main).toContain("content = importOpml(content).markdown;");
+    const importSource = compact(await readFile(join(ROOT, "bun", "import-source.ts"), "utf8"));
+    expect(importSource).toContain("let content = await readFile(srcPath, \"utf-8\");");
+    expect(importSource).toContain("content = importOpml(content).markdown;");
     expect(main).toContain("const filename = sanitizeMarkdownFilename(sourceName);");
     expect(main).toContain("await saveExportFile(Utils.paths.downloads, filename, dataBase64)");
     expect(main).toContain("const destPath = resolveMarkdownPath(bloommdDir, filename); const doc = parseFile(destPath, content); await localStore.write(doc);");
@@ -355,8 +369,10 @@ describe("desktop mainview contract", () => {
     expect(renderer).toContain("Lokale und Cloud-Version unterscheiden sich.");
     expect(renderer).toContain("Cloud-Version verwenden");
     expect(renderer).toContain("Lokale Version beibehalten");
-    expect(renderer).toContain("resolveConflictUsingLocalMarkdown");
-    expect(renderer).toContain("resolveConflictUsingRemoteMarkdown");
+    const conflict = compact(await readFile(join(ROOT, "mainview", "shared-conflict.ts"), "utf8"));
+    expect(renderer).toContain("return resolveSharedConflict(source, {");
+    expect(conflict).toContain("resolveConflictUsingLocalMarkdown");
+    expect(conflict).toContain("resolveConflictUsingRemoteMarkdown");
   });
 
   test("sends desktop feedback through RPC without automatic document uploads", async () => {

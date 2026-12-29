@@ -14,7 +14,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 import { extractWikiResources, isSafeWikiResourceTarget, type WikiPage, type WikiResourceKind, type WikiResourceReference } from "./wiki";
-import { normalizeWikiPath, type WikiBoundaryOptions } from "./wiki-boundary";
+import { isInternalWikiPath, normalizeWikiPath, type WikiBoundaryOptions } from "./wiki-boundary";
 import { citationSourceState, type WikiCitationSourceState, type WikiLiveSources } from "./wiki-sources";
 
 export type PreviewAvailability =
@@ -131,12 +131,13 @@ export async function describePageResources(rootDir: string, page: Pick<WikiPage
   const references = extractWikiResources(page.content);
   const previews = await Promise.all(references.map((reference) => describeResource(rootDir, reference)));
   const boundary = options.readBoundary;
-  if (!boundary) return previews;
-  // A local file in an area the actor may not read is reported like a file that does not exist: no size, no path, no difference.
+  // A local file below a dot segment (`.bloommd/`) or in an area the actor may not read is reported like a file that does
+  // not exist: no size, no path, no difference (#950, #961).
   return previews.map((preview): ResourcePreview => {
     const local = preview.reference.kind !== "wiki" && (preview.availability === "available" || preview.availability === "missing");
     const target = normalizeWikiPath(preview.reference.target.split(/[?#]/, 1)[0] ?? "");
-    if (!local || boundary.canRead(target)) return preview;
+    const internal = isInternalWikiPath(target);
+    if (!local || (!internal && (!boundary || boundary.canRead(target)))) return preview;
     return { reference: preview.reference, availability: "missing", reason: "Datei existiert im Bundle nicht.", resolvedPath: null, byteSize: null };
   });
 }

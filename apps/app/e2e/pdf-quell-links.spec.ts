@@ -254,12 +254,16 @@ async function openPalette(page: Page) {
   await expect(page.getByTestId("command-palette")).toBeVisible();
 }
 
+/**
+ * Cloud-Fixtures: Die Cloud verwirft `bloommd:id`-Kommentare beim Speichern (#560, vgl. K9b in `cross-map-relations-t882.spec.ts`);
+ * einen Anker `#n-ziel` gibt es dort nicht. Die Links nutzen deshalb den Überschriften-Anker `#Ziel` (#922, #924).
+ */
 async function seedCloudMaps(request: APIRequestContext, quelle: string, nachbar: string, stamp: number, titelQuelle: string, titelNachbar: string) {
   const maps: Array<[string, string]> = [
-    [quelle, fixtureMap(titelQuelle, [], ["## Karte <!-- bloommd:id=q-karte -->", "", `[[${nachbar}]]`, `[[${nachbar}#n-ziel|Ziel]]`])],
+    [quelle, fixtureMap(titelQuelle, [], ["## Karte <!-- bloommd:id=q-karte -->", "", `[[${nachbar}]]`, `[[${nachbar}#Ziel|Ziel]]`])],
     [
       nachbar,
-      ["---", `title: ${titelNachbar}`, `id: t5-nachbar-${stamp}`, "---", "", `# ${titelNachbar} <!-- bloommd:id=n-root -->`, "", "## Ziel <!-- bloommd:id=n-ziel -->", "", "Zielinhalt.", ""].join("\n"),
+      ["---", `title: ${titelNachbar}`, `id: t5-nachbar-${stamp}`, "---", "", `# ${titelNachbar}`, "", "## Ziel", "", "Zielinhalt.", ""].join("\n"),
     ],
   ];
   for (const [filename, markdown] of maps) {
@@ -598,7 +602,7 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
     await expect(page.getByTestId("pdf-link-resource")).toHaveCount(0);
   });
 
-  test("Kriterium 9 (Cloud-Maps): Klick auf [[nachbar.md#n-ziel|Ziel]] öffnet nachbar.md am Knoten n-ziel, nichts ist als kaputt markiert @t5", async ({ page, request }) => {
+  test("Kriterium 9 (Cloud-Maps): Klick auf [[nachbar.md#Ziel|Ziel]] öffnet nachbar.md am Knoten „Ziel“, nichts ist als kaputt markiert @t5", async ({ page, request }) => {
     const email = uniqueEmail();
     const stamp = Date.now();
     const quelle = `t5-karte-${stamp}.md`;
@@ -608,7 +612,7 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
       const maps: Array<[string, string]> = [
         [
           quelle,
-          fixtureMap(`T5 Karte ${stamp}`, [], ["## Karte <!-- bloommd:id=q-karte -->", "", `[[${nachbar}]]`, `[[${nachbar}#n-ziel|Ziel]]`]),
+          fixtureMap(`T5 Karte ${stamp}`, [], ["## Karte <!-- bloommd:id=q-karte -->", "", `[[${nachbar}]]`, `[[${nachbar}#Ziel|Ziel]]`]),
         ],
         [
           nachbar,
@@ -618,9 +622,9 @@ test.describe("Quell-Links: PDF-Ausschnitte und Zitate", () => {
             `id: t5-nachbar-${stamp}`,
             "---",
             "",
-            `# T5 Nachbar ${stamp} <!-- bloommd:id=n-root -->`,
+            `# T5 Nachbar ${stamp}`,
             "",
-            "## Ziel <!-- bloommd:id=n-ziel -->",
+            "## Ziel",
             "",
             "Zielinhalt.",
             "",

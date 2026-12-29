@@ -42,7 +42,7 @@ BLOOMMD_WIKI_PUBLIC_AREAS=handbuch,faq/oeffentlich   # only these areas; a sub-f
 BLOOMMD_WIKI_PUBLIC_AREAS=*                          # the whole bundle (the behavior before #950)
 ```
 
-Unset or empty: the route answers with an empty bundle. The same filter applies to pages, `index`/`log` (withheld as soon as one page is not released), the Knowledge Map, status counts, lint issues, cited sources and the availability of referenced files.
+Pages at the top level of the bundle are released by `*` only; an entry without a folder name such as `/` or `.` releases nothing. Unset or empty: the route answers with an empty bundle. The same filter applies to pages, `index`/`log` (withheld as soon as one page is not released), the Knowledge Map, status counts, lint issues, cited sources and the availability of referenced files.
 
 For agents the same rule applies to `bloommd-wiki mcp <wiki>`: with `BLOOMMD_AGENT_KEY` the server answers with the areas that agent may read (rights from `<wiki>/.bloommd/agents.json`, set with `bloommd-wiki agent setup <wiki> --agent <name> --area <bereich>=<recht>`); an unknown key gets `kein`. Without a key the server is the person's and unrestricted. `propose` needs `propose` or `write` in the area of each page, `apply` needs `write`.
 
@@ -90,7 +90,7 @@ Without `BLOOMMD_WIKI_PROPOSALS_DIR` (and `BLOOMMD_WIKI_DIR`) the whole feature 
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/wiki/proposals` | Open proposals with before/after per page, cited sources (hash status `unchanged`, `changed`, `no-hash`, `unverified` against `BLOOMMD_WIKI_SOURCE_HASHES`) and whether the page changed since creation. 401 without session. |
+| `GET /api/wiki/proposals` | Open proposals with before/after per page, cited sources (hash status `unchanged`, `changed`, `no-hash`, `unverified` against `BLOOMMD_WIKI_SOURCE_HASHES`) and whether the page changed since creation. 401 without session. A signed-in user who is not on a `reviewers` list of `index.md` gets only the proposals whose pages all lie in `BLOOMMD_WIKI_PUBLIC_AREAS`. |
 | `POST /api/wiki/proposals/<id>/approve` | `approveWikiProposal` for the session name (name, else email) directly followed by `applyWikiProposal`; the Wiki log names the reviewer. 409 `wiki-page-changed` when the page changed; the bundle stays untouched. |
 | `POST /api/wiki/proposals/<id>/discard` | Body `{ "reason": "…" }`, mandatory. The bundle is not changed. |
 

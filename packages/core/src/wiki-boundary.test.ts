@@ -161,6 +161,62 @@ describe("K9c counter-check: a deliberate leak turns the matrix red", () => {
   });
 });
 
+describe("a `..` segment is closed by the boundary itself (#960)", () => {
+  test("whatever the rights say", () => {
+    const boundary = readBoundaryFromRights("A", { access: "read", areas: { alpha: "write" } }, wikiPageArea);
+    for (const path of ["..", "../seite.md", "alpha/../beta/seite.md", "alpha\\..\\seite.md", "alpha/.."]) expect(boundary.canRead(path)).toBe(false);
+    for (const path of ["alpha/seite.md", "alpha/..seite.md", "alpha/a..b/seite.md"]) expect(boundary.canRead(path)).toBe(true);
+  });
+});
+
+describe("files below a dot segment are not shown (#961)", () => {
+  const page = { content: "![A](.bloommd/agents.json) ![B](alpha/.intern/x.png) ![C](./.bloommd) ![D](beta/gibt-es-nicht.png)" };
+
+  test("they look like files that do not exist, with and without a boundary", async () => {
+    await mkdir(join(root, ".bloommd"), { recursive: true });
+    await mkdir(join(root, "alpha", ".intern"), { recursive: true });
+    await writeFile(join(root, ".bloommd", "agents.json"), "{}");
+    await writeFile(join(root, "alpha", ".intern", "x.png"), "PNG");
+    const rights = publicWikiRights("*");
+    for (const options of [{ readBoundary: readBoundaryFromRights(rights.actor, rights, wikiPageArea) }, {}]) {
+      const previews = await describePageResources(root, page, options);
+      expect(previews).toHaveLength(4);
+      const absent = { ...previews[3]!, reference: null };
+      for (const preview of previews) expect({ ...preview, reference: null }).toEqual(absent);
+    }
+  });
+});
+
+describe("the lint does not tell whether a file below a dot segment exists (#961)", () => {
+  test("existing and absent targets are both reported as broken links, with and without a boundary", async () => {
+    const own = await mkdtemp(join(tmpdir(), "bloommd-wiki-dot-"));
+    try {
+      await mkdir(join(own, ".bloommd"), { recursive: true });
+      await mkdir(join(own, "alpha", ".intern"), { recursive: true });
+      await writeFile(join(own, ".bloommd", "agents.pdf"), "PDF");
+      await writeFile(join(own, "alpha", ".intern", "x.png"), "PNG");
+      await writeFile(join(own, "alpha", "offen.png"), "PNG");
+      // Lint targets are relative to the page: start.md points into the root, alpha/seite.md below alpha/.
+      const targets = [".intern/x.png", ".intern/fehlt.png", "./.intern/x.png"];
+      await writeFile(join(own, "start.md"), "---\ntype: concept\n---\n![A](.bloommd/agents.pdf) ![B](.bloommd/fehlt.pdf)\n");
+      await writeFile(join(own, "alpha", "seite.md"), `---\ntype: concept\n---\n${targets.map((target) => `![x](${target})`).join(" ")} ![O](offen.png)\n`);
+      const rights = publicWikiRights("*");
+      // A target that is also a source with a current hash must not count as present either.
+      const hashed = Object.fromEntries([".bloommd/agents.pdf", ".intern/x.png", "./.intern/x.png"].map((target) => [target, "sha256:abc"]));
+      for (const options of [{ readBoundary: readBoundaryFromRights(rights.actor, rights, wikiPageArea) }, {}]) {
+        for (const sourceHashes of [{}, hashed]) {
+          const broken = (await lintWikiBundle(own, sourceHashes, {}, options)).filter((issue) => issue.code === "broken-link");
+          expect(broken.map((issue) => `${issue.path} ${issue.relatedPath}`).sort()).toEqual(
+            ["start.md .bloommd/agents.pdf", "start.md .bloommd/fehlt.pdf", ...targets.map((target) => `alpha/seite.md ${target}`)].sort(),
+          );
+        }
+      }
+    } finally {
+      await rm(own, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("references from a readable page to files of another area", () => {
   const page = { content: "![Bild](beta/bild.png) und ![Offen](alpha/bild.png) und ![Nichts](beta/gibt-es-nicht.png)" };
 
@@ -184,6 +240,14 @@ describe("publicWikiRights: the anonymous reader gets nothing unless released", 
   test("unset and empty release nothing", () => {
     expect(publicWikiRights(undefined)).toMatchObject({ access: "kein", areas: {} });
     expect(publicWikiRights(" , ")).toMatchObject({ access: "kein", areas: {} });
+  });
+  test("an entry without a folder name does not release the top level (#962)", () => {
+    for (const spec of ["/", "//", "/.", "\\", ".", "./", "/ /"]) {
+      const rights = publicWikiRights(spec);
+      expect(rights).toMatchObject({ access: "kein", areas: {} });
+      expect(readBoundaryFromRights(rights.actor, rights, wikiPageArea).canRead("start.md")).toBe(false);
+    }
+    expect(publicWikiRights("/, alpha").areas).toEqual({ alpha: "read" });
   });
   test("a list releases those areas for reading, `*` the whole bundle", () => {
     expect(publicWikiRights("alpha, gamma/sub/")).toMatchObject({ access: "kein", areas: { alpha: "read", "gamma/sub": "read" } });

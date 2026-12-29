@@ -22,6 +22,19 @@ export interface NodeFocusRequest {
 let latestRequestId = 0;
 let pendingTimer: number | null = null;
 
+/**
+ * A node can be unfocusable for a moment after a mutation: React Flow keeps a freshly measured or
+ * re-laid-out node hidden, and its tab stop follows the selection. 200 ms were not enough when a
+ * rename re-measured the root on a slow machine, so the focus never arrived (#1187). Retries stop
+ * at the first success, on any newer request, or as soon as the user moves focus elsewhere.
+ */
+const FOCUS_RETRY_INTERVAL_MS = 50;
+const FOCUS_RETRY_ATTEMPTS = 30;
+
+function isEditableElement(element: Element | null): boolean {
+  return element instanceof HTMLElement && element.matches("input, textarea, select, [contenteditable='true']");
+}
+
 /** Cancel focus retries when the active document or workspace changes. */
 export function cancelPendingNodeFocus(): void {
   latestRequestId += 1;
@@ -51,12 +64,16 @@ export function requestNodeFocus(nodeId: string, reveal = true, center = false):
   }));
 
   let attempts = 0;
+  const activeAtRequest = document.activeElement;
   const tryFocus = () => {
     pendingTimer = null;
     if (!isCurrentNodeFocusRequest(requestId)) return;
-    if (focusNodeElement(nodeId) || attempts >= 4) return;
+    if (focusNodeElement(nodeId) || attempts >= FOCUS_RETRY_ATTEMPTS) return;
+    // Someone moved into another field (search box, dialog input) while we waited: leave it there.
+    const active = document.activeElement;
+    if (attempts > 0 && active !== activeAtRequest && isEditableElement(active)) return;
     attempts += 1;
-    pendingTimer = window.setTimeout(tryFocus, 50);
+    pendingTimer = window.setTimeout(tryFocus, FOCUS_RETRY_INTERVAL_MS);
   };
 
   // The existing selected node can be focused immediately. Waiting for a frame loses the next

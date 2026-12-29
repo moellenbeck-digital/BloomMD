@@ -64,6 +64,50 @@ die andere als Geschwisterknoten „Konflikt: …“ mit Gerät und Zeit.
 Der Reconnect läuft über den normalen Yjs-Sync (State-Vector-Abgleich) und ist idempotent:
 erneute Zustellung erzeugt keine doppelten Knoten.
 
+## Wann eine Eingabe als zugestellt gilt (#861)
+
+Ob eine Eingabe beim Server ankam, weiß das Gerät erst mit der Antwort (`SyncStep2`). Reißt die Verbindung vorher ab, ist
+offen, ob sie ankam. Das Gerät entscheidet danach nach der Lage, die es kennt:
+
+- **Gerät benennt den Verlauf des Raums (`MSG_LINEAGE`) und führt ein vollständiges Änderungsprotokoll (#1099):**
+  `base` rückt beim Abbruch nur bis zum letzten beantworteten Stand vor. Jede Antwort auf einen `SyncStep1` („Probe“, nach
+  einer Eingabe höchstens eine offen) macht den damals gesendeten Stand zum gemeinsamen Stand. Beim nächsten Verbinden geht
+  die unbeantwortete Eingabe mit (`base`, Stand, Protokoll) zum Server. Der Server bildet den Vergleichsstand aus `base` und
+  dem Protokoll und erkennt so, ob die Eingabe ankam. Kam sie an und wurde offline zurückgenommen oder weitergetippt, gibt es
+  keine Konfliktkopie. Kam sie nicht an und ein anderes Gerät änderte denselben Knoten, bleiben beide Texte (Konfliktkopie).
+- **Sonst (keine Verlaufs-Angabe, Protokoll verworfen, Gerät ohne Warteschlange):** wie vor #861. `base` rückt beim Abbruch
+  auf den ganzen Stand vor, es gibt keine Proben und kein erneutes Senden. Eine Eingabe, die der Server nicht bekam, geht
+  über den normalen Yjs-Abgleich trotzdem hin, nur ohne Konflikterkennung.
+- **Der Raum hat inzwischen einen anderen Verlauf** (der Server lud ihn ohne Verlauf neu): Das Gerät wartet mit dem
+  Abgleich auf die Antwort auf `MSG_LINEAGE` (eine Roundtrip-Zeit; bei einem Server ohne Antwort bis `capabilityWaitMs`).
+  Nennt der Raum eine andere ID, rückt `base` auf den Stand des Verbindungsendes vor und das Gerät arbeitet wie im zweiten
+  Punkt. Ein erneutes Senden gegen einen fremden Verlauf ließe gelöschte Knoten wieder auftauchen und fremde Umbenennungen
+  verlieren. Das Gerät kennt den Stand des Verbindungsendes nur im Arbeitsspeicher (das Speicherformat ändert sich nicht);
+  nach einem Neustart der App zwischen Abbruch und Verbinden gilt der Abgleich mit dem zurückliegenden `base` ohne diese Prüfung
+  (der Raum mit anderem Verlauf bekommt dann die Eingabe noch einmal; festgehalten in `offline-queue.test.ts`, „where the last
+  connection ended“). **Nach einem Neustart der App ist dieser Fall schlechter als `main`:** gelöschte Knoten können wieder
+  auftauchen und fremde Umbenennungen verloren gehen.
+  Der Stand im Speicherformat abzulegen hieße, das Format zu ändern; das ist hier nicht Teil der Änderung.
+- **Passt der Abgleich (`base` und Stand) nicht in eine Nachricht** (1 MiB, ohne Differenz-Antwort des Servers), rückt `base`
+  ebenfalls vor. Sonst endete jede Verbindung in der Schleife „Nachricht zu groß“.
+
+Speicherformat und Protokoll sind unverändert.
+
+Was das löst und was nicht (Stufen und Belege nach `trh-ebe`):
+
+- Gelöst (Stufe T, Beleg E: `tests/integration/unconfirmed-edits-log.integration.test.ts`, Fälle 1 bis 5): Ankommen und
+  Antwort verloren, offline zurückgenommen oder weitergetippt: keine Konfliktkopie. Sehr große Notiz: keine
+  Wiederverbindungs-Schleife. Raum ohne Verlauf neu geladen: fremde Umbenennung bleibt, gelöschter Knoten bleibt gelöscht.
+  Eingabe kam nie an und ein anderes Gerät änderte denselben Knoten: beide Texte bleiben (`main` verliert einen still).
+- Nicht gelöst: Geräte ohne Verlaufs-Angabe (Datei-Modus, Obsidian-Plugin) bleiben bei `main`. Die dort in der Gegenprobe
+  der ersten Fassung gemessenen Gewinne (`first-sync-edits`, `unconfirmed-edits`) entfallen, weil ohne Verlauf und Protokoll
+  nicht zu erkennen ist, ob eine Eingabe ankam. Das ist mit dem jetzigen Speicherformat und Protokoll nicht zu beheben.
+- Kam nur ein Teil an, kann ein späterer Wert eines anderen Geräts in einer Konfliktkopie landen.
+- Tippen während des ersten Abgleichs kann noch Zeichen verlieren, und bei anderen Knoten-IDs gehen noch Eingaben
+  verloren. Beides ist in #861 offen. Diese 56 Fälle (Dateien `first-sync-edits…` und `unconfirmed-edits…`) sind auf main
+  genauso rot und stehen in `tests/integration/open-861-cases.ts`: Sie laufen nur mit `BLOOMMD_861_OPEN=1` und gehören nicht
+  zur regulären Suite.
+
 ## Andere Knoten-IDs auf dem Gerät (#861)
 
 Im Datei-Modus stehen keine Knoten-IDs in der Datei (#560). Ein Gerät, das die Notiz lädt, leitet sie aus den
@@ -82,13 +126,13 @@ die Konsole meldet `first-sync-edit-dropped`.
 Nennt ein Gerät die Historie des Raums (`MSG_LINEAGE`), gelten andere Knoten-IDs als Löschen und Anlegen durch ein anderes
 Gerät, und der Handshake-Wächter greift für seine Verbindung nicht. Die Tests dazu stehen in `packages/sync/src/shared-history.test.ts`.
 Folgende Fälle sind dort mit ihrem heutigen Ergebnis festgehalten („known limit“). Sie brauchen weitere Änderungen
-am Protokoll zwischen Gerät und Server (Ticket 1099):
+am Protokoll zwischen Gerät und Server (Ticket 1099). Ausgenommen ist die Zeile zu #1139: Für sie ist offen, was zu ändern ist.
 
 | Fall | Heute | Gewünscht |
 |---|---|---|
 | Reine Textlöschung offline, der Raum hat den Eintrag voll neu geschrieben, und ein anderes Gerät hat denselben Text inzwischen geändert | Der Raum behält den fremden Text, keine Kopie | Konfliktkopie |
 | Reine Textlöschung, die live ankam; ein anderes Gerät setzt den Text danach auf genau den Ausgangstext zurück (auch Wiederherstellen aus der Versionshistorie) | Die Löschung wird beim Wiederverbinden erneut geschrieben | Die Rücknahme des anderen Geräts gilt |
-| Das Gerät hat eine schon angekommene Eingabe in einem Knoten und eine reine Löschung in einem vom Raum ersetzten Knoten | Die Löschung kommt nicht an | Die Löschung kommt an |
+| Reine Textlöschung offline in einem Knoten, dessen Titel der Raum inzwischen per Wiederherstellung geändert hat, auch neben einer schon angekommenen Eingabe in einem anderen Knoten. Das gilt nur, wenn das Gerät sonst weder eine neue Eingabe mitbringt, die dem Raum fehlt, noch eine reine Textlöschung in einem Knoten, dessen Titel und Text der Raum nicht geändert hat (#1139) | Die Löschung kommt nicht an, der Raum behält den Text, keine Kopie | Offen (#1139): Die Löschung geht nicht still verloren |
 | Notiz ab etwa 420 KB Markdown | Gelöst (#1099, Teil 3): Der Reconcile geht als Differenz (`MSG_RECONCILE_DIFF`) und passt bei 1.000 Knoten bis mindestens 700 KB Markdown (getestet) in eine Nachricht; die rechnerische Grenze steht unten. Ohne Fähigkeit des Servers (älterer Server) bleibt es bei 1009 (die App zeigt „Notiz zu groß“, #1077) | Der Reconcile passt in eine Nachricht |
 
 Gelöst (#1099, Teil 1a Server, Teil 1b Client): Sendet das Gerät ein Änderungsprotokoll mit, gelten drei Fälle ohne Konfliktkopie:
@@ -105,11 +149,17 @@ aus dem Protokoll“). Beide Werte bleiben: der eigene im Knoten, der fremde als
 Für den Fall „verlorener Eigenwert“ hängt das Ergebnis damit nicht mehr von der zufälligen Client-ID ab. Offene Grenzen dazu stehen im selben Abschnitt.
 
 Gelöst (#1096): Eine reine Textlöschung, die offline gemacht wurde, kommt an, wenn der Raum den Eintrag seitdem voll neu
-geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand den Text sonst geändert hat.
+geschrieben hat (Wiederherstellen aus der Versionshistorie, Reparatur durch den Wächter) und niemand Titel oder Text des Knotens sonst geändert hat.
 Die Löschung trifft dann nur den ersetzten Text und ändert den Yjs-Zustand des Raums nicht; der Merge schreibt den Text des Geräts
 deshalb selbst. Das gilt nur für reine Löschungen (das Gerät hat seit der Basis keinen neuen Yjs-Eintrag geschrieben). Getippter Text
 und neue Titel, die der Raum schon hat und die ein anderes Gerät zurückgenommen hat, werden nicht erneut geschrieben.
 Erneute Zustellung ohne neue Eingabe dazwischen ändert nichts, außer bei der Tabellenzeile „Reine Textlöschung, die live ankam …“.
+
+Ausnahme (#1139): Hat die Wiederherstellung den Titel geändert, kommt die Löschung nur an, wenn das Gerät eines davon mitbringt:
+eine neue Eingabe, die dem Raum fehlt (in beliebigem Knoten, auch im selben, etwa Status oder Fälligkeit), oder eine reine Textlöschung
+in einem anderen Knoten, dessen Titel und Text der Raum nicht geändert hat. Dann wird der wiederhergestellte Stand des Knotens zur Konfliktkopie. Sonst kommt die Löschung nicht an (Tabellenzeile
+oben, #1139). Eine reine Löschung in einem weiteren Knoten, dessen Titel ebenfalls wiederhergestellt wurde, hilft nicht: Beide
+Löschungen gehen verloren, ohne Konfliktkopie.
 
 ## Große Notizen: Reconcile als Differenz (#1099)
 
@@ -233,8 +283,8 @@ Offene Grenzen:
 |---|---|
 | Das Gerät tippt auf einem späteren Wert desselben fremden Clients (anderer Knoten), nachdem es den verlorenen Wert verloren hat | Der spätere Eintrag braucht auch den früheren desselben Clients, der den eigenen Wert überdeckt. Der Verlaufsstand zeigt dann den fremden Wert. Das Ergebnis ist das von vorher: nur der fremde Wert, keine Kopie des eigenen. Der Test „known limit“ in `shared-history.test.ts` hält es fest |
 | Das Gerät tippt auf dem fremden Wert desselben Knotens, nachdem es den eigenen verloren hat | Der neue Wert gilt; der überdeckte erste eigene Wert wird nicht gerettet (nur der letzte Wert je Feld) |
-| Mehr als etwa 450 angewandte Lückeneinträge in einem Protokoll | Grenze des Rechenbudgets (`MAX_RECONCILE_LOG_WORK`): Die Anwendung der Lückeneinträge kostet 1 + 2 + … + n Einheiten, bei 100.000 Einheiten also rechnerisch rund 450 Einträge (Rechnung, nicht gemessen). Darüber gibt es keinen Verlaufsstand; das Ergebnis ist das von vorher. Ein Test (`closing a long gap counts against the budget`) belegt nur das Abbrechen bei einem kleinen Budget |
-| Mehr als neun überlappende Einträge eines Clients um dieselbe Stelle | Die Suche nach dem Eintrag, der eine fehlende Struktur enthält, geht höchstens neun Einträge zurück. Findet sie ihn nicht, gibt es keinen Verlaufsstand; das Ergebnis ist das von vorher (eine Kopie zu viel oder ein verlorener Eigenwert, kein Verlust im Raum). Kein Test deckt diese Grenze ab |
+| Mehr als 440 angewandte Lückeneinträge in einem Protokoll | Grenze des Rechenbudgets (`MAX_RECONCILE_LOG_WORK`, 100.000 Einheiten): Die Anwendung der Lückeneinträge kostet 1 + 2 + … + n Einheiten, dazu kommen die Einheiten für das Lesen und Einordnen der Einträge. Gemessen (Zählung in Einheiten, nicht in Zeit; die 440 gelten für Einträge mit je einer Struktur, Einträge mit mehr Strukturen oder Löschbereichen kosten mehr Einheiten und stoßen früher an die Grenze): Eine Kette von 440 Einträgen schließt noch, bei 441 liefert `statesFromLog` kein `ownEdits` (Fehler „needs more work than allowed“). Dann gibt es keinen Verlaufsstand; das Ergebnis ist das von vorher. Der Test `the work budget closes a gap of 440 entries and not 441` hält beide Werte fest; `closing a long gap counts against the budget` prüft das Abbrechen bei einem kleinen Budget |
+| Mehr als neun überlappende Einträge eines Clients um dieselbe Stelle | Die Suche nach dem Eintrag, der eine fehlende Struktur enthält, prüft den zuletzt beginnenden Eintrag des Clients und geht danach höchstens neun Einträge zurück. Liegen zwischen dem gesuchten und dem Suchpunkt mehr als neun andere Einträge desselben Clients, die die Stelle nicht enthalten, findet sie ihn nicht: Es gibt keinen Verlaufsstand; das Ergebnis ist das von vorher (eine Kopie zu viel oder ein verlorener Eigenwert, kein Verlust im Raum). Gemessen: Bei neun solchen Einträgen findet die Suche den Eintrag (`the search for the entry that closes a gap passes nine overlapping entries of one client`), bei zehn nicht, der gemeinsame Stand bleibt die Basis (`ten overlapping entries of one client end the search: no own edits, the agreed state stays`) |
 | Reine Löschung, dann Tippen im selben Feld, das Tippen kam nicht an; zwischen beiden liegen Einträge anderer Felder, die der Raum hat | Die Löschung und die Einträge dazwischen, die der Raum hat, kommen in den Verlaufsstand. Getestet für den Anfang des Protokolls, für eine eigene Löschung nach einem früheren Eintrag und für eine fremde Löschung (zwei Client-IDs). Andere Verschachtelungen sind nicht einzeln getestet |
 | Gleichzeitige Textänderung an verschiedenen Stellen desselben Knotens, das Gerät hat die fremde Änderung empfangen | Der Knoten zeigt beide Änderungen (Yjs behält beide); der eigene Wert gilt nur als verloren, wenn der Gerätestand seine Einträge nicht mehr hält. Es bleibt die Kopie des Raumtexts, die der einfache Vergleich schon immer erzeugt (eine Kopie zu viel, kein Verlust) |
 | Der Abgleich beginnt erst, nachdem der Vergleichsstand des Geräts beim Abbruch vorgerückt ist (siehe unten) | Das Protokoll ist dann leer; der verlorene Wert ist nicht mehr zu finden |
@@ -257,6 +307,37 @@ Offene Grenzen:
 Das Gerät markiert eigene Einträge nicht als „gesendet“: Der Server prüft selbst, was der Raum hat. Teil 1b ändert weder Wire-Format
 noch `SYNC_MAX_MESSAGE_BYTES`. Offene Grenze: Das Gerät nimmt beim Abbruch weiter den ganzen lokalen Stand als abgeglichen (`base`
 rückt vor), auch eine live gesendete Eingabe ohne Antwort; erst ein späterer Teil ändert das (#861, Punkt 3).
+
+## Aufwand je Meldung (#1125)
+
+Eine Meldung mit Geräte-Angaben ist `MSG_RECONCILE` oder `MSG_RECONCILE_DIFF`. Der Test
+`packages/sync/src/reconcile-message-cost.test.ts` misst, wie lange der Server an einer solchen Meldung arbeitet, und hält
+für die Fälle zu Größe und Änderungsprotokoll eine grobe Obergrenze fest. Bei Meldungen mit Konflikten prüft er die Kopien. Die Obergrenzen liegen weit über den Messwerten, damit ein langsamerer CI-Rechner den
+Test nicht rot macht. Sie fangen eine Änderung, die einen Fall um ein Mehrfaches verschlechtert. Gemessen wurde nur; am
+Produktcode ändert dieser Stand nichts.
+
+Messwerte vom 22.12.2026, ein Mac mit Apple-Chip, bun 1.4.5, Raum im Arbeitsspeicher, ohne Netz. Die Zahlen sind
+Größenordnungen aus wenigen Läufen, keine Zusagen für Prod. Ausgabe der Werte: `COST_REPORT=1 bun test packages/sync/src/reconcile-message-cost.test.ts`.
+
+| Fall (eine Meldung) | Frame | Gemessen | Obergrenze im Test |
+|---|---|---|---|
+| Ganzer Frame nahe am Limit (999 Knoten, kein Konflikt) | 904 KB | rund 40–60 ms | 2 s |
+| Differenz-Frame, Notiz von etwa 700 KB (999 Knoten, kein Konflikt) | 882 KB | rund 40–60 ms | 2 s |
+| Frame über 1 MiB | über 1 MiB | wird mit 1009 abgewiesen, bevor der Server ihn liest | 2 s |
+| Änderungsprotokoll mit 10.000 Einträgen (Obergrenze) | 147 KB | rund 40–100 ms | 2 s |
+| Änderungsprotokoll mit 10.001 Einträgen | 147 KB | wird verworfen (`offline.log`, `dropped`), rund 1 ms; der Abgleich läuft wie vorher | 2 s |
+
+Lesart:
+
+- **Größe und Protokoll:** In den gemessenen Fällen (neue Einträge ohne Konflikt) hängt die Arbeit an der Größe der Meldung. Das Nachrichtenlimit (1 MiB) und die
+  Grenzen des Protokolls (10.000 Einträge, 256 KiB, Rechenbudget) begrenzen sie. Die Rechenzeit liegt im Bereich
+  von Millisekunden bis wenigen Zehntel Sekunden. Das stützt die Aussage weiter oben: Die Zeit entspricht der eines
+  normalen Sync-Updates gleicher Größe.
+- **Konflikte:** Der Test prüft, dass bei vielen Konflikten in einer Meldung jeder Konflikt seine Kopie bekommt (der Test
+  prüft die Zahl). Nichts geht verloren. Zeiten für Meldungen mit Konflikten sind hier nicht festgehalten.
+- **Nicht gemessen:** Das Schließen von Lücken im Änderungsprotokoll (teurer Pfad, Rechenbudget 100.000 Einheiten),
+  Verteilung der Änderungen an andere verbundene Clients, Zeit im Prod-Betrieb (Datenbank, mehrere Räume gleichzeitig), Last durch viele Meldungen kurz
+  hintereinander, Speicherbedarf.
 
 ## Alte Clients ohne Verlaufs-Angabe (#861, #1097)
 
@@ -310,7 +391,8 @@ abgelehnt. Ist die Historie beschädigt oder zeigt sie ein anderes Dokument, öf
 Historie (Telemetrie-Event `lineage.load`, ohne Inhalte). `shutdown` wartet auf laufende Schreibvorgänge höchstens bis zum Ende der
 Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`), sonst Telemetrie-Event `shutdown.lineage`. Dieselbe Zeit gilt, wenn ein Raum geöffnet oder ein Dokument umbenannt oder gelöscht wird, während ein
 Schreibvorgang der Historie hängt: Der Server wartet nicht länger, öffnet den Raum aus dem Markdown ohne Historie
-(Umbenennen und Löschen laufen weiter, die Historien-Datei bleibt dann liegen) und schreibt Telemetrie-Event
+(Umbenennen und Löschen laufen weiter; kehrt der hängende Schreibvorgang später zurück, entfernt er seine Datei
+wieder, wenn es die Notiz unter diesem Namen nicht mehr gibt) und schreibt Telemetrie-Event
 `lineage.wait` (ohne Pfade und Inhalte).
 
 Die Historien-Datei enthält den ganzen Inhalt der Notiz. Der Ordner `.bloommd/` gehört deshalb nicht in geteilte Ordner,
@@ -322,13 +404,10 @@ ohne dauerhaftes Volume ohnehin wirkungslos. Dort gilt nach einem Neustart weite
 braucht eine Tabelle und eine Migration; der Entwurf steht als Kommentar in #493 und braucht eine Entscheidung.
 
 Grenzen (Datei-Modus): Bei einem Absturz zählt die Historie des letzten Speicherns, dessen Datei schon geschrieben war.
-Wird eine Notiz gelöscht oder umbenannt, bleibt ihre Historien-Datei liegen, mit dem ganzen Inhalt und den Gerätenamen
-(lokal im Datenverzeichnis). Das gilt für Löschen und Umbenennen in BloomMD (die App ändert die Datei im Datei-Modus
-direkt, nicht über den Sync-Server) und außerhalb (Finder, Obsidian). Das Aufräumen ist ein Folgethema. Der Code in
-`rooms.ts` (`settleLineageFile`) räumt nur auf, wenn das Löschen oder Umbenennen über den Sync-Server läuft; das kommt
-im Datei-Modus heute nicht vor. Eine liegengebliebene Historie stört den Merge nicht (der Datenschutz-Aspekt steht im Löschkonzept, `docs/LOESCHKONZEPT.md`, Abschnitt 1, als Ausnahme für den Datei-Modus): Entsteht später eine Datei mit demselben
-Namen (also demselben Schlüssel), nimmt der Server die alte Historie nur, wenn der Fingerabdruck zum neuen Inhalt passt;
-sonst beginnt eine neue Historie. Jede Speicherung schreibt den ganzen Yjs-Zustand des Raums neu (keine Obergrenze).
+Wird eine Notiz in BloomMD gelöscht oder umbenannt (Web-App, Desktop-App), wird ihre Historien-Datei mit gelöscht oder
+umbenannt (#986), samt liegengebliebener temporärer Dateien. Liegen bleibt sie, wenn die Notiz außerhalb von BloomMD
+gelöscht oder umbenannt wird (z. B. Finder, Obsidian) oder das Aufräumen fehlschlägt (Warnung im Log, die Notiz wird
+trotzdem gelöscht); schon früher liegengebliebene Dateien werden nicht nachträglich entfernt. Jede Speicherung schreibt den ganzen Yjs-Zustand des Raums neu (keine Obergrenze).
 
 ## Snapshots und Wiederherstellung
 
@@ -359,10 +438,17 @@ Oberfläche zeigen. Jedes Speichern in der Cloud legt den ersetzten Stand ohnehi
 - Der Historien-Eintrag und seine Nachprüfung haben je dieselbe Zeitgrenze wie ein Speichern
   (`SYNC_PERSIST_SAVE_TIMEOUT_MS`). Ein hängender Aufruf hält das Speichern des Merges also höchstens doppelt so
   lange auf (Standard 2 × 15 s). Beim Herunterfahren gilt dagegen die Shutdown-Zeit (`SYNC_SHUTDOWN_TIMEOUT_MS`,
-  Standard 20 s): Ein hängender Eintrag samt Nachprüfung kann sie überschreiten. Der Raum gilt dann als
-  zeitüberschritten (`shutdown.flush`), und das Speichern des Merges kann entfallen. Scheitert der Eintrag oder läuft die Zeit ab,
+  Standard 20 s): Nach der halben Shutdown-Zeit (10 s) wartet das Speichern des Merges nicht länger auf den
+  Eintrag, sondern läuft mit der bisherigen Version (#1008). Bewegt der Eintrag die Version noch innerhalb der
+  Shutdown-Zeit weiter, wird das Speichern wiederholt; bestätigt er sich erst nach dem Speichern, wird er
+  abgelehnt und fehlt in der Historie. Scheitert der Eintrag oder läuft die Zeit ab,
   liest der Server die Version des Dokuments neu: Stehen die Einträge nachweislich in der Datenbank, übernimmt
-  der Raum die neue Version, sonst behält er die alte. Der Merge wird in beiden Fällen gespeichert.
+  der Raum die neue Version, sonst behält er die alte. Der Merge wird in beiden Fällen gespeichert. Das gilt beim
+  Herunterfahren auch, wenn der Eintrag in der Datenbank ankommt und nie antwortet: Er läuft nach 15 s ab, die
+  Nachprüfung belegt ihn, und die Wiederholung speichert den Merge. Offene Ausnahme: Ist der Eintrag in der
+  Datenbank angekommen und belegt ihn auch die Nachprüfung nicht innerhalb der Shutdown-Zeit, scheitert das
+  Speichern am Versionskonflikt, und der Merge wird nicht gespeichert (`shutdown.flush`; der Raum steht in
+  `timedOutRoomKeys`, wenn die Nachprüfung noch läuft, und in `failedRoomKeys`, wenn sie vorher ohne Beleg endet).
 - Die Einträge haben fortlaufende Versionsnummern. Die Version des Dokuments steigt je Eintrag um eins (eine
   Anweisung, geprüft gegen die erwartete Version wie beim Speichern). Autor ist leer (`saved_by` null), Zeitpunkt
   ist der Zeitpunkt des Merges.
@@ -382,6 +468,8 @@ alten Stand behalten, daher vorher alle Clients schließen und warten, bis der R
 # Unit-/Integrationstests (gezielt)
 bun test packages/core/src/offline-conflict.test.ts
 bun test packages/sync/src/offline-merge.test.ts
+# Aufwand je Meldung (#1125); mit COST_REPORT=1 gibt der Test die Messwerte aus
+bun test packages/sync/src/reconcile-message-cost.test.ts
 bun test packages/ui/src/sync/offline-queue.test.ts packages/ui/src/hooks/useMindMapStore.offline.test.ts
 
 # E2E @t261 und @t493, lokal (eigener Sync-Server und Arbeitsordner, zwei Browser-Kontexte, Offline über Playwright)
@@ -398,6 +486,7 @@ bun run --cwd apps/app test:e2e:offline -- --grep @t861
 # E2E @t261 im Cloud-Modus, lokal (#492): eigener Sync-Server und App auf einer migrierten Wegwerf-Postgres,
 # echte Anmeldung über die Mail-Outbox (kein Sitzungs-Bypass)
 PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL=<Postgres-URL> bun run --cwd apps/app test:e2e:offline-cloud
+# Nur dort läuft der Fall „@cloud-only“: beide Fassungen eines Konflikts per Klick im Versionsdialog wiederherstellen.
 
 # E2E @t261 gegen ein laufendes System (Testsystem/Dev); startet nichts, nutzt nur UI und App-API
 cd apps/app

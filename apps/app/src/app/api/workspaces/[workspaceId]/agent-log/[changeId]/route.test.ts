@@ -23,6 +23,7 @@ mock.module("../../../../../../lib/db", () => ({
   completeAgentTokenUndo: async (input: Record<string, unknown>) => { undone.push(input); return true; },
   createAgentTokenProposal: async () => "p-x",
   getAgentTokenRights: async () => ({ access: "write", areas: {} }),
+  setAgentTokenRights: async (input: { rights: unknown }) => input.rights,
   getAgentTokenProposal: async () => { throw new Error("not used"); },
   finishAgentTokenProposal: async () => { throw new Error("not used"); },
   readCloudDocument: async () => ({ id: "doc-1", filename: "Arbeit – Plan.md", markdown: `${MAP}\n## Neu <!-- bloommd:id=neu001 -->\n`, version: 5 }),

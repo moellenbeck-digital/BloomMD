@@ -132,7 +132,7 @@ test.describe("Ohne eigenes Recht gilt kein (#705)", () => {
     // Ausdrücklich „Vorschlagen“ setzen (altes Verhalten bewusst wieder herstellen): gesendet wird `propose`.
     await section.getByLabel("Standardrecht").selectOption({ label: "Vorschlagen" });
     await section.getByRole("button", { name: "Rechte speichern" }).click();
-    await expect(page.getByRole("status")).toContainText("Gespeichert.");
+    await expect(page.getByRole("status").filter({ hasText: "Gespeichert." })).toBeVisible();
     expect(puts).toHaveLength(1);
     expect(puts[0]).toMatchObject({ tokenId, access: "propose", areas: {} });
 

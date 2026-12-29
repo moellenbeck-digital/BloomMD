@@ -1,5 +1,5 @@
-import { test, type Page } from "@playwright/test";
-import { alphaMarkdown, apiUrl, expect, finish, labels, openClient, openDocument, readHistory, serverTitles, startRun, unique, waitForEmptyRoom, type Run } from "./offline-helpers";
+import { test } from "@playwright/test";
+import { alphaMarkdown, apiUrl, expect, finish, labels, openClient, openDocument, readHistory, restoreViaDialog, serverTitles, startRun, unique, waitForEmptyRoom, type Run } from "./offline-helpers";
 
 // @t505 — restore from the version-history dialog while the tab stays open (found by #346, fixed by #505, #506, #507).
 // Own spec so that it runs on the test system too (`playwright.testsystem.config.ts`, `--grep @t505`): it starts no server and
@@ -10,23 +10,6 @@ import { alphaMarkdown, apiUrl, expect, finish, labels, openClient, openDocument
 
 // The sync status is only shown from the 2xl breakpoint (1536px).
 const VIEWPORT = { width: 1600, height: 820 } as const;
-
-/** Restores the n-th entry of the open version-history dialog (newest first); retries while the sync room is still occupied. */
-async function restoreViaUi(page: Page, index: number): Promise<void> {
-  const success = page.getByTestId("note-history-success");
-  const failure = page.getByTestId("note-history-error");
-  await expect
-    .poll(
-      async () => {
-        await page.getByTestId("note-history-restore").nth(index).click();
-        await page.getByTestId("note-history-confirm-restore").click();
-        await expect(success.or(failure)).toBeVisible();
-        return success.isVisible();
-      },
-      { timeout: 60_000, intervals: [1_500, 2_500, 3_500] },
-    )
-    .toBe(true);
-}
 
 // Restoring a version through the history dialog while the tab stays open (#505, found by #346): the open sync room takes the
 // restored version, so neither the stored file nor a second connected device falls back to the replaced state. The main test of
@@ -68,7 +51,7 @@ test("@t346 @t346-befund @t505 restore from the history dialog with the tab open
     });
     await a.page.getByTestId("toolbar-history").click();
     await expect(a.page.getByTestId("note-history-entry")).toHaveCount(history.revisions.length);
-    await restoreViaUi(a.page, oldest);
+    await restoreViaDialog(a.page, oldest);
     const dialogMessage = (await a.page.getByTestId("note-history-success").innerText().catch(() => "")).trim();
     await a.page.getByTestId("note-history-close").click();
 

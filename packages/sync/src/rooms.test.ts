@@ -2807,8 +2807,8 @@ updated: "2026-12-08T00:00:00Z"
     expect(manager.getRooms().has(descriptor.key)).toBe(false);
   });
 
-  test("a hanging confirmation does not hold the shutdown longer than the shutdown time (#997)", async () => {
-    const { persistence } = databaseLikePersistence();
+  test("a shutdown with a hanging confirmation saves the merge after half the shutdown time (#997, #1008)", async () => {
+    const { stored, persistence } = databaseLikePersistence();
     persistence.addHistory = () => new Promise<number | undefined>(() => undefined);
     persistence.confirmHistory = () => new Promise<number | null>(() => undefined);
     const events: string[] = [];
@@ -2820,8 +2820,103 @@ updated: "2026-12-08T00:00:00Z"
     let result: Awaited<ReturnType<typeof manager.shutdown>> | undefined;
     const shutdown = manager.shutdown().then((value) => { result = value; });
 
-    // The history needs 30 s at most, the shutdown 20 s: the shutdown ends first and says so.
+    // The history needs 30 s at most, the shutdown 20 s: after 10 s the save stops waiting for it.
+    await clock.advanceBy(9_999);
+    await settleChains();
+    expect(stored.version).toBe(5);
+    expect(result).toBeUndefined();
+    await clock.advanceBy(1);
+    await settleChains();
+    await shutdown;
+    expect(result).toEqual({ flushedRooms: 1, failedRoomKeys: [], timedOutRoomKeys: [] });
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+    expect(manager.getRooms().size).toBe(0);
+
+    // The write that is still running ends at its own limits (30 s in all) and reports the failure.
+    await clock.advanceBy(5_000);
+    await settleChains();
     await clock.advanceBy(15_000);
+    await settleChains();
+    await room.offline!.historyPending;
+    expect(events.join("\n")).toContain("offline.history");
+    expect(manager.getRooms().size).toBe(0);
+  });
+
+  test("a shutdown repeats the save when a slow history write moved the version on meanwhile (#1008)", async () => {
+    const { stored, persistence } = databaseLikePersistence();
+    const addHistory = persistence.addHistory!.bind(persistence);
+    let answer: () => void = () => undefined;
+    // Committed at once, answered late: the save beside it meets a version conflict.
+    persistence.addHistory = async (...args) => {
+      const version = await addHistory(...args);
+      await new Promise<void>((resolve) => { answer = resolve; });
+      return version;
+    };
+    const { manager, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settleChains();
+    const shutdown = manager.shutdown();
+    await clock.advanceBy(10_000);
+    await settleChains();
+    answer();
+    await settleChains();
+    expect(await shutdown).toEqual({ flushedRooms: 1, failedRoomKeys: [], timedOutRoomKeys: [] });
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+  });
+
+  /** The entry is committed, but addHistory never answers (#1008). */
+  function unansweredHistory() {
+    const database = databaseLikePersistence();
+    const addHistory = database.persistence.addHistory!.bind(database.persistence);
+    database.persistence.addHistory = async (...args) => {
+      await addHistory(...args);
+      return new Promise<number | undefined>(() => undefined);
+    };
+    return database;
+  }
+
+  test("a shutdown saves the merge when addHistory writes and never answers and the confirmation proves it (#1008)", async () => {
+    const { stored, persistence } = unansweredHistory();
+    const { manager, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settleChains();
+    let result: Awaited<ReturnType<typeof manager.shutdown>> | undefined;
+    const shutdown = manager.shutdown().then((value) => { result = value; });
+
+    // After 10 s the save runs beside the history write and meets a version conflict.
+    await clock.advanceBy(10_000);
+    await settleChains();
+    await clock.advanceBy(4_999);
+    await settleChains();
+    expect(result).toBeUndefined();
+    expect(titlesOf(stored.markdown)).not.toContain("Alpha-B");
+
+    // After 15 s the write times out, the confirmation proves it and the save is repeated.
+    await clock.advanceBy(1);
+    await settleChains();
+    await shutdown;
+    expect(result).toEqual({ flushedRooms: 1, failedRoomKeys: [], timedOutRoomKeys: [] });
+    expect(titlesOf(stored.markdown)).toContain("Alpha-B");
+    expect(listConflictCopies(parseFile("cloud.md", stored.markdown))).toHaveLength(1);
+  });
+
+  test("a shutdown loses the merge when addHistory writes and never answers and the confirmation hangs (#1008)", async () => {
+    const { stored, persistence } = unansweredHistory();
+    persistence.confirmHistory = () => new Promise<number | null>(() => undefined);
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a);
+    merge("Gerät B", wsB, b);
+    await settleChains();
+    let result: Awaited<ReturnType<typeof manager.shutdown>> | undefined;
+    const shutdown = manager.shutdown().then((value) => { result = value; });
+
+    await clock.advanceBy(10_000);
+    await settleChains();
+    await clock.advanceBy(5_000);
     await settleChains();
     await clock.advanceBy(4_999);
     await settleChains();
@@ -2830,15 +2925,42 @@ updated: "2026-12-08T00:00:00Z"
     await settleChains();
     await shutdown;
     expect(result).toEqual({ flushedRooms: 0, failedRoomKeys: [], timedOutRoomKeys: [descriptor.key] });
-    expect(events.join("\n")).toContain("shutdown.flush");
-    expect(manager.getRooms().size).toBe(0);
+    expect(titlesOf(stored.markdown)).not.toContain("Alpha-B");
 
-    // The write that is still running ends at its own limits (30 s in all) and reports the failure.
     await clock.advanceBy(10_000);
     await settleChains();
     await room.offline!.historyPending;
+  });
+
+  test("a history entry that arrives after the shutdown save is refused and leaves the merge as saved (#1008)", async () => {
+    const { stored, revisions, persistence } = databaseLikePersistence();
+    const addHistory = persistence.addHistory!.bind(persistence);
+    let arrive: () => void = () => undefined;
+    // Nothing reaches storage until the save beside it is done.
+    persistence.addHistory = async (...args) => {
+      await new Promise<void>((resolve) => { arrive = resolve; });
+      return addHistory(...args);
+    };
+    const events: string[] = [];
+    const telemetry = createSyncTelemetry({ write: (line: string) => events.push(line) });
+    const { manager, room, a, b, wsA, wsB, merge } = await scenario(persistence);
+    merge("Gerät A", wsA, a, telemetry);
+    merge("Gerät B", wsB, b, telemetry);
+    await settleChains();
+    const shutdown = manager.shutdown();
+    await clock.advanceBy(10_000);
+    await settleChains();
+    expect(await shutdown).toEqual({ flushedRooms: 1, failedRoomKeys: [], timedOutRoomKeys: [] });
+    const saved = { ...stored };
+    const revisionCount = revisions.length;
+    expect(titlesOf(saved.markdown)).toContain("Alpha-B");
+
+    arrive();
+    await settleChains();
+    await room.offline!.historyPending;
     expect(events.join("\n")).toContain("offline.history");
-    expect(manager.getRooms().size).toBe(0);
+    expect(stored).toEqual(saved);
+    expect(revisions).toHaveLength(revisionCount);
   });
 
   test("the history is written with the current writer, not the user who opened the room", async () => {

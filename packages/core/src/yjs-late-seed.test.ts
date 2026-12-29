@@ -134,6 +134,22 @@ describe("#996 a late seed with other ids", () => {
     expect(walk(yDocToDocument(merged)).length).toBe(yDocToDocument(merged).nodes.size);
   });
 
+  test("the same metadata in another key order is not a change: the late seed is dropped (#1001)", () => {
+    const { room: live, saved } = room();
+    const clientDoc = parseFile("shared.md", saved);
+    const client = documentToYDoc(clientDoc);
+    const target = [...clientDoc.nodes.values()].find((n) => n.title === "Zweig B")!;
+    live.getMap<Y.Map<unknown>>("nodes").get("collab-b")!.set("metadata", { kind: "task", status: "done", extra: { a: 1, b: 2 } });
+    client.getMap<Y.Map<unknown>>("nodes").get(target.id)!.set("metadata", { extra: { b: 2, a: 1 }, status: "done", kind: "task" });
+    const merged = copy(live);
+    Y.applyUpdate(merged, Y.encodeStateAsUpdate(client));
+    merged.getMap("meta").set("rootId", "collab-root");
+    yEnsureTree(merged, undefined, "collab-root");
+    const document = yDocToDocument(merged);
+    expect(titlesOf(document).filter((title) => title === "Zweig B")).toHaveLength(1);
+    expect(walk(document)).toHaveLength(document.nodes.size);
+  });
+
   test("a kept second root and then a flip of the root entry: still one tree, no circle between the roots", () => {
     const { room: live, saved } = room();
     const merged = mergeLateSeed(live, saved.replace("## Zweig A", "## Zweig A neu"), false);

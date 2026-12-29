@@ -1,13 +1,15 @@
 import { parseFile } from "@bloommd/core/parser";
 import { cloudFilenameFromPath } from "@bloommd/core/agent-ledger";
 import { sanitizeMarkdownFilename } from "@bloommd/core/paths";
+import { workspaceLoadIssue, type WorkspaceLoadIssue } from "@bloommd/core/browser";
 import type { MindMapDocument, MindMapNode } from "@bloommd/core/types";
 import { NextResponse } from "next/server";
 import { getApiRequestIdentity } from "../../../lib/auth";
 import { auditAgentWrite } from "../../../lib/agent-audit";
 import { agentGuardRefusal, guardAgentMarkdown } from "../../../lib/agent-write-guard";
 import { agentProposalResponse, logAgentChange } from "../../../lib/agent-access";
-import { agentGate, agentNoAccessResponse, agentReadOnlyResponse, readAgentMeta } from "../../../lib/agent-gate";
+import { agentGate, agentMapExistsResponse, agentNoAccessResponse, agentReadOnlyResponse, readAgentMeta } from "../../../lib/agent-gate";
+import { listCloudDocuments } from "../../../lib/db";
 import { getMindmapStorage } from "../../../lib/mindmap-storage";
 import { assertSameOriginForIdentity, readJsonBody, RequestSecurityError } from "../../../lib/request-security";
 import { isQuotaMutationError, quotaExceededResponse } from "../../../lib/account-quota";
@@ -53,10 +55,15 @@ export async function GET(request: Request) {
       });
     }
 
-    const files = await store.list();
+    const loadIssues: WorkspaceLoadIssue[] = [];
+    const files = await store.list((path, error) => {
+      console.warn("[BloomMD] A note could not be read:", error instanceof Error ? error.name : "unknown");
+      loadIssues.push(workspaceLoadIssue(path, error));
+    });
 
     return NextResponse.json({
       files,
+      loadIssues,
       storageMode: store.mode,
       workspace: store.workspace ?? null,
     });
@@ -88,16 +95,27 @@ export async function POST(request: Request) {
     // before the name is compared with the existing maps, so a refused area never tells whether a name is taken (#598).
     const gate = store.mode === "database" ? await agentGate(identity, store.workspace?.id, safeName) : null;
     if (gate?.access === "kein") return agentNoAccessResponse(gate);
-    const existing = await store.list();
-    if (existing.some((entry) => entry.filename.toLowerCase() === safeName.toLowerCase())) {
+    if (gate) gate.filename = safeName;
+    // Read-only stays the refusal, before the name is compared: a taken name is only reported to tokens that may create (#1310).
+    if (gate?.access === "read") return agentReadOnlyResponse(gate);
+    // Unreadable files are not listed, but their names are taken.
+    const unreadable: string[] = [];
+    const existing = await store.list((path) => unreadable.push(path));
+    const sameName = (name: string) => name.toLowerCase() === safeName.toLowerCase();
+    const visible = existing.find((entry) => sameName(entry.filename));
+    if (gate) {
+      // An agent token gets a conflict instead of a copy (#1310), before the guard and before a proposal is stored. The list is
+      // limited to what the token may read, so a same-named map it cannot see is looked up unlimited; it is reported without filePath.
+      let taken = Boolean(visible) || unreadable.some(sameName);
+      if (!taken && store.workspace && identity.userId) taken = (await listCloudDocuments(identity.userId, store.workspace.id)).documents.some((document) => sameName(document.filename));
+      if (taken) return agentMapExistsResponse(visible?.filename);
+    } else if (visible || unreadable.some(sameName)) {
       const extension = safeName.toLowerCase().endsWith(".markdown") ? ".markdown" : ".md";
       const stem = safeName.slice(0, -extension.length);
       safeName = `${stem}-${crypto.randomUUID().slice(0, 8)}${extension}`;
     }
     const doc = parseFile(safeName, markdown);
-    if (gate) gate.filename = safeName;
     const meta = readAgentMeta(agentMeta);
-    if (gate?.access === "read") return agentReadOnlyResponse(gate);
     // A new map of an agent token never starts as released or rejected (#636).
     let content = markdown;
     if (gate) {
@@ -121,6 +139,8 @@ export async function POST(request: Request) {
       } catch (error) {
         if (isQuotaMutationError(error)) return quotaExceededResponse(request, error.details.usedBytes, error.details.limitBytes);
         const code = error instanceof SyncMutationError ? error.code : "SYNC_MUTATION_UNAVAILABLE";
+        // A name taken in the meantime is the same conflict for an agent token (#1310).
+        if (gate && error instanceof SyncMutationError && error.code === "DOCUMENT_FILENAME_CONFLICT") return agentMapExistsResponse();
         const status = error instanceof SyncMutationError && error.code === "DOCUMENT_FILENAME_CONFLICT" ? 409 : 503;
         return NextResponse.json({ error: "Mindmap could not be created through the sync server.", code }, { status });
       }

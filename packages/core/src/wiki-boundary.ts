@@ -1,4 +1,4 @@
-import { vaultAreaPath, type VaultAccess } from "./agent-ledger";
+import { areaSegments, vaultAreaPath, type VaultAccess } from "./agent-ledger";
 import { readBoundaryFromRights, type ReadBoundary } from "./read-boundary";
 import type { WikiBundle } from "./wiki";
 
@@ -16,6 +16,11 @@ export function normalizeWikiPath(path: string): string {
   const unified = path.replaceAll("\\", "/");
   const segments = unified.split("/").filter((segment) => segment !== "" && segment !== ".");
   return (unified.startsWith("/") ? "/" : "") + segments.join("/");
+}
+
+/** True for a path below a dot segment (`.bloommd/`). Preview and lint treat such a file as not existing (#961). */
+export function isInternalWikiPath(path: string): boolean {
+  return normalizeWikiPath(path).split("/").some((segment) => segment.startsWith(".") && segment !== "..");
 }
 
 /** Area of a bundle page, named like a vault area: the folder of the page ("" at top level). */
@@ -60,12 +65,12 @@ export interface WikiRights {
 /**
  * Rights of the anonymous reader of the public Wiki (#950). Nothing is released unless the operator says so: a list of
  * areas (`alpha, beta/intern`) releases those for reading, `*` releases the whole bundle. Unset or empty releases nothing
- * (fallback `kein`).
+ * (fallback `kein`). An entry without a folder name ("/", "", ".") releases nothing: the top level comes with `*` only (#962).
  */
 export function publicWikiRights(spec: string | undefined): WikiRights {
   const entries = (spec ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
   if (entries.includes("*")) return { actor: "public", access: "read", areas: {} };
-  const areas = entries.map((area) => normalizeWikiPath(area)).filter(Boolean);
+  const areas = entries.map((area) => normalizeWikiPath(area)).filter((area) => areaSegments(area).length > 0);
   return { actor: "public", access: "kein", areas: Object.fromEntries(areas.map((area) => [area, "read" as const])) };
 }
 

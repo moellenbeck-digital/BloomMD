@@ -1,15 +1,18 @@
+/** Keep-alive of the test servers; why: `scripts/next-keep-alive.cjs` (#1255). The path is relative to the app folder. */
+const DEV_KEEP_ALIVE = "--require ../../scripts/next-keep-alive.cjs";
+
 export function nextDevCommand(port: number): string {
   // The E2E auth bypass is deliberately unavailable in production. Use webpack in
   // CI (Turbopack can serve a partially initialised route tree at startup), but lift
   // Node's default heap ceiling: a long suite compiles many app routes and otherwise
   // makes Next restart the development server mid-run.
   return process.env.CI
-    ? `NODE_OPTIONS=--max-old-space-size=6144 bunx next dev --webpack -p ${port}`
-    : `bun run dev -- -p ${port}`;
+    ? `NODE_OPTIONS='--max-old-space-size=6144 ${DEV_KEEP_ALIVE}' bunx next dev --webpack -p ${port}`
+    : `NODE_OPTIONS="$NODE_OPTIONS ${DEV_KEEP_ALIVE}" bun run dev -- -p ${port}`;
 }
 
 export function nextServerCommand(port: number): string {
-  if (process.env.PLAYWRIGHT_SERVER_MODE === "production") return `bunx next start -p ${port}`;
+  if (process.env.PLAYWRIGHT_SERVER_MODE === "production") return `bunx next start -p ${port} --keepAliveTimeout 65000`;
   return nextDevCommand(port);
 }
 

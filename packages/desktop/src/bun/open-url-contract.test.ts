@@ -42,3 +42,14 @@ test("externalFileOpened is only sent once the renderer listens; before that it 
   expect(send - guard).toBeLessThan(400);
   expect(text).toMatch(/consumeExternalFile: async \(\) => \{[\s\S]{0,200}rendererReady = true;/);
 });
+
+test("#1376 the folder changes only behind the gate that saves the open note first", async () => {
+  const text = await source();
+  const gate = text.indexOf("return externalOpenGate(() => switchToExternalTarget(filePath, isDirectory, nodeId));");
+  const switching = text.indexOf("async function switchToExternalTarget(");
+  expect(gate).toBeGreaterThan(-1);
+  // Nothing before the gate moves the folder the open note is saved to.
+  expect(text.slice(text.indexOf("async function openExternalTarget("), gate)).not.toMatch(/bloommdDir =|localStore =/);
+  expect(text.indexOf("bloommdDir = isDirectory", switching)).toBeGreaterThan(switching);
+  expect(text).toContain("holdView: () => mainRPC.request.holdForExternalOpen({}),");
+});

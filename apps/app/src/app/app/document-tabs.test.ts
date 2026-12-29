@@ -3,8 +3,10 @@ import {
   MAX_OPEN_TABS,
   backTarget,
   closeTab,
+  isLocalDoc,
   parseStoredTabs,
   renameTabFile,
+  renamedDocumentPath,
   serializeTabs,
   tabKey,
   upsertTab,
@@ -197,5 +199,29 @@ describe("@t52 storage", () => {
     tabs = upsertTab(tabs, cloud("a.md", "w1"), { activeKey: null, unsavedKeys: none });
     tabs = upsertTab(tabs, cloud("b.md", "w1"), { activeKey: null, unsavedKeys: none });
     expect(parseStoredTabs(serializeTabs(tabs)).map((tab) => [tab.workspaceId, tab.filename])).toEqual([["w1", "a.md"], ["w1", "b.md"]]);
+  });
+});
+
+describe("isLocalDoc", () => {
+  const files = [{ path: "Ziel.md" }];
+
+  test("a folder file is local", () => {
+    expect(isLocalDoc({ filePath: "Ziel.md" }, files)).toBe(true);
+  });
+
+  test("a cloud map is not local, even with the same name in the folder", () => {
+    expect(isLocalDoc({ filePath: "Ziel.md", storage: { mode: "database" } }, files)).toBe(false);
+  });
+
+  test("a file outside the folder is not local", () => {
+    expect(isLocalDoc({ filePath: "Quelle.md" }, files)).toBe(false);
+  });
+});
+
+describe("renamedDocumentPath", () => {
+  test("keeps the data directory, also for maps in sub-folders", () => {
+    expect(renamedDocumentPath("/srv/data/alt.md", "alt.md", "neu.md")).toBe("/srv/data/neu.md");
+    expect(renamedDocumentPath("/srv/data/sub/alt.md", "sub/alt.md", "sub/neu.md")).toBe("/srv/data/sub/neu.md");
+    expect(renamedDocumentPath("alt.md", "alt.md", "neu.md")).toBe("neu.md");
   });
 });

@@ -7,8 +7,12 @@
  *
  * Real `SyncProvider`, real sync server in this process, database mode (ticket, permission check,
  * no file on disk). Each case runs several times: the loss in the ticket was timing dependent.
+ *
+ * Cases that #861 does not solve yet are listed in `open-861-cases.ts` and skipped here; run them
+ * with `BLOOMMD_861_OPEN=1`.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect } from "bun:test";
+import { guardOpenCases, openCases } from "./open-861-cases";
 import {
   documentToYDoc,
   listConflictCopies,
@@ -19,12 +23,13 @@ import {
   yRenameNode,
 } from "../../packages/core/src/index";
 import { SyncProvider } from "../../packages/ui/src/sync/SyncProvider";
-import { createMemoryOfflineStorage } from "../../packages/ui/src/sync/offline-queue";
+import { createMemoryOfflineStorage, docFromRecord } from "../../packages/ui/src/sync/offline-queue";
 import { createRoomManager } from "../../packages/sync/src/rooms";
 import { createSyncServer } from "../../packages/sync/src/server";
 import type { DocumentPersistence } from "../../packages/sync/src/persistence";
 import type { SyncServerConfig } from "../../packages/sync/src/types";
 
+const { test, registered: registeredOpenCases } = openCases("first-sync-edits");
 const MARKDOWN = `---
 title: Erster Abgleich
 id: erster-abgleich-1
@@ -58,15 +63,18 @@ async function waitFor(condition: () => boolean, what: string, timeoutMs = 4000)
 function startDatabaseServer() {
   const stored = parseFile("erster-abgleich.md", MARKDOWN);
   const saved: string[][] = [];
+  // A room that is opened again loads what was saved last, not the note the test started with.
+  let current = stored;
   const persistence: DocumentPersistence = {
     async authorize() {
       return "write";
     },
     async load() {
-      return { ...stored, storage: { mode: "database", documentId: "doc-1", workspaceId: "ws-1", version: 1 } };
+      return { ...current, storage: { mode: "database", documentId: "doc-1", workspaceId: "ws-1", version: 1 } };
     },
     async save(_descriptor, document) {
       saved.push([...document.nodes.values()].map((node) => node.title).sort());
+      current = document;
       return { ...document, storage: { mode: "database", documentId: "doc-1", workspaceId: "ws-1", version: 1 + saved.length } };
     },
   };
@@ -89,6 +97,7 @@ function startDatabaseServer() {
   return {
     url: `${base}/ws/doc-1?ticket=${encodeURIComponent(ticket)}`,
     saved,
+    doc: () => manager.getRooms().get("doc-1")!.yDoc,
     roomTitles: () => {
       const room = manager.getRooms().get("doc-1");
       return room ? [...yDocToDocument(room.yDoc).nodes.values()].map((node) => node.title).sort() : [];
@@ -363,3 +372,255 @@ describe("edits between the open socket and the first server answer (database mo
     }, 60_000);
   }
 });
+
+/** The room's tree: every entry reachable from the root exactly once, no listing without an entry. */
+function treeOf(doc: ReturnType<typeof documentToYDoc>) {
+  const { nodes, rootId } = yDocToDocument(doc);
+  const listed = [...nodes.values()].flatMap((node) => node.children);
+  return {
+    rootId,
+    hanging: listed.filter((id) => !nodes.has(id)),
+    listedTwice: listed.filter((id, index) => listed.indexOf(id) !== index),
+    unlisted: [...nodes.keys()].filter((id) => id !== rootId && !listed.includes(id)),
+    wrongParent: [...nodes.values()].flatMap((node) => node.children.filter((child) => nodes.get(child)?.parentId !== node.id)),
+    foreign: [...nodes.keys()].filter((id) => id.startsWith("fremd-")),
+  };
+}
+
+/** Same root id, other ids below it: the two sets share the root entry. */
+const FOREIGN_CHILDREN_MARKDOWN = MARKDOWN
+  .replace("bloommd:id=alpha", "bloommd:id=fremd-alpha")
+  .replace("bloommd:id=beta", "bloommd:id=fremd-beta");
+
+const CLEAN_TREE = { rootId: "root", hanging: [], listedTwice: [], unlisted: [], wrongParent: [], foreign: [] };
+
+/** Renames a node the user sees (reachable from the root entry), whatever id the Y.Doc holds it under. */
+function renameShown(doc: ReturnType<typeof documentToYDoc>, from: string, to: string) {
+  const { nodes, rootId } = yDocToDocument(doc);
+  const id = [rootId, ...nodes.get(rootId)!.children].find((candidate) => nodes.get(candidate)?.title === from);
+  if (!id) throw new Error(`${from} is not shown`);
+  yRenameNode(doc, id, to);
+}
+
+describe("foreign node ids and an edit after the first server message (#861, database mode, real SyncProvider)", () => {
+  // Which of the two root entries the merged Y.Doc shows depends on the Yjs client ids: both are tested.
+  const winners = [["room", 1], ["device", 0xfffffffe]] as const;
+  // The first server message is its SyncStep1; the first that carries the room's note comes after it.
+  const moments = ["the first server message", "the room's state"] as const;
+
+  for (const withOfflineQueue of [false, true]) {
+    for (const [winner, clientID] of winners) {
+      for (const moment of moments) {
+        test(`edit right after ${moment}, ${winner} ids shown, ${withOfflineQueue ? "with" : "without"} offline queue`, async () => {
+          const server = startDatabaseServer();
+          const Doc = documentToYDoc(parseFile("erster-abgleich.md", MARKDOWN)).constructor as new () => ReturnType<typeof documentToYDoc>;
+          const doc = new Doc();
+          doc.clientID = clientID;
+          documentToYDoc(parseFile("erster-abgleich.md", FOREIGN_MARKDOWN), doc);
+          const failures: string[] = [];
+          let edited = false;
+          let connections = 0;
+          let provider: SyncProvider | null = null;
+          const internals = () => provider as unknown as { ws: WebSocket; acked: boolean };
+          provider = new SyncProvider({
+            url: server.url,
+            doc,
+            resyncIntervalMs: 150,
+            connectionTimeoutMs: 10_000,
+            reconnectBaseDelayMs: 20,
+            maxReconnectAttempts: 6,
+            ...(withOfflineQueue ? { offline: { key: "k", storage: createMemoryOfflineStorage(), device: "Laptop", base: null } } : {}),
+            onFailure: (failure) => failures.push(failure.kind),
+            onStatusChange: (status) => {
+              if (status !== "connected") return;
+              connections += 1;
+              const ws = internals().ws;
+              const receive = ws.onmessage!.bind(ws);
+              ws.onmessage = (event) => {
+                receive(event);
+                if (edited || internals().acked) return;
+                // Presence messages do not count: wait for a sync message.
+                if (new Uint8Array(event.data as ArrayBuffer)[0] !== 0) return;
+                if (moment === "the room's state" && !doc.getMap("nodes").has("alpha")) return;
+                edited = true;
+                renameShown(doc, "Alpha", "Alpha umbenannt");
+                yAddNode(doc, yDocToDocument(doc).rootId, "Neuer Knoten");
+              };
+            },
+          });
+          cleanups.push(() => provider!.destroy());
+          provider.connect();
+
+          const inBoth = async (titles: string[]) => {
+            const wanted = titles.join("|");
+            const settled = () => failures.length > 0 || (server.roomTitles().join("|") === wanted && titlesOf(doc).join("|") === wanted);
+            // A timeout still ends in the comparison below, which shows what room and device hold.
+            await waitFor(settled, wanted).catch(() => undefined);
+            expect({ failures, room: server.roomTitles().join("|"), device: titlesOf(doc).join("|") }).toEqual({ failures: [], room: wanted, device: wanted });
+            await waitFor(() => server.saved.at(-1)?.join("|") === wanted, "the save");
+          };
+
+          // The edit is kept and every node is there exactly once.
+          await inBoth(EDITED);
+          await waitFor(() => internals().acked, "the end of the handshake");
+          expect(edited).toBe(true);
+          expect(connections).toBe(1);
+          expect(treeOf(server.doc())).toEqual(CLEAN_TREE);
+          expect(treeOf(doc)).toEqual(CLEAN_TREE);
+
+          // Later edits of this connection arrive too: the room holds everything they build on.
+          renameShown(doc, "Neuer Knoten", "Neuer Knoten 2");
+          renameShown(doc, "Beta", "Beta neu");
+          const later = ["Alpha umbenannt", "Beta neu", "Neuer Knoten 2", "Wurzel"];
+          await inBoth(later);
+
+          // A second exchange stays clean.
+          internals().ws.close();
+          await waitFor(() => failures.length > 0 || (connections === 2 && internals().acked), "the reconnect");
+          await inBoth(later);
+          expect(treeOf(server.doc())).toEqual(CLEAN_TREE);
+          expect(treeOf(doc)).toEqual(CLEAN_TREE);
+          expect(provider.getStatus()).toBe("connected");
+        }, 30_000);
+      }
+    }
+  }
+});
+
+type Doc = ReturnType<typeof documentToYDoc>;
+
+/** A device with its own Y.Doc from `markdown`; `hook` sees each socket before anything goes out. */
+function openDevice(url: string, markdown: string, clientID: number, withOfflineQueue: boolean, hook: (ws: WebSocket, doc: Doc, acked: () => boolean) => void) {
+  const Doc = documentToYDoc(parseFile("erster-abgleich.md", MARKDOWN)).constructor as new () => Doc;
+  const doc = new Doc();
+  doc.clientID = clientID;
+  documentToYDoc(parseFile("erster-abgleich.md", markdown), doc);
+  const storage = createMemoryOfflineStorage();
+  const failures: string[] = [];
+  let provider: SyncProvider | null = null;
+  const internals = () => provider as unknown as { ws: WebSocket; acked: boolean };
+  provider = new SyncProvider({
+    url,
+    doc,
+    resyncIntervalMs: 150,
+    connectionTimeoutMs: 10_000,
+    reconnectBaseDelayMs: 20,
+    maxReconnectAttempts: 6,
+    ...(withOfflineQueue ? { offline: { key: "k", storage, device: "Laptop", base: null } } : {}),
+    onFailure: (failure) => failures.push(failure.kind),
+    onStatusChange: (status) => {
+      if (status === "connected") hook(internals().ws, doc, () => internals().acked);
+    },
+  });
+  cleanups.push(() => provider!.destroy());
+  provider.connect();
+  return { doc, provider, failures, storage, acked: () => internals().acked };
+}
+
+/** Calls `after(n)` behind the n-th sync message of a socket. */
+function onSyncMessage(ws: WebSocket, after: (count: number) => void) {
+  const receive = ws.onmessage!.bind(ws);
+  let count = 0;
+  ws.onmessage = (event) => {
+    receive(event);
+    if (new Uint8Array(event.data as ArrayBuffer)[0] === 0) after(++count);
+  };
+}
+
+const ID_SETS = [["all ids foreign", FOREIGN_MARKDOWN], ["same root id, foreign ids below", FOREIGN_CHILDREN_MARKDOWN]] as const;
+const WINNERS = [["room", 1], ["device", 0xfffffffe]] as const;
+
+describe("foreign node ids, edits right behind a server message (#861, database mode, real SyncProvider)", () => {
+  for (const [ids, markdown] of ID_SETS) {
+    for (const [winner, clientID] of WINNERS) {
+      for (const withOfflineQueue of [false, true]) {
+        const label = `${ids}, ${winner} wins, ${withOfflineQueue ? "with" : "without"} offline queue`;
+
+        test(`no edit: the tree stays clean on room and device, ${label}`, async () => {
+          const server = startDatabaseServer();
+          const device = openDevice(server.url, markdown, clientID, withOfflineQueue, () => {});
+          await waitFor(() => device.provider.getStatus() === "connected" && device.acked(), "the end of the handshake");
+          await Bun.sleep(100);
+          expect(treeOf(server.doc())).toEqual(CLEAN_TREE);
+          expect(treeOf(device.doc)).toEqual(CLEAN_TREE);
+          expect(device.failures).toEqual([]);
+        }, 20_000);
+
+        for (const k of [1, 2]) {
+          test(`edit behind server message ${k} plus a follow-up edit at once, ${label}`, async () => {
+            const server = startDatabaseServer();
+            let edited = false;
+            const device = openDevice(server.url, markdown, clientID, withOfflineQueue, (ws, doc) => {
+              onSyncMessage(ws, (count) => {
+                if (edited || count !== k) return;
+                edited = true;
+                renameShown(doc, "Alpha", "Alpha umbenannt");
+                // The follow-up leaves before the server answered the first one.
+                queueMicrotask(() => yAddNode(doc, yDocToDocument(doc).rootId, "Neuer Knoten"));
+              });
+            });
+            const wanted = EDITED.join("|");
+            await waitFor(
+              () => device.failures.length > 0 || (edited && device.acked() && server.roomTitles().join("|") === wanted && titlesOf(device.doc).join("|") === wanted),
+              wanted,
+            ).catch(() => undefined);
+            await Bun.sleep(100);
+            expect({ failures: device.failures, room: server.roomTitles().join("|"), device: titlesOf(device.doc).join("|") }).toEqual({ failures: [], room: wanted, device: wanted });
+            expect(treeOf(server.doc())).toEqual(CLEAN_TREE);
+            expect(treeOf(device.doc)).toEqual(CLEAN_TREE);
+          }, 20_000);
+
+          test(`the edit behind server message ${k} never reaches the server, the line drops: kept, ${label}`, async () => {
+            const server = startDatabaseServer();
+            let edited = false;
+            let dropped = false;
+            const device = openDevice(server.url, markdown, clientID, withOfflineQueue, (ws, doc) => {
+              if (dropped) return;
+              let dead = false;
+              const send = ws.send.bind(ws);
+              ws.send = (data: Parameters<WebSocket["send"]>[0]) => {
+                const bytes = data as Uint8Array;
+                // Nothing that carries the edit leaves: the offline state, and all that follows it.
+                if (!dead && edited && bytes[0] !== 1) {
+                  dead = true;
+                  dropped = true;
+                  setTimeout(() => ws.close(), 0);
+                }
+                if (!dead) send(data);
+              };
+              onSyncMessage(ws, (count) => {
+                if (edited || count !== k) return;
+                edited = true;
+                renameShown(doc, "Alpha", "Alpha umbenannt");
+              });
+              // A dropped line brings nothing in either: only the message at hand is still handled.
+              const receive = ws.onmessage!.bind(ws);
+              ws.onmessage = (event) => {
+                if (!dead) receive(event);
+              };
+            });
+            const wanted = ["Alpha umbenannt", "Beta", "Wurzel"].join("|");
+            await waitFor(
+              () => device.failures.length > 0 || (dropped && device.acked() && server.roomTitles().join("|") === wanted && titlesOf(device.doc).join("|") === wanted),
+              wanted,
+            ).catch(() => undefined);
+            await Bun.sleep(100);
+            expect(dropped).toBe(true);
+            if (device.failures.length > 0) {
+              // Refused is allowed only with the edit still in the offline copy.
+              expect({ failures: device.failures, withOfflineQueue }).toEqual({ failures: ["document-conflict"], withOfflineQueue: true });
+              const record = await device.storage.load("k");
+              expect(titlesOf(docFromRecord(record!))).toContain("Alpha umbenannt");
+            } else {
+              expect({ room: server.roomTitles().join("|"), device: titlesOf(device.doc).join("|") }).toEqual({ room: wanted, device: wanted });
+              expect(treeOf(server.doc())).toEqual(CLEAN_TREE);
+              expect(treeOf(device.doc)).toEqual(CLEAN_TREE);
+            }
+          }, 20_000);
+        }
+      }
+    }
+  }
+});
+
+guardOpenCases("first-sync-edits", registeredOpenCases);

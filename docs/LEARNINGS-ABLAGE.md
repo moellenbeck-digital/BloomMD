@@ -373,6 +373,81 @@ Das Ausliefern des Ordners (Webserver, Ingress) gehört nicht zu diesem Muster; 
 Dateien in `/data/learnings-export`. Der Export enthält Learnings als Klartext, also vor dem Veröffentlichen die
 Zugriffsfrage klären.
 
+## Freigegebene Stände (Ticket #1299)
+
+Ein **Stand** schreibt eine Auswahl von Karten unter einem Namen fest (z. B. `skills-agent-x-v3`), statt dass Agenten den
+jeweils neuesten Text lesen. Er ersetzt Lock-Dateien in Git. Je Karte gehören Pfad, Hash (`contentRevision`, wie bei
+Dateiversionen) und der Inhalt dazu. Ziel ist wie bei den Einzelbefehlen `--vault <ordner>` oder `--cloud <url> [--workspace <id>]`;
+die Ausgabe ist JSON, ein Fehler hat `ok: false`, einen `code` und Exitcode 1.
+
+```bash
+bloommd-wiki agent stand anlegen skills-agent-x-v3 Arbeit/Release.md Arbeit/Plan.md --vault /data/learnings   # nur Owner
+bloommd-wiki agent stand liste --vault /data/learnings
+bloommd-wiki agent stand zeigen skills-agent-x-v3 [--inhalt] --vault /data/learnings
+bloommd-wiki agent stand vergleich skills-agent-x-v2 skills-agent-x-v3 --vault /data/learnings   # neu, entfernt, geaendert (alt, neu), gleich
+bloommd-wiki agent stand zuruecksetzen skills-agent-x-v2 --vault /data/learnings                 # nur Owner
+bloommd-wiki agent stand export skills-agent-x-v3 ./bundle --vault /data/learnings
+bloommd-wiki agent stand import ./bundle --vault /data/learnings                                 # nur Owner
+BLOOMMD_AGENT_KEY=… bloommd-wiki agent context --stand skills-agent-x-v3 --vault /data/learnings  # genau diese Texte
+```
+
+- **Owner-Regel.** `anlegen`, `zuruecksetzen` und `import` darf nur der Owner: im Vault, wer **ohne** `BLOOMMD_AGENT_KEY`
+  aufruft (jeder gesetzte Schlüssel, auch ein falscher oder leerer, ist ein Agent); in der Cloud ein Token ohne Beschränkung. Ein Agent bekommt
+  `nur_owner`, und es wird nichts geschrieben.
+- **Lesen** (`liste`, `zeigen`, `vergleich`, `export`, `context`) folgt den Leserechten des Agenten: Karten in einem Bereich mit `kein`
+  fehlen auch im Stand, geliefert wird nur die Zahl `ausgeblendet`, nie Pfad oder Inhalt. `agent context --stand` liefert genau den
+  Stand; ohne `--stand` ist `agent context` seit #1300 der Start-Kontext des Agenten (nächster Abschnitt).
+- **Ablageformat.** Ein Stand liegt über `KnowledgeStore` im Bereich `Staende/<name>/`: `Stand-Manifest.md` (Name, angelegt am/von, je Karte
+  Pfad, Hash und Kopie, im OKF-v0.2-Kopf) und je Karte eine Markdown-Kopie, Zeichen für Zeichen wie die Karte beim Festschreiben.
+  Ein Stand wird nie überschrieben (`stand_existiert`). Passt eine Kopie nicht mehr zu ihrem Hash, liefert `context` einen Fehler
+  (`stand_beschaedigt`) statt Text. Die Kopien erscheinen in der Suche des Owners wie normale Karten. In der Cloud braucht der Agent-Token
+  zusätzlich ein Leserecht auf den Bereich `Staende`; im Vault nicht.
+- **Zurücksetzen** schreibt die Karten des Stands als aktuellen Inhalt zurück (fehlende werden neu angelegt, gleiche bleiben unberührt)
+  und ist eine normale Änderung: sie steht im `agent log` (Werkzeug `bloommd_stand_reset`) und lässt sich mit `agent undo <change-id>` zurücknehmen.
+- **Export und Import.** `export` schreibt ein OKF-v0.2-Bundle in einen leeren oder neuen Ordner: `index.md` (Seitenliste), `log.md`,
+  `stand.json` (Manifest) und `karten/`. `bloommd-wiki lint <ordner>` findet nichts. Eine Karte ohne `type` bekommt dafür `type: karte` im Kopf; `import`
+  nimmt es wieder heraus, prüft jede Kopie gegen ihren Hash (`hash_stimmt_nicht`) und legt denselben Stand mit denselben Hashes an.
+
+**REST.** Eine einzelne Karte lässt sich als rohes Markdown lesen: `GET /api/mindmaps/<datei>?format=markdown` liefert `text/markdown`
+mit Frontmatter und Überschriften (ohne Knoten-IDs). Rechte, 401 und 404 sind wie beim JSON-Lesen. Ohne Parameter (oder mit `format=json`) liefert
+der Aufruf wie bisher Knoten und Frontmatter; ein unbekanntes Format gibt 400 `UNKNOWN_FORMAT`.
+
+## Start-Wissen laden: `agent context` (Ticket #1300)
+
+Ein Agent lädt beim Start sein Wissen mit **einem** Aufruf und immer gleich, ohne Suche: seine Startseite
+(`Team/<bereich>/Übersicht.md`, in der Cloud `Team › <bereich> – Übersicht.md`) und die Karten, auf die sie **direkt** verlinkt
+(eine Ebene, in der Reihenfolge der Links; nicht rekursiv). Als Anweisung zählt nur, was freigegeben ist, alles andere erscheint nur als Hinweis.
+
+```bash
+BLOOMMD_AGENT_KEY=… bloommd-wiki agent context --vault /data/learnings                          # Team-Bereich des Agenten
+BLOOMMD_AGENT_KEY=… bloommd-wiki agent context --bereich Team/ops --max-zeichen 8000 --vault /data/learnings
+```
+
+MCP: `bloommd_agent_context` (`bereich`, `maxZeichen`); CLI und MCP rufen dieselbe Funktion `KnowledgeService.agentContext` und liefern
+für denselben Stand dieselben Karten. `--stand <name>` bleibt wie im Abschnitt davor; mit `--stand` sind `--bereich` und `--max-zeichen` nicht erlaubt.
+
+- **Bereich.** Vorgabe ist `Team/<name des Agenten>`, wenn dort eine Übersicht liegt, sonst der eine `Team/<x>`-Bereich, den die Rechte des Agenten
+  nennen; sonst Fehler `bereich_fehlt`.
+- **Freigegeben** heißt alles zugleich: `status: stable`; Vertrauensstufe `verified` (der neueste `verified`-Eintrag passt zum heutigen Text, sonst `outdated`);
+  das `verified` hat nicht der anfragende Agent selbst gesetzt; Freigabestatus `freigegeben` nach #636 (`effectiveKnowledgeRelease`, ein
+  `freigegeben`, dessen Text sich geändert hat, zählt als `zur-freigabe`); nicht vom Autor selbst freigegeben (`selbstfreigabe`) und keine
+  Karte, die der Agent selbst ohne Freigabe geschrieben hat; nicht abgelaufen. Es ist die vorhandene Logik (`parseWikiPage`, `effectiveKnowledgeRelease`,
+  `knowledgeLifecycle`), nicht neu geschrieben.
+- **Ausgabe** (JSON): `karten` (die Startseite immer zuerst; je Karte `pfad`, `titel`, `typ` — `type` aus dem Kopf, bei `type: skill` also `skill`,
+  ohne `type` `karte` —, `version`, `hash` (`contentRevision`, wie bei Ständen) und `gliederung`, der Inhalt als Gliederung), `hinweise`
+  (nicht freigegebene Karten: nur `pfad` und `grund`, nie Inhalt), `abgeschnitten`, `ausgeblendet` (nur wenn größer als 0), `zeichen` und `max_zeichen`.
+  Gründe: `entwurf`, `veraltet`, `abgelaufen`, `generated`, `outdated`, `nicht_verifiziert`, `selbst_verifiziert`, `vorgeschlagen`, `abgelehnt`,
+  `nicht_freigegeben`, `selbstfreigabe`, `unlesbar`.
+- **Größe.** `--max-zeichen` (Vorgabe 20000, 500 bis 200000) begrenzt die Summe der Karten (Länge ihres JSON-Eintrags). Passt eine Karte nicht mehr ganz hinein,
+  stehen sie und alle folgenden unter `abgeschnitten` (`pfad`, `zeichen`); keine Karte erscheint je halb. Passt schon die Startseite nicht, kommt `limit_zu_klein`.
+- **Rechte.** Links in Bereiche, die der Agent nicht lesen darf, werden nicht verfolgt; es steht nur die Zahl `ausgeblendet` in der Ausgabe, nie Pfad
+  oder Inhalt. Auch der Linktext in der Gliederung ist dann durch `[ausgeblendet]` ersetzt.
+- **Fehler** mit `ok: false`, `code` und Exitcode 1 (MCP: dieselbe Antwort): `startseite_fehlt` (auch für einen Bereich ohne Leserecht, dieselbe Antwort wie bei einem
+  Bereich, den es nicht gibt), `startseite_nicht_freigegeben` (eine nicht freigegebene Startseite ist keine Anweisung, ihre Links werden nicht verfolgt),
+  `bereich_fehlt`, `limit_zu_klein`, `ungueltige_eingabe`.
+- **Selbstbedienung geht nicht.** Legt ein Agent eine Skill-Karte per Schreiben oder Vorschlag an und setzt `verified` selbst, steht sie nicht in seinem
+  Kontext: sie hat weder die Freigabe eines Prüfers noch ein fremdes `verified`, und das auch nicht nach dem Aktualisieren.
+
 ## Wochenroutine: Review für den Chief of Staff
 
 Montags 07:00 UTC liefert [`scripts/learnings-review.sh`](../scripts/learnings-review.sh) die Meldung von
@@ -456,3 +531,15 @@ Ein Beispiel für eine zweite Brand ist content-world; die Checkliste gilt unabh
 
 Zugangsdaten gibt es in diesem Muster nicht; legt niemand welche an, gehören sie auch nicht in die Learnings
 (siehe „Verbote“ in [LEARNINGS.md](LEARNINGS.md)).
+
+## Für einen anderen Agenten lesen (`forAgent`)
+
+Fragt Agent B den Agenten A, liest A mit `forAgent: "B"`: Die Lesewerkzeuge `bloommd_overview`, `bloommd_search`,
+`bloommd_get_map`, `bloommd_get_node`, `bloommd_backlinks`, `bloommd_tasks` und `bloommd_decisions` geben dann nur
+aus, was A **und** B lesen dürfen (Rechte aus `agents.json`, bei jedem Aufruf neu). Ein gesperrter Pfad sieht aus wie
+ein fehlender, ein unbekannter Name oder eine unlesbare `agents.json` ergibt nichts. Alle anderen Werkzeuge lehnen den
+Aufruf mit `forAgent` ab, ebenso das Ziel `cloud`.
+
+Grenzen: `forAgent` kann Rechte nur verengen, A setzt den Wert selbst. Ohne ihn gelten A’s eigene Rechte; er ist
+deshalb keine Zugriffssperre. Was A schon gelesen hat und Dateizugriffe neben BloomMD erfasst er nicht.
+

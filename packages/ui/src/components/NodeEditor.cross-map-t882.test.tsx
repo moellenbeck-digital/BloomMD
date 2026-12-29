@@ -149,6 +149,29 @@ describe("node panel: relation into another map (#882)", () => {
     expect(state.selectedNodeId).toBe("erg01");
   });
 
+  test("a host that switches maps itself gets the click, the panel loads nothing on its own", async () => {
+    await open("Plan");
+    const requests: { file: string; link: { targetNodeId: string | null } }[] = [];
+    const host = (event: Event) => {
+      event.preventDefault();
+      requests.push((event as CustomEvent).detail);
+    };
+    window.addEventListener("bloommd:open-map-link", host);
+    const before = useMindMapStore.getState().document;
+    reads = [];
+    try {
+      await act(async () => { entries()[0]!.click(); });
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+    } finally {
+      window.removeEventListener("bloommd:open-map-link", host);
+    }
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.file).toBe("Arbeit/Ziel.md");
+    expect(requests[0]!.link.targetNodeId).toBe("erg01");
+    expect(reads).toEqual([]);
+    expect(useMindMapStore.getState().document).toBe(before);
+  });
+
   test("a target that is gone says so and does not navigate", async () => {
     await open("Fehlt");
     const [entry] = entries();

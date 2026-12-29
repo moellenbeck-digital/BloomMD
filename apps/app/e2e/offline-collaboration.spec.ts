@@ -2,7 +2,7 @@ import { test } from "@playwright/test";
 import {
   addChild, conflictCopy, countOf, expectQueued, expectReconnected, exportMarkdown, exportedHeadings, expect, fingerprint, finish, labels, LOCAL_PROJECT, node,
   openClient, openDocument, readHistory, readLocalSnapshots, rename, restartSyncServer, restoreAllVersions, restoreVersion, serverTitles,
-  startRun, unique, waitForEmptyRoom, type Client, type Run,
+  restoreViaDialog, startRun, unique, waitForEmptyRoom, type Client, type Run,
 } from "./offline-helpers";
 
 // @t261 — W1: two clients edit the same Markdown file separately offline, reconnect, and nothing is
@@ -204,6 +204,64 @@ test("@t261 two clients edit offline, conflict is visible and resolvable, nothin
       expect((await readHistory(run, run.compareFile)).revisions).toHaveLength(0);
       expect(await fingerprint(run, run.compareFile)).toBe(compareBefore);
     }
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+// Cloud mode (#492): the two versions of a conflict are restored the way a user does it, by clicks in the
+// version-history dialog. The file-mode config leaves this case out (`@cloud-only`).
+test("@t261 @cloud-only both conflict versions can be restored in the version dialog", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await a.goOffline();
+    await b.goOffline();
+    await rename(a.page, "Alpha", "Alpha-A");
+    await addChild(a.page, run.rootTitle, "Delta");
+    await rename(b.page, "Alpha", "Alpha-B");
+    await expectQueued(a.page);
+    await expectQueued(b.page);
+    await a.goOnline();
+    await expect.poll(async () => (await serverTitles(run!)).includes("Alpha-A"), { timeout: 20_000 }).toBe(true);
+    await expect(a.page.getByTestId("sync-offline-pending")).toHaveCount(0);
+    const before = (await readHistory(run, run.alphaFile)).revisions.map((revision) => revision.id);
+    await b.goOnline();
+    await expect(conflictCopy(b.page, "Alpha-A", "Gerät A")).toBeVisible();
+    // The conflict adds two entries: the server's version and the device's.
+    await expect.poll(async () => (await readHistory(run!, run!.alphaFile)).revisions.length, { timeout: 20_000 }).toBe(before.length + 2);
+    const conflictEntries = (await readHistory(run, run.alphaFile)).revisions.map((revision) => revision.id).filter((id) => !before.includes(id));
+    expect(conflictEntries).toHaveLength(2);
+
+    // One tab stays open for the dialog; a second open device would make the restore be refused.
+    await a.close();
+    await b.close();
+    await waitForEmptyRoom(run);
+    const tab = await openClient(browser, run, "A");
+    await openDocument(tab.page, run, { requireSync: true, titles: ["Alpha-B", "Beta", "Gamma"] });
+
+    const serverVersion = [run.rootTitle, "Alpha-A", "Beta", "Gamma", "Delta"].sort();
+    const deviceVersion = [run.rootTitle, "Alpha-B", "Beta", "Gamma"].sort();
+    const restored: string[] = [];
+    for (const id of conflictEntries) {
+      // Every restore adds an entry, so the position is read again each time.
+      const revisions = (await readHistory(run, run.alphaFile)).revisions;
+      const index = revisions.findIndex((revision) => revision.id === id);
+      expect(index, `entry ${id} in the history`).toBeGreaterThanOrEqual(0);
+      await tab.page.getByTestId("toolbar-history").click();
+      await expect(tab.page.getByTestId("note-history-entry")).toHaveCount(revisions.length);
+      await restoreViaDialog(tab.page, index);
+      await tab.page.getByTestId("note-history-close").click();
+      await expect
+        .poll(async () => [serverVersion, deviceVersion].map((version) => version.join("|")).includes((await labels(tab.page)).join("|")) && !restored.includes((await labels(tab.page)).join("|")), { message: "restored content in the open tab" })
+        .toBe(true);
+      const shown = await labels(tab.page);
+      await expect.poll(async () => unique(await serverTitles(run!)), { message: "stored file after the restore", timeout: 20_000 }).toEqual(shown);
+      restored.push(shown.join("|"));
+    }
+    expect(restored.sort()).toEqual([serverVersion.join("|"), deviceVersion.join("|")].sort());
   } finally {
     await finish(run, testInfo);
   }

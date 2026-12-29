@@ -303,3 +303,10 @@ describe("PDF links", () => {
     expect(edge).toMatchObject({ resolution: "resolved", anchor: "page=3" });
   });
 });
+
+describe("links with a masked pipe (#1265)", () => {
+  test("end the target before the backslash", () => {
+    const links = extractLinks("| [[Ziel\\|Alias]] | [[Seite#Teil\\|A]] | [[a.pdf#page=3\\|S]] |");
+    expect(links.map((link) => [link.target, link.anchor])).toEqual([["Ziel", null], ["Seite", "Teil"], ["a.pdf", "page=3"]]);
+  });
+});

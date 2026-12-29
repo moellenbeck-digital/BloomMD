@@ -154,7 +154,7 @@ async function installBrowserWorkspaceMock(page: Page) {
       constructor(readonly name: string, private readonly path: string) {}
       async getFile() {
         const path = this.path;
-        return { text: async () => files[path] ?? "" };
+        return { arrayBuffer: async () => new TextEncoder().encode(files[path] ?? "").buffer, text: async () => files[path] ?? "" };
       }
       async queryPermission(options?: { mode?: string }) {
         return options?.mode === "readwrite" ? state.readwrite : state.read;
@@ -409,6 +409,39 @@ test.describe("discoverable workflows", () => {
     await expect(page.locator(NEW_NODE_SELECTOR).first()).toBeVisible();
   });
 
+  test("keeps every letter typed right after Tab and Enter @t1262", async ({ page, request }) => {
+    const email = uniqueEmail("type-after-create");
+    await createAccount(request, email);
+    await suppressOnboarding(page);
+    await login(page, email);
+
+    const rootNode = page.locator('[data-node-label="TypeScript"]').first();
+    await expect(rootNode).toBeVisible();
+    await rootNode.click();
+    await expect(rootNode).toBeFocused();
+
+    // No pause between the keys: the name field is not open yet when the letters arrive.
+    await page.keyboard.press("Tab");
+    await page.keyboard.type("Anruf Herr Meier");
+    await expect(page.getByTestId("node-rename-input")).toHaveValue("Anruf Herr Meier");
+    await page.keyboard.press("Enter");
+    await expect(page.locator('[data-node-label="Anruf Herr Meier"]')).toBeVisible();
+    await expect(page.locator('[data-node-label="Anruf Herr Meier"]')).toBeFocused();
+
+    // A German keyboard sends a key event for "ü". keyboard.type() would only insert the text,
+    // which has no target while the name field is not open yet. The session is opened before
+    // Enter, so that it adds no pause in which the field could open.
+    const cdp = await page.context().newCDPSession(page);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("R");
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", key: "ü", text: "ü" });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", key: "ü" });
+    await page.keyboard.type("ckruf");
+    await expect(page.getByTestId("node-rename-input")).toHaveValue("Rückruf");
+    await page.keyboard.press("Enter");
+    await expect(page.locator('[data-node-label="Rückruf"]')).toBeVisible();
+  });
+
   test("opens command palette and switches to a searched mindmap", async ({ page, request }) => {
     const email = uniqueEmail("command-palette");
     await createAccount(request, email);
@@ -647,7 +680,7 @@ test.describe("discoverable workflows", () => {
     }
   });
 
-  test("covers toolbar actions, file drawer keyboard, context delete, tabs, theme, locale and account link @t564", async ({ page, request }) => {
+  test("covers toolbar actions, file drawer keyboard, context delete, tabs, theme, locale and account link @t564 @t1187", async ({ page, request }) => {
     const email = uniqueEmail("toolbar-files");
     const runId = Date.now();
     const alphaFilename = `toolbar-alpha-${runId}.md`;
@@ -1166,6 +1199,143 @@ test.describe("discoverable workflows", () => {
     await page.unroute(`**/api/mindmaps/${encodeURIComponent(filename)}`);
     for (const createdFilename of createdFilenames) {
       await request.delete(`/api/mindmaps/${encodeURIComponent(createdFilename)}`, { headers: SAME_ORIGIN_HEADERS });
+    }
+  });
+});
+
+/**
+ * #1187 — Fokus auf dem Wurzelknoten nach „Umbenennen“ aus der Dateiliste (K1–K4, @t1187; K5 `--repeat-each` im Testsystem-Lauf).
+ * Jeder Fall legt Konto und Karte selbst an und löscht die Karte am Ende wieder.
+ * Nicht prüfbar: die genaue Dauer des Nachfassens (1,5 s); K4 wartet 2 s und belegt nur das Ergebnis.
+ */
+/** Öffnet die Karte, benennt sie aus der Dateiliste um und klickt „Absenden“ (wartet nicht auf die Antwort). */
+async function renameFromFileList(page: Page, filename: string, title: string, newTitle: string) {
+  await openFileBrowser(page);
+  await page.getByTestId("file-browser-search").fill(title);
+  await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).press("Enter");
+  await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="${filename}"]`)).toBeVisible();
+  await expect(page.locator(`[data-node-label="${title}"]`).first()).toBeVisible();
+
+  await openFileBrowser(page);
+  await page.getByTestId("file-browser-search").fill(title);
+  const row = page.locator(`[data-testid="file-drawer-item"][data-filename="${filename}"]`);
+  await expect(row).toBeVisible();
+  await row.click({ button: "right", position: { x: 24, y: 18 } });
+  await page.getByTestId("file-context-rename").click();
+  const dialog = page.getByTestId("rename-mindmap-dialog");
+  await expect(dialog).toBeVisible();
+  await page.getByTestId("rename-mindmap-input").fill(newTitle);
+  await page.getByTestId("rename-mindmap-submit").click();
+  return dialog;
+}
+
+async function prepareRenameFocus(page: Page, request: APIRequestContext, label: string) {
+  const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const filename = `rename-fokus-${label}-${runId}.md`;
+  const title = `Fokus Alpha ${label} ${runId}`;
+  const newTitle = `Fokus Beta ${label} ${runId}`;
+  const email = uniqueEmail(`fokus-${label}`);
+  await createAccount(request, email);
+  await createMindmapFixture(request, filename, title);
+  await suppressOnboarding(page);
+  await page.addInitScript(() => {
+    window.localStorage.setItem("bloommd-locale", "de");
+  });
+  await login(page, email);
+  return { filename, title, newTitle };
+}
+
+async function removeRenameFocusMaps(request: APIRequestContext, ...filenames: string[]) {
+  for (const name of filenames) {
+    await request.delete(`/api/mindmaps/${encodeURIComponent(name)}`, { headers: SAME_ORIGIN_HEADERS });
+  }
+}
+
+/** Dateiname, den der Server aus dem neuen Titel ableitet; gelesen aus der Dateiliste (kein Raten). */
+async function renamedFilenameFor(page: Page, newTitle: string) {
+  await openFileBrowser(page);
+  await page.getByTestId("file-browser-search").fill(newTitle);
+  const row = page.locator('[data-testid="file-drawer-item"]').first();
+  await expect(row).toBeVisible();
+  return (await row.getAttribute("data-filename")) ?? "";
+}
+
+test.describe("focus after renaming from the file list (#1187)", () => {
+  test("K1: Dialog zu, Wurzelknoten mit neuem Titel hat den Tastaturfokus @t1187", async ({ page, request }) => {
+    const { filename, title, newTitle } = await prepareRenameFocus(page, request, "k1");
+    let renamed = "";
+    try {
+      const dialog = await renameFromFileList(page, filename, title, newTitle);
+      await expect(dialog).toHaveCount(0);
+      const root = page.locator(`[data-testid="mindmap-node"][data-node-label="${newTitle}"]`).first();
+      await expect(root).toBeVisible();
+      await expect(root).toBeFocused();
+      renamed = await renamedFilenameFor(page, newTitle);
+    } finally {
+      await removeRenameFocusMaps(request, filename, renamed);
+    }
+  });
+
+  test("K2: Pfeiltaste ohne Klick wechselt zum nächsten Knoten @t1187", async ({ page, request }) => {
+    const { filename, title, newTitle } = await prepareRenameFocus(page, request, "k2");
+    let renamed = "";
+    try {
+      const dialog = await renameFromFileList(page, filename, title, newTitle);
+      await expect(dialog).toHaveCount(0);
+      const root = page.locator(`[data-testid="mindmap-node"][data-node-label="${newTitle}"]`).first();
+      await expect(root).toBeFocused();
+      await page.keyboard.press("ArrowRight");
+      const next = page.locator('[data-testid="mindmap-node"][data-node-label="Evidence"]').first();
+      await expect(next).toBeFocused();
+      await expect(root).not.toBeFocused();
+      renamed = await renamedFilenameFor(page, newTitle);
+    } finally {
+      await removeRenameFocusMaps(request, filename, renamed);
+    }
+  });
+
+  test("K3: Dateiliste zeigt den neuen Dateinamen, der alte fehlt @t1187", async ({ page, request }) => {
+    const { filename, title, newTitle } = await prepareRenameFocus(page, request, "k3");
+    let renamed = "";
+    try {
+      const dialog = await renameFromFileList(page, filename, title, newTitle);
+      await expect(dialog).toHaveCount(0);
+      await expect(page.locator(`[data-testid="mindmap-node"][data-node-label="${newTitle}"]`).first()).toBeVisible();
+      await openFileBrowser(page);
+      await page.getByTestId("file-browser-search").fill(newTitle);
+      const rows = page.locator('[data-testid="file-drawer-item"]');
+      await expect(rows).toHaveCount(1);
+      renamed = (await rows.first().getAttribute("data-filename")) ?? "";
+      expect(renamed).not.toBe("");
+      expect(renamed).not.toBe(filename);
+      await page.getByTestId("file-browser-search").fill("");
+      await expect(page.locator(`[data-testid="file-drawer-item"][data-filename="${renamed}"]`)).toBeVisible();
+      await expect(page.locator(`[data-testid="file-drawer-item"][data-filename="${filename}"]`)).toHaveCount(0);
+    } finally {
+      await removeRenameFocusMaps(request, filename, renamed);
+    }
+  });
+
+  test("K4: Klick in die Suche direkt nach dem Absenden — Fokus bleibt dort @t1187", async ({ page, request }) => {
+    const { filename, title, newTitle } = await prepareRenameFocus(page, request, "k4");
+    let renamed = "";
+    try {
+      await renameFromFileList(page, filename, title, newTitle);
+      // Direkt nach dem Absenden, ohne auf den Fokus des Knotens zu warten, in die Suche der Dateiliste.
+      await openFileBrowser(page);
+      const search = page.getByTestId("file-browser-search");
+      await search.click();
+      await expect(search).toBeFocused();
+      // länger als das Nachfassen der App (1,5 s)
+      await page.waitForTimeout(2000);
+      await expect(search).toBeFocused();
+      // Die Dateiliste ist schon offen (der Knopf schaltet um): Dateiname direkt aus der offenen Liste lesen.
+      await search.fill(newTitle);
+      const renamedRow = page.locator('[data-testid="file-drawer-item"]').first();
+      await expect(renamedRow).toBeVisible();
+      renamed = (await renamedRow.getAttribute("data-filename")) ?? "";
+    } finally {
+      await removeRenameFocusMaps(request, filename, renamed);
     }
   });
 });

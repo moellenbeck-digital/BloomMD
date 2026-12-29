@@ -2624,6 +2624,52 @@ export async function readCloudDocument(
   };
 }
 
+/**
+ * Many maps of one workspace in one round trip (#1364): the same rule as `readCloudDocument` for each name
+ * (`lower(filename)` match, not deleted), one workspace lookup and one query for all of them. One entry per name,
+ * in the order given, `null` where no map matches. The names are matched by Postgres itself (`unnest … with ordinality`),
+ * so a name means here exactly what it means for the single read.
+ */
+export async function readCloudDocuments(
+  userId: string,
+  filenames: readonly string[],
+  workspaceId?: string | null,
+): Promise<Array<CloudDocumentRecord | null>> {
+  const workspace = await getWorkspaceForUser(userId, workspaceId);
+  const result: Array<CloudDocumentRecord | null> = filenames.map(() => null);
+  if (filenames.length === 0) return result;
+  const rows = await getSql()`
+    select q.ord, d.id, d.workspace_id, d.filename, d.markdown, d.frontmatter, d.version, d.updated_at
+    from unnest(${filenames as string[]}::text[]) with ordinality as q(name, ord)
+    join bloom_documents d
+      on d.workspace_id = ${workspace.id}
+     and lower(d.filename) = lower(q.name)
+     and d.deleted_at is null
+  `;
+  for (const row of rows) {
+    const item = row as unknown as {
+      ord: string | number;
+      id: string;
+      workspace_id: string;
+      filename: string;
+      markdown: string;
+      frontmatter: Record<string, unknown>;
+      version: string | number;
+      updated_at: string;
+    };
+    result[Number(item.ord) - 1] = {
+      id: item.id,
+      workspaceId: item.workspace_id,
+      filename: item.filename,
+      markdown: item.markdown,
+      frontmatter: readJsonbObject(item.frontmatter),
+      version: Number(item.version),
+      updatedAt: item.updated_at,
+    };
+  }
+  return result;
+}
+
 export const NODE_COMMENT_MAX_LENGTH = 4000;
 
 export interface NodeCommentRecord {

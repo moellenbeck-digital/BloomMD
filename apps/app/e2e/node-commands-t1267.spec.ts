@@ -107,9 +107,12 @@ async function select(page: Page, title: string) {
   await expect(node(page, title)).toHaveAttribute("data-selected", "true");
 }
 
-async function runCommand(page: Page, name: RegExp) {
+/** Commands are addressed by id: the labels depend on the browser language. */
+const command = (page: Page, id: string) => page.getByTestId("command-palette").locator(`[data-command-id="node-cmd-${id}"]`);
+
+async function runCommand(page: Page, id: string) {
   await page.keyboard.press("ControlOrMeta+k");
-  await page.getByTestId("command-palette").getByRole("option", { name }).click();
+  await command(page, id).click();
   await expect(page.getByTestId("command-palette")).toHaveCount(0);
 }
 
@@ -143,9 +146,9 @@ test.describe("Aufgaben und Reihenfolge per Tastatur und Palette (#1267)", () =>
   test("@t1267 K2 Befehlspalette: Aufgabe anlegen, Status setzen, verschieben", async ({ page, request }) => {
     await withMap(page, request, "k2", async (filename) => {
       await select(page, "T1267 Alpha");
-      await runCommand(page, /In Aufgabe umwandeln|Turn into task/);
-      await runCommand(page, /Blockiert|Blocked/);
-      await runCommand(page, /Nach unten|Move down/);
+      await runCommand(page, "make-task");
+      await runCommand(page, "status-blocked");
+      await runCommand(page, "move-down");
       await page.keyboard.press("ControlOrMeta+s");
       await expect.poll(() => storedOutline(request, filename), { timeout: 20_000 })
         .toEqual(["2 T1267 Beta", "2 T1267 Alpha blocked", "2 T1267 Gamma"]);
@@ -160,7 +163,7 @@ test.describe("Aufgaben und Reihenfolge per Tastatur und Palette (#1267)", () =>
         await node(page, "T1267 Alpha").tap();
         await expect(node(page, "T1267 Alpha")).toHaveAttribute("data-selected", "true");
         await page.getByTestId("toolbar-search").tap();
-        const option = page.getByTestId("command-palette").getByRole("option", { name: /In Aufgabe umwandeln|Turn into task/ });
+        const option = command(page, "make-task");
         await expect(option).toBeVisible();
         expect((await option.boundingBox())!.height).toBeGreaterThanOrEqual(44);
         await option.tap();

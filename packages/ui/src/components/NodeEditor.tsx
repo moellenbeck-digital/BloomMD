@@ -161,6 +161,9 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const deleteNodeAction = useMindMapStore((s) => s.deleteNodeAction);
   const editorRef = useRef<MDXEditorMethods>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dueInputRef = useRef<HTMLInputElement>(null);
+  // A digit was typed into the date field and it has not been left since.
+  const dueKeyed = useRef(false);
   const [backlinks, setBacklinks] = useState<BacklinkEntry[]>([]);
   const [crossMapRelations, setCrossMapRelations] = useState<CrossMapRelationEntry[]>([]);
   const [mapOptions, setMapOptions] = useState<MindMapListEntry[]>([]);
@@ -203,8 +206,37 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
       blockedBy: metadata?.blockedBy ?? "",
     };
     draftBase.current = loaded;
+    dueKeyed.current = false;
     setMetadataDraft(loaded);
   }, [document?.filePath, selectedNodeId]);
+
+  // A field nobody changed also follows a change from elsewhere while the node stays open (#1422).
+  const storedMetadata = selectedNodeId ? document?.nodes.get(selectedNodeId)?.metadata : undefined;
+  const followed = {
+    url: storedMetadata?.url ?? "",
+    file: storedMetadata?.file ?? "",
+    targetNodeId: storedMetadata?.targetNodeId ?? "",
+    citation: storedMetadata?.citation ?? "",
+    due: storedMetadata?.due ?? "",
+    assignee: storedMetadata?.assignee ?? "",
+  };
+  useEffect(() => {
+    // A date being typed stays as it is: a half typed one reads "" like an empty field, and a first digit
+    // may leave the value unchanged. A new value in between would mix both into a third date.
+    const dueBusy = dueKeyed.current || dueInputRef.current?.validity?.badInput === true;
+    const base = draftBase.current;
+    setMetadataDraft((draft) => {
+      const next = { ...draft };
+      for (const field of Object.keys(followed) as (keyof typeof followed)[]) {
+        if (field === "due" && dueBusy) continue;
+        const typed = draft[field].trim();
+        if (typed !== base[field].trim() && typed !== followed[field].trim()) continue;
+        next[field] = followed[field];
+        draftBase.current = { ...draftBase.current, [field]: followed[field] };
+      }
+      return next;
+    });
+  }, Object.values(followed));
 
   // The reason disappears with the status (node checkbox, collaborators), so its draft follows.
   const storedBlockedBy = selectedNodeId ? document?.nodes.get(selectedNodeId)?.metadata?.blockedBy : undefined;
@@ -861,7 +893,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         {kind === "task" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.dueDate}
-            <input type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onBlur={(event) => { if (!event.target.validity?.badInput) commitMetadataField("due"); }} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
+            <input ref={dueInputRef} type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onKeyDown={(event) => { if (/^\d$/.test(event.key)) dueKeyed.current = true; }} onBlur={(event) => { dueKeyed.current = false; if (!event.target.validity?.badInput) commitMetadataField("due"); }} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
           </label>
         )}
         {(kind === "task" || kind === "decision") && (

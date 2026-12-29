@@ -76,7 +76,9 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         freigegeben_von wird <name>. <v> ist die Version, die die Person gesehen hat. Wer selbst Geschriebenes (autor) freigibt,
         erhält selbstfreigabe: true, ohne erkennbare Person als autor "unbekannt". Weitere code: kennung_ungueltig,
         anzeige_ungueltig, agentenname, agenten_unlesbar, pruefliste_fehlt, pruefliste_ungueltig, kein_pruefer,
-        version_veraltet, keine_wissens_map, karte_nicht_gefunden, karte_nicht_beschreibbar. Optional --grund.
+        version_veraltet, keine_wissens_map, karte_nicht_gefunden, karte_nicht_beschreibbar, grund_ungueltig,
+        protokoll_fehlgeschlagen. Ein Feld warnung bei ok: true heißt: entschieden, aber Verlauf oder Protokoll unvollständig.
+        Optional --grund (eine Zeile, höchstens 500 Zeichen).
   agent stand anlegen <name> <karte…> [--vault <ordner> | --cloud <url> [--workspace <id>]]
         Freigegebener Stand (Ersatz für Lock-Dateien): schreibt die Karten unter dem Namen fest, je Karte Pfad, Hash
         (contentRevision) und der Inhalt als Kopie (Manifest plus Markdown im Bereich Staende/<name>/, OKF v0.2).

@@ -272,10 +272,17 @@ bloommd-wiki agent freigabe freigeben $V "Learnings/dev-team/Idee.md" --als p-17
 #   agenten_unlesbar     .bloommd/agents.json ist nicht lesbar
 #   version_veraltet     die Map wurde seit <v> geändert
 #   keine_wissens_map, karte_nicht_gefunden, karte_nicht_beschreibbar
+#   grund_ungueltig      --grund: gleiche Zeichenregel, höchstens 500 Zeichen
+#   protokoll_fehlgeschlagen  das Protokoll ist nicht schreibbar; die Map bleibt unverändert
+# pruefliste_ungueltig gilt auch, wenn ein index.md vom Bereich bis zur Wurzel keine normale, lesbare Datei ist oder seine
+# Zeile `reviewers:` nicht im Kopf steht. Eine leere Liste sperrt nicht, sie erbt die nächsthöhere.
+# Den Anzeigenamen verantwortet das einbettende Programm. Nach einem Fehler die Map neu lesen.
+# Ein Feld "warnung" bei ok: true heißt: entschieden, aber Verlauf oder Protokoll sind unvollständig.
 # selbstfreigabe: true, wenn die Kennung oder der Anzeigename der `autor` ist (für eine Person auf der Liste erlaubt);
 # "unbekannt" ohne `autor` oder wenn er nur den Owner nennt. Für Agenten bleibt Selbstfreigabe verboten.
 # Protokoll (agent log): event release_person bzw. release_person_refused mit Kennung, Anzeigename, Aktion, Version vorher
-# und nachher, selbstfreigabe, weg "durch einbettendes Programm". Ein Agent kann die Entscheidung nicht mit undo
+# und nachher, selbstfreigabe, weg "durch einbettendes Programm"; zustand begonnen (vor dem Schreiben), dann abgeschlossen
+# oder fehlgeschlagen. Ein Agent kann die Entscheidung nicht mit undo
 # zurücknehmen, der Owner schon (agent undo <ziel> <changeId>).
 #
 # Wer die Person ist, glaubt BloomMD dem Aufrufer. Das einbettende Programm meldet sie selbst an und trägt sie bei Karten,

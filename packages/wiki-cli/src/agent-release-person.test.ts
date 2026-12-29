@@ -5,14 +5,16 @@
  */
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { knowledgeVersion } from "@bloommd/core/knowledge";
 import { readKnowledgeRelease } from "@bloommd/core/knowledge-release";
 import { hashWikiBody } from "@bloommd/core/wiki";
-import { agentVaultService, runAgentCli } from "./agent-cli";
+import { agentVaultService } from "./agent-cli";
+import { runWikiCli } from "./index";
 import { knowledgeServerOptions } from "./knowledge-mcp";
+import { writeAccessConfig } from "./knowledge-store";
 import { releaseAsPerson } from "./release-as-person";
 import { AGENT_KEY_ENV } from "./vault-agents";
 
@@ -36,7 +38,8 @@ async function cli(args: string[], key?: string) {
   if (key === undefined) delete process.env[AGENT_KEY_ENV];
   else process.env[AGENT_KEY_ENV] = key;
   try {
-    const code = await runAgentCli(args, "test");
+    // Through the dispatch of the binary: what it takes away must not reach a test either.
+    const code = await runWikiCli(["agent", ...args]);
     const text = out.join("\n");
     return { code, out: text, json: (text.startsWith("{") ? JSON.parse(text) : null) as Record<string, any> };
   } finally {
@@ -358,5 +361,192 @@ describe("agent freigabe --als: no MCP tool @t1475", () => {
     expect(release.map(([name]) => name).sort()).toEqual(["bloommd_release_decline", "bloommd_release_grant", "bloommd_release_list", "bloommd_release_request"]);
     const all = tools.flatMap((tool) => Object.keys((tool.inputSchema as { properties?: object }).properties ?? {}));
     expect(all.filter((name) => ["als", "anzeige", "kennung"].includes(name))).toEqual([]);
+  });
+});
+
+/** Runs the command line as the embedding program does: a real process over `cli.ts`. */
+async function run(args: string[], key?: string) {
+  const env: Record<string, string | undefined> = { ...process.env };
+  delete env[AGENT_KEY_ENV];
+  if (key !== undefined) env[AGENT_KEY_ENV] = key;
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "cli.ts"), ...args], { env, stdout: "pipe", stderr: "pipe" });
+  const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  return { code, out: out.trim() };
+}
+
+describe("agent freigabe --als: the real command line @t1475", () => {
+  test("a real process releases, refuses an agent key and refuses a stale version", async () => {
+    const root = await standard();
+    const seen = await version(root);
+    const args = ["agent", "freigabe", "freigeben", root, PATH, "--als", "p-17", "--anzeige", "Erika Muster", "--version", seen];
+
+    const keyed = await run(args, "");
+    expect({ exit: keyed.code, ...JSON.parse(keyed.out) }).toMatchObject({ exit: 1, ok: false, code: "nur_owner" });
+    expect(await version(root)).toBe(seen);
+
+    const done = await run(args);
+    expect({ exit: done.code, ...JSON.parse(done.out) }).toMatchObject({ exit: 0, ok: true, freigabe: "freigegeben" });
+    expect(readKnowledgeRelease(await read(root)).freigegeben_von).toBe("Erika Muster");
+
+    const again = await run(args);
+    expect({ exit: again.code, ...JSON.parse(again.out) }).toMatchObject({ exit: 1, ok: false, code: "version_veraltet" });
+  });
+
+  test("a value that looks like -v or -h never ends as version or help with exit 0", async () => {
+    const root = await standard();
+    const before = await snapshot(root);
+    for (const value of ["-h", "--help"]) {
+      const result = await run(["agent", "freigabe", "freigeben", root, PATH, "--als", "p-17", "--anzeige", value, "--version", "x"]);
+      expect(result.code).not.toBe(0);
+    }
+    const dash = await run(["agent", "freigabe", "freigeben", root, PATH, "--als", "-v", "--anzeige", "Erika Muster", "--version", await version(root)]);
+    expect(JSON.parse(dash.out)).toMatchObject({ ok: false, code: "kein_pruefer" });
+    expect(await read(root)).toBe(card("Alpha"));
+    expect(before.length).toBeGreaterThan(0);
+  });
+
+  test("--version reaches agent update-node and the agent release without --als", async () => {
+    const root = await standard();
+    const coder = await setup(root, "coder", "write");
+    // update-node without a key is the owner's command, with the rights of agent.json.
+    await writeAccessConfig(join(root, ".bloommd"), { access: "write", areas: {} });
+    const patch = ["update-node", root, PATH, "n1", "--patch", '{"title":"Neu"}', "--version"];
+
+    await expect(cli([...patch, "0000000000000000"])).rejects.toThrow("changed since");
+    expect(await read(root)).toBe(card("Alpha"));
+    expect((await cli([...patch, await version(root)])).code).toBe(0);
+    expect(await read(root)).toContain("## Neu");
+
+    await expect(cli(["freigabe", "freigeben", root, PATH, "--version", "0000000000000000"], coder)).rejects.toThrow("changed since");
+  });
+
+  test("the version question stays as it was", async () => {
+    for (const args of [["--version"], ["-v"], ["agent", "--version"], ["agent", "-v"], ["status", ".", "--version"]]) {
+      const result = await run(args);
+      expect({ args, exit: result.code, version: /^\d+\.\d+\.\d+/.test(result.out) }).toEqual({ args, exit: 0, version: true });
+    }
+  });
+});
+
+const HIGHER = "Learnings/index.md";
+
+/** A higher list allows p-17; `build` makes the index of the area itself doubtful. */
+async function doubtful(build: (root: string) => Promise<void>) {
+  const root = await vault({ [HIGHER]: index("reviewers: [p-17]"), [PATH]: card("Alpha") });
+  await mkdir(join(root, AREA), { recursive: true });
+  await build(root);
+  return root;
+}
+
+const OTHER = index("reviewers: [someone-else]");
+const DOUBTS: Array<[string, (root: string) => Promise<void>]> = [
+  ["a symlink inside the vault", async (root) => {
+    await writeFile(join(root, "Learnings", "liste.md"), OTHER);
+    await symlink("../liste.md", join(root, INDEX));
+  }],
+  ["a broken symlink", (root) => symlink("weg.md", join(root, INDEX))],
+  ["a symlink out of the vault", async (root) => {
+    const outside = await vault({ "liste.md": OTHER });
+    await symlink(join(outside, "liste.md"), join(root, INDEX));
+  }],
+  ["a folder", async (root) => void (await mkdir(join(root, AREA, "INDEX.md")))],
+  ["an evicted iCloud file", (root) => writeFile(join(root, AREA, ".index.md.icloud"), "x")],
+  ["a blank line before the head", (root) => writeFile(join(root, INDEX), `\n${OTHER}`)],
+  ["a head that is not closed", (root) => writeFile(join(root, INDEX), "---\ntitle: Index\nreviewers: [someone-else]\n# Index\n")],
+];
+
+describe("agent freigabe --als: a doubtful index never lets a higher list count @t1475", () => {
+  for (const [name, build] of DOUBTS) {
+    test(name, async () => {
+      const root = await doubtful(build);
+      await refused(root, "pruefliste_ungueltig");
+      await refused(root, "pruefliste_ungueltig", {}, "ablehnen");
+    });
+  }
+
+  test("an empty list in the area still inherits the higher one", async () => {
+    const root = await doubtful((dir) => writeFile(join(dir, INDEX), index("reviewers: []")));
+    expect((await decide(root, "freigeben")).json).toMatchObject({ ok: true });
+  });
+});
+
+describe("agent freigabe --als: no decision without a trace @t1475", () => {
+  const logFile = (root: string) => join(root, ".bloommd", "agent-log.jsonl");
+  const blockLog = async (root: string) => {
+    await mkdir(join(root, ".bloommd"), { recursive: true });
+    await rm(logFile(root), { force: true });
+    await mkdir(logFile(root));
+  };
+  const input = async (root: string) => ({ vault: root, path: PATH, action: "freigeben" as const, kennung: "p-17", anzeige: "Erika Muster", version: await version(root) });
+
+  test("two lines: begun before the card is written, then done", async () => {
+    const root = await standard();
+    let early: Array<Record<string, any>> = [];
+    const result = await releaseAsPerson(await input(root), { beforeWrite: async () => void (early = await log(root)) });
+    expect(result).not.toHaveProperty("warnung");
+    expect(early).toMatchObject([{ event: "release_person", zustand: "begonnen", kennung: "p-17", anzeige: "Erika Muster", action: "freigeben", path: PATH }]);
+    expect((await log(root)).map((line) => line.zustand)).toEqual(["begonnen", "abgeschlossen"]);
+  });
+
+  test("a log that cannot be written stops the decision", async () => {
+    const root = await standard();
+    await blockLog(root);
+    await refused(root, "protokoll_fehlgeschlagen");
+    await refused(root, "protokoll_fehlgeschlagen", {}, "ablehnen");
+  });
+
+  test("a refusal stays a refusal when it cannot be logged, and says so", async () => {
+    const root = await standard();
+    await blockLog(root);
+    const result = await decide(root, "freigeben", { kennung: "nobody" });
+    expect(result.json).toMatchObject({ ok: false, code: "kein_pruefer" });
+    expect(typeof result.json.warnung).toBe("string");
+  });
+
+  test("a history that cannot be written leaves ok with a warning", async () => {
+    const root = await standard();
+    await mkdir(join(root, ".bloommd"), { recursive: true });
+    await writeFile(join(root, ".bloommd", "history"), "x");
+    const result = await decide(root, "freigeben");
+    expect({ exit: result.code, ...result.json }).toMatchObject({ exit: 0, ok: true });
+    expect(result.json.warnung).toContain("Verlauf");
+    expect(result.json).not.toHaveProperty("changeId");
+    expect((await log(root)).map((line) => line.zustand)).toEqual(["begonnen", "abgeschlossen"]);
+  });
+
+  test("a second log line that fails leaves ok with a warning", async () => {
+    const root = await standard();
+    const result = await releaseAsPerson(await input(root), { beforeWrite: () => blockLog(root) });
+    expect(result).toMatchObject({ ok: true });
+    expect((result as { warnung?: string }).warnung).toContain("Protokoll");
+  });
+
+  test("a card that cannot be written is refused and logged", async () => {
+    const root = await standard();
+    await chmod(join(root, AREA), 0o555);
+    try {
+      await refused(root, "karte_nicht_beschreibbar");
+    } finally {
+      await chmod(join(root, AREA), 0o755);
+    }
+    expect((await log(root)).at(-1)).toMatchObject({ event: "release_person_refused", zustand: "fehlgeschlagen", code: "karte_nicht_beschreibbar" });
+  });
+});
+
+describe("agent freigabe --als: paths and reason @t1475", () => {
+  test("a path that is none is karte_nicht_gefunden and logged", async () => {
+    const root = await standard();
+    await mkdir(join(root, AREA, "Ordner.md"));
+    for (const path of ["../x.md", join(root, PATH), ".bloommd/x.md", AREA, `${AREA}/Ordner.md`, `${PATH}/x.md`]) {
+      const result = await decide(root, "freigeben", { path, seen: "x" });
+      expect({ path, exit: result.code, code: result.json?.code }).toEqual({ path, exit: 1, code: "karte_nicht_gefunden" });
+      expect((await log(root)).at(-1)).toMatchObject({ code: "karte_nicht_gefunden", path });
+    }
+  });
+
+  test("--grund has the same character rule and at most 500 characters", async () => {
+    const root = await standard();
+    for (const grund of ["", "a\nb", "a\u202eb", " x", "x".repeat(501)]) await refused(root, "grund_ungueltig", { extra: ["--grund", grund] });
+    expect((await decide(root, "ablehnen", { extra: ["--grund", "x".repeat(500)] })).json).toMatchObject({ ok: true });
   });
 });

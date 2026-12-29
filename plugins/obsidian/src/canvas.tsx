@@ -3110,6 +3110,7 @@ function CanvasInner(props: CanvasProps) {
               <button type="button" onClick={() => setRevealed(new Set())} disabled={progress.revealed === 0}><RotateCcw size={14} /> Reset</button>
               {learning && learnSummary && (
                 <LearningStatus
+                  key={props.filePath}
                   summary={learnSummary}
                   spaced={spaced}
                   order={order}

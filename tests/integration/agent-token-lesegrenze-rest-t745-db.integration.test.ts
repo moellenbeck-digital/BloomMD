@@ -211,8 +211,11 @@ describe.skipIf(!url)("remaining read-limit cases of section 5 @t745 (Postgres, 
       const nowhere = await service.search(`Nirgends${kind.replace(" ", "")}${run}`);
       expect({ kind, hits: answer.hits }).toEqual({ kind, hits: [] });
       expect({ kind, hits: answer.hits }).toEqual({ kind, hits: nowhere.hits });
-      expect({ kind, answer: { ...answer, query: "" } }).toEqual({ kind, answer: { ...nowhere, query: "" } });
-      expect({ kind, leaked: ["Geheim", title, area].some((text) => JSON.stringify(answer.hits).includes(text)) }).toEqual({ kind, leaked: false });
+      // `similar` depends on the words asked for, so it may differ; it may only name maps the agent can read.
+      const { similar = [], ...rest } = answer;
+      const { similar: _elsewhere, ...nowhereRest } = nowhere;
+      expect({ kind, answer: { ...rest, query: "" } }).toEqual({ kind, answer: { ...nowhereRest, query: "" } });
+      expect({ kind, leaked: ["Geheim", title, word, area].some((text) => JSON.stringify([answer.hits, similar]).includes(text)) }).toEqual({ kind, leaked: false });
     }
     // A person (token without agent name) finds the content word as before.
     const ownerService = serviceOf(ownerToken, "Alice");

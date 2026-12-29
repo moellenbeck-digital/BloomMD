@@ -522,8 +522,7 @@ export function learningSimilarity(a: { title: string; tags: string[] }, b: { ti
 /** The most similar existing learning at or above the threshold (retired ones are left out: they may be re-learned). */
 async function findDuplicate(service: KnowledgeService, candidate: { title: string; tags: string[] }) {
   let best: { pfad: string; titel: string; aehnlichkeit: number } | null = null;
-  for (const entry of (await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area))) {
-    const document = await service.store.read(entry.path).catch(() => null);
+  for await (const { map: entry, document } of service.readListed((await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area)))) {
     if (!document) continue;
     const frontmatter = readKnowledgeFrontmatter(document.markdown);
     if (frontmatter.status && RETIRED.has(frontmatter.status.toLowerCase())) continue;
@@ -571,7 +570,7 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
     const view = frontmatterView(path, frontmatter, day);
     treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}), ...(citation ? { citation } : {}), ...(mode !== "keyword" && best.rank !== undefined ? { rang: best.rank, gefunden_durch: best.foundBy } : {}) });
   }
-  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode } : {}), ...(answer.hint ? { hinweis: answer.hint } : {}) };
+  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode } : {}), ...(answer.similar ? { aehnlich: answer.similar } : {}), ...(answer.hint ? { hinweis: answer.hint } : {}) };
 }
 
 async function read(service: KnowledgeService, parsed: Parsed, deps: LearningDeps) {
@@ -818,8 +817,7 @@ async function reviewData(service: KnowledgeService, parsed: Parsed, deps: Learn
   const now = deps.now?.();
   const day = (now ?? new Date()).toISOString().slice(0, 10);
   const learnings = [];
-  for (const entry of (await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area))) {
-    const document = await service.store.read(entry.path).catch(() => null);
+  for await (const { map: entry, document } of service.readListed((await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area)))) {
     if (!document) continue;
     const frontmatter = readKnowledgeFrontmatter(document.markdown);
     learnings.push({

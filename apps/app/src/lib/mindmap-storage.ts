@@ -13,12 +13,13 @@ import { isE2EAuthBypassEnabled } from "./e2e-mode";
 import { RequestSecurityError } from "./request-security";
 import { workspaceForIdentity } from "./token-workspace";
 import {
-  getWorkspaceForUser,
   isDatabaseConfigured,
   listCloudDocuments,
   listCloudRevisions,
   normalizeUuid,
   readCloudDocument,
+  readCloudDocuments,
+  getWorkspaceForUser,
   readCloudRevisionMarkdown,
   type WorkspaceRecord,
 } from "./db";
@@ -34,6 +35,11 @@ export interface MindmapStorage {
   /** With `onIssue`, a folder skips and reports unreadable files; without it, one such file fails the whole list. */
   list(onIssue?: FileReadIssueHandler): Promise<MindMapListEntry[]>;
   read(filename: string): Promise<MindMapDocument>;
+  /**
+   * Many maps at once (cloud database only, #1364): one entry per name in the order given; `null` for a map that is not
+   * there, cannot be parsed or is hidden by the read limit of an agent token — all the same answer.
+   */
+  readMany?(filenames: readonly string[]): Promise<Array<MindMapDocument | null>>;
   /** `options` reaches the file store (folders only). */
   write(doc: MindMapDocument, options?: FileWriteOptions): Promise<MindMapDocument>;
   /**
@@ -122,7 +128,20 @@ async function createFilesystemStorage(scope?: string): Promise<MindmapStorage> 
 }
 
 async function createDatabaseStorage(userId: string, workspaceId: string | null | undefined, identity: ApiRequestIdentity): Promise<MindmapStorage> {
+  // Only the workspace is needed here (its record and the membership check); the list of all maps `listCloudDocuments`
+  // adds was read on every request and thrown away (#1364).
   const workspace = await getWorkspaceForUser(userId, workspaceId);
+
+  const toDocument = (record: NonNullable<Awaited<ReturnType<typeof readCloudDocument>>>): MindMapDocument => ({
+    ...parseFile(record.filename, record.markdown),
+    storage: {
+      mode: "database",
+      documentId: record.id,
+      workspaceId: record.workspaceId,
+      version: record.version,
+      permission: workspace.role === "viewer" ? "read" : "write",
+    },
+  });
 
   const storage: MindmapStorage = {
     mode: "database",
@@ -137,17 +156,31 @@ async function createDatabaseStorage(userId: string, workspaceId: string | null 
     async read(filename) {
       const record = await readCloudDocument(userId, normalizeMarkdownFilename(filename), workspace.id);
       if (!record) throw new Error("Document not found.");
-      const doc = parseFile(record.filename, record.markdown);
-      return {
-        ...doc,
-        storage: {
-          mode: "database",
-          documentId: record.id,
-          workspaceId: record.workspaceId,
-          version: record.version,
-          permission: workspace.role === "viewer" ? "read" : "write",
-        },
-      };
+      return toDocument(record);
+    },
+    async readMany(filenames) {
+      // A name that cannot be a map name is `null`, as the single read refuses it; the rest goes to the database together.
+      const names: string[] = [];
+      const slots: number[] = [];
+      filenames.forEach((filename, index) => {
+        try {
+          names.push(normalizeMarkdownFilename(filename));
+          slots.push(index);
+        } catch {
+          // stays null
+        }
+      });
+      const result: Array<MindMapDocument | null> = filenames.map(() => null);
+      const records = await readCloudDocuments(userId, names, workspace.id);
+      records.forEach((record, position) => {
+        if (!record) return;
+        try {
+          result[slots[position]!] = toDocument(record);
+        } catch {
+          // A map that cannot be parsed is `null`, as a failing single read is a failed read.
+        }
+      });
+      return result;
     },
     async write() {
       throw new Error("CLOUD_MUTATION_REQUIRES_SYNC_SERVER");

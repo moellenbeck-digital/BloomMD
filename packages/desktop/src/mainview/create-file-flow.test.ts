@@ -8,7 +8,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { Window } from "happy-dom";
 import { FileStore } from "@bloommd/core";
-import { documentToYDoc, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseFile, serializeForTransport, serializeToMarkdown, yDocToDocument, type MindMapDocument } from "@bloommd/core/browser";
+import { documentToYDoc, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseFile, parseFrontmatter, serializeForTransport, serializeToMarkdown, yDocToDocument, type MindMapDocument } from "@bloommd/core/browser";
 import * as ui from "@bloommd/ui";
 import { readLocalNote, saveLocalNote } from "../bun/local-note";
 import { sharedBindingsAfterRename } from "../bun/shared-local-file";
@@ -604,12 +604,19 @@ test("conflict dialog: save copy keeps both versions and reopens the stored one"
   await conflictingSave();
   const original = createdFilename;
   const theirs = await readFile(join(directory, original), "utf8");
+  // The note on screen; the external write above has no id of its own.
+  const originalId = ui.useMindMapStore.getState().document!.frontmatter.id;
+  expect(originalId).toBeTruthy();
   click("conflict-save-copy");
   await waitFor(() => !byId("conflict-dialog") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
   const copies = await copyNames();
   expect(copies).toHaveLength(1);
   expect(await readFile(join(directory, copies[0]!), "utf8")).toContain("Must survive switching");
   expect(await readFile(join(directory, original), "utf8")).toBe(theirs);
+  // With the original's id both would share one offline queue (#1450).
+  const id = parseFrontmatter(await readFile(join(directory, copies[0]!), "utf8")).data.id;
+  expect(id).toBeTruthy();
+  expect(id).not.toBe(originalId);
 });
 
 test("conflict dialog: save copy after the file was deleted continues in the copy", async () => {
@@ -1234,6 +1241,9 @@ for (const queued of [false, true]) describe(`shared note against a sync server 
     const kept = await copies();
     expect(kept).toHaveLength(1);
     expect(kept[0]).toContain("Fremde Fassung");
+    const id = parseFrontmatter(kept[0]!).data.id;
+    expect(id).toBeTruthy();
+    expect(id).not.toBe("plan-1");
   });
 
   test("T13: input of another participant alone does not write over a file changed from outside", async () => {

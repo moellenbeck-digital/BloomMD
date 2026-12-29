@@ -928,9 +928,9 @@ jobs:
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline t346" 2 0
       # Two browser contexts against one sync server (#993, Refs #989, #996): collaboration.spec.ts with the four @t46 cases
-      # (rename, room teardown, close tab, reload) and the two awareness and reconnect cases. playwright.collaboration.config.ts
+      # (rename, room teardown, close tab, reload), the two awareness and reconnect cases and the two @t1306 layout cases. playwright.collaboration.config.ts
       # starts its own sync server and app on ports 3611 and 4611, so it runs after the steps above, never beside them (two
-      # `next dev` in the same project refuse to start). Strict like the offline steps: exactly 6 passed, nothing skipped or
+      # `next dev` in the same project refuse to start). Strict like the offline steps: exactly 8 passed, nothing skipped or
       # flaky. The cause of the former red runs (two competing roots, #996) is fixed in PR #1000. If a case is added or
       # removed on purpose, change the number here and this comment together.
       - name: Run multi-device sync end-to-end tests (@t46, #993)
@@ -944,7 +944,7 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "collaboration t46" 6 0
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "collaboration t46" 8 0
 
   # The offline conflict suite in cloud mode. The Postgres service gives the admin database that creates its own one.
   e2e-offline-cloud:

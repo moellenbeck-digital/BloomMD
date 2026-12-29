@@ -101,6 +101,10 @@ test.beforeAll(async ({ browser }) => {
   test.setTimeout(400_000); // covers four expectations of 90 s each plus sign-up
   try {
     const warmup = await signUpAndOpenApp(browser, "warmup", 90_000);
+    // The node editor is loaded on demand; without this, `next dev` compiles it in the middle of a @t1306 test.
+    await warmup.page.locator('[data-node-label="Collaboration Shared"]').first().click();
+    await warmup.page.keyboard.press("Alt+Enter");
+    await expect(warmup.page.getByTestId("node-editor")).toBeVisible({ timeout: 90_000 });
     await warmup.context.close();
   } catch (error) {
     // Only the compilation matters here. A broken app fails the tests below with their own messages;
@@ -429,8 +433,9 @@ for (const layout of [
       await page.keyboard.press("Tab");
       await expect(nodes).toHaveCount(count);
     } finally {
-      await a.context.close();
-      await b?.context.close();
+      // A failing close must not replace the error of the step that hung until the test timeout.
+      await a.context.close().catch(() => undefined);
+      await b?.context.close().catch(() => undefined);
     }
   });
 }

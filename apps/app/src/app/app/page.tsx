@@ -1,5 +1,6 @@
-import { loadMindmap } from "./load-mindmap";
 "use client";
+
+import { loadMindmap } from "./load-mindmap";
 
 import {
   useEffect,
@@ -321,7 +322,6 @@ function clearActiveWorkspaceContext() {
   document.cookie = "bloommd_workspace=; Max-Age=0; Path=/; SameSite=Lax";
 }
 
-
 interface ApiListResponse {
   files: Array<{
     filename: string;
@@ -373,7 +373,6 @@ interface AppNotice {
 function workspaceQuery(workspaceId?: string | null) {
   return workspaceId ? `?workspace=${encodeURIComponent(workspaceId)}` : "";
 }
-
 
 
 /**

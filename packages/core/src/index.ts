@@ -214,6 +214,7 @@ export {
 export {
   isQuestionLike,
   keywordSearchHint,
+  retiredSearchHint,
   KEYWORD_SEARCH_HINT,
   KEYWORD_SEARCH_HINTS,
   QUESTION_LIKE_MAX_WORDS,

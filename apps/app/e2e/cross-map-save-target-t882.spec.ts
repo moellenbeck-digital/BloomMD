@@ -122,7 +122,7 @@ function recordTimeline(page: Page) {
   page.on("response", (r) => { if (r.url().includes("/api/")) mark(`<- ${r.status()} ${r.request().method()} ${path(r.url())}`); });
   page.on("websocket", (ws) => { mark(`ws offen ${ws.url().replace(/[?].*/, "")}`); ws.on("close", () => mark(`ws zu ${ws.url().replace(/[?].*/, "")}`)); });
   page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) mark(`Navigation ${path(frame.url())}`); });
-  page.on("console", (message) => { if (["error", "warning"].includes(message.type())) mark(`console.${message.type()}: ${message.text().slice(0, 160)}`); });
+  page.on("console", (message) => { if (["error", "warning"].includes(message.type()) || message.text().includes("[BloomMD]")) mark(`console.${message.type()}: ${message.text().slice(0, 160)}`); });
   page.on("pageerror", (error) => mark(`pageerror: ${error.message.slice(0, 160)}`));
   return { mark, text: () => lines.join("\n") };
 }
@@ -139,7 +139,7 @@ async function startSampling(page: Page) {
     w.__t1461timer = setInterval(() => {
       const nodes = [...document.querySelectorAll('[data-testid="mindmap-node"]')];
       const canvas = document.querySelector("#mindmap-canvas") as unknown as Record<string, unknown> | null;
-      samples.push(`${String(Date.now() - t0).padStart(5)} ms Knoten=${nodes.length} davon_alt=${nodes.filter((n) => (n as unknown as Record<string, unknown>).__t1461).length} Eingabefelder=${document.querySelectorAll('[data-testid="mindmap-node"] input').length} Canvas_alt=${Boolean(canvas?.__t1461)} [${nodes.map((n) => n.getAttribute("data-node-label")).join(" | ")}]`);
+      samples.push(`${String(Date.now() - t0).padStart(5)} ms Knoten=${nodes.length} davon_alt=${nodes.filter((n) => (n as unknown as Record<string, unknown>).__t1461).length} Eingabefelder=${document.querySelectorAll('[data-testid="mindmap-node"] input').length} Dialog=${Boolean(document.querySelector('[data-testid="rename-mindmap-dialog"]'))} Sync="${document.querySelector('[data-testid="sync-status"]')?.textContent?.trim() ?? "-"}" Canvas_alt=${Boolean(canvas?.__t1461)} [${nodes.map((n) => n.getAttribute("data-node-label")).join(" | ")}]`);
     }, 250);
   });
 }

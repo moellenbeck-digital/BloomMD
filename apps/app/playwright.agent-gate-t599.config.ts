@@ -66,7 +66,7 @@ export default defineConfig({
       // The test marker only enables the mail outbox (confirmation mail of the signup); the bypass flag stays unset on purpose.
       BLOOMMD_E2E_MAIL_OUTBOX: MAIL_OUTBOX_PATH,
       BLOOMMD_E2E_AUTH_BYPASS: "",
-      BLOOMMD_MAIL_HOURLY_LIMIT: "50",
+      BLOOMMD_MAIL_HOURLY_LIMIT: process.env.T1461_MAIL_LIMIT ?? "50",
       DATABASE_URL: databaseUrl,
       NEXT_PUBLIC_SYNC_URL: `ws://localhost:${syncPort}`,
       BLOOMMD_SYNC_INTERNAL_URL: `ws://127.0.0.1:${syncPort}`,

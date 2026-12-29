@@ -11,6 +11,8 @@ export interface SerializedDocument {
   derived?: MindMapDocument["derived"];
   preamble?: string;
   storage?: MindMapDocument["storage"];
+  /** Version of a note in file mode; a save names it so that a foreign change is not overwritten. */
+  fileRevision?: string;
 }
 
 export type ConnectionModeInfo =
@@ -279,8 +281,9 @@ export type BloomMDRPC = {
         response: SerializedDocument & { unreadablePaths?: string[]; loadIssues?: WorkspaceLoadIssue[] };
       };
       saveMindmap: {
-        params: { filePath: string; markdown: string; storage?: MindMapDocument["storage"] };
-        response: { success: boolean; storage?: MindMapDocument["storage"]; error?: string };
+        /** `baseRevisions`: versions of a plain file this save may replace (#1285); `overwrite`: the user chose "mine". */
+        params: { filePath: string; markdown: string; storage?: MindMapDocument["storage"]; baseRevisions?: string[]; overwrite?: boolean };
+        response: { success: boolean; storage?: MindMapDocument["storage"]; error?: string; fileRevision?: string; conflict?: { markdown: string } };
       };
       deleteMindmap: {
         params: { filename: string };
@@ -519,7 +522,13 @@ export type BloomMDRPC = {
     messages: {};
   }>;
   webview: RPCSchema<{
-    requests: {};
+    requests: {
+      /**
+       * A file is about to be opened from outside (#1376): save now, then take no input until
+       * `externalFileOpened` or `externalOpenAborted`. `saved: false` keeps the current workspace.
+       */
+      holdForExternalOpen: { params: Record<string, never>; response: { saved: boolean } };
+    };
     messages: {
       fileChanged: { filename: string };
       filesChanged: { filenames: string[] };
@@ -533,6 +542,7 @@ export type BloomMDRPC = {
        */
       externalFileOpened: { kind: "file" | "folder"; filename: string | null; nodeId?: string | null };
       aboutRequested: Record<string, never>;
+      externalOpenAborted: Record<string, never>;
       /** Close window (Cmd+W / menu) or quit (Cmd+Q / menu): save first, then answer with `answerClose`. */
       closeRequested: { intent: "close" | "quit" };
       /** Outcome of a `chooseDirectory`, `chooseResourceFile` or `importFile` request started earlier. */

@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import * as syncProtocol from "y-protocols/sync";
 import * as encoding from "lib0/encoding";
 import * as decoding from "lib0/decoding";
-import { requestRoomState } from "./room-state";
+import { isTypingFocused, requestRoomState } from "./room-state";
 import { MSG_LINEAGE, MSG_SYNC } from "./types";
 
 class FakeWebSocket {
@@ -133,4 +133,17 @@ describe("requestRoomState", () => {
     expect(await Promise.all([closed.doc, failed.doc, cancelled.doc])).toEqual([null, null, null]);
     await Promise.all([closed.closed, failed.closed, cancelled.closed]);
   });
+});
+
+test("a focused field of a dialog that names a file is no typing into the note (#1363)", () => {
+  const before = globalThis.document;
+  const field = (dialog: boolean) => ({ tagName: "INPUT", closest: (selector: string) => (dialog && selector === "[data-no-note-text]" ? {} : null) });
+  try {
+    globalThis.document = { activeElement: field(false) } as unknown as Document;
+    expect(isTypingFocused()).toBe(true);
+    globalThis.document = { activeElement: field(true) } as unknown as Document;
+    expect(isTypingFocused()).toBe(false);
+  } finally {
+    globalThis.document = before;
+  }
 });

@@ -12,6 +12,7 @@ import {
 } from "@bloommd/core";
 import { watchWorkspace } from "./workspace-watcher";
 import { createLocalMindmap } from "./create-local-mindmap";
+import { readLocalNote, saveLocalNote } from "./local-note";
 import { openFolderDialog } from "./folder-dialog";
 import { saveExportFile } from "./save-export";
 import { readImportSource } from "./import-source";
@@ -40,7 +41,7 @@ import {
   type SharedDocumentBinding,
   type SharedFolderConflictStrategy,
 } from "@bloommd/core";
-import { ApiFileStore } from "./api-file-store";
+import { ApiFileStore, FileConflictError } from "./api-file-store";
 import { prepareFolderPublication, publishFolderPlan, scanFolderForPublication, singleFileSharesInsideFolder } from "./folder-publish";
 import {
   findSharedLocalFile as findSharedLocalFileIn,
@@ -48,6 +49,9 @@ import {
   sharedDocumentInfo as sharedDocumentInfoIn,
   sharedLocalFileInfo as sharedLocalFileInfoIn,
   type SharedLocalFileMatch,
+  sharedBindingsAfterDelete,
+  sharedBindingsAfterRename,
+  remoteNotesAreShared,
 } from "./shared-local-file";
 import { applyFolderDecision, auditFolderUnbinding, createFolderFileHasher, classifyAccessFailure, computeFolderActivity, markFolderRevoked, type FolderShareCloud } from "./folder-share";
 import { installApplicationMenu, setApplicationMenuLocale } from "./menu";
@@ -75,6 +79,7 @@ import { appendDesktopE2EEvent, parseDesktopArgs, writeDesktopE2EState } from ".
 import { createDesktopInstanceHandoff, type DesktopInstanceHandoff } from "./instance-handoff";
 import { desktopHandoffPath, handoffPrivateDir, type HandoffPathInput } from "./handoff-path";
 import { StartupTargets, type StartupTarget } from "./startup-targets";
+import { createExternalOpenGate } from "./external-open";
 import packageJson from "../../package.json";
 
 // A link that launches the app (e.g. "Open app" in Obsidian) arrives while startup is still
@@ -342,6 +347,7 @@ function serializeDocument(doc: Awaited<ReturnType<FileStore["read"]>>) {
     references: doc.references,
     derived: doc.derived,
     storage: doc.storage,
+    fileRevision: doc.fileRevision,
   };
 }
 
@@ -1053,10 +1059,9 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
       openMindmap: async ({ filename }) => {
         if (isRemote()) {
           const doc = await remoteStore!.read(filename);
-          return serializeDocument(doc);
+          return serializeDocument(remoteNotesAreShared(mode) ? { ...doc, fileRevision: undefined } : doc);
         }
-        const doc = await localStore.read(filename);
-        return serializeDocument(doc);
+        return serializeDocument(await readLocalNote(localStore, filename));
       },
 
       openWorkspace: async () => {
@@ -1082,16 +1087,17 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         return { ...serializeDocument(doc), unreadablePaths, loadIssues };
       },
 
-      saveMindmap: async ({ filePath, markdown, storage }) => {
+      saveMindmap: async ({ filePath, markdown, storage, baseRevisions, overwrite }) => {
         if (isRemote()) {
           try {
             const filename = filePath.split("/").pop() ?? "";
             const doc = parseFile(filename, markdown);
             doc.storage = storage;
-            await remoteStore!.write(doc);
+            const fileRevision = await remoteStore!.write(doc, remoteNotesAreShared(mode) ? {} : { baseRevisions, overwrite });
             console.log("[BloomMD] saveMindmap (remote): saved successfully");
-            return { success: true, storage: doc.storage };
+            return { success: true, storage: doc.storage, fileRevision: remoteNotesAreShared(mode) ? undefined : fileRevision };
           } catch (err) {
+            if (err instanceof FileConflictError) return { success: false, error: "VERSION_CONFLICT", conflict: { markdown: err.theirs } };
             console.error("[BloomMD] saveMindmap (remote) error:", err);
             const message = err instanceof Error ? err.message : "";
             const error = message === "VERSION_CONFLICT" || message === "SYNC_ROOM_ACTIVE" || message === "SYNC_ROOM_PENDING" || message === "SYNC_ROOM_DEGRADED" || message === "SYNC_ROOM_SAVE_FAILED" || message === "SYNC_MUTATION_UNAVAILABLE" ? message : "SAVE_FAILED";
@@ -1103,10 +1109,9 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         const fullPath = filePath.startsWith("/") ? filePath : join(bloommdDir, filePath);
         console.log("[BloomMD] saveMindmap:", fullPath);
         try {
-          const doc = parseFile(fullPath, markdown);
-          await localStore.write(doc);
-          console.log("[BloomMD] saveMindmap: written successfully");
-          return { success: true };
+          const result = await saveLocalNote(localStore, fullPath, markdown, { baseRevisions: overwrite ? undefined : baseRevisions });
+          if (result.success) console.log("[BloomMD] saveMindmap: written successfully");
+          return result;
         } catch (err) {
           console.error("[BloomMD] saveMindmap error:", err);
           return { success: false };
@@ -1118,6 +1123,8 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           await remoteStore!.delete(filename);
         } else {
           await localStore.delete(filename);
+          const bindings = sharedBindingsAfterDelete(desktopSettings, bloommdDir, normalizeMarkdownPath(filename));
+          if (bindings) await persistDesktopSettings(bindings);
         }
         return { success: true };
       },
@@ -1425,6 +1432,7 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
         if (isRemote()) {
           const doc = await remoteStore!.create(filename, markdown);
           return {
+            fileRevision: remoteNotesAreShared(mode) ? undefined : doc.fileRevision,
             filePath: doc.filePath,
             frontmatter: doc.frontmatter,
             nodes: serializeNodes(doc.nodes),
@@ -1434,7 +1442,9 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           };
         }
         const doc = await createLocalMindmap(bloommdDir, filename, markdown);
+        const created = relative(resolve(bloommdDir), resolve(bloommdDir, doc.filePath)).split(sep).join("/");
         return {
+          fileRevision: (await readLocalNote(localStore, created)).fileRevision,
           filePath: doc.filePath,
           frontmatter: doc.frontmatter,
           nodes: serializeNodes(doc.nodes),
@@ -1493,6 +1503,8 @@ const mainRPC = BrowserView.defineRPC<BloomMDRPC>({
           }
 
           await localStore.rename(safeOldFilename, safeNewFilename);
+          const bindings = sharedBindingsAfterRename(desktopSettings, bloommdDir, safeOldFilename, safeNewFilename);
+          if (bindings) await persistDesktopSettings(bindings);
           console.log(`[BloomMD] renameMindmap: ${safeOldFilename} → ${safeNewFilename}`);
           return { success: true, newFilePath: newPath, newFilename: safeNewFilename };
         } catch (err) {
@@ -1922,6 +1934,18 @@ Updater.onStatusChange((entry) => {
   if (mainWindow) mainRPC.send.updateStatus(latestUpdateStatus);
 });
 
+// The open note is saved by the view before the folder under it changes (#1376).
+const externalOpenGate = createExternalOpenGate({
+  viewReady: () => rendererReady && mainWindow !== null && !mainWindowClosed,
+  holdView: () => mainRPC.request.holdForExternalOpen({}),
+  releaseView: () => mainRPC.send.externalOpenAborted({}),
+  onBlocked: () => {
+    // The view shows why; it has to be in front for the person to see it.
+    mainWindow?.show();
+    mainWindow?.activate();
+  },
+});
+
 /**
  * Opens a local path as the active workspace.
  *
@@ -1945,6 +1969,10 @@ async function openExternalTarget(filePath: string | null, nodeId: string | null
     return false;
   }
 
+  return externalOpenGate(() => switchToExternalTarget(filePath, isDirectory, nodeId));
+}
+
+async function switchToExternalTarget(filePath: string, isDirectory: boolean, nodeId: string | null): Promise<void> {
   openedExternalTarget = true;
   bloommdDir = isDirectory ? filePath : dirname(filePath);
   localStore = new FileStore({ baseDir: bloommdDir });
@@ -2000,7 +2028,6 @@ async function openExternalTarget(filePath: string | null, nodeId: string | null
     mainWindow.show();
     mainWindow.activate();
   }
-  return true;
 }
 
 handleOpenUrl = (url) => {

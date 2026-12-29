@@ -92,7 +92,7 @@ nur `${BLOOMMD_TOKEN}`, nie der Wert.
 
 ## Werkzeuge
 
-Der Server bietet 27 Werkzeuge `bloommd_*`, davon 19 lesend und 8 schreibend. Lesend (ohne Änderung):
+Der Server bietet 29 Werkzeuge `bloommd_*`, davon 20 lesend und 9 schreibend. Lesend (ohne Änderung):
 
 | Werkzeug | Zweck |
 |---|---|
@@ -103,6 +103,7 @@ Der Server bietet 27 Werkzeuge `bloommd_*`, davon 19 lesend und 8 schreibend. Le
 | `bloommd_backlinks` | **Rückverweise**: Maps und Knoten, die auf eine Map oder Note verlinken |
 | `bloommd_workspace_index` | **Link-Gesundheit**: defekte Links, veraltete Anker und Ziele, doppelte Knoten-IDs; mit `path` die Rückverweise je Überschrift einer Map |
 | `bloommd_gate_start` | **Preflight vor der Arbeit**: `task`, `area`, `limit?`; prüft dein Recht im Bereich, liefert das freigegebene, nicht abgelaufene Wissen (Pfad, Titel, Version, `review_by`) und schreibt den Startvermerk ins Protokoll; bei `kein`: „kein Zugriff“ |
+| `bloommd_agent_context` | **Start-Wissen in einem Aufruf**: `bereich?` (Vorgabe: dein Team-Bereich), `maxZeichen?` (Vorgabe 20000); liefert die Startseite `<bereich>/Übersicht` und die direkt verlinkten, freigegebenen Karten (Pfad, Titel, `typ`, Version, Hash, Gliederung), nicht freigegebene nur als `hinweise` ohne Inhalt, was nicht hineinpasst als `abgeschnitten`, Links in Bereiche ohne Leserecht nur als Zahl `ausgeblendet` |
 | `bloommd_gate_finish` | **Gate nach der Arbeit**: `task`, `nothingNew?`; findet deinen Startvermerk zur Aufgabe und prüft die Maps, die du seitdem geschrieben oder vorgeschlagen hast: mindestens eine Wissens-Map oder ein Grund in `nothingNew`, je geänderter Wissens-Map `owner`, `review_by` und `source`, dein Recht im Bereich mindestens `propose`; Antwort `ok`, geprüfte `maps`, `zur_freigabe` und `findings` (`kein_startvermerk`, `kein_wissen`, `kein_recht`, `pflichtfeld`); stellt deine Wissens-Maps auf `zur-freigabe`; schreibt den Abschlussvermerk ins Protokoll |
 | `bloommd_release_list`, `bloommd_release_request`, `bloommd_release_grant`, `bloommd_release_decline` | **Freigabe**: Liste „wartet auf Freigabe“ je Bereich, Freigabe beantragen, freigeben, ablehnen (nur Prüfer der `reviewers`-Liste, nie der Autor; siehe „Freigabe“) |
 | `bloommd_changes` | Änderungsprotokoll des Agenten, mit `since` ab einem Zeitpunkt |
@@ -110,7 +111,15 @@ Der Server bietet 27 Werkzeuge `bloommd_*`, davon 19 lesend und 8 schreibend. Le
 | `bloommd_tasks`, `bloommd_decisions`, `bloommd_stale`, `bloommd_templates`, `bloommd_requests` | Aufgaben, Entscheidungen, ablaufende Maps, Vorlagen, Anfragen |
 
 Schreibend, nach den Rechten des Agenten: `bloommd_create_map`, `bloommd_ingest`, `bloommd_team_init` (Team-Bereich anlegen), `bloommd_update_map`,
-`bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo` und `bloommd_share_link`.
+`bloommd_update_node`, `bloommd_answer_request`, `bloommd_undo`, `bloommd_share_link` und `bloommd_propose_area` (einen Bereich beim Owner anfragen, nur Cloud).
+
+### Unbekannter Bereich und Bereich anfragen
+
+Hat ein Agent für einen Bereich keine eigene Regel, antwortet `bloommd_create_map` mit 404 `AREA_UNKNOWN`: „Bereich ‚X‘ existiert für dich nicht“, dazu `allowedAreas` (seine eigenen Bereiche mit Recht, ohne „kein Zugriff“). Ist der Bereich für ihn ausdrücklich auf „kein Zugriff“ gesetzt, bleibt es bei 403 `AGENT_NO_ACCESS` (ebenfalls mit `allowedAreas`). Beides hängt nur von den Rechten des Tokens ab, nie davon, ob dort Karten liegen.
+
+Mit `bloommd_propose_area {area, reason, access?}` (`access`: `read`, `propose` oder `write`, Standard `propose`) bittet der Agent den Workspace-Owner um den Bereich. Der Owner sieht die Anfrage unter „Agenten verwalten“ bei den offenen Vorschlägen und kann sie annehmen (auch mit anderem Recht) oder ablehnen. Erst „Annehmen“ gibt dem Token eine Regel für den Bereich; vorher ändert die Anfrage nichts.
+
+Beginnt der Titel einer neuen Map schon mit dem Bereich („Arbeit › Notizen – Plan“ im Bereich „Arbeit/Notizen“), wird das Präfix im Dateinamen nicht doppelt gesetzt. Titel über 80 Zeichen werden an einer Wortgrenze gekürzt; das Ergebnis trägt dann in `warnings` den Hinweis „Titel auf 80 Zeichen gekürzt“.
 
 ### Geänderte Maps seit
 

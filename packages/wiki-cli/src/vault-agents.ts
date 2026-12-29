@@ -177,6 +177,16 @@ export async function resolveVaultIdentity(stateDir: string, key: string | undef
 }
 
 /**
+ * The rights of the agent a read is made for (`forAgent`), found by name. A name is enough here because these rights
+ * can only narrow the caller's own. A name that is not in `agents.json`, or an unreadable file, gives `kein`.
+ */
+export async function agentRightsByName(stateDir: string, name: string): Promise<VaultAccessConfig> {
+  const file = await readAgentsFile(nodeStateFiles(stateDir)).catch(() => null);
+  const record = file?.agents.find((agent) => foldName(agent.name) === foldName(name.normalize("NFC").trim()));
+  return record ? { access: record.access, areas: record.areas } : { access: "kein", areas: {} };
+}
+
+/**
  * The read boundary of a file search in a vault (#668), the same one `agent mcp --vault` applies.
  *
  * With a key (`BLOOMMD_AGENT_KEY`) the rights of that agent are read from `agents.json` now, on every
@@ -311,6 +321,58 @@ export async function readAccessLog(files: AgentStateFiles, limit = 20, agent?: 
 /** What a caller sees for a map it may not read: exactly what it sees for a map that does not exist. */
 function notFound(path: string): Error {
   return new Error(`Map "${path}" not found.`);
+}
+
+/**
+ * A vault store seen for another agent: what `limit` hides looks missing, everything else is left to `inner` and its
+ * own rights, so the result is the intersection of both. Read only.
+ */
+export class NarrowedVaultStore implements KnowledgeStore {
+  readonly kind = "vault" as const;
+  readonly stateDir: string;
+
+  constructor(
+    private readonly inner: KnowledgeStore,
+    private readonly limit: () => Promise<VaultAccessConfig>,
+    private readonly audit?: (area: string, action: "read", decision: AccessDecision) => Promise<void>,
+  ) {
+    this.stateDir = inner.stateDir;
+  }
+
+  private async hidden(path: string): Promise<boolean> {
+    return accessFor(await this.limit(), vaultAreaPath(path)) === "kein";
+  }
+
+  async list(): Promise<KnowledgeMapEntry[]> {
+    const rights = await this.limit();
+    return (await this.inner.list()).filter((entry) => accessFor(rights, entry.area) !== "kein");
+  }
+
+  async read(path: string): Promise<KnowledgeDocument> {
+    // Judged by the folder the file really lies in (case, links), before anything is opened.
+    const safe = await this.canonicalPath(path).catch(async (error: unknown) => {
+      if (error instanceof VaultFileNotDownloadedError && (await this.hidden(safeVaultPath(path)))) throw notFound(path);
+      throw error;
+    });
+    if (await this.hidden(safe)) {
+      await this.audit?.(vaultAreaPath(safe), "read", "denied");
+      throw notFound(path);
+    }
+    // The path as asked: the inner store words its refusal with it.
+    return this.inner.read(path);
+  }
+
+  async canonicalPath(path: string): Promise<string> {
+    return (await this.inner.canonicalPath?.(path)) ?? safeVaultPath(path);
+  }
+
+  async write(): Promise<never> {
+    throw new Error("A read for another agent writes nothing.");
+  }
+
+  async freePath(): Promise<never> {
+    throw new Error("A read for another agent writes nothing.");
+  }
 }
 
 /**

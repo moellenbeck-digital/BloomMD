@@ -54,12 +54,17 @@ interface RouteParams {
 }
 
 // GET /api/mindmaps/:filename → read mindmap as JSON tree
+// GET /api/mindmaps/:filename?format=markdown → the same map as raw Markdown with front matter (text/markdown)
 export async function GET(request: Request, { params }: RouteParams) {
   const identity = await getApiRequestIdentity(request);
   if (!identity) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const { filename } = await params;
+  const format = new URL(request.url).searchParams.get("format");
+  if (format !== null && format !== "markdown" && format !== "json") {
+    return NextResponse.json({ error: `Unknown format "${format.slice(0, 40)}". Use format=markdown or leave it out for JSON.`, code: "UNKNOWN_FORMAT" }, { status: 400 });
+  }
 
   let store: Awaited<ReturnType<typeof getMindmapStorage>>;
   try {
@@ -71,6 +76,10 @@ export async function GET(request: Request, { params }: RouteParams) {
 
   try {
     const doc = await store.read(filename);
+    // Same read, same rights, same 404: only the shape of the answer differs. User-facing Markdown carries no node ids.
+    if (format === "markdown") {
+      return new Response(serializeToMarkdown(doc), { headers: { "Content-Type": "text/markdown; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+    }
     return NextResponse.json({
       filePath: doc.filePath,
       frontmatter: doc.frontmatter,

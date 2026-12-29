@@ -6,7 +6,7 @@ import type { WorkspaceLoadIssue } from "@bloommd/core/browser";
  * ("Open in BloomMD"). Folder and file are edited in place as plain Markdown.
  */
 import type { BloomFolderPlugin, FolderFile, OpenedFile } from "@bloommd/capacitor-folder";
-import { conflictCopyPath, normalizeFolderPath, parseFile, serializeToMarkdown } from "@bloommd/core/browser";
+import { conflictCopyPath, fileRevisionOf, normalizeFolderPath, overwritesForeignChange, parseFile, serializeToMarkdown } from "@bloommd/core/browser";
 import type { MindMapDocument, MindMapFrontmatter } from "@bloommd/core/browser";
 import { isSkippedFolder, isSkippedPath, normalizeMobileMarkdownPath } from "./mobile-files";
 import { createFolder, deleteMindmap, listMarkdownPaths, listMindmaps, readMindmap, writeMindmap } from "./storage";
@@ -146,6 +146,14 @@ export function createAppStore(): MobileStore {
     },
     async save(current, document) {
       if (!hasChanges(current, document)) return null;
+      // A new note has no baseline: there is nothing it could overwrite unseen.
+      if (current.baseline) {
+        const path = current.document.filePath;
+        const onDisk = await readMindmap(path).then(serializeToMarkdown, () => null);
+        if (overwritesForeignChange(path, onDisk, serializeToMarkdown(document), [fileRevisionOf(path, current.baseline)])) {
+          throw new StoreConflictError(path);
+        }
+      }
       await writeMindmap(document);
       return { document, baseline: serializeToMarkdown(document) };
     },

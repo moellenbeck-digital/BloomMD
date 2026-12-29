@@ -275,8 +275,8 @@ Body.
     const issues = await lintWikiBundle(root);
     expect(issues.some((issue) => issue.code === "expired-page")).toBe(true);
     expect(issues.some((issue) => issue.code === "invalid-status")).toBe(true);
-    // Graceful degradation: an unrecognised status still resolves to stable.
-    expect((await readWikiBundle(root)).pages[0]!.status).toBe("stable");
+    // Graceful degradation: an unrecognised status is no error, but never stable (OKF v0.3 §5.4).
+    expect((await readWikiBundle(root)).pages[0]!.status).toBe("draft");
     await rm(root, { recursive: true, force: true });
   });
 
@@ -842,5 +842,11 @@ describe("Source rule for proposals (#533)", () => {
     const root = await makeBundle();
     await applyWikiProposal(root, approveWikiProposal(forged(learning), "Martin"));
     expect(await readFile(join(root, "epsilon.md"), "utf8")).toBe(learning);
+  });
+});
+
+describe("extractWikiResources reads a masked pipe (#1265)", () => {
+  test("ends the target before the backslash", () => {
+    expect(extractWikiResources("| [[Ziel\\|Alias]] |")).toEqual([expect.objectContaining({ kind: "wiki", target: "Ziel", label: "Alias" })]);
   });
 });

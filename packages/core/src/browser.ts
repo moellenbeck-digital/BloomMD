@@ -26,7 +26,7 @@ export { QUOTA_EXCEEDED_CLOSE_CODE, QUOTA_EXCEEDED_CODE } from "./account-quota"
 export { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteHistorySource, type NoteRevision } from "./note-history";
 export { collapseUnchanged, diffLines, diffStats, type DiffKind, type DiffLine, type DiffStats } from "./diff";
 export { addNode, deleteNode, moveNode, renameNode } from "./operations";
-export { contentRevision } from "./file-revision";
+export { contentRevision, fileRevisionOf, overwritesForeignChange } from "./file-revision";
 export { documentToYDoc, yDocToDocument } from "./yjs-bridge";
 export {
   yAddNode,
@@ -252,4 +252,5 @@ export { matchTextNodes, derivedNodeIds, encodeTextAnchor, decodeTextAnchor, res
 
 export { reconcileDocumentIds } from "./reconcile-document";
 export { isQuestionLike, KEYWORD_SEARCH_HINTS, type KeywordSearchHintLocale } from "./search-hint";
-export { hasReadableFrontmatter, parseFrontmatter } from "./frontmatter";
+export { hasReadableFrontmatter, parseFrontmatter, withNewDocumentId } from "./frontmatter";
+export { keepSource } from "./keep-source";

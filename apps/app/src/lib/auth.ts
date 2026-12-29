@@ -57,6 +57,8 @@ export const REMOTE_MCP_PATH = "/mcp";
  * that logs keep). Limited tokens, also read-only ones, may use it; what they find is decided by the rights of the token, as everywhere.
  */
 const SEMANTIC_SEARCH_PATH = /^\/api\/workspaces\/[^/]+\/semantic-search\/?$/;
+/** #1364: the bundled read is a read that travels as POST (a list of paths in the body); a read-only token may use it. */
+const READ_MANY_PATH = /^\/api\/mindmaps\/agent-access\/read-many\/?$/;
 
 /**
  * Whether a token's limits allow this request. Limited tokens (read-only, bound to workspaces or
@@ -70,7 +72,8 @@ export function accessTokenAllows(request: Request, token: { scope: "read" | "wr
   // The remote MCP endpoint (#1301) is a POST by protocol, also for a token of scope `read`: every tool call
   // goes on as a REST call with this same token, so what the token may not write is refused there.
   const isRemoteMcp = request.method.toUpperCase() === "POST" && requestPath === REMOTE_MCP_PATH;
-  if (token.scope === "read" && !READ_METHODS.has(request.method.toUpperCase()) && !isSemanticSearch && !isRemoteMcp) return false;
+  const isBundledRead = request.method.toUpperCase() === "POST" && requestPath !== null && READ_MANY_PATH.test(requestPath);
+  if (token.scope === "read" && !READ_METHODS.has(request.method.toUpperCase()) && !isSemanticSearch && !isBundledRead && !isRemoteMcp) return false;
   const limited = token.scope === "read" || Boolean(token.workspaceIds?.length) || Boolean(token.agentName);
   if (!limited) return true;
   try {

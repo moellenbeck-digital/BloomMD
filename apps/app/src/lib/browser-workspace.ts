@@ -1,6 +1,6 @@
 "use client";
 
-import { DEFAULT_TEMPLATE_FOLDER, hasReadableFrontmatter, normalizeFolderPath, normalizeMarkdownPath, parseFrontmatter, pdfPageUrl, selectTemplatePaths, workspaceLoadIssue, type CustomNoteTemplate, type WorkspaceFileInput, type WorkspaceLoadIssue } from "@bloommd/core/browser";
+import { DEFAULT_TEMPLATE_FOLDER, hasReadableFrontmatter, keepSource, normalizeFolderPath, normalizeMarkdownPath, parseFrontmatter, pdfPageUrl, selectTemplatePaths, workspaceLoadIssue, type CustomNoteTemplate, type WorkspaceFileInput, type WorkspaceLoadIssue } from "@bloommd/core/browser";
 
 interface DirectoryPickerOptions {
   id?: string;
@@ -223,12 +223,15 @@ export class BrowserWorkspace {
     const handle = this.files.get(path);
     if (!handle) throw new Error(`Markdown file is not part of this workspace: ${path}`);
     if (!(await ensurePermission(handle, "readwrite"))) throw new Error("Write access to this Markdown file was denied.");
-    if (!hasReadableFrontmatter(await (await handle.getFile()).text())) {
+    // `File.text()` drops a byte order mark; decoding the bytes keeps it, so it is written back.
+    const previous = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await (await handle.getFile()).arrayBuffer());
+    if (!hasReadableFrontmatter(previous.replace(/^\uFEFF/, ""))) {
       throw new Error(`Not saved: the YAML header of ${path} is invalid. The file stays unchanged.`);
     }
     const writable = await handle.createWritable();
     try {
-      await writable.write(markdown);
+      // Only what changed is written anew; the rest keeps the bytes of the file (#1263).
+      await writable.write(keepSource(path, previous, markdown));
       await writable.close();
     } catch (error) {
       await writable.abort();

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { parseFile, renameNode, serializeToMarkdown } from "@bloommd/core/browser";
 import { BrowserWorkspace, readFolderNotes } from "./browser-workspace";
 
 /**
@@ -12,7 +13,11 @@ function fileHandle(name: string, contents: string, permission: "granted" | "pro
   return {
     kind: "file" as const,
     name,
-    getFile: async () => ({ text: async () => contents }),
+    // As in a browser: `text()` drops a byte order mark, only the bytes still carry it.
+    getFile: async () => {
+      const bytes = new TextEncoder().encode(contents);
+      return { text: async () => new TextDecoder().decode(bytes), arrayBuffer: async () => bytes.slice().buffer };
+    },
     queryPermission: async () => permission,
     requestPermission: async () => permission,
     createWritable: async () => ({
@@ -359,5 +364,42 @@ describe("a folder with a note that has invalid YAML (#1261)", () => {
     const { workspace, writes } = await open();
     await expect(workspace.write("broken.md", "# Replacement\n")).rejects.toThrow("YAML");
     expect(writes).toEqual([]);
+  });
+});
+
+describe("saving into the folder", () => {
+  test("keeps unchanged text of the file byte for byte (#1263)", async () => {
+    const before = "---\n# keep me\nid: map-1\ncreated: 2026-01-01T00:00:00.000Z\ntags: [a, b]\n---\n\n# R\n\n## Alt\n\n1) a_b [n]\n";
+    const written: string[] = [];
+    const handle = fileHandle("map.md", before);
+    handle.createWritable = async () => ({ written, async write(value: string) { written.push(value); }, async close() {}, async abort() {} });
+    const workspace = new BrowserWorkspace(directoryHandle("root", [["map.md", handle]]) as unknown as FileSystemDirectoryHandle);
+    await workspace.refresh();
+
+    const doc = parseFile("map.md", before);
+    renameNode(doc, [...doc.nodes.values()][1]!.id, "Neu");
+    await workspace.write("map.md", serializeToMarkdown(doc));
+
+    expect(written).toEqual([before.replace("## Alt", "## Neu")]);
+  });
+
+  test("keeps the byte order mark of the file (#1263)", async () => {
+    const before = "\uFEFF---\nid: map-1\ncreated: 2026-01-01T00:00:00.000Z\n---\n\n# R\n\n## Alt\n";
+    const written: string[] = [];
+    const handle = fileHandle("map.md", before);
+    handle.createWritable = async () => ({ written, async write(value: string) { written.push(value); }, async close() {}, async abort() {} });
+    const workspace = new BrowserWorkspace(directoryHandle("root", [["map.md", handle]]) as unknown as FileSystemDirectoryHandle);
+    await workspace.refresh();
+
+    const file = await handle.getFile();
+    expect([...new Uint8Array(await file.arrayBuffer()).slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect((await file.text()).startsWith("---")).toBe(true);
+
+    const doc = parseFile("map.md", await workspace.read("map.md"));
+    renameNode(doc, [...doc.nodes.values()][1]!.id, "Neu");
+    await workspace.write("map.md", serializeToMarkdown(doc));
+
+    expect([...new TextEncoder().encode(written[0]).slice(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(written).toEqual([before.replace("## Alt", "## Neu")]);
   });
 });

@@ -265,3 +265,164 @@ test("@t1247 text typed in an open field survives a reload of the note that answ
     await finish(run, testInfo);
   }
 });
+
+/** Leaves the edited note through the file browser and shows the comparison note. */
+async function openCompareNote(page: Page, run: Run) {
+  await page.getByTitle(/Open file browser|Datei-Browser/).click();
+  await page.getByTestId("file-browser-search").fill(`Offline Vergleich ${run.tag}`);
+  await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${run.compareFile}"]`).click();
+  await expect(node(page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+}
+
+for (const saves of [1, 2] as const) {
+test(`@t1248 ${saves === 1 ? "a save answer applies" : "a waiting save stays"} to its note only`, async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    // Two tabs, the edited one is the active one.
+    await openCompareNote(a.page, run);
+    await openDocument(a.page, run);
+    await openWithoutSession(a.page, run, "500");
+    await rename(a.page, "Alpha", "Alpha A");
+
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let writes = 0;
+    await a.page.route(`**/api/mindmaps/${run.alphaFile}*`, async (route) => {
+      if (route.request().method() !== "PUT") return route.continue();
+      writes += 1;
+      const response = await route.fetch();
+      await held;
+      await route.fulfill({ response });
+    });
+    for (let save = 0; save < saves; save += 1) await a.page.keyboard.press("ControlOrMeta+s");
+    await expect.poll(() => writes).toBe(1);
+    const before = await serverTitles(run, run.compareFile);
+    await a.page.locator(`[data-testid="mindmap-tab-close"][data-filename="${run.alphaFile}"]`).click();
+    await a.page.getByTestId("mindmap-tab-close-discard").click();
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+    const answered = a.page.waitForResponse((response) => response.request().method() === "PUT");
+    release();
+    await (await answered).finished();
+    await a.page.waitForTimeout(1_000);
+    expect(writes, "one write, for the note that was saved").toBe(1);
+    expect(await serverTitles(run, run.compareFile)).toEqual(before);
+
+    await rename(a.page, "Beta", "Beta neu");
+    await a.page.keyboard.press("ControlOrMeta+s");
+    await expect.poll(() => serverTitles(run!, run!.compareFile), { timeout: 20_000 }).toContain("Beta neu");
+    await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+}
+
+for (const [choice, method] of [["conflict-keep-mine", "PUT"], ["conflict-save-copy", "POST"]] as const) {
+  test(`@t1248 ${choice} stays with the workspace of the note`, async ({ browser }, testInfo) => {
+    let run: Run | undefined;
+    try {
+      const started = await startRun(browser, testInfo);
+      run = started.run;
+      const { a, b } = started;
+      const stored = await run.api.request.get(apiUrl(run.alphaFile), { headers: { Origin: run.origin } });
+      const { storage } = (await stored.json()) as { storage: { workspaceId: string } };
+      await openWithoutSession(a.page, run, "500");
+      await rename(b.page, "Beta", "Beta von B");
+      await expectStoredTitles(run, ["Beta von B"]);
+      await b.close();
+      await rename(a.page, "Alpha", "Alpha von A");
+      await a.page.keyboard.press("ControlOrMeta+s");
+      await expect(a.page.getByTestId("conflict-dialog")).toBeVisible();
+
+      const sent = a.page.waitForRequest((request) => request.method() === method && new URL(request.url()).pathname.startsWith("/api/mindmaps"));
+      await a.page.getByTestId(choice).click();
+      expect(new URL((await sent).url()).searchParams.get("workspace")).toBe(storage.workspaceId);
+      await expect(a.page.getByTestId("conflict-dialog")).toHaveCount(0);
+    } finally {
+      await finish(run, testInfo);
+    }
+  });
+}
+
+/** A folder with one note in place of the directory picker. */
+const offerFolder = (page: Page, filename: string, markdown: string) => page.evaluate(([name, content]) => {
+  const file = {
+    kind: "file",
+    name,
+    getFile: async () => ({ text: async () => content, lastModified: 1, size: content!.length }),
+    queryPermission: async () => "granted",
+    requestPermission: async () => "granted",
+  };
+  const directory = {
+    kind: "directory",
+    name: "Mock Workspace",
+    queryPermission: async () => "granted",
+    requestPermission: async () => "granted",
+    async *entries() { yield [name, file]; },
+    getFileHandle: async () => file,
+  };
+  Object.defineProperty(window, "showDirectoryPicker", { value: async () => directory, configurable: true });
+}, [filename, markdown] as const);
+
+test("@t1248 choosing a folder saves the open note first", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await b.close();
+    await openWithoutSession(a.page, run, "500");
+    await rename(a.page, "Alpha", "Alpha A");
+    const title = `Ordner ${run.tag}`;
+    await offerFolder(a.page, "ordner.md", `---\ntitle: ${title}\n---\n\n# ${title}\n`);
+    await a.page.getByTestId("open-browser-workspace").click();
+    await expect(a.page.getByRole("combobox", { name: "Local workspace file" })).toBeVisible();
+    await expectStoredTitles(run, ["Alpha A"]);
+  } finally {
+    await finish(run, testInfo);
+  }
+});
+
+test("@t1248 loading the saved version applies to its note only", async ({ browser }, testInfo) => {
+  let run: Run | undefined;
+  try {
+    const started = await startRun(browser, testInfo);
+    run = started.run;
+    const { a, b } = started;
+    await openCompareNote(a.page, run);
+    await openDocument(a.page, run);
+    await openWithoutSession(a.page, run, "500");
+    await rename(b.page, "Beta", "Beta von B");
+    await expectStoredTitles(run, ["Beta von B"]);
+    await b.close();
+    await rename(a.page, "Alpha", "Alpha von A");
+    await a.page.keyboard.press("ControlOrMeta+s");
+    await expect(a.page.getByTestId("conflict-dialog")).toBeVisible();
+
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let asked = 0;
+    await a.page.route(`**/api/mindmaps/${run.alphaFile}*`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      asked += 1;
+      await held;
+      await route.fallback();
+    });
+    await a.page.getByTestId("conflict-reload").click();
+    await expect.poll(() => asked).toBeGreaterThan(0);
+    await a.page.locator(`[data-testid="mindmap-tab-close"][data-filename="${run.alphaFile}"]`).click();
+    const discard = a.page.getByTestId("mindmap-tab-close-discard");
+    if (await discard.isVisible().catch(() => false)) await discard.click();
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+    release();
+    await a.page.waitForTimeout(2_000);
+    await expect(node(a.page, `Offline Vergleich ${run.tag}`), "the other note stays").toBeVisible();
+    await expect(node(a.page, "Beta von B")).toHaveCount(0);
+  } finally {
+    await finish(run, testInfo);
+  }
+});

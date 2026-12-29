@@ -13,7 +13,7 @@
  */
 import { mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { areaCovers, cloudAreaOf, vaultAreaPath } from "@bloommd/core/agent-ledger";
+import { areaCovers, cloudAreaOf, cloudFilenameFromPath, vaultAreaPath } from "@bloommd/core/agent-ledger";
 import { parseFrontmatter } from "@bloommd/core/frontmatter";
 import {
   isKnowledgeInputError,
@@ -376,7 +376,7 @@ function areaOf(service: KnowledgeService, path: string): string {
   return service.store.kind === "cloud" ? cloudAreaOf(path) : vaultAreaPath(path);
 }
 
-/** A learning path from the command line: inside the vault and inside the Learnings area. */
+/** A learning path from the command line: inside the vault and inside the Learnings area. The cloud name ("Learnings › x – Titel.md") is made from `Learnings/x/Titel.md` before the area is checked (#1313). */
 function learningPath(service: KnowledgeService, path: string): string {
   if (service.store.kind === "vault") {
     try {
@@ -384,6 +384,9 @@ function learningPath(service: KnowledgeService, path: string): string {
     } catch (error) {
       throw usageError(error instanceof Error ? error.message : String(error));
     }
+  } else {
+    if (path.split("/").some((part) => part.trim() === "." || part.trim() === "..")) throw usageError(`"${path}" ist kein Pfad im Bereich ${LEARNINGS_AREA}.`);
+    path = cloudFilenameFromPath(path);
   }
   if (!areaCovers(LEARNINGS_AREA, areaOf(service, path))) throw usageError(`"${path}" liegt nicht im Bereich ${LEARNINGS_AREA}.`);
   return path;
@@ -519,8 +522,7 @@ export function learningSimilarity(a: { title: string; tags: string[] }, b: { ti
 /** The most similar existing learning at or above the threshold (retired ones are left out: they may be re-learned). */
 async function findDuplicate(service: KnowledgeService, candidate: { title: string; tags: string[] }) {
   let best: { pfad: string; titel: string; aehnlichkeit: number } | null = null;
-  for (const entry of (await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area))) {
-    const document = await service.store.read(entry.path).catch(() => null);
+  for await (const { map: entry, document } of service.readListed((await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area)))) {
     if (!document) continue;
     const frontmatter = readKnowledgeFrontmatter(document.markdown);
     if (frontmatter.status && RETIRED.has(frontmatter.status.toLowerCase())) continue;
@@ -568,7 +570,7 @@ async function search(service: KnowledgeService, parsed: Parsed, deps: LearningD
     const view = frontmatterView(path, frontmatter, day);
     treffer.push({ pfad: path, titel: view.titel ?? best.title, status: view.status, rolle: view.rolle, tags: view.tags, auszug: excerpt(best.snippet), stale_after: view.stale_after, review_by: view.review_by, owner: view.owner, abgelaufen: view.abgelaufen, ...(view.replaced_by ? { replaced_by: view.replaced_by } : {}), ...(citation ? { citation } : {}), ...(mode !== "keyword" && best.rank !== undefined ? { rang: best.rank, gefunden_durch: best.foundBy } : {}) });
   }
-  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode } : {}), ...(answer.hint ? { hinweis: answer.hint } : {}) };
+  return { treffer, anzahl: treffer.length, gesamt: ranked.length, limit, ...(mode !== "keyword" ? { mode } : {}), ...(answer.similar ? { aehnlich: answer.similar } : {}), ...(answer.hint ? { hinweis: answer.hint } : {}) };
 }
 
 async function read(service: KnowledgeService, parsed: Parsed, deps: LearningDeps) {
@@ -815,8 +817,7 @@ async function reviewData(service: KnowledgeService, parsed: Parsed, deps: Learn
   const now = deps.now?.();
   const day = (now ?? new Date()).toISOString().slice(0, 10);
   const learnings = [];
-  for (const entry of (await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area))) {
-    const document = await service.store.read(entry.path).catch(() => null);
+  for await (const { map: entry, document } of service.readListed((await service.store.list()).filter((map) => map.available !== false && areaCovers(LEARNINGS_AREA, map.area)))) {
     if (!document) continue;
     const frontmatter = readKnowledgeFrontmatter(document.markdown);
     learnings.push({

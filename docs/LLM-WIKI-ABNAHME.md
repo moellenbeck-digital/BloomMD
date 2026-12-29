@@ -24,6 +24,8 @@ Der erste Lauf mit allen Werten: [`docs/nachweise/t698.md`](nachweise/t698.md).
 3. Was der Messlauf nicht misst
 4. Verweise
 5. English summary
+6. Server-Zeilen: E2E-Lauf und Testsystem
+7. K8c: zehn Zitate durch einen Menschen prüfen
 
 ## 1. Kriterien
 
@@ -81,9 +83,8 @@ Wiki, das alles ablehnt, besteht K4 nicht). K10 prüft vorab, dass `status` alle
 
 | Was | Status | Wo |
 | --- | --- | --- |
-| E2E @t531–@t537 (K3b), Crawl `/wiki` (K6b), `/api/wiki` und Wiki-Ansicht (K9b), `/api/wiki` p95 (K10d) | nicht messbar — braucht Server und Browser | E2E-Lauf; Nachtlauf #687: **offen** |
+| E2E @t531–@t537 (K3b), Crawl `/wiki` (K6b), `/api/wiki` und Wiki-Ansicht (K9b), `/api/wiki` p95 (K10d), App-Kanal der Vorschläge (K4f) | ohne `--e2e-bericht`: nicht messbar — braucht Server und Browser. Mit Bericht: bestanden / nicht bestanden / nicht messbar je Zeile, siehe §6 | E2E-Lauf in `full-e2e` (CI, grün gemessen); Nachtlauf #687 gegen das Testsystem: misst K3b, K6b, K9b nur mit Wiki-Konfiguration, sonst „nicht messbar“ mit Grund |
 | Zitatgenauigkeit inhaltlich (K8c, T4) | nicht messbar — Stichprobe Mensch | — |
-| Vorschläge über die App (`/api/wiki/proposals`, Wiki-Ansicht): K4a–e im App-Kanal | nicht messbar — Server | E2E-Lauf; Nachtlauf #687: **offen** |
 | Zuletzt ausgegebene CLI (K3d) | nicht messbar ohne `--release-cli <pfad>` — das Binary braucht Netz (GitHub-Release); ein lokaler Build zählt nicht | Release-Workflow |
 | Ausnahme `updated:` bei K4d | entschieden 09.12.2026 (Max, #751): nur bei Applies mit geändertem Block ignoriert, sonst strikt; ein Apply ohne Änderung lässt `index.md` byte-gleich (`updated:` bleibt) | #751 |
 
@@ -110,7 +111,7 @@ RF (Standardrecht `kein`, nur `bereich-c/unter` lesen), U (alles lesen außer `b
 Je Akteur und Bereich wird geprüft: `get_page` antwortet wie bei einer fehlenden Seite, auch bei Schreibweisen des Pfads (`./seite`, `kopf//seite`, Backslash, Großschreibung des ersten Segments); `propose` ohne Recht wird abgewiesen (ebenfalls für die Schreibweisen);
 `status` zählt nur freigegebene Seiten und Quellen und nennt keine fremde Kanarie; Suche, Wissenskarte, Lint und
 Quellenprüfung der gefilterten Sicht enthalten keine Spur eines fremden Bereichs; das Bundle bleibt byte-gleich.
-Der Lauf braucht keinen Web-Server (der MCP läuft als Kindprozess). Der öffentliche Kanal (`/api/wiki`) ist K9b und bleibt „nicht messbar — nur Server“; sein Verhalten deckt `apps/app/src/app/api/wiki/route.test.ts` ab.
+Der Lauf braucht keinen Web-Server (der MCP läuft als Kindprozess). Der öffentliche Kanal (`/api/wiki`) ist K9b und bleibt ohne `--e2e-bericht` „nicht messbar — nur Server“; sein Verhalten deckt `apps/app/src/app/api/wiki/route.test.ts` ab.
 
 ## 4. Verweise
 
@@ -129,5 +130,98 @@ valid approval or with a stale hash are refused and write nothing, `index.md` ou
 verbatim with the right section and version (K7); search reaches Recall@5 ≥ 0.80 with false refusals ≤ 0.10 (K8); the wiki
 is one area without leaks through MCP, CLI and core (K9a), and an actor sees only the pages and sources of the areas it may read, per actor × area, with canary pages in every area, `approve`/`apply` without write right refused without any change (#978), and a counter-test that must turn the row red (K9c, #950); `status`, `lint` and `search` stay within p95 limits on 1,000
 pages (K10). The run works in a temp directory and exits 0 passed, 1 hard limit violated, 2 measurement invalid, 3 minimum or
-maximum missed (64 wrong arguments; 130/143 aborted, temp directory removed). Server and browser checks (E2E, `/api/wiki`, proposals through the app), a shortened K10 run, crashed
+maximum missed (64 wrong arguments; 130/143 aborted, temp directory removed). Server and browser checks (E2E, `/api/wiki`, proposals through the app: rows K3b, K4f, K6b, K9b, K10d) are “nicht messbar” unless `--e2e-bericht <playwright-json>` supplies the report of `wiki-abnahme-t698.spec.ts`; a skipped or missing case is never a pass (§6). A shortened K10 run, crashed
 CLI calls and the human sample (T4) are reported as “nicht messbar”; the closing line counts them.
+
+## 6. Server-Zeilen: E2E-Lauf und Testsystem
+
+Fünf Zeilen brauchen einen Server und einen Browser: K3b, K4f, K6b, K9b, K10d. Ihre Fälle stehen in
+`apps/app/e2e/wiki-abnahme-t698.spec.ts` (Tag `@t698`, ein Fall je Zeile, Titel `@t698 <Zeile> …`). Der Messlauf liest den
+Playwright-JSON-Bericht und zeigt je Zeile **bestanden**, **nicht bestanden** oder **nicht messbar — <Grund>**:
+
+```bash
+cd apps/app && PLAYWRIGHT_SERVER_MODE=production PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/t698.json \
+  bun run test:e2e:wiki-abnahme-t698 --reporter=list,json          # eigener Server (Port 3315), eigene Bestände
+cd ../.. && bun run wiki:abnahme --nur K3,K4,K6,K9,K10 --e2e-bericht /tmp/t698.json --e2e-bericht <t533-bericht.json>
+```
+
+`--e2e-bericht` darf mehrfach stehen (die Berichte werden zusammengeführt). Ohne die Option bleiben die fünf Zeilen „nicht
+messbar“ (Exit-Code und Schwellen ändern sich nicht). Ein fehlender, doppelter oder übersprungener Fall ist nie „bestanden“.
+
+| Zeile | Fall | Schwelle (harte Grenze, nie im Bericht) |
+| --- | --- | --- |
+| K3b | alle Fälle @t531–@t537 im Bericht grün, 36 Fälle in sieben Specs; die zwei Review-Ansicht-Fälle (@t533 K1–K3) liefert der eigene Bericht von `playwright.wiki-proposals-t533.config.ts` | 36 von 36 grün |
+| K4f | App-Kanal `/api/wiki/proposals/[id]/approve`: ohne Quelle 422 · fremder Prüfer 403 · geänderte Seite 409 · gültiger Vorschlag 200, Seite geschrieben, `index.md` außerhalb des Blocks gleich, `log.md` genau +1; bei Ablehnung Wiki byte-gleich; Wiki-Ansicht (Wiki → Vorschläge) zeigt für den Vorschlag ohne Quelle „No source cited for …“ und sperrt „Freigeben“ | 0 Abweichungen |
+| K6b | alle freigegebenen Seiten aus `/api/wiki` (`sourceMode` muss `live` sein): mindestens 1 Verweis und 1 Zitat geprüft, die Markierungsseite hat ≥ 3 auflösbare Verweise; 0 Vorschauen `missing`/`unsafe`, 0 Zitate unbekannt/geändert/fehlend; `/wiki` zeigt die Suche und 0 `wiki-reference-missing`/`-unsafe` | = 0 defekt, > 0 geprüft |
+| K9b | nur wenn gesperrte Bereiche nachweislich vorhanden sind: `/api/wiki` nennt nur freigegebene Bereiche; keine Spur der gesperrten Bereiche `ablaeufe`, `glossar`, `learnings`; `/api/wiki/proposals` ohne Sitzung 401 oder 404; `/wiki` ohne Spur. Alle Bereiche freigegeben (`*`) oder Bestand fehlt: „nicht messbar“ | = 0 |
+| K10d | mindestens 1.000 sichtbare Seiten (der Bestand zeigt genau 1.000), 20 Aufrufe nacheinander, p95 nach Rang (der 19. Wert) | ≤ 500 ms |
+
+Verweise im Wiki gelten **relativ zum Bundle**, nicht zur Seite (`describeResource`): `./konzepte/fruchtfolge.md` löst auf, `./ernte-planen.md` auf einer Seite in `ablaeufe/` zeigt auf
+`<Bundle>/ernte-planen.md` und gilt als `missing`. Die Referenzseite `ablaeufe/kompost-wenden.md` enthält so einen Verweis. Er stört K6b nicht, weil `ablaeufe` gesperrt ist; würde
+ein Betreiber `ablaeufe` freigeben, wäre K6b zu Recht rot.
+
+### Prüfung der Berichte
+
+Jeder Bericht trägt in `config.metadata.t698` Commit, Ziel, Zeitpunkt und Ort (`lokal` oder `testsystem`; `e2e/wiki-abnahme-t698-metadata.ts`, gesetzt in den drei Configs). `wiki:abnahme --e2e-bericht`
+setzt alle fünf Zeilen auf **„nicht messbar — Messung ungültig“** (Exit 2, Grund unter „Messung ungültig“), wenn: eine Angabe fehlt · der Commit nicht der des Messlaufs ist (`git rev-parse HEAD`) ·
+Berichte verschiedene Commits oder Orte mischen (lokal und Testsystem) · Testsystem-Berichte verschiedene Ziele nennen · der Zeitpunkt älter als 24 Stunden ist oder in der Zukunft liegt ·
+`errors[]` im Bericht nicht leer ist. Mit `--e2e-streng` (CI) ist außerdem jede Zeile, die nicht „bestanden“ ist, ein Fehler: „nicht messbar“ wird dort zu Exit 2.
+
+### Ein Bestand, eine Konfiguration (eigener Lauf und Testsystem)
+
+Ein einziger Bestand genügt für K6b, K9b und K10d; K3b und K4f laufen im eigenen Lauf mit demselben Bestand. Aufbau (Generator `apps/app/e2e/wiki-abnahme-t698-paths.ts`, `prepareT698`):
+
+| Teil | Inhalt |
+| --- | --- |
+| Referenzbundle | `scripts/wiki-abnahme/referenz/bundle`: 12 Seiten, davon 5 in `konzepte` (freigegeben) und 7 in `ablaeufe` (4), `glossar` (1), `learnings` (2) (gesperrt) |
+| Markierungsseite | `konzepte/t698-bestand.md` mit 5 Verweisen (Wiki-Link, 2 Seiten im Bundle, Datei `konzepte/t698-anhang.txt`, externe Adresse) und dem Satz „Vorhanden und gesperrt: ablaeufe, glossar, learnings.“ — daran erkennt die Spec am Testsystem den Bestand |
+| Lastseiten | 994 Seiten in `konzepte/last/ordner-0` … `ordner-9`, je Seite 5 Abschnitte und 1 von 100 Quellen (`last-q-<n>.md`, mit `contentHash`) |
+| Summe | `/api/wiki` zeigt im freigegebenen Bereich genau 5 + 1 + 994 = **1.000 Seiten**; 7 weitere Seiten sind gesperrt |
+| Quellen | Quellen des Referenzbundles (`scripts/wiki-abnahme/referenz/quellen`) und `last-q-0.md` … `last-q-99.md` in einem Ordner |
+
+Env-Konfiguration, für den eigenen Lauf in `playwright.wiki-abnahme-t698.config.ts` gesetzt, für das Testsystem so zu setzen:
+
+| Art | Name | Wert | Zeilen |
+| --- | --- | --- | --- |
+| Env (Test) | `PLAYWRIGHT_BASE_URL` | URL des Testsystems | alle |
+| Env (Test) | `PLAYWRIGHT_T698_FREIGEGEBENE_BEREICHE` | `konzepte` (muss gleich `BLOOMMD_WIKI_PUBLIC_AREAS` sein) | K9b |
+| Env (System) | `BLOOMMD_WIKI_PUBLIC` | `1` (sonst antwortet `/api/wiki` mit 404: K6b, K9b, K10d „nicht messbar“) | K6b, K9b, K10d |
+| Env (System) | `BLOOMMD_WIKI_PUBLIC_AREAS` | `konzepte` (`*` macht K9b „nicht messbar“: nichts gesperrt) | K9b |
+| Env (System) | `BLOOMMD_WIKI_DIR` | Ordner des Bestands (persistent, lesbar) | K6b, K9b, K10d |
+| Env (System) | `BLOOMMD_WIKI_SOURCES_DIR` | Ordner der Quellen (persistent, lesbar; ohne ihn ist `sourceMode` nicht `live`, K6b „nicht messbar“) | K6b |
+| Env (System) | `BLOOMMD_REQUIRE_AUTH=1`, `BLOOMMD_E2E_AUTH_BYPASS=1`, `BLOOMMD_E2E_TEST_MODE=1`, `BLOOMMD_LOCAL_DEPLOYMENT=1` | Testmodus (wie `playwright.testsystem.config.ts`) | alle |
+| Env (System, nur eigener Lauf) | `BLOOMMD_WIKI_PROPOSALS_DIR` | schreibbarer Ordner für Vorschläge | K4f |
+
+Befehl am Testsystem (ein Lauf, ein Bericht): `cd apps/app && PLAYWRIGHT_BASE_URL=<Testsystem> PLAYWRIGHT_T698_FREIGEGEBENE_BEREICHE=konzepte PLAYWRIGHT_JSON_OUTPUT_NAME=/tmp/t698-ts.json bunx playwright test -c playwright.testsystem.config.ts --grep @t698 --reporter=list,json`,
+danach `bun run wiki:abnahme --nur K3,K4,K6,K9,K10 --e2e-bericht /tmp/t698-ts.json`.
+
+**Was am Testsystem messbar ist:** K6b, K9b, K10d in einem Lauf mit demselben Bestand. **Nur lokal messbar:** K3b und K4f.
+- K4f legt Vorschläge in `BLOOMMD_WIKI_PROPOSALS_DIR` an und liest und stellt den Wiki-Ordner wieder her; ein fremdes Testsystem gibt dem Test dieses Dateizugriff nicht.
+- K3b braucht die zwei Fälle @t533 K1–K3 (Review-Ansicht): sie schreiben Vorschläge und Seiten in Ordner des Servers, und `playwright.testsystem.config.ts` schließt `wiki-proposals-t533.spec.ts` aus. Am Testsystem laufen 34 von 36 Fällen; der Marker-Fall `@t698 K3b` ist dort „nicht messbar“, nie grün.
+
+Am Testsystem ist „gesperrt und vorhanden“ nur über die Markierungsseite belegt (sie nennt die gesperrten Bereiche), nicht an den Dateien; lokal prüft die Spec zusätzlich die 7 Dateien (Stufe N, nicht E).
+
+Der Lauf löscht nur den eigenen Unterordner `bloommd-e2e-t698` von `BLOOMMD_T698_DIR` (Standard: Temp-Verzeichnis), nie `BLOOMMD_T698_DIR` selbst. Er erwartet **39 bestanden, 0 übersprungen** (34 Fälle der sechs Specs + 5 Fälle @t698); `ci.yml` prüft die Zahl streng.
+
+Kein Deploy und keine Änderung am Testsystem gehören zu diesem Ticket: die Tabelle sagt, was es braucht, nicht, dass es das hat.
+
+## 7. K8c: zehn Zitate durch einen Menschen prüfen
+
+Stichprobe erzeugen (feste Auswahl mit Saat 698, nie vorausgefüllt):
+```sh
+bun run wiki:abnahme --nur K8 --stichprobe /tmp/wiki-k8c-stichprobe.md
+```
+Die Zieldatei darf noch nicht existieren. Pro Eintrag stehen Frage, zu prüfende
+Aussage, wörtlicher Ausschnitt, Quelle und Abschnitt. Pflicht: den eigenen Namen
+hinter `Geprüft von:` eintragen (ohne Namen ist K8c „nicht messbar“). Danach nur hinter
+`Bewertung:` `Ja` oder `Nein` eintragen. Prüfen, ob das Zitat die Frage inhaltlich beantwortet
+und die Quelle die Aussage trägt. Nicht nur das Suchwort prüfen.
+
+Ausgefüllte Datei auswerten:
+```sh
+bun run wiki:abnahme --nur K8 --bewertung /tmp/wiki-k8c-stichprobe.md
+```
+Mindestens 9 von 10 Ja bestehen K8c. Leere oder ungültige Felder sind
+„nicht messbar“; das ist kein Bestehen. Geänderte Aussagen oder ein anderer
+Suchstand machen die alte Datei ebenfalls nicht messbar. Für den vollständigen
+Messlauf `--nur K8` weglassen.

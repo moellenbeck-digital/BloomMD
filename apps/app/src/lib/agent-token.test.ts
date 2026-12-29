@@ -34,6 +34,23 @@ describe("agent access tokens", () => {
     }
   });
 
+  test("a read-only token may use the bundled read (a read that travels as POST) and nothing else with POST (#1364)", () => {
+    for (const agentName of [null, "OpenClaw"]) {
+      const read = { scope: "read" as const, workspaceIds: null, agentName };
+      expect(accessTokenAllows(request("POST", "/api/mindmaps/agent-access/read-many"), read)).toBe(true);
+      expect(accessTokenAllows(request("POST", "/api/mindmaps/agent-access/read-many/"), read)).toBe(true);
+      for (const [method, path] of [
+        ["PUT", "/api/mindmaps/agent-access/read-many"],
+        ["DELETE", "/api/mindmaps/agent-access/read-many"],
+        ["POST", "/api/mindmaps/agent-access/read-many/x"],
+        ["POST", "/api/mindmaps/agent-access/undo"],
+        ["POST", "/api/mindmaps/agent-access/gate-finish"],
+        ["POST", "/api/mindmaps/a.md/read-many"],
+        ["POST", "/api/mindmaps/agent-access%2Fread-many"],
+      ] as const) expect({ method, path, allowed: accessTokenAllows(request(method, path), read) }).toEqual({ method, path, allowed: false });
+    }
+  });
+
   test("a read-only token writes nowhere: no map, node, rename, delete, share link, undo or proposal", () => {
     // The scope decides before any right of the agent does, so not even a proposal can be stored.
     for (const agentName of [null, "OpenClaw"]) {

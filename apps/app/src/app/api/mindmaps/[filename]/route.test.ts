@@ -20,6 +20,10 @@ let quotaUsedBytes = 0;
 let quotaOldBytes = 0;
 
 let agent = false;
+/** Set: the request has no valid identity. */
+let anonymous = false;
+/** Set: reading the map fails like a missing map. */
+let readMissing = false;
 let workspaceRole: "owner" | "editor" | "viewer" = "owner";
 let tokenScope: "read" | "write" = "write";
 let syncWriteCalls = 0;
@@ -32,7 +36,7 @@ let changes: Array<Record<string, unknown>> = [];
 let renamedTo: string[] = [];
 
 mock.module("../../../../lib/auth", () => ({
-  getApiRequestIdentity: async () => agent
+  getApiRequestIdentity: async () => anonymous ? null : agent
     ? { authKind: "access-token", userId: "11111111-1111-4111-8111-111111111111", tokenId: "tok-1", agentName: "OpenClaw", tokenScope }
     : tokenScope === "read"
       ? { authKind: "access-token", userId: "11111111-1111-4111-8111-111111111111", tokenId: "tok-2", tokenScope }
@@ -60,6 +64,7 @@ mock.module("../../../../lib/mindmap-storage", () => ({
     mode: "database",
     workspace: { id: "33333333-3333-4333-8333-333333333333", role: workspaceRole },
     read: async () => {
+      if (readMissing) throw new Error("not found");
       if (folderFile !== null) return parseFile(storedName, folderFile);
       const document = parseFile(storedName, "# Synced\n");
       return {
@@ -511,5 +516,57 @@ describe("PUT /api/mindmaps/:filename in file mode", () => {
     expect((await save({ markdown: mine, baseRevisions: [fileRevision], overwrite: true })).status).toBe(200);
     folderFile = theirs;
     expect((await save({ markdown: mine })).status).toBe(200);
+  });
+});
+
+// Ticket 1299: a single map as raw Markdown, next to the JSON tree.
+describe("GET /api/mindmaps/:filename?format=markdown", () => {
+  const params = { params: Promise.resolve({ filename: "synced.md" }) };
+  const get = (query = "") => GET(new Request(`http://localhost/api/mindmaps/synced.md${query}`), params);
+  const text = "---\ntitle: Synced\ntags:\n  - a\n---\n\n# Synced\n\n## Kind\n\nInhalt\n";
+
+  beforeEach(() => { folderFile = text; });
+  afterEach(() => { folderFile = null; anonymous = false; readMissing = false; agent = false; });
+
+  test("delivers the serialized Markdown with front matter as text/markdown", async () => {
+    const response = await get("?format=markdown");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Type")).toContain("text/markdown");
+    const body = await response.text();
+    expect(body).toStartWith("---\n");
+    expect(body).toContain("title: Synced");
+    expect(body).toContain("# Synced");
+    expect(body).toContain("## Kind");
+    expect(body).toContain("Inhalt");
+    expect(body).not.toContain("bloommd:id");
+  });
+
+  test("without the parameter the answer is the JSON tree as before; format=json is the same", async () => {
+    for (const query of ["", "?format=json"]) {
+      const response = await get(query);
+      expect(response.headers.get("Content-Type")).toContain("application/json");
+      expect(await response.json()).toMatchObject({ frontmatter: { title: "Synced" }, rootId: expect.any(String), fileRevision: expect.any(String) });
+    }
+  });
+
+  test("an unknown format is a 400, not a silent JSON answer", async () => {
+    const response = await get("?format=pdf");
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ code: "UNKNOWN_FORMAT" });
+  });
+
+  test("keeps 401 and 404 of the JSON read", async () => {
+    anonymous = true;
+    expect((await get("?format=markdown")).status).toBe(401);
+    anonymous = false;
+    readMissing = true;
+    const missing = await get("?format=markdown");
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("Content-Type")).toContain("application/json");
+  });
+
+  test("an agent token reads it like the JSON", async () => {
+    agent = true;
+    expect((await get("?format=markdown")).status).toBe(200);
   });
 });

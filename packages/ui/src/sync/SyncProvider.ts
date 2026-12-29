@@ -23,7 +23,7 @@ import {
 } from "./types";
 import { QUOTA_EXCEEDED_CLOSE_CODE, OFFLINE_IDENTITY_CONFLICT_CLOSE_CODE, yDocToDocument } from "@bloommd/core/browser";
 import { getAwarenessColor } from "./presence";
-import { hasPendingChanges, type OfflineStorage } from "./offline-queue";
+import { hasPendingChanges, isContainedIn, type OfflineStorage } from "./offline-queue";
 
 /** Local queue for offline edits (#261). Without it the provider behaves as before. */
 export interface OfflineQueueOptions {
@@ -240,6 +240,8 @@ export class SyncProvider {
   /** The SyncStep2 with this number ends the handshake. */
   private settleAt = 1;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Set while a discard is under way: nothing is written to the queue (#1373). */
+  private queueHeld = false;
   private pending = false;
   private persistHandler: (() => void) | null = null;
   private pageHideHandler: (() => void) | null = null;
@@ -332,6 +334,11 @@ export class SyncProvider {
       baseIsGuess: this.baseIsStartState,
       ...(this.lineageId ? { lineageId: this.lineageId, log: [...this.log], ...(this.logGone ? { logGone: true as const } : {}) } : {}),
     };
+  }
+
+  /** The server's state has arrived on this connection; "connected" alone only says the socket is open. */
+  isSynced(): boolean {
+    return this.status === "connected" && this.acked;
   }
 
   getStatus(): SyncStatus {
@@ -592,6 +599,11 @@ export class SyncProvider {
     };
   }
 
+  /** Writes now what still waits for the timer, so that a load right after this reads it (#1363). */
+  flushQueue(): void {
+    if (this.saveTimer) void this.saveNow();
+  }
+
   /**
    * The state to compare later edits with, when the room is left: what counts as agreed with the
    * server. Edits that were not delivered are not part of it (#1248).
@@ -640,6 +652,39 @@ export class SyncProvider {
     this.stopPersisting();
     this.destroy();
     await offline?.storage.clear(offline.key);
+  }
+
+  holdQueue(): void {
+    this.queueHeld = true;
+  }
+
+  /** The discard did not happen: what is on screen is queued again. */
+  releaseQueue(): void {
+    this.queueHeld = false;
+    void this.saveNow();
+  }
+
+  /**
+   * Leaves the queue as the note was at `kept`: the user discarded what came after (#1373). Older
+   * queued edits stay. A record that holds anything this session does not know (a second tab wrote
+   * it) is left alone.
+   */
+  async discardQueuedAfter(kept: Uint8Array): Promise<void> {
+    const offline = this.offline;
+    if (!offline) return;
+    const own = Y.encodeStateAsUpdate(this.doc);
+    this.offline = null;
+    this.stopPersisting();
+    const record = await offline.storage.load(offline.key);
+    if (!record?.base || !isContainedIn(record.state, own)) return;
+    // What the server agreed to stays in: a state without it would read as a deletion.
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, record.base);
+    Y.applyUpdate(doc, kept);
+    // The change log names the discarded edits; without one the provider marks it as unknown.
+    const { log: _log, logGone: _logGone, ...rest } = record;
+    await offline.storage.save(offline.key, { ...rest, state: Y.encodeStateAsUpdate(doc), savedAt: Date.now() });
+    doc.destroy();
   }
 
   destroy(): void {
@@ -1172,7 +1217,7 @@ export class SyncProvider {
   /** Writes the local state and the base. Failures are logged, never thrown: sync keeps working. */
   private async saveNow(): Promise<void> {
     const offline = this.offline;
-    if (!offline) return;
+    if (!offline || this.queueHeld) return;
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;

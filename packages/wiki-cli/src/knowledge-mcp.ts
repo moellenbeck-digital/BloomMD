@@ -5,7 +5,7 @@
 import { KNOWLEDGE_NODE_PATCH_FIELDS, KNOWLEDGE_STATUSES, KNOWLEDGE_TASK_STATUSES, parseKnowledgeFrontmatterInput, parseKnowledgeNodeInputs, type KnowledgeNodeInput, type KnowledgeTaskStatus } from "@bloommd/core/knowledge";
 import { SEARCH_MODES } from "@bloommd/core/hybrid-ranking";
 import { AgentLoopGuard, AGENT_LOOP_DEFAULT_MAX_STEPS, AGENT_LOOP_MESSAGES, AgentLoopRefusedError, parseAgentLoopId } from "@bloommd/core/agent-loop";
-import { McpTextResult, mcpResultText, type McpServerOptions, type McpTool } from "./mcp";
+import { assertForAgentSupported, McpTextResult, mcpResultText, type McpServerOptions, type McpTool } from "./mcp";
 import { accessScope } from "./vault-agents";
 import { INGEST_MAX_DEPTH, INGEST_MAX_NODES, INGEST_MAX_TEXT_CHARS, INGEST_TEMPLATE_IDS, parseIngestNodes, type KnowledgeService } from "./knowledge-service";
 
@@ -27,12 +27,20 @@ const loopProperty = {
   },
 };
 
+const forAgentProperty = {
+  forAgent: {
+    type: "string",
+    description: "Set it when you read to answer another agent: that agent's name. The answer then holds only what BOTH of you may read (it can only narrow your own rights). A name the vault does not know gives nothing. Vault only; tools without this parameter refuse it.",
+  },
+};
+
 /** The reading and searching tools: with `loop` they run as a step of that loop. Templates (static text) and the owner-side tools are not among them. */
 export const LOOP_TOOLS: ReadonlySet<string> = new Set([
   "bloommd_overview",
   "bloommd_search",
   "bloommd_stale",
   "bloommd_gate_start",
+  "bloommd_agent_context",
   "bloommd_release_list",
   "bloommd_get_map",
   "bloommd_get_node",
@@ -101,13 +109,13 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     title: "Übersicht",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "Areas (top-level folders such as Schule, Arbeit, Projekte, Gespräche), the maps in them and what the agent may do per area. Call first.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { ...loopProperty, ...targetProperty } },
+    inputSchema: { type: "object", additionalProperties: false, properties: { ...forAgentProperty, ...loopProperty, ...targetProperty } },
   },
   {
     name: "bloommd_search",
     title: "Suchen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "Full-text search over node titles and content and over the frontmatter (tags, scope, source, status, title), to find where new information belongs or which learning applies to a role or component. A map matches when every word of the query occurs somewhere in it (nodes or frontmatter, any order, any case); hits are the nodes containing at least one word. Filters: status (exact), tag (exact, any case), scope (substring); query may be empty when a filter is set. Every hit (node, frontmatter and map hits) shows status, stale_after, expired, replaced_by (the successor map of a map with status ersetzt) and ageDays when the map has them. Every node hit has a citation to check it: source (path), section (heading and nodeId), version (the one bloommd_get_map shows for that map; it changes when the map changes) and excerpt (word for word from the node, as bloommd_get_node shows it); a citation names only maps you may read. Expired maps and maps with status veraltet/ersetzt/verworfen are left out unless includeStale is true (a status filter always applies as given). mode: keyword (default, the search described above), semantic (nodes nearest in meaning to the query) or hybrid (both, fused by rank); semantic and hybrid answer with at most 5 nodes, each with rank, foundBy (lexikalisch, semantisch, beides) and a citation from the current text of the map. Where there is no semantic search (a vault, switched off for the workspace) hybrid returns the keyword hits and semantic none, both with the hint \"semantisch nicht verfügbar\". With 0 hits for a question (a question mark or more than 3 words) the answer has hint \"Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)\" (in keyword mode too; after \"semantisch nicht verfügbar\" it is appended with \" · \"): search with 2–3 keywords. Any other mode is refused.",
+    description: "Full-text search over node titles and content and over the frontmatter (tags, scope, source, status, title), to find where new information belongs or which learning applies to a role or component. A map matches when every word of the query occurs somewhere in it (nodes or frontmatter, any order, any case); hits are the nodes containing at least one word. With no hits, similar may name up to 3 maps that cover most of the query in other word forms (path, title): a suggestion, not a match — read the map before you rely on it. Filters: status (exact), tag (exact, any case), scope (substring); query may be empty when a filter is set. Every hit (node, frontmatter and map hits) shows status, stale_after, expired, replaced_by (the successor map of a map with status ersetzt) and ageDays when the map has them. Every node hit has a citation to check it: source (path), section (heading and nodeId), version (the one bloommd_get_map shows for that map; it changes when the map changes) and excerpt (word for word from the node, as bloommd_get_node shows it); a citation names only maps you may read. Expired maps and maps with status veraltet/ersetzt/verworfen are left out unless includeStale is true (a status filter always applies as given). mode: keyword (default, the search described above), semantic (nodes nearest in meaning to the query) or hybrid (both, fused by rank); semantic and hybrid answer with at most 5 nodes, each with rank, foundBy (lexikalisch, semantisch, beides) and a citation from the current text of the map. Where there is no semantic search (a vault, switched off for the workspace) hybrid returns the keyword hits and semantic none, both with the hint \"semantisch nicht verfügbar\". With 0 hits for a question (a question mark or more than 3 words) the answer has hint \"Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)\" (in keyword mode too; after \"semantisch nicht verfügbar\" it is appended with \" · \"): search with 2–3 keywords. Any other mode is refused.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -119,7 +127,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         tag: { type: "string", description: "Only maps with this tag (exact, case-insensitive), e.g. a role like coder." },
         scope: { type: "string", description: "Only maps whose scope contains this text (case-insensitive), e.g. a component." },
         includeStale: { type: "boolean", description: "Also return expired maps and maps with status veraltet, ersetzt or verworfen." },
-        ...loopProperty, ...targetProperty,
+        ...forAgentProperty, ...loopProperty, ...targetProperty,
       },
     },
   },
@@ -150,6 +158,21 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         ...loopProperty, ...targetProperty,
       },
       required: ["task", "area"],
+    },
+  },
+  {
+    name: "bloommd_agent_context",
+    title: "Start-Wissen des Agenten",
+    annotations: { readOnlyHint: true, openWorldHint: false },
+    description: "Load your start knowledge in one call, always the same way, without searching: the start page of an area (bereich/Übersicht; default: your own team area Team/<your name>, else the one Team area your rights name) and the cards it links to directly (one level only, in the order of the links). Only released cards are instructions: status stable, trust tier verified (the newest verified entry matches the current text and was not set by you yourself), freigabe freigegeben (#636, never released by its own author) and not expired. Answer: karten (start page first; per card pfad, titel, typ — the type of the front matter, e.g. skill —, version, hash and gliederung, the content as outline), hinweise (linked cards that are not released: pfad and grund such as entwurf, generated, outdated, nicht_verifiziert, selbst_verifiziert, vorgeschlagen, abgelaufen — never content, never an instruction), abgeschnitten (released cards that did not fit maxZeichen completely; a card is never shown in part) and ausgeblendet (only a number: links into areas you may not read are not followed). Errors come as ok: false with code startseite_fehlt, startseite_nicht_freigegeben, bereich_fehlt, limit_zu_klein or ungueltige_eingabe. Same answer as the CLI agent context.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        bereich: { type: "string", description: "Area with the start page, e.g. Team/ops. Default: your own team area." },
+        maxZeichen: { type: "integer", minimum: 500, maximum: 200000, description: "Size limit for all cards together (default 20000)." },
+        ...loopProperty, ...targetProperty,
+      },
     },
   },
   {
@@ -201,22 +224,22 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
     name: "bloommd_get_map",
     title: "Map lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
-    description: "A map as outline: every node with id, parent, title, content and metadata, plus the version for safe updates. updatedAt (YYYY-MM-DD) is the day an agent write last changed the node, present only when known; people's edits do not set it, so the node may be newer, and a missing value means unknown. For a large map pass nodeId: only that node and everything below it (title, rootId and version stay those of the map); an unknown nodeId is refused.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Only this node and everything below it (id from bloommd_search or bloommd_get_map)." }, ...loopProperty, ...targetProperty }, required: ["path"] },
+    description: "A map as outline: every node with id, parent, title, content and metadata, plus the version for safe updates. On top level it also shows the map's trust fields, each only when the map has it: status, review_by, stale_after, owner, expired (true when review_by is past), replaced_by and ageDays, and for a knowledge map freigabe (entwurf, zur-freigabe or freigegeben, as the release gate sees it; an old map without freigabe but with status bestätigt and a valid sign-off counts as freigegeben), so you need not read the map head yourself. With nodeId the same fields of the map are shown. updatedAt (YYYY-MM-DD) is the day an agent write last changed the node, present only when known; people's edits do not set it, so the node may be newer, and a missing value means unknown. For a large map pass nodeId: only that node and everything below it (title, rootId and version stay those of the map); an unknown nodeId is refused.",
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Only this node and everything below it (id from bloommd_search or bloommd_get_map)." }, ...forAgentProperty, ...loopProperty, ...targetProperty }, required: ["path"] },
   },
   {
     name: "bloommd_get_node",
     title: "Knoten lesen",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "ONE node of a map: title, content, metadata, parent, child ids and relations, plus the map's version for safe updates (bloommd_update_node), and updatedAt when known (day of the last agent change; the node may be newer). An unknown nodeId is refused. A relation into another map (\"<map path>#<nodeId>\") comes back with resolved: state ok (path, nodeId and title of the target), missing (the map or node does not exist any more) or unavailable (the map is not readable for you; no title, no status). Use bloommd_get_map for the whole outline.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Node id from bloommd_get_map or bloommd_search." }, ...loopProperty, ...targetProperty }, required: ["path", "nodeId"] },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string" }, nodeId: { type: "string", description: "Node id from bloommd_get_map or bloommd_search." }, ...forAgentProperty, ...loopProperty, ...targetProperty }, required: ["path", "nodeId"] },
   },
   {
     name: "bloommd_backlinks",
     title: "Rückverweise",
     annotations: { readOnlyHint: true, openWorldHint: false },
     description: "Which maps and nodes link to a map or note ([[Note]] or Markdown link): per hit path, area, title, nodeId and nodeTitle (empty above the first heading), line and the link as written. Only maps the agent can read are searched.",
-    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "The map or note that is linked to." }, ...loopProperty, ...targetProperty }, required: ["path"] },
+    inputSchema: { type: "object", additionalProperties: false, properties: { path: { type: "string", description: "The map or note that is linked to." }, ...forAgentProperty, ...loopProperty, ...targetProperty }, required: ["path"] },
   },
   {
     name: "bloommd_workspace_index",
@@ -251,6 +274,23 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         ...targetProperty,
       },
       required: ["area", "title"],
+    },
+  },
+  {
+    name: "bloommd_propose_area",
+    title: "Bereich vorschlagen",
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    description: "Ask the workspace owner for an area you have no right in. Use it when bloommd_create_map answers 404 AREA_UNKNOWN (the area does not exist for you) or 403 AGENT_NO_ACCESS, and none of allowedAreas fits. It stores a request that the owner sees with your agent name, the area, your reason and the right you ask for; it changes no right and creates no map. The owner accepts (possibly with another right) or declines; after that bloommd_create_map works in the area, otherwise it still answers 404. Asking twice for the same area returns the waiting request. BloomMD cloud only. Never approve the request yourself.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        area: { type: "string", description: "The area you need, e.g. 'Arbeit/Notizen'." },
+        reason: { type: "string", maxLength: 500, description: "One sentence: why you need this area." },
+        access: { type: "string", enum: ["read", "propose", "write"], description: "The right you ask for; default propose (your changes wait for the owner's review)." },
+        ...targetProperty,
+      },
+      required: ["area", "reason"],
     },
   },
   {
@@ -341,7 +381,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
         assignee: { type: "string", description: "Same as owner." },
         dueBefore: { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$", description: "YYYY-MM-DD; due on or before this day." },
         includeUndated: { type: "boolean", description: "With dueBefore: also open tasks without a due date, listed last. No effect without dueBefore." },
-        ...loopProperty, ...targetProperty,
+        ...forAgentProperty, ...loopProperty, ...targetProperty,
       },
     },
   },
@@ -356,7 +396,7 @@ export const KNOWLEDGE_TOOLS: McpTool[] = [
       properties: {
         area: { type: "string" },
         decision: { type: "string", enum: ["proposed", "accepted", "rejected"], description: "Only decisions in this state." },
-        ...loopProperty, ...targetProperty,
+        ...forAgentProperty, ...loopProperty, ...targetProperty,
       },
     },
   },
@@ -437,7 +477,7 @@ export const KNOWLEDGE_INSTRUCTIONS = [
   "4. Private material (school, own conversations) goes to target vault; work and team material to target cloud when it is configured.",
   "5. Raw text (transcript, chat, note): structure it yourself, then bloommd_ingest files it as a map from a template with the original word for word as the source node; never put credentials or personal data in it.",
   "If a change comes back as 'proposed', the owner reviews it; tell them. Never try to approve proposals yourself.",
-  "Before you work on a task: bloommd_gate_start (task, area) first. It checks your right for the area, returns the released, not expired knowledge of the area (only released maps count as reliable) and writes the start note that gate finish needs. After the work: bloommd_gate_finish (same task) checks that you added or updated knowledge (owner, review_by, source set) or gave a reason why there is nothing new, and puts the knowledge maps you wrote on freigabe: zur-freigabe. A reviewer releases them (bloommd_release_grant); you never release a map you wrote yourself.",
+  "At the start: bloommd_agent_context loads your start page and the released cards it links to (everything else is only a hint, never an instruction). Before you work on a task: bloommd_gate_start (task, area) first. It checks your right for the area, returns the released, not expired knowledge of the area (only released maps count as reliable) and writes the start note that gate finish needs. After the work: bloommd_gate_finish (same task) checks that you added or updated knowledge (owner, review_by, source set) or gave a reason why there is nothing new, and puts the knowledge maps you wrote on freigabe: zur-freigabe. A reviewer releases them (bloommd_release_grant); you never release a map you wrote yourself.",
   "Reading: bloommd_get_node returns one node (parent, child ids, relations, map version); bloommd_backlinks lists the maps and nodes that link to a map or note; bloommd_workspace_index reports link health over all readable maps (broken links, stale anchors or targets, duplicate node ids, broken relations into other maps) and, with path, the backlinks of one map's headings; bloommd_changes with since lists your changes from a date or time on.",
   "Trust fields (status, stale_after, owner, review_by, verified, scope, replaced_by) can be set with bloommd_create_map and bloommd_update_map; verified appends. Every knowledge map names its owner and review_by (stale_after is the old name of review_by); extending review_by needs a source as evidence. bloommd_stale lists maps that are expired (review_by passed) or about to expire (withoutOwner: maps without owner), so they can be re-checked, renewed or retired; with nodesUpdatedBefore or nodesOlderThanDays also single nodes not changed by an agent since then (check their source before relying on them).",
   "The owner can leave requests on map nodes: check bloommd_requests regularly, read the map, and answer each with bloommd_answer_request (optionally with nodes for that map).",
@@ -456,7 +496,22 @@ function nodes(args: Record<string, unknown>, minItems: number): KnowledgeNodeIn
 }
 
 /** Query tools that refuse what their inputSchema does not allow: an ignored filter makes the result look filtered. */
-const STRICT_TOOLS = new Set(["bloommd_changed_maps", "bloommd_tasks", "bloommd_decisions", "bloommd_stale", "bloommd_gate_start", "bloommd_gate_finish"]);
+const STRICT_TOOLS = new Set(["bloommd_changed_maps", "bloommd_tasks", "bloommd_decisions", "bloommd_stale", "bloommd_gate_start", "bloommd_gate_finish", "bloommd_agent_context"]);
+
+/** A name no reading tool declares that callers may still send; it is left unread. */
+const TOLERATED_UNDECLARED = new Set(["limit"]);
+
+/**
+ * A misspelt `forAgent` must never be ignored (the read would answer unfiltered), and no list of misspellings is
+ * complete: a reading tool refuses every name it does not declare.
+ */
+function refuseUndeclaredOnRead(name: string, args: Record<string, unknown>): void {
+  const tool = KNOWLEDGE_TOOLS.find((candidate) => candidate.name === name);
+  if (!tool?.annotations?.readOnlyHint) return;
+  const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+  const refused = Object.keys(args).find((key) => !Object.hasOwn(properties, key) && !TOLERATED_UNDECLARED.has(key));
+  if (refused !== undefined) throw new Error(`${name} does not support "${refused}". Nothing was read or changed.`);
+}
 
 /**
  * Checks names, types (string, boolean, integer, array of enum values), enums and integer minimums of
@@ -535,9 +590,14 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
     return guard.step(loop, run);
   };
   const dispatch = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+      assertForAgentSupported(KNOWLEDGE_TOOLS, name, args);
       if (STRICT_TOOLS.has(name)) checkArguments(name, args);
+      else refuseUndeclaredOnRead(name, args);
       const service = pick(args);
-      return loopStep(name, args, service, () => execute(name, args, service));
+      // Only a missing key means "not for another agent": null, a number or "" is refused, never ignored.
+      const reader = Object.hasOwn(args, "forAgent") ? service.forAgent(string(args, "forAgent", true)!) : service;
+      // The loop guard stays with the caller's own service; only what the step reads is narrowed.
+      return loopStep(name, args, service, () => execute(name, args, reader));
   };
   const execute = async (name: string, args: Record<string, unknown>, service: KnowledgeService): Promise<unknown> => {
       const meta = { reason: string(args, "reason"), source: string(args, "source") };
@@ -569,6 +629,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           return quiet ? new McpTextResult("NO_REPLY", result) : result;
         }
         case "bloommd_gate_start": return service.gateStart({ task: args.task, area: args.area, limit: args.limit });
+        case "bloommd_agent_context": return service.agentContext({ bereich: args.bereich, maxZeichen: args.maxZeichen });
         case "bloommd_gate_finish": return service.gateFinish({ task: args.task, nothingNew: args.nothingNew });
         case "bloommd_release_list": return service.releaseQueue(string(args, "area") ?? "");
         case "bloommd_release_request": return service.requestRelease({ path: string(args, "path", true)!, version: string(args, "version"), ...meta });
@@ -588,6 +649,7 @@ export function knowledgeServerOptions(targets: KnowledgeTargets, version: strin
           frontmatter: parseKnowledgeFrontmatterInput(args),
           ...meta,
         });
+        case "bloommd_propose_area": return service.proposeArea({ area: string(args, "area", true), reason: string(args, "reason", true), access: string(args, "access") });
         case "bloommd_team_init": return service.teamInit({ team: string(args, "team", true)!, owner: string(args, "owner"), ...meta });
         case "bloommd_ingest": {
           // template and title are checked at run time: a new map needs them, inMap must not get them.

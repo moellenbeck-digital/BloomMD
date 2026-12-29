@@ -9,6 +9,7 @@
  */
 import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { latestLink } from "./fixtures/mail-outbox";
+import { clientAddressHeaders } from "./fixtures/client-address";
 
 const PASSWORD = "Testpass12345";
 const API_ORIGIN = (process.env.PLAYWRIGHT_BASE_URL?.trim() || `http://localhost:${process.env.PLAYWRIGHT_PORT ?? "3211"}`).replace(/\/$/, "");
@@ -31,8 +32,7 @@ const goalMarkdown = (who: string) => markdown(`${who} Ziel`, ["## Ergebnis"]);
 async function prepare(page: Page, caseId: string, folder: Record<string, string>) {
   // `page.request` teilt die Cookies mit der Seite: eine Anmeldung gilt für API und Oberfläche.
   const request = page.request;
-  // Eigene Quelladresse je Fall: das Anmelde-Limit zählt sonst alle Specs des Laufs zusammen.
-  const headers = { ...HEADERS, "x-forwarded-for": `10.82.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}` };
+  const headers = { ...HEADERS, ...clientAddressHeaders() };
   const email = `e2e-t882s-${caseId}-${runId}@bloommd.local`;
   const signup = await request.post("/api/auth/signup", {
     headers,
@@ -55,7 +55,7 @@ async function prepare(page: Page, caseId: string, folder: Record<string, string
       constructor(public name: string) {}
       async getFile() {
         const content = files[this.name] ?? "";
-        return { text: async () => content, lastModified: 1, size: content.length };
+        return { arrayBuffer: async () => new TextEncoder().encode(content).buffer, text: async () => content, lastModified: 1, size: content.length };
       }
       async queryPermission() { return "granted"; }
       async requestPermission() { return "granted"; }
@@ -108,6 +108,7 @@ async function cloudTitles(request: APIRequestContext, filename: string): Promis
 const folderFiles = (page: Page) => page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder);
 const node = (page: Page, title: string) => page.locator(`[data-testid="mindmap-node"][data-node-label="${title}"]`).first();
 
+// Öffnen per Tastatur: die neu geladene Liste darf den Fokus nicht vom Eintrag wegholen (#1323).
 async function openCloudMap(page: Page, filename: string) {
   await page.getByTitle(/Open file browser|Datei-Browser/).click();
   await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).press("Enter");
@@ -230,7 +231,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await page.reload();
     await openFolder(page);
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
-    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
 
     await node(page, "CLOUD Ziel").dblclick();
     const input = page.locator('[data-testid="mindmap-node"] input').first();
@@ -296,7 +297,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await createCloudMap(request, source, goalMarkdown("CLOUD"));
     await page.reload();
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
-    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).press("Enter");
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).click();
     await expect(node(page, "CLOUD Ziel")).toBeVisible();
     const sourceBefore = await cloudTitles(request, source);
 
@@ -336,7 +337,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await createCloudMap(request, `Team – e2e-t882s-taken-${runId}.md`, goalMarkdown("BELEGT"));
     await page.reload();
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
-    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).press("Enter");
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).click();
     await expect(node(page, "CLOUD Ziel")).toBeVisible();
     // Nur ein verbundener Raum speichert den neuen Titel selbst; vorher schriebe ihn die App.
     await expect(page.getByTestId("sync-status")).toContainText(/Synced|Synchronisiert/);
@@ -365,7 +366,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     const open = async (tab: Page) => {
       await tab.reload();
       await tab.getByTitle(/Open file browser|Datei-Browser/).click();
-      await tab.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).press("Enter");
+      await tab.locator(`[data-testid="file-drawer-open-file"][data-filename="${source}"]`).click();
       await expect(node(tab, "CLOUD Ziel")).toBeVisible();
       await expect(tab.getByTestId("sync-status")).toContainText(/Synced|Synchronisiert/);
     };
@@ -422,7 +423,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await page.reload();
     await openFolder(page);
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
-    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
     await expect(node(page, "CLOUD Ziel")).toBeVisible();
 
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
@@ -479,7 +480,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
         });
         await page.reload();
         await page.getByTitle(/Open file browser|Datei-Browser/).click();
-        await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+        await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
         await expect(node(page, "CLOUD Ziel")).toBeVisible();
         await expect.poll(() => asked).toBe(true);
 
@@ -545,14 +546,20 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
       await page.reload();
       const open = async (filename: string, who: string) => {
         await page.getByTitle(/Open file browser|Datei-Browser/).click();
-        await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).press("Enter");
+        await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${filename}"]`).click();
         await expect(node(page, `${who} Ziel`)).toBeVisible();
       };
       await open(other, "ANDERE");
-      const connecting = page.waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 }).catch(() => null);
+      const connecting = page
+        .waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 })
+        .then(() => true, () => false);
       await open(goal, "CLOUD");
-      await Promise.race([connecting, page.waitForTimeout(5_000)]);
-      if (room === "verbunden") await page.waitForTimeout(3_000);
+      // Ohne Socket gibt es kein Trennen, das sich zurückhalten ließe: dann hier abbrechen, nicht später bei `held` (#1453).
+      expect(await connecting, `Kein WebSocket zum Sync-Raum ${roomId} der Map ${goal} innerhalb von 30 s`).toBe(true);
+      if (room === "verbunden") {
+        await expect(page.getByTestId("sync-status"), `Sync-Raum der Map ${goal} ist verbunden`).toContainText(/Synced|Synchronisiert/);
+        await page.waitForTimeout(3_000);
+      }
       // Die Verbindung wird sofort geschlossen (der Server erfährt es wie sonst auch). Zurückgehalten
       // wird nur, worauf `disconnectAndWait` wartet: das Schließ-Ereignis und der Ersatz-Timeout von 1 s.
       await page.evaluate((name) => {
@@ -714,7 +721,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
       });
       await page.reload();
       await page.getByTitle(/Open file browser|Datei-Browser/).click();
-      await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+      await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
       await expect(node(page, "Zweiter Stand")).toBeVisible();
       await expect.poll(() => tickets).toBeGreaterThan(0);
       await openRestore(page);
@@ -743,7 +750,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await openFolder(page);
     const tabs = page.locator(`[data-testid="mindmap-tab"][data-filename="${goal}"]`);
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
-    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).press("Enter");
+    await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
     await expect(tabs).toHaveCount(1);
 
     await openLocal(page, goal);

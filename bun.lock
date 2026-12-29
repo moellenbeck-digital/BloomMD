@@ -30,7 +30,7 @@
     },
     "apps/app": {
       "name": "@bloommd/web-app",
-      "version": "0.8.0-develop.65",
+      "version": "0.8.0-develop.85",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -54,6 +54,7 @@
         "@types/node": "^26.2.0",
         "@types/react": "^19.2.18",
         "@types/react-dom": "^19.2.4",
+        "happy-dom": "^21.0.4",
         "tailwindcss": "^4.3.3",
         "typescript": "^7.0.2",
       },
@@ -84,7 +85,7 @@
     },
     "apps/marketing": {
       "name": "@bloommd/marketing",
-      "version": "0.8.0-develop.65",
+      "version": "0.8.0-develop.85",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "@bloommd/ui": "workspace:*",
@@ -474,7 +475,7 @@
     },
     "packages/sync": {
       "name": "@bloommd/sync",
-      "version": "0.8.0-develop.65",
+      "version": "0.8.0-develop.85",
       "dependencies": {
         "@bloommd/core": "workspace:*",
         "hono": "^4.13.26",
@@ -528,7 +529,7 @@
     },
     "packages/wiki-cli": {
       "name": "@bloommd/wiki-cli",
-      "version": "0.8.0-develop.73",
+      "version": "0.8.0-develop.83",
       "bin": {
         "bloommd-wiki": "./src/cli.ts",
       },

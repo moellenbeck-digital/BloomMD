@@ -43,7 +43,7 @@ export interface SharedDocumentMirrorOptions {
  * mirror write into a second cloud mutation.
  */
 export class SharedDocumentMirror {
-  private binding: SharedDocumentBinding;
+  protected binding: SharedDocumentBinding;
   private readonly file: SharedDocumentMirrorFileAdapter;
   private readonly hashMarkdown: (markdown: string) => string;
   private readonly publishLocalMarkdown: (markdown: string, expectedCloudVersion: number) => Promise<SharedDocumentMirrorPublishResult>;
@@ -136,7 +136,7 @@ export class SharedDocumentMirror {
     });
   }
 
-  private async handleLocalMarkdownNow(markdown: string): Promise<SharedDocumentMirrorResult> {
+  protected async handleLocalMarkdownNow(markdown: string): Promise<SharedDocumentMirrorResult> {
     const markdownHash = this.hashMarkdown(markdown);
     if (markdownHash === this.binding.lastAcknowledgedMarkdownHash) return { kind: "echo" };
     if (this.binding.connectionState === "revoked") return { kind: "revoked" };
@@ -166,7 +166,7 @@ export class SharedDocumentMirror {
     }
   }
 
-  private async applyRemoteMarkdownNow(markdown: string, cloudVersion: number): Promise<SharedDocumentMirrorResult> {
+  protected async applyRemoteMarkdownNow(markdown: string, cloudVersion: number): Promise<SharedDocumentMirrorResult> {
     const remoteHash = this.hashMarkdown(markdown);
     if (this.binding.connectionState === "revoked") return { kind: "revoked" };
 
@@ -185,7 +185,7 @@ export class SharedDocumentMirror {
     return { kind: "mirrored", cloudVersion };
   }
 
-  private transition(event: Parameters<typeof transitionSharedDocumentState>[1]): void {
+  protected transition(event: Parameters<typeof transitionSharedDocumentState>[1]): void {
     const state: SharedDocumentState = { kind: this.binding.connectionState as SharedDocumentConnectionState, binding: this.binding };
     const next = transitionSharedDocumentState(state, event);
     if (next.kind === "connected" || next.kind === "offline" || next.kind === "conflict" || next.kind === "revoked") {
@@ -194,7 +194,7 @@ export class SharedDocumentMirror {
     }
   }
 
-  private async enqueue<T>(operation: () => Promise<T>): Promise<T> {
+  protected async enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.operation.then(operation, operation);
     this.operation = next.then(() => undefined, () => undefined);
     return next;

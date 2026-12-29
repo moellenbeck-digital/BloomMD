@@ -218,6 +218,9 @@ export interface Translations {
   conflictLoadStored: string;
   conflictSaveCopy: string;
   conflictKeepMine: string;
+  /** %title% is the replaced title. */
+  replacedTitleNotice: string;
+  replacedTitleRestore: string;
   conflictCopyBadge: string;
   conflictCopyTooltip: string;
   conflictCopyBannerTitle: string;
@@ -266,6 +269,7 @@ export interface Translations {
   syncUnsentLargeChange: string;
   syncUnsentLargeChangeWarning: string;
   syncUnsentLargeChangeDownload: string;
+  syncUnsentOtherNotes: string;
   syncFailureDocumentConflict: string;
   syncFailureAccessRevoked: string;
   syncFailureUnauthorized: string;
@@ -843,6 +847,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Gespeicherte Fassung laden",
     conflictSaveCopy: "Als Kopie speichern",
     conflictKeepMine: "Meine Fassung behalten",
+    replacedTitleNotice: "Dein Titel „%title%“ wurde ersetzt.",
+    replacedTitleRestore: "Wiederherstellen",
     conflictCopyBadge: "Konfliktkopie",
     conflictCopyTooltip: "Diese Notiz entstand, weil sie auf zwei Geräten gleichzeitig geändert wurde. Sie enthält die Änderungen, die sich nicht in das Original übernehmen ließen.",
     conflictCopyBannerTitle: "Das ist eine Konfliktkopie",
@@ -892,6 +898,7 @@ export const translations: Record<Locale, Translations> = {
   syncUnsentLargeChange: "Noch nicht gespeichert",
   syncUnsentLargeChangeWarning: "Eine große Eingabe ist nicht auf dem Server gespeichert. Lade die Notiz herunter, bevor du die Seite schließt.",
   syncUnsentLargeChangeDownload: "Notiz herunterladen",
+  syncUnsentOtherNotes: "Ungesendete Änderungen in anderen Notizen. Öffne eine Notiz, um sie zu prüfen:",
   syncFailureAccessRevoked: "Zugriff auf diesen Workspace wurde entzogen",
   syncFailureUnauthorized: "Zugriff nicht autorisiert",
     syncFailureTicketRefresh: "Sync-Ticket konnte nicht erneuert werden",
@@ -1019,7 +1026,7 @@ export const translations: Record<Locale, Translations> = {
     workspaceAccessLoading: "Workspace-Berechtigung wird noch geladen.",
     workspaceReadOnly: "Dieser Workspace ist schreibgeschützt (Viewer).",
     derivedWorkspaceSave: "Workspace-Ansichten sind abgeleitet. Öffne einen Datei-Node, um die Markdown-Datei zu bearbeiten und zu speichern.",
-    documentConflict: "Das Dokument wurde in der Cloud geändert. Lade es vor dem Speichern neu.",
+    documentConflict: "Das Dokument wurde an anderer Stelle geändert. Lade es vor dem Speichern neu.",
     syncRoomActive: "Dieses Dokument ist aktuell in einer Sync-Sitzung geöffnet. Änderungen werden über die Verbindung gespeichert.",
     syncRoomSaveFailed: "Synchronisation nicht verfügbar. Lokale Änderung bleibt erhalten; später erneut speichern.",
     fileSaveFailed: "Datei konnte nicht gespeichert werden.",
@@ -1462,6 +1469,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Load stored version",
     conflictSaveCopy: "Save as copy",
     conflictKeepMine: "Keep my version",
+    replacedTitleNotice: "Your title “%title%” was replaced.",
+    replacedTitleRestore: "Restore",
     conflictCopyBadge: "Conflict copy",
     conflictCopyTooltip: "This note was created because it was changed on two devices at the same time. It holds the changes that could not be merged into the original.",
     conflictCopyBannerTitle: "This is a conflict copy",
@@ -1511,6 +1520,7 @@ export const translations: Record<Locale, Translations> = {
   syncUnsentLargeChange: "Not saved yet",
   syncUnsentLargeChangeWarning: "A large input is not saved on the server. Download the note before you close the page.",
   syncUnsentLargeChangeDownload: "Download note",
+  syncUnsentOtherNotes: "Unsent changes in other notes. Open a note to check it:",
   syncFailureAccessRevoked: "Access to this workspace was revoked",
   syncFailureUnauthorized: "Access not authorized",
     syncFailureTicketRefresh: "Could not renew sync ticket",
@@ -1638,7 +1648,7 @@ export const translations: Record<Locale, Translations> = {
     workspaceAccessLoading: "Workspace permissions are still loading.",
     workspaceReadOnly: "This workspace is read-only (viewer).",
     derivedWorkspaceSave: "Workspace views are derived. Open a file node to edit and save the Markdown file.",
-    documentConflict: "The document changed in the cloud. Reload before saving.",
+    documentConflict: "The document was changed elsewhere. Reload before saving.",
     syncRoomActive: "This document is currently open in a sync session. Changes are saved through the connection.",
     syncRoomSaveFailed: "Sync unavailable. Local change is kept; retry after reconnect.",
     fileSaveFailed: "The file could not be saved.",

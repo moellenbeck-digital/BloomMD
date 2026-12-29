@@ -1,7 +1,8 @@
 import * as Y from "yjs";
 import { shortId } from "./ids";
+import { parseFile, serializeForTransport } from "./parser";
 import { yDocToDocument, yReplaceNodeEntry } from "./yjs-bridge";
-import { yDeleteNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
+import { yDeleteNode, yMoveNode, yRenameNode, yUpdateNodeMetadata } from "./yjs-operations";
 import { yUpdateContentDiff } from "./yjs-content-sync";
 import { MAX_HEADING_LEVEL, type MindMapDocument, type MindMapNode, type MindMapNodeMetadata } from "./types";
 
@@ -60,7 +61,7 @@ export interface NodeConflict {
   /** The state the client brought (it arrived last and stays in the node). */
   local: NodeText;
   /** The state the server had before the merge (becomes the copy). */
-  server: NodeText;
+  server: NodeText & { metadata?: MindMapNodeMetadata };
 }
 
 function nodeText({ title, content, metadata }: MindMapNode): NodeText {
@@ -98,6 +99,13 @@ function sameMetadata(left: MindMapNodeMetadata | undefined, right: MindMapNodeM
   return deepEqual(metadataWithoutStamp(left), metadataWithoutStamp(right));
 }
 
+/** An empty relation list says the same as none; saving a note leaves it out. */
+function withoutEmptyRelations(metadata: MindMapNodeMetadata | undefined): MindMapNodeMetadata | undefined {
+  if (!metadata?.relations || metadata.relations.length) return metadata;
+  const { relations: _empty, ...rest } = metadata;
+  return rest;
+}
+
 /** The room's metadata with every field the client changed against the base; without `updatedAt`. */
 function mergeMetadata(
   base: MindMapNodeMetadata | undefined,
@@ -119,6 +127,17 @@ function mergeMetadata(
 function yWriteMetadata(yDoc: Y.Doc, nodeId: string, metadata: MindMapNodeMetadata | undefined): void {
   const bare = !metadata || (metadata.kind === "topic" && Object.keys(metadata).length === 1);
   yUpdateNodeMetadata(yDoc, nodeId, bare ? undefined : metadata);
+}
+
+/** Moves a node where the tree allows it; else it stays where it is. */
+function yTryMove(yDoc: Y.Doc, nodeId: string, parentId: string | null): void {
+  if (!parentId || !yDoc.getMap("nodes").has(parentId)) return;
+  if (yDoc.getMap<Y.Map<unknown>>("nodes").get(nodeId)?.get("parentId") === parentId) return;
+  try {
+    yMoveNode(yDoc, nodeId, parentId);
+  } catch {
+    // A circle or a seventh heading level: the text of both versions is kept either way.
+  }
 }
 
 export interface ConflictCopyInfo {
@@ -226,6 +245,7 @@ export function yCreateConflictCopy(
     const after = slot.after ?? (parent ? conflict.nodeId : undefined);
     // A sibling takes the level of the node before it, so the file reads it as a sibling too.
     const level = Math.min(after ? levelOf(after) : levelOf(slot.host) + 1, MAX_HEADING_LEVEL);
+    const { kind = "topic", relations = [], updatedAt: _stamp, ...values } = conflict.server.metadata ?? ({} as Partial<MindMapNodeMetadata>);
     yReplaceNodeEntry(yDoc, copyId, {
       id: copyId,
       parentId: slot.host,
@@ -233,7 +253,8 @@ export function yCreateConflictCopy(
       title: conflictCopyTitle(conflict.server.title, author.device, formatConflictTime(author.at)),
       content: conflict.server.content,
       children: [],
-      metadata: { kind: "topic", relations: [{ target: conflict.nodeId, label: CONFLICT_RELATION_LABEL }], ...(conflict.server.updatedAt ? { updatedAt: conflict.server.updatedAt } : {}) },
+      // The link to the original comes first: `listConflictCopies` takes the first one with this label.
+      metadata: { ...values, kind, relations: [{ target: conflict.nodeId, label: CONFLICT_RELATION_LABEL }, ...relations], ...(conflict.server.updatedAt ? { updatedAt: conflict.server.updatedAt } : {}) },
     });
     const children = yNodes.get(slot.host)!.get("children") as Y.Array<string>;
     const index = after ? children.toArray().indexOf(after) : -1;
@@ -516,11 +537,17 @@ function matchNodeIds(doc: MindMapDocument, room: MindMapDocument): Map<string, 
 function rebaseOnRoom(server: Y.Doc, room: MindMapDocument, base: MindMapDocument, local: MindMapDocument): Uint8Array | null {
   if (matchNodeIds(local, room)) return Y.encodeStateAsUpdate(server);
   const ids = matchNodeIds(base, room);
-  // Only node changes are carried over, and a node the client added must not fall onto one of the room.
-  if (!ids || !sameNoteMeta(base, local) || [...local.nodes.keys()].some((id) => !base.nodes.has(id) && room.nodes.has(id))) return null;
+  // Only node changes are carried over. Renaming the root also retitles the note, so that title goes
+  // along (#1211); `matchNodeIds` above already says that the room still has the title of `base`.
+  const { title } = local.frontmatter;
+  const rootRenamed = local.nodes.get(local.rootId)?.title === title && base.nodes.get(base.rootId)?.title !== title;
+  const retitled: MindMapDocument = rootRenamed ? { ...base, frontmatter: { ...base.frontmatter, title } } : base;
+  // A node the client added must not fall onto one of the room.
+  if (!ids || !sameNoteMeta(retitled, local) || [...local.nodes.keys()].some((id) => !base.nodes.has(id) && room.nodes.has(id))) return null;
   const rename = (id: string) => ids.get(id) ?? id;
   const renameParent = (id: string | null) => (id === null ? null : rename(id));
   const copy = docFromUpdate(Y.encodeStateAsUpdate(server));
+  if (retitled !== base && title !== base.frontmatter.title) copy.getMap("meta").set("frontmatter", { ...room.frontmatter, title });
   for (const id of base.nodes.keys()) if (!local.nodes.has(id)) yReplaceNodeEntry(copy, rename(id), null);
   for (const [id, node] of local.nodes) {
     const before = base.nodes.get(id);
@@ -537,6 +564,34 @@ function rebaseOnRoom(server: Y.Doc, room: MindMapDocument, base: MindMapDocumen
   const state = Y.encodeStateAsUpdate(copy);
   copy.destroy();
   return state;
+}
+
+/**
+ * Whether both docs built the node on their own under the same id (#1286): the device added it, and
+ * the room got it another way (a save over the API, a room built again from the file). The CRDT then
+ * keeps one entry as a whole and drops the other one without a trace.
+ */
+function builtTwice(left: Y.Doc, right: Y.Doc, nodeId: string): boolean {
+  const differs = (name: string) => {
+    const a = left.getMap(name)._map.get(nodeId);
+    const b = right.getMap(name)._map.get(nodeId);
+    return !!a && !!b && !Y.compareIDs(a.id, b.id);
+  };
+  return differs("nodes") || differs("nodeContents");
+}
+
+/**
+ * The nodes of a doc as saving and reading the note again leaves them (white space, the way Markdown is
+ * written …). A text with `\\[` stays as it is: reading removes that backslash in code too. Where a save
+ * would not give back the same nodes (a heading inside a text, a line break or a BloomMD comment inside
+ * a title), every node stays as it is: then only identical entries count as equal.
+ */
+function savedNodes(doc: MindMapDocument): MindMapDocument["nodes"] {
+  if ([...doc.nodes.values()].some((node) => /[\r\n]|bloommd:/i.test(node.title))) return doc.nodes;
+  const { nodes } = parseFile(doc.filePath, serializeForTransport(doc));
+  if (nodes.size !== doc.nodes.size || ![...doc.nodes.keys()].every((id) => nodes.has(id))) return doc.nodes;
+  for (const [id, node] of doc.nodes) if (node.content.includes("\\[")) nodes.set(id, node);
+  return nodes;
 }
 
 /**
@@ -619,8 +674,27 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
       conflicts.push({ nodeId: id, local: nodeText(local), server: nodeText(current) });
     }
   }
+  /** Nodes built twice whose two entries differ (#1286): the node shows the device's, the copy the room's. */
+  const twice = new Map<string, { local: MindMapNode; room: MindMapNode }>();
+  let saved: { local: MindMapDocument["nodes"]; room: MindMapDocument["nodes"] } | undefined;
   if (baseDocument) {
-    for (const id of localDocument.nodes.keys()) if (!baseDocument.nodes.has(id)) localChanged.add(id);
+    for (const [id, local] of localDocument.nodes) {
+      if (baseDocument.nodes.has(id)) continue;
+      localChanged.add(id);
+      const current = serverDocument.nodes.get(id);
+      if (!current || !builtTwice(server, localY, id)) continue;
+      // There is no state both entries started from, so nothing says which difference is the newer one.
+      // Only texts that a save writes the same way are one; any other difference keeps both versions.
+      // Metadata is compared as stored: reading a note drops or cuts values it does not know.
+      saved ??= { local: savedNodes(localDocument), room: savedNodes(serverDocument) };
+      const mine = saved.local.get(id)!;
+      const theirs = saved.room.get(id)!;
+      if (theirs.title === mine.title && theirs.content === mine.content
+        && current.parentId === local.parentId
+        && sameMetadata(withoutEmptyRelations(current.metadata), withoutEmptyRelations(local.metadata))) continue;
+      twice.set(id, { local, room: current });
+      conflicts.push({ nodeId: id, local: nodeText(local), server: { ...nodeText(current), metadata: current.metadata } });
+    }
     for (const [id, base] of baseDocument.nodes) {
       const local = localDocument.nodes.get(id);
       if (!local) continue;
@@ -741,9 +815,16 @@ export function planOfflineMerge(server: Y.Doc, input: OfflineMergeInput): Offli
           const previous = serverDocument.nodes.get(conflict.nodeId);
           const merged = previous && yDocToDocument(server).nodes.get(conflict.nodeId);
           if (previous && merged) reconcileMetadata(conflict.nodeId, merged, previous, conflict.local.updatedAt);
+          const both = twice.get(conflict.nodeId);
+          if (both) yWriteMetadata(server, conflict.nodeId, both.local.metadata);
+          // Both places of a node built twice stay too: the copy is made at the room's, then the node
+          // goes to the device's.
+          const moved = both && both.local.parentId !== both.room.parentId ? both : undefined;
+          if (moved) yTryMove(server, conflict.nodeId, moved.room.parentId);
           conflictCopyIds.push(
             yCreateConflictCopy(server, conflict, previousAuthors.get(conflict.nodeId)!),
           );
+          if (moved) yTryMove(server, conflict.nodeId, moved.local.parentId);
         }, origin);
       }
       // The CRDT merge alone can leave an edit hidden when the room and the client built the node

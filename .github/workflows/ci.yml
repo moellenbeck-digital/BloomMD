@@ -425,6 +425,8 @@ jobs:
           e2e/cross-map-save-target-t882.spec.ts
           e2e/new-map-save-target-t882.spec.ts
           e2e/tabs-verdeckt-t1209.spec.ts
+          e2e/agent-token-lesegrenze-t598.spec.ts
+          e2e/agent-rechte-ohne-eintrag-kein-t705.spec.ts
       # Mobile touch matrix (@t66, #1034; Refs #862, #1003): e2e/mobile-matrix.spec.ts in the project chromium-mobile (Pixel 5,
       # portrait and landscape, zoom, gestures, keyboard). The run above only has mobile-smoke; the matrix ran nowhere in CI, so
       # the landscape case could be red on main unnoticed (#1024, PR #1030). It reuses the production build above and costs
@@ -471,6 +473,23 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "feature specs" 31 0
+      # Keyboard flow for new nodes (@t439 K3, #1410). Only K3 of that spec; the other cases run in the nightly run.
+      # Strict: exactly 2 cases, none skipped. It reuses the production build above.
+      - name: Run new node keyboard end-to-end tests (@t439 K3, #1410)
+        working-directory: apps/app
+        timeout-minutes: 5
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_TEST_MODE: "1"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/t439-k3.log"
+          bun run test:e2e -- --project=chromium e2e/fokus-viewport-t439.spec.ts -g K3 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t439 K3" 2 0
       # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
       # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
       # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
@@ -854,18 +873,18 @@ jobs:
       # (@t529, @t551), crossed moves of two devices (@t860, three cases) and the first edits before the first server
       # answer with the offline merge of node metadata (@t1060, #1060), and the shared history of room and devices
       # (@t861, four cases: input before the first answer, connection lost before the answer, two devices on one note,
-      # large note) and clicking the open note again (@t1213), and a reload with an open input field (@t1305, three cases). No database: playwright.offline.config.ts
+      # large note) and clicking the open note again (@t1213), and a reload with an open input field (@t1305, three cases), and leaving an untouched metadata field (@t1462, two cases). No database: playwright.offline.config.ts
       # starts its own sync server and app on ports 3612, 4612 and 4622, apart from the cloud run in e2e-offline-cloud (3614, 4614).
       # The suites run one after the other, and the config resets
       # the shared offline workspace in its global setup. Not part of this step: test:e2e:offline-t346 (own app start on
       # ports 3613, 4613, 300 s per test instead of 180 s; the run with video is test:e2e:offline-t346:video). It has its
       # own strict step right below; its CI run time was measured at about 3.7 minutes (#862).
-      # The step is strict: the run must report exactly 39 passed and no flaky, skipped, failed, interrupted or did-not-run
+      # The step is strict: the run must report exactly 41 passed and no flaky, skipped, failed, interrupted or did-not-run
       # case. A skipped case proves nothing (@t493 skips itself unless the project is chromium-offline). Playwright counts a
       # case that passed on a retry (CI: 2 retries) as flaky, not as passed, so a flaky case fails the step. The known
       # flakes are fixed: #1010 (cold start of the dev server, first @t261 case) in PR #1017 and #1015 (@t551) in PR #1016.
       # The run takes about 5–6.5 minutes locally (CI: 16–19 minutes measured) with one sync server and one dev server.
-      - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, @t861, @t1060, @t1213, @t1251, @t1305, #862)
+      - name: Run offline conflict and first sync end-to-end tests in file mode (@t261, @t529, @t551, @t860, @t861, @t1060, @t1213, @t1251, @t1305, @t1462, #862)
         working-directory: apps/app
         timeout-minutes: 28
         run: |
@@ -890,7 +909,7 @@ jobs:
           } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           [ "$((failed + interrupted + notrun))" -eq 0 ] || { echo "::error title=offline file mode::failed, interrupted or not run cases found"; exit 1; }
           [ "$skipped" -eq 0 ] || { echo "::error title=offline file mode::skipped cases found; a skipped case proves nothing"; exit 1; }
-          [ "$passed" -eq 39 ] && [ "$flaky" -eq 0 ] || { echo "::error title=offline file mode::expected 39 passed and 0 flaky, got $passed passed, $flaky flaky (known flake causes: #1010 cold start, #1015 @t551)"; exit 1; }
+          [ "$passed" -eq 41 ] && [ "$flaky" -eq 0 ] || { echo "::error title=offline file mode::expected 41 passed and 0 flaky, got $passed passed, $flaky flaky (known flake causes: #1010 cold start, #1015 @t551)"; exit 1; }
       # The offline acceptance @t346 (#862): playwright.offline-t346.config.ts has its own sync server and app on ports 3613 and
       # 4613 (300 s per test, no retries) and runs after the file-mode step, never beside it (two `next dev` in the same project
       # refuse to start). Two cases: offline-t346.spec.ts (conflict, resolution, export, restore, error cases, repetition) and
@@ -909,9 +928,9 @@ jobs:
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline t346" 2 0
       # Two browser contexts against one sync server (#993, Refs #989, #996): collaboration.spec.ts with the four @t46 cases
-      # (rename, room teardown, close tab, reload) and the two awareness and reconnect cases. playwright.collaboration.config.ts
+      # (rename, room teardown, close tab, reload), the two awareness and reconnect cases and the two @t1306 layout cases. playwright.collaboration.config.ts
       # starts its own sync server and app on ports 3611 and 4611, so it runs after the steps above, never beside them (two
-      # `next dev` in the same project refuse to start). Strict like the offline steps: exactly 6 passed, nothing skipped or
+      # `next dev` in the same project refuse to start). Strict like the offline steps: exactly 8 passed, nothing skipped or
       # flaky. The cause of the former red runs (two competing roots, #996) is fixed in PR #1000. If a case is added or
       # removed on purpose, change the number here and this comment together.
       - name: Run multi-device sync end-to-end tests (@t46, #993)
@@ -925,14 +944,14 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "collaboration t46" 6 0
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "collaboration t46" 8 0
 
   # The offline conflict suite in cloud mode. The Postgres service gives the admin database that creates its own one.
   e2e-offline-cloud:
     runs-on: *e2e-runner
     needs: changes
     if: *e2e-if
-    timeout-minutes: 45
+    timeout-minutes: 55
     env: *e2e-env
     services: *e2e-services
     steps:
@@ -964,7 +983,7 @@ jobs:
       # If a skip is removed or added on purpose, change the two numbers and this comment together.
       - name: Run offline conflict end-to-end tests in cloud mode (@t261, @t1213, @t1221, @t1248, @t1307, #492)
         working-directory: apps/app
-        timeout-minutes: 30
+        timeout-minutes: 40
         env:
           PLAYWRIGHT_OFFLINE_CLOUD_DATABASE_URL: postgres://bloommd:bloommd-ci-only@localhost:5432/bloommd_offline_cloud
           RESEND_API_KEY: ""

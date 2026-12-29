@@ -278,6 +278,45 @@ describe("hybrid: fusion and citation path (@t695)", () => {
   });
 });
 
+describe("hybrid: keyword side ordered by fit (@t1365)", () => {
+  const WORD = "Kaffeemaschine";
+  const FILE_ORDER = ["Aaa-Nebenbei.md", "Zzz Kaffeemaschine.md"];
+  /** The weaker card comes first in file order, the better one (the word in the card title, which counts double) last; all hits fit into the limit. */
+  async function fitVault() {
+    const root = await mkdtemp(join(tmpdir(), "bloommd-t1365-"));
+    await writeFile(join(root, "Aaa-Nebenbei.md"), `# Büroalltag <!-- bloommd:id=root -->\n\n## Küche <!-- bloommd:id=n1 -->\n\nAuch die ${WORD} wird erwähnt.\n`, "utf8");
+    await writeFile(join(root, "Zzz Kaffeemaschine.md"), `# ${WORD} entkalken <!-- bloommd:id=root -->\n\n## Anleitung <!-- bloommd:id=n1 -->\n\nDie ${WORD} braucht Entkalker.\n`, "utf8");
+    return root;
+  }
+  /** The cards in the order of their first hit. */
+  const cards = (hits: SearchHit[]) => [...new Set(hits.map((hit) => hit.path))];
+
+  test("the best fitting card is rank 1 on the keyword side and first in the answer, although a weaker card is first in file order and all hits fit", async () => {
+    const root = await fitVault();
+    // Mode keyword: all hits fit, so the file order holds (unchanged).
+    expect(cards((await open(root).search(WORD)).hits)).toEqual(FILE_ORDER);
+    expect(cards((await open(root).search(WORD, { mode: "keyword" })).hits)).toEqual(FILE_ORDER);
+
+    const answer = await open(root, stub([])).search(WORD, { mode: "hybrid", limit: 10 });
+    expect(answer.hint).toBeUndefined();
+    expect(cards(answer.hits)).toEqual(["Zzz Kaffeemaschine.md", "Aaa-Nebenbei.md"]);
+    expect(answer.hits.every((hit) => hit.foundBy === "lexikalisch")).toBe(true);
+    expect(answer.hits.map((hit) => hit.rank)).toEqual(answer.hits.map((_, index) => index + 1));
+    // Rank 1 is a hit of the best card; of the n1 nodes the better card's is first.
+    expect(answer.hits[0]!.path).toBe("Zzz Kaffeemaschine.md");
+    const nodes = answer.hits.filter((hit) => hit.nodeId === "n1");
+    expect(order(nodes)).toEqual(["Zzz Kaffeemaschine.md#n1", "Aaa-Nebenbei.md#n1"]);
+    expect(nodes[0]!.rank!).toBeLessThan(nodes[1]!.rank!);
+  });
+
+  test("without a semantic side hybrid answers as before: keyword hits in file order and the hint", async () => {
+    const root = await fitVault();
+    const answer = await open(root, stub([], false)).search(WORD, { mode: "hybrid" });
+    expect(answer.hint).toBeDefined();
+    expect(cards(answer.hits)).toEqual(FILE_ORDER);
+  });
+});
+
 describe("hybrid: rights before the output (F5, @t695)", () => {
   /** A service for an agent with `read` on everything; `revoke()` takes the right away from the next question on. */
   function agent(root: string, semantic: SemanticBackend) {

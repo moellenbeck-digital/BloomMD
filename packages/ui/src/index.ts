@@ -17,6 +17,9 @@ export { AboutDialog, type AboutBuildInfo, type AboutDialogPlatform, type AboutD
 export { FileContextMenu } from "./components/FileContextMenu";
 export { RenameMindmapDialog, type RenameMindmapDialogProps } from "./components/RenameMindmapDialog";
 export { useMindMapStore, configureLayoutWorker, fileBaseRevisions } from "./hooks/useMindMapStore";
+// For tests of the host apps that run with an offline queue (#1372).
+export { setOfflineStorageForTests } from "./hooks/useMindMapStore";
+export { createMemoryOfflineStorage } from "./sync/offline-queue";
 export type { CanvasMode, BranchSnapshot, LocalViewState } from "./hooks/useMindMapStore";
 export { useKeyboardShortcuts, focusRichEditorWhenReady } from "./hooks/useKeyboardShortcuts";
 export { layoutMindMap, type MindMapNodeData, type EdgeMode, type EdgeRelation, type RootRenameEvent } from "./hooks/useMindMapLayout";

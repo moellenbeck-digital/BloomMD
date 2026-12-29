@@ -1,12 +1,13 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as Y from "yjs";
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 import { documentToYDoc, parseFile, yDocToDocument, yRenameNode } from "@bloommd/core";
-import { createMemoryOfflineStorage } from "../sync/offline-queue";
+import * as mergeUnsent from "../sync/merge-unsent";
+import { createMemoryOfflineStorage, docFromRecord } from "../sync/offline-queue";
 import { MSG_RECONCILE, MSG_SYNC } from "../sync/types";
-import { setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
+import { getOfflineStorage, setOfflineStorageForTests, useMindMapStore } from "./useMindMapStore";
 
 const MARKDOWN = `---
 title: Rejoin
@@ -376,6 +377,92 @@ describe("store: input typed while a file note is joined again (#1304)", () => {
       expect(titleOf("beta")).toBe("Beta-offline");
       expect(store().document!.filePath).toBe("umbenannt.md");
       expect(store().yDoc!.getMap("meta").get("filePath")).toBe("umbenannt.md");
+    });
+  });
+
+  describe("the queue and the typed input cannot be merged, then the room is left and joined again (#1343)", () => {
+    const shared = () => store().connectSyncUrl("ws://test/ws/rejoin.md", undefined, undefined, { localFile: true });
+    let merge: ReturnType<typeof spyOn> | undefined;
+    afterEach(() => merge?.mockRestore());
+
+    /** A new page whose queue holds Beta-offline; Alpha-neu is typed, and the two cannot be merged. */
+    async function heldApart(connect: () => void) {
+      setOfflineStorageForTests(createMemoryOfflineStorage());
+      const server = await joined();
+      socket().drop();
+      store().renameNode("beta", "Beta-offline");
+      // The queue is written shortly after an edit.
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      await store().disconnectSync();
+      store().setDocument(null);
+      await settle();
+      store().setDocument(parseFile("rejoin.md", BETA));
+      merge = spyOn(mergeUnsent, "mergeUnsentWithQueue").mockReturnValue(null);
+      connect();
+      store().renameNode("alpha", "Alpha-neu");
+      await settle();
+      return server;
+    }
+
+    /** The queued title of Beta, as the local storage holds it. */
+    async function queuedBeta() {
+      const storage = getOfflineStorage() as ReturnType<typeof createMemoryOfflineStorage>;
+      const record = [...storage.records.values()][0];
+      return record ? yDocToDocument(docFromRecord(record)).nodes.get("beta")?.title : undefined;
+    }
+
+    for (const [name, connect] of [["file note", join], ["shared local file", shared]] as const) {
+      test(`${name}: the typed input and the old entry both stay, and the input reaches the room`, async () => {
+        const server = await heldApart(connect);
+        for (let round = 0; round < 2; round += 1) {
+          await store().disconnectSync();
+          connect();
+          await settle();
+          expect(titleOf("alpha")).toBe("Alpha-neu");
+          expect(await queuedBeta()).toBe("Beta-offline");
+        }
+        socket().open(server);
+        await settle();
+        expect(titleOf("alpha")).toBe("Alpha-neu");
+        expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+        expect(await queuedBeta()).toBe("Beta-offline");
+      });
+
+      test(`${name}: left again before the queue was read, the input stays`, async () => {
+        await heldApart(connect);
+        await store().disconnectSync();
+        connect();
+        await store().disconnectSync();
+        connect();
+        await settle();
+        expect(titleOf("alpha")).toBe("Alpha-neu");
+        expect(await queuedBeta()).toBe("Beta-offline");
+      });
+
+      test(`${name}: input typed while the room is left does not turn the earlier input into agreed state`, async () => {
+        const server = await heldApart(connect);
+        await store().disconnectSync();
+        store().updateNodeContent("root", "danach");
+        connect();
+        await settle();
+        socket().open(server);
+        await settle();
+        expect(titleOf("alpha")).toBe("Alpha-neu");
+        expect(store().document!.nodes.get("root")!.content.trim()).toBe("danach");
+        expect(reconciled(socket())).toEqual({ base: "Alpha", state: "Alpha-neu" });
+        expect(await queuedBeta()).toBe("Beta-offline");
+      });
+    }
+
+    test("once the input was delivered, the old entry is taken up as before", async () => {
+      const server = await heldApart(join);
+      socket().open(server);
+      await settle();
+      merge!.mockRestore();
+      await store().disconnectSync();
+      join();
+      await settle();
+      expect(titleOf("beta")).toBe("Beta-offline");
     });
   });
 

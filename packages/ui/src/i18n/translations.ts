@@ -218,6 +218,9 @@ export interface Translations {
   conflictLoadStored: string;
   conflictSaveCopy: string;
   conflictKeepMine: string;
+  /** %title% is the replaced title. */
+  replacedTitleNotice: string;
+  replacedTitleRestore: string;
   conflictCopyBadge: string;
   conflictCopyTooltip: string;
   conflictCopyBannerTitle: string;
@@ -844,6 +847,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Gespeicherte Fassung laden",
     conflictSaveCopy: "Als Kopie speichern",
     conflictKeepMine: "Meine Fassung behalten",
+    replacedTitleNotice: "Dein Titel „%title%“ wurde ersetzt.",
+    replacedTitleRestore: "Wiederherstellen",
     conflictCopyBadge: "Konfliktkopie",
     conflictCopyTooltip: "Diese Notiz entstand, weil sie auf zwei Geräten gleichzeitig geändert wurde. Sie enthält die Änderungen, die sich nicht in das Original übernehmen ließen.",
     conflictCopyBannerTitle: "Das ist eine Konfliktkopie",
@@ -1464,6 +1469,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Load stored version",
     conflictSaveCopy: "Save as copy",
     conflictKeepMine: "Keep my version",
+    replacedTitleNotice: "Your title “%title%” was replaced.",
+    replacedTitleRestore: "Restore",
     conflictCopyBadge: "Conflict copy",
     conflictCopyTooltip: "This note was created because it was changed on two devices at the same time. It holds the changes that could not be merged into the original.",
     conflictCopyBannerTitle: "This is a conflict copy",

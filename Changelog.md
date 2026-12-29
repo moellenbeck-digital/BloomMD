@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Neu (Web-App, Import): Der Import nimmt mehrere Dateien auf einmal, jede wird eine eigene Karte. Prüfvermerke (`verified`) bleiben beim Umzug erhalten; bei geändertem Text gilt die Prüfung als überholt. Eine Datei, die sich nicht lesen lässt, wird genannt und übersprungen (Ticket 1311). / New (web app, import): import takes several files at once, each becomes its own map. Sign-offs (`verified`) are kept when moving maps; if the text was changed, the verification counts as outdated. A file that cannot be read is named and skipped (ticket 1311).
 - Behoben (Knoten-Editor): Ändert jemand anderes Fälligkeit, Verantwortliche, Quelle, URL oder Ziel eines offenen Knotens, zeigt das Feld den neuen Wert. Vorher blieb der alte stehen, und beim Verlassen des Felds ersetzte er die Änderung ohne Meldung. Was du gerade tippst, bleibt stehen (Ticket 1422). / Fixed (node editor): if someone else changes the due date, assignee, citation, URL or target of an open node, the field shows the new value. Before, it kept the old one, and leaving the field replaced the change without a message. What you are typing stays (ticket 1422).
 
 ## [Web-App 0.8.0-develop.85, Marketing 0.8.0-develop.85, Sync 0.8.0-develop.85] - 29.12.2026

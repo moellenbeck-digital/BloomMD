@@ -51,7 +51,7 @@ async function signUpAndOpenPair(browser: Browser, labelA: string, labelB: strin
 }
 
 /** Sync frames of one client that wait while `on` is set, so that two clients can write without knowing each other. */
-type Hold = { on: boolean; queue: Array<() => void> };
+type Hold = { on: boolean; queue: Array<() => void>; last?: number };
 
 async function signUpInContext(context: BrowserContext, label: string, expectTimeout?: number, hold?: Hold) {
   const wait = expectTimeout === undefined ? undefined : { timeout: expectTimeout };
@@ -61,7 +61,7 @@ async function signUpInContext(context: BrowserContext, label: string, expectTim
     syncRoute = route;
     const server = route.connectToServer();
     if (hold) {
-      const pass = (send: () => void) => { if (hold.on) hold.queue.push(send); else send(); };
+      const pass = (send: () => void) => { hold.last = Date.now(); if (hold.on) hold.queue.push(send); else send(); };
       route.onMessage((message) => pass(() => server.send(message)));
       server.onMessage((message) => pass(() => route.send(message)));
     }
@@ -358,6 +358,9 @@ type TouchClient = Awaited<ReturnType<typeof openTouchClient>>;
 /** Both rename the same node unaware of each other; returns the one whose title was replaced. */
 async function concurrentRename(a: TouchClient, b: TouchClient) {
   const titles = [t46Label("notice-a"), t46Label("notice-b")] as const;
+  // "Synced" comes before the handshake has ended. Holding frames during it would turn the renames into an offline
+  // reconcile (conflict copy or refusal) instead of two concurrent writes, so wait until both connections are quiet.
+  await expect.poll(() => Date.now() - Math.max(a.hold.last ?? 0, b.hold.last ?? 0), { intervals: [250] }).toBeGreaterThan(1_000);
   a.hold.on = b.hold.on = true;
   await renameT46Node(a.page, titles[0]);
   await renameT46Node(b.page, titles[1]);

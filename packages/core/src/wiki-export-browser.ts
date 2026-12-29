@@ -408,7 +408,7 @@ const WIKI_BROWSER_JS = String.raw`
     if (page.expired) return true;
     if (!page.staleAfter) return false;
     // Same rule as isWikiPageExpired: a plain date holds until the end of its day, a value that is no date is never fresh.
-    var deadline = Date.parse(page.staleAfter.length === 10 ? page.staleAfter + "T23:59:59.999Z" : page.staleAfter);
+    var deadline = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(page.staleAfter) ? page.staleAfter + "T23:59:59.999Z" : page.staleAfter);
     return !isFinite(deadline) || deadline <= Date.now();
   }
 

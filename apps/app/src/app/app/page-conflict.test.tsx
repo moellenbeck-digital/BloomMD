@@ -129,7 +129,7 @@ let root: Root;
 let previous: [string, PropertyDescriptor | undefined][];
 let statuses: number[];
 /** Note reads the server has answered. */
-let reads: number;
+let reads = 0;
 
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
 

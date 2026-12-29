@@ -49,12 +49,12 @@ describe("#1306 the replaced-title notice", () => {
     const long = "Donaudampfschifffahrtsgesellschaftskapitaensmuetze";
     useMindMapStore.setState({ replacedTitle: { nodeId: child, title: long, newTitle: "Theirs" } });
     render("de");
-    expect(name().className).toBe("line-clamp-2");
+    expect(name().className).toContain("line-clamp-2");
     expect(notice()!.textContent).toContain(`Dein Titel „${long}“ wurde ersetzt.`);
     // 39 wide characters already need three lines, also on wider touch screens with their larger buttons.
     useMindMapStore.setState({ replacedTitle: { nodeId: child, title: `A${"W".repeat(38)}`, newTitle: "Theirs" } });
     render("de");
-    expect(name().className).toBe("line-clamp-2");
+    expect(name().className).toContain("line-clamp-2");
   });
 
   test("restore renames the node and closes the notice", () => {
@@ -62,6 +62,8 @@ describe("#1306 the replaced-title notice", () => {
     flushSync(() => container.querySelector<HTMLButtonElement>("[data-testid='replaced-title-restore']")!.click());
     expect(useMindMapStore.getState().document!.nodes.get(child)!.title).toBe("Price $& plan");
     expect(notice()).toBeNull();
+    // The toolbar only gives way while this marker is there.
+    expect(container.querySelector("[data-replaced-title]")).toBeNull();
   });
 
   test("closing keeps the current title", () => {

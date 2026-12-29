@@ -6,6 +6,9 @@ import type { RootRenameEvent } from "./useMindMapLayout";
 import { useLocale } from "../i18n/LocaleContext";
 import { cancelPendingNodeFocus, requestNodeFocus } from "../utils/nodeFocus";
 import { dropPendingNodeInput, getPendingNodeInput } from "../utils/pendingNodeInput";
+import { moveNodeByCommand, toggleTasksDone, type NodeMove } from "./node-commands";
+
+const MOVE_KEYS: Record<string, NodeMove> = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "outdent", ArrowRight: "indent" };
 
 interface ShortcutActions {
   onNew: () => void;
@@ -377,6 +380,17 @@ export function useKeyboardShortcuts(actions: ShortcutActions) {
       const selectedNode = activeDocument.nodes.get(activeSelectedNodeId);
       if (!selectedNode) return;
 
+      const selection = currentState.selectedNodeIds.length ? currentState.selectedNodeIds : [activeSelectedNodeId];
+
+      // Alt+Shift+Arrow -> Move the node (#1267). Alt+Arrow alone stays with the browser (back/forward).
+      const move = MOVE_KEYS[e.key];
+      if (move && e.altKey && e.shiftKey && !primaryKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (selection.length === 1) moveNodeByCommand(activeSelectedNodeId, move);
+        return;
+      }
+
       // Unmodified canvas keys must not swallow OS navigation or Shift+Tab.
       if (primaryKey || e.altKey || e.shiftKey) return;
 
@@ -384,6 +398,19 @@ export function useKeyboardShortcuts(actions: ShortcutActions) {
       if (key === "r" && !currentState.readOnly) {
         e.preventDefault();
         setAutoEditNodeId(activeSelectedNodeId);
+        return;
+      }
+
+      // T -> make a task, X -> check off or reopen (#1267). Where there is nothing to do, the key stays free.
+      const applies = (id: string) => {
+        const kind = activeDocument.nodes.get(id)?.metadata?.kind;
+        return key === "t" ? !kind || kind === "topic" : kind === "task";
+      };
+      if ((key === "t" || key === "x") && !currentState.readOnly && selection.some(applies)) {
+        e.preventDefault();
+        if (e.repeat) return;
+        if (key === "t") currentState.setTaskStatus(selection, "make-task");
+        else toggleTasksDone(selection);
         return;
       }
 

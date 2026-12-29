@@ -172,7 +172,7 @@ describe("reload while a metadata field is open (#1305)", () => {
   // @t1422 — a change from elsewhere (second device, undo) reaches the open node; leaving the field must not write the old value back.
   const changeElsewhere = (field: (typeof FIELDS)[number]) => act(async () => {
     const { document: doc, updateNodeMetadata } = useMindMapStore.getState();
-    updateNodeMetadata(field.node, { ...doc!.nodes.get(field.node)!.metadata, [field.key]: field.typed });
+    updateNodeMetadata(field.node, { ...doc!.nodes.get(field.node)!.metadata!, [field.key]: field.typed });
   });
 
   for (const field of FIELDS) {

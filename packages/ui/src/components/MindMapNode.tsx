@@ -164,6 +164,9 @@ function MindMapNodeComponent({ id, data, selected }: NodeProps) {
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState(nodeData.label);
   const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    (window as unknown as { __t1461trace?: Array<[number, string]> }).__t1461trace?.push([Date.now(), `Knoten ${id} (${nodeData.label}) editing=${editing}`]);
+  }, [editing, id, nodeData.label]);
   const editStartValueRef = useRef(nodeData.label);
   const skipBlurCommitRef = useRef(false);
   const pendingInputRef = useRef<PendingNodeInput | null>(null);

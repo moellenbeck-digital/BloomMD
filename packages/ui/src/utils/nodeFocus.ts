@@ -58,6 +58,7 @@ export function requestNodeFocus(nodeId: string, reveal = true, center = false):
 
   cancelPendingNodeFocus();
   const requestId = latestRequestId;
+  (window as unknown as { __t1461trace?: Array<[number, string]> }).__t1461trace?.push([Date.now(), `requestNodeFocus ${nodeId}`]);
 
   window.dispatchEvent(new window.CustomEvent<NodeFocusRequest>("bloommd:focus-node", {
     detail: { nodeId, requestId, reveal, center },

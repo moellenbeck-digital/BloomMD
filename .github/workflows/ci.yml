@@ -490,7 +490,7 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t439 K3" 2 0
-      # Overview titles of a zoomed-out large map (@t1268). Strict: exactly 3 cases, none skipped. Same build as above.
+      # Overview titles of a zoomed-out large map (@t1268). Strict: exactly 5 cases, none skipped. Same build as above.
       - name: Run large map overview end-to-end tests (@t1268)
         working-directory: apps/app
         timeout-minutes: 5
@@ -505,7 +505,7 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t1268 overview" 3 0
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t1268 overview" 5 0
       # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
       # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
       # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private

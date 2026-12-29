@@ -7,6 +7,8 @@
  * - K3: from the readable zoom on there are no labels.
  * - K4: a double click in the overview still renames, without jumping.
  * - K5: the same on a phone (390 px, touch).
+ * - K6: a drag or a zoom button right after a click drops the pending jump; the dragged node keeps its parent.
+ * - K7: a slow double click (400 ms between the clicks) still renames, without jumping.
  *
  * The test map `e2e-t1268-*` is deleted at the end.
  */
@@ -170,7 +172,64 @@ test.describe("overview of a large map (#1268)", () => {
     await node(page, branch).dblclick();
     await expect(page.getByTestId("node-rename-input")).toBeVisible();
     // Longer than the delay of the jump: it was cancelled, not just late.
-    await page.waitForTimeout(600);
+    await page.waitForTimeout(800);
+    expect(await readTransform(page)).toBe(before);
+  });
+});
+
+test.describe("the pending jump of a click (#1268)", () => {
+  async function centerOf(page: Page, label: string) {
+    const box = (await node(page, label).boundingBox())!;
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  }
+
+  const nodeId = (page: Page, label: string) =>
+    page.locator(".react-flow__node").filter({ has: node(page, label) }).getAttribute("data-id");
+
+  test("@t1268 K6: a drag or a zoom button right after a click keeps the user's view", async ({ page }) => {
+    await openFittedMap(page, fixture);
+    const fitted = await readZoom(page);
+    const branch = await visibleBranch(page);
+    const parentEdge = page.locator(`.react-flow__edge[aria-label="Edge from ${await nodeId(page, fixture.title)} to ${await nodeId(page, branch)}"]`);
+    await expect(parentEdge).toHaveCount(1);
+    const point = await centerOf(page, branch);
+
+    await page.mouse.click(point.x, point.y);
+    await page.mouse.down();
+    // A few px sideways: between the columns of the map, so there is no drop target.
+    await page.mouse.move(point.x + 6, point.y, { steps: 3 });
+    await page.waitForTimeout(800);
+    expect(await readZoom(page), "no jump while dragging").toBeCloseTo(fitted, 3);
+    await page.mouse.up();
+    await settle(page);
+    expect(await readZoom(page)).toBeCloseTo(fitted, 3);
+    await expect(parentEdge, "parent unchanged").toHaveCount(1);
+
+    // The zoom button, pressed with the pointer and with the keyboard.
+    const zoomIn = page.locator(".react-flow__controls-zoomin");
+    for (const press of [() => zoomIn.click(), () => zoomIn.press("Enter")]) {
+      await fitView(page);
+      const center = await centerOf(page, branch);
+      await page.mouse.click(center.x, center.y);
+      await press();
+      await page.waitForTimeout(800);
+      await settle(page);
+      expect(await readZoom(page), "one zoom step, no jump").toBeLessThan(0.55);
+    }
+  });
+
+  test("@t1268 K7: a double click with 400 ms between the clicks renames", async ({ page }) => {
+    await openFittedMap(page, fixture);
+    const point = await centerOf(page, await visibleBranch(page));
+    const before = await readTransform(page);
+    await page.mouse.move(point.x, point.y);
+    await page.mouse.down({ clickCount: 1 });
+    await page.mouse.up({ clickCount: 1 });
+    await page.waitForTimeout(400);
+    await page.mouse.down({ clickCount: 2 });
+    await page.mouse.up({ clickCount: 2 });
+    await expect(page.getByTestId("node-rename-input")).toBeVisible();
+    await page.waitForTimeout(700);
     expect(await readTransform(page)).toBe(before);
   });
 });

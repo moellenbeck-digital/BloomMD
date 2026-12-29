@@ -161,6 +161,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const deleteNodeAction = useMindMapStore((s) => s.deleteNodeAction);
   const editorRef = useRef<MDXEditorMethods>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const dueInputRef = useRef<HTMLInputElement>(null);
   const [backlinks, setBacklinks] = useState<BacklinkEntry[]>([]);
   const [crossMapRelations, setCrossMapRelations] = useState<CrossMapRelationEntry[]>([]);
   const [mapOptions, setMapOptions] = useState<MindMapListEntry[]>([]);
@@ -188,19 +189,37 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const pdfLinkResources = selectedNode && !isWorkspaceDocument ? extractPdfLinksFromMarkdown(selectedNode.content) : [];
   const workspaceReferences = document && selectedNode ? workspaceReferencesForNode(document, selectedNode.id) : [];
 
+  // The drafts follow the stored values, also when these change elsewhere: leaving an untouched field
+  // must not write the old value back (#1422). A field the user has changed keeps its input.
+  const storedMetadata = selectedNodeId ? document?.nodes.get(selectedNodeId)?.metadata : undefined;
+  const stored = {
+    url: storedMetadata?.url ?? "",
+    file: storedMetadata?.file ?? "",
+    targetNodeId: storedMetadata?.targetNodeId ?? "",
+    citation: storedMetadata?.citation ?? "",
+    due: storedMetadata?.due ?? "",
+    assignee: storedMetadata?.assignee ?? "",
+  };
+  const followedRef = useRef<{ node: string; values: typeof stored } | null>(null);
   useEffect(() => {
-    const node = selectedNodeId ? document?.nodes.get(selectedNodeId) : undefined;
-    const metadata = node?.metadata;
-    setMetadataDraft({
-      url: metadata?.url ?? "",
-      file: metadata?.file ?? "",
-      targetNodeId: metadata?.targetNodeId ?? "",
-      citation: metadata?.citation ?? "",
-      due: metadata?.due ?? "",
-      assignee: metadata?.assignee ?? "",
-      blockedBy: metadata?.blockedBy ?? "",
+    const node = JSON.stringify([document?.filePath, selectedNodeId]);
+    const before = followedRef.current;
+    followedRef.current = { node, values: stored };
+    if (before?.node !== node) {
+      setMetadataDraft({ ...stored, blockedBy: storedMetadata?.blockedBy ?? "" });
+      return;
+    }
+    // A half typed date reads "" like an empty field.
+    const halfTypedDate = dueInputRef.current?.validity?.badInput === true;
+    setMetadataDraft((draft) => {
+      const next = { ...draft };
+      for (const field of Object.keys(stored) as (keyof typeof stored)[]) {
+        if (field === "due" && halfTypedDate) continue;
+        if (stored[field] !== before.values[field] && draft[field].trim() === before.values[field].trim()) next[field] = stored[field];
+      }
+      return next;
     });
-  }, [document?.filePath, selectedNodeId]);
+  }, [document?.filePath, selectedNodeId, ...Object.values(stored)]);
 
   // The reason disappears with the status (node checkbox, collaborators), so its draft follows.
   const storedBlockedBy = selectedNodeId ? document?.nodes.get(selectedNodeId)?.metadata?.blockedBy : undefined;
@@ -838,7 +857,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         {kind === "task" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.dueDate}
-            <input type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onBlur={(event) => { if (!event.target.validity?.badInput) commitMetadataField("due"); }} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
+            <input ref={dueInputRef} type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onBlur={(event) => { if (!event.target.validity?.badInput) commitMetadataField("due"); }} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
           </label>
         )}
         {(kind === "task" || kind === "decision") && (

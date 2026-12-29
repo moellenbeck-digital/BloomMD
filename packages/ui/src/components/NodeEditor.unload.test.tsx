@@ -168,4 +168,51 @@ describe("reload while a metadata field is open (#1305)", () => {
   test("date: leaving a fully emptied field removes the date", async () => {
     expect(await leave(false)).toBeUndefined();
   });
+
+  // @t1422 — a change from elsewhere (second device, undo) reaches the open node; leaving the field must not write the old value back.
+  const changeElsewhere = (field: (typeof FIELDS)[number]) => act(async () => {
+    const { document: doc, updateNodeMetadata } = useMindMapStore.getState();
+    updateNodeMetadata(field.node, { ...doc!.nodes.get(field.node)!.metadata, [field.key]: field.typed });
+  });
+
+  for (const field of FIELDS) {
+    test(`@t1422 ${field.name}: the open field shows a change from elsewhere and leaving it keeps that value`, async () => {
+      const input = await open(field);
+      await changeElsewhere(field);
+      const shown = input.value;
+      await act(async () => { input.blur(); });
+      expect(stored(field)).toBe(field.typed);
+      expect(shown).toBe(field.typed);
+    });
+  }
+
+  test("@t1422 date: what is being typed stays when a change from elsewhere arrives", async () => {
+    const input = await open(FIELDS[0]);
+    await type(input, "2027-03-03");
+    await changeElsewhere(FIELDS[0]);
+    expect(input.value).toBe("2027-03-03");
+    await act(async () => { input.blur(); });
+    expect(stored(FIELDS[0])).toBe("2027-03-03");
+  });
+
+  test("@t1422 date: a later change from elsewhere is followed after an own entry", async () => {
+    const input = await open(FIELDS[0]);
+    await type(input, "2027-03-03");
+    await act(async () => { input.blur(); });
+    await changeElsewhere(FIELDS[0]);
+    expect(input.value).toBe(FIELDS[0].typed);
+    await act(async () => { input.focus(); });
+    await act(async () => { input.blur(); });
+    expect(stored(FIELDS[0])).toBe(FIELDS[0].typed);
+  });
+
+  test("@t1422 date: a half typed date is not replaced by a change from elsewhere", async () => {
+    const input = await open(FIELDS[0]);
+    await type(input, "");
+    Object.defineProperty(input, "validity", { configurable: true, value: { valid: false, badInput: true } });
+    await changeElsewhere(FIELDS[0]);
+    expect(input.value).toBe("");
+    await act(async () => { input.blur(); });
+    expect(stored(FIELDS[0])).toBe(FIELDS[0].typed);
+  });
 });

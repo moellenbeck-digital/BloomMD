@@ -5,16 +5,19 @@ import { Window } from "happy-dom";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseFile, type MindMapDocument } from "@bloommd/core";
+import { parseFile, yDocToDocument, type MindMapDocument } from "@bloommd/core";
 
 // Ticket #1406: "keep my version" may only replace the version the conflict dialog showed.
 // The page, the store and the save route run for real; the shared UI, the sign-in, the storage
 // selection and the sync server are replaced.
 
+// No dependency of the app itself: the instance the store uses.
+const Y = await import(Bun.resolveSync("yjs", join(import.meta.dir, "../../../../../packages/ui")));
+
 const hadWindow = "window" in globalThis;
 if (!hadWindow) Object.assign(globalThis, { window: new Window(), document: new Window().document });
 const { createRoot } = await import("react-dom/client");
-const { useMindMapStore, fileBaseRevisions } = await import("@bloommd/ui");
+const { useMindMapStore, fileBaseRevisions, createMemoryOfflineStorage, setOfflineStorageForTests } = await import("@bloommd/ui");
 if (!hadWindow) {
   Reflect.deleteProperty(globalThis, "window");
   Reflect.deleteProperty(globalThis, "document");
@@ -92,6 +95,8 @@ mock.module("@bloommd/ui", () => ({
       <pre data-testid="conflict-mine">{mine}</pre>
       <pre data-testid="conflict-theirs">{theirs}</pre>
       <button data-testid="conflict-keep-mine" onClick={() => onResolve("keep-mine")} />
+      <button data-testid="conflict-reload" onClick={() => onResolve("reload")} />
+      <button data-testid="conflict-save-copy" onClick={() => onResolve("save-copy")} />
     </div>
   ),
   WorkspaceLoadNotice: nothing,
@@ -130,16 +135,26 @@ let previous: [string, PropertyDescriptor | undefined][];
 let statuses: number[];
 /** Note reads the server has answered. */
 let reads = 0;
+/** Set by the tests with a sync session: its server is never reachable. */
+let syncServer = "";
+/** Holds back note reads until released. */
+let held: { waiting: number; release: Promise<void> } | null = null;
 
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
 
 async function answer(url: string, init?: { method?: string; body?: string }): Promise<Response> {
   const path = url.split("?")[0]!;
+  if (syncServer && path === "/api/config") return json({ syncUrl: syncServer });
+  if (syncServer && path === "/api/sync-ticket") return json({ websocketUrl: `${syncServer}a` });
   const name = /^\/api\/mindmaps\/([^/]+)$/.exec(path)?.[1];
   if (name) {
     const request = new Request(`http://localhost${url}`, { method: init?.method ?? "GET", body: init?.body, headers: { "Content-Type": "application/json", Origin: "http://localhost" } });
     const params = { params: Promise.resolve({ filename: decodeURIComponent(name) }) };
     if (init?.method !== "PUT") {
+      if (held) {
+        held.waiting += 1;
+        await held.release;
+      }
       const read = await route.GET(request, params);
       reads += 1;
       return read;
@@ -173,7 +188,9 @@ async function conflictingSave(first = note("Fremd-1")) {
   // the read is under way is saved first (#1262): that second save would answer after the dialog opened.
   const readsBefore = reads;
   await act(async () => openNote("a.md"));
-  await until(() => reads > readsBefore);
+  // With a sync session the note of the mount is already joined and is not read again.
+  if (syncServer) await until(() => useMindMapStore.getState().syncProvider !== null);
+  else await until(() => reads > readsBefore);
   for (let i = 0; i < 10; i += 1) await tick();
   await until(() => useMindMapStore.getState().document?.filePath.endsWith("a.md") === true);
   await act(async () => {
@@ -305,5 +322,106 @@ describe("keep my version, file mode: what the file looks like (#1406)", () => {
     expect(statuses[0]).toBeGreaterThanOrEqual(400);
     expect(await Bun.file(join(root_, "a.md")).exists()).toBe(false);
     expect(shown("conflict-mine")).toContain("Meine Eingabe");
+  });
+});
+
+// The answer to the dialog drops what it settled from the offline queue (#1419), and nothing else.
+describe("conflict dialog with a sync session (#1419)", () => {
+  let queue: ReturnType<typeof createMemoryOfflineStorage>;
+  let records: Map<string, Parameters<typeof queue.save>[1]>;
+  let load: typeof queue.load;
+  let clear: typeof queue.clear;
+  /** How often the queue was removed. */
+  let cleared: number;
+
+  const titles = (doc: MindMapDocument) => [...doc.nodes.values()].map((node) => node.title);
+  const queuedTitles = () => [...records.values()].flatMap((record) => {
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, record.state);
+    return titles(yDocToDocument(doc));
+  });
+  const screenTitles = () => titles(useMindMapStore.getState().document!);
+  const answerDialog = (testId: string) => act(async () => (document.querySelector(`[data-testid="${testId}"]`) as HTMLElement).click());
+
+  beforeEach(async () => {
+    // Leaving the page ends the session 250 ms later: the timer of the test before must not end this one.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    mode = "database";
+    syncServer = "ws://127.0.0.1:9/ws/";
+    queue = createMemoryOfflineStorage();
+    records = new Map();
+    cleared = 0;
+    const { save: write, load: read, clear: remove } = queue;
+    queue.save = async (key, record) => {
+      records.set(key, record);
+      await write.call(queue, key, record);
+    };
+    load = (key) => read.call(queue, key);
+    clear = async (key) => {
+      cleared += 1;
+      records.delete(key);
+      await remove.call(queue, key);
+    };
+    queue.load = load;
+    queue.clear = clear;
+    setOfflineStorageForTests(queue);
+    await mount();
+    await conflictingSave();
+    await until(() => useMindMapStore.getState().syncProvider !== null && queuedTitles().length > 0);
+  });
+  afterEach(async () => {
+    held = null;
+    await act(async () => useMindMapStore.getState().discardSync());
+    setOfflineStorageForTests(undefined);
+    syncServer = "";
+  });
+
+  for (const choice of ["conflict-keep-mine", "conflict-reload", "conflict-save-copy"]) {
+    test(`${choice}: a rename while the note is loading is kept`, async () => {
+      let release!: () => void;
+      held = { waiting: 0, release: new Promise<void>((resolve) => { release = resolve; }) };
+      await answerDialog(choice);
+      await until(() => held!.waiting > 0);
+      await act(async () => {
+        const { document: doc, renameNode } = useMindMapStore.getState();
+        renameNode([...doc!.nodes.values()].find((node) => node.id !== doc!.rootId)!.id, "Beim Laden umbenannt");
+      });
+      await act(async () => release());
+      held = null;
+      await until(() => useMindMapStore.getState().syncProvider !== null);
+      await until(() => screenTitles().includes("Beim Laden umbenannt"));
+      expect(queuedTitles()).toContain("Beim Laden umbenannt");
+      expect(cleared).toBe(0);
+    });
+
+    test(`${choice}: without new input the settled edits leave the queue`, async () => {
+      await answerDialog(choice);
+      // The join after it stores a new record, so the removal itself is what counts.
+      await until(() => cleared === 1 && useMindMapStore.getState().syncProvider !== null);
+    });
+  }
+
+  test("the stored note is on screen before the queue has been read, so no input can fall between", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let reading = false;
+    queue.load = async (key) => {
+      reading = true;
+      await gate;
+      return load(key);
+    };
+    await answerDialog("conflict-reload");
+    await until(() => reading);
+    expect(screenTitles()).toContain("Fremd-1");
+    queue.load = load;
+    await act(async () => release());
+    await until(() => useMindMapStore.getState().syncProvider !== null);
+  });
+
+  test("a queue that cannot be removed does not leave the sync off", async () => {
+    queue.clear = async () => { throw new Error("storage"); };
+    await answerDialog("conflict-reload");
+    await until(() => screenTitles().includes("Fremd-1") && useMindMapStore.getState().syncProvider !== null);
+    queue.clear = clear;
   });
 });

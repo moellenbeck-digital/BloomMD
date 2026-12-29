@@ -1392,7 +1392,7 @@ function HomeContent({
     if (mapView === "workspace" || healthOpen) void loadWorkspaceGraph();
   }, [mapView, healthOpen, loadWorkspaceGraph]);
 
-  const reload = useCallback(async (keepInput?: boolean, loaded?: () => Promise<void>) => {
+  const reload = useCallback(async (keepInput?: boolean, loaded?: () => Promise<void> | undefined) => {
     // Input made while the answer is on its way would be lost with the replaced document (#1247).
     const before = useMindMapStore.getState();
     const keepScreen = () => {
@@ -1433,8 +1433,13 @@ function HomeContent({
     const open = useMindMapStore.getState().document;
     if ((currentFileRef.current || open?.filePath) !== filename || open?.storage?.documentId !== current?.storage?.documentId) return;
     if (keepScreen()) return;
-    await loaded?.();
+    // No `await` between `loaded` and `setDocument`: input made there would be in neither.
+    const dropped = loaded?.();
     setDocument(doc);
+    // A queue that could not be removed stays; the note still has to sync again.
+    await dropped?.catch((error: unknown) => {
+      console.warn("[BloomMD] Settled edits could not be removed from the offline queue:", { error: error instanceof Error ? error.name : "unknown" });
+    });
     // `setDocument` ends the sync session and the note stays the same, so join again (#1419).
     if (doc.storage?.mode === "database") setSessionAttempt((attempt) => attempt + 1);
   }, [
@@ -3810,9 +3815,13 @@ function HomeContent({
               const rejoinFile = Boolean(syncUrl && current && !current.storage && !isLocalDoc(current, browserWorkspaceFiles));
               if (!rejoinFile || !current) {
                 // What the dialog showed is settled now: its queued edits must not arrive a second time
-                // at the next join (#1419). Input made since is in none of the answers, so it stays queued.
-                const settled = current?.storage?.mode === "database" && useMindMapStore.getState().editRevision === pending.revision;
-                return reload(false, settled ? () => useMindMapStore.getState().discardSync(true) : undefined);
+                // at the next join (#1419). Input made since, also while the note is loading, is in none
+                // of the answers, so then the queue stays. Asked only when the note is there.
+                const dropSettled = () => {
+                  const now = useMindMapStore.getState();
+                  return now.editRevision === pending.revision ? now.discardSync(true) : undefined;
+                };
+                return reload(false, current?.storage?.mode === "database" ? dropSettled : undefined);
               }
               // Loaded first: the queued edits are only dropped once the chosen version is here.
               const stored = await loadMindmap(currentFileRef.current || current.filePath).catch(() => null);

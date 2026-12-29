@@ -219,17 +219,20 @@ test.describe("the pending jump of a click (#1268)", () => {
   });
 
   test("@t1268 K7: a double click with 400 ms between the clicks renames", async ({ page }) => {
+    // The page clock stands still between the clicks, so the 400 ms are exact on a slow runner too.
+    await page.clock.install();
     await openFittedMap(page, fixture);
     const point = await centerOf(page, await visibleBranch(page));
     const before = await readTransform(page);
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     await page.mouse.move(point.x, point.y);
     await page.mouse.down({ clickCount: 1 });
     await page.mouse.up({ clickCount: 1 });
-    await page.waitForTimeout(400);
+    await page.clock.runFor(400);
     await page.mouse.down({ clickCount: 2 });
     await page.mouse.up({ clickCount: 2 });
+    await page.clock.runFor(700);
     await expect(page.getByTestId("node-rename-input")).toBeVisible();
-    await page.waitForTimeout(700);
     expect(await readTransform(page)).toBe(before);
   });
 });

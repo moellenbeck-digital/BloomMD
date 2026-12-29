@@ -23,6 +23,7 @@ import { CloudKnowledgeStore, nodeStateFiles, VaultKnowledgeStore, writeAccessCo
 import { accessScope, AccessAudit, AGENT_KEY_ENV, GuardedVaultStore, readAgentsFile, readLegacyRights, resolveVaultIdentity, setAgentRights, setWithoutKey, VaultAgentsError } from "./vault-agents";
 import { runMcpServer } from "./mcp";
 import { compareStands, createStand, exportStand, importStand, listStands, resetToStand, showStand, STAND_COMMANDS, StandError, standContent, type StandContext } from "./agent-stand";
+import { exportLesestand, LesestandError } from "./agent-lesestand";
 
 export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
   agent mcp --vault <ordner> [--cloud <url> --workspace <id>] [--name <agent>] [--schleife-max <n>]
@@ -85,6 +86,14 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         (gleicher Name, gleiche Hashes; die Kopien müssen zum Hash im Manifest passen).
         Ausgabe immer JSON; ein Fehler hat ok: false, code (ungueltiger_name, stand_unbekannt, stand_existiert, karte_fehlt,
         stand_beschaedigt, nur_owner, ordner_nicht_leer, bundle_ungueltig, hash_stimmt_nicht) und Exitcode 1.
+  agent lesestand <vault> <ordner> [--fuer <agent>]   (lesend)
+        Schreibt alle für eine Identität lesbaren, freigegebenen und gültigen Karten unter ihrem Pfad in einen leeren
+        oder neuen Ordner außerhalb des Vaults, dazu die Liste lesestand.json. Mit BLOOMMD_AGENT_KEY gilt dessen Agent
+        (--fuer ist dann ein Fehler), ohne Schlüssel ist --fuer Pflicht; ein unbekannter Name liest nichts.
+        Links in nicht lesbare Bereiche werden ersetzt. Ausgelassene Karten nur als Anzahl je Grund.
+        Ausgabe immer JSON; ein Fehler hat ok: false, code (schluessel_ungueltig, fuer_mit_schluessel, fuer_fehlt,
+        rechte_unlesbar, rechte_geaendert, vault_fehlt, ordner_ungueltig, ordner_nicht_leer, pfad_kollision,
+        karte_nicht_lesbar, schreiben_fehlgeschlagen) und Exitcode 1; dann entsteht kein Ordner.
   agent context --stand <name> [--vault <ordner> | --cloud <url> [--workspace <id>]]
         Liefert genau die festgeschriebenen Inhalte des Stands (pfad, hash, inhalt), auch wenn die Karten seither
         geändert wurden.
@@ -382,6 +391,8 @@ export async function runAgentCli(args: string[], version: string): Promise<numb
       return runRelease(rest);
     case "stand":
       return runStand(rest);
+    case "lesestand":
+      return runLesestand(rest);
     case "context":
       return runStand(["context", ...rest]);
     case "setup": {
@@ -607,6 +618,37 @@ async function standContext(values: Map<string, string>): Promise<StandContext> 
     return { service, store: service.store, owner: true };
   }
   return { service: await agentVaultService(vault, "Agent", key), store: new VaultKnowledgeStore(resolve(vault)), owner: false };
+}
+
+/** `agent lesestand <vault> <ordner> [--fuer <agent>]` (#1474): see `agent-lesestand.ts`. JSON on stdout, a refusal is `ok: false` with `code`, exit 1. */
+async function runLesestand(args: string[]): Promise<number> {
+  const positionals: string[] = [];
+  let fuer: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === "--fuer") {
+      const value = args[index + 1];
+      if (value === undefined || value.startsWith("--")) throw new AgentUsageError("--fuer braucht einen Wert.");
+      if (fuer !== undefined) throw new AgentUsageError("--fuer darf nur einmal vorkommen.");
+      fuer = value;
+      index += 1;
+    } else if (arg.startsWith("--")) {
+      throw new AgentUsageError(`Unbekannter Schalter "${arg}" für agent lesestand.`);
+    } else {
+      positionals.push(arg);
+    }
+  }
+  const [vault, ordner] = positionals;
+  if (positionals.length !== 2 || !vault || !ordner) throw new AgentUsageError("agent lesestand <vault> <ordner> [--fuer <agent>]");
+  try {
+    const result = await accessScope("agent lesestand", () => exportLesestand({ vault, ordner, fuer, key: process.env[AGENT_KEY_ENV], agentService: (dir, key) => agentVaultService(dir, "Agent", key) }));
+    console.log(JSON.stringify(result, null, 2));
+    return 0;
+  } catch (error) {
+    if (!(error instanceof LesestandError)) throw error;
+    console.log(JSON.stringify({ ok: false, code: error.code, fehler: error.message }, null, 2));
+    return 1;
+  }
 }
 
 /** `agent stand <befehl> …` and `agent context --stand <name>` (#1299): see `agent-stand.ts`. JSON on stdout, a refusal is `ok: false` with `code`, exit 1. */

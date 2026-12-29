@@ -448,6 +448,39 @@ für denselben Stand dieselben Karten. `--stand <name>` bleibt wie im Abschnitt 
 - **Selbstbedienung geht nicht.** Legt ein Agent eine Skill-Karte per Schreiben oder Vorschlag an und setzt `verified` selbst, steht sie nicht in seinem
   Kontext: sie hat weder die Freigabe eines Prüfers noch ein fremdes `verified`, und das auch nicht nach dem Aktualisieren.
 
+## Lesestand: `agent lesestand` (Ticket #1474)
+
+Schreibt alle für **eine Identität** lesbaren, freigegebenen und gültigen Karten als Ordner, dazu eine Liste. Gedacht für ein Programm,
+das den Vault einbettet und seinen Agenten nur geprüfte Texte zu lesen geben will. Der Befehl liest den Vault nur.
+
+```bash
+BLOOMMD_AGENT_KEY=… bloommd-wiki agent lesestand /data/learnings /data/lesestand     # Agent des Schlüssels
+bloommd-wiki agent lesestand /data/learnings /data/lesestand --fuer agent-x          # Owner, mit den Rechten von agent-x
+```
+
+- **Identität.** Mit `BLOOMMD_AGENT_KEY` gilt immer der Agent des Schlüssels; `--fuer` ist dann ein Fehler. Ohne Schlüssel ist `--fuer`
+  Pflicht. Ein unbekannter Name liest nichts (0 Karten, Exitcode 0).
+- **Aufgenommen** wird eine Karte nur, wenn alles gilt: lesbar; `freigabe: freigegeben` mit `freigegeben_hash`, der zum heutigen Text passt
+  (die Altregel `status: bestätigt` + `verified` ohne `freigabe` reicht nicht); kein `superseded_by`; `status` fehlt oder ist `neu`,
+  `bestätigt`, `unbestätigt`, `stable` oder `active`; `review_by` und `stale_after` fehlen oder sind lesbar und die Frist läuft noch.
+  `verified` ist keine Bedingung, und dass Autor und Freigeber gleich sind, schließt nicht aus.
+- **Fristen.** `review_by` gilt vor `stale_after`. Ein Datum gilt bis zum Ende des Tages (UTC), ein Zeitpunkt läuft genau dann ab (ohne
+  Zeitzone: UTC).
+- **Nie dabei:** der Bereich `Staende/`, versteckte Ordner wie `.bloommd/` und Verknüpfungen.
+- **Ablage.** Jede Karte unter ihrem Pfad. Links in Bereiche, die die Identität nicht lesen darf, sind wie bei `agent context` durch
+  `[ausgeblendet]` ersetzt. Zuletzt entsteht `lesestand.json`: `erzeugt_am`, `identitaet`, `karten` (je Karte `pfad`, `titel`, `version`,
+  `hash` = `contentRevision` des Originals, `dateiHash` der geschriebenen Datei, `freigegeben_von`, `freigegeben_am`, `review_by`,
+  `verified`; nach Pfad sortiert) und `ausgelassen`.
+- **Ausgelassene Karten** erscheinen nur als Anzahl je Grund, nie mit Pfad: `nicht_freigegeben`, `freigabe_ohne_hash`, `text_geaendert`,
+  `abgeloest`, `status_ausgeschlossen`, `status_unbekannt`, `datum_unlesbar`, `abgelaufen`, `nicht_verfuegbar` (Datei liegt nur in der Cloud
+  eines Sync-Dienstes). Nicht lesbare Karten werden nicht mitgezählt.
+- **Ziel** ist ein neuer oder leerer Ordner außerhalb des Vaults (kein `..`, keine Verknüpfung). Er entsteht ganz oder gar nicht.
+- **Ausgabe** (JSON): `ok`, `ordner`, `identitaet`, `karten` (Anzahl), `ausgelassen`. Fehler: `ok: false`, `code`, `fehler`, Exitcode 1 mit
+  `schluessel_ungueltig`, `fuer_mit_schluessel`, `fuer_fehlt`, `rechte_unlesbar`, `rechte_geaendert` (während des Laufs entzogen),
+  `vault_fehlt`, `ordner_ungueltig`, `ordner_nicht_leer`, `pfad_kollision`, `karte_nicht_lesbar`, `schreiben_fehlgeschlagen`.
+
+`agent context`, `agent stand`, `gate start` und die Suche sind davon nicht berührt und behalten ihre eigenen Regeln.
+
 ## Wochenroutine: Review für den Chief of Staff
 
 Montags 07:00 UTC liefert [`scripts/learnings-review.sh`](../scripts/learnings-review.sh) die Meldung von

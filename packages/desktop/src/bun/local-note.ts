@@ -9,11 +9,11 @@ import {
 
 /**
  * Local notes in file mode (#1285): a save must not replace a change made since the editor read the note.
- * A shared note gets no revision and is written unchecked, because its sync room writes the same file.
+ * This also holds for shared notes: their file is written by this client, not by the sync room.
  */
-export async function readLocalNote(store: FileStore, filename: string, shared = false): Promise<MindMapDocument> {
+export async function readLocalNote(store: FileStore, filename: string): Promise<MindMapDocument> {
   const doc = await store.read(filename);
-  return shared ? doc : { ...doc, fileRevision: fileRevisionOf(doc.filePath, doc.rawMarkdown) };
+  return { ...doc, fileRevision: fileRevisionOf(doc.filePath, doc.rawMarkdown) };
 }
 
 export type LocalSaveResult =
@@ -28,17 +28,15 @@ export async function saveLocalNote(
   store: FileStore,
   fullPath: string,
   markdown: string,
-  { baseRevisions, shared = false }: { baseRevisions?: string[]; shared?: boolean } = {},
+  { baseRevisions }: { baseRevisions?: string[] } = {},
 ): Promise<LocalSaveResult> {
   const doc = parseFile(fullPath, markdown);
-  if (shared) {
-    await store.write(doc);
-    return { success: true };
-  }
   const written = serializeToMarkdown(doc);
   try {
     await store.write(doc, baseRevisions && {
       precondition: (stored) => {
+        // No base at all: the editor saw no file, so only a missing or empty one may be written.
+        if (baseRevisions.length === 0 && !stored) return;
         if (overwritesForeignChange(fullPath, stored, written, baseRevisions)) throw new ForeignChange(stored ?? "");
       },
     });

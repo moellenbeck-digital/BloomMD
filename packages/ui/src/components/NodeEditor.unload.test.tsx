@@ -1,0 +1,171 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { Window } from "happy-dom";
+import type { Root } from "react-dom/client";
+import { parseFile } from "@bloommd/core/browser";
+import type { PlatformAdapter } from "../platform/platform-adapter";
+
+const actEnvironment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+
+const win = new Window({ url: "https://bloommd.test/app" });
+globalThis.window = win as unknown as Window & typeof globalThis.window;
+globalThis.document = win.document as unknown as Document;
+globalThis.navigator = win.navigator as unknown as Navigator;
+globalThis.HTMLElement = win.HTMLElement as unknown as typeof HTMLElement;
+globalThis.HTMLInputElement = win.HTMLInputElement as unknown as typeof HTMLInputElement;
+globalThis.localStorage = win.localStorage as unknown as Storage;
+globalThis.Event = win.Event as unknown as typeof Event;
+globalThis.CustomEvent = win.CustomEvent as unknown as typeof CustomEvent;
+
+// The rich-text editor is not what is tested here, and its bundle does not load outside a browser.
+mock.module("@mdxeditor/editor", () => {
+  const plugin = () => ({});
+  const nothing = () => null;
+  return {
+    MDXEditor: nothing, headingsPlugin: plugin, listsPlugin: plugin, quotePlugin: plugin, thematicBreakPlugin: plugin,
+    markdownShortcutPlugin: plugin, tablePlugin: plugin, codeBlockPlugin: plugin, codeMirrorPlugin: plugin,
+    imagePlugin: plugin, linkPlugin: plugin, linkDialogPlugin: plugin, toolbarPlugin: plugin,
+    BoldItalicUnderlineToggles: nothing, ListsToggle: nothing, BlockTypeSelect: nothing, CreateLink: nothing,
+    InsertTable: nothing, InsertCodeBlock: nothing, InsertImage: nothing,
+    useCodeBlockEditorContext: () => ({ setCode: () => {} }),
+  };
+});
+
+const React = await import("react");
+const { act } = React;
+const { createRoot } = await import("react-dom/client");
+const { LocaleProvider } = await import("../i18n/LocaleContext");
+const { PlatformProvider } = await import("../platform/PlatformContext");
+const { useMindMapStore } = await import("../hooks/useMindMapStore");
+const { useKeepOpenFieldOnUnload } = await import("../hooks/useKeepOpenFieldOnUnload");
+const { NodeEditor } = await import("./NodeEditor");
+
+const heading = (title: string, id: string, meta: Record<string, string>) => `## ${title} <!-- bloommd:id=${id} --> <!-- bloommd:meta=${JSON.stringify(meta)} -->`;
+const MAP = [
+  "# Plan <!-- bloommd:id=root01 -->",
+  "",
+  heading("Aufgabe", "task01", { kind: "task", status: "blocked", blockedBy: "Unterschrift", due: "2026-10-03", assignee: "Ida" }),
+  "",
+  heading("Quelle", "src001", { kind: "source", citation: "Seite 4", url: "https://example.com/a" }),
+  "",
+  heading("Portal", "port01", { kind: "portal", file: "ziel.md", targetNodeId: "abc123" }),
+  "",
+].join("\n");
+
+const FIELDS = [
+  { name: "date", node: "task01", key: "due", selector: "[data-testid='node-task-due']", stored: "2026-10-03", typed: "2026-11-04" },
+  { name: "assignee", node: "task01", key: "assignee", selector: "[data-testid='node-task-assignee']", stored: "Ida", typed: "Ole" },
+  { name: "blocked by", node: "task01", key: "blockedBy", selector: "[data-testid='node-task-blocked-by']", stored: "Unterschrift", typed: "Freigabe" },
+  { name: "citation", node: "src001", key: "citation", selector: "input[data-commit-on-leave]:not([type='url'])", stored: "Seite 4", typed: "Seite 9" },
+  { name: "URL", node: "src001", key: "url", selector: "[data-testid='node-url-input']", stored: "https://example.com/a", typed: "https://example.com/b" },
+  { name: "target node", node: "port01", key: "targetNodeId", selector: "input[data-commit-on-leave]", stored: "abc123", typed: "def456" },
+] as const;
+
+describe("reload while a metadata field is open (#1305)", () => {
+  let root: Root | null = null;
+  let container: HTMLDivElement;
+  const adapter = {
+    files: { list: async () => [], read: async () => { throw new Error("not used"); } },
+    api: { linkPreview: async () => { throw new Error("not used"); } },
+  } as unknown as PlatformAdapter;
+
+  beforeEach(() => {
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    useMindMapStore.getState().setDocument(parseFile("plan.md", MAP));
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = null;
+    document.body.innerHTML = "";
+    useMindMapStore.getState().setDocument(null);
+    actEnvironment.IS_REACT_ACT_ENVIRONMENT = false;
+  });
+
+  function Harness() {
+    useKeepOpenFieldOnUnload();
+    return <NodeEditor />;
+  }
+
+  async function open(field: (typeof FIELDS)[number]) {
+    useMindMapStore.getState().setSelectedNodeId(field.node);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<LocaleProvider initialLocale="de"><PlatformProvider adapter={adapter}><Harness /></PlatformProvider></LocaleProvider>);
+    });
+    const input = container.querySelector<HTMLInputElement>(field.selector)!;
+    expect(input.value).toBe(field.stored);
+    await act(async () => { input.focus(); });
+    return input;
+  }
+
+  async function type(input: HTMLInputElement, value: string) {
+    const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(input, value);
+      input.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
+    });
+  }
+
+  /** True when the page asks before it goes. */
+  async function reload() {
+    const event = new win.Event("beforeunload", { cancelable: true }) as unknown as Event;
+    await act(async () => { window.dispatchEvent(event); });
+    return event.defaultPrevented;
+  }
+
+  const stored = (field: (typeof FIELDS)[number]) => useMindMapStore.getState().document!.nodes.get(field.node)!.metadata?.[field.key];
+
+  for (const field of FIELDS) {
+    test(`${field.name}: an emptied field keeps the stored value and only asks`, async () => {
+      const input = await open(field);
+      await type(input, "");
+      expect(await reload()).toBe(true);
+      expect(stored(field)).toBe(field.stored);
+      expect(document.activeElement, "the field is not left").toBe(input);
+    });
+
+    test(`${field.name}: a typed value is taken over`, async () => {
+      const input = await open(field);
+      await type(input, field.typed);
+      await reload();
+      expect(stored(field)).toBe(field.typed);
+    });
+  }
+
+  // What the browser reports for a date with an empty segment or for half a URL.
+  test.each([FIELDS[0], FIELDS[4]])("$name: half edited input keeps the stored value and only asks", async (field) => {
+    const input = await open(field);
+    await type(input, field.name === "date" ? "" : "htt");
+    Object.defineProperty(input, "validity", { configurable: true, value: { valid: false, badInput: field.name === "date" } });
+    expect(await reload()).toBe(true);
+    expect(stored(field)).toBe(field.stored);
+  });
+
+  // While the year is typed, the date field reports 0002, 0020, 0202 as complete dates.
+  test("date: a half typed year does not replace the stored date", async () => {
+    const field = FIELDS[0];
+    const input = await open(field);
+    await type(input, "0002-10-03");
+    expect(await reload()).toBe(true);
+    expect(stored(field)).toBe(field.stored);
+  });
+
+  // A date field with an emptied segment reports "" and validity.badInput (#1349); only a fully emptied one is "no date".
+  async function leave(badInput: boolean) {
+    const input = await open(FIELDS[0]);
+    await type(input, "");
+    Object.defineProperty(input, "validity", { configurable: true, value: { valid: !badInput, badInput } });
+    await act(async () => { input.blur(); });
+    return stored(FIELDS[0]);
+  }
+
+  test("date: leaving a half edited field keeps the stored date (#1349)", async () => {
+    expect(await leave(true)).toBe(FIELDS[0].stored);
+  });
+
+  test("date: leaving a fully emptied field removes the date", async () => {
+    expect(await leave(false)).toBeUndefined();
+  });
+});

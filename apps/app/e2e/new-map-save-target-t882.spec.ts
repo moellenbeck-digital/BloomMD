@@ -1,12 +1,13 @@
 /**
  * Ticket #882 — „Neue Mindmap“, Import und Vorlage wechseln das Speicherziel mit: die zuvor offene Datei bleibt erhalten.
  *
- * Geprüft wird die Schreibwirkung an den Dateien des Servers (Bytes auf der Platte) und im lokalen Ordner
- * (In-Memory-Mock von `showDirectoryPicker`).
+ * Geprüft wird die Schreibwirkung an den Dateien des Servers (lokaler Server: Bytes auf der Platte; entferntes
+ * Testsystem: Markdown über die API) und im lokalen Ordner (In-Memory-Mock von `showDirectoryPicker`).
+ * Mit verbundenem Sync-Raum schickt „Speichern“ kein PUT (der Sync-Server speichert): dann zählt der gespeicherte Inhalt.
  */
 import { readFileSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
-import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page, type Response } from "@playwright/test";
 
 const PASSWORD = "Testpass12345";
 const API_ORIGIN = (process.env.PLAYWRIGHT_BASE_URL?.trim() || `http://localhost:${process.env.PLAYWRIGHT_PORT ?? "3211"}`).replace(/\/$/, "");
@@ -14,6 +15,10 @@ const HEADERS = { Origin: API_ORIGIN };
 const runId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 const UNSAVED = "Offene Aenderung in A";
 const LATER = "Spaeter in der neuen Map";
+/** Its own text per case: the server data folder is shared by all cases of a run. */
+const laterText = () => `${LATER} ${Math.random().toString(36).slice(2, 6)}`;
+/** Longer than the sync server's persist debounce, so that a late write would have landed. */
+const SYNC_SETTLE_MS = 6_000;
 const FAILED = /konnte nicht angelegt werden|Could not create the mind map/;
 
 function markdown(title: string) {
@@ -21,8 +26,11 @@ function markdown(title: string) {
   return ["---", `title: ${title}`, `id: ${title.replace(/[^a-z0-9]/gi, "-")}-${runId}`, `created: "${now}"`, `updated: "${now}"`, "---", "", `# ${title}`, "", "## Plan", "", "Inhalt von A", ""].join("\n");
 }
 
-/** Every Markdown file of this run below the server data folder, by path. */
-function serverFiles(marker: string): Map<string, string> {
+/** A remote system keeps its files out of reach: read them over the API instead of from this disk. */
+const REMOTE = !["localhost", "127.0.0.1"].includes(new URL(API_ORIGIN).hostname);
+
+/** Every Markdown file of this run below the local server data folder, by path. */
+function diskFiles(marker: string): Map<string, string> {
   const root = path.resolve(process.env.BLOOMMD_DIR || "data");
   const found = new Map<string, string>();
   for (const entry of readdirSync(root, { recursive: true, encoding: "utf8" })) {
@@ -31,15 +39,36 @@ function serverFiles(marker: string): Map<string, string> {
   }
   return found;
 }
-const fileNamed = (filename: string) => [...serverFiles(filename).values()][0] ?? "";
+
+/** The server's Markdown files whose name contains `marker`, by name. */
+async function serverFiles(request: APIRequestContext, marker: string): Promise<Map<string, string>> {
+  if (!REMOTE) return diskFiles(marker);
+  const list = await request.get("/api/mindmaps", { headers: HEADERS });
+  expect(list.ok(), `list: ${list.status()}`).toBe(true);
+  const { files } = (await list.json()) as { files: { filename: string }[] };
+  const found = new Map<string, string>();
+  for (const { filename } of files) {
+    if (!filename.includes(marker)) continue;
+    const response = await request.get(`/api/mindmaps/${filename.split("/").map(encodeURIComponent).join("/")}?format=markdown`, { headers: HEADERS });
+    expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
+    found.set(filename, await response.text());
+  }
+  return found;
+}
+const fileNamed = async (request: APIRequestContext, filename: string) => [...(await serverFiles(request, filename)).values()][0] ?? "";
+const namesContaining = async (request: APIRequestContext, text: string) =>
+  [...(await serverFiles(request, ""))].filter(([, content]) => content.includes(text)).map(([name]) => name);
 const withoutUpdated = (content: string) => content.replace(/^updated:.*$/m, "");
+/** Locally byte for byte; a sync server may write the same map again with a new `updated` time. */
+const comparable = (content: string) => (REMOTE ? withoutUpdated(content) : content);
 
 // Im Dateimodus liegen die Maps unter apps/app/data: nur die Dateien dieses Laufs wieder löschen.
 let filesBefore = new Set<string>();
-test.beforeAll(() => { filesBefore = new Set(serverFiles("").keys()); });
+test.beforeAll(() => { if (!REMOTE) filesBefore = new Set(diskFiles("").keys()); });
 test.afterAll(() => {
+  if (REMOTE) return;
   const root = path.resolve(process.env.BLOOMMD_DIR || "data");
-  for (const entry of serverFiles("").keys()) {
+  for (const entry of diskFiles("").keys()) {
     const ownName = entry.includes(runId) || /(^|\/)(mindmap|research)-\d+\.md$/.test(entry);
     if (ownName && !filesBefore.has(entry)) rmSync(path.join(root, entry), { force: true });
   }
@@ -61,7 +90,7 @@ async function prepare(page: Page, request: APIRequestContext, caseId: string, f
       constructor(public name: string) {}
       async getFile() {
         const content = files[this.name] ?? "";
-        return { text: async () => content, lastModified: 1, size: content.length };
+        return { arrayBuffer: async () => new TextEncoder().encode(content).buffer, text: async () => content, lastModified: 1, size: content.length };
       }
       async queryPermission() { return "granted"; }
       async requestPermission() { return "granted"; }
@@ -138,10 +167,29 @@ async function expectLeftA(page: Page) {
   await page.waitForTimeout(300);
 }
 
+/** Saved means: a successful PUT, or a connected sync room that persists without one. */
 async function save(page: Page) {
-  const written = page.waitForResponse((response) => response.request().method() === "PUT" && response.url().includes("/api/mindmaps/"));
+  let written = false;
+  const onResponse = (response: Response) => {
+    if (response.request().method() === "PUT" && response.url().includes("/api/mindmaps/") && response.ok()) written = true;
+  };
+  page.on("response", onResponse);
+  const synced = page.getByTestId("sync-status").filter({ hasText: /Synchronisiert|Synced/ });
   await page.getByTestId("toolbar-save").click();
-  expect((await written).ok()).toBe(true);
+  await expect.poll(async () => written || (await synced.count()) > 0).toBe(true);
+  page.off("response", onResponse);
+  // Without a PUT nothing tells when the sync server has written: give it time before files are compared.
+  if (!written) await page.waitForTimeout(SYNC_SETTLE_MS);
+}
+
+/** What was typed is stored on the server and shown again after a reload. */
+async function expectStoredAfterReload(page: Page, request: APIRequestContext, text: string, filename?: string) {
+  await expect.poll(async () => (await namesContaining(request, text)).filter((name) => !filename || name.endsWith(filename)).length).toBeGreaterThan(0);
+  const stored = filename ?? path.basename((await namesContaining(request, text))[0]);
+  await page.reload();
+  await page.getByTitle(/Open file browser|Datei-Browser/).click();
+  await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${stored}"]`).press("Enter");
+  await expect(node(page, text)).toBeVisible();
 }
 
 test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
@@ -152,13 +200,14 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
       const a = `t882n-${action.id}-a-${runId}.md`;
       await prepare(page, request, `${action.id}-a`);
       await openA(page, request, a);
-      const before = fileNamed(a);
+      const before = await fileNamed(request, a);
+      expect(before).toContain("Inhalt von A");
 
       await action.run(page, `t882n-${action.id}-frisch-${runId}`);
       await expectLeftA(page);
       await save(page);
 
-      expect(fileNamed(a)).toBe(before);
+      expect(comparable(await fileNamed(request, a))).toBe(comparable(before));
     });
 
     test(`@t882 ${action.id}: offene Änderung bleibt in A, Name schon vergeben`, async ({ page, request }) => {
@@ -172,23 +221,25 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
       await action.run(page, stem);
       await expectLeftA(page);
       await expect(node(page, UNSAVED)).toHaveCount(0);
-      const settled = fileNamed(a);
-      expect(settled).toContain(UNSAVED);
+      await expect.poll(() => fileNamed(request, a)).toContain(UNSAVED);
+      const settled = await fileNamed(request, a);
       expect(settled).toContain("Inhalt von A");
 
-      await addChild(page, '[data-testid="mindmap-node"]', LATER);
+      const later = laterText();
+      await addChild(page, '[data-testid="mindmap-node"]', later);
       await save(page);
 
-      expect(fileNamed(a)).toBe(settled);
-      // A new file (with a suffix where the name was taken) holds what was typed afterwards.
-      await expect.poll(() => [...serverFiles("").values()].filter((content) => content.includes(LATER)).length).toBeGreaterThan(0);
+      // A new file (with a suffix where the name was taken) holds what was typed afterwards; A stays as it was.
+      await expectStoredAfterReload(page, request, later);
+      expect(comparable(await fileNamed(request, a))).toBe(comparable(settled));
     });
 
     test(`@t882 ${action.id}: Anlegen schlägt fehl, A bleibt offen und unversehrt`, async ({ page, request }) => {
       const a = `t882n-${action.id}-f-${runId}.md`;
       await prepare(page, request, `${action.id}-f`);
       await openA(page, request, a);
-      const before = fileNamed(a);
+      const before = await fileNamed(request, a);
+      expect(before).toContain("Inhalt von A");
       await page.route(/\/api\/mindmaps(\?.*)?$/, (route) =>
         route.request().method() === "POST" ? route.fulfill({ status: 500, json: { error: "boom" } }) : route.fallback());
 
@@ -197,7 +248,7 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
       await expect(node(page, "Alpha")).toBeVisible();
       await save(page);
 
-      expect(withoutUpdated(fileNamed(a))).toBe(withoutUpdated(before));
+      expect(withoutUpdated(await fileNamed(request, a))).toBe(withoutUpdated(before));
     });
   }
 
@@ -207,7 +258,7 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
     await prepare(page, request, "ordner", folder);
     const response = await request.post("/api/mindmaps", { headers: HEADERS, data: { filename: a, markdown: markdown("Server") } });
     expect(response.ok()).toBe(true);
-    const before = fileNamed(a);
+    const before = await fileNamed(request, a);
     await page.reload();
     await page.getByTestId("open-browser-workspace").click();
     await expect(page.getByRole("combobox", { name: "Local workspace file" })).toBeVisible();
@@ -218,7 +269,7 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
     await expectLeftA(page);
     await save(page);
 
-    expect(fileNamed(a)).toBe(before);
+    expect(comparable(await fileNamed(request, a))).toBe(comparable(before));
     expect(await page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder)).toEqual(folder);
   });
 
@@ -234,10 +285,11 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
 
     await importFile(".md", markdown("Import"))(page, stem);
     await expect(node(page, "Alpha")).toHaveCount(0);
-    await addChild(page, '[data-testid="mindmap-node"]', LATER);
+    const later = laterText();
+    await addChild(page, '[data-testid="mindmap-node"]', later);
     await save(page);
 
-    await expect.poll(() => fileNamed(a)).toContain(LATER);
     expect(await page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder)).toEqual(folder);
+    await expectStoredAfterReload(page, request, later, a);
   });
 });

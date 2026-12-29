@@ -71,11 +71,15 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         (contentRevision) und der Inhalt als Kopie (Manifest plus Markdown im Bereich Staende/<name>/, OKF v0.2).
         Nur der Owner (Vault ohne BLOOMMD_AGENT_KEY, Cloud-Token ohne Beschränkung): mit Agentenschlüssel
         ok: false, code nur_owner, Exitcode 1, nichts geschrieben. Ein vorhandener Name wird nie überschrieben.
-  agent stand liste | zeigen <name> [--inhalt] | vergleich <a> <b> | export <name> <ordner>   (lesend, gleiche Ziel-Schalter)
+  agent stand liste                       (lesend, gleiche Ziel-Schalter)
+  agent stand zeigen <name> [--inhalt]      (lesend, gleiche Ziel-Schalter)
+  agent stand vergleich <a> <b>             (lesend, gleiche Ziel-Schalter)
+  agent stand export <name> <ordner>        (lesend, gleiche Ziel-Schalter)
         Ein Agent sieht nur Karten, die seine Leserechte erlauben (Pfad wie beim Festschreiben); wie viele
         ausgeblendet sind, steht in "ausgeblendet", nie ihr Pfad. vergleich: je Karte neu, entfernt, geaendert (alt, neu) oder gleich.
         export schreibt ein OKF-v0.2-Bundle (index.md, log.md, stand.json als Manifest, karten/; bloommd-wiki lint findet nichts) in einen leeren oder neuen Ordner.
-  agent stand zuruecksetzen <name> | import <ordner>   (nur Owner, wie anlegen)
+  agent stand zuruecksetzen <name>          (nur Owner, wie anlegen)
+  agent stand import <ordner>               (nur Owner, wie anlegen)
         zuruecksetzen schreibt die Karten des Stands als aktuellen Inhalt zurück (Historie: agent undo <changeId>);
         fehlende Karten werden wieder angelegt, gleiche bleiben unberührt. import liest einen exportierten Ordner als Stand ein
         (gleicher Name, gleiche Hashes; die Kopien müssen zum Hash im Manifest passen).

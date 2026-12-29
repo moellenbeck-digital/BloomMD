@@ -8,6 +8,10 @@ import { listConflictCopies, planOfflineMerge, yDocToDocument, type MindMapDocum
  * note, then the typed edits onto that. The result builds on `loaded`, which is the base the server
  * has to compare it with.
  *
+ * A file note is different (`fromFile`): the file it was loaded from may already hold the queued
+ * edits, so `loaded` is not a state the server knows. The result then builds on the queued state plus
+ * what was typed, and the server compares it with the base of the queue (#1370).
+ *
  * Returns null if the two cannot be merged without losing a text; the caller then keeps them apart.
  */
 export function mergeUnsentWithQueue(input: {
@@ -17,12 +21,13 @@ export function mergeUnsentWithQueue(input: {
   loaded: Uint8Array;
   queue: { state: Uint8Array; base: Uint8Array; savedAt: number; lineageId?: string };
   device: string;
+  fromFile?: boolean;
 }): Y.Doc | null {
-  const { screen, loaded, queue, device } = input;
-  const merged = docFrom(loaded);
+  const { screen, loaded, queue, device, fromFile } = input;
+  const merged = docFrom(fromFile ? queue.state : loaded);
   const apply = (edits: Omit<OfflineMergeInput, "device">) => planOfflineMerge(merged, { ...edits, device }).commit();
   try {
-    apply({ base: queue.base, local: queue.state, at: queue.savedAt, sharedHistory: queue.lineageId !== undefined });
+    if (!fromFile) apply({ base: queue.base, local: queue.state, at: queue.savedAt, sharedHistory: queue.lineageId !== undefined });
     const author = { device, at: queue.savedAt };
     const authors = new Map([...read(merged).nodes.keys()].map((id) => [id, author]));
     apply({ base: loaded, local: screen, at: Date.now(), sharedHistory: true, authors });
@@ -32,7 +37,8 @@ export function mergeUnsentWithQueue(input: {
     return null;
   }
   const result = read(merged);
-  if (keepsTexts(result, queue.base, queue.state) && keepsTexts(result, loaded, screen)) return merged;
+  // A file note starts from the queued state, so only the user's own typing can replace a queued text.
+  if ((fromFile || keepsTexts(result, queue.base, queue.state)) && keepsTexts(result, loaded, screen)) return merged;
   merged.destroy();
   return null;
 }

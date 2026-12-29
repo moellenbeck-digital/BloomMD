@@ -48,6 +48,8 @@ import {
   RenameMindmapDialog,
   SyncStatus,
   UnsentChangeBanner,
+  useKeepOpenFieldOnUnload,
+  UnsentNotesBanner,
   useMindMapStore,
   useKeyboardShortcuts,
   useLocale,
@@ -76,12 +78,14 @@ import {
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
+  fileRevisionOf,
   filenameForTitleInPath,
   findConflictCopyOriginal,
   isWorkspaceMindMap,
   parseConflictCopy,
   parseFile,
   serializeToMarkdown,
+  withNewDocumentId,
   serializeForTransport,
   type MindMapDocument,
   type MindMapListEntry,
@@ -579,6 +583,9 @@ function HomeContent({
     mine: string;
     theirs: string;
     theirVersion: number | null;
+    /** The note the dialog was opened for, and its workspace. */
+    workspaceId: string | null;
+    documentId: string | undefined;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{
     filename: string;
@@ -682,6 +689,8 @@ function HomeContent({
       useMindMapStore.getState().markSaved(editRevision);
     }
   }, [editRevision, savedRevision, syncStatus]);
+  useKeepOpenFieldOnUnload();
+
   // A reload would lose an edit of a cloud note that neither the server nor the local queue holds (#1248).
   const offlinePending = useMindMapStore((s) => s.offlinePending);
   const unkeptCloudEdit = hasUnsavedChanges && !offlinePending && document?.storage?.mode === "database";
@@ -1000,6 +1009,8 @@ function HomeContent({
             mine: serializeToMarkdown(doc),
             theirs: payload.conflict.markdown,
             theirVersion: payload.conflict.version,
+            workspaceId: doc.storage?.mode === "database" ? doc.storage.workspaceId : null,
+            documentId: doc.storage?.documentId,
           });
           return "blocked";
         }
@@ -1017,8 +1028,8 @@ function HomeContent({
       // again, the room would take it a second time (double nodes), so the note starts over (#1251).
       const startsOver = () => {
         const state = useMindMapStore.getState();
-        return state.syncProvider !== null && state.syncStatus !== "connected" && state.document?.filePath === doc.filePath
-          && !state.document.storage && state.editRevision === savedRevision && !state.autoEditNodeId && !isTypingFocused();
+        return state.syncProvider !== null && state.syncStatus !== "connected" && openNote(doc, written) !== null
+          && !state.document?.storage && state.editRevision === savedRevision && !state.autoEditNodeId && !isTypingFocused();
       };
       if (result.fileRevision && startsOver()) {
         const stored = await loadMindmap(filename).catch(() => null);
@@ -1040,13 +1051,15 @@ function HomeContent({
     saveTailRef.current = run.catch(() => undefined);
     return run;
   }, []);
+  /** The note whose edits were discarded on closing its tab: nothing of it is written while it is leaving (#1358). */
+  const discardedRef = useRef<unknown>(null);
   const persistDocument = useCallback(
     (doc: MindMapDocument) => {
       const asked = useMindMapStore.getState().yDoc;
       return inSaveOrder(async () => {
         // Write the note as it is now, and only while it is the open one.
         const open = openNote(doc, asked);
-        return open ? writeDocument(open) : "superseded";
+        return open && useMindMapStore.getState().yDoc !== discardedRef.current ? writeDocument(open) : "superseded";
       });
     },
     [inSaveOrder, writeDocument],
@@ -1070,11 +1083,17 @@ function HomeContent({
     const state = useMindMapStore.getState();
     const current = state.document;
     if (!current || isWorkspaceMindMap(current) || state.readOnly) return true;
+    if (state.yDoc === discardedRef.current) return true;
     if (state.editRevision <= state.savedRevision) return true;
     try {
-      const outcome = await persistDocument(current);
-      if (outcome === "saved") return true;
-      if (outcome === "superseded") return false;
+      // Input made while a save is under way is saved too. Someone who keeps typing stays in the note.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const outcome = await persistDocument(current);
+        if (outcome === "superseded") return false;
+        if (outcome === "blocked") break;
+        const now = useMindMapStore.getState();
+        if (!openNote(current, state.yDoc) || now.editRevision <= now.savedRevision) return true;
+      }
     } catch (saveError) {
       console.error("[BloomMD] Saving before leaving the document failed:", saveError);
     }
@@ -1106,8 +1125,25 @@ function HomeContent({
   // Counts what the user chose to see: a cloud map still waiting to open gives way to any later choice.
   const openRequestRef = useRef(0);
 
+  /**
+   * A discard lasts until the latest opening has ended: a note still on screen then (failed read,
+   * back to its tab) is saved like any other again, so later input is not lost.
+   */
+  const endingDiscard = useCallback(async (opening: Promise<boolean>): Promise<boolean> => {
+    // Read before the first await: the number of the opening just started.
+    const request = openRequestRef.current;
+    try {
+      return await opening;
+    } finally {
+      if (request === openRequestRef.current) {
+        discardedRef.current = null;
+        useMindMapStore.getState().keepUnsaved();
+      }
+    }
+  }, []);
+
   /** Resolves to false, without opening anything, when pending edits could not be saved first. */
-  const openLocalFile = useCallback(
+  const readLocalFile = useCallback(
     async (
       path: string,
       preserveForwardNavigation = false,
@@ -1117,20 +1153,27 @@ function HomeContent({
     ): Promise<boolean> => {
       const workspace = browserWorkspaceRef.current;
       if (!workspace) return false;
-      openRequestRef.current += 1;
+      const request = ++openRequestRef.current;
       if (!(await settleCurrentDocument())) return false;
       if (!preserveForwardNavigation) clearLocalForwardNavigation();
-      const markdown = await workspace.read(path);
       let doc: MindMapDocument;
-      try {
-        doc = parseFile(path, markdown);
-      } catch (parseError) {
-        const issue = workspaceLoadIssue(path, parseError);
-        setFolderLoadIssues((issues) => [...issues.filter((entry) => entry.path !== path), issue]);
-        showNotice(`${path}: ${loadIssueExplanation(issue, locale)}`, null);
-        return false;
+      for (;;) {
+        const revision = useMindMapStore.getState().editRevision;
+        const markdown = await workspace.read(path);
+        try {
+          doc = parseFile(path, markdown);
+        } catch (parseError) {
+          const issue = workspaceLoadIssue(path, parseError);
+          setFolderLoadIssues((issues) => [...issues.filter((entry) => entry.path !== path), issue]);
+          showNotice(`${path}: ${loadIssueExplanation(issue, locale)}`, null);
+          return false;
+        }
+        // A later click wins.
+        if (keepScreen?.() || request !== openRequestRef.current) return false;
+        // Input made during the read is saved first; then the file is read again.
+        if (useMindMapStore.getState().editRevision === revision) break;
+        if (!(await settleCurrentDocument())) return false;
       }
-      if (keepScreen?.()) return false;
       currentFileRef.current = path;
       rememberTabOrigin({ source: "local", workspaceId: null, filename: path }, origin);
       setDocument(doc);
@@ -1138,6 +1181,11 @@ function HomeContent({
       return true;
     },
     [clearLocalForwardNavigation, locale, rememberTabOrigin, setDocument, settleCurrentDocument, showNotice],
+  );
+
+  const openLocalFile = useCallback(
+    (...args: Parameters<typeof readLocalFile>) => endingDiscard(readLocalFile(...args)),
+    [endingDiscard, readLocalFile],
   );
 
   /** Opens the real file behind an overview node; for a heading it selects exactly that section (fails closed if it changed). */
@@ -1174,11 +1222,15 @@ function HomeContent({
       workspace: BrowserWorkspace,
       files: BrowserWorkspaceEntry[],
       source = "browser-workspace",
+      /** Asked once the folder is read; false keeps what is on screen. */
+      takeOver?: () => Promise<boolean>,
     ) => {
       openRequestRef.current += 1;
-      clearLocalForwardNavigation();
       const MAX_FILES = 500;
       const entries = files.slice(0, MAX_FILES);
+      const { files: loaded, issues } = await readFolderNotes(workspace, entries);
+      if (takeOver && !(await takeOver())) return;
+      clearLocalForwardNavigation();
       setWorkspaceMapError(
         files.length > MAX_FILES
           ? locale === "en"
@@ -1187,7 +1239,6 @@ function HomeContent({
           : null,
       );
 
-      const { files: loaded, issues } = await readFolderNotes(workspace, entries);
       setFolderLoadIssues(issues);
       setWorkspaceGraphFiles(loaded);
       currentFileRef.current = source;
@@ -1206,22 +1257,31 @@ function HomeContent({
     try {
       const workspace = await openBrowserWorkspace();
       const files = await workspace.refresh();
-      browserWorkspaceRef.current = workspace;
-      workspaceMapViewportRef.current = null;
-      leftFileStateRef.current = null;
-      clearLocalForwardNavigation();
-      updateTabs((tabs) => (tabs.some((tab) => tab.source === "local") ? tabs.filter((tab) => tab.source !== "local") : tabs));
-      setBrowserWorkspaceName(workspace.name);
-      setBrowserWorkspaceFiles(files);
-      setFolderLoadIssues([]);
-      setWorkspaceRenameOpen(false);
-      setWorkspacePermission(await workspace.permissionState());
-      if (files[0]) await loadBrowserWorkspaceDocument(workspace, files);
+      const permission = await workspace.permissionState();
+      // The open note is saved first, while its own folder is still the current one.
+      const takeOver = async () => {
+        if (!(await settleCurrentDocument())) return false;
+        // A note of the previous folder that is still being read no longer applies.
+        openRequestRef.current += 1;
+        browserWorkspaceRef.current = workspace;
+        workspaceMapViewportRef.current = null;
+        leftFileStateRef.current = null;
+        clearLocalForwardNavigation();
+        updateTabs((tabs) => (tabs.some((tab) => tab.source === "local") ? tabs.filter((tab) => tab.source !== "local") : tabs));
+        setBrowserWorkspaceName(workspace.name);
+        setBrowserWorkspaceFiles(files);
+        setFolderLoadIssues([]);
+        setWorkspaceRenameOpen(false);
+        setWorkspacePermission(permission);
+        return true;
+      };
+      if (files[0]) await loadBrowserWorkspaceDocument(workspace, files, "browser-workspace", takeOver);
+      else await takeOver();
     } catch (workspaceError) {
       if ((workspaceError as DOMException).name !== "AbortError")
         setError(String(workspaceError));
     }
-  }, [clearLocalForwardNavigation, loadBrowserWorkspaceDocument, updateTabs]);
+  }, [clearLocalForwardNavigation, loadBrowserWorkspaceDocument, settleCurrentDocument, updateTabs]);
 
   /**
    * Asks for write access to a folder that was opened read-only.
@@ -1391,7 +1451,7 @@ function HomeContent({
    * or a later call asked for another map.
    */
   const pendingRenamesRef = useRef<PendingRenames>(new Map());
-  const openMindmapChecked = useCallback(
+  const loadAndOpenMindmap = useCallback(
     async (requested: string, origin?: TabOrigin): Promise<boolean> => {
       const request = ++openRequestRef.current;
       // A note being renamed is opened once the rename is answered: its sync session would make the
@@ -1416,9 +1476,16 @@ function HomeContent({
       }
       if (!(await settleCurrentDocument())) return false;
       clearLocalForwardNavigation();
-      const doc = await loadMindmap(filename, cloudWorkspace?.id);
-      // A later click wins, also the one that went back to the note still on screen.
-      if (request !== openRequestRef.current) return false;
+      let doc: MindMapDocument;
+      for (;;) {
+        const revision = useMindMapStore.getState().editRevision;
+        doc = await loadMindmap(filename, cloudWorkspace?.id);
+        // A later click wins, also the one that went back to the note still on screen.
+        if (request !== openRequestRef.current) return false;
+        // Input made while the answer was on its way is saved first; then the note is read again.
+        if (useMindMapStore.getState().editRevision === revision) break;
+        if (!(await settleCurrentDocument())) return false;
+      }
       currentFileRef.current = filename;
       rememberTabOrigin(
         {
@@ -1432,6 +1499,11 @@ function HomeContent({
       return true;
     },
     [browserWorkspaceFiles, clearLocalForwardNavigation, cloudWorkspace?.id, rememberTabOrigin, setDocument, settleCurrentDocument],
+  );
+
+  const openMindmapChecked = useCallback(
+    (...args: Parameters<typeof loadAndOpenMindmap>) => endingDiscard(loadAndOpenMindmap(...args)),
+    [endingDiscard, loadAndOpenMindmap],
   );
 
   /**
@@ -1480,6 +1552,8 @@ function HomeContent({
     async (tab: OpenTab) => {
       if (tab.key === activeTabKey) {
         openRequestRef.current += 1;
+        discardedRef.current = null;
+        useMindMapStore.getState().keepUnsaved();
         setMapView("document");
         return;
       }
@@ -1830,6 +1904,8 @@ function HomeContent({
     onToggleHelp: () => setHelpOpen((o) => !o),
     onBackToWorkspace: handleBackToWorkspace,
     onForwardToFile: handleForwardToFile,
+    // Declared further down; only ever called from an event.
+    onRootRename: (event) => handleRootRename(event),
   });
 
   const documentId = useMindMapStore(
@@ -2247,7 +2323,8 @@ function HomeContent({
       const store = useMindMapStore.getState();
       const current = store.document;
       const filename = currentFileRef.current;
-      if (!current || !filename || isWorkspaceMindMap(current)) {
+      // A discarded note keeps the new title on screen only: a rename would write the whole note.
+      if (!current || !filename || isWorkspaceMindMap(current) || store.yDoc === discardedRef.current) {
         if (current) store.renameNode(current.rootId, newTitle);
         return;
       }
@@ -3342,6 +3419,15 @@ function HomeContent({
         </div>
       </header>
       <UnsentChangeBanner />
+      <UnsentNotesBanner
+        workspaceId={cloudWorkspace?.id ?? null}
+        onOpen={(filename) => {
+          openMindmap(filename).catch((openError: unknown) => {
+            console.error("[BloomMD] Opening a note with unsent changes failed:", openError);
+            showNotice(String(openError), null);
+          });
+        }}
+      />
 
       {/* Modals */}
       {closeRequestTab && (
@@ -3382,7 +3468,9 @@ function HomeContent({
                   setCloseRequestKey(null);
                   // Discarding is the explicit choice: the edits no longer block leaving the document.
                   const state = useMindMapStore.getState();
+                  state.discardUnsaved();
                   state.markSaved(state.editRevision);
+                  discardedRef.current = state.yDoc;
                   void performTabClose(key).catch((closeError: unknown) => {
                     console.error("[BloomMD] Closing a tab failed:", closeError);
                     showNotice(String(closeError), null);
@@ -3399,6 +3487,9 @@ function HomeContent({
                 onClick={() => {
                   const key = closeRequestTab.key;
                   setCloseRequestKey(null);
+                  // A later choice to save overrides a discard that is still on its way.
+                  discardedRef.current = null;
+                  useMindMapStore.getState().keepUnsaved();
                   void performTabClose(key).catch((closeError: unknown) => {
                     console.error("[BloomMD] Closing a tab failed:", closeError);
                     showNotice(String(closeError), null);
@@ -3703,7 +3794,10 @@ function HomeContent({
             // A file note: its queued edits and its room still hold "mine", which would return over the
             // chosen version with the next keystroke (#1251). Drop the session, load, join again.
             // The choice applies to this note only.
-            const stillChosen = () => (currentFileRef.current || useMindMapStore.getState().document?.filePath) === pending.filename;
+            const stillChosen = () => {
+              const open = useMindMapStore.getState().document;
+              return (currentFileRef.current || open?.filePath) === pending.filename && open?.storage?.documentId === pending.documentId;
+            };
             const showStored = async () => {
               if (!stillChosen()) return;
               const current = useMindMapStore.getState().document;
@@ -3720,21 +3814,25 @@ function HomeContent({
               return;
             }
             if (resolution === "keep-mine") {
-              // The user saw the diff and chose: save against the current version instead of the
-              // stale one they started from.
+              // Replaces only the version the dialog showed, a later change is asked about again (#1406):
+              // a file by its content, a database document by its version.
               const kept = await fetch(
-                `/api/mindmaps/${encodeURIComponent(pending.filename)}`,
+                `/api/mindmaps/${encodeURIComponent(pending.filename)}${workspaceQuery(pending.workspaceId)}`,
                 {
                   method: "PUT",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
                     markdown: pending.mine,
-                    overwrite: true,
+                    expectedVersion: pending.theirVersion ?? undefined,
+                    baseRevisions: [fileRevisionOf(pending.filename, pending.theirs)],
                   }),
                 },
               );
               // Nothing is dropped before "mine" is stored.
-              if (!kept.ok) return setConflict(pending);
+              if (!kept.ok) {
+                const newer = kept.status === 409 ? ((await kept.json()) as { conflict?: { markdown: string; version: number | null } }).conflict : undefined;
+                return setConflict(newer ? { ...pending, theirs: newer.markdown, theirVersion: newer.version } : pending);
+              }
               await showStored();
               return;
             }
@@ -3742,12 +3840,12 @@ function HomeContent({
             const copyName =
               pending.filename.replace(/\.md$/i, "") +
               `-kopie-${Date.now()}.md`;
-            const copied = await fetch("/api/mindmaps", {
+            const copied = await fetch(`/api/mindmaps${workspaceQuery(pending.workspaceId)}`, {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 filename: copyName,
-                markdown: pending.mine,
+                markdown: withNewDocumentId(pending.mine),
               }),
             });
             if (!copied.ok) return setConflict(pending);

@@ -377,3 +377,40 @@ test("@t1251 file mode: loading the saved version applies to its note only", asy
     await finish(run, testInfo);
   }
 });
+
+for (const [during, method] of [["the save on leaving", "PUT"], ["the next note loads", "GET"]] as const) {
+  test(`@t1251 file mode: input during ${during} is stored in its note`, async ({ browser }, testInfo) => {
+    let run: Run | undefined;
+    try {
+      const started = await startRun(browser, testInfo);
+      run = started.run;
+      const { a, b } = started;
+      await b.close();
+      await cutSync(a);
+      await rename(a.page, "Alpha", "Alpha eins");
+
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      let asked = 0;
+      const target = method === "PUT" ? run.alphaFile : run.compareFile;
+      await a.page.route((url) => url.pathname === apiUrl(target), async (route) => {
+        if (route.request().method() !== method) return route.fallback();
+        asked += 1;
+        if (asked > 1) return route.fallback();
+        const response = await route.fetch();
+        await held;
+        await route.fulfill({ response });
+      });
+      await openCompareNote(a, run);
+      await expect.poll(() => asked).toBeGreaterThan(0);
+      await rename(a.page, "Beta", "Beta zwei");
+      release();
+      await expect(node(a.page, `Offline Vergleich ${run.tag}`)).toBeVisible();
+      await expect.poll(() => titles(run!), { timeout: 20_000 }).toContain("Beta zwei");
+      expect(await titles(run)).toContain("Alpha eins");
+      expect(await serverTitles(run, run.compareFile)).not.toContain("Beta zwei");
+    } finally {
+      await finish(run, testInfo);
+    }
+  });
+}

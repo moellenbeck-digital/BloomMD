@@ -671,3 +671,25 @@ test.describe("Dokument-Tabs und Navigation @t52", () => {
     await expect(tabOf(page, "overview.md")).toHaveAttribute("aria-selected", "true");
   });
 });
+
+for (const locale of ["de", "en"] as const) {
+  test(`@t1222 missing file tab can be closed (${locale})`, async ({ page, request }) => {
+    const { files, titles, map } = names(Date.now(), ["start", "a"]);
+    const email = uniqueEmail(`missing-${locale}`);
+    await createAccount(request, email);
+    await prepare(page, locale);
+    const api = await installDocApi(page, map);
+    await login(page, email);
+    await openByTitle(page, titles.a!);
+    await tabOf(page, files.start!).click();
+    api.saved.delete(files.a!);
+    await tabOf(page, files.a!).click();
+    const dialog = page.getByRole("alertdialog");
+    await expect(dialog).toContainText(locale === "de" ? "Diese Notiz gibt es nicht mehr." : "This note no longer exists.");
+    await expect(dialog).not.toContainText("Mindmap not found");
+    await dialog.getByRole("button", { name: locale === "de" ? "Tab schließen" : "Close tab", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(tabOf(page, files.a!)).toHaveCount(0);
+    await expect(tabOf(page, files.start!)).toHaveAttribute("aria-selected", "true");
+  });
+}

@@ -402,6 +402,7 @@ export interface Translations {
   syncRoomActive: string;
   syncRoomSaveFailed: string;
   fileSaveFailed: string;
+  missingNote: string;
   renameConflict: string;
   renameFailed: string;
   deleteFailed: string;
@@ -1030,7 +1031,8 @@ export const translations: Record<Locale, Translations> = {
     syncRoomActive: "Dieses Dokument ist aktuell in einer Sync-Sitzung geöffnet. Änderungen werden über die Verbindung gespeichert.",
     syncRoomSaveFailed: "Synchronisation nicht verfügbar. Lokale Änderung bleibt erhalten; später erneut speichern.",
     fileSaveFailed: "Datei konnte nicht gespeichert werden.",
-    renameConflict: "Der gewünschte Dateiname ist bereits vergeben.",
+    missingNote: "Diese Notiz gibt es nicht mehr.",
+    renameConflict: "Eine Notiz mit diesem Namen gibt es schon.",
     renameFailed: "Mindmap konnte nicht umbenannt werden.",
     deleteFailed: "Mindmap konnte nicht gelöscht werden.",
     derivedWorkspaceExport: "Workspace-Ansichten werden nicht als einzelne Markdown-Datei exportiert. Öffne einen Datei-Node für den Datei-Export.",
@@ -1652,7 +1654,8 @@ export const translations: Record<Locale, Translations> = {
     syncRoomActive: "This document is currently open in a sync session. Changes are saved through the connection.",
     syncRoomSaveFailed: "Sync unavailable. Local change is kept; retry after reconnect.",
     fileSaveFailed: "The file could not be saved.",
-    renameConflict: "The requested filename is already in use.",
+    missingNote: "This note no longer exists.",
+    renameConflict: "A note with this name already exists.",
     renameFailed: "The mindmap could not be renamed.",
     deleteFailed: "The mindmap could not be deleted.",
     derivedWorkspaceExport: "Workspace views are not exported as a single Markdown file. Open a file node to export the file.",

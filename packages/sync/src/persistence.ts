@@ -631,7 +631,12 @@ export function createDatabasePersistence(databaseUrl: string, options: Database
               and m.role in ('owner', 'editor')
           )
         returning d.id, d.filename, d.version
-      `;
+      `.catch((error: unknown) => {
+        if (error && typeof error === "object" && "code" in error && error.code === "23505") {
+          throw new Error("DOCUMENT_FILENAME_CONFLICT");
+        }
+        throw error;
+      });
       const row = rows[0] as { id: string; filename: string; version: string | number } | undefined;
       if (!row) {
         if (expectedVersion != null) throw new SyncDocumentVersionConflictError();

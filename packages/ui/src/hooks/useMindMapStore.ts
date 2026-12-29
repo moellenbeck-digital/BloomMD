@@ -23,7 +23,6 @@ import {
 import type { Node, Edge } from "@xyflow/react";
 import { forgetLayout, type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
 import { initialWorkspaceCollapse } from "./workspace-view";
-import { watchReplacedTitles, type ReplacedTitle } from "./title-replacement";
 import { canReuseVisibleLayout, computeVisibleLayout, rememberVisibleLayout } from "./visible-layout";
 import { SyncProvider, type OfflineQueueOptions } from "../sync/SyncProvider";
 import {
@@ -100,10 +99,6 @@ interface MindMapState {
   lastCreatedNodeId: string | null;
   lastCreatedParentId: string | null;
   lastCreatedInitialTitle: string | null;
-  /** Newest title of this person that a concurrent rename replaced (#1306). */
-  replacedTitle: ReplacedTitle | null;
-  dismissReplacedTitle: () => void;
-  restoreReplacedTitle: () => void;
   editorVisible: boolean;
   collapsedIds: Set<string>;
   yDoc: Y.Doc | null;
@@ -466,17 +461,6 @@ function localEditUpdate(revision: number, origin: unknown): { editRevision: num
 }
 
 let requestAutoEditToken = 0;
-let titleWatch: ReturnType<typeof watchReplacedTitles> | null = null;
-
-/** Raises the replaced-title notice for this document and drops it once that title changes again. */
-function watchTitleNotice(yDoc: Y.Doc): void {
-  titleWatch = watchReplacedTitles(yDoc, (replacedTitle) => useMindMapStore.setState({ replacedTitle }));
-  yDoc.on("afterTransaction", () => {
-    const { replacedTitle: replaced, yDoc: current } = useMindMapStore.getState();
-    const title = replaced && yDoc.getMap<Y.Map<unknown>>("nodes").get(replaced.nodeId)?.get("title");
-    if (replaced && current === yDoc && title !== replaced.newTitle) useMindMapStore.setState({ replacedTitle: null });
-  });
-}
 
 function scheduleAfterRender(callback: () => void): void {
   if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
@@ -511,7 +495,6 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   lastCreatedNodeId: null,
   lastCreatedParentId: null,
   lastCreatedInitialTitle: null,
-  replacedTitle: null,
   editorVisible: false,
   collapsedIds: new Set(),
   yDoc: null,
@@ -633,7 +616,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
     // Handle null/reset case
     if (!doc) {
-      set({ replacedTitle: null, yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: null, readOnly: false, nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
+      set({ yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: null, readOnly: false, nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
       return;
     }
 
@@ -645,7 +628,6 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       [yDoc.getMap("nodes"), yDoc.getMap("nodeContents")],
       { captureTimeout: 500 },
     );
-    watchTitleNotice(yDoc);
 
     // Observe structural changes → recompute layout + fix stale selection
     const yNodes = yDoc.getMap("nodes");
@@ -712,7 +694,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { nodes, edges } = computeLayout(doc, collapsedIds, null, edgeMode);
     loadedState = !yDocOverride && doc.storage?.mode === "database" ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) } : null;
     fileNoteState = !yDocOverride && doc.storage?.mode !== "database" ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc), revision: get().editRevision } : null;
-    set({ replacedTitle: null, collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
+    set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
   },
 
   setStorageMetadata: (storage) => {
@@ -750,8 +732,6 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       [yDoc.getMap("nodes"), yDoc.getMap("nodeContents")],
       { captureTimeout: 500 },
     );
-
-    watchTitleNotice(yDoc);
 
     // Observe structural changes → recompute layout when sync data arrives
     const yNodes = yDoc.getMap("nodes");
@@ -796,7 +776,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
     // Set initial empty state
     set({
-      yDoc, undoManager, replacedTitle: null,
+      yDoc, undoManager,
       syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [],
       document: null, readOnly: false, nodes: [], edges: [],
       selectedNodeId: null,
@@ -1298,15 +1278,6 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     yUpdateNodeMetadata(yDoc, nodeId, metadata);
   },
 
-  dismissReplacedTitle: () => set({ replacedTitle: null }),
-
-  restoreReplacedTitle: () => {
-    const replaced = get().replacedTitle;
-    if (!replaced) return;
-    set({ replacedTitle: null });
-    if (get().document?.nodes.has(replaced.nodeId)) get().renameNode(replaced.nodeId, replaced.title);
-  },
-
   renameNode: (nodeId, newTitle) => {
     const { yDoc, document: doc, readOnly } = get();
     if (readOnly) { reportBlockedEdit(set, new Error("This workspace is read-only.")); return; }
@@ -1319,9 +1290,6 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         yUpdateFrontmatter(yDoc, "title", newTitle);
       }
     });
-    // The root title also names the document and its file; restoring it is not a plain rename.
-    if (nodeId !== doc.rootId) titleWatch?.remember(nodeId);
-    if (get().replacedTitle?.nodeId === nodeId) set({ replacedTitle: null });
     if (get().lastCreatedNodeId !== nodeId) {
       set({ lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
     }

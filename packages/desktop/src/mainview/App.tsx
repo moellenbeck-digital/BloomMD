@@ -56,7 +56,7 @@ import {
 } from "@bloommd/ui";
 import { collapsedAncestors } from "./external-node";
 import type { MindMapDocument, MindMapListEntry, NoteRevision, SharedDocumentBinding } from "@bloommd/core/browser";
-import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, type SharedDocumentMirrorFileAdapter, withNewDocumentId, yDocToDocument } from "@bloommd/core/browser";
+import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, type SharedDocumentMirrorFileAdapter, yDocToDocument } from "@bloommd/core/browser";
 import {
   listMindmaps, openMindmap, openWorkspace, saveMindmap, onFileChanged,
   chooseDirectory, chooseResourceFile, importFile, saveExport, createMindmap, createFolder, listFolders, listTemplates, serializeMindmap,
@@ -1008,7 +1008,7 @@ export function App() {
       // "Cloud" also works offline, with what the screen holds.
       readRoom: async () => source === "local" ? syncedRoomMarkdown() : roomMarkdown(),
       saveCopy: async (markdown) => {
-        await createMindmap(localFilename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, withNewDocumentId(markdown));
+        await createMindmap(localFilename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, markdown);
         await refreshFileList();
       },
     });
@@ -1028,7 +1028,7 @@ export function App() {
       }
       if (resolution === "save-copy") {
         const copy = pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
-        await createMindmap(copy, withNewDocumentId(pending.mine));
+        await createMindmap(copy, pending.mine);
         await refreshFileList();
         // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
         if (pending.theirs === "") return await loadFile(copy, false, true);

@@ -3,7 +3,7 @@
 # Die Fälle bis einschließlich @t1461 der Agent-Gate-Suite, Runde um Runde mit frischem Server (wie im CI),
 # während alle Kerne belegt sind. Mehr als 50 Konten je Stunde lässt der Mail-Zähler sonst nicht zu.
 export T1461_MAIL_LIMIT=1000
-BUDGET="${T1461_BUDGET:-300}"
+BUDGET="${T1461_BUDGET:-720}"
 SKIP="Experiment|t469|t835|t743|Sync-Ticket noch unterwegs|Notiz gewechselt|Wiederherstellen, w|Wiederhergestellt, aber|gleicher Name und Titel im Ordner"
 start=$(date +%s)
 hogs=()

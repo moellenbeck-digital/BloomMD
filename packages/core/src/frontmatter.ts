@@ -174,22 +174,3 @@ export function normalizeFrontmatter(data: Record<string, unknown>, filePath: st
     } : {}),
   };
 }
-
-/**
- * The markdown for a copy of a note: a note of its own, so it gets its own document id. A file note's offline queue is
- * kept under that id, shared with the original the copy would get the original's unsent changes and the other way round.
- * Only the `id` line changes. A note without a readable id is returned as it is.
- */
-export function withNewDocumentId(markdown: string): string {
-  try {
-    const before = parseFrontmatter(markdown).data.id;
-    const block = FRONTMATTER_RE.exec(normalizeLoneCr(markdown))?.[0];
-    if (typeof before !== "string" || !block) return markdown;
-    const id = shortId();
-    const eol = block.includes("\r\n") ? "\r\n" : "\n";
-    const copy = patchFrontmatterBlock(block, [["id", id]], eol) + markdown.slice(block.length);
-    return parseFrontmatter(copy).data.id === id ? copy : markdown;
-  } catch {
-    return markdown;
-  }
-}

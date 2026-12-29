@@ -473,23 +473,6 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "feature specs" 31 0
-      # Keyboard flow for new nodes (@t439 K3, #1410). Only K3 of that spec; the other cases run in the nightly run.
-      # Strict: exactly 2 cases, none skipped. It reuses the production build above.
-      - name: Run new node keyboard end-to-end tests (@t439 K3, #1410)
-        working-directory: apps/app
-        timeout-minutes: 5
-        env:
-          PLAYWRIGHT_SERVER_MODE: production
-          BLOOMMD_E2E_TEST_MODE: "1"
-        run: |
-          set -o pipefail
-          log="$RUNNER_TEMP/t439-k3.log"
-          bun run test:e2e -- --project=chromium e2e/fokus-viewport-t439.spec.ts -g K3 2>&1 | tee "$log" || {
-            code=$?
-            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
-            exit "$code"
-          }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t439 K3" 2 0
       # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
       # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
       # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private
@@ -928,9 +911,9 @@ jobs:
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "offline t346" 2 0
       # Two browser contexts against one sync server (#993, Refs #989, #996): collaboration.spec.ts with the four @t46 cases
-      # (rename, room teardown, close tab, reload), the two awareness and reconnect cases and the two @t1306 layout cases. playwright.collaboration.config.ts
+      # (rename, room teardown, close tab, reload) and the two awareness and reconnect cases. playwright.collaboration.config.ts
       # starts its own sync server and app on ports 3611 and 4611, so it runs after the steps above, never beside them (two
-      # `next dev` in the same project refuse to start). Strict like the offline steps: exactly 8 passed, nothing skipped or
+      # `next dev` in the same project refuse to start). Strict like the offline steps: exactly 6 passed, nothing skipped or
       # flaky. The cause of the former red runs (two competing roots, #996) is fixed in PR #1000. If a case is added or
       # removed on purpose, change the number here and this comment together.
       - name: Run multi-device sync end-to-end tests (@t46, #993)
@@ -944,7 +927,7 @@ jobs:
             for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
             exit "$code"
           }
-          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "collaboration t46" 8 0
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "collaboration t46" 6 0
 
   # The offline conflict suite in cloud mode. The Postgres service gives the admin database that creates its own one.
   e2e-offline-cloud:

@@ -13,6 +13,7 @@ function page(overrides: Partial<WikiPage> & { path: string; title: string }): W
     description: null,
     status: "stable",
     rawStatus: null,
+    supersededBy: null,
     generated: null,
     verified: [],
     staleAfter: null,

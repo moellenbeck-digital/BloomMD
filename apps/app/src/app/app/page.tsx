@@ -78,6 +78,7 @@ import {
 } from "@bloommd/ui";
 import {
   buildWorkspaceMindMap,
+  fileRevisionOf,
   filenameForTitleInPath,
   findConflictCopyOriginal,
   isWorkspaceMindMap,
@@ -3812,8 +3813,8 @@ function HomeContent({
               return;
             }
             if (resolution === "keep-mine") {
-              // The user saw the diff and chose: save against the current version instead of the
-              // stale one they started from.
+              // Replaces only the version the dialog showed, a later change is asked about again (#1406):
+              // a file by its content, a database document by its version.
               const kept = await fetch(
                 `/api/mindmaps/${encodeURIComponent(pending.filename)}${workspaceQuery(pending.workspaceId)}`,
                 {
@@ -3821,12 +3822,16 @@ function HomeContent({
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
                     markdown: pending.mine,
-                    overwrite: true,
+                    expectedVersion: pending.theirVersion ?? undefined,
+                    baseRevisions: [fileRevisionOf(pending.filename, pending.theirs)],
                   }),
                 },
               );
               // Nothing is dropped before "mine" is stored.
-              if (!kept.ok) return setConflict(pending);
+              if (!kept.ok) {
+                const newer = kept.status === 409 ? ((await kept.json()) as { conflict?: { markdown: string; version: number | null } }).conflict : undefined;
+                return setConflict(newer ? { ...pending, theirs: newer.markdown, theirVersion: newer.version } : pending);
+              }
               await showStored();
               return;
             }

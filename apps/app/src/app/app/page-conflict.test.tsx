@@ -1,0 +1,297 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import { act, forwardRef } from "react";
+import type { Root } from "react-dom/client";
+import { Window } from "happy-dom";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseFile, type MindMapDocument } from "@bloommd/core";
+
+// Ticket #1406: "keep my version" may only replace the version the conflict dialog showed.
+// The page, the store and the save route run for real; the shared UI, the sign-in, the storage
+// selection and the sync server are replaced.
+
+const hadWindow = "window" in globalThis;
+if (!hadWindow) Object.assign(globalThis, { window: new Window(), document: new Window().document });
+const { createRoot } = await import("react-dom/client");
+const { useMindMapStore, fileBaseRevisions } = await import("@bloommd/ui");
+if (!hadWindow) {
+  Reflect.deleteProperty(globalThis, "window");
+  Reflect.deleteProperty(globalThis, "document");
+}
+
+let mode: "file" | "database" = "file";
+let root_: string;
+/** The stored note in database mode. */
+let cloud: { markdown: string; version: number };
+
+const storage = () => ({ mode: "database" as const, documentId: "22222222-2222-4222-8222-222222222222", workspaceId: "33333333-3333-4333-8333-333333333333", version: cloud.version });
+const cloudDocument = (): MindMapDocument => ({ ...parseFile("a.md", cloud.markdown), storage: storage() });
+
+// File mode is the real storage on a temp folder; database mode reads the note from memory.
+const { getMindmapStorage: fileStorage } = await import("../../lib/mindmap-storage");
+mock.module("../../lib/auth", () => ({
+  getApiRequestIdentity: async () => mode === "file"
+    ? { authKind: "anonymous" }
+    : { authKind: "session", userId: "11111111-1111-4111-8111-111111111111", email: "tester@example.test" },
+}));
+mock.module("../../lib/mindmap-storage", () => ({
+  getMindmapStorage: async (...args: Parameters<typeof fileStorage>) => mode === "file" ? fileStorage(...args) : { mode: "database", workspace: { role: "owner" }, read: async () => cloudDocument() },
+}));
+mock.module("../../lib/agent-audit", () => ({ auditAgentWrite: async () => undefined }));
+mock.module("../../lib/sync-room-status", () => {
+  class SyncMutationError extends Error {
+    constructor(public code: string, public status: number, message: string) {
+      super(message);
+    }
+  }
+  const unused = async () => { throw new Error("not used in this test"); };
+  return {
+    SyncMutationError,
+    // The version rule of the sync server (rooms.ts, writeDocumentSnapshot): none given, none checked.
+    writeThroughSyncServer: async (_id: string, input: { markdown: string; expectedVersion?: number }) => {
+      if (input.expectedVersion != null && input.expectedVersion !== cloud.version) throw new SyncMutationError("VERSION_CONFLICT", 409, "changed");
+      cloud = { markdown: input.markdown, version: cloud.version + 1 };
+      return { filePath: "a.md", frontmatter: {}, storage: storage(), version: cloud.version };
+    },
+    renameThroughSyncServer: unused,
+    deleteThroughSyncServer: unused,
+  };
+});
+
+let openNote: (filename: string) => void = () => undefined;
+let save: () => Promise<unknown> = async () => undefined;
+const nothing = () => null;
+const t = new Proxy({}, { get: (_, key) => String(key) });
+
+mock.module("@bloommd/ui", () => ({
+  MindMapCanvas: nothing,
+  ResizableEditor: nothing,
+  Toolbar: forwardRef(function Toolbar({ onSaveFile }: { onSaveFile: (doc: unknown) => Promise<unknown> }, _ref) {
+    save = () => onSaveFile(useMindMapStore.getState().document);
+    return null;
+  }),
+  FileBrowser: nothing,
+  WorkspaceMap: nothing,
+  WorkspaceHealth: nothing,
+  CreateEntryDialog: nothing,
+  CommandPalette: nothing,
+  ConflictCopyBanner: nothing,
+  HelpModal: nothing,
+  AboutDialog: nothing,
+  NoteHistoryDialog: nothing,
+  RenameMindmapDialog: nothing,
+  SyncStatus: nothing,
+  UnsentChangeBanner: nothing,
+  UnsentNotesBanner: ({ onOpen }: { onOpen: (filename: string) => void }) => {
+    openNote = onOpen;
+    return null;
+  },
+  ConflictDialog: ({ mine, theirs, onResolve }: { mine: string; theirs: string; onResolve: (resolution: string) => void }) => (
+    <div>
+      <pre data-testid="conflict-mine">{mine}</pre>
+      <pre data-testid="conflict-theirs">{theirs}</pre>
+      <button data-testid="conflict-keep-mine" onClick={() => onResolve("keep-mine")} />
+    </div>
+  ),
+  WorkspaceLoadNotice: nothing,
+  PlatformProvider: ({ children }: { children: unknown }) => children,
+  usePlatform: () => platform,
+  createWebPlatformAdapter: () => platform,
+  useMindMapStore,
+  fileBaseRevisions,
+  useKeepOpenFieldOnUnload: () => undefined,
+  useKeyboardShortcuts: () => undefined,
+  useLocale: () => locale,
+  useTheme: () => theme,
+  useVisualViewport: () => undefined,
+  VIEWPORT_ROOT_CLASS: "",
+  requestNodeFocus: () => undefined,
+  OPEN_MAP_LINK_EVENT: "bloommd:open-map-link",
+  mapLinkSelection: () => null,
+  resolveWorkspaceSourceNode: () => undefined,
+  workspaceCreationFolder: () => "",
+  loadIssueExplanation: () => "",
+  isTypingFocused: () => false,
+}));
+
+const platform = { files: { list: async () => [] }, api: {} };
+const locale = { t, locale: "de" };
+const theme = { theme: "light" };
+
+const { default: Home } = await import("./page");
+const route = await import("../api/mindmaps/[filename]/route");
+
+const GLOBALS = ["window", "document", "navigator", "localStorage", "HTMLElement", "Node", "Event", "CustomEvent", "EventSource", "fetch", "IS_REACT_ACT_ENVIRONMENT"] as const;
+
+let window: Window;
+let root: Root;
+let previous: [string, PropertyDescriptor | undefined][];
+let statuses: number[];
+
+const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+
+async function answer(url: string, init?: { method?: string; body?: string }): Promise<Response> {
+  const path = url.split("?")[0]!;
+  const name = /^\/api\/mindmaps\/([^/]+)$/.exec(path)?.[1];
+  if (name) {
+    const request = new Request(`http://localhost${url}`, { method: init?.method ?? "GET", body: init?.body, headers: { "Content-Type": "application/json", Origin: "http://localhost" } });
+    const params = { params: Promise.resolve({ filename: decodeURIComponent(name) }) };
+    if (init?.method !== "PUT") return route.GET(request, params);
+    const response = await route.PUT(request, params);
+    statuses.push(response.status);
+    return response;
+  }
+  if (path === "/api/mindmaps") return json({ files: [{ filename: "a.md" }] });
+  return json({});
+}
+
+const tick = () => act(async () => new Promise<void>((resolve) => setTimeout(resolve, 2)));
+async function until(done: () => boolean) {
+  for (let i = 0; i < 500 && !done(); i += 1) await tick();
+  expect(done()).toBe(true);
+}
+const shown = (testId: string) => document.querySelector(`[data-testid="${testId}"]`)?.textContent ?? null;
+
+const note = (child: string) => `# a\n\n## ${child}\n`;
+const stored = async () => mode === "file" ? readFile(join(root_, "a.md"), "utf8") : cloud.markdown;
+/** A change from outside the app. */
+async function foreign(markdown: string) {
+  if (mode === "file") await writeFile(join(root_, "a.md"), markdown);
+  else cloud = { markdown, version: cloud.version + 1 };
+}
+
+/** The note is open with an edit, someone else wrote "Fremd-1", and saving showed the dialog. */
+async function conflictingSave(first = note("Fremd-1")) {
+  await act(async () => openNote("a.md"));
+  await until(() => useMindMapStore.getState().document?.filePath.endsWith("a.md") === true);
+  await act(async () => {
+    const { document: doc, updateNodeContent } = useMindMapStore.getState();
+    updateNodeContent(doc!.rootId, "Meine Eingabe");
+  });
+  await foreign(first);
+  await act(async () => void (await save()));
+  await until(() => shown("conflict-theirs") !== null);
+  statuses = [];
+}
+
+/** Clicks and waits for the answer of the save. */
+async function keepMine() {
+  const before = statuses.length;
+  await act(async () => (document.querySelector('[data-testid="conflict-keep-mine"]') as HTMLElement).click());
+  await until(() => statuses.length > before);
+  for (let i = 0; i < 10; i += 1) await tick();
+}
+
+const env = ["BLOOMMD_DIR", "BLOOMMD_STORAGE_MODE", "BLOOMMD_LOCK_DIR"] as const;
+const previousEnv = env.map((name) => process.env[name]);
+beforeAll(async () => {
+  root_ = await mkdtemp(join(tmpdir(), "bloommd-page-conflict-"));
+  process.env.BLOOMMD_DIR = root_;
+  process.env.BLOOMMD_STORAGE_MODE = "filesystem";
+  process.env.BLOOMMD_LOCK_DIR = join(root_, "locks");
+});
+afterAll(async () => {
+  env.forEach((name, index) => {
+    if (previousEnv[index] === undefined) delete process.env[name];
+    else process.env[name] = previousEnv[index];
+  });
+  await rm(root_, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+  previous = GLOBALS.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  window = new Window({ url: "http://localhost/app" });
+  statuses = [];
+  await writeFile(join(root_, "a.md"), note("Kind"));
+  cloud = { markdown: note("Kind"), version: 1 };
+  useMindMapStore.setState({ document: null });
+  class Events {
+    addEventListener() {}
+    close() {}
+  }
+  const values: Record<(typeof GLOBALS)[number], unknown> = {
+    window,
+    document: window.document,
+    navigator: window.navigator,
+    localStorage: window.localStorage,
+    HTMLElement: window.HTMLElement,
+    Node: window.Node,
+    Event: window.Event,
+    CustomEvent: window.CustomEvent,
+    EventSource: Events,
+    fetch: answer,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  for (const name of GLOBALS) Object.defineProperty(globalThis, name, { configurable: true, writable: true, value: values[name] });
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+async function mount() {
+  await act(async () => root.render(<Home />));
+  await until(() => useMindMapStore.getState().document !== null);
+}
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  await window.happyDOM.close();
+  for (const [name, descriptor] of previous) {
+    if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+    else Reflect.deleteProperty(globalThis, name);
+  }
+});
+
+for (const storageMode of ["file", "database"] as const) {
+  describe(`keep my version, ${storageMode} mode (#1406)`, () => {
+    beforeEach(async () => {
+      mode = storageMode;
+      await mount();
+    });
+
+    test("nothing changed since the dialog opened: mine is stored", async () => {
+      await conflictingSave();
+      await keepMine();
+      expect(statuses).toEqual([200]);
+      expect(await stored()).toContain("Meine Eingabe");
+      expect(shown("conflict-theirs")).toBeNull();
+    });
+
+    test("a later change is asked about again, then mine replaces exactly that one", async () => {
+      await conflictingSave();
+      await foreign(note("Fremd-2"));
+      await keepMine();
+      expect(await stored()).toBe(note("Fremd-2"));
+      expect(shown("conflict-theirs")).toContain("Fremd-2");
+      expect(shown("conflict-mine")).toContain("Meine Eingabe");
+      await keepMine();
+      expect(statuses).toEqual([409, 200]);
+      expect(await stored()).toContain("Meine Eingabe");
+      expect(shown("conflict-theirs")).toBeNull();
+    });
+  });
+}
+
+describe("keep my version, file mode: what the file looks like (#1406)", () => {
+  beforeEach(async () => {
+    mode = "file";
+    await mount();
+  });
+
+  test("a file the app would write differently (YAML head, CRLF, loose spacing) is not asked about twice", async () => {
+    await conflictingSave("---\r\ntitle: a\r\nfremd: 1\r\n---\r\n\r\n# a\r\n\r\n\r\n\r\n## Fremd-1\r\n* Punkt\r\nText   \r\n");
+    await keepMine();
+    expect(statuses).toEqual([200]);
+    expect(await stored()).toContain("Meine Eingabe");
+  });
+
+  test("the file was deleted or renamed meanwhile: nothing is created and mine stays in the dialog", async () => {
+    await conflictingSave();
+    await rm(join(root_, "a.md"));
+    await keepMine();
+    expect(statuses[0]).toBeGreaterThanOrEqual(400);
+    expect(await Bun.file(join(root_, "a.md")).exists()).toBe(false);
+    expect(shown("conflict-mine")).toContain("Meine Eingabe");
+  });
+});

@@ -1,6 +1,6 @@
 {
   "name": "@bloommd/web-app",
-  "version": "0.8.0-develop.83",
+  "version": "0.8.0-develop.84",
   "license": "Elastic-2.0",
   "private": true,
   "type": "module",
@@ -31,7 +31,7 @@
     "test:e2e": "playwright test",
     "test:e2e:beta": "playwright test --config playwright.beta.config.ts",
     "test:e2e:open-signup": "playwright test --config playwright.open-signup.config.ts",
-    "test:e2e:agent-gate": "bash ./e2e-t1461-messung.sh",
+    "test:e2e:agent-gate": "playwright test --config playwright.agent-gate-t599.config.ts",
     "test:e2e:account-abuse": "playwright test --config playwright.account-abuse.config.ts",
     "test:e2e:link-preview-rate-limit": "playwright test --config playwright.link-preview-rate-limit.config.ts",
     "test:e2e:trial-readonly": "playwright test --config playwright.trial-readonly.config.ts",

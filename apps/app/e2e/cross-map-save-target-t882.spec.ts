@@ -109,16 +109,8 @@ async function cloudTitles(request: APIRequestContext, filename: string): Promis
 const folderFiles = (page: Page) => page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder);
 const node = (page: Page, title: string) => page.locator(`[data-testid="mindmap-node"][data-node-label="${title}"]`).first();
 
-/** Messung #1461: bremst den Browser (T1461_CPU=6 heißt sechsmal langsamer), um das Zeitfenster zwischen Umbenennen und Klick zu weiten. */
-async function throttleCpu(page: Page) {
-  const rate = Number(process.env.T1461_CPU ?? 1);
-  if (!(rate > 1)) return;
-  const session = await page.context().newCDPSession(page);
-  await session.send("Emulation.setCPUThrottlingRate", { rate });
-}
-
 /**
- * Messung #1461: Zeitleiste der Anfragen, Navigationen und Sockets sowie die Knoten im 250-ms-Raster nach „Kind anlegen“.
+ * Diagnose #1461: Zeitleiste der Anfragen, Navigationen und Sockets sowie die Knoten im 250-ms-Raster nach „Kind anlegen“.
  * Sie steht nur in der Fehlermeldung, wenn das Eingabefeld ausbleibt.
  */
 function recordTimeline(page: Page) {
@@ -485,7 +477,6 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     // Der Name, den die Cloud-Map beim Umbenennen bekommt, liegt schon im Ordner.
     const folder = { [`zweitname-${runId}.md`]: goalMarkdown("LOKAL") };
     await prepare(page, `renamed-${testInfo.repeatEachIndex}`, folder);
-    await throttleCpu(page);
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await page.reload();
     await openFolder(page);
@@ -529,7 +520,6 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     const timeline = recordTimeline(page);
     const goal = `e2e-t1461-${runId}.md`;
     await prepare(page, `t1461-${testInfo.repeatEachIndex}`, {});
-    await throttleCpu(page);
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await page.reload();
     await page.getByTitle(/Open file browser|Datei-Browser/).click();
@@ -555,67 +545,13 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await input.fill(EDIT);
     await input.press("Enter");
     await expect(node(page, EDIT)).toBeVisible();
-    // Der neue Knoten bleibt stehen, auch wenn der Client danach noch etwas nachlädt.
-    await page.waitForTimeout(2_000);
-    await expect(node(page, EDIT)).toBeVisible();
+    // Ohne Sync-Raum (Datei-Modus) gibt es kein Auto-Speichern: dann speichert der Knopf, wie im t882-Fall oben.
+    const save = page.getByTestId("toolbar-save");
+    if ((await save.count()) && (await save.isEnabled())) await save.click();
     await expect.poll(async () => (await allCloudTitles(request)).includes(EDIT)).toBe(true);
+    // Der Titel steht in der Cloud-Map und bleibt auch nach dem Speichern auf der Karte.
+    await expect(node(page, EDIT)).toBeVisible();
   });
-
-  // Messung #1461: dasselbe wie @t1461, aber Sync-Ticket oder WebSocket kommen nach dem Umbenennen 5 s später.
-  for (const delayed of ["Sync-Ticket", "WebSocket"] as const) {
-    test(`@t1461 Experiment: nach dem Umbenennen kommt ${delayed} 5 s später`, async ({ page }, testInfo) => {
-      const request = page.request;
-      const runId = `${runIdBase}-x${delayed[0]}${testInfo.repeatEachIndex}`;
-      const timeline = recordTimeline(page);
-      const goal = `e2e-t1461x-${runId}.md`;
-      let renamed = false;
-      page.on("response", (response) => {
-        if (response.request().method() === "PATCH" && response.url().includes("/api/mindmaps/")) { renamed = true; timeline.mark("PATCH beantwortet, ab hier verzögert"); }
-      });
-      if (delayed === "Sync-Ticket") {
-        await page.route("**/api/sync-ticket", async (route) => {
-          if (renamed) await new Promise((resolve) => setTimeout(resolve, 5_000));
-          await route.continue();
-        });
-      } else {
-        await page.routeWebSocket(/:4599\//, (ws) => {
-          const server = ws.connectToServer();
-          ws.onMessage((message) => server.send(message));
-          ws.onClose((code, reason) => void server.close({ code, reason }));
-          server.onMessage((message) => { if (renamed) setTimeout(() => ws.send(message), 5_000); else ws.send(message); });
-          server.onClose((code, reason) => void ws.close({ code, reason }));
-        });
-      }
-      await prepare(page, `t1461x-${delayed[0]}${testInfo.repeatEachIndex}`, {});
-      await createCloudMap(request, goal, goalMarkdown("CLOUD"));
-      await page.reload();
-      await page.getByTitle(/Open file browser|Datei-Browser/).click();
-      await page.locator(`[data-testid="file-drawer-open-file"][data-filename="${goal}"]`).click();
-      await expect(node(page, "CLOUD Ziel")).toBeVisible();
-
-      await page.getByTitle(/Open file browser|Datei-Browser/).click();
-      await page.locator(`[data-testid="file-drawer-item"][data-filename="${goal}"]`).click({ button: "right", position: { x: 24, y: 18 } });
-      await page.getByTestId("file-context-rename").click();
-      await page.getByTestId("rename-mindmap-input").fill(`Eins ${runId}`);
-      timeline.mark("Umbenennen abgeschickt");
-      await page.getByTestId("rename-mindmap-submit").click();
-      await expect.poll(() => allCloudTitles(request)).toContain(`Eins ${runId}`);
-      timeline.mark(`Cloud-Liste kennt den neuen Namen (Dialog noch offen: ${await page.getByTestId("rename-mindmap-input").isVisible()})`);
-      await page.keyboard.press("Escape");
-      timeline.mark("Klick auf Ergebnis");
-      await node(page, "Ergebnis").click();
-      await startSampling(page);
-      timeline.mark("Klick auf Kind anlegen");
-      await page.getByTestId("node-action-add-child").click();
-      const input = await inputOfNewNode(page, timeline);
-      await input.fill(EDIT);
-      await input.press("Enter");
-      await expect(node(page, EDIT)).toBeVisible();
-      await page.waitForTimeout(7_000);
-      await expect(node(page, EDIT)).toBeVisible();
-      await expect.poll(async () => (await allCloudTitles(request)).includes(EDIT)).toBe(true);
-    });
-  }
 
   // Nur mit Datenbank und Sync gibt es das Ticket: bis es da ist, ist die Map noch in keinem Raum.
   if (process.env.PLAYWRIGHT_MAIL_OUTBOX) {
@@ -717,10 +653,16 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
         await expect(node(page, `${who} Ziel`)).toBeVisible();
       };
       await open(other, "ANDERE");
-      const connecting = page.waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 }).catch(() => null);
+      const connecting = page
+        .waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 })
+        .then(() => true, () => false);
       await open(goal, "CLOUD");
-      await Promise.race([connecting, page.waitForTimeout(5_000)]);
-      if (room === "verbunden") await page.waitForTimeout(3_000);
+      // Ohne Socket gibt es kein Trennen, das sich zurückhalten ließe: dann hier abbrechen, nicht später bei `held` (#1453).
+      expect(await connecting, `Kein WebSocket zum Sync-Raum ${roomId} der Map ${goal} innerhalb von 30 s`).toBe(true);
+      if (room === "verbunden") {
+        await expect(page.getByTestId("sync-status"), `Sync-Raum der Map ${goal} ist verbunden`).toContainText(/Synced|Synchronisiert/);
+        await page.waitForTimeout(3_000);
+      }
       // Die Verbindung wird sofort geschlossen (der Server erfährt es wie sonst auch). Zurückgehalten
       // wird nur, worauf `disconnectAndWait` wartet: das Schließ-Ereignis und der Ersatz-Timeout von 1 s.
       await page.evaluate((name) => {

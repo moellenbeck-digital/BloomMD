@@ -460,6 +460,8 @@ bloommd-wiki agent lesestand /data/learnings /data/lesestand --fuer agent-x     
 
 - **Identität.** Mit `BLOOMMD_AGENT_KEY` gilt immer der Agent des Schlüssels; `--fuer` ist dann ein Fehler. Ohne Schlüssel ist `--fuer`
   Pflicht. Ein unbekannter Name liest nichts (0 Karten, Exitcode 0).
+- **Zugriffsprotokoll.** Mit `--fuer` stehen in `.bloommd/access-log.jsonl` dieselben Zeilen wie mit dem Schlüssel des Agenten, auch die
+  Ablehnungen bei unbekanntem Namen. Das Werkzeug heißt dort `agent lesestand --fuer (Owner)`.
 - **Aufgenommen** wird eine Karte nur, wenn alles gilt: lesbar; `freigabe: freigegeben` mit `freigegeben_hash`, der zum heutigen Text passt
   (die Altregel `status: bestätigt` + `verified` ohne `freigabe` reicht nicht); kein `superseded_by`; `status` fehlt oder ist `neu`,
   `bestätigt`, `unbestätigt`, `stable` oder `active`; `review_by` und `stale_after` fehlen oder sind lesbar und die Frist läuft noch.
@@ -467,17 +469,27 @@ bloommd-wiki agent lesestand /data/learnings /data/lesestand --fuer agent-x     
 - **Fristen.** `review_by` gilt vor `stale_after`. Ein Datum gilt bis zum Ende des Tages (UTC), ein Zeitpunkt läuft genau dann ab (ohne
   Zeitzone: UTC).
 - **Nie dabei:** der Bereich `Staende/`, versteckte Ordner wie `.bloommd/` und Verknüpfungen.
-- **Ablage.** Jede Karte unter ihrem Pfad. Links in Bereiche, die die Identität nicht lesen darf, sind wie bei `agent context` durch
-  `[ausgeblendet]` ersetzt. Zuletzt entsteht `lesestand.json`: `erzeugt_am`, `identitaet`, `karten` (je Karte `pfad`, `titel`, `version`,
+- **Ablage.** Jede Karte unter ihrem Pfad. Verweise in Bereiche, die die Identität nicht lesen darf, werden in allen Schreibweisen
+  ersetzt: im Text durch `[ausgeblendet]`, im Kopf und in `bloommd:meta` durch `ausgeblendet`. Gesucht wird nach den Pfaden aller Karten
+  des Vaults; die Verweisfelder (`relations`, `note`, `replaced_by`, `source`) gelten auch, wenn das Ziel nicht existiert. Ein Wiki-Link
+  nur mit Namen wird ersetzt, wenn der Name allein zu einer nicht lesbaren Karte gehört. Ein bloßer Name im Satz, ohne Pfad und ohne
+  `.md`, ist freier Text und bleibt stehen. Zuletzt entsteht `lesestand.json`: `erzeugt_am`, `identitaet`, `karten` (je Karte `pfad`, `titel`, `version`,
   `hash` = `contentRevision` des Originals, `dateiHash` der geschriebenen Datei, `freigegeben_von`, `freigegeben_am`, `review_by`,
   `verified`; nach Pfad sortiert) und `ausgelassen`.
 - **Ausgelassene Karten** erscheinen nur als Anzahl je Grund, nie mit Pfad: `nicht_freigegeben`, `freigabe_ohne_hash`, `text_geaendert`,
   `abgeloest`, `status_ausgeschlossen`, `status_unbekannt`, `datum_unlesbar`, `abgelaufen`, `nicht_verfuegbar` (Datei liegt nur in der Cloud
   eines Sync-Dienstes). Nicht lesbare Karten werden nicht mitgezählt.
-- **Ziel** ist ein neuer oder leerer Ordner außerhalb des Vaults (kein `..`, keine Verknüpfung). Er entsteht ganz oder gar nicht.
+- **Ziel** ist ein neuer oder leerer Ordner außerhalb des Vaults (kein `..`, keine Verknüpfung). Er entsteht ganz oder gar nicht. Ein neuer
+  Ordner gehört nur dem Benutzer (0700); ein vorhandener leerer behält seine Rechte. Nach einem harten Abbruch des Prozesses kann neben dem
+  Ziel ein Ordner `.lesestand-…` bleiben; er darf gelöscht werden.
+- **Momentaufnahme.** Der Lesestand zeigt den Vault zur Zeit des Laufs. Spätere Änderungen an Karten, Freigaben oder Rechten erreichen ihn
+  nicht; dafür den Befehl neu ausführen.
+- **Grenze.** Fehlen Karten in der Auflistung des Vaults (mehr als 5000, oder ein Ordner lässt sich nicht laden), entsteht kein Ordner.
 - **Ausgabe** (JSON): `ok`, `ordner`, `identitaet`, `karten` (Anzahl), `ausgelassen`. Fehler: `ok: false`, `code`, `fehler`, Exitcode 1 mit
   `schluessel_ungueltig`, `fuer_mit_schluessel`, `fuer_fehlt`, `rechte_unlesbar`, `rechte_geaendert` (während des Laufs entzogen),
-  `vault_fehlt`, `ordner_ungueltig`, `ordner_nicht_leer`, `pfad_kollision`, `karte_nicht_lesbar`, `schreiben_fehlgeschlagen`.
+  `vault_fehlt`, `ordner_ungueltig`, `ordner_nicht_leer`, `pfad_kollision`, `karte_nicht_lesbar`, `karte_nicht_ersetzbar`,
+  `name_reserviert` (Bereich namens `lesestand.json`), `vault_zu_gross`, `vault_nicht_lesbar`, `ordner_nicht_verfuegbar`,
+  `protokoll_fehlgeschlagen`, `schreiben_fehlgeschlagen`.
 
 `agent context`, `agent stand`, `gate start` und die Suche sind davon nicht berührt und behalten ihre eigenen Regeln.
 

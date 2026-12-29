@@ -3,17 +3,17 @@
  * (`lesestand.json`). The folder is built next to the target and renamed at the end, so it is complete or not there.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, realpath, rename, rm, rmdir, stat, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { contentRevision } from "@bloommd/core";
 import { foldName } from "@bloommd/core/agent-ledger";
 import { readKnowledgeFrontmatter, outlineMarkdown } from "@bloommd/core/knowledge";
 import { lesestandExclusion, type LesestandExclusion } from "@bloommd/core/knowledge-lesestand";
 import { readKnowledgeRelease } from "@bloommd/core/knowledge-release";
-import { maskHiddenLinks } from "./agent-context";
 import { KnowledgeService } from "./knowledge-service";
-import { nodeStateFiles, VaultKnowledgeStore } from "./knowledge-store";
-import { AGENT_KEY_ENV, readAgentsFile, resolveVaultIdentity } from "./vault-agents";
+import { nodeStateFiles, VaultKnowledgeStore, type VaultFileAccess } from "./knowledge-store";
+import { hiddenMasker } from "./lesestand-mask";
+import { AccessAudit, accessScope, AGENT_KEY_ENV, agentRightsByName, GuardedVaultStore, readAgentsFile, resolveVaultIdentity, type VaultIdentity } from "./vault-agents";
 
 export const LESESTAND_LIST = "lesestand.json";
 /** Frozen copies (#1299) are never part of a Lesestand; hidden folders like `.bloommd` are not listed by the store. */
@@ -39,6 +39,8 @@ export interface LesestandOptions {
   now?: Date;
   /** Tests: fail in the middle of writing. */
   write?: (path: string, data: string) => Promise<void>;
+  /** Tests: the file system of the vault. */
+  files?: VaultFileAccess;
   /** Tests: change something after everything is written and before the folder gets its name. */
   beforeCommit?: () => Promise<void>;
 }
@@ -71,7 +73,11 @@ async function openCaller({ vault, fuer, key, agentService }: LesestandInput): P
   const name = fuer.normalize("NFC").trim();
   const find = async () => (await registry()).agents.find((agent) => foldName(agent.name) === foldName(name));
   const identity = (await find())?.name ?? name;
-  const service = new KnowledgeService(new VaultKnowledgeStore(vault), "Owner (CLI)").forAgent(name);
+  // The same store and log as with a key; the tool name in the log says that the owner read for this agent.
+  const inner = new VaultKnowledgeStore(vault);
+  const acting = async (): Promise<VaultIdentity> => ({ agent: identity, kind: "agent", rights: await agentRightsByName(stateDir, name) });
+  const guard = new GuardedVaultStore(inner, acting, new AccessAudit(nodeStateFiles(stateDir)));
+  const service = new KnowledgeService(guard, identity, { identity: acting, audit: (area, action, decision) => guard.record(area, action, decision) });
   return { identity, service, stillKnown: async () => (await registry(), true) };
 }
 
@@ -114,9 +120,25 @@ export function assertDistinctPaths(paths: readonly string[]): void {
   }
 }
 
-export async function exportLesestand(input: LesestandInput, options: LesestandOptions = {}) {
-  const vault = resolve(input.vault);
-  if (!(await stat(vault).catch(() => null))?.isDirectory()) throw new LesestandError("vault_fehlt", `Vault ${input.vault} ist kein Ordner.`);
+/** The unfiltered list of the vault; it must be complete, or a hidden map could stay named in a card. Messages name no path. */
+async function allMaps(vault: string, files: VaultFileAccess | undefined) {
+  const listed = await new VaultKnowledgeStore(vault, undefined, files).listComplete().catch((error: unknown) => {
+    throw new LesestandError("vault_nicht_lesbar", `Der Vault ließ sich nicht vollständig auflisten (${(error as NodeJS.ErrnoException).code ?? "Lesefehler"}). Nichts wurde geschrieben.`);
+  });
+  if (listed.truncated) throw new LesestandError("vault_zu_gross", "Der Vault hat mehr Karten, als aufgelistet werden. Nichts wurde geschrieben.");
+  if (listed.unloaded) throw new LesestandError("ordner_nicht_verfuegbar", "Ein Ordner des Vaults ließ sich nicht laden (nur beim Sync-Dienst). Nichts wurde geschrieben.");
+  return listed.entries;
+}
+
+const changed = () => new LesestandError("rechte_geaendert", "Rechte oder Schlüssel wurden während des Laufs entzogen. Nichts wurde geschrieben.");
+
+/** The folder next to the target; `path` is set once it exists. */
+interface Staging {
+  path?: string;
+}
+
+/** Writes everything into `staging` and returns what the run needs to finish. */
+async function prepare(input: LesestandInput, options: LesestandOptions, vault: string, staging: Staging) {
   const caller = await openCaller({ ...input, vault });
   const { target, exists } = await checkTarget(input.ordner, vault);
   const { service } = caller;
@@ -130,8 +152,10 @@ export async function exportLesestand(input: LesestandInput, options: LesestandO
     return allowed;
   };
 
+  const all = await allMaps(vault, options.files);
+  const mask = hiddenMasker({ canRead, all: all.map((entry) => entry.path) });
+  // Listed through the guarded store, so the access log has the same lines as any other read.
   const entries = await service.store.list();
-  const visible = new Set(entries.map((entry) => entry.path));
   const ausgelassen: Partial<Record<LesestandExclusion | "nicht_verfuegbar", number>> = {};
   const omit = (reason: LesestandExclusion | "nicht_verfuegbar") => void (ausgelassen[reason] = (ausgelassen[reason] ?? 0) + 1);
   const cards: Array<{ text: string; entry: Record<string, unknown> & { pfad: string } }> = [];
@@ -141,8 +165,10 @@ export async function exportLesestand(input: LesestandInput, options: LesestandO
       omit("nicht_verfuegbar");
       continue;
     }
-    const document = await service.store.read(path).catch((error: unknown) => {
-      throw new LesestandError("karte_nicht_lesbar", `${path} konnte nicht gelesen werden (${error instanceof Error ? error.message : String(error)}).`);
+    const document = await service.store.read(path).catch(async () => {
+      // Taken away since the boundary: then the path is no longer the caller's to know.
+      if (!(await caller.stillKnown()) || !(await service.readBoundary()).canRead(path)) throw changed();
+      throw new LesestandError("karte_nicht_lesbar", `${path} konnte nicht gelesen werden. Nichts wurde geschrieben.`);
     });
     // The store never lists links; a map that became one since then leads elsewhere and stays out.
     if (document.path !== path) continue;
@@ -151,9 +177,16 @@ export async function exportLesestand(input: LesestandInput, options: LesestandO
       omit(reason);
       continue;
     }
-    const text = maskHiddenLinks(document.markdown, path, { canRead, visible });
-    // Free text for the list comes from the masked card, so it names no hidden map either.
-    const shown = readKnowledgeFrontmatter(text);
+    if (foldName(path.split("/")[0]!) === LESESTAND_LIST) throw new LesestandError("name_reserviert", `${path}: Der Name ${LESESTAND_LIST} ist der Liste vorbehalten; benenne den Bereich um. Nichts wurde geschrieben.`);
+    let text: string;
+    let shown: ReturnType<typeof readKnowledgeFrontmatter>;
+    try {
+      text = mask(document.markdown, path);
+      // Free text for the list comes from the masked card, so it names no hidden map either.
+      shown = readKnowledgeFrontmatter(text);
+    } catch {
+      throw new LesestandError("karte_nicht_ersetzbar", `${path}: Verweise ließen sich nicht sicher ersetzen. Nichts wurde geschrieben.`);
+    }
     const { freigegeben_von, freigegeben_am } = readKnowledgeRelease(text);
     const { review_by, stale_after } = readKnowledgeFrontmatter(document.markdown);
     cards.push({
@@ -175,28 +208,50 @@ export async function exportLesestand(input: LesestandInput, options: LesestandO
   assertDistinctPaths(cards.map((card) => card.entry.pfad));
 
   const write = options.write ?? ((path: string, data: string) => writeFile(path, data, { encoding: "utf8", flag: "wx" }));
-  const staging = join(dirname(target), `.lesestand-${randomUUID()}`);
+  await mkdir(dirname(target), { recursive: true });
+  const folder = join(dirname(target), `.lesestand-${randomUUID()}`);
+  await mkdir(folder, { mode: 0o700 });
+  staging.path = folder;
+  for (const { text, entry } of cards) {
+    await mkdir(dirname(join(folder, entry.pfad)), { recursive: true });
+    await write(join(folder, entry.pfad), text).catch((error: unknown) => {
+      throw (error as NodeJS.ErrnoException).code === "EEXIST" ? collision(entry.pfad) : error;
+    });
+  }
+  // The list comes last.
+  await write(join(folder, LESESTAND_LIST), `${JSON.stringify({ erzeugt_am: boundary.now.toISOString(), identitaet: caller.identity, karten: cards.map((card) => card.entry), ausgelassen }, null, 2)}\n`);
+  return { caller, opened, target, exists, ergebnis: { identitaet: caller.identity, karten: cards.length, ausgelassen } };
+}
+
+export async function exportLesestand(input: LesestandInput, options: LesestandOptions = {}) {
+  const vault = resolve(input.vault);
+  if (!(await stat(vault).catch(() => null))?.isDirectory()) throw new LesestandError("vault_fehlt", `Vault ${input.vault} ist kein Ordner.`);
+  const staging: Staging = {};
+  let prepared = false;
+  let logged = false;
   try {
-    await mkdir(dirname(target), { recursive: true });
-    await mkdir(staging);
-    for (const { text, entry } of cards) {
-      await mkdir(dirname(join(staging, entry.pfad)), { recursive: true });
-      await write(join(staging, entry.pfad), text).catch((error: unknown) => {
-        throw (error as NodeJS.ErrnoException).code === "EEXIST" ? collision(entry.pfad) : error;
-      });
-    }
-    // The list comes last.
-    await write(join(staging, LESESTAND_LIST), `${JSON.stringify({ erzeugt_am: boundary.now.toISOString(), identitaet: caller.identity, karten: cards.map((card) => card.entry), ausgelassen }, null, 2)}\n`);
+    // The access log is written when this scope ends, before the folder gets its name.
+    const { caller, opened, target, exists, ergebnis } = await accessScope(input.key === undefined ? "agent lesestand --fuer (Owner)" : "agent lesestand", async () => {
+      const result = await prepare(input, options, vault, staging);
+      prepared = true;
+      return result;
+    });
+    logged = true;
     await options.beforeCommit?.();
-    const after = await service.readBoundary();
-    if (!(await caller.stillKnown()) || ![...opened].every((path) => after.canRead(path))) throw new LesestandError("rechte_geaendert", "Rechte oder Schlüssel wurden während des Laufs entzogen. Nichts wurde geschrieben.");
+    const after = await caller.service.readBoundary();
+    if (!(await caller.stillKnown()) || ![...opened].every((path) => after.canRead(path))) throw changed();
+    // An existing folder keeps its mode; a new one stays private.
+    if (exists) await chmod(staging.path!, (await stat(target)).mode & 0o7777);
     // Windows cannot rename onto a folder; elsewhere the rename replaces the empty folder in one step.
     if (exists && process.platform === "win32") await rmdir(target);
-    await rename(staging, target);
+    await rename(staging.path!, target);
+    return { ok: true as const, ordner: target, ...ergebnis };
   } catch (error) {
-    await rm(staging, { recursive: true, force: true });
+    if (staging.path) await rm(staging.path, { recursive: true, force: true });
     if (error instanceof LesestandError) throw error;
-    throw new LesestandError("schreiben_fehlgeschlagen", `Der Ordner ${input.ordner} wurde nicht geschrieben (${error instanceof Error ? error.message : String(error)}).`);
+    const detail = error instanceof Error ? error.message : String(error);
+    // Everything was prepared, so what failed at the end of the scope is the log.
+    if (prepared && !logged) throw new LesestandError("protokoll_fehlgeschlagen", `Das Zugriffsprotokoll ließ sich nicht schreiben (${detail}). Nichts wurde geschrieben.`);
+    throw new LesestandError("schreiben_fehlgeschlagen", `Der Ordner ${input.ordner} wurde nicht geschrieben (${detail}).`);
   }
-  return { ok: true as const, ordner: target, identitaet: caller.identity, karten: cards.length, ausgelassen };
 }

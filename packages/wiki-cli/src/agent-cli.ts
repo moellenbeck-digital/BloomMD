@@ -90,10 +90,11 @@ export const AGENT_USAGE = `Agent-Befehle (Wissen in BloomMD-Maps ablegen):
         Schreibt alle für eine Identität lesbaren, freigegebenen und gültigen Karten unter ihrem Pfad in einen leeren
         oder neuen Ordner außerhalb des Vaults, dazu die Liste lesestand.json. Mit BLOOMMD_AGENT_KEY gilt dessen Agent
         (--fuer ist dann ein Fehler), ohne Schlüssel ist --fuer Pflicht; ein unbekannter Name liest nichts.
-        Links in nicht lesbare Bereiche werden ersetzt. Ausgelassene Karten nur als Anzahl je Grund.
+        Verweise in nicht lesbare Bereiche werden in allen Schreibweisen ersetzt. Ausgelassene Karten nur als Anzahl je Grund.
         Ausgabe immer JSON; ein Fehler hat ok: false, code (schluessel_ungueltig, fuer_mit_schluessel, fuer_fehlt,
         rechte_unlesbar, rechte_geaendert, vault_fehlt, ordner_ungueltig, ordner_nicht_leer, pfad_kollision,
-        karte_nicht_lesbar, schreiben_fehlgeschlagen) und Exitcode 1; dann entsteht kein Ordner.
+        karte_nicht_lesbar, karte_nicht_ersetzbar, name_reserviert, vault_zu_gross, vault_nicht_lesbar,
+        ordner_nicht_verfuegbar, protokoll_fehlgeschlagen, schreiben_fehlgeschlagen) und Exitcode 1; dann entsteht kein Ordner.
   agent context --stand <name> [--vault <ordner> | --cloud <url> [--workspace <id>]]
         Liefert genau die festgeschriebenen Inhalte des Stands (pfad, hash, inhalt), auch wenn die Karten seither
         geändert wurden.
@@ -641,7 +642,7 @@ async function runLesestand(args: string[]): Promise<number> {
   const [vault, ordner] = positionals;
   if (positionals.length !== 2 || !vault || !ordner) throw new AgentUsageError("agent lesestand <vault> <ordner> [--fuer <agent>]");
   try {
-    const result = await accessScope("agent lesestand", () => exportLesestand({ vault, ordner, fuer, key: process.env[AGENT_KEY_ENV], agentService: (dir, key) => agentVaultService(dir, "Agent", key) }));
+    const result = await exportLesestand({ vault, ordner, fuer, key: process.env[AGENT_KEY_ENV], agentService: (dir, key) => agentVaultService(dir, "Agent", key) });
     console.log(JSON.stringify(result, null, 2));
     return 0;
   } catch (error) {

@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { contentRevision } from "@bloommd/core";
+import { parseFrontmatter } from "@bloommd/core/frontmatter";
 import { hashWikiBody } from "@bloommd/core/wiki";
 import { agentVaultService, AGENT_USAGE, runAgentCli } from "./agent-cli";
 import { assertDistinctPaths, exportLesestand, type LesestandOptions } from "./agent-lesestand";
+import { VAULT_FILE_ACCESS } from "./knowledge-store";
 import { AGENT_KEY_ENV, setAgentRights } from "./vault-agents";
 
 const roots: string[] = [];
@@ -298,5 +300,239 @@ describe("agent lesestand", () => {
 
   test("the command is in the help", () => {
     expect(AGENT_USAGE).toContain("agent lesestand <vault> <ordner> [--fuer <agent>]");
+  });
+});
+
+/** How a card can name the map `dir/name`; each form gets its own keyword. */
+type Form = [title: string, name: (word: string) => string, write: (dir: string, name: string) => { head?: string[]; body?: string }];
+const plain = (word: string) => word;
+const spaced = (word: string) => `${word} plan`;
+const meta = (value: object) => ({ body: `\n## Knoten <!-- bloommd:id=k -->\n\n<!-- bloommd:meta=${JSON.stringify(value)} -->\n` });
+const body = (text: string) => ({ body: `\n${text}\n` });
+const head = (...lines: string[]) => ({ head: lines });
+const percent = (text: string) => [...Buffer.from(text, "utf8")].map((byte) => `%${byte.toString(16).padStart(2, "0")}`).join("");
+
+const FORMS: Form[] = [
+  ["meta relations", plain, (d, n) => meta({ relations: [{ target: `${d}/${n}.md#n1`, label: "x" }] })],
+  ["meta note", plain, (d, n) => meta({ note: `${d}/${n}` })],
+  ["meta note, name only", plain, (_, n) => meta({ note: n })],
+  ["header replaced_by", plain, (d, n) => head(`replaced_by: ${d}/${n}`)],
+  ["header relations, texts", plain, (d, n) => head("relations:", `  - ${d}/${n}`)],
+  ["header relations, objects", plain, (d, n) => head("relations:", `  - { target: ${d}/${n}.md, label: x }`)],
+  ["header source", plain, (d, n) => head(`source: ${d}/${n}.md`)],
+  ["header source as wiki link", plain, (d, n) => head(`source: "[[${d}/${n}]]"`)],
+  ["header YAML escape", plain, (d, n) => head(`source: "${d}\\/${n}"`)],
+  ["header unicode escape", plain, (d, n) => head(`herkunft: "${d}\\u002f${n}.md"`)],
+  ["header other field", plain, (d, n) => head(`herkunft: ${d}/${n}`)],
+  ["wiki link", plain, (d, n) => body(`[[${d}/${n}]]`)],
+  ["embed", plain, (d, n) => body(`![[${d}/${n}]]`)],
+  ["markdown link", plain, (d, n) => body(`[t](${d}/${n}.md)`)],
+  ["relative link", plain, (d, n) => body(`[t](../${d}/${n}.md)`)],
+  ["link with %20", spaced, (d, n) => body(`[t](${d}/${encodeURI(n)}.md)`)],
+  ["anchor and alias", plain, (d, n) => body(`[[${d}/${n}#Titel|Alias]]`)],
+  ["lower case", plain, (d, n) => body(`[[${d.toLowerCase()}/${n.toLowerCase()}]]`)],
+  ["leading slash", plain, (d, n) => body(`[t](/${d}/${n}.md)`)],
+  ["comment", plain, (d, n) => body(`<!-- [[${d}/${n}]] -->`)],
+  ["angle brackets", spaced, (d, n) => body(`[t](<${d}/${n}.md>)`)],
+  ["reference link", plain, (d, n) => body(`[t][r]\n\n[r]: ${d}/${n}.md`)],
+  ["html link", plain, (d, n) => body(`<a href="${d}/${n}.md">t</a>`)],
+  ["brackets in link text", plain, (d, n) => body(`[a [b] c](${d}/${n}.md)`)],
+  ["single quoted title", plain, (d, n) => body(`[t](${d}/${n}.md 'Titel')`)],
+  ["link over two lines", plain, (d, n) => body(`[t](\n${d}/${n}.md\n)`)],
+  ["obsidian address", plain, (d, n) => body(`obsidian://open?vault=v&file=${d}%2F${n}`)],
+  ["inline code", plain, (d, n) => body(`\`${d}/${n}.md\``)],
+  ["all percent encoded", plain, (d, n) => body(`[t](${percent(`${d}/${n}.md`)})`)],
+  ["backslash as separator", plain, (d, n) => body(`${d}\\${n}.md`)],
+  ["backslash escape", (w) => `${w}_a`, (d, n) => body(`[t](${d}/${n.replace("_", "\\_")}.md)`)],
+  ["entities", (w) => `${w} \u00fcber`, (d, n) => body(`${d}&#47;${n.replace("\u00fc", "&uuml;").replace(" ", "&#x20;")}.md`)],
+  ["other unicode form", (w) => `${w} \u00fcber`, (d, n) => body(`[[${d}/${n}]]`.normalize("NFD"))],
+  ["name only wiki link", plain, (_, n) => body(`[[${n}]]`)],
+  ["name only with alias", plain, (_, n) => body(`![[${n}|Alias]]`)],
+  ["path in a sentence", plain, (d, n) => body(`Siehe ${d}/${n}, dort.`)],
+];
+const keyword = (index: number) => `kw${String(index).padStart(2, "0")}x`;
+
+/** A vault with one card per form in Arbeit, pointing into `dir`. */
+async function formVault(dir: string) {
+  const base = await temp();
+  const root = join(base, "vault");
+  const originals: string[] = [];
+  for (const [index, [, name, write]] of FORMS.entries()) {
+    const target = name(keyword(index));
+    await put(root, `${dir}/${target}.md`, released(`ZIEL${index}`));
+    const written = write(dir, target);
+    const text = released(`KARTE${index}`, written.head ?? [], written.body ?? "");
+    await put(root, `Arbeit/Karte${index}.md`, text);
+    originals.push(text);
+  }
+  await agentKey(root, "Alpha", rights("Arbeit"));
+  return { base, root, out: join(base, "out"), originals };
+}
+
+describe("references into unreadable areas", () => {
+  test("no form names a hidden map anywhere in the folder; header and meta stay readable", async () => {
+    const { root, out, originals } = await formVault("Geheim");
+    expect((await lesestand(root, out, ["--fuer", "Alpha"])).json).toMatchObject({ ok: true, karten: FORMS.length });
+    const leaked: string[] = [];
+    for (const [index, [title]] of FORMS.entries()) {
+      const written = await readFile(join(out, `Arbeit/Karte${index}.md`), "utf8");
+      if (written.toLowerCase().includes(keyword(index)) || written.toLowerCase().includes(percent(keyword(index)))) leaked.push(title);
+      const before = parseFrontmatter(originals[index]!).data;
+      const after = parseFrontmatter(written).data;
+      expect([title, Object.keys(after)]).toEqual([title, Object.keys(before)]);
+      for (const [field, value] of Object.entries(before)) expect([title, field, Array.isArray(after[field]), typeof after[field]]).toEqual([title, field, Array.isArray(value), typeof value]);
+      for (const [, json] of written.matchAll(/bloommd:meta=(\{.*\})\s*-->/g)) expect(() => JSON.parse(json!)).not.toThrow();
+    }
+    expect(leaked).toEqual([]);
+    const all = await readFile(join(out, "lesestand.json"), "utf8");
+    expect(all.toLowerCase()).not.toContain("kw");
+  });
+
+  test("the same forms pointing at a readable map stay as written", async () => {
+    const { root, out, originals } = await formVault("Arbeit");
+    expect((await lesestand(root, out, ["--fuer", "Alpha"])).code).toBe(0);
+    const changed: string[] = [];
+    for (const [index, [title]] of FORMS.entries()) if ((await readFile(join(out, `Arbeit/Karte${index}.md`), "utf8")) !== originals[index]) changed.push(title);
+    expect(changed).toEqual([]);
+  });
+
+  test("reference fields to a map that does not exist are replaced too", async () => {
+    const { root, out } = await vault();
+    await identities(root);
+    await put(root, "Arbeit/Weg.md", released("AGUT", ["replaced_by: Geheim/kwweg1", "relations:", "  - Geheim/kwweg2.md"], meta({ note: "Geheim/kwweg3", relations: [{ target: "Geheim/kwweg4.md#n" }] }).body));
+    expect((await lesestand(root, out, ["--fuer", "Alpha"])).code).toBe(0);
+    expect(await readFile(join(out, "Arbeit/Weg.md"), "utf8")).not.toContain("kwweg");
+  });
+
+  test("base right read with one locked area: a name of a hidden map goes, a name also visible stays", async () => {
+    const { root, out } = await vault();
+    await agentKey(root, "Gamma", { access: "read", areas: { Geheim: "kein" } });
+    await put(root, "Geheim/kwnur.md", released("ZIELA"));
+    await put(root, "Geheim/Doppelt.md", released("ZIELB"));
+    await put(root, "Schule/Doppelt.md", released("ZIELC"));
+    await put(root, "Arbeit/Namen.md", released("AGUT", [], "\n[[kwnur]] und [[Doppelt]] und kwnur im Satz\n"));
+    expect((await lesestand(root, out, ["--fuer", "Gamma"])).code).toBe(0);
+    expect(await readFile(join(out, "Arbeit/Namen.md"), "utf8")).toContain("\n[ausgeblendet] und [[Doppelt]] und kwnur im Satz\n");
+  });
+});
+
+const logLines = async (root: string) => (await readFile(join(root, ".bloommd", "access-log.jsonl"), "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, any>);
+const lineKeys = (lines: Record<string, any>[]) => lines.map(({ agent, area, action, decision }) => `${agent} ${area} ${action} ${decision}`).sort();
+
+describe("log, modes and errors", () => {
+  test("--fuer writes the same log lines as a key, marked as read by the owner", async () => {
+    const { base, root } = await vault();
+    const { alpha } = await identities(root);
+    await lesestand(root, join(base, "a"), [], alpha);
+    const withKey = await logLines(root);
+    await rm(join(root, ".bloommd", "access-log.jsonl"));
+    await lesestand(root, join(base, "b"), ["--fuer", "alpha"]);
+    const forAgent = await logLines(root);
+    expect(withKey.length).toBeGreaterThan(0);
+    expect(lineKeys(forAgent)).toEqual(lineKeys(withKey));
+    expect([...new Set(forAgent.map((line) => line.tool))]).toEqual(["agent lesestand --fuer (Owner)"]);
+  });
+
+  test("--fuer with an unknown name logs the refusal", async () => {
+    const { root, out } = await vault();
+    await identities(root);
+    await lesestand(root, out, ["--fuer", "Niemand"]);
+    const lines = await logLines(root);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.every((line) => line.agent === "Niemand" && line.decision === "denied")).toBe(true);
+  });
+
+  test.skipIf(process.platform === "win32")("a new folder is private; an empty one keeps its mode", async () => {
+    const { base, root } = await vault();
+    await identities(root);
+    const mode = async (path: string) => (await stat(path)).mode & 0o777;
+    await mkdir(join(base, "eng"));
+    await chmod(join(base, "eng"), 0o710);
+    for (const name of ["eng", "neu"]) expect((await lesestand(root, join(base, name), ["--fuer", "Alpha"])).code).toBe(0);
+    expect([await mode(join(base, "eng")), await mode(join(base, "neu"))]).toEqual([0o710, 0o700]);
+  });
+
+  test("a vault with more maps than are listed is an error", async () => {
+    const { base, root, out } = await vault();
+    await identities(root);
+    for (const folder of ["Viel1", "Viel2"]) {
+      await mkdir(join(root, folder));
+      for (let at = 0; at < 5000; at += 500) await Promise.all(Array.from({ length: 500 }, (_, i) => writeFile(join(root, folder, `${at + i}.md`), "")));
+    }
+    expect(await lesestand(root, out, ["--fuer", "Alpha"])).toMatchObject({ code: 1, json: { code: "vault_zu_gross" } });
+    expect(await files(out)).toEqual([]);
+    expect(await leftovers(base)).toEqual([]);
+  }, 60_000);
+
+  test("a folder the sync service does not deliver is an error without its name", async () => {
+    const { root, out } = await vault();
+    await identities(root);
+    await put(root, "Geheim/kwordner/X.md", released("ZIELA"));
+    const real = VAULT_FILE_ACCESS;
+    const vaultFiles = {
+      ...real,
+      retryDelaysMs: [],
+      download: async () => {},
+      readDir: async (dir: string) => {
+        if (dir.endsWith("kwordner")) throw Object.assign(new Error("EDEADLK"), { code: "EDEADLK" });
+        return readdir(dir, { withFileTypes: true });
+      },
+    };
+    const error = await direct(root, out, "Alpha", undefined, { files: vaultFiles }).catch((thrown) => thrown);
+    expect(error).toMatchObject({ code: "ordner_nicht_verfuegbar" });
+    expect(error.message).not.toContain("kwordner");
+    expect(await files(out)).toEqual([]);
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable folder in a hidden area is an error without its name", async () => {
+    const { root, out } = await vault();
+    await identities(root);
+    await put(root, "Geheim/kwzu/X.md", released("ZIELA"));
+    await chmod(join(root, "Geheim/kwzu"), 0o000);
+    const result = await lesestand(root, out, ["--fuer", "Alpha"]).catch((thrown) => ({ code: -1, json: { code: String(thrown) } }));
+    await chmod(join(root, "Geheim/kwzu"), 0o700);
+    expect(result).toMatchObject({ code: 1, json: { code: "vault_nicht_lesbar" } });
+    expect(JSON.stringify(result.json)).not.toMatch(/kwzu|Geheim/);
+  });
+
+  test("rights taken away between the boundary and the read name no path", async () => {
+    const { root, out } = await vault();
+    const { alpha } = await identities(root);
+    const error = await exportLesestand({
+      vault: root,
+      ordner: out,
+      fuer: undefined,
+      key: alpha,
+      agentService: async (dir, key) => {
+        const service = await agentVaultService(dir, "Agent", key);
+        const list = service.store.list.bind(service.store);
+        service.store.list = async () => {
+          const entries = await list();
+          await setAgentRights(join(root, ".bloommd"), "Alpha", { access: "kein" });
+          return entries;
+        };
+        return service;
+      },
+    }).catch((thrown) => thrown);
+    expect(error).toMatchObject({ code: "rechte_geaendert" });
+    expect(error.message).not.toContain("Arbeit/");
+  });
+
+  test("an area named like the list gives a clear error", async () => {
+    const { base, root, out } = await vault();
+    await agentKey(root, "Delta", rights("lesestand.json"));
+    await put(root, "lesestand.json/X.md", released("AGUT"));
+    expect(await lesestand(root, out, ["--fuer", "Delta"])).toMatchObject({ code: 1, json: { code: "name_reserviert" } });
+    expect(await leftovers(base)).toEqual([]);
+  });
+
+  test("a log that cannot be written is an error and no folder", async () => {
+    const { base, root, out } = await vault();
+    await identities(root);
+    await mkdir(join(root, ".bloommd", "access-log.jsonl"));
+    const result = await lesestand(root, out, ["--fuer", "Alpha"]).catch((thrown) => ({ code: -1, json: { code: String(thrown) } }));
+    expect(result).toMatchObject({ code: 1, json: { code: "protokoll_fehlgeschlagen" } });
+    expect(await files(out)).toEqual([]);
+    expect(await leftovers(base)).toEqual([]);
   });
 });

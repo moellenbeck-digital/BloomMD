@@ -126,6 +126,16 @@ async function waitForText(document: Window["document"], selector: string, expec
 }
 
 describe("page view", () => {
+  test("judges stale_after when the page is opened, also with a time or an unreadable value", async () => {
+    // Exported before any of the dates, so only the browser can tell.
+    for (const [value, expired] of [["2026-02-01T10:00:00Z", true], ["2099-02-01T10:00:00Z", false], ["2026-02-01", true], ["bald", true]] as const) {
+      await writeFile(join(sandbox, "bundle/concepts/alpha.md"), ALPHA.replace('stale_after: "2026-02-01"', `stale_after: "${value}"`));
+      await exportWikiBundle(join(sandbox, "bundle"), out, { now: new Date("2026-01-01T00:00:00Z"), overwrite: true });
+      const { document } = await openBrowser();
+      expect([value, document.querySelector('[data-testid="wiki-badge-expired"]') !== null]).toEqual([value, expired]);
+    }
+  });
+
   test("lists the pages and shows the first one with trust, lifecycle and expiry badges", async () => {
     const { document } = await openBrowser({ url: "https://wiki.test/share/index.html?lang=en" });
     expect(document.querySelectorAll('[data-testid="wiki-list-item"]')).toHaveLength(2);

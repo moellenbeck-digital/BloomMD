@@ -50,6 +50,8 @@ import { MindMapNode } from "./MindMapNode";
 import { WebsitePreviewCard } from "./WebsitePreviewCard";
 import { MindMapEdge } from "./MindMapEdge";
 import { ReadingBackBar } from "./ReadingBackBar";
+import { OverviewLabels } from "./OverviewLabels";
+import { useOverviewZoom } from "../hooks/useOverviewZoom";
 import { useMindMapStore, type LocalViewState } from "../hooks/useMindMapStore";
 import type { RootRenameEvent } from "../hooks/useMindMapLayout";
 import { dropTargetToMoveIntent, findCanvasDropTarget, type CanvasDropTarget } from "../utils/canvas-drag";
@@ -231,6 +233,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
   const viewStorageKey = `bloommd:views:${document?.frontmatter.id || document?.filePath || "none"}`;
   const documentViewKey = document ? `${document.frontmatter.id}:${document.filePath}` : null;
   const initialViewportReady = useInitialCanvasViewport(documentViewKey, canvasMode, isOverview, storeNodes, layoutPending, onlyRenderVisibleElements);
+  const overviewZoom = useOverviewZoom(nodes, documentViewKey);
 
   useEffect(() => {
     // The store builds its nodes without a measured size. Taking them over as they are drops the sizes React Flow
@@ -444,8 +447,15 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
         // On touch screens Chrome moves a tap near a node onto the node's action bar (touch adjustment). The bar
         // is no empty canvas: such a click must keep the node selected.
         if (target?.closest('[data-testid="node-action-toolbar"]')) return;
+        const labelled = canvasMode === "map" ? overviewZoom.onLabelClick(event) : null;
+        if (labelled) {
+          setSelectedNodeId(labelled);
+          return;
+        }
         if (target?.closest(".react-flow__pane")) setSelectedNodeId(null);
       }}
+      // A double click on an overview label must not rename or open the node under it (#1268).
+      onDoubleClickCapture={(event) => { if (canvasMode === "map") overviewZoom.onLabelClick(event); }}
     >
       {isOverview && <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--color-border)] bg-[var(--color-surface-raised)] px-4 py-3" data-testid="workspace-overview-banner">
         <div>
@@ -467,7 +477,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
             edges={edges}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
-            onNodeClick={(_, node) => setSelectedNodeId(node.id)}
+            onNodeClick={(event, node) => { setSelectedNodeId(node.id); overviewZoom.onNodeClick(event, node); }}
+            onNodeDoubleClick={overviewZoom.cancel}
             onPaneClick={() => setSelectedNodeId(null)}
             onSelectionChange={({ nodes: selected }) => {
             // React Flow can briefly emit an empty selection while nodes are being replaced after a Yjs edit.
@@ -495,6 +506,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
             }}
             onInit={(instance) => publishZoom(null, instance.getViewport())}
             onMove={publishZoom}
+            // The user pans or zooms on their own: a pending jump from the overview is dropped.
+            onMoveStart={(event) => { if (event) overviewZoom.cancel(); }}
             onNodeDragStart={onNodeDragStart}
             onNodeDrag={onNodeDrag}
             onNodeDragStop={onNodeDragStop}
@@ -527,6 +540,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
             proOptions={{ hideAttribution: true }}
           >
             <Background color="#D8D4CE" gap={24} size={1} />
+            <OverviewLabels nodes={nodes} />
             <Controls showFitView={!onlyRenderVisibleElements} fitViewOptions={isOverview && typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches ? { padding: 0.6 } : undefined} showInteractive={!isOverview} position="bottom-right" data-testid="react-flow-controls" className="[@container_flow_(max-height:210px)]:m-1! [@container_flow_(max-height:210px)]:flex-row!">
               {onlyRenderVisibleElements && <ControlButton className="react-flow__controls-fitview" title={t.canvasFitView} aria-label={t.canvasFitView} onClick={() => {
                 if (storeNodes.length === 0) return;

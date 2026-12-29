@@ -31,6 +31,7 @@ describe("#1306 the replaced-title notice", () => {
     root.unmount();
     document.body.innerHTML = "";
     useMindMapStore.getState().setDocument(null);
+    useMindMapStore.setState({ canvasMode: "map" });
   });
 
   test("names my title with a restore button, in German and English", () => {
@@ -80,5 +81,49 @@ describe("#1306 the replaced-title notice", () => {
     useMindMapStore.setState({ readOnly: false, replacedTitle: { nodeId: "gone", title: "x", newTitle: "y" } });
     render("de");
     expect(notice()).toBeNull();
+  });
+
+  test("waits during reading and presentation", () => {
+    for (const canvasMode of ["reading", "presentation"] as const) {
+      useMindMapStore.setState({ canvasMode });
+      render("de");
+      expect(notice()).toBeNull();
+      expect(container.querySelector("[data-replaced-title]")).toBeNull();
+    }
+    useMindMapStore.setState({ canvasMode: "outline" });
+    render("de");
+    expect(notice()).not.toBeNull();
+  });
+
+  test("keeps one live region and puts only the message into it", () => {
+    useMindMapStore.setState({ replacedTitle: null });
+    render("de");
+    const status = container.querySelector("[role='status']")!;
+    expect(status.textContent).toBe("");
+    flushSync(() => useMindMapStore.setState({ replacedTitle: { nodeId: child, title: "Mine", newTitle: "Theirs" } }));
+    expect(container.querySelector("[role='status']")).toBe(status);
+    expect(status.textContent).toBe("Dein Titel „Mine“ wurde ersetzt.");
+    expect(status.querySelector("button")).toBeNull();
+  });
+
+  test.each(["restore", "dismiss"])("moves a focus in the notice to the current view on %s", (action) => {
+    const view = document.body.appendChild(document.createElement("button"));
+    view.setAttribute("data-testid", "view-mode-map");
+    render("de");
+    const button = container.querySelector<HTMLButtonElement>(`[data-testid='replaced-title-${action}']`)!;
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    flushSync(() => button.click());
+    expect(document.activeElement).toBe(view);
+  });
+
+  test("leaves a focus outside the notice where it is", () => {
+    const view = document.body.appendChild(document.createElement("button"));
+    view.setAttribute("data-testid", "view-mode-map");
+    const other = document.body.appendChild(document.createElement("input"));
+    render("de");
+    other.focus();
+    flushSync(() => useMindMapStore.getState().dismissReplacedTitle());
+    expect(document.activeElement).toBe(other);
   });
 });

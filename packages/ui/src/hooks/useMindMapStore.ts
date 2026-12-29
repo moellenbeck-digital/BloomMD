@@ -1312,7 +1312,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       const metadata = node.metadata;
       if (change === "make-task") {
         // Only topics: another type would lose what its fields hold.
-        return (metadata?.kind ?? "topic") === "topic" ? [[nodeId, { ...metadata, kind: "task", status: "open" }]] : [];
+        return (metadata?.kind ?? "topic") === "topic" ? [[nodeId, withTaskStatus({ ...metadata, kind: "task" }, "open")]] : [];
       }
       return metadata?.kind === "task" && metadata.status !== change ? [[nodeId, withTaskStatus(metadata, change)]] : [];
     });

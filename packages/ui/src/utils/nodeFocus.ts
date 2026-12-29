@@ -31,7 +31,7 @@ let pendingTimer: number | null = null;
 const FOCUS_RETRY_INTERVAL_MS = 50;
 const FOCUS_RETRY_ATTEMPTS = 30;
 
-function isEditableElement(element: Element | null): boolean {
+export function isEditableElement(element: Element | null): boolean {
   return element instanceof HTMLElement && element.matches("input, textarea, select, [contenteditable='true']");
 }
 

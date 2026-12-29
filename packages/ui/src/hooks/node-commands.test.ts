@@ -75,6 +75,25 @@ describe("node commands @t1267", () => {
     expect(meta("C")).toEqual({ kind: "task", status: "open" });
   });
 
+  test("make-task drops a stale blockedBy", () => {
+    store().updateNodeMetadata(id("A"), { kind: "topic", blockedBy: "Offer" });
+    store().setTaskStatus([id("A")], "make-task");
+    expect(meta("A")).toEqual({ kind: "task", status: "open" });
+  });
+
+  test("a move keeps content, fields and the subtree", () => {
+    store().setDocument(parseFile("kept.md", "# Root\n\n## A\n\n## B\n\nText of B\n\n### B1\n\nText of B1\n\n## C\n"));
+    store().setTaskStatus([id("B"), id("B1")], "make-task");
+    const snapshot = () => ["B", "B1"].map((title) => {
+      const node = store().document!.nodes.get(id(title))!;
+      return { id: node.id, content: node.content, metadata: node.metadata, children: node.children };
+    });
+    const before = snapshot();
+    expect(before[0]!.content).toContain("Text of B");
+    for (const move of ["up", "down", "indent", "outdent"] as const) moveNodeByCommand(id("B"), move);
+    expect(snapshot()).toEqual(before);
+  });
+
   test("a status for several tasks is one undo step; topics stay topics", () => {
     store().setTaskStatus([id("A"), id("B")], "make-task");
     store().setTaskStatus([id("A"), id("B"), id("C")], "blocked");

@@ -383,8 +383,10 @@ export function useKeyboardShortcuts(actions: ShortcutActions) {
       const selection = currentState.selectedNodeIds.length ? currentState.selectedNodeIds : [activeSelectedNodeId];
 
       // Alt+Shift+Arrow -> Move the node (#1267). Alt+Arrow alone stays with the browser (back/forward).
+      // Moving and task keys change the map, so they act in the map view only, like the palette commands.
+      const mapView = currentState.canvasMode === "map";
       const move = MOVE_KEYS[e.key];
-      if (move && e.altKey && e.shiftKey && !primaryKey) {
+      if (mapView && move && e.altKey && e.shiftKey && !primaryKey) {
         e.preventDefault();
         e.stopPropagation();
         if (selection.length === 1) moveNodeByCommand(activeSelectedNodeId, move);
@@ -406,7 +408,7 @@ export function useKeyboardShortcuts(actions: ShortcutActions) {
         const kind = activeDocument.nodes.get(id)?.metadata?.kind;
         return key === "t" ? !kind || kind === "topic" : kind === "task";
       };
-      if ((key === "t" || key === "x") && !currentState.readOnly && selection.some(applies)) {
+      if (mapView && (key === "t" || key === "x") && !currentState.readOnly && selection.some(applies)) {
         e.preventDefault();
         if (e.repeat) return;
         if (key === "t") currentState.setTaskStatus(selection, "make-task");

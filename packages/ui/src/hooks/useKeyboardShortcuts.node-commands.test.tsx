@@ -116,6 +116,19 @@ describe("useKeyboardShortcuts node commands @t1267", () => {
     expect(meta("B")).toBeUndefined();
   });
 
+  test("no effect in presentation and outline", () => {
+    for (const canvasMode of ["presentation", "outline"] as const) {
+      useMindMapStore.setState({ canvasMode });
+      expect(press("ArrowUp", move).defaultPrevented).toBe(false);
+      expect(press("t").defaultPrevented).toBe(false);
+      store().setTaskStatus([id("A")], "make-task");
+      expect(press("x").defaultPrevented).toBe(false);
+      expect(meta("A")?.status).toBe("open");
+    }
+    expect(order()).toEqual(["A", "B", "C"]);
+    expect(meta("B")).toBeUndefined();
+  });
+
   test("browser shortcuts stay free", () => {
     expect(press("ArrowLeft", { altKey: true }).defaultPrevented).toBe(false);
     expect(press("t", { metaKey: true }).defaultPrevented).toBe(false);

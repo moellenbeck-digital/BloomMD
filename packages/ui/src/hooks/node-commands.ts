@@ -1,6 +1,6 @@
 import type { MindMapDocument } from "@bloommd/core/browser";
 import { useMindMapStore, type TaskChange } from "./useMindMapStore";
-import { focusNodeElement, requestNodeFocus } from "../utils/nodeFocus";
+import { focusNodeElement, isEditableElement, requestNodeFocus } from "../utils/nodeFocus";
 
 /** Moving nodes and setting tasks without dragging or the side panel: one path for keys and palette (#1267). */
 export type NodeMove = "up" | "down" | "indent" | "outdent";
@@ -34,7 +34,9 @@ function followNode(nodeId: string): void {
   focusNodeElement(nodeId);
   if (typeof window === "undefined") return; // store-only callers (tests) have no view to follow
   const reveal = () => window.requestAnimationFrame(() => {
-    if (useMindMapStore.getState().selectedNodeId === nodeId) requestNodeFocus(nodeId);
+    // The layout may take a while: whoever typed into a field meanwhile keeps the focus.
+    if (useMindMapStore.getState().selectedNodeId !== nodeId || isEditableElement(window.document.activeElement)) return;
+    requestNodeFocus(nodeId);
   });
   if (!useMindMapStore.getState().layoutPending) {
     reveal();

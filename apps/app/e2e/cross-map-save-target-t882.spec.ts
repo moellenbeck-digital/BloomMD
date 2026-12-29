@@ -124,7 +124,7 @@ function recordTimeline(page: Page) {
   page.on("framenavigated", (frame) => { if (frame === page.mainFrame()) mark(`Navigation ${path(frame.url())}`); });
   page.on("console", (message) => { if (["error", "warning"].includes(message.type()) || message.text().includes("[BloomMD]")) mark(`console.${message.type()}: ${message.text().slice(0, 160)}`); });
   page.on("pageerror", (error) => mark(`pageerror: ${error.message.slice(0, 160)}`));
-  return { mark, text: () => lines.join("\n") };
+  return { mark, t0, text: () => lines.join("\n") };
 }
 
 /** Merkt sich Canvas und Knoten im DOM und zeichnet danach alle 250 ms auf, was sichtbar ist. */
@@ -150,13 +150,32 @@ async function samplesText(page: Page) {
   return all.filter((line, index) => index === 0 || line.slice(11) !== all[index - 1]!.slice(11)).slice(-80).join("\n");
 }
 
+/** Spur des Browsers: Fokuswechsel (Test) und Zustandswechsel des Stores (Produkt, nur zur Messung). */
+async function installTrace(page: Page) {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __t1461trace: Array<[number, string]> };
+    w.__t1461trace = [];
+    const describe = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      const node = el?.closest?.("[data-node-id]") as HTMLElement | null;
+      return `${el?.tagName ?? "?"}${el?.getAttribute?.("data-testid") ? `[${el.getAttribute("data-testid")}]` : ""}${node ? ` in Knoten ${node.dataset.nodeId}` : ""}`;
+    };
+    for (const type of ["focusin", "focusout"] as const) document.addEventListener(type, (event) => w.__t1461trace.push([Date.now(), `${type} ${describe(event.target)}`]), true);
+  });
+}
+
+async function traceText(page: Page, t0: number) {
+  const entries = await page.evaluate(() => (window as unknown as { __t1461trace?: Array<[number, string]> }).__t1461trace ?? []).catch(() => [] as Array<[number, string]>);
+  return entries.slice(-200).map(([time, what]) => `${String(time - t0).padStart(6)} ms  ${what}`).join("\n");
+}
+
 /** Wartet auf das Eingabefeld des neuen Knotens; bleibt es aus, steht die Messung in der Fehlermeldung. */
 async function inputOfNewNode(page: Page, timeline: ReturnType<typeof recordTimeline>) {
   const input = page.locator('[data-testid="mindmap-node"] input').first();
   try {
     await input.waitFor({ state: "visible", timeout: 15_000 });
   } catch (error) {
-    const report = `Kein Eingabefeld nach „Kind anlegen“.\n--- Zeitleiste ---\n${timeline.text()}\n--- Knoten im Raster ---\n${await samplesText(page)}`;
+    const report = `Kein Eingabefeld nach „Kind anlegen“.\n--- Zeitleiste ---\n${timeline.text()}\n--- Knoten im Raster ---\n${await samplesText(page)}\n--- Spur im Browser ---\n${await traceText(page, timeline.t0)}`;
     console.log(`[t1461] ${report}`);
     throw new Error(report, { cause: error });
   }
@@ -477,6 +496,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     // Der Name, den die Cloud-Map beim Umbenennen bekommt, liegt schon im Ordner.
     const folder = { [`zweitname-${runId}.md`]: goalMarkdown("LOKAL") };
     await prepare(page, `renamed-${testInfo.repeatEachIndex}`, folder);
+    await installTrace(page);
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await page.reload();
     await openFolder(page);
@@ -520,6 +540,7 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     const timeline = recordTimeline(page);
     const goal = `e2e-t1461-${runId}.md`;
     await prepare(page, `t1461-${testInfo.repeatEachIndex}`, {});
+    await installTrace(page);
     await createCloudMap(request, goal, goalMarkdown("CLOUD"));
     await page.reload();
     await page.getByTitle(/Open file browser|Datei-Browser/).click();

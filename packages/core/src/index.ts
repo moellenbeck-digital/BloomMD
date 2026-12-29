@@ -212,6 +212,7 @@ export {
   type RankedNode,
 } from "./hybrid-ranking";
 export {
+  isKeywordSearchHintText,
   isQuestionLike,
   keywordSearchHint,
   retiredSearchHint,

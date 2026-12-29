@@ -43,3 +43,13 @@ export function retiredSearchHint(count: number): string | undefined {
     ? "1 passende Karte ist überfällig oder veraltet (includeStale: true)"
     : `${count} passende Karten sind überfällig oder veraltet (includeStale: true)`;
 }
+
+const RETIRED_SEARCH_HINT = /^(?:1 passende Karte ist|[1-9]\d* passende Karten sind) überfällig oder veraltet \(includeStale: true\)$/;
+
+/**
+ * True when every part (split at " · ") of a hint is one the keyword search itself gives: the hint for a question without hits (#821)
+ * or the one for maps left out as overdue (#1367). `semantisch nicht verfügbar` and the like are not.
+ */
+export function isKeywordSearchHintText(hint: string): boolean {
+  return hint.split(" · ").every((part) => part === KEYWORD_SEARCH_HINT || RETIRED_SEARCH_HINT.test(part));
+}

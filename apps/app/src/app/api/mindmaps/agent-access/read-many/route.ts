@@ -8,7 +8,7 @@ import { workspaceErrorResponse } from "../../../../../lib/workspace-api";
 const READ_MANY_MAX_PATHS = 100;
 /** Longest path accepted; a longer one cannot be a map. */
 const MAX_PATH_LENGTH = 500;
-/** Reads run in small groups: one call must not take a share of the database pool for itself. */
+/** Without a bundled store read (folders), reads run in small groups: one call must not take a share of the pool for itself. */
 const READ_GROUP = 10;
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -52,25 +52,35 @@ export async function POST(request: Request) {
     return workspaceErrorResponse(err, "Maps could not be read.");
   }
 
+  const shape = (doc: Awaited<ReturnType<typeof store.read>>) => ({
+    filePath: doc.filePath,
+    frontmatter: doc.frontmatter,
+    nodes: Object.fromEntries(doc.nodes),
+    rootId: doc.rootId,
+    preamble: doc.preamble ?? "",
+    storage: doc.storage,
+  });
   const documents: Array<Record<string, unknown> | null> = [];
-  for (let start = 0; start < paths.length; start += READ_GROUP) {
-    const group = await Promise.all(paths.slice(start, start + READ_GROUP).map(async (path) => {
-      try {
-        const doc = await store.read(path);
-        return {
-          filePath: doc.filePath,
-          frontmatter: doc.frontmatter,
-          nodes: Object.fromEntries(doc.nodes),
-          rootId: doc.rootId,
-          preamble: doc.preamble ?? "",
-          storage: doc.storage,
-        };
-      } catch {
-        // Locked, missing, broken: one and the same answer.
-        return null;
-      }
-    }));
-    documents.push(...group);
+  if (store.readMany) {
+    // The cloud database: all names in one query, the read limit applied to each map as for the single read (#1364).
+    try {
+      for (const doc of await store.readMany(paths)) documents.push(doc ? shape(doc) : null);
+    } catch (err) {
+      console.error("[BloomMD] Mindmap bundled read failed:", err instanceof Error ? err.name : "unknown");
+      return NextResponse.json({ error: "Maps could not be read." }, { status: 500 });
+    }
+  } else {
+    for (let start = 0; start < paths.length; start += READ_GROUP) {
+      const group = await Promise.all(paths.slice(start, start + READ_GROUP).map(async (path) => {
+        try {
+          return shape(await store.read(path));
+        } catch {
+          // Locked, missing, broken: one and the same answer.
+          return null;
+        }
+      }));
+      documents.push(...group);
+    }
   }
   return NextResponse.json({ documents }, { headers: { "Cache-Control": "no-store" } });
 }

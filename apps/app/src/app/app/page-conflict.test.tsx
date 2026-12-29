@@ -132,6 +132,8 @@ let window: Window;
 let root: Root;
 let previous: [string, PropertyDescriptor | undefined][];
 let statuses: number[];
+/** Note reads the server has answered. */
+let reads = 0;
 
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
 
@@ -141,7 +143,11 @@ async function answer(url: string, init?: { method?: string; body?: string }): P
   if (name) {
     const request = new Request(`http://localhost${url}`, { method: init?.method ?? "GET", body: init?.body, headers: { "Content-Type": "application/json", Origin: "http://localhost" } });
     const params = { params: Promise.resolve({ filename: decodeURIComponent(name) }) };
-    if (init?.method !== "PUT") return route.GET(request, params);
+    if (init?.method !== "PUT") {
+      const read = await route.GET(request, params);
+      reads += 1;
+      return read;
+    }
     const response = await route.PUT(request, params);
     statuses.push(response.status);
     return response;
@@ -168,7 +174,12 @@ async function foreign(markdown: string) {
 
 /** The note is open with an edit, someone else wrote "Fremd-1", and saving showed the dialog. */
 async function conflictingSave(first = note("Fremd-1")) {
+  // The note is on screen since the mount, so its path says nothing about this opening. An edit made while
+  // the read is under way is saved first (#1262): that second save would answer after the dialog opened.
+  const readsBefore = reads;
   await act(async () => openNote("a.md"));
+  await until(() => reads > readsBefore);
+  for (let i = 0; i < 10; i += 1) await tick();
   await until(() => useMindMapStore.getState().document?.filePath.endsWith("a.md") === true);
   await act(async () => {
     const { document: doc, updateNodeContent } = useMindMapStore.getState();
@@ -208,6 +219,7 @@ beforeEach(async () => {
   previous = GLOBALS.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   window = new Window({ url: "http://localhost/app" });
   statuses = [];
+  reads = 0;
   await writeFile(join(root_, "a.md"), note("Kind"));
   cloud = { markdown: note("Kind"), version: 1 };
   useMindMapStore.setState({ document: null });

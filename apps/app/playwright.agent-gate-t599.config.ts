@@ -4,7 +4,7 @@ import { nextServerCommand } from "./playwright-server";
 
 /**
  * `agent gate start` and `agent gate finish` in the cloud (#599 K6, #600 K7), local stage: real database, real auth (no auth bypass), a real agent token.
- * Only `agent-gate-start-cloud-t599.spec.ts`, `agent-gate-finish-cloud-t600.spec.ts` `team-init-cloud-t743.spec.ts` (`agent team init` in the cloud, #743) `palette-inhaltssuche-cloud-t835.spec.ts` (read boundary of the command palette, #835) `knoten-kommentare-t469.spec.ts` (comments on nodes, #469) and `cross-map-save-target-t882.spec.ts` (save target after switching maps, #882; also in the default suite) run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
+ * Only `agent-gate-start-cloud-t599.spec.ts`, `agent-gate-finish-cloud-t600.spec.ts` `team-init-cloud-t743.spec.ts` (`agent team init` in the cloud, #743) `palette-inhaltssuche-cloud-t835.spec.ts` (read boundary of the command palette, #835) `knoten-kommentare-t469.spec.ts` (comments on nodes, #469) and `cross-map-save-target-t882.spec.ts` (save target after switching maps, #882; also in the default suite) and `remote-mcp-t1301.spec.ts` (remote MCP at `/mcp`, #1301) run here. It reads the app from `PLAYWRIGHT_BASE_URL`, which this config
  * sets to its own local server.
  *
  * Needs a migrated throwaway Postgres: `PLAYWRIGHT_AGENT_GATE_DATABASE_URL` (or `DATABASE_URL`), after `bun run db:migrate`
@@ -31,6 +31,12 @@ if (!databaseUrl) {
 
 process.env.PLAYWRIGHT_BASE_URL = baseURL;
 process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
+// Remote MCP (#1301): low limits so the 429 and the "answer too large" cases are reachable; the spec reads the rate limit from here.
+const mcpRateLimit = "12";
+const mcpMaxResponseBytes = "8000";
+process.env.BLOOMMD_MCP_RATE_LIMIT = mcpRateLimit;
+// More heap than the default 6144 MB: the suite compiles many routes, `/mcp` with the knowledge tools among them (#1301); see `nextDevCommand`.
+process.env.PLAYWRIGHT_NODE_HEAP_MB = process.env.PLAYWRIGHT_NODE_HEAP_MB ?? "9216";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -71,6 +77,9 @@ export default defineConfig({
       NEXT_PUBLIC_SYNC_URL: `ws://localhost:${syncPort}`,
       BLOOMMD_SYNC_INTERNAL_URL: `ws://127.0.0.1:${syncPort}`,
       BLOOMMD_SYNC_SECRET: syncSecret,
+      BLOOMMD_MCP_RATE_LIMIT: mcpRateLimit,
+      BLOOMMD_MCP_MAX_RESPONSE_BYTES: mcpMaxResponseBytes,
+      BLOOMMD_MCP_SELF_URL: baseURL,
     },
   },
   projects: [{ name: "chromium-agent-gate", use: { ...devices["Desktop Chrome"] } }],

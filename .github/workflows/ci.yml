@@ -473,6 +473,23 @@ jobs:
             exit "$code"
           }
           "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "feature specs" 31 0
+      # Keyboard flow for new nodes (@t439 K3, #1410). Only K3 of that spec; the other cases run in the nightly run.
+      # Strict: exactly 2 cases, none skipped. It reuses the production build above.
+      - name: Run new node keyboard end-to-end tests (@t439 K3, #1410)
+        working-directory: apps/app
+        timeout-minutes: 5
+        env:
+          PLAYWRIGHT_SERVER_MODE: production
+          BLOOMMD_E2E_TEST_MODE: "1"
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/t439-k3.log"
+          bun run test:e2e -- --project=chromium e2e/fokus-viewport-t439.spec.ts -g K3 2>&1 | tee "$log" || {
+            code=$?
+            for f in test-results/*/error-context.md; do [ -f "$f" ] && { echo "=== $f ==="; head -n 80 "$f" | cut -c1-300; }; done
+            exit "$code"
+          }
+          "$GITHUB_WORKSPACE/scripts/ci-playwright-summary.sh" "$log" "t439 K3" 2 0
       # Rate limit of the public link preview (#208, @t208): the run above has the E2E auth bypass on, and the bypass
       # switches the limit off. This run starts the production build above on its own port WITHOUT the bypass (the flag is
       # read at runtime; the config sets it empty) and without a database (counter in memory). Only refused private

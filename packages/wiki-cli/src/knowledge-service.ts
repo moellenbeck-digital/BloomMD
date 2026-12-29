@@ -85,6 +85,7 @@ import { frontmatterCitation, nodeCitations, type Citation } from "@bloommd/core
 import { chunkContentHash, chunkMap } from "@bloommd/core/chunking";
 import { rankMaps, similarMaps, type SimilarMap, type SimilarMapInput } from "@bloommd/core/knowledge-similar";
 import { keywordSearchHint } from "@bloommd/core/search-hint";
+import { readAhead, SEARCH_READ_CONCURRENCY } from "./read-ahead";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
 import { accessFor, CloudKnowledgeStore, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
 import { agentRightsByName, NarrowedVaultStore, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
@@ -951,39 +952,48 @@ export class KnowledgeService {
     const hits: SearchHit[] = [];
     // What the search looked at: readable, valid and within the filters, so a suggestion cannot name anything else.
     const candidates: Array<SimilarMapInput & { hits: Array<() => SearchHit> }> = [];
-    for (const map of maps) {
-      if (!query.trim() && hits.length >= limit) break;
-      const document = await this.store.read(map.path).catch(() => null);
-      if (!document) continue;
-      const frontmatter = readKnowledgeFrontmatter(document.markdown);
-      if (!matchesKnowledgeFilter(frontmatter, filter) || moreTags.some((tag) => !matchesKnowledgeFilter(frontmatter, { tag }))) continue;
-      const lifecycle = knowledgeLifecycle(frontmatter, day);
-      if (!options.includeStale && filter.status === undefined && isKnowledgeRetired(lifecycle)) continue;
-      const trust = trustFields(lifecycle, frontmatter);
-      if (!query.trim()) {
-        const snippet = [frontmatter.status && `status: ${frontmatter.status}`, frontmatter.scope && `scope: ${frontmatter.scope}`, frontmatter.tags.length > 0 && `tags: ${frontmatter.tags.join(", ")}`].filter(Boolean).join("; ");
-        hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust });
-        continue;
+    // #1364: the readable maps are read up to SEARCH_READ_CONCURRENCY at a time (a cloud map is one round trip) but evaluated
+    // below one after the other in the order of the list: hits, `similar` and their order are those of reading one by one. A map that
+    // cannot be read is skipped as before. A filter-only search that stops at `limit` reads ahead by no more than that many maps.
+    const reads = readAhead(maps, (map) => this.store.read(map.path), { concurrency: SEARCH_READ_CONCURRENCY, ...(query.trim() ? {} : { ahead: SEARCH_READ_CONCURRENCY }) });
+    try {
+      for (let index = 0; index < maps.length; index++) {
+        const map = maps[index]!;
+        if (!query.trim() && hits.length >= limit) break;
+        const document = await reads.get(index);
+        if (!document) continue;
+        const frontmatter = readKnowledgeFrontmatter(document.markdown);
+        if (!matchesKnowledgeFilter(frontmatter, filter) || moreTags.some((tag) => !matchesKnowledgeFilter(frontmatter, { tag }))) continue;
+        const lifecycle = knowledgeLifecycle(frontmatter, day);
+        if (!options.includeStale && filter.status === undefined && isKnowledgeRetired(lifecycle)) continue;
+        const trust = trustFields(lifecycle, frontmatter);
+        if (!query.trim()) {
+          const snippet = [frontmatter.status && `status: ${frontmatter.status}`, frontmatter.scope && `scope: ${frontmatter.scope}`, frontmatter.tags.length > 0 && `tags: ${frontmatter.tags.join(", ")}`].filter(Boolean).join("; ");
+          hits.push({ path: map.path, nodeId: "", kind: "map", title: frontmatter.title ?? map.title, snippet, ...trust });
+          continue;
+        }
+        const found: Array<() => SearchHit> = [];
+        candidates.push({ path: map.path, title: frontmatter.title ?? map.title, markdown: document.markdown, hits: found });
+        const terms = knowledgeSearchTerms(query);
+        // The citation comes from the document that was just read — its version is the one of `getMap`, no second read.
+        const inFrontmatter = searchKnowledgeFrontmatter(frontmatter, query, document.markdown);
+        if (inFrontmatter) {
+          // #770: the frontmatter hit is quoted like the others (same build, same boundary): empty section, the matched line as excerpt.
+          found.push(() => {
+            const citation = frontmatterCitation(boundary, document, terms, inFrontmatter.field);
+            return { path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...(citation ? { citation } : {}) };
+          });
+        }
+        let cite: ReturnType<typeof nodeCitations> | undefined;
+        for (const hit of searchKnowledge(document.markdown, query, limit)) {
+          found.push(() => {
+            const citation = (cite ??= nodeCitations(boundary, document))(hit.nodeId, terms);
+            return { path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) };
+          });
+        }
       }
-      const found: Array<() => SearchHit> = [];
-      candidates.push({ path: map.path, title: frontmatter.title ?? map.title, markdown: document.markdown, hits: found });
-      const terms = knowledgeSearchTerms(query);
-      // The citation comes from the document that was just read — its version is the one of `getMap`, no second read.
-      const inFrontmatter = searchKnowledgeFrontmatter(frontmatter, query, document.markdown);
-      if (inFrontmatter) {
-        // #770: the frontmatter hit is quoted like the others (same build, same boundary): empty section, the matched line as excerpt.
-        found.push(() => {
-          const citation = frontmatterCitation(boundary, document, terms, inFrontmatter.field);
-          return { path: map.path, nodeId: "", kind: "frontmatter", title: frontmatter.title ?? map.title, snippet: inFrontmatter.snippet, field: inFrontmatter.field, ...trust, ...(citation ? { citation } : {}) };
-        });
-      }
-      let cite: ReturnType<typeof nodeCitations> | undefined;
-      for (const hit of searchKnowledge(document.markdown, query, limit)) {
-        found.push(() => {
-          const citation = (cite ??= nodeCitations(boundary, document))(hit.nodeId, terms);
-          return { path: map.path, kind: "node", ...hit, ...trust, ...(citation ? { citation } : {}) };
-        });
-      }
+    } finally {
+      reads.stop();
     }
     hits.push(...pickHits(query, candidates.filter((candidate) => candidate.hits.length > 0), limit).map((hit) => hit()));
     // Only path and title leave: `matched` would repeat words of the query, which the actor typed but a measurement of leaks cannot tell from a forbidden text.

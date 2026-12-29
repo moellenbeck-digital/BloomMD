@@ -247,13 +247,14 @@ Die semantische Stufe und der Pilot haben eigene Abnahmen (#688, #689, #945) und
 
 | Zeilen | Messwert | Beleg |
 | --- | --- | --- |
-| K1, K2 | 0 Befunde; 14 von 14 Befundarten erkannt; 0 falsche Befunde | lokal, `cc1ac54`, 29.12. |
-| K3a, K3c | 8 von 8 Tickets grün (85 Tests); 0 Abweichungen bei 313 Doku-Aufrufen | lokal, `cc1ac54` |
-| K4a–e | 14/14, 21/21, 7/7; 22 von 22 Applies byte-gleich; 22 Log-Einträge | lokal, `cc1ac54` |
-| K5, K6a, K7 | 0 Abweichungen; 20 von 20 Zitaten wörtlich | lokal, `cc1ac54` |
-| K8a, K8b | Recall@5 1,00 (20 von 20); Falschverweigerung 0,00 | lokal, `cc1ac54` |
-| K9a, K9c | 0 Lecks in 20 und 510 Prüfungen | lokal, `cc1ac54` |
-| K10a–c | p95 0,69 s, 0,43 s, 0,26 s bei 1.000 Seiten (Rechner war dabei anderweitig belastet) | lokal, `cc1ac54` |
+| K1, K2 | 0 Befunde; 14 von 14 Befundarten erkannt; 0 falsche Befunde | lokal, `7a8005f`, 29.12. |
+| K3a, K3c | 8 von 8 Tickets grün (85 Tests); 0 Abweichungen bei 313 Doku-Aufrufen | lokal, `7a8005f` |
+| K4a–e | 14/14, 21/21, 7/7; 22 von 22 Applies byte-gleich; 22 Log-Einträge | lokal, `7a8005f` |
+| K5, K6a, K7 | 0 Abweichungen; 20 von 20 Zitaten wörtlich | lokal, `7a8005f` |
+| K8a, K8b | Recall@5 1,00 (20 von 20); Falschverweigerung 0,00 | lokal, `7a8005f` |
+| K9a, K9c | 0 Lecks in 20 und 510 Prüfungen | lokal, `7a8005f` |
+| K10a–c | p95 0,91 s, 0,50 s, 0,50 s bei 1.000 Seiten (Rechner war dabei anderweitig belastet) | lokal, `7a8005f` |
+| K3d | 8 von 8 Fällen grün, lint 0 Befunde; selbst gebaute CLI 0.8.0-develop.83, noch nicht ausgegeben | lokal, `7a8005f` |
 | K3b | 36 von 36 Fällen grün | CI, `7a8005f`, Lauf 52556826347 |
 | K4f, K6b, K9b | 0 Abweichungen, 0 defekte Verweise, 0 Lecks | CI, derselbe Lauf |
 | K10d | p95 207 ms (Grenze 500 ms) | CI, derselbe Lauf |
@@ -262,7 +263,6 @@ Die semantische Stufe und der Pilot haben eigene Abnahmen (#688, #689, #945) und
 
 | Lücke | Stand | Wer |
 | --- | --- | --- |
-| Lokale Zeilen und Server-Zeilen am selben Commit | bisher zwei Commits (`cc1ac54`, `7a8005f`) | nächster Messlauf |
-| K3d: zuletzt ausgegebene CLI | am 16.12. mit `cli-v0.4.6` bestanden, seitdem nicht gemessen; kein fester Schritt im Release | Dev-Team |
+| K3d: zuletzt ausgegebene CLI | der Release-Workflow misst sie vor dem Veröffentlichen; letzte Ausgabe ist `cli-v0.4.6` vom 11.12., eine neue steht aus | Eigentümer |
 | K8c: zehn Zitate | Stichprobe lässt sich erzeugen (§7), Bewertung fehlt | zweite Person |
 | Freigabe der ganzen Regel | offen; entschieden ist bisher Bedingung 2 | Eigentümer |

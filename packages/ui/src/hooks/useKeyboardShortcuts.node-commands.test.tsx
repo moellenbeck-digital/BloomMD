@@ -119,9 +119,11 @@ describe("useKeyboardShortcuts node commands @t1267", () => {
   test("no effect in presentation and outline", () => {
     for (const canvasMode of ["presentation", "outline"] as const) {
       useMindMapStore.setState({ canvasMode });
+      store().setSelectedNodeId(id("B"));
       expect(press("ArrowUp", move).defaultPrevented).toBe(false);
       expect(press("t").defaultPrevented).toBe(false);
       store().setTaskStatus([id("A")], "make-task");
+      store().setSelectedNodeId(id("A"));
       expect(press("x").defaultPrevented).toBe(false);
       expect(meta("A")?.status).toBe("open");
     }

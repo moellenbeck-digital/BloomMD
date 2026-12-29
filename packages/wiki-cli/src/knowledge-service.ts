@@ -87,7 +87,7 @@ import { rankMaps, similarMaps, type SimilarMap, type SimilarMapInput } from "@b
 import { keywordSearchHint } from "@bloommd/core/search-hint";
 import { readAhead, readInBatches, SEARCH_READ_CONCURRENCY } from "./read-ahead";
 import { reciprocalRankFusion, SEARCH_MODES, SEMANTIC_NOT_AVAILABLE_HINT, type FoundBy, type RankedNode, type SearchMode, type SemanticBackend, type SemanticBackendAnswer, type SemanticBackendHit } from "@bloommd/core/hybrid-ranking";
-import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeStore } from "./knowledge-store";
+import { accessFor, CloudKnowledgeStore, READ_MANY_BATCH, foldName, KnowledgeConflictError, KnowledgeMapOpenError, nodeStateFiles, safeSegment, safeVaultPath, type KnowledgeDocument, type KnowledgeMapEntry, type KnowledgeStore } from "./knowledge-store";
 import { agentRightsByName, NarrowedVaultStore, readAccessLog, type AccessAction, type AccessDecision, type AccessLogEntry, type VaultIdentityKind } from "./vault-agents";
 import { CloudAgentError, type CloudAreaRequest, type CloudChange } from "./cloud-agent";
 import { HUB_TYPE, hubEntryNodes, hubTitle, isHubMarkdown, mayBeHub, newHubNodes, type HubEntry } from "./ingest-hub";
@@ -852,6 +852,22 @@ export class KnowledgeService {
   }
 
   /**
+   * The maps of a `list()` with their text, in the order of `maps`; `document` is null for a map that cannot be read (#1411).
+   * Read in bulk like the keyword search (#1364): in packages when the store can (`readMany`), else a bounded number at once.
+   * For callers that need every map; nothing is kept for the next call.
+   */
+  async *readListed(maps: readonly KnowledgeMapEntry[]): AsyncGenerator<{ map: KnowledgeMapEntry; document: KnowledgeDocument | null }> {
+    const reads = this.store.readMany
+      ? readInBatches(maps.map((map) => map.path), (paths) => this.store.readMany!(paths))
+      : readAhead(maps, (map) => this.store.read(map.path));
+    try {
+      for (let index = 0; index < maps.length; index++) yield { map: maps[index]!, document: await reads.get(index) };
+    } finally {
+      reads.stop();
+    }
+  }
+
+  /**
    * Every map the agent can read, except `skip`; one the store refuses to read is left out, never reported.
    * `unread` holds those of them the rights do allow (a failed request): link resolution must not
    * treat a title as unique because one of its maps is missing for the moment.
@@ -859,9 +875,7 @@ export class KnowledgeService {
   private async readableMaps(skip?: string): Promise<{ files: Array<{ path: string; markdown: string }>; unread: string[] }> {
     const files: Array<{ path: string; markdown: string }> = [];
     const failed: string[] = [];
-    for (const map of await this.store.list()) {
-      if (map.available === false || map.path === skip) continue;
-      const document = await this.store.read(map.path).catch(() => null);
+    for await (const { map, document } of this.readListed((await this.store.list()).filter((entry) => entry.available !== false && entry.path !== skip))) {
       if (document) files.push({ path: document.path, markdown: document.markdown });
       else failed.push(map.path);
     }
@@ -1158,9 +1172,10 @@ export class KnowledgeService {
     const withoutOwner: Array<{ path: string; title: string; area: string }> = [];
     const nodes: StaleNode[] = [];
     let nodesWithoutUpdatedAt = 0;
-    let mapsNotRead = 0;
-    for (const map of (await this.store.list()).filter((entry) => options.area === undefined || inArea(entry.area, options.area))) {
-      const document = map.available === false ? null : await this.store.read(map.path).catch(() => null);
+    const listed = (await this.store.list()).filter((entry) => options.area === undefined || inArea(entry.area, options.area));
+    const available = listed.filter((entry) => entry.available !== false);
+    let mapsNotRead = listed.length - available.length;
+    for await (const { map, document } of this.readListed(available)) {
       if (!document) {
         mapsNotRead += 1;
         continue;
@@ -1240,8 +1255,7 @@ export class KnowledgeService {
     })()).get(path)!;
     let boundary: Promise<ReadBoundary> | undefined;
     let undatedHidden = 0;
-    for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area)))) {
-      const document = await this.store.read(map.path).catch(() => null);
+    for await (const { map, document } of this.readListed((await this.store.list()).filter((entry) => entry.available !== false && (options.area === undefined || inArea(entry.area, options.area))))) {
       if (!document) continue;
       documents.set(map.path, document);
       for (const task of knowledgeTasks(document.markdown, includeDone, options.now)) {
@@ -1279,8 +1293,7 @@ export class KnowledgeService {
   /** Decisions across maps; `state` keeps only those (a decision without a stored state is `proposed`). */
   async decisions(area?: string, state?: KnowledgeDecision["decision"]) {
     const result = [];
-    for (const map of (await this.store.list()).filter((entry) => entry.available !== false && (area === undefined || inArea(entry.area, area)))) {
-      const document = await this.store.read(map.path).catch(() => null);
+    for await (const { map, document } of this.readListed((await this.store.list()).filter((entry) => entry.available !== false && (area === undefined || inArea(entry.area, area))))) {
       if (!document) continue;
       for (const decision of knowledgeDecisions(document.markdown)) {
         if (!state || decision.decision === state) result.push({ path: map.path, mapTitle: map.title, ...decision });
@@ -1339,9 +1352,11 @@ export class KnowledgeService {
  */
   private async gateMaps(area: string, day: string): Promise<GateMap[]> {
     const found: GateMap[] = [];
+    const visible: KnowledgeMapEntry[] = [];
     for (const entry of await this.store.list()) {
-      if (entry.available === false || !inArea(entry.area, area) || !(await this.visible(entry.area))) continue;
-      const document = await this.store.read(entry.path).catch(() => null);
+      if (entry.available !== false && inArea(entry.area, area) && (await this.visible(entry.area))) visible.push(entry);
+    }
+    for await (const { map: entry, document } of this.readListed(visible)) {
       if (!document) continue;
       // Only what is released counts (#636): `freigegeben`, or an existing map that the old rule counts as released.
       if (effectiveKnowledgeRelease(document.markdown) !== "freigegeben") continue;
@@ -1570,9 +1585,11 @@ export class KnowledgeService {
   async releaseQueue(area = ""): Promise<{ area: string; total: number; maps: ReleaseQueueEntry[] }> {
     const wanted = normalizeAreaPath(area);
     const maps: ReleaseQueueEntry[] = [];
+    const visible: KnowledgeMapEntry[] = [];
     for (const entry of await this.store.list()) {
-      if (entry.available === false || (wanted !== "" && !inArea(entry.area, wanted)) || !(await this.visible(entry.area))) continue;
-      const document = await this.store.read(entry.path).catch(() => null);
+      if (entry.available !== false && (wanted === "" || inArea(entry.area, wanted)) && (await this.visible(entry.area))) visible.push(entry);
+    }
+    for await (const { map: entry, document } of this.readListed(visible)) {
       if (!document || !isKnowledgeMap(document.markdown) || effectiveKnowledgeRelease(document.markdown) !== "zur-freigabe") continue;
       const decision = await this.releaseDecision(this.areaOf(document.path), document.markdown);
       maps.push({

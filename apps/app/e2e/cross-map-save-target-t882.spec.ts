@@ -550,10 +550,16 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
         await expect(node(page, `${who} Ziel`)).toBeVisible();
       };
       await open(other, "ANDERE");
-      const connecting = page.waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 }).catch(() => null);
+      const connecting = page
+        .waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 })
+        .then(() => true, () => false);
       await open(goal, "CLOUD");
-      await Promise.race([connecting, page.waitForTimeout(5_000)]);
-      if (room === "verbunden") await page.waitForTimeout(3_000);
+      // Ohne Socket gibt es kein Trennen, das sich zurückhalten ließe: dann hier abbrechen, nicht später bei `held` (#1453).
+      expect(await connecting, `Kein WebSocket zum Sync-Raum ${roomId} der Map ${goal} innerhalb von 30 s`).toBe(true);
+      if (room === "verbunden") {
+        await expect(page.getByTestId("sync-status"), `Sync-Raum der Map ${goal} ist verbunden`).toContainText(/Synced|Synchronisiert/);
+        await page.waitForTimeout(3_000);
+      }
       // Die Verbindung wird sofort geschlossen (der Server erfährt es wie sonst auch). Zurückgehalten
       // wird nur, worauf `disconnectAndWait` wartet: das Schließ-Ereignis und der Ersatz-Timeout von 1 s.
       await page.evaluate((name) => {

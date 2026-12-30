@@ -1341,8 +1341,8 @@ describe("bloommd_get_node, bloommd_backlinks and changes since", () => {
     await Promise.allSettled([...pending]);
     await Bun.sleep(5);
     const names = (JSON.parse(out[0]!).result.tools as Array<{ name: string }>).map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["bloommd_get_node", "bloommd_backlinks", "bloommd_workspace_index", "bloommd_ingest", "bloommd_gate_start", "bloommd_gate_finish", "bloommd_team_init", "bloommd_agent_context"]));
-    expect(names).toHaveLength(29);
+    expect(names).toEqual(expect.arrayContaining(["bloommd_get_node", "bloommd_backlinks", "bloommd_workspace_index", "bloommd_ingest", "bloommd_gate_start", "bloommd_gate_finish", "bloommd_team_init", "bloommd_agent_context", "bloommd_my_proposals"]));
+    expect(names).toHaveLength(30);
     expect(names).toEqual(expect.arrayContaining(["bloommd_release_list", "bloommd_release_request", "bloommd_release_grant", "bloommd_release_decline"]));
   });
 

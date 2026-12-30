@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { isQuestionLike, keywordSearchHint, KEYWORD_SEARCH_HINT, KEYWORD_SEARCH_HINTS } from "./search-hint";
+import { isKeywordSearchHintText, isQuestionLike, keywordSearchHint, KEYWORD_SEARCH_HINT, KEYWORD_SEARCH_HINTS, retiredSearchHint } from "./search-hint";
 
 /** Ticket #821, test marker @t821: when does a search input count as a question, and what is the hint. */
 describe("isQuestionLike @t821", () => {
@@ -40,5 +40,22 @@ describe("keywordSearchHint @t821", () => {
     expect(keywordSearchHint("Wie geht das?", 0, "semantisch nicht verfügbar")).toBe(`semantisch nicht verfügbar · ${KEYWORD_SEARCH_HINT}`);
     expect(keywordSearchHint("xyzqwv", 0, "semantisch nicht verfügbar")).toBeUndefined();
     expect(keywordSearchHint("Wie geht das?", 2, "semantisch nicht verfügbar")).toBeUndefined();
+  });
+});
+
+/** Ticket #1367, test marker @t1367: the hint for maps left out as overdue. */
+describe("retiredSearchHint, isKeywordSearchHintText @t1367", () => {
+  test("singular, plural, none", () => {
+    expect(retiredSearchHint(1)).toBe("1 passende Karte ist überfällig oder veraltet (includeStale: true)");
+    expect(retiredSearchHint(3)).toBe("3 passende Karten sind überfällig oder veraltet (includeStale: true)");
+    expect(retiredSearchHint(0)).toBeUndefined();
+  });
+
+  test("keyword hints are recognised alone and joined; others are not", () => {
+    expect(isKeywordSearchHintText(retiredSearchHint(2)!)).toBe(true);
+    expect(isKeywordSearchHintText(`${retiredSearchHint(1)!} · ${KEYWORD_SEARCH_HINT}`)).toBe(true);
+    expect(isKeywordSearchHintText(KEYWORD_SEARCH_HINT)).toBe(true);
+    expect(isKeywordSearchHintText(`semantisch nicht verfügbar · ${retiredSearchHint(1)!}`)).toBe(false);
+    expect(isKeywordSearchHintText("irgendein Hinweis")).toBe(false);
   });
 });

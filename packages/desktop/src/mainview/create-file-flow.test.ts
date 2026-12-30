@@ -49,6 +49,7 @@ let sentBaseRevisions: (string[] | undefined)[] = [];
 let saveFailure = false;
 let importResult: () => Promise<any> = async () => ({ filePath: null });
 let renameFailure = false;
+let restoreCalls: string[] = [];
 let saveDelay: ReturnType<typeof deferred<void>> | null = null;
 let saveStarted = false;
 let connected = false;
@@ -137,7 +138,8 @@ mock.module("./rpc", () => ({
   onConnectionModeChanged: () => {}, onExternalFileOpened: (callback: typeof externalHandler) => { externalHandler = callback; }, onHoldForExternalOpen: (callback: typeof holdHandler) => { holdHandler = callback; }, onExternalOpenAborted: (callback: typeof abortHandler) => { abortHandler = callback; }, onAboutRequested: () => {}, onCloseRequested: (callback: typeof closeHandler) => { closeHandler = callback; }, answerClose: async (intent: string, proceed: boolean) => { closeAnswers.push(`${intent}:${proceed}`); return { success: true }; }, onUpdateStatus: () => {},
   chooseResourceFile: () => {}, importFile: async () => importResult(),
   choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
-  listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: () => {}, restoreNoteVersion: () => {},
+  listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: async () => ({ canRestore: true, revisions: [{ id: "r1", createdAt: "2026-01-01T00:00:00.000Z", source: "app", size: 1 }] }),
+  restoreNoteVersion: async (path: string) => { restoreCalls.push(await readFile(path, "utf8")); await writeFile(path, "# Restored\n"); return { success: true }; },
   saveConnectionProfile: () => {},
   connectProfile: async () => {
     connections += 1;
@@ -193,6 +195,7 @@ beforeEach(async () => {
   saveFailure = false;
   importResult = async () => ({ filePath: null });
   renameFailure = false;
+  restoreCalls = [];
   saveDelay = null;
   saveStarted = false;
   connected = false;
@@ -800,6 +803,84 @@ test("@t1218 a failed save keeps the import dialog closed and the note open", as
   await waitFor(() => Boolean(byId("autosave-error")));
   expect(asked).toBe(0);
   expect(ui.useMindMapStore.getState().document!.filePath).toBe(before);
+});
+
+// --- Ticket #1482: further ways out of a note with input that is not written yet ---
+const currentDocument = () => ui.useMindMapStore.getState().document!;
+const rootContent = () => currentDocument().nodes.get(currentDocument().rootId)!.content;
+async function restoreFirstRevision() {
+  click("toolbar-history");
+  await waitFor(() => Boolean(byId("note-history-restore")));
+  // Typed after the history was opened (or its save failed): still unwritten when restoring.
+  flushSync(() => ui.useMindMapStore.getState().updateNodeContent(currentDocument().rootId, "Typed before restoring"));
+  click("note-history-restore");
+  click("note-history-confirm-restore");
+}
+
+test("@t1482 reload saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  click("toolbar-reload");
+  await waitFor(() => openedFiles === 1);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+  expect(rootContent()).toContain("Must survive switching");
+});
+
+test("@t1482 a failed save keeps the input when reload is asked for", async () => {
+  await editNewFile();
+  toggleAutosave();
+  saveFailure = true;
+  click("toolbar-reload");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(openedFiles).toBe(0);
+  expect(rootContent()).toBe("Must survive switching");
+  expect(byId("autosave-error")).not.toBeNull();
+});
+
+test("@t1482 restoring a version writes the open input first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  await restoreFirstRevision();
+  await waitFor(() => restoreCalls.length === 1);
+  expect(restoreCalls[0]).toContain("Typed before restoring");
+});
+
+test("@t1482 a failed save stops restoring a version and keeps the input", async () => {
+  await editNewFile();
+  toggleAutosave();
+  saveFailure = true;
+  await restoreFirstRevision();
+  await waitFor(() => Boolean(byId("note-history-error")));
+  expect(restoreCalls).toEqual([]);
+  expect(rootContent()).toBe("Typed before restoring");
+});
+
+/** What the editor raises for a note link or a backlink into another map. */
+const followLink = (file: string) => {
+  const event = new win.CustomEvent(ui.OPEN_MAP_LINK_EVENT, { cancelable: true, detail: { file, link: { raw: "", targetFile: file, label: file } } });
+  window.dispatchEvent(event as unknown as Event);
+  return event.defaultPrevented;
+};
+
+test("@t1482 a link into another map saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  expect(followLink("existing.md")).toBe(true);
+  await waitFor(() => currentDocument().filePath === join(directory, "existing.md"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+  await waitFor(() => ui.useMindMapStore.getState().selectedNodeId === currentDocument().rootId);
+});
+
+test("@t1482 a failed save keeps the note open when a link leads away", async () => {
+  await editNewFile();
+  toggleAutosave();
+  saveFailure = true;
+  const before = currentDocument().filePath;
+  followLink("existing.md");
+  await waitFor(() => Boolean(byId("autosave-error")));
+  expect(currentDocument().filePath).toBe(before);
+  expect(rootContent()).toBe("Must survive switching");
 });
 
 // --- Ticket #1376: a file opened from the Finder or a link ---

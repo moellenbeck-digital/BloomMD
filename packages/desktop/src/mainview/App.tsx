@@ -48,6 +48,9 @@ import {
   type CreateEntryKind,
   fileEntryIsActive,
   requestNodeFocus,
+  OPEN_MAP_LINK_EVENT,
+  mapLinkSelection,
+  type OpenMapLinkRequest,
   loadIssueExplanation,
   bytesToBase64,
   DELIVER_EXPORT_EVENT,
@@ -673,6 +676,28 @@ export function App() {
     }
   }, [loadFile, saveBeforeTransition, t.filesLoadFailed]);
 
+  // A note link or backlink into another map: the shell switches, so the open note is saved first and
+  // the next save goes to the file that is shown (#1482).
+  useEffect(() => {
+    const openMapLink = (event: Event) => {
+      const { file, link } = (event as CustomEvent<OpenMapLinkRequest>).detail;
+      event.preventDefault();
+      void saveBeforeTransition(async () => {
+        await loadFile(file);
+        const active = useMindMapStore.getState().document;
+        if (!active || currentFileRef.current !== file) return;
+        const nodeId = mapLinkSelection(link, file, active);
+        useMindMapStore.getState().setSelectedNodeId(nodeId);
+        window.setTimeout(() => requestNodeFocus(nodeId), 120);
+      }).catch((error) => {
+        console.error("[BloomMD] Map link navigation failed:", error);
+        useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : t.filesLoadFailed);
+      });
+    };
+    window.addEventListener(OPEN_MAP_LINK_EVENT, openMapLink);
+    return () => window.removeEventListener(OPEN_MAP_LINK_EVENT, openMapLink);
+  }, [loadFile, saveBeforeTransition, t.filesLoadFailed]);
+
   const handleSharedDocumentChanged = useCallback(async () => {
     const localFilename = currentFileRef.current;
     if (!localFilename) return;
@@ -980,11 +1005,12 @@ export function App() {
   }, [locale, t.previewUnavailable, t.resourcePreviewFailed]);
   const reload = useCallback(async () => {
     if (currentFileRef.current) {
-      await loadFile(currentFileRef.current);
+      // Reloading replaces the document: what cannot be saved stays open instead of being dropped (#1482).
+      await navigateToFile(currentFileRef.current);
     } else if (connectionMode === "local") {
       await loadWorkspace("reloadWorkspace");
     }
-  }, [connectionMode, loadFile, loadWorkspace]);
+  }, [connectionMode, navigateToFile, loadWorkspace]);
 
   const refreshFileList = useCallback(async () => {
     const isCurrent = listRequests.current.begin();
@@ -1616,23 +1642,28 @@ export function App() {
         syncUrl &&
         (store.syncProvider !== null || store.syncStatus !== "disconnected"),
     );
-    try {
-      // The sync server rejects document mutations while this client still occupies the room.
-      if (reconnectRemote) await store.disconnectSync();
-      const result = await restoreNoteVersion(doc.filePath, revision.id);
-      if (!result.success) throw new Error(result.error ?? "RESTORE_FAILED");
-    } catch (error) {
-      if (reconnectRemote && currentFileRef.current === filename) {
-        await connectRemoteFileSync(filename).catch((reconnectError) => {
-          console.error("[BloomMD] Failed to reconnect after a failed restore:", reconnectError);
-        });
+    // Restoring replaces the document, so open input is written first; if that fails nothing is restored (#1482).
+    const restored = await saveBeforeTransition(async () => {
+      try {
+        // The sync server rejects document mutations while this client still occupies the room.
+        if (reconnectRemote) await store.disconnectSync();
+        const result = await restoreNoteVersion(doc.filePath, revision.id);
+        if (!result.success) throw new Error(result.error ?? "RESTORE_FAILED");
+      } catch (error) {
+        if (reconnectRemote && currentFileRef.current === filename) {
+          await connectRemoteFileSync(filename).catch((reconnectError) => {
+            console.error("[BloomMD] Failed to reconnect after a failed restore:", reconnectError);
+          });
+        }
+        throw error;
       }
-      throw error;
-    }
-    // Shows the restored note (and joins the cloud session again).
-    await loadFile(filename);
-    await refreshFileList();
-  }, [connectRemoteFileSync, connectionMode, loadFile, refreshFileList, syncUrl]);
+      // Shows the restored note (and joins the cloud session again).
+      await loadFile(filename);
+      await refreshFileList();
+      return true;
+    });
+    if (!restored) throw new Error("RESTORE_FAILED");
+  }, [connectRemoteFileSync, connectionMode, loadFile, refreshFileList, saveBeforeTransition, syncUrl]);
 
   // Rename from sidebar
   const handleRenameFromSidebar = useCallback((filename: string, title: string) => {

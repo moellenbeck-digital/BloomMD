@@ -787,18 +787,26 @@ export class KnowledgeService {
     return this.cloud ? new Map() : nodeIdAliases(await this.ledger.history(), document.path, document.version);
   }
 
-  /** A read by id: an id the map still has wins, an older one is followed while it names one node (#1278). */
-  private async readableNodeId(document: { path: string; markdown: string; version: string }, id: string): Promise<string> {
-    if (outlineMarkdown(document.markdown).nodes.some((node) => node.id === id)) return id;
-    const [target, ...more] = (await this.olderNodeIds(document)).get(id) ?? [];
-    return target && more.length === 0 ? target : id;
+  /**
+   * A read by id (#1278): an id the map still has is read, an older one is followed while it names one node. An id the
+   * map has that an older write knew as another node's is read too, but the answer says so (`ambiguousId`).
+   */
+  private async readableNodeId(document: { path: string; markdown: string; version: string }, id: string) {
+    const present = outlineMarkdown(document.markdown).nodes.some((node) => node.id === id);
+    const targets = (await this.olderNodeIds(document)).get(id);
+    const candidates = [...new Set([...(present ? [id] : []), ...(targets ?? [])])];
+    if (present) {
+      const hint = "This id was also an older id of another node. Read the outline again with bloommd_get_map and check which node you mean.";
+      return { id, extra: candidates.length > 1 ? { ambiguousId: { id, candidates, hint } } : {} };
+    }
+    return candidates.length === 1 ? { id: candidates[0]!, extra: { requestedId: id } } : { id, extra: {} };
   }
 
   /**
-   * Older node ids in a write become the current ones. An id that may mean two nodes is refused,
-   * unless `version` says it was read from the map as it is now (#1278).
+   * Older node ids in a write become the current ones. An id that may mean two nodes is refused; a map version
+   * does not show where an id was read, so it does not lift this (#1278).
    */
-  private async currentNodeInputs(document: { path: string; markdown: string; version: string }, inputs: KnowledgeNodeInput[], version?: string) {
+  private async currentNodeInputs(document: { path: string; markdown: string; version: string }, inputs: KnowledgeNodeInput[]) {
     const older = await this.olderNodeIds(document);
     const used = new Map<string, string>();
     if (older.size === 0) return { nodes: inputs, used };
@@ -806,18 +814,20 @@ export class KnowledgeService {
     const refs = new Set(inputs.flatMap((input) => (input.ref ? [input.ref] : [])));
     const current = (id: string): string => {
       const targets = older.get(id);
-      if (!targets || refs.has(id) || (present.has(id) && version === document.version)) return id;
+      if (!targets) return id;
       const all = [...new Set([...(present.has(id) ? [id] : []), ...targets])];
-      if (all.length > 1) throw new KnowledgeInputError(`Node id "${id}" may mean different nodes by now (${all.join(", ")}). Read the map again with bloommd_get_map and pass its version.`);
+      if (all.length > 1) throw new KnowledgeInputError(`Node id "${id}" is ambiguous: it may mean different nodes by now (${all.join(", ")}). Nothing was written. Read the outline again with bloommd_get_map.`);
       if (all[0] !== id) used.set(id, all[0]!);
       return all[0]!;
     };
+    // A ref of this call names a new node, but only where a parent, blocker or relation points to it.
+    const link = (id: string) => (refs.has(id) ? id : current(id));
     const nodes = inputs.map((input) => ({
       ...input,
       ...(input.id ? { id: current(input.id) } : {}),
-      ...(input.parent ? { parent: current(input.parent) } : {}),
-      ...(input.blockedBy ? { blockedBy: current(input.blockedBy) } : {}),
-      ...(input.relations ? { relations: input.relations.map((relation) => (relation.target.includes("#") ? relation : { ...relation, target: current(relation.target) })) } : {}),
+      ...(input.parent ? { parent: link(input.parent) } : {}),
+      ...(input.blockedBy ? { blockedBy: link(input.blockedBy) } : {}),
+      ...(input.relations ? { relations: input.relations.map((relation) => (relation.target.includes("#") ? relation : { ...relation, target: link(relation.target) })) } : {}),
     }));
     return { nodes, used };
   }
@@ -833,12 +843,12 @@ export class KnowledgeService {
     const map = { path: document.path, version: document.version, area: this.areaOf(document.path), ...trust, ...outline };
     if (nodeId === undefined) return map;
     // Outline order is depth first: a parent always comes before its children.
-    const id = await this.readableNodeId(document, nodeId);
+    const { id, extra } = await this.readableNodeId(document, nodeId);
     const subtree = new Set([id]);
     for (const node of outline.nodes) if (node.parentId && subtree.has(node.parentId)) subtree.add(node.id);
     const nodes = outline.nodes.filter((node) => subtree.has(node.id));
     if (nodes.length === 0) throw new KnowledgeNodeNotFoundError(nodeId);
-    return { ...map, nodes, ...(id !== nodeId ? { requestedId: nodeId } : {}) };
+    return { ...map, nodes, ...extra };
   }
 
   /**
@@ -848,7 +858,7 @@ export class KnowledgeService {
    */
   async getNode(path: string, nodeId: string) {
     const document = await this.store.read(path);
-    const id = await this.readableNodeId(document, nodeId);
+    const { id, extra } = await this.readableNodeId(document, nodeId);
     const node = knowledgeNodeDetail(document.markdown, id);
     const boundary = node.relations.some((relation) => relation.target.includes("#")) ? await this.readBoundary() : null;
     const relations = await Promise.all(node.relations.map(async (relation) => {
@@ -856,7 +866,7 @@ export class KnowledgeService {
       if (!target || !boundary) return relation;
       return { ...relation, resolved: await this.resolveCrossMapTarget(target, boundary) };
     }));
-    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: { ...node, relations }, ...(id !== nodeId ? { requestedId: nodeId } : {}) };
+    return { path: document.path, version: document.version, area: this.areaOf(document.path), node: { ...node, relations }, ...extra };
   }
 
   /**
@@ -2039,7 +2049,7 @@ export class KnowledgeService {
       throw new Error(`${input.path} changed since version ${input.version} (now ${document.version}). Read it again with bloommd_get_map.`);
     }
     assertReviewByEvidence(document.markdown, input.frontmatter, input.source);
-    const { nodes, used } = await this.currentNodeInputs(document, input.nodes ?? [], input.version);
+    const { nodes, used } = await this.currentNodeInputs(document, input.nodes ?? []);
     await this.assertRelationTargets(nodes);
     // Without nodes the map is left byte for byte as it is (applying nothing would still add heading ids).
     const nodeChange = nodes.length > 0 ? applyKnowledgeNodes(document.markdown, nodes) : { markdown: document.markdown, ids: {}, created: [], updated: [] };
@@ -2080,7 +2090,7 @@ export class KnowledgeService {
         throw new Error(`${input.path} changed since version ${input.version} (now ${document.version}). Read it again with bloommd_get_map.`);
       }
       // Fails for an unknown node or relation target before anything is sent or written.
-      const { nodes, used } = await this.currentNodeInputs(document, parsed, input.version);
+      const { nodes, used } = await this.currentNodeInputs(document, parsed);
       await this.assertRelationTargets(nodes);
       const change = applyKnowledgeNodes(document.markdown, nodes);
       for (const [old, id] of used) change.ids[old] = change.ids[id] ?? id;

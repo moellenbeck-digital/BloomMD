@@ -41,17 +41,40 @@ describe("older node ids after a write (#1278)", () => {
     expect(file).not.toContain("bloommd:id");
   });
 
-  test("an id that may mean two nodes changes nothing; the current version makes it clear", async () => {
+  test("an id that a renamed node had and a new node has now changes nothing, whatever version is passed", async () => {
     const service = await setup("# Plan\n\n## Alpha\n");
     const alpha = await idOf(service, "Alpha");
     await service.updateNode({ path, nodeId: alpha, patch: { title: "Beta" } });
     const root = await idOf(service, "Plan");
-    await service.updateMap({ path, nodes: [{ parent: root, title: "Alpha" }] });
-    const before = await service.getMap(path);
-    await expect(service.updateNode({ path, nodeId: alpha, patch: { content: "x" } })).rejects.toThrow("may mean different nodes");
-    expect((await service.getMap(path)).version).toBe(before.version);
-    await service.updateNode({ path, nodeId: alpha, patch: { content: "x" }, version: before.version });
-    expect((await service.getNode(path, alpha)).node.title).toBe("Alpha");
+    // The version of a write answer proves nothing about where an id was read.
+    const { version } = await service.updateMap({ path, nodes: [{ parent: root, title: "Alpha" }] });
+    for (const given of [undefined, version]) {
+      await expect(service.updateNode({ path, nodeId: alpha, patch: { content: "x" }, version: given })).rejects.toThrow("is ambiguous");
+      await expect(service.updateMap({ path, nodes: [{ id: alpha, content: "x" }], version: given })).rejects.toThrow("is ambiguous");
+      await expect(service.updateMap({ path, nodes: [{ parent: alpha, title: "Kind" }], version: given })).rejects.toThrow("is ambiguous");
+      await expect(service.updateMap({ path, nodes: [{ ref: alpha, parent: root, title: "Ref" }, { id: alpha, content: "x" }], version: given })).rejects.toThrow("is ambiguous");
+    }
+    expect((await service.getMap(path)).version).toBe(version!);
+  });
+
+  test("reading such an id says that it may mean another node", async () => {
+    const service = await setup("# Plan\n\n## Alpha\n");
+    const alpha = await idOf(service, "Alpha");
+    await service.updateNode({ path, nodeId: alpha, patch: { title: "Beta" } });
+    expect(await service.getNode(path, alpha)).not.toHaveProperty("ambiguousId");
+    await service.updateMap({ path, nodes: [{ parent: await idOf(service, "Plan"), title: "Alpha" }] });
+    const ambiguousId = { id: alpha, candidates: [alpha, await idOf(service, "Beta")], hint: expect.stringContaining("bloommd_get_map") };
+    expect(await service.getNode(path, alpha)).toMatchObject({ ambiguousId });
+    expect(await service.getMap(path, alpha)).toMatchObject({ ambiguousId });
+  });
+
+  test("renaming back to the old title is not ambiguous", async () => {
+    const service = await setup("# Plan\n\n## Alpha\n");
+    const alpha = await idOf(service, "Alpha");
+    await service.updateNode({ path, nodeId: alpha, patch: { title: "Beta" } });
+    await service.updateNode({ path, nodeId: alpha, patch: { title: "Alpha" } });
+    await service.updateNode({ path, nodeId: alpha, patch: { content: "x" } });
+    expect(await service.getNode(path, alpha)).not.toHaveProperty("ambiguousId");
   });
 
   test("after an edit outside the tools the old id is refused", async () => {

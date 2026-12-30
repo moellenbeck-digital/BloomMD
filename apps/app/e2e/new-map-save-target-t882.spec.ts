@@ -49,7 +49,7 @@ async function serverFiles(request: APIRequestContext, marker: string): Promise<
   const found = new Map<string, string>();
   for (const { filename } of files) {
     if (!filename.includes(marker)) continue;
-    const response = await request.get(`/api/mindmaps/${filename.split("/").map(encodeURIComponent).join("/")}?format=markdown`, { headers: HEADERS });
+    const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}?format=markdown`, { headers: HEADERS });
     expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
     found.set(filename, await response.text());
   }

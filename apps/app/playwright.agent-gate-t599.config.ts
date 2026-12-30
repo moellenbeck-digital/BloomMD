@@ -31,10 +31,11 @@ if (!databaseUrl) {
 
 process.env.PLAYWRIGHT_BASE_URL = baseURL;
 process.env.PLAYWRIGHT_MAIL_OUTBOX = MAIL_OUTBOX_PATH;
-// Remote MCP (#1301): low limits so the 429 and the "answer too large" cases are reachable; the spec reads the rate limit from here.
+// Remote MCP (#1301): low limits so the 429 and the "answer too large" cases are reachable; the spec reads both limits from here.
 const mcpRateLimit = "12";
 const mcpMaxResponseBytes = "8000";
 process.env.BLOOMMD_MCP_RATE_LIMIT = mcpRateLimit;
+process.env.BLOOMMD_MCP_MAX_RESPONSE_BYTES = mcpMaxResponseBytes;
 // More heap than the default 6144 MB: the suite compiles many routes, `/mcp` with the knowledge tools among them (#1301); see `nextDevCommand`.
 process.env.PLAYWRIGHT_NODE_HEAP_MB = process.env.PLAYWRIGHT_NODE_HEAP_MB ?? "9216";
 

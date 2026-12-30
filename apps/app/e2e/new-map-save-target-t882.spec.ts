@@ -29,6 +29,11 @@ function markdown(title: string) {
 /** A remote system keeps its files out of reach: read them over the API instead of from this disk. */
 const REMOTE = !["localhost", "127.0.0.1"].includes(new URL(API_ORIGIN).hostname);
 
+/** Names the app gives a new map ("Neu", Vorlage); the file of this run has no `runId` in it, its content tells it apart. */
+const GENERATED_NAME = /(^|\/)(mindmap|research)-\d+\.md$/;
+/** A file this run made: its name carries `runId`, or it is a generated name. Everything else on the server (wiki, other runs) is not read. */
+const isOwnFile = (filename: string) => filename.includes(runId) || GENERATED_NAME.test(filename);
+
 /** Every Markdown file of this run below the local server data folder, by path. */
 function diskFiles(marker: string): Map<string, string> {
   const root = path.resolve(process.env.BLOOMMD_DIR || "data");
@@ -40,7 +45,7 @@ function diskFiles(marker: string): Map<string, string> {
   return found;
 }
 
-/** The server's Markdown files whose name contains `marker`, by name. */
+/** The server's Markdown files of this run whose name contains `marker`, by name (#1488: files of others are not read). */
 async function serverFiles(request: APIRequestContext, marker: string): Promise<Map<string, string>> {
   if (!REMOTE) return diskFiles(marker);
   const list = await request.get("/api/mindmaps", { headers: HEADERS });
@@ -48,8 +53,11 @@ async function serverFiles(request: APIRequestContext, marker: string): Promise<
   const { files } = (await list.json()) as { files: { filename: string }[] };
   const found = new Map<string, string>();
   for (const { filename } of files) {
-    if (!filename.includes(marker)) continue;
-    const response = await request.get(`/api/mindmaps/${filename.split("/").map(encodeURIComponent).join("/")}?format=markdown`, { headers: HEADERS });
+    if (!filename.includes(marker) || !isOwnFile(filename)) continue;
+    // Like the app: the whole name is one path segment (`[filename]`), so a "/" is `%2F`.
+    const response = await request.get(`/api/mindmaps/${encodeURIComponent(filename)}?format=markdown`, { headers: HEADERS });
+    // A generated name may also belong to another run and be unreadable for this user: only the content tells, so skip it.
+    if (!response.ok() && !filename.includes(runId)) continue;
     expect(response.ok(), `read ${filename}: ${response.status()}`).toBe(true);
     found.set(filename, await response.text());
   }
@@ -69,8 +77,7 @@ test.afterAll(() => {
   if (REMOTE) return;
   const root = path.resolve(process.env.BLOOMMD_DIR || "data");
   for (const entry of diskFiles("").keys()) {
-    const ownName = entry.includes(runId) || /(^|\/)(mindmap|research)-\d+\.md$/.test(entry);
-    if (ownName && !filesBefore.has(entry)) rmSync(path.join(root, entry), { force: true });
+    if (isOwnFile(entry) && !filesBefore.has(entry)) rmSync(path.join(root, entry), { force: true });
   }
 });
 
@@ -210,7 +217,7 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
       expect(comparable(await fileNamed(request, a))).toBe(comparable(before));
     });
 
-    test(`@t882 ${action.id}: offene Änderung bleibt in A, Name schon vergeben`, async ({ page, request }) => {
+    test(`@t882 @t1488 ${action.id}: offene Änderung bleibt in A, Name schon vergeben`, async ({ page, request }) => {
       const stem = `t882n-${action.id}-b-${runId}`;
       const a = `${stem}.md`;
       await prepare(page, request, `${action.id}-b`);
@@ -273,7 +280,7 @@ test.describe("Speicherziel nach Neu, Import und Vorlage (#882)", () => {
     expect(await page.evaluate(() => (window as unknown as { __folder: Record<string, string> }).__folder)).toEqual(folder);
   });
 
-  test("@t882 Import mit dem Namen einer Datei im lokalen Ordner: die Ordner-Datei bleibt unberührt", async ({ page, request }) => {
+  test("@t882 @t1488 Import mit dem Namen einer Datei im lokalen Ordner: die Ordner-Datei bleibt unberührt", async ({ page, request }) => {
     const stem = `t882n-import-ordner-${runId}`;
     const a = `${stem}.md`;
     const folder = { [a]: markdown("Alpha") };

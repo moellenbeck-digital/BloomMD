@@ -1140,4 +1140,24 @@ describe("adopting a conflict copy takes over its details (#1325)", () => {
     yResolveConflict(server, copy.id, "adopt");
     expect(metadataOf(server)).toEqual({ kind: "task", status: "done" });
   });
+
+  // Metadata is one value in the CRDT: writing it again drops what another device sets meanwhile.
+  for (const [label, mine, theirs] of [
+    ["a copy without details", { kind: "task", status: "open", due: "2026-12-24" }, undefined],
+    ["a copy with the same details", { kind: "task", status: "open", due: "2026-12-24" }, { kind: "task", status: "open", due: "2026-12-24" }],
+  ] as [string, MindMapNodeMetadata, MindMapNodeMetadata | undefined][]) {
+    for (const [adopting, editing] of [[1, 2], [2, 1]] as const) {
+      test(`${label}: a status set on a second device survives adopting (client ${adopting} adopts, ${editing} edits)`, () => {
+        const { server, copy } = conflicted(mine, theirs);
+        const first = replica(server);
+        const second = replica(server);
+        first.clientID = adopting;
+        second.clientID = editing;
+        yResolveConflict(first, copy.id, "adopt");
+        yUpdateNodeMetadata(second, "neu", { ...mine, status: "done" });
+        sync(first, second);
+        for (const doc of [first, second]) expect(metadataOf(doc)).toEqual({ ...mine, status: "done" });
+      });
+    }
+  }
 });

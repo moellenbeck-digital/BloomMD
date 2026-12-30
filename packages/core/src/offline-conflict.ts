@@ -299,7 +299,10 @@ export function yResolveConflict(yDoc: Y.Doc, copyId: string, resolution: "adopt
       const currentContent = yDoc.getMap<Y.Text>("nodeContents").get(copy.originalId)?.toString() ?? "";
       yRenameNode(yDoc, copy.originalId, copy.title);
       yUpdateContentDiff(yDoc, copy.originalId, currentContent, copy.content);
-      yWriteMetadata(yDoc, copy.originalId, adoptedMetadata(document.nodes.get(copy.originalId)!.metadata, copied));
+      const metadata = document.nodes.get(copy.originalId)!.metadata;
+      const adopted = adoptedMetadata(metadata, copied);
+      // Metadata is one value in the CRDT: writing it unchanged would still drop a concurrent change.
+      if (!sameMetadata(metadata, adopted)) yWriteMetadata(yDoc, copy.originalId, adopted);
       ySetUpdatedAt(yDoc, copy.originalId, copied.updatedAt);
     }
     yDeleteNode(yDoc, copyId);

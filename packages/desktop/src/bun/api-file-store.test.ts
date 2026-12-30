@@ -366,6 +366,29 @@ describe("ApiFileStore version history (#3)", () => {
     expect(sent).toEqual([{ url: "https://bloommd.app/api/mindmaps/shared.md/history", method: "POST", body: { revisionId: "r1" } }]);
   });
 
+  test("writes the version read before when the server has pruned it meanwhile (#1482)", async () => {
+    const sent: Array<{ method: string; url: string; body?: { markdown?: string; expectedVersion?: number } }> = [];
+    globalThis.fetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      sent.push({ method, url: String(input), body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (method === "POST") return Response.json({ error: "Version not found." }, { status: 404 });
+      if (String(input).includes("?revisionId=")) return Response.json({ markdown: "# Old\n" });
+      const storage = { mode: "database", documentId: "d", workspaceId: "w", version: 8 };
+      if (method === "PUT") return Response.json({ storage });
+      const doc = parseFile("shared.md", "# Now\n");
+      return Response.json({ ...doc, nodes: Object.fromEntries(doc.nodes), storage });
+    }) as unknown as typeof fetch;
+
+    const store = new ApiFileStore({ baseUrl: "https://bloommd.app", accessToken: "bloom_pat_test" });
+    const kept = await store.readVersion("shared.md", "r1");
+    expect(kept).toBe("# Old\n");
+    await store.restoreVersion("shared.md", "r1", kept);
+
+    const put = sent.find((request) => request.method === "PUT")!;
+    expect(put.body!.markdown).toContain("# Old");
+    expect(put.body!.expectedVersion).toBe(8);
+  });
+
   test("keeps the reason of a refused restore as a typed error", async () => {
     globalThis.fetch = (async () => Response.json({ code: "VERSION_CONFLICT", error: "Document changed on the server." }, { status: 409 })) as unknown as typeof fetch;
 

@@ -366,9 +366,11 @@ export class FileStore {
    * version it replaces is backed up first (even when automatic backups are off, because restoring
    * must never lose anything), so it shows up in the history and can be restored again.
    * `id` is an entry of `listBackups`; anything else is refused, so it can never name a path.
+   * `kept` is the text of that entry as read earlier: it is used when the entry has been pruned
+   * since, which a save between picking a version and restoring it does with a full history (#1482).
    */
-  async restoreBackup(filename: string, id: string): Promise<MindMapDocument> {
-    const restore = await this.beginRestore(filename, id);
+  async restoreBackup(filename: string, id: string, kept?: string): Promise<MindMapDocument> {
+    const restore = await this.beginRestore(filename, id, kept);
     await restore.commit();
     return restore.document;
   }
@@ -380,11 +382,11 @@ export class FileStore {
    * made, so the history is what it was before and the restored version stays listed; `commit`
    * applies `NOTE_HISTORY_LIMIT` as a normal write would.
    */
-  async beginRestore(filename: string, id: string): Promise<{ document: MindMapDocument; undo(): Promise<void>; commit(): Promise<void> }> {
+  async beginRestore(filename: string, id: string, kept?: string): Promise<{ document: MindMapDocument; undo(): Promise<void>; commit(): Promise<void> }> {
     const normalized = normalizeMarkdownPath(filename);
     const filePath = resolveMarkdownPath(this.baseDir, normalized);
-    const markdown = await this.readBackup(normalized, id);
-    if (markdown === null) throw new Error("BACKUP_NOT_FOUND");
+    const markdown = (await this.readBackup(normalized, id)) ?? kept;
+    if (markdown === undefined) throw new Error("BACKUP_NOT_FOUND");
     // A backup that no longer parses must not replace a note that does.
     parseFile(filePath, markdown);
     const { previous, created } = await this.locked(filePath, async () => {

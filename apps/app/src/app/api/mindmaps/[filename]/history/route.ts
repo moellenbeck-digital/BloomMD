@@ -15,6 +15,7 @@ interface RouteParams {
 const AGENT_REFUSED = { error: "Agent tokens cannot use the version history.", code: "AGENT_TOKEN_FORBIDDEN" };
 
 // GET /api/mindmaps/:filename/history → the versions saves replaced, newest first (local folder or cloud)
+// GET /api/mindmaps/:filename/history?revisionId=… → { markdown } of one of them
 export async function GET(request: Request, { params }: RouteParams) {
   const identity = await getApiRequestIdentity(request);
   if (!identity) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -29,6 +30,13 @@ export async function GET(request: Request, { params }: RouteParams) {
   }
 
   try {
+    const revisionId = new URL(request.url).searchParams.get("revisionId");
+    if (revisionId) {
+      const markdown = await store.readRevision(filename, revisionId);
+      return markdown === null
+        ? NextResponse.json({ error: "Version not found." }, { status: 404 })
+        : NextResponse.json({ markdown });
+    }
     const current = await store.read(filename);
     const revisions = await store.history(filename);
     return NextResponse.json({

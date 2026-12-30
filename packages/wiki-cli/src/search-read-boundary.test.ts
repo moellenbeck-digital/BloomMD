@@ -109,7 +109,8 @@ describe("KnowledgeService.search: the boundary comes before the candidates (#66
     const answer = JSON.stringify(await service.search("Altwort", { includeStale: true }));
     expect(answer).toContain("Offen/Alt.md");
     for (const hidden of ["Abgelaufen", "Aaa-Privat", SECRET]) expect(answer).not.toContain(hidden);
-    expect(JSON.stringify(await service.search("Altwort"))).toBe(JSON.stringify({ query: "Altwort", hits: [] }));
+    // #1367: the readable expired map is counted ("1"); the hidden one (it has the word too) is not, and nothing else of it leaves.
+    expect(JSON.stringify(await service.search("Altwort"))).toBe(JSON.stringify({ query: "Altwort", hits: [], hint: "1 passende Karte ist überfällig oder veraltet (includeStale: true)" }));
   });
 
   test("an area filter on the hidden area answers like one on an area that does not exist", async () => {

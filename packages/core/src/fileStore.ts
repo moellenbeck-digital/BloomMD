@@ -263,9 +263,9 @@ export class FileStore {
    * Like `write`, but never creates the file: false when it is not there (deleted or renamed since it
    * was read). Checked under the lock, and again right before the file is replaced.
    */
-  async overwrite(doc: MindMapDocument): Promise<boolean> {
+  async overwrite(doc: MindMapDocument, options: FileWriteOptions = {}): Promise<boolean> {
     try {
-      await this.writeDocument(doc, true);
+      await this.writeDocument(doc, true, options.precondition);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;

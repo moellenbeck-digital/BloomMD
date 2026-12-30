@@ -1,12 +1,15 @@
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createSqlClient, type SqlClient } from "./sql-client";
 import {
+  CONFLICT_COPY_LABELS,
+  conflictCopyPath,
   FileStore,
   NOTE_HISTORY_LIMIT,
   parseFile,
   resolveMarkdownPath,
   serializeForTransport,
   serializeToMarkdown,
+  withNewDocumentId,
   type MindMapDocument,
 } from "@bloommd/core";
 import { ACCOUNT_QUOTA_BYTES, AccountQuotaExceededError, decideQuotaWrite, quotaBytes } from "@bloommd/core/account-quota";
@@ -163,6 +166,27 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
     if (text === null) seen.delete(filename);
     else seen.set(filename, text);
   };
+  /** The outside text last kept as a conflict copy, by file name: a retried save must not copy it again. */
+  const kept = new Map<string, string>();
+  /**
+   * A device holds the note open and the file changed beside the room (#1217). The room's state goes
+   * into the note, the outside text stays visible next to it. A failure here stops the save.
+   */
+  const keepOutsideChange = async (filename: string, text: string | null) => {
+    const known = seen.get(filename);
+    if (text === null || known === undefined || text === known || text === kept.get(filename)) return;
+    for (let attempt = 1; ; attempt += 1) {
+      const copy = resolveMarkdownPath(config.baseDir, conflictCopyPath(filename, CONFLICT_COPY_LABELS.sync, attempt));
+      try {
+        await writeFile(copy, withNewDocumentId(text), { encoding: "utf-8", flag: "wx" });
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    kept.set(filename, text);
+    config.telemetry?.event({ operation: "document.conflict-copy", outcome: "success" });
+  };
   return {
     snapshots: false,
     authorize: async (descriptor) => descriptor.permission ?? "write",
@@ -180,7 +204,8 @@ export function createFilePersistence(config: SyncServerConfig): DocumentPersist
       const target = { ...document, filePath: resolveMarkdownPath(config.baseDir, descriptor.filename) };
       // A room saves only a file it has loaded. If that file is gone, the note was deleted or renamed:
       // writing would bring it back. The input goes into the version history instead.
-      if (await store.overwrite(target)) {
+      const precondition = (text: string | null) => keepOutsideChange(descriptor.filename, text);
+      if (await store.overwrite(target, { precondition })) {
         await remember(descriptor.filename);
         unwritten.delete(descriptor.filename);
       } else {

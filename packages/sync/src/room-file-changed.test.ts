@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { yDocToDocument, yRenameNode } from "@bloommd/core";
+import { parseConflictCopy, yDocToDocument, yRenameNode } from "@bloommd/core";
 import { createRoomManager } from "./rooms";
 import type { SyncRoom, SyncServerConfig } from "./types";
 
@@ -29,7 +29,13 @@ function setup() {
     await manager.shutdown();
     rmSync(dir, { recursive: true, force: true });
   });
-  return { path, manager, file: () => readFileSync(path, "utf8") };
+  return {
+    path,
+    manager,
+    file: () => readFileSync(path, "utf8"),
+    copies: () => readdirSync(dir).filter((name) => parseConflictCopy(name)).sort(),
+    read: (name: string) => readFileSync(join(dir, name), "utf8"),
+  };
 }
 
 const childTitle = (room: SyncRoom) => yDocToDocument(room.yDoc).nodes.get("child")?.title;
@@ -73,5 +79,44 @@ describe("idle room and a file changed beside it", () => {
     writeFileSync(path, note("New"));
     expect(await manager.getOrCreateRoom("a.md")).toBe(first);
     expect(childTitle(first)).toBe("Unsaved");
+  });
+});
+
+/** #1217: a device holds the note open, the file changes beside the room, and the room saves. */
+describe("open room saving over a file changed beside it", () => {
+  test("the outside text is kept as a conflict copy with its own document id", async () => {
+    const { path, manager, file, copies, read } = setup();
+    writeFileSync(path, `---\nid: doc-a\n---\n\n${note("Old")}`);
+    const room = await manager.getOrCreateRoom("a.md");
+    yRenameNode(room.yDoc, "child", "From device");
+    writeFileSync(path, `---\nid: doc-a\n---\n\n${note("Outside")}`);
+
+    await manager.persistRoom(room);
+
+    expect(file()).toContain("## From device");
+    expect(copies()).toEqual(["a (Sync-Konflikt).md"]);
+    const copy = read("a (Sync-Konflikt).md");
+    expect(copy).toContain("## Outside");
+    expect(copy).not.toContain("id: doc-a");
+
+    // The next save of the room adds no further copy, a later outside change does.
+    yRenameNode(room.yDoc, "child", "From device again");
+    await manager.persistRoom(room);
+    expect(copies()).toHaveLength(1);
+    writeFileSync(path, note("Outside again"));
+    yRenameNode(room.yDoc, "child", "Third");
+    await manager.persistRoom(room);
+    expect(copies()).toEqual(["a (Sync-Konflikt 2).md", "a (Sync-Konflikt).md"]);
+    expect(read("a (Sync-Konflikt 2).md")).toContain("## Outside again");
+  });
+
+  test("saves without an outside change make no copy", async () => {
+    const { manager, copies } = setup();
+    const room = await manager.getOrCreateRoom("a.md");
+    for (const title of ["One", "Two"]) {
+      yRenameNode(room.yDoc, "child", title);
+      await manager.persistRoom(room);
+    }
+    expect(copies()).toEqual([]);
   });
 });

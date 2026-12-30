@@ -258,6 +258,37 @@ bloommd-wiki agent freigabe ablehnen $V "Learnings/dev-team/Idee.md"
 # Eine Textänderung (Hash wie #532) setzt freigegeben auf zur-freigabe zurück und entfernt freigegeben_von/-am; eine Änderung nur im Frontmatter nicht.
 # App: /freigabe (Konto, „Wissen freigeben“), API GET/POST /api/knowledge-release; Regeln: packages/core/src/knowledge-release.ts.
 
+# Freigeben oder ablehnen für eine Person (#1475), für ein Programm, das den Vault einbettet. Nur Owner, nur Vault, kein
+# MCP-Werkzeug. --als, --anzeige und --version nur zusammen; --version ist die Version, die die Person gesehen hat.
+bloommd-wiki agent freigabe freigeben $V "Learnings/dev-team/Idee.md" --als p-17 --anzeige "Erika Muster" --version d7e468b17e7313d7
+# {"ok":true,"path":"…","freigabe":"freigegeben","kennung":"p-17","anzeige":"Erika Muster","selbstfreigabe":false,"version":"…","changeId":"c…","freigegeben_von":"Erika Muster","freigegeben_am":"2026-12-29"}
+# Abgelehnt (Exitcode 1, Map unverändert): {"ok":false,"code":"…","message":"…"}
+#   nur_owner            BLOOMMD_AGENT_KEY ist gesetzt (auch leer oder falsch); wird zuerst geprüft, nichts wird geschrieben
+#   pruefliste_fehlt     keine `reviewers` im index.md des Bereichs oder darüber
+#   pruefliste_ungueltig die Liste oder ein index.md auf dem Weg ist nicht sicher lesbar
+#   kein_pruefer         <kennung> steht nicht in der Liste (der Anzeigename zählt nie)
+#   kennung_ungueltig, anzeige_ungueltig   leer, Rand-Leerzeichen, mehrzeilig, Steuer- oder Richtungszeichen, über 120 Zeichen
+#   agentenname          Kennung oder Anzeigename heißt wie ein Agent des Vaults (Groß/Klein und Unicode-Form egal)
+#   agenten_unlesbar     .bloommd/agents.json ist nicht lesbar
+#   version_veraltet     die Map wurde seit <v> geändert
+#   keine_wissens_map, karte_nicht_gefunden, karte_nicht_beschreibbar
+#   grund_ungueltig      --grund: gleiche Zeichenregel, höchstens 500 Zeichen
+#   protokoll_fehlgeschlagen  das Protokoll ist nicht schreibbar; die Map bleibt unverändert
+# pruefliste_ungueltig gilt auch, wenn ein index.md vom Bereich bis zur Wurzel keine normale, lesbare Datei ist oder seine
+# Zeile `reviewers:` nicht im Kopf steht. Eine leere Liste sperrt nicht, sie erbt die nächsthöhere.
+# Den Anzeigenamen verantwortet das einbettende Programm. Nach einem Fehler die Map neu lesen.
+# Ein Feld "warnung" bei ok: true heißt: entschieden, aber Verlauf oder Protokoll sind unvollständig.
+# selbstfreigabe: true, wenn die Kennung oder der Anzeigename der `autor` ist (für eine Person auf der Liste erlaubt);
+# "unbekannt" ohne `autor` oder wenn er nur den Owner nennt. Für Agenten bleibt Selbstfreigabe verboten.
+# Protokoll (agent log): event release_person bzw. release_person_refused mit Kennung, Anzeigename, Aktion, Version vorher
+# und nachher, selbstfreigabe, weg "durch einbettendes Programm"; zustand begonnen (vor dem Schreiben), dann abgeschlossen
+# oder fehlgeschlagen. Ein Agent kann die Entscheidung nicht mit undo
+# zurücknehmen, der Owner schon (agent undo <ziel> <changeId>).
+#
+# Wer die Person ist, glaubt BloomMD dem Aufrufer. Das einbettende Programm meldet sie selbst an und trägt sie bei Karten,
+# die sie selbst schreibt, als `autor` ein. Wie bei den Schlüsseln (siehe „Rechte“) schützt das nicht vor Agenten mit Zugriff
+# auf den Vault-Ordner: den müssen Betriebssystem- oder Container-Rechte verwehren.
+
 # Nur Bestätigtes suchen (freie Suche): exakter Statusfilter, Groß-/Kleinschreibung egal, bestaetigt = bestätigt.
 # Der Filter hat Vorrang vor dem Ausblenden von Abgelaufenem und Ausgemustertem; der Suchtext darf dann fehlen.
 bloommd-wiki agent search "lockfile" --status bestätigt --vault $V --name coder
@@ -447,6 +478,52 @@ für denselben Stand dieselben Karten. `--stand <name>` bleibt wie im Abschnitt 
   `bereich_fehlt`, `limit_zu_klein`, `ungueltige_eingabe`.
 - **Selbstbedienung geht nicht.** Legt ein Agent eine Skill-Karte per Schreiben oder Vorschlag an und setzt `verified` selbst, steht sie nicht in seinem
   Kontext: sie hat weder die Freigabe eines Prüfers noch ein fremdes `verified`, und das auch nicht nach dem Aktualisieren.
+
+## Lesestand: `agent lesestand` (Ticket #1474)
+
+Schreibt alle für **eine Identität** lesbaren, freigegebenen und gültigen Karten als Ordner, dazu eine Liste. Gedacht für ein Programm,
+das den Vault einbettet und seinen Agenten nur geprüfte Texte zu lesen geben will. Der Befehl liest den Vault nur.
+
+```bash
+BLOOMMD_AGENT_KEY=… bloommd-wiki agent lesestand /data/learnings /data/lesestand     # Agent des Schlüssels
+bloommd-wiki agent lesestand /data/learnings /data/lesestand --fuer agent-x          # Owner, mit den Rechten von agent-x
+```
+
+- **Identität.** Mit `BLOOMMD_AGENT_KEY` gilt immer der Agent des Schlüssels; `--fuer` ist dann ein Fehler. Ohne Schlüssel ist `--fuer`
+  Pflicht. Ein unbekannter Name liest nichts (0 Karten, Exitcode 0).
+- **Zugriffsprotokoll.** Mit `--fuer` stehen in `.bloommd/access-log.jsonl` dieselben Zeilen wie mit dem Schlüssel des Agenten, auch die
+  Ablehnungen bei unbekanntem Namen. Das Werkzeug heißt dort `agent lesestand --fuer (Owner)`.
+- **Aufgenommen** wird eine Karte nur, wenn alles gilt: lesbar; `freigabe: freigegeben` mit `freigegeben_hash`, der zum heutigen Text passt
+  (die Altregel `status: bestätigt` + `verified` ohne `freigabe` reicht nicht); kein `superseded_by`; `status` fehlt oder ist `neu`,
+  `bestätigt`, `unbestätigt`, `stable` oder `active`; `review_by` und `stale_after` fehlen oder sind lesbar und die Frist läuft noch.
+  `verified` ist keine Bedingung, und dass Autor und Freigeber gleich sind, schließt nicht aus.
+- **Fristen.** `review_by` gilt vor `stale_after`. Ein Datum gilt bis zum Ende des Tages (UTC), ein Zeitpunkt läuft genau dann ab (ohne
+  Zeitzone: UTC).
+- **Nie dabei:** der Bereich `Staende/`, versteckte Ordner wie `.bloommd/` und Verknüpfungen.
+- **Ablage.** Jede Karte unter ihrem Pfad. Verweise in Bereiche, die die Identität nicht lesen darf, werden in den üblichen Schreibweisen
+  ersetzt: im Text durch `[ausgeblendet]`, im Kopf und in `bloommd:meta` durch `ausgeblendet`. Gesucht wird nach den Pfaden aller Karten
+  des Vaults; `relations`, `note` und `replaced_by` gelten auch, wenn das Ziel nicht existiert. In `source` und `blockedBy` zählen nur ein
+  Wiki-Link, eine Endung `.md` und der Pfad einer vorhandenen Karte als Verweis; anderer Text bleibt. Ein Wiki-Link
+  nur mit Namen wird ersetzt, wenn der Name allein zu einer nicht lesbaren Karte gehört. Ein bloßer Name im Satz, ohne Pfad und ohne
+  `.md`, ist freier Text und bleibt stehen, ebenso ungewöhnliche Kodierungen (etwa doppelt %-kodiert). Zuletzt entsteht `lesestand.json`: `erzeugt_am`, `identitaet`, `karten` (je Karte `pfad`, `titel`, `version`,
+  `hash` = `contentRevision` des Originals, `dateiHash` der geschriebenen Datei, `freigegeben_von`, `freigegeben_am`, `review_by`,
+  `verified`; nach Pfad sortiert) und `ausgelassen`.
+- **Ausgelassene Karten** erscheinen nur als Anzahl je Grund, nie mit Pfad: `nicht_freigegeben`, `freigabe_ohne_hash`, `text_geaendert`,
+  `abgeloest`, `status_ausgeschlossen`, `status_unbekannt`, `datum_unlesbar`, `abgelaufen`, `nicht_verfuegbar` (Datei liegt nur in der Cloud
+  eines Sync-Dienstes). Nicht lesbare Karten werden nicht mitgezählt.
+- **Ziel** ist ein neuer oder leerer Ordner außerhalb des Vaults (kein `..`, keine Verknüpfung). Er entsteht ganz oder gar nicht. Ein neuer
+  Ordner gehört nur dem Benutzer (0700); ein vorhandener leerer behält seine Rechte und wird abgelehnt (`ordner_ungueltig`), wenn dem Besitzer Lesen, Schreiben oder Betreten fehlt. Nach einem harten Abbruch des Prozesses kann neben dem
+  Ziel ein Ordner `.lesestand-…` bleiben; er darf gelöscht werden.
+- **Momentaufnahme.** Der Lesestand zeigt den Vault zur Zeit des Laufs. Spätere Änderungen an Karten, Freigaben oder Rechten erreichen ihn
+  nicht; dafür den Befehl neu ausführen.
+- **Grenze.** Fehlen Karten in der Auflistung des Vaults (mehr als 5000, oder ein Ordner lässt sich nicht laden), entsteht kein Ordner.
+- **Ausgabe** (JSON): `ok`, `ordner`, `identitaet`, `karten` (Anzahl), `ausgelassen`. Fehler: `ok: false`, `code`, `fehler`, Exitcode 1 mit
+  `schluessel_ungueltig`, `fuer_mit_schluessel`, `fuer_fehlt`, `rechte_unlesbar`, `rechte_geaendert` (während des Laufs entzogen),
+  `vault_fehlt`, `ordner_ungueltig`, `ordner_nicht_leer`, `pfad_kollision`, `karte_nicht_lesbar`, `karte_nicht_ersetzbar`,
+  `name_reserviert` (Bereich namens `lesestand.json`), `vault_zu_gross`, `vault_nicht_lesbar`, `ordner_nicht_verfuegbar`,
+  `protokoll_fehlgeschlagen`, `schreiben_fehlgeschlagen`.
+
+`agent context`, `agent stand`, `gate start` und die Suche sind davon nicht berührt und behalten ihre eigenen Regeln.
 
 ## Wochenroutine: Review für den Chief of Staff
 

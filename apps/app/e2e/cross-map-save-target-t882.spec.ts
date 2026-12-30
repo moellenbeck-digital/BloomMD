@@ -432,9 +432,14 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     await page.getByTestId("rename-mindmap-input").fill(`Zweitname ${runId}`);
     await page.getByTestId("rename-mindmap-submit").click();
     await expect.poll(() => allCloudTitles(request)).toContain(`Zweitname ${runId}`);
-    await page.keyboard.press("Escape");
+    // The server can already list the new name while the dialog still intercepts clicks (#1461).
+    await expect(page.getByTestId("rename-mindmap-dialog")).toBeHidden();
+    const drawer = page.getByTestId("file-drawer");
+    if (await drawer.isVisible()) await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
 
     await node(page, "Ergebnis").click();
+    await expect(node(page, "Ergebnis")).toHaveAttribute("aria-selected", "true");
     await page.getByTestId("node-action-add-child").click();
     const input = page.locator('[data-testid="mindmap-node"] input').first();
     await input.fill(EDIT);
@@ -443,10 +448,9 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
     const save = page.getByTestId("toolbar-save");
     if ((await save.count()) && (await save.isEnabled())) await save.click();
 
-    // Zuerst der Ordner: ohne Fix landet die Eingabe dort.
-    await page.waitForTimeout(1_500);
+    // Check both destinations once the renamed cloud file has actually received the edit.
+    await expect.poll(() => cloudTitles(request, `zweitname-${runId}.md`)).toContain(EDIT);
     expect(await folderFiles(page)).toEqual(folder);
-    await expect.poll(async () => (await allCloudTitles(request)).includes(EDIT)).toBe(true);
     await expect(page.locator(`[data-testid="mindmap-tab"][data-filename="zweitname-${runId}.md"]`)).toHaveCount(1);
   });
 
@@ -550,10 +554,16 @@ test.describe("Speicherziel nach dem Klick in eine andere Map (#882)", () => {
         await expect(node(page, `${who} Ziel`)).toBeVisible();
       };
       await open(other, "ANDERE");
-      const connecting = page.waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 }).catch(() => null);
+      const connecting = page
+        .waitForEvent("websocket", { predicate: (socket) => socket.url().includes(roomId), timeout: 30_000 })
+        .then(() => true, () => false);
       await open(goal, "CLOUD");
-      await Promise.race([connecting, page.waitForTimeout(5_000)]);
-      if (room === "verbunden") await page.waitForTimeout(3_000);
+      // Ohne Socket gibt es kein Trennen, das sich zurückhalten ließe: dann hier abbrechen, nicht später bei `held` (#1453).
+      expect(await connecting, `Kein WebSocket zum Sync-Raum ${roomId} der Map ${goal} innerhalb von 30 s`).toBe(true);
+      if (room === "verbunden") {
+        await expect(page.getByTestId("sync-status"), `Sync-Raum der Map ${goal} ist verbunden`).toContainText(/Synced|Synchronisiert/);
+        await page.waitForTimeout(3_000);
+      }
       // Die Verbindung wird sofort geschlossen (der Server erfährt es wie sonst auch). Zurückgehalten
       // wird nur, worauf `disconnectAndWait` wartet: das Schließ-Ereignis und der Ersatz-Timeout von 1 s.
       await page.evaluate((name) => {

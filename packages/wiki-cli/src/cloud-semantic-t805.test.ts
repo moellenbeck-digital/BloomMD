@@ -122,7 +122,7 @@ describe("the client of the route (@t805)", () => {
   test("it POSTs the question and includeStale with the token and the workspace, and takes the answer over", async () => {
     const answer = await createCloudSemanticBackend({ url: URL_BASE, token: "agent-token", workspaceId: "w1" }).search(QUESTION, { includeStale: true });
     expect(answer).toEqual({ available: true, modelId: MODEL, hits: hitsOf() });
-    expect(semanticCalls).toEqual([{ path: "/api/workspaces/w1/semantic-search", method: "POST", body: { query: QUESTION, includeStale: true }, auth: "Bearer agent-token", workspace: "w1" }]);
+    expect(semanticCalls).toEqual([{ path: "/api/workspaces/w1/semantic-search", method: "POST", body: { query: QUESTION, includeStale: true, perCard: false }, auth: "Bearer agent-token", workspace: "w1" }]);
   });
 
   test("without --workspace the route is asked for the workspace the token works in; an id is encoded", async () => {
@@ -178,7 +178,7 @@ describe("agent search --cloud (CLI, @t805)", () => {
     for (const hit of answer.treffer) expect(typeof hit.rang).toBe("number");
     expect(String(byPath["Learnings › coder – Bahn.md"]!.auszug)).toContain("Bahnfahrten zahlt die Buchhaltung");
     expect(semanticCalls).toHaveLength(1);
-    expect(semanticCalls[0]!.body).toEqual({ query: WORD, includeStale: false });
+    expect(semanticCalls[0]!.body).toEqual({ query: WORD, includeStale: false, perCard: false });
   });
 
   test("switch on: semantic gives only the semantic hits, no hint", async () => {

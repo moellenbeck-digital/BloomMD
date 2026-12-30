@@ -8,7 +8,7 @@ import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { Window } from "happy-dom";
 import { FileStore } from "@bloommd/core";
-import { documentToYDoc, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseFile, serializeForTransport, serializeToMarkdown, yDocToDocument, type MindMapDocument } from "@bloommd/core/browser";
+import { documentToYDoc, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseFile, parseFrontmatter, serializeForTransport, serializeToMarkdown, yDocToDocument, type MindMapDocument } from "@bloommd/core/browser";
 import * as ui from "@bloommd/ui";
 import { readLocalNote, saveLocalNote } from "../bun/local-note";
 import { sharedBindingsAfterRename } from "../bun/shared-local-file";
@@ -47,6 +47,7 @@ let shareUrl = "";
 let hold: { after: number; queued: (() => void)[] } | null = null;
 let sentBaseRevisions: (string[] | undefined)[] = [];
 let saveFailure = false;
+let importResult: () => Promise<any> = async () => ({ filePath: null });
 let renameFailure = false;
 let saveDelay: ReturnType<typeof deferred<void>> | null = null;
 let saveStarted = false;
@@ -134,7 +135,8 @@ mock.module("./rpc", () => ({
   setApplicationLocale: async () => {},
   recordE2EState: async () => {},
   onConnectionModeChanged: () => {}, onExternalFileOpened: (callback: typeof externalHandler) => { externalHandler = callback; }, onHoldForExternalOpen: (callback: typeof holdHandler) => { holdHandler = callback; }, onExternalOpenAborted: (callback: typeof abortHandler) => { abortHandler = callback; }, onAboutRequested: () => {}, onCloseRequested: (callback: typeof closeHandler) => { closeHandler = callback; }, answerClose: async (intent: string, proceed: boolean) => { closeAnswers.push(`${intent}:${proceed}`); return { success: true }; }, onUpdateStatus: () => {},
-  chooseResourceFile: () => {}, importFile: () => {}, choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
+  chooseResourceFile: () => {}, importFile: async () => importResult(),
+  choosePublicationFolder: () => {}, selectOpenFolderForPublication: () => {}, previewFolderPublication: () => {}, publishFolderAsWorkspace: () => {},
   listFolderShares: async () => ({ shares: [] }), getFolderActivity: () => {}, resolveFolderActivity: () => {}, disconnectFolderShare: () => {}, saveExport: () => {}, createFolder: () => {}, deleteMindmap: () => {}, listNoteHistory: () => {}, restoreNoteVersion: () => {},
   saveConnectionProfile: () => {},
   connectProfile: async () => {
@@ -153,12 +155,14 @@ mock.module("./rpc", () => ({
   submitFeedback: () => {}, checkForUpdate: () => {}, downloadUpdate: () => {}, applyUpdate: () => {},
 }));
 const { App } = await import("./App");
+const { createDesktopPlatformAdapter } = await import("./platform-adapter");
+const desktopRpc = await import("./rpc");
 const { createExternalOpenGate } = await import("../bun/external-open");
 
-async function waitFor(condition: () => boolean) {
+async function waitFor(condition: () => boolean, diagnostics?: () => object) {
   const deadline = Date.now() + 2000;
   while (!condition()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for desktop flow");
+    if (Date.now() > deadline) throw new Error("Timed out waiting for desktop flow" + (diagnostics ? " " + JSON.stringify(diagnostics()) : ""));
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
@@ -187,6 +191,7 @@ beforeEach(async () => {
   share = null;
   sentBaseRevisions = [];
   saveFailure = false;
+  importResult = async () => ({ filePath: null });
   renameFailure = false;
   saveDelay = null;
   saveStarted = false;
@@ -214,7 +219,9 @@ beforeEach(async () => {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  flushSync(() => root!.render(React.createElement(App)));
+  // As in main.tsx: without the desktop adapter the command palette would ask a web server.
+  const adapter = createDesktopPlatformAdapter(desktopRpc as unknown as Parameters<typeof createDesktopPlatformAdapter>[0]);
+  flushSync(() => root!.render(React.createElement(ui.PlatformProvider, { adapter, children: React.createElement(App) })));
   await waitFor(() => isWorkspaceMindMap(ui.useMindMapStore.getState().document) && Boolean(container.querySelector('[data-testid="toolbar-new"]')));
 });
 afterEach(async () => {
@@ -604,12 +611,19 @@ test("conflict dialog: save copy keeps both versions and reopens the stored one"
   await conflictingSave();
   const original = createdFilename;
   const theirs = await readFile(join(directory, original), "utf8");
+  // The note on screen; the external write above has no id of its own.
+  const originalId = ui.useMindMapStore.getState().document!.frontmatter.id;
+  expect(originalId).toBeTruthy();
   click("conflict-save-copy");
   await waitFor(() => !byId("conflict-dialog") && serializeToMarkdown(ui.useMindMapStore.getState().document!).includes("Changed externally"));
   const copies = await copyNames();
   expect(copies).toHaveLength(1);
   expect(await readFile(join(directory, copies[0]!), "utf8")).toContain("Must survive switching");
   expect(await readFile(join(directory, original), "utf8")).toBe(theirs);
+  // With the original's id both would share one offline queue (#1450).
+  const id = parseFrontmatter(await readFile(join(directory, copies[0]!), "utf8")).data.id;
+  expect(id).toBeTruthy();
+  expect(id).not.toBe(originalId);
 });
 
 test("conflict dialog: save copy after the file was deleted continues in the copy", async () => {
@@ -703,7 +717,9 @@ test("@t556 Autosave preference survives an App remount; turning it on saves pen
   flushSync(() => root!.unmount());
   ui.useMindMapStore.getState().setDocument(null);
   root = createRoot(container);
-  flushSync(() => root!.render(React.createElement(App)));
+  // As in main.tsx: without the desktop adapter the command palette would ask a web server.
+  const adapter = createDesktopPlatformAdapter(desktopRpc as unknown as Parameters<typeof createDesktopPlatformAdapter>[0]);
+  flushSync(() => root!.render(React.createElement(ui.PlatformProvider, { adapter, children: React.createElement(App) })));
   await waitFor(() => isWorkspaceMindMap(ui.useMindMapStore.getState().document) && Boolean(byId("toolbar-new")));
   click("toolbar-help-menu");
   expect(byId("toolbar-autosave")!.getAttribute("aria-checked")).toBe("false");
@@ -759,7 +775,83 @@ test("@t556 Autosave off does not switch off cloud saving: no switch and no auto
   expect(saveDestinations).toEqual([true]);
 });
 
+test("@t1218 importing a file saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  const previous = createdFilename;
+  let onDiskWhenAsked = "";
+  importResult = async () => {
+    onDiskWhenAsked = await readFile(join(directory, previous), "utf8");
+    return { ...await desktopRpc.openMindmap("existing.md"), filePath: join(directory, "existing.md") };
+  };
+  await choosePaletteItem("Markdown oder OPML importieren");
+  await waitFor(() => ui.useMindMapStore.getState().document?.filePath === join(directory, "existing.md"));
+  expect(onDiskWhenAsked).toContain("Must survive switching");
+});
+
+test("@t1218 a failed save keeps the import dialog closed and the note open", async () => {
+  await editNewFile();
+  toggleAutosave();
+  saveFailure = true;
+  let asked = 0;
+  importResult = async () => { asked += 1; return { filePath: null }; };
+  const before = ui.useMindMapStore.getState().document!.filePath;
+  await choosePaletteItem("Markdown oder OPML importieren");
+  await waitFor(() => Boolean(byId("autosave-error")));
+  expect(asked).toBe(0);
+  expect(ui.useMindMapStore.getState().document!.filePath).toBe(before);
+});
+
 // --- Ticket #1376: a file opened from the Finder or a link ---
+// The palette is the third way to leave a note; it has to save like the file list does (#1218).
+async function choosePaletteItem(text: string) {
+  click("toolbar-search");
+  const item = () => [...container.querySelectorAll<HTMLButtonElement>('[role="option"]')].find((element) => element.textContent?.includes(text));
+  await waitFor(() => Boolean(item()));
+  flushSync(() => item()!.click());
+}
+
+test("@t1218 switching notes through the command palette saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  await choosePaletteItem("existing.md");
+  await waitFor(() => ui.useMindMapStore.getState().document?.filePath === join(directory, "existing.md"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+});
+
+test("@t1218 a failed save keeps the note open when the palette asks for another one", async () => {
+  await editNewFile();
+  toggleAutosave();
+  saveFailure = true;
+  const before = ui.useMindMapStore.getState().document!.filePath;
+  await choosePaletteItem("existing.md");
+  await waitFor(() => Boolean(byId("autosave-error")));
+  expect(ui.useMindMapStore.getState().document!.filePath).toBe(before);
+  expect(ui.useMindMapStore.getState().document!.nodes.get(ui.useMindMapStore.getState().document!.rootId)!.content).toBe("Must survive switching");
+});
+
+test("@t1218 a map created from a palette template saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  const previous = createdFilename;
+  await choosePaletteItem("Neue Projektvorlage");
+  await waitFor(() => createdFilename.startsWith("project-"));
+  await waitFor(() => Boolean(ui.useMindMapStore.getState().document?.filePath.endsWith(createdFilename)));
+  expect(await readFile(join(directory, previous), "utf8")).toContain("Must survive switching");
+});
+
+test("@t1218 sharing another note from the file list saves the open note first", async () => {
+  await editNewFile();
+  toggleAutosave();
+  click("file-browser-toggle");
+  const item = () => [...container.querySelectorAll('[data-testid="file-drawer-item"]')].find((element) => element.textContent?.toLowerCase().includes("existing"));
+  await waitFor(() => Boolean(item()));
+  flushSync(() => item()!.dispatchEvent(new win.MouseEvent("contextmenu", { bubbles: true }) as unknown as Event));
+  click("file-context-share");
+  await waitFor(() => ui.useMindMapStore.getState().document?.filePath === join(directory, "existing.md"));
+  expect(await readFile(join(directory, createdFilename), "utf8")).toContain("Must survive switching");
+});
+
 describe("opening a file from outside (#1376)", () => {
   const folders: string[] = [];
   let holds = 0;
@@ -898,7 +990,9 @@ describe("opening a file from outside (#1376)", () => {
     ui.useMindMapStore.getState().setDocument(null);
     coldStartFile = "existing.md";
     root = createRoot(container);
-    flushSync(() => root!.render(React.createElement(App)));
+    // As in main.tsx: without the desktop adapter the command palette would ask a web server.
+  const adapter = createDesktopPlatformAdapter(desktopRpc as unknown as Parameters<typeof createDesktopPlatformAdapter>[0]);
+  flushSync(() => root!.render(React.createElement(ui.PlatformProvider, { adapter, children: React.createElement(App) })));
     await waitFor(() => shown() === join(directory, "existing.md"));
     expect(holds).toBe(0);
     expect(saveStarted).toBe(false);
@@ -1069,12 +1163,12 @@ for (const queued of [false, true]) describe(`shared note against a sync server 
     const owner = await join2(name);
     owner.meta("filePath", name);
     owner.meta("storage", { mode: "database", workspaceId: "w1", documentId: "plan-1" });
-    await roomHas(name, "storage");
+    await roomHas(name, "storage", (value) => value !== undefined);
   };
   /** Resolves once a new connection to the room is told the value: the server has it. */
-  const roomHas = async (name: string, key: string) => {
+  const roomHas = async (name: string, key: string, matches: (value: unknown) => boolean) => {
     const probe = await join2(name);
-    await waitFor(() => probe.get(key) !== undefined);
+    await waitFor(() => matches(probe.get(key)), () => ({ key, received: probe.get(key) }));
   };
   const openInApp = (name: string) => window.dispatchEvent(new win.CustomEvent("bloommd:open-resource", { detail: { kind: "file", file: name } }) as unknown as Event);
   /** A shared note, open in the app and joined to its room. */
@@ -1234,6 +1328,9 @@ for (const queued of [false, true]) describe(`shared note against a sync server 
     const kept = await copies();
     expect(kept).toHaveLength(1);
     expect(kept[0]).toContain("Fremde Fassung");
+    const id = parseFrontmatter(kept[0]!).data.id;
+    expect(id).toBeTruthy();
+    expect(id).not.toBe("plan-1");
   });
 
   test("T13: input of another participant alone does not write over a file changed from outside", async () => {
@@ -1297,9 +1394,17 @@ for (const queued of [false, true]) describe(`shared note against a sync server 
     const saved = await file("plan.md");
     // Text above the first heading: the app's own offline edit does not touch it, so both merge.
     other.meta("preamble", "Von zwei");
-    await roomHas("plan.md", "preamble");
+    // Every new room already has an empty preamble. Wait for the other client's actual edit.
+    await roomHas("plan.md", "preamble", (value) => value === "Von zwei");
     await connectAgain();
-    await waitFor(() => share.connectionState === "conflict" && store().document!.preamble === "Von zwei" && other.text() === "Offline eins");
+    await waitFor(
+      () => share.connectionState === "conflict" && store().document!.preamble === "Von zwei" && other.text() === "Offline eins",
+      () => ({
+        queued, connection: share.connectionState, sync: store().syncStatus,
+        preamble: store().document?.preamble, roomPreamble: store().yDoc?.getMap("meta").get("preamble"),
+        otherText: other.text(), fileUnchanged: readFileSync(join(directory, "plan.md"), "utf8") === saved,
+      }),
+    );
     expect(await file("plan.md")).toBe(saved);
     // The room holds both changes; only the file still waits for the person's choice.
     expect(store().yDoc!.getMap("meta").get("preamble")).toBe("Von zwei");

@@ -29,6 +29,10 @@ function getShortcuts(t: Translations, showWorkspaceNavigationShortcut: boolean)
       { keys: "Enter", action: t.shortcutAddSibling },
       { keys: "Cmd/Ctrl+Enter / Opt+Enter", action: t.shortcutEditContent },
       { keys: "Delete", action: t.shortcutDelete },
+      { keys: "T", action: t.shortcutMakeTask },
+      { keys: "X", action: t.shortcutToggleDone },
+      { keys: "Alt+Shift+↑/↓", action: t.shortcutMoveNode },
+      { keys: "Alt+Shift+←/→", action: t.shortcutIndentNode },
     ]},
     { category: t.categoryNav, items: [
       ...(showWorkspaceNavigationShortcut

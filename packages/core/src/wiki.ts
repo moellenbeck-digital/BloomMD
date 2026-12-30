@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir, mkdir, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { maskCode } from "./code-mask";
 import { parseFrontmatter, patchFrontmatterBlock, stringifyFrontmatter } from "./frontmatter";
 import type { ReadBoundary } from "./read-boundary";
@@ -10,8 +10,8 @@ import { hashWikiBody, setWikiUpdated } from "./wiki-verification";
 export { hashWikiBody };
 
 export const WIKI_BUNDLE_VERSION = "0.2";
-/** Bundles written by earlier BloomMD versions stay readable. */
-export const SUPPORTED_OKF_VERSIONS = ["0.1", "0.2"] as const;
+/** Versions BloomMD reads: bundles of earlier BloomMD versions, and v0.3 bundles of other tools (BloomMD itself writes `WIKI_BUNDLE_VERSION`). */
+export const SUPPORTED_OKF_VERSIONS = ["0.1", "0.2", "0.3"] as const;
 const MAX_PAGE_BYTES = 2_000_000;
 
 export type WikiIssueCode =
@@ -30,7 +30,7 @@ export type WikiIssueCode =
   | "invalid-status"
   | "unknown-okf-version";
 
-/** OKF v0.2 lifecycle status. Anything else is reported by lint and treated as `stable`. */
+/** OKF lifecycle status. Without one a page is `stable`; an unknown word is reported by lint, see `pageStatusOf`. */
 export type WikiPageStatus = "draft" | "stable" | "deprecated";
 const WIKI_PAGE_STATUSES: readonly WikiPageStatus[] = ["draft", "stable", "deprecated"];
 
@@ -60,6 +60,17 @@ function lifecycleOf(type: string | null, rawStatus: string | null): WikiPageSta
   }
   if (WIKI_PAGE_STATUSES.includes(rawStatus as WikiPageStatus)) return rawStatus as WikiPageStatus;
   return rawStatus && Object.hasOwn(WIKI_STATUS_ALIASES, rawStatus) ? WIKI_STATUS_ALIASES[rawStatus]! : null;
+}
+
+/**
+ * The status a page counts with. Where its word is not allowed (lint reports that), an OKF word still means what it says,
+ * and BloomMD's own card words (`bestätigt`, …) stay `stable` on pages that are no learning, as cards use them there.
+ * Any other word is unknown: never `stable` (OKF v0.3 §5.4), so it counts as `draft`.
+ */
+function pageStatusOf(type: string | null, rawStatus: string | null): WikiPageStatus {
+  if (!rawStatus) return "stable";
+  const known = lifecycleOf(type, rawStatus) ?? WIKI_PAGE_STATUSES.find((status) => status === rawStatus);
+  return known ?? (Object.hasOwn(LEARNING_STATUS_LIFECYCLE, rawStatus.toLowerCase()) ? "stable" : "draft");
 }
 
 /**
@@ -116,6 +127,8 @@ export interface WikiPage {
   description: string | null;
   status: WikiPageStatus;
   rawStatus: string | null;
+  /** The page that replaces this one (OKF v0.3 §5.4): a path in the bundle, or a URI. null when absent or outside the bundle. */
+  supersededBy: string | null;
   generated: WikiActorEvent | null;
   verified: WikiActorEvent[];
   staleAfter: string | null;
@@ -312,10 +325,10 @@ function parseUsageWindow(value: unknown): WikiUsageWindow | null {
 }
 
 /**
- * A sign-off with only a date (`2026-01-01`) cannot be ordered within its day, so it counts until
- * the end of that day; a full timestamp is taken as it is. null when `at` is not a date at all.
+ * A date without a time (`2026-01-01`), of a sign-off or of `stale_after`, cannot be ordered within its day, so it
+ * counts until the end of that day; a full timestamp is taken as it is. null when `at` is not a date at all.
  */
-function verifiedInstant(at: string): number | null {
+function wikiInstant(at: string): number | null {
   const time = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(at) ? `${at}T23:59:59.999Z` : at);
   return Number.isFinite(time) ? time : null;
 }
@@ -325,7 +338,7 @@ export function latestWikiVerification(verified: WikiActorEvent[]): WikiActorEve
   let latest: WikiActorEvent | null = null;
   let latestTime = Number.NEGATIVE_INFINITY;
   for (const event of verified) {
-    const time = verifiedInstant(event.at) ?? Number.NEGATIVE_INFINITY;
+    const time = wikiInstant(event.at) ?? Number.NEGATIVE_INFINITY;
     if (latest === null || time >= latestTime) {
       latest = event;
       latestTime = time;
@@ -337,28 +350,37 @@ export function latestWikiVerification(verified: WikiActorEvent[]): WikiActorEve
 /**
  * Does the newest sign-off still describe this page? With `content_hash` the text must be the one
  * that was reviewed. A legacy entry without a hash holds as long as it is not older than the
- * page's frontmatter `updated`; a page without `updated` keeps it, so nothing is downgraded en masse.
+ * page's last change: frontmatter `updated` or `generated.at` (OKF v0.3 §5.3), whichever is later. A page with
+ * neither keeps it, so nothing is downgraded en masse.
  */
-export function isWikiVerificationCurrent(event: WikiActorEvent, content: string, updated: string | null): boolean {
+export function isWikiVerificationCurrent(event: WikiActorEvent, content: string, updated: string | null, generatedAt: string | null = null): boolean {
   if (event.contentHash) return event.contentHash === hashWikiBody(content);
-  if (!updated) return true;
-  const changedAt = Date.parse(updated);
-  const verifiedAt = verifiedInstant(event.at);
-  if (!Number.isFinite(changedAt) || verifiedAt === null) return true;
-  return verifiedAt >= changedAt;
+  const verifiedAt = wikiInstant(event.at);
+  if (verifiedAt === null) return true;
+  return [updated, generatedAt].every((changed) => {
+    const changedAt = Date.parse(changed ?? "");
+    return !Number.isFinite(changedAt) || verifiedAt >= changedAt;
+  });
 }
 
 function trustTierOf(generated: WikiActorEvent | null, verified: WikiActorEvent[], content: string, updated: string | null): WikiTrustTier {
   const latest = latestWikiVerification(verified);
-  if (latest) return isWikiVerificationCurrent(latest, content, updated) ? "verified" : "outdated";
+  if (latest) return isWikiVerificationCurrent(latest, content, updated, generated?.at) ? "verified" : "outdated";
   return generated ? "generated" : "unattributed";
 }
 
-/** A page is expired once `stale_after` lies strictly before the reference date. */
+/** A page is expired from the instant in `stale_after` on; a value that is no date is never fresh (OKF v0.3 §5.5). */
 export function isWikiPageExpired(page: WikiPage, now = new Date()): boolean {
   if (!page.staleAfter) return false;
-  const deadline = Date.parse(`${page.staleAfter}T23:59:59.999Z`);
-  return Number.isFinite(deadline) && deadline < now.getTime();
+  const deadline = wikiInstant(page.staleAfter);
+  return deadline === null || deadline <= now.getTime();
+}
+
+/** `superseded_by` as a path in the bundle: from the bundle root with a leading `/`, else from the folder of the page (OKF v0.3 §6). */
+function supersededByOf(path: string, value: string | null): string | null {
+  if (!value || /^[a-z][a-z\d+.-]*:/i.test(value)) return value;
+  const target = posix.normalize(value.startsWith("/") ? `.${value}` : posix.join(posix.dirname(path), value));
+  return target === "." || target === ".." || target.startsWith("../") ? null : target;
 }
 
 async function walkMarkdown(rootDir: string, currentDir = rootDir, unreadable?: WikiUnreadablePage[]): Promise<string[]> {
@@ -443,9 +465,9 @@ export function parseWikiPage(path: string, raw: string): WikiPage {
     sources: sourcesOf(data),
     type,
     description: str(data.description),
-    // OKF defaults an absent or unrecognised status to `stable`; lint reports the unrecognised case.
-    status: lifecycleOf(type, rawStatus) ?? "stable",
+    status: pageStatusOf(type, rawStatus),
     rawStatus,
+    supersededBy: supersededByOf(path, str(data.superseded_by)),
     generated,
     verified,
     staleAfter: str(data.stale_after),
@@ -744,7 +766,7 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
     issues.push({
       code: "unknown-okf-version",
       path: "index.md",
-      message: `Bundle declares OKF ${declaredVersion}; BloomMD reads ${SUPPORTED_OKF_VERSIONS.join(" and ")}. Unknown fields are preserved.`,
+      message: `Bundle declares OKF ${declaredVersion}; BloomMD reads ${SUPPORTED_OKF_VERSIONS.join(", ")}. Unknown fields are preserved.`,
     });
   }
 
@@ -755,11 +777,11 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
       issues.push({
         code: "invalid-status",
         path: page.path,
-        message: `Unknown status "${page.rawStatus}". ${defined}; the page is treated as stable.`,
+        message: `Unknown status "${page.rawStatus}". ${defined}; the page is treated as ${page.status}.`,
       });
     }
     if (isWikiPageExpired(page)) {
-      issues.push({ code: "expired-page", path: page.path, message: `Page declared itself stale after ${page.staleAfter}.` });
+      issues.push({ code: "expired-page", path: page.path, message: wikiInstant(page.staleAfter ?? "") === null ? `stale_after "${page.staleAfter}" is not a date; the page is treated as expired.` : `Page declared itself stale after ${page.staleAfter}.` });
     }
     if (page.trustTier === "outdated") {
       const last = latestWikiVerification(page.verified);

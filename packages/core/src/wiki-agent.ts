@@ -155,10 +155,11 @@ export async function callWikiAgentTool(rootDir: string, name: string, args: Rec
         frontmatter: page.frontmatter,
         content: page.content,
         sources: page.sources,
-        // OKF v0.2 trust signals, so an agent can decide how far to rely on this page.
+        // OKF trust signals, so an agent can decide how far to rely on this page.
         type: page.type,
         description: page.description,
         status: page.status,
+        ...(page.supersededBy ? { supersededBy: page.supersededBy } : {}),
         generated: page.generated,
         verified: page.verified,
         staleAfter: page.staleAfter,

@@ -16,7 +16,7 @@ interface Body {
   error?: string;
   index: string | null;
   log: string | null;
-  pages: Array<{ path: string; previews: Array<{ reference: { target: string }; availability: string; byteSize: number | null }> }>;
+  pages: Array<{ path: string; supersededBy: string | null; previews: Array<{ reference: { target: string }; availability: string; byteSize: number | null }> }>;
   status: { pageCount: number };
 }
 const read = async (): Promise<Body> => (await GET()).json() as Promise<Body>;
@@ -80,6 +80,16 @@ describe("marketing /api/wiki: the anonymous reader sees only released areas (#9
     expect(body.pages).toHaveLength(AREAS.length);
     expect(body.index).not.toBeNull();
     expect(await leaked([...AREAS])).toEqual([]);
+  });
+
+  test("the replacement page is named only when the reader sees it; a missing one looks the same (#1464)", async () => {
+    process.env.BLOOMMD_WIKI_PUBLIC_AREAS = "offen, team";
+    for (const [target, shown] of [["/team/seite.md", "team/seite.md"], ["/intern/seite.md", null], ["/team/fehlt.md", null], ["https://example.org/neu", "https://example.org/neu"]] as const) {
+      await writeFile(join(bundle, "offen", "alt.md"), `---\ntype: concept\ntitle: Alt\nstatus: deprecated\nsuperseded_by: "${target}"\n---\n# Alt\n`);
+      const body = await read();
+      expect([target, body.pages.find((page) => page.path === "offen/alt.md")?.supersededBy]).toEqual([target, shown]);
+      expect(await leaked(["offen", "team"])).toEqual([]);
+    }
   });
 
   test("a file of an area that is not released looks missing, also with `./`", async () => {

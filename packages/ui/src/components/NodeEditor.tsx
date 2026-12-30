@@ -162,11 +162,15 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const editorRef = useRef<MDXEditorMethods>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const dueInputRef = useRef<HTMLInputElement>(null);
+  // A digit was typed into the date field and it has not been left since.
+  const dueKeyed = useRef(false);
   const [backlinks, setBacklinks] = useState<BacklinkEntry[]>([]);
   const [crossMapRelations, setCrossMapRelations] = useState<CrossMapRelationEntry[]>([]);
   const [mapOptions, setMapOptions] = useState<MindMapListEntry[]>([]);
   const [brokenMapLinks, setBrokenMapLinks] = useState<Set<string>>(new Set());
   const [metadataDraft, setMetadataDraft] = useState<MetadataDraft>({ url: "", file: "", targetNodeId: "", citation: "", due: "", assignee: "", blockedBy: "" });
+  // What the draft was loaded with: a field still equal to it is untouched and is never written back (#1462).
+  const draftBase = useRef<MetadataDraft>({ url: "", file: "", targetNodeId: "", citation: "", due: "", assignee: "", blockedBy: "" });
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [previewEmpty, setPreviewEmpty] = useState(false);
@@ -189,10 +193,26 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
   const pdfLinkResources = selectedNode && !isWorkspaceDocument ? extractPdfLinksFromMarkdown(selectedNode.content) : [];
   const workspaceReferences = document && selectedNode ? workspaceReferencesForNode(document, selectedNode.id) : [];
 
-  // The drafts follow the stored values, also when these change elsewhere: leaving an untouched field
-  // must not write the old value back (#1422). A field the user has changed keeps its input.
+  useEffect(() => {
+    const node = selectedNodeId ? document?.nodes.get(selectedNodeId) : undefined;
+    const metadata = node?.metadata;
+    const loaded: MetadataDraft = {
+      url: metadata?.url ?? "",
+      file: metadata?.file ?? "",
+      targetNodeId: metadata?.targetNodeId ?? "",
+      citation: metadata?.citation ?? "",
+      due: metadata?.due ?? "",
+      assignee: metadata?.assignee ?? "",
+      blockedBy: metadata?.blockedBy ?? "",
+    };
+    draftBase.current = loaded;
+    dueKeyed.current = false;
+    setMetadataDraft(loaded);
+  }, [document?.filePath, selectedNodeId]);
+
+  // A field nobody changed also follows a change from elsewhere while the node stays open (#1422).
   const storedMetadata = selectedNodeId ? document?.nodes.get(selectedNodeId)?.metadata : undefined;
-  const stored = {
+  const followed = {
     url: storedMetadata?.url ?? "",
     file: storedMetadata?.file ?? "",
     targetNodeId: storedMetadata?.targetNodeId ?? "",
@@ -200,30 +220,28 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
     due: storedMetadata?.due ?? "",
     assignee: storedMetadata?.assignee ?? "",
   };
-  const followedRef = useRef<{ node: string; values: typeof stored } | null>(null);
   useEffect(() => {
-    const node = JSON.stringify([document?.filePath, selectedNodeId]);
-    const before = followedRef.current;
-    followedRef.current = { node, values: stored };
-    if (before?.node !== node) {
-      setMetadataDraft({ ...stored, blockedBy: storedMetadata?.blockedBy ?? "" });
-      return;
-    }
-    // A half typed date reads "" like an empty field.
-    const halfTypedDate = dueInputRef.current?.validity?.badInput === true;
+    // A date being typed stays as it is: a half typed one reads "" like an empty field, and a first digit
+    // may leave the value unchanged. A new value in between would mix both into a third date.
+    const dueBusy = dueKeyed.current || dueInputRef.current?.validity?.badInput === true;
+    const base = draftBase.current;
     setMetadataDraft((draft) => {
       const next = { ...draft };
-      for (const field of Object.keys(stored) as (keyof typeof stored)[]) {
-        if (field === "due" && halfTypedDate) continue;
-        if (stored[field] !== before.values[field] && draft[field].trim() === before.values[field].trim()) next[field] = stored[field];
+      for (const field of Object.keys(followed) as (keyof typeof followed)[]) {
+        if (field === "due" && dueBusy) continue;
+        const typed = draft[field].trim();
+        if (typed !== base[field].trim() && typed !== followed[field].trim()) continue;
+        next[field] = followed[field];
+        draftBase.current = { ...draftBase.current, [field]: followed[field] };
       }
       return next;
     });
-  }, [document?.filePath, selectedNodeId, ...Object.values(stored)]);
+  }, Object.values(followed));
 
   // The reason disappears with the status (node checkbox, collaborators), so its draft follows.
   const storedBlockedBy = selectedNodeId ? document?.nodes.get(selectedNodeId)?.metadata?.blockedBy : undefined;
   useEffect(() => {
+    draftBase.current = { ...draftBase.current, blockedBy: storedBlockedBy ?? "" };
     setMetadataDraft((draft) => ({ ...draft, blockedBy: storedBlockedBy ?? "" }));
   }, [selectedNodeId, storedBlockedBy]);
 
@@ -550,14 +568,32 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
     // Empty optional facts are removed instead of being stored as "".
     // A partly emptied date also reads "", so the due field does not commit while the browser reports badInput (#1349).
     if (field === "blockedBy" && metadata?.status !== "blocked") return;
-    if ((field === "due" || field === "assignee" || field === "blockedBy") && !value) {
-      const next = { kind, ...metadata };
-      delete next[field];
-      if (selectedNodeId) updateNodeMetadata(selectedNodeId, next);
+    const stored = (metadata?.[field] as string | undefined) ?? "";
+    const settle = (shown: string) => {
+      draftBase.current = { ...draftBase.current, [field]: shown };
+      setMetadataDraft((draft) => (draft[field] === shown ? draft : { ...draft, [field]: shown }));
+    };
+    // Leaving a field nobody changed writes nothing: the whole metadata object would overwrite a change that has not arrived yet (#1462).
+    // The field then shows what is stored now.
+    if (value === draftBase.current[field].trim()) {
+      if (stored !== draftBase.current[field]) settle(stored);
       return;
     }
-    if (field === "due" && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
-    updateMetadata({ [field]: field === "assignee" || field === "blockedBy" ? clipText(value) : metadataDraft[field] });
+    const removes = (field === "due" || field === "assignee" || field === "blockedBy") && !value;
+    if (!removes && field === "due" && !/^\d{4}-\d{2}-\d{2}$/.test(value)) return;
+    const next = removes ? "" : field === "assignee" || field === "blockedBy" ? clipText(value) : metadataDraft[field];
+    if (next === stored) {
+      draftBase.current = { ...draftBase.current, [field]: stored };
+      return;
+    }
+    if (removes) {
+      const rest = { kind, ...metadata };
+      delete rest[field];
+      if (selectedNodeId) updateNodeMetadata(selectedNodeId, rest);
+    } else {
+      updateMetadata({ [field]: next });
+    }
+    draftBase.current = { ...draftBase.current, [field]: next };
   };
   const changeKind = (nextKind: MindMapNodeKind) => {
     if (!selectedNodeId) return;
@@ -857,7 +893,7 @@ export function NodeEditor({ embedded }: NodeEditorProps = {}) {
         {kind === "task" && (
           <label className="grid gap-1 text-xs font-semibold text-[var(--color-ink-muted)]">
             {t.dueDate}
-            <input ref={dueInputRef} type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onBlur={(event) => { if (!event.target.validity?.badInput) commitMetadataField("due"); }} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
+            <input ref={dueInputRef} type="date" value={metadataDraft.due} onChange={(event) => setMetadataDraft((draft) => ({ ...draft, due: event.target.value }))} onKeyDown={(event) => { if (/^\d$/.test(event.key)) dueKeyed.current = true; }} onBlur={(event) => { dueKeyed.current = false; if (!event.target.validity?.badInput) commitMetadataField("due"); }} {...COMMIT_METADATA_ON_LEAVE} className="h-9 pointer-coarse:h-11 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] px-2 text-sm text-[var(--color-ink)]" data-testid="node-task-due" />
           </label>
         )}
         {(kind === "task" || kind === "decision") && (

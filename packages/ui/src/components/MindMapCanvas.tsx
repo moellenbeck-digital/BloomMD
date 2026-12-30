@@ -1,5 +1,6 @@
 "use client";
 
+import { ReplacedTitleNotice } from "./ReplacedTitleNotice";
 import { randomUuid } from "@bloommd/core/ids";
 import {
   ReactFlow,
@@ -52,7 +53,7 @@ import { ReadingBackBar } from "./ReadingBackBar";
 import { useMindMapStore, type LocalViewState } from "../hooks/useMindMapStore";
 import type { RootRenameEvent } from "../hooks/useMindMapLayout";
 import { dropTargetToMoveIntent, findCanvasDropTarget, type CanvasDropTarget } from "../utils/canvas-drag";
-import { isNodeVisibleInViewport, focusNodeElement, isCurrentNodeFocusRequest, type NodeFocusRequest } from "../utils/nodeFocus";
+import { isNodeVisibleInViewport, focusNodeElement, hasMovedToField, isCurrentNodeFocusRequest, type NodeFocusRequest } from "../utils/nodeFocus";
 import { useLocale } from "../i18n/LocaleContext";
 import { CANVAS_ZOOM_VAR } from "../utils/canvas-zoom";
 import { useInitialCanvasViewport } from "../hooks/useInitialCanvasViewport";
@@ -259,13 +260,15 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
   }, [canvasMode, t.mindMap]);
   useEffect(() => {
     const focusNode = (event: Event) => {
-      const { nodeId, requestId, reveal, center } = (event as CustomEvent<Partial<NodeFocusRequest>>).detail ?? {};
+      const { nodeId, requestId, reveal, center, activeAtRequest = null } = (event as CustomEvent<Partial<NodeFocusRequest>>).detail ?? {};
       if (!nodeId || typeof requestId !== "number" || !isCurrentNodeFocusRequest(requestId)) return;
-      pendingFocusRef.current = { nodeId, requestId, reveal, center };
+      pendingFocusRef.current = { nodeId, requestId, reveal, center, activeAtRequest };
       if (!initialViewportReady || layoutPending) return;
+      // The pan takes a moment: whoever clicked into a field meanwhile keeps the focus.
+      const focusTarget = () => { if (!hasMovedToField(activeAtRequest)) focusNodeElement(nodeId); };
       const revealTarget = () => {
         if (!isCurrentNodeFocusRequest(requestId)) return;
-        focusNodeElement(nodeId);
+        focusTarget();
         if (reveal === false) { pendingFocusRef.current = null; return; }
         const node = getNode(nodeId);
         if (!node) return;
@@ -287,7 +290,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
           // A culled node mounts after the viewport reaches it. Focus only the current request.
           window.setTimeout(() => {
             if (isCurrentNodeFocusRequest(requestId)) {
-              focusNodeElement(nodeId);
+              focusTarget();
               pendingFocusRef.current = null;
             }
           }, 0);
@@ -388,7 +391,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
   const modeToolbar = canvasMode === "reading" ? (
     <ReadingBackBar />
   ) : (
-    <div className="relative z-20 mx-3 my-2 flex w-fit max-w-[calc(100%-1.5rem)] shrink-0 flex-wrap items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-1 shadow-sm" aria-label={t.canvasModes} data-testid="view-mode-toggle">
+    <div className="relative z-20 mx-3 my-2 flex w-fit max-w-[calc(100%-1.5rem)] shrink-0 group-has-[[data-replaced-title]]/canvas:min-h-[calc(2.5rem+2px)] pointer-coarse:group-has-[[data-replaced-title]]/canvas:min-h-[calc(3.25rem+2px)] group-has-[[data-replaced-title]]/canvas:shrink group-has-[[data-replaced-title]]/canvas:overflow-y-auto flex-wrap items-center gap-1 rounded-md border border-[var(--color-border)] bg-[var(--color-surface-raised)] p-1 shadow-sm" aria-label={t.canvasModes} data-testid="view-mode-toggle">
       <button type="button" className={iconButton(canvasMode === "map")} onClick={() => setCanvasMode("map")} title={t.mindMap} aria-label={t.mindMap} data-testid="view-mode-map"><Network size={16} /></button>
       <button type="button" className={iconButton(canvasMode === "outline")} onClick={() => setCanvasMode("outline")} title={t.outline} aria-label={t.outline} data-testid="view-mode-outline"><ListTree size={16} /></button>
       <button type="button" className={iconButton(canvasMode === "presentation")} onClick={() => setCanvasMode("presentation")} title={t.presentation} aria-label={t.presentation} data-testid="view-mode-presentation"><Presentation size={16} /></button>
@@ -421,7 +424,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
 
   return (
     <div
-      className="relative flex h-full w-full flex-col"
+      // A size container: the replaced-title notice (#1306) turns compact by the height of this column, not of the window.
+      className="group/canvas relative flex h-full w-full flex-col [container:canvas/size]"
       id="mindmap-canvas"
       tabIndex={-1}
       data-testid="mindmap-canvas"
@@ -456,7 +460,8 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
         {layoutPending ? t.layoutInProgress : t.layoutFailed}
         {layoutFailed && <button type="button" onClick={relayout} className="ml-3 underline pointer-coarse:min-h-11 pointer-coarse:min-w-11">{t.retryLayout}</button>}
       </div>}
-      <div className="relative min-h-0 flex-1">
+      {/* With the notice (#1306) the map keeps at least one row of zoom buttons. */}
+      <div className="relative min-h-0 flex-1 group-has-[[data-replaced-title]]/canvas:min-h-[52px] [container:flow/size]">
       {canvasMode === "reading" ? <Suspense fallback={null}><ReadingView /></Suspense> : canvasMode === "outline" ? <OutlineView /> : canvasMode === "presentation" ? <PresentationView /> : (
         <ReactFlow
             onlyRenderVisibleElements={onlyRenderVisibleElements && !exportRenderAll}
@@ -524,14 +529,14 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
             proOptions={{ hideAttribution: true }}
           >
             <Background color="#D8D4CE" gap={24} size={1} />
-            <Controls showFitView={!onlyRenderVisibleElements} fitViewOptions={isOverview && typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches ? { padding: 0.6 } : undefined} showInteractive={!isOverview} position="bottom-right" data-testid="react-flow-controls">
+            <Controls showFitView={!onlyRenderVisibleElements} fitViewOptions={isOverview && typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches ? { padding: 0.6 } : undefined} showInteractive={!isOverview} position="bottom-right" data-testid="react-flow-controls" className="[@container_flow_(max-height:210px)]:m-1! [@container_flow_(max-height:210px)]:flex-row!">
               {onlyRenderVisibleElements && <ControlButton className="react-flow__controls-fitview" title={t.canvasFitView} aria-label={t.canvasFitView} onClick={() => {
                 if (storeNodes.length === 0) return;
                 void fitBounds(getNodesBounds(storeNodes), { padding: isOverview && window.matchMedia?.("(pointer: coarse)").matches ? 0.6 : 0.3 })
                   .catch((error: unknown) => console.error("[BloomMD] Canvas fit failed:", error));
               }}><Maximize /></ControlButton>}
             </Controls>
-            <MiniMap data-testid="react-flow-minimap" className="hidden sm:block" position="bottom-left" nodeColor={(node) => (node.data as { metadata?: { kind?: string } }).metadata?.kind === "portal" ? "#2684FF" : "var(--color-bloom-strong)"} />
+            <MiniMap data-testid="react-flow-minimap" className="hidden sm:block [@container_flow_(max-height:210px)_and_(max-width:420px)]:hidden!" position="bottom-left" nodeColor={(node) => (node.data as { metadata?: { kind?: string } }).metadata?.kind === "portal" ? "#2684FF" : "var(--color-bloom-strong)"} />
             {dropTarget && <Panel position="bottom-center"><div className="rounded-md border border-[#FF6B35] bg-[var(--color-surface-raised)] px-3 py-1.5 text-xs font-semibold text-[var(--color-ink)] shadow-md">{dropPositionLabel}</div></Panel>}
             {statusMessage && (
               <Panel position="top-center" className="mt-14">
@@ -544,6 +549,7 @@ function MindMapCanvasInner({ onRootRename, onAskAgent, onSearchNodes, agentActi
         </ReactFlow>
       )}
       </div>
+      <ReplacedTitleNotice />
     </div>
   );
 }

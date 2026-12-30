@@ -495,12 +495,17 @@ nutzen es im Cloud-Modus. Gewählt ist die Server-Route plus dünner Client, nic
 keinen Datenbankzugang und keine eigenen Rechte, die Rechtegrenze bleibt die API (F1, E4 = V2).
 
 - **Route.** `POST /api/workspaces/[workspaceId]/semantic-search` (`apps/app/src/app/api/workspaces/[workspaceId]/semantic-search/route.ts`),
-  Body `{ "query": "<Frage>", "includeStale"?: true }`. Für `workspaceId` gilt auch `current`: der Workspace, in dem das Token arbeitet
+  Body `{ "query": "<Frage>", "includeStale"?: true, "perCard"?: false }`. Für `workspaceId` gilt auch `current`: der Workspace, in dem das Token arbeitet
   (die CLI ohne `--workspace`). Die Route löst die Identität wie jede Route auf (Sitzung oder Zugriffstoken), prüft Mitgliedschaft und
   Bindung des Tokens an den Workspace (sonst 404, 401 ohne Anmeldung, 400 ohne Frage) und ruft `createSemanticBackend` mit `identity`,
   `embeddingProviderFromEnv(process.env)` (`BLOOMMD_EMBEDDING_URL`) und `semanticMinSimilarity()` (τ) auf. Der Akteur kommt nur aus der
   Identität (`semanticActorFromIdentity`: Agent-Token = `agent` mit seinem Rechteeintrag, kein Eintrag = `kein`; sonst `member`). Der
   Schalter je Workspace (#801) wird im Backend geprüft. Höchstens 120 Fragen je Minute und Konto (`assertRateLimit`).
+- **Ein Treffer je Karte (#1312).** Die Route liefert jede Karte höchstens einmal; als Ausschnitt dient ihr bester Abschnitt (`nodeId`, `chunkNo`,
+  `contentHash`). `semanticSearch` wählt dazu mit der Option `perCard` den besten Chunk je `document_id` in derselben SQL-Anweisung, vor Sortierung und
+  Limit 50: die Grenze zählt Karten, weitere Karten rücken nach. Filter auf die freigegebene Menge und τ bleiben unverändert. Die hybride Suche (RRF über
+  Knoten, 3.1) bleibt bei einem Treffer je Knoten: ihr Cloud-Client (`createCloudSemanticBackend`) schickt `"perCard": false` mit (Body-Feld der Route,
+  Standard `true`); ohne `perCard` gilt in `semanticSearch` und `createSemanticBackend` ebenfalls je Knoten.
 - **Antwort** im Format von `SemanticBackendAnswer`: `{ "available": bool, "modelId": "…", "hits": [{ "path", "nodeId", "chunkNo", "contentHash", "stale"? }] }`.
   Keine Texte, keine Ähnlichkeitswerte. Schalter aus, kein Embedding-Dienst (oder falsch konfiguriert), Dienst nicht erreichbar, kein τ oder
   ein Fehler im Backend ergeben `200` mit `"available": false`, `"modelId": ""`, `"hits": []`: das ist "keine semantische Seite", kein Fehler der Route.

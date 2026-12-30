@@ -22,6 +22,7 @@ export {
   type ConflictCopyInfo,
   type ConflictCopyLabel,
 } from "./conflict-copy";
+export { withNewDocumentId } from "./frontmatter";
 export { NOTE_HISTORY_LIMIT, sortRevisionsNewestFirst, type NoteHistorySource, type NoteRevision } from "./note-history";
 export { collapseUnchanged, diffLines, diffStats, type DiffKind, type DiffLine, type DiffStats } from "./diff";
 export { addNode, deleteNode, moveNode, renameNode } from "./operations";
@@ -212,8 +213,10 @@ export {
   type RankedNode,
 } from "./hybrid-ranking";
 export {
+  isKeywordSearchHintText,
   isQuestionLike,
   keywordSearchHint,
+  retiredSearchHint,
   KEYWORD_SEARCH_HINT,
   KEYWORD_SEARCH_HINTS,
   QUESTION_LIKE_MAX_WORDS,

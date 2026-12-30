@@ -5,7 +5,8 @@ import { Window } from "happy-dom";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseFile, yDocToDocument, type MindMapDocument } from "@bloommd/core";
+import { parseFile, serializeToMarkdown, yDocToDocument, type MindMapDocument } from "@bloommd/core";
+import { readdir } from "node:fs/promises";
 
 // Ticket #1406: "keep my version" may only replace the version the conflict dialog showed.
 // The page, the store and the save route run for real; the shared UI, the sign-in, the storage
@@ -59,6 +60,7 @@ mock.module("../../lib/sync-room-status", () => {
     },
     renameThroughSyncServer: unused,
     deleteThroughSyncServer: unused,
+    createThroughSyncServer: unused,
   };
 });
 
@@ -126,6 +128,7 @@ const theme = { theme: "light" };
 
 const { default: Home } = await import("./page");
 const route = await import("../api/mindmaps/[filename]/route");
+const listRoute = await import("../api/mindmaps/route");
 
 const GLOBALS = ["window", "document", "navigator", "localStorage", "HTMLElement", "Node", "Event", "CustomEvent", "EventSource", "fetch", "IS_REACT_ACT_ENVIRONMENT"] as const;
 
@@ -163,6 +166,8 @@ async function answer(url: string, init?: { method?: string; body?: string }): P
     statuses.push(response.status);
     return response;
   }
+  // Only the file store of this test can create a note; the database stand-in answers as before.
+  if (mode === "file" && path === "/api/mindmaps" && init?.method === "POST") return listRoute.POST(new Request(`http://localhost${url}`, { method: "POST", body: init.body, headers: { "Content-Type": "application/json", Origin: "http://localhost" } }));
   if (path === "/api/mindmaps") return json({ files: [{ filename: "a.md" }] });
   return json({});
 }
@@ -423,5 +428,79 @@ describe("conflict dialog with a sync session (#1419)", () => {
     await answerDialog("conflict-reload");
     await until(() => screenTitles().includes("Fremd-1") && useMindMapStore.getState().syncProvider !== null);
     queue.clear = clear;
+  });
+});
+
+// The offline queue of a file note is kept under the document id: a copy that keeps the id of its
+// original shares that entry, and opening the copy lays the original's unsent changes over it.
+describe("save copy, file mode: the copy is a note of its own", () => {
+  class OfflineSocket {
+    static OPEN = 1;
+    static CONNECTING = 0;
+    static CLOSED = 3;
+    readyState = 0;
+    binaryType = "";
+    send() {}
+    close() {
+      this.readyState = 3;
+    }
+    addEventListener(_type: string, listener: () => void) {
+      listener();
+    }
+  }
+  let previousSocket: typeof WebSocket;
+
+  beforeEach(async () => {
+    mode = "file";
+    previousSocket = globalThis.WebSocket;
+    globalThis.WebSocket = OfflineSocket as unknown as typeof WebSocket;
+    await writeFile(join(root_, "a.md"), `---\nid: original-1\n---\n${note("Kind")}`);
+    await mount();
+  });
+
+  afterEach(async () => {
+    await act(async () => useMindMapStore.getState().disconnectSync());
+    setOfflineStorageForTests(undefined);
+    globalThis.WebSocket = previousSocket;
+    for (const name of await readdir(root_)) if (name.includes("-kopie-")) await rm(join(root_, name));
+  });
+
+  test("unsent changes of the original do not replace the copy when it is opened", async () => {
+    await conflictingSave(`---\nid: original-1\n---\n${note("Fremd-1")}`);
+    await act(async () => (document.querySelector('[data-testid="conflict-save-copy"]') as HTMLElement).click());
+    let copyName: string | undefined;
+    for (let i = 0; i < 500 && !copyName; i += 1) {
+      await tick();
+      copyName = (await readdir(root_)).find((name) => name.includes("-kopie-"));
+    }
+    for (let i = 0; i < 10; i += 1) await tick();
+    const copy = await readFile(join(root_, copyName!), "utf8");
+    expect(copy).toContain("Meine Eingabe");
+
+    // Later the original is edited without a connection: the store itself queues the change.
+    const queue = createMemoryOfflineStorage();
+    setOfflineStorageForTests(queue);
+    const original = parseFile("a.md", await stored());
+    await act(async () => {
+      useMindMapStore.getState().setDocument(original);
+      useMindMapStore.getState().connectSyncUrl("ws://test/ws/a.md");
+    });
+    for (let i = 0; i < 20; i += 1) await tick();
+    const child = [...useMindMapStore.getState().document!.nodes.values()].find((node) => node.title === "Fremd-1")!;
+    await act(async () => useMindMapStore.getState().renameNode(child.id, "Nur im Original"));
+    await act(async () => useMindMapStore.getState().disconnectSync());
+    expect(queue.records.has("local:original-1")).toBe(true);
+
+    await act(async () => {
+      useMindMapStore.getState().setDocument(parseFile(copyName!, copy));
+      useMindMapStore.getState().connectSyncUrl(`ws://test/ws/${copyName}`);
+    });
+    for (let i = 0; i < 20; i += 1) await tick();
+
+    const onScreen = serializeToMarkdown(useMindMapStore.getState().document!);
+    expect(onScreen).toContain("Meine Eingabe");
+    expect(onScreen).not.toContain("Nur im Original");
+    // The original's unsent change stays queued for the original.
+    expect(queue.records.has("local:original-1")).toBe(true);
   });
 });

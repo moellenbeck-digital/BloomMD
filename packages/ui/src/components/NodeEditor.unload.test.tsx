@@ -45,6 +45,8 @@ const MAP = [
   "",
   heading("Aufgabe", "task01", { kind: "task", status: "blocked", blockedBy: "Unterschrift", due: "2026-10-03", assignee: "Ida" }),
   "",
+  heading("Offen", "task02", { kind: "task", status: "open" }),
+  "",
   heading("Quelle", "src001", { kind: "source", citation: "Seite 4", url: "https://example.com/a" }),
   "",
   heading("Portal", "port01", { kind: "portal", file: "ziel.md", targetNodeId: "abc123" }),
@@ -172,7 +174,7 @@ describe("reload while a metadata field is open (#1305)", () => {
   // @t1422 — a change from elsewhere (second device, undo) reaches the open node; leaving the field must not write the old value back.
   const changeElsewhere = (field: (typeof FIELDS)[number]) => act(async () => {
     const { document: doc, updateNodeMetadata } = useMindMapStore.getState();
-    updateNodeMetadata(field.node, { ...doc!.nodes.get(field.node)!.metadata, [field.key]: field.typed });
+    updateNodeMetadata(field.node, { ...doc!.nodes.get(field.node)!.metadata!, [field.key]: field.typed });
   });
 
   for (const field of FIELDS) {
@@ -214,5 +216,83 @@ describe("reload while a metadata field is open (#1305)", () => {
     expect(input.value).toBe("");
     await act(async () => { input.blur(); });
     expect(stored(FIELDS[0])).toBe(FIELDS[0].typed);
+  });
+
+  async function setBadInput(input: HTMLInputElement, badInput: boolean) {
+    Object.defineProperty(input, "validity", { configurable: true, value: { valid: !badInput, badInput } });
+  }
+  const press = (input: HTMLInputElement, key: string) => act(async () => {
+    input.dispatchEvent(new win.KeyboardEvent("keydown", { key, bubbles: true }) as unknown as Event);
+  });
+  const EMPTY_DATE = { ...FIELDS[0], node: "task02", stored: "" } as unknown as (typeof FIELDS)[number];
+
+  test("@t1422 empty date: a half typed day is not replaced by a change from elsewhere", async () => {
+    const input = await open(EMPTY_DATE);
+    await setBadInput(input, true);
+    await changeElsewhere(EMPTY_DATE);
+    expect(input.value).toBe("");
+  });
+
+  test("@t1422 empty date: deleting the half typed day and leaving keeps the date set elsewhere", async () => {
+    const input = await open(EMPTY_DATE);
+    await setBadInput(input, true);
+    await changeElsewhere(EMPTY_DATE);
+    await setBadInput(input, false);
+    await act(async () => { input.blur(); });
+    expect(stored(EMPTY_DATE)).toBe(FIELDS[0].typed);
+    expect(input.value).toBe(FIELDS[0].typed);
+  });
+
+  // A first digit can leave the value as it was (day "1" of 01, meant as 15).
+  test("@t1422 date: a change from elsewhere between two digits does not mix into the entry", async () => {
+    const input = await open(FIELDS[0]);
+    await press(input, "1");
+    await changeElsewhere(FIELDS[0]);
+    expect(input.value).toBe(FIELDS[0].stored);
+    await press(input, "5");
+    await type(input, "2026-10-15");
+    await act(async () => { input.blur(); });
+    expect(stored(FIELDS[0])).toBe("2026-10-15");
+  });
+
+  test("@t1422 date: after a digit without a new value, leaving shows the date from elsewhere", async () => {
+    const input = await open(FIELDS[0]);
+    await press(input, "1");
+    await changeElsewhere(FIELDS[0]);
+    await act(async () => { input.blur(); });
+    expect(stored(FIELDS[0])).toBe(FIELDS[0].typed);
+    expect(input.value).toBe(FIELDS[0].typed);
+  });
+
+  test("@t1422 date: the Tab key does not stop the field from following", async () => {
+    const input = await open(FIELDS[0]);
+    await press(input, "Tab");
+    await changeElsewhere(FIELDS[0]);
+    expect(input.value).toBe(FIELDS[0].typed);
+  });
+
+  test("@t1422 portal map: a later change from elsewhere is followed after an own choice", async () => {
+    const list = adapter.files.list;
+    adapter.files.list = (async () => [{ filename: "ziel.md", frontmatter: { title: "Ziel" } }]) as unknown as typeof list;
+    useMindMapStore.getState().setSelectedNodeId("port01");
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<LocaleProvider initialLocale="de"><PlatformProvider adapter={adapter}><Harness /></PlatformProvider></LocaleProvider>);
+    });
+    const select = container.querySelector<HTMLSelectElement>("[data-testid='node-portal-map-select']")!;
+    const set = (file: string) => act(async () => {
+      const { document: doc, updateNodeMetadata } = useMindMapStore.getState();
+      updateNodeMetadata("port01", { ...doc!.nodes.get("port01")!.metadata!, file });
+    });
+    // The user picks "no map" in the list; that is stored at once.
+    const setter = Object.getOwnPropertyDescriptor(win.HTMLSelectElement.prototype, "value")!.set!;
+    await act(async () => {
+      setter.call(select, "");
+      select.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
+    });
+    expect(useMindMapStore.getState().document!.nodes.get("port01")!.metadata?.file).toBe("");
+    await set("ziel.md");
+    adapter.files.list = list;
+    expect(select.value).toBe("ziel.md");
   });
 });

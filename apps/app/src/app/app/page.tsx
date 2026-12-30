@@ -85,6 +85,7 @@ import {
   parseConflictCopy,
   parseFile,
   serializeToMarkdown,
+  withNewDocumentId,
   serializeForTransport,
   type MindMapDocument,
   type MindMapListEntry,
@@ -3865,7 +3866,7 @@ function HomeContent({
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 filename: copyName,
-                markdown: pending.mine,
+                markdown: withNewDocumentId(pending.mine),
               }),
             });
             if (!copied.ok) return setConflict(pending);

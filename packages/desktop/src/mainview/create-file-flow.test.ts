@@ -159,10 +159,10 @@ const { createDesktopPlatformAdapter } = await import("./platform-adapter");
 const desktopRpc = await import("./rpc");
 const { createExternalOpenGate } = await import("../bun/external-open");
 
-async function waitFor(condition: () => boolean) {
+async function waitFor(condition: () => boolean, diagnostics?: () => object) {
   const deadline = Date.now() + 2000;
   while (!condition()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for desktop flow");
+    if (Date.now() > deadline) throw new Error("Timed out waiting for desktop flow" + (diagnostics ? " " + JSON.stringify(diagnostics()) : ""));
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
 }
@@ -1163,12 +1163,12 @@ for (const queued of [false, true]) describe(`shared note against a sync server 
     const owner = await join2(name);
     owner.meta("filePath", name);
     owner.meta("storage", { mode: "database", workspaceId: "w1", documentId: "plan-1" });
-    await roomHas(name, "storage");
+    await roomHas(name, "storage", (value) => value !== undefined);
   };
   /** Resolves once a new connection to the room is told the value: the server has it. */
-  const roomHas = async (name: string, key: string) => {
+  const roomHas = async (name: string, key: string, matches: (value: unknown) => boolean) => {
     const probe = await join2(name);
-    await waitFor(() => probe.get(key) !== undefined);
+    await waitFor(() => matches(probe.get(key)), () => ({ key, received: probe.get(key) }));
   };
   const openInApp = (name: string) => window.dispatchEvent(new win.CustomEvent("bloommd:open-resource", { detail: { kind: "file", file: name } }) as unknown as Event);
   /** A shared note, open in the app and joined to its room. */
@@ -1394,9 +1394,17 @@ for (const queued of [false, true]) describe(`shared note against a sync server 
     const saved = await file("plan.md");
     // Text above the first heading: the app's own offline edit does not touch it, so both merge.
     other.meta("preamble", "Von zwei");
-    await roomHas("plan.md", "preamble");
+    // Every new room already has an empty preamble. Wait for the other client's actual edit.
+    await roomHas("plan.md", "preamble", (value) => value === "Von zwei");
     await connectAgain();
-    await waitFor(() => share.connectionState === "conflict" && store().document!.preamble === "Von zwei" && other.text() === "Offline eins");
+    await waitFor(
+      () => share.connectionState === "conflict" && store().document!.preamble === "Von zwei" && other.text() === "Offline eins",
+      () => ({
+        queued, connection: share.connectionState, sync: store().syncStatus,
+        preamble: store().document?.preamble, roomPreamble: store().yDoc?.getMap("meta").get("preamble"),
+        otherText: other.text(), fileUnchanged: readFileSync(join(directory, "plan.md"), "utf8") === saved,
+      }),
+    );
     expect(await file("plan.md")).toBe(saved);
     // The room holds both changes; only the file still waits for the person's choice.
     expect(store().yDoc!.getMap("meta").get("preamble")).toBe("Von zwei");

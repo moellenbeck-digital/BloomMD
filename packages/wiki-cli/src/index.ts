@@ -713,11 +713,16 @@ export async function runWikiCommand(args: string[]): Promise<number> {
 export async function runWikiCli(argv: string[]): Promise<number> {
   // `agent search|read|create|append|stale --help` is the help of that command, not the general one.
   const commandHelp = argv[0] === "agent" && isLearningCommand(argv[1]);
-  if (!commandHelp && (argv.includes("-h") || argv.includes("--help") || argv.length === 0)) {
+  const own = argv[0] === "wiki" ? argv.slice(1) : argv;
+  // With an agent subcommand `--version <v>` is the version of a map, not the question for the program version.
+  const agentCommand = own[0] === "agent" && own[1] !== undefined && !own[1].startsWith("-");
+  // A decision for a person (#1475): no value may turn it into help or version with exit 0.
+  const forPerson = agentCommand && own.includes("--als");
+  if (!commandHelp && !forPerson && (argv.includes("-h") || argv.includes("--help") || argv.length === 0)) {
     console.log(WIKI_USAGE);
     return 0;
   }
-  if (argv.includes("-v") || argv.includes("--version")) {
+  if (!forPerson && (argv.includes("-v") || (!agentCommand && argv.includes("--version")))) {
     console.log(WIKI_VERSION);
     return 0;
   }

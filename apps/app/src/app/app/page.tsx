@@ -98,6 +98,7 @@ import {
 import {
   openBrowserWorkspace,
   FolderFileChangedError,
+  rereadAfterFolderConflict,
   resolveFolderConflict,
   supportsBrowserWorkspaces,
   type BrowserWorkspace,
@@ -3832,9 +3833,18 @@ function HomeContent({
               }
               if (resolution === "save-copy") setBrowserWorkspaceFiles(await workspace.refresh());
               if (!stillChosen()) return;
-              // The chosen version is stored; what is on screen must not be saved over it while it is read again.
-              useMindMapStore.getState().markSaved(useMindMapStore.getState().editRevision);
-              await reload();
+              await rereadAfterFolderConflict(resolution, {
+                markSaved: () => useMindMapStore.getState().markSaved(useMindMapStore.getState().editRevision),
+                hold: () => {
+                  const held = useMindMapStore.getState().yDoc;
+                  discardedRef.current = held;
+                  return () => {
+                    if (discardedRef.current === held) discardedRef.current = null;
+                  };
+                },
+                // Input made during the read stays on screen.
+                reread: () => reload(true),
+              }).catch((readError: unknown) => showNotice(String(readError), null));
               return;
             }
             if (resolution === "reload") {

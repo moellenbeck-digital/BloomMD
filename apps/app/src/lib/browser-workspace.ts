@@ -277,6 +277,23 @@ export async function resolveFolderConflict(
   }
 }
 
+/**
+ * Shows the file again after the conflict dialog. After "reload" the own version is stored nowhere, so it stays
+ * unsaved until the file is on screen; `hold` only keeps it from being saved while it is read, and returns the release.
+ */
+export async function rereadAfterFolderConflict(
+  resolution: "reload" | "keep-mine" | "save-copy",
+  screen: { markSaved: () => void; hold: () => () => void; reread: () => Promise<void> },
+): Promise<void> {
+  if (resolution !== "reload") screen.markSaved();
+  const release = screen.hold();
+  try {
+    await screen.reread();
+  } finally {
+    release();
+  }
+}
+
 /** The notes of a folder for the map and its views. A note with a broken YAML header is reported instead of failing them all. */
 export async function readFolderNotes(
   workspace: BrowserWorkspace,

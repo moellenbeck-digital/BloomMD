@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { parseFile, renameNode, serializeToMarkdown } from "@bloommd/core/browser";
-import { BrowserWorkspace, FolderFileChangedError, readFolderNotes, resolveFolderConflict } from "./browser-workspace";
+import { BrowserWorkspace, FolderFileChangedError, readFolderNotes, rereadAfterFolderConflict, resolveFolderConflict } from "./browser-workspace";
 
 /**
  * Minimal stand-ins for the File System Access API.
@@ -455,5 +455,34 @@ describe("a folder file changed by another program (#1285)", () => {
     await resolveFolderConflict(workspace, conflict, "save-copy").catch(() => undefined);
     expect(root.created.some((name) => /^a-kopie-\d+\.md$/.test(name))).toBe(true);
     expect(disk.text).toBe("# A\n\n## fremd\n");
+  });
+});
+
+describe("reading the file again after the conflict dialog (#1285)", () => {
+  const run = async (resolution: "reload" | "keep-mine" | "save-copy", fails: boolean) => {
+    const steps: string[] = [];
+    await rereadAfterFolderConflict(resolution, {
+      markSaved: () => steps.push("saved"),
+      hold: () => {
+        steps.push("hold");
+        return () => steps.push("release");
+      },
+      reread: async () => {
+        steps.push("read");
+        if (fails) throw new Error("gone");
+      },
+    }).catch(() => steps.push("failed"));
+    return steps;
+  };
+
+  test("reload never counts the own version as saved, also when reading fails", async () => {
+    expect(await run("reload", true)).toEqual(["hold", "read", "release", "failed"]);
+    expect(await run("reload", false)).toEqual(["hold", "read", "release"]);
+  });
+
+  test("keep mine and save a copy have stored the own version before reading", async () => {
+    for (const resolution of ["keep-mine", "save-copy"] as const) {
+      expect(await run(resolution, true)).toEqual(["saved", "hold", "read", "release", "failed"]);
+    }
   });
 });

@@ -19,6 +19,7 @@ if (!hadWindow) {
 
 let openNote: (filename: string) => void = () => undefined;
 let save: () => Promise<unknown> = async () => undefined;
+let create: (doc: unknown) => Promise<boolean> = async () => false;
 let renameRoot: (title: string) => Promise<void> = async () => undefined;
 const nothing = () => null;
 const t = new Proxy({}, { get: (_, key) => String(key) });
@@ -29,7 +30,8 @@ mock.module("@bloommd/ui", () => ({
     return null;
   },
   ResizableEditor: nothing,
-  Toolbar: forwardRef(function Toolbar({ onSaveFile }: { onSaveFile: (doc: unknown) => Promise<unknown> }, _ref) {
+  Toolbar: forwardRef(function Toolbar({ onSaveFile, onNewFile }: { onSaveFile: (doc: unknown) => Promise<unknown>; onNewFile: (doc: unknown) => Promise<boolean> }, _ref) {
+    create = onNewFile;
     save = () => onSaveFile(useMindMapStore.getState().document);
     return null;
   }),
@@ -104,6 +106,12 @@ function answer(url: string, init?: { method?: string; body?: string }): Promise
     if (!holding.has(name)) return Promise.resolve(note());
     return new Promise((resolve) => {
       held.set(name, (ok = true) => act(async () => resolve(ok ? note() : json({}, 500))));
+    });
+  }
+  if (path === "/api/mindmaps" && init?.method === "POST") {
+    const created = () => json({ filePath: "neu.md" });
+    return new Promise((resolve) => {
+      held.set("POST", () => act(async () => resolve(created())));
     });
   }
   if (path === "/api/mindmaps") return Promise.resolve(json({ files: ["a.md", "b.md", "c.md"].map((filename) => ({ filename })) }));
@@ -271,5 +279,91 @@ describe("discarding the edits of a tab (#1358)", () => {
     await until(() => openFile() === "c.md");
     expect(written.length).toBe(1);
     expect(written[0]).toStartWith("b.md: ");
+  });
+});
+
+/** a.md is open; b.md and whatever else is named answer only when the test says so. */
+async function answerHeld(name: string, ok = true) {
+  const respond = held.get(name)!;
+  held.delete(name);
+  await respond(ok);
+  await tick();
+}
+async function chooseBThenC() {
+  holding.add("b.md").add("c.md");
+  await act(async () => openNote("b.md"));
+  await until(() => held.has("b.md"));
+  await act(async () => openNote("c.md"));
+  await until(() => held.has("c.md"));
+}
+
+describe("the last click wins (#1244)", () => {
+  test("back on the open tab while another note loads: the open note stays", async () => {
+    await act(async () => openNote("a.md"));
+    await until(() => openFile() === "a.md" && tabs().length === 1);
+    holding.add("b.md");
+    await act(async () => openNote("b.md"));
+    await until(() => held.has("b.md"));
+    await click("mindmap-tab", 0);
+    await answerHeld("b.md");
+    expect(openFile()).toBe("a.md");
+  });
+
+  test("the later note cannot be loaded after the earlier one answered: the earlier one opens", async () => {
+    await chooseBThenC();
+    await answerHeld("b.md");
+    await answerHeld("c.md", false);
+    await until(() => openFile() === "b.md");
+  });
+
+  test("the later note cannot be loaded before the earlier one answered: the earlier one opens", async () => {
+    await chooseBThenC();
+    await answerHeld("c.md", false);
+    await answerHeld("b.md");
+    await until(() => openFile() === "b.md");
+  });
+
+  test("the later note opens: the earlier one stays away", async () => {
+    await chooseBThenC();
+    await answerHeld("b.md");
+    await answerHeld("c.md");
+    await until(() => openFile() === "c.md");
+  });
+
+  test("discarding a tab, then a click that fails: the neighbour opens and nothing is saved", async () => {
+    await discardA();
+    holding.add("c.md");
+    await act(async () => openNote("c.md"));
+    await until(() => held.has("c.md"));
+    await answerHeld("c.md", false);
+    await answerHeld("b.md");
+    await until(() => openFile() === "b.md");
+    expect(written).toEqual([]);
+    expect(tabs().length).toBe(1);
+  });
+
+  test("another note chosen while a new one is being created stays on screen", async () => {
+    let switched: Promise<boolean> = Promise.resolve(true);
+    await act(async () => void (switched = create(parseFile("neu.md", markdown("neu")))));
+    await until(() => held.has("POST"));
+    await act(async () => openNote("b.md"));
+    await until(() => openFile() === "b.md");
+    await answerHeld("POST");
+    await act(async () => void (await switched));
+    expect(openFile()).toBe("b.md");
+    expect(await switched).toBe(false);
+  });
+
+  test("a new note opens when the click made meanwhile fails", async () => {
+    let switched: Promise<boolean> = Promise.resolve(false);
+    await act(async () => void (switched = create(parseFile("neu.md", markdown("neu")))));
+    await until(() => held.has("POST"));
+    holding.add("c.md");
+    await act(async () => openNote("c.md"));
+    await until(() => held.has("c.md"));
+    await answerHeld("c.md", false);
+    await answerHeld("POST");
+    await until(() => openFile() === "neu.md");
+    expect(await switched).toBe(true);
   });
 });

@@ -7,7 +7,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 /** @type {import("next").NextConfig} */
 const nextConfig = {
   outputFileTracingRoot: join(__dirname, "../.."),
-  transpilePackages: ["@bloommd/core", "@bloommd/ui", "@bloommd/ink"],
+  transpilePackages: ["@bloommd/core", "@bloommd/ui", "@bloommd/ink", "@bloommd/wiki-cli"],
   productionBrowserSourceMaps: false,
   poweredByHeader: false,
   async headers() {

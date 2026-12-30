@@ -19,11 +19,13 @@ import {
   yResolveConflict,
   hashSharedDocumentMarkdown,
   serializeForTransport,
+  withTaskStatus,
 } from "@bloommd/core/browser";
 import type { Node, Edge } from "@xyflow/react";
-import { type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
+import { forgetLayout, type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
 import { initialWorkspaceCollapse } from "./workspace-view";
-import { computeVisibleLayout } from "./visible-layout";
+import { watchReplacedTitles, type ReplacedTitle } from "./title-replacement";
+import { canReuseVisibleLayout, computeVisibleLayout, rememberVisibleLayout } from "./visible-layout";
 import { SyncProvider, type OfflineQueueOptions } from "../sync/SyncProvider";
 import {
   createIndexedDbOfflineStorage,
@@ -49,6 +51,7 @@ export interface RemoteUser {
 }
 
 export type CanvasMode = "map" | "outline" | "presentation" | "reading";
+export type TaskChange = NonNullable<MindMapNodeMetadata["status"]> | "make-task";
 
 /** Pan/zoom of the map canvas, mirrors the React Flow viewport. */
 export interface MapViewport {
@@ -99,6 +102,10 @@ interface MindMapState {
   lastCreatedNodeId: string | null;
   lastCreatedParentId: string | null;
   lastCreatedInitialTitle: string | null;
+  /** Newest title of this person that a concurrent rename replaced (#1306). */
+  replacedTitle: ReplacedTitle | null;
+  dismissReplacedTitle: () => void;
+  restoreReplacedTitle: () => void;
   editorVisible: boolean;
   collapsedIds: Set<string>;
   yDoc: Y.Doc | null;
@@ -153,6 +160,13 @@ interface MindMapState {
   /** Leaves the room and drops the queued edits of this note: the user chose another version. */
   discardSync: () => Promise<void>;
   /**
+   * The user discards the unsaved edits of this cloud note (#1373). Takes effect when the note is left:
+   * its offline queue then holds what it held before those edits.
+   */
+  discardUnsaved: () => void;
+  /** The discard did not happen: the note stayed, or the user chose to save it. */
+  keepUnsaved: () => void;
+  /**
    * Replaces the open file note by what is stored: drops the session and the queued edits, keeps the
    * view. False when another document was opened meanwhile.
    */
@@ -184,6 +198,8 @@ interface MindMapState {
   toggleCollapse: (nodeId: string) => void;
   updateNodeContent: (nodeId: string, content: string) => void;
   updateNodeMetadata: (nodeId: string, metadata: MindMapNodeMetadata | undefined) => void;
+  /** Status for every selected task, or new tasks from topics: one transaction, one undo (#1267). */
+  setTaskStatus: (nodeIds: string[], change: TaskChange) => void;
   renameNode: (nodeId: string, newTitle: string) => void;
   moveNode: (nodeId: string, newParentId: string, index?: number) => void;
   addChildNode: (parentId: string, title: string) => string | null;
@@ -229,6 +245,11 @@ function computeLayout(
 ): ReturnType<typeof computeVisibleLayout> {
   cancelLayout();
   if (!layoutWorkerFactory) return computeVisibleLayout(doc, collapsedIds, focusNodeId, edgeMode);
+  if (canReuseVisibleLayout(doc, collapsedIds, focusNodeId)) {
+    // Cheap without dagre: no worker, and the change shows at once instead of after the old geometry.
+    if (useMindMapStore.getState().layoutPending || useMindMapStore.getState().layoutFailed) useMindMapStore.setState({ layoutPending: false, layoutFailed: false });
+    return computeVisibleLayout(doc, collapsedIds, focusNodeId, edgeMode);
+  }
   const generation = layoutGeneration;
   const previous = useMindMapStore.getState();
   // Do not carry another document's geometry into a new workspace.
@@ -249,6 +270,7 @@ function computeLayout(
       if (generation !== layoutGeneration) return;
       worker.terminate();
       activeLayoutWorker = null;
+      rememberVisibleLayout(doc, collapsedIds, focusNodeId, event.data.nodes);
       useMindMapStore.setState({ ...event.data, layoutPending: false, layoutFailed: false });
       if (typeof window !== "undefined") window.dispatchEvent(new window.CustomEvent("bloommd:layout-ready", { detail: { nodeCount: event.data.nodes.length } }));
     };
@@ -363,6 +385,15 @@ let loadedState: { doc: Y.Doc; state: Uint8Array } | null = null;
  * (#1370). Saving the file does not move it: the server has not seen that yet.
  */
 let fileNoteState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
+/**
+ * A file note whose typed input could not be merged with the queue: its session keeps no local queue,
+ * so only this remembers that the input has reached no server yet, with the state the server last
+ * agreed to (#1343).
+ */
+let heldApart: { doc: Y.Doc; base: Uint8Array } | null = null;
+/** The open cloud note as it was before its first unsaved edit without a connection (#1373). */
+let cleanState: { doc: Y.Doc; state: Uint8Array; revision: number } | null = null;
+let pendingDiscard: { doc: Y.Doc; provider: SyncProvider; kept: Uint8Array } | null = null;
 function revisionOfState(state: Uint8Array): string {
   const doc = new Y.Doc();
   try {
@@ -373,6 +404,11 @@ function revisionOfState(state: Uint8Array): string {
   } finally {
     doc.destroy();
   }
+}
+
+/** Two notes can carry the same file path (another cloud document or workspace, a local file): only all three name one. */
+function isSameNote(a: MindMapDocument | null, b: MindMapDocument | null): boolean {
+  return a?.filePath === b?.filePath && a?.storage?.workspaceId === b?.storage?.workspaceId && a?.storage?.documentId === b?.storage?.documentId;
 }
 
 /** Called before the status leaves "connected": until then the sync server wrote what this session shows. */
@@ -434,6 +470,17 @@ function localEditUpdate(revision: number, origin: unknown): { editRevision: num
 }
 
 let requestAutoEditToken = 0;
+let titleWatch: ReturnType<typeof watchReplacedTitles> | null = null;
+
+/** Raises the replaced-title notice for this document and drops it once that title changes again. */
+function watchTitleNotice(yDoc: Y.Doc): void {
+  titleWatch = watchReplacedTitles(yDoc, (replacedTitle) => useMindMapStore.setState({ replacedTitle }));
+  yDoc.on("afterTransaction", () => {
+    const { replacedTitle: replaced, yDoc: current } = useMindMapStore.getState();
+    const title = replaced && yDoc.getMap<Y.Map<unknown>>("nodes").get(replaced.nodeId)?.get("title");
+    if (replaced && current === yDoc && title !== replaced.newTitle) useMindMapStore.setState({ replacedTitle: null });
+  });
+}
 
 function scheduleAfterRender(callback: () => void): void {
   if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
@@ -468,6 +515,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   lastCreatedNodeId: null,
   lastCreatedParentId: null,
   lastCreatedInitialTitle: null,
+  replacedTitle: null,
   editorVisible: false,
   collapsedIds: new Set(),
   yDoc: null,
@@ -512,6 +560,20 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     set({ fileBase: { path, saved } });
     const { document: open, syncProvider } = get();
     if (open?.filePath === path) syncProvider?.noteStored(saved);
+  },
+
+  discardUnsaved: () => {
+    const { yDoc, syncProvider, savedRevision } = get();
+    const provider = syncProvider ?? (leftSession && leftSession.doc === yDoc ? leftSession.provider : null);
+    // Without the state of the last save the queue stays as it is: rather too much than too little.
+    if (!yDoc || !provider || cleanState?.doc !== yDoc || cleanState.revision !== savedRevision) return;
+    provider.holdQueue();
+    pendingDiscard = { doc: yDoc, provider, kept: cleanState.state };
+  },
+
+  keepUnsaved: () => {
+    pendingDiscard?.provider.releaseQueue();
+    pendingDiscard = null;
   },
 
   discardSync: async () => {
@@ -559,6 +621,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     cancelLayout();
     // A status message belongs to the document it was raised for; never carry it across navigation.
     set({ layoutPending: false, layoutFailed: false, statusMessage: null, editRevision: 0, savedRevision: 0, offlinePending: false, mapViewport: null, restoreViewport: null });
+    if (pendingDiscard && pendingDiscard.doc === get().yDoc && !isSameNote(doc, get().document)) {
+      void pendingDiscard.provider.discardQueuedAfter(pendingDiscard.kept).catch((error: unknown) => {
+        console.warn("[BloomMD] Discarded edits could not be removed from the offline queue:", { error: error instanceof Error ? error.name : "unknown" });
+      });
+      pendingDiscard = null;
+    }
     // Cleanup previous sync provider FIRST (before destroying Y.Doc)
     const prevProvider = get().syncProvider;
     if (prevProvider) prevProvider.destroy();
@@ -569,7 +637,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
     // Handle null/reset case
     if (!doc) {
-      set({ yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: null, readOnly: false, nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
+      set({ replacedTitle: null, yDoc: null, undoManager: null, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: null, readOnly: false, nodes: [], edges: [], selectedNodeId: null, selectedNodeIds: [], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
       return;
     }
 
@@ -581,6 +649,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       [yDoc.getMap("nodes"), yDoc.getMap("nodeContents")],
       { captureTimeout: 500 },
     );
+    watchTitleNotice(yDoc);
 
     // Observe structural changes → recompute layout + fix stale selection
     const yNodes = yDoc.getMap("nodes");
@@ -627,6 +696,12 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       }
     });
 
+    yDoc.on("beforeTransaction", () => {
+      const state = get();
+      if (state.yDoc !== yDoc || state.syncStatus === "connected" || state.editRevision > state.savedRevision || state.document?.storage?.mode !== "database") return;
+      cleanState = { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc), revision: state.editRevision };
+    });
+
     // What sits outside the nodes must follow the room too: a later save writes this document (#1285).
     yDoc.getMap("meta").observe((event, transaction) => {
       const currentDoc = get().document;
@@ -641,7 +716,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     const { nodes, edges } = computeLayout(doc, collapsedIds, null, edgeMode);
     loadedState = !yDocOverride && doc.storage?.mode === "database" ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc) } : null;
     fileNoteState = !yDocOverride && doc.storage?.mode !== "database" ? { doc: yDoc, state: Y.encodeStateAsUpdate(yDoc), revision: get().editRevision } : null;
-    set({ collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
+    set({ replacedTitle: null, collapsedIds, yDoc, undoManager, syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [], document: doc, readOnly: isWorkspaceMindMap(doc) || doc.storage?.permission === "read", nodes, edges, selectedNodeId: doc.rootId, selectedNodeIds: [doc.rootId], lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null, focusNodeId: null, edgeMode });
   },
 
   setStorageMetadata: (storage) => {
@@ -679,6 +754,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       [yDoc.getMap("nodes"), yDoc.getMap("nodeContents")],
       { captureTimeout: 500 },
     );
+
+    watchTitleNotice(yDoc);
 
     // Observe structural changes → recompute layout when sync data arrives
     const yNodes = yDoc.getMap("nodes");
@@ -723,7 +800,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
 
     // Set initial empty state
     set({
-      yDoc, undoManager,
+      yDoc, undoManager, replacedTitle: null,
       syncProvider: null, syncStatus: "disconnected", syncFailure: null, unsentLargeChange: false, remoteUsers: [],
       document: null, readOnly: false, nodes: [], edges: [],
       selectedNodeId: null,
@@ -795,11 +872,16 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // Closing the earlier session also queues its latest state, before the queue is read below. Destroying
     // it here also keeps it from storing later updates: only the new session may.
     const previous = existing ?? (leftSession?.doc === yDoc ? leftSession.provider : null);
+    // A session left for another copy of the note may still have an edit to queue: before the read below.
+    leftSession?.provider.flushQueue();
     leftSession = null;
     previous?.disconnect();
     // A session of another document is not carried over: `existing` is always the open document's.
     const unsent = previous?.unsent() ?? null;
     previous?.destroy();
+    // Delivered meanwhile: the note is no longer apart from its queue. Without an earlier session (left
+    // again before the queue was read) nothing changes.
+    if (previous && heldApart?.doc === yDoc) heldApart = unsent ? { doc: yDoc, base: unsent.base } : null;
     const localFile = roomState?.localFile === true;
     set({ unsentLargeChange: false, clientWritesFile: localFile });
     cancelRoomState();
@@ -859,6 +941,11 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
       },
     });
 
+    // A session set up while a discard is under way writes nothing either.
+    if (pendingDiscard?.doc === yDoc) {
+      provider.holdQueue();
+      pendingDiscard = { ...pendingDiscard, provider };
+    }
     set({ syncProvider: provider, syncStatus: "connecting" });
     provider.connect();
 
@@ -888,6 +975,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     // The state the note was loaded with, if something was typed since: what is compared with that
     // state has not reached any server. Asked late, as typing goes on while the queue is read.
     const typedSince = () => {
+      // Input the session held apart could not deliver is older than this join, and still typed (#1343).
+      if (heldApart?.doc === yDoc) return heldApart.base;
       if (joinedAs) return get().editRevision > joinedAs.revision ? joinedAs.state : undefined;
       return get().editRevision && loadedState?.doc === yDoc ? loadedState.state : undefined;
     };
@@ -1018,6 +1107,7 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         // They cannot be brought together: the typed input goes out without the queue, which stays
         // stored as it is and is delivered when the note is opened the next time.
         merged?.destroy();
+        if (joinedAs) heldApart = { doc: yDoc, base: loaded };
         launch(yDoc, undefined, loaded);
         return;
       }
@@ -1212,6 +1302,39 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     yUpdateNodeMetadata(yDoc, nodeId, metadata);
   },
 
+  setTaskStatus: (nodeIds, change) => {
+    const { yDoc, document: doc, undoManager, readOnly } = get();
+    if (readOnly) { reportBlockedEdit(set, new Error("This workspace is read-only.")); return; }
+    if (!yDoc || !doc) return;
+    const updates = nodeIds.flatMap((nodeId): Array<[string, MindMapNodeMetadata]> => {
+      const node = doc.nodes.get(nodeId);
+      if (!node) return [];
+      const metadata = node.metadata;
+      if (change === "make-task") {
+        // Only topics: another type would lose what its fields hold.
+        return (metadata?.kind ?? "topic") === "topic" ? [[nodeId, withTaskStatus({ ...metadata, kind: "task" }, "open")]] : [];
+      }
+      return metadata?.kind === "task" && metadata.status !== change ? [[nodeId, withTaskStatus(metadata, change)]] : [];
+    });
+    if (updates.length === 0) return;
+    undoManager?.stopCapturing();
+    yDoc.transact(() => {
+      for (const [nodeId, metadata] of updates) yUpdateNodeMetadata(yDoc, nodeId, metadata);
+    });
+    undoManager?.stopCapturing();
+    // Otherwise undo would treat the next step as "remove the node just created".
+    set({ statusMessage: null, lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
+  },
+
+  dismissReplacedTitle: () => set({ replacedTitle: null }),
+
+  restoreReplacedTitle: () => {
+    const replaced = get().replacedTitle;
+    if (!replaced) return;
+    set({ replacedTitle: null });
+    if (get().document?.nodes.has(replaced.nodeId)) get().renameNode(replaced.nodeId, replaced.title);
+  },
+
   renameNode: (nodeId, newTitle) => {
     const { yDoc, document: doc, readOnly } = get();
     if (readOnly) { reportBlockedEdit(set, new Error("This workspace is read-only.")); return; }
@@ -1224,6 +1347,9 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
         yUpdateFrontmatter(yDoc, "title", newTitle);
       }
     });
+    // The root title also names the document and its file; restoring it is not a plain rename.
+    if (nodeId !== doc.rootId) titleWatch?.remember(nodeId);
+    if (get().replacedTitle?.nodeId === nodeId) set({ replacedTitle: null });
     if (get().lastCreatedNodeId !== nodeId) {
       set({ lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
     }
@@ -1369,6 +1495,8 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
   relayout: () => {
     const { document: doc, collapsedIds, focusNodeId, edgeMode } = get();
     if (!doc) return;
+    // Asked for by name: compute again, do not answer from the kept positions.
+    forgetLayout();
     const { nodes, edges } = computeLayout(doc, collapsedIds, focusNodeId, edgeMode);
     set({ nodes, edges });
   },

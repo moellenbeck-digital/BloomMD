@@ -35,6 +35,7 @@ if [[ "$mode" == "sync" ]]; then
     --exclude "/shared-runtime.js" \
     --exclude "/styles.css" \
     --exclude "/bun.lock" \
+    --exclude "/bunfig.toml" \
     --exclude ".DS_Store" \
     --exclude "MIRROR.json" \
     "$source_dir/" "$target/"

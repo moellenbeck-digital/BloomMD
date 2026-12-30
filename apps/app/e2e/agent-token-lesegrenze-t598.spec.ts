@@ -127,11 +127,11 @@ test.describe("Lesegrenze für Agent-Tokens (#598)", () => {
     await expect(defaultSelect.locator("option")).toContainText(["Kein Zugriff", "Nur lesen", "Vorschlagen", "Direkt schreiben"]);
     await defaultSelect.selectOption({ label: "Kein Zugriff" });
     await section.getByRole("button", { name: "Bereich hinzufügen" }).click();
-    await section.getByRole("textbox", { name: "Bereich", exact: true }).fill("Privat");
+    await section.locator('input[aria-label="Bereich"]').fill("Privat");
     const areaSelect = section.getByLabel("Bereich Privat");
     await areaSelect.selectOption({ label: "Kein Zugriff" });
     await section.getByRole("button", { name: "Rechte speichern" }).click();
-    await expect(page.getByRole("status")).toContainText("Gespeichert.");
+    await expect(page.getByRole("status").filter({ hasText: "Gespeichert." })).toBeVisible();
     expect(puts).toHaveLength(1);
     expect(puts[0]).toMatchObject({ tokenId, access: "kein", areas: { Privat: "kein" } });
 
@@ -140,7 +140,7 @@ test.describe("Lesegrenze für Agent-Tokens (#598)", () => {
     await expect(page.locator("#mindmap-canvas")).toBeVisible();
     section = await openAgents();
     await expect(section.getByLabel("Standardrecht")).toHaveValue("kein");
-    await expect(section.getByRole("textbox", { name: "Bereich", exact: true })).toHaveValue("Privat");
+    await expect(section.locator('input[aria-label="Bereich"]')).toHaveValue("Privat");
     await expect(section.getByLabel("Bereich Privat")).toHaveValue("kein");
     await expect(section.getByLabel("Standardrecht").locator("option:checked")).toHaveText("Kein Zugriff");
   });

@@ -38,6 +38,10 @@ function released(names: string[]) {
       if (!names.includes(filename)) throw new Error("Document not found.");
       return { filePath: filename, frontmatter: {}, nodes: new Map(), rootId: "r", rawMarkdown: "", storage: { mode: "database", documentId: "d", workspaceId: WORKSPACE, version: 3 } } as unknown as MindMapDocument;
     },
+    // The bundled read of #1364: `null` where there is no released map.
+    async readMany(filenames: readonly string[]): Promise<Array<MindMapDocument | null>> {
+      return Promise.all(filenames.map((filename) => this.read(filename).catch(() => null)));
+    },
   };
 }
 
@@ -95,6 +99,21 @@ describe("own open proposals of an agent token (#1298)", () => {
     expect(list?.map((entry) => entry.id)).toEqual(["new"]);
     const view = await withOwnProposals(released([]), agent(TOKEN_A), WORKSPACE);
     await expect(view.read("Privat – Plan.md")).rejects.toThrow("Document not found.");
+  });
+
+  test("readMany (search, #1364): the proposal fills the gap of a released map, a released map wins, others stay null", async () => {
+    rows = [proposal({}), proposal({ id: "p2", filename: "Wiki – Zwei.md" })];
+    const view = await withOwnProposals(released(["Wiki – Zwei.md"]), agent(TOKEN_A), WORKSPACE);
+    const [proposed, wins, missing] = await view.readMany!(["Wiki – Quelle.md", "Wiki – Zwei.md", "Wiki – Nichts.md"]);
+    expect(proposed?.storage).toMatchObject({ proposed: true, proposalId: "p1" });
+    expect(wins?.storage).not.toHaveProperty("proposed");
+    expect(missing).toBeNull();
+  });
+
+  test("readMany: another token gets null for the proposal of the first one", async () => {
+    rows = [proposal({})];
+    const view = await withOwnProposals(released([]), agent(TOKEN_B), WORKSPACE);
+    expect(await view.readMany!(["Wiki – Quelle.md"])).toEqual([null]);
   });
 
   test("a name asked for in another spelling of the case finds the proposal", async () => {

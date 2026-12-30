@@ -1,7 +1,10 @@
 /**
  * Ticket #1310 — eine Karte mit gleichem Namen erneut anlegen. Alle Fälle tragen @t1310.
  *
- * Cloud, lokale App wie bei den anderen Agent-Gate-Fällen (`bun run test:e2e:agent-gate`, `playwright.agent-gate-t599.config.ts`):
+ * Cloud, braucht ein echtes Konto (Bestätigungsmail über die Mail-Outbox). Läuft wie #1297 lokal und in der CI mit eigener App und Postgres
+ * (`bun run test:e2e:agent-gate`, `playwright.agent-gate-t599.config.ts`, CI-Job `e2e-agent-gate`) und gegen die Auth-Instanz
+ * (`PLAYWRIGHT_BASE_URL=… PLAYWRIGHT_MAIL_OUTBOX=… bun run test:e2e:testsystem-auth --grep @t1310`, `playwright.testsystem-auth.config.ts`,
+ * Mail-Outbox per HTTP). Am Testsystem mit Auth-Bypass nicht lauffähig (Sitzungs-ID = E-Mail-Adresse, kein Workspace, kein Token).
  * Ein Agent-Token mit write in „A“ legt `A/Titel.md` an (201) und noch einmal (409 `MAP_EXISTS`, `filePath` der vorhandenen Karte),
  * ebenso in anderer Schreibweise (`a/titel.md`); im Bereich bleibt genau eine Karte „Titel“. Mit propose in „B“ gibt es beim zweiten
  * Anlegen 409 statt eines Vorschlags. Der angemeldete Mensch bekommt wie bisher die Kopie mit Suffix.

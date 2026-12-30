@@ -41,6 +41,7 @@ export function proposedDocument(proposal: AgentTokenProposalRecord): MindMapDoc
 interface ReadableStore {
   list(onIssue?: (path: string, error: unknown) => void): Promise<MindMapListEntry[]>;
   read(filename: string): Promise<MindMapDocument>;
+  readMany?(filenames: readonly string[]): Promise<Array<MindMapDocument | null>>;
 }
 
 /**
@@ -68,6 +69,30 @@ export async function withOwnProposals<T extends ReadableStore>(store: T, identi
       }
       return [...released, ...extra];
     },
+    // The bundled read of the search (#1364) sees the same proposals as the single read: only where the released map is `null`.
+    ...(store.readMany ? { async readMany(filenames: readonly string[]) {
+      const documents = await store.readMany!(filenames);
+      if (!documents.some((doc) => doc === null)) return documents;
+      // A failing proposal lookup must not take the released maps of the bundled read down with it.
+      const own = await proposals().catch((): AgentTokenProposalRecord[] => []);
+      const byName = new Map(own.map((proposal) => [proposal.filename.toLowerCase(), proposal]));
+      return documents.map((doc, index) => {
+        if (doc) return doc;
+        let wanted: string;
+        try {
+          wanted = normalizeMarkdownFilename(filenames[index]!).toLowerCase();
+        } catch {
+          return null;
+        }
+        const match = byName.get(wanted);
+        if (!match) return null;
+        try {
+          return proposedDocument(match);
+        } catch {
+          return null;
+        }
+      });
+    } } : {}),
     async read(filename) {
       try {
         return await store.read(filename);

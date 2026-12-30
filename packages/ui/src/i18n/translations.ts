@@ -49,6 +49,17 @@ export interface Translations {
   commandPlaceholder: string;
   categoryCommands: string;
   categoryNodes: string;
+  commandMakeTask: string;
+  commandMoveUp: string;
+  commandMoveDown: string;
+  commandIndent: string;
+  commandOutdent: string;
+  commandEditTask: string;
+  currentValue: string;
+  shortcutMakeTask: string;
+  shortcutToggleDone: string;
+  shortcutMoveNode: string;
+  shortcutIndentNode: string;
   categoryContent: string;
   searchContentsPending: string;
   searchContentsIncomplete: string;
@@ -218,6 +229,9 @@ export interface Translations {
   conflictLoadStored: string;
   conflictSaveCopy: string;
   conflictKeepMine: string;
+  /** %title% is the replaced title. */
+  replacedTitleNotice: string;
+  replacedTitleRestore: string;
   conflictCopyBadge: string;
   conflictCopyTooltip: string;
   conflictCopyBannerTitle: string;
@@ -677,6 +691,17 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Mindmap, Node oder Aktion suchen...",
     categoryCommands: "Aktionen",
     categoryNodes: "Knoten",
+    commandMakeTask: "Als Aufgabe",
+    commandMoveUp: "Hoch",
+    commandMoveDown: "Runter",
+    commandIndent: "Einrücken",
+    commandOutdent: "Ausrücken",
+    commandEditTask: "Fällig/Zuständig bearbeiten",
+    currentValue: "Aktueller Wert",
+    shortcutMakeTask: "Thema zur Aufgabe machen",
+    shortcutToggleDone: "Aufgabe erledigt / offen",
+    shortcutMoveNode: "Knoten nach oben / unten",
+    shortcutIndentNode: "Knoten aus- / einrücken",
     categoryContent: "Inhalt",
     searchContentsPending: "Karteninhalte werden durchsucht …",
     searchContentsIncomplete: "Nicht alle Karteninhalte konnten durchsucht werden.",
@@ -844,6 +869,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Gespeicherte Fassung laden",
     conflictSaveCopy: "Als Kopie speichern",
     conflictKeepMine: "Meine Fassung behalten",
+    replacedTitleNotice: "Dein Titel „%title%“ wurde ersetzt.",
+    replacedTitleRestore: "Wiederherstellen",
     conflictCopyBadge: "Konfliktkopie",
     conflictCopyTooltip: "Diese Notiz entstand, weil sie auf zwei Geräten gleichzeitig geändert wurde. Sie enthält die Änderungen, die sich nicht in das Original übernehmen ließen.",
     conflictCopyBannerTitle: "Das ist eine Konfliktkopie",
@@ -1297,6 +1324,17 @@ export const translations: Record<Locale, Translations> = {
     commandPlaceholder: "Search mindmap, node, or action...",
     categoryCommands: "Actions",
     categoryNodes: "Nodes",
+    commandMakeTask: "Make task",
+    commandMoveUp: "Move up",
+    commandMoveDown: "Move down",
+    commandIndent: "Indent",
+    commandOutdent: "Outdent",
+    commandEditTask: "Edit due date/assignee",
+    currentValue: "Current value",
+    shortcutMakeTask: "Turn topic into task",
+    shortcutToggleDone: "Task done / open",
+    shortcutMoveNode: "Move node up / down",
+    shortcutIndentNode: "Outdent / indent node",
     categoryContent: "Content",
     searchContentsPending: "Searching map contents …",
     searchContentsIncomplete: "Not all map contents could be searched.",
@@ -1464,6 +1502,8 @@ export const translations: Record<Locale, Translations> = {
     conflictLoadStored: "Load stored version",
     conflictSaveCopy: "Save as copy",
     conflictKeepMine: "Keep my version",
+    replacedTitleNotice: "Your title “%title%” was replaced.",
+    replacedTitleRestore: "Restore",
     conflictCopyBadge: "Conflict copy",
     conflictCopyTooltip: "This note was created because it was changed on two devices at the same time. It holds the changes that could not be merged into the original.",
     conflictCopyBannerTitle: "This is a conflict copy",

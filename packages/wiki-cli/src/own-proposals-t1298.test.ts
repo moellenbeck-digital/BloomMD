@@ -16,6 +16,8 @@ interface Stored { token: string; id: string; filename: string; markdown: string
 
 function fakeServer() {
   const proposals: Stored[] = [];
+  // `bulk`: the server knows the bundled read of #1364 (POST read-many) and answers like the real one, proposals marked at the top level.
+  const state = { bulk: false, bulkCalls: 0 };
   const released: Record<string, string> = { "Wiki – Alt.md": "# Alt <!-- bloommd:id=root -->\n\n## Altes Wissen <!-- bloommd:id=alt001 -->\nBestand\n" };
   const fetchFor = (token: string) => (async (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -36,6 +38,18 @@ function fakeServer() {
       proposals.push({ token, id, filename: String(body!.filename), markdown: String(body!.markdown), status: "pending" });
       return Response.json({ mode: "proposed", proposalId: id, filename: body!.filename, area: "Wiki" }, { status: 202 });
     }
+    if (path === "/api/mindmaps/agent-access/read-many" && state.bulk) {
+      state.bulkCalls++;
+      const shape = (name: string) => {
+        const markdown = released[name];
+        const proposal = markdown === undefined ? own().find((entry) => entry.filename === name) : undefined;
+        const text = markdown ?? proposal?.markdown;
+        if (text === undefined) return null;
+        const doc = parseFile(name, text);
+        return { filePath: name, frontmatter: doc.frontmatter, nodes: Object.fromEntries(doc.nodes), rootId: doc.rootId, preamble: "", storage: proposal ? { version: 0, proposed: true } : { version: 3 }, ...(proposal ? { proposed: true, proposalId: proposal.id } : {}) };
+      };
+      return Response.json({ documents: (body!.paths as string[]).map(shape) });
+    }
     const name = path.replace("/api/mindmaps/", "");
     const markdown = released[name] ?? undefined;
     const proposal = markdown === undefined ? own().find((entry) => entry.filename === name) : undefined;
@@ -44,7 +58,7 @@ function fakeServer() {
     const doc = parseFile(name, text);
     return Response.json({ filePath: name, frontmatter: doc.frontmatter, nodes: Object.fromEntries(doc.nodes), rootId: doc.rootId, preamble: "", storage: proposal ? { version: 0, proposed: true } : { version: 3 }, ...(proposal ? { proposed: true, proposalId: proposal.id } : {}) });
   }) as typeof fetch;
-  return { proposals, released, fetchFor };
+  return { proposals, released, fetchFor, state };
 }
 
 async function agents() {
@@ -66,6 +80,18 @@ describe("own open proposals (#1298)", () => {
     const released = await a.search("Bestand");
     expect(released.hits[0]).toBeDefined();
     expect(released.hits[0]).not.toHaveProperty("proposed");
+  });
+
+  test("search through the bundled read (#1364) finds the proposal of the same agent, marked; another agent finds nothing", async () => {
+    const { server, a, b } = await agents();
+    server.state.bulk = true;
+    server.proposals.push({ token: "tok-A", id: "p0", filename: "Wiki – Quelle.md", markdown: card, status: "pending" });
+    const found = await a.search(WORD);
+    expect(server.state.bulkCalls).toBeGreaterThan(0);
+    expect(found.hits.length).toBeGreaterThan(0);
+    expect(found.hits.every((hit) => hit.path === "Wiki – Quelle.md" && hit.proposed === true && hit.notice === PROPOSED_NOTICE)).toBe(true);
+    expect((await a.search("Bestand")).hits[0]).not.toHaveProperty("proposed");
+    expect((await b.search(WORD)).hits).toEqual([]);
   });
 
   test("overview lists it and get_map / get_node read it with the same mark", async () => {
@@ -109,7 +135,7 @@ describe("own open proposals (#1298)", () => {
     server.proposals.push({ token: "tok-A", id: "p0", filename: "Wiki – Quelle.md", markdown: card, status: "pending" });
     expect((await b.search(WORD)).hits).toEqual([]);
     expect((await b.overview()).maps.map((entry) => entry.path)).toEqual(["Wiki – Alt.md"]);
-    await expect(b.getMap("Wiki – Quelle.md")).rejects.toThrow("404");
+    await expect(b.getMap("Wiki – Quelle.md")).rejects.toThrow("not found");
   });
 
   test("a rejected proposal is no open proposal any more, also for its agent", async () => {

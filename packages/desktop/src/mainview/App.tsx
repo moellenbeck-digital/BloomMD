@@ -56,7 +56,7 @@ import {
 } from "@bloommd/ui";
 import { collapsedAncestors } from "./external-node";
 import type { MindMapDocument, MindMapListEntry, NoteRevision, SharedDocumentBinding } from "@bloommd/core/browser";
-import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, type SharedDocumentMirrorFileAdapter, yDocToDocument } from "@bloommd/core/browser";
+import { documentToYDoc, filenameForTitleInPath, fileRevisionOf, findConflictCopyOriginal, hashSharedDocumentMarkdown, isWorkspaceMindMap, parseConflictCopy, parseFile, pdfPageUrl, serializeForTransport, serializeToMarkdown, type SharedDocumentMirrorFileAdapter, withNewDocumentId, yDocToDocument } from "@bloommd/core/browser";
 import {
   listMindmaps, openMindmap, openWorkspace, saveMindmap, onFileChanged,
   chooseDirectory, chooseResourceFile, importFile, saveExport, createMindmap, createFolder, listFolders, listTemplates, serializeMindmap,
@@ -686,9 +686,10 @@ export function App() {
   }, [connectSharedFileSync]);
 
   const handleShareFromSidebar = useCallback(async (filename: string) => {
-    await loadFile(filename);
-    setSharedDocumentDialogOpen(true);
-  }, [loadFile]);
+    await navigateToFile(filename);
+    // A failed save keeps the other note open; its dialog must not pass for this one.
+    if (currentFileRef.current === filename) setSharedDocumentDialogOpen(true);
+  }, [navigateToFile]);
 
   /** The room as shown; `null` while it is empty. */
   const roomMarkdown = useCallback(() => {
@@ -1008,7 +1009,7 @@ export function App() {
       // "Cloud" also works offline, with what the screen holds.
       readRoom: async () => source === "local" ? syncedRoomMarkdown() : roomMarkdown(),
       saveCopy: async (markdown) => {
-        await createMindmap(localFilename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, markdown);
+        await createMindmap(localFilename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`, withNewDocumentId(markdown));
         await refreshFileList();
       },
     });
@@ -1028,7 +1029,7 @@ export function App() {
       }
       if (resolution === "save-copy") {
         const copy = pending.filename.replace(/\.md$/i, "") + `-kopie-${Date.now()}.md`;
-        await createMindmap(copy, pending.mine);
+        await createMindmap(copy, withNewDocumentId(pending.mine));
         await refreshFileList();
         // Deleted or renamed elsewhere: there is nothing to load, so continue in the copy.
         if (pending.theirs === "") return await loadFile(copy, false, true);
@@ -1226,6 +1227,22 @@ export function App() {
       store.setAutoEditNodeId(doc.rootId);
     }, 200);
   }, [assertRemoteWriteAccess, createAndOpenFile, t, connectionMode, syncUrl, refreshFileList, connectRemoteFileSync]);
+
+  // The palette's templates switch notes too: same guarded path as "new" (#1218).
+  const handlePaletteNewFile = useCallback(async (doc: MindMapDocument) => {
+    if (!assertRemoteWriteAccess()) return false;
+    const filename = doc.filePath;
+    try {
+      if (!await createAndOpenFile(filename, serializeToMarkdown(doc))) return false;
+      if (connectionMode === "remote" && syncUrl) await connectRemoteFileSync(filename);
+      await refreshFileList();
+      return true;
+    } catch (error) {
+      console.error("[BloomMD] Creating a file from the command palette failed:", error);
+      useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : t.filesLoadFailed);
+      return false;
+    }
+  }, [assertRemoteWriteAccess, createAndOpenFile, connectionMode, syncUrl, connectRemoteFileSync, refreshFileList, t.filesLoadFailed]);
 
   const renameFileForTitle = useCallback(async (oldFilename: string, title: string): Promise<RenameResult> => {
     const newFilename = filenameForTitleInPath(oldFilename, title);
@@ -1435,32 +1452,47 @@ export function App() {
     }
   }, [saveBeforeTransition, focusCanvasAfterNavigation, loadWorkspace, t.filesLoadFailed, workspaceNavigationPending]);
 
-  // Import
+  // Import switches notes, and the host writes the file before it answers: save before asking (#1218).
   const handleImportFile = useCallback(async () => {
     if (!assertRemoteWriteAccess()) return;
-    const result = await importFile();
-    if (!("frontmatter" in result)) {
-      if (result.error) useMindMapStore.getState().setStatusMessage(`${t.importOpmlFailed} ${result.error}`);
-      if (result.loadIssue) useMindMapStore.getState().setStatusMessage(`${result.loadIssue.path}: ${loadIssueExplanation(result.loadIssue, locale)}`);
-      return;
+    try {
+      const importedFilename = await saveBeforeTransition(async () => {
+        const result = await importFile();
+        if (!("frontmatter" in result)) {
+          if (result.error) useMindMapStore.getState().setStatusMessage(`${t.importOpmlFailed} ${result.error}`);
+          if (result.loadIssue) useMindMapStore.getState().setStatusMessage(`${result.loadIssue.path}: ${loadIssueExplanation(result.loadIssue, locale)}`);
+          return null;
+        }
+        const doc: MindMapDocument = {
+          ...result,
+          nodes: new Map(Object.entries(result.nodes)),
+          references: result.references,
+          derived: result.derived,
+          rawMarkdown: "",
+        };
+        // Drops a reload of the previous note that is still under way.
+        documentRequests.current.begin();
+        rememberOverview();
+        await useMindMapStore.getState().disconnectSync();
+        const filename = result.filePath.split("/").pop() || "";
+        currentFileRef.current = filename;
+        setActiveLocalFilename(filename);
+        setSharedDocument(null);
+        clearForwardNavigation();
+        persistedFileRef.current = { filePath: doc.filePath, content: documentContentKey(doc) };
+        setDocument(doc);
+        return filename;
+      });
+      if (importedFilename === undefined || importedFilename === null) return;
+      if (connectionMode === "remote" && syncUrl && importedFilename) {
+        await connectRemoteFileSync(importedFilename);
+      }
+      await refreshFileList();
+    } catch (error) {
+      console.error("[BloomMD] Import failed:", error);
+      useMindMapStore.getState().setStatusMessage(error instanceof Error ? error.message : t.filesLoadFailed);
     }
-    const doc: MindMapDocument = {
-      ...result,
-      nodes: new Map(Object.entries(result.nodes)),
-      references: result.references,
-      derived: result.derived,
-      rawMarkdown: "",
-    };
-    clearForwardNavigation();
-    persistedFileRef.current = { filePath: doc.filePath, content: documentContentKey(doc) };
-    setDocument(doc);
-    const importedFilename = result.filePath.split("/").pop() || "";
-    currentFileRef.current = importedFilename;
-    if (connectionMode === "remote" && syncUrl && importedFilename) {
-      await connectRemoteFileSync(importedFilename);
-    }
-    await refreshFileList();
-  }, [locale, assertRemoteWriteAccess, clearForwardNavigation, connectionMode, syncUrl, setDocument, refreshFileList, connectRemoteFileSync, t]);
+  }, [locale, assertRemoteWriteAccess, saveBeforeTransition, clearForwardNavigation, rememberOverview, connectionMode, syncUrl, setDocument, refreshFileList, connectRemoteFileSync, t]);
 
   // Export: the toolbar builds the file; the webview cannot reliably download blobs, so the bun
   // process saves it into the Downloads folder and shows it there.
@@ -2304,12 +2336,13 @@ export function App() {
         open={commandPaletteOpen}
         onClose={() => setCommandPaletteOpen(false)}
         onNew={() => toolbarRef.current?.triggerNew()}
+        onNewFile={handlePaletteNewFile}
         onSave={() => void toolbarRef.current?.triggerSave()}
         onImport={() => toolbarRef.current?.triggerImport()}
         onExport={() => toolbarRef.current?.triggerExport()}
         onReload={() => void reload()}
         onOpenHistory={document && !isWorkspaceMindMap(document) ? () => void handleOpenHistory() : undefined}
-        onOpenMindmap={loadFile}
+        onOpenMindmap={navigateToFile}
       />
       {historyOpen && document && (
         <NoteHistoryDialog

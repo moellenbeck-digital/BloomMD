@@ -49,6 +49,12 @@ The files land like the exports above: a browser download in the web app, the Do
 
 `![](images/beach.png)` and `![[beach.png]]` (Obsidian) are resolved relative to the note, in the web app (local folder), on desktop and in the Obsidian plugin by the same rule: `./` and `../` are allowed, and so are spaces and umlauts (`<images/Beach day.png>` or `%20`). Paths that would leave the workspace are never read; a hint with the path appears instead of a broken image icon.
 
+## Import Markdown and move maps
+
+In the web app, **Import** takes several files at once; each becomes its own map. Sign-offs (`verified`) are kept:
+if the text is unchanged, the map still counts as verified. If it was changed, the verification counts as outdated. Knowledge maps that
+an agent creates with its token wait for a release, even with a sign-off.
+
 ## Import OPML
 
 If you are switching from MindNode, Xmind or another outliner, import the OPML file: choose

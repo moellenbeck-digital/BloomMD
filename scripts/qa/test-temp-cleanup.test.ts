@@ -38,10 +38,13 @@ describe("a test run leaves no temp folders behind (#1302)", () => {
     test(root, async () => {
       const temp = join(work, String(index));
       await mkdir(temp);
-      const child = Bun.spawn([process.execPath, "test", probe], {
+      // Bun preloads once, but runs the final file's teardown between iterations (#1505).
+      const child = Bun.spawn([process.execPath, "test", "--rerun-each=2", probe], {
         cwd: join(repository, root), env: { ...process.env, TMPDIR: temp }, stdout: "pipe", stderr: "pipe",
       });
-      expect(await child.exited).toBe(0);
+      const stderr = await new Response(child.stderr).text();
+      expect(await child.exited, stderr).toBe(0);
+      expect(stderr).toContain("2 pass");
       expect((await readdir(temp)).filter((name) => name.startsWith("bloommd-"))).toEqual([]);
     }, 30_000);
   }

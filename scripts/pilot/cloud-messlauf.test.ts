@@ -1020,4 +1020,13 @@ describe("cloud-messlauf: Nachmessung (#827)", () => {
     expect(istStichwortAntwort("agenten-cli", { treffer: [], hinweis: "Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)" })).toBe(true);
     expect(istStichwortAntwort("mcp", { query: "q", hits: [], hint: "semantisch nicht verfügbar · Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)" })).toBe(false);
   });
+
+  test("E11 (#1367): the hint for maps left out as overdue belongs to the keyword search, also joined with the question hint", () => {
+    const overdue = "2 passende Karten sind überfällig oder veraltet (includeStale: true)";
+    expect(istStichwortAntwort("mcp", { query: "q", hits: [], hint: overdue })).toBe(true);
+    expect(istStichwortAntwort("agenten-cli", { treffer: [], hinweis: overdue })).toBe(true);
+    expect(istStichwortAntwort("mcp", { query: "q", hits: [], hint: `${overdue} · Mit Stichwörtern suchen (2–3 Wörter, keine ganze Frage)` })).toBe(true);
+    expect(istStichwortAntwort("mcp", { query: "q", hits: [], hint: `semantisch nicht verfügbar · ${overdue}` })).toBe(false);
+    expect(istStichwortAntwort("mcp", { query: "q", hits: [], hint: "0 passende Karten sind überfällig oder veraltet (includeStale: true)" })).toBe(false);
+  });
 });

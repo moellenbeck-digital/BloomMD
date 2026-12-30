@@ -1,13 +1,30 @@
 /** Keep-alive of the test servers; why: `scripts/next-keep-alive.cjs` (#1255). The path is relative to the app folder. */
 const DEV_KEEP_ALIVE = "--require ../../scripts/next-keep-alive.cjs";
 
+/**
+ * Heap ceiling (MB) of the CI dev server. A suite that compiles many routes (the agent-gate cloud suite, with `/mcp` and the
+ * knowledge tools since #1301) sets `PLAYWRIGHT_NODE_HEAP_MB` higher; Next restarts the server when it nears the ceiling,
+ * which breaks the request in flight.
+ */
+const CI_HEAP_MB = () => process.env.PLAYWRIGHT_NODE_HEAP_MB?.trim() || "6144";
+
+// Only test.trace is used by scripts/qa/first-failure.ts. Capturing the DOM and network
+// of every client on every first attempt pushed the offline suite past its budget (#1510).
+export const firstFailureTrace = {
+  mode: "retain-on-first-failure",
+  screenshots: false,
+  snapshots: false,
+  sources: false,
+  attachments: false,
+} as const;
+
 export function nextDevCommand(port: number): string {
   // The E2E auth bypass is deliberately unavailable in production. Use webpack in
   // CI (Turbopack can serve a partially initialised route tree at startup), but lift
   // Node's default heap ceiling: a long suite compiles many app routes and otherwise
   // makes Next restart the development server mid-run.
   return process.env.CI
-    ? `NODE_OPTIONS='--max-old-space-size=6144 ${DEV_KEEP_ALIVE}' bunx next dev --webpack -p ${port}`
+    ? `NODE_OPTIONS='--max-old-space-size=${CI_HEAP_MB()} ${DEV_KEEP_ALIVE}' bunx next dev --webpack -p ${port}`
     : `NODE_OPTIONS="$NODE_OPTIONS ${DEV_KEEP_ALIVE}" bun run dev -- -p ${port}`;
 }
 

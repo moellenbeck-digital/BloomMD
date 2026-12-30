@@ -16,6 +16,7 @@ let dbReads: string[] = [];
 let failing = new Set<string>();
 let bundledCalls = 0;
 let databaseDown = false;
+let ownProposals: Array<Record<string, unknown>> = [];
 
 const map = (title: string, word: string) => `# ${title}\n\n## ${word}\n\nText ${word}\n`;
 const BROKEN = "Offen – Kaputt.md";
@@ -56,6 +57,8 @@ mock.module("../../../../../lib/db", () => ({
   listCloudRevisions: async () => [],
   readCloudRevisionMarkdown: async () => null,
   getAgentTokenRights: async () => rights,
+  // #1298: the open proposals of the calling token (new maps only); the bundled read gives them back marked as not released.
+  listOwnPendingAgentProposals: async (input: { tokenId: string }) => ownProposals.filter((entry) => entry.tokenId === input.tokenId),
   // Bun shares module mocks across test files; keep what request-security needs from lib/db.
   consumeRateLimit: async () => null,
 }));
@@ -80,6 +83,7 @@ beforeEach(() => {
   failing = new Set();
   bundledCalls = 0;
   databaseDown = false;
+  ownProposals = [];
   stored[BROKEN] = "---\ntitle: [unclosed\n---\n# Kaputt\n";
 });
 
@@ -93,6 +97,16 @@ describe("POST /api/mindmaps/agent-access/read-many (#1364)", () => {
     expect(Object.keys(first!).sort()).toEqual(["filePath", "frontmatter", "nodes", "preamble", "rootId", "storage"]);
     expect(first!.storage).toMatchObject({ mode: "database", version: 4, workspaceId: WS, permission: "write" });
     expect(Object.values(first!.nodes).map((node) => node.title)).toContain("Gemeinwort zwei");
+  });
+
+  test("the own open proposal of the token comes back marked as not released (#1298); another token gets null", async () => {
+    ownProposals = [{ id: "prop-1", tokenId: "tok-1", workspaceId: WS, agentName: "Bot", tool: "bloommd_create_map", filename: "Offen – Vorschlag.md", area: "Offen", baseVersion: null, proposedMarkdown: map("Vorschlag", "Gemeinwort Vorschlag"), createdAt: "2026-12-30T08:00:00Z" }];
+    const own = (await (await call({ paths: ["Offen – Eins.md", "Offen – Vorschlag.md"] })).json()) as { documents: Array<{ proposed?: boolean; proposalId?: string; notice?: string; storage: { permission: string } } | null> };
+    expect(own.documents[0]).not.toHaveProperty("proposed");
+    expect(own.documents[1]).toMatchObject({ proposed: true, proposalId: "prop-1", storage: { permission: "read" } });
+    expect(own.documents[1]!.notice).toContain("nicht freigegeben");
+    identity = { ...agentIdentity, tokenId: "tok-2" };
+    expect((await (await call({ paths: ["Offen – Vorschlag.md"] })).json())).toEqual({ documents: [null] });
   });
 
   test("a map the token may not read is null — the same entry as a map that does not exist — and its text never leaves", async () => {

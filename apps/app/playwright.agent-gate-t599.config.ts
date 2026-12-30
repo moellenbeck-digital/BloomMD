@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 import { MAIL_OUTBOX_PATH } from "./e2e/fixtures/mail-outbox";
-import { nextServerCommand } from "./playwright-server";
+import { firstFailureTrace, nextServerCommand } from "./playwright-server";
 
 /**
  * `agent gate start` and `agent gate finish` in the cloud (#599 K6, #600 K7), local stage: real database, real auth (no auth bypass), a real agent token.
@@ -40,7 +40,7 @@ process.env.PLAYWRIGHT_NODE_HEAP_MB = process.env.PLAYWRIGHT_NODE_HEAP_MB ?? "92
 
 export default defineConfig({
   testDir: "./e2e",
-  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|agent-karte-doppelt-409-t1310|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882|remote-mcp-t1301)\.spec\.ts/,
+  testMatch: /(agent-gate-(start-cloud-t599|finish-cloud-t600)|agent-bereich-unbekannt-t1297|agent-vorschlaege-sichtbar-t1298|agent-karte-doppelt-409-t1310|team-init-cloud-t743|palette-inhaltssuche-cloud-t835|knoten-kommentare-t469|cross-map-save-target-t882|remote-mcp-t1301)\.spec\.ts/,
   // Generous waits: they were set for `next dev`, which compiles a route on its first request (CI run of #662).
   timeout: 300_000,
   expect: { timeout: 60_000 },
@@ -51,7 +51,7 @@ export default defineConfig({
   use: {
     baseURL,
     actionTimeout: 30_000,
-    trace: "on-first-retry",
+    trace: firstFailureTrace,
     screenshot: "only-on-failure",
   },
   webServer: {

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getApiRequestIdentity } from "../../../../../lib/auth";
+import { PROPOSED_NOTICE, withOwnProposals } from "../../../../../lib/agent-own-proposals";
 import { getMindmapStorage } from "../../../../../lib/mindmap-storage";
 import { assertSameOriginForIdentity, readJsonBody } from "../../../../../lib/request-security";
 import { workspaceErrorResponse } from "../../../../../lib/workspace-api";
@@ -47,6 +48,8 @@ export async function POST(request: Request) {
   try {
     // A read, although it travels as POST: the storage is resolved as for a GET (an agent token reads, it never writes here).
     store = await getMindmapStorage(new Request(request.url, { method: "GET", headers: request.headers }), identity);
+    // As in the single read: an agent token also gets its own open proposals, marked as not released (#1298).
+    if (store.mode === "database") store = await withOwnProposals(store, identity, store.workspace?.id);
   } catch (err) {
     console.error("[BloomMD] Mindmap workspace resolution failed:", err instanceof Error ? err.name : "unknown");
     return workspaceErrorResponse(err, "Maps could not be read.");
@@ -59,6 +62,7 @@ export async function POST(request: Request) {
     rootId: doc.rootId,
     preamble: doc.preamble ?? "",
     storage: doc.storage,
+    ...(doc.storage?.proposed ? { proposed: true, proposalId: doc.storage.proposalId, notice: PROPOSED_NOTICE } : {}),
   });
   const documents: Array<Record<string, unknown> | null> = [];
   if (store.readMany) {

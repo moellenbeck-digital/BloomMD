@@ -1,6 +1,7 @@
 # Changelog
 
 ## In Entwicklung
+- Behoben (Web-App): „Neu laden“ während eines laufenden Umbenennens stört das Umbenennen nicht mehr. / Fixed (web app): "Reload" during a running rename no longer interferes with it (ticket 1213)
 - Behoben (Web-App): Nach „Neu laden“ blieb die Synchronisation aus. Die App verbindet die Notiz jetzt wieder. / Fixed (web app): sync stayed off after "Reload". The app now joins the note again (ticket 1213)
 - Behoben (Agent-Werkzeuge, Suche): `bloommd_search` durchsucht im Vault jetzt alle Karten. Bisher fehlten bei mehr als 5.000 Markdown-Dateien Treffer ohne Hinweis. Andere Auflistungen (etwa Aufgaben und Entscheidungen) behalten die Grenze (Ticket 1264). / Fixed (agent tools, search): `bloommd_search` now searches all maps of a vault. Before, hits were missing without a notice beyond 5,000 Markdown files. Other listings (such as tasks and decisions) keep the limit (ticket 1264).
 - Neu (Agent-Werkzeuge): `bloommd-wiki agent freigabe freigeben|ablehnen <vault> <pfad> --als <kennung> --anzeige <name> --version <v>` lässt ein Programm, das den Vault einbettet, für eine Person freigeben oder ablehnen. Nur der Owner, nur mit Prüferliste und nur für die gesehene Version; Selbstfreigaben werden gekennzeichnet, jede Entscheidung steht im Protokoll (Ticket 1475). / New (agent tools): `agent freigabe … --als` lets a program that embeds the vault release or reject a map for a person. Owner only, reviewer list required, bound to the version seen; self-release is marked and every decision is logged (ticket 1475).

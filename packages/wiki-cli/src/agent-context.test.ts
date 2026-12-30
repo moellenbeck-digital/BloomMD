@@ -309,6 +309,13 @@ describe("agent context: judgeContextCard and links", () => {
     expect(judge(card("X", { verifiedBy: "Coder" }), " coder ")).toEqual({ frei: false, grund: "selbst_verifiziert" });
   });
 
+  test("#1507: a card is no Wiki-bundle page; without `type` it stays a released card, whatever okf_version it carries", () => {
+    // `agent context` reads cards of the knowledge store (areas of the vault), not a Wiki bundle: there is no bundle index.md
+    // that declares an OKF version, and a card without `type` is `karte` by design. The v0.3 rule "no type, no page" belongs to
+    // `readBundle` in @bloommd/core/wiki and does not apply here.
+    expect(judge(card("X").replace("---\n", '---\nokf_version: "0.3"\n'))).toEqual({ frei: true, typ: "karte" });
+  });
+
   test("an old-rule card (no freigabe field, status bestätigt, valid sign-off) counts as released", () => {
     const body = ["# X <!-- bloommd:id=root -->", "", "Text", ""].join("\n");
     const old = ["---", "type: skill", "status: bestätigt", `review_by: ${FUTURE}`, "verified:", "  - by: Max", '    at: "2026-12-01"', `    content_hash: ${JSON.stringify(hashWikiBody(body))}`, "---", body].join("\n");

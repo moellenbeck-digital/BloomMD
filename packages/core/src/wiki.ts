@@ -12,6 +12,8 @@ export { hashWikiBody };
 export const WIKI_BUNDLE_VERSION = "0.2";
 /** Versions BloomMD reads: bundles of earlier BloomMD versions, and v0.3 bundles of other tools (BloomMD itself writes `WIKI_BUNDLE_VERSION`). */
 export const SUPPORTED_OKF_VERSIONS = ["0.1", "0.2", "0.3"] as const;
+/** The first OKF version in which a `.md` file without `type` is no page (#1507). */
+const TYPELESS_NO_PAGE_FROM = "0.3";
 const MAX_PAGE_BYTES = 2_000_000;
 
 export type WikiIssueCode =
@@ -476,6 +478,28 @@ export function parseWikiPage(path: string, raw: string): WikiPage {
   };
 }
 
+/**
+ * The `okf_version` the bundle declares in its `index.md`. `null` without an index, without a version and for a header
+ * that cannot be parsed: such a bundle behaves as before (#1507).
+ */
+export function declaredWikiVersion(index: string | null): string | null {
+  if (index === null) return null;
+  try {
+    return str(parseFrontmatter(index).data.okf_version);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The files of a bundle that count as pages. From the declared OKF v0.3 on, a `.md` file without `type` (a README.md,
+ * say) is no page; in 0.1/0.2 and without a version it stays one. The one place that knows this rule: every read of a
+ * bundle (list, search, agent tools, export, status) goes through `readBundle` and thereby through here (#1507).
+ */
+export function wikiPagesOf<T extends { type: string | null }>(pages: readonly T[], version: string | null): T[] {
+  return version === TYPELESS_NO_PAGE_FROM ? pages.filter((page) => page.type) : [...pages];
+}
+
 export async function readWikiBundle(rootDir: string): Promise<WikiBundle> {
   return readBundle(rootDir);
 }
@@ -526,7 +550,7 @@ async function readBundle(rootDir: string, unreadable?: WikiUnreadablePage[]): P
     readFile(join(root, "log.md"), "utf8").catch(() => null),
   ]);
   const read = await Promise.all(paths.filter((path) => path !== "index.md" && path !== "log.md").map((path) => readPage(root, path, unreadable)));
-  const pages = read.filter((page): page is WikiPage => page !== null);
+  const pages = wikiPagesOf(read.filter((page): page is WikiPage => page !== null), declaredWikiVersion(index));
   unreadable?.sort((a, b) => a.path.localeCompare(b.path));
   return { rootDir: root, pages, index, log };
 }
@@ -771,7 +795,7 @@ export async function lintWikiBundle(rootDir: string, sourceHashes: WikiSourceHa
   }
 
   for (const page of bundle.pages) {
-    if (!page.type) issues.push({ code: "missing-type", path: page.path, message: "Every Wiki page needs a non-empty YAML type." });
+    if (!page.type) issues.push({ code: "missing-type", path: page.path, message: "Every Wiki page needs a non-empty YAML type. Ohne type: wird in v0.3 keine Seite mehr (nicht in Liste, Suche, Export)." });
     if (page.rawStatus && lifecycleOf(page.type, page.rawStatus) === null) {
       const defined = isLearning(page.type) ? `Learnings use ${Object.keys(LEARNING_STATUS_LIFECYCLE).join(", ")}` : `OKF defines ${WIKI_PAGE_STATUSES.join(", ")} (${Object.entries(WIKI_STATUS_ALIASES).map(([alias, target]) => `${alias} = ${target}`).join(", ")})`;
       issues.push({

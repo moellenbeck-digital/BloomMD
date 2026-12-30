@@ -427,6 +427,7 @@ jobs:
           e2e/tabs-verdeckt-t1209.spec.ts
           e2e/agent-token-lesegrenze-t598.spec.ts
           e2e/agent-rechte-ohne-eintrag-kein-t705.spec.ts
+          e2e/node-commands-t1267.spec.ts
       # Mobile touch matrix (@t66, #1034; Refs #862, #1003): e2e/mobile-matrix.spec.ts in the project chromium-mobile (Pixel 5,
       # portrait and landscape, zoom, gestures, keyboard). The run above only has mobile-smoke; the matrix ran nowhere in CI, so
       # the landscape case could be red on main unnoticed (#1024, PR #1030). It reuses the production build above and costs

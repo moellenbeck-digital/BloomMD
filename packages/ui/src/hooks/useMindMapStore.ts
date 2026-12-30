@@ -19,6 +19,7 @@ import {
   yResolveConflict,
   hashSharedDocumentMarkdown,
   serializeForTransport,
+  withTaskStatus,
 } from "@bloommd/core/browser";
 import type { Node, Edge } from "@xyflow/react";
 import { forgetLayout, type EdgeMode, type MindMapNodeData } from "./useMindMapLayout";
@@ -50,6 +51,7 @@ export interface RemoteUser {
 }
 
 export type CanvasMode = "map" | "outline" | "presentation" | "reading";
+export type TaskChange = NonNullable<MindMapNodeMetadata["status"]> | "make-task";
 
 /** Pan/zoom of the map canvas, mirrors the React Flow viewport. */
 export interface MapViewport {
@@ -196,6 +198,8 @@ interface MindMapState {
   toggleCollapse: (nodeId: string) => void;
   updateNodeContent: (nodeId: string, content: string) => void;
   updateNodeMetadata: (nodeId: string, metadata: MindMapNodeMetadata | undefined) => void;
+  /** Status for every selected task, or new tasks from topics: one transaction, one undo (#1267). */
+  setTaskStatus: (nodeIds: string[], change: TaskChange) => void;
   renameNode: (nodeId: string, newTitle: string) => void;
   moveNode: (nodeId: string, newParentId: string, index?: number) => void;
   addChildNode: (parentId: string, title: string) => string | null;
@@ -1311,6 +1315,30 @@ export const useMindMapStore = create<MindMapState>((set, get) => ({
     if (readOnly) { reportBlockedEdit(set, new Error("This workspace is read-only.")); return; }
     if (!yDoc) return;
     yUpdateNodeMetadata(yDoc, nodeId, metadata);
+  },
+
+  setTaskStatus: (nodeIds, change) => {
+    const { yDoc, document: doc, undoManager, readOnly } = get();
+    if (readOnly) { reportBlockedEdit(set, new Error("This workspace is read-only.")); return; }
+    if (!yDoc || !doc) return;
+    const updates = nodeIds.flatMap((nodeId): Array<[string, MindMapNodeMetadata]> => {
+      const node = doc.nodes.get(nodeId);
+      if (!node) return [];
+      const metadata = node.metadata;
+      if (change === "make-task") {
+        // Only topics: another type would lose what its fields hold.
+        return (metadata?.kind ?? "topic") === "topic" ? [[nodeId, withTaskStatus({ ...metadata, kind: "task" }, "open")]] : [];
+      }
+      return metadata?.kind === "task" && metadata.status !== change ? [[nodeId, withTaskStatus(metadata, change)]] : [];
+    });
+    if (updates.length === 0) return;
+    undoManager?.stopCapturing();
+    yDoc.transact(() => {
+      for (const [nodeId, metadata] of updates) yUpdateNodeMetadata(yDoc, nodeId, metadata);
+    });
+    undoManager?.stopCapturing();
+    // Otherwise undo would treat the next step as "remove the node just created".
+    set({ statusMessage: null, lastCreatedNodeId: null, lastCreatedParentId: null, lastCreatedInitialTitle: null });
   },
 
   dismissReplacedTitle: () => set({ replacedTitle: null }),

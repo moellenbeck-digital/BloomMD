@@ -1099,7 +1099,9 @@ jobs:
   #  - No docker-hub-mirror: it reconfigures the Docker daemon of the VM, which a container does not reach; the images
   #    come from mcr.microsoft.com and mirror.gcr.io anyway.
   #  - No browser cache: the browsers are in the image (PLAYWRIGHT_BROWSERS_PATH=/ms-playwright).
-  #  - The test step also writes its output to a log (tee) for the case count in the summary.
+  #  - The test step also writes its output to a log (tee) and its start and end time to a file, for the case count and
+  #    the times in the summary (the step timestamps of the Actions API lag behind while the job is still running).
+  #  - Shell: a container job runs `sh -e` by default, the scripts here need bash (pipefail, arrays).
   trial-agent-gate-container:
     runs-on: ubuntu-24.04
     if: github.event_name == 'workflow_dispatch' && inputs.run_playwright_container_trial == true
@@ -1107,6 +1109,9 @@ jobs:
     permissions:
       contents: read
       actions: read # the summary step reads the step timestamps of this job
+    defaults:
+      run:
+        shell: bash
     container:
       image: mcr.microsoft.com/playwright:v1.62.1-noble@sha256:dcc5531e97840b9b5e794f2814476b21571c5124a3fca2267d73041f56e7580e
       options: --init --ipc=host
@@ -1173,15 +1178,19 @@ jobs:
           PLAYWRIGHT_SERVER_MODE: production
         run: |
           set -o pipefail
-          bun run test:e2e:agent-gate 2>&1 | tee "$RUNNER_TEMP/agent-gate.log"
+          echo "start=$(date +%s)" > "$RUNNER_TEMP/agent-gate.times"
+          code=0
+          bun run test:e2e:agent-gate 2>&1 | tee "$RUNNER_TEMP/agent-gate.log" || code=$?
+          echo "end=$(date +%s)" >> "$RUNNER_TEMP/agent-gate.times"
+          exit "$code"
       - *first-failure
       - name: Job summary with pull, start and test times
         if: always()
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TRIAL_JOB_NAME: trial-agent-gate-container
-          TRIAL_TEST_STEP: Run agent gate cloud end-to-end tests
           TRIAL_TEST_LOG: ${{ runner.temp }}/agent-gate.log
+          TRIAL_TEST_TIMES: ${{ runner.temp }}/agent-gate.times
         run: node scripts/ci-trial-timings.mjs
 
   # The gate. Green only if `changes` and every part report success; failure, cancelled and skipped are red

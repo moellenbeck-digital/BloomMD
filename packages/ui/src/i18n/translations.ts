@@ -414,6 +414,7 @@ export interface Translations {
   syncRoomSaveFailed: string;
   fileSaveFailed: string;
   externalOpenTimedOut: string;
+  missingNote: string;
   renameConflict: string;
   renameFailed: string;
   deleteFailed: string;
@@ -1054,7 +1055,8 @@ export const translations: Record<Locale, Translations> = {
     syncRoomSaveFailed: "Synchronisation nicht verfügbar. Lokale Änderung bleibt erhalten; später erneut speichern.",
     fileSaveFailed: "Datei konnte nicht gespeichert werden.",
     externalOpenTimedOut: "Die Datei wurde nicht geöffnet: Das Speichern dauerte länger als 60 Sekunden. Öffne sie erneut.",
-    renameConflict: "Der gewünschte Dateiname ist bereits vergeben.",
+    missingNote: "Diese Notiz gibt es nicht mehr.",
+    renameConflict: "Eine Notiz mit diesem Namen gibt es schon.",
     renameFailed: "Mindmap konnte nicht umbenannt werden.",
     deleteFailed: "Mindmap konnte nicht gelöscht werden.",
     derivedWorkspaceExport: "Workspace-Ansichten werden nicht als einzelne Markdown-Datei exportiert. Öffne einen Datei-Node für den Datei-Export.",
@@ -1688,7 +1690,8 @@ export const translations: Record<Locale, Translations> = {
     syncRoomSaveFailed: "Sync unavailable. Local change is kept; retry after reconnect.",
     fileSaveFailed: "The file could not be saved.",
     externalOpenTimedOut: "The file was not opened: saving took longer than 60 seconds. Open it again.",
-    renameConflict: "The requested filename is already in use.",
+    missingNote: "This note no longer exists.",
+    renameConflict: "A note with this name already exists.",
     renameFailed: "The mindmap could not be renamed.",
     deleteFailed: "The mindmap could not be deleted.",
     derivedWorkspaceExport: "Workspace views are not exported as a single Markdown file. Open a file node to export the file.",

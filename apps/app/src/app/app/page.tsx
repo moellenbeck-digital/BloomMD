@@ -1134,31 +1134,41 @@ function HomeContent({
   );
 
   /**
-   * Records whether an opening opened its note, for the earlier ones waiting on it.
-   *
-   * A discard lasts until the openings have ended: a note still on screen then (failed read,
-   * back to its tab) is saved like any other again, so later input is not lost.
+   * Ends one choice under way. A discard lasts until all have ended, or the latest one has opened its
+   * note: a note still on screen then (failed read) is saved like any other again, so later input is
+   * not lost.
    */
-  const trackOpening = useCallback(async (start: () => Promise<boolean>): Promise<boolean> => {
-    const before = openRequestRef.current;
-    const opening = start();
-    // Read before the first await: the number of the opening just started.
-    const request = openRequestRef.current;
-    if (request !== before) openingsRef.current.set(request, opening.catch(() => false));
-    pendingOpeningsRef.current += 1;
-    let opened = false;
-    try {
-      opened = await opening;
-      return opened;
-    } finally {
-      pendingOpeningsRef.current -= 1;
-      // A failed latest opening leaves the discard to an earlier one that may still take over.
-      if (pendingOpeningsRef.current === 0 || (opened && request === openRequestRef.current)) {
-        discardedRef.current = null;
-        useMindMapStore.getState().keepUnsaved();
-      }
+  const endOpening = useCallback((latestOpened: boolean) => {
+    pendingOpeningsRef.current -= 1;
+    // A failed latest opening leaves the discard to an earlier one that may still take over.
+    if (pendingOpeningsRef.current === 0 || latestOpened) {
+      discardedRef.current = null;
+      useMindMapStore.getState().keepUnsaved();
     }
   }, []);
+
+  /**
+   * Records whether an opening opened its note, for the earlier ones waiting on it. One that left the
+   * screen alone because `holdsScreen` counts as opened for them: none of them may replace it.
+   */
+  const trackOpening = useCallback(
+    async (start: () => Promise<boolean>, holdsScreen: () => boolean = () => false): Promise<boolean> => {
+      const before = openRequestRef.current;
+      const opening = start();
+      // Read before the first await: the number of the opening just started.
+      const request = openRequestRef.current;
+      if (request !== before) openingsRef.current.set(request, opening.catch(() => false).then((opened) => opened || holdsScreen()));
+      pendingOpeningsRef.current += 1;
+      let opened = false;
+      try {
+        opened = await opening;
+        return opened;
+      } finally {
+        endOpening(opened && request === openRequestRef.current);
+      }
+    },
+    [endOpening],
+  );
 
   /** Resolves to false, without opening anything, when pending edits could not be saved first. */
   const readLocalFile = useCallback(
@@ -1202,7 +1212,11 @@ function HomeContent({
   );
 
   const openLocalFile = useCallback(
-    (...args: Parameters<typeof readLocalFile>) => trackOpening(() => readLocalFile(...args)),
+    (...[path, preserveForwardNavigation, origin, keepScreen]: Parameters<typeof readLocalFile>) => {
+      let kept = false;
+      const ask = keepScreen && (() => (kept = keepScreen()));
+      return trackOpening(() => readLocalFile(path, preserveForwardNavigation, origin, ask), () => kept);
+    },
     [trackOpening, readLocalFile],
   );
 
@@ -1244,31 +1258,37 @@ function HomeContent({
       takeOver?: () => Promise<boolean>,
     ) => {
       openRequestRef.current += 1;
-      const MAX_FILES = 500;
-      const entries = files.slice(0, MAX_FILES);
-      const { files: loaded, issues } = await readFolderNotes(workspace, entries);
-      if (takeOver && !(await takeOver())) return;
-      clearLocalForwardNavigation();
-      setWorkspaceMapError(
-        files.length > MAX_FILES
-          ? locale === "en"
-            ? `Large workspace: the map shows the first ${MAX_FILES} of ${files.length} files.`
-            : `Sehr großer Workspace: die Karte zeigt die ersten ${MAX_FILES} von ${files.length} Dateien.`
-          : null,
-      );
+      // Under way like any opening: a discard must outlast it, although no earlier choice waits on it.
+      pendingOpeningsRef.current += 1;
+      try {
+        const MAX_FILES = 500;
+        const entries = files.slice(0, MAX_FILES);
+        const { files: loaded, issues } = await readFolderNotes(workspace, entries);
+        if (takeOver && !(await takeOver())) return;
+        clearLocalForwardNavigation();
+        setWorkspaceMapError(
+          files.length > MAX_FILES
+            ? locale === "en"
+              ? `Large workspace: the map shows the first ${MAX_FILES} of ${files.length} files.`
+              : `Sehr großer Workspace: die Karte zeigt die ersten ${MAX_FILES} von ${files.length} Dateien.`
+            : null,
+        );
 
-      setFolderLoadIssues(issues);
-      setWorkspaceGraphFiles(loaded);
-      currentFileRef.current = source;
-      setDocument(
-        buildWorkspaceMindMap(loaded, {
-          title: workspace.name,
-          source: workspace.name,
-        }),
-      );
-      setMapView("document");
+        setFolderLoadIssues(issues);
+        setWorkspaceGraphFiles(loaded);
+        currentFileRef.current = source;
+        setDocument(
+          buildWorkspaceMindMap(loaded, {
+            title: workspace.name,
+            source: workspace.name,
+          }),
+        );
+        setMapView("document");
+      } finally {
+        endOpening(false);
+      }
     },
-    [clearLocalForwardNavigation, setDocument],
+    [clearLocalForwardNavigation, endOpening, setDocument],
   );
 
   const chooseBrowserWorkspace = useCallback(async () => {

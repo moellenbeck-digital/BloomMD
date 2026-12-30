@@ -585,8 +585,9 @@ function HomeContent({
     /** The note the dialog was opened for, and its workspace. */
     workspaceId: string | null;
     documentId: string | undefined;
-    /** The edit revision `mine` was taken at. */
+    /** The edit revision `mine` was taken at, and the session it counts in: a rebuilt one starts over. */
     revision: number;
+    yDoc: unknown;
   } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{
     filename: string;
@@ -1013,6 +1014,7 @@ function HomeContent({
             workspaceId: doc.storage?.mode === "database" ? doc.storage.workspaceId : null,
             documentId: doc.storage?.documentId,
             revision: savedRevision,
+            yDoc: written,
           });
           return "blocked";
         }
@@ -3819,7 +3821,7 @@ function HomeContent({
                 // of the answers, so then the queue stays. Asked only when the note is there.
                 const dropSettled = () => {
                   const now = useMindMapStore.getState();
-                  return now.editRevision === pending.revision ? now.discardSync(true) : undefined;
+                  return now.yDoc === pending.yDoc && now.editRevision === pending.revision ? now.discardSync(true) : undefined;
                 };
                 return reload(false, current?.storage?.mode === "database" ? dropSettled : undefined);
               }

@@ -401,6 +401,28 @@ describe("conflict dialog with a sync session (#1419)", () => {
     });
   }
 
+  for (const choice of ["conflict-keep-mine", "conflict-reload", "conflict-save-copy"]) {
+    test(`${choice}: a session rebuilt under the dialog keeps its queue, even at the same edit count`, async () => {
+      // A queue restored late replaces the document and counts edits from the start again.
+      const shown = useMindMapStore.getState().editRevision;
+      await act(async () => {
+        const { document: doc, setDocument, connectSyncUrl } = useMindMapStore.getState();
+        setDocument(doc);
+        connectSyncUrl("ws://127.0.0.1:9/ws/a.md");
+      });
+      await until(() => useMindMapStore.getState().syncProvider !== null && useMindMapStore.getState().offlinePending);
+      await act(async () => {
+        const { document: doc, updateNodeContent } = useMindMapStore.getState();
+        for (let i = 0; i < shown; i += 1) updateNodeContent(doc!.rootId, `Später ${i}`);
+      });
+      expect(useMindMapStore.getState().editRevision).toBe(shown);
+      cleared = 0;
+      await answerDialog(choice);
+      for (let i = 0; i < 40; i += 1) await tick();
+      expect(cleared).toBe(0);
+    });
+  }
+
   test("the stored note is on screen before the queue has been read, so no input can fall between", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });

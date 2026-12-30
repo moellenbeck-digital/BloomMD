@@ -2,6 +2,10 @@
 
 ## In Entwicklung
 
+## [Web-App 0.8.0-develop.87, Marketing 0.8.0-develop.87, Sync 0.8.0-develop.87] - 30.12.2026
+- Keine Änderungen für Anwender (Ticket 1479: CI-Abhängigkeit tar auf 8.1.9 angehoben, bun audit grün; Ticket 1300: nur Tests). / No user-facing changes (ticket 1479: CI dependency tar raised to 8.1.9, bun audit green; ticket 1300: tests only).
+
+
 ## [Web-App 0.8.0-develop.86, Marketing 0.8.0-develop.86, Sync 0.8.0-develop.86, Wiki-CLI 0.8.0-develop.86] - 29.12.2026
 - Neu (Wiki): Bündel im Open Knowledge Format v0.3 werden gelesen, `superseded_by` nennt Agenten die Nachfolgeseite. Ein unbekannter `status` zählt als Entwurf statt als stabil, und eine Prüfung gilt nicht mehr, wenn die Seite danach neu erzeugt wurde (`generated.at`). Geschrieben wird weiter v0.2. / New (wiki): bundles in the Open Knowledge Format v0.3 are read, and `superseded_by` tells agents the replacement page. An unknown `status` counts as draft instead of stable, and a sign-off no longer holds once the page was generated again (`generated.at`). BloomMD still writes v0.2.
 - Behoben (Wiki): Seiten, deren `stale_after` eine Uhrzeit enthält, laufen jetzt ab, auch in der exportierten Wiki-Seite. Ein nicht lesbares Datum gilt als abgelaufen und wird im Lint genannt. / Fixed (wiki): pages whose `stale_after` includes a time now expire, also in the exported wiki page. An unreadable date counts as expired and is named by lint.

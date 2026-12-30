@@ -542,7 +542,8 @@ export type BloomMDRPC = {
        */
       externalFileOpened: { kind: "file" | "folder"; filename: string | null; nodeId?: string | null };
       aboutRequested: Record<string, never>;
-      externalOpenAborted: Record<string, never>;
+      /** `no-answer`: saving took longer than the request may wait, so the view has to say it (#1379). */
+      externalOpenAborted: { reason?: "no-answer" };
       /** Close window (Cmd+W / menu) or quit (Cmd+Q / menu): save first, then answer with `answerClose`. */
       closeRequested: { intent: "close" | "quit" };
       /** Outcome of a `chooseDirectory`, `chooseResourceFile` or `importFile` request started earlier. */

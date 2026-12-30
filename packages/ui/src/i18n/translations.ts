@@ -413,6 +413,7 @@ export interface Translations {
   syncRoomActive: string;
   syncRoomSaveFailed: string;
   fileSaveFailed: string;
+  externalOpenTimedOut: string;
   renameConflict: string;
   renameFailed: string;
   deleteFailed: string;
@@ -1052,6 +1053,7 @@ export const translations: Record<Locale, Translations> = {
     syncRoomActive: "Dieses Dokument ist aktuell in einer Sync-Sitzung geöffnet. Änderungen werden über die Verbindung gespeichert.",
     syncRoomSaveFailed: "Synchronisation nicht verfügbar. Lokale Änderung bleibt erhalten; später erneut speichern.",
     fileSaveFailed: "Datei konnte nicht gespeichert werden.",
+    externalOpenTimedOut: "Die Datei wurde nicht geöffnet: Das Speichern dauerte länger als 60 Sekunden. Öffne sie erneut.",
     renameConflict: "Der gewünschte Dateiname ist bereits vergeben.",
     renameFailed: "Mindmap konnte nicht umbenannt werden.",
     deleteFailed: "Mindmap konnte nicht gelöscht werden.",
@@ -1685,6 +1687,7 @@ export const translations: Record<Locale, Translations> = {
     syncRoomActive: "This document is currently open in a sync session. Changes are saved through the connection.",
     syncRoomSaveFailed: "Sync unavailable. Local change is kept; retry after reconnect.",
     fileSaveFailed: "The file could not be saved.",
+    externalOpenTimedOut: "The file was not opened: saving took longer than 60 seconds. Open it again.",
     renameConflict: "The requested filename is already in use.",
     renameFailed: "The mindmap could not be renamed.",
     deleteFailed: "The mindmap could not be deleted.",

@@ -6,7 +6,7 @@ function setup(hold: () => Promise<{ saved: boolean }> = async () => ({ saved: t
   const gate = createExternalOpenGate({
     viewReady: () => ready,
     holdView: () => { log.push("hold"); return hold(); },
-    releaseView: () => { log.push("release"); },
+    releaseView: (reason) => { log.push(reason ? `release ${reason}` : "release"); },
     onBlocked: () => { log.push("blocked"); },
   });
   const open = (name: string, work: () => Promise<void> = async () => {}) => gate(async () => { log.push(`switch ${name}`); await work(); log.push(`done ${name}`); });
@@ -28,7 +28,7 @@ test("#1376 a failed save switches nothing, releases the view and shows it", asy
 test("#1376 a view that does not answer switches nothing", async () => {
   const { log, open } = setup(async () => { throw new Error("RPC request timed out."); });
   expect(await open("a")).toBe(false);
-  expect(log).toEqual(["hold", "release", "blocked"]);
+  expect(log).toEqual(["hold", "release no-answer", "blocked"]);
 });
 
 test("#1376 quick successive opens run one after the other", async () => {

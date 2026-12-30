@@ -11,7 +11,7 @@
  * K3 0.2: README in Liste und Suche, Zähler „2 von 2“; `/api/wiki` führt `missing-type` für README.md.
  * K4 0.2: `bloommd-wiki lint` nennt `missing-type` für README.md mit „wird in v0.3 keine Seite“.
  */
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import { WIKI_CLI } from "./learnings-w0-paths";
 import {
@@ -46,7 +46,7 @@ function lint(): string {
   return result.stdout + result.stderr;
 }
 
-async function api(request: Parameters<Parameters<typeof test>[2]>[0]["request"]): Promise<ApiWiki> {
+async function api(request: APIRequestContext): Promise<ApiWiki> {
   const response = await request.get("/api/wiki");
   expect(response.ok()).toBe(true);
   return (await response.json()) as ApiWiki;

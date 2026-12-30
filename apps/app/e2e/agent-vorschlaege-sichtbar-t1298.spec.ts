@@ -7,7 +7,7 @@
  *  K3 Agent A legt eine zweite Karte mit Verweis (Relation) auf den offenen Vorschlag an; das wird angenommen, ein Verweis ins Leere nicht.
  *  K4 Agent A listet seine eigenen offenen Vorschläge (`bloommd_my_proposals`, `GET /api/mindmaps/agent-access/proposals`).
  *  K5 Agent B (anderes Token, gleicher Bereich, Leserecht) findet den Vorschlag von A weder in Suche noch Liste, liest ihn nicht (404) und listet nichts.
- *  K6 Der Owner sieht das Badge mit der richtigen Zahl am Bot-Button; nach Freigabe oder Ablehnung sinkt sie, bei 0 gibt es kein Badge.
+ *  K6 Der Owner sieht das Badge mit der richtigen Zahl am Bot-Button und bei „Agenten verwalten“ im Team-Panel (Agent dafür gekoppelt); nach Freigabe oder Ablehnung sinkt sie, bei 0 gibt es kein Badge.
  *  K7 Der Owner wählt mehrere Vorschläge aus, sieht die Vorschau (mit Outline) und gibt gesammelt frei; danach sind sie für A normal sichtbar, ohne Marke.
  *  K8 Gesammeltes Ablehnen genauso; abgelehnte Vorschläge sieht auch A nicht mehr als offen.
  *
@@ -39,6 +39,22 @@ async function selectTeam(page: Page, teamName: string) {
   await page.getByTestId("workspace-manager-toggle").click();
   await page.getByRole("button", { name: teamName }).first().click();
   await expect(page.getByTestId("open-workspace-agent")).toBeVisible();
+}
+
+/**
+ * Das Badge bei „Agenten verwalten“ im Team-Panel: Zahl der offenen Vorschläge, bei 0 keins.
+ * Öffnet das Panel, falls es zu ist, prüft und schließt es wieder.
+ */
+async function expectManageBadge(page: Page, expected: string | null) {
+  const row = page.getByTestId("workspace-agent-member").first();
+  if (!(await row.isVisible())) await page.getByTestId("workspace-manager-toggle").click();
+  await expect(row).toBeVisible();
+  await expect(row.getByText("Agenten verwalten")).toBeVisible();
+  const badge = row.getByTestId("manage-agents-proposals-badge");
+  if (expected === null) await expect(badge).toHaveCount(0);
+  else await expect(badge).toHaveText(expected);
+  await page.getByTestId("workspace-manager-toggle").click();
+  await expect(row).toBeHidden();
 }
 
 /** Schließt das Agenten-Panel (nicht den Tab einer Karte: dessen Knopf heißt „Tab schließen“). */
@@ -87,8 +103,12 @@ test.describe("Eigene offene Vorschläge sichtbar, Badge, Sammelfreigabe (Cloud)
       const created = await owner.post("/api/workspaces", { ...json, data: { name: teamName } });
       expect(created.status(), await created.text()).toBe(201);
       const workspaceId = ((await created.json()) as { workspace: { id: string } }).workspace.id;
+      // „Agenten verwalten“ im Team-Panel gibt es erst, wenn ein Agent im Team gekoppelt ist.
+      const paired = await owner.post(`/api/workspaces/${workspaceId}/agents`, { headers: { ...json.headers, ...from }, data: { provider: "openclaw", displayName: `OpenClaw ${run}` } });
+      expect(paired.status(), await paired.text()).toBe(201);
       const issue = async (label: string, areas: Record<string, "read" | "propose" | "write">) => {
-        const issued = await owner.post("/api/account/access-tokens", { ...json, data: { name: `T1298 ${label} ${run}`, agentName: `agent-${label}-${run}`, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
+        // Eigene Client-Adresse je Token: Der Zähler von access-token-create (10 je Stunde und IP) wird sonst mit allen Specs des Jobs auf localhost geteilt (429 bei @t743).
+        const issued = await owner.post("/api/account/access-tokens", { headers: { ...json.headers, ...clientAddressHeaders() }, data: { name: `T1298 ${label} ${run}`, agentName: `agent-${label}-${run}`, scope: "write", workspaceIds: [workspaceId], expiresInDays: 1 } });
         expect(issued.status(), await issued.text()).toBe(201);
         const body = (await issued.json()) as { id: string; token: string };
         tokenIds.push(body.id);
@@ -170,6 +190,7 @@ test.describe("Eigene offene Vorschläge sichtbar, Badge, Sammelfreigabe (Cloud)
       await selectTeam(page, teamName);
       const badge = page.getByTestId("open-proposals-badge");
       await expect(badge).toHaveText("5");
+      await expectManageBadge(page, "5");
       await page.getByTestId("open-workspace-agent").click();
       const access = page.getByTestId("agent-token-access");
       await expect(access).toBeVisible();
@@ -179,6 +200,7 @@ test.describe("Eigene offene Vorschläge sichtbar, Badge, Sammelfreigabe (Cloud)
       await expect(access.getByTestId("agent-token-proposal")).toHaveCount(4);
       await closePanel(page);
       await expect(badge).toHaveText("4");
+      await expectManageBadge(page, "4");
 
       // K7: mehrere auswählen → Vorschau mit Outline → gesammelt freigeben. Danach normal sichtbar, ohne Marke.
       await page.getByTestId("open-workspace-agent").click();
@@ -225,6 +247,7 @@ test.describe("Eigene offene Vorschläge sichtbar, Badge, Sammelfreigabe (Cloud)
       expect((await agentApi.get(`/api/mindmaps/${encodeURIComponent(extra[2]!.filename)}`, { headers: headers(tokenA) })).status(), "K8: abgelehnte Karte nicht lesbar").toBe(404);
       await closePanel(page);
       await expect(badge).toHaveCount(0);
+      await expectManageBadge(page, null);
 
       // Aufräumen als Teil der Prüfung.
       for (const tokenId of tokenIds.splice(0)) {

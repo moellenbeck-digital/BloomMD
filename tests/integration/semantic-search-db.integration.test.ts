@@ -61,8 +61,8 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
   const setRights = (workspaceId: string, tokenId: string, access: "kein" | "read" | "propose" | "write", areas: Record<string, "kein" | "read" | "propose" | "write"> = {}) =>
     db.setAgentTokenRights({ userId: aliceId, workspaceId, tokenId, rights: { access, areas } });
 
-  const ask = (workspaceId: string, actor: import("../../apps/app/src/lib/semantic-search").SemanticSearchActor, options: { includeStale?: boolean; vector?: number[]; modelId?: string; minSimilarity?: number | null } = {}) =>
-    search.semanticSearch({ workspaceId, actor, vector: options.vector ?? QUESTION, modelId: options.modelId ?? MODEL, includeStale: options.includeStale, minSimilarity: options.minSimilarity === undefined ? ALL : options.minSimilarity });
+  const ask = (workspaceId: string, actor: import("../../apps/app/src/lib/semantic-search").SemanticSearchActor, options: { includeStale?: boolean; vector?: number[]; modelId?: string; minSimilarity?: number | null; perCard?: boolean } = {}) =>
+    search.semanticSearch({ workspaceId, actor, vector: options.vector ?? QUESTION, modelId: options.modelId ?? MODEL, includeStale: options.includeStale, perCard: options.perCard, minSimilarity: options.minSimilarity === undefined ? ALL : options.minSimilarity });
   const asMember = (userId: string) => ({ kind: "member", userId }) as const;
   const asAgent = (tokenId: string, userId = aliceId) => ({ kind: "agent", userId, tokenId }) as const;
   const paths = (answer: { hits: Array<{ path: string }> }) => answer.hits.map((hit) => hit.path);
@@ -290,6 +290,62 @@ describe.skipIf(!url)("semanticSearch behind the read boundary @t694 (Postgres w
     expect(limited.hits.map((hit) => hit.rank)).toEqual(Array.from({ length: 50 }, (_, index) => index + 1));
     // No similarity value, no total, no "more" hint anywhere in what is returned.
     expect(JSON.stringify(limited)).not.toMatch(/distance|similarity|score|total|count|more/i);
+  });
+
+  test("perCard @t1312: a card whose sections all match appears once with its best section, the next card follows at rank 2; the default stays one hit per node", async () => {
+    const ws = await newWorkspace();
+    const first = await card(ws, "G – Mehrere Abschnitte.md");
+    // Three sections of one card match; the best chunk is a2 / chunk 1 (not the first chunk, not the first node).
+    await chunk(ws, first.id, "a1", at(0.5));
+    await chunk(ws, first.id, "a2", at(0.4));
+    await chunk(ws, first.id, "a2", at(0.1), { chunkNo: 1 });
+    await chunk(ws, first.id, "a3", at(0.3));
+    const second = await card(ws, "G – Zweite Karte.md");
+    await chunk(ws, second.id, "b1", at(0.2));
+
+    const perCard = await ask(ws, asMember(aliceId), { perCard: true });
+    expect(perCard.hits.map((hit) => [hit.path, hit.nodeId, hit.chunkNo, hit.rank])).toEqual([["G – Mehrere Abschnitte.md", "a2", 1, 1], ["G – Zweite Karte.md", "b1", 0, 2]]);
+    expect(perCard.hits.map((hit) => hit.documentId)).toEqual([first.id, second.id]);
+    for (const hit of perCard.hits) expect(Object.keys(hit).sort()).toEqual(["chunkNo", "contentHash", "documentId", "nodeId", "path", "rank"]);
+    expect(JSON.stringify(perCard)).not.toMatch(/distance|similarity|score|total|count|more/i);
+
+    // Not set or false: as before, one hit per node (the hybrid search fuses nodes).
+    const expected = [["a2", 1], ["b1", 2], ["a3", 3], ["a1", 4]];
+    for (const options of [{}, { perCard: false }]) {
+      const perNode = await ask(ws, asMember(aliceId), options);
+      expect(perNode.hits.map((hit) => [hit.nodeId, hit.rank])).toEqual(expected);
+    }
+  });
+
+  test("perCard @t1312: the limit of 50 counts cards, so further cards move up; the minimum similarity and the rights still apply", async () => {
+    const ws = await newWorkspace();
+    // One card with 10 sections, all nearer than every other card: per node they would fill 10 of the 50 places.
+    const wide = await card(ws, "G – Breit.md");
+    for (let index = 0; index < 10; index += 1) await chunk(ws, wide.id, `s${index}`, at(0.01 + index / 1000));
+    for (let index = 0; index < 55; index += 1) await mapWithChunk(ws, `G – Karte ${String(index).padStart(2, "0")}.md`, 0.5 + index / 100);
+    // A card of area B, nearer than everything else, that the agent may not read; and one beyond tau.
+    await mapWithChunk(ws, "B – Gehalt.md", 0.001);
+    await mapWithChunk(ws, "G – Zu fern.md", 3);
+
+    const agentId = await agent("Leser");
+    await setRights(ws, agentId, "kein", { G: "read" });
+    for (const actor of [asMember(aliceId), asAgent(agentId)]) {
+      const perCard = await ask(ws, actor, { perCard: true, minSimilarity: 0.5 });
+      expect(perCard.hits).toHaveLength(50);
+      expect(new Set(perCard.hits.map((hit) => hit.documentId)).size).toBe(50);
+      expect(new Set(paths(perCard)).size).toBe(50);
+      expect(perCard.hits.map((hit) => hit.rank)).toEqual(Array.from({ length: 50 }, (_, index) => index + 1));
+      // The card of area B is the nearest of all, but only for the member; the agent never gets it, so one more card moves up.
+      const lead = actor.kind === "agent" ? [] : ["B – Gehalt.md"];
+      const others = Array.from({ length: 49 - lead.length }, (_, index) => `G – Karte ${String(index).padStart(2, "0")}.md`);
+      // The wide card appears once with its best section; the places behind it go to the next cards, not to its other sections.
+      expect(paths(perCard)).toEqual([...lead, "G – Breit.md", ...others]);
+      expect(perCard.hits.find((hit) => hit.path === "G – Breit.md")).toMatchObject({ nodeId: "s0", chunkNo: 0 });
+      expect(paths(perCard)).not.toContain("G – Zu fern.md");
+    }
+    // Per node the wide card takes 10 places: only 40 other cards fit.
+    const perNode = await ask(ws, asAgent(agentId), { minSimilarity: 0.5 });
+    expect(perNode.hits.filter((hit) => hit.path === "G – Breit.md")).toHaveLength(10);
   });
 
   test("explain: the restriction to the released set sits below the sort by distance; there is no approximate index and no filter above the sort (F2)", async () => {
